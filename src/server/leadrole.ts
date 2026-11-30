@@ -146,12 +146,18 @@ export function roleFileProblem(setting: LeadRoleSetting, roots: readonly string
 }
 
 /**
- * What every lead is told when it starts: the delegation rule, then its team's role (the text, then
+ * How a lead closes a page comment, said once here (and in full by `inbox comment --help`) so that
+ * each comment message need only name its id and the four verbs.
+ */
+export const PAGE_COMMENT_RULES = "Page comments (messages headed [Page comment …], from pages the founder tests): each has an id. `inbox comment working ID` when you start. Push the fix to the team's integration branch (such as origin/dev) first, then `inbox comment fixed ID --commit SHA --note \"how it was fixed, in a few words\" [--url URL]`; it stays working until that commit is on the branch, then turns fixed (--url when the fix is best seen somewhere more specific). If it will not be fixed: `inbox comment declined ID --note \"why\"`. To ask the page: `inbox comment ask ID \"question\"`. The page may edit or withdraw a comment; that reaches you as a follow-up on the same id. `inbox comment --help` says it all.";
+
+/**
+ * What every lead is told when it starts: the delegation rule, how page comments are closed, then its team's role (the text, then
  * the file as it is now). A file that cannot be read is said to the lead, never skipped silently.
  * The same words go in a new project's system prompt, a takeover brief, a made-lead notice and `inbox team`.
  */
 export function leadBrief(teamName: string, setting: LeadRoleSetting & { byDefault?: true }, roots: readonly string[]): string {
-  const lines = [DELEGATION_RULE];
+  const lines = [DELEGATION_RULE, PAGE_COMMENT_RULES];
   if (setting.text) lines.push(`${teamName}'s lead role, ${setting.byDefault ? "the office's default for a standing team until the founder sets one" : "set by the founder"}: ${setting.text}`);
   if (setting.path) {
     const file = readRoleFile(setting.path, roots);

@@ -148,14 +148,8 @@ ${LEASE_HELP}
   inbox lane recover PROJECT LANE --to NAME
                                   attach the lane to NAME's running session through the project's own attach command; it never
                                   renames anyone or changes a lead, and says exactly what a fresh check confirmed or why it was refused
-  inbox comment working ID        a page comment the office gave you: say you started on it
-  inbox comment fixed ID --note "how it was fixed" [--commit SHA] [--url URL]
-                                  it is fixed; --note is required: one plain line of at most 120 characters on what changed
-                                  (one id per call, so each comment gets its own note); --url is where to see the fix when
-                                  not the page's own open URL
-  inbox comment declined ID --note "why"
-  inbox comment ask ID "question" ask the page about it: it says "asked" until the page answers, and the answer reaches you
-  inbox comment show ID           its status, kind, group, question and open URL
+  inbox comment                   how to close a page comment the office gave you: the full rules (also: inbox comment --help)
+  inbox comment working|fixed|declined|ask|show ID ...
   inbox surface-check --writes "GLOB,GLOB" --base SHA [--commit SHA]
                                   in the repository: the files changed from base to commit (default HEAD) outside a crew
                                   member's write surface; exits 1 when there are any. ** spans folders, * stays in one
@@ -171,6 +165,30 @@ The session comes from CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID or HERDR_PANE_ID,
     pi       the absolute path of the live session's .jsonl file, as herdr reports it; never the id in the file's header
   A daemon submitting for a Pi agent:  inbox --harness pi --session /Users/me/.pi/agent/sessions/--repo--/2026-09-30T10-00-00_ab12.jsonl decide "Title" --option "A" --option "B"
 The service is INBOX_URL (default http://127.0.0.1:4870).`;
+
+/** The full rules for page comments, said once here; each comment message points to this. */
+export const COMMENT_HELP = `inbox comment — close the loop on a page comment the office gave you (a message headed [Page comment ID])
+
+  inbox comment working ID        say you started on it
+  inbox comment fixed ID --commit SHA --note "how it was fixed" [--url URL]
+  inbox comment declined ID --note "why"
+  inbox comment ask ID "question" ask the page about it
+  inbox comment show ID           its status, kind, group, question, attempts and open URL
+
+The rules:
+  - Push the fix to the team's integration branch (such as origin/dev) first, then say it is fixed.
+  - fixed needs --commit (the SHA you pushed) and --note (one plain line of at most 120 characters on what changed,
+    in words the founder understands). One id per call, so each comment gets its own note and commit.
+  - A fixed comment stays "working" until its commit is on the integration branch, and turns fixed by itself within
+    seconds of the commit reaching it. If the team has no integration branch, it turns fixed at once.
+  - --url is where to see the fix when that is not the page's own "Open to check" URL.
+  - declined needs --note: say why it will not be fixed.
+  - ask puts a question to the page. The comment says "asked" until the page answers; the answer reaches you as a
+    message on the same id, and the comment is working again.
+  - The page that sent a comment is told of each status. It may edit or withdraw the comment: an edit or a
+    withdrawal reaches you as a follow-up message on the same id; a withdrawal means stop work on it.
+  - If the founder finds a fix still wrong, the same comment reopens (working) with their note; fix it again.
+  - A comment is closed once fixed, declined or withdrawn; marking it differently then is refused.`;
 
 const OPTIONS = {
   option: { type: "string", multiple: true },
@@ -513,6 +531,7 @@ async function main(argv: string[]): Promise<void> {
   flags = parsed.values;
   order = parsed.tokens.flatMap((t) => (t.kind === "option" ? [{ name: t.name, value: t.value }] : []));
   const [command, arg] = parsed.positionals;
+  if (command === "comment" && (flags.help || !arg)) return console.log(COMMENT_HELP);
   if (!command || flags.help) return console.log(HELP);
   switch (command) {
     case "decide":
@@ -635,7 +654,7 @@ function surfaceCheck(): void {
 
 /** `inbox comment working|fixed|declined|ask|show ID`: closes the loop on a page comment, or asks its page; the page is told. */
 async function commentCommand(sub: string | undefined, id: string | undefined, question: string | undefined): Promise<void> {
-  if (!sub || !id) throw new Error('inbox comment needs what and which: inbox comment fixed|declined|working|ask|show ID');
+  if (!sub || !id) throw new Error(`inbox comment needs what and which: inbox comment working|fixed|declined|ask|show ID (the rules: inbox comment --help)`);
   if (sub === "show") return console.log(commentLine(await get<PageComment>(`/api/page-comments/${encodeURIComponent(id)}`)));
   // Who marks it is recorded when this runs in an agent session; the founder may run it from any shell.
   let s: SessionInput | undefined;
@@ -645,9 +664,9 @@ async function commentCommand(sub: string | undefined, id: string | undefined, q
     const out = await call<PageComment>(`/api/page-comments/${encodeURIComponent(id)}/ask`, { question, ...(s ? { session: s } : {}) });
     return console.log(`${commentLine(out)}\nThe page is asked; its answer reaches you as a message on ${out.id}.`);
   }
-  if (!(AGENT_COMMENT_STATUSES as readonly string[]).includes(sub)) throw new Error(`unknown comment status "${sub}": use working, fixed, declined or ask`);
-  if (sub === "declined" && !flags.note?.trim()) throw new Error('say why: inbox comment declined ID --note "why"');
-  if (sub === "fixed" && !flags.note?.trim()) throw new Error('say how it was fixed, in a few words: inbox comment fixed ID --commit SHA --note "Packets now fly inside a faint cone toward Earth."');
+  if (!(AGENT_COMMENT_STATUSES as readonly string[]).includes(sub)) throw new Error(`unknown comment status "${sub}": use working, fixed, declined, ask or show (the rules: inbox comment --help)`);
+  if (sub === "declined" && !flags.note?.trim()) throw new Error(`say why it will not be fixed: inbox comment declined ${id} --note "why"`);
+  if (sub === "fixed" && !flags.note?.trim()) throw new Error(`say how it was fixed, in a few words (at most 120 characters): inbox comment fixed ${id} --commit SHA --note "Packets now fly inside a faint cone toward Earth." (push the fix to the integration branch first; the rules: inbox comment --help)`);
   const url = flags.url?.at(-1);
   const out = await call<PageComment>(`/api/page-comments/${encodeURIComponent(id)}/status`, { status: sub, note: flags.note, url, commit: flags.commit, ...(s ? { session: s } : {}) });
   if (sub === "fixed" && out.landing) {

@@ -85,7 +85,7 @@ test("a fix already on origin/dev is fixed at once", () => {
 
 test("fixed without a commit is refused for a team with an integration branch, naming --commit; working and declined are not", () => {
   const { comments, id } = setup();
-  assert.throws(() => comments.setStatus(id, { status: "fixed", note: "Relabelled" }), (err: InboxError) => err.status === 400 && /--commit/.test(err.message) && /dev/.test(err.message));
+  assert.throws(() => comments.setStatus(id, { status: "fixed", note: "Relabelled" }), (err: InboxError) => err.status === 400 && /--commit/.test(err.message) && /--note/.test(err.message) && /dev/.test(err.message));
   assert.throws(() => comments.setStatus(id, { status: "fixed", commit: "deadbeef", note: "Relabelled" }), (err: InboxError) => err.status === 400 && /no commit deadbeef/.test(err.message));
   assert.equal(comments.get(id).status, "delivered", "a refused fixed changes nothing");
   assert.equal(comments.setStatus(id, { status: "working" }).status, "working");

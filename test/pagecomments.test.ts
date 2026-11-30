@@ -102,7 +102,11 @@ test("a page comment reaches the team's lead once, as a founder message with the
     assert.equal(pane, "p1", "the lead's pane, not the crew's");
     const prompt = rest.join(": ");
     assert.match(prompt, /^\[From the founder to Dispatch\]/);
-    assert.match(prompt, new RegExp(`Page comment ${sent.id}\\. Say \`inbox comment working ${sent.id}\``), "the lead is told the id and the command");
+    assert.match(prompt, new RegExp(`Page comment ${sent.id}: inbox comment working\\|fixed\\|declined\\|ask ${sent.id}`), "the lead is told the id and the four verbs");
+    assert.match(prompt, /inbox comment --help/, "and where the rules are");
+    assert.ok(!/--commit|--note|integration branch/.test(prompt), "the rules are not repeated with every comment");
+    const closing = prompt.slice(prompt.indexOf(`Page comment ${sent.id}`)).split("\n")[0]!;
+    assert.ok(closing.length < 160, `the closing is one short line: ${JSON.stringify(closing)}`);
     assert.match(prompt, /\[Page comment\]\nOn "Orbits" http:\/\/localhost:3000\/lessons\/orbits#chart\nAt: element main \.chart > button · #chart · viewport 390x844 phone\nSelected: "Launch"\n\nThe button overlaps the chart on phones\./);
     assert.ok(!prompt.includes("dropped"), "unknown context fields are not passed on");
     const messages = world.messages.withFounder().filter((m) => m.teamId === team.id);
@@ -301,12 +305,19 @@ test("`inbox comment fixed` closes a comment as the agent running it, with its u
       for (const k of ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "HERDR_PANE_ID"]) delete env[k];
       execFile(process.execPath, ["bin/inbox", ...args], { env }, (err, stdout, stderr) => resolve({ code: err ? Number((err as { code?: number }).code ?? 1) : 0, out: stdout + stderr }));
     });
+    for (const help of [["comment", "--help"], ["comment"]]) {
+      const rules = await run(...help);
+      assert.equal(rules.code, 0, rules.out);
+      for (const must of [/integration branch/, /--commit/, /--note/, /--url/, /declined/, /ask/, /edit or withdraw/, /stays "working"/]) assert.match(rules.out, must, `the help says ${must}`);
+    }
     const declined = await run("comment", "declined", sent.id, "--harness", "pi", "--session", "s1");
     assert.notEqual(declined.code, 0);
     assert.match(declined.out, /say why/);
+    assert.match(declined.out, new RegExp(`declined ${sent.id} --note`), "the error shows the call with this comment's id");
     const noNote = await run("comment", "fixed", sent.id, "--commit", "0123abc", "--harness", "pi", "--session", "s1");
     assert.notEqual(noNote.code, 0);
     assert.match(noNote.out, /--note/);
+    assert.match(noNote.out, /integration branch/, "the error teaches the push-first rule");
     const tooLong = await run("comment", "fixed", sent.id, "--commit", "0123abc", "--note", "x".repeat(121), "--harness", "pi", "--session", "s1");
     assert.notEqual(tooLong.code, 0);
     assert.match(tooLong.out, /120/);
@@ -361,6 +372,8 @@ test("a held group changes in place until it is sent, then reaches the lead as o
     assert.match(prompt, new RegExp(`1\\. Page comment ${first.id} · bug\\nOn "Orbits" http://localhost:3000/lessons/orbits\\n\\nAxis labels are missing\\.`));
     assert.match(prompt, new RegExp(`2\\. Page comment ${second.id} · copy[^]*The caption is too long\\.`));
     assert.ok(!prompt.includes("long-winded") && !prompt.includes("animate"), "the edited text, and not the withdrawn comment");
+    assert.match(prompt, /inbox comment --help/, "a group points to the rules too");
+    assert.ok(!/--commit|--note|integration branch/.test(prompt), "and does not repeat them");
     assert.equal(comments.get(first.id).messageId, comments.get(second.id).messageId);
     await until(() => (comments.sync(), comments.get(second.id).status === "delivered"));
     assert.equal(comments.get(first.id).status, "delivered");

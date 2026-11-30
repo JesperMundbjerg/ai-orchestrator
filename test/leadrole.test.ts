@@ -9,7 +9,7 @@ import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
 import { World, type LiveAgent } from "../src/server/world.ts";
 import { CrewTreeStore } from "../src/server/crewtree.ts";
 import { Switches, type SwitchSource } from "../src/server/switch.ts";
-import { DELEGATION_RULE, ROLE_FILE_MAX_BYTES, STANDING_LEAD_ROLE } from "../src/server/leadrole.ts";
+import { DELEGATION_RULE, PAGE_COMMENT_RULES, ROLE_FILE_MAX_BYTES, STANDING_LEAD_ROLE } from "../src/server/leadrole.ts";
 import { InboxError } from "../src/server/inbox.ts";
 import { withInboxPath } from "../src/server/inboxtext.ts";
 import { inboxCommand } from "../src/shared/pipeline-cli.ts";
@@ -128,6 +128,8 @@ test("a team without a role still gives its lead the delegation rule, on takeove
   const team = o.world.brief({ harness: "claude", sessionId: "session-new1", cwd: o.repo });
   assert.equal(lead.role, "lead");
   assert.ok(team.text.includes(DELEGATION_RULE));
+  assert.ok(team.text.includes(PAGE_COMMENT_RULES), "a lead is told once how page comments are closed");
+  for (const must of [/integration branch/, /--commit/, /--note/, /declined/, /ask/, /withdraw/]) assert.match(PAGE_COMMENT_RULES, must);
   // A member is not told to lead.
   const member = o.world.brief({ harness: "pi", sessionId: "session-p2", cwd: o.repo });
   assert.ok(!member.text.includes(DELEGATION_RULE));

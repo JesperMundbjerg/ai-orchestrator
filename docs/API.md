@@ -360,7 +360,7 @@ What the founder must act on is one list, `GET /api/page-comments/awaiting` (the
 | `GET /api/page-comments/events` | Server-sent events, `event: comment`, `data: PageCommentEvent`, on every change of a matching comment: status, edit, question, answer, verification (a still-wrong one reopens it), release-without, a new follow-up. The event is the comment without its delivery bookkeeping: `{id, teamId, teamName, groupId, status, text, kind, openUrl, note, commit, question, answer, by, revision, editable, followsUp, followUps, verification, verifiedAt, history, releasedWithout, meta, fixedAt, updatedAt}`, so a page needs nothing else. Query `team`, `origin`, `ids`, `status`, `verified`, `verification` filter; on connect it first sends the current state of the newest `limit` (50) matches, so a reconnect catches up. Pings every 25 s |
 | `GET /api/page-comments/origins`; `PUT /api/page-comments/origins` | The page origins allowed to host the widget: `{origins: string[], default: boolean}`. Until the founder saves a list it is `http://localhost:*` and `http://127.0.0.1:*` (`default: true`). PUT `{origins}` replaces it; each entry is `scheme://host`, `scheme://host:port` or `scheme://host:*` (http/https; no paths, no host wildcards), else 400. Stored in `page-comments.json` in the data directory; a damaged file allows no page |
 
-The lead reads the context first, compactly, then the comment, where to open it and how to close it:
+The lead reads the context first, compactly, then the comment, where to open it and one line naming its id and the four verbs. The full rules (push to the integration branch first; `fixed` needs `--commit` and `--note` and stays working until the commit is on the branch; `--url`; `declined` with `--note`; `ask`; edits and withdrawals as follow-ups on the same id) are said once, in `inbox comment --help` (also plain `inbox comment`) and in every lead's start brief, not with each comment:
 
 ```text
 [From the founder to Mission Control] …
@@ -375,10 +375,10 @@ Open to check: http://localhost:3000/lessons/orbits?step=2
 
 Follows up page comment pc-0a1b2c3d4e (fixed; note: Moved it; commit 0123abc; open: http://localhost:3000/lessons/orbits?step=2): “The button hides the chart.”
 
-Page comment pc-3f9a1c2b7d. Say `inbox comment working pc-3f9a1c2b7d` when you start; when it is fixed, push the fix to the team's integration branch (such as origin/dev) first, then `inbox comment fixed pc-3f9a1c2b7d --commit SHA --note "how it was fixed, in a few words" [--url URL]` …; if it will not be fixed, `inbox comment declined pc-3f9a1c2b7d --note "why"`; to ask the page, `inbox comment ask pc-3f9a1c2b7d "question"`. The page that sent it is told of each status, and may edit or withdraw it; an edit or withdrawal reaches you as a follow-up on the same id.
+Page comment pc-3f9a1c2b7d: inbox comment working|fixed|declined|ask pc-3f9a1c2b7d (rules: inbox comment --help).
 ```
 
-A group arrives as one message, `[Page comments: N in group pg-…]`, then each comment numbered with its own id, kind, context, text and open URL, and the same commands once.
+A group arrives as one message, `[Page comments: N in group pg-…]`, then each comment numbered with its own id, kind, context, text and open URL, and the same one-line pointer once.
 
 The CLI: `inbox comment working|fixed|declined ID` (one id per call, so every fixed comment of a group gets its own `--note`) calls the status route, `inbox comment ask ID "question"` the ask route, both with the agent's session (the founder may run them from any shell); `inbox comment show ID` prints its status, kind, group, question, answer, follow-up links, verification and open URL.
 

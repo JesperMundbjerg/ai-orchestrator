@@ -467,7 +467,7 @@ export class PageComments {
     // Waiting for a landing: [commit, branch, repo]; declined drops it; working keeps the one there.
     let landing: [string, string, string] | null | undefined = input.status === "declined" ? null : undefined;
     if (input.status === "fixed") {
-      const found = this.fixedOn(current.teamId, commit);
+      const found = this.fixedOn(id, current.teamId, commit);
       if (found) {
         commit = found.commit;
         if (!found.landed) { status = "working"; landing = [found.commit, found.branch, found.repo]; }
@@ -488,12 +488,12 @@ export class PageComments {
    * branch and whether the commit is already on it. Refuses (400) without a commit, or with one the repository lacks.
    * A decision (gitcache.ts): it uses only Git facts read since it was asked, and answers git_pending while they are read.
    */
-  private fixedOn(teamId: string, commit: string | null): (Integration & { commit: string; landed: boolean }) | null {
+  private fixedOn(id: string, teamId: string, commit: string | null): (Integration & { commit: string; landed: boolean }) | null {
     const state = this.office.state();
     return inRequest(() => {
       const target = this.integration(teamId, state);
       if (!target) return null;
-      if (!commit) throw Object.assign(new InboxError(400, `this team's fixes land on ${target.branch}: push the fix to origin/${target.branch} first, then mark it with --commit SHA (inbox comment fixed ID --commit SHA)`), { code: "commit_required" });
+      if (!commit) throw Object.assign(new InboxError(400, `this team's fixes land on ${target.branch}: push the fix to origin/${target.branch} first, then inbox comment fixed ${id} --commit SHA --note "how it was fixed, in a few words" (SHA is the commit you pushed; it stays working until that commit is on the branch)`), { code: "commit_required" });
       let full: string;
       try { full = git(target.repo, ["rev-parse", "--verify", "--quiet", `${commit}^{commit}`]); }
       catch (err) { rethrowPending(err); throw Object.assign(new InboxError(400, `no commit ${commit} in ${basename(target.repo)}: pass the SHA of the fix you pushed to ${target.branch}`), { code: "commit_unknown" }); }
@@ -656,12 +656,15 @@ export class PageComments {
     }
   }
 
-  private static readonly CLOSE = "The page that sent it is told of each status, and may edit or withdraw it; an edit or withdrawal reaches you as a follow-up on the same id.";
+  /** The one line every comment message ends with: its id, the four verbs, and where the full rules are said. */
+  private static closing(id: string): string {
+    return `Page comment ${id}: inbox comment working|fixed|declined|ask ${id} (rules: inbox comment --help).`;
+  }
 
-  /** What the lead reads: the page context, the comment, where to open it, and how to close the loop. */
+  /** What the lead reads: the page context, the comment, where to open it, and where the rules for closing it are. */
   private leadText(c: PageComment): string {
     const open = c.openUrl ? `\n\nOpen to check: ${c.openUrl}` : "";
-    return `${pageCommentText(c.text, c.page, c.kind)}${open}${this.followsUpText(c)}\n\nPage comment ${c.id}. Say \`inbox comment working ${c.id}\` when you start; when it is fixed, push the fix to the team's integration branch (such as origin/dev) first, then \`inbox comment fixed ${c.id} --commit SHA --note "how it was fixed, in a few words" [--url URL]\` (it stays working until that commit is on the branch, then turns fixed; --url when the fix is best seen somewhere more specific); if it will not be fixed, \`inbox comment declined ${c.id} --note "why"\`; to ask the page, \`inbox comment ask ${c.id} "question"\`. ${PageComments.CLOSE}`;
+    return `${pageCommentText(c.text, c.page, c.kind)}${open}${this.followsUpText(c)}\n\n${PageComments.closing(c.id)}`;
   }
 
   /** What the lead needs of the comment this one follows up: its status, note, commit and where it was fixed. */
@@ -673,14 +676,14 @@ export class PageComments {
     return `\n\nFollows up page comment ${earlier.id} (${facts}): “${earlier.text.slice(0, 200)}${earlier.text.length > 200 ? "…" : ""}”`;
   }
 
-  /** A group in one message: each comment with its own id, context and kind, then how to close each. */
+  /** A group in one message: each comment with its own id, context and kind, then one line on how to close each. */
   private groupText(comments: PageComment[]): string {
     const parts = comments.map((c, i) => {
       const head = `${i + 1}. Page comment ${c.id}${c.kind ? ` · ${c.kind}` : ""}`;
       const open = c.openUrl ? `\nOpen to check: ${c.openUrl}` : "";
       return [head, ...pageContextLines(c.page), "", c.text].join("\n") + open + this.followsUpText(c).replace(/^\n\n/, "\n");
     });
-    return `[Page comments: ${comments.length} in group ${comments[0]!.groupId}]\n\n${parts.join("\n\n")}\n\nEach keeps its own id and status: \`inbox comment working ID\`, \`inbox comment fixed ID --commit SHA --note "how it was fixed, in a few words" [--url URL]\` once the fix is pushed to the integration branch (such as origin/dev; each turns fixed when its commit is there), \`inbox comment declined ID --note "why"\`, or \`inbox comment ask ID "question"\`. ${PageComments.CLOSE.replace("sent it", "sent them").replace("edit or withdraw it", "edit or withdraw each")}`;
+    return `[Page comments: ${comments.length} in group ${comments[0]!.groupId}]\n\n${parts.join("\n\n")}\n\nEach keeps its own id and status: inbox comment working|fixed|declined|ask ID (rules: inbox comment --help).`;
   }
 
   /** The page origins allowed to host the widget; local dev servers until the founder sets them. */
