@@ -66,3 +66,33 @@ Measured in headless Chromium 149, ANGLE Metal, **1440×1000 DPR 1**, empty Buil
 | Frames over 100 ms | 0 | 0 |
 
 Resident chunks remain 81, terrain slots 81, instance batches 13. Geometry allocation plateaus at 193 by about 225 m in both runs. Still frames remain about 202 ms; leg animation adds no draw calls. A post-walk turn at the same position, 60 m from the origin, restored the office facing it (282 calls with shadows) and culled it facing away (35 calls); reopening the office restores its indoor view as well. Final animal screenshots and timestamp-preserving MP4s cover deer, rabbit, duck and bird.
+
+## The ski mountain
+
+A snowy massif rises north-west of the office (summit about 146 m at (-270, 520), ~580 m away; about 25 s of flight). One chairlift runs from a base station at (-138, 200) to (-244, 456). A groomed run of about 320 m, with orange piste poles, comes back down beside it. Sixteen skiers ride up, glide off, carve S-turns down, skate into the queue and board their own chair again. A tree-free trail leads from the front door to the base, so the mountain is in view as soon as you step out.
+
+- **Terrain** (`mountain.ts`): `onMountain` adds a smooth-max of concave cones with domain-warped ridges to the meadow height. Because it goes through the one `height()`, chunk edges, walking height, planting and the far mesh all agree. The base is raised dry, the run and the apron are calmed, snow comes from height plus the run, rock from steepness and summit crests, and forest thins out above about 40–95 m.
+- **Far massif** (`massif.ts`, `massifWorker.ts`): one 8 m-cell mesh of about 14k triangles, built once in a worker the first time anyone goes outside. It is never built indoors.
+- **Hand-over** (`haze.ts`): chunks draw within 124 m radial distance and the massif beyond it. The massif's depth beyond 124 m is squeezed into the sliver below the far plane, so the camera's far plane, the fog and the office's depth precision are untouched. A height-weighted haze softens high ground with distance but never whites it out.
+- **Lift and skiers** (`ski.ts`, pure): every chair and skier is a function of `performance.now()`, so nothing accumulates and there is nothing to catch up on after being out of view. Towers are raised until every span clears the snow by 7 m (3.35 m at the stations).
+- **Drawing** (`Ski.tsx`, `skiShapes.ts`): at most 7 draw calls. They are the massif, the lift structure, the cable, 26 instanced chairs, and three instanced skier poses (carve, stand, sit) of 16 each; unused instances get a zero matrix. There are no per-frame allocations.
+- **Pacing**:
+  - Indoors, or with the tab hidden, the group is invisible and the frame callback returns at once.
+  - Outdoors, a 5 km probe frustum gates each part. The massif needs to be in view; the lift needs to be in view within 1,200 m; the chairs and skiers need to be in view within 420 m.
+  - Only moving chairs and skiers call `pace.moved()`, and they ask for the normal 20 fps tier, never the 60 fps flight tier.
+
+To check it, run `WILDS_SKI=1 node test/wilds.browser.mjs` with the same scratch-office environment as above. It measures before the founder goes outside, at the door, at the mountain and after returning, and saves screenshots, `measurements.json` and a webm video. `WILDS_SKI=baseline` with `WILDS_OFFICE_ROOT` set to an extracted older build gives before-numbers.
+
+Measured in headless Chromium, ANGLE Metal, 1440×1000, empty office. Each value is the median, with the maximum in brackets; frame interval and CPU are median / p95.
+
+| Pose | Before (`adcda83`): calls · triangles | After: calls · triangles | After: frame interval · CPU |
+|---|---:|---:|---:|
+| Indoors, opening view | 108 (265) · 149k | 108 (265) · 147k | 53.4 / 55.4 · 1.3 / 1.8 ms |
+| Indoors at the front door | 93 (250) · 122k | 93 (250) · 120k | 53.5 / 54.5 · 1.2 / 1.8 ms |
+| Outside the door, facing the mountain | 57 · 67k | 64 · 103k | 53.7 / 54.3 · 1.2 / 1.7 ms |
+| Outside the door, facing away | 66 · 68k | 66 · 66k | 53.1 / 54.4 · 1.1 / 1.7 ms |
+| At the base station | 44 · 26k | 51 · 72k | 53.3 / 55.5 · 0.9 / 1.1 ms |
+| Beside the lift line / wide view of the area | — | 53 · 57k / 56 · 77k | 53.6 / 55.0 · 1.0 / 1.2 ms |
+| Indoors again after the visit | — | 93 (250) · 120k, nothing of the mountain drawn | 53.5 / 54.6 · 1.1 / 1.5 ms |
+
+Indoor draw calls and pacing are unchanged. The ~2k fewer triangles indoors are the trees the door trail removed from the view through the windows.

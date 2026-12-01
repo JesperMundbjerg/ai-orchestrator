@@ -6,6 +6,9 @@ import { ANIMAL_RADIUS, MAX_ANIMALS, populate, stepAnimals, type Animal, type Sp
 import { CHUNK, GRID, MAX_CHUNKS, Stream, WATER, type Chunk, type Kind } from "./land.ts";
 import { animalMaterial, creature, scenery } from "./shapes.tsx";
 import { gaitPose } from "./gait.ts";
+import { hazed } from "./haze.ts";
+import { Ski, skiStatus } from "./Ski.tsx";
+import { placement, SKIERS } from "./ski.ts";
 
 const KINDS: Kind[] = ["pine", "oak", "rock", "grass", "shore"];
 const SPECIES: Species[] = ["deer", "rabbit", "duck", "bird"];
@@ -39,7 +42,8 @@ export function Wilds({ office }: { office: Rect }) {
     root.name = "Wilds — bounded landscape";
     scene.add(root);
     const geometries: BufferGeometry[] = [];
-    const material = new MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 1 });
+    // Terrain and plants: the mountain's haze on high ground, and handed over to the far massif past 124 m.
+    const material = hazed(new MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 1 }), "near");
     const waterMaterial = new MeshStandardMaterial({ color: "#659da7", roughness: 1 });
     const free: Mesh[] = [];
     for (let i = 0; i < MAX_CHUNKS; i++) {
@@ -197,8 +201,10 @@ export function Wilds({ office }: { office: Rect }) {
       if (intervals.length > 240) { intervals.shift(); costs.shift(); }
     });
     const api = { read: () => ({ officeVisible: scene.getObjectByName('Office — visibility gate')?.visible, samples: [...samples], position: camera.position.toArray(), calls: gl.info.render.calls, triangles: gl.info.render.triangles, geometries: gl.info.memory.geometries, textures: gl.info.memory.textures, chunks: drawing.current?.stream.chunks.size ?? 0, terrainSlots: drawing.current ? drawing.current.slots.size + drawing.current.free.length : 0, instanceBatches: drawing.current ? drawing.current.plants.size + drawing.current.life.size + 1 : 0, pending: drawing.current?.stream.desired.filter((w) => !drawing.current?.stream.chunks.has(w.key)).length ?? 0, animals: drawing.current?.animals.map((a) => ({ ...a })) ?? [], intervals: [...intervals], costs: [...costs] }) };
+    skiStatus.skiers = Array.from({ length: SKIERS }, placement);
+    Object.assign(api, { ski: () => ({ ...skiStatus, skiers: skiStatus.skiers.map((p) => ({ ...p })) }) });
     Object.assign(window, { __wilds: api });
     return () => { off(); Reflect.deleteProperty(window, "__wilds"); };
   }, [camera, gl, scene]);
-  return null;
+  return <Ski office={office} />;
 }

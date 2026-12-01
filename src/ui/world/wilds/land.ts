@@ -1,5 +1,6 @@
 // Fixed-seed, metre-space landscape. No renderer, clock, global cache or random state.
 import type { Rect } from "../building.ts";
+import { clearOfRuns, mountainColor, onMountain, rise, snowWeight, treeAllowed } from "./mountain.ts";
 
 export const SEED = 0x51a7d;
 export const CHUNK = 32;
@@ -31,7 +32,7 @@ export function noise(x: number, z: number): number {
 export function height(x: number, z: number, office: Rect): number {
   const blend = smooth(Math.min(1, Math.max(0, (away(office, x, z) - 4) / 24)));
   const hills = (noise(x / 105, z / 105) - 0.46) * 15 + (noise(x / 33 + 18, z / 33 - 9) - 0.5) * 2.2;
-  return mix(-0.025, hills, blend);
+  return onMountain(x, z, mix(-0.025, hills, blend));
 }
 /** Same triangle interpolation as the drawn mesh: feet and planting never float over a facet. */
 export function ground(x: number, z: number, office: Rect): number {
@@ -61,8 +62,12 @@ export function generate(cx: number, cz: number, office: Rect): Chunk {
       const avg = ys.reduce((a, b) => a + b, 0) / 3;
       wet ||= Math.min(...ys) < WATER;
       const tint = hash(cx * GRID + ix, cz * GRID + iz, tri[0]) * 0.035;
-      // Linear-space colours: moss, dry meadow and a sandy strip meeting the water.
+      // Linear-space colours: moss, dry meadow and a sandy strip meeting the water; snow and rock on the mountain.
       const c = avg < WATER + 0.5 ? [0.36, 0.32, 0.19] : [0.22, 0.34, 0.13];
+      const p0 = points[tri[0]!]!, p1 = points[tri[1]!]!, p2 = points[tri[2]!]!;
+      const ux = p1[0]! - p0[0]!, uz = p1[1]! - p0[1]!, uy = ys[1]! - ys[0]!, vx = p2[0]! - p0[0]!, vz = p2[1]! - p0[1]!, vy = ys[2]! - ys[0]!;
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      mountainColor(c, (p0[0]! + p1[0]! + p2[0]!) / 3, (p0[1]! + p1[1]! + p2[1]!) / 3, avg, Math.hypot(nx, nz) / Math.abs(ny), 0);
       tri.forEach((p, i) => { positions.push(points[p]![0]! - cx * CHUNK, ys[i]!, points[p]![1]! - cz * CHUNK); colors.push(...c.map((v) => v + tint)); });
     }
   }
@@ -72,9 +77,14 @@ export function generate(cx: number, cz: number, office: Rect): Chunk {
     const z = cz * CHUNK + (i < 16 ? (Math.floor(i / 4) + 0.2 + hash(cx, cz, i * 5 + 1) * 0.6) * 8 : hash(cx, cz, i * 5 + 1) * CHUNK);
     if (away(office, x, z) < 7) continue;
     const y = ground(x, z, office), s = hash(cx, cz, i * 5 + 2);
-    const kind: Kind = i < 16 ? (s < 0.55 ? "pine" : "oak") : i < 24 ? "rock" : y < WATER + 0.55 ? "shore" : "grass";
+    // On the mountain: pines only, thinning with height; no meadow grass on snow; bigger rocks.
+    const snowy = snowWeight(x, z, y) > 0.5, high = rise(x, z) > 12;
+    const kind: Kind = i < 16 ? (s < 0.55 || high ? "pine" : "oak") : i < 24 ? "rock" : y < WATER + 0.55 ? "shore" : "grass";
     if (y < WATER + (kind === "shore" ? -0.15 : 0.2)) continue;
-    places.push({ kind, x, y, z, size: 0.7 + s * 0.8, yaw: hash(cx, cz, i * 5 + 3) * Math.PI * 2 });
+    if (i < 16 && !treeAllowed(x, z, y, hash(cx, cz, i * 5 + 4), office.maxZ)) continue;
+    if ((kind === "grass" || kind === "shore") && snowy) continue;
+    if (kind === "rock" && !clearOfRuns(x, z)) continue;
+    places.push({ kind, x, y, z, size: (0.7 + s * 0.8) * (kind === "rock" && high ? 2.2 : 1), yaw: hash(cx, cz, i * 5 + 3) * Math.PI * 2 });
   }
   return { key: chunkKey(cx, cz), x: cx, z: cz, positions: new Float32Array(positions), colors: new Float32Array(colors), places, wet };
 }

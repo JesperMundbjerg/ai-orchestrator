@@ -1,0 +1,228 @@
+// The ski area's moving parts as pure functions of time: a chairlift loop and skiers who ride
+// it up, carve down the piste in S-turns, queue at the bottom and ride again. No renderer, no
+// stored history; every pose is computed from (skier, seconds) into a caller-owned object.
+import type { Rect } from "../building.ts";
+import { ground } from "./land.ts";
+import { BOTTOM, RUN, RUN_LENGTH, RUN_LENGTHS, TOP, between } from "./mountain.ts";
+
+export const CHAIRS = 26;
+export const SKIERS = 16;
+/** Plan metres a second along the line; a slow fixed-grip double chair. */
+export const LIFT_SPEED = 3.5;
+/** Half the distance between the up and down cables, and the bull wheels' radius. */
+export const GAUGE = 2.6;
+/** Cable height above the station floor, where riders get on and off. */
+export const STATION_CABLE = 3.35;
+/** Grip to the seat surface. */
+export const HANGER = 2.75;
+/** Lateral offset of each of a double chair's two seats. */
+export const SEAT = 0.42;
+/** Cable height above the snow along the open spans. */
+export const CLEARANCE = 7;
+/** Queue lane behind the loading point. */
+export const QUEUE = 13;
+const GLIDE = 4.5, SKATE = 3, SPAN = 40;
+export const POSE = { ski: 0, stand: 1, sit: 2 } as const;
+export type PoseKind = (typeof POSE)[keyof typeof POSE];
+
+export interface Support { x: number; z: number; ground: number; cable: number; along: number }
+/** Mutable output: a skier's or chair's placement this instant. */
+export interface Placement { kind: PoseKind; x: number; y: number; z: number; yaw: number; pitch: number; roll: number }
+export const placement = (): Placement => ({ kind: POSE.stand, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 });
+
+interface Skier { chair: number; seat: number; pace: number; amp: number; wave: number; phase: number; skiing: number; wait: number }
+
+// Base speed profile along the piste (a fraction of each skier's pace): push off, cruise, slow into the queue.
+const profile = (u: number) => 0.25 + 0.75 * between(0, 35, u) - 0.68 * between(RUN_LENGTH - 70, RUN_LENGTH - 12, u);
+/** Time (at pace 1) to each metre of the centreline; inverted per frame by binary search. */
+const RUN_TIME = (() => {
+  const out = new Float64Array(Math.ceil(RUN_LENGTH) + 1);
+  for (let i = 1; i < out.length; i++) {
+    const u = Math.min(i, RUN_LENGTH);
+    out[i] = out[i - 1]! + (u - (i - 1)) / profile(i - 0.5);
+  }
+  return out;
+})();
+const RUN_DURATION = RUN_TIME[RUN_TIME.length - 1]!;
+function runProgress(time: number): number {
+  if (time >= RUN_DURATION) return RUN_LENGTH;
+  let lo = 0, hi = RUN_TIME.length - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (RUN_TIME[mid]! <= time) lo = mid; else hi = mid; }
+  return Math.min(RUN_LENGTH, lo + (time - RUN_TIME[lo]!) / (RUN_TIME[hi]! - RUN_TIME[lo]!));
+}
+/** Centreline position and unit tangent at plan distance u (top to bottom). */
+function centre(u: number, out: { x: number; z: number; tx: number; tz: number }) {
+  let lo = 0, hi = RUN_LENGTHS.length - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (RUN_LENGTHS[mid]! <= u) lo = mid; else hi = mid; }
+  const t = Math.max(0, Math.min(1, (u - RUN_LENGTHS[lo]!) / (RUN_LENGTHS[hi]! - RUN_LENGTHS[lo]! || 1)));
+  const ax = RUN[lo * 2]!, az = RUN[lo * 2 + 1]!, bx = RUN[hi * 2]!, bz = RUN[hi * 2 + 1]!;
+  out.x = ax + (bx - ax) * t; out.z = az + (bz - az) * t;
+  // Blend neighbouring segment directions so headings turn smoothly through the samples.
+  const prev = Math.max(0, lo - 1), next = Math.min(RUN_LENGTHS.length - 1, hi + 1);
+  const t0x = bx - RUN[prev * 2]!, t0z = bz - RUN[prev * 2 + 1]!, t1x = RUN[next * 2]! - ax, t1z = RUN[next * 2 + 1]! - az;
+  const tx = t0x + (t1x - t0x) * t, tz = t0z + (t1z - t0z) * t, l = Math.hypot(tx, tz) || 1;
+  out.tx = tx / l; out.tz = tz / l;
+}
+/** Turns fade in after the push-off and out before the straight run into the queue. */
+const envelope = (u: number) => between(4, 32, u) * (1 - between(RUN_LENGTH - 95, RUN_LENGTH - 55, u));
+
+export class SkiArea {
+  readonly supports: Support[] = [];
+  /** Plan length of each cable line, station to station. */
+  readonly line: number;
+  /** One lap of a chair round the loop, in plan metres and seconds. */
+  readonly loop: number;
+  readonly period: number;
+  readonly ride: number;
+  readonly queueSpeed: number;
+  readonly skiers: Skier[] = [];
+  private readonly dx: number;
+  private readonly dz: number;
+  private readonly c = { x: 0, z: 0, tx: 0, tz: 0 };
+  private readonly grip = placement();
+  private readonly office: Rect;
+
+  constructor(office: Rect) {
+    this.office = office;
+    this.line = Math.hypot(TOP.x - BOTTOM.x, TOP.z - BOTTOM.z);
+    this.dx = (TOP.x - BOTTOM.x) / this.line; this.dz = (TOP.z - BOTTOM.z) / this.line;
+    this.loop = this.line * 2 + Math.PI * 2 * GAUGE;
+    this.period = this.loop / LIFT_SPEED;
+    this.ride = this.line / LIFT_SPEED;
+    // Towers at even spacing, then raised until every span clears the snow (lower near the stations).
+    const n = Math.max(1, Math.round(this.line / SPAN));
+    for (let i = 0; i <= n; i++) {
+      const along = (this.line * i) / n, x = BOTTOM.x + this.dx * along, z = BOTTOM.z + this.dz * along, g = this.lowest(x, z);
+      this.supports.push({ x, z, ground: g, cable: g + (i === 0 || i === n ? STATION_CABLE : CLEARANCE + 1), along });
+    }
+    for (let pass = 0; pass < 40; pass++) {
+      let raised = false;
+      for (let i = 0; i < n; i++) {
+        const a = this.supports[i]!, b = this.supports[i + 1]!;
+        for (let k = 1; k < 16; k++) {
+          const along = a.along + ((b.along - a.along) * k) / 16;
+          const need = this.lowest(BOTTOM.x + this.dx * along, BOTTOM.z + this.dz * along) + this.clearance(along) - (a.cable + ((b.cable - a.cable) * k) / 16);
+          if (need <= 0.01) continue;
+          for (const s of [a, b]) if (s !== this.supports[0] && s !== this.supports[n]) { s.cable += need + 0.05; raised = true; }
+        }
+      }
+      if (!raised) break;
+    }
+    // A handful of skiers, some sharing a chair; faster skiers queue longer.
+    for (let i = 0; i < SKIERS; i++) {
+      const pick = (salt: number) => ((Math.sin((i + 1) * 12.9898 + salt * 78.233) * 43758.5453) % 1 + 1) % 1;
+      // Progress down the fall line of 5.8-8.6 m/s; the turns take the actual speed to about 8-13 m/s.
+      const pace = 5.8 + pick(1) * 2.8, amp = 4.5 + pick(2) * 3.5;
+      const skiing = RUN_DURATION / pace;
+      this.skiers.push({ chair: Math.floor((i * CHAIRS) / SKIERS + (i % 4 === 3 ? -1 : 0) + CHAIRS) % CHAIRS, seat: i % 2 ? 1 : -1, pace, amp, wave: amp * (5.6 + pick(3) * 2), phase: pick(4) * Math.PI * 2, skiing, wait: this.period - this.ride - GLIDE - skiing - SKATE });
+    }
+    this.queueSpeed = QUEUE / Math.max(...this.skiers.map((s) => s.wait));
+  }
+
+  /** Lowest of the two cable lines' ground below a support or span sample. */
+  private lowest(x: number, z: number): number {
+    return Math.max(ground(x + this.dz * GAUGE, z - this.dx * GAUGE, this.office), ground(x - this.dz * GAUGE, z + this.dx * GAUGE, this.office));
+  }
+  /** Low at the stations, so riders step on and off; full clearance over the open slope. */
+  private clearance(along: number): number {
+    return STATION_CABLE + (CLEARANCE - STATION_CABLE) * between(4, 30, Math.min(along, this.line - along));
+  }
+  /** Cable height at a plan distance from the bottom station. */
+  cableAt(along: number): number {
+    const s = this.supports;
+    let i = 0;
+    while (i < s.length - 2 && s[i + 1]!.along < along) i++;
+    const a = s[i]!, b = s[i + 1]!, t = Math.max(0, Math.min(1, (along - a.along) / (b.along - a.along)));
+    return a.cable + (b.cable - a.cable) * t;
+  }
+
+  /**
+   * A grip on the loop at plan distance s from the loading point: up the line on the right
+   * (+right of the bottom-to-top direction), round the top wheel, down, round the bottom wheel.
+   * kind is unused; yaw faces the direction of travel (model forward is +Z).
+   */
+  gripAt(s: number, out: Placement): Placement {
+    const { dx, dz, line } = this, rx = dz, rz = -dx, wheel = Math.PI * GAUGE;
+    s = ((s % this.loop) + this.loop) % this.loop;
+    out.pitch = 0; out.roll = 0;
+    if (s < line) {
+      out.x = BOTTOM.x + dx * s + rx * GAUGE; out.z = BOTTOM.z + dz * s + rz * GAUGE; out.y = this.cableAt(s); out.yaw = Math.atan2(dx, dz);
+    } else if (s < line + wheel) {
+      const a = (s - line) / GAUGE, c = Math.cos(a), n = Math.sin(a);
+      out.x = TOP.x + rx * GAUGE * c + dx * GAUGE * n; out.z = TOP.z + rz * GAUGE * c + dz * GAUGE * n; out.y = this.cableAt(line);
+      out.yaw = Math.atan2(-rx * n + dx * c, -rz * n + dz * c);
+    } else if (s < line * 2 + wheel) {
+      const along = line - (s - line - wheel);
+      out.x = BOTTOM.x + dx * along - rx * GAUGE; out.z = BOTTOM.z + dz * along - rz * GAUGE; out.y = this.cableAt(along); out.yaw = Math.atan2(-dx, -dz);
+    } else {
+      const a = (s - line * 2 - wheel) / GAUGE, c = Math.cos(a), n = Math.sin(a);
+      out.x = BOTTOM.x - rx * GAUGE * c - dx * GAUGE * n; out.z = BOTTOM.z - rz * GAUGE * c - dz * GAUGE * n; out.y = this.cableAt(0);
+      out.yaw = Math.atan2(rx * n - dx * c, rz * n - dz * c);
+    }
+    return out;
+  }
+  /** Chair c's grip at a time in seconds; chairs are evenly spaced round the loop. */
+  chairAt(chair: number, seconds: number, out: Placement): Placement {
+    return this.gripAt((chair * this.loop) / CHAIRS + seconds * LIFT_SPEED, out);
+  }
+  /** Seconds since skier i last boarded; each skier boards their own chair once a lap. */
+  lap(i: number, seconds: number): number {
+    const board = -this.skiers[i]!.chair * this.loop / CHAIRS / LIFT_SPEED;
+    return (((seconds - board) % this.period) + this.period) % this.period;
+  }
+
+  /** Where skier i is, and in which pose, at a time in seconds. */
+  skierAt(i: number, seconds: number, out: Placement): Placement {
+    const k = this.skiers[i]!, tau = this.lap(i, seconds), seat = k.seat * SEAT;
+    out.pitch = 0; out.roll = 0;
+    if (tau < this.ride) {
+      const g = this.gripAt(tau * LIFT_SPEED, this.grip);
+      out.kind = POSE.sit; out.yaw = g.yaw;
+      out.x = g.x + Math.cos(g.yaw) * seat; out.z = g.z - Math.sin(g.yaw) * seat; out.y = g.y - HANGER;
+      return out;
+    }
+    const left = this.gripAt(this.line, this.grip);
+    const offX = left.x + Math.cos(left.yaw) * seat, offZ = left.z - Math.sin(left.yaw) * seat;
+    if (tau < this.ride + GLIDE) {
+      // Off the chair, glide away from the top station to the start of the piste.
+      const t = between(0, 1, (tau - this.ride) / GLIDE);
+      this.ground(out, POSE.stand, offX + (RUN[0]! - offX) * t, offZ + (RUN[1]! - offZ) * t, Math.atan2(RUN[0]! - offX, RUN[1]! - offZ));
+      return out;
+    }
+    const run = tau - this.ride - GLIDE;
+    if (run < k.skiing) return this.carve(k, runProgress(run * k.pace), out);
+    // Skate from the end of the piste into a place in the queue, then shuffle forward to board.
+    const remaining = this.period - tau, q = Math.min(QUEUE, remaining * this.queueSpeed);
+    const lx = BOTTOM.x + this.dz * GAUGE - this.dx * q + Math.cos(Math.atan2(this.dx, this.dz)) * seat;
+    const lz = BOTTOM.z - this.dx * GAUGE - this.dz * q - Math.sin(Math.atan2(this.dx, this.dz)) * seat;
+    const end = RUN.length - 2, t = between(0, 1, (run - k.skiing) / SKATE);
+    const x = RUN[end]! + (lx - RUN[end]!) * t, z = RUN[end + 1]! + (lz - RUN[end + 1]!) * t;
+    this.ground(out, POSE.stand, x, z, t < 1 ? Math.atan2(lx - RUN[end]!, lz - RUN[end + 1]!) * (1 - t) + Math.atan2(this.dx, this.dz) * t : Math.atan2(this.dx, this.dz));
+    return out;
+  }
+
+  /** The drawn terrain's height (the same triangles as the chunk meshes). */
+  groundAt(x: number, z: number): number { return ground(x, z, this.office); }
+
+  private ground(out: Placement, kind: PoseKind, x: number, z: number, yaw: number) {
+    out.kind = kind; out.x = x; out.z = z; out.yaw = yaw; out.y = ground(x, z, this.office);
+  }
+
+  /** Carving: S-turns across the centreline, leaning into each turn and pitched with the slope. */
+  private carve(k: Skier, u: number, out: Placement): Placement {
+    const c = this.c;
+    centre(u, c);
+    const nx = -c.tz, nz = c.tx, w = 2 * Math.PI / k.wave, arg = u * w + k.phase, env = envelope(u);
+    const off = k.amp * env * Math.sin(arg), slope = k.amp * env * w * Math.cos(arg);
+    const x = c.x + nx * off, z = c.z + nz * off;
+    let fx = c.tx + nx * slope, fz = c.tz + nz * slope;
+    const fl = Math.hypot(fx, fz); fx /= fl; fz /= fl;
+    this.ground(out, POSE.ski, x, z, Math.atan2(fx, fz));
+    // Lateral acceleration of the weave, (du/dt)^2 * w'', towards the skier's right is a lean right.
+    const speed = k.pace * profile(u), accel = -k.amp * env * w * w * Math.sin(arg) * speed * speed;
+    out.roll = Math.max(-0.85, Math.min(0.85, Math.atan2(accel * (nx * -fz + nz * fx), 9.81)));
+    const ahead = ground(x + fx, z + fz, this.office), behind = ground(x - fx, z - fz, this.office);
+    out.pitch = Math.atan2(behind - ahead, 2);
+    return out;
+  }
+}
