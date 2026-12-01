@@ -6,6 +6,8 @@ import type { Vec2 } from "./spatial.ts";
 import { usePace } from "./Pace.tsx";
 import { Bird } from "./Bird.tsx";
 import { advanceFlap, birdFraming, FLIGHT_HEIGHT, flightMotion, flightPose } from "./flight.ts";
+import { BOOST_OFF, boostFovKick, boostLevel, boostSpeed } from "./jetpack.ts";
+import { Jetpack } from "./jetpackMesh.tsx";
 
 const EYE = FLIGHT_HEIGHT + 0.55;
 const WALK = 4.2;
@@ -31,7 +33,7 @@ const pitchAt = (lift: number) => LEVEL_PITCH + lift * (OVERVIEW_PITCH - LEVEL_P
 
 /**
  * You are the bird, just ahead of the viewpoint: WASD/arrows fly, Q/E or left/right turn,
- * Shift flies faster. Dragging turns, and scrolling (or pinching, or + and -) zooms.
+ * Shift flies faster, and holding B outdoors straps on a jetpack and boosts. Dragging turns, and scrolling (or pinching, or + and -) zooms.
  * The bird follows the camera, including overview lifts and panel jumps; no separate walker.
  * Zooming out past the widest view lifts you
  * up and tilts the view down, for an overview of the building; zooming in
@@ -58,6 +60,8 @@ export function Player({ bounds, start, fly }: { bounds: { minX: number; maxX: n
   const bird = useRef<Group>(null);
   const beats = useRef({ phase: 0, motion: 0, time: 0 });
   const pose = useRef(flightPose(0, 0, 0));
+  /** The jetpack boost, 0 (away) to 1 (full); B only counts outdoors, so the office walks as before. */
+  const boost = useRef(0);
   const flight = useRef<{ from: { x: number; z: number; yaw: number; lift: number }; to: FlyTarget; t: number } | null>(null);
 
   useEffect(() => {
@@ -156,7 +160,10 @@ export function Player({ bounds, start, fly }: { bounds: { minX: number; maxX: n
     const forward = Number(k.has("KeyW") || k.has("ArrowUp")) - Number(k.has("KeyS") || k.has("ArrowDown"));
     const strafe = Number(k.has("KeyD")) - Number(k.has("KeyA"));
     const turn = Number(k.has("ArrowRight") || k.has("KeyE")) - Number(k.has("ArrowLeft") || k.has("KeyQ"));
-    if (forward || strafe || turn) flight.current = null;
+    const boosting = k.has("KeyB") && away(bounds, v.x, v.z) > 4;
+    boost.current = boostLevel(boost.current, boosting, step);
+    const thrust = boost.current > BOOST_OFF;
+    if (forward || strafe || turn || boosting) flight.current = null;
     const turnSpeed = k.has("ShiftLeft") || k.has("ShiftRight") ? 2.7 : 1.8;
     v.yaw += turn * turnSpeed * step;
 
@@ -174,18 +181,27 @@ export function Player({ bounds, start, fly }: { bounds: { minX: number; maxX: n
       v.lift = f.from.lift + (lift - f.from.lift) * e;
       v.pitch += (pitchAt(lift) - v.pitch) * Math.min(1, step * 4);
       if (f.t >= 1) flight.current = null;
-    } else if (forward || strafe) {
-      const speed = (k.has("ShiftLeft") || k.has("ShiftRight") ? RUN : WALK) * step;
-      const len = Math.hypot(forward, strafe);
+    } else if (forward || strafe || thrust) {
+      // Without direction keys the jetpack alone pushes forward, spooling up from a hover.
+      const steered = forward || strafe;
+      const ahead = steered ? forward : 1;
+      const base = !steered ? 0 : k.has("ShiftLeft") || k.has("ShiftRight") ? RUN : WALK;
+      const speed = (thrust ? boostSpeed(base, boost.current) : base) * step;
+      const len = Math.hypot(ahead, strafe);
       // Yaw 0 looks north (-z), the camera's default; forward is (sin, -cos), right is (cos, sin).
-      v.x += ((Math.sin(v.yaw) * forward + Math.cos(v.yaw) * strafe) / len) * speed;
-      v.z += ((-Math.cos(v.yaw) * forward + Math.sin(v.yaw) * strafe) / len) * speed;
+      v.x += ((Math.sin(v.yaw) * ahead + Math.cos(v.yaw) * strafe) / len) * speed;
+      v.z += ((-Math.cos(v.yaw) * ahead + Math.sin(v.yaw) * strafe) / len) * speed;
     }
     // No office-sized clamp: beyond the front door the same controls follow the land.
     // Lakes are traversable at water level in this first version (no underwater camera).
-    const ground = walkingHeight(v.x, v.z, bounds);
+    let ground = walkingHeight(v.x, v.z, bounds);
+    // Boosting, also read the ground ahead, so the owl climbs before a slope rather than into it.
+    if (thrust) ground = Math.max(ground, walkingHeight(v.x + Math.sin(v.yaw) * 8 * boost.current, v.z - Math.cos(v.yaw) * 8 * boost.current, bounds));
     const eye = ground + EYE + v.lift * (top - EYE);
     v.eye += (eye - v.eye) * Math.min(1, step * 8);
+    // Never trail far below: at boost speed a steep climb outruns the easing and would sink the view
+    // into the hillside. Walking and Shift lag this far only on the steepest rock, if at all.
+    v.eye = Math.max(v.eye, eye - 1);
     const fog = scene.fog as Fog | null;
     if (fog) {
       const reach = Math.max(...[bounds.minX, bounds.maxX].flatMap((x) => [bounds.minZ, bounds.maxZ].map((z) => Math.hypot(x, z)))) + 2;
@@ -196,15 +212,17 @@ export function Player({ bounds, start, fly }: { bounds: { minX: number; maxX: n
     camera.position.set(v.x, v.eye, v.z);
     camera.rotation.set(v.pitch, -v.yaw, 0, "YXZ");
     const lens = camera as PerspectiveCamera;
-    const settling = Math.abs(v.eye - eye) > 0.01 || Math.abs(lens.fov - v.fov) > 0.01;
+    // A slight widening while boosting, for speed; it eases with the boost itself.
+    const fov = v.fov + boostFovKick(boost.current);
+    const settling = Math.abs(v.eye - eye) > 0.01 || Math.abs(lens.fov - fov) > 0.01;
     const outside = away(bounds, v.x, v.z) > 4;
     pace?.outside(outside);
-    if (forward || strafe || turn || f || settling) {
+    if (forward || strafe || turn || f || settling || thrust) {
       if (outside) pace?.walkedOutside(performance.now());
       else pace?.moved(performance.now());
     }
-    if (Math.abs(lens.fov - v.fov) > 0.01) {
-      lens.fov += (v.fov - lens.fov) * Math.min(1, step * 12);
+    if (Math.abs(lens.fov - fov) > 0.01) {
+      lens.fov += (fov - lens.fov) * Math.min(1, step * 12);
       lens.updateProjectionMatrix();
     }
 
@@ -226,5 +244,5 @@ export function Player({ bounds, start, fly }: { bounds: { minX: number; maxX: n
     pace?.moved(performance.now());
   }, -1);
 
-  return <group ref={bird} name="founder-bird"><Bird pose={pose} bounds={bounds} /></group>;
+  return <group ref={bird} name="founder-bird"><Bird pose={pose} bounds={bounds} /><Jetpack pose={pose} level={boost} clock={beats} /></group>;
 }

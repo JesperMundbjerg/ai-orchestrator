@@ -1,6 +1,6 @@
 # Beyond the office
 
-Use **Front door ↗**, then W to walk out (Shift runs). Walk back through the door to return. The building's sliding door stays open. Building is the only office: there is no layout selector, saved layout choice or founder desk. Existing furniture, garden and agent routes are unchanged.
+Use **Front door ↗**, then W to walk out (Shift runs). Walk back through the door to return. Outdoors, hold **B** for the owl's jetpack (`jetpack.ts`, `jetpackMesh.tsx`): it eases up to 27 m/s, 3× Shift (B alone flies forward), widens the view a little, and folds the pack away on release; indoors B does nothing. The pack is built once and hidden when off, and boosting asks for the same 60 fps outdoor tier as walking. While boosting, the eye height also reads the ground 8 m ahead and never trails more than 1 m below its target, so steep climbs don't sink the view into the hillside. Measured headless (1440×1000, ANGLE Metal): a 19 s boost from the door to the summit crosses ~21 chunks; each new row is resident within 0.1 s (about 3 m of travel, versus 128 m of margin), and frame intervals stay at 18.5 / 26 ms median / max. The building's sliding door stays open. Building is the only office: there is no layout selector, saved layout choice or founder desk. Existing furniture, garden and agent routes are unchanged.
 
 ## Budgets
 
