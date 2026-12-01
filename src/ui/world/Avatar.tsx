@@ -6,6 +6,7 @@ import { HARNESS_INFO } from "../../shared/harnesses.ts";
 import { textTexture } from "./label.ts";
 import { LAMP } from "./status.ts";
 import { lookFor, type Look } from "./look.ts";
+import { BADGE, BEANIE, BAND, BROWS, CAP, DoubleSide, EARCUPS, EYE_GLINT, EYES, FACE_DARK, FOREARM, FRAMES, GLASSES, GLINTS, HAIR, HAND, HEAD, HEADBAND, JACKET_FRONT, LIPS, MOUTH, NECK, paint, PELVIS, PELVIS_DEPTH, SHIN, SHOE, SHORTS_LEG, SKIRT, SKIRT_DEPTH, SLEEVE, THIGH, TORSO, TORSO_DEPTH, UPPER_ARM } from "./avatarParts.ts";
 import type { Spot, Vec2 } from "./spatial.ts";
 import type { Craft } from "./crafts.ts";
 import { craftPose, HandTool } from "./Crafts.tsx";
@@ -480,59 +481,51 @@ export function Body({ look, legs, knees, ankles, elbows, held = null, arms, car
   /** What they work with at their craft, in the right hand. */
   tool?: ReactNode;
 }) {
-  const skin = <meshStandardMaterial color={look.skin} roughness={0.7} />;
-  const shirt = <meshStandardMaterial color={look.shirt} roughness={0.8} />;
-  const pants = <meshStandardMaterial color={look.pants} roughness={0.85} />;
+  // Shared materials, one per colour: a crowd in the same palette draws with the same few. Only the
+  // big parts cast shadows (as many as before), so the shadow pass costs no more than it did.
+  const skin = paint(look.skin, 0.65);
+  const shirt = paint(look.shirt, 0.8);
+  const coat = look.top === "jacket" ? paint(look.jacket, 0.75) : shirt;
+  const sleeve = look.top === "tee" ? skin : coat;
+  const pants = paint(look.pants, 0.85);
+  // Under a skirt or shorts, bare legs.
+  const thigh = look.bottoms === "trousers" ? pants : skin;
+  const shin = look.bottoms === "trousers" ? pants : skin;
+  const shoes = paint(look.shoes, 0.55);
   return (
     <group>
       {([-1, 1] as const).map((side, i) => (
-        <group key={side} ref={(g) => void (legs.current[i] = g)} position={[side * 0.1, 0.86, 0]}>
-          {/* The thigh, then the shin and foot from the knee: one straight leg until a knee bends. */}
-          <mesh position={[0, -0.215, 0]} castShadow>
-            <capsuleGeometry args={[0.085, 0.25, 4, 12]} />
-            {pants}
-          </mesh>
+        <group key={side} ref={(g) => void (legs.current[i] = g)} position={[side * 0.1, HIP, 0]}>
+          {/* The thigh, then the shin and shoe from the knee: rounded about the knee, so it stays closed when it bends. */}
+          <mesh geometry={THIGH} material={thigh} castShadow />
+          {look.bottoms === "shorts" ? <mesh geometry={SHORTS_LEG} material={paint(look.pants, 0.85, DoubleSide)} /> : null}
           <group ref={(g) => void (knees && (knees.current[i] = g))} position={[0, -0.43, 0]}>
-            <mesh position={[0, -0.18, 0]} castShadow>
-              <capsuleGeometry args={[0.085, 0.19, 4, 12]} />
-              {pants}
-            </mesh>
+            <mesh geometry={SHIN} material={shin} castShadow />
             <group ref={(g) => void (ankles && (ankles.current[i] = g))} position={[0, -0.36, 0]}>
-              <mesh position={[0, -0.03, 0.05]} castShadow>
-                <boxGeometry args={[0.15, 0.08, 0.28]} />
-                <meshStandardMaterial color={look.shoes} roughness={0.6} />
-              </mesh>
+              <mesh geometry={SHOE} material={shoes} castShadow />
             </group>
           </group>
         </group>
       ))}
+      {look.bottoms === "skirt" ? (
+        <mesh geometry={SKIRT} material={paint(look.pants, 0.85, DoubleSide)} scale={[1, 1, SKIRT_DEPTH]} castShadow />
+      ) : (
+        <mesh geometry={PELVIS} material={pants} scale={[1, 1, PELVIS_DEPTH]} />
+      )}
       <group ref={upper} position={[0, HIP, 0]}>
         <group position={[0, -HIP, 0]}>
-          <mesh position={[0, 1.16, 0]} scale={[look.build, 1, 0.72]} castShadow>
-            <capsuleGeometry args={[0.2, 0.34, 6, 16]} />
-            {shirt}
-          </mesh>
+          <mesh geometry={TORSO} material={coat} scale={[look.build, 1, TORSO_DEPTH]} castShadow />
+          {look.top === "jacket" ? <mesh geometry={JACKET_FRONT} material={shirt} scale={[look.build, 1, TORSO_DEPTH]} /> : null}
           {/* A small badge in the agent's accent colour. */}
-          <mesh position={[0.1 * look.build, 1.3, 0.15]}>
-            <circleGeometry args={[0.035, 16]} />
-            <meshStandardMaterial color={look.accent} emissive={look.accent} emissiveIntensity={0.25} />
-          </mesh>
+          <mesh geometry={BADGE} material={paint(look.accent, 0.6, 0, 0.25)} position={[0.1 * look.build, 1.3, 0.142]} />
           {([-1, 1] as const).map((side, i) => (
             <group key={side} ref={(g) => void (arms.current[i] = g)} position={[side * 0.27 * look.build, 1.42, 0]}>
               {/* The upper arm, then the forearm and hand from the elbow. */}
-              <mesh position={[0, -0.135, 0]} castShadow>
-                <capsuleGeometry args={[0.058, 0.155, 4, 10]} />
-                {shirt}
-              </mesh>
+              <mesh geometry={UPPER_ARM} material={sleeve} castShadow />
+              {look.top === "tee" ? <mesh geometry={SLEEVE} material={shirt} /> : null}
               <group ref={(g) => void (elbows && (elbows.current[i] = g))} position={[0, -0.27, 0]}>
-                <mesh position={[0, -0.135, 0]} castShadow>
-                  <capsuleGeometry args={[0.058, 0.155, 4, 10]} />
-                  {shirt}
-                </mesh>
-                <mesh name="hand" position={[0, -0.27, 0]}>
-                  <sphereGeometry args={[0.066, 12, 10]} />
-                  {skin}
-                </mesh>
+                <mesh geometry={FOREARM} material={sleeve} castShadow />
+                <mesh name="hand" geometry={HAND} material={skin} position={[0, -0.27, 0]} />
                 {side === 1 ? held : null}
               </group>
               {side === 1 && folder ? (
@@ -560,26 +553,14 @@ export function Body({ look, legs, knees, ankles, elbows, held = null, arms, car
               {side === 1 && !folder && !card ? tool : null}
             </group>
           ))}
-          <mesh position={[0, 1.55, 0]}>
-            <cylinderGeometry args={[0.06, 0.07, 0.1, 12]} />
-            {skin}
-          </mesh>
+          <mesh geometry={NECK} material={skin} position={[0, 1.55, 0]} />
           <group ref={head} position={[0, 1.73, 0]}>
-            <mesh castShadow>
-              <sphereGeometry args={[0.165, 24, 20]} />
-              {skin}
-            </mesh>
-            {([-1, 1] as const).map((side) => (
-              <mesh key={side} position={[side * 0.058, 0.02, 0.152]}>
-                <sphereGeometry args={[0.02, 10, 8]} />
-                <meshStandardMaterial color="#15171b" roughness={0.3} />
-              </mesh>
-            ))}
-            <mesh position={[0, -0.06, 0.155]} rotation={[0, 0, Math.PI]}>
-              <torusGeometry args={[0.035, 0.008, 6, 12, Math.PI]} />
-              <meshStandardMaterial color="#6d3b33" />
-            </mesh>
-            <Hair look={look} />
+            <mesh geometry={HEAD} material={skin} castShadow />
+            <mesh geometry={EYES} material={paint(FACE_DARK, 0.3)} />
+            <mesh geometry={GLINTS} material={paint(EYE_GLINT, 0.2, 0, 0.6)} />
+            <mesh geometry={BROWS} material={paint(look.hair, 0.9)} />
+            <mesh geometry={MOUTH} material={paint(LIPS, 0.6)} />
+            {HAIR[look.hairStyle] ? <mesh geometry={HAIR[look.hairStyle]!} material={paint(look.hair, 0.9, DoubleSide)} /> : null}
             <Accessory look={look} />
           </group>
         </group>
@@ -588,143 +569,22 @@ export function Body({ look, legs, knees, ankles, elbows, held = null, arms, car
   );
 }
 
-function Hair({ look }: { look: Look }) {
-  const mat = <meshStandardMaterial color={look.hair} roughness={0.9} />;
-  const cap = (
-    <mesh position={[0, 0.03, -0.01]} rotation-x={-0.45} scale={[1.06, 1, 1.08]}>
-      <sphereGeometry args={[0.17, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.5]} />
-      {mat}
-    </mesh>
-  );
-  switch (look.hairStyle) {
-    case "bald":
-      return null;
-    case "short":
-      return cap;
-    case "long":
-      return (
-        <group>
-          {cap}
-          <mesh position={[0, -0.1, -0.08]}>
-            <boxGeometry args={[0.34, 0.34, 0.16]} />
-            {mat}
-          </mesh>
-        </group>
-      );
-    case "bob":
-      return (
-        <group>
-          {cap}
-          <mesh position={[0, -0.03, -0.02]} scale={[1.12, 0.8, 1.1]}>
-            <sphereGeometry args={[0.17, 20, 14, 0, Math.PI * 2, Math.PI * 0.35, Math.PI * 0.35]} />
-            <meshStandardMaterial color={look.hair} roughness={0.9} side={2} />
-          </mesh>
-        </group>
-      );
-    case "bun":
-      return (
-        <group>
-          {cap}
-          <mesh position={[0, 0.17, -0.1]}>
-            <sphereGeometry args={[0.075, 16, 12]} />
-            {mat}
-          </mesh>
-        </group>
-      );
-    case "spiky":
-      return (
-        <group>
-          {cap}
-          {[-0.08, 0, 0.08].flatMap((x) => [-0.05, 0.05].map((z) => (
-            <mesh key={`${x}${z}`} position={[x, 0.18, z]} rotation={[z * 3, 0, -x * 3]}>
-              <coneGeometry args={[0.04, 0.12, 6]} />
-              {mat}
-            </mesh>
-          )))}
-        </group>
-      );
-    case "curly":
-      return (
-        <group>
-          {Array.from({ length: 11 }, (_, i) => {
-            const a = (i / 11) * Math.PI * 2;
-            return (
-              <mesh key={i} position={[Math.sin(a) * 0.12, 0.1 + (i % 2) * 0.04, Math.cos(a) * 0.12 - 0.02]}>
-                <sphereGeometry args={[0.065, 10, 8]} />
-                {mat}
-              </mesh>
-            );
-          })}
-          <mesh position={[0, 0.15, -0.01]}>
-            <sphereGeometry args={[0.09, 12, 10]} />
-            {mat}
-          </mesh>
-        </group>
-      );
-    case "mohawk":
-      return (
-        <mesh position={[0, 0.17, -0.01]}>
-          <boxGeometry args={[0.05, 0.1, 0.3]} />
-          {mat}
-        </mesh>
-      );
-  }
-}
-
 function Accessory({ look }: { look: Look }) {
   switch (look.accessory) {
     case "glasses":
-      return (
-        <group position={[0, 0.02, 0.16]}>
-          {([-1, 1] as const).map((side) => (
-            <mesh key={side} position={[side * 0.058, 0, 0]}>
-              <torusGeometry args={[0.035, 0.007, 6, 16]} />
-              <meshStandardMaterial color="#1c1c1c" />
-            </mesh>
-          ))}
-          <mesh>
-            <boxGeometry args={[0.05, 0.008, 0.008]} />
-            <meshStandardMaterial color="#1c1c1c" />
-          </mesh>
-        </group>
-      );
+      return <mesh geometry={GLASSES} material={paint(FRAMES, 0.4)} />;
     case "headphones":
       return (
         <group>
-          <mesh rotation={[0, Math.PI / 2, 0]} position={[0, 0.02, 0]}>
-            <torusGeometry args={[0.18, 0.018, 8, 24, Math.PI]} />
-            <meshStandardMaterial color="#22252b" />
-          </mesh>
-          {([-1, 1] as const).map((side) => (
-            <mesh key={side} position={[side * 0.17, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
-              <cylinderGeometry args={[0.06, 0.06, 0.05, 16]} />
-              <meshStandardMaterial color={look.accent} />
-            </mesh>
-          ))}
+          <mesh geometry={HEADBAND} material={paint(BAND, 0.5)} />
+          <mesh geometry={EARCUPS} material={paint(look.accent, 0.6)} />
         </group>
       );
     case "cap":
-      return (
-        <group position={[0, 0.07, 0]}>
-          <mesh>
-            <sphereGeometry args={[0.178, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.5]} />
-            <meshStandardMaterial color={look.accent} roughness={0.8} />
-          </mesh>
-          <mesh position={[0, 0, 0.16]} rotation={[-0.15, 0, 0]}>
-            <cylinderGeometry args={[0.1, 0.1, 0.015, 20, 1, false, -Math.PI / 2, Math.PI]} />
-            <meshStandardMaterial color={look.accent} roughness={0.8} />
-          </mesh>
-        </group>
-      );
+      return <mesh geometry={CAP} material={paint(look.accent, 0.8, DoubleSide)} />;
     case "beanie":
-      return (
-        <mesh position={[0, 0.06, 0]} rotation-x={-0.3} scale={[1.1, 1.05, 1.1]}>
-          <sphereGeometry args={[0.17, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.55]} />
-          <meshStandardMaterial color={look.accent} roughness={0.95} />
-        </mesh>
-      );
+      return <mesh geometry={BEANIE} material={paint(look.accent, 0.95)} />;
     case "none":
       return null;
   }
 }
-
