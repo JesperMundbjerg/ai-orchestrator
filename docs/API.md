@@ -67,7 +67,7 @@ Every row is checked by `test/api-reference.test.ts` against `agentOperations`. 
 | `acknowledge` | `POST` | `/api/agent/ack` | `session`, `deliveryId`, `error?` | `Reply` |
 | `messages` | `POST` | `/api/agent/messages` | `session`, `mode?: live \| boundary \| pull` (`inbox messages`) | `PendingMessage[]`: `{deliveryId, messageId, kind, fromAgentId, fromName, teamId, text, images, createdAt, prompt}` |
 | `acknowledgeMessage` | `POST` | `/api/agent/messages/ack` | `session`, `deliveryId` (or the message id), `error?` | `{deliveryId, messageId, state, error}` |
-| `team` | `POST` | `/api/agent/team` | `session` | `{agentId, text}` (team brief) |
+| `team` | `POST` | `/api/agent/team` | `session` | `{agentId, text, state?, brief?}`: `text` is the whole team brief in reading order; `state` is what `inbox team` prints (you, your team, members and status, what waits for you, the pipeline line, other teams, and a last line naming `inbox team --brief` and `inbox crew`); `brief` is the rest, printed by `inbox team --brief` (role, merge instruction, crew guide, how to reach people) |
 | `pane` | `POST` | `/api/agent/pane` | `session`, `paneId` (new pane) | `{recorded}` |
 | `worktree` | `POST` | `/api/agent/worktree` | `session`, `slug` (`inbox pane --worktree SLUG`) | `{paneId, path, branch, base}` |
 | `hello` | `POST` | `/api/agent/hello` | `session` (`harness`, `sessionId`, absolute `cwd`; `inbox hello`) | `{agentId, name, team: {id, name, path, branch} \| null}` |

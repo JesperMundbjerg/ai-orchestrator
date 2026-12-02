@@ -1,0 +1,199 @@
+// `inbox help COMMAND` and `inbox COMMAND --help`: the detail behind the short command list in `inbox --help`.
+
+import { LEASE_HELP } from "./lease.ts";
+import { SOFT_CAPS } from "../shared/decision.ts";
+
+export const DETAIL: Record<string, string> = {
+  "decide": `  inbox decide  "The question?" --request "…" --option "Label: consequence" --option "…" --recommend "…"
+  inbox decide  "The open question?" --request "…"        (no options: the founder answers in words)
+      common: --request "what you need"  --context "…"  --screenshot FILE (repeat)  --video FILE (repeat)  --url URL (repeat)
+              --key KEY (resubmitting a key revises that item)  --task "task name"  --nonblocking | --blocking
+              --json FILE|-   (a full SubmitInput item; flags override)
+
+  Write a decision the way an engineer asks a colleague, and state four things so the founder can judge
+  whether it is worth it: what the change is, why, the gain (measured where you can: the baseline and how
+  much it saves) and the architecture (does it simplify or complicate the code, and what new risks).
+  The title is the question; --context carries those four, short and labelled (What / Why / Gain / Architecture);
+  --request says what you need and what happens if nobody answers; the recommendation is your pick and why. For example:
+
+    inbox decide "Should the tutor cover the slider or push it aside?" \\
+      --request "I need this to finish the isotope step. Until you answer I'll keep it docked." \\
+      --context "What: tutor overlays the stage or the stage narrows. Why: on a laptop the overlay hides the slider students must drag. Gain: slider visible at 1280px, hidden today (3 of 5 test students missed it). Architecture: docked drops the overlay positioning code (-40 lines); overlay keeps it and adds a z-index risk." \\
+      --option "Overlay: tutor covers the right third; slider hidden while it talks" \\
+      --option "Docked: the stage narrows; everything stays visible" \\
+      --recommend "Docked, because the lesson depends on the slider staying in view"
+
+  Options are optional. Give two or more when the choice is between things you can name; give none
+  for an open question that needs words, such as a held question with no fixed answers. The founder
+  then answers in a text box and you get "Answer: <their text>". One option is refused (that is not a
+  choice), and --recommend needs options, since it picks one. Resubmit with the same --key to revise either kind.
+
+    inbox decide "Which lesson should the demo open on?" --request "I need it to finish the landing page; until you answer I'll use the pendulum." --key comment:42
+
+  The founder may take minutes or hours to answer, so after submitting keep working on whatever does not depend on it, and for a decide with a recommendation prepare that path but do nothing irreversible until they answer: the answer is the approval, never your recommendation. Check \`inbox replies\` when you next stop.
+
+  A try answers as "Approved" (done, maybe with a note) or "Needs changes" (the note says what); a milestone as accepted or changes requested.
+
+  --video copies MP4, WebM or MOV files up to 200 MB each; playback depends on browser codec support.
+  --screenshot copies images, PDFs, Markdown or text up to 20 MB (and also accepts videos).
+  Only explicitly attached regular files are copied; never dotfiles.
+
+  Keep the title near ${SOFT_CAPS.title} characters and the request near ${SOFT_CAPS.request}; longer is accepted with a hint.`,
+  "try": `  inbox try     "Title" --preview URL [--check "what to do and expect"] [--viewport phone] [--setup "…"]
+  inbox try     "Title" --page "Label=URL" [--look "what to look at"] --page … [--check "…"]
+      common: --request "what you need"  --context "…"  --screenshot FILE (repeat)  --video FILE (repeat)  --url URL (repeat)
+              --key KEY (resubmitting a key revises that item)  --task "task name"  --nonblocking | --blocking
+              --json FILE|-   (a full SubmitInput item; flags override)
+
+  To show what you did in the app itself, line up the pages to go through in order: the founder
+  sees each one live in a frame and presses Next. --page works on decide and milestone too.
+  Use http://localhost:…: dev servers such as Next only answer on localhost, not 127.0.0.1.
+
+    inbox try "Isotope simulation: new drag hint" \\
+      --page "Step 1=http://localhost:3000/sim/isotopes?step=1" --look "The hint pulses under the slider" \\
+      --page "Step 2=http://localhost:3000/sim/isotopes?step=2" --look "It is gone once you have dragged"
+
+  The founder may take minutes or hours to answer, so after submitting keep working on whatever does not depend on it, and for a decide with a recommendation prepare that path but do nothing irreversible until they answer: the answer is the approval, never your recommendation. Check \`inbox replies\` when you next stop.
+
+  A try answers as "Approved" (done, maybe with a note) or "Needs changes" (the note says what); a milestone as accepted or changes requested.
+
+  --video copies MP4, WebM or MOV files up to 200 MB each; playback depends on browser codec support.
+  --screenshot copies images, PDFs, Markdown or text up to 20 MB (and also accepts videos).
+  Only explicitly attached regular files are copied; never dotfiles.
+
+  Keep the title near ${SOFT_CAPS.title} characters and the request near ${SOFT_CAPS.request}; longer is accepted with a hint.`,
+  "milestone": `  inbox milestone "Title" --context "why, in a sentence or two" --fixed "what changed, in a sentence or two" --screenshot FILE
+      common: --request "what you need"  --context "…"  --screenshot FILE (repeat)  --video FILE (repeat)  --url URL (repeat)
+              --key KEY (resubmitting a key revises that item)  --task "task name"  --nonblocking | --blocking
+              --json FILE|-   (a full SubmitInput item; flags override)
+
+  A milestone is read in seconds, so keep it short: the context says why (one or two sentences), --fixed says
+  what was fixed or changed (one or two plain sentences), and the screenshots, pages or video carry everything else.
+  Each is at most 280 characters, --fixed is required, and a longer one is refused: move detail into the
+  screenshots or pages, or leave it out. For example:
+
+    inbox milestone "Camera stations share one framing" \\
+      --context "Stations framed the room differently, so the camera jumped between them." \\
+      --fixed "Every station now moves the camera through the same framing function." \\
+      --screenshot out/stations.png --page "Office=http://localhost:5173/world"
+
+  The founder may take minutes or hours to answer, so after submitting keep working on whatever does not depend on it, and for a decide with a recommendation prepare that path but do nothing irreversible until they answer: the answer is the approval, never your recommendation. Check \`inbox replies\` when you next stop.
+
+  A try answers as "Approved" (done, maybe with a note) or "Needs changes" (the note says what); a milestone as accepted or changes requested.
+
+  --video copies MP4, WebM or MOV files up to 200 MB each; playback depends on browser codec support.
+  --screenshot copies images, PDFs, Markdown or text up to 20 MB (and also accepts videos).
+  Only explicitly attached regular files are copied; never dotfiles.
+
+  Keep the title near ${SOFT_CAPS.title} characters and the request near ${SOFT_CAPS.request}; longer is accepted with a hint.`,
+  "replies": `  inbox activity "what you are doing now" [--next "next milestone"]
+  inbox replies [--ack]          print answers waiting for this session
+  inbox ack DELIVERY_ID           confirm you have received an answer (or an office message, by its delivery or message id)
+  inbox messages [--ack]          outside herdr: print office messages waiting for this session (a herdr pane has them typed in)
+  inbox withdraw KEY | inbox resolve KEY`,
+  "hook": `  inbox hook claude               Claude Code hook (Stop / UserPromptSubmit / SessionStart): answers, and outside herdr office messages
+  inbox statusline                Claude Code statusline: tells the office the plan's 5-hour and weekly use, prints them`,
+  "team": `  inbox team                      who you are, your project, your part in it, what waits for you
+  inbox hello                     outside herdr (a Claude Code desktop session): make this session known to the office, no task needed
+  inbox team create NAME [--purpose "…"]
+                                  outside herdr: a new project you lead yourself, in a worktree beside the main checkout of this
+                                  repository on a new branch from its branch; no lead is started for it. Prints the worktree's path
+  inbox team role TEAM [--role "text"] [--role-file PATH]
+                                  a team's lead role: shown, or set (an empty value clears it). The office gives it, with the rule that
+                                  a lead only delegates, to its lead on every start; the file (in the team's repository) is read afresh each time
+  inbox team merge TEAM [--merge "text"] [--merge-file PATH]
+                                  how a team lands work, e.g. "land <checkout> <sha>" or .claude/commands/worktree-sync.md: shown, or set (an empty value
+                                  clears it). Given to every lead and crew brief and to an agent that goes idle with work that never landed`,
+  "unlanded": `  inbox unlanded                  the unlanded work the office watches or holds for your team: where, how much, how far it has told
+  inbox unlanded hold "why" [--path DIR]
+                                  for work that must not land yet (a snapshot that lands from elsewhere, say): hold the reminders for
+                                  the worktree's state as it is now (default: your own worktree). The founder is told the reason once as
+                                  one notice line; nobody is told more about it until a commit or an edit changes the state
+  inbox unlanded release [--path DIR]
+                                  end the hold: the reminders go on, their clocks starting again now
+                                  (your own worktree, or any worktree of the team you lead)`,
+  "crew": `  inbox crew                      the active crew preset and guide: which harness and model to start, under the founder's switch`,
+  "say": `  inbox say NAME "text"           message an agent, project, team or a project's lane by name; it arrives when they are free
+  inbox say founder "text"        answer the founder in a sentence or two; shown beside you in the office`,
+  "handoff": `  inbox handoff "Title" --summary "what was done, where, how to check it" [--to TEAM]
+  inbox handoff --work ID --summary "what changed"      hand it over again after changes
+  inbox review ID accept|changes --notes "…"            your team's verdict on work handed to it
+      protected handoff/review: --run RUN [--round N --candidate SHA --node INTERNAL_REVIEW]
+      milestone/try --run RUN binds the exact run candidate, not the lead's checkout`,
+  "pipeline": `  inbox pipeline start [--base BASE --candidate SHA --checkout DIR --work ID --work-round N]
+  inbox pipeline branch RUN [--select field=value (repeat)] --notes "why" [--candidate SHA]
+  inbox pipeline branch RUN --base SHA [--candidate SHA] --notes "why" [--client-id ID]
+  inbox pipeline abandon RUN --notes "why" [--client-id ID]
+  inbox pipeline assign RUN NODE AGENT
+  inbox pipeline report RUN NODE --report FILE --notes "result"
+  inbox pipeline done RUN NODE [--report FILE --check "command" --exit-code 0] --notes "disposition"
+  inbox pipeline check RUN NODE [--complete] [--notes "result"]
+      for a step that names its required command(s): runs each in the run's candidate checkout (this process, never the office),
+      records command, exit code, duration, the output's end and the candidate SHA, and submits it as a report (--complete: as
+      the first mate's done, only if every command exits 0). Free-form --check evidence is refused for such a step.
+      a failing check counts only as "fails as on base": first record the same command on the run's base
+      with report|done ... --check "command" --exit-code N --on-base, then the candidate's run with the same N
+  inbox pipeline status [RUN]
+  inbox pipeline gate --operation push|pr|merge|land|publish --repo PATH --ref REF --candidate SHA --run RUN [--round N]
+  inbox pipeline telemetry [RUN] [--team TEAM --kind gate|integration|publication|lease|attempt --since ISO --limit N]
+      read-only JSON: gate results (refusals too), re-base/re-pin/re-branch, publication pending/resolved, capture leases/attempts,
+      founder decision waits, and coverageStartedAt (logged kinds before it are not measured)
+  inbox pipeline telemetry log --kind lease --action grant|release|expire --lease ID --holder NAME [--run RUN --resource TEXT --at ISO]
+  inbox pipeline telemetry log --kind attempt --attempt ID --outcome started|succeeded|failed|abandoned [--lease ID --run RUN --reason CODE --at ISO]
+      report a capture lease or attempt; fire-and-forget: always exits 0 (warns on stderr), gives up after 2 s
+  inbox pipeline waiver --repo PATH --ref dev --candidate SHA --reason "why"   ask the founder to allow exactly this commit to that branch once, without a run
+      --json FILE supplies an operation payload (including structured evidence); --revision N is an optimistic lock
+      --client-id ID makes a lost-response retry replay-safe. Gate is preflight, not a publication receipt.`,
+  "switch": `  inbox switch NAME [--to claude|pi] [--model M] [--effort E]
+                                  move an agent to the other harness: it writes a handoff, a new session takes over its
+                                  name, team, role and messages, and its old pane closes; the model follows the crew guide
+  inbox switch --all-from pi      the same for every running agent on that harness, one by one
+  inbox switch NAME --no-handoff  the same, for an agent that cannot answer (its model is unavailable): the old session is not
+                                  asked; the office writes a factual handoff (checkout, git state, old transcript, open items,
+                                  waiting messages) itself. Works with --all-from too`,
+  "lane": `  inbox lane [PROJECT LANE]       a project's standing lanes with an attach command: connected, disconnected, busy or unknown, and who holds them
+  inbox lane recover PROJECT LANE --to NAME
+                                  attach the lane to NAME's running session through the project's own attach command; it never
+                                  renames anyone or changes a lead, and says exactly what a fresh check confirmed or why it was refused`,
+  "surface-check": `  inbox surface-check --writes "GLOB,GLOB" --base SHA [--commit SHA]
+                                  in the repository: the files changed from base to commit (default HEAD) outside a crew
+                                  member's write surface; exits 1 when there are any. ** spans folders, * stays in one`,
+  "pane": `  inbox pane [--cwd DIR]          open a pane in your herdr tab (a grid: 2x2 first, then it grows) and print its id: P=$(inbox pane)
+  inbox pane --worktree SLUG      make a new worktree for a crew member through herdr (folder <repository>-SLUG beside the main
+                                  checkout, branch worktree-SLUG from your checkout's branch), add it to your team, and print
+                                  the id of its pane: P=$(inbox pane --worktree cosmo-intro)`,
+  "session": `The session comes from CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID or HERDR_PANE_ID, or --harness/--session.
+  --session must be the id the harness registered its session under, or the reply goes to a session nobody listens to:
+    claude   the value of CLAUDE_CODE_SESSION_ID
+    codex    the value of CODEX_THREAD_ID
+    pi       the absolute path of the live session's .jsonl file, as herdr reports it; never the id in the file's header
+  A daemon submitting for a Pi agent:  inbox --harness pi --session /Users/me/.pi/agent/sessions/--repo--/2026-09-30T10-00-00_ab12.jsonl decide "Title" --option "A" --option "B"
+The service is INBOX_URL (default http://127.0.0.1:4870).`,
+  lease: LEASE_HELP.trim(),
+};
+
+/** The commands that share another command's detail. */
+const ALIASES: Record<string, string> = {
+  activity: "replies", ack: "replies", messages: "replies", withdraw: "replies", resolve: "replies",
+  statusline: "hook", hello: "team", review: "handoff",
+};
+
+/** What `inbox --help` prints: one line per kind of command, about 800 characters; the detail is one command away. */
+export const HELP = `inbox — review items and the office, from any shell. Detail: inbox help COMMAND (or inbox COMMAND --help)
+
+  ask the founder  decide "Q?" --request … --option …   try "Title" --preview URL   milestone "Title" --context … --fixed … --screenshot FILE
+  answers          replies [--ack]  ack ID  messages  withdraw KEY  resolve KEY  activity "doing now"
+  the office       team [--brief]  crew  hello  say NAME|founder "text"  handoff  review  unlanded  switch  lane  comment  pane
+  pipeline         pipeline start|branch|abandon|assign|report|done|check|status|gate|telemetry|waiver  lease  surface-check
+  hooks            hook claude  statusline
+
+Session: CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID or HERDR_PANE_ID, or --harness H --session ID (inbox help session). Service: INBOX_URL.`;
+
+/** The detail for one command (its name, or a command that shares its topic), or null when there is none. */
+export function detailFor(command: string): string | null {
+  const topic = ALIASES[command] ?? command;
+  const text = DETAIL[topic];
+  return text ? text.replace(/^\n+/, "") : null;
+}
+
+export const topicNames = (): string[] => [...new Set([...Object.keys(DETAIL), ...Object.keys(ALIASES), "comment"])].sort();

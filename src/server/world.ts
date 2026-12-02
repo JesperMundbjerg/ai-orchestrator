@@ -35,7 +35,7 @@ import type { EffortReport } from "../shared/types.ts";
 import { whyStuck } from "../shared/stuck.ts";
 import { Unpresented } from "./unpresented.ts";
 import { LEAD_WATCH_SESSION, LeadWatch } from "./leadwatch.ts";
-import { INBOX_BIN } from "../shared/pipeline-cli.ts";
+import { INBOX_BIN, inboxCommand } from "../shared/pipeline-cli.ts";
 import { withInboxPath } from "./inboxtext.ts";
 import { LeadRoles, ROLE_PATH_MAX_CHARS, ROLE_TEXT_MAX_CHARS, effectiveRole, leadBrief, roleFileProblem } from "./leadrole.ts";
 import { projectSlug } from "../shared/slug.ts";
@@ -906,7 +906,11 @@ export class World {
     return this.crew;
   }
 
-  /** What `inbox team` prints: who the agent is, its project and part in it, and what waits for it. */
+  /**
+   * What `inbox team` prints. `text` is everything, in reading order. `state` is what `inbox team` prints by default
+   * (who the agent is, its team, its members, what waits for it, the pipeline line, the other teams, and where the rest
+   * is); `brief` is the rest, which `inbox team --brief` prints: the role, merge instruction, crew guide and how to reach people.
+   */
   brief(session: SessionInput): TeamBrief {
     const me = this.resolve(session);
     const state = this.state();
@@ -923,48 +927,58 @@ export class World {
       const known = herdr && herdr.toLowerCase() !== a.name.toLowerCase() ? ` (herdr ${herdr})` : "";
       return `${a.name}${known}${a.role === "lead" ? " (lead)" : ""}: ${a.status}${a.doing ? `, ${a.doing}` : ""}${standing}`;
     };
-    const lines = [`You are ${me.name} (${me.harness}${me.cwd ? `, ${me.cwd}` : ""}).`];
+    const lines: string[] = [];
+    const current: string[] = [];
+    const rest: string[] = [];
+    const put = (into: string[], line: string) => { lines.push(line); into.push(line); };
+    put(current, `You are ${me.name} (${me.harness}${me.cwd ? `, ${me.cwd}` : ""}).`);
     for (const stall of this.leadWatch.all().filter((st) => st.blockingAgentIds.includes(me.id))) {
       const minutes = (iso: string) => Math.floor((this.now().getTime() - Date.parse(iso)) / 60_000);
       if (stall.leadLastSpokeAt) {
-        lines.push(`${stall.teamName}'s lead ${stall.leadName ?? ""} works outside herdr (a desktop session) and last spoke to the office ${minutes(stall.leadLastSpokeAt)} min ago: what you are waiting on from it has waited ${minutes(stall.since)} min. It is not replaced; it answers when it next takes a turn.`);
+        put(current, `${stall.teamName}'s lead ${stall.leadName ?? ""} works outside herdr (a desktop session) and last spoke to the office ${minutes(stall.leadLastSpokeAt)} min ago: what you are waiting on from it has waited ${minutes(stall.since)} min. It is not replaced; it answers when it next takes a turn.`);
         continue;
       }
-      lines.push(`${stall.teamName} has no lead online${stall.leadName ? ` (${stall.leadName} is offline)` : ""}: what you are waiting on from it has waited ${Math.floor((this.now().getTime() - Date.parse(stall.since)) / 60_000)} min. The founder has been asked to make someone there lead.`);
+      put(current, `${stall.teamName} has no lead online${stall.leadName ? ` (${stall.leadName} is offline)` : ""}: what you are waiting on from it has waited ${Math.floor((this.now().getTime() - Date.parse(stall.since)) / 60_000)} min. The founder has been asked to make someone there lead.`);
     }
     if (!team) {
-      lines.push("You are not on a project: you work straight for the founder.");
+      put(current, "You are not on a project: you work straight for the founder.");
     } else {
       const lead = state.agents.find((a) => a.teamId === team.id && a.role === "lead");
-      lines.push(team.standing ? `Team: ${team.name}, a standing team.` : `Project: ${team.name}, in the worktree ${team.path} (branch ${team.branch ?? "unknown"}).`);
+      put(current, team.standing ? `Team: ${team.name}, a standing team.` : `Project: ${team.name}, in the worktree ${team.path} (branch ${team.branch ?? "unknown"}).`);
       const part = team.standing
         ? me.role === "lead" ? `${this.leadStart(team, state.agents.filter((a) => a.teamId === team.id))}\n${STANDING_CREW_START} Choose each member's harness and model by the founder's crew guide: \`inbox crew\`.\nDivide the work among your crew and keep them moving, and while the founder has not answered, continue with what does not depend on it and only prepare a recommendation, since only their answer is approval.` : `${lead ? lead.name : "Its lead"} leads it and divides the work; take yours from them.`
         : me.role === "lead" ? `Your office name is ${me.name}. ${firstMate(this.leadStart(team, state.agents.filter((a) => a.teamId === team.id)))}` : `${lead ? lead.name : "Its first mate"} is its first mate: take your work from them and report back with \`inbox say ${lead?.name ?? "NAME"} "…"\`, not to the founder.`;
-      lines.push(withInboxPath(part));
-      lines.push(this.pipelines.brief(team.id, me.id));
+      put(rest, withInboxPath(part));
+      // Its first line is the pipeline itself; the run and its steps follow, and `inbox pipeline status` shows them.
+      const pipeline = this.pipelines.brief(team.id, me.id);
+      const [pipelineLine = "", ...pipelineRest] = pipeline.split("\n");
+      lines.push(pipeline);
+      current.push(pipelineRest.length ? `${pipelineLine} Run and steps: ${inboxCommand("pipeline status")}` : pipelineLine);
+      if (pipelineRest.length) rest.push(pipelineRest.join("\n"));
       // A lead has it in its role brief above; the crew is given it here.
       if (me.role !== "lead") {
         const merge = this.mergeStart(team, state.agents.filter((a) => a.teamId === team.id), false);
-        if (merge) lines.push(withInboxPath(merge));
+        if (merge) put(rest, withInboxPath(merge));
       }
-      if (me.role === "lead" && !team.standing && this.crew) lines.push(this.crew.text());
-      if (team.purpose) lines.push(`Purpose: ${team.purpose}`);
-      lines.push(`On it: ${state.agents.filter((a) => a.teamId === team.id && a.id !== me.id).map(status).join("; ") || "just you"}.`);
+      if (me.role === "lead" && !team.standing && this.crew) put(rest, this.crew.text());
+      if (team.purpose) put(rest, `Purpose: ${team.purpose}`);
+      put(current, `On it: ${state.agents.filter((a) => a.teamId === team.id && a.id !== me.id).map(status).join("; ") || "just you"}.`);
       const next = team.handsTo ? teams.get(team.handsTo) : null;
-      lines.push(next ? withInboxPath(`Finished work goes to ${next.name}: inbox handoff "title" --summary "what was done, where, how to check it"`) : "Finished work is not handed to another team.");
+      put(rest, next ? withInboxPath(`Finished work goes to ${next.name}: inbox handoff "title" --summary "what was done, where, how to check it"`) : "Finished work is not handed to another team.");
     }
     const toReview = state.work.filter((w) => w.state === "in_review" && w.toTeamId === me.teamId);
     for (const w of toReview) {
-      lines.push(`To review: work ${w.id} "${w.title}" from ${agents.get(w.fromAgentId)?.name ?? "someone"}. Verdict: ${withInboxPath(`inbox review ${w.id} accept|changes --notes "…"`)}`);
+      put(current, `To review: work ${w.id} "${w.title}" from ${agents.get(w.fromAgentId)?.name ?? "someone"}. Verdict: ${withInboxPath(`inbox review ${w.id} accept|changes --notes "…"`)}`);
     }
     for (const w of state.work.filter((x) => x.fromAgentId === me.id)) {
       const where = teams.get(w.toTeamId)?.name ?? "a disbanded team";
-      lines.push(`Your handoff ${w.id} "${w.title}" to ${where}: ${w.state === "in_review" ? "under review" : w.state === "accepted" ? "accepted" : `changes requested${w.notes ? ` (${w.notes})` : ""}`}.`);
+      put(current, `Your handoff ${w.id} "${w.title}" to ${where}: ${w.state === "in_review" ? "under review" : w.state === "accepted" ? "accepted" : `changes requested${w.notes ? ` (${w.notes})` : ""}`}.`);
     }
     const others = state.teams.filter((t) => t.id !== team?.id);
-    if (others.length) lines.push(`Other projects and teams: ${others.map((t) => `${t.name}${t.purpose ? ` (${t.purpose})` : ""}`).join("; ")}.`);
-    lines.push(withInboxPath('Talk to anyone, agent or team, by name: inbox say NAME "text". Messages arrive in their terminal when they are free. Answer the founder with inbox say founder "text".'));
-    return { agentId: me.id, text: lines.join("\n") };
+    if (others.length) put(current, `Other projects and teams: ${others.map((t) => `${t.name}${t.purpose ? ` (${t.purpose})` : ""}`).join("; ")}.`);
+    put(rest, withInboxPath('Talk to anyone, agent or team, by name: inbox say NAME "text". Messages arrive in their terminal when they are free. Answer the founder with inbox say founder "text".'));
+    current.push(withInboxPath("your brief: inbox team --brief · crew guide: inbox crew"));
+    return { agentId: me.id, text: lines.join("\n"), state: current.join("\n"), brief: rest.join("\n") };
   }
 
   /**

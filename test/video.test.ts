@@ -163,7 +163,7 @@ test("CLI --video is repeatable on every review type, preserves mixed evidence o
     await assert.rejects(cli("milestone", "Wrong type", "--fixed", "Fixed.", "--video", photo), /use MP4, WebM or MOV/);
     truncateSync(path, 200 * 1024 * 1024 + 1);
     await assert.rejects(cli("milestone", "Too large", "--fixed", "Fixed.", "--video", path), /larger than 200 MB/);
-    const help = await cli("--help");
+    const help = await cli("milestone", "--help");
     assert.match(help.stdout, /--video FILE/);
     assert.match(help.stdout, /200 MB/);
   });

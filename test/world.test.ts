@@ -706,6 +706,7 @@ test("finished work goes to the team a team hands to, and the verdict comes back
   assert.deepEqual(prompts.map((p) => p.pane), ["p2"], "QA's lead hears it");
   assert.match(prompts[0]!.text, new RegExp(`inbox review ${work.id} accept`));
   assert.match(prompts[0]!.text, /Review every handoff for correctness/);
+  assert.match(world.brief({ harness: "pi", sessionId: "s2" }).state!, new RegExp(`To review: work ${work.id} .*inbox review ${work.id} accept`), "what waits for the reviewer is in the state `inbox team` prints");
 
   const reviewer = world.resolve({ harness: "pi", sessionId: "s2" });
   assert.throws(() => world.messages.review(me, { work: work.id, verdict: "accept" }), /only the team/);
@@ -723,6 +724,7 @@ test("finished work goes to the team a team hands to, and the verdict comes back
   world.messages.review(reviewer, { work: work.id, verdict: "accept" });
   assert.equal(world.state().work[0]!.state, "accepted");
   assert.match(world.brief({ harness: "pi", sessionId: "s1" }).text, /Your handoff .* accepted/);
+  assert.match(world.brief({ harness: "pi", sessionId: "s1" }).state!, /Your handoff .* accepted/, "and the handoff's outcome is in the state too");
   assert.throws(() => world.messages.handoff(me, { title: "x", summary: "y", to: "Nowhere" }), /no team called/);
 });
 
@@ -886,4 +888,41 @@ test("a Claude Code hook call becomes activity, with a sub-agent's own tools kep
   assert.deepEqual(hook("Stop").events, [{ kind: "idle" }]);
   assert.equal(describeTool("Bash", { command: "npm test" }), "Running npm test");
   assert.equal(describeTool("Grep", { pattern: "useFrame" }), "Searching for useFrame");
+});
+
+test("inbox team prints state only by default; the role, crew guide and reach-people text come with --brief", () => {
+  const { atoms } = repository();
+  const { world, setLive } = setup();
+  world.crew = new CrewTreeStore(mkdtempSync(join(tmpdir(), "world-crew-")), { piStore: "/nowhere" });
+  setLive([lane("p1", atoms, "s1")]);
+  world.state();
+  setLive([lane("p1", atoms, "s1"), { ...lane("p2", atoms, "s2", "working"), name: "tests" }]);
+  const mate = world.state().agents.find((a) => a.paneId === "p1")!;
+  const lead = world.brief({ paneId: "p1" });
+  // The state: who you are, the team, the members and what they do, other teams, and where the rest is.
+  assert.match(lead.state!, new RegExp(`You are ${mate.name}`));
+  assert.match(lead.state!, new RegExp(`Project: Atoms light, in the worktree ${atoms}`));
+  assert.match(lead.state!, /On it: .*working/);
+  assert.match(lead.state!, /your brief: .*inbox team --brief · crew guide: inbox crew$/);
+  for (const body of [/Crew guide/, /first mate/, /Do not answer acknowledgments/, /--model sonnet/, /Talk to anyone/, /Finished work/]) assert.doesNotMatch(lead.state!, body, `the state leaves out ${body}`);
+  // The brief is the rest, and the whole text is both in reading order.
+  for (const body of [/Crew guide/, /Do not answer acknowledgments/, /--model sonnet --effort high/, /Talk to anyone/]) assert.match(lead.brief!, body);
+  assert.doesNotMatch(lead.brief!, /^You are /m);
+  for (const line of [...lead.state!.split("\n").slice(0, -1), ...lead.brief!.split("\n")]) assert.ok(lead.text.includes(line), `the full text still has: ${line.slice(0, 60)}`);
+  assert.ok(lead.state!.length < lead.text.length / 3, `state ${lead.state!.length} chars against ${lead.text.length}`);
+  assert.ok(lead.state!.length < 1000, `state is ${lead.state!.length} chars`);
+  // A crew member's state does not carry the first mate's brief either.
+  const crew = world.brief({ paneId: "p2" });
+  assert.match(crew.brief!, new RegExp(`${mate.name} is its first mate: .*inbox say ${mate.name}`));
+  assert.doesNotMatch(crew.state!, /is its first mate: take your work/);
+});
+
+test("inbox team's state keeps the members and the other teams", async () => {
+  const { world, setLive } = setup();
+  setLive([lane("p1", "/lead", "s1"), lane("p2", "/crew", "s2", "working")]);
+  const { agents } = await seat(world, ["/lead", "/crew"]);
+  await world.createTeam({ name: "Review", standing: true, purpose: "Looks at finished work" });
+  const state = world.brief({ paneId: "p2" }).state!;
+  assert.match(state, /Other projects and teams: Review \(Looks at finished work\)/);
+  assert.match(state, new RegExp(`${agents[0]!.name} \\(lead\\)`));
 });

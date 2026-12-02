@@ -230,7 +230,7 @@ export const agentOperations = {
   acknowledge: post("/api/agent/ack", ackSchema, replyResponse),
   messages: post("/api/agent/messages", messagesSchema, list(pendingMessageResponse)),
   acknowledgeMessage: post("/api/agent/messages/ack", messageAckSchema, messageAckResponse),
-  team: post("/api/agent/team", sessionRequestSchema, object({ agentId: text, text }) satisfies Schema<TeamBrief>),
+  team: post("/api/agent/team", sessionRequestSchema, object({ agentId: text, text, state: maybeText, brief: maybeText }) satisfies Schema<TeamBrief>),
   pane: post("/api/agent/pane", paneSchema, object({ recorded: boolean })),
   worktree: post("/api/agent/worktree", worktreePaneSchema, object({ paneId: text, path: text, branch: text, base: nullText })),
   hello: post("/api/agent/hello", sessionRequestSchema, object({ agentId: text, name: text, team: nullable(object({ id: text, name: text, path: nullText, branch: nullText })) })),

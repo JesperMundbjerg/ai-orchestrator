@@ -169,8 +169,8 @@ test("over HTTP, fixed reaches the item and a refusal is a 400 with the message"
   }
 });
 
-test("inbox --help teaches the short milestone: a context, a fixed, the limit and the example", () => {
-  const help = execFileSync(process.execPath, ["bin/inbox", "--help"], { encoding: "utf8", env: { PATH: process.env.PATH } });
+test("inbox milestone --help teaches the short milestone: a context, a fixed, the limit and the example", () => {
+  const help = execFileSync(process.execPath, ["bin/inbox", "milestone", "--help"], { encoding: "utf8", env: { PATH: process.env.PATH } });
   assert.match(help, /inbox milestone "Title" --context "why, in a sentence or two" --fixed "what changed, in a sentence or two"/);
   assert.match(help, new RegExp(`at most ${MILESTONE_LIMIT} characters`));
   assert.match(help, /move detail into the\s+screenshots or pages, or leave it out/);

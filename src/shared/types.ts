@@ -794,7 +794,12 @@ export interface UsageView {
 /** What an agent learns about itself and its team from `inbox team`. */
 export interface TeamBrief {
   agentId: string;
+  /** Everything, in reading order. */
   text: string;
+  /** What `inbox team` prints: who you are, your team, its members, what waits for you, the pipeline line, other teams. */
+  state?: string;
+  /** The rest, which `inbox team --brief` prints: the role, merge instruction, crew guide and how to reach people. */
+  brief?: string;
 }
 
 
