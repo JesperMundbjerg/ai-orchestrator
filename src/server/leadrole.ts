@@ -1,6 +1,6 @@
 // A team's lead role: what its lead is for, set by the founder and delivered by the office with
 // the delegation rule on every lead start it causes or sees (a new lead, a takeover after a
-// switch, someone made lead, `inbox team`). The role is text, a file in the team's repository, or
+// switch, someone made lead, `inbox team --brief`). The role is text, a file in the team's repository, or
 // both. The file is read when the brief is made, never cached, so an edit reaches the next start.
 //
 // This is the one place that composes what a lead is told about its role: world.ts and switch.ts
@@ -160,7 +160,7 @@ export const PAGE_COMMENT_RULES = "Page comments (messages headed [Page comment 
 /**
  * What every lead is told when it starts: the delegation rule, how to read the office's tags, how page comments are closed, then its team's role (the text, then
  * the file as it is now). A file that cannot be read is said to the lead, never skipped silently.
- * The same words go in a new project's system prompt, a takeover brief, a made-lead notice and `inbox team`.
+ * The same words go in a new project's system prompt, a takeover brief, a made-lead notice and `inbox team --brief`.
  */
 export function leadBrief(teamName: string, setting: LeadRoleSetting & { byDefault?: true }, roots: readonly string[]): string {
   const lines = [DELEGATION_RULE, OFFICE_TAG_RULES, PAGE_COMMENT_RULES];

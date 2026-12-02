@@ -158,7 +158,7 @@ const STANDING_CREW_FILES = "Each worker has its own worktree, but their work st
 const crewBody = (start: string, files: string) => [
   "Split the work into tasks, start a crew member for each in herdr, supervise them to completion, check what they deliver, and report plain outcomes.",
   start,
-  "Choose each member's harness, model and effort by the founder's crew guide, a decision tree they edit: `inbox crew` prints it with the exact start command for each choice, and `inbox team` prints it too. Read it before you start each member, not once, since it changes while you work: take the first rule whose \"when\" fits the task.",
+  "Choose each member's harness, model and effort by the founder's crew guide, a decision tree they edit: `inbox crew` prints it with the exact start command for each choice. Read it before you start each member, not once, since it changes while you work: take the first rule whose \"when\" fits the task.",
   "Never any other kind or model: crew run only as Claude Code or Pi, which have the permissions set up. The crew guide also carries the founder's switch, which can turn one of the two off for a while (its subscription is running out): `inbox crew` says so, and shows only the commands that run on the other; never start the harness it says is switched off.",
   '`herdr agent prompt <name> "<task>"` gives it its task.',
   files,
@@ -1164,7 +1164,7 @@ export class World {
       purpose ? `The project: ${purpose}` : "",
       firstMate(this.leadStart(team)),
       this.pipelines.brief(team.id),
-      withInboxPath('`inbox team` shows your office name, your crew and what waits for you; `inbox say NAME "text"` reaches anyone in the office.'),
+      withInboxPath('`inbox team` shows your office name, your crew and what waits for you, and `inbox team --brief` this brief again; `inbox say NAME "text"` reaches anyone in the office.'),
       next ? withInboxPath(`When the work is done, hand it to ${next} for review: inbox handoff "title" --summary "what was done, where, how to check it".`) : "",
     ].filter(Boolean).join(" ");
     // The lead starts with only its brief, so herdr sees it ready for input; its first task follows as a prompt.
@@ -1232,7 +1232,7 @@ export class World {
       purpose ? `The team: ${purpose}` : "",
       standingLead(this.leadStart(started, [{ cwd: repository.root, role: "lead" }])),
       this.pipelines.brief(team.id),
-      withInboxPath('`inbox team` shows your office name, your crew and what waits for you; `inbox say NAME "text"` reaches anyone in the office.'),
+      withInboxPath('`inbox team` shows your office name, your crew and what waits for you, and `inbox team --brief` this brief again; `inbox say NAME "text"` reaches anyone in the office.'),
       next ? withInboxPath(`When the work is done, hand it to ${next} for review: inbox handoff "title" --summary "what was done, where, how to check it".`) : "",
     ].filter(Boolean).join(" ");
     const lead = this.crew?.lead() ?? FIRST_MATE_CHOICE;
