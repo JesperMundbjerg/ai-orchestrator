@@ -95,7 +95,11 @@ const dist = fileURLToPath(new URL("../../dist", import.meta.url));
 startIntegrations(config, { herdr, machine, usage });
 void switches.resume();
 syncLaneRouting();
+// Work bound to a run that landed is accepted with its landing; this catches runs that closed before that, or whose acceptance failed.
+const reconcileLanded = () => { try { world.pipelines.reconcileLanded(); } catch (err) { console.error(`landed work: ${(err as Error).message}`); } };
+reconcileLanded();
 setInterval(() => {
+  reconcileLanded();
   inbox.wakeDue();
   try {
     if (usage.tellFounder(world.messages.founderNotices, world.crew?.state().tree.mode === MIXED)) world.onChange("usage");

@@ -44,9 +44,15 @@ export class Pipelines {
   private adapters = new Adapters();
   /** Read-only delivery telemetry; never consulted by any decision here. */
   readonly telemetry: PipelineTelemetry;
-  constructor(db: DatabaseSync, world: () => WorldState, options: { evidenceDir?: string; now?: () => Date; changed?: () => void } = {}) {
+  /**
+   * Called inside the transaction that closes a dev-landed run (and again for runs already closed, by `reconcileLanded`),
+   * so the receiving side can accept work the run was bound to. The work state and its messages are not this store's: it
+   * only offers the delivered run. Returns whether it accepted anything; it must be idempotent.
+   */
+  private landedWork: (run: PipelineRun) => boolean;
+  constructor(db: DatabaseSync, world: () => WorldState, options: { evidenceDir?: string; now?: () => Date; changed?: () => void; landedWork?: (run: PipelineRun) => boolean } = {}) {
     this.db = db; this.world = () => inScope("world", () => outsidePass(world)); this.evidenceDir = options.evidenceDir ?? join(dataDir(), "pipeline-evidence");
-    this.now = options.now ?? (() => new Date()); this.changed = options.changed ?? (() => {});
+    this.now = options.now ?? (() => new Date()); this.changed = options.changed ?? (() => {}); this.landedWork = options.landedWork ?? (() => false);
     this.telemetry = new PipelineTelemetry(db, this.now);
     // A decision re-run in the background only to find its Git facts (gitcache.ts) notes nothing.
     const note = this.telemetry.note.bind(this.telemetry);
@@ -189,10 +195,32 @@ export class Pipelines {
       this.db.prepare("UPDATE pipeline_runs SET snapshot = ? WHERE id = ?").run(JSON.stringify(run), run.id);
       this.db.prepare("INSERT INTO events (at, actor, task_id, item_id, kind, detail) VALUES (?, 'office', NULL, NULL, 'pipeline.landed', ?)")
         .run(at, JSON.stringify({ runId: run.id, round: run.round, candidate: run.candidate.head, ...landed }));
+      // The landing and the acceptance of the work it was bound to are one commit; a failed acceptance never keeps a run open,
+      // since `reconcileLanded` finds it again.
+      this.acceptLanded(run);
       return true;
     });
     if (closed) this.telemetry.note("publication", seen.id, seen.teamId, { how: "landed", candidate: seen.candidate.head, ref: landed.ref, tip: landed.tip });
     return this.get(seen.id);
+  }
+  private acceptLanded(run: PipelineRun): boolean {
+    if (!run.workId || !run.workRound || !run.landed) return false;
+    this.db.exec("SAVEPOINT accept_landed");
+    try { const accepted = this.landedWork(run); this.db.exec("RELEASE accept_landed"); return accepted; }
+    catch (err) { this.db.exec("ROLLBACK TO accept_landed; RELEASE accept_landed;"); console.error(`office landed-work acceptance: ${err instanceof Error ? err.message : String(err)}`); return false; }
+  }
+  /**
+   * Accepts the work of every run already delivered by a landing whose bound work is still in review, once each: a
+   * run closed before landing accepted work, or whose acceptance failed. A run that never landed, or is unbound,
+   * is never read. Idempotent; returns how many works it accepted.
+   */
+  reconcileLanded(): number {
+    // Only runs whose work is still in review at the bound round are read, so runs whose work was settled long ago cost no write.
+    const rows = this.db.prepare(`SELECT r.id FROM pipeline_runs r JOIN work w ON w.id = json_extract(r.snapshot, '$.workId') AND w.round = json_extract(r.snapshot, '$.workRound')
+      WHERE json_extract(r.snapshot, '$.state') = 'delivered' AND json_extract(r.snapshot, '$.landed') IS NOT NULL AND w.state = 'in_review'`).all();
+    let accepted = 0;
+    for (const row of rows) this.atomic(() => { if (this.acceptLanded(this.raw(String(row.id)))) accepted++; });
+    return accepted;
   }
   /** Step states from the one evidence evaluator; `fresh` says whether candidate-bound evidence still describes the candidate. */
   private project(run: PipelineRun, fresh: boolean): void {

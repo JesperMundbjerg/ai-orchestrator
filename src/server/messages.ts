@@ -25,7 +25,7 @@ import type { AgentSource } from "./world.ts";
 import { AgentStartingError } from "./agent-starting.ts";
 import { requestFingerprint } from "./db.ts";
 import { withInboxPath } from "./inboxtext.ts";
-import type { PipelineGateInput } from "../shared/pipeline.ts";
+import type { PipelineGateInput, PipelineRun } from "../shared/pipeline.ts";
 import type { Pipelines } from "./pipelines/store.ts";
 
 type Replay = { clientId?: string; scope: string; fingerprint: string };
@@ -366,6 +366,9 @@ export class Messages {
     const notes = input.notes?.trim() ?? "";
     if (verdict === "changes_requested" && !notes) throw new InboxError(400, "say what needs to change");
     if (work.state !== "in_review") {
+      // The office accepted it when its run landed (acceptLanded): the same accept is already done, not refused.
+      const landed = verdict === "accepted" && work.state === "accepted" ? this.landingAcceptance(work.id) : null;
+      if (landed) return { work, message: landed };
       // Legacy callers without a key may retry the same verdict in this round. Never
       // silently acknowledge another reviewer, verdict, or notes.
       const prior = this.db.prepare("SELECT * FROM messages WHERE kind = 'review' AND work_id = ? ORDER BY rowid DESC LIMIT 1").get(work.id) as Row | undefined;
@@ -373,7 +376,8 @@ export class Messages {
         const message = this.message(str(prior.id));
         return { work: this.replayWork(message), message };
       }
-      throw new InboxError(409, `this work is already ${work.state === "accepted" ? "accepted" : "sent back"}`);
+      const byLanding = work.state === "accepted" && this.landingAcceptance(work.id);
+      throw new InboxError(409, `this work is already ${work.state === "accepted" ? (byLanding ? "accepted when it landed on dev" : "accepted") : "sent back"}`);
     }
     return this.atomic(() => {
       const gate = input.pipeline ? { ...input.pipeline, workId: work.id, workRound: round } : undefined;
@@ -383,6 +387,37 @@ export class Messages {
       const message = this.store("review", by.id, null, notes ? `${said}\n\n${notes}` : said, work.id, [work.fromAgentId], replay);
       if (pipelineRun) this.pipelines!.delivered(pipelineRun, work.id, round);
       return { work: this.workById(work.id), message };
+    });
+  }
+
+  /** The office's review message for work accepted because its run landed in this round, or null. */
+  private landingAcceptance(workId: string): Message | null {
+    const row = this.db.prepare("SELECT id, from_office FROM messages WHERE kind = 'review' AND work_id = ? ORDER BY rowid DESC LIMIT 1").get(workId) as Row | undefined;
+    return row && Number(row.from_office) === 1 ? this.message(str(row.id)) : null;
+  }
+
+  /**
+   * The office accepts the work a run was bound to (`pipeline start --work ID --work-round N`) when that run's exact
+   * candidate lands on the integration branch: the landing is the proof a review would have asked for, and the receiving
+   * team's pipeline may have no review boundary to give it. Called inside the transaction that closes the run, and again
+   * by the startup reconcile for runs closed before this existed. Only the bound round counts, for work still in review,
+   * handed to this run's team, whose handed-over bytes (a receipt, when the handing-over run left one) are the landed
+   * ones; anything else, a repeat included, changes nothing. The office is the actor: it has no agent id to give
+   * `reviewer_id` (which names an agent), so the work has no reviewer, and its notes and message say the office accepted it.
+   */
+  acceptLanded(run: PipelineRun): boolean {
+    if (!this.pipelines || run.state !== "delivered" || !run.landed || !run.workId || !run.workRound) return false;
+    const row = this.db.prepare("SELECT * FROM work WHERE id = ?").get(run.workId) as Row | undefined;
+    if (!row || str(row.state) !== "in_review" || Number(row.round) !== run.workRound || str(row.to_team_id) !== run.teamId) return false;
+    const receipt = this.db.prepare("SELECT fingerprint FROM pipeline_work_bindings WHERE work_id = ? AND round = ?").get(run.workId, run.workRound) as Row | undefined;
+    if (receipt && receipt.fingerprint !== run.candidate.fingerprint) return false;
+    const ref = run.landed.ref.replace(/^refs\/(remotes|heads)\//, "");
+    const said = `Accepted by the office: run ${run.id} landed this work's exact candidate on ${ref} as ${run.landed.tip.slice(0, 10)}.`;
+    return this.atomic(() => {
+      this.db.prepare("UPDATE work SET state = 'accepted', reviewer_id = NULL, notes = ?, updated_at = ? WHERE id = ?").run(said, this.now().toISOString(), run.workId);
+      this.store("review", null, null, said, str(row.id), [str(row.from_agent_id)], undefined, false, [], true);
+      this.pipelines!.delivered(run, str(row.id), run.workRound!, true);
+      return true;
     });
   }
 
@@ -620,7 +655,8 @@ export class Messages {
 
   /** One transaction per use case, with observers notified only after the outer commit. */
   private atomic<T>(fn: () => T): T {
-    if (this.inTransaction) return fn();
+    // Also inside a transaction another module opened (the pipeline store closing a landed run): its commit is ours.
+    if (this.inTransaction || this.db.isTransaction) return fn();
     this.db.exec("BEGIN IMMEDIATE");
     this.inTransaction = true;
     let out: T;
@@ -782,7 +818,7 @@ function composeText(message: Message, agent: WorldAgent, state: WorldState, wor
     }
     case "review": {
       const next = work?.state === "changes_requested" ? `\n\nWhen it is fixed, hand it over again: inbox handoff --work ${work.id} --summary "what changed"` : "";
-      return `[Review of your handoff "${work?.title ?? ""}" (work ${work?.id ?? ""}) by ${who(from)}]\n\n${message.text}${next}`;
+      return `[Review of your handoff "${work?.title ?? ""}" (work ${work?.id ?? ""}) by ${message.fromOffice ? "the office" : who(from)}]\n\n${message.text}${next}`;
     }
   }
 }

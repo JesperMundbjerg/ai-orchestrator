@@ -84,6 +84,8 @@ Every row is checked by `test/api-reference.test.ts` against `agentOperations`. 
 | `switchAgent` | `POST` | `/api/world/switches` | `agent` (id/name), `to?: claude \| pi`, `model?`, `effort?`, `handoff?: boolean` (no session) | `AgentSwitch` |
 | `switchAll` | `POST` | `/api/world/switches/all-from` | `from: claude \| pi`, `to?`, `model?`, `effort?`, `handoff?` (no session) | `{batchId, switches, skipped: [{name, why}]}` |
 
+Work bound to a run (`pipeline start --work ID --work-round N`) is accepted by the office when that run lands on the integration branch: no `review` call is needed, the work's `reviewerId` is null, and the hander gets one `review` message `fromOffice`. Calling `review` with `verdict: accept` for such work afterwards returns that message; any other verdict is refused with 409 "already accepted when it landed on dev".
+
 ### Submit/revise
 
 `project?: {name?, root?, objective?}` describes inbox repository grouping; `task?: {title?, objective?}` describes session-task memory. `item` fields:

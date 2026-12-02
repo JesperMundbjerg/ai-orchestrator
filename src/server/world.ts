@@ -277,7 +277,7 @@ export class World {
     this.now = now;
     this.files = files;
     this.messages = new Messages(db, source, () => this.state(), now, (redrawOnly) => this.onChange(redrawOnly ? "activity" : "world"));
-    this.pipelines = new Pipelines(db, () => this.state(), { now, changed: () => this.onChange("world") });
+    this.pipelines = new Pipelines(db, () => this.state(), { now, changed: () => this.onChange("world"), landedWork: (run) => this.messages.acceptLanded(run) });
     this.waivers = new Waivers(db, () => this.state(), now);
     this.waivers.changed = () => this.onChange("world");
     this.messages.pipelines = this.pipelines;
