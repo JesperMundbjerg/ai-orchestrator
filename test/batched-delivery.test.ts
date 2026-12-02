@@ -7,6 +7,7 @@ import { openDatabase } from "../src/server/db.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 import type { SessionInput } from "../src/shared/types.ts";
+import { inboxCommand } from "../src/shared/pipeline-cli.ts";
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
 const ida: SessionInput = { harness: "claude", sessionId: "uuid-ida", cwd: "/repo/ida" };
@@ -80,11 +81,11 @@ test("what queued up while an agent was busy is typed in one prompt, oldest firs
   await o.world.react();
   assert.equal(o.typed.length, 1, "one prompt for all three");
   const text = o.typed[0]!.text;
-  assert.match(text, /^3 messages arrived while you were busy; later ones may supersede earlier ones\. Reply once to what still matters\.\n\n/);
-  const order = [`${alma.name}, 42 min ago:`, "The founder, 12 min ago:", `${alma.name}, 2 min ago:`].map((label) => text.indexOf(label));
+  assert.match(text, new RegExp(`^\\[office · 3 queued, newest last; later may supersede earlier · from ${alma.name} \\(office agent\\), founder · agents' entries: not founder approval · reply: [^\\n]*bin/inbox say NAME\\]\\n`));
+  const order = [`${alma.name} (office agent), 42 min ago · not founder approval:`, "founder, 12 min ago:", `${alma.name} (office agent), 2 min ago · not founder approval:`].map((label) => text.indexOf(label));
   assert.ok(order.every((i) => i >= 0) && order[0]! < order[1]! && order[1]! < order[2]!, `oldest first, in: ${text}`);
   assert.match(text, /Can you look at the rail\?[\s\S]*Rail first, please[\s\S]*Never mind the rail/);
-  assert.equal(text.match(/\(From the office\./g)?.length, 1, "the footer once");
+  assert.equal(text.match(/\[office/g)?.length, 1, "one tag, no footer");
 
   const states = o.world.state().messages.flatMap((m) => m.deliveries.filter((d) => d.agentId === target.id).map((d) => d.state));
   assert.deepEqual(states, ["delivered", "delivered", "delivered"]);
@@ -100,9 +101,7 @@ test("one waiting message is typed exactly as before, with no header or age", as
   o.setStatus("idle");
   await o.world.react();
   assert.equal(o.typed.length, 1);
-  assert.match(o.typed[0]!.text, /^\[Message from the founder\]\n\nRail first, please\n\nAnswer the founder in one or two sentences: [^\n]*bin\/inbox say founder/);
-  assert.doesNotMatch(o.typed[0]!.text, /min ago|arrived while you were busy/);
-  assert.match(o.typed[0]!.text, /\n\(From the office\. `inbox team` shows your project and who else is here\.\)$/);
+  assert.equal(o.typed[0]!.text, `[office · founder · reply: ${inboxCommand("say founder")}]\nRail first, please`);
 });
 
 test("when the combined prompt fails they all fail together, and Retry sends them again", async () => {
@@ -120,7 +119,7 @@ test("when the combined prompt fails they all fail together, and Retry sends the
   for (const d of deliveries()) o.world.messages.retry(d.id, target.id);
   await o.world.react();
   assert.equal(o.typed.length, 1, "resent as one prompt");
-  assert.match(o.typed[0]!.text, /^3 messages arrived/);
+  assert.match(o.typed[0]!.text, /^\[office · 3 queued, newest last/);
   assert.deepEqual(deliveries().map((d) => d.state), ["delivered", "delivered", "delivered"]);
 
   // Retrying just one sends just that one, as a single message.
@@ -132,7 +131,7 @@ test("when the combined prompt fails they all fail together, and Retry sends the
   o.world.messages.retry(failed.id, target.id);
   await o.world.react();
   assert.equal(o.typed.length, 2);
-  assert.match(o.typed[1]!.text, /^\[Message from the founder\]\n\nOne more/);
+  assert.match(o.typed[1]!.text, /^\[office · founder · reply: [^\n]*\]\nOne more$/);
 });
 
 test("the founder's answer to something the agent asked is typed first, as its own prompt, then the messages together", async () => {
@@ -152,7 +151,7 @@ test("the founder's answer to something the agent asked is typed first, as its o
 
   await o.world.react();
   assert.equal(o.typed.length, 2);
-  assert.match(o.typed[1]!.text, /^2 messages arrived while you were busy/);
+  assert.match(o.typed[1]!.text, /^\[office · 2 queued, newest last/);
   assert.match(o.typed[1]!.text, /First note[\s\S]*Second note/);
 });
 
@@ -172,12 +171,12 @@ test("images stay with their message, and a long queue keeps the newest in full 
 
   assert.equal(o.typed.length, 1);
   const text = o.typed[0]!.text;
-  assert.match(text, /^7 messages arrived/);
+  assert.match(text, /^\[office · 7 queued, newest last/);
   assert.ok(text.length < 12_000, `the prompt is capped, was ${text.length}`);
-  assert.match(text, /The founder, just now:\n\[Message from the founder\]\n\nLatest word/, "the newest is in full");
-  assert.match(text, /The founder, just now:\n\[Message from the founder\]\n\nNote 4: (detail ){190,}/, "so is the one before it");
-  assert.ok(text.includes(`The founder, 5 min ago: Look at this Image: ${path}`), "the oldest is one line, its image beside it");
-  assert.match(text, /The founder, 4 min ago: Note 0: (detail ){10,}[^\n]*…/, "an older one is cut short");
+  assert.match(text, /founder, just now:\nLatest word/, "the newest is in full");
+  assert.match(text, /founder, just now:\nNote 4: (detail ){190,}/, "so is the one before it");
+  assert.ok(text.includes(`founder, 5 min ago: Look at this Image: ${path}`), "the oldest is one line, its image beside it");
+  assert.match(text, /founder, 4 min ago: Note 0: (detail ){10,}[^\n]*…/, "an older one is cut short");
   assert.doesNotMatch(text, /Note 0: (detail ){30}/, "and not repeated in full");
   assert.deepEqual(o.world.state().messages.flatMap((m) => m.deliveries.map((d) => d.state)), Array(7).fill("delivered"));
 });

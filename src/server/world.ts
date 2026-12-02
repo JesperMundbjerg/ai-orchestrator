@@ -37,7 +37,7 @@ import { Unpresented } from "./unpresented.ts";
 import { LEAD_WATCH_SESSION, LeadWatch } from "./leadwatch.ts";
 import { INBOX_BIN, inboxCommand } from "../shared/pipeline-cli.ts";
 import { withInboxPath } from "./inboxtext.ts";
-import { LeadRoles, ROLE_PATH_MAX_CHARS, ROLE_TEXT_MAX_CHARS, effectiveRole, leadBrief, roleFileProblem } from "./leadrole.ts";
+import { LeadRoles, OFFICE_TAG_RULES, ROLE_PATH_MAX_CHARS, ROLE_TEXT_MAX_CHARS, effectiveRole, leadBrief, roleFileProblem } from "./leadrole.ts";
 import { projectSlug } from "../shared/slug.ts";
 import { MERGE_PATH_MAX_CHARS, MERGE_TEXT_MAX_CHARS, MergeInstructions, mergeBrief, mergeFileProblem, mergeInstructionBody } from "./unlanded-merge.ts";
 import { Unlanded } from "./unlanded.ts";
@@ -162,7 +162,7 @@ const crewBody = (start: string, files: string) => [
   "Never any other kind or model: crew run only as Claude Code or Pi, which have the permissions set up. The crew guide also carries the founder's switch, which can turn one of the two off for a while (its subscription is running out): `inbox crew` says so, and shows only the commands that run on the other; never start the harness it says is switched off.",
   '`herdr agent prompt <name> "<task>"` gives it its task.',
   files,
-  'Tell each crew member to report to you with `inbox say <your office name> "…"` when done or stuck, and not to ask the founder; their reports arrive in your terminal.',
+  'Tell each crew member to report to you with `inbox say <your office name> "…"` when done or stuck, and not to ask the founder; their reports arrive in your terminal. Put the office-messages paragraph of your brief in each crew task once: crew the office did not start never get it otherwise.',
   "Ask for each report in six parts, so reports compare at a glance: Changed (files) / Why / Verified (commands with their result) / Left undone / Needs outside my surface / Questions.",
   "Do not answer acknowledgments or thanks, and tell your crew not to either; continue the work instead.",
   "Close a member's pane when its work is done: `herdr pane close <pane id>`. Done in herdr means a turn ended, not that it can go: never close one `inbox team` marks as a standing lane's session (recover the lane onto its replacement first, `inbox lane`), and see what still waits for it.",
@@ -187,8 +187,10 @@ const standingLead = (lead: string) => withInboxPath(`You are the team's lead: t
  * tells the office the plan's 5-hour and weekly use. Nothing is written to anyone's settings. The
  * hook is left out when the settings Claude Code reads there already run it (two hooks would hand
  * each reply over twice), and the statusline when they set one (the founder's own stays).
+ * The appended system prompt is the session's brief, or for a session started without one (a switch)
+ * the office-tag rules alone: once per session, surviving /compact, so each message need carry only its tag.
  */
-export function hookSettings(cwd: string): string[] {
+export function hookSettings(cwd: string, systemPrompt = withInboxPath(OFFICE_TAG_RULES)): string[] {
   const config = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
   const files = [join(config, "settings.json"), join(cwd, ".claude", "settings.json"), join(cwd, ".claude", "settings.local.json")]
     .flatMap((f) => (existsSync(f) ? [readFileSync(f, "utf8")] : []));
@@ -198,8 +200,12 @@ export function hookSettings(cwd: string): string[] {
     ...(files.some((text) => /\bhook claude\b/.test(text)) ? {} : { hooks: { SessionStart: hook, UserPromptSubmit: hook, Stop: hook } }),
     ...(files.some((text) => /"statusLine"/.test(text)) ? {} : { statusLine: { type: "command", command: `${inbox} statusline` } }),
   };
-  return Object.keys(settings).length ? ["--settings", JSON.stringify(settings)] : [];
+  return [...(Object.keys(settings).length ? ["--settings", JSON.stringify(settings)] : []), "--append-system-prompt", systemPrompt];
 }
+
+/** Start flags that carry a lead's brief: Claude takes it with its settings (hookSettings), Pi as its own appended system prompt. */
+const briefFlags = (harness: Harness, cwd: string, brief: string): string[] =>
+  harness === "claude" ? hookSettings(cwd, briefArgument(brief)) : ["--append-system-prompt", briefArgument(brief)];
 
 export function agentId(identity: string): string {
   return createHash("sha256").update(identity).digest("hex").slice(0, 12);
@@ -1166,7 +1172,7 @@ export class World {
     const lead = this.crew?.lead() ?? FIRST_MATE_CHOICE;
     const harness = lead.harness as Harness;
     try {
-      await this.source.startAgent(paneId, `lead-${place.slug}`.slice(0, 32).replace(/-+$/, ""), harness, [...startFlags(lead), ...(harness === "claude" ? hookSettings(place.path) : []), "--append-system-prompt", briefArgument(brief)]);
+      await this.source.startAgent(paneId, `lead-${place.slug}`.slice(0, 32).replace(/-+$/, ""), harness, [...startFlags(lead), ...briefFlags(harness, place.path, brief)]);
     } catch (err) {
       // herdr gave up waiting for it to look ready, but it may be running all the same: then the project is started.
       await this.source.refresh?.().catch(() => {});
@@ -1232,7 +1238,7 @@ export class World {
     const lead = this.crew?.lead() ?? FIRST_MATE_CHOICE;
     const harness = lead.harness as Harness;
     try {
-      await this.source.startAgent(paneId, `lead-${projectSlug(name) || "team"}`.slice(0, 32).replace(/-+$/, ""), harness, [...startFlags(lead), ...(harness === "claude" ? hookSettings(repository.root) : []), "--append-system-prompt", briefArgument(brief)]);
+      await this.source.startAgent(paneId, `lead-${projectSlug(name) || "team"}`.slice(0, 32).replace(/-+$/, ""), harness, [...startFlags(lead), ...briefFlags(harness, repository.root, brief)]);
     } catch (err) {
       await this.source.refresh?.().catch(() => {});
       if (!this.source.live().some((a) => a.paneId === paneId && a.harness === harness)) {

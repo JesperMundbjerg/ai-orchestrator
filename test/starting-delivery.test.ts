@@ -117,7 +117,7 @@ test("ECG timeline: herdr's definite not-active refusal requeues the batch, pres
   o.running("done");
   await o.world.react();
   assert.equal(o.typed.length, 1);
-  assert.match(o.typed[0]!, /^2 messages arrived[\s\S]*First instruction[\s\S]*Second instruction/);
+  assert.match(o.typed[0]!, /^\[office · 2 queued, newest last[\s\S]*First instruction[\s\S]*Second instruction/);
   assert.ok(messages.every((m) => o.delivery(m.id).state === "delivered"));
 });
 

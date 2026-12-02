@@ -68,7 +68,7 @@ test("one broadcast reaches project and standing leads once, queues offline lead
     assert.ok(typed.every((p) => p.text.includes("Report your priorities") && p.text.includes("inbox say founder")));
     const projectLead = leads.find((a) => !world.state().teams.find((t) => t.id === a.teamId)!.standing)!;
     assert.match(typed.find((p) => p.pane === projectLead.paneId)!.text, /first mate/);
-    assert.match(typed.find((p) => p.pane === "standing-lead")!.text, /Divide this among your crew/);
+    assert.match(typed.find((p) => p.pane === "standing-lead")!.text, /you lead it: divide among your crew/);
     assert.equal(world.messages.tellAllLeads({ text: "Report your priorities", clientId: "broadcast-1" }).message.id, sent.message.id);
     assert.throws(() => world.messages.tellAllLeads({ text: "different", clientId: "broadcast-1", leadIds: [] }), { status: 409, code: "replay_conflict" });
     assert.equal(world.messages.list().filter((m) => m.allLeads).length, 1);

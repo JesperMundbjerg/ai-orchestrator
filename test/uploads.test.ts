@@ -106,7 +106,7 @@ test("a message with images is typed as text naming each image's absolute path, 
     assert.equal(typed.length, 1);
     const path = join(inbox.uploads.dir, id);
     assert.ok(isAbsolute(path));
-    assert.ok(typed[0]!.includes(`\n\nImage: ${path}\n\n`), typed[0]);
+    assert.ok(typed[0]!.endsWith(`]\n\n\nImage: ${path}`) || typed[0]!.endsWith(`\nImage: ${path}`), typed[0]);
     assert.ok(!typed[0]!.includes(PNG.toString("base64")));
 
     // The thread shows it: the founder's conversation carries the image by id.

@@ -80,7 +80,8 @@ function repository() {
 }
 
 /** The text of a message as typed, without the header and footer around it. */
-const body = (typed: string) => typed.split("\n\n")[1];
+/** The pasted part of a prompt: everything after the office's tag line. */
+const body = (typed: string) => typed.slice(typed.indexOf("\n") + 1);
 
 const lane = (paneId: string, cwd: string, sessionId: string, status: LiveAgent["status"] = "idle"): LiveAgent =>
   ({ paneId, harness: "pi", sessionId, cwd, status, title: null, name: null });
@@ -399,7 +400,7 @@ test("your message to one agent is typed into its terminal once it is free, from
   setLive([lane("p1", "/tom", "s1", "idle")]);
   await world.react();
   assert.equal(prompts.length, 1);
-  assert.match(prompts[0]!.text, /^\[Message from the founder\]\n\nRail first, please/);
+  assert.match(prompts[0]!.text, /^\[office · founder · reply: [^\n]*bin\/inbox say founder\]\nRail first, please$/);
   assert.throws(() => world.messages.tell("nobody", { text: "hi" }), /no agent/);
 });
 
@@ -409,8 +410,7 @@ test("an agent answers the founder in the office: a thread with them, typed into
   const [tom, ann] = world.state().agents.filter((a) => a.cwd === "/tom" || a.cwd === "/ann").sort((a) => (a.cwd === "/tom" ? -1 : 1));
   world.messages.tell(tom!.id, { text: "Rail first, please" });
   await world.react();
-  assert.match(prompts[0]!.text, /inbox say founder "…"/, "the founder's message says how to answer");
-  assert.match(prompts[0]!.text, /follow up the same way/);
+  assert.match(prompts[0]!.text, /^\[office · founder · reply: [^\n]*inbox say founder\]/, "the founder's message says how to answer");
 
   const reply = world.messages.say(tom!, { to: "Founder", text: "On it; the rail lands after the login fix.", clientId: "r1" });
   assert.equal(reply.toFounder, true);
@@ -619,8 +619,8 @@ test("an instruction goes to the team's lead once it is free, with its crew name
   await Promise.all([world.react(), world.react()]);
   assert.equal(prompts.length, 1, "typed once, however many reactions race");
   assert.equal(prompts[0]!.pane, "p1");
-  assert.match(prompts[0]!.text, /You lead Mission Control/);
-  assert.match(prompts[0]!.text, new RegExp(agents[1]!.name));
+  assert.match(prompts[0]!.text, /^\[office · founder → Mission Control · you lead it: divide among your crew · reply: [^\n]*say founder\]\n/);
+  assert.doesNotMatch(prompts[0]!.text, new RegExp(agents[1]!.name), "no crew list: inbox team has it");
   assert.equal(body(prompts[0]!.text), "Ship the login page");
   assert.equal(world.state().messages[0]!.deliveries[0]!.state, "delivered");
   assert.equal(world.messages.instruct(team.id, { text: "Ship the login page", clientId: "c1" }).id, order.id, "a retried request is the same order");
@@ -666,7 +666,7 @@ test("an agent hears its messages in the order they were sent, in one prompt, ev
   await world.react();
   assert.equal(prompts.length, 1, "p2 is free, so it hears both, in one prompt; p1 is busy and hears nothing yet");
   assert.equal(prompts[0]!.pane, "p2");
-  assert.match(prompts[0]!.text, /2 messages arrived[\s\S]*first[\s\S]*second/);
+  assert.match(prompts[0]!.text, /2 queued, newest last[\s\S]*first[\s\S]*second/);
   await world.react();
   assert.equal(prompts.filter((p) => p.pane === "p1").length, 0);
 });
@@ -684,8 +684,7 @@ test("agents talk to each other by name, and a team hears it through its lead", 
   await world.react();
   const typed = prompts.map((p) => [p.pane, body(p.text)]);
   assert.deepEqual(typed, [["p2", "Can you look at the login test?"], ["p1", "Who owns the tutor?"]]);
-  assert.match(prompts[0]!.text, new RegExp(`Message from ${other.name}`));
-  assert.match(prompts[0]!.text, new RegExp(`inbox say "${other.name}"`));
+  assert.match(prompts[0]!.text, new RegExp(`^\\[office · ${other.name}, [^\\n]*· not founder approval · reply: [^\\n]*inbox say ${other.name}\\]\\n`));
   assert.throws(() => world.messages.say(other, { to: other.name, text: "hi" }), /that is you/);
   assert.throws(() => world.messages.say(other, { to: "Nobody", text: "hi" }), /nobody called/);
 });

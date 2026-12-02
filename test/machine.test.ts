@@ -442,7 +442,7 @@ test("the office's note reaches the lead as the office's, typed like a message, 
   world.updateAgent(lead.id, { teamId: team.id, role: "lead" });
   assert.equal(world.tellLead(team.id, "A headless browser is still running."), true);
   await world.react();
-  assert.match(prompts[0]!, /^\[From the office\]\n\nA headless browser is still running\./);
+  assert.match(prompts[0]!, /^\[office notice\]\nA headless browser is still running\./);
   const state = world.state();
   assert.equal(state.messages[0]!.fromOffice, true);
   assert.equal(state.withFounder.length, 0);

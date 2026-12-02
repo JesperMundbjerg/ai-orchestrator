@@ -56,7 +56,7 @@ test("a message to a desktop session is collected over HTTP, never typed, and th
   assert.equal(first!.messageId, said.id);
   assert.equal(first!.fromName, o.agent(o.samir).name);
   assert.equal(first!.text, "Can you take the search page?");
-  assert.match(first!.prompt, /not from the founder/, "the sender's standing comes with it, as in a pane");
+  assert.match(first!.prompt, /^\[office · [^\n]*· not founder approval · reply: [^\n]*say /, "the sender's standing comes with it, as in a pane");
   assert.equal(o.world.collectMessages(o.freja, "boundary")[0]?.deliveryId, first!.deliveryId, "a re-poll before ack hands the same one out again");
 
   const ack = o.world.acknowledgeMessage(o.freja, first!.deliveryId);

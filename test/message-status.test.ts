@@ -96,7 +96,7 @@ test("really idle Pi recovers a stale working lifecycle signal and batches the w
   assert.equal(s.source.forSession("pi", "s1")!.status, "idle");
   await Promise.all([s.world.react(), s.world.react()]);
   assert.equal(s.prompts().length, 1);
-  assert.match(s.prompts()[0]![3]!, /2 messages arrived[\s\S]*First instruction[\s\S]*Second instruction/);
+  assert.match(s.prompts()[0]![3]!, /2 queued, newest last[\s\S]*First instruction[\s\S]*Second instruction/);
   assert.ok(s.world.messages.list().every((m) => m.deliveries[0]!.state === "delivered"));
   assert.equal(s.world.state().agents[0]!.status, "working", "uptake clears the old idle evidence");
   assert.equal(s.notices().length, 0);

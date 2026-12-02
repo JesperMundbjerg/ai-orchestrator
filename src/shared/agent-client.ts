@@ -216,6 +216,6 @@ export function formatReply(r: PendingReply): string {
   else lines.push(`${lead}.`);
   if (r.text && r.action !== "answer") lines.push("", r.text);
   if (r.images?.length) lines.push("", imageLines(r.images));
-  lines.push("", "This is the user's answer. It authorizes only what it says; act on it, then submit a new review item when there is something new to look at.");
+  lines.push("", "The founder's answer: it authorizes only what it says. Submit a new item for anything new.");
   return lines.join("\n");
 }

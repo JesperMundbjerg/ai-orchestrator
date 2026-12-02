@@ -75,7 +75,7 @@ test("restart releases interrupted sending batches without replaying them, then 
   const afterRestart = typed.slice(3);
   assert.equal(afterRestart.length, 2, "both free leads are unblocked on the first reaction");
   assert.match(afterRestart.find((p) => p.pane === emil.paneId)!.text, /^\[Review inbox\]/, "the founder reply goes first");
-  assert.match(afterRestart.find((p) => p.pane === esther.paneId)!.text, /^15 messages arrived/);
+  assert.match(afterRestart.find((p) => p.pane === esther.paneId)!.text, /^\[office · 15 queued, newest last/);
   assert.equal(o.inbox.reply(reply.id).state, "delivered");
   const failed = interrupted.map((m) => o.world.messages.message(m.id).deliveries[0]!);
   assert.deepEqual(failed.map((d) => d.state), Array(4).fill("failed"), "unconfirmed old batches are not falsely acknowledged or silently requeued");
@@ -83,7 +83,7 @@ test("restart releases interrupted sending batches without replaying them, then 
   assert.equal(o.world.messages.message(control.id).deliveries[0]!.state, "delivered", "confirmed deliveries are untouched");
 
   await o.world.react();
-  assert.match(typed[5]!.text, /^24 messages arrived/);
+  assert.match(typed[5]!.text, /^\[office · 24 queued, newest last/);
   assert.deepEqual(queued.map((m) => o.world.messages.message(m.id).deliveries[0]!.state), Array(39).fill("delivered"));
   assert.ok(typed.slice(3).every((p) => !p.text.includes("Interrupted")), "no possibly received prompt is automatically typed twice");
   await o.world.react();

@@ -164,7 +164,7 @@ test("the lead is told once per attempt, never twice while the same notice waits
   p.setLive([pane("p1", p.atoms, "s1"), pane("p2", join(p.atoms, "src"), "s2")]);
   await p.world.react();
   assert.equal(p.prompts.length, 1);
-  assert.match(p.prompts[0]!.text, /^\[From the office\]\n\nThe founder wants to finish Atoms/);
+  assert.match(p.prompts[0]!.text, /^\[office notice\]\nThe founder wants to finish Atoms/);
   await assert.rejects(p.world.deleteTeam(p.team.id), /was told/);
   assert.equal(p.fromOffice().length, 2, "a new attempt after delivery tells the lead again");
 

@@ -86,7 +86,7 @@ test("only five continuous idle/done minutes trigger an office message, delivere
   f.advance(1); await f.world.react();
   assert.equal(f.notices().length, 1);
   assert.equal(f.notices()[0]!.fromAgentId, null);
-  assert.match(f.prompts[0]!, /\[From the office\]/);
+  assert.match(f.prompts[0]!, /^\[office notice[^\n]*\]\n/);
   assert.match(f.prompts[0]!, /Unpresented work: 1 commit.*Tutor-free cut/);
   assert.equal(f.notices()[0]!.deliveries[0]!.state, "delivered");
   assert.equal(f.world.state().teams[0]!.unpresentedCommits, 1);
@@ -158,7 +158,7 @@ test("a whole idle team with no commits gets one office message at five minutes,
   assert.equal(f.notices().length, 0);
   f.advance(1); await f.world.react();
   assert.equal(f.notices().length, 1);
-  assert.match(f.prompts[0]!, /\[From the office\]/);
+  assert.match(f.prompts[0]!, /^\[office notice[^\n]*\]\n/);
   assert.match(f.prompts[0]!, /Your whole team has been idle for 5 minutes/);
   assert.match(f.prompts[0]!, /keep working on whatever does not depend on it/);
   assert.match(f.prompts[0]!, /inbox milestone.*inbox decide.*open question.*inbox say founder/s);

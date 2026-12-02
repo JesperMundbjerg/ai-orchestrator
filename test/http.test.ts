@@ -98,7 +98,7 @@ test("an agent finds its project and talks to another agent by name", async () =
     assert.equal((await post("/api/agent/pane", { session: { harness: "pi", sessionId: "nope" }, paneId: "p9" })).status, 404);
     for (let i = 0; i < 50 && !typed.length; i++) await new Promise((r) => setTimeout(r, 10));
     assert.equal(typed.length, 1, "the message is typed as soon as it is sent, since the other agent is free");
-    assert.match(typed[0]!, /^p2: \[Message from/);
+    assert.match(typed[0]!, /^p2: \[office · [^\n]*not founder approval/);
   }, live, typed);
 });
 
