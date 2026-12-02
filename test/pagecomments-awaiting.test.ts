@@ -24,7 +24,7 @@ const live: LiveAgent[] = [
 const json = (body: unknown) => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
 /** An isolated office on a free port (never 4870), in memory, with a team whose lead is online. */
-async function office(fn: (o: { base: string; comments: PageComments; db: DatabaseSync; team: string; other: string }) => Promise<void>) {
+async function office(fn: (o: { base: string; comments: PageComments; db: DatabaseSync; team: string; other: string; flush: () => Promise<void> }) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "inbox-awaiting-"));
   const ui = join(dir, "dist");
   mkdirSync(join(ui, "embed"), { recursive: true });
@@ -57,7 +57,13 @@ async function office(fn: (o: { base: string; comments: PageComments; db: Databa
     if (ok) break;
   }
   try {
-    await fn({ base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, comments, db, team: team.id, other: other.id });
+    // The service reacts to a change on the next turn: let it run, then finish what it typed and what that moves on.
+    const flush = async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      await world.react();
+      comments.sync();
+    };
+    await fn({ base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, comments, db, team: team.id, other: other.id, flush });
   } finally {
     server.closeAllConnections();
     server.close();
@@ -118,8 +124,9 @@ const awaiting = async (base: string, q = "") => (await (await fetch(`${base}/ap
 const by = (list: Entry[]) => new Map(list.map((e) => [e.comment.id, e]));
 
 test("the list holds what to judge and what is sent back, with each one's action; nothing else", async () => {
-  await office(async ({ base, comments, db, team, other }) => {
+  await office(async ({ base, comments, db, team, other, flush }) => {
     const s = seed(comments, db, team, other);
+    await flush();
     const list = by(await awaiting(base, `?team=${team}`));
     assert.deepEqual([...list.keys()].sort(), [s.judge, s.reworked, s.reopened, s.asked, s.legacyOpen, s.legacyDeep, s.deep1, s.otherOrigin].sort(), "the middle of a legacy chain is still wrong too");
     assert.deepEqual(list.get(s.judge)!.action, "judge");

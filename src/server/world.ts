@@ -211,6 +211,9 @@ export function agentId(identity: string): string {
   return createHash("sha256").update(identity).digest("hex").slice(0, 12);
 }
 
+/** Passes one reaction may run for changes it made itself before it stops and waits for the next change. */
+const MAX_REACTION_PASSES = 20;
+
 export class World {
   private db: DatabaseSync;
   private source: AgentSource | null;
@@ -992,10 +995,41 @@ export class World {
    * and announces a team that has just become blocked. The first run only takes note of how
    * things stand, so a restart does not re-announce every team that was already stuck.
    */
-  async react(): Promise<void> {
+  react(): Promise<void> {
+    // One reaction decides at a time: a change it makes while deciding (a notice, a claim) asks for one more pass
+    // after this one, never a nested one. What it then awaits (typing into panes) runs on alongside later reactions,
+    // each recipient guarded by its claim, so a pane that never answers holds up nobody else.
+    if (this.deciding) {
+      this.reactAgain = true;
+      return Promise.resolve();
+    }
+    this.deciding = true;
+    const passes: Promise<void>[] = [];
+    try {
+      for (let pass = 0; pass === 0 || this.reactAgain; pass++) {
+        if (pass === MAX_REACTION_PASSES) {
+          console.error(`office: still changing after ${MAX_REACTION_PASSES} reactions in a row; the next change reacts again`);
+          break;
+        }
+        this.reactAgain = false;
+        passes.push(this.reactOnce());
+      }
+    } finally {
+      this.deciding = false;
+      this.reactAgain = false;
+    }
+    return Promise.all(passes).then(() => {});
+  }
+
+  private deciding = false;
+  private reactAgain = false;
+
+  private async reactOnce(): Promise<void> {
     const state = this.state();
-    for (const id of this.newLeads) this.announceLead(id);
+    // Taken before announcing: an announcement is a change, and the set must not be announced twice.
+    const leads = [...this.newLeads];
     this.newLeads.clear();
+    for (const id of leads) this.announceLead(id);
     this.paneNames.sync(state);
     const changed = this.unpresented.tick(state, this.now().getTime(), (lead, text) => { this.messages.notice(lead, text); });
     const stalled = this.leadWatch.tick(state);

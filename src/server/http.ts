@@ -53,10 +53,18 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
   };
   const world = opts.world;
   // Whatever changes in the inbox or in herdr may free an agent for an instruction or block a team.
+  // Reactions are scheduled, never run inside the change that asked for them: a reaction's own writes
+  // would otherwise re-enter it. Changes within one event-loop turn share one reaction.
+  let reactScheduled = false;
   const react = () => {
-    void world?.react().catch((err: Error) => console.error(`office: ${err.message}`));
-    // A delivery done or a lead back may move a page comment on.
-    try { opts.pageComments?.sync(); } catch (err) { console.error(`page comments: ${(err as Error).message}`); }
+    if (reactScheduled) return;
+    reactScheduled = true;
+    setImmediate(() => {
+      reactScheduled = false;
+      void world?.react().catch((err: Error) => console.error(`office: ${err.message}`));
+      // A delivery done or a lead back may move a page comment on.
+      try { opts.pageComments?.sync(); } catch (err) { console.error(`page comments: ${(err as Error).message}`); }
+    });
   };
   if (opts.pageComments) opts.pageComments.onChange = () => broadcast("page-comments");
   inbox.onChange = (reason) => {
