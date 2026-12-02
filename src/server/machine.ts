@@ -214,6 +214,11 @@ export interface Reading {
   owners: Map<number, Place | null>;
   /** Whether anyone on that project (or that agent) is working now. */
   busy: (place: Place | null) => boolean;
+  /**
+   * Whether that project (or agent) holds or awaits the capture lease: its jobs run in the background while
+   * its agents sit idle. Counts as in use for a browser whose starter is alive; an orphan's starter is gone.
+   */
+  queued?: (place: Place | null) => boolean;
   now: number;
 }
 
@@ -223,7 +228,7 @@ export interface Reading {
  * counted in the load). Pure apart from updating `seen` and `hot`.
  */
 export function assess(reading: Reading, seen: Map<number, Seen>, hot: { since: number | null }): { state: MachineState; forgotten: Forgotten[] } {
-  const { trees, owners, busy, now } = reading;
+  const { trees, owners, busy, queued, now } = reading;
   for (const pid of seen.keys()) if (!trees.some((t) => t.pid === pid)) seen.delete(pid);
 
   const forgotten: Forgotten[] = [];
@@ -233,7 +238,7 @@ export function assess(reading: Reading, seen: Map<number, Seen>, hot: { since: 
     seen.set(t.pid, s);
     const owner = owners.get(t.pid) ?? s.owner;
     s.owner = owner;
-    const ownerBusy = busy(owner);
+    const ownerBusy = busy(owner) || (!t.orphan && !!queued?.(owner));
     s.ownerIdleSince = ownerBusy ? null : s.ownerIdleSince ?? now;
     s.lowCpuSince = t.cpu < IDLE_CPU ? s.lowCpuSince ?? now : null;
     s.orphanedSince = t.orphan ? s.orphanedSince ?? now : null;
@@ -328,6 +333,8 @@ export interface MachineDeps {
   now?: () => number;
   /** Waits; the office waits KILL_AFTER_MS between SIGTERM and SIGKILL. */
   sleep?: (ms: number) => Promise<void>;
+  /** Everyone holding or waiting for the capture lease now: the agent, and the project of the run it works for. */
+  capture?: () => Array<{ agentId: string; runTeamId: string | null }>;
 }
 
 /** The headless browsers running on this machine, read every 15 s while the service runs. */
@@ -338,6 +345,7 @@ export class Machine {
   private kill: (pid: number, signal: NodeJS.Signals) => void;
   private now: () => number;
   private sleep: (ms: number) => Promise<void>;
+  private capture: () => Array<{ agentId: string; runTeamId: string | null }>;
   /** Working folders, read once per process: a new browser costs one lookup for its lineage, a known one none. */
   private cwds = new Map<number, string | null>();
   private seen = new Map<number, Seen>();
@@ -364,6 +372,7 @@ export class Machine {
     this.readCwds = deps.cwds ?? readCwds;
     this.kill = deps.kill ?? ((pid, signal) => process.kill(pid, signal));
     this.now = deps.now ?? Date.now;
+    this.capture = deps.capture ?? (() => []);
     this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms).unref()));
   }
 
@@ -404,11 +413,16 @@ export class Machine {
     const world = trees.length ? this.world() : { teams: [], agents: [] };
     const places = placesOf(world);
     const owners = new Map(trees.map((t) => [t.pid, attribute(chains.get(t.pid)!, this.cwds, places)]));
+    // Holding the capture lease, or waiting in its queue, is work even while the agent sits idle in
+    // herdr (its job runs in the background): a browser of a place that waits for the render slot is in use.
+    const capturing = trees.length ? this.capture() : [];
+    const queued = (place: Place | null) =>
+      !!place && capturing.some((c) => (place.teamId ? c.runTeamId === place.teamId || world.agents.some((a) => a.id === c.agentId && a.teamId === place.teamId) : c.agentId === place.agentId));
     const busy = (place: Place | null) =>
       !!place && world.agents.some((a) => a.status === "working" && (place.teamId ? a.teamId === place.teamId : a.id === place.agentId));
     const now = this.now();
     const before = fingerprint(this.last);
-    const reading: Reading = { trees, owners, busy, now };
+    const reading: Reading = { trees, owners, busy, queued, now };
     let { state, forgotten } = assess(reading, this.seen, this.hot);
     for (const f of forgotten) await this.autoClose(f, now);
     // One the office could not close is listed at once, for the founder.

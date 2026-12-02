@@ -81,7 +81,7 @@ const leases = new Leases(db, {
 const stalls = process.env.INBOX_STALL_WATCH === "0" ? undefined : new StallWatch({ dir: join(dir, "stalls") });
 void stalls?.start().catch((err: Error) => console.error(`stall watch: ${err.message}`));
 // When disabled there is no process watcher or process-control HTTP surface at all.
-const machine = config.browserCleanup ? new Machine(() => world.state()) : undefined;
+const machine = config.browserCleanup ? new Machine(() => world.state(), { capture: () => leases.participants() }) : undefined;
 if (machine) machine.tellLead = (teamId, text) => world.tellLead(teamId, text);
 // Comments from web pages go to a team by id as ordinary founder messages; hosting pages are the founder's setting.
 const pageComments = new PageComments(db, {

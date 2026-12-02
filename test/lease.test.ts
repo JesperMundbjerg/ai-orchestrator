@@ -98,6 +98,22 @@ test("the lease passes on in FIFO order, and each next holder is told it is thei
   } finally { s.done(); }
 });
 
+test("participants lists the holder and everyone waiting, and nobody once they release or leave", () => {
+  const s = setup();
+  try {
+    assert.deepEqual(s.leases.participants(), []);
+    s.leases.acquire(s.who("ada"), s.capture);
+    s.leases.acquire(s.who("bo"), s.capture);
+    assert.deepEqual(s.leases.participants().map((p) => p.agentId), ["ada", "bo"]);
+    s.leases.leave(s.who("bo"), s.capture);
+    assert.deepEqual(s.leases.participants().map((p) => p.agentId), ["ada"]);
+    s.leases.release(s.who("ada"), s.capture);
+    assert.deepEqual(s.leases.participants(), []);
+  } finally {
+    s.done();
+  }
+});
+
 test("acquiring again while holding, or queuing twice, changes nothing", () => {
   const s = setup();
   try {

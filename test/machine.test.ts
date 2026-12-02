@@ -142,7 +142,7 @@ test("a browser of no project is left after 10 minutes under 5% CPU, and a young
   assert.deepEqual(run({ ...old, elapsed: 120 }, [[LEFT_MS, 1]]), []);
 });
 
-function machine(ps: () => string, world: Pick<WorldState, "teams" | "agents">, failKill?: NodeJS.ErrnoException) {
+function machine(ps: () => string, world: Pick<WorldState, "teams" | "agents">, failKill?: NodeJS.ErrnoException, capture?: () => Array<{ agentId: string; runTeamId: string | null }>) {
   let now = 0;
   const lookedUp: number[][] = [];
   const killed: Array<[number, string]> = [];
@@ -159,6 +159,7 @@ function machine(ps: () => string, world: Pick<WorldState, "teams" | "agents">, 
     },
     now: () => now,
     sleep: async () => {},
+    capture,
   });
   m.tellLead = (teamId, text) => (told.push([teamId, text]), true);
   return { m, lookedUp, killed, told, advance: (ms: number) => (now += ms) };
@@ -302,6 +303,53 @@ test("a browser of an idle project closes after 10 minutes; one whose owner is a
   assert.deepEqual(busy.killed, [], "a working project's browser may be mid-screenshot");
   assert.equal(busy.m.state().closedToday, 0);
   assert.deepEqual(busy.told.filter(([, text]) => text.startsWith("Closed")), []);
+});
+
+test("a browser whose project holds or waits for the capture lease is in use; once the hold and the queue entry are gone it is closed after 10 idle minutes", async () => {
+  // The agent sits idle in herdr while its background job waits for the render slot.
+  const idleAgent = { ...WORLD, agents: [{ id: "a1", teamId: "t1", status: "idle", cwd: null, name: "walter" }] } as unknown as Pick<WorldState, "teams" | "agents">;
+  for (const [how, waiting] of [
+    ["a run of the project", { agentId: "elsewhere", runTeamId: "t1" }],
+    ["an agent of the project", { agentId: "a1", runTeamId: null }],
+  ] as const) {
+    let rows: Array<{ agentId: string; runTeamId: string | null }> = [waiting];
+    const { m, killed, advance } = machine(() => PS, idleAgent, undefined, () => rows);
+    for (let t = 0; t < (3 * LEFT_MS) / 15_000; t++) {
+      await m.read();
+      advance(15_000);
+    }
+    assert.deepEqual(killed, [], `${how} waits for the slot: its browser is not closed after 30 idle minutes`);
+    // The entry and the hold are gone: ten more minutes from now, not from before.
+    rows = [];
+    await m.read();
+    advance(LEFT_MS - 15_000);
+    await m.read();
+    assert.deepEqual(killed, [], `${how}: not yet`);
+    advance(15_000);
+    await m.read();
+    assert.deepEqual(killed.slice(0, 1), [[76099, "SIGTERM"]], `${how}: closed 10 minutes after the lease was gone`);
+    await m.settled();
+  }
+  // An orphan (its starter gone) is closed whatever its project waits for: the waiting job is not the one that opened it.
+  const orphaned = PS.replace("76099 40703", "76099     1");
+  let starterGone = false;
+  const orphan = machine(() => (starterGone ? orphaned : PS), idleAgent, undefined, () => [{ agentId: "a1", runTeamId: "t1" }]);
+  await orphan.m.read();
+  starterGone = true;
+  for (let t = 0; t <= ORPHAN_MS / 15_000 + 1; t++) {
+    await orphan.m.read();
+    orphan.advance(15_000);
+  }
+  assert.deepEqual(orphan.killed.slice(0, 1), [[76099, "SIGTERM"]]);
+  await orphan.m.settled();
+  // Another project's hold or queue entry keeps nothing of this one.
+  const other = machine(() => PS, idleAgent, undefined, () => [{ agentId: "x", runTeamId: "t9" }]);
+  for (let t = 0; t <= LEFT_MS / 15_000; t++) {
+    await other.m.read();
+    other.advance(15_000);
+  }
+  assert.deepEqual(other.killed.slice(0, 1), [[76099, "SIGTERM"]]);
+  await other.m.settled();
 });
 
 test("nothing that is not a headless browser's main process is ever closed automatically", async () => {

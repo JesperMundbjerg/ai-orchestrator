@@ -185,6 +185,12 @@ export class Leases {
     return this.op(state, place, () => {}, actor);
   }
 
+  /** Everyone holding or waiting for a lease now, for what needs to know a project has work in flight while its agents sit idle. */
+  participants(): Array<{ agentId: string; runTeamId: string | null }> {
+    const rows = this.db.prepare("SELECT agent_id, run_team_id FROM capture_lease_holders UNION ALL SELECT agent_id, run_team_id FROM capture_lease_queue").all() as Row[];
+    return rows.map((r) => ({ agentId: str(r.agent_id), runTeamId: opt(r.run_team_id) }));
+  }
+
   /** A project's lease for its team panel: read-only (expiry waits for the next sweep), null when never used. */
   forTeam(teamId: string): LeaseView | null {
     const state = this.office.state();
