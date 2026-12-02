@@ -15,6 +15,9 @@ export const MERGE_PATH_MAX_CHARS = ROLE_PATH_MAX_CHARS;
 /** The most of a merge file put in one brief or nudge; a longer file is cut there and says where to read the rest. */
 export const MERGE_FILE_DELIVER_CHARS = 6000;
 
+/** How the body starts when the merge file cannot be read: that is a problem to repeat, not an instruction to point at. */
+export const MERGE_UNREADABLE = "The office could not give you";
+
 export type MergeSetting = LeadRoleSetting;
 
 type Row = Record<string, unknown>;
@@ -65,7 +68,7 @@ export function mergeInstructionBody(teamName: string, setting: MergeSetting, ro
       const note = [file.problem, cut ? `only the first ${MERGE_FILE_DELIVER_CHARS} characters are shown here; read the rest in ${file.resolved}` : null].filter(Boolean).join("; ");
       lines.push(`${teamName}'s merge file ${setting.path}, read just now from ${file.resolved}${note ? ` (${note})` : ""}:`, "--- begin merge instruction ---", shown, "--- end merge instruction ---");
     } else {
-      lines.push(`The office could not give you ${teamName}'s merge file ${setting.path}: ${file.problem}. Land the way your team lands work, and tell the founder the file is unreadable.`);
+      lines.push(`${MERGE_UNREADABLE} ${teamName}'s merge file ${setting.path}: ${file.problem}. Land the way your team lands work, and tell the founder the file is unreadable.`);
     }
   }
   return lines.length ? lines.join("\n") : null;

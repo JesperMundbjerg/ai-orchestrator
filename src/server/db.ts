@@ -442,6 +442,15 @@ const MIGRATIONS: Array<(db: DatabaseSync) => void> = [adoptLegacy, (db) => {
   )`);
   addColumn(db, "page_comments", "released_at", "TEXT");
   addColumn(db, "page_comments", "release_note", "TEXT");
+}, (db) => {
+  // 26: what each agent was last given of its team's merge instruction (unlanded.ts), so a later unlanded reminder can name the
+  // merge file instead of repeating it. Kept per agent and checkout, past any one unlanded state; digest is of the text as delivered.
+  db.exec(`CREATE TABLE IF NOT EXISTS unlanded_merge_told (
+    agent_id TEXT NOT NULL,
+    checkout TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    PRIMARY KEY (agent_id, checkout)
+  )`);
 }];
 
 function addColumn(db: DatabaseSync, table: string, name: string, definition: string): void {

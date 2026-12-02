@@ -21,12 +21,14 @@
 // The setting that says how to land is the team's merge instruction (unlanded-merge.ts).
 
 import type { DatabaseSync } from "node:sqlite";
-import { basename, isAbsolute } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import type { UnlandedAnswer, UnlandedHold, UnlandedStage, UnlandedWork, WorldAgent, WorldState, WorldTeam } from "../shared/types.ts";
 import { inboxCommand } from "../shared/pipeline-cli.ts";
 import { InboxError } from "./inbox.ts";
 import { withInboxPath } from "./inboxtext.ts";
+import { MERGE_UNREADABLE } from "./unlanded-merge.ts";
 import { currentBranch, dirtyState, git, notLanded, type Checkout } from "./worktrees.ts";
 import { gitPending, gitNonblocking, runPass, settle } from "./gitcache.ts";
 
@@ -134,6 +136,21 @@ export class Unlanded {
       ON CONFLICT(checkout) DO UPDATE SET state_key = excluded.state_key, first_seen = excluded.first_seen, agent_at = NULL, lead_at = NULL, founder_at = NULL,
         hold_reason = NULL, hold_by = NULL, held_at = NULL, resume_at = NULL`).run(top, key, now);
     return this.row(top)!;
+  }
+
+  private digest(merge: string): string {
+    return createHash("sha256").update(merge).digest("hex");
+  }
+
+  /** Whether this agent already has exactly this merge instruction (text and file as read now) from an earlier nudge here. */
+  private told(agentId: string, top: string, merge: string): boolean {
+    const r = this.db.prepare("SELECT digest FROM unlanded_merge_told WHERE agent_id = ? AND checkout = ?").get(agentId, top) as { digest: string } | undefined;
+    return r?.digest === this.digest(merge);
+  }
+
+  private remember(agentId: string, top: string, merge: string): void {
+    this.db.prepare(`INSERT INTO unlanded_merge_told (agent_id, checkout, digest) VALUES (?, ?, ?)
+      ON CONFLICT(agent_id, checkout) DO UPDATE SET digest = excluded.digest`).run(agentId, top, this.digest(merge));
   }
 
   private clear(top: string): void {
@@ -299,9 +316,22 @@ export class Unlanded {
       const merge = this.deps.merge(c.team, top);
       const who = c.lead && !here.some((a) => a.id === c.lead!.id) ? c.lead.name : "founder";
       const hold = inboxCommand('unlanded hold "why"');
-      const how = merge ? `Commit it and land it now with ${c.team?.name ?? "your team"}'s merge instruction:\n${merge}\n` : `Commit it and land it on ${fresh.landing} the way your team lands work. `;
-      const text = `Unlanded work: you have been idle for ${minutes(now - c.idleSince)} minutes and ${where} holds ${what(fresh)}.${run} ${how}If it must not land yet, hold these reminders for this state with the reason in one line: ${hold}. The founder is told the reason once and nothing more is sent about this state until it changes. To ask for a decision instead: inbox say ${who} "…".`;
-      for (const a of here) this.deps.tell(a.id, withInboxPath(text));
+      const team = c.team?.name ?? "your team";
+      const file = c.team?.mergeInstructionPath ?? "";
+      const where2 = file && !isAbsolute(file) && existsSync(join(top, file)) ? join(top, file) : file;
+      // The first nudge with this merge instruction (or after it changed) carries it; later ones name where it is.
+      const text = (inline: boolean) => {
+        const how = !merge ? `Commit it and land it on ${fresh.landing} the way your team lands work.`
+          : inline ? `Commit it and land it now with ${team}'s merge instruction:\n${merge}`
+          : `Commit it and land it with your team's merge instruction (${where2 ? `${where2}; also ` : ""}${inboxCommand("team --brief")}).`;
+        return `Unlanded work: you have been idle for ${minutes(now - c.idleSince)} minutes and ${where} holds ${what(fresh)}.${run} ${how}\nIf it must not land yet: ${hold} (the founder is told the reason once; nothing more is sent about this state). To ask instead: inbox say ${who} "…".`;
+      };
+      for (const a of here) {
+        // An unreadable merge file is a problem to repeat, not something to point at.
+        const known = !!merge && !merge.startsWith(MERGE_UNREADABLE) && this.told(a.id, top, merge);
+        this.deps.tell(a.id, withInboxPath(text(!known)));
+        if (merge && !merge.startsWith(MERGE_UNREADABLE)) this.remember(a.id, top, merge);
+      }
     }
     if (dueLead) {
       const lead = c.lead && !here.some((a) => a.id === c.lead!.id) ? c.lead : null;
@@ -309,7 +339,7 @@ export class Unlanded {
       const have = here.length === 1 ? "has" : "have";
       const intro = c.held ? `${names(here)} ${have} waited ${minutes(now - c.idleSince)} minutes for the founder's answer with unlanded work.`
         : `${names(here)} ${have} been idle for ${minutes(waited)} minutes since being told to land it, and nothing has changed.`;
-      if (lead) this.deps.tell(lead.id, withInboxPath(`Unlanded work on your team: ${intro} ${where} holds ${what(fresh)}.${run} Get it landed, or find out why not: inbox say ${here[0]!.name} "…". If it must stay as it is, you can hold the reminders for this state: ${inboxCommand(`unlanded hold "why" --path ${top}`)}.`));
+      if (lead) this.deps.tell(lead.id, withInboxPath(`Unlanded work on your team: ${intro} ${where} holds ${what(fresh)}.${run} Get it landed or find out why: inbox say ${here[0]!.name} "…"; or hold the reminders: ${inboxCommand(`unlanded hold "why" --path ${top}`)}.`));
     }
     if (dueFounder) {
       const told = this.row(top)?.lead_at;
