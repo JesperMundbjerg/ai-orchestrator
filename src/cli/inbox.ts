@@ -30,13 +30,15 @@ const HELP = `inbox — send review items to the Review Inbox and collect the an
               --key KEY (resubmitting a key revises that item)  --task "task name"  --nonblocking | --blocking
               --json FILE|-   (a full SubmitInput item; flags override)
 
-  Write a decision the way an engineer asks a colleague: the title is the question, the request
-  says what you need and what happens if nobody answers, the context holds only what matters for
-  choosing, and the recommendation is your pick and why. For example:
+  Write a decision the way an engineer asks a colleague, and state four things so the founder can judge
+  whether it is worth it: what the change is, why, the gain (measured where you can: the baseline and how
+  much it saves) and the architecture (does it simplify or complicate the code, and what new risks).
+  The title is the question; --context carries those four, short and labelled (What / Why / Gain / Architecture);
+  --request says what you need and what happens if nobody answers; the recommendation is your pick and why. For example:
 
     inbox decide "Should the tutor cover the slider or push it aside?" \\
       --request "I need this to finish the isotope step. Until you answer I'll keep it docked." \\
-      --context "On a laptop the overlay hides the slider students are told to drag." \\
+      --context "What: tutor overlays the stage or the stage narrows. Why: on a laptop the overlay hides the slider students must drag. Gain: slider visible at 1280px, hidden today (3 of 5 test students missed it). Architecture: docked drops the overlay positioning code (-40 lines); overlay keeps it and adds a z-index risk." \\
       --option "Overlay: tutor covers the right third; slider hidden while it talks" \\
       --option "Docked: the stage narrows; everything stays visible" \\
       --recommend "Docked, because the lesson depends on the slider staying in view"
@@ -172,7 +174,7 @@ export const COMMENT_HELP = `inbox comment — close the loop on a page comment 
   inbox comment working ID        say you started on it
   inbox comment fixed ID --commit SHA --note "how it was fixed" [--url URL]
   inbox comment declined ID --note "why"
-  inbox comment ask ID "question" ask the page about it
+  inbox comment ask ID "question" ask the page about it (state what, why, gain and architecture, as for decide)
   inbox comment show ID           its status, kind, group, question, attempts and open URL
 
 The rules:

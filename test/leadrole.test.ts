@@ -124,6 +124,7 @@ test("a team without a role still gives its lead the delegation rule, on takeove
   // A standing team without a role of its own (this one) gets the default standing lead role, and nothing else.
   assert.ok(brief.includes(`Mission Control's lead role, the office's default for a standing team until the founder sets one: ${STANDING_LEAD_ROLE.slice(0, 60)}`));
   assert.ok(!brief.includes("lead role file"), "no role file is invented");
+  assert.match(brief, /What \(the change\), Why, Gain .*Architecture .*new risks/s, "a lead is told every founder question states what, why, gain and architecture");
   const lead = o.world.agent(o.lead.id);
   const team = o.world.brief({ harness: "claude", sessionId: "session-new1", cwd: o.repo });
   assert.equal(lead.role, "lead");
