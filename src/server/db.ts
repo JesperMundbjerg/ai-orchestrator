@@ -464,6 +464,15 @@ const MIGRATIONS: Array<(db: DatabaseSync) => void> = [adoptLegacy, (db) => {
   addColumn(db, "replies", "automatic", "INTEGER NOT NULL DEFAULT 0 CHECK (automatic IN (0, 1))");
   db.exec(`UPDATE replies SET automatic = 1 WHERE id IN (SELECT json_extract(detail, '$.deliveryId') FROM events
     WHERE kind = 'reply.queued' AND actor = 'system')`);
+}, (db) => {
+  // 28: how far the usage scanner (usage.ts) read each session file, and what it found there, so a restart goes on
+  // from there instead of reading a week of transcripts again. ino tells a replaced file; buckets are hourly tallies
+  // per provider (JSON), seen the recent reply keys Claude Code repeats (JSON). Rows go when a file leaves the week.
+  db.exec(`CREATE TABLE IF NOT EXISTS usage_files (
+    path TEXT PRIMARY KEY, harness TEXT NOT NULL, session_id TEXT NOT NULL, cwd TEXT,
+    ino INTEGER NOT NULL, size INTEGER NOT NULL, offset INTEGER NOT NULL, skipping INTEGER NOT NULL,
+    last_total REAL NOT NULL, buckets TEXT NOT NULL, seen TEXT NOT NULL
+  )`);
 }];
 
 function addColumn(db: DatabaseSync, table: string, name: string, definition: string): void {

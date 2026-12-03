@@ -4,10 +4,12 @@
 // (`inbox statusline`), Pi's extension forwards Codex's `x-codex-*` headers, and the codex CLI writes
 // it into its rollout, with the account's credits beside the limits. Claude Code's own cache of its last `/usage` read (~/.claude.json) is the
 // fallback, with its age. Tokens come from the session files each harness keeps, read a slice at a
-// time in the background, so drawing the office never waits for a 2 GB folder.
+// time in the background with async reads, so neither drawing the office nor the event loop waits for a
+// 2 GB folder; how far each file was read is kept in `usage_files`, so a restart goes on from there.
 
 import type { DatabaseSync } from "node:sqlite";
-import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync, type Stats } from "node:fs";
+import { open, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Harness, Team, UsageCredits, UsageMeter, UsageShare, UsageView } from "../shared/types.ts";
@@ -65,7 +67,12 @@ const RECHECK_MS = 10_000;
 const RELIST_MS = 15_000;
 /** How much of the session files one background step reads. */
 const STEP_BYTES = 32 * 1024 * 1024;
+/** A line with no end within this many bytes is a giant one, skipped (a tool's output, never usage). */
 const CHUNK = 8 * 1024 * 1024;
+/** The background reads this much at a time and lets the event loop run between: parsing it takes a few ms. */
+const SLICE = 256 * 1024;
+/** Claude Code's repeated usage lines of one reply are next to each other: this many recent ones are kept over a restart. */
+const SEEN_KEPT = 1000;
 /** Files untouched for longer than this cannot hold this week's use. */
 const HORIZON_MS = 8 * 86400_000;
 const HOUR = 3600_000;
@@ -100,7 +107,14 @@ interface FileState {
   seen: Set<string>;
   /** Codex's running total, so a repeated token_count is not counted twice. */
   lastTotal: number;
+  /** The file's inode: another file under the same path (rotated, replaced) is read from the start. */
+  ino: number;
+  /** The offset last saved in `usage_files`; -1 when never saved. */
+  saved: number;
 }
+
+type Found = { path: string; harness: Harness; sessionId: string };
+const NO_CARRY: Buffer[] = [];
 
 const toIso = (v: unknown): string | null => {
   if (typeof v === "number" && Number.isFinite(v) && v > 0) return new Date(v < 1e12 ? v * 1000 : v).toISOString();
@@ -135,6 +149,12 @@ export class Usage {
   private listedAt = 0;
   private checked = { claudeJson: 0, claudeJsonMtime: -1, codex: 0, codexPath: "", codexSize: -1 };
   private timer: NodeJS.Timeout | null = null;
+  /** Counts start/stop, so a background step that ends after a stop does not schedule another. */
+  private run = 0;
+  /** Whether `usage_files` was read into `files` yet. */
+  private loaded = false;
+  /** Files dropped since the last save, whose rows go. */
+  private dropped = new Set<string>();
   /** Where the Codex login is read from, and how the account is asked; tests replace both. */
   codexAccount: { authPath: string; fetcher: AccountFetcher } = { authPath: CODEX_AUTH_PATH, fetcher: fetchAccount };
   private accountTimer: NodeJS.Timeout | null = null;
@@ -152,17 +172,19 @@ export class Usage {
   /** Reads the session files in the background: quickly while catching up, then every few seconds. */
   start({ accountPolling = false }: { accountPolling?: boolean } = {}): void {
     this.stop();
-    const step = () => {
+    const run = ++this.run;
+    const step = async () => {
       let behind = false;
       try {
-        behind = this.scan(STEP_BYTES);
+        behind = await this.scanAsync(STEP_BYTES);
       } catch (err) {
         console.error(`usage: ${(err as Error).message}`);
       }
-      this.timer = setTimeout(step, behind ? 250 : 5000);
+      if (run !== this.run) return; // stopped (or started again) meanwhile
+      this.timer = setTimeout(() => void step(), behind ? 250 : 5000);
       this.timer.unref();
     };
-    step();
+    void step();
     // No auth-file read and no authenticated request unless explicitly opted in.
     if (accountPolling) {
       void this.readAccount();
@@ -172,6 +194,7 @@ export class Usage {
   }
 
   stop(): void {
+    this.run++;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     if (this.accountTimer) clearInterval(this.accountTimer);
@@ -416,63 +439,122 @@ export class Usage {
 
   /**
    * Reads up to `budget` bytes more of the session files touched in the last week. True while there
-   * is more to read. Lines are parsed only when they can hold usage.
+   * is more to read. Lines are parsed only when they can hold usage. Synchronous: the background uses
+   * scanAsync, which reads the same way a slice at a time.
    */
   scan(budget = Infinity): boolean {
     const now = this.now().getTime();
     if (now - this.listedAt >= RELIST_MS) {
       this.listedAt = now;
-      this.relist(now);
+      const walk = walkSessions(this.roots);
+      let next = walk.next();
+      while (!next.done) next = walk.next(list(next.value));
+      const stats = new Map<string, Stats>();
+      for (const f of next.value) {
+        try {
+          stats.set(f.path, statSync(f.path));
+        } catch {
+          // gone meanwhile
+        }
+      }
+      this.relist(now, next.value, stats);
     }
     let left = budget;
     for (const f of this.files.values()) {
-      if (left <= 0) return true;
+      if (left <= 0) break;
       left -= this.read(f, left);
     }
+    this.save();
     return left <= 0 && [...this.files.values()].some((f) => f.offset < f.size);
   }
 
-  private relist(now: number): void {
-    const found: Array<{ path: string; harness: Harness; sessionId: string }> = [];
-    // Claude Code: <root>/<project>/<session>.jsonl, and its sub-agents' in <session>/subagents/, counted to the session.
-    for (const project of list(this.roots.claude)) {
-      const dir = join(this.roots.claude, project);
-      for (const f of list(dir)) {
-        if (f.endsWith(".jsonl")) found.push({ path: join(dir, f), harness: "claude", sessionId: f.slice(0, -6) });
-        else for (const sub of list(join(dir, f, "subagents"))) if (sub.endsWith(".jsonl")) found.push({ path: join(dir, f, "subagents", sub), harness: "claude", sessionId: f });
+  /** scan, without holding the event loop: the folders are listed, and the files read, with async calls. */
+  async scanAsync(budget = Infinity): Promise<boolean> {
+    const now = this.now().getTime();
+    if (now - this.listedAt >= RELIST_MS) {
+      this.listedAt = now;
+      const walk = walkSessions(this.roots);
+      let next = walk.next();
+      while (!next.done) next = walk.next(await listAsync(next.value));
+      const stats = new Map<string, Stats>();
+      for (const f of next.value) {
+        try {
+          stats.set(f.path, await stat(f.path));
+        } catch {
+          // gone meanwhile
+        }
       }
+      this.relist(now, next.value, stats);
     }
-    // Pi: its session is the file's path.
-    for (const dir of list(this.roots.pi)) for (const f of list(join(this.roots.pi, dir))) if (f.endsWith(".jsonl")) found.push({ path: join(this.roots.pi, dir, f), harness: "pi", sessionId: join(this.roots.pi, dir, f) });
-    // Codex: <root>/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl
-    for (const year of list(this.roots.codex)) for (const month of list(join(this.roots.codex, year))) for (const day of list(join(this.roots.codex, year, month))) {
-      const dir = join(this.roots.codex, year, month, day);
-      for (const f of list(dir)) {
-        const thread = f.match(/^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/)?.[1];
-        if (thread) found.push({ path: join(dir, f), harness: "codex", sessionId: thread });
-      }
+    let left = budget;
+    for (const f of [...this.files.values()]) {
+      if (left <= 0) break;
+      if (this.files.get(f.path) !== f) continue; // dropped meanwhile
+      left -= await this.readAsync(f, left);
     }
-    const keep = new Set<string>();
-    for (const f of found) {
-      let st;
-      try {
-        st = statSync(f.path);
-      } catch {
-        continue;
-      }
-      if (now - st.mtimeMs > HORIZON_MS) continue;
-      keep.add(f.path);
-      const known = this.files.get(f.path);
-      if (known) {
-        if (st.size < known.offset) this.files.set(f.path, this.fresh(f, st.size)); // rewritten: read again
-        else known.size = st.size;
-      } else this.files.set(f.path, this.fresh(f, st.size));
-    }
-    for (const path of this.files.keys()) if (!keep.has(path)) this.files.delete(path);
+    this.save();
+    return left <= 0 && [...this.files.values()].some((f) => f.offset < f.size);
   }
 
-  private fresh(f: { path: string; harness: Harness; sessionId: string }, size: number): FileState {
-    return { ...f, cwd: null, size, offset: 0, skipping: false, buckets: new Map(), seen: new Set(), lastTotal: -1 };
+  private relist(now: number, found: Found[], stats: Map<string, Stats>): void {
+    this.load();
+    const keep = new Set<string>();
+    for (const f of found) {
+      const st = stats.get(f.path);
+      if (!st || now - st.mtimeMs > HORIZON_MS) continue;
+      keep.add(f.path);
+      const known = this.files.get(f.path);
+      // Shorter than what was read, or another file under the name: read again from the start.
+      if (known && st.size >= known.offset && known.ino === st.ino) known.size = st.size;
+      else this.files.set(f.path, this.fresh(f, st.size, st.ino));
+    }
+    for (const path of this.files.keys()) {
+      if (keep.has(path)) continue;
+      this.files.delete(path);
+      this.dropped.add(path);
+    }
+  }
+
+  private fresh(f: Found, size: number, ino: number): FileState {
+    return { ...f, cwd: null, size, offset: 0, skipping: false, buckets: new Map(), seen: new Set(), lastTotal: -1, ino, saved: -1 };
+  }
+
+  /** What an earlier run had read of each file, before the first listing. */
+  private load(): void {
+    if (this.loaded) return;
+    this.loaded = true;
+    for (const r of this.db.prepare("SELECT * FROM usage_files").all() as Entry[]) {
+      const offset = Number(r.offset);
+      this.files.set(String(r.path), {
+        path: String(r.path), harness: r.harness as Harness, sessionId: String(r.session_id), cwd: r.cwd === null ? null : String(r.cwd),
+        size: Number(r.size), offset, skipping: Number(r.skipping) === 1, lastTotal: Number(r.last_total), ino: Number(r.ino), saved: offset,
+        buckets: new Map(JSON.parse(String(r.buckets)) as Array<[string, Tally]>), seen: new Set(JSON.parse(String(r.seen)) as string[]),
+      });
+    }
+  }
+
+  /** Keeps how far each file was read, and what it held, for the next run; files no longer read are forgotten. */
+  private save(): void {
+    const changed = [...this.files.values()].filter((f) => f.offset !== f.saved);
+    if (!changed.length && !this.dropped.size) return;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const put = this.db.prepare(`INSERT INTO usage_files (path, harness, session_id, cwd, ino, size, offset, skipping, last_total, buckets, seen)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (path) DO UPDATE SET harness = excluded.harness, session_id = excluded.session_id,
+        cwd = excluded.cwd, ino = excluded.ino, size = excluded.size, offset = excluded.offset, skipping = excluded.skipping,
+        last_total = excluded.last_total, buckets = excluded.buckets, seen = excluded.seen`);
+      for (const f of changed) {
+        put.run(f.path, f.harness, f.sessionId, f.cwd, f.ino, f.size, f.offset, f.skipping ? 1 : 0, f.lastTotal, JSON.stringify([...f.buckets]), JSON.stringify([...f.seen].slice(-SEEN_KEPT)));
+      }
+      const drop = this.db.prepare("DELETE FROM usage_files WHERE path = ?");
+      for (const path of this.dropped) drop.run(path);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    for (const f of changed) f.saved = f.offset;
+    this.dropped.clear();
   }
 
   /** Reads whole lines from where it stopped, at most `budget` bytes; returns the bytes read. */
@@ -487,39 +569,85 @@ export class Usage {
     let total = 0;
     try {
       f.size = fstatSync(fd).size;
-      while (f.offset < f.size && total < budget) {
-        const want = Math.min(CHUNK, f.size - f.offset);
-        const buffer = Buffer.alloc(want);
-        const got = readSync(fd, buffer, 0, want, f.offset);
+      let carry = NO_CARRY;
+      while (f.offset + carried(carry) < f.size && (total < budget || carry.length)) { // a line begun is read to its end
+        const at = f.offset + carried(carry);
+        const buffer = Buffer.alloc(Math.min(CHUNK, f.size - at));
+        const got = readSync(fd, buffer, 0, buffer.length, at);
         if (!got) break;
         total += got;
-        let start = 0;
-        if (f.skipping) {
-          const nl = buffer.indexOf(10);
-          if (nl < 0 || nl >= got) {
-            f.offset += got;
-            continue;
-          }
-          f.skipping = false;
-          start = nl + 1;
-        }
-        const end = buffer.lastIndexOf(10, got - 1);
-        if (end < start) {
-          // No line ends in a whole chunk: a giant line, skipped. At the file's end it is still being written.
-          if (got === CHUNK) {
-            f.skipping = true;
-            f.offset += got;
-            continue;
-          }
-          break;
-        }
-        for (const line of buffer.toString("utf8", start, end).split("\n")) this.line(f, line);
-        f.offset += end + 1;
+        carry = this.take(f, carry, buffer.subarray(0, got));
       }
     } finally {
       closeSync(fd);
     }
     return total;
+  }
+
+  /** read, a slice at a time with async reads, so parsing never holds the event loop for long. */
+  private async readAsync(f: FileState, budget: number): Promise<number> {
+    if (f.offset >= f.size) return 0;
+    let fh;
+    try {
+      fh = await open(f.path, "r");
+    } catch {
+      return 0;
+    }
+    let total = 0;
+    try {
+      f.size = (await fh.stat()).size;
+      let carry = NO_CARRY;
+      while (f.offset + carried(carry) < f.size && (total < budget || carry.length)) { // a line begun is read to its end
+        const at = f.offset + carried(carry);
+        const buffer = Buffer.alloc(Math.min(SLICE, f.size - at));
+        const { bytesRead: got } = await fh.read(buffer, 0, buffer.length, at);
+        if (!got) break;
+        total += got;
+        // A relist meanwhile may have found the file replaced: its new state is read next step.
+        if (this.files.get(f.path) !== f) break;
+        carry = this.take(f, carry, buffer.subarray(0, got));
+      }
+    } finally {
+      await fh.close();
+    }
+    return total;
+  }
+
+  /**
+   * Takes the next bytes of a file, those after `f.offset` and the `carry` (bytes of a line not yet
+   * ended). Parses every line that ends in them and moves `f.offset` past it; returns the new carry.
+   * A line with no end within CHUNK bytes of its start is a giant one, skipped to its end. The same
+   * however the file is sliced.
+   */
+  private take(f: FileState, carry: Buffer[], bytes: Buffer): Buffer[] {
+    let b = bytes;
+    let open = carried(carry);
+    for (;;) {
+      if (f.skipping) {
+        const nl = b.indexOf(10);
+        if (nl < 0) {
+          f.offset += b.length;
+          return NO_CARRY;
+        }
+        f.skipping = false;
+        f.offset += nl + 1;
+        b = b.subarray(nl + 1);
+      }
+      // The line open now: giant when its end is not within CHUNK bytes of its start.
+      const nl = b.indexOf(10);
+      if ((nl < 0 ? open + b.length : open + nl) < CHUNK) break;
+      f.skipping = true;
+      f.offset += open;
+      open = 0;
+      carry = NO_CARRY;
+    }
+    const end = b.lastIndexOf(10);
+    if (end < 0) return b.length ? [...carry, b] : carry;
+    // Every later line ends within these bytes, so none is giant; the last, still open, is judged with the next ones.
+    const text = (carry.length ? Buffer.concat([...carry, b.subarray(0, end)]) : b.subarray(0, end)).toString("utf8");
+    for (const line of text.split("\n")) this.line(f, line);
+    f.offset += open + end + 1;
+    return end + 1 < b.length ? [b.subarray(end + 1)] : NO_CARRY;
   }
 
   private line(f: FileState, line: string): void {
@@ -696,6 +824,43 @@ function parse(line: string): Entry | null {
     return JSON.parse(line) as Entry;
   } catch {
     return null;
+  }
+}
+
+const carried = (carry: Buffer[]): number => carry.reduce((n, b) => n + b.length, 0);
+
+/**
+ * Every session file of the three harnesses: yields each folder to list and is handed its entries,
+ * so the sync scan and the async one walk the same way.
+ */
+function* walkSessions(roots: UsageRoots): Generator<string, Found[], string[]> {
+  const found: Found[] = [];
+  // Claude Code: <root>/<project>/<session>.jsonl, and its sub-agents' in <session>/subagents/, counted to the session.
+  for (const project of yield roots.claude) {
+    const dir = join(roots.claude, project);
+    for (const f of yield dir) {
+      if (f.endsWith(".jsonl")) found.push({ path: join(dir, f), harness: "claude", sessionId: f.slice(0, -6) });
+      else for (const sub of yield join(dir, f, "subagents")) if (sub.endsWith(".jsonl")) found.push({ path: join(dir, f, "subagents", sub), harness: "claude", sessionId: f });
+    }
+  }
+  // Pi: its session is the file's path.
+  for (const dir of yield roots.pi) for (const f of yield join(roots.pi, dir)) if (f.endsWith(".jsonl")) found.push({ path: join(roots.pi, dir, f), harness: "pi", sessionId: join(roots.pi, dir, f) });
+  // Codex: <root>/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl
+  for (const year of yield roots.codex) for (const month of yield join(roots.codex, year)) for (const day of yield join(roots.codex, year, month)) {
+    const dir = join(roots.codex, year, month, day);
+    for (const f of yield dir) {
+      const thread = f.match(/^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/)?.[1];
+      if (thread) found.push({ path: join(dir, f), harness: "codex", sessionId: thread });
+    }
+  }
+  return found;
+}
+
+async function listAsync(dir: string): Promise<string[]> {
+  try {
+    return (await readdir(dir)).sort();
+  } catch {
+    return [];
   }
 }
 
