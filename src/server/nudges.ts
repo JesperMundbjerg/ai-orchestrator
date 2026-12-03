@@ -1,7 +1,6 @@
 // The office's reminders, in one durable ledger (`nudges`, migration 31): what was said about what, to whom, at which
 // stage, and when the next may be said. Every "remind X when Y" asks the ledger instead of keeping its own latch, so
-// all of them behave alike across a restart (the ledger is the database, read afresh by every instance) and the rules
-// for reminders that overlap live here, in one place (OVERLAPS).
+// all of them behave alike across a restart (the ledger is the database, read afresh by every instance).
 //
 // A nudge is one episode about one subject: its `key`, `<kind>:<subject>` (`unlanded:/work/repo-atoms`). Each stage
 // said is recorded BEFORE it is sent, inside the caller's transaction, so a failure cannot repeat one and a rollback
@@ -24,16 +23,6 @@ export interface Nudge {
   cooldownMs: number | null;
   resolvedAt: number | null;
 }
-
-/**
- * Reminders that say the same thing as another one already running: while a nudge of a kind on the right is open
- * for the same subject, the kind on the left is not said. An unlanded reminder (land it: the agent, its lead, then
- * the founder) covers the unpresented-commits one (show it): landing clears the unpresented count anyway, since
- * work on the base branch is not counted, so the lead hears one thing at a time about one worktree.
- */
-export const OVERLAPS: Readonly<Record<string, readonly string[]>> = {
-  unpresented: ["unlanded"],
-};
 
 interface Row { key: string; target: string; stage: number; next_at: number | null; cooldown_ms: number | null; resolved_at: number | null }
 
@@ -103,14 +92,6 @@ export class Nudges {
     const prefix = `${kind}:`;
     return (this.db.prepare("SELECT key FROM nudges WHERE substr(key, 1, ?) = ? AND resolved_at IS NULL").all(prefix.length, prefix) as Array<{ key: string }>)
       .map((r) => r.key.slice(prefix.length));
-  }
-
-  /** Whether a reminder of `kind` about `subject` stays unsaid because one that covers it is open (OVERLAPS). */
-  quiet(kind: string, subject: string): boolean {
-    return (OVERLAPS[kind] ?? []).some((by) => {
-      const n = this.open(`${by}:${subject}`);
-      return !!n && n.stage >= 1;
-    });
   }
 
   /** The sweep's job: episodes over for longer than KEEP_RESOLVED_MS whose cooldown has run out are forgotten. */

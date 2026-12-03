@@ -1,4 +1,4 @@
-// The reminders' ledger (src/server/nudges.ts): latches, cooldowns, escalation stages and overlaps, durable across a
+// The reminders' ledger (src/server/nudges.ts): latches, cooldowns and escalation stages, durable across a
 // restart because every instance reads the same table.
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -57,17 +57,6 @@ test("a stage recorded inside a transaction that rolls back was never said", (t)
     throw new Error("the notice failed");
   }));
   assert.equal(l.nudges().get("loop:x"), null);
-});
-
-test("an open unlanded nudge quiets the unpresented reminder for the same worktree, and only while it is open", (t) => {
-  const l = ledger(t);
-  assert.equal(l.nudges().quiet("unpresented", "/w/atoms"), false);
-  l.nudges().say("unlanded:/w/atoms", { target: "a1", stage: 1, at: 0, cooldownMs: 15 * MIN });
-  assert.equal(l.nudges().quiet("unpresented", "/w/atoms"), true);
-  assert.equal(l.nudges().quiet("unpresented", "/w/other"), false, "another worktree");
-  assert.equal(l.nudges().quiet("unlanded", "/w/atoms"), false, "nothing quiets the unlanded reminder");
-  l.nudges().resolve("unlanded:/w/atoms", 1);
-  assert.equal(l.nudges().quiet("unpresented", "/w/atoms"), false, "landed, cleaned or changed: the unpresented reminder may speak again");
 });
 
 test("the sweep forgets only episodes long over whose cooldown has run out", (t) => {
@@ -155,5 +144,4 @@ test("upgrading keeps what was said about the unlanded state watched now: each s
   assert.equal(said("unlanded:/w/d"), null, "the agent was never told");
   assert.deepEqual(said("unlanded-waiting:/w/d"), { stage: 1, target: "lead", agentAt: null });
   assert.equal(said("unlanded:/w/e"), null);
-  assert.equal(n.quiet("unpresented", "/w/a"), true, "an unlanded reminder already said covers the unpresented one");
 });
