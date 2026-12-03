@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
+import { Nudges } from "../src/server/nudges.ts";
 import {
   assess, attribute, browserTrees, elapsedSeconds, HOT_MS, isAutomatedBrowser, KILL_AFTER_MS, LEFT_MS, lineage, Machine, ORPHAN_MS, parseLsofCwds, parsePs, placeFor, TELL_AFTER_MS, TELL_EVERY_MS,
   type Place,
@@ -142,8 +143,9 @@ test("a browser of no project is left after 10 minutes under 5% CPU, and a young
   assert.deepEqual(run({ ...old, elapsed: 120 }, [[LEFT_MS, 1]]), []);
 });
 
-function machine(ps: () => string, world: Pick<WorldState, "teams" | "agents">, failKill?: NodeJS.ErrnoException, capture?: () => Array<{ agentId: string; runTeamId: string | null }>) {
-  let now = 0;
+function machine(ps: () => string, world: Pick<WorldState, "teams" | "agents">, failKill?: NodeJS.ErrnoException, capture?: () => Array<{ agentId: string; runTeamId: string | null }>,
+  nudges = new Nudges(openDatabase(":memory:")), start = 0) {
+  let now = start;
   const lookedUp: number[][] = [];
   const killed: Array<[number, string]> = [];
   const told: Array<[string, string]> = [];
@@ -161,6 +163,7 @@ function machine(ps: () => string, world: Pick<WorldState, "teams" | "agents">, 
     sleep: async () => {},
     capture,
     tellLead: (teamId, text) => (told.push([teamId, text]), true),
+    nudges,
   });
   return { m, lookedUp, killed, told, advance: (ms: number) => (now += ms) };
 }
@@ -219,6 +222,23 @@ test("a flagged browser's lead is told once, a project at most every 15 minutes,
     await m.read();
   }
   assert.equal(told.length, 2);
+});
+
+test("a project's 15 minutes of quiet survive a restart; the browser still flagged is told again after them", async () => {
+  const nudges = new Nudges(openDatabase(":memory:"));
+  const flag = async (m: ReturnType<typeof machine>) => {
+    await m.m.read();
+    for (let t = 0; t < (HOT_MS + TELL_AFTER_MS) / 15_000; t++) { m.advance(15_000); await m.m.read(); }
+  };
+  const before = machine(() => PS, WORLD_BUSY, undefined, undefined, nudges);
+  await flag(before);
+  assert.equal(before.told.length, 1);
+  // The office restarts a minute later: it watches the same browser afresh, but the project was told just now.
+  const after = machine(() => PS, WORLD_BUSY, undefined, undefined, nudges, HOT_MS + TELL_AFTER_MS + MIN);
+  await flag(after);
+  assert.equal(after.told.length, 0, "not again within the project's 15 minutes");
+  for (let t = 0; t < TELL_EVERY_MS / 15_000; t++) { after.advance(15_000); await after.m.read(); }
+  assert.equal(after.told.length, 1, "per browser, what was told is kept only while the office watches it");
 });
 
 test("a browser whose starter is gone closes after a minute, keeping its project, and its lead is told once", async () => {

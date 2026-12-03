@@ -309,7 +309,7 @@ export function createOffice(config: OfficeConfig): Office {
   const stalls = config.stallWatch ? new StallWatch({ dir: join(dir, "stalls") }) : undefined;
   // When disabled there is no process watcher or process-control HTTP surface at all.
   const machine = config.startup.browserCleanup
-    ? new Machine(() => world.snapshot(), { capture: () => leases.participants(), tellLead: (teamId, text) => world.tellLead(teamId, text) })
+    ? new Machine(() => world.snapshot(), { capture: () => leases.participants(), tellLead: (teamId, text) => world.tellLead(teamId, text), nudges })
     : undefined;
   // Comments from web pages go to a team by id as ordinary founder messages; hosting pages are the founder's setting.
   const pageComments = new PageComments(db, {

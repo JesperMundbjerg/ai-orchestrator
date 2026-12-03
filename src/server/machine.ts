@@ -7,6 +7,7 @@
 // use a lot, and closed by the founder's click. Only a listed headless browser's main process is
 // ever signalled, and nothing else is ever closed automatically.
 
+import type { Nudges } from "./nudges.ts";
 import { execFile } from "node:child_process";
 import { readlink } from "node:fs/promises";
 import { promisify } from "node:util";
@@ -337,6 +338,11 @@ export interface MachineDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Everyone holding or waiting for the capture lease now: the agent, and the project of the run it works for. */
   capture?: () => Array<{ agentId: string; runTeamId: string | null }>;
+  /**
+   * The office's reminder ledger (nudges.ts), where each project's 15-minute quiet time is kept (`browser:<team>`,
+   * `browser-closed:<team>`), so a restart does not tell a lead again within it. Without one nothing is told.
+   */
+  nudges?: Pick<Nudges, "due" | "say">;
 }
 
 /** The headless browsers running on this machine, read every 15 s while the service runs. */
@@ -352,10 +358,8 @@ export class Machine {
   private cwds = new Map<number, string | null>();
   private seen = new Map<number, Seen>();
   private hot = { since: null as number | null };
-  /** When each project's lead was last told, so a project that keeps starting browsers is not told every time. */
-  private toldTeam = new Map<string, number>();
-  /** The same for what was closed, which is told apart from a warning. */
-  private toldClosed = new Map<string, number>();
+  /** When each project's lead may be told again (a warning, and what was closed, apart), so a project that keeps starting browsers is not told every time. */
+  private nudges: Pick<Nudges, "due" | "say"> | null;
   /** When the office closed a browser, for the day's count. */
   private closedAt: number[] = [];
   /** SIGKILLs waiting for their browser to quit on its own. */
@@ -376,6 +380,7 @@ export class Machine {
     this.now = deps.now ?? Date.now;
     this.capture = deps.capture ?? (() => []);
     this.tellLead = deps.tellLead ?? (() => false);
+    this.nudges = deps.nudges ?? null;
     this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms).unref()));
   }
 
@@ -443,11 +448,10 @@ export class Machine {
     for (const b of this.last.browsers) {
       const s = this.seen.get(b.pid);
       if (!b.teamId || !s || s.told || s.flaggedSince === null || now - s.flaggedSince < TELL_AFTER_MS) continue;
-      const last = this.toldTeam.get(b.teamId);
-      if (last !== undefined && now - last < TELL_EVERY_MS) continue;
+      if (!this.nudges?.due(`browser:${b.teamId}`, now)) continue;
       if (this.tellLead(b.teamId, leadNote(b, Math.round((now - s.flaggedSince) / 60_000)))) {
         s.told = true;
-        this.toldTeam.set(b.teamId, now);
+        this.nudges.say(`browser:${b.teamId}`, { target: b.teamId, stage: 1, at: now, cooldownMs: TELL_EVERY_MS });
       }
     }
   }
@@ -487,8 +491,9 @@ export class Machine {
       .finally(() => void this.escalations.delete(escalation));
     this.escalations.add(escalation);
     const teamId = f.owner?.teamId;
-    const last = teamId ? this.toldClosed.get(teamId) : undefined;
-    if (teamId && (last === undefined || now - last >= TELL_EVERY_MS) && this.tellLead(teamId, closedNote(f))) this.toldClosed.set(teamId, now);
+    if (teamId && this.nudges?.due(`browser-closed:${teamId}`, now) && this.tellLead(teamId, closedNote(f))) {
+      this.nudges.say(`browser-closed:${teamId}`, { target: teamId, stage: 1, at: now, cooldownMs: TELL_EVERY_MS });
+    }
   }
 
   /** Waits for the SIGKILLs still pending. */
