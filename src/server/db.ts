@@ -451,6 +451,19 @@ const MIGRATIONS: Array<(db: DatabaseSync) => void> = [adoptLegacy, (db) => {
     digest TEXT NOT NULL,
     PRIMARY KEY (agent_id, checkout)
   )`);
+}, (db) => {
+  // 27: indexes for hot-path lookups (events by kind; the work list by state and age; an agent's deliveries; a run's files and
+  // bindings, for their foreign keys), and replies.automatic: 1 for an answer the office queued itself (approve all), so
+  // founderDecision reads the reply instead of scanning events. BACKFILL: the rule founderDecision used, any reply.queued
+  // event by the system naming the reply, so old automatic answers (approve all's, the removed QA agent's) stay automatic.
+  db.exec(`CREATE INDEX IF NOT EXISTS events_kind ON events (kind);
+    CREATE INDEX IF NOT EXISTS work_state_updated ON work (state, updated_at);
+    CREATE INDEX IF NOT EXISTS deliveries_agent ON message_deliveries (agent_id);
+    CREATE INDEX IF NOT EXISTS pipeline_files_run ON pipeline_files (run_id);
+    CREATE INDEX IF NOT EXISTS pipeline_item_bindings_run ON pipeline_item_bindings (run_id);`);
+  addColumn(db, "replies", "automatic", "INTEGER NOT NULL DEFAULT 0 CHECK (automatic IN (0, 1))");
+  db.exec(`UPDATE replies SET automatic = 1 WHERE id IN (SELECT json_extract(detail, '$.deliveryId') FROM events
+    WHERE kind = 'reply.queued' AND actor = 'system')`);
 }];
 
 function addColumn(db: DatabaseSync, table: string, name: string, definition: string): void {

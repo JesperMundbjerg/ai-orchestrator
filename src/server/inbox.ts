@@ -474,8 +474,8 @@ export class Inbox {
     this.tx(() => {
       const now = this.iso();
       this.db
-        .prepare("INSERT INTO replies (id, item_id, revision, action, choice, text, images, state, created_at, replay_fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)")
-        .run(deliveryId, itemId, item.revision, input.action, choice, text, images.length ? JSON.stringify(images) : null, now, fingerprint);
+        .prepare("INSERT INTO replies (id, item_id, revision, action, choice, text, images, state, created_at, replay_fingerprint, automatic) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)")
+        .run(deliveryId, itemId, item.revision, input.action, choice, text, images.length ? JSON.stringify(images) : null, now, fingerprint, source ? 1 : 0);
       this.db.prepare("UPDATE items SET state = 'answer_queued', snoozed_until = NULL, backed_at = NULL, updated_at = ? WHERE id = ?").run(now, itemId);
       if (option) this.db.prepare("UPDATE tasks SET last_decision = ? WHERE id = ?").run(`${option.label} (${item.title})`, task.id);
       if (input.action === "accept" && item.type === "milestone") this.db.prepare("UPDATE tasks SET last_accepted_milestone = ? WHERE id = ?").run(item.title, task.id);

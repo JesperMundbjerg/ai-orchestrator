@@ -6,9 +6,9 @@ import type { DatabaseSync } from "node:sqlite";
  * `automatic` is approve-all's answer, which no pipeline approval accepts.
  */
 export function founderDecision(db: DatabaseSync, itemId: string, revision: number): { action: "accept" | "request_changes"; automatic: boolean; stale: boolean } | null {
-  const reply = db.prepare("SELECT id, action, state FROM replies WHERE item_id = ? AND revision = ? AND action IN ('accept', 'request_changes') ORDER BY rowid DESC LIMIT 1").get(itemId, revision);
+  const reply = db.prepare("SELECT action, state, automatic FROM replies WHERE item_id = ? AND revision = ? AND action IN ('accept', 'request_changes') ORDER BY rowid DESC LIMIT 1").get(itemId, revision);
   if (!reply) return null;
-  const automatic = Boolean(db.prepare("SELECT id FROM events WHERE kind = 'reply.queued' AND actor = 'system' AND json_extract(detail, '$.deliveryId') = ?").get(String(reply.id)));
+  const automatic = reply.automatic === 1;
   return { action: reply.action === "accept" ? "accept" : "request_changes", automatic, stale: reply.state === "stale" };
 }
 
