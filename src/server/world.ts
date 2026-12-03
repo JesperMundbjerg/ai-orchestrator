@@ -201,6 +201,7 @@ export class World {
       hiddenPanes: this.hiddenPanes, standingHolds,
       state: () => this.state(), snapshot: () => this.snapshot(), onChange: (reason) => this.onChange(reason), invalidate: ticked,
       announceLead: (id) => this.briefs.announceLead(id),
+      nudges: this.nudges,
     });
     this.paneNames = new PaneNames({ claimName: (id, name) => this.roster.claimName(id, name), renamePane: source?.renamePane?.bind(source), registered: () => this.messages.laneRegistration, now: () => this.now().getTime() });
     this.pipelines = new Pipelines(db, () => this.snapshot(), { now, changed: () => this.onChange("world"), landedWork: (run) => this.messages.acceptLanded(run) });
@@ -504,8 +505,8 @@ export class World {
 
   private async reactOnce(): Promise<void> {
     const state = this.state();
-    // Taken before announcing: an announcement is a change, and a lead must not be announced twice.
-    for (const id of this.roster.takeNewLeads()) this.briefs.announceLead(id);
+    // Leads the office made itself are told now; each is latched before its notice, so a reaction that notice sets off repeats nothing.
+    this.roster.announceOwed();
     this.paneNames.sync(state);
     const changed = this.unpresented.tick(state, this.now().getTime(), (lead, text) => { this.messages.notice(lead, text); });
     const stalled = this.leadWatch.tick(state);

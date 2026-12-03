@@ -18,6 +18,7 @@ import { FOUNDER } from "./messages.ts";
 import { allocateName, NAMES } from "./names.ts";
 import { LEAD_WATCH_SESSION } from "./leadwatch.ts";
 import { agentId, desktopIdentity, identityOf, liveIdentity, splitIdentity } from "./identity.ts";
+import type { Nudges } from "./nudges.ts";
 
 type Row = Record<string, unknown>;
 const str = (v: unknown): string => (v == null ? "" : String(v));
@@ -60,6 +61,8 @@ export interface RosterDeps {
   invalidate: () => void;
   /** Tells someone just made lead what a lead is told (briefs.ts). */
   announceLead: (agentId: string) => void;
+  /** The office's reminder ledger: who was told they lead each team (`lead:<team>`). */
+  nudges: Nudges;
 }
 
 export class Roster {
@@ -78,8 +81,7 @@ export class Roster {
   private onChange: (reason: string) => void;
   private invalidate: () => void;
   private announceLead: (agentId: string) => void;
-  /** Agents the office made lead while computing state; told what a lead is told once the state is settled (World.reactOnce). */
-  private newLeads = new Set<string>();
+  private nudges: Nudges;
 
   constructor(db: DatabaseSync, deps: RosterDeps) {
     this.db = db;
@@ -97,13 +99,32 @@ export class Roster {
     this.onChange = deps.onChange;
     this.invalidate = deps.invalidate;
     this.announceLead = deps.announceLead;
+    this.nudges = deps.nudges;
   }
 
-  /** The leads the office made since the last call, once each: told what a lead is told after the state is settled. */
-  takeNewLeads(): string[] {
-    const leads = [...this.newLeads];
-    this.newLeads.clear();
-    return leads;
+  /**
+   * Tells the leads the office made itself (appointLeads owes `lead:<team>`) what a lead is told, once the state is
+   * settled. One that is no longer its team's lead is not told.
+   */
+  announceOwed(): void {
+    for (const owed of this.nudges.owed("lead")) {
+      const teamId = owed.key.slice("lead:".length);
+      const lead = this.db.prepare("SELECT 1 FROM world_agents WHERE id = ? AND team_id = ? AND role = 'lead'").get(owed.target, teamId);
+      if (lead) this.announce(owed.target, teamId);
+      else this.nudges.resolve(owed.key, this.now().getTime());
+    }
+  }
+
+  /**
+   * Tells someone they now lead their team, once per lead (`lead:<team>` in the ledger, said before the notice), so
+   * neither a reaction its own notice sets off nor a restart says it twice.
+   */
+  private announce(agentId: string, teamId: string): void {
+    const key = `lead:${teamId}`;
+    const said = this.nudges.open(key);
+    if (said && said.target === agentId && said.stage >= 1) return;
+    this.nudges.say(key, { target: agentId, stage: 1, at: this.now().getTime(), cooldownMs: null });
+    this.announceLead(agentId);
   }
 
   /**
@@ -300,7 +321,8 @@ export class Roster {
       if (!this.db.prepare("UPDATE world_agents SET role = 'lead' WHERE id = ? AND NOT EXISTS (SELECT 1 FROM world_agents WHERE team_id = ? AND role = 'lead')")
         .run(lead.id, team.id).changes) continue;
       lead.role = "lead";
-      this.newLeads.add(lead.id);
+      // Owed, durably: told once the state is settled (announceOwed), also if the office restarts before that.
+      this.nudges.owe(`lead:${team.id}`, lead.id, this.now().getTime());
     }
   }
 
@@ -500,7 +522,11 @@ export class Roster {
         .run(patch.name?.trim() ?? null, teamId, role, id);
     }, { onCommit: () => {
       // Someone made lead is told what a lead is told, once it is so, however the founder or the office made it so.
-      if (role === "lead" && !wasLead) this.announceLead(id);
+      if (role === "lead" && !wasLead) this.announce(id, teamId!);
+      // No longer this team's lead: becoming it again is told again.
+      else if (row.role === "lead" && row.team_id && !(role === "lead" && teamId === str(row.team_id))) {
+        if (this.nudges.open(`lead:${str(row.team_id)}`)?.target === id) this.nudges.resolve(`lead:${str(row.team_id)}`, this.now().getTime());
+      }
       this.onChange("world");
     } });
     return this.agent(id);
@@ -517,7 +543,7 @@ export class Roster {
     if (lead.status !== "offline") throw new InboxError(409, `${lead.name} is running, so ${me.name} cannot take their place and name`);
     const fold = this.db.prepare("SELECT * FROM world_agents WHERE id = ?").get(lead.id) as Row;
     atomic(this.db, () => this.seat(row, teamId, fold), { onCommit: () => {
-      this.announceLead(id);
+      this.announce(id, teamId);
       this.onChange("world");
     } });
     return this.agent(id);

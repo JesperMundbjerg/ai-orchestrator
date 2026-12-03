@@ -94,6 +94,20 @@ export class Nudges {
       .map((r) => r.key.slice(prefix.length));
   }
 
+  /**
+   * Records that a stage is owed, where its condition arises, for a later reaction to say: stage 0, open. Saying it
+   * (stage 1, before it is sent) is what keeps a re-entrant or restarted reaction from saying it twice.
+   */
+  owe(key: string, target: string, at: number): void {
+    this.say(key, { target, stage: 0, at, cooldownMs: null });
+  }
+
+  /** The nudges of a kind that are owed and not yet said. */
+  owed(kind: string): Nudge[] {
+    const prefix = `${kind}:`;
+    return (this.db.prepare("SELECT * FROM nudges WHERE substr(key, 1, ?) = ? AND resolved_at IS NULL AND stage = 0").all(prefix.length, prefix) as unknown as Row[]).map(nudge);
+  }
+
   /** The sweep's job: episodes over for longer than KEEP_RESOLVED_MS whose cooldown has run out are forgotten. */
   prune(now: number): number {
     return Number(this.db.prepare(`DELETE FROM nudges WHERE resolved_at IS NOT NULL AND resolved_at < ?
