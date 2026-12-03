@@ -153,7 +153,7 @@ test("an advisory storage failure cannot block the triggering message or leave a
   tick();
   assert.equal(world.messages.message(sent.id).text, "Thanks 7", "the eighth agent message still succeeds");
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM messages").get()!.n, 8);
-  assert.equal(db.prepare("SELECT warned FROM message_loops").get()!.warned, 0, "a failed notice does not latch the episode");
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE key LIKE 'loop:%' AND resolved_at IS NULL").get()!.n, 0, "a failed notice does not latch the episode");
   assert.equal(log.mock.calls.length, 1, "advisory failure is logged, not thrown to the agent");
   db.exec("DROP TRIGGER refuse_advice");
   for (let i = 8; i < 16; i++) { say(i); tick(); }

@@ -444,4 +444,11 @@ export function nudgeLedger(db: DatabaseSync): void {
     cooldown_ms INTEGER,
     resolved_at INTEGER
   )`);
+  // Acknowledgment loops (loops.ts): a pair's last trip, escalated or not, open while its episode's warned latch is set.
+  db.exec(`INSERT OR IGNORE INTO nudges (key, target, stage, next_at, cooldown_ms, resolved_at)
+    SELECT 'loop:' || t.pair, t.pair, CASE WHEN t.escalated THEN 2 ELSE 1 END, t.last_at + 1800000, 1800000,
+      CASE WHEN EXISTS (SELECT 1 FROM message_loops l WHERE l.pair = t.pair AND l.warned = 1) THEN NULL ELSE t.last_at END
+    FROM message_loop_trips t`);
+  db.exec(`INSERT OR IGNORE INTO nudges (key, target, stage, next_at, cooldown_ms, resolved_at)
+    SELECT 'loop:' || pair, pair, 1, last_at + 1800000, 1800000, NULL FROM message_loops WHERE warned = 1`);
 }

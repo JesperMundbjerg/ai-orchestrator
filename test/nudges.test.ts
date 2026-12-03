@@ -3,7 +3,11 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { openDatabase } from "../src/server/db.ts";
+import { MessageLoops } from "../src/server/loops.ts";
+import { MIGRATIONS } from "../src/server/schema/migrations.ts";
+import type { Message } from "../src/shared/types.ts";
 import { KEEP_RESOLVED_MS, Nudges } from "../src/server/nudges.ts";
 import { atomic } from "../src/server/store/atomic.ts";
 import { tempDir } from "./helpers.ts";
@@ -75,4 +79,36 @@ test("the sweep forgets only episodes long over whose cooldown has run out", (t)
   assert.equal(n.prune(KEEP_RESOLVED_MS + 1), 1);
   assert.deepEqual(["old", "open", "recent"].map((k) => !!n.get(k)), [false, true, true]);
   assert.deepEqual(n.openSubjects("unlanded"), []);
+});
+
+/** A database as it was before the ledger (migration 30), with `seed` written into its old latch tables; then upgraded. */
+function upgraded(t: TestContext, seed: string): DatabaseSync {
+  const file = join(tempDir(t, "nudges-upgrade"), "inbox.sqlite");
+  const old = new DatabaseSync(file);
+  for (let next = 1; next <= 30; next++) {
+    old.exec("BEGIN IMMEDIATE");
+    MIGRATIONS[next - 1]!(old);
+    old.exec(`PRAGMA user_version = ${next}; COMMIT;`);
+  }
+  old.exec(seed);
+  old.close();
+  const db = openDatabase(file);
+  t.after(() => db.close());
+  return db;
+}
+
+const short = (from: string, to: string, at: number): Message => ({ id: "m", kind: "message", fromAgentId: from, teamId: null, text: "Thanks.", images: [],
+  workId: null, createdAt: new Date(at).toISOString(), deliveries: [{ agentId: to, state: "queued", error: null, updatedAt: "" }],
+  toFounder: false, fromOffice: false, allLeads: false });
+
+test("upgrading keeps an acknowledgment loop's latch and its escalation: nothing already said is said again", (t) => {
+  const pair = JSON.stringify(["a", "b"]);
+  const db = upgraded(t, `INSERT INTO message_loops (pair, sender_id, last_at, recent, warned) VALUES ('${pair}', 'b', ${7 * MIN}, '[]', 1);
+    INSERT INTO message_loop_trips (pair, last_at, escalated) VALUES ('${pair}', ${7 * MIN}, 1);`);
+  const loops = new MessageLoops(db);
+  for (let i = 8; i < 16; i++) assert.equal(loops.observe(short(i % 2 ? "b" : "a", i % 2 ? "a" : "b", i * MIN)), null, "the episode stays warned");
+  loops.observe({ ...short("a", "b", 16 * MIN), kind: "handoff" });
+  const trip = Array.from({ length: 8 }, (_, i) => loops.observe(short(i % 2 ? "b" : "a", i % 2 ? "a" : "b", (17 + i) * MIN)))[7];
+  assert.ok(trip, "a new episode trips");
+  assert.equal(trip!.escalate, undefined, "the founder was already told in this recurrence");
 });
