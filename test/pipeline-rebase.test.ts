@@ -51,7 +51,7 @@ async function office(t: TestContext) {
   const p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") });
   const m = new Messages(db, null, () => state, () => new Date(), () => {}); m.pipelines = p;
   const inbox = new Inbox(db, join(dir, "inbox-files"), noPresence);
-  const world = { pipelines: p, messages: m, state: () => state, onChange: () => {}, react: async () => {}, resolve: (s: { sessionId?: string }) => state.agents.find(a => a.id === s.sessionId)! } as unknown as World;
+  const world = { pipelines: p, messages: m, state: () => state, snapshot: () => state, reconcile: () => {}, invalidate: () => {}, onChange: () => {}, react: async () => {}, resolve: (s: { sessionId?: string }) => state.agents.find(a => a.id === s.sessionId)! } as unknown as World;
   const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); db.close(); });
   // A fresh connection per request: git work between requests can outlast the server's keep-alive under load,

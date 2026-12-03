@@ -57,7 +57,7 @@ export interface OpenRun {
 }
 
 export interface UnlandedDeps {
-  /** The office state now, read again before anything is sent. */
+  /** The office state now (World.snapshot: pure, shared, frozen), read again before anything is sent. */
   state(): WorldState;
   checkout(cwd: string): Checkout | null;
   landing(checkout: Checkout): { ref: string; name: string };

@@ -44,7 +44,7 @@ async function office(t: TestContext, graph = approvalGraph) {
   const m = new Messages(db, null, () => state, () => new Date(), () => {}); m.pipelines = p;
   const inbox = new Inbox(db, join(dir, "inbox-files"), noPresence);
   const auto = new AutoApprove(db, inbox);
-  const world = { pipelines: p, messages: m, state: () => state, onChange: () => {}, react: async () => {}, resolve: (s: { sessionId?: string }) => state.agents.find(a => a.id === s.sessionId)! } as unknown as World;
+  const world = { pipelines: p, messages: m, state: () => state, snapshot: () => state, reconcile: () => {}, invalidate: () => {}, onChange: () => {}, react: async () => {}, resolve: (s: { sessionId?: string }) => state.agents.find(a => a.id === s.sessionId)! } as unknown as World;
   const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); db.close(); });
   const request = async (method: string, path: string, body?: unknown) => {

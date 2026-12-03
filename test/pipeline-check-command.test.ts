@@ -41,7 +41,7 @@ async function office(t: TestContext, graph: PipelineGraph) {
   for (const a of [lead, crew]) db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES (?, ?, ?, 'authors', ?, 'now')").run(a.id, a.id, a.id, a.role);
   const p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") });
   const inbox = new Inbox(db, join(dir, "inbox-files"), noPresence);
-  const world = { pipelines: p, state: () => state, onChange: () => {}, react: async () => {}, resolve: () => lead } as unknown as World;
+  const world = { pipelines: p, state: () => state, snapshot: () => state, reconcile: () => {}, invalidate: () => {}, onChange: () => {}, react: async () => {}, resolve: () => lead } as unknown as World;
   const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); db.close(); });
   let n = 0; const nodeId = graph.entry;

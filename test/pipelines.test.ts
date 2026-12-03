@@ -25,7 +25,7 @@ const graph = (delivery: "handoff" | "review" | "dev" = "handoff"): PipelineGrap
   edges: [{ id: "finish", from: "checks", to: "deliver" }], positions: { checks: { x: 0, y: 0 }, deliver: { x: 200, y: 0 } } });
 async function httpFixture(t: TestContext, f: ReturnType<typeof fixture>) {
   const inbox = new Inbox(f.db, join(f.dir, "inbox-files"), noPresence);
-  const world = { pipelines: f.p, messages: f.m, state: () => f.state, onChange: () => {}, react: async () => {}, resolve: (s: { sessionId?: string }) => {
+  const world = { pipelines: f.p, messages: f.m, state: () => f.state, snapshot: () => f.state, reconcile: () => {}, invalidate: () => {}, onChange: () => {}, react: async () => {}, resolve: (s: { sessionId?: string }) => {
     const agent = f.state.agents.find(a => a.id === s.sessionId); if (!agent) throw new Error("unknown fixture agent"); return agent;
   } } as unknown as World;
   const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));

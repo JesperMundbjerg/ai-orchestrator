@@ -86,6 +86,7 @@ export const LANDING_POLL_MS = 3_000;
 type Integration = { repo: string; branch: string };
 
 interface Office {
+  /** The office as it stands (World.snapshot): a pure, shared, frozen read. */
   state(): WorldState;
   instruct(teamId: string, input: { text?: string; images?: string[]; clientId?: string }): Message;
   message(id: string): Message;

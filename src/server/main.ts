@@ -32,7 +32,7 @@ const herdr = new Herdr();
 const db = openDatabase(join(dir, "inbox.sqlite"));
 const inbox = new Inbox(db, join(dir, "files"), herdr);
 const autoApprove = new AutoApprove(db, inbox);
-const world = new World(db, herdr, () => inbox.state());
+const world = new World(db, herdr, () => inbox.officeInputs());
 // Office requests and timers never wait on a git process (gitcache.ts); a refreshed fact redraws the office.
 configureGit({ nonblocking: true, changed: () => world.onChange("activity") });
 world.crew = new CrewTreeStore(dir);
@@ -47,16 +47,16 @@ world.leadWatch.inbox = inbox;
 // Exact-SHA repair waivers are put to the founder as inbox decisions, and only their own choice grants one.
 world.waivers.inbox = inbox;
 world.messages.uploads = inbox.uploads;
-herdr.queuedPanes = () => world.messages.queuedPanes(world.state());
+herdr.queuedPanes = () => world.messages.queuedPanes(world.snapshot());
 inbox.presentationPath = (session) => {
   try {
     const agent = world.resolve({ ...session, cwd: session.cwd ?? undefined });
-    const team = world.state().teams.find((t) => t.id === agent.teamId);
+    const team = world.snapshot().teams.find((t) => t.id === agent.teamId);
     return team ? (team.standing ? null : team.path) : session.cwd;
   } catch { return session.cwd; }
 };
 // Standing lanes whose project declares an attach command: checked when read, recovered only when you ask.
-const standing = new StandingLanes(() => world.state(), herdr);
+const standing = new StandingLanes(() => world.snapshot(), herdr);
 world.messages.laneRegistration = standing.registered;
 world.standingHolds = standing.holding;
 const switches = new Switches(db, world, herdr, dir);
@@ -66,13 +66,13 @@ const laneRouting = new LaneRouting(db, {
   tree: () => world.crew?.state().tree ?? null,
   registered: standing.registered,
 });
-switches.tookOver = (agentId, to, model) => laneRouting.switched(world.state(), agentId, to, model);
+switches.tookOver = (agentId, to, model) => laneRouting.switched(world.snapshot(), agentId, to, model);
 const syncLaneRouting = () => {
-  try { laneRouting.sync(world.state(), piPaused(world.crew?.state().tree.mode, usage.crewPause())); } catch (err) { console.error(`lane routing: ${(err as Error).message}`); }
+  try { laneRouting.sync(world.snapshot(), piPaused(world.crew?.state().tree.mode, usage.crewPause())); } catch (err) { console.error(`lane routing: ${(err as Error).message}`); }
 };
 // The capture lease: one headless checker per repository, passed on FIFO and told through ordinary office notices.
 const leases = new Leases(db, {
-  state: () => world.state(),
+  state: () => world.snapshot(),
   notify: (agentId, text) => void world.messages.notice(agentId, text),
   presence: () => herdr.available(),
   telemetry: world.pipelines.telemetry,
@@ -81,11 +81,11 @@ const leases = new Leases(db, {
 const stalls = process.env.INBOX_STALL_WATCH === "0" ? undefined : new StallWatch({ dir: join(dir, "stalls") });
 void stalls?.start().catch((err: Error) => console.error(`stall watch: ${err.message}`));
 // When disabled there is no process watcher or process-control HTTP surface at all.
-const machine = config.browserCleanup ? new Machine(() => world.state(), { capture: () => leases.participants() }) : undefined;
+const machine = config.browserCleanup ? new Machine(() => world.snapshot(), { capture: () => leases.participants() }) : undefined;
 if (machine) machine.tellLead = (teamId, text) => world.tellLead(teamId, text);
 // Comments from web pages go to a team by id as ordinary founder messages; hosting pages are the founder's setting.
 const pageComments = new PageComments(db, {
-  state: () => world.state(),
+  state: () => world.snapshot(),
   instruct: (teamId, input) => world.messages.instruct(teamId, input),
   message: (id) => world.messages.message(id),
   resolve: (session) => world.resolve({ ...session, cwd: session.cwd ?? undefined }),

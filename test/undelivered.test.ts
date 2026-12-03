@@ -29,7 +29,7 @@ function setup(t: { after: (fn: () => void) => void }, durable = false) {
   t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
   return { world, notified, agent,
     queue: () => messages.tell(agent.id, { text: "Please check the delivery." }),
-    status: (status: WorldAgent["status"]) => { state = world.state(); state.agents[0]!.status = status; },
+    status: (status: WorldAgent["status"]) => { state = structuredClone(world.state()); state.agents[0]!.status = status; },
     tick: (minutes: number) => { at += minutes * MINUTE; return messages.watch(state); },
     notices: () => messages.withFounder().filter((m) => m.fromOffice),
     deliveries: () => db.prepare("SELECT * FROM message_deliveries").all(),

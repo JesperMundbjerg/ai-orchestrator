@@ -68,7 +68,7 @@ async function office(t: TestContext) {
   assert.equal(p.gate(lead, gateInput).allowed, true, "with git blocking, as before, the gate allows");
   const inbox = new Inbox(db, join(dir, "inbox-files"), noPresence);
   // The office's world also shows the team's pipeline briefing, as world.state() does.
-  const world = { pipelines: p, state: () => ({ ...state, brief: p.brief("authors") }), onChange: () => {}, react: async () => {}, resolve: () => lead } as unknown as World;
+  const world = { pipelines: p, state: () => ({ ...state, brief: p.brief("authors") }), snapshot: () => ({ ...state, brief: p.brief("authors") }), reconcile: () => {}, invalidate: () => {}, onChange: () => {}, react: async () => {}, resolve: () => lead } as unknown as World;
   const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   t.after(async () => { await closeServer(server); db.close(); });
   const http = async (method: "GET" | "POST", path: string, body?: unknown) => {

@@ -50,6 +50,8 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
   const inputLog = opts.inputLog ?? new InputLog();
   const clients = new Set<ServerResponse>();
   const broadcast = (reason: string) => {
+    // Whatever is announced may be shown in the office (usage, a switch): its next snapshot builds afresh.
+    opts.world?.invalidate();
     for (const res of clients) res.write(`event: changed\ndata: ${JSON.stringify({ reason })}\n\n`);
   };
   const world = opts.world;
@@ -74,6 +76,8 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
   };
   // A new message, a lead picked or a delivery done may each free the next delivery.
   if (world) {
+    // Reads never reconcile: the office records what it already sees once, before the first request.
+    world.reconcile();
     world.onChange = (reason) => {
       broadcast(reason);
       if (reason !== "activity") react();
@@ -127,8 +131,8 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     // An image you paste or drop, as base64 JSON (so the same-origin JSON guard holds); answers and messages name it by id.
     route("POST", /^\/api\/uploads$/, validation.uploadSchema, (_r, b) => inbox.uploads.save(b)),
     // The office world
-    route("GET", /^\/api\/world$/, emptySchema, () => needWorld().state()),
-    route("GET", /^\/api\/p\/([a-z][a-z0-9-]*)\/queue$/, emptySchema, (_r, _b, [project]) => projectQueue(needWorld().state(), project!, opts.standing?.registered)),
+    route("GET", /^\/api\/world$/, emptySchema, () => needWorld().snapshot()),
+    route("GET", /^\/api\/p\/([a-z][a-z0-9-]*)\/queue$/, emptySchema, (_r, _b, [project]) => projectQueue(needWorld().snapshot(), project!, opts.standing?.registered)),
     // Standing lanes whose project declares an attach command: checked when read, recovered only when asked.
     route("GET", /^\/api\/lanes$/, emptySchema, () => needStanding().list()),
     route("POST", /^\/api\/p\/([a-z][a-z0-9-]*)\/lanes\/([\w-]+)\/check$/, emptySchema, (_r, _b, [project, lane]) => needStanding().check(project!, lane!)),

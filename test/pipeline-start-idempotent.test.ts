@@ -37,7 +37,7 @@ async function office(t: TestContext) {
   db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES ('captain', 'captain', 'captain', 'authors', 'lead', 'now')").run();
   const p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") });
   const inbox = new Inbox(db, join(dir, "inbox-files"), noPresence);
-  const world = { pipelines: p, state: () => state, onChange: () => {}, react: async () => {}, resolve: (s: { sessionId?: string }) => state.agents.find(a => a.id === s.sessionId)! } as unknown as World;
+  const world = { pipelines: p, state: () => state, snapshot: () => state, reconcile: () => {}, invalidate: () => {}, onChange: () => {}, react: async () => {}, resolve: (s: { sessionId?: string }) => state.agents.find(a => a.id === s.sessionId)! } as unknown as World;
   const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); db.close(); });
   const post = (path: string, body: unknown) => new Promise<{ status: number; body: any }>((resolve, reject) => {

@@ -35,6 +35,7 @@ type Place = { repo: string; root: string; resource: LeaseResource };
 type Office = { agents: WorldAgent[]; teams: Team[] };
 
 export interface LeaseOffice {
+  /** The office as it stands (World.snapshot): a pure, shared, frozen read. */
   state(): Office;
   /** Typed to the agent like any office notice. */
   notify(agentId: string, text: string): void;

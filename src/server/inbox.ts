@@ -62,6 +62,9 @@ type Row = Record<string, unknown>;
 const str = (v: unknown): string => (v == null ? "" : String(v));
 const nullable = (v: unknown): string | null => (v == null ? null : String(v));
 
+/** The inbox as the office floor reads it: `Inbox.officeInputs()`, or the whole `state()`. */
+export type OfficeInputs = Pick<InboxState, "projects" | "tasks"> & { items: ReadonlyArray<Pick<ItemSummary, "taskId" | "state" | "blocking">> };
+
 export class Inbox {
   private db: DatabaseSync;
   private filesDir: string;
@@ -586,6 +589,18 @@ export class Inbox {
       };
     });
     return { projects, tasks, items, herdr: this.presence.available() ? "connected" : "unavailable" };
+  }
+
+  /**
+   * What the office floor needs of the inbox (World): projects, tasks, and the items that need you. None of the
+   * evidence counts and last replies `state()` gathers for the queue, which cost a query per item.
+   */
+  officeInputs(): OfficeInputs {
+    const projects = (this.db.prepare("SELECT * FROM projects ORDER BY pinned DESC, name").all() as Row[]).map(toProject);
+    const tasks = (this.db.prepare("SELECT * FROM tasks ORDER BY updated_at DESC").all() as Row[]).map((r) => this.toTask(r));
+    const items = (this.db.prepare("SELECT task_id, state, blocking FROM items WHERE state = 'needs_attention'").all() as Row[])
+      .map((r) => ({ taskId: str(r.task_id), state: "needs_attention" as const, blocking: Boolean(r.blocking) }));
+    return { projects, tasks, items };
   }
 
   detail(itemId: string): ItemDetail {

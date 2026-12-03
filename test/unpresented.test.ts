@@ -204,7 +204,7 @@ test("a crew answer and another project's open item do not suppress the lead's w
 
 test("every member must be continuously idle/done and not waiting on the founder", (t) => {
   const f = setup(t);
-  const state = f.world.state();
+  const state = structuredClone(f.world.state());
   const lead = state.agents[0]!;
   const crew = { ...lead, id: "crew", role: "member" as const };
   state.agents.push(crew);

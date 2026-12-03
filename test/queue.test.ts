@@ -97,6 +97,8 @@ test("a lane's branch is what git says for its worktree, even when its agent is 
   // Git is asked, not the branch a team was made with: a lane switched to another branch shows that one.
   git(heisenberg, "switch", "-q", "-c", "fix-heisenberg");
   setLive([agent("p1", einstein, "working"), agent("p2", join(heisenberg, "."), "idle")]);
+  // Nothing the office hears of changed; the service's git cache says so when it reads the new branch (main.ts).
+  world.invalidate();
   assert.equal(projectQueue(world.state(), "lantern").lanes[1]!.branch, "fix-heisenberg");
 });
 

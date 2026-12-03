@@ -54,7 +54,7 @@ async function office(t: TestContext) {
   const p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") });
   const run = p.start(lead, { clientId: "start", base: "baseline" });
   const inbox = new Inbox(db, join(dir, "inbox-files"), noPresence);
-  const world = { pipelines: p, state: () => ({ ...state, brief: p.brief("authors") }), onChange: () => {}, react: async () => {}, resolve: () => lead } as unknown as World;
+  const world = { pipelines: p, state: () => ({ ...state, brief: p.brief("authors") }), snapshot: () => ({ ...state, brief: p.brief("authors") }), reconcile: () => {}, invalidate: () => {}, onChange: () => {}, react: async () => {}, resolve: () => lead } as unknown as World;
   const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   t.after(async () => { await closeServer(server); db.close(); });
   const http = async (path: string, body: unknown) => {

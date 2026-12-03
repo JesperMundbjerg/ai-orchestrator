@@ -6,11 +6,11 @@
 // members' desks while they are offline. What is said between them is kept and delivered by
 // messages.ts, and a team becoming blocked is announced once.
 
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterCommit, atomic } from "./store/atomic.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import type {
@@ -21,7 +21,8 @@ import { Activity } from "./activity.ts";
 import { ReviewFallback } from "./review-fallback.ts";
 import { DEFAULT_LEAD, type CrewChoice } from "../shared/crewtree.ts";
 import { startFlags, type CrewTreeStore } from "./crewtree.ts";
-import { Adapters } from "./adapter.ts";
+import { ADAPTER_FILE, Adapters } from "./adapter.ts";
+import type { OfficeInputs } from "./inbox.ts";
 import { InboxError } from "./errors.ts";
 import { sessionKey } from "./db.ts";
 import { FOUNDER, Messages } from "./messages.ts";
@@ -87,7 +88,7 @@ export interface AgentSource {
   removeWorktree(repoRoot: string, path: string): Promise<void>;
 }
 
-type Inbox = () => Pick<InboxState, "tasks" | "projects" | "items">;
+type Inbox = () => OfficeInputs;
 type Joined = Omit<WorldAgent, "id" | "name" | "project" | "branch" | "teamId" | "role" | "waitingOnYou" | "doing" | "helpers" | "model" | "sessionName" | "ran"> & { sessionId: string | null };
 
 type Row = Record<string, unknown>;
@@ -214,6 +215,29 @@ export function agentId(identity: string): string {
 
 /** Passes one reaction may run for changes it made itself before it stops and waits for the next change. */
 const MAX_REACTION_PASSES = 20;
+/** How long a snapshot is reused while nothing it reads changes: what is derived from the clock (a tool line, a listener gone quiet) is never older. */
+const SNAPSHOT_MS = 1000;
+/** How often an agent's last sighting is written. Names are reused only after days unseen (names.ts NAME_REUSE_MS). */
+const LAST_SEEN_WRITE_MS = 60_000;
+/**
+ * A task nobody runs shows its session as an offline agent for this long after the task last changed. Without a bound
+ * every task ever made sits on the floor, and each snapshot costs more as the database ages. Two weeks spans a holiday;
+ * a task still waiting on the founder stays regardless, and posting again brings a session back.
+ */
+const OFFLINE_TASK_MS = 14 * 24 * 60 * 60 * 1000;
+
+/**
+ * Freezes what a reader of a shared snapshot walks and might change: the state, its lists and their entries (an agent,
+ * a team, a message). Deeper values can be a collaborator's own cached objects (an adapter, a stall) and are left alone.
+ */
+function freezeSnapshot(state: WorldState): WorldState {
+  for (const value of Object.values(state)) {
+    if (!Array.isArray(value)) continue;
+    for (const entry of value) if (entry && typeof entry === "object") Object.freeze(entry);
+    Object.freeze(value);
+  }
+  return Object.freeze(state);
+}
 
 export class World {
   private db: DatabaseSync;
@@ -252,7 +276,18 @@ export class World {
   readonly leadWatch: LeadWatch;
   /** Standing lanes lend their names, and herdr's panes show office names. */
   private paneNames: PaneNames;
-  onChange: (reason: string) => void = () => {};
+  private listener: (reason: string) => void = () => {};
+  /** Whatever changed in the office; the service wires it. Every call also makes the next snapshot build afresh. */
+  get onChange(): (reason: string) => void {
+    return this.changed;
+  }
+  set onChange(fn: (reason: string) => void) {
+    this.listener = fn;
+  }
+  private changed = (reason: string): void => {
+    this.revision++;
+    this.listener(reason);
+  };
   /** The standing lanes ("project/lane") an agent is the registered running session of; the service wires it (standing.ts). */
   standingHolds: (agent: WorldAgent) => string[] = () => [];
   /** Panes the office does not see yet or any more: an agent being switched to another harness (switch.ts) sets them. */
@@ -272,22 +307,29 @@ export class World {
     this.paneNames = new PaneNames({ claimName: (id, name) => this.claimName(id, name), renamePane: source?.renamePane?.bind(source), registered: () => this.messages.laneRegistration, now: () => this.now().getTime() });
     this.now = now;
     this.files = files;
+    // Sending names its recipients: who they are must be reconciled first.
     this.messages = new Messages(db, source, () => this.state(), now, (redrawOnly) => this.onChange(redrawOnly ? "activity" : "world"));
-    this.pipelines = new Pipelines(db, () => this.state(), { now, changed: () => this.onChange("world"), landedWork: (run) => this.messages.acceptLanded(run) });
+    this.pipelines = new Pipelines(db, () => this.snapshot(), { now, changed: () => this.onChange("world"), landedWork: (run) => this.messages.acceptLanded(run) });
     this.waivers = new Waivers(db, () => this.state(), now);
     this.waivers.changed = () => this.onChange("world");
     this.messages.pipelines = this.pipelines;
     this.messages.goneAfterMs = PANE_RECORD_LIFE_MS;
     this.unlanded = new Unlanded(db, {
-      state: () => this.state(),
+      state: () => this.snapshot(),
       checkout: (cwd) => this.checkout(cwd),
       landing: (checkout) => this.landing(checkout),
-      merge: (team, top) => team ? mergeInstructionBody(team.name, { text: team.mergeInstruction ?? "", path: team.mergeInstructionPath ?? "" }, [top, ...this.roleRoots(team, this.state().agents.filter((a) => a.teamId === team.id))]) : null,
+      merge: (team, top) => team ? mergeInstructionBody(team.name, { text: team.mergeInstruction ?? "", path: team.mergeInstructionPath ?? "" }, [top, ...this.roleRoots(team, this.snapshot().agents.filter((a) => a.teamId === team.id))]) : null,
       runs: (teamId, top) => this.openRuns(teamId, top),
       switching: (state) => new Set((state.switches?.recent ?? []).filter((x) => x.step !== "done" && x.step !== "failed").map((x) => x.agentId)),
       tell: (agentId, text) => void this.messages.notice(agentId, text),
       tellFounder: (text, agentIds, at) => this.messages.founderNotices.record("Unlanded work", text, agentIds, at),
     });
+    // Their ticks keep what the snapshot shows (unlanded work, unpresented commits, stalls) in memory: a tick that
+    // changed it, from the reaction or anywhere else, makes the next snapshot build afresh.
+    const unlandedTick = this.unlanded.tick.bind(this.unlanded);
+    this.unlanded.tick = (state, at) => this.ticked(unlandedTick(state, at));
+    const unpresentedTick = this.unpresented.tick.bind(this.unpresented);
+    this.unpresented.tick = (state, at, notice) => this.ticked(unpresentedTick(state, at, notice));
     this.leadWatch = new LeadWatch(db, now, {
       makeLead: (id) => { this.updateAgent(id, { role: "lead" }); },
       desktopLead: (agent) => this.desktopSpoke(agent),
@@ -295,11 +337,94 @@ export class World {
       openRuns: (teamId) => (this.db.prepare("SELECT id, snapshot FROM pipeline_runs WHERE team_id = ?").all(teamId) as Row[])
         .filter((r) => (JSON.parse(str(r.snapshot)) as { state?: string }).state === "open").map((r) => this.pipelines.get(str(r.id))),
     });
+    const leadWatchTick = this.leadWatch.tick.bind(this.leadWatch);
+    this.leadWatch.tick = (state) => this.ticked(leadWatchTick(state));
   }
 
+  private ticked(changed: boolean): boolean {
+    if (changed) this.revision++;
+    return changed;
+  }
+
+  /**
+   * The office as it stands, reconciled first: for a change that needs fresh identity (a caller just seen, a
+   * placement about to be made). Reconciling is skipped while nothing it reads has changed, so this is cheap when
+   * the office is settled. Reads that only show the office use `snapshot()`.
+   */
   state(): WorldState {
+    this.reconcile();
+    return this.snapshot();
+  }
+
+  /**
+   * Writes what the office learned from presence and tasks into its records: registration, last seen (at most once a
+   * minute per agent), revival, adoption of new worktrees, seats in opened panes, folded leads and appointed leads. It
+   * runs from the coalesced reaction (react), so after any presence, inbox or office change, and from `state()` before a
+   * change that needs fresh identity. Its projection seeds the snapshot memo, so the reads after it build nothing.
+   */
+  reconcile(): void {
+    if (this.memo?.reconciled && this.fresh(this.memo)) return;
+    const built = this.build(true);
+    this.remember(built, true);
+  }
+
+  /**
+   * The office as the database, presence and activity show it now. Pure: it never writes, so a GET is a read. It
+   * shows what the last `reconcile()` recorded; an agent seen since then is shown once the reaction reconciles it.
+   * Memoised until anything it reads changes: a write on this connection (total_changes) or another one
+   * (data_version), presence, an office change (onChange/invalidate), or a second passing. Frozen: callers share it.
+   */
+  snapshot(): WorldState {
+    if (this.memo && this.fresh(this.memo)) return this.memo.state;
+    return this.remember(this.build(false), false);
+  }
+
+  /** Something the snapshot reads outside the database changed (usage, a switch, a redraw): the next read builds afresh. */
+  invalidate(): void {
+    this.revision++;
+  }
+
+  private memo: { key: string; at: number; state: WorldState; reconciled: boolean } | null = null;
+  private revision = 0;
+  private changesQuery: StatementSync | null = null;
+  private versionQuery: StatementSync | null = null;
+
+  /**
+   * What the snapshot depends on, read cheaply: the change counters of the database, presence, office changes, and the
+   * adapter files of the repositories it showed (edited by hand, with nothing else changing).
+   */
+  private memoKey(repositories: readonly Repository[]): string {
+    this.changesQuery ??= this.db.prepare("SELECT total_changes() AS n");
+    this.versionQuery ??= this.db.prepare("PRAGMA data_version");
+    const changes = (this.changesQuery.get() as Row).n;
+    const version = (this.versionQuery.get() as Row).data_version;
+    const live = this.source?.live() ?? [];
+    const presence = live.map((a) => `${a.paneId}\0${a.harness}\0${a.sessionId}\0${a.cwd}\0${a.status}\0${a.name}\0${a.title}`).join("\n");
+    const hidden = [...this.hiddenPanes()].join(",");
+    const adapters = repositories.map((r) => {
+      const stat = statSync(join(r.root, ADAPTER_FILE), { throwIfNoEntry: false });
+      return stat ? `${stat.mtimeMs}:${stat.size}` : "";
+    }).join(",");
+    return `${changes}|${version}|${this.revision}|${this.source?.available() ?? false}|${hidden}|${adapters}|${presence}`;
+  }
+
+  private fresh(memo: { key: string; at: number; state: WorldState }): boolean {
+    // Inside a transaction the snapshot sees writes that may still roll back, and total_changes does not go back.
+    if (this.db.isTransaction) return false;
+    const now = this.now().getTime();
+    return now >= memo.at && now - memo.at < SNAPSHOT_MS && memo.key === this.memoKey(memo.state.repositories);
+  }
+
+  private remember(state: WorldState, reconciled: boolean): WorldState {
+    freezeSnapshot(state);
+    this.memo = this.db.isTransaction ? null : { key: this.memoKey(state.repositories), at: this.now().getTime(), state, reconciled };
+    return state;
+  }
+
+  /** The projection of `snapshot()`; with `write`, the reconciliation of `reconcile()` too, applied as it goes. */
+  private build(write: boolean): WorldState {
     const inbox = this.inbox();
-    const agents = this.join(inbox.tasks);
+    const agents = this.join(inbox.tasks, new Set(inbox.items.filter((i) => i.state === "needs_attention").map((i) => i.taskId)));
     const projectOfTask = new Map(inbox.tasks.map((t) => [t.id, inbox.projects.find((p) => p.id === t.projectId)?.name ?? null]));
     const waitedOn = new Set(inbox.items.filter((i) => i.state === "needs_attention" && i.blocking).map((i) => i.taskId));
     const rows = new Map((this.db.prepare("SELECT * FROM world_agents").all() as Row[]).map((r) => [str(r.identity), r]));
@@ -307,31 +432,41 @@ export class World {
     // Tasks also reserve their agent's name; hidden panes (during a switch) are still running.
     const present = new Set([...agents.map((a) => a.identity), ...(this.source?.live() ?? []).map(liveIdentity)]);
     const protectedIds = new Set([...present].flatMap((identity) => rows.has(identity) ? [str(rows.get(identity)!.id)] : []));
-    const lastSeenAt = this.now().toISOString();
-    // One write for the snapshot, rather than one disk commit per visible agent.
-    if (protectedIds.size) this.db.prepare(`UPDATE world_agents SET last_seen_at = ? WHERE id IN (${[...protectedIds].map(() => "?").join(",")})`)
-      .run(lastSeenAt, ...protectedIds);
-    for (const identity of present) {
-      const row = rows.get(identity);
-      if (row) row.last_seen_at = lastSeenAt;
-    }
-    for (const a of agents) if (!rows.has(a.identity)) rows.set(a.identity, this.register(a.identity, rows, protectedIds));
-    // Someone you removed stays out while nothing runs behind them; running again brings them back.
-    for (const a of agents) {
-      const row = rows.get(a.identity)!;
-      if (!a.paneId) continue;
-      if (row.removed || !row.ran_at) {
-        row.ran_at ??= this.now().toISOString();
-        row.removed = 0;
-        this.db.prepare("UPDATE world_agents SET ran_at = ?, removed = 0 WHERE id = ?").run(str(row.ran_at), str(row.id));
+    if (write) {
+      // Last seen only names records worth keeping (names.ts reuses one unseen for days): once a minute is plenty,
+      // and one write for them all rather than one disk commit per visible agent.
+      const now = this.now();
+      const lastSeenAt = now.toISOString();
+      const stale = new Date(now.getTime() - LAST_SEEN_WRITE_MS).toISOString();
+      const due = [...present].flatMap((identity) => {
+        const row = rows.get(identity);
+        return row && !(str(row.last_seen_at) > stale) ? [row] : [];
+      });
+      if (due.length) this.db.prepare(`UPDATE world_agents SET last_seen_at = ? WHERE id IN (${due.map(() => "?").join(",")})`)
+        .run(lastSeenAt, ...due.map((r) => str(r.id)));
+      for (const row of due) row.last_seen_at = lastSeenAt;
+      for (const a of agents) if (!rows.has(a.identity)) rows.set(a.identity, this.register(a.identity, rows, protectedIds));
+      // Someone you removed stays out while nothing runs behind them; running again brings them back.
+      for (const a of agents) {
+        const row = rows.get(a.identity)!;
+        if (!a.paneId) continue;
+        if (row.removed || !row.ran_at) {
+          row.ran_at ??= this.now().toISOString();
+          row.removed = 0;
+          this.db.prepare("UPDATE world_agents SET ran_at = ?, removed = 0 WHERE id = ?").run(str(row.ran_at), str(row.id));
+        }
       }
     }
-    for (let i = agents.length - 1; i >= 0; i--) if (!agents[i]!.paneId && rows.get(agents[i]!.identity)!.removed) agents.splice(i, 1);
-    const teams = this.teams();
+    // Not reconciled yet (seen since the last reaction): shown once it is, never made up here.
+    for (let i = agents.length - 1; i >= 0; i--) {
+      const row = rows.get(agents[i]!.identity);
+      if (!row || (!agents[i]!.paneId && row.removed)) agents.splice(i, 1);
+    }
+    const teams = this.teams(write);
 
     // Working in a project's worktree puts an agent on that project, which is made for a worktree seen for the first time.
     // A worktree a team owns besides its own (a lane) puts the agent on that team instead, and is never made a project.
-    for (const a of agents) {
+    if (write) for (const a of agents) {
       const row = rows.get(a.identity)!;
       const checkout = a.cwd ? this.checkout(a.cwd) : null;
       if (row.team_id || !checkout?.linked) continue;
@@ -340,10 +475,11 @@ export class World {
       Object.assign(row, { team_id: team.id, role: "member" });
     }
 
-    this.placeInOpenedPanes(agents, rows, teams);
-
     const seen = new Set(agents.map((a) => a.identity));
-    this.seatLeads(agents, rows, seen);
+    if (write) {
+      this.placeInOpenedPanes(agents, rows, teams);
+      this.seatLeads(agents, rows, seen);
+    }
     // A standing team keeps its members' desks, and a project its lead's, while they are neither running nor holding a task,
     // unless someone else runs in the same checkout: that one replaced them, so they leave (the record stays, unplaced).
     // A lead is stricter, as a standing team's lead often works in a main checkout other projects' agents run in: it leaves
@@ -361,7 +497,7 @@ export class World {
       const [harness, cwd] = splitIdentity(str(row.identity));
       const beside = cwd ? running.get(this.top(cwd)) : undefined;
       if (beside && (row.role !== "lead" || team.standing === beside.has(team.id))) {
-        this.db.prepare("UPDATE world_agents SET team_id = NULL, role = 'member' WHERE id = ?").run(str(row.id));
+        if (write) this.db.prepare("UPDATE world_agents SET team_id = NULL, role = 'member' WHERE id = ?").run(str(row.id));
         Object.assign(row, { team_id: null, role: "member" });
         continue;
       }
@@ -372,7 +508,7 @@ export class World {
     const world = agents.map(({ sessionId, ...a }): WorldAgent => {
       const row = rows.get(a.identity)!;
       sessions.set(str(row.id), sessionId);
-      if (a.paneId && sessionId) this.recordSession(str(row.id), sessionKey(a.harness, sessionId));
+      if (write && a.paneId && sessionId) this.recordSession(str(row.id), sessionKey(a.harness, sessionId));
       return {
         ...a,
         id: str(row.id),
@@ -390,7 +526,7 @@ export class World {
         ran: Boolean(row.ran_at),
       };
     }).sort((a, b) => a.name.localeCompare(b.name));
-    this.appointLeads(world, teams, rows);
+    if (write) this.appointLeads(world, teams, rows);
     const work = this.messages.work();
     const now = this.now().getTime();
     for (const agent of world) agent.reviewExcerpt = this.reviewFallback.forAgent(agent, world, work, teams, now);
@@ -398,7 +534,7 @@ export class World {
     return {
       agents: world,
       teams: teams.map((team) => ({ ...team, unpresentedCommits: team.standing ? 0 : this.unpresented.count(team.path), ...teamStatus(world.filter((a) => a.teamId === team.id)), stalled: this.leadWatch.stall(team.id), leadRoleProblem: this.leadRoleProblem(team, world), mergeInstructionProblem: this.mergeProblem(team, world) })),
-      unlanded: this.unlanded.list(),
+      unlanded: [...this.unlanded.list()],
       messages: withOffline(this.messages.list(), world, teams),
       withFounder: withOffline(this.messages.withFounder(), world, teams),
       work,
@@ -580,7 +716,7 @@ export class World {
    * new session runs when that is known better than the record (a takeover for a lead whose pane is gone).
    */
   leadStartFor(agentId: string, cwd?: string | null): string | null {
-    const state = this.state();
+    const state = this.snapshot();
     const agent = state.agents.find((a) => a.id === agentId);
     const team = agent?.role === "lead" && agent.teamId ? state.teams.find((t) => t.id === agent.teamId) : null;
     return team ? this.leadStart(team, [...(cwd ? [{ cwd, role: "lead" as const }] : []), ...state.agents.filter((a) => a.teamId === team.id)]) : null;
@@ -590,7 +726,7 @@ export class World {
   private announceLead(agentId: string): void {
     // Only a team with a role of its own: the delegation rule alone is in every `inbox team`, and a notice for each lead
     // the service appoints by itself would be noise.
-    const team = this.state().agents.find((a) => a.id === agentId)?.teamId;
+    const team = this.snapshot().agents.find((a) => a.id === agentId)?.teamId;
     const set = team ? this.leadRoles.get(team) : null;
     const merge = team ? this.mergeInstructions.get(team) : null;
     if (!set?.text && !set?.path && !merge?.text && !merge?.path) return;
@@ -673,7 +809,8 @@ export class World {
     if (sessionId && session.harness) for (const e of events) {
       if (e.kind === "effort" && e.effort) changed = this.efforts.report(session.harness, sessionId, e.effort, now) || changed;
     }
-    // Tool calls come several a second; the office redraws at most a few times a second.
+    // Seen at once by the next read; tool calls come several a second, and the office redraws at most a few times a second.
+    if (changed) this.revision++;
     if (changed && !this.activityTimer) {
       this.activityTimer = setTimeout(() => {
         this.activityTimer = null;
@@ -685,7 +822,7 @@ export class World {
   }
 
   setEffort(agentId: string, level: unknown) {
-    const agent = this.state().agents.find((a) => a.id === agentId);
+    const agent = this.snapshot().agents.find((a) => a.id === agentId);
     const session = agent && this.join(this.inbox().tasks).find((a) => a.identity === agent.identity);
     if (!agent?.paneId || !session?.sessionId || !agent.capabilities?.changeEffort) throw new InboxError(409, "this agent has no session-only effort control");
     const result = this.efforts.request(agent.harness, session.sessionId, level, this.now().getTime());
@@ -770,7 +907,7 @@ export class World {
       this.db.prepare("UPDATE desktop_sessions SET listener_seen_at = ? WHERE harness = ? AND session_id = ?").run(this.now().toISOString(), desktop.harness, desktop.sessionId);
       if (!desktop.listening) this.onChange("world");
     }
-    const state = this.state();
+    const state = this.snapshot();
     return this.messages.pending(state.agents.find((a) => a.id === agent.id) ?? agent, state);
   }
 
@@ -809,7 +946,7 @@ export class World {
    */
   hello(session: SessionInput): { agentId: string; name: string; team: { id: string; name: string; path: string | null; branch: string | null } | null } {
     const me = this.helloAgent(session);
-    const team = me.teamId ? this.state().teams.find((t) => t.id === me.teamId) : undefined;
+    const team = me.teamId ? this.snapshot().teams.find((t) => t.id === me.teamId) : undefined;
     return { agentId: me.id, name: me.name, team: team ? { id: team.id, name: team.name, path: team.path, branch: team.branch } : null };
   }
 
@@ -882,7 +1019,7 @@ export class World {
    * False when the project has no lead to tell.
    */
   tellLead(teamId: string, text: string): boolean {
-    const lead = this.state().agents.find((a) => a.teamId === teamId && a.role === "lead");
+    const lead = this.snapshot().agents.find((a) => a.teamId === teamId && a.role === "lead");
     if (!lead) return false;
     this.messages.notice(lead.id, text);
     return true;
@@ -900,7 +1037,7 @@ export class World {
    */
   brief(session: SessionInput): TeamBrief {
     const me = this.resolve(session);
-    const state = this.state();
+    const state = this.snapshot();
     const agents = new Map(state.agents.map((a) => [a.id, a]));
     const teams = new Map(state.teams.map((t) => [t.id, t]));
     const team = me.teamId ? teams.get(me.teamId) ?? null : null;
@@ -1029,12 +1166,12 @@ export class World {
     ]);
     // A long busy wait is not a stuck sender: let the first free reaction deliver before
     // observing what is STILL queued, using presence reconciled by the delivery guard.
-    if (this.messages.watch(this.state())) this.onChange("activity");
+    if (this.messages.watch(this.snapshot())) this.onChange("activity");
     await this.messages.founderNotices.dispatch(this.source ? (title, body) => this.source!.notify(title, body) : null);
   }
 
   /** Running agents and inbox tasks, joined on their session and merged per identity. */
-  private join(tasks: InboxState["tasks"]): Joined[] {
+  private join(tasks: InboxState["tasks"], waiting: ReadonlySet<string> = NONE): Joined[] {
     const live = this.source?.live() ?? [];
     const out = new Map<string, Joined>();
     const hidden = this.hiddenPanes();
@@ -1048,10 +1185,13 @@ export class World {
     }
     const desktops = this.desktopSessions();
     const desktopOf = new Map(desktops.map((d) => [`${d.harness}\0${d.sessionId}`, desktopIdentity(d.harness, d.cwd, d.sessionId)]));
+    const recent = new Date(this.now().getTime() - OFFLINE_TASK_MS).toISOString();
     for (const task of tasks) {
       // The office's own decisions (a stalled team's lead) are asked by nobody in the office.
       if (task.parked || (task.binding.harness === LEAD_WATCH_SESSION.harness && task.binding.sessionId === LEAD_WATCH_SESSION.sessionId)) continue;
       const byPane = task.presence ? [...out.values()].find((a) => a.paneId === task.presence!.paneId) : undefined;
+      const known = byPane ?? out.get(desktopOf.get(`${task.binding.harness}\0${task.binding.sessionId}`) ?? identityOf(task.binding.harness, task.binding.cwd, task.binding.sessionId));
+      if (!known && task.updatedAt < recent && !waiting.has(task.id)) continue;
       // A desktop session's task is its own agent's, never that of a herdr agent in the same folder.
       const identity = byPane?.identity ?? desktopOf.get(`${task.binding.harness}\0${task.binding.sessionId}`) ?? identityOf(task.binding.harness, task.binding.cwd, task.binding.sessionId);
       const agent = out.get(identity);
@@ -1106,11 +1246,11 @@ export class World {
    * The teams, without projects whose worktree has gone: removed outside the office, the project is over.
    * A lane whose folder has gone is let go the same way; only the record goes.
    */
-  teams(): Team[] {
+  teams(write = true): Team[] {
     const lanes = new Map<string, string[]>();
     for (const r of this.db.prepare("SELECT path, team_id FROM team_worktrees ORDER BY added_at, path").all() as Row[]) {
       if (!existsSync(str(r.path))) {
-        this.db.prepare("DELETE FROM team_worktrees WHERE path = ?").run(str(r.path));
+        if (write) this.db.prepare("DELETE FROM team_worktrees WHERE path = ?").run(str(r.path));
         continue;
       }
       lanes.set(str(r.team_id), [...(lanes.get(str(r.team_id)) ?? []), str(r.path)]);
@@ -1131,7 +1271,7 @@ export class World {
       mergeInstructionPath: this.mergeInstructions.get(str(r.id)).path,
     }));
     const gone = teams.filter((t) => t.path && !existsSync(t.path));
-    for (const t of gone) this.forget(t, { reason: "missing" });
+    if (write) for (const t of gone) this.forget(t, { reason: "missing" });
     return teams.filter((t) => !gone.includes(t));
   }
 
@@ -1151,7 +1291,7 @@ export class World {
       this.onChange("world");
       return team;
     }
-    const repositories = this.state().repositories;
+    const repositories = this.snapshot().repositories;
     const repository = repositories.find((r) => r.root === input.repository) ?? (repositories.length === 1 && !input.repository ? repositories[0] : undefined) ?? this.mainCheckout(input.repository);
     if (!repository) throw new InboxError(400, "pick the repository the project works in");
     if (!this.source?.available()) throw new InboxError(409, "a project gets its worktree and lead through herdr, and herdr is not running");
@@ -1221,7 +1361,7 @@ export class World {
    * lead does not start: no team, and the pane it opened is closed.
    */
   private async startStanding(name: string, purpose: string, handsTo: string | null, root: string): Promise<Team> {
-    const repository = this.state().repositories.find((r) => r.root === root) ?? this.mainCheckout(root);
+    const repository = this.snapshot().repositories.find((r) => r.root === root) ?? this.mainCheckout(root);
     if (!repository) throw new InboxError(400, "pick the repository the team's lead works in: a repository's main checkout");
     if (!this.source?.available()) throw new InboxError(409, "a standing team's lead starts through herdr, and herdr is not running");
     if (!this.source.openPane) throw new InboxError(409, "this herdr cannot open a pane for the team's lead");
@@ -1273,7 +1413,7 @@ export class World {
 
   /** The merge instruction another standing team in the repository has, for a new one there to inherit. */
   private repositoryMerge(root: string): { text: string; path: string } | null {
-    const agents = this.state().agents;
+    const agents = this.snapshot().agents;
     for (const t of this.teams()) {
       if (!t.standing || (!t.mergeInstruction && !t.mergeInstructionPath)) continue;
       const cwds = [t.path, ...t.worktrees, ...agents.filter((a) => a.teamId === t.id).map((a) => a.cwd)];
@@ -1361,9 +1501,9 @@ export class World {
    */
   worktrees(id: string): { worktrees: string[]; available: string[] } {
     const team = this.team(id);
-    const owned = new Set(this.teams().flatMap((t) => [t.path, ...t.worktrees].filter((p): p is string => !!p)));
+    const owned = new Set(this.teams(false).flatMap((t) => [t.path, ...t.worktrees].filter((p): p is string => !!p)));
     const roots = new Set<string>();
-    const cwds = [team.path, ...team.worktrees, ...this.state().agents.filter((a) => a.teamId === id).map((a) => a.cwd)];
+    const cwds = [team.path, ...team.worktrees, ...this.snapshot().agents.filter((a) => a.teamId === id).map((a) => a.cwd)];
     for (const cwd of cwds) {
       const checkout = cwd ? this.checkout(cwd) : null;
       if (checkout) roots.add(checkout.repoRoot);
@@ -1432,7 +1572,7 @@ export class World {
     const repo = this.repoOf(target);
     const elsewhere = repo ? moving.find((p) => { const c = this.checkout(p); return c && c.repoRoot !== repo; }) : undefined;
     if (elsewhere) throw new InboxError(409, `${elsewhere} is in another repository than ${target.name}'s (${repo}), so it cannot be one of its worktrees`);
-    const members = this.state().agents.filter((a) => a.teamId === id).map((a) => a.name);
+    const members = this.snapshot().agents.filter((a) => a.teamId === id).map((a) => a.name);
     const at = this.now().toISOString();
     atomic(this.db, () => {
       this.db.prepare("DELETE FROM team_worktrees WHERE team_id = ?").run(id);
@@ -1507,7 +1647,7 @@ export class World {
       if (!team.standing) this.tellFounder(team, note);
       return { ok: true, note, ...result };
     }
-    const working = this.state().agents.filter((a) => a.teamId === id && a.status === "working");
+    const working = this.snapshot().agents.filter((a) => a.teamId === id && a.status === "working");
     if (working.length) throw new InboxError(409, `${working.map((a) => a.name).join(" and ")} ${working.length === 1 ? "is" : "are"} still working on ${team.name}`);
     const inside = (cwd: string | null) => cwd === checkout.top || !!cwd?.startsWith(`${checkout.top}/`);
     const landing = landingRef(checkout.repoRoot, this.adapters.read(checkout.repoRoot, checkout.repoName).adapter?.integrationBranch ?? null);
@@ -1520,7 +1660,7 @@ export class World {
     const cleanup = await FinishCleanup.plan(this.source, this.finishScope(team, top, checkout.repoRoot));
     if (cleanup.refusal) throw new InboxError(409, `${team.name} cannot be finished: ${cleanup.refusal}`);
     const inLane = (cwd: string | null) => team.worktrees.some((l) => cwd === l || !!cwd?.startsWith(`${l}/`));
-    for (const a of this.state().agents.filter((x) => (top && inside(x.cwd)) || (x.teamId === id && !inLane(x.cwd))).filter((x) => x.paneId)) {
+    for (const a of this.snapshot().agents.filter((x) => (top && inside(x.cwd)) || (x.teamId === id && !inLane(x.cwd))).filter((x) => x.paneId)) {
       const why = this.standingGuard(a);
       if (why) throw new InboxError(409, `${team.name} cannot be finished: ${why}`);
     }
@@ -1552,7 +1692,7 @@ export class World {
 
   /** The records finishing `team` goes by: what the office knows is its own in herdr. */
   private finishScope(team: Team, top: string | null, repoRoot: string | null): FinishScope {
-    const state = this.state();
+    const state = this.snapshot();
     return {
       team: { id: team.id, name: team.name },
       top,
@@ -1590,7 +1730,7 @@ export class World {
    * and not again while the same one still waits to be delivered.
    */
   private refuseUnlanded(team: Team, checkout: Checkout, inside: (cwd: string | null) => boolean, landing: string, changes: number, ahead: number): never {
-    const state = this.state();
+    const state = this.snapshot();
     const lead = state.agents.find((a) => a.teamId === team.id && a.role === "lead");
     const told = lead ? [lead] : state.agents.filter((a) => inside(a.cwd));
     const them = changes + ahead === 1 ? "it" : "them";
@@ -1702,7 +1842,7 @@ export class World {
     if (agent.paneId || agent.status !== "offline") {
       throw new InboxError(409, `${agent.name} is running in herdr. Close it there first; only someone nothing runs behind can be removed.`);
     }
-    this.messages.removing(id, this.state());
+    this.messages.removing(id, this.snapshot());
     atomic(this.db, () => {
       this.db.prepare("DELETE FROM message_deliveries WHERE agent_id = ? AND state != 'delivered'").run(id);
       this.db.prepare("UPDATE world_agents SET removed = 1, team_id = NULL, role = 'member' WHERE id = ?").run(id);
@@ -1720,6 +1860,7 @@ export class World {
     return `${agent.name} is the standing ${holds.join(" and ")} session${waiting ? ` and ${waiting} ${waiting === 1 ? "message waits" : "messages wait"} for it` : ""}; recover the lane onto its replacement first (inbox lane recover)`;
   }
 
+  /** One agent, reconciled first: it is what a change answers with, and a change may have just placed or appointed it. */
   agent(id: string): WorldAgent {
     const found = this.state().agents.find((a) => a.id === id);
     if (!found) throw new InboxError(404, `no agent ${id}`);
@@ -1727,7 +1868,7 @@ export class World {
   }
 
   private team(id: string): Team {
-    const found = this.teams().find((t) => t.id === id);
+    const found = this.teams(false).find((t) => t.id === id);
     if (!found) throw new InboxError(404, `no team ${id}`);
     return found;
   }
