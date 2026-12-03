@@ -6,7 +6,6 @@
 // else is left and said so. It never guesses: a plain shell in a shared main checkout that no
 // record gives the team is the founder's. Never `herdr server stop`, never `workspace close --group`.
 
-import type { DatabaseSync } from "node:sqlite";
 import type { AgentSource } from "./world.ts";
 
 /** A pane herdr has, an agent's or a plain shell's. */
@@ -48,17 +47,6 @@ export interface FinishScope {
   openedWorkspaces: ReadonlyArray<{ workspaceId: string; teamId: string; repoRoot: string }>;
   /** The pane the office itself runs in, when it runs in one. */
   ownPane: string | null;
-}
-
-/** Workspaces herdr opened beside a project's worktree when the office made it, by team: finishing the project closes them. */
-export function ensureWorkspaceRecords(db: DatabaseSync): void {
-  db.exec(`CREATE TABLE IF NOT EXISTS office_workspaces (
-    workspace_id TEXT NOT NULL,
-    team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
-    repo_root TEXT NOT NULL,
-    opened_at TEXT NOT NULL,
-    PRIMARY KEY (workspace_id, team_id)
-  )`);
 }
 
 interface Candidate { why: string; inside: boolean }

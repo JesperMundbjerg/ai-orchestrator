@@ -18,7 +18,7 @@ import {
 import { MAX_PAGES, pageUrlProblem, parsePage } from "../shared/pages.ts";
 import { Uploads } from "./uploads.ts";
 import { presentedPoint, recordPresented } from "./unpresented.ts";
-import { requestFingerprint } from "./db.ts";
+import { requestFingerprint } from "./fingerprint.ts";
 import { founderDecision, presentedBy } from "./pipelines/approval.ts";
 
 /** Live session facts from a terminal multiplexer (herdr); absent sessions simply have none. */

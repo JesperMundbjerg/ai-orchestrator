@@ -27,7 +27,7 @@ import { codeOf, paneMissing } from "./upstream/herdr-refusal.ts";
 import { agentId, hookSettings, liveIdentity, type AgentSource, type LiveAgent, type World } from "./world.ts";
 import { DEFAULT_ROOTS } from "./models.ts";
 import { withInboxPath } from "./inboxtext.ts";
-import { ensureHandoffModes, factualHandoff, isFactual, markFactual, transcriptPath, writeHandoff } from "./switch-handoff.ts";
+import { factualHandoff, isFactual, markFactual, transcriptPath, writeHandoff } from "./switch-handoff.ts";
 
 /** What a switch needs from herdr beyond what the office already uses. */
 export interface SwitchSource extends AgentSource {
@@ -147,7 +147,6 @@ export class Switches {
     this.timing = { ...SWITCH_TIMING, ...opts.timing };
     this.sleep = opts.sleep ?? sleep;
     this.claudeRoot = opts.claudeRoot ?? DEFAULT_ROOTS.claude;
-    ensureHandoffModes(db);
     world.hiddenPanes = () => this.hidden;
     world.messages.held = () => this.held;
     world.switches = this;

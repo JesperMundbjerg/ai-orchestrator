@@ -43,7 +43,7 @@ import { projectSlug } from "../shared/slug.ts";
 import { MERGE_PATH_MAX_CHARS, MERGE_TEXT_MAX_CHARS, MergeInstructions, mergeBrief, mergeFileProblem, mergeInstructionBody } from "./unlanded-merge.ts";
 import { Unlanded } from "./unlanded.ts";
 import { withOffline } from "../shared/waiting.ts";
-import { ensureWorkspaceRecords, FinishCleanup, type FinishScope, type PaneInfo, type WorkspaceInfo } from "./finish-cleanup.ts";
+import { FinishCleanup, type FinishScope, type PaneInfo, type WorkspaceInfo } from "./finish-cleanup.ts";
 import { checkoutOf, checkoutsIn, currentBranch, deleteMergedBranch, git, isProjectsFolder, landingRef, linkedWorktrees, nameFor, notLanded, placeFor, processesIn, stopProcesses, uncommitted, type Checkout } from "./worktrees.ts";
 
 /** An agent a terminal multiplexer reports as running. */
@@ -264,20 +264,6 @@ export class World {
 
   constructor(db: DatabaseSync, source: AgentSource | null, inbox: Inbox, now: () => Date = () => new Date(), files = new SessionFiles()) {
     this.db = db;
-    ensureWorkspaceRecords(db);
-    // Sessions outside herdr (a Claude Code desktop session) that said hello: known like a task's session, without a task.
-    db.exec(`CREATE TABLE IF NOT EXISTS desktop_sessions (
-      harness TEXT NOT NULL,
-      session_id TEXT NOT NULL,
-      cwd TEXT NOT NULL,
-      registered_at TEXT NOT NULL,
-      last_spoke_at TEXT NOT NULL,
-      PRIMARY KEY (harness, session_id)
-    )`);
-    // When the session last collected its messages live (`POST /api/agent/messages` mode live): while fresh it is running.
-    if (!db.prepare("PRAGMA table_info(desktop_sessions)").all().some((c) => c.name === "listener_seen_at")) {
-      db.exec("ALTER TABLE desktop_sessions ADD COLUMN listener_seen_at TEXT");
-    }
     this.unpresented = new Unpresented(db);
     this.leadRoles = new LeadRoles(db);
     this.mergeInstructions = new MergeInstructions(db);
@@ -526,7 +512,10 @@ export class World {
       const candidates = members.filter((a) => !inLane(a));
       if (!candidates.length || members.some((a) => a.role === "lead")) continue;
       const lead = [...candidates].sort((a, b) => Number(!a.paneId) - Number(!b.paneId) || since(a).localeCompare(since(b)))[0]!;
-      this.db.prepare("UPDATE world_agents SET role = 'lead' WHERE id = ?").run(lead.id);
+      // Only while the team has no lead in the database either: a lead this snapshot does not show (one lead per team is
+      // a unique index, schema migration 30) is kept, never doubled.
+      if (!this.db.prepare("UPDATE world_agents SET role = 'lead' WHERE id = ? AND NOT EXISTS (SELECT 1 FROM world_agents WHERE team_id = ? AND role = 'lead')")
+        .run(lead.id, team.id).changes) continue;
       lead.role = "lead";
       this.newLeads.add(lead.id);
     }

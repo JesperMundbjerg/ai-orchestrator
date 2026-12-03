@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { openDatabase } from "../src/server/db.ts";
 import { GONE_MS, Leases, type LeaseOffice } from "../src/server/leases.ts";
 import { leaseSchemas } from "../src/server/leases-protocol.ts";
-import { migrateCaptureLeases, migrateLeaseCapacity } from "../src/server/leases-schema.ts";
+import { migrateCaptureLeases, migrateLeaseCapacity } from "../src/server/schema/migrations.ts";
 import { PipelineTelemetry } from "../src/server/pipelines/telemetry.ts";
 import { leaseLine } from "../src/shared/leases.ts";
 import type { Team, WorldAgent } from "../src/shared/types.ts";

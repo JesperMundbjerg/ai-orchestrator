@@ -2,7 +2,7 @@
 import type { PipelineGraph, PipelineLayout, PipelineMatch, PipelineValue } from "../../shared/pipeline.ts";
 import { orphanFieldProblems } from "../../shared/pipeline.ts";
 import { InboxError } from "../errors.ts";
-import { requestFingerprint } from "../db.ts";
+import { requestFingerprint } from "../fingerprint.ts";
 
 const bad = (message: string): never => { throw new InboxError(422, `pipeline: ${message}`, "pipeline_invalid"); };
 const obj = (v: unknown): Record<string, unknown> => {

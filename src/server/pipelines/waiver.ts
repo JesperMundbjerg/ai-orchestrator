@@ -10,7 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import type { Inbox } from "../inbox.ts";
 import { InboxError } from "../errors.ts";
-import { requestFingerprint } from "../db.ts";
+import { requestFingerprint } from "../fingerprint.ts";
 import type { WorldAgent, WorldState } from "../../shared/types.ts";
 import type { PipelineWaiver, WaiverGateInput, WaiverGateResult, WaiverRequestInput, WaiverState } from "../../shared/waiver.ts";
 import { git, repository } from "./candidate.ts";
@@ -23,23 +23,6 @@ export const WAIVER_FOLLOW_UP_MS = 15 * 60_000;
 const DIFF_SHOWN = 40_000;
 const ALLOW = "allow";
 const REFUSE = "refuse";
-
-/** Migration 11: the waiver ledger. Appended to MIGRATIONS; never part of adoptLegacy. */
-export function migrateWaivers(db: DatabaseSync): void {
-  db.exec(`CREATE TABLE IF NOT EXISTS pipeline_waivers (
-    id TEXT PRIMARY KEY, repo_common TEXT NOT NULL, repo_root TEXT NOT NULL,
-    ref TEXT NOT NULL, target_ref TEXT NOT NULL, candidate TEXT NOT NULL, base TEXT NOT NULL,
-    diff_stat TEXT NOT NULL, diff_sha256 TEXT NOT NULL, reason TEXT NOT NULL,
-    requested_by TEXT NOT NULL, requested_team_id TEXT, requester_role TEXT NOT NULL CHECK (requester_role IN ('lead', 'crew')),
-    client_id TEXT NOT NULL, fingerprint TEXT NOT NULL, item_id TEXT,
-    state TEXT NOT NULL CHECK (state IN ('requested', 'granted', 'refused', 'used', 'expired')),
-    requested_at TEXT NOT NULL, decided_at TEXT, decided_reply TEXT, expires_at TEXT NOT NULL,
-    used_at TEXT, used_by TEXT, used_until TEXT,
-    UNIQUE (requested_by, client_id)
-  );
-  CREATE INDEX IF NOT EXISTS pipeline_waivers_target ON pipeline_waivers (repo_common, ref, candidate);
-  CREATE INDEX IF NOT EXISTS pipeline_waivers_item ON pipeline_waivers (item_id);`);
-}
 
 /** Whether an inbox item is a waiver request: approve-all must leave it for the founder. */
 export function isWaiverItem(db: DatabaseSync, itemId: string): boolean {

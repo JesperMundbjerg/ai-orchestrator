@@ -6,7 +6,7 @@ import { checkoutOf, git } from "./worktrees.ts";
 import { withInboxPath } from "./inboxtext.ts";
 
 // Compatibility for older storage callers; schema implementation belongs only to db.ts.
-export { migrateUnpresented } from "./db.ts";
+export { migrateUnpresented } from "./schema/legacy.ts";
 
 export interface PresentedPoint { path: string; head: string }
 /** A subfolder still means its whole worktree. Missing/deleted repositories do not break posting. */

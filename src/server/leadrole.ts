@@ -68,11 +68,6 @@ export class LeadRoles {
 
   constructor(db: DatabaseSync) {
     this.db = db;
-    db.exec(`CREATE TABLE IF NOT EXISTS team_lead_roles (
-      team_id TEXT PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
-      text TEXT NOT NULL DEFAULT '',
-      path TEXT NOT NULL DEFAULT ''
-    )`);
   }
 
   get(teamId: string): LeadRoleSetting {

@@ -27,11 +27,6 @@ export class MergeInstructions {
 
   constructor(db: DatabaseSync) {
     this.db = db;
-    db.exec(`CREATE TABLE IF NOT EXISTS team_merge_instructions (
-      team_id TEXT PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
-      text TEXT NOT NULL DEFAULT '',
-      path TEXT NOT NULL DEFAULT ''
-    )`);
   }
 
   get(teamId: string): MergeSetting {

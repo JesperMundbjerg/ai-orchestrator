@@ -8,7 +8,8 @@ import { archivedText, CHECK_OUTPUT_TAIL_MAX, nodeBinding, requiredCommands } fr
 import { inboxCommand } from "../../shared/pipeline-cli.ts";
 import type { Team, WorldAgent, WorldState } from "../../shared/types.ts";
 import { InboxError } from "../errors.ts";
-import { dataDir, requestFingerprint } from "../db.ts";
+import { dataDir } from "../db.ts";
+import { requestFingerprint } from "../fingerprint.ts";
 import { Adapters } from "../adapter.ts";
 import { activation, pathProblems, policyHash, selected, topological, validateGraph, validateLayout } from "./model.ts";
 import { BUILTINS, discover, within } from "./discovery.ts";

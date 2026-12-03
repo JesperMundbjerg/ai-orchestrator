@@ -1,0 +1,431 @@
+// Schema, part 2: the one ordered list of migrations (MIGRATIONS) and the feature migrations in it.
+// Only src/server/schema/ holds DDL: services never create or alter tables.
+import type { DatabaseSync } from "node:sqlite";
+import { addColumn, adoptLegacy } from "./legacy.ts";
+
+/**
+ * Every schema change, in order: migration N is MIGRATIONS[N - 1] and brings `PRAGMA user_version` to N (db.ts runs
+ * them, one transaction each). APPEND ONLY: a database records how many it has had, so renumbering, reordering or
+ * editing a shipped entry re-runs or skips steps on existing databases. No DDL lives anywhere else; runtime recovery
+ * (an interrupted send) belongs to the owning service, never here.
+ */
+export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegacy, (db) => {
+  addColumn(db, "messages", "replay_scope", "TEXT");
+  addColumn(db, "messages", "replay_fingerprint", "TEXT");
+  addColumn(db, "messages", "replay_work", "TEXT");
+  addColumn(db, "replies", "replay_fingerprint", "TEXT");
+}, (db) => {
+  addColumn(db, "replies", "claim_transport", "TEXT CHECK (claim_transport IN ('pane', 'integration', 'legacy'))");
+  addColumn(db, "replies", "claim_owner", "TEXT");
+  // Old claims did not record their transport. Never guess that they are safe to reroute.
+  db.exec("UPDATE replies SET claim_transport = 'legacy' WHERE claimed_at IS NOT NULL AND claim_transport IS NULL");
+}, (db) => {
+  addColumn(db, "agent_switches", "effect", "TEXT");
+  addColumn(db, "agent_switches", "brief_state", "TEXT CHECK (brief_state IN ('queued', 'sending', 'delivered', 'uncertain'))");
+  // Pre-upgrade opening rows may already have allocated a pane whose result was lost.
+  // With no intent ledger we must not assume that opening is safe to replay.
+  db.exec(`UPDATE agent_switches SET effect = 'legacy_handoff' WHERE step = 'waiting';
+    UPDATE agent_switches SET effect = 'opening' WHERE step = 'opening' AND new_pane IS NULL;
+    UPDATE agent_switches SET effect = 'starting' WHERE step = 'starting';`);
+  db.exec("UPDATE agent_switches SET effect = 'briefing', brief_state = 'uncertain' WHERE step = 'briefing'");
+}, (db) => {
+  db.exec(`CREATE TABLE IF NOT EXISTS auto_approve (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1), enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1))
+  ); INSERT OR IGNORE INTO auto_approve (singleton, enabled) VALUES (1, 0);`);
+}, (db) => {
+  // Snapshot counts and first-image lookup must search one item's revision, not scan all evidence.
+  db.exec("CREATE INDEX IF NOT EXISTS evidence_item_revision_kind ON evidence (item_id, revision, kind)");
+}, migratePipelines, (db) => {
+  // adoptLegacy gained these after databases had already passed it, so they need a migration of their own.
+  addColumn(db, "world_agents", "story_prompt", "INTEGER");
+  addColumn(db, "world_agents", "story_asked", "INTEGER");
+}, (db) => {
+  // When the founder put an item at the back of their queue; NULL for every existing item.
+  addColumn(db, "items", "backed_at", "TEXT");
+}, retainPipelineHistory, migrateWaivers, (db) => {
+  // Inbox automation became a choice of Off, Approve all or QA answers; an Approve all that is on stays Approve all.
+  addColumn(db, "auto_approve", "mode", "TEXT NOT NULL DEFAULT 'off' CHECK (mode IN ('off', 'approve_all', 'qa'))");
+  addColumn(db, "auto_approve", "qa_agent_id", "TEXT");
+  // The last founder answer (event id) the QA agent has learned from.
+  addColumn(db, "auto_approve", "qa_learned_through", "INTEGER NOT NULL DEFAULT 0");
+  db.exec("UPDATE auto_approve SET mode = CASE WHEN enabled = 1 THEN 'approve_all' ELSE 'off' END");
+  // Who answered: NULL is the founder; the QA agent's answers and the founder's overrides of them are marked.
+  addColumn(db, "replies", "answered_by", "TEXT CHECK (answered_by IN ('approve_all', 'qa_agent', 'qa_override'))");
+}, (db) => {
+  // In manual mode the QA agent's answer is only a prediction of the founder's: never a reply, never delivered.
+  // One per revision, compared with the founder's own answer; \`judged\` is the QA agent's verdict on answers in words.
+  db.exec(`CREATE TABLE IF NOT EXISTS qa_predictions (
+    item_id TEXT NOT NULL REFERENCES items(id), revision INTEGER NOT NULL, agent_id TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('choose', 'answer', 'accept', 'request_changes')), choice TEXT, text TEXT NOT NULL,
+    reason TEXT NOT NULL, learnings TEXT NOT NULL, at TEXT NOT NULL,
+    judged TEXT CHECK (judged IN ('match', 'mismatch')), judged_at TEXT,
+    PRIMARY KEY (item_id, revision)
+  )`);
+}, (db) => {
+  // The QA agent the office started itself (JSON), so it closes only that one when the founder picks another model or none.
+  addColumn(db, "auto_approve", "qa_started", "TEXT");
+}, (db) => {
+  // The office's Pi pause on a project's lane-routing override (lanerouting.ts): one row per override
+  // while paused, and each key it changed with its earlier override value (NULL: the key was absent)
+  // and the value it wrote, both as JSON, so lifting restores them after a restart too.
+  db.exec(`CREATE TABLE IF NOT EXISTS lane_routing_pauses (
+    override TEXT PRIMARY KEY, project TEXT NOT NULL, started_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS lane_routing_paused (
+    override TEXT NOT NULL REFERENCES lane_routing_pauses(override), section TEXT NOT NULL CHECK (section IN ('runtimes', 'lanes')),
+    lane TEXT NOT NULL, previous TEXT, written TEXT NOT NULL, PRIMARY KEY (override, section, lane)
+  );`);
+}, migrateCaptureLeases, (db) => {
+  // The QA agent feature was removed. Automation is Off or Approve all again, kept in `enabled`: a database that was in
+  // QA answers comes out Off. Its tables and columns go; every reply, item and event stays, and the history still
+  // tells an automatic answer from the founder's by its event. An automatic answer not yet delivered is never sent
+  // as the founder's own: it is marked stale and the item waits for the founder again.
+  const has = (table: string, column: string) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
+  if (has("auto_approve", "mode")) db.exec("UPDATE auto_approve SET enabled = CASE WHEN mode = 'approve_all' THEN 1 ELSE 0 END");
+  if (has("replies", "answered_by")) {
+    const pending = db.prepare("SELECT DISTINCT item_id FROM replies WHERE answered_by = 'qa_agent' AND state = 'queued'").all().map((r) => String(r.item_id));
+    db.exec("UPDATE replies SET state = 'stale' WHERE answered_by = 'qa_agent' AND state = 'queued'");
+    for (const id of pending) {
+      if (!db.prepare("SELECT 1 FROM replies WHERE item_id = ? AND state = 'queued'").get(id)) {
+        db.prepare("UPDATE items SET state = 'needs_attention' WHERE id = ? AND state = 'answer_queued'").run(id);
+      }
+    }
+  }
+  db.exec("DROP TABLE IF EXISTS qa_predictions");
+  for (const [table, column] of [["auto_approve", "mode"], ["auto_approve", "qa_agent_id"], ["auto_approve", "qa_learned_through"], ["auto_approve", "qa_started"], ["replies", "answered_by"]] as const) {
+    if (has(table, column)) db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+  }
+}, migratePageComments, migrateLeaseCapacity, (db) => {
+  // A milestone says in one or two sentences what was fixed, apart from its short context. Empty for every existing item.
+  addColumn(db, "items", "fixed", "TEXT NOT NULL DEFAULT ''");
+}, (db) => {
+  // 21: the harness session an agent id last ran, as herdr reported it for its live pane (a sessionKey, never the raw id).
+  // The only proof that a new agent id is the same session as an old one: pipeline steps follow it (pipelines/assignee.ts).
+  db.exec(`CREATE TABLE IF NOT EXISTS world_agent_sessions (
+    agent_id TEXT PRIMARY KEY,
+    session_key TEXT NOT NULL,
+    seen_at TEXT NOT NULL
+  )`);
+}, (db) => {
+  // 22: a page comment marked fixed with a commit not yet on its team's integration branch waits here (status
+  // stays working) until that commit is reachable from the branch; then it turns fixed (pagecomments.ts).
+  addColumn(db, "page_comments", "landing_commit", "TEXT");
+  addColumn(db, "page_comments", "landing_branch", "TEXT");
+  addColumn(db, "page_comments", "landing_repo", "TEXT");
+}, (db) => {
+  // 23: a session outside herdr collects its messages over HTTP (messages.ts `pending`). A queued delivery it was handed
+  // stays queued but is the integration's from then on: the herdr typist never types it, and it is handed out again until
+  // acknowledged. A pane attempt is the 'sending' state, never handed out. NULL for every existing delivery.
+  addColumn(db, "message_deliveries", "claim_transport", "TEXT CHECK (claim_transport IN ('integration'))");
+  addColumn(db, "message_deliveries", "claimed_at", "TEXT");
+}, (db) => {
+  // 24: when a page comment turned fixed (pagecomments.ts): set as it becomes fixed, directly or when its waiting landing
+  // flips it, cleared if it leaves fixed. updated_at is not that time (verification and edits move it). BACKFILL: a comment
+  // that is already fixed gets its updated_at, the best time the old rows hold (an upper bound, never earlier than the truth).
+  addColumn(db, "page_comments", "fixed_at", "TEXT");
+  db.exec("UPDATE page_comments SET fixed_at = updated_at WHERE status = 'fixed' AND fixed_at IS NULL");
+}, (db) => {
+  // 25: still wrong reopens the same page comment (pagecomments.ts verify): each attempt the founder sent back is kept here,
+  // in order (n from 1), with what the comment said of it then. released_at/release_note: the founder released without
+  // it (it leaves the awaiting list until it turns fixed again). NULL for every existing comment; old follow-up chains stay.
+  db.exec(`CREATE TABLE IF NOT EXISTS page_comment_attempts (
+    comment_id TEXT NOT NULL REFERENCES page_comments(id), n INTEGER NOT NULL,
+    commit_sha TEXT, note TEXT, url TEXT, fixed_at TEXT, by_name TEXT,
+    verdict TEXT NOT NULL CHECK (verdict IN ('still-wrong')), verdict_note TEXT, judged_at TEXT NOT NULL,
+    PRIMARY KEY (comment_id, n)
+  )`);
+  addColumn(db, "page_comments", "released_at", "TEXT");
+  addColumn(db, "page_comments", "release_note", "TEXT");
+}, (db) => {
+  // 26: what each agent was last given of its team's merge instruction (unlanded.ts), so a later unlanded reminder can name the
+  // merge file instead of repeating it. Kept per agent and checkout, past any one unlanded state; digest is of the text as delivered.
+  db.exec(`CREATE TABLE IF NOT EXISTS unlanded_merge_told (
+    agent_id TEXT NOT NULL,
+    checkout TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    PRIMARY KEY (agent_id, checkout)
+  )`);
+}, (db) => {
+  // 27: indexes for hot-path lookups (events by kind; the work list by state and age; an agent's deliveries; a run's files and
+  // bindings, for their foreign keys), and replies.automatic: 1 for an answer the office queued itself (approve all), so
+  // founderDecision reads the reply instead of scanning events. BACKFILL: the rule founderDecision used, any reply.queued
+  // event by the system naming the reply, so old automatic answers (approve all's, the removed QA agent's) stay automatic.
+  db.exec(`CREATE INDEX IF NOT EXISTS events_kind ON events (kind);
+    CREATE INDEX IF NOT EXISTS work_state_updated ON work (state, updated_at);
+    CREATE INDEX IF NOT EXISTS deliveries_agent ON message_deliveries (agent_id);
+    CREATE INDEX IF NOT EXISTS pipeline_files_run ON pipeline_files (run_id);
+    CREATE INDEX IF NOT EXISTS pipeline_item_bindings_run ON pipeline_item_bindings (run_id);`);
+  addColumn(db, "replies", "automatic", "INTEGER NOT NULL DEFAULT 0 CHECK (automatic IN (0, 1))");
+  db.exec(`UPDATE replies SET automatic = 1 WHERE id IN (SELECT json_extract(detail, '$.deliveryId') FROM events
+    WHERE kind = 'reply.queued' AND actor = 'system')`);
+}, (db) => {
+  // 28: how far the usage scanner (usage.ts) read each session file, and what it found there, so a restart goes on
+  // from there instead of reading a week of transcripts again. ino tells a replaced file; buckets are hourly tallies
+  // per provider (JSON), seen the recent reply keys Claude Code repeats (JSON). Rows go when a file leaves the week.
+  db.exec(`CREATE TABLE IF NOT EXISTS usage_files (
+    path TEXT PRIMARY KEY, harness TEXT NOT NULL, session_id TEXT NOT NULL, cwd TEXT,
+    ino INTEGER NOT NULL, size INTEGER NOT NULL, offset INTEGER NOT NULL, skipping INTEGER NOT NULL,
+    last_total REAL NOT NULL, buckets TEXT NOT NULL, seen TEXT NOT NULL
+  )`);
+}, officeTables, oneLeadPerTeam];
+
+// ── feature migrations, by number ────────────────────────────────────────────────────────────────
+
+/** Append-only migration 7: migration 5 is approve-all, 6 indexes evidence. */
+export function migratePipelines(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS team_pipelines (
+      team_id TEXT PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
+      repo_root TEXT, graph TEXT, layout TEXT NOT NULL DEFAULT '{}',
+      revision INTEGER NOT NULL DEFAULT 0, layout_revision INTEGER NOT NULL DEFAULT 0,
+      protected INTEGER NOT NULL DEFAULT 0 CHECK (protected IN (0, 1)), observed_hash TEXT
+    );
+    CREATE TABLE IF NOT EXISTS pipeline_runs (
+      id TEXT PRIMARY KEY, team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+      snapshot TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS pipeline_runs_team ON pipeline_runs (team_id, created_at);
+    CREATE TABLE IF NOT EXISTS pipeline_files (
+      id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES pipeline_runs(id) ON DELETE CASCADE,
+      file TEXT NOT NULL, sha256 TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS pipeline_requests (client_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS pipeline_work_bindings (
+      work_id TEXT NOT NULL REFERENCES work(id) ON DELETE CASCADE, round INTEGER NOT NULL,
+      run_id TEXT NOT NULL REFERENCES pipeline_runs(id) ON DELETE CASCADE, fingerprint TEXT NOT NULL,
+      PRIMARY KEY (work_id, round)
+    );
+    CREATE TABLE IF NOT EXISTS pipeline_item_bindings (
+      item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE, revision INTEGER NOT NULL,
+      run_id TEXT NOT NULL REFERENCES pipeline_runs(id) ON DELETE CASCADE, fingerprint TEXT NOT NULL,
+      PRIMARY KEY (item_id, revision)
+    );
+  `);
+}
+
+/**
+ * Append-only migration 10: run history outlives its team. Migration 7 cascaded a team's
+ * deletion (finishing, merging, or a checkout seen missing) into its runs, their files and
+ * bindings. Runs keep their original team as provenance without a foreign key, and list in
+ * `ledger_team_id`'s Runs (a merge moves that, never the provenance). Nothing cascades from a
+ * run any more. SQLite cannot drop a foreign key in place, and dropping a parent table with
+ * foreign keys on deletes its children, so the children are copied and dropped first.
+ */
+export function retainPipelineHistory(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE pipeline_runs_kept (
+      id TEXT PRIMARY KEY, team_id TEXT NOT NULL, ledger_team_id TEXT NOT NULL,
+      snapshot TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    INSERT INTO pipeline_runs_kept (id, team_id, ledger_team_id, snapshot, created_at)
+      SELECT id, team_id, team_id, snapshot, created_at FROM pipeline_runs;
+    CREATE TABLE pipeline_files_kept (
+      id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES pipeline_runs_kept(id),
+      file TEXT NOT NULL, sha256 TEXT NOT NULL
+    );
+    INSERT INTO pipeline_files_kept SELECT id, run_id, file, sha256 FROM pipeline_files;
+    CREATE TABLE pipeline_work_bindings_kept (
+      work_id TEXT NOT NULL REFERENCES work(id) ON DELETE CASCADE, round INTEGER NOT NULL,
+      run_id TEXT NOT NULL REFERENCES pipeline_runs_kept(id), fingerprint TEXT NOT NULL,
+      PRIMARY KEY (work_id, round)
+    );
+    INSERT INTO pipeline_work_bindings_kept SELECT work_id, round, run_id, fingerprint FROM pipeline_work_bindings;
+    CREATE TABLE pipeline_item_bindings_kept (
+      item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE, revision INTEGER NOT NULL,
+      run_id TEXT NOT NULL REFERENCES pipeline_runs_kept(id), fingerprint TEXT NOT NULL,
+      PRIMARY KEY (item_id, revision)
+    );
+    INSERT INTO pipeline_item_bindings_kept SELECT item_id, revision, run_id, fingerprint FROM pipeline_item_bindings;
+    DROP TABLE pipeline_files; DROP TABLE pipeline_work_bindings; DROP TABLE pipeline_item_bindings; DROP TABLE pipeline_runs;
+    ALTER TABLE pipeline_runs_kept RENAME TO pipeline_runs;
+    ALTER TABLE pipeline_files_kept RENAME TO pipeline_files;
+    ALTER TABLE pipeline_work_bindings_kept RENAME TO pipeline_work_bindings;
+    ALTER TABLE pipeline_item_bindings_kept RENAME TO pipeline_item_bindings;
+    CREATE INDEX pipeline_runs_team ON pipeline_runs (team_id, created_at);
+    CREATE INDEX pipeline_runs_ledger ON pipeline_runs (ledger_team_id, created_at);
+  `);
+}
+
+/** Migration 11: the founder-only repair waiver ledger (pipelines/waiver.ts). */
+export function migrateWaivers(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS pipeline_waivers (
+    id TEXT PRIMARY KEY, repo_common TEXT NOT NULL, repo_root TEXT NOT NULL,
+    ref TEXT NOT NULL, target_ref TEXT NOT NULL, candidate TEXT NOT NULL, base TEXT NOT NULL,
+    diff_stat TEXT NOT NULL, diff_sha256 TEXT NOT NULL, reason TEXT NOT NULL,
+    requested_by TEXT NOT NULL, requested_team_id TEXT, requester_role TEXT NOT NULL CHECK (requester_role IN ('lead', 'crew')),
+    client_id TEXT NOT NULL, fingerprint TEXT NOT NULL, item_id TEXT,
+    state TEXT NOT NULL CHECK (state IN ('requested', 'granted', 'refused', 'used', 'expired')),
+    requested_at TEXT NOT NULL, decided_at TEXT, decided_reply TEXT, expires_at TEXT NOT NULL,
+    used_at TEXT, used_by TEXT, used_until TEXT,
+    UNIQUE (requested_by, client_id)
+  );
+  CREATE INDEX IF NOT EXISTS pipeline_waivers_target ON pipeline_waivers (repo_common, ref, candidate);
+  CREATE INDEX IF NOT EXISTS pipeline_waivers_item ON pipeline_waivers (item_id);`);
+}
+
+/** Migration 16: the office-run capture lease's tables (leases.ts). */
+export function migrateCaptureLeases(db: DatabaseSync): void {
+  db.exec(`
+    -- One row per repository (its Git common dir) and resource, held or free. The hold limit lives here too.
+    CREATE TABLE IF NOT EXISTS capture_leases (
+      repo TEXT NOT NULL, resource TEXT NOT NULL, root TEXT NOT NULL,
+      hold_ms INTEGER,
+      lease_id TEXT, holder_id TEXT, holder_name TEXT, run_id TEXT, run_team_id TEXT, reason TEXT,
+      queued_at TEXT, granted_at TEXT, expires_at TEXT,
+      PRIMARY KEY (repo, resource)
+    );
+    -- Who waits, in order (seq). An entry's lease id becomes the lease's id when it is granted.
+    CREATE TABLE IF NOT EXISTS capture_lease_queue (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      repo TEXT NOT NULL, resource TEXT NOT NULL, lease_id TEXT NOT NULL,
+      agent_id TEXT NOT NULL, agent_name TEXT NOT NULL, run_id TEXT, run_team_id TEXT, reason TEXT,
+      joined_at TEXT NOT NULL,
+      UNIQUE (repo, resource, agent_id)
+    );
+  `);
+}
+
+/**
+ * Migration 19. Capacity: how many agents may hold one lease at once (default 1, so nothing changes until a
+ * lead sets it). Holders move out of the single holder columns of capture_leases into a table
+ * of their own, one row per holder in grant order; the queue keeps its shape. Idempotent.
+ */
+export function migrateLeaseCapacity(db: DatabaseSync): void {
+  const columns = (): string[] => db.prepare("PRAGMA table_info(capture_leases)").all().map((c) => String(c.name));
+  if (!columns().includes("capacity")) db.exec("ALTER TABLE capture_leases ADD COLUMN capacity INTEGER NOT NULL DEFAULT 1");
+  db.exec(`
+    -- Who holds a lease now, in grant order (seq). A holder's lease id is the one it had in the queue.
+    CREATE TABLE IF NOT EXISTS capture_lease_holders (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      repo TEXT NOT NULL, resource TEXT NOT NULL, lease_id TEXT NOT NULL,
+      agent_id TEXT NOT NULL, agent_name TEXT NOT NULL, run_id TEXT, run_team_id TEXT, reason TEXT,
+      queued_at TEXT, granted_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+      UNIQUE (repo, resource, agent_id)
+    );
+  `);
+  if (!columns().includes("holder_id")) return;
+  db.exec(`INSERT OR IGNORE INTO capture_lease_holders (repo, resource, lease_id, agent_id, agent_name, run_id, run_team_id, reason, queued_at, granted_at, expires_at)
+    SELECT repo, resource, lease_id, holder_id, COALESCE(holder_name, ''), run_id, run_team_id, reason, queued_at, COALESCE(granted_at, ''), COALESCE(expires_at, '')
+    FROM capture_leases WHERE holder_id IS NOT NULL AND lease_id IS NOT NULL ORDER BY granted_at`);
+  for (const column of ["lease_id", "holder_id", "holder_name", "run_id", "run_team_id", "reason", "queued_at", "granted_at", "expires_at"]) {
+    db.exec(`ALTER TABLE capture_leases DROP COLUMN ${column}`);
+  }
+}
+
+/** Migration 18: the page-comment queue (pagecomments.ts). One row per comment: what the page sent, where it stands, and the message that carried it. */
+export function migratePageComments(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS page_comments (
+      id TEXT PRIMARY KEY,
+      team_id TEXT NOT NULL,
+      text TEXT NOT NULL,
+      page TEXT NOT NULL,
+      origin TEXT,
+      open_url TEXT,
+      fixed_url TEXT,
+      meta TEXT,
+      images TEXT,
+      status TEXT NOT NULL,
+      note TEXT,
+      commit_sha TEXT,
+      by_name TEXT,
+      message_id TEXT,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      client_id TEXT UNIQUE,
+      fingerprint TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS page_comments_team ON page_comments (team_id, created_at);
+    CREATE INDEX IF NOT EXISTS page_comments_open ON page_comments (status);
+  `);
+  ensurePageCommentColumns(db);
+}
+
+/** kind, group, question/answer, edits, follow-up links and the founder's check: added when missing, by migration 18 and again by 29. */
+export function ensurePageCommentColumns(db: DatabaseSync): void {
+  const have = new Set((db.prepare("PRAGMA table_info(page_comments)").all() as Array<{ name: string }>).map((c) => String(c.name)));
+  if (!have.size) return;
+  const columns: Array<[string, string]> = [
+    ["kind", "TEXT"], ["group_id", "TEXT"], ["question", "TEXT"], ["answer", "TEXT"], ["revision", "INTEGER NOT NULL DEFAULT 0"],
+    ["follows_up", "TEXT"], ["verification", "TEXT"], ["verified_at", "TEXT"],
+  ];
+  for (const [name, type] of columns) if (!have.has(name)) db.exec(`ALTER TABLE page_comments ADD COLUMN ${name} ${type}`);
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS page_comments_group ON page_comments (group_id);
+    CREATE INDEX IF NOT EXISTS page_comments_follows ON page_comments (follows_up);
+  `);
+}
+
+/**
+ * Migration 29: the tables services used to create in their constructors on every start, outside user_version
+ * (world.ts desktop_sessions, finish-cleanup.ts office_workspaces, leadrole.ts, unlanded-merge.ts, unlanded.ts
+ * unlanded_watch and its hold columns, switch-handoff.ts) and page_comments' later columns (pagecomments.ts).
+ * IDEMPOTENT: every database already past 28 has run those constructors, so each table and column is created
+ * only when missing, with the very statements the constructors used; a database that has them all is unchanged.
+ */
+export function officeTables(db: DatabaseSync): void {
+  // Sessions outside herdr (a Claude Code desktop session) that said hello: known like a task's session, without a task.
+  db.exec(`CREATE TABLE IF NOT EXISTS desktop_sessions (
+      harness TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      cwd TEXT NOT NULL,
+      registered_at TEXT NOT NULL,
+      last_spoke_at TEXT NOT NULL,
+      PRIMARY KEY (harness, session_id)
+    )`);
+  // When the session last collected its messages live (`POST /api/agent/messages` mode live): while fresh it is running.
+  addColumn(db, "desktop_sessions", "listener_seen_at", "TEXT");
+  // Workspaces herdr opened beside a project's worktree when the office made it, by team: finishing the project closes them.
+  db.exec(`CREATE TABLE IF NOT EXISTS office_workspaces (
+    workspace_id TEXT NOT NULL,
+    team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    repo_root TEXT NOT NULL,
+    opened_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, team_id)
+  )`);
+  // A team's lead role and merge instruction: text, or a file path (leadrole.ts, unlanded-merge.ts).
+  db.exec(`CREATE TABLE IF NOT EXISTS team_lead_roles (
+      team_id TEXT PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
+      text TEXT NOT NULL DEFAULT '',
+      path TEXT NOT NULL DEFAULT ''
+    )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS team_merge_instructions (
+      team_id TEXT PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
+      text TEXT NOT NULL DEFAULT '',
+      path TEXT NOT NULL DEFAULT ''
+    )`);
+  // Unlanded work per checkout (unlanded.ts): the state seen, its escalation latches, and the hold on it.
+  db.exec(`CREATE TABLE IF NOT EXISTS unlanded_watch (
+      checkout TEXT PRIMARY KEY,
+      state_key TEXT NOT NULL,
+      first_seen INTEGER NOT NULL,
+      agent_at INTEGER,
+      lead_at INTEGER,
+      founder_at INTEGER
+    )`);
+  for (const [name, type] of [["hold_reason", "TEXT"], ["hold_by", "TEXT"], ["held_at", "INTEGER"], ["resume_at", "INTEGER"]] as const) {
+    addColumn(db, "unlanded_watch", name, type);
+  }
+  // A switch whose handoff the office writes itself (switch-handoff.ts).
+  db.exec(`CREATE TABLE IF NOT EXISTS agent_switch_handoffs (
+    switch_id TEXT PRIMARY KEY REFERENCES agent_switches(id),
+    mode TEXT NOT NULL CHECK (mode IN ('factual'))
+  )`);
+  ensurePageCommentColumns(db);
+}
+
+/**
+ * Migration 30: a team has at most one lead, held by the schema (a partial unique index), not only by the code that
+ * demotes before it promotes (world.ts). REPAIR FIRST, deterministically, losing nothing: of a team's several leads the
+ * one kept is the one not removed, then the one seen most recently (the likeliest to be running and acting as lead),
+ * then the one seen first (the office's own rule, longest on the team), then the smallest id. The others become
+ * members of the same team; no row, name or message changes otherwise. Idempotent.
+ */
+export function oneLeadPerTeam(db: DatabaseSync): void {
+  db.exec(`UPDATE world_agents SET role = 'member'
+    WHERE role = 'lead' AND team_id IS NOT NULL AND id != (
+      SELECT k.id FROM world_agents k WHERE k.team_id = world_agents.team_id AND k.role = 'lead'
+      ORDER BY k.removed ASC, k.last_seen_at IS NULL, k.last_seen_at DESC, k.first_seen_at ASC, k.id ASC LIMIT 1)`);
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS world_agents_one_lead ON world_agents (team_id) WHERE role = 'lead'");
+}

@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { officeTables } from "../src/server/schema/migrations.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -588,7 +589,7 @@ test("the page-comment table exists from migration 18 on", () => {
   assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'page_comments'").get());
 });
 
-test("a database made at migration 18 before kinds, groups and checks gets their columns, keeping its comments", () => {
+test("a database made at migration 18 before kinds, groups and checks gets their columns at migration 29, keeping its comments", () => {
   const db = openDatabase(":memory:");
   // As migration 18 first shipped: drop what came later.
   for (const c of ["kind", "group_id", "question", "answer", "revision", "follows_up", "verification", "verified_at"]) {
@@ -596,6 +597,8 @@ test("a database made at migration 18 before kinds, groups and checks gets their
   }
   db.prepare(`INSERT INTO page_comments (id, team_id, text, page, status, attempts, fingerprint, created_at, updated_at)
     VALUES ('pc-0123456789', 't', 'old', '{}', 'fixed', 1, 'f', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')`).run();
+  officeTables(db);
+  officeTables(db);
   const comments = new PageComments(db, { state: () => ({ teams: [], agents: [] }) as never, instruct: () => { throw new Error("no"); }, message: () => { throw new Error("no"); } }, join(tmpdir(), "unused.json"));
   const old = comments.get("pc-0123456789");
   assert.deepEqual([old.text, old.kind, old.groupId, old.revision, old.verification, old.followUps], ["old", null, null, 0, null, []]);

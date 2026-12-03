@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { officeTables } from "../src/server/schema/migrations.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
@@ -289,13 +290,12 @@ test("the list is the caller's team's: watched and held entries, with how far ea
   assert.deepEqual(s.world.unlanded.answer(s.fresh(s.stranger)).items.map((i) => i.checkout), [s.other]);
 });
 
-test("the hold's columns are added to an existing table once, and nothing else migrates", () => {
+test("migration 29 adds the hold's columns to an existing table once, keeping what was latched", () => {
   const db = new DatabaseSync(":memory:");
   db.exec(`CREATE TABLE unlanded_watch (checkout TEXT PRIMARY KEY, state_key TEXT NOT NULL, first_seen INTEGER NOT NULL, agent_at INTEGER, lead_at INTEGER, founder_at INTEGER)`);
   db.prepare("INSERT INTO unlanded_watch (checkout, state_key, first_seen, agent_at) VALUES ('/x', 'k', 1, 2)").run();
-  const deps = { state: () => ({ agents: [], teams: [] }), checkout: () => null, landing: () => ({ ref: "r", name: "dev" }), merge: () => null, runs: () => [], switching: () => new Set<string>(), tell: () => {}, tellFounder: () => {} };
-  new Unlanded(db, deps as never);
-  new Unlanded(db, deps as never);
+  officeTables(db);
+  officeTables(db);
   const columns = (db.prepare("PRAGMA table_info(unlanded_watch)").all() as Array<{ name: string }>).map((c) => c.name);
   for (const c of ["hold_reason", "hold_by", "held_at", "resume_at"]) assert.equal(columns.filter((n) => n === c).length, 1, c);
   const row = db.prepare("SELECT * FROM unlanded_watch").get() as Record<string, unknown>;

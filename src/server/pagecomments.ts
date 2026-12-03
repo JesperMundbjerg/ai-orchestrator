@@ -25,9 +25,8 @@ import {
 import { awaitingEntry, awaitingFounder, type AwaitingEntry } from "../shared/awaiting.ts";
 import { leftBeforeArrival } from "../shared/delivery.ts";
 import type { Message, SessionInput, WorldAgent, WorldState } from "../shared/types.ts";
-import { requestFingerprint } from "./db.ts";
+import { requestFingerprint } from "./fingerprint.ts";
 import { InboxError } from "./errors.ts";
-import { ensurePageCommentColumns } from "./pagecomments-schema.ts";
 import { Adapters } from "./adapter.ts";
 import { gitNonblocking, rethrowPending, runPass, settle } from "./gitcache.ts";
 import { git, inRequest, isAncestor, publishedBranch, repository } from "./pipelines/candidate.ts";
@@ -117,8 +116,6 @@ export class PageComments {
     this.settingsPath = settingsPath;
     this.now = now;
     this.landingPollMs = options.landingPollMs ?? LANDING_POLL_MS;
-    // Migration 18 made the table; columns added since then are added here when missing.
-    ensurePageCommentColumns(db);
     this.watchLandings();
   }
 

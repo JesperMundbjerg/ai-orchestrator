@@ -108,19 +108,6 @@ export class Unlanded {
     this.db = db;
     this.deps = deps;
     this.timing = { ...DEFAULT_TIMING, ...timing };
-    db.exec(`CREATE TABLE IF NOT EXISTS unlanded_watch (
-      checkout TEXT PRIMARY KEY,
-      state_key TEXT NOT NULL,
-      first_seen INTEGER NOT NULL,
-      agent_at INTEGER,
-      lead_at INTEGER,
-      founder_at INTEGER
-    )`);
-    // The hold on a state: columns of this table, added once, so nothing outside this file migrates.
-    const have = new Set((db.prepare("PRAGMA table_info(unlanded_watch)").all() as Array<{ name: string }>).map((c) => c.name));
-    for (const [name, type] of [["hold_reason", "TEXT"], ["hold_by", "TEXT"], ["held_at", "INTEGER"], ["resume_at", "INTEGER"]] as const) {
-      if (!have.has(name)) db.exec(`ALTER TABLE unlanded_watch ADD COLUMN ${name} ${type}`);
-    }
   }
 
   /** The idle agents' checkouts that hold unlanded work now, for the team panel. */

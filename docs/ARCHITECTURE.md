@@ -19,7 +19,9 @@ Pi extension ──────────┘                        │
 | `src/server/startup-config.ts` | Independent opt-ins for authenticated Codex polling, continuous presence discovery and machine/browser cleanup |
 | `src/server/http.ts` | Routing, unknown-input decoding, Host/Origin/media guards, errors, SSE, evidence/static serving **and callback/reaction wiring**. Construction sets the services' single `onChange` callbacks and dispatches `world.react()` on relevant changes |
 | `src/shared/agent-protocol.ts`, `src/server/request-validation.ts` | Executable agent request/response schemas and UI/control ingress schemas; syntax checks here, state/revision rules in services |
-| `src/server/db.ts` | Complete SQLite schema, transactional versioned migrations (`PRAGMA user_version`), unversioned/partial legacy adoption and newer-schema refusal; not interrupted-operation recovery |
+| `src/server/db.ts` | Opens the database: runs the versioned migrations it has not had (`PRAGMA user_version`, one transaction each) and refuses a newer schema; data directory; not interrupted-operation recovery |
+| `src/server/schema/` | All DDL. `migrations.ts`: the one ordered, append-only `MIGRATIONS` list and the feature migrations in it; `legacy.ts`: the base tables and migration 1, adopting an unversioned database of any older shape. Services never create or alter tables |
+| `src/server/fingerprint.ts` | `requestFingerprint`, the canonical request identity behind replay (pure) |
 | `src/server/inbox.ts` | Session/repository/task binding, submission normalization and revision/evidence identity, answers, durable reply ownership, recovery and inbox projection. Owns use-case transactions and constructs Uploads |
 | `src/server/store/atomic.ts` | The one transaction helper: `atomic(db, fn, { onCommit })` opens `BEGIN IMMEDIATE`, or a SAVEPOINT when nested, so a throw rolls back only its own level; observers (`onCommit`, `afterCommit`) run once after the outermost commit and are dropped on rollback. `speculate` is a savepoint that is always rolled back. Every service write transaction goes through it; only the migration runner in `db.ts` keeps its own |
 | `src/server/errors.ts` | `InboxError`, the status-carrying refusal every service throws (re-exported from `inbox.ts` for one release), so importing it never pulls in the inbox |
@@ -117,7 +119,7 @@ The three startup settings default to **off**: `INBOX_PRESENCE_DISCOVERY`, `INBO
 
 - Revisions, stale answers and evidence: `test/inbox.test.ts`, `pages.test.ts`, `video.test.ts`.
 - Validation/method/error/replay contract: `test/http-contract.test.ts`, `api-replay.test.ts`, `api-reference.test.ts`, `agent-client.test.ts`.
-- Durable schema and interrupted claims: `test/db.test.ts`, `typed-replies.test.ts`, `interrupted-delivery.test.ts`.
+- Durable schema and interrupted claims: `test/db.test.ts`, `schema-upgrade.test.ts`, `typed-replies.test.ts`, `interrupted-delivery.test.ts`.
 - Switch intent/result gaps and held brief: `test/switch-boundaries.test.ts`, `switch.test.ts`.
 - Recipient/placement/lead/lane rules: `test/world.test.ts`, `pane-team.test.ts`, `queue.test.ts`, `all-leads.test.ts`.
 - Advisory latches and machine controls: `test/loops.test.ts`, `undelivered.test.ts`, `unpresented.test.ts`, `machine.test.ts`, `startup-privacy.test.ts`.

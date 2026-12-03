@@ -24,14 +24,7 @@ const SAFE_ID = /^[A-Za-z0-9._-]{1,200}$/;
 type Row = Record<string, unknown>;
 const str = (v: unknown): string => (v == null ? "" : String(v));
 
-/** The table that marks a switch as one whose handoff the office writes. Owned here, created on start. */
-export function ensureHandoffModes(db: DatabaseSync): void {
-  db.exec(`CREATE TABLE IF NOT EXISTS agent_switch_handoffs (
-    switch_id TEXT PRIMARY KEY REFERENCES agent_switches(id),
-    mode TEXT NOT NULL CHECK (mode IN ('factual'))
-  )`);
-}
-
+// agent_switch_handoffs marks a switch as one whose handoff the office writes (schema migration 29).
 export function markFactual(db: DatabaseSync, switchId: string): void {
   db.prepare("INSERT OR REPLACE INTO agent_switch_handoffs (switch_id, mode) VALUES (?, 'factual')").run(switchId);
 }

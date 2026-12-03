@@ -6,7 +6,7 @@ import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { World, type AgentSource } from "../src/server/world.ts";
 import { Pipelines } from "../src/server/pipelines/store.ts";
-import { migratePipelines } from "../src/server/pipelines/migration.ts";
+import { migratePipelines } from "../src/server/schema/migrations.ts";
 import { stepState } from "../src/ui/pipelines/model.ts";
 import type { PipelineGraph, PipelineRun, PipelineStep } from "../src/shared/pipeline.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
