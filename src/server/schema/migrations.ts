@@ -462,4 +462,18 @@ export function nudgeLedger(db: DatabaseSync): void {
       UNION ALL SELECT path, reminded_at FROM whole_team_idle WHERE reminded_at IS NOT NULL) GROUP BY path`);
   db.exec(`INSERT OR IGNORE INTO nudges (key, target, stage, next_at, cooldown_ms, resolved_at)
     SELECT 'team-idle:' || path, '', 1, NULL, NULL, NULL FROM whole_team_idle WHERE notified = 1`);
+  // Unlanded work (unlanded.ts), the state watched now: its chain (agent 1, lead 2, founder 3; next_at counted from the
+  // agent being told, by the default timing) and a lead told while the agent waited on the founder. A lead passed over
+  // (lead_at 0) is a stage said to nobody.
+  db.exec(`INSERT OR IGNORE INTO nudges (key, target, stage, next_at, cooldown_ms, resolved_at)
+    SELECT 'unlanded:' || checkout,
+      CASE WHEN founder_at IS NOT NULL THEN 'founder' WHEN lead_at IS NULL THEN 'agent' WHEN lead_at = 0 THEN '' ELSE 'lead' END,
+      CASE WHEN founder_at IS NOT NULL THEN 3 WHEN lead_at IS NOT NULL THEN 2 ELSE 1 END,
+      CASE WHEN founder_at IS NOT NULL THEN NULL WHEN lead_at IS NOT NULL THEN agent_at + 3600000 ELSE agent_at + 900000 END,
+      CASE WHEN founder_at IS NOT NULL THEN NULL WHEN lead_at IS NOT NULL THEN 3600000 ELSE 900000 END,
+      NULL
+    FROM unlanded_watch WHERE agent_at IS NOT NULL`);
+  db.exec(`INSERT OR IGNORE INTO nudges (key, target, stage, next_at, cooldown_ms, resolved_at)
+    SELECT 'unlanded-waiting:' || checkout, CASE WHEN lead_at = 0 THEN '' ELSE 'lead' END, 1, NULL, NULL, NULL
+    FROM unlanded_watch WHERE agent_at IS NULL AND lead_at IS NOT NULL`);
 }

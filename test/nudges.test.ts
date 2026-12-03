@@ -142,3 +142,18 @@ test("upgrading keeps a project's reminder cooldown, whichever reminder set it, 
   assert.equal(n.due("team-idle:/w/atoms", 1e12), false, "latched until the team is seen working");
   assert.equal(n.due("team-idle:/w/cells", 0), true);
 });
+
+test("upgrading keeps what was said about the unlanded state watched now: each stage, and when the agent was told", (t) => {
+  const db = upgraded(t, `INSERT INTO unlanded_watch (checkout, state_key, first_seen, agent_at, lead_at, founder_at) VALUES
+    ('/w/a', 'k', 0, ${5 * MIN}, NULL, NULL), ('/w/b', 'k', 0, ${5 * MIN}, ${20 * MIN}, NULL), ('/w/c', 'k', 0, ${5 * MIN}, 0, ${65 * MIN}),
+    ('/w/d', 'k', 0, NULL, ${60 * MIN}, NULL), ('/w/e', 'k', 0, NULL, NULL, NULL);`);
+  const n = new Nudges(db);
+  const said = (key: string) => { const x = n.get(key); return x && { stage: x.stage, target: x.target, agentAt: Nudges.saidAt(x) }; };
+  assert.deepEqual(said("unlanded:/w/a"), { stage: 1, target: "agent", agentAt: 5 * MIN });
+  assert.deepEqual(said("unlanded:/w/b"), { stage: 2, target: "lead", agentAt: 5 * MIN });
+  assert.deepEqual(said("unlanded:/w/c"), { stage: 3, target: "founder", agentAt: null });
+  assert.equal(said("unlanded:/w/d"), null, "the agent was never told");
+  assert.deepEqual(said("unlanded-waiting:/w/d"), { stage: 1, target: "lead", agentAt: null });
+  assert.equal(said("unlanded:/w/e"), null);
+  assert.equal(n.quiet("unpresented", "/w/a"), true, "an unlanded reminder already said covers the unpresented one");
+});
