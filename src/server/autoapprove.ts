@@ -22,7 +22,6 @@ export class AutoApprove {
   constructor(db: DatabaseSync, inbox: Inbox) {
     this.db = db;
     this.inbox = inbox;
-    inbox.onSubmitted = (id) => this.answer(id);
   }
 
   private enabled(): boolean {
@@ -51,7 +50,8 @@ export class AutoApprove {
     for (const row of rows) this.answer(String(row.id));
   }
 
-  private answer(id: string): void {
+  /** Answers one submitted item when Approve all is on; the inbox calls it after a submission commits (office.ts wires it). */
+  answer(id: string): void {
     if (!this.enabled()) return;
     const item = this.inbox.item(id);
     if (item.state !== "needs_attention" && item.state !== "snoozed") return;

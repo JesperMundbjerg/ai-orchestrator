@@ -76,12 +76,13 @@ export class Inbox {
   /** The office's assigned project, if known; otherwise the submitting session's worktree. */
   private readonly presentationPath: (session: Binding) => string | null;
   onChange: (reason: string) => void = () => {};
-  /** Server-side inbox automation, run after a submission commits (including replays). */
-  onSubmitted: (itemId: string) => void = () => {};
+  /** Server-side inbox automation (Approve all), run after a submission commits (including replays). */
+  private readonly onSubmitted: (itemId: string) => void;
 
-  constructor(db: DatabaseSync, filesDir: string, presence: PresenceSource, now: () => Date = () => new Date(), wiring: { presentationPath?: (session: Binding) => string | null } = {}) {
+  constructor(db: DatabaseSync, filesDir: string, presence: PresenceSource, now: () => Date = () => new Date(), wiring: { presentationPath?: (session: Binding) => string | null; onSubmitted?: (itemId: string) => void } = {}) {
     this.db = db;
     this.presentationPath = wiring.presentationPath ?? ((session) => session.cwd);
+    this.onSubmitted = wiring.onSubmitted ?? (() => {});
     this.filesDir = filesDir;
     this.presence = presence;
     this.now = now;

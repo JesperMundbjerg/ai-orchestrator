@@ -51,7 +51,9 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
   const inputLog = opts.inputLog ?? new InputLog();
   const clients = new Set<ServerResponse>();
   // The office's announcements, wired by its composition root (office.ts); a server made without one wires its own.
-  const bus = opts.bus ?? connect({ inbox, herdr, world: opts.world, machine: opts.machine, usage: opts.usage, standing: opts.standing, leases: opts.leases, pageComments: opts.pageComments });
+  const own = opts.bus ? null : connect({ inbox, herdr, world: opts.world, machine: opts.machine, usage: opts.usage, standing: opts.standing, leases: opts.leases, pageComments: opts.pageComments });
+  own?.begin();
+  const bus = opts.bus ?? own!.bus;
   bus.subscribe((reason) => {
     for (const res of clients) res.write(`event: changed\ndata: ${JSON.stringify({ reason })}\n\n`);
   });

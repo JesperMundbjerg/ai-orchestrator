@@ -5,7 +5,9 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createInboxServer } from "../src/server/http.ts";
 import { ChangeBus, createOffice, Sweeps, type ChangeReason, type OfficeConfig } from "../src/server/office.ts";
-import { closeServer, listenMade, tempDir, waitFor } from "./helpers.ts";
+import { openDatabase } from "../src/server/db.ts";
+import { Inbox } from "../src/server/inbox.ts";
+import { closeServer, listenMade, noPresence, tempDir, waitFor } from "./helpers.ts";
 
 const changes = (db: DatabaseSync) => Number((db.prepare("SELECT total_changes() AS n").get() as { n: number }).n);
 const turn = () => new Promise((resolve) => setImmediate(resolve));
@@ -49,23 +51,28 @@ test("createOffice builds every service with what it depends on: nothing is set 
   assert.ok(main.split("\n").length <= 20);
 });
 
-test("the office's wiring order: announcements reach the bus before the first reconcile, which runs before any request", async (t) => {
+test("the office's wiring order: building it starts nothing; start() reconciles first, with every announcement on the bus", async (t) => {
   const cfg = config(t);
   // A session the office knows only by its task, from an earlier run of the same data directory.
-  const earlier = createOffice(cfg);
-  earlier.inbox.submit({ session: { harness: "claude", sessionId: "s-away", cwd: join(cfg.dir, "away") }, item: { type: "milestone", title: "Shipped", fixed: "Fixed." } });
-  await turn();
-  earlier.stop();
+  const earlier = openDatabase(join(cfg.dir, "inbox.sqlite"));
+  new Inbox(earlier, join(cfg.dir, "files"), noPresence).submit({ session: { harness: "claude", sessionId: "s-away", cwd: join(cfg.dir, "away") }, item: { type: "milestone", title: "Shipped", fixed: "Fixed." } });
+  earlier.close();
   const agents = (db: DatabaseSync) => Number((db.prepare("SELECT count(*) AS n FROM world_agents").get() as { n: number }).n);
 
   const o = office(t, cfg);
-  assert.equal(agents(o.db), 1, "the office recorded what it sees as it was built, before anything read it");
+  await turn();
+  assert.equal(agents(o.db), 0, "building the office starts nothing: no reconcile, no reaction");
   const heard: ChangeReason[] = [];
   o.bus.subscribe((reason) => heard.push(reason));
   let reactions = 0;
   const react = o.world.react.bind(o.world);
   o.world.react = () => { reactions++; return react(); };
-  await turn(); // the reaction the first reconcile scheduled
+  o.start();
+  assert.equal(agents(o.db), 1, "start() records what the office sees first, before anything reads it");
+  assert.equal(reactions, 0);
+  await turn();
+  assert.equal(reactions, 1, "and then reacts");
+  o.sweeps.stop();
   reactions = 0;
 
   o.inbox.submit({ session: { harness: "claude", sessionId: "s-here", cwd: join(cfg.dir, "here") }, item: { type: "milestone", title: "Done", fixed: "Fixed." } });
@@ -153,4 +160,16 @@ test("with usage wired, reading the office writes nothing: Claude Code's cached 
   o.usage.scan();
   assert.ok(changes(o.db) > before, "the scan records Claude Code's cached use");
   await waitFor(async () => meter(await get("/api/world")) === 57, { ms: 5000, what: "the scanned reading" });
+});
+
+test("the sweep never waits on a reaction: one that never settles stops no job and no later sweep", async (t) => {
+  const o = office(t);
+  let reactions = 0;
+  o.world.react = () => { reactions++; return new Promise<void>(() => {}); }; // a delivery that hangs
+  for (let sweep = 1; sweep <= 2; sweep++) {
+    const outcomes = await o.sweeps.run();
+    assert.ok(outcomes, `sweep ${sweep} ran rather than being skipped`);
+    assert.deepEqual(outcomes.map((x) => [x.name, x.error]), o.sweeps.jobs.map((j) => [j.name, null]));
+  }
+  assert.equal(reactions, 2, "each sweep started a reaction");
 });

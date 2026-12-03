@@ -17,8 +17,9 @@ function office(t: TestContext) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "inbox.sqlite");
   const db = openDatabase(file);
-  const inbox = new Inbox(db, join(dir, "files"), presence);
-  const auto = new AutoApprove(db, inbox);
+  // Approve all, wired as the office wires it (office.ts): it answers what is submitted, once committed.
+  const inbox = new Inbox(db, join(dir, "files"), presence, undefined, { onSubmitted: (id) => auto.answer(id) });
+  const auto: AutoApprove = new AutoApprove(db, inbox);
   // One answered by approve all, one by the founder, one by the founder after approve all is off again.
   auto.setEnabled(true);
   const automatic = inbox.submit({ session, item: { type: "milestone", fixed: "Fixed.", title: "Auto" } }).itemId;

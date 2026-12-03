@@ -15,8 +15,9 @@ const session = { harness: "manual" as const, sessionId: "approve-all-owner" };
 function setup(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "approve-all-"));
   const db = openDatabase(join(dir, "inbox.sqlite"));
-  const inbox = new Inbox(db, join(dir, "files"), noPresence);
-  const auto = new AutoApprove(db, inbox);
+  // Approve all, wired as the office wires it (office.ts): it answers what is submitted, once committed.
+  const inbox = new Inbox(db, join(dir, "files"), noPresence, undefined, { onSubmitted: (id) => auto.answer(id) });
+  const auto: AutoApprove = new AutoApprove(db, inbox);
   t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
   const submit = (item: SubmitInput["item"]) => inbox.submit({ session, item });
   return { db, inbox, auto, submit, dir };
@@ -232,15 +233,19 @@ test("persisted mode/count survive reopening the database; startup sweep repairs
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "inbox.sqlite");
   let db = openDatabase(path);
-  let inbox = new Inbox(db, join(dir, "files"), noPresence);
+  // Approve all, wired as the office wires it; `stopped` is the service stopping after a commit, before its hook.
+  let stopped = false;
+  const open = () => new Inbox(db, join(dir, "files"), noPresence, undefined, { onSubmitted: (id) => { if (!stopped) auto.answer(id); } });
+  let inbox = open();
   let auto = new AutoApprove(db, inbox);
   auto.setEnabled(true);
   const first = inbox.submit({ session, item: { type: "milestone", fixed: "Fixed.", title: "Before restart" } });
-  inbox.onSubmitted = () => {}; // stopped after commit, before the auto-answer hook
+  stopped = true;
   const waiting = inbox.submit({ session, item: { type: "milestone", fixed: "Fixed.", title: "Interrupted" } });
   db.close();
   db = openDatabase(path);
-  inbox = new Inbox(db, join(dir, "files"), noPresence);
+  stopped = false;
+  inbox = open();
   auto = new AutoApprove(db, inbox);
   assert.deepEqual(auto.state(), { enabled: true, count: 1 });
   auto.sweep();

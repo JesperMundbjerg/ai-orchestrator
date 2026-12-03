@@ -29,7 +29,11 @@ export type ChangeReason =
   | "presence" // herdr
   | "usage" | "machine" | "lanes" | "lease" | "page-comments";
 
-/** Reasons that change only what is drawn: no reaction follows them. */
+/**
+ * Reasons that change only what is drawn: no reaction follows them. "usage" is one: a new meter reading frees or
+ * blocks no agent. The Pi pause it can bring is applied by the sweep's "lane routing" job, and the founder's usage
+ * notice (the sweep's "usage" job) is followed by that same sweep's "office" job, which reacts.
+ */
 const DRAWN_ONLY: ReadonlySet<ChangeReason> = new Set(["activity", "usage", "machine", "lanes", "lease", "page-comments"]);
 
 /** Many subscribers to every change. A subscriber that throws is logged; the others are still told. */
@@ -66,14 +70,24 @@ export interface Announcers {
   pageComments?: Pick<PageComments, "onChange" | "sync">;
 }
 
+/** A connected office: its bus, and `begin`, which settles what the office already sees. */
+export interface Connection {
+  bus: ChangeBus;
+  /**
+   * The office records once what it already sees, then reacts: reads never reconcile, so this comes before the
+   * first request. It is called after `connect`, so a lead the first reconcile appoints is announced, and the
+   * reaction tells them. createOffice calls it from `start()`: building the office starts nothing.
+   */
+  begin(): void;
+}
+
 /**
- * Points every service's announcement at a new bus, then has the office record once what it already sees and
- * reacts. In this order: a lead the first reconcile appoints is announced, and the reaction tells them.
+ * Points every service's announcement at a new bus. Nothing runs yet (Connection.begin).
  *
  * Reactions are scheduled, never run inside the change that asked for them: a reaction's own writes would
  * otherwise re-enter it. Changes within one event-loop turn share one reaction, and one runs at a time.
  */
-export function connect(services: Announcers, log: (line: string) => void = (line) => console.error(line)): ChangeBus {
+export function connect(services: Announcers, log: (line: string) => void = (line) => console.error(line)): Connection {
   const bus = new ChangeBus(log);
   const { inbox, herdr, world, machine, usage, standing, leases, pageComments } = services;
   // Whatever is announced may be shown in the office (usage, a switch): its next snapshot builds afresh. First,
@@ -100,12 +114,14 @@ export function connect(services: Announcers, log: (line: string) => void = (lin
   if (standing) standing.onChange = () => bus.publish("lanes");
   if (leases) leases.onChange = () => bus.publish("lease");
   if (pageComments) pageComments.onChange = () => bus.publish("page-comments");
-  if (world) {
-    // Reads never reconcile: the office records what it already sees once, before the first request.
-    world.reconcile();
-    react();
-  }
-  return bus;
+  return {
+    bus,
+    begin() {
+      if (!world) return;
+      world.reconcile();
+      react();
+    },
+  };
 }
 
 /** One job of the regular sweep. */
@@ -218,7 +234,8 @@ export interface Office {
   stalls: StallWatch | undefined;
   bus: ChangeBus;
   sweeps: Sweeps;
-  /** Starts the integrations config opts into, resumes switches, catches up and starts the sweep. */
+  /** Settles what the office already sees (the first reconcile and reaction), starts the integrations config opts
+   * into, resumes switches, catches up and starts the sweep. */
   start(): void;
   /** Stops what start started and closes the database. */
   stop(): void;
@@ -245,8 +262,10 @@ export function createOffice(config: OfficeConfig): Office {
         return team ? (team.standing ? null : team.path) : session.cwd;
       } catch { return session.cwd; }
     },
+    // Approve all answers what is submitted, once it is committed.
+    onSubmitted: (itemId) => autoApprove.answer(itemId),
   });
-  const autoApprove = new AutoApprove(db, inbox);
+  const autoApprove: AutoApprove = new AutoApprove(db, inbox);
   // The plan's limits and each agent's use; near Claude's 5-hour limit the crew guide gives Pi under Mix, and near Codex's limits Claude.
   const usage = new Usage(db, undefined, config.usageRoots ?? USAGE_ROOTS);
   const crew = new CrewTreeStore(dir, { piStore: config.piStore, pause: () => usage.crewPause() });
@@ -295,7 +314,8 @@ export function createOffice(config: OfficeConfig): Office {
     resolve: (session) => world.resolve({ ...session, cwd: session.cwd ?? undefined }),
   }, join(dir, "page-comments.json"));
 
-  const bus = connect({ inbox, herdr, world, machine, usage, standing, leases, pageComments }, log);
+  const connection = connect({ inbox, herdr, world, machine, usage, standing, leases, pageComments }, log);
+  const bus = connection.bus;
 
   const syncLaneRouting = () => laneRouting.sync(world.snapshot(), piPaused(crew.state().tree.mode, usage.crewPause()));
   // Work bound to a run that landed is accepted with its landing; this catches runs that closed before that, or whose acceptance failed.
@@ -308,13 +328,16 @@ export function createOffice(config: OfficeConfig): Office {
     { name: "capture leases", run: () => leases.sweep() },
     { name: "page comments", run: () => pageComments.sync() },
     { name: "waivers", run: () => world.waivers.sync() },
-    { name: "office", run: () => world.react() },
+    // Not awaited: a reaction delivers (a prompt can take 20 s), and the sweep waits on no delivery. One reaction
+    // runs at a time (World.react), so a slow one is not stacked either.
+    { name: "office", run: () => { void world.react().catch((err: Error) => log(`office: ${err.message}`)); } },
   ], { log });
 
   const guarded = (name: string, fn: () => void) => { try { fn(); } catch (err) { log(`${name}: ${(err as Error).message}`); } };
   return {
     dir, db, herdr, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, stalls, bus, sweeps,
     start() {
+      connection.begin();
       void stalls?.start().catch((err: Error) => log(`stall watch: ${err.message}`));
       startIntegrations(config.startup, { herdr, machine, usage });
       void switches.resume();

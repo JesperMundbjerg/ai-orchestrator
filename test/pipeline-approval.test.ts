@@ -42,8 +42,9 @@ async function office(t: TestContext, graph = approvalGraph) {
   for (const a of state.agents) db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES (?, ?, ?, ?, ?, 'now')").run(a.id, a.identity, a.name, a.teamId, a.role);
   const p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") });
   const m = new Messages(db, null, () => state, () => new Date(), () => {}, { pipelines: () => p });
-  const inbox = new Inbox(db, join(dir, "inbox-files"), noPresence);
-  const auto = new AutoApprove(db, inbox);
+  // Approve all, wired as the office wires it (office.ts): it answers what is submitted, once committed.
+  const inbox = new Inbox(db, join(dir, "inbox-files"), noPresence, undefined, { onSubmitted: (id) => auto.answer(id) });
+  const auto: AutoApprove = new AutoApprove(db, inbox);
   const world = { pipelines: p, messages: m, state: () => state, snapshot: () => state, reconcile: () => {}, invalidate: () => {}, onChange: () => {}, react: async () => {}, resolve: (s: { sessionId?: string }) => state.agents.find(a => a.id === s.sessionId)! } as unknown as World;
   const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); db.close(); });

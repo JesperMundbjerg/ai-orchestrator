@@ -24,7 +24,8 @@ function office(t: TestContext) {
   let clock = new Date("2026-10-03T08:00:00Z");
   const now = () => clock;
   const db = openDatabase(join(dir, "office.sqlite")); t.after(() => db.close());
-  const inbox = new Inbox(db, join(dir, "files"), noPresence, now);
+  let submitted: (itemId: string) => void = () => {};
+  const inbox = new Inbox(db, join(dir, "files"), noPresence, now, { onSubmitted: (id) => submitted(id) });
   const lead = agent("captain", "lead"); const crew = agent("deckhand", "member");
   const state = { agents: [lead, crew], teams: [{ id: "repairs", name: "Repairs" }], work: [] } as unknown as WorldState;
   const waivers = new Waivers(db, () => state, now, { inbox });
@@ -34,7 +35,7 @@ function office(t: TestContext) {
   const gate = (over: Partial<{ repo: string; ref: string; candidate: string; operation: "push" | "land" | "publish" | "pr" }> = {}) =>
     waivers.gate(lead, { repo, ref: "refs/heads/dev", candidate: repair, operation: "push", ...over });
   const events = (kind: string) => db.prepare("SELECT detail FROM events WHERE kind = ?").all(kind).map(r => JSON.parse(String(r.detail)));
-  return { dir, repo, base, repair, db, inbox, waivers, lead, crew, state, ask, allow, gate, events, advance: (ms: number) => { clock = new Date(clock.getTime() + ms); } };
+  return { onSubmitted: (fn: (itemId: string) => void) => { submitted = fn; }, dir, repo, base, repair, db, inbox, waivers, lead, crew, state, ask, allow, gate, events, advance: (ms: number) => { clock = new Date(clock.getTime() + ms); } };
 }
 
 test("a lead's request is one founder decision naming the repo, ref, exact commit, diff and reason, and nothing is allowed before the founder allows it", t => {
@@ -153,6 +154,7 @@ test("a granted waiver lapses 24 hours after the founder allows it, and an unans
 test("approve all never answers a waiver request; it stays for the founder", t => {
   const o = office(t);
   const auto = new AutoApprove(o.db, o.inbox);
+  o.onSubmitted((id) => auto.answer(id));
   auto.setEnabled(true);
   const w = o.ask();
   auto.sweep();
