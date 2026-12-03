@@ -8,8 +8,8 @@ import type { WorldAgent, WorldState } from "../src/shared/types.ts";
 import { openDatabase } from "../src/server/db.ts";
 import { Unlanded, type UnlandedDeps } from "../src/server/unlanded.ts";
 import { MERGE_UNREADABLE } from "../src/server/unlanded-merge.ts";
+import { git } from "./helpers.ts";
 
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 const MIN = 60_000;
 const T0 = Date.parse("2026-03-01T10:00:00Z");
 const MERGE_FILE = ".claude/commands/worktree-sync.md";

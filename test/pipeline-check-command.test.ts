@@ -1,10 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createServer as reservePort } from "node:net";
 import { once } from "node:events";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
@@ -17,21 +14,25 @@ import { pipelineCommand } from "../src/cli/pipeline.ts";
 import { checkEvidence, checkPlan, runCommand } from "../src/cli/pipeline-check.ts";
 import type { PipelineEvidenceInput, PipelineGraph, PipelineNode, PipelineRun } from "../src/shared/pipeline.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
+import { git, gitTemplates, listenMade, noPresence, tempDir } from "./helpers.ts";
 
 // A check step that names its command counts only with that command, exit 0, run at the run's current candidate.
 // A crew-only step never counts the first mate's own evidence. Steps that name neither behave as before.
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 const graphOf = (node: Partial<PipelineNode> & { id: string }): PipelineGraph => ({ version: 1, id: "wave", label: "Enforced", entry: node.id, fields: [],
   nodes: [{ label: "Step", kind: "step", source: node.evidence?.includes("check") ? "builtin:check" : "builtin:work", evidence: ["report"], ...node } as PipelineNode, { id: "deliver", label: "Deliver", kind: "delivery", delivery: "dev" }],
   edges: [{ id: "finish", from: node.id, to: "deliver" }] });
 
-async function office(t: TestContext, graph: PipelineGraph) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "office-check-command-")));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+/** The repository every test with the same pipeline starts from, built once and copied per test. */
+const copyTemplate = gitTemplates("office-check-command", (dir, graph: PipelineGraph) => {
   const root = join(dir, "authors"); mkdirSync(root); git(root, "init", "-q", "-b", "dev");
   writeFileSync(join(root, "src.ts"), "export const value = 1;\n"); writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "authors", integrationBranch: "dev", pipeline: graph }));
   git(root, "add", "."); git(root, "commit", "-qm", "base"); git(root, "branch", "baseline");
   writeFileSync(join(root, "src.ts"), "export const value = 2;\n"); git(root, "commit", "-qam", "wave");
+});
+
+async function office(t: TestContext, graph: PipelineGraph) {
+  const dir = tempDir(t, "office-check-command");
+  copyTemplate(dir, graph); const root = join(dir, "authors");
   const db = openDatabase(join(dir, "office.sqlite"));
   const agent = (id: string, role: "lead" | "member") => ({ id, name: id, identity: id, harness: "manual", cwd: root, teamId: "authors", role, paneId: null, status: "offline", helpers: [], taskIds: [], doing: null, waitingOnYou: false, model: null, title: null, project: null, branch: null, sessionName: null, ran: false }) as WorldAgent;
   const lead = agent("captain", "lead"); const crew = agent("crew", "member");
@@ -39,12 +40,9 @@ async function office(t: TestContext, graph: PipelineGraph) {
   db.prepare("INSERT INTO teams (id, name, standing, created_at) VALUES ('authors', 'authors', 1, 'now')").run();
   for (const a of [lead, crew]) db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES (?, ?, ?, 'authors', ?, 'now')").run(a.id, a.id, a.id, a.role);
   const p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") });
-  const inbox = new Inbox(db, join(dir, "inbox-files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(dir, "inbox-files"), noPresence);
   const world = { pipelines: p, state: () => state, onChange: () => {}, react: async () => {}, resolve: () => lead } as unknown as World;
-  const probe = reservePort(); probe.listen(0, "127.0.0.1"); await once(probe, "listening");
-  const port = (probe.address() as { port: number }).port; await new Promise<void>(resolve => probe.close(() => resolve()));
-  assert.notEqual(port, 4870);
-  const server = createInboxServer(inbox, null, { port, staticDir: null, world }); server.listen(port, "127.0.0.1"); await once(server, "listening");
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); db.close(); });
   let n = 0; const nodeId = graph.entry;
   const run = () => p.get(p.start(lead, { clientId: `start-${++n}`, base: "baseline" }).id);
@@ -165,7 +163,7 @@ test("without by, the first mate may still record its own evidence, as before", 
 });
 
 test("the CLI runner runs the command in the checkout, bounds its output tail and records exit code and candidate", async t => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "check-runner-"))); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, "check-runner");
   writeFileSync(join(dir, "marker.txt"), "here");
   const pass = await runCommand("cat marker.txt && echo done", dir);
   assert.equal(pass.exitCode, 0); assert.match(pass.outputTail, /heredone/); assert.ok(pass.durationMs >= 0);

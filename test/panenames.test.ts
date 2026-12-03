@@ -9,6 +9,7 @@ import { Inbox } from "../src/server/inbox.ts";
 import { laneTitle } from "../src/server/panenames.ts";
 import { StandingLanes, type AttachRun } from "../src/server/standing.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
+import { git, noPresence } from "./helpers.ts";
 
 // Each pane in herdr carries its agent's office name, and a standing lane's session is called after the lane.
 
@@ -47,7 +48,7 @@ async function office(opts: { failLabels?: boolean } = {}) {
     },
   } as unknown as AgentSource;
   const db = openDatabase(":memory:");
-  const inbox = new Inbox(db, join(dir, "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
   const world = new World(db, source, () => inbox.state());
   let status = connected("s-old");
   const standing = new StandingLanes(() => world.state(), source, { run: async () => status });

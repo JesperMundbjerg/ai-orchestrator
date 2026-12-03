@@ -1,24 +1,22 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Messages } from "../src/server/messages.ts";
 import { Pipelines } from "../src/server/pipelines/store.ts";
 import type { PipelineGraph, PipelineRun } from "../src/shared/pipeline.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
+import { git, tempDir } from "./helpers.ts";
 
 // A protected team like Mission Control: its graph has a dev delivery node and no review node.
 const graph: PipelineGraph = { version: 1, id: "wave", label: "Bounded delivery", entry: "checks", fields: [],
   nodes: [{ id: "checks", label: "Verify candidate", kind: "step", source: "builtin:check", evidence: ["check"] }, { id: "dev", label: "Deliver to dev", kind: "delivery", delivery: "dev" }],
   edges: [{ id: "finish", from: "checks", to: "dev" }] };
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
 /** Authors hand work to Reviewers, whose pipeline lands on dev (published to a bare origin) and never reviews. */
 function office(t: TestContext) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "landing-accepts-"))); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, "landing-accepts");
   const root = join(dir, "repo"); mkdirSync(root); git(root, "init", "-q", "-b", "dev");
   writeFileSync(join(root, "src.ts"), "export const value = 1;\n"); writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "test", integrationBranch: "dev", pipeline: null }));
   git(root, "add", "."); git(root, "commit", "-qm", "base");

@@ -1,9 +1,9 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createServer, type AddressInfo } from "node:net";
 import { createServer as createHttpServer } from "node:http";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
@@ -12,19 +12,24 @@ import { telemetryQuery, telemetryReportSchema } from "../src/server/pipelines/p
 import { PipelineTelemetry } from "../src/server/pipelines/telemetry.ts";
 import type { PipelineGraph, PipelineRun, PipelineTelemetryEvent } from "../src/shared/pipeline.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
+import { git, gitTemplate, tempDir } from "./helpers.ts";
 
 const graph: PipelineGraph = { version: 1, id: "wave", label: "Bounded delivery", entry: "checks", fields: [],
   nodes: [{ id: "checks", label: "Verify candidate", kind: "step", source: "builtin:check", evidence: ["check"] }, { id: "dev", label: "Deliver to dev", kind: "delivery", delivery: "dev" }],
   edges: [{ id: "finish", from: "checks", to: "dev" }] };
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
-/** A team on a feature branch of a repository whose dev is published to a bare origin. */
-function office(t: TestContext) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pipeline-telemetry-"))); t.after(() => rmSync(dir, { recursive: true, force: true }));
+/** Dev published to a bare origin, built once and copied per test. */
+const copyTemplate = gitTemplate("pipeline-telemetry", (dir) => {
   const root = join(dir, "repo"); mkdirSync(root); git(root, "init", "-q", "-b", "dev");
   writeFileSync(join(root, "src.ts"), "export const value = 1;\n"); writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "test", integrationBranch: "dev", pipeline: graph }));
   git(root, "add", "."); git(root, "commit", "-qm", "base");
   const origin = join(dir, "origin.git"); git(dir, "init", "--bare", "-q", origin); git(root, "remote", "add", "origin", origin); git(root, "push", "-q", "origin", "dev");
+}, ["repo"]);
+
+/** A team on a feature branch of a repository whose dev is published to a bare origin. */
+function office(t: TestContext) {
+  const dir = tempDir(t, "pipeline-telemetry");
+  copyTemplate(dir); const root = join(dir, "repo");
   git(root, "checkout", "-q", "-b", "wave");
   const commit = (text: string) => { writeFileSync(join(root, "src.ts"), `export const value = ${JSON.stringify(text)};\n`); git(root, "commit", "-qam", text); return git(root, "rev-parse", "HEAD"); };
   const db = openDatabase(join(dir, "office.sqlite")); t.after(() => db.close());

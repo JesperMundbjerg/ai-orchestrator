@@ -1,11 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createServer as reservePort } from "node:net";
-import { once } from "node:events";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { createInboxServer } from "../src/server/http.ts";
@@ -13,34 +9,35 @@ import { Pipelines } from "../src/server/pipelines/store.ts";
 import type { World } from "../src/server/world.ts";
 import type { PipelineEvidenceInput, PipelineGraph, PipelineRun } from "../src/shared/pipeline.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
+import { git, gitTemplate, listenMade, noPresence, tempDir } from "./helpers.ts";
 
 // A failing check counts only when the same command failed the same way on the run's base, and is never shown as a pass.
 const graph: PipelineGraph = { version: 1, id: "wave", label: "Checked delivery", entry: "checks", fields: [],
   nodes: [{ id: "checks", label: "Verify candidate", kind: "step", source: "builtin:check", evidence: ["check"] }, { id: "deliver", label: "Deliver", kind: "delivery", delivery: "dev" }],
   edges: [{ id: "finish", from: "checks", to: "deliver" }] };
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 const check = (command: string, exitCode: number, onBase = false): PipelineEvidenceInput => ({ kind: "check", summary: onBase ? "Ran on base" : "Ran on candidate", command, exitCode, ...(onBase ? { onBase } : {}) });
 
-async function office(t: TestContext) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "office-baseline-")));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+/** The repository every test starts from, built once and copied per test. */
+const copyTemplate = gitTemplate("office-baseline", (dir) => {
   const root = join(dir, "authors"); mkdirSync(root); git(root, "init", "-q", "-b", "dev");
   writeFileSync(join(root, "src.ts"), "export const value = 1;\n"); writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "authors", integrationBranch: "dev", pipeline: graph }));
   git(root, "add", "."); git(root, "commit", "-qm", "base"); git(root, "branch", "baseline");
   writeFileSync(join(root, "other.ts"), "export const other = 1;\n"); git(root, "add", "."); git(root, "commit", "-qm", "published meanwhile"); git(root, "branch", "later");
   writeFileSync(join(root, "src.ts"), "export const value = 2;\n"); git(root, "commit", "-qam", "wave");
+});
+
+async function office(t: TestContext) {
+  const dir = tempDir(t, "office-baseline");
+  copyTemplate(dir); const root = join(dir, "authors");
   const db = openDatabase(join(dir, "office.sqlite"));
   const lead = { id: "captain", name: "captain", identity: "captain", harness: "manual", cwd: root, teamId: "authors", role: "lead", paneId: null, status: "offline", helpers: [], taskIds: [], doing: null, waitingOnYou: false, model: null, title: null, project: null, branch: null, sessionName: null, ran: false } as WorldAgent;
   const state = { agents: [lead], teams: [{ id: "authors", name: "authors", purpose: "", standing: true, path: null, branch: null, worktrees: [root], handsTo: null, createdAt: "now" }], repositories: [], work: [], messages: [], withFounder: [], herdr: "unavailable" } as unknown as WorldState;
   db.prepare("INSERT INTO teams (id, name, standing, created_at) VALUES ('authors', 'authors', 1, 'now')").run();
   db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES ('captain', 'captain', 'captain', 'authors', 'lead', 'now')").run();
   const p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") });
-  const inbox = new Inbox(db, join(dir, "inbox-files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(dir, "inbox-files"), noPresence);
   const world = { pipelines: p, state: () => state, onChange: () => {}, react: async () => {}, resolve: () => lead } as unknown as World;
-  const probe = reservePort(); probe.listen(0, "127.0.0.1"); await once(probe, "listening");
-  const port = (probe.address() as { port: number }).port; await new Promise<void>(resolve => probe.close(() => resolve()));
-  assert.notEqual(port, 4870);
-  const server = createInboxServer(inbox, null, { port, staticDir: null, world }); server.listen(port, "127.0.0.1"); await once(server, "listening");
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); db.close(); });
   let n = 0;
   const run = () => p.get(p.start(lead, { clientId: `start-${++n}`, base: "baseline" }).id);

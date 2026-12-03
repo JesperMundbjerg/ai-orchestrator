@@ -10,6 +10,7 @@ import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { World } from "../src/server/world.ts";
+import { listenMade, noPresence } from "./helpers.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "crew-tree-"));
 
@@ -334,14 +335,12 @@ test("the printed guide names the switch and prints only commands for the harnes
 
 test("the endpoints serve the tree and the catalog, and refuse an invalid save without touching the file", async () => {
   const db = openDatabase(":memory:");
-  const inbox = new Inbox(db, join(tmp(), "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(tmp(), "files"), noPresence);
   const none = async () => { throw new Error("not here"); };
   const world = new World(db, { available: () => true, live: () => [], prompt: none, notify: async () => {}, createWorktree: none, startAgent: none, closePane: none, removeWorktree: none }, () => inbox.state());
   const { crew } = store();
   world.crew = crew;
-  const port = 49_000 + Math.floor(Math.random() * 900);
-  const server = createInboxServer(inbox, null, { port, staticDir: null, world });
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const json = { "content-type": "application/json" };
   try {

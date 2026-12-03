@@ -7,11 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
-import { Inbox, InboxError, MILESTONE_LIMIT, type PresenceSource } from "../src/server/inbox.ts";
+import { Inbox, InboxError, MILESTONE_LIMIT } from "../src/server/inbox.ts";
 import type { SubmitInput } from "../src/shared/types.ts";
+import { listenMade, noPresence } from "./helpers.ts";
 
 // A milestone is short: a context (why) and a `fixed` (what changed), each at most 280 characters.
-const noPresence: PresenceSource = { available: () => false, forSession: () => null, resolvePane: () => null };
 const session = { harness: "manual" as const, sessionId: "milestone-brief", cwd: "/repo/brief" };
 
 function setup(file = ":memory:") {
@@ -140,9 +140,7 @@ test("migration 20 adds fixed to a copy of an existing database and keeps every 
 
 test("over HTTP, fixed reaches the item and a refusal is a 400 with the message", async () => {
   const { inbox } = setup();
-  const port = 52_000 + Math.floor(Math.random() * 5000);
-  const server = createInboxServer(inbox, null, { port, staticDir: null });
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null }));
   const post = (body: unknown) => new Promise<{ status: number; body: string }>((resolve, reject) => {
     const data = JSON.stringify(body);
     const req = request({ host: "127.0.0.1", port, path: "/api/agent/items", method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(data) } }, (res) => {

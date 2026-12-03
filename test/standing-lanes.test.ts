@@ -13,6 +13,7 @@ import { readReport, runAttach, StandingLanes, STATUS_TTL_MS, type AttachRun } f
 import { Switches } from "../src/server/switch.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 import type { AttachReport, StandingLane } from "../src/shared/types.ts";
+import { git, listenMade, noPresence } from "./helpers.ts";
 
 const ATTACH = ["node", "space-app/scripts/lanes/attach-claude.mjs", "mission-control"];
 const EXIT: Record<AttachReport["state"], number> = { connected: 0, disconnected: 3, busy: 4, unavailable: 5, refused: 6, failed: 7 };
@@ -44,7 +45,7 @@ async function office() {
   ];
   const source = { available: () => available, live: () => live } as unknown as AgentSource;
   const db = openDatabase(":memory:");
-  const inbox = new Inbox(db, join(root, "..", "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(root, "..", "files"), noPresence);
   const world = new World(db, source, () => inbox.state());
   const jensId = world.state().agents.find((a) => a.paneId === "w1:pS")!.id;
   const team = await world.createTeam({ name: "Dispatch", standing: true });
@@ -251,10 +252,8 @@ test("a recovery names someone running in the lane's checkout, or nothing runs",
 
 test("GET /api/lanes and POST recover answer over HTTP", async () => {
   const o = await office();
-  const inbox = new Inbox(openDatabase(":memory:"), join(o.root, "..", "files2"), { available: () => false, forSession: () => null, resolvePane: () => null });
-  const port = 49_000 + Math.floor(Math.random() * 1000);
-  const server = createInboxServer(inbox, null, { port, staticDir: null, world: o.world, standing: o.standing });
-  await new Promise<void>((r) => server.listen(port, "127.0.0.1", r));
+  const inbox = new Inbox(openDatabase(":memory:"), join(o.root, "..", "files2"), noPresence);
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world: o.world, standing: o.standing }));
   const base = `http://127.0.0.1:${port}`;
   try {
     await o.standing.check("lantern", "mission-control");

@@ -1,26 +1,23 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { openDatabase } from "../src/server/db.ts";
-import { Inbox, InboxError } from "../src/server/inbox.ts";
+import { InboxError } from "../src/server/inbox.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { World } from "../src/server/world.ts";
 import { agentOperations, type ApiErrorBody } from "../src/shared/agent-protocol.ts";
+import { noPresence, tempOffice } from "./helpers.ts";
 
 // Exercise the real HTTP callback without listen(): no port, office process, herdr or account
 // access. The only persistence is an in-memory database and a disposable evidence directory.
 function fixture(t: TestContext, staticUi = false) {
-  const dir = mkdtempSync(join(tmpdir(), "inbox-http-contract-"));
-  const db = openDatabase(":memory:");
-  const inbox = new Inbox(db, join(dir, "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const { dir, db, inbox } = tempOffice(t, { prefix: "inbox-http-contract" });
   const world = new World(db, null, () => inbox.state());
   if (staticUi) writeFileSync(join(dir, "index.html"), "<!doctype html><title>Test UI</title>");
   const server = createInboxServer(inbox, null, { port: 49999, staticDir: staticUi ? dir : null, world });
-  t.after(() => { server.close(); db.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { server.close(); });
   const request = async (method: string, path: string, body: unknown = {}, headers: Record<string, string> = {}, raw?: string) => {
     const req = Object.assign(Readable.from([Buffer.from(raw ?? JSON.stringify(body))]), {
       method, url: path, headers: { host: "localhost:49999", "content-type": "application/json", ...headers },

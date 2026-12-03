@@ -1,41 +1,22 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
-import { Inbox } from "../src/server/inbox.ts";
-import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
+import { World } from "../src/server/world.ts";
 import type { PendingMessage } from "../src/shared/types.ts";
+import { fakeHerdr, listenMade, tempOffice } from "./helpers.ts";
 
 // A desktop session (said hello, no herdr pane) collects the office's messages over HTTP and acknowledges them;
 // collecting live keeps it running in the office. A herdr agent's messages are only ever typed into its pane.
 
 const SECOND = 1000;
 
-function office(t: { after: (fn: () => void) => void }) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "desktop-messages-")));
-  const db = openDatabase(":memory:");
+function office(t: TestContext) {
   let at = Date.parse("2026-11-11T09:00:00Z");
   const now = () => new Date(at);
-  const inbox = new Inbox(db, join(dir, "files"), { available: () => false, forSession: () => null, resolvePane: () => null }, now);
-  const live: LiveAgent[] = [];
-  const typed: Array<{ paneId: string; text: string }> = [];
-  const source: AgentSource = {
-    available: () => true,
-    live: () => live,
-    prompt: async (paneId, text) => { typed.push({ paneId, text }); },
-    notify: async () => {},
-    createWorktree: async () => { throw new Error("not in this test"); },
-    startAgent: async () => {},
-    closePane: async () => {},
-    removeWorktree: async () => {},
-  };
+  const { dir, db, inbox } = tempOffice(t, { prefix: "desktop-messages", now });
+  const { source, live, typed } = fakeHerdr();
   const world = new World(db, source, () => inbox.state(), now);
   world.leadWatch.inbox = inbox;
-  t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
   // Samir runs in herdr, in a plain folder (no repository: no project), free for a prompt.
   live.push({ paneId: "p-samir", harness: "claude", sessionId: "samir", cwd: dir, status: "idle", title: null, name: null });
   const freja = { harness: "claude" as const, sessionId: "freja", cwd: dir };
@@ -129,12 +110,7 @@ test("a herdr agent's deliveries are never handed out, and the typist never type
 test("the HTTP routes collect and acknowledge", async (t) => {
   const o = office(t);
   const said = o.world.messages.say(o.agent(o.samir), { to: o.agent(o.freja).name, text: "over HTTP" });
-  const probe = createServer();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const port = (probe.address() as AddressInfo).port;
-  await new Promise<void>((done) => probe.close(() => done()));
-  const server = createInboxServer(o.inbox, null, { port, staticDir: null, world: o.world });
-  await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
+  const { server, port } = await listenMade((port) => createInboxServer(o.inbox, null, { port, staticDir: null, world: o.world }));
   t.after(() => { server.closeAllConnections(); server.close(); });
   const post = (path: string, body: unknown) => fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 

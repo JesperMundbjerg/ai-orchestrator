@@ -4,11 +4,11 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
-import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
+import { Inbox } from "../src/server/inbox.ts";
 import { needsYou, nextAfterResponse } from "../src/ui/queue.ts";
 import type { SessionInput, SubmitInput } from "../src/shared/types.ts";
+import { noPresence } from "./helpers.ts";
 
-const noPresence: PresenceSource = { available: () => false, forSession: () => null, resolvePane: () => null };
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), "back-of-queue-"));

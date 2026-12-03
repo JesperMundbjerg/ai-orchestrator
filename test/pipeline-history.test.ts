@@ -1,8 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
@@ -12,12 +10,12 @@ import { migratePipelines } from "../src/server/pipelines/migration.ts";
 import { stepState } from "../src/ui/pipelines/model.ts";
 import type { PipelineGraph, PipelineRun, PipelineStep } from "../src/shared/pipeline.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
+import { git, noPresence, tempDir } from "./helpers.ts";
 
 const graph: PipelineGraph = { version: 1, id: "wave", label: "Bounded delivery", entry: "checks", fields: [],
   nodes: [{ id: "checks", label: "Verify candidate", kind: "step", source: "builtin:check", evidence: ["report"] }, { id: "deliver", label: "Deliver", kind: "delivery", delivery: "handoff" }],
   edges: [{ id: "finish", from: "checks", to: "deliver" }] };
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-const scratch = (t: TestContext) => { const dir = realpathSync(mkdtempSync(join(tmpdir(), "pipeline-history-"))); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
+const scratch = (t: TestContext) => { const dir = tempDir(t, "pipeline-history"); return dir; };
 const count = (db: ReturnType<typeof openDatabase>, table: string) => Number(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n);
 
 /** A completed run with a stored evidence file, on a team the office then lets go of. */
@@ -68,7 +66,7 @@ test("a deleted team's run, evidence file and replay receipt stay consistent and
 
 function office(t: TestContext) {
   const db = openDatabase(":memory:"); t.after(() => db.close());
-  const inbox = new Inbox(db, join(scratch(t), "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(scratch(t), "files"), noPresence);
   const source: AgentSource = { available: () => false, live: () => [], prompt: async () => {}, notify: async () => {}, createWorktree: async () => { throw new Error("no herdr"); },
     startAgent: async () => {}, closePane: async () => {}, removeWorktree: async () => { throw new Error("no herdr"); } };
   const world = new World(db, source, () => inbox.state());

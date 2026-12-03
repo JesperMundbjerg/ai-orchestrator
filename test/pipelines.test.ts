@@ -1,15 +1,13 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync, spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { spawnSync, spawn } from "node:child_process";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDatabase, requestFingerprint } from "../src/server/db.ts";
 import { Messages } from "../src/server/messages.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import type { World } from "../src/server/world.ts";
-import { createServer as reservePort } from "node:net";
 import { once } from "node:events";
 import { Pipelines } from "../src/server/pipelines/store.ts";
 import { validateGraph, activation, pathProblems, selected } from "../src/server/pipelines/model.ts";
@@ -19,19 +17,17 @@ import { discover } from "../src/server/pipelines/discovery.ts";
 import { parseAdapter } from "../src/server/adapter.ts";
 import type { PipelineGateInput, PipelineGraph, PipelineRun } from "../src/shared/pipeline.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
+import { git, gitTemplates, listenMade, noPresence, tempDir } from "./helpers.ts";
 
 const graph = (delivery: "handoff" | "review" | "dev" = "handoff"): PipelineGraph => ({ version: 1, id: "wave", label: "Bounded delivery", entry: "checks", fields: [],
   nodes: [{ id: "checks", label: "Verify candidate", kind: "step", source: "builtin:check", evidence: ["check"] }, { id: "deliver", label: "Deliver", kind: "delivery", delivery }],
   edges: [{ id: "finish", from: "checks", to: "deliver" }], positions: { checks: { x: 0, y: 0 }, deliver: { x: 200, y: 0 } } });
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 async function httpFixture(t: TestContext, f: ReturnType<typeof fixture>) {
-  const probe = reservePort(); probe.listen(0, "127.0.0.1"); await once(probe, "listening");
-  const port = (probe.address() as { port: number }).port; await new Promise<void>(resolve => probe.close(() => resolve()));
-  const inbox = new Inbox(f.db, join(f.dir, "inbox-files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(f.db, join(f.dir, "inbox-files"), noPresence);
   const world = { pipelines: f.p, messages: f.m, state: () => f.state, onChange: () => {}, react: async () => {}, resolve: (s: { sessionId?: string }) => {
     const agent = f.state.agents.find(a => a.id === s.sessionId); if (!agent) throw new Error("unknown fixture agent"); return agent;
   } } as unknown as World;
-  const server = createInboxServer(inbox, null, { port, staticDir: null, world }); server.listen(port, "127.0.0.1"); await once(server, "listening");
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
   const url = `http://127.0.0.1:${port}`;
   const session = (id = f.lead.id) => ({ harness: "manual", sessionId: id, cwd: f.root });
@@ -46,11 +42,15 @@ async function httpFixture(t: TestContext, f: ReturnType<typeof fixture>) {
   };
   return { inbox, request, session, cli };
 }
-function fixture(t: TestContext, g = graph()) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "office-pipelines-"))); const root = join(dir, "repo"); const file = join(dir, "office.sqlite");
-  mkdirSync(root); git(root, "init", "-q", "-b", "dev");
+/** The repository every test with the same pipeline starts from, built once and copied per test. */
+const copyTemplate = gitTemplates("office-pipelines", (dir, g: PipelineGraph) => {
+  const root = join(dir, "repo"); mkdirSync(root); git(root, "init", "-q", "-b", "dev");
   writeFileSync(join(root, "src.ts"), "export const value = 1;\n"); writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "test", integrationBranch: "dev", pipeline: g }));
   git(root, "add", "."); git(root, "commit", "-qm", "base");
+});
+function fixture(t: TestContext, g = graph()) {
+  const dir = tempDir(t, "office-pipelines"); const root = join(dir, "repo"); const file = join(dir, "office.sqlite");
+  copyTemplate(dir, g);
   let db = openDatabase(file);
   const team = (id: string) => ({ id, name: id, purpose: "", standing: true, path: null, branch: null, worktrees: id === "authors" ? [root] : [], handsTo: id === "authors" ? "reviewers" : null, createdAt: "now" });
   const agent = (id: string, teamId: string, role: "lead" | "member") => ({ id, name: id, identity: id, harness: "manual", cwd: teamId === "authors" ? root : dir, teamId, role, paneId: null, status: "offline", helpers: [], taskIds: [], doing: null, waitingOnYou: false, model: null, title: null, project: null, branch: null, sessionName: null, ran: false }) as WorldAgent;
@@ -61,7 +61,7 @@ function fixture(t: TestContext, g = graph()) {
   for (const a of state.agents) db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES (?, ?, ?, ?, ?, 'now')").run(a.id, a.identity, a.name, a.teamId, a.role);
   let p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") });
   let m = new Messages(db, null, () => state, () => new Date(), () => {}); m.pipelines = p;
-  t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { db.close(); });
   const done = (run: PipelineRun, nodeId = "checks") => p.done(lead, { runId: run.id, clientId: `${nodeId}-${run.revision}-${Math.random()}`, expectedRevision: run.revision, nodeId, notes: "Verified intended scope", evidence: [{ kind: "check", summary: "All checks passed", command: "npm test", exitCode: 0 }] });
   const start = () => p.start(lead, { clientId: `wave-${Math.random()}` });
   const gate = (run: PipelineRun, delivery: PipelineGateInput["delivery"] = g.nodes.at(-1)!.delivery!): PipelineGateInput => ({ runId: run.id, delivery, round: run.round, candidate: run.candidate.head });

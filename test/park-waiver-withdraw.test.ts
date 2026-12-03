@@ -1,28 +1,26 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { Waivers } from "../src/server/pipelines/waiver.ts";
 import { needsYou } from "../src/ui/queue.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
+import { git, noPresence, tempDir } from "./helpers.ts";
 
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 const agent = (id: string, role: "lead" | "member") => ({ id, name: id, identity: id, harness: "manual", cwd: null, teamId: "repairs", role, paneId: null, status: "working", helpers: [], taskIds: [], doing: null, waitingOnYou: false, model: null, title: null, project: null, branch: null, sessionName: null, ran: false }) as unknown as WorldAgent;
 
 /** A scratch repository whose `dev` has two different repair commits waiting on separate branches. */
 function office(t: TestContext) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "waiver-withdraw-"))); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, "waiver-withdraw");
   const repo = join(dir, "repo"); mkdirSync(repo); git(repo, "init", "-q", "-b", "dev");
   writeFileSync(join(repo, "guard.ts"), "0\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "base");
   const fix = (n: number) => { git(repo, "switch", "-qc", `repair-${n}`, "dev"); writeFileSync(join(repo, "guard.ts"), `${n}\n`); git(repo, "commit", "-qam", `repair ${n}`); return git(repo, "rev-parse", "HEAD"); };
   const [one, two, three] = [fix(1), fix(2), fix(3)] as [string, string, string];
   git(repo, "switch", "-q", "dev");
   const db = openDatabase(join(dir, "office.sqlite")); t.after(() => db.close());
-  const inbox = new Inbox(db, join(dir, "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
   const lead = agent("captain", "lead"); const other = agent("other", "lead");
   const state = { agents: [lead, other], teams: [{ id: "repairs", name: "Repairs" }], work: [] } as unknown as WorldState;
   const waivers = new Waivers(db, () => state); waivers.inbox = inbox;

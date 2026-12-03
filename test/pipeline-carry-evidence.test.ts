@@ -1,14 +1,13 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Pipelines } from "../src/server/pipelines/store.ts";
 import { validateGraph } from "../src/server/pipelines/model.ts";
 import type { PipelineGraph, PipelineNode, PipelineRun } from "../src/shared/pipeline.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
+import { git, gitTemplate, tempDir } from "./helpers.ts";
 
 // Rebase first, extended (the founder's "Both"): when a re-base keeps the change identical, the reports of a step that
 // judges only the diff (`carry: "same-patch"`) carry over like the founder's approval. What depends on the merged tree
@@ -22,17 +21,21 @@ const nodes: PipelineNode[] = [
 ];
 const graph: PipelineGraph = { version: 1, id: "wave", label: "Reviewed delivery", entry: "build", fields: [], nodes,
   edges: [{ id: "a", from: "build", to: "review" }, { id: "b", from: "review", to: "design" }, { id: "c", from: "design", to: "checks" }, { id: "d", from: "checks", to: "dev" }] };
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "core.editor=true", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 const lines = (edits: Record<number, string> = {}) => Array.from({ length: 12 }, (_, i) => edits[i + 1] ?? `export const line${i + 1} = ${i + 1};`).join("\n") + "\n";
 const short = (sha: string) => sha.slice(0, 10);
 
-function office(t: TestContext) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pipeline-carry-"))); t.after(() => rmSync(dir, { recursive: true, force: true }));
+/** Dev published to a bare origin which another clone also pushes to, built once and copied per test. */
+const copyTemplate = gitTemplate("pipeline-carry", (dir) => {
   const root = join(dir, "repo"); mkdirSync(root); git(root, "init", "-q", "-b", "dev");
   writeFileSync(join(root, "src.ts"), lines()); writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "test", integrationBranch: "dev", pipeline: graph }));
   git(root, "add", "."); git(root, "commit", "-qm", "base");
   const origin = join(dir, "origin.git"); git(dir, "init", "--bare", "-q", origin); git(root, "remote", "add", "origin", origin); git(root, "push", "-q", "origin", "dev");
-  const upstream = join(dir, "upstream"); git(dir, "clone", "-q", "-b", "dev", origin, upstream);
+  git(dir, "clone", "-q", "-b", "dev", origin, join(dir, "upstream"));
+}, ["repo", "upstream"]);
+
+function office(t: TestContext) {
+  const dir = tempDir(t, "pipeline-carry");
+  copyTemplate(dir); const root = join(dir, "repo"), upstream = join(dir, "upstream");
   git(root, "checkout", "-q", "-b", "wave");
   const edit = (cwd: string, edits: Record<number, string>, message: string) => { writeFileSync(join(cwd, "src.ts"), lines(edits)); git(cwd, "commit", "-qam", message); return git(cwd, "rev-parse", "HEAD"); };
   const advance = (edits: Record<number, string>) => { const sha = edit(upstream, edits, "upstream"); git(upstream, "push", "-q", "origin", "dev"); git(root, "fetch", "-q", "origin"); return sha; };

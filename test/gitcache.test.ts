@@ -1,11 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createServer as reservePort } from "node:net";
-import { once } from "node:events";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
@@ -13,16 +9,16 @@ import { createInboxServer } from "../src/server/http.ts";
 import { Pipelines } from "../src/server/pipelines/store.ts";
 import { Unlanded } from "../src/server/unlanded.ts";
 import { checkoutOf, landingRef } from "../src/server/worktrees.ts";
-import { configureGit, isGitPending, resetGitCache, type GitRunner } from "../src/server/gitcache.ts";
+import { configureGit, defaultRunner, isGitPending, resetGitCache, type GitRunner } from "../src/server/gitcache.ts";
 import type { World } from "../src/server/world.ts";
 import type { PipelineGraph } from "../src/shared/pipeline.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
+import { closeServer, git, gitTemplate, listenMade, noPresence, tempDir, waitFor } from "./helpers.ts";
 
 // The office never waits on a git process: in the non-blocking office (main.ts) every git read of a request or
 // a watch is asynchronous, and a git that takes seconds (a loaded machine) delays answers, never the event loop.
 // git is made slow here by an injected runner that waits before running the real git asynchronously.
 
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 const graph: PipelineGraph = { version: 1, id: "wave", label: "Wave", entry: "work", fields: [],
   nodes: [{ id: "work", label: "Work", kind: "step", source: "builtin:work", evidence: ["report"] }, { id: "deliver", label: "Deliver", kind: "delivery", delivery: "dev" }],
   edges: [{ id: "finish", from: "work", to: "deliver" }] } as PipelineGraph;
@@ -30,13 +26,11 @@ const graph: PipelineGraph = { version: 1, id: "wave", label: "Wave", entry: "wo
 /** A git that takes `slow.ms` to start, then runs for real, off the event loop. Counts what it ran. */
 function slowGit(t: TestContext) {
   const slow = { ms: 2000, runs: 0 };
-  const runner: GitRunner = (call) => new Promise((resolve, reject) => {
-    setTimeout(() => {
-      slow.runs++;
-      const child = execFile("git", call.args, { cwd: call.cwd, encoding: "utf8", maxBuffer: call.maxBuffer ?? 16 * 1024 * 1024 }, (err, stdout) => err ? reject(Object.assign(err, { stdout })) : resolve(String(stdout)));
-      child.stdin?.end(call.input ?? "");
-    }, slow.ms);
-  });
+  const runner: GitRunner = async (call) => {
+    await new Promise((resolve) => setTimeout(resolve, slow.ms));
+    slow.runs++;
+    return defaultRunner(call);
+  };
   configureGit({ nonblocking: true, runner, waitMs: 150 });
   t.after(() => { configureGit({ nonblocking: false, runner: null, waitMs: 150, changed: null }); resetGitCache(); });
   return slow;
@@ -47,19 +41,20 @@ async function loopHeld<T>(fn: () => Promise<T>): Promise<{ value: T; maxMs: num
   const h = monitorEventLoopDelay({ resolution: 10 }); h.enable();
   try { const value = await fn(); return { value, maxMs: h.max / 1e6 }; } finally { h.disable(); }
 }
-const until = async (check: () => boolean | Promise<boolean>, ms = 30_000) => {
-  const end = Date.now() + ms;
-  while (!(await check())) { if (Date.now() > end) throw new Error("timed out"); await new Promise((r) => setTimeout(r, 200)); }
-};
+const until = (check: () => boolean | Promise<boolean>, ms = 30_000) => waitFor(check, { ms, every: 200 });
 
-/** A protected team with one run whose only step is done: its gate allows on a clean checkout. Built with git blocking, as before. */
-async function office(t: TestContext) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "office-gitcache-")));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+/** The repository every test starts from, built once and copied per test. */
+const copyTemplate = gitTemplate("office-gitcache", (dir) => {
   const root = join(dir, "authors"); mkdirSync(root); git(root, "init", "-q", "-b", "dev");
   writeFileSync(join(root, "src.ts"), "export const value = 1;\n"); writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "authors", integrationBranch: "dev", pipeline: graph }));
   git(root, "add", "."); git(root, "commit", "-qm", "base"); git(root, "branch", "baseline");
   writeFileSync(join(root, "src.ts"), "export const value = 2;\n"); git(root, "commit", "-qam", "wave");
+});
+
+/** A protected team with one run whose only step is done: its gate allows on a clean checkout. Built with git blocking, as before. */
+async function office(t: TestContext) {
+  const dir = tempDir(t, "office-gitcache");
+  copyTemplate(dir); const root = join(dir, "authors");
   const report = join(dir, "report.md"); writeFileSync(report, "# Done\n");
   const db = openDatabase(join(dir, "office.sqlite"));
   const lead = { id: "captain", name: "captain", identity: "captain", harness: "manual", cwd: root, teamId: "authors", role: "lead", paneId: null, status: "offline", helpers: [], taskIds: [], doing: null, waitingOnYou: false } as unknown as WorldAgent;
@@ -71,14 +66,11 @@ async function office(t: TestContext) {
   p.done(lead, { runId: run.id, clientId: "done", expectedRevision: p.get(run.id).revision, nodeId: "work", notes: "Done", evidence: [{ kind: "report", summary: "done", path: report }] });
   const gateInput = { runId: run.id, delivery: "dev" as const, round: run.round, candidate: run.candidate.head };
   assert.equal(p.gate(lead, gateInput).allowed, true, "with git blocking, as before, the gate allows");
-  const inbox = new Inbox(db, join(dir, "inbox-files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(dir, "inbox-files"), noPresence);
   // The office's world also shows the team's pipeline briefing, as world.state() does.
   const world = { pipelines: p, state: () => ({ ...state, brief: p.brief("authors") }), onChange: () => {}, react: async () => {}, resolve: () => lead } as unknown as World;
-  const probe = reservePort(); probe.listen(0, "127.0.0.1"); await once(probe, "listening");
-  const port = (probe.address() as { port: number }).port; await new Promise<void>((resolve) => probe.close(() => resolve()));
-  assert.notEqual(port, 4870);
-  const server = createInboxServer(inbox, null, { port, staticDir: null, world }); server.listen(port, "127.0.0.1"); await once(server, "listening");
-  t.after(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); db.close(); });
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
+  t.after(async () => { await closeServer(server); db.close(); });
   const http = async (method: "GET" | "POST", path: string, body?: unknown) => {
     const started = Date.now();
     const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -131,8 +123,7 @@ test("the gate allows only on git facts read since it was asked: retryable refus
 });
 
 test("the unlanded watch never waits on git: a tick returns at once, and the sample arrives later", async (t) => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "office-gitcache-unlanded-")));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, "office-gitcache-unlanded");
   const root = join(dir, "repo"); mkdirSync(root); git(root, "init", "-q", "-b", "dev");
   writeFileSync(join(root, "a.txt"), "a\n"); git(root, "add", "."); git(root, "commit", "-qm", "base");
   const lane = join(dir, "repo-lane"); git(root, "worktree", "add", "-q", "-b", "lane", lane);

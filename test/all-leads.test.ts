@@ -9,6 +9,7 @@ import { Inbox } from "../src/server/inbox.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { World, type LiveAgent } from "../src/server/world.ts";
 import type { AllLeadsResult } from "../src/shared/types.ts";
+import { git, listenMade, noPresence } from "./helpers.ts";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
@@ -21,7 +22,7 @@ async function fixture() {
   git("-C", root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "init");
   git("-C", root, "worktree", "add", "-b", "project", project);
   const db = openDatabase(":memory:");
-  const inbox = new Inbox(db, join(dir, "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
   const lane = (paneId: string, cwd: string): LiveAgent => ({ paneId, cwd, harness: "pi", sessionId: paneId, status: "idle", title: null, name: paneId });
   let live = [lane("project-lead", project), lane("project-crew", project), lane("standing-lead", root), lane("offline-lead", dir)];
   const original = live;
@@ -104,10 +105,8 @@ test("unticked leads hear nothing; duplicate ids, stale recipients and invalid i
 
 test("broadcast HTTP endpoint accepts Attach images and applies the usual write guards", async () => {
   const f = await fixture();
-  const port = 51000 + Math.floor(Math.random() * 1000);
-  const server = createInboxServer(f.inbox, null, { port, staticDir: null, world: f.world });
+  const { server, port } = await listenMade((port) => createInboxServer(f.inbox, null, { port, staticDir: null, world: f.world }));
   try {
-    await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
     const base = `http://127.0.0.1:${port}`;
     const post = (path: string, body: unknown, headers = {}) => fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
     const upload = await post("/api/uploads", { data: PNG });

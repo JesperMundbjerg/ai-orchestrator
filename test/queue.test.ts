@@ -10,8 +10,8 @@ import { createInboxServer } from "../src/server/http.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { herdrName, projectQueue } from "../src/server/queue.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
+import { git, listenMade, noPresence } from "./helpers.ts";
 
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, stdio: "ignore" });
 
 /** A fictional notes app: main checkout on `dev`, standing lane worktrees, and an adapter. */
 function lantern(adapter: object = {
@@ -30,7 +30,7 @@ function lantern(adapter: object = {
   writeFileSync(join(root, "orchestrator.json"), JSON.stringify(adapter));
   let live: LiveAgent[] = [];
   const db = openDatabase(":memory:");
-  const inbox = new Inbox(db, join(root, "..", "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(root, "..", "files"), noPresence);
   const world = new World(db, { available: () => true, live: () => live } as unknown as AgentSource, () => inbox.state());
   const agent = (pane: string, cwd: string, status: LiveAgent["status"], name: string | null = null, harness: LiveAgent["harness"] = "pi"): LiveAgent =>
     ({ paneId: pane, harness, sessionId: `s-${pane}`, cwd, status, title: `${pane} title`, name });
@@ -110,9 +110,7 @@ test("an unknown project is a 404, and a broken adapter says what is wrong", () 
 test("GET /api/p/:project/queue answers the same over HTTP", async () => {
   const { root, world, inbox, agent, setLive } = lantern();
   setLive([agent("p1", join(root, ".claude/worktrees/einstein"), "idle")]);
-  const port = 49_000 + Math.floor(Math.random() * 1000);
-  const server = createInboxServer(inbox, null, { port, staticDir: null, world });
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   try {
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const ok = await fetch(`${base}/api/p/lantern/queue`);

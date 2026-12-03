@@ -12,9 +12,9 @@ import { migrateCaptureLeases, migrateLeaseCapacity } from "../src/server/leases
 import { PipelineTelemetry } from "../src/server/pipelines/telemetry.ts";
 import { leaseLine } from "../src/shared/leases.ts";
 import type { Team, WorldAgent } from "../src/shared/types.ts";
+import { git } from "./helpers.ts";
 
 const GRANTED = "Capture lease granted: go ahead; release with inbox lease release capture";
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" });
 
 /** Two repositories: A with a linked worktree (a Mission Control lane), and B. */
 function repos() {

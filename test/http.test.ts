@@ -9,21 +9,18 @@ import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { World, type LiveAgent } from "../src/server/world.ts";
-
-let nextPort = 48_000 + Math.floor(Math.random() * 1000);
+import { listenMade, noPresence } from "./helpers.ts";
 
 async function withServer(fn: (base: string) => Promise<void>, live: LiveAgent[] = [], typed: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), "inbox-http-"));
   const db = openDatabase(":memory:");
-  const inbox = new Inbox(db, join(dir, "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
   const none = async () => { throw new Error("not in this test"); };
   const world = new World(db, {
     available: () => true, live: () => live, prompt: async (pane, text) => void typed.push(`${pane}: ${text}`), notify: async () => {},
     createWorktree: none, startAgent: none, closePane: none, removeWorktree: none,
   }, () => inbox.state());
-  const port = nextPort++;
-  const server = createInboxServer(inbox, null, { port, staticDir: null, world });
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const { server } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   try {
     await fn(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
   } finally {

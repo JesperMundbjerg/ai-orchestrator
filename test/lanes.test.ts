@@ -7,11 +7,11 @@ import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
+import { git } from "./helpers.ts";
 
 // A team owns worktrees besides its own (lanes): Mission Control's crew work in theirs, and a
 // project made for one of them by mistake can be merged in without anything on disk changing.
 
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
 /** A repository with worktrees `repo-galilei` and `repo-heisenberg` beside it, as Mission Control's crew have. */
 function repository() {

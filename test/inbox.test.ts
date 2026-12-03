@@ -4,11 +4,11 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
-import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
+import { Inbox } from "../src/server/inbox.ts";
 import { formatReply } from "../src/shared/agent-client.ts";
 import type { SessionInput, SubmitInput } from "../src/shared/types.ts";
+import { noPresence } from "./helpers.ts";
 
-const noPresence: PresenceSource = { available: () => false, forSession: () => null, resolvePane: () => null };
 
 function setup(file = ":memory:", clock = { t: Date.parse("2026-09-27T10:00:00Z") }) {
   const dir = mkdtempSync(join(tmpdir(), "inbox-test-"));

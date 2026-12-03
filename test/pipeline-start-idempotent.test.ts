@@ -1,11 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createServer as reservePort } from "node:net";
-import { once } from "node:events";
 import { request as httpRequest } from "node:http";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
@@ -14,19 +10,25 @@ import { Pipelines } from "../src/server/pipelines/store.ts";
 import type { World } from "../src/server/world.ts";
 import type { PipelineGraph } from "../src/shared/pipeline.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
+import { git, gitTemplate, listenMade, noPresence, tempDir } from "./helpers.ts";
 
 // Under load, retried starts (each a new clientId) made 8 runs for one candidate in 3.5 minutes. A start for the same
 // team, checkout, base, candidate and work round as an open, unarchived run returns that run instead.
 const graph: PipelineGraph = { version: 1, id: "wave", label: "Delivery", entry: "checks", fields: [],
   nodes: [{ id: "checks", label: "Verify", kind: "step", source: "builtin:check", evidence: ["check"] }, { id: "dev", label: "Deliver to dev", kind: "delivery", delivery: "dev" }],
   edges: [{ id: "finish", from: "checks", to: "dev" }] };
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
-async function office(t: TestContext) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pipeline-start-"))); t.after(() => rmSync(dir, { recursive: true, force: true }));
+/** The repository every test starts from, built once and copied per test. */
+const copyTemplate = gitTemplate("pipeline-start", (dir) => {
   const root = join(dir, "repo"); mkdirSync(root); git(root, "init", "-q", "-b", "dev");
   writeFileSync(join(root, "a.txt"), "a\n"); writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "test", integrationBranch: "dev", pipeline: graph }));
-  git(root, "add", "."); git(root, "commit", "-qm", "base"); git(root, "checkout", "-q", "-b", "wave");
+  git(root, "add", "."); git(root, "commit", "-qm", "base");
+});
+
+async function office(t: TestContext) {
+  const dir = tempDir(t, "pipeline-start");
+  copyTemplate(dir); const root = join(dir, "repo");
+  git(root, "checkout", "-q", "-b", "wave");
   const commit = (text: string) => { writeFileSync(join(root, "a.txt"), text); git(root, "commit", "-qam", text); return git(root, "rev-parse", "HEAD"); };
   const db = openDatabase(join(dir, "office.sqlite"));
   const lead = { id: "captain", name: "captain", identity: "captain", harness: "manual", cwd: root, teamId: "authors", role: "lead", paneId: null, status: "offline", helpers: [], taskIds: [], doing: null, waitingOnYou: false, model: null, title: null, project: null, branch: null, sessionName: null, ran: false } as WorldAgent;
@@ -34,12 +36,9 @@ async function office(t: TestContext) {
   db.prepare("INSERT INTO teams (id, name, standing, created_at) VALUES ('authors', 'Authors', 1, 'now')").run();
   db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES ('captain', 'captain', 'captain', 'authors', 'lead', 'now')").run();
   const p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") });
-  const inbox = new Inbox(db, join(dir, "inbox-files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(dir, "inbox-files"), noPresence);
   const world = { pipelines: p, state: () => state, onChange: () => {}, react: async () => {}, resolve: (s: { sessionId?: string }) => state.agents.find(a => a.id === s.sessionId)! } as unknown as World;
-  const probe = reservePort(); probe.listen(0, "127.0.0.1"); await once(probe, "listening");
-  const port = (probe.address() as { port: number }).port; await new Promise<void>(resolve => probe.close(() => resolve()));
-  assert.notEqual(port, 4870);
-  const server = createInboxServer(inbox, null, { port, staticDir: null, world }); server.listen(port, "127.0.0.1"); await once(server, "listening");
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); db.close(); });
   const post = (path: string, body: unknown) => new Promise<{ status: number; body: any }>((resolve, reject) => {
     const payload = JSON.stringify(body);

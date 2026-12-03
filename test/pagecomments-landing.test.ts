@@ -2,7 +2,6 @@
 // repository with a bare origin, a team whose checkout is a clone of it, and the office's own PageComments.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,9 +10,9 @@ import { configureGit, isGitPending, resetGitCache } from "../src/server/gitcach
 import { InboxError } from "../src/server/inbox.ts";
 import { PageComments } from "../src/server/pagecomments.ts";
 import type { Message, WorldState } from "../src/shared/types.ts";
+import { git } from "./helpers.ts";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 function commit(cwd: string, file: string): string {
   writeFileSync(join(cwd, file), `${file}\n`);
   git(cwd, "add", file);

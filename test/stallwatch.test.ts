@@ -10,6 +10,7 @@ import { Inbox } from "../src/server/inbox.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { hotspots, inspectorProfiler, StallWatch, type CpuProfile, type DelayHistogram, type Profiler, type StallOptions } from "../src/server/stallwatch.ts";
 import { World } from "../src/server/world.ts";
+import { noPresence } from "./helpers.ts";
 
 // Nothing here waits for time to pass or runs the real profiler: the clocks, the timers and the
 // profiler are the test's, so a loaded machine cannot change what the test sees. (The one test
@@ -222,7 +223,7 @@ test("GET /api/machine/stalls lists the blocks, and is 404 when the watch is off
   watch.tick();
   const db = openDatabase(":memory:");
   const files = mkdtempSync(join(tmpdir(), "stallwatch-files-"));
-  const inbox = new Inbox(db, files, { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, files, noPresence);
   const world = new World(db, null, () => inbox.state());
   const on = createInboxServer(inbox, null, { port: 49998, staticDir: null, world, stalls: watch });
   const off = createInboxServer(inbox, null, { port: 49998, staticDir: null, world });

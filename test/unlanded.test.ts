@@ -12,8 +12,8 @@ import { Unlanded, type UnlandedDeps } from "../src/server/unlanded.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 import { withInboxPath } from "../src/server/inboxtext.ts";
 import { inboxCommand } from "../src/shared/pipeline-cli.ts";
+import { git } from "./helpers.ts";
 
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 const MIN = 60_000;
 const T0 = Date.parse("2026-03-01T10:00:00Z");
 

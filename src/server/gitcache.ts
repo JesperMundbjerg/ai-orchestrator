@@ -113,10 +113,12 @@ export function rethrowPending(err: unknown): void {
 
 // A few git processes at a time; a decision's reads go before a view's refreshes.
 let running = 0;
+/** Bumped by resetGitCache: a process started before it no longer counts as running afterwards. */
+let epoch = 0;
 const queued: Array<{ high: boolean; start: () => void }> = [];
 function schedule<T>(high: boolean, work: () => Promise<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const start = () => { running++; work().then(resolve, reject).finally(() => { running--; next(); }); };
+    const start = () => { const born = epoch; running++; work().then(resolve, reject).finally(() => { if (born === epoch) running--; next(); }); };
     if (running < concurrency) start();
     else if (high) { const i = queued.findIndex((q) => !q.high); queued.splice(i < 0 ? queued.length : i, 0, { high, start }); }
     else queued.push({ high, start });
@@ -265,5 +267,10 @@ export async function answerWithGit<T>(run: () => T | Promise<T>): Promise<T> {
   }
 }
 
-/** For tests: forget every fact, ticket and job. */
-export function resetGitCache(): void { entries.clear(); tickets.clear(); jobs.clear(); stuck.clear(); }
+/** For tests: forget every fact, ticket and job, the reads waiting for a slot and the pending redraw. */
+export function resetGitCache(): void {
+  entries.clear(); tickets.clear(); jobs.clear(); stuck.clear();
+  epoch++; running = 0; queued.length = 0;
+  if (notify) clearTimeout(notify);
+  notify = null;
+}

@@ -1,7 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
@@ -9,13 +8,13 @@ import { World, type LiveAgent } from "../src/server/world.ts";
 import { CrewTreeStore } from "../src/server/crewtree.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import type { SwitchSource } from "../src/server/switch.ts";
+import { tempDir } from "./helpers.ts";
 
 const NOTICE = "You are now the lead of your team";
 
 /** One idle agent in a team with a lead role and no lead yet: the office appoints it at the next look. */
 async function office(t: TestContext) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "react-reentry-")));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, "react-reentry");
   const cwd = join(dir, "work");
   mkdirSync(cwd);
   const live: LiveAgent[] = [{ paneId: "p1", harness: "pi", sessionId: "session-p1", cwd, status: "idle", title: null, name: null }];

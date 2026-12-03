@@ -2,22 +2,14 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
-import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { Inbox } from "../src/server/inbox.ts";
+import { listenMade, noPresence } from "./helpers.ts";
 
 const SHELL = "<!doctype html><title>Test UI</title>";
-
-async function freePort(): Promise<number> {
-  const probe = createServer();
-  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-  const { port } = probe.address() as AddressInfo;
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
-  return port;
-}
 
 async function office(t: TestContext): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), "inbox-static-"));
@@ -26,10 +18,8 @@ async function office(t: TestContext): Promise<string> {
   writeFileSync(join(ui, "index.html"), SHELL);
   writeFileSync(join(ui, "assets", "index-NEW.js"), "export default 1;");
   const db = openDatabase(":memory:");
-  const inbox = new Inbox(db, join(dir, "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
-  const port = await freePort();
-  const server = createInboxServer(inbox, null, { port, staticDir: ui });
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: ui }));
   t.after(() => { server.closeAllConnections(); server.close(); db.close(); rmSync(dir, { recursive: true, force: true }); });
   return `http://127.0.0.1:${port}`;
 }

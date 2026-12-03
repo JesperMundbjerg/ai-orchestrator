@@ -7,6 +7,7 @@ import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 import { AgentStartingError } from "../src/server/agent-starting.ts";
+import { noPresence } from "./helpers.ts";
 
 const CREATED = "2026-10-01T17:43:33Z";
 const SENT = "2026-10-01T17:44:16Z";
@@ -20,7 +21,7 @@ function office(t: { after: (fn: () => void) => void }) {
   const now = () => new Date(at);
   db.prepare("INSERT INTO teams (id, name, path, created_at, lead_pane) VALUES ('ecg', 'ECG lesson', ?, ?, 'wX:p1')").run(dir, now().toISOString());
   db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES ('lead', ?, 'Emil', 'ecg', 'lead', ?)").run(`pi:${dir}@lead-ecg`, now().toISOString());
-  const presence = { available: () => false, forSession: () => null, resolvePane: () => null };
+  const presence = noPresence;
   let inbox = new Inbox(db, join(dir, "files"), presence, now);
   let live: LiveAgent[] = [];
   let error: Error | null = null;

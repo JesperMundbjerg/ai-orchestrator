@@ -5,26 +5,33 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { createServer as reservePort } from "node:net";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { World, type LiveAgent } from "../src/server/world.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { commandBoundaries, guardPrePush, guardTool, HARNESS_COMMANDS, installHooks, stableNode, type HookConfig } from "../src/cli/pipeline-hooks.ts";
+import { git, gitTemplate, listenMade, noPresence, tempDir } from "./helpers.ts";
 
 // Harness commands are run here with this process's environment; a surrounding Claude session's project is not theirs.
 delete process.env.CLAUDE_PROJECT_DIR;
 
-function scratch(t: { after: (fn: () => void) => void }) {
-  const root = mkdtempSync(join(tmpdir(), "pipeline-hooks-")); const repo = join(root, "repo space"); mkdirSync(repo);
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const git = (...args: string[]) => {
-    const r = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", env: { ...process.env, HOME: root, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } });
-    assert.equal(r.status, 0, r.stderr); return r.stdout.trim();
-  };
+/** git in `repo` as a scratch author, away from the machine's own git configuration. */
+const scratchGit = (root: string, repo: string) => (...args: string[]) => {
+  const r = spawnSync("git", ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-C", repo, ...args], { encoding: "utf8", env: { ...process.env, HOME: root, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } });
+  assert.equal(r.status, 0, r.stderr); return r.stdout.trim();
+};
+/** The seeded repository every scratch starts from, built once and copied per test. */
+const copyRepo = gitTemplate("pipeline-hooks", (root) => {
+  const repo = join(root, "repo space"); mkdirSync(repo); const git = scratchGit(root, repo);
   git("init", "-b", "feature"); git("config", "user.name", "Scratch"); git("config", "user.email", "scratch@invalid");
   writeFileSync(join(repo, "file"), "one"); git("add", "file"); git("commit", "-m", "seed");
   git("branch", "dev"); git("branch", "main");
+});
+
+function scratch(t: { after: (fn: () => void) => void }) {
+  const root = mkdtempSync(join(tmpdir(), "pipeline-hooks-")); const repo = join(root, "repo space"); copyRepo(root);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = scratchGit(root, repo);
   const candidate = git("rev-parse", "HEAD");
   const calls = join(root, "calls.jsonl"); const gate = join(root, "fake-gate.mjs");
   writeFileSync(gate, `import {appendFileSync} from 'node:fs'; appendFileSync(${JSON.stringify(calls)},JSON.stringify(process.argv.slice(2))+'\\n'); process.exit(Number(process.env.SCRATCH_GATE_EXIT || 0));`);
@@ -226,7 +233,7 @@ function fakeNode(root: string, ...parts: string[]): string {
 }
 
 test("stableNode prefers a non-versioned alias that resolves to the running node, else warns", (t) => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "stable-node-"))); t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tempDir(t, "stable-node");
   const running = fakeNode(root, "Cellar/node@24/24.21.0/bin/node");
   // No alias yet: keep the running (versioned) node and say what that risks.
   const fallback = stableNode(running); assert.equal(fallback.path, running); assert.match(fallback.warning!, /fail silently/);
@@ -503,16 +510,14 @@ test("installed guards call the real office CLI gate end to end in a scratch rep
   const remote = join(s.root, "remote.git"); assert.equal(spawnSync("git", ["init", "--bare", remote]).status, 0);
   s.git("remote", "add", "origin", remote);
   const db = openDatabase(join(s.root, "office.sqlite")); t.after(() => db.close());
-  const inbox = new Inbox(db, join(s.root, "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(s.root, "files"), noPresence);
   const live: LiveAgent[] = ["lead", "crew"].map((id, i) => ({ harness: "claude", sessionId: `scratch-${id}`, paneId: `scratch-pane-${i}`, cwd: s.repo, status: "idle", title: null, name: id }));
   const none = async (): Promise<never> => { throw new Error("No real herdr in scratch office"); };
   const world = new World(db, { available: () => true, live: () => live, prompt: async () => {}, notify: async () => {}, createWorktree: none, startAgent: none, closePane: none, removeWorktree: none }, () => inbox.state());
   const agents = world.state().agents;
   const team = await world.createTeam({ name: "Scratch first mate", standing: true });
   for (const a of agents) world.updateAgent(a.id, { teamId: team.id, role: a.paneId === "scratch-pane-0" ? "lead" : "member" });
-  const probe = reservePort(); probe.listen(0, "127.0.0.1"); await once(probe, "listening");
-  const port = (probe.address() as { port: number }).port; assert.notEqual(port, 4870); await new Promise<void>(r => probe.close(() => r()));
-  const server = createInboxServer(inbox, null, { port, staticDir: null, world }); server.listen(port, "127.0.0.1"); await once(server, "listening");
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   let closed = false;
   const close = async () => { if (!closed) { closed = true; server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); } };
   t.after(close);

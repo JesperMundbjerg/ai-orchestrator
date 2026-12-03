@@ -8,8 +8,8 @@ import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { Unpresented, migrateUnpresented } from "../src/server/unpresented.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
+import { git } from "./helpers.ts";
 
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 const minute = 60_000;
 function setup(t: { after(fn: () => void): void }) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "unpresented-")));

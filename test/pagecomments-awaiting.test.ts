@@ -15,8 +15,8 @@ import { PageComments } from "../src/server/pagecomments.ts";
 import { World, type LiveAgent } from "../src/server/world.ts";
 import { awaitingFounder, type AwaitingEntry } from "../src/shared/awaiting.ts";
 import type { PageComment } from "../src/shared/pagecomments.ts";
+import { listenMade, noPresence } from "./helpers.ts";
 
-let nextPort = 49_000 + Math.floor(Math.random() * 900);
 const live: LiveAgent[] = [
   { paneId: "p1", harness: "pi", sessionId: "s1", cwd: "/lead", status: "idle", title: null, name: null },
   { paneId: "p2", harness: "pi", sessionId: "s2", cwd: "/lead2", status: "idle", title: null, name: null },
@@ -30,7 +30,7 @@ async function office(fn: (o: { base: string; comments: PageComments; db: Databa
   mkdirSync(join(ui, "embed"), { recursive: true });
   writeFileSync(join(ui, "index.html"), "<!doctype html><title>app</title>");
   const db = openDatabase(":memory:");
-  const inbox = new Inbox(db, join(dir, "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
   const none = async () => { throw new Error("not in this test"); };
   const world = new World(db, {
     available: () => true, live: () => live, prompt: async () => {}, notify: async () => {},
@@ -45,17 +45,8 @@ async function office(fn: (o: { base: string; comments: PageComments; db: Databa
   const lead = world.state().agents.find((a) => a.cwd === "/lead")!;
   world.updateAgent(lead.id, { teamId: team.id, role: "lead" });
   world.updateAgent(world.state().agents.find((a) => a.cwd === "/lead2")!.id, { teamId: other.id, role: "lead" });
-  let server!: ReturnType<typeof createInboxServer>;
-  for (let tries = 0; ; tries++) {
-    const port = nextPort++;
-    server = createInboxServer(inbox, null, { port, staticDir: ui, world, pageComments: comments });
-    const listening = server;
-    const ok = await new Promise<boolean>((resolve) => {
-      listening.once("error", (err: NodeJS.ErrnoException) => { if (err.code === "EADDRINUSE" && tries < 20) resolve(false); else throw err; });
-      listening.listen(port, "127.0.0.1", () => resolve(true));
-    });
-    if (ok) break;
-  }
+  // The service's host check needs the port up front: listenMade picks a free one and retries a lost race.
+  const { server } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: ui, world, pageComments: comments }));
   try {
     // The service reacts to a change on the next turn: let it run, then finish what it typed and what that moves on.
     const flush = async () => {

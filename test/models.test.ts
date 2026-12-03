@@ -8,6 +8,7 @@ import { Inbox } from "../src/server/inbox.ts";
 import { claudeTranscriptModel, codexRolloutModel, piSessionModel, SessionFiles } from "../src/server/models.ts";
 import { World } from "../src/server/world.ts";
 import { modelLabel } from "../src/shared/models.ts";
+import { noPresence } from "./helpers.ts";
 
 const lines = (...entries: object[]) => entries.map((e) => `${JSON.stringify(e)}\n`).join("");
 const dir = () => mkdtempSync(join(tmpdir(), "models-test-"));
@@ -85,7 +86,7 @@ test("a Pi agent that never reported its model shows the one its session file re
   const file = join(dir(), "session.jsonl");
   writeFileSync(file, lines(pi.start, pi.change("anthropic", "claude-opus-5-5")));
   const db = openDatabase(":memory:");
-  const inbox = new Inbox(db, join(dir(), "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(dir(), "files"), noPresence);
   const none = async () => { throw new Error("not in this test"); };
   const live = [{ paneId: "p1", harness: "pi" as const, sessionId: file, cwd: "/repo", status: "idle" as const, title: null, name: null }];
   const world = new World(db, { available: () => true, live: () => live, prompt: none, notify: none, createWorktree: none, startAgent: none, closePane: none, removeWorktree: none }, () => inbox.state(), () => new Date(), new SessionFiles({ claude: dir(), codex: dir() }));

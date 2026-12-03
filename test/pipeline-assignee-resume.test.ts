@@ -1,6 +1,5 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,11 +12,11 @@ import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 import type { PipelineGraph, PipelineRun } from "../src/shared/pipeline.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
+import { git } from "./helpers.ts";
 
 const graph: PipelineGraph = { version: 1, id: "wave", label: "Bounded delivery", entry: "plan", fields: [],
   nodes: [{ id: "plan", label: "Plan the wave", kind: "step", source: "builtin:work", evidence: ["report"], binding: "run" }, { id: "deliver", label: "Deliver", kind: "delivery", delivery: "handoff" }],
   edges: [{ id: "finish", from: "plan", to: "deliver" }], positions: { plan: { x: 0, y: 0 }, deliver: { x: 200, y: 0 } } };
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, stdio: "ignore" });
 
 /** A team whose crew member Gal was resumed as a new agent (Einstein) in the same checkout: same name, new id. */
 function office(t: TestContext) {

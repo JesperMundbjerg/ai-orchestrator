@@ -1,8 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
@@ -10,13 +8,12 @@ import { Waivers } from "../src/server/pipelines/waiver.ts";
 import { isParked, needsYou } from "../src/ui/queue.ts";
 import type { SubmitInput } from "../src/shared/types.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
+import { git, noPresence, tempDir } from "./helpers.ts";
 
 // Parking hides a task, never something the founder must answer.
 
-const none = { available: () => false, forSession: () => null, resolvePane: () => null };
 const scratch = (t: TestContext) => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "park-")));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, "park");
   return dir;
 };
 const ask = (key = "which", over: Partial<SubmitInput["item"]> = {}): SubmitInput => ({
@@ -29,7 +26,7 @@ const unparkedReasons = (inbox: Inbox) => (inbox as unknown as { db: { prepare(s
   .prepare("SELECT detail FROM events WHERE kind = 'task.unparked'").all().map((r) => JSON.parse(r.detail).reason);
 
 test("a new item on a parked task unparks it and reaches Needs you", (t) => {
-  const inbox = new Inbox(openDatabase(":memory:"), join(scratch(t), "files"), none);
+  const inbox = new Inbox(openDatabase(":memory:"), join(scratch(t), "files"), noPresence);
   const first = inbox.submit(ask("first"));
   inbox.updateTask(first.taskId, { parked: true });
   inbox.resolve(first.itemId);
@@ -43,7 +40,7 @@ test("a new item on a parked task unparks it and reaches Needs you", (t) => {
 });
 
 test("a revised item on a parked task unparks it; an unchanged resubmission does not", (t) => {
-  const inbox = new Inbox(openDatabase(":memory:"), join(scratch(t), "files"), none);
+  const inbox = new Inbox(openDatabase(":memory:"), join(scratch(t), "files"), noPresence);
   const first = inbox.submit(ask());
   inbox.updateTask(first.taskId, { parked: true });
   assert.equal(inbox.submit(ask()).changed, false);
@@ -57,7 +54,7 @@ test("a revised item on a parked task unparks it; an unchanged resubmission does
 });
 
 test("a parked task that already holds a waiting item still shows it in Needs you (old data)", (t) => {
-  const inbox = new Inbox(openDatabase(":memory:"), join(scratch(t), "files"), none);
+  const inbox = new Inbox(openDatabase(":memory:"), join(scratch(t), "files"), noPresence);
   const first = inbox.submit(ask());
   inbox.updateTask(first.taskId, { parked: true }); // parked while the item waits, as old data and races leave it
   const state = inbox.state();
@@ -67,7 +64,7 @@ test("a parked task that already holds a waiting item still shows it in Needs yo
 });
 
 test("a parked task with nothing waiting stays parked and hidden", (t) => {
-  const inbox = new Inbox(openDatabase(":memory:"), join(scratch(t), "files"), none);
+  const inbox = new Inbox(openDatabase(":memory:"), join(scratch(t), "files"), noPresence);
   const first = inbox.submit(ask());
   inbox.resolve(first.itemId);
   inbox.updateTask(first.taskId, { parked: true });
@@ -77,13 +74,12 @@ test("a parked task with nothing waiting stays parked and hidden", (t) => {
 
 test("a waiver request on a parked waiver task unparks it and the request reaches the founder", (t) => {
   const dir = scratch(t);
-  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   const repo = join(dir, "repo"); mkdirSync(repo); git(repo, "init", "-q", "-b", "dev");
   writeFileSync(join(repo, "guard.ts"), "export const guard = false;\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "base");
   git(repo, "switch", "-qc", "repair"); writeFileSync(join(repo, "guard.ts"), "export const guard = true;\n"); git(repo, "commit", "-qam", "repair");
   const repair = git(repo, "rev-parse", "HEAD"); git(repo, "switch", "-q", "dev");
   const db = openDatabase(join(dir, "office.sqlite")); t.after(() => db.close());
-  const inbox = new Inbox(db, join(dir, "files"), none);
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
   const lead = { id: "captain", name: "captain", identity: "captain", harness: "manual", cwd: null, teamId: "repairs", role: "lead", paneId: null, status: "working", helpers: [], taskIds: [], doing: null, waitingOnYou: false, model: null, title: null, project: null, branch: null, sessionName: null, ran: false } as unknown as WorldAgent;
   const state = { agents: [lead], teams: [{ id: "repairs", name: "Repairs" }], work: [] } as unknown as WorldState;
   const waivers = new Waivers(db, () => state); waivers.inbox = inbox;

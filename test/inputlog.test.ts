@@ -10,13 +10,12 @@ import { Inbox } from "../src/server/inbox.ts";
 import { InputLog } from "../src/server/inputlog.ts";
 // @ts-expect-error: a plain .mjs script without types
 import { summarize, windowsAround } from "../scripts/inputlog-summary.mjs";
+import { listenMade, noPresence } from "./helpers.ts";
 
 async function withServer(fn: (base: string, origin: string) => Promise<void>, inputLog?: InputLog) {
   const dir = mkdtempSync(join(tmpdir(), "inbox-inputlog-"));
-  const inbox = new Inbox(openDatabase(":memory:"), join(dir, "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
-  const port = 49_000 + Math.floor(Math.random() * 1000);
-  const server = createInboxServer(inbox, null, { port, staticDir: null, inputLog });
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const inbox = new Inbox(openDatabase(":memory:"), join(dir, "files"), noPresence);
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, inputLog }));
   try { await fn(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, `http://127.0.0.1:${port}`); }
   finally { server.closeAllConnections(); server.close(); }
 }

@@ -10,17 +10,15 @@ import { createInboxServer } from "../src/server/http.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { inlineProblem, onOfficeServer, ownAppPage } from "../src/shared/pages.ts";
 import type { PageCheck, SubmitResult } from "../src/shared/types.ts";
-
-let nextPort = 49_000 + Math.floor(Math.random() * 1000);
+import { listenFree, listenMade, noPresence } from "./helpers.ts";
 
 /** The office on a random port, and an unrelated app on another that any page may be framed from. */
 async function withOffice(fn: (base: string, app: string) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "inbox-page-check-"));
-  const inbox = new Inbox(openDatabase(":memory:"), join(dir, "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
-  const port = nextPort++;
-  const office = createInboxServer(inbox, null, { port, staticDir: null });
+  const inbox = new Inbox(openDatabase(":memory:"), join(dir, "files"), noPresence);
+  const { server: office } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null }));
   const app = createServer((_req, res) => res.end("an app"));
-  await Promise.all([[office, port], [app, 0]].map(([s, p]) => new Promise<void>((resolve) => (s as typeof app).listen(p as number, "127.0.0.1", resolve))));
+  await listenFree(app);
   try {
     await fn(`http://127.0.0.1:${(office.address() as AddressInfo).port}`, `http://127.0.0.1:${(app.address() as AddressInfo).port}`);
   } finally {

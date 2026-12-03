@@ -7,11 +7,11 @@ import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
+import { git } from "./helpers.ts";
 
 // `inbox pane --cwd DIR` by someone on a team: whoever first runs in that pane and is placed nowhere
 // joins that team as a member, even when the pane's checkout is outside the team's worktrees.
 
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
 /** A repository (main checkout `repo`) with project worktrees `repo-alpha` and `repo-beta`, and a main checkout `other` elsewhere. */
 function repositories() {

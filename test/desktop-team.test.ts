@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
+import { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
@@ -11,12 +11,12 @@ import { Inbox } from "../src/server/inbox.ts";
 import { LEAD_WATCH_SESSION } from "../src/server/leadwatch.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 import { stallDetail } from "../src/ui/stallText.ts";
+import { git, listenMade, noPresence } from "./helpers.ts";
 
 // A Claude Code desktop session (no herdr pane) says hello, makes a project it leads itself, and is never replaced as
 // its lead while it is idle between turns.
 
 const MINUTE = 60_000;
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
 /** A temp folder with a repository whose main checkout `repo` is on `dev`, and a plain folder `plain`. */
 function repository(t: { after: (fn: () => void) => void }) {
@@ -38,7 +38,7 @@ function office(t: { after: (fn: () => void) => void }, herdr = false) {
   let at = Date.parse("2026-11-09T09:00:00Z");
   const now = () => new Date(at);
   const files = mkdtempSync(join(tmpdir(), "desktop-team-files-"));
-  const inbox = new Inbox(db, join(files, "files"), { available: () => false, forSession: () => null, resolvePane: () => null }, now);
+  const inbox = new Inbox(db, join(files, "files"), noPresence, now);
   const live: LiveAgent[] = [];
   const asked = { worktrees: [] as string[], starts: [] as string[] };
   const source: AgentSource = {
@@ -162,12 +162,7 @@ test("the HTTP routes answer hello and team create, with {error, code} for a tak
   const { root } = repository(t);
   const o = office(t);
   // The service checks the Host header against its own port, so find a free one first.
-  const probe = createServer();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const port = (probe.address() as AddressInfo).port;
-  await new Promise<void>((done) => probe.close(() => done()));
-  const server = createInboxServer(o.inbox, null, { port, staticDir: null, world: o.world });
-  await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
+  const { server, port } = await listenMade((port) => createInboxServer(o.inbox, null, { port, staticDir: null, world: o.world }));
   t.after(() => { server.closeAllConnections(); server.close(); });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
+import { noPresence } from "./helpers.ts";
 
 function assertIndexedLookups(db: DatabaseSync): void {
   for (const select of [
@@ -30,7 +31,7 @@ test("version-5 storage gains indexed evidence lookups without changing counts o
   const file = join(dir, "inbox.sqlite");
   let db = openDatabase(file);
   t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
-  const inbox = new Inbox(db, join(dir, "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
   const input = { session: { harness: "manual" as const, sessionId: "evidence-index-fixture" }, item: { key: "work", type: "milestone" as const, fixed: "Fixed.", title: "First" } };
   const { itemId } = inbox.submit(input);
   inbox.submit({ ...input, item: { ...input.item, title: "Revised" } });
@@ -48,7 +49,7 @@ test("version-5 storage gains indexed evidence lookups without changing counts o
     assertIndexedLookups(db);
     assert.ok(Number(db.prepare("PRAGMA user_version").get()!.user_version) >= 6);
     assert.deepEqual(db.prepare("SELECT rowid, * FROM evidence ORDER BY rowid").all(), evidence);
-    const summary = new Inbox(db, join(dir, "files"), { available: () => false, forSession: () => null, resolvePane: () => null }).state().items[0]!;
+    const summary = new Inbox(db, join(dir, "files"), noPresence).state().items[0]!;
     assert.equal(summary.evidenceCount, 3);
     assert.equal(summary.videoCount, 1);
     assert.equal(summary.thumbnail, "/files/z-first-image", "thumbnail order is insertion order, not evidence id order");

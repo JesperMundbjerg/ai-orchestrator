@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type DatabaseSync as Db } from "node:sqlite";
@@ -11,8 +11,8 @@ import { Inbox, InboxError, type PresenceSource } from "../src/server/inbox.ts";
 import { Unlanded } from "../src/server/unlanded.ts";
 import { unlandedSchema } from "../src/server/request-validation.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
+import { git } from "./helpers.ts";
 
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 const MIN = 60_000;
 const T0 = Date.parse("2026-03-01T10:00:00Z");
 

@@ -1,11 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createServer as reservePort } from "node:net";
-import { once } from "node:events";
 import { request as httpRequest } from "node:http";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
@@ -16,6 +12,7 @@ import { patchIdentity } from "../src/server/pipelines/candidate.ts";
 import type { World } from "../src/server/world.ts";
 import type { PipelineGraph, PipelineRun } from "../src/shared/pipeline.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
+import { git, gitTemplate, listenMade, noPresence, tempDir } from "./helpers.ts";
 
 // Rebase first (the founder's decision): a dev candidate behind origin/dev is refused before it can land as a
 // different commit; the lead re-bases and moves the run; checks run again; the founder's approval carries over
@@ -25,18 +22,22 @@ const graph: PipelineGraph = { version: 1, id: "wave", label: "Approved delivery
     { id: "approve", label: "Founder approves", kind: "approval", source: "builtin:founder-approval", evidence: ["approval"] },
     { id: "dev", label: "Deliver to dev", kind: "delivery", delivery: "dev" }],
   edges: [{ id: "checked", from: "checks", to: "approve" }, { id: "finish", from: "approve", to: "dev" }] };
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "core.editor=true", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 const lines = (edits: Record<number, string> = {}) => Array.from({ length: 12 }, (_, i) => edits[i + 1] ?? `export const line${i + 1} = ${i + 1};`).join("\n") + "\n";
 const short = (sha: string) => sha.slice(0, 10);
 
-/** A team on branch `wave` of a repository whose dev is published to a bare origin, which another clone also pushes to. */
-async function office(t: TestContext) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pipeline-rebase-"))); t.after(() => rmSync(dir, { recursive: true, force: true }));
+/** The repository every test starts from: dev published to a bare origin, which another clone also pushes to. Built once, copied per test. */
+const copyTemplate = gitTemplate("pipeline-rebase", (dir) => {
   const root = join(dir, "repo"); mkdirSync(root); git(root, "init", "-q", "-b", "dev");
   writeFileSync(join(root, "src.ts"), lines()); writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "test", integrationBranch: "dev", pipeline: graph }));
   git(root, "add", "."); git(root, "commit", "-qm", "base");
   const origin = join(dir, "origin.git"); git(dir, "init", "--bare", "-q", origin); git(root, "remote", "add", "origin", origin); git(root, "push", "-q", "origin", "dev");
-  const upstream = join(dir, "upstream"); git(dir, "clone", "-q", "-b", "dev", origin, upstream);
+  git(dir, "clone", "-q", "-b", "dev", origin, join(dir, "upstream"));
+}, ["repo", "upstream"]);
+
+/** A team on branch `wave` of a repository whose dev is published to a bare origin, which another clone also pushes to. */
+async function office(t: TestContext) {
+  const dir = tempDir(t, "pipeline-rebase");
+  copyTemplate(dir); const root = join(dir, "repo"), origin = join(dir, "origin.git"), upstream = join(dir, "upstream");
   git(root, "checkout", "-q", "-b", "wave");
   const edit = (cwd: string, edits: Record<number, string>, message: string) => { writeFileSync(join(cwd, "src.ts"), lines(edits)); git(cwd, "commit", "-qam", message); return git(cwd, "rev-parse", "HEAD"); };
   /** Someone else's work reaches origin/dev, and this checkout fetches it. */
@@ -49,12 +50,9 @@ async function office(t: TestContext) {
   db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES ('captain', 'captain', 'captain', 'authors', 'lead', 'now')").run();
   const p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") });
   const m = new Messages(db, null, () => state, () => new Date(), () => {}); m.pipelines = p;
-  const inbox = new Inbox(db, join(dir, "inbox-files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(dir, "inbox-files"), noPresence);
   const world = { pipelines: p, messages: m, state: () => state, onChange: () => {}, react: async () => {}, resolve: (s: { sessionId?: string }) => state.agents.find(a => a.id === s.sessionId)! } as unknown as World;
-  const probe = reservePort(); probe.listen(0, "127.0.0.1"); await once(probe, "listening");
-  const port = (probe.address() as { port: number }).port; await new Promise<void>(resolve => probe.close(() => resolve()));
-  assert.notEqual(port, 4870);
-  const server = createInboxServer(inbox, null, { port, staticDir: null, world }); server.listen(port, "127.0.0.1"); await once(server, "listening");
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); db.close(); });
   // A fresh connection per request: git work between requests can outlast the server's keep-alive under load,
   // and a reused socket the server already closed would fail the request (ECONNRESET), not the behavior under test.
@@ -212,7 +210,7 @@ test("in a repository with no remote, a behind candidate is told to re-pin witho
 });
 
 test("a change's identity ignores how it is split into commits and where it sits, but not whitespace or modes", t => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pipeline-patch-"))); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, "pipeline-patch");
   const repo = join(dir, "repo"); mkdirSync(repo); git(repo, "init", "-q", "-b", "dev");
   const write = (body: string, message: string) => { writeFileSync(join(repo, "src.ts"), body); git(repo, "add", "."); git(repo, "commit", "-qm", message); return git(repo, "rev-parse", "HEAD"); };
   const base = write(lines(), "base");

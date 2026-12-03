@@ -11,9 +11,9 @@ import { createInboxServer } from "../src/server/http.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import type { EvidenceInput, ItemDetail, ItemType, SubmitInput } from "../src/shared/types.ts";
 import reviewInbox from "../integrations/pi/review-inbox.ts";
+import { listenMade, noPresence } from "./helpers.ts";
 
 const exec = promisify(execFile);
-const none = { available: () => false, forSession: () => null, resolvePane: () => null };
 const submission = (evidence: EvidenceInput[], type: ItemType = "milestone"): SubmitInput => ({
   session: { harness: "manual", sessionId: "video-test" }, item: { type, fixed: "Fixed.", title: "Animation pass", evidence },
 });
@@ -21,11 +21,9 @@ const submission = (evidence: EvidenceInput[], type: ItemType = "milestone"): Su
 async function fixture(run: (f: { dir: string; inbox: Inbox; base: string }) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "inbox-video-"));
   const db = openDatabase(":memory:");
-  const inbox = new Inbox(db, join(dir, "files"), none);
-  const port = 51000 + Math.floor(Math.random() * 10000);
-  const server = createInboxServer(inbox, null, { port, staticDir: null });
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null }));
   try {
-    await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(port, "127.0.0.1", resolve); });
     await run({ dir, inbox, base: `http://127.0.0.1:${port}` });
   } finally {
     server.closeAllConnections();
@@ -176,7 +174,7 @@ test("existing databases gain video support without losing evidence URLs, order 
   try {
     const photo = join(dir, "old.png");
     writeFileSync(photo, "old image");
-    const inbox = new Inbox(db, join(dir, "files"), none);
+    const inbox = new Inbox(db, join(dir, "files"), noPresence);
     const { itemId } = inbox.submit(submission([{ path: photo, caption: "First" }, { path: photo, caption: "Second" }]));
     const before = inbox.detail(itemId).evidence;
     db.close();
@@ -189,7 +187,7 @@ test("existing databases gain video support without losing evidence URLs, order 
       PRAGMA user_version = 0;`); // This synthetic older database predates the version ledger.
     db.close();
     db = openDatabase(file);
-    const migrated = new Inbox(db, join(dir, "files"), none);
+    const migrated = new Inbox(db, join(dir, "files"), noPresence);
     assert.deepEqual(migrated.detail(itemId).evidence, before);
     assert.deepEqual(db.prepare("SELECT rowid FROM evidence ORDER BY rowid").all().map((r) => r.rowid), [11, 12]);
     const video = join(dir, "new.mp4");
@@ -197,7 +195,7 @@ test("existing databases gain video support without losing evidence URLs, order 
     assert.equal(migrated.submit(submission([{ path: video }])).revision, 2);
     db.close();
     db = openDatabase(file); // Idempotent migration and retained old attachment URL.
-    const reopened = new Inbox(db, join(dir, "files"), none);
+    const reopened = new Inbox(db, join(dir, "files"), noPresence);
     assert.equal(reopened.detail(itemId).evidence.length, 3);
     assert.equal(readFileSync(reopened.evidenceFile(before[0]!.id)!.path, "utf8"), "old image");
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);

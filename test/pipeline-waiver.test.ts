@@ -1,8 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openDatabase } from "../src/server/db.ts";
@@ -10,13 +8,13 @@ import { Inbox } from "../src/server/inbox.ts";
 import { AutoApprove } from "../src/server/autoapprove.ts";
 import { Waivers, WAIVER_FOLLOW_UP_MS, WAIVER_TTL_MS } from "../src/server/pipelines/waiver.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
+import { git, noPresence, tempDir } from "./helpers.ts";
 
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 const agent = (id: string, role: "lead" | "member", status = "working") => ({ id, name: id, identity: id, harness: "manual", cwd: null, teamId: "repairs", role, paneId: null, status, helpers: [], taskIds: [], doing: null, waitingOnYou: false, model: null, title: null, project: null, branch: null, sessionName: null, ran: false }) as unknown as WorldAgent;
 
 /** A scratch repository with `dev` at a base commit and an unmerged repair commit on top of it. */
 function office(t: TestContext) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pipeline-waiver-"))); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, "pipeline-waiver");
   const repo = join(dir, "repo"); mkdirSync(repo); git(repo, "init", "-q", "-b", "dev");
   writeFileSync(join(repo, "guard.ts"), "export const guard = false;\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "base");
   const base = git(repo, "rev-parse", "HEAD");
@@ -26,7 +24,7 @@ function office(t: TestContext) {
   let clock = new Date("2026-10-03T08:00:00Z");
   const now = () => clock;
   const db = openDatabase(join(dir, "office.sqlite")); t.after(() => db.close());
-  const inbox = new Inbox(db, join(dir, "files"), { available: () => false, forSession: () => null, resolvePane: () => null }, now);
+  const inbox = new Inbox(db, join(dir, "files"), noPresence, now);
   const lead = agent("captain", "lead"); const crew = agent("deckhand", "member");
   const state = { agents: [lead, crew], teams: [{ id: "repairs", name: "Repairs" }], work: [] } as unknown as WorldState;
   const waivers = new Waivers(db, () => state, now); waivers.inbox = inbox;
@@ -231,7 +229,7 @@ test("requests that would rewind the branch, name main or name a ref instead of 
 });
 
 test("migration 11 adds the waiver ledger to a version-10 database without touching its data", t => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pipeline-waiver-v10-"))); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, "pipeline-waiver-v10");
   const file = join(dir, "office.sqlite");
   const first = openDatabase(file);
   first.prepare("INSERT INTO teams (id, name, standing, created_at) VALUES ('kept', 'Kept', 1, 'now')").run();

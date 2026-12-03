@@ -11,8 +11,7 @@ import { Inbox } from "../src/server/inbox.ts";
 import { PageComments } from "../src/server/pagecomments.ts";
 import { World, type LiveAgent } from "../src/server/world.ts";
 import { acceptEmbedMessage, normalizeOriginPattern, pageCommentText, pageOriginAllowed, DEFAULT_PAGE_ORIGINS } from "../src/shared/pagecomments.ts";
-
-let nextPort = 49_000 + Math.floor(Math.random() * 900);
+import { listenMade, noPresence, waitFor } from "./helpers.ts";
 
 async function office(fn: (o: { base: string; world: World; typed: string[]; dir: string; comments: PageComments; setLive: (next: LiveAgent[]) => void }) => Promise<void>, initial: LiveAgent[]) {
   let live = initial;
@@ -22,7 +21,7 @@ async function office(fn: (o: { base: string; world: World; typed: string[]; dir
   writeFileSync(join(ui, "index.html"), "<!doctype html><title>app</title>");
   writeFileSync(join(ui, "embed", "comment.html"), "<!doctype html><title>Comment to a team</title>");
   const db = openDatabase(":memory:");
-  const inbox = new Inbox(db, join(dir, "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
   const typed: string[] = [];
   const none = async () => { throw new Error("not in this test"); };
   const world = new World(db, {
@@ -34,18 +33,8 @@ async function office(fn: (o: { base: string; world: World; typed: string[]; dir
     state: () => world.state(), instruct: (id, input) => world.messages.instruct(id, input),
     message: (id) => world.messages.message(id), resolve: (session) => world.resolve({ ...session, cwd: session.cwd ?? undefined }),
   }, join(dir, "page-comments.json"));
-  // A port another process holds is skipped (the service's host check needs the port up front).
-  let server!: ReturnType<typeof createInboxServer>;
-  for (let tries = 0; ; tries++) {
-    const port = nextPort++;
-    server = createInboxServer(inbox, null, { port, staticDir: ui, world, pageComments });
-    const listening = server;
-    const ok = await new Promise<boolean>((resolve) => {
-      listening.once("error", (err: NodeJS.ErrnoException) => { if (err.code === "EADDRINUSE" && tries < 20) resolve(false); else throw err; });
-      listening.listen(port, "127.0.0.1", () => resolve(true));
-    });
-    if (ok) break;
-  }
+  // The service's host check needs the port up front: listenMade picks a free one and retries a lost race.
+  const { server } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: ui, world, pageComments }));
   try {
     await fn({ base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, world, typed, dir, comments: pageComments, setLive: (next) => void (live = next) });
   } finally {
@@ -69,7 +58,7 @@ async function seat(world: World) {
 }
 
 const json = (body: unknown, headers: Record<string, string> = {}) => ({ method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
-const until = async (check: () => boolean) => { for (let i = 0; i < 100 && !check(); i++) await new Promise((r) => setTimeout(r, 10)); };
+const until = (check: () => boolean) => waitFor(check, { ms: 10_000, every: 10, what: "the office to react" });
 
 test("a page lists every team by id with its purpose, status and whether its lead is present", async () => {
   await office(async ({ base, world }) => {

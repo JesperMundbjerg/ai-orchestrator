@@ -10,6 +10,7 @@ import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 import { CrewTreeStore } from "../src/server/crewtree.ts";
 import { checkoutsIn, placeFor } from "../src/server/worktrees.ts";
+import { git } from "./helpers.ts";
 
 function setup(now?: () => Date) {
   const db = openDatabase(":memory:");
@@ -64,7 +65,6 @@ async function seat(world: World, cwds: string[]) {
   return { team, agents };
 }
 
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
 /** A repository on `dev` with one commit, and a project worktree `repo-atoms-light` beside it. */
 function repository() {

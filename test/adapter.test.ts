@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Adapters, parseAdapter } from "../src/server/adapter.ts";
 import { openDatabase } from "../src/server/db.ts";
-import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
+import { Inbox } from "../src/server/inbox.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
+import { git, noPresence } from "./helpers.ts";
 
 const ROOT = "/work/lantern";
 
@@ -85,7 +86,6 @@ test("the office shows each repository's adapter, and what is wrong with it", ()
   execFileSync("git", ["init", "-q", "-b", "dev", root]);
   execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: root });
   const db = openDatabase(":memory:");
-  const noPresence: PresenceSource = { available: () => false, forSession: () => null, resolvePane: () => null };
   const inbox = new Inbox(db, join(dir, "files"), noPresence);
   const live: LiveAgent[] = [{ paneId: "w1:p1", harness: "pi", sessionId: "s1", cwd: root, status: "idle", title: null, name: null }];
   const source = { available: () => true, live: () => live } as unknown as AgentSource;

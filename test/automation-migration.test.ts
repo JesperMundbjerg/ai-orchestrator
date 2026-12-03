@@ -5,12 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { openDatabase } from "../src/server/db.ts";
-import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
+import { Inbox } from "../src/server/inbox.ts";
 import { AutoApprove } from "../src/server/autoapprove.ts";
+import { noPresence } from "./helpers.ts";
 
 // A database from before the removed QA agent feature: its schema at user_version 16, rebuilt by hand
 // on today's schema, since every migration before the removal still runs and only the last one drops it.
-const presence: PresenceSource = { available: () => false, forSession: () => null, resolvePane: () => null };
 const session = { harness: "manual" as const, sessionId: "automation-owner" };
 const LAST_BEFORE_REMOVAL = 16;
 
@@ -19,7 +19,7 @@ function oldDatabase(t: TestContext, mode: "off" | "approve_all" | "qa") {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "inbox.sqlite");
   const db = openDatabase(file);
-  const inbox = new Inbox(db, join(dir, "files"), presence);
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
   const delivered = inbox.submit({ session, item: { type: "decide", title: "Docked or overlay?", options: ["Docked", "Overlay"] } }).itemId;
   const queued = inbox.submit({ session, item: { type: "decide", title: "Wide or narrow?", options: ["Wide", "Narrow"] } }).itemId;
   const founder = inbox.submit({ session, item: { type: "milestone", fixed: "Fixed.", title: "Ready" } }).itemId;
@@ -81,7 +81,7 @@ test("a database that answered with the removed QA agent comes out Off, without 
   assert.deepEqual(columns(db, "auto_approve"), ["singleton", "enabled"]);
   assert.ok(!columns(db, "replies").includes("answered_by"));
   assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name = 'qa_predictions'").get(), undefined);
-  const inbox = new Inbox(db, join(old.dir, "files"), presence);
+  const inbox = new Inbox(db, join(old.dir, "files"), noPresence);
   assert.deepEqual(new AutoApprove(db, inbox).state(), { enabled: false, count: 0 });
 
   // Already delivered: kept as it was, and its history still shows it was not the founder's answer.
@@ -103,7 +103,7 @@ test("Approve all that was on before the removal stays on, and Off stays off", (
     const old = oldDatabase(t, mode);
     const db = openDatabase(old.file);
     t.after(() => db.close());
-    const inbox = new Inbox(db, join(old.dir, "files"), presence);
+    const inbox = new Inbox(db, join(old.dir, "files"), noPresence);
     assert.equal(new AutoApprove(db, inbox).state().enabled, enabled, mode);
   }
 });

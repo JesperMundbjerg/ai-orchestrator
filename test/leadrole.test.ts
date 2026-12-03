@@ -1,8 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
@@ -13,6 +12,7 @@ import { DELEGATION_RULE, PAGE_COMMENT_RULES, ROLE_FILE_MAX_BYTES, STANDING_LEAD
 import { InboxError } from "../src/server/inbox.ts";
 import { withInboxPath } from "../src/server/inboxtext.ts";
 import { inboxCommand } from "../src/shared/pipeline-cli.ts";
+import { git, tempDir } from "./helpers.ts";
 
 const TIMING = { pollMs: 5, freeMs: 2000, handoffMs: 2000, quietMs: 60_000 };
 const ROLE_FILE = ".claude/commands/mission-control.md";
@@ -51,8 +51,7 @@ const agent = (paneId: string, cwd: string, harness: LiveAgent["harness"]): Live
 
 /** A standing team "Mission Control" of two agents in a real repository that holds a role file; the first leads it. */
 async function office(t: TestContext) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "leadrole-")));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, "leadrole");
   const repo = join(dir, "repo");
   execFileSync("git", ["init", "-q", "-b", "main", repo]);
   mkdirSync(join(repo, ".claude/commands"), { recursive: true });

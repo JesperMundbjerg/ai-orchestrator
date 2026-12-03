@@ -4,10 +4,10 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
-import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
+import { Inbox } from "../src/server/inbox.ts";
 import { firstSentence, lengthHints, SOFT_CAPS } from "../src/shared/decision.ts";
+import { noPresence } from "./helpers.ts";
 
-const noPresence: PresenceSource = { available: () => false, forSession: () => null, resolvePane: () => null };
 
 test("a decision within the soft caps gets no hint", () => {
   assert.deepEqual(lengthHints({ title: "Should the tutor cover the slider?", request: "I need this to finish the step." }), []);

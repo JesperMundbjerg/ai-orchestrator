@@ -10,8 +10,7 @@ import { createInboxServer } from "../src/server/http.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { MAX_UPLOAD_BYTES } from "../src/server/uploads.ts";
 import { World, type LiveAgent } from "../src/server/world.ts";
-
-let nextPort = 49_000 + Math.floor(Math.random() * 1000);
+import { listenMade, noPresence } from "./helpers.ts";
 
 // The smallest valid PNG: one transparent pixel.
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
@@ -19,7 +18,7 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 async function withOffice(fn: (o: { base: string; inbox: Inbox; typed: string[] }) => Promise<void>, live: LiveAgent[] = []) {
   const dir = mkdtempSync(join(tmpdir(), "inbox-uploads-"));
   const db = openDatabase(":memory:");
-  const inbox = new Inbox(db, join(dir, "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
   const typed: string[] = [];
   const none = async () => { throw new Error("not in this test"); };
   const world = new World(db, {
@@ -27,9 +26,7 @@ async function withOffice(fn: (o: { base: string; inbox: Inbox; typed: string[] 
     createWorktree: none, startAgent: none, closePane: none, removeWorktree: none,
   }, () => inbox.state());
   world.messages.uploads = inbox.uploads;
-  const port = nextPort++;
-  const server = createInboxServer(inbox, null, { port, staticDir: null, world });
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   try {
     await fn({ base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, inbox, typed });
   } finally {

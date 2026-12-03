@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pagesFrom } from "../src/cli/inbox.ts";
 import { openDatabase } from "../src/server/db.ts";
-import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
+import { Inbox } from "../src/server/inbox.ts";
 import { formatReply } from "../src/shared/agent-client.ts";
 import { frameAllowed, parsePage } from "../src/shared/pages.ts";
 import type { SubmitInput } from "../src/shared/types.ts";
 import { actionLabel } from "../src/ui/format.ts";
+import { noPresence } from "./helpers.ts";
 
-const noPresence: PresenceSource = { available: () => false, forSession: () => null, resolvePane: () => null };
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), "inbox-pages-"));

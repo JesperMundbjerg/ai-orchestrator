@@ -4,11 +4,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
-import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
+import { Inbox } from "../src/server/inbox.ts";
 import { Messages } from "../src/server/messages.ts";
 import type { WorldAgent, WorldState, WorldTeam } from "../src/shared/types.ts";
+import { noPresence } from "./helpers.ts";
 
-const absent: PresenceSource = { available: () => false, forSession: () => null, resolvePane: () => null };
 const conflict = { status: 409, code: "replay_conflict" };
 const now = () => new Date("2026-10-01T10:00:00Z");
 
@@ -32,11 +32,11 @@ function fixture() {
   let notifications = 0;
   const changed = () => { assert.equal(db.isTransaction, false, "observers see only committed operations"); notifications++; };
   let messages = new Messages(db, null, () => state, now, changed);
-  let inbox = new Inbox(db, join(dir, "files"), absent, now);
+  let inbox = new Inbox(db, join(dir, "files"), noPresence, now);
   return {
     get db() { return db; }, get messages() { return messages; }, get inbox() { return inbox; },
     agents, state, get notifications() { return notifications; },
-    reopen() { db.close(); db = openDatabase(file); messages = new Messages(db, null, () => state, now, changed); inbox = new Inbox(db, join(dir, "files"), absent, now); },
+    reopen() { db.close(); db = openDatabase(file); messages = new Messages(db, null, () => state, now, changed); inbox = new Inbox(db, join(dir, "files"), noPresence, now); },
     close() { db.close(); rmSync(dir, { recursive: true, force: true }); },
   };
 }
