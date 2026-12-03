@@ -14,7 +14,7 @@
 // The office opts in with configureGit({ nonblocking: true }) (main.ts); until then no pass is ever opened.
 
 import { execFile } from "node:child_process";
-import { InboxError } from "./inbox.ts";
+import { InboxError } from "./errors.ts";
 
 export interface GitCall { cwd: string; args: string[]; input?: string; maxBuffer?: number; timeout?: number }
 /** Runs git and resolves with its stdout; rejects when it fails. Injectable so tests can make git slow. */

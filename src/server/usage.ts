@@ -8,6 +8,7 @@
 // 2 GB folder; how far each file was read is kept in `usage_files`, so a restart goes on from there.
 
 import type { DatabaseSync } from "node:sqlite";
+import { atomic } from "./store/atomic.ts";
 import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync, type Stats } from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -364,16 +365,11 @@ export class Usage {
   /** Records a notice unless one with this key was already told (latched in `usage_told`). True when it was recorded. */
   private tellOnce(notices: OfficeNotices, key: string, title: string, body: string): boolean {
     const at = this.now().getTime();
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    return atomic(this.db, () => {
       const told = this.db.prepare("INSERT OR IGNORE INTO usage_told (key, at) VALUES (?, ?)").run(key, new Date(at).toISOString()).changes > 0;
       if (told) notices.record(title, body, [], at);
-      this.db.exec("COMMIT");
       return told;
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
+    });
   }
 
   /** Claude Code's cache of its last `/usage` read, and the newest Codex rollout's latest limits. */
@@ -537,8 +533,7 @@ export class Usage {
   private save(): void {
     const changed = [...this.files.values()].filter((f) => f.offset !== f.saved);
     if (!changed.length && !this.dropped.size) return;
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    atomic(this.db, () => {
       const put = this.db.prepare(`INSERT INTO usage_files (path, harness, session_id, cwd, ino, size, offset, skipping, last_total, buckets, seen)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (path) DO UPDATE SET harness = excluded.harness, session_id = excluded.session_id,
         cwd = excluded.cwd, ino = excluded.ino, size = excluded.size, offset = excluded.offset, skipping = excluded.skipping,
@@ -548,11 +543,7 @@ export class Usage {
       }
       const drop = this.db.prepare("DELETE FROM usage_files WHERE path = ?");
       for (const path of this.dropped) drop.run(path);
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
+    });
     for (const f of changed) f.saved = f.offset;
     this.dropped.clear();
   }

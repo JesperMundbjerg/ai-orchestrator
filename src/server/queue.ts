@@ -4,7 +4,7 @@
 
 import { resolve } from "node:path";
 import type { AdapterLane, Lane, ProjectQueue, Repository, WorldAgent, WorldState } from "../shared/types.ts";
-import { InboxError } from "./inbox.ts";
+import { InboxError } from "./errors.ts";
 
 /**
  * The agent a lane's project registered for it, verified by session (standing.ts): null when the

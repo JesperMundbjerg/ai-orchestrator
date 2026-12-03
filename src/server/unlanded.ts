@@ -21,12 +21,13 @@
 // The setting that says how to land is the team's merge instruction (unlanded-merge.ts).
 
 import type { DatabaseSync } from "node:sqlite";
+import { atomic } from "./store/atomic.ts";
 import { basename, isAbsolute, join } from "node:path";
 import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import type { UnlandedAnswer, UnlandedHold, UnlandedStage, UnlandedWork, WorldAgent, WorldState, WorldTeam } from "../shared/types.ts";
 import { inboxCommand } from "../shared/pipeline-cli.ts";
-import { InboxError } from "./inbox.ts";
+import { InboxError } from "./errors.ts";
 import { withInboxPath } from "./inboxtext.ts";
 import { MERGE_UNREADABLE } from "./unlanded-merge.ts";
 import { currentBranch, dirtyState, git, notLanded, type Checkout } from "./worktrees.ts";
@@ -343,7 +344,7 @@ export class Unlanded {
     }
     if (dueFounder) {
       const told = this.row(top)?.lead_at;
-      this.atomic(() => {
+      atomic(this.db, () => {
         this.latch(top, "founder_at", now);
         const lead = c.lead && !here.some((a) => a.id === c.lead!.id) ? c.lead : null;
         this.deps.tellFounder(`${names(here)}${c.team ? ` (${c.team.name})` : ""} left unlanded work for ${minutes(waited)} minutes: ${what(fresh)} in ${basename(top)}${lead && told ? `; ${lead.name} was told` : ""}.`, here.map((a) => a.id), now);
@@ -414,7 +415,7 @@ export class Unlanded {
     const sample = this.sample(checkout, now, true, true);
     if (!sample) throw new InboxError(409, `git cannot say what ${top} holds right now`, "unlanded_unreadable");
     if (!sample.uncommitted && !sample.ahead) throw new InboxError(409, `${top} holds nothing unlanded, so there is nothing to hold`, "unlanded_nothing");
-    this.atomic(() => {
+    atomic(this.db, () => {
       let row = this.row(top);
       if (!row || row.state_key !== sample.key) row = this.begin(top, sample.key, now);
       if (row.hold_reason === why) return;
@@ -444,11 +445,6 @@ export class Unlanded {
     return { checkout: top, held: row ? holdOf(row) : null, items };
   }
 
-  private atomic(fn: () => void): void {
-    if (this.db.isTransaction) return fn();
-    this.db.exec("BEGIN IMMEDIATE");
-    try { fn(); this.db.exec("COMMIT"); } catch (err) { this.db.exec("ROLLBACK"); throw err; }
-  }
 }
 
 function holdOf(row: Row): UnlandedHold | null {

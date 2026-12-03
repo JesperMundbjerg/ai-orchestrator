@@ -9,7 +9,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import type { Inbox } from "../inbox.ts";
-import { InboxError } from "../inbox.ts";
+import { InboxError } from "../errors.ts";
 import { requestFingerprint } from "../db.ts";
 import type { WorldAgent, WorldState } from "../../shared/types.ts";
 import type { PipelineWaiver, WaiverGateInput, WaiverGateResult, WaiverRequestInput, WaiverState } from "../../shared/waiver.ts";

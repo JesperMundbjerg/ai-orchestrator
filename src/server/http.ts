@@ -12,7 +12,8 @@ import {
 } from "../shared/agent-protocol.ts";
 import * as validation from "./request-validation.ts";
 import { claudeHookEvents, claudeModel } from "./activity.ts";
-import { Inbox, InboxError } from "./inbox.ts";
+import { Inbox } from "./inbox.ts";
+import { InboxError } from "./errors.ts";
 import { answerWithGit } from "./gitcache.ts";
 import { sendEvidence } from "./evidence.ts";
 import { projectQueue } from "./queue.ts";

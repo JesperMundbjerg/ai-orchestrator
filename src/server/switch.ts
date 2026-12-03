@@ -13,6 +13,7 @@
 // an old one being closed) and whose deliveries to hold until the new session has its brief.
 
 import type { DatabaseSync } from "node:sqlite";
+import { atomic } from "./store/atomic.ts";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -20,8 +21,9 @@ import type { AgentSwitch, Harness, SwitchOffer, SwitchStep, SwitchesView, World
 import { HARNESS_INFO } from "../shared/harnesses.ts";
 import { DEFAULT_LEAD, MIXED, defaultBackup, type CrewChoice, type CrewRule, type CrewTree } from "../shared/crewtree.ts";
 import { startFlags } from "./crewtree.ts";
-import { InboxError } from "./inbox.ts";
+import { InboxError } from "./errors.ts";
 import { AgentStartingError } from "./agent-starting.ts";
+import { codeOf, paneMissing } from "./upstream/herdr-refusal.ts";
 import { agentId, hookSettings, liveIdentity, type AgentSource, type LiveAgent, type World } from "./world.ts";
 import { DEFAULT_ROOTS } from "./models.ts";
 import { withInboxPath } from "./inboxtext.ts";
@@ -279,7 +281,7 @@ export class Switches {
     const to = choice.harness as Harness;
     const says = batchId && seq > 0 ? `Waiting for its turn: the others on ${label(agent.harness)} are switched first` : this.waitingSays(agent, factual);
     // The switch and how its handoff is written commit together, so a restart never asks an agent the founder said cannot answer.
-    this.tx(() => {
+    atomic(this.db, () => {
       this.db.prepare(`INSERT INTO agent_switches (id, agent_id, agent_name, cwd, from_harness, to_harness, model, effort, step, says, batch_id, seq, started_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(id, agent.id, agent.name, agent.cwd!, agent.harness, to, choice.model, choice.effort, batchId && seq > 0 ? "queued" : "waiting", says, batchId, seq, at, at);
@@ -513,7 +515,7 @@ export class Switches {
     const id = str(s.agent_id);
     const identity = liveIdentity(live);
     const at = this.now().toISOString();
-    this.tx(() => {
+    atomic(this.db, () => {
       const row = this.db.prepare("SELECT * FROM world_agents WHERE id = ?").get(id) as Row | undefined;
       if (!row) throw new Refused(`${str(s.agent_name)} is no longer in the office`);
       const before = str(row.identity);
@@ -576,7 +578,7 @@ export class Switches {
     } catch (err) {
       // Closing an absent resource is already done. All other outcomes remain visible
       // and retain their checkpoint for the next restart's cleanup attempt.
-      if (!/pane.*(?:not found|does not exist)|no such pane/i.test((err as Error).message)) {
+      if (!paneMissing((err as Error).message, codeOf(err))) {
         this.update(str(s.id), { says: `Cleanup pending: ${(err as Error).message}. Close replacement pane ${str(s.new_pane)}; ${str(s.agent_name)} is left as it was.` });
         return;
       }
@@ -643,17 +645,6 @@ export class Switches {
       ...(r.old_pane && r.step === "taking_over" ? [str(r.old_pane)] : []),
     ]));
     this.held = new Set(rows.map((r) => str(r.agent_id)));
-  }
-
-  private tx(fn: () => void): void {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      fn();
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
   }
 }
 

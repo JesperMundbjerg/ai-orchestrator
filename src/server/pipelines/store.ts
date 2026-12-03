@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { atomic } from "../store/atomic.ts";
 import { randomUUID, createHash } from "node:crypto";
 import { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { basename, extname, join } from "node:path";
@@ -6,7 +7,7 @@ import type { PipelineAbandonInput, PipelineArchive, PipelineAssignInput, Pipeli
 import { archivedText, CHECK_OUTPUT_TAIL_MAX, nodeBinding, requiredCommands } from "../../shared/pipeline.ts";
 import { inboxCommand } from "../../shared/pipeline-cli.ts";
 import type { Team, WorldAgent, WorldState } from "../../shared/types.ts";
-import { InboxError } from "../inbox.ts";
+import { InboxError } from "../errors.ts";
 import { dataDir, requestFingerprint } from "../db.ts";
 import { Adapters } from "../adapter.ts";
 import { activation, pathProblems, policyHash, selected, topological, validateGraph, validateLayout } from "./model.ts";
@@ -205,9 +206,8 @@ export class Pipelines {
   }
   private acceptLanded(run: PipelineRun): boolean {
     if (!run.workId || !run.workRound || !run.landed) return false;
-    this.db.exec("SAVEPOINT accept_landed");
-    try { const accepted = this.landedWork(run); this.db.exec("RELEASE accept_landed"); return accepted; }
-    catch (err) { this.db.exec("ROLLBACK TO accept_landed; RELEASE accept_landed;"); console.error(`office landed-work acceptance: ${err instanceof Error ? err.message : String(err)}`); return false; }
+    try { return atomic(this.db, () => this.landedWork(run)); }
+    catch (err) { console.error(`office landed-work acceptance: ${err instanceof Error ? err.message : String(err)}`); return false; }
   }
   /**
    * Accepts the work of every run already delivered by a landing whose bound work is still in review, once each: a
@@ -902,9 +902,10 @@ export class Pipelines {
     return `${node?.by === "crew" ? "; crew work" : ""}${commands.length ? `; required command${commands.length > 1 ? "s" : ""}: ${quoted(commands)}` : ""}`;
   }
   private atomic<T>(fn: () => T): T {
-    const own = !this.db.isTransaction;
-    if (own) this.db.exec("BEGIN IMMEDIATE");
-    try { const result = fn(); if (own) { this.db.exec("COMMIT"); this.changed(); } return result; }
-    catch (err) { if (own) this.db.exec("ROLLBACK"); throw err; }
+    return atomic(this.db, fn, { onCommit: this.announce });
   }
+  /** One announcement per transaction, however many of this store's calls nest in it. */
+  private readonly announce = () => {
+    this.changed();
+  };
 }

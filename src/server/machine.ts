@@ -11,7 +11,7 @@ import { execFile } from "node:child_process";
 import { readlink } from "node:fs/promises";
 import { promisify } from "node:util";
 import type { HeadlessBrowser, MachineState, WorldState } from "../shared/types.ts";
-import { InboxError } from "./inbox.ts";
+import { InboxError } from "./errors.ts";
 
 const run = promisify(execFile);
 

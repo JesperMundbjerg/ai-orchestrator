@@ -16,6 +16,7 @@
 // An override that exists but cannot be read is never overwritten: the write is refused and said.
 
 import type { DatabaseSync } from "node:sqlite";
+import { atomic } from "./store/atomic.ts";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -265,7 +266,7 @@ export class LaneRouting {
     const at = this.now().toISOString();
     // What the pause changes is committed before the file is written: a crash between the two
     // leaves a record whose values the file does not show, which lifting leaves alone.
-    this.tx(() => {
+    atomic(this.db, () => {
       this.db.prepare("INSERT INTO lane_routing_pauses (override, project, started_at) VALUES (?, ?, ?)").run(files.override, files.project, at);
       const add = this.db.prepare("INSERT INTO lane_routing_paused (override, section, lane, previous, written) VALUES (?, ?, ?, ?, ?)");
       for (const { lane, values } of changed) {
@@ -342,7 +343,7 @@ export class LaneRouting {
 
   /** Drops a pause's record of one override. */
   private forget(override: string): void {
-    this.tx(() => {
+    atomic(this.db, () => {
       this.db.prepare("DELETE FROM lane_routing_paused WHERE override = ?").run(override);
       this.db.prepare("DELETE FROM lane_routing_pauses WHERE override = ?").run(override);
     });
@@ -367,17 +368,6 @@ export class LaneRouting {
     if (this.told.has(key)) return;
     this.told.add(key);
     this.opts.notice(title, body, agentIds);
-  }
-
-  private tx(fn: () => void): void {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      fn();
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
   }
 }
 

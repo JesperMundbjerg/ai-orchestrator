@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { InboxError } from "./inbox.ts";
+import { InboxError } from "./errors.ts";
 
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 /** A message or an answer carries at most this many images. */

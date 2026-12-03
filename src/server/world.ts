@@ -7,6 +7,7 @@
 // messages.ts, and a team becoming blocked is announced once.
 
 import type { DatabaseSync } from "node:sqlite";
+import { afterCommit, atomic } from "./store/atomic.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -21,7 +22,7 @@ import { ReviewFallback } from "./review-fallback.ts";
 import { DEFAULT_LEAD, type CrewChoice } from "../shared/crewtree.ts";
 import { startFlags, type CrewTreeStore } from "./crewtree.ts";
 import { Adapters } from "./adapter.ts";
-import { InboxError } from "./inbox.ts";
+import { InboxError } from "./errors.ts";
 import { sessionKey } from "./db.ts";
 import { FOUNDER, Messages } from "./messages.ts";
 import { Pipelines } from "./pipelines/store.ts";
@@ -473,7 +474,7 @@ export class World {
       if (!row || (row.team_id === teamId && row.role === "lead")) continue;
       const lead = [...rows.values()].find((r) => r.team_id === teamId && r.role === "lead");
       if (lead && seen.has(str(lead.identity))) continue;
-      this.tx(() => this.seat(row, teamId, lead ?? null, rows));
+      atomic(this.db, () => this.seat(row, teamId, lead ?? null, rows));
     }
   }
 
@@ -509,19 +510,8 @@ export class World {
     if (this.sessionKeys.get(agentId) === key) return;
     this.db.prepare(`INSERT INTO world_agent_sessions (agent_id, session_key, seen_at) VALUES (?, ?, ?)
       ON CONFLICT (agent_id) DO UPDATE SET session_key = excluded.session_key, seen_at = excluded.seen_at`).run(agentId, key, this.now().toISOString());
-    // Inside someone's transaction (a pipeline decision looks at the world) the write may be rolled back: write it again next time.
-    if (!this.db.isTransaction) this.sessionKeys.set(agentId, key);
-  }
-
-  private tx(fn: () => void): void {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      fn();
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
+    // Inside a transaction (a pipeline decision looks at the world) the write may be rolled back: remember it only once committed.
+    afterCommit(this.db, () => this.sessionKeys.set(agentId, key));
   }
 
   /**
@@ -891,11 +881,10 @@ export class World {
     }
     const team = this.insertTeam({ name, purpose, handsTo: null, path: checkoutOf(place.path)?.top ?? place.path, branch: place.branch, standing: false });
     for (const workspace of alsoOpened) this.recordWorkspace(workspace, team.id, checkout.repoRoot);
-    this.tx(() => {
+    atomic(this.db, () => {
       this.db.prepare("UPDATE world_agents SET role = 'member' WHERE team_id = ? AND id != ?").run(team.id, me.id);
       this.db.prepare("UPDATE world_agents SET team_id = ?, role = 'lead' WHERE id = ?").run(team.id, me.id);
-    });
-    this.onChange("world");
+    }, { onCommit: () => this.onChange("world") });
     return { team: { id: team.id, name: team.name, path: team.path!, branch: place.branch } };
   }
 
@@ -1102,7 +1091,7 @@ export class World {
     const row = { id: agentId(identity), identity, name, team_id: null, role: "member", first_seen_at: at, last_seen_at: at };
     // Retiring the old display name and giving it to the newcomer are one durable change.
     // Message senders remain agent ids, never names.
-    this.tx(() => {
+    atomic(this.db, () => {
       if (retired) this.db.prepare("UPDATE world_agents SET name = ? WHERE id = ?").run(retired.name, retired.id);
       this.db.prepare("INSERT INTO world_agents (id, identity, name, role, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)")
         .run(row.id, identity, name, row.role, at, at);
@@ -1456,7 +1445,7 @@ export class World {
     if (elsewhere) throw new InboxError(409, `${elsewhere} is in another repository than ${target.name}'s (${repo}), so it cannot be one of its worktrees`);
     const members = this.state().agents.filter((a) => a.teamId === id).map((a) => a.name);
     const at = this.now().toISOString();
-    this.tx(() => {
+    atomic(this.db, () => {
       this.db.prepare("DELETE FROM team_worktrees WHERE team_id = ?").run(id);
       for (const p of moving) this.db.prepare("INSERT INTO team_worktrees (path, team_id, added_at) VALUES (?, ?, ?)").run(p, target.id, at);
       this.db.prepare("UPDATE world_agents SET team_id = ?, role = 'member' WHERE team_id = ?").run(target.id, id);
@@ -1468,8 +1457,7 @@ export class World {
       // Its runs stay its own, archived and listed in the target's Runs: never the target's to deliver.
       this.pipelines.archiveTeam(id, { reason: "merged", teamName: source.name, mergedInto: { teamId: target.id, teamName: target.name } });
       this.db.prepare("DELETE FROM teams WHERE id = ?").run(id);
-    });
-    this.onChange("world");
+    }, { onCommit: () => this.onChange("world") });
     const where = moving.length ? ` ${moving.map((p) => basename(p)).join(" and ")} ${moving.length === 1 ? "is" : "are"} now ${target.name}'s, left on disk as ${moving.length === 1 ? "it was" : "they were"}.` : "";
     const who = members.length ? ` ${members.join(", ")} ${members.length === 1 ? "joins" : "join"} ${target.name} as ${members.length === 1 ? "a member" : "members"}.` : "";
     return { ok: true, note: `${source.name} is merged into ${target.name}.${where}${who}`, team: this.team(target.id) };
@@ -1604,8 +1592,7 @@ export class World {
 
   /** A line in the founder's messages saying what finishing closed and left, since the dialog that showed it is gone. */
   private tellFounder(team: Team, note: string): void {
-    this.tx(() => this.messages.founderNotices.record(`${team.name} is finished`, note, [], this.now().getTime()));
-    this.onChange("world");
+    atomic(this.db, () => this.messages.founderNotices.record(`${team.name} is finished`, note, [], this.now().getTime()), { onCommit: () => this.onChange("world") });
   }
 
   /**
@@ -1641,9 +1628,8 @@ export class World {
       this.db.prepare("UPDATE world_agents SET team_id = NULL, role = 'member' WHERE team_id = ?").run(team.id);
       this.db.prepare("DELETE FROM teams WHERE id = ?").run(team.id);
     };
-    // teams() can be read inside another transaction.
-    if (this.db.isTransaction) forget(); else this.tx(forget);
-    this.onChange("world");
+    // teams() can be read inside another transaction: then this is a savepoint in it, announced after its commit.
+    atomic(this.db, forget, { onCommit: () => this.onChange("world") });
   }
 
   /** Renames an agent, or seats it in a team. A team has at most one lead. */
@@ -1667,20 +1653,16 @@ export class World {
     const wasLead = row.role === "lead" && (row.team_id ? str(row.team_id) : null) === teamId;
     // Leaving a team drops the lead role with it.
     const role = !teamId ? "member" : patch.role ?? (patch.teamId !== undefined && patch.teamId !== row.team_id ? "member" : str(row.role));
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    atomic(this.db, () => {
       if (role === "lead") this.db.prepare("UPDATE world_agents SET role = 'member' WHERE team_id = ? AND id != ?").run(teamId, id);
       this.db
         .prepare("UPDATE world_agents SET name = coalesce(?, name), team_id = ?, role = ? WHERE id = ?")
         .run(patch.name?.trim() ?? null, teamId, role, id);
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
-    // Someone made lead is told what a lead is told, now, however the founder or the office made it so.
-    if (role === "lead" && !wasLead) this.announceLead(id);
-    this.onChange("world");
+    }, { onCommit: () => {
+      // Someone made lead is told what a lead is told, once it is so, however the founder or the office made it so.
+      if (role === "lead" && !wasLead) this.announceLead(id);
+      this.onChange("world");
+    } });
     return this.agent(id);
   }
 
@@ -1692,15 +1674,14 @@ export class World {
     const rows = this.db.prepare("SELECT * FROM world_agents").all() as Row[];
     const records = rows.map((r) => ({ id: str(r.id), name: str(r.name), teamId: r.team_id ? str(r.team_id) : null, removed: Boolean(r.removed), lastSeenAt: str(r.last_seen_at) }));
     const kept = new Set(records.map((r) => r.id));
-    this.tx(() => {
+    atomic(this.db, () => {
       for (const other of rows.filter((r) => str(r.id) !== id && str(r.name).toLowerCase() === name.toLowerCase())) {
         const fresh = allocateName(records, kept, parseInt(str(other.id).slice(0, 8), 16) % NAMES.length, this.now().getTime()).name;
         records.push({ id: str(other.id), name: fresh, teamId: null, removed: false, lastSeenAt: "" });
         this.db.prepare("UPDATE world_agents SET name = ? WHERE id = ?").run(fresh, str(other.id));
       }
       this.db.prepare("UPDATE world_agents SET name = ? WHERE id = ?").run(name, id);
-    });
-    this.onChange("world");
+    }, { onCommit: () => this.onChange("world") });
   }
 
   private takeOver(row: Row): WorldAgent {
@@ -1713,9 +1694,10 @@ export class World {
     if (!lead) throw new InboxError(409, `${me.name}'s project has no other lead whose name it could take`);
     if (lead.status !== "offline") throw new InboxError(409, `${lead.name} is running, so ${me.name} cannot take their place and name`);
     const fold = this.db.prepare("SELECT * FROM world_agents WHERE id = ?").get(lead.id) as Row;
-    this.tx(() => this.seat(row, teamId, fold));
-    this.announceLead(id);
-    this.onChange("world");
+    atomic(this.db, () => this.seat(row, teamId, fold), { onCommit: () => {
+      this.announceLead(id);
+      this.onChange("world");
+    } });
     return this.agent(id);
   }
 
@@ -1732,11 +1714,10 @@ export class World {
       throw new InboxError(409, `${agent.name} is running in herdr. Close it there first; only someone nothing runs behind can be removed.`);
     }
     this.messages.removing(id, this.state());
-    this.tx(() => {
+    atomic(this.db, () => {
       this.db.prepare("DELETE FROM message_deliveries WHERE agent_id = ? AND state != 'delivered'").run(id);
       this.db.prepare("UPDATE world_agents SET removed = 1, team_id = NULL, role = 'member' WHERE id = ?").run(id);
-    });
-    this.onChange("world");
+    }, { onCommit: () => this.onChange("world") });
   }
 
   /**

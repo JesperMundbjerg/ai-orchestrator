@@ -3,6 +3,8 @@
 // `onChange`; nothing here knows about HTTP.
 
 import type { DatabaseSync } from "node:sqlite";
+import { atomic } from "./store/atomic.ts";
+import { InboxError } from "./errors.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, copyFileSync, lstatSync, mkdirSync, openSync, readSync } from "node:fs";
 import { basename, extname, join } from "node:path";
@@ -26,15 +28,8 @@ export interface PresenceSource {
   resolvePane(paneId: string): { harness: Harness; sessionId: string; cwd: string | null } | null;
 }
 
-export class InboxError extends Error {
-  status: number;
-  code?: string;
-  constructor(status: number, message: string, code?: string) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
+// Re-exported for one release; import it from errors.ts.
+export { InboxError };
 
 /** A listener that polled within this window counts as live. */
 const LISTENER_FRESH_MS = 15_000;
@@ -92,7 +87,7 @@ export class Inbox {
     // outcome is unknown: expose failure and require explicit Retry rather than reroute it.
     const interrupted = this.db.prepare(`SELECT r.*, i.task_id FROM replies r JOIN items i ON i.id = r.item_id
       WHERE r.state = 'queued' AND r.claim_transport IN ('pane', 'legacy')`).all() as Row[];
-    if (interrupted.length) this.tx(() => {
+    if (interrupted.length) atomic(this.db, () => {
       const error = "The office restarted: pane delivery was not confirmed; it may have arrived. Retry may send it twice.";
       for (const row of interrupted) {
         this.db.prepare("UPDATE replies SET state = 'failed', error = ? WHERE id = ?").run(error, str(row.id));
@@ -104,18 +99,6 @@ export class Inbox {
 
   private iso(): string {
     return this.now().toISOString();
-  }
-
-  private tx<T>(fn: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const out = fn();
-      this.db.exec("COMMIT");
-      return out;
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
   }
 
   private log(actor: HistoryEvent["actor"], kind: string, ids: { taskId?: string | null; itemId?: string | null }, detail: Record<string, unknown> = {}): void {
@@ -260,7 +243,7 @@ export class Inbox {
       }
       return { itemId, taskId, revision, changed: true };
     };
-    const result = this.tx(() => {
+    const result = atomic(this.db, () => {
       const out = write();
       bind?.(out);
       return out;
@@ -406,7 +389,7 @@ export class Inbox {
   private settle(row: Row, error: string | undefined, actor: HistoryEvent["actor"], detail: Record<string, unknown> = {}): void {
     const deliveryId = str(row.id);
     const itemId = str(row.item_id);
-    this.tx(() => {
+    atomic(this.db, () => {
       if (error) {
         this.db.prepare("UPDATE replies SET state = 'failed', error = ?, claimed_at = NULL WHERE id = ?").run(error, deliveryId);
         this.db.prepare("UPDATE items SET state = 'needs_attention', updated_at = ? WHERE id = ?").run(this.iso(), itemId);
@@ -471,7 +454,7 @@ export class Inbox {
     if ((input.action === "discuss" || input.action === "request_changes") && !text && !images.length) throw new InboxError(400, "write what you want to say");
 
     const task = this.task(item.taskId);
-    this.tx(() => {
+    atomic(this.db, () => {
       const now = this.iso();
       this.db
         .prepare("INSERT INTO replies (id, item_id, revision, action, choice, text, images, state, created_at, replay_fingerprint, automatic) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)")
@@ -491,7 +474,7 @@ export class Inbox {
     if (reply.state !== "failed") throw new InboxError(409, `only a failed reply can be retried; this one is ${reply.state}`);
     const item = this.item(reply.itemId);
     if (reply.revision !== item.revision) throw new InboxError(409, "stale: the item changed since this answer");
-    this.tx(() => {
+    atomic(this.db, () => {
       this.db.prepare("UPDATE replies SET state = 'queued', error = NULL, claimed_at = NULL, claim_transport = NULL, claim_owner = NULL WHERE id = ?").run(deliveryId);
       this.db.prepare("UPDATE items SET state = 'answer_queued', updated_at = ? WHERE id = ?").run(this.iso(), item.id);
       this.log("user", "reply.retried", { taskId: item.taskId, itemId: item.id }, { deliveryId });
@@ -519,7 +502,7 @@ export class Inbox {
   backOfQueue(itemId: string): Item {
     const item = this.item(itemId);
     if (item.state !== "needs_attention") throw new InboxError(409, `only an item that needs you can go to the back of the queue; this one is ${item.state}`);
-    this.tx(() => {
+    atomic(this.db, () => {
       // Strictly after every earlier backing, so two quick clicks cannot tie.
       const last = this.db.prepare("SELECT max(backed_at) AS at FROM items WHERE backed_at IS NOT NULL").get() as Row;
       const now = this.now().getTime();
@@ -538,7 +521,7 @@ export class Inbox {
 
   private setItemState(itemId: string, state: "resolved" | "withdrawn" | "needs_attention", actor: HistoryEvent["actor"], detail: Record<string, unknown> = {}): Item {
     const item = this.item(itemId);
-    this.tx(() => {
+    atomic(this.db, () => {
       this.db.prepare("UPDATE items SET state = ?, snoozed_until = NULL, backed_at = NULL, updated_at = ? WHERE id = ?").run(state, this.iso(), itemId);
       if (state !== "needs_attention") {
         this.db.prepare("UPDATE replies SET state = 'stale' WHERE item_id = ? AND state IN ('queued', 'failed')").run(itemId);

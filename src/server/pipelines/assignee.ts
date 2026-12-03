@@ -1,7 +1,7 @@
 import type { PipelineNode } from "../../shared/pipeline.ts";
 import { inboxCommand } from "../../shared/pipeline-cli.ts";
 import type { WorldAgent } from "../../shared/types.ts";
-import { InboxError } from "../inbox.ts";
+import { InboxError } from "../errors.ts";
 
 /** An agent as a refusal names it; `known` is false for an id the office has no record of. */
 export type Named = { id: string; name: string; offline: boolean; known: boolean };

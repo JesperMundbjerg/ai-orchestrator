@@ -1,7 +1,7 @@
 // Pure pipeline validation and activation. Nothing here executes repository instructions.
 import type { PipelineGraph, PipelineLayout, PipelineMatch, PipelineValue } from "../../shared/pipeline.ts";
 import { orphanFieldProblems } from "../../shared/pipeline.ts";
-import { InboxError } from "../inbox.ts";
+import { InboxError } from "../errors.ts";
 import { requestFingerprint } from "../db.ts";
 
 const bad = (message: string): never => { throw new InboxError(422, `pipeline: ${message}`, "pipeline_invalid"); };

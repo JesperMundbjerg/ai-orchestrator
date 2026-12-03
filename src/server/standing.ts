@@ -11,7 +11,7 @@
 import { execFile } from "node:child_process";
 import { basename, resolve } from "node:path";
 import type { AdapterLane, AttachReport, LaneRecovery, Repository, StandingLane, WorldAgent, WorldState } from "../shared/types.ts";
-import { InboxError } from "./inbox.ts";
+import { InboxError } from "./errors.ts";
 import { repositoryFor } from "./queue.ts";
 import type { AgentSource, LiveAgent } from "./world.ts";
 

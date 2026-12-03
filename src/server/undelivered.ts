@@ -1,6 +1,7 @@
 // Observation only: never claim, change or retry a delivery. Queue age is its updated_at,
 // so an explicit Retry starts a new wait. The latch and founder line commit together.
 import type { DatabaseSync } from "node:sqlite";
+import { atomic } from "./store/atomic.ts";
 import type { WorldAgent, WorldState } from "../shared/types.ts";
 import type { OfficeNotices } from "./notices.ts";
 
@@ -63,9 +64,8 @@ export class Undelivered {
   }
 
   tick(state: WorldState, at: number, notices: OfficeNotices): boolean {
-    this.db.exec("BEGIN IMMEDIATE");
     let changed = false;
-    try {
+    atomic(this.db, () => {
       this.drained();
       const queues = this.db.prepare(`SELECT agent_id, COUNT(*) AS n, MIN(updated_at) AS oldest
         FROM message_deliveries WHERE state = 'queued' GROUP BY agent_id`).all() as Array<{ agent_id: string; n: number; oldest: string }>;
@@ -79,11 +79,7 @@ export class Undelivered {
           `${agent.name} (${project}) is free but ${q.n} messages have waited ${Math.floor(age / 60_000)} minutes undelivered.`, [agent.id], at);
         changed = true;
       }
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
+    });
     return changed;
   }
 }

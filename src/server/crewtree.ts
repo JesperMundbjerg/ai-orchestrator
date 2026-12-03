@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { modelLabel } from "../shared/models.ts";
 import { BUILTIN_PRESETS, MIXED, effectiveChoice, effectiveLead, upgradeCrewGuide, validateCrewGuide, validateCrewTree, type CrewGuideDocument, type CrewCatalog, type CrewChoice, type CrewRule, type CrewTree, type CrewTreeState, type CrewTreeUpdate } from "../shared/crewtree.ts";
-import { InboxError } from "./inbox.ts";
+import { InboxError } from "./errors.ts";
 
 const DEFAULT_FILE = fileURLToPath(new URL("./crewtree.default.json", import.meta.url));
 export const PI_MODELS_STORE = join(homedir(), ".pi/agent/models-store.json");

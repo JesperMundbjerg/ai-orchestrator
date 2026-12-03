@@ -1,7 +1,7 @@
 // Session-only control. No terminal commands: a live integration advertises and applies it.
 import { randomUUID } from "node:crypto";
 import type { AgentEffort, Capabilities, EffortReport, Harness } from "../shared/types.ts";
-import { InboxError } from "./inbox.ts";
+import { InboxError } from "./errors.ts";
 
 interface SessionEffort { value: AgentEffort; levels: string[]; seen: number; requested: number }
 const FRESH = 15_000;

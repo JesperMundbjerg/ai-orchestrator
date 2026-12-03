@@ -12,6 +12,7 @@
 // governs postMessage and framing only, never the service's Origin guard.
 
 import type { DatabaseSync } from "node:sqlite";
+import { atomic } from "./store/atomic.ts";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
@@ -25,7 +26,7 @@ import { awaitingEntry, awaitingFounder, type AwaitingEntry } from "../shared/aw
 import { leftBeforeArrival } from "../shared/delivery.ts";
 import type { Message, SessionInput, WorldAgent, WorldState } from "../shared/types.ts";
 import { requestFingerprint } from "./db.ts";
-import { InboxError } from "./inbox.ts";
+import { InboxError } from "./errors.ts";
 import { ensurePageCommentColumns } from "./pagecomments-schema.ts";
 import { Adapters } from "./adapter.ts";
 import { gitNonblocking, rethrowPending, runPass, settle } from "./gitcache.ts";
@@ -156,15 +157,9 @@ export class PageComments {
     const replay = input.clientId ? this.db.prepare("SELECT group_id FROM page_comments WHERE client_id = ?").get(`${input.clientId}:0`) as Row | undefined : undefined;
     const groupId = opt(replay?.group_id) ?? newGroupId();
     const ids: string[] = [];
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    atomic(this.db, () => {
       input.comments.forEach((c, i) => ids.push(this.insert(teamId, { ...c, ...(input.clientId ? { clientId: `${input.clientId}:${i}` } : {}) }, groupId, "held", false)));
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
-    for (const id of ids) this.emit(id);
+    }, { onCommit: () => { for (const id of ids) this.emit(id); } });
     this.sendGroup(groupId);
     return { groupId, comments: ids.map((id) => this.get(id)) };
   }
@@ -337,19 +332,13 @@ export class PageComments {
     const fix = [current.commit ? `commit ${current.commit.slice(0, 12)}` : null, current.note ? `“${current.note}”` : null].filter(Boolean).join(", ");
     // Told first, like an answer: when nobody can be told, nothing changes and the founder hears why.
     this.followUp(current, `[Page comment ${id} still wrong]\nThe founder checked the fix${fix ? ` (${fix})` : ""} and it is still wrong:\n\n${said}\n\nThat is the new instruction on the same comment, which is back to working. The comment was:\n\n${pageCommentText(current.text, current.page, current.kind)}${opt(row.open_url) ? `\n\nOpen to check: ${opt(row.open_url)}` : ""}\n\nClose it as before: push the fix to the team's integration branch, then \`inbox comment fixed ${id} --commit SHA --note "how it was fixed, in a few words"\`, or \`inbox comment declined ${id} --note "why"\`; to ask the page, \`inbox comment ask ${id} "question"\`.`, `still-wrong:${n}`);
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    atomic(this.db, () => {
       this.db.prepare(`INSERT INTO page_comment_attempts (comment_id, n, commit_sha, note, url, fixed_at, by_name, verdict, verdict_note, judged_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, 'still-wrong', ?, ?)`).run(id, n, current.commit, current.note, opt(row.fixed_url), current.fixedAt, current.by, note, at);
       this.db.prepare(`UPDATE page_comments SET status = 'working', verification = NULL, verified_at = NULL, note = NULL, commit_sha = NULL, fixed_url = NULL,
         fixed_at = NULL, by_name = NULL, question = NULL, answer = NULL, landing_commit = NULL, landing_branch = NULL, landing_repo = NULL,
         released_at = NULL, release_note = NULL, updated_at = ? WHERE id = ?`).run(at, id);
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
-    this.emit(id);
+    }, { onCommit: () => this.emit(id) });
     return { comment: this.get(id), followUp: null };
   }
 

@@ -4,7 +4,8 @@ import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { PipelineCandidate } from "../../shared/pipeline.ts";
 import type { DatabaseSync } from "node:sqlite";
-import { InboxError } from "../inbox.ts";
+import { speculate } from "../store/atomic.ts";
+import { InboxError } from "../errors.ts";
 import { gitPending, isGitPending, gitNonblocking, gitOutput, inPass, outsidePass, punch, refused, rethrowPending, runPass, settle, stalled, ticket } from "../gitcache.ts";
 import { within } from "./discovery.ts";
 
@@ -69,8 +70,7 @@ export function inRequest<T>(read: () => T, git: RequestGit<T> = {}): T {
 /** Runs a background rerun so that nothing it writes is kept. */
 function speculatively<T>(db: DatabaseSync | undefined, fn: () => T): T {
   if (!db) return fn();
-  db.exec("SAVEPOINT git_speculation");
-  try { return fn(); } finally { db.exec("ROLLBACK TO git_speculation"); db.exec("RELEASE git_speculation"); }
+  return speculate(db, fn);
 }
 function remembered<T>(memo: Map<string, Memo<T>> | undefined, key: string, read: () => T): T {
   const seen = memo?.get(key);

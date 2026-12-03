@@ -20,7 +20,7 @@ import { nextSplit, type PaneRect } from "../shared/panes.ts";
 import { paneEnvArgs } from "../shared/shellpath.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
 import { herdrError } from "../shared/herdr-error.ts";
-import { AGENT_NOT_READY, classifyHerdrRefusal, herdrErrorCode } from "./upstream/herdr-refusal.ts";
+import { AGENT_NOT_READY, classifyHerdrRefusal, codeOf, herdrErrorCode, HerdrCallError } from "./upstream/herdr-refusal.ts";
 import { HerdrEventFrames, readHerdrEvent } from "./upstream/herdr-events.ts";
 import { claudeOfficeInput } from "./upstream/claude-paste.ts";
 import { reportUnknownShape } from "./upstream/unknown.ts";
@@ -268,9 +268,10 @@ export class Herdr implements PresenceSource, AgentSource {
       }
     } catch (err) {
       const message = herdrError(err, "agent prompt", this.promptKillMs);
-      const refusal = classifyHerdrRefusal(message);
-      if (refusal.kind === "unknown" && herdrErrorCode(err) === AGENT_NOT_READY) reportUnknownShape("herdr agent prompt refusal", message);
-      throw refusal.kind === "agent-starting" ? new AgentStartingError(message) : new Error(message);
+      const code = herdrErrorCode(err);
+      const refusal = classifyHerdrRefusal(message, code);
+      if (refusal.kind === "unknown" && code === AGENT_NOT_READY) reportUnknownShape("herdr agent prompt refusal", message);
+      throw refusal.kind === "agent-starting" ? new AgentStartingError(message) : new HerdrCallError(message, code);
     }
   }
 
@@ -293,7 +294,7 @@ export class Herdr implements PresenceSource, AgentSource {
       await this.call(["agent", "start", name, "--kind", harness, "--pane", paneId, "--timeout", "30000", "--", ...args], 40_000);
     } catch (err) {
       // Stopped at a question while starting, such as whether to trust the folder: it is running, waiting on you.
-      if (!(err instanceof Error && classifyHerdrRefusal(err.message).kind === "blocked-during-startup")) throw err;
+      if (!(err instanceof Error && classifyHerdrRefusal(err.message, codeOf(err)).kind === "blocked-during-startup")) throw err;
     }
   }
 
@@ -362,7 +363,7 @@ export class Herdr implements PresenceSource, AgentSource {
       const { stdout } = await run(this.bin, args, { timeout, maxBuffer: 2_000_000 });
       return (JSON.parse(stdout) as { result: T }).result;
     } catch (err) {
-      throw new Error(herdrError(err, args.slice(0, 2).join(" "), timeout));
+      throw new HerdrCallError(herdrError(err, args.slice(0, 2).join(" "), timeout), herdrErrorCode(err));
     }
   }
 

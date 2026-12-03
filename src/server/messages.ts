@@ -8,11 +8,13 @@
 // session) has no pane to type into: it collects its deliveries over HTTP and acknowledges each (`pending`, `acknowledge`).
 
 import type { DatabaseSync } from "node:sqlite";
+import { afterCommit, atomic } from "./store/atomic.ts";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { AllLeadsResult, Delivery, DeliveryState, Message, MessageAck, MessageKind, PendingMessage, PendingReply, Team, Work, WorkState, WorldAgent, WorldState } from "../shared/types.ts";
 import { formatReply, imageLines } from "../shared/agent-client.ts";
-import { ACK_GRACE_MS, imageIds, InboxError, type Inbox } from "./inbox.ts";
+import { ACK_GRACE_MS, imageIds, type Inbox } from "./inbox.ts";
+import { InboxError } from "./errors.ts";
 import type { Uploads } from "./uploads.ts";
 import { laneRecipient, type LaneRegistration } from "./queue.ts";
 import { WaitingMessages } from "./waiting.ts";
@@ -80,7 +82,8 @@ export class Messages {
   private loops: MessageLoops;
   readonly founderNotices: OfficeNotices;
   private undelivered: Undelivered;
-  private inTransaction = false;
+  /** One announcement per transaction, however many of this module's calls nest in it. */
+  private readonly announce = () => this.changed();
 
   /** The regular reaction observes waits and publishes committed office-to-founder notices. */
   watch(state: WorldState): boolean {
@@ -159,7 +162,8 @@ export class Messages {
     this.source = source;
     this.world = world;
     this.now = now;
-    this.changed = changed;
+    // Announced only once what changed is committed: inside a transaction, after its outermost commit; never after a rollback.
+    this.changed = (redrawOnly) => afterCommit(db, () => changed(redrawOnly));
     this.loops = new MessageLoops(db);
     this.founderNotices = new OfficeNotices(db);
     this.undelivered = new Undelivered(db, FREE);
@@ -569,7 +573,9 @@ export class Messages {
     const messages = claimed.map(toSaid);
     if (!messages.length) return;
     this.undelivered.drained();
-    this.changed();
+    // Redraw only: a claim can never free another delivery (it only makes this agent busy), so a reaction here
+    // would find nothing to do. The outcome below is what reacts.
+    this.changed(true);
     let error: string | null = null;
     let starting = false;
     try {
@@ -637,24 +643,23 @@ export class Messages {
     const message: Message = { id: randomUUID(), kind, fromAgentId, teamId, text: body, images, workId, createdAt: at, deliveries: deliveries(to), toFounder, fromOffice, allLeads };
     return this.atomic(() => {
       this.insert(message, replay);
-      this.db.exec("SAVEPOINT loop_notice");
       try {
-        const loop = this.loops.observe(message);
-        if (loop) {
-          // Advisory only, through ordinary guarded deliveries. The notice and episode
-          // latch commit together; never suppress or change the triggering message.
-          this.insert({ ...message, id: randomUUID(), kind: "message", fromAgentId: null, teamId: null, text: loop.text, images: [], workId: null,
-            deliveries: deliveries(loop.agentIds), toFounder: false, fromOffice: true, allLeads: false });
-          if (loop.escalate) {
-            const state = this.world();
-            const names = loop.agentIds.map((id) => state.agents.find((a) => a.id === id)?.name ?? id).join(" and ");
-            this.founderNotices.record("Repeated acknowledgment loop", `${names} have tripped the acknowledgment loop guard again within 30 minutes.`, loop.agentIds, Date.parse(at));
+        atomic(this.db, () => {
+          const loop = this.loops.observe(message);
+          if (loop) {
+            // Advisory only, through ordinary guarded deliveries. The notice and episode
+            // latch commit together; never suppress or change the triggering message.
+            this.insert({ ...message, id: randomUUID(), kind: "message", fromAgentId: null, teamId: null, text: loop.text, images: [], workId: null,
+              deliveries: deliveries(loop.agentIds), toFounder: false, fromOffice: true, allLeads: false });
+            if (loop.escalate) {
+              const state = this.world();
+              const names = loop.agentIds.map((id) => state.agents.find((a) => a.id === id)?.name ?? id).join(" and ");
+              this.founderNotices.record("Repeated acknowledgment loop", `${names} have tripped the acknowledgment loop guard again within 30 minutes.`, loop.agentIds, Date.parse(at));
+            }
           }
-        }
-        this.db.exec("RELEASE loop_notice");
+        });
       } catch (err) {
-        // Even a broken detector/notice must not become a sending limit.
-        this.db.exec("ROLLBACK TO loop_notice; RELEASE loop_notice;");
+        // Even a broken detector/notice must not become a sending limit: its savepoint is rolled back, the message stays.
         console.error(`office loop notice: ${err instanceof Error ? err.message : String(err)}`);
       }
       return this.message(message.id);
@@ -663,22 +668,8 @@ export class Messages {
 
   /** One transaction per use case, with observers notified only after the outer commit. */
   private atomic<T>(fn: () => T): T {
-    // Also inside a transaction another module opened (the pipeline store closing a landed run): its commit is ours.
-    if (this.inTransaction || this.db.isTransaction) return fn();
-    this.db.exec("BEGIN IMMEDIATE");
-    this.inTransaction = true;
-    let out: T;
-    try {
-      out = fn();
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    } finally {
-      this.inTransaction = false;
-    }
-    this.changed();
-    return out;
+    // Also inside a transaction another module opened (the pipeline store closing a landed run): announced after its commit.
+    return atomic(this.db, fn, { onCommit: this.announce });
   }
 
   /** Inserts inside the use-case transaction, including replay identity and the work-round result. */

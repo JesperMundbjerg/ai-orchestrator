@@ -12,12 +12,13 @@
 // delay or abort a lease operation.
 
 import type { DatabaseSync } from "node:sqlite";
+import { atomic } from "./store/atomic.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import { DEFAULT_HOLD_MINUTES, MAX_CAPACITY, MAX_HOLD_MINUTES, type LeaseResource, type LeaseResult, type LeaseView } from "../shared/leases.ts";
 import type { Team, WorldAgent } from "../shared/types.ts";
-import { InboxError } from "./inbox.ts";
+import { InboxError } from "./errors.ts";
 import { repository } from "./pipelines/candidate.ts";
 
 /** A holder or waiter the office sees without a pane this long (while herdr answers) is gone for good. */
@@ -210,8 +211,7 @@ export class Leases {
     if (!places.length) return;
     const state = this.office.state();
     const fx: Effects = { notices: [], notes: [], changed: false };
-    this.tx(() => { for (const p of places) this.sweepOne(fx, p, state); });
-    this.apply(fx);
+    atomic(this.db, () => { for (const p of places) this.sweepOne(fx, p, state); }, { onCommit: () => this.apply(fx) });
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -219,25 +219,11 @@ export class Leases {
   /** One transaction: this lease's sweep, the change, and the answer; effects only after the commit. */
   private op(state: Office, place: Place, change: (fx: Effects) => void, actor: WorldAgent): LeaseResult {
     const fx: Effects = { notices: [], notes: [], changed: false };
-    const out = this.tx(() => {
+    const out = atomic(this.db, () => {
       this.sweepOne(fx, place, state);
       change(fx);
       return this.result(place, state, actor);
-    });
-    this.apply(fx);
-    return out;
-  }
-
-  private tx<T>(fn: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE");
-    let out: T;
-    try {
-      out = fn();
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
+    }, { onCommit: () => this.apply(fx) });
     return out;
   }
 
