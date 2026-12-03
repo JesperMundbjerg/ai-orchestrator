@@ -8,11 +8,11 @@ import { openDatabase } from "../src/server/db.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 import type { PaneInfo, WorkspaceInfo } from "../src/server/finish-cleanup.ts";
+import { git } from "./helpers.ts";
 
 // What finishing a project closes in herdr: the team's own panes and workspaces, never anyone else's.
 // herdr is a fake that models panes and workspaces; nothing here talks to a real herdr.
 
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
 /** A repository `repo` (main checkout) with project worktrees `repo-atoms` and `repo-beta`. */
 function repository() {

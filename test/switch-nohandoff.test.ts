@@ -1,8 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
@@ -12,6 +11,7 @@ import { Switches, type SwitchSource } from "../src/server/switch.ts";
 import { FACTUAL_NOTICE } from "../src/server/switch-handoff.ts";
 import { switchSchema, switchAllSchema } from "../src/shared/agent-protocol.ts";
 import type { DatabaseSync } from "node:sqlite";
+import { git, tempDir } from "./helpers.ts";
 
 const TIMING = { pollMs: 5, freeMs: 2000, handoffMs: 2000, quietMs: 60_000 };
 
@@ -59,17 +59,15 @@ function fakeHerdr() {
 
 /** A Pi agent whose model is unpaid, in a real checkout with an uncommitted change, an open inbox item and a queued message. */
 function office(t: TestContext, db: DatabaseSync = openDatabase(":memory:"), h = fakeHerdr(), names = ["einstein"]) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "switch-nohandoff-")));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, "switch-nohandoff");
   const repo = join(dir, "repo");
-  const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: repo, stdio: "ignore" });
-  execFileSync("git", ["init", "-q", "-b", "lane-einstein", repo]);
+  git(dir, "init", "-q", "-b", "lane-einstein", repo);
   writeFileSync(join(repo, "a.txt"), "a\n");
-  git("add", ".");
-  git("commit", "-qm", "init");
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "init");
   writeFileSync(join(repo, "a.txt"), "changed\n");
   writeFileSync(join(repo, "new.txt"), "new\n");
-  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+  const head = git(repo, "rev-parse", "HEAD");
   const transcripts = names.map((n) => {
     const file = join(dir, "pi-sessions", `${n}.jsonl`);
     execFileSync("mkdir", ["-p", join(dir, "pi-sessions")]);

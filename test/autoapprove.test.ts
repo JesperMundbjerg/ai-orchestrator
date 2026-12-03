@@ -3,20 +3,19 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createServer } from "node:net";
 import { openDatabase } from "../src/server/db.ts";
-import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
+import { Inbox } from "../src/server/inbox.ts";
 import { AutoApprove } from "../src/server/autoapprove.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { formatReply } from "../src/shared/agent-client.ts";
 import type { SubmitInput } from "../src/shared/types.ts";
+import { listenMade, noPresence } from "./helpers.ts";
 
-const presence: PresenceSource = { available: () => false, forSession: () => null, resolvePane: () => null };
 const session = { harness: "manual" as const, sessionId: "approve-all-owner" };
 function setup(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "approve-all-"));
   const db = openDatabase(join(dir, "inbox.sqlite"));
-  const inbox = new Inbox(db, join(dir, "files"), presence);
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
   const auto = new AutoApprove(db, inbox);
   t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
   const submit = (item: SubmitInput["item"]) => inbox.submit({ session, item });
@@ -233,7 +232,7 @@ test("persisted mode/count survive reopening the database; startup sweep repairs
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "inbox.sqlite");
   let db = openDatabase(path);
-  let inbox = new Inbox(db, join(dir, "files"), presence);
+  let inbox = new Inbox(db, join(dir, "files"), noPresence);
   let auto = new AutoApprove(db, inbox);
   auto.setEnabled(true);
   const first = inbox.submit({ session, item: { type: "milestone", fixed: "Fixed.", title: "Before restart" } });
@@ -241,7 +240,7 @@ test("persisted mode/count survive reopening the database; startup sweep repairs
   const waiting = inbox.submit({ session, item: { type: "milestone", fixed: "Fixed.", title: "Interrupted" } });
   db.close();
   db = openDatabase(path);
-  inbox = new Inbox(db, join(dir, "files"), presence);
+  inbox = new Inbox(db, join(dir, "files"), noPresence);
   auto = new AutoApprove(db, inbox);
   assert.deepEqual(auto.state(), { enabled: true, count: 1 });
   auto.sweep();
@@ -253,19 +252,14 @@ test("persisted mode/count survive reopening the database; startup sweep repairs
   auto.setEnabled(false);
   db.close();
   db = openDatabase(path);
-  auto = new AutoApprove(db, new Inbox(db, join(dir, "files"), presence));
+  auto = new AutoApprove(db, new Inbox(db, join(dir, "files"), noPresence));
   assert.deepEqual(auto.state(), { enabled: false, count: 3 });
   db.close();
 });
 
 test("setting HTTP writes use normal JSON/origin guards and reject invalid enabled values", async (t) => {
   const { inbox, auto } = setup(t);
-  const reservation = createServer();
-  await new Promise<void>((resolve) => reservation.listen(0, "127.0.0.1", resolve));
-  const port = (reservation.address() as { port: number }).port;
-  await new Promise<void>((resolve) => reservation.close(() => resolve()));
-  const server = createInboxServer(inbox, null, { port, staticDir: null, autoApprove: auto });
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, autoApprove: auto }));
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
   const url = `http://localhost:${port}/api/auto-approve`;
   assert.deepEqual(await (await fetch(url)).json(), { enabled: false, count: 0 });

@@ -1,10 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createServer as reservePort } from "node:net";
 import { once } from "node:events";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
@@ -15,6 +12,7 @@ import { Pipelines } from "../src/server/pipelines/store.ts";
 import type { World } from "../src/server/world.ts";
 import type { PipelineGraph, PipelineRun } from "../src/shared/pipeline.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
+import { git, listenMade, noPresence, tempDir } from "./helpers.ts";
 
 // Founder approval and review receipts authorize only the run, round, scope and bytes they were given for.
 const approvalGraph: PipelineGraph = { version: 1, id: "wave", label: "Approved delivery", entry: "approve", fields: [],
@@ -23,11 +21,9 @@ const approvalGraph: PipelineGraph = { version: 1, id: "wave", label: "Approved 
 const reviewGraph: PipelineGraph = { version: 1, id: "wave", label: "Reviewed delivery", entry: "review", fields: [],
   nodes: [{ id: "review", label: "Other team reviews", kind: "step", source: "builtin:work", evidence: ["review"] }, { id: "deliver", label: "Deliver", kind: "delivery", delivery: "dev" }],
   edges: [{ id: "finish", from: "review", to: "deliver" }] };
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
 async function office(t: TestContext, graph = approvalGraph) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "office-approval-")));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, "office-approval");
   // Two teams in two repositories whose waves change src.ts from different baselines to the same final bytes.
   const repo = (name: string, start: string) => {
     const root = join(dir, name); mkdirSync(root); git(root, "init", "-q", "-b", "dev");
@@ -46,13 +42,10 @@ async function office(t: TestContext, graph = approvalGraph) {
   for (const a of state.agents) db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES (?, ?, ?, ?, ?, 'now')").run(a.id, a.identity, a.name, a.teamId, a.role);
   const p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") });
   const m = new Messages(db, null, () => state, () => new Date(), () => {}); m.pipelines = p;
-  const inbox = new Inbox(db, join(dir, "inbox-files"), { available: () => false, forSession: () => null, resolvePane: () => null });
+  const inbox = new Inbox(db, join(dir, "inbox-files"), noPresence);
   const auto = new AutoApprove(db, inbox);
   const world = { pipelines: p, messages: m, state: () => state, onChange: () => {}, react: async () => {}, resolve: (s: { sessionId?: string }) => state.agents.find(a => a.id === s.sessionId)! } as unknown as World;
-  const probe = reservePort(); probe.listen(0, "127.0.0.1"); await once(probe, "listening");
-  const port = (probe.address() as { port: number }).port; await new Promise<void>(resolve => probe.close(() => resolve()));
-  assert.notEqual(port, 4870);
-  const server = createInboxServer(inbox, null, { port, staticDir: null, world }); server.listen(port, "127.0.0.1"); await once(server, "listening");
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); db.close(); });
   const request = async (method: string, path: string, body?: unknown) => {
     const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { "content-type": "application/json" }, ...(method !== "GET" ? { body: JSON.stringify(body ?? {}) } : {}) });

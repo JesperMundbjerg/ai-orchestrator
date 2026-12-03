@@ -9,6 +9,7 @@ import { Inbox } from "../src/server/inbox.ts";
 import { World, type LiveAgent } from "../src/server/world.ts";
 import { Switches, type SwitchSource } from "../src/server/switch.ts";
 import { AgentStartingError } from "../src/server/agent-starting.ts";
+import { noPresence } from "./helpers.ts";
 
 function provider() {
   let live: LiveAgent[] = [{ paneId: "old", harness: "claude", sessionId: "old-session", cwd: "/scratch/switch-checkout", status: "idle", title: null, name: "wren" }];
@@ -39,7 +40,7 @@ function provider() {
 
 function office(db: DatabaseSync, source: SwitchSource, dir: string, clock: { t: number }, sleep: (ms: number) => Promise<void>) {
   const now = () => new Date(clock.t);
-  const inbox = new Inbox(db, join(dir, "files"), { available: () => false, forSession: () => null, resolvePane: () => null }, now);
+  const inbox = new Inbox(db, join(dir, "files"), noPresence, now);
   const world = new World(db, source, () => inbox.state(), now);
   const switches = new Switches(db, world, source, dir, { now, sleep, timing: { pollMs: 5, handoffMs: 20, freeMs: 50, quietMs: 30_000 } });
   return { world, switches };

@@ -12,6 +12,7 @@ import { createInboxServer } from "../src/server/http.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { OfficeNotices } from "../src/server/notices.ts";
 import { Usage, type UsageRoots } from "../src/server/usage.ts";
+import { listenMade, noPresence } from "./helpers.ts";
 
 const NOW = new Date("2026-10-02T15:00:00Z");
 const ago = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000);
@@ -245,9 +246,7 @@ test("a harness posts its limits to the service, which says a change and refuses
   const db = openDatabase(":memory:");
   const dir = mkdtempSync(join(tmpdir(), "usage-http-"));
   const u = new Usage(db, () => NOW, roots());
-  const port = 49_000 + Math.floor(Math.random() * 900);
-  const server = createInboxServer(new Inbox(db, join(dir, "files"), { available: () => false, forSession: () => null, resolvePane: () => null }), null, { port, staticDir: null, usage: u });
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const { server, port } = await listenMade((port) => createInboxServer(new Inbox(db, join(dir, "files"), noPresence), null, { port, staticDir: null, usage: u }));
   let said = 0;
   const told = u.onChange;
   u.onChange = () => (said++, told());

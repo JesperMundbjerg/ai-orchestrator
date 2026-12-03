@@ -2,7 +2,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { createServer } from "node:net";
 import { join } from "node:path";
 import type { CrewTree } from "../src/shared/crewtree.ts";
 import { codexHeaderReadings, creditsLeft } from "../src/shared/usage.ts";
@@ -12,17 +11,10 @@ import { createInboxServer } from "../src/server/http.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { OfficeNotices } from "../src/server/notices.ts";
 import { Usage, type UsageRoots } from "../src/server/usage.ts";
+import { listenMade, noPresence } from "./helpers.ts";
 
 const NOW = new Date("2026-10-02T15:00:00Z");
 const WEEK_RESET = Math.floor(NOW.getTime() / 1000) + 2 * 86400;
-
-/** A port nothing listens on now (the service checks requests against its own port). */
-const freePort = () => new Promise<number>((done) => {
-  const probe = createServer().listen(0, "127.0.0.1", () => {
-    const { port } = probe.address() as { port: number };
-    probe.close(() => done(port));
-  });
-});
 
 function roots(): UsageRoots {
   const dir = mkdtempSync(join(tmpdir(), "usage-credits-"));
@@ -138,9 +130,7 @@ test("an older credit reading never replaces a newer one, and a harness posts cr
   const db = openDatabase(":memory:");
   const posted = new Usage(db, () => NOW, roots());
   const files = join(mkdtempSync(join(tmpdir(), "usage-credits-http-")), "files");
-  const port = await freePort();
-  const server = createInboxServer(new Inbox(db, files, { available: () => false, forSession: () => null, resolvePane: () => null }), null, { port, staticDir: null, usage: posted });
-  await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
+  const { server, port } = await listenMade((port) => createInboxServer(new Inbox(db, files, noPresence), null, { port, staticDir: null, usage: posted }));
   try {
     const post = (body: unknown) => fetch(`http://127.0.0.1:${port}/api/agent/usage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const ok = await post({ provider: "codex", limits: codexHeaderReadings({ "x-codex-primary-used-percent": "100", "x-codex-primary-window-minutes": "10080", "x-codex-credits-has-credits": "true", "x-codex-credits-balance": "75" }) });

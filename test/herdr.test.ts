@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Herdr } from "../src/server/herdr.ts";
 import { AgentStartingError } from "../src/server/agent-starting.ts";
+import { waitFor } from "./helpers.ts";
 
 test("a status event from herdr's socket updates presence well before the next poll", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "herdr-test-"));
@@ -93,7 +94,4 @@ test("a failed prompt says how herdr ended and never echoes the command line or 
   }
 });
 
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 100 && !check(); i++) await new Promise((r) => setTimeout(r, 20));
-  assert.ok(check(), "timed out");
-}
+const until = (check: () => boolean) => waitFor(check, { ms: 2_000, every: 20 });

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
@@ -11,6 +11,7 @@ import { CrewTreeStore } from "../src/server/crewtree.ts";
 import { Switches, switchChoice, type SwitchSource } from "../src/server/switch.ts";
 import type { CrewTree } from "../src/shared/crewtree.ts";
 import type { DatabaseSync } from "node:sqlite";
+import { git, tempDir } from "./helpers.ts";
 
 const TIMING = { pollMs: 5, freeMs: 2000, handoffMs: 2000, quietMs: 60_000 };
 
@@ -267,12 +268,11 @@ test("a restart mid-switch picks it up where it was, and the new session never s
   assert.equal(second.world.state().agents.length, 1);
 });
 
-test("a project's lead switched: still its lead, and no new project is made for the new session", async () => {
+test("a project's lead switched: still its lead, and no new project is made for the new session", async (t) => {
   const h = fakeHerdr();
   const { db, world, switches } = office(undefined, h);
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "switch-repo-")));
+  const dir = tempDir(t, "switch-repo");
   const root = join(dir, "repo");
-  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, stdio: "ignore" });
   execFileSync("git", ["init", "-q", "-b", "dev", root]);
   writeFileSync(join(root, "a.txt"), "a\n");
   git(root, "add", ".");

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
@@ -10,10 +10,11 @@ import { World, type LiveAgent } from "../src/server/world.ts";
 import { CrewTreeStore } from "../src/server/crewtree.ts";
 import { Switches, type SwitchSource } from "../src/server/switch.ts";
 import { LaneRouting } from "../src/server/lanerouting.ts";
+import { git, tempDir } from "./helpers.ts";
 
-test("the founder switching a standing lane's agent routes the lane to the new harness for its next start, and says so", async () => {
+test("the founder switching a standing lane's agent routes the lane to the new harness for its next start, and says so", async (t) => {
   // In a folder of its own: the office looks at the folders beside a repository.
-  const parent = realpathSync(mkdtempSync(join(tmpdir(), "switch-lanerouting-")));
+  const parent = tempDir(t, "switch-lanerouting");
   const root = join(parent, "space-shuttle");
   const lane = join(parent, "space-shuttle-einstein");
   execFileSync("git", ["init", "-q", root]);
