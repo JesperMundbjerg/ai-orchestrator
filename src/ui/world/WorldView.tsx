@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Canvas } from "@react-three/fiber";
 import { Color } from "three";
 import type { InboxState, ItemType, UsageMeter, WorldAgent, WorldState, WorldTeam } from "../../shared/types.ts";
+import type { Ticks } from "../changes.ts";
 import { api } from "../api.ts";
 import { AutoApproveToggle } from "../components/AutoApproveToggle.tsx";
 import { useItemDetail } from "../hooks.ts";
@@ -31,7 +32,7 @@ import { Helpers } from "./Helpers.tsx";
 import { Pace, PaceContext } from "./Pace.tsx";
 import { Pacer } from "./pace.ts";
 import { Player, type FlyTarget } from "./Player.tsx";
-import { Wilds } from "./wilds/Wilds.tsx";
+import { Outdoors } from "./Outdoors.tsx";
 import { OfficeEdge } from "./wilds/OfficeEdge.tsx";
 import { calls, GRACE_MS, plan as planTalk, walkMs, type Bubble, type Call, type Visit } from "./visits.ts";
 
@@ -54,7 +55,7 @@ const FACE_CALLER_YAW = Math.atan2(CALLER[0] - FACE_CALLER[0], FACE_CALLER[1] - 
  * The office: every agent as a person you can walk up to. Each project (and standing team) has
  * its own bay; idle agents relax in the garden or lounge, and anyone waiting for you gathers at the clearing.
  */
-export function WorldView({ state, tick, onLeave, onCrewGuide }: { state: InboxState; tick: number; onLeave: () => void; onCrewGuide: () => void }) {
+export function WorldView({ state, ticks, onLeave, onCrewGuide }: { state: InboxState; ticks: Ticks; onLeave: () => void; onCrewGuide: () => void }) {
   const [world, setWorld] = useState<WorldState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -68,13 +69,15 @@ export function WorldView({ state, tick, onLeave, onCrewGuide }: { state: InboxS
   const [regular, setRegular] = useState<RegularCardInfo | null>(null);
   const controls = useRef<HTMLDivElement>(null);
   const pacer = useMemo(() => new Pacer(), []);
+  // Questions and the toggle are inbox data; the office has its own channel, which a usage meter also moves.
+  const tick = ticks.inbox;
   const detail = useItemDetail(answering, tick);
 
   useEffect(() => {
     let live = true;
     api.world().then((w) => live && (setWorld(w), setError(null)), (e: Error) => live && setError(e.message));
     return () => void (live = false);
-  }, [tick]);
+  }, [ticks.world]);
 
   const entries = useMemo(() => needsYou(state, "all", null), [state]);
   const queue = useMemo(() => (world ? queueOrder(world.agents, entries.map((e) => e.task.id)) : []), [world, entries]);
@@ -133,6 +136,11 @@ export function WorldView({ state, tick, onLeave, onCrewGuide }: { state: InboxS
     const w = waiting.get(id);
     if (w) setAnswering(w.itemIds[0]!);
   };
+  // The people in the office are drawn again only when what they show changes, so what clicking them does keeps one identity.
+  const latestSelect = useRef(select);
+  latestSelect.current = select;
+  const onSelect = useCallback((id: string) => latestSelect.current(id), []);
+  const onRegular = useCallback((r: RegularCardInfo) => (setSelected(null), setRegular(r)), []);
   const flyTo = (pos: Vec2, yaw: number) => setFly((f) => ({ pos, yaw, seq: (f?.seq ?? 0) + 1 }));
 
   // When a lead has come over, you turn to face them.
@@ -176,7 +184,7 @@ export function WorldView({ state, tick, onLeave, onCrewGuide }: { state: InboxS
       <Canvas shadows frameloop="demand" dpr={[1, 1.5]} camera={{ fov: 62, near: 0.1, far: 160 }} onPointerMissed={() => (setSelected(null), setRegular(null))}>
         <Pace pacer={pacer} />
         <PaceContext value={pacer}>
-          <Scene office={office!} plan={plan} world={world} agents={agents} teams={teams} waiting={waiting} arrivals={arrivals} talk={talk} calling={calling} selected={selected} onSelect={select} onRegular={(r) => (setSelected(null), setRegular(r))} fly={fly} />
+          <Scene office={office!} plan={plan} world={world} agents={agents} teams={teams} waiting={waiting} arrivals={arrivals} talk={talk} calling={calling} selected={selected} onSelect={onSelect} onRegular={onRegular} fly={fly} />
         </PaceContext>
       </Canvas>
 
@@ -349,7 +357,9 @@ function usePark(world: WorldState | null, office: BuildingPlan | null): Buildin
     if (world) since.current = next;
     return next;
   }, [world]);
-  const out = useMemo(() => (world && office ? outForABreak(world.agents.filter((a) => !reviewing(world.agents, world.work).has(a.id)), idleSince, now, office.queue) : new Set<string>()), [world, office, idleSince, now]);
+  // Who is reviewing depends on the world alone; worked out once, not once for every agent.
+  const busyReviewing = useMemo(() => (world ? reviewing(world.agents, world.work) : new Set<string>()), [world]);
+  const out = useMemo(() => (world && office ? outForABreak(world.agents.filter((a) => !busyReviewing.has(a.id)), idleSince, now, office.queue) : new Set<string>()), [world, office, idleSince, now, busyReviewing]);
   // Who was where, so those not changing stay put.
   const park = useRef<Park>(new Map());
   const games = useRef<Games>(new Map());
@@ -379,7 +389,7 @@ function usePark(world: WorldState | null, office: BuildingPlan | null): Buildin
     if (!office || !world) return office;
     const next = parkPlan(office, out, now, idleSince, park.current);
     park.current = next.park;
-    const available = world.agents.filter(a => !reviewing(world.agents, world.work).has(a.id));
+    const available = world.agents.filter((a) => !busyReviewing.has(a.id));
     // Someone idle on their own plays ping pong with a regular, rather than darts by themselves.
     const alone = partnerLone(office, available, idleSince, Date.now(), ping.current);
     const free = available.filter((a) => !alone.has(a.id));
@@ -397,7 +407,7 @@ function usePark(world: WorldState | null, office: BuildingPlan | null): Buildin
     const spectators = available.filter(a => !games.current.has(a.id) && !gym.current.has(a.id) && !ping.current.has(a.id) && a.status === "idle" && !a.waitingOnYou && !office.queue.includes(a.id) && (!a.teamId || out.has(a.id)));
     spectators.slice(0, seats.length).forEach((a, i) => spots.set(a.id, seats[i]!));
     return { ...next.plan, spots };
-  }, [office, world, out, now, idleSince, visit]);
+  }, [office, world, out, now, idleSince, visit, busyReviewing]);
 }
 
 function useMeetings(world: WorldState | null, office: BuildingPlan | null): BuildingPlan | null {
@@ -540,7 +550,7 @@ function Scene({ office, plan, world, agents, teams, waiting, arrivals, talk, ca
       })}
       </OfficeEdge>
       <Player bounds={plan.bounds} start={OPENING_VIEW} fly={fly} />
-      <Wilds office={plan.bounds} />
+      <Outdoors office={plan.bounds} />
     </PingContext>
     </GymContext>
     </GameContext>

@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { sameProps } from "./sameProps.ts";
 import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import { CylinderGeometry, MeshStandardMaterial, type Group, type Mesh, type MeshBasicMaterial, type Texture } from "three";
 import type { ItemType, WorldAgent } from "../../shared/types.ts";
 import { HARNESS_INFO } from "../../shared/harnesses.ts";
 import { textTexture } from "./label.ts";
-import { LAMP } from "./status.ts";
+import { LAMP } from "../talk/status.ts";
 import { lookFor, type Look } from "./look.ts";
 import { BADGE, BEANIE, BAND, BROWS, CAP, DoubleSide, EARCUPS, EYE_GLINT, EYES, FACE_DARK, FOREARM, FRAMES, GLASSES, GLINTS, HAIR, HAND, HEAD, HEADBAND, JACKET_FRONT, LIPS, MOUTH, NECK, paint, PELVIS, PELVIS_DEPTH, SHIN, SHOE, SHORTS_LEG, SKIRT, SKIRT_DEPTH, SLEEVE, THIGH, TORSO, TORSO_DEPTH, UPPER_ARM } from "./avatarParts.ts";
 import type { Spot, Vec2 } from "./spatial.ts";
@@ -55,7 +56,10 @@ interface Props {
   craft?: Craft | null;
 }
 
-export function Avatar({ agent, spot, enterFrom, waiting, selected, onSelect, bubble, carrying, team = null, walk, craft = null }: Props) {
+/** Drawn again only when what it shows changes; `walk` is read only when the spot changes. */
+export const Avatar = memo(AvatarView, sameProps<Props>(["walk"]));
+
+function AvatarView({ agent, spot, enterFrom, waiting, selected, onSelect, bubble, carrying, team = null, walk, craft = null }: Props) {
   const look = useMemo(() => lookFor(agent.id), [agent.id]);
   const root = useRef<Group>(null);
   const legs = useRef<[Group | null, Group | null]>([null, null]);

@@ -16,7 +16,9 @@ import { needsYou, nextAfterResponse, nextNeeding, type Filter } from "./queue.t
 const WorldView = lazy(() => import("./world/WorldView.tsx").then((m) => ({ default: m.WorldView })));
 
 export function App() {
-  const tick = useChangeSignal();
+  const ticks = useChangeSignal();
+  // Most views show inbox data; the office and the machine warning have channels of their own.
+  const tick = ticks.inbox;
   const { state, error } = useInboxState(tick);
   const [route, navigate] = useRoute();
   const [filter, setFilter] = useState<Filter>("all");
@@ -63,9 +65,9 @@ export function App() {
   if (route.view === "world") {
     return (
       <Suspense fallback={<div className="empty-page">Opening the office…</div>}>
-        <WorldView state={state} tick={tick} onLeave={() => navigate({ view: "needs", itemId: null })} onCrewGuide={() => navigate({ view: "crew", itemId: null })} />
+        <WorldView state={state} ticks={ticks} onLeave={() => navigate({ view: "needs", itemId: null })} onCrewGuide={() => navigate({ view: "crew", itemId: null })} />
         {/* Under the office's top bar, drawn here so the office itself need not know about the machine. */}
-        <MachineWarning tick={tick} floating />
+        <MachineWarning tick={ticks.machine} floating />
       </Suspense>
     );
   }
@@ -106,7 +108,7 @@ export function App() {
       ) : route.view === "crew" ? (
         <CrewGuide tick={tick} onBack={() => navigate({ view: "teams", itemId: null })} />
       ) : route.view === "teams" ? (
-        <TeamBoard state={state} tick={tick} onOffice={() => navigate({ view: "world", itemId: null })} onCrewGuide={() => navigate({ view: "crew", itemId: null })} />
+        <TeamBoard state={state} tick={tick} machineTick={ticks.machine} onOffice={() => navigate({ view: "world", itemId: null })} onCrewGuide={() => navigate({ view: "crew", itemId: null })} />
       ) : (
         <TaskBoard state={state} parked={route.view === "parked"} projectId={route.projectId} onOpenItem={(itemId) => navigate({ view: "needs", itemId })} />
       )}

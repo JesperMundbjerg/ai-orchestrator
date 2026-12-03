@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { sameProps } from "./sameProps.ts";
 import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import { BoxGeometry, CylinderGeometry, MeshStandardMaterial, type Group } from "three";
 import type { BuildingPlan, RouteFn } from "./building.ts";
@@ -66,7 +67,12 @@ export function RegularsScene({ plan, regulars, walk, onSelect }: { plan: Buildi
 }
 
 /** One regular; `keeper` is whose clock their end of the table runs on while they play there. */
-function Regular({ placement, keeper, walk, onSelect }: { placement: Placement; keeper: string | null; walk: RouteFn; onSelect: (card: RegularCardInfo) => void }) {
+interface RegularProps { placement: Placement; keeper: string | null; walk: RouteFn; onSelect: (card: RegularCardInfo) => void }
+
+/** Drawn again only when where they are or who keeps their end changes; `walk` is read only when the spot changes. */
+const Regular = memo(RegularView, sameProps<RegularProps>(["walk"]));
+
+function RegularView({ placement, keeper, walk, onSelect }: RegularProps) {
   const { regular, spot, act, visit } = placement;
   const look = useMemo(() => regularLook(regular), [regular]);
   const root = useRef<Group>(null);

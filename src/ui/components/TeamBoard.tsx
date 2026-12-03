@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState, type DragEvent } from "react";
 import { HARNESS_INFO } from "../../shared/harnesses.ts";
 import type { InboxState, StandingLane, SwitchesView, WorldAgent, WorldState, WorldTeam } from "../../shared/types.ts";
 import { api } from "../api.ts";
-import { confirmRemove, LAMP, removable, TEAM_LAMP, teamLine } from "../world/status.ts";
-import { HiddenLine, MessageRow, TellTeam, ThreadToggle, useThreadView, withMe, WorkRow } from "../world/Talk.tsx";
+import { confirmRemove, LAMP, removable, TEAM_LAMP, teamLine } from "../talk/status.ts";
+import { HiddenLine, MessageRow, TellTeam, ThreadToggle, useThreadView, withMe, WorkRow } from "../talk/Talk.tsx";
 import { TellAllLeads } from "./TellAllLeads.tsx";
 import { SwitchHarness } from "./SwitchHarness.tsx";
 import { MachineWarning } from "./MachineWarning.tsx";
@@ -20,7 +20,7 @@ const LOUNGE = "lounge";
  * with where it stands and who is on it (drag people between columns), the work flowing between
  * them and what was said. Starting a project makes its worktree; finishing one removes it.
  */
-export function TeamBoard({ state, tick, onOffice, onCrewGuide }: { state: InboxState; tick: number; onOffice: () => void; onCrewGuide: () => void }) {
+export function TeamBoard({ state, tick, machineTick, onOffice, onCrewGuide }: { state: InboxState; tick: number; machineTick: number; onOffice: () => void; onCrewGuide: () => void }) {
   const [world, setWorld] = useState<WorldState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   /** What went wrong with the last thing you did; kept until you dismiss it, cancel or change the form it came from, or do something else, and not cleared by the next refresh. */
@@ -82,7 +82,7 @@ export function TeamBoard({ state, tick, onOffice, onCrewGuide }: { state: Inbox
       </header>
       <StalledTeams teams={world.teams} />
       <StandingLanes lanes={lanes} onChanged={() => setLanesRead((n) => n + 1)} />
-      <MachineWarning tick={tick} note />
+      <MachineWarning tick={machineTick} note />
       {error ? <p className="warn warn-dismiss">{error} <button className="ghost small" onClick={() => setError(null)}>OK</button></p> : loadError ? <p className="warn">The office did not answer ({loadError}).</p> : null}
       {note ? <p className="board-note">{note} <button className="ghost small" onClick={() => setNote(null)}>OK</button></p> : null}
       {adding ? (

@@ -15,7 +15,7 @@ const emptyGraph = (teamId: string, teamName: string): PipelineGraph => ({ versi
 
 export default function PipelineEditor({ teamId, teamName, onClose }: { teamId: string; teamName: string; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const tick = useChangeSignal();
+  const tick = useChangeSignal().inbox;
   const [view, setView] = useState<PipelineTeamView | null>(null);
   const [palette, setPalette] = useState<PipelinePalette | null>(null);
   const [graph, setGraph] = useState<PipelineGraph>(() => emptyGraph(teamId, teamName));
@@ -157,9 +157,50 @@ export default function PipelineEditor({ teamId, teamName, onClose }: { teamId: 
         <section className="pipeline-canvas" aria-label="Pipeline graph">{mode === "canvas" ? <Canvas graph={graph} layout={layout} selected={selected} disabled={busy} onSelect={setSelected} onLayout={changeLayout} onConnect={wire} onDelete={remove} /> : <div className="pipeline-list"><h3>Steps & connections</h3><p className="pipeline-help">Select a step to edit its position, branches and connections without dragging.</p><ol>{graph.nodes.map((n) => <li key={n.id} className={selected === n.id ? "selected" : ""}><button className="link" onClick={() => setSelected(n.id)}><strong>{n.label}</strong><br /><small>{n.kind}{graph.entry === n.id ? " · entry" : ""} · {n.evidence?.join(" + ") || "no evidence rule"}</small></button></li>)}</ol><h4>All connections</h4>{graph.edges.map((edge) => <div className="pipeline-edge" key={edge.id}><span>{graph.nodes.find((n) => n.id === edge.from)?.label ?? edge.from} {edge.port ? `(${edge.port})` : ""} → {graph.nodes.find((n) => n.id === edge.to)?.label ?? edge.to}</span><button className="ghost small" disabled={busy} onClick={() => changeGraph({ ...graph, edges: graph.edges.filter((e) => e.id !== edge.id) })} aria-label={`Delete connection ${edge.id}`}>×</button></div>)}</div>}
           {!graph.nodes.length && <div className="pipeline-empty" style={{ position: "absolute", inset: "30% 10%", pointerEvents: "none" }}>Start with a step from the palette. Connect obligations to a delivery boundary.</div>}
         </section>
-        <aside className="pipeline-inspector" aria-label="Pipeline inspector">{node ? <><button className="ghost small" style={{ marginBottom: 14 }} onClick={() => setSelected(null)}>← Team policy</button><Inspector key={node.id} graph={graph} node={node} layout={layout} disabled={busy} onGraph={changeGraph} onLayout={changeLayout} onConnect={wire} onRemove={() => remove([node.id])} /></> : <><h3>Team policy</h3><label>Pipeline name<input value={graph.label} disabled={busy} onChange={(event) => changeGraph({ ...graph, label: event.target.value })} /></label><p className="pipeline-help">Select a step to inspect its evidence rule. Drag handles to connect steps, or use List & keyboard.</p><p className="pipeline-help">Layout is saved separately: moving steps never freezes inheritance or invalidates evidence.</p>{view.repoRoot && <code className="pipeline-source">{view.repoRoot}</code>}<h4>Repo inheritance</h4><button className="ghost small" disabled={busy || view.source !== "team" || conflict} onClick={() => void reset()}>Reset to repo default</button><p className="pipeline-help">Policy changes affect new runs. Existing runs keep their graph snapshots.</p><button className="ghost small" onClick={exportProposal} disabled={!graph.nodes.length}>Export repo proposal</button><p className="pipeline-help">Downloads the proposed pipeline field; never writes the repo.</p>{graph.pathRules?.length ? <><h4>Path guards · preserved</h4>{graph.pathRules.map((rule, index) => <p className="pipeline-help" key={index}>{rule.message}</p>)}</> : null}</>}</aside>
+        <aside className="pipeline-inspector" aria-label="Pipeline inspector">
+          {node ? (
+            <>
+              <button className="ghost small" style={{ marginBottom: 14 }} onClick={() => setSelected(null)}>← Team policy</button>
+              <Inspector key={node.id} graph={graph} node={node} layout={layout} disabled={busy} onGraph={changeGraph} onLayout={changeLayout} onConnect={wire} onRemove={() => remove([node.id])} />
+            </>
+          ) : (
+            <TeamPolicy graph={graph} view={view} busy={busy} conflict={conflict} onGraph={changeGraph} onReset={() => void reset()} onExport={exportProposal} />
+          )}
+        </aside>
       </div>}
       <footer className="pipeline-foot"><p>{view ? `Policy revision ${view.revision} · Layout revision ${view.layoutRevision}` : "Office connection required"}{dirty ? ` · Unsaved ${[graphDirty ? "policy" : "", layoutDirty ? "layout" : ""].filter(Boolean).join(" + ")}` : ""}</p><span className="spacer" /><p>Client warnings are advisory. The office validates every save and delivery.</p></footer>
     </div>
   </dialog>, document.body);
+}
+
+/** The inspector with no step selected: the pipeline's name, where it comes from and its path guards. */
+function TeamPolicy({ graph, view, busy, conflict, onGraph, onReset, onExport }: {
+  graph: PipelineGraph;
+  view: PipelineTeamView;
+  busy: boolean;
+  conflict: boolean;
+  onGraph: (next: PipelineGraph) => void;
+  onReset: () => void;
+  onExport: () => void;
+}) {
+  return (
+    <>
+      <h3>Team policy</h3>
+      <label>Pipeline name<input value={graph.label} disabled={busy} onChange={(event) => onGraph({ ...graph, label: event.target.value })} /></label>
+      <p className="pipeline-help">Select a step to inspect its evidence rule. Drag handles to connect steps, or use List & keyboard.</p>
+      <p className="pipeline-help">Layout is saved separately: moving steps never freezes inheritance or invalidates evidence.</p>
+      {view.repoRoot && <code className="pipeline-source">{view.repoRoot}</code>}
+      <h4>Repo inheritance</h4>
+      <button className="ghost small" disabled={busy || view.source !== "team" || conflict} onClick={onReset}>Reset to repo default</button>
+      <p className="pipeline-help">Policy changes affect new runs. Existing runs keep their graph snapshots.</p>
+      <button className="ghost small" onClick={onExport} disabled={!graph.nodes.length}>Export repo proposal</button>
+      <p className="pipeline-help">Downloads the proposed pipeline field; never writes the repo.</p>
+      {graph.pathRules?.length ? (
+        <>
+          <h4>Path guards · preserved</h4>
+          {graph.pathRules.map((rule, index) => <p className="pipeline-help" key={index}>{rule.message}</p>)}
+        </>
+      ) : null}
+    </>
+  );
 }

@@ -1,17 +1,23 @@
 import { useCallback, useEffect, useState } from "react";
 import type { InboxState, ItemDetail } from "../shared/types.ts";
 import { api } from "./api.ts";
+import { advance, Coalescer, reasonOf, type Ticks } from "./changes.ts";
 
-/** Bumps whenever the service reports a change, so views refetch what they show. */
-export function useChangeSignal(): number {
-  const [tick, setTick] = useState(0);
+/**
+ * Counters that bump when the service reports a change, one per channel, so each view refetches
+ * only for reasons that touch what it shows. A burst is gathered into one bump per 100 ms.
+ */
+export function useChangeSignal(): Ticks {
+  const [ticks, setTicks] = useState<Ticks>({ inbox: 0, world: 0, machine: 0 });
   useEffect(() => {
+    const coalescer = new Coalescer((reasons) => setTicks((t) => advance(t, reasons)));
     const source = new EventSource("/api/events");
-    source.addEventListener("changed", () => setTick((t) => t + 1));
-    source.onopen = () => setTick((t) => t + 1); // catch up after a reconnect
-    return () => source.close();
+    source.addEventListener("changed", (e) => coalescer.add(reasonOf((e as MessageEvent).data)));
+    // Catch up after a reconnect: everything, at once.
+    source.onopen = () => (coalescer.add(null), coalescer.now());
+    return () => (source.close(), coalescer.stop());
   }, []);
-  return tick;
+  return ticks;
 }
 
 export function useInboxState(tick: number): { state: InboxState | null; error: string | null } {
