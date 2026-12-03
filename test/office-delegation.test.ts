@@ -4,7 +4,8 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
-import { Herdr, claudeOfficeInput } from "../src/server/herdr.ts";
+import { Herdr } from "../src/server/herdr.ts";
+import { claudeOfficeInput } from "../src/server/upstream/claude-paste.ts";
 import { Messages, prompt } from "../src/server/messages.ts";
 import type { Harness, Message, WorldAgent, WorldState } from "../src/shared/types.ts";
 

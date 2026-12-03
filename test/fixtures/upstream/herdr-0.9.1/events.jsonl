@@ -1,0 +1,4 @@
+{"id":"review-inbox","result":{"type":"subscription_started"}}
+{"data":{"pane":{"agent_status":"unknown","cwd":"/tmp/fixture/work","focused":false,"foreground_cwd":"/tmp/fixture/work","pane_id":"w1:p2","revision":0,"scroll":{"max_offset_from_bottom":0,"offset_from_bottom":0,"viewport_rows":40},"tab_id":"w1:t1","terminal_id":"term_0000000000000b","workspace_id":"w1"},"type":"pane_created"},"event":"pane_created"}
+{"data":{"pane_id":"w1:p2","type":"pane_closed","workspace_id":"w1"},"event":"pane_closed"}
+{"id":"review-inbox:sub:0:probe","error":{"code":"pane_not_found","message":"pane w1:p99 not found"}}

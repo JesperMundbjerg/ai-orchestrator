@@ -1,34 +1,12 @@
 // A status provider can miss a turn's end. Only observed, unchanged visible output is
 // evidence of staleness; elapsed working time alone (or an unreadable pane) never is.
 import { createHash } from "node:crypto";
-import { stripVTControlCharacters } from "node:util";
+import { readPiScreen } from "./upstream/pi-screen.ts";
 
 export const STALE_WORKING_MS = 3 * 60_000;
 export const PANE_SAMPLE_MS = 30_000;
 type Agent = { pane_id: string; agent?: string; agent_session?: { value?: string }; agent_status?: string; screen_detection_skipped?: boolean };
 type Watch = { identity: string; workingSince: number; sampledAt?: number; unchangedSince?: number; hash?: string; stale: boolean; visibleWorking: boolean; readable: boolean };
-
-/** Pi's editor border is live turn UI, not output progress. A frozen spinner is still busy.
- * Include custom working labels, retry/compaction and narrow spinner-only borders. Only
- * inspect the bottom of the viewport, never an old quoted spinner in scrollback. */
-function piWorking(text: string): boolean {
-  const bottom = stripVTControlCharacters(text).split(/\r?\n/).map((line) => line.trim()).filter(Boolean).slice(-12);
-  return bottom.some((line) => /^─{1,3}\s*[^─\s].*─+$/.test(line)
-    || /^─{0,3}\s*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏](?:\s|─|$)/.test(line)
-    || /^Working\.\.\./.test(line));
-}
-
-/** Pi presence can be stale, but arbitrary quiet output cannot disprove it.
- * Recognize the standard empty editor (two complete plain borders) and context footer;
- * custom, cropped, draft-filled or otherwise ambiguous screens keep the lifecycle status. */
-function piIdle(text: string): boolean {
-  const lines = stripVTControlCharacters(text).split(/\r?\n/).map((line) => line.trim()).slice(-16);
-  const bottom = lines.findLastIndex((line) => /^─{5,}$/.test(line));
-  if (bottom < 2 || !lines.slice(bottom + 1).some((line) => /\bctx\s+[\d.]+%|(?:[\d.]+%|\?)\/\d+[kKmM]?/.test(line))) return false;
-  let top = bottom - 1;
-  while (top >= 0 && !lines[top]) top--;
-  return top < bottom - 1 && lines[top] === lines[bottom];
-}
 
 export class StaleWorking {
   private watches = new Map<string, Watch>();
@@ -62,8 +40,9 @@ export class StaleWorking {
         if (!text.trim()) throw new Error("empty pane");
         if (this.watches.get(a.pane_id) !== watch) return;
         watch.readable = true;
-        watch.visibleWorking = a.agent === "pi" && piWorking(text);
-        if (watch.visibleWorking || (a.agent === "pi" && !piIdle(text))) {
+        const pi = a.agent === "pi" ? readPiScreen(text).kind : null;
+        watch.visibleWorking = pi === "working";
+        if (pi !== null && pi !== "idle") {
           watch.hash = undefined;
           watch.unchangedSince = undefined;
           watch.stale = false;

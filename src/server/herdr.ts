@@ -15,11 +15,15 @@ import { HARNESSES, type Harness, type Presence } from "../shared/types.ts";
 import type { PresenceSource } from "./inbox.ts";
 import type { AgentSource, LiveAgent } from "./world.ts";
 import { StaleWorking } from "./stale.ts";
-import { AgentStartingError, agentIsStarting } from "./agent-starting.ts";
+import { AgentStartingError } from "./agent-starting.ts";
 import { nextSplit, type PaneRect } from "../shared/panes.ts";
 import { paneEnvArgs } from "../shared/shellpath.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
 import { herdrError } from "../shared/herdr-error.ts";
+import { AGENT_NOT_READY, classifyHerdrRefusal, herdrErrorCode } from "./upstream/herdr-refusal.ts";
+import { HerdrEventFrames, readHerdrEvent } from "./upstream/herdr-events.ts";
+import { claudeOfficeInput } from "./upstream/claude-paste.ts";
+import { reportUnknownShape } from "./upstream/unknown.ts";
 
 const run = promisify(execFile);
 const POLL_MS = 3000;
@@ -99,7 +103,7 @@ export class Herdr implements PresenceSource, AgentSource {
     const socket = connect(this.socketPath);
     const events = { socket, panes, live: false };
     this.events = events;
-    let buffer = "";
+    const frames = new HerdrEventFrames();
     socket.unref();
     socket.on("connect", () => {
       const subscriptions = [
@@ -109,19 +113,15 @@ export class Herdr implements PresenceSource, AgentSource {
       socket.write(`${JSON.stringify({ id: "review-inbox", method: "events.subscribe", params: { subscriptions } })}\n`);
     });
     socket.on("data", (chunk) => {
-      buffer += chunk;
-      for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
-        const line = buffer.slice(0, end);
-        buffer = buffer.slice(end + 1);
-        let message: { result?: { type?: string }; error?: unknown };
-        try {
-          message = JSON.parse(line);
-        } catch {
-          message = { error: "unreadable event" };
+      for (const line of frames.push(chunk)) {
+        const message = readHerdrEvent(line);
+        if (message.kind === "error") socket.destroy();
+        else if (message.kind === "started") events.live = true;
+        else {
+          // Any other line, even one of no known shape, is a reason to re-read the list.
+          if (message.kind === "unknown") reportUnknownShape("herdr event stream", line);
+          this.soon();
         }
-        if (message.error) socket.destroy();
-        else if (message.result?.type === "subscription_started") events.live = true;
-        else this.soon();
       }
     });
     // A closed or refused socket falls back to polling; the next tick subscribes again.
@@ -268,7 +268,9 @@ export class Herdr implements PresenceSource, AgentSource {
       }
     } catch (err) {
       const message = herdrError(err, "agent prompt", this.promptKillMs);
-      throw agentIsStarting(message) ? new AgentStartingError(message) : new Error(message);
+      const refusal = classifyHerdrRefusal(message);
+      if (refusal.kind === "unknown" && herdrErrorCode(err) === AGENT_NOT_READY) reportUnknownShape("herdr agent prompt refusal", message);
+      throw refusal.kind === "agent-starting" ? new AgentStartingError(message) : new Error(message);
     }
   }
 
@@ -291,7 +293,7 @@ export class Herdr implements PresenceSource, AgentSource {
       await this.call(["agent", "start", name, "--kind", harness, "--pane", paneId, "--timeout", "30000", "--", ...args], 40_000);
     } catch (err) {
       // Stopped at a question while starting, such as whether to trust the folder: it is running, waiting on you.
-      if (!(err instanceof Error && /blocked during startup/.test(err.message))) throw err;
+      if (!(err instanceof Error && classifyHerdrRefusal(err.message).kind === "blocked-during-startup")) throw err;
     }
   }
 
@@ -368,34 +370,6 @@ export class Herdr implements PresenceSource, AgentSource {
   async notify(title: string, body: string): Promise<void> {
     await run(this.bin, ["notification", "show", title, "--body", body, "--sound", "request"], { timeout: 2500 });
   }
-}
-
-/**
- * The office's tag: the first line of every prompt it composes (messages.ts), `[office · …]`, `[office notice]` or
- * `[Review inbox]`. Only it is typed; everything after it, the sender's text included, is pasted.
- */
-const OFFICE_TAG = /^(?:\[office\b[^[\]\n]*\]|\[Review inbox\])/;
-/** What is typed before a prompt the office wrote without a tag of its own, such as a first task or a switch brief. */
-const UNTAGGED = "[office notice]";
-
-/** Every terminal control except tab, newline and carriage return, which a paste carries as text. */
-const TERMINAL_CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
-
-/**
- * A body can never close its own paste or inject keystrokes, yet still arrives: ESC becomes a
- * visible '␛' (a quoted "ESC[201~" stays readable) and any other control U+FFFD.
- */
-export function pasteSafe(text: string): string {
-  return text.replace(TERMINAL_CONTROL, (c) => (c === "\x1b" ? "\u241b" : "\ufffd"));
-}
-
-export function claudeOfficeInput(text: string): string {
-  const tag = OFFICE_TAG.exec(text)?.[0] ?? "";
-  const body = text.slice(tag.length).replace(/^[ \n]/, "");
-  // herdr 0.9.1 surrounds text with a paste when the pane enables it. Close that
-  // paste, type only the office's tag, then paste the body with its own closing boundary.
-  // The extra outer closing boundary is an empty paste, also safe when mode is off.
-  return `\x1b[201~${pasteSafe(tag || UNTAGGED)} \x1b[200~${pasteSafe(body)}\x1b[201~`;
 }
 
 function fingerprint(a: HerdrAgent): string {

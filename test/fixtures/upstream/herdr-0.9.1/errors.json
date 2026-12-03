@@ -1,0 +1,86 @@
+{
+  "tool": "herdr 0.9.1 (protocol 22)",
+  "cases": [
+    {
+      "name": "prompt to an agent herdr is still starting",
+      "argv": [
+        "agent",
+        "prompt",
+        "fxpi",
+        "hi",
+        "--wait",
+        "--until",
+        "working",
+        "--until",
+        "blocked",
+        "--timeout",
+        "1000"
+      ],
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "{\"error\":{\"code\":\"agent_not_ready\",\"message\":\"agent fxpi is not an active named agent\"},\"id\":\"cli:agent:prompt\"}\n",
+      "refusal": "agent-starting"
+    },
+    {
+      "name": "agent start stopped at a question (from the herdr 0.9.1 binary's message and its `agent start` help, which names agent_not_ready; not captured live)",
+      "argv": [
+        "agent",
+        "start",
+        "fx",
+        "--kind",
+        "claude",
+        "--pane",
+        "w1:p1",
+        "--timeout",
+        "30000"
+      ],
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "{\"error\":{\"code\":\"agent_not_ready\",\"message\":\"agent fx is blocked during startup and is not ready for prompts\"},\"id\":\"cli:agent:start\"}\n",
+      "refusal": "blocked-during-startup"
+    },
+    {
+      "name": "prompt to a pane that has no agent",
+      "argv": [
+        "agent",
+        "prompt",
+        "w1:p1",
+        "hi",
+        "--wait",
+        "--until",
+        "working",
+        "--until",
+        "blocked",
+        "--timeout",
+        "2000"
+      ],
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "{\"error\":{\"code\":\"agent_not_found\",\"message\":\"agent target w1:p1 not found\"},\"id\":\"cli:agent:prompt\"}\n",
+      "refusal": "unknown"
+    },
+    {
+      "name": "close a pane that does not exist",
+      "argv": [
+        "pane",
+        "close",
+        "w1:p99"
+      ],
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "{\"error\":{\"code\":\"pane_not_found\",\"message\":\"pane w1:p99 not found\"},\"id\":\"cli:pane:close\"}\n",
+      "refusal": "unknown"
+    },
+    {
+      "name": "no herdr server at the socket",
+      "argv": [
+        "agent",
+        "list"
+      ],
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "{\"id\":\"cli:agent:list\",\"error\":{\"code\":\"server_not_running\",\"message\":\"no herdr server is running at /nonexistent; run `herdr` to start or attach it\"}}\n",
+      "refusal": "unknown"
+    }
+  ]
+}
