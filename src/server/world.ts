@@ -120,8 +120,11 @@ export class World {
   private briefs: Briefs;
   /** What a team does: create, finish, merge (teams.ts). */
   private lifecycle: Teams;
-  /** The last status seen per team, so a team is announced when it becomes blocked, not while it stays so. */
-  private announced: Map<string, TeamStatus> | null = null;
+  /**
+   * Whether a reaction has run since the service started: the first only takes note of the teams already blocked
+   * (`blocked:<team>` in the ledger, said to nobody), so a start never announces how things stood.
+   */
+  private reacted = false;
   /** Idle agents with work that never reached the team's landing branch (unlanded.ts). */
   readonly unlanded: Unlanded;
   /** Desktop sessions listening live at the last look, so the board redraws when one starts or stops. */
@@ -513,11 +516,8 @@ export class World {
     let unlanded = false;
     try { unlanded = this.unlanded.tick(state, this.now().getTime()); } catch (err) { console.error(`unlanded work: ${(err as Error).message}`); }
     if (changed || stalled || unlanded || presence) this.onChange("activity"); // redraw only; do not recursively react
-    const first = this.announced === null;
-    const before = this.announced ?? new Map<string, TeamStatus>();
-    this.announced = new Map(state.teams.map((t) => [t.id, t.status]));
+    const notices = this.becameBlocked(state, this.now().getTime());
     const agents = new Map(state.agents.map((a) => [a.id, a]));
-    const notices = first ? [] : state.teams.filter((t) => t.status === "blocked" && before.get(t.id) !== "blocked");
     await Promise.all([
       ...notices.map((t) => this.source?.notify(`${t.name} is blocked`, `${whyStuck(t.blockedBy.flatMap((id) => agents.get(id) ?? []))}.`).catch(() => {})),
       this.messages.deliver(state),
@@ -528,6 +528,27 @@ export class World {
     await this.messages.founderNotices.dispatch(this.source ? (title, body) => this.source!.notify(title, body) : null);
   }
 
+
+  /**
+   * The teams to announce as blocked: once per blocked stretch, the latch (`blocked:<team>`) set before the notice and
+   * resolved when the team is no longer blocked, so neither a re-entrant reaction nor a restart repeats one.
+   */
+  private becameBlocked(state: WorldState, now: number): WorldState["teams"] {
+    const first = !this.reacted;
+    this.reacted = true;
+    const out: WorldState["teams"] = [];
+    for (const team of state.teams) {
+      const key = `blocked:${team.id}`;
+      if (team.status !== "blocked") {
+        if (this.nudges.open(key)) this.nudges.resolve(key, now);
+        continue;
+      }
+      if (!this.nudges.due(key, now)) continue;
+      this.nudges.say(key, { target: first ? "" : "founder", stage: 1, at: now, cooldownMs: null });
+      if (!first) out.push(team);
+    }
+    return out;
+  }
 
   /** What the façade hands on: each is the module's own, named in the header. */
   paneOpened(...args: Parameters<Roster["paneOpened"]>) { return this.roster.paneOpened(...args); }
