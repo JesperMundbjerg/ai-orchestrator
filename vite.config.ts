@@ -18,13 +18,17 @@ const proxy = {
 export default defineConfig({
   root: "src/ui",
   plugins: [react()],
-  // The office view carries three.js in its own lazily loaded chunk of about 1 MB.
+  // The office view is a lazily loaded chunk of about 400 kB, with three.js (about 750 kB) beside it.
   // The page-comment widget is its own small entry (embed/comment.html), and its loader a plain script at a fixed name.
   build: {
     outDir: "../../dist", emptyOutDir: true, chunkSizeWarningLimit: 1200,
     rollupOptions: {
       input: { main: ui("index.html"), comment: ui("embed/comment.html"), loader: ui("embed/loader.ts") },
-      output: { entryFileNames: (chunk) => (chunk.name === "loader" ? "embed/loader.js" : "assets/[name]-[hash].js") },
+      output: {
+        entryFileNames: (chunk) => (chunk.name === "loader" ? "embed/loader.js" : "assets/[name]-[hash].js"),
+        // three.js in a chunk of its own, cached apart from the office's code, which changes far more often.
+        manualChunks: (id) => (/node_modules\/three\//.test(id) ? "three" : undefined),
+      },
     },
   },
   server: { port: 4871, proxy: { "/api": proxy, "/files": proxy, "/uploads": proxy } },

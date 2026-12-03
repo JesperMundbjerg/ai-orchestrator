@@ -39,7 +39,7 @@ Pi extension ──────────┘                        │
 | `src/cli/`, `bin/inbox` | Agent commands, hook/statusline plumbing and direct herdr pane creation (`pane.ts`); provider command handling is not entirely centralized in the server |
 | `integrations/pi/` | Session registration, reports, actual receipt-correlated reply delivery/acknowledgement and effort control |
 | `src/ui/api.ts`, components | HTTP transport and inbox/board interactions. Capability-based controls; no direct harness/provider calls |
-| `src/ui/world/` | Lazy-loaded spatial rendering/animation, pure layout/activity rules and panels. `Talk.tsx` also holds message rows/forms/selectors shared with TeamBoard; not all renderer-neutral behavior has been extracted |
+| `src/ui/world/`, `src/ui/talk/` | `world/`: lazy-loaded spatial rendering/animation (three.js in its own `three` chunk, the wilds loaded later still), pure layout/activity rules and panels; not all renderer-neutral behavior has been extracted. `talk/`: 2D message rows/forms/selectors and status lamps shared by the office panels and TeamBoard, with no three.js import |
 
 **Reads are not all pure.** `World.state()` reconciles observations into durable identity/placement/lead records, discovers repositories and can prune missing worktree records. Its callers include `/api/world`, lane queue reads, briefs, resolution and usage attribution. `Usage.meters()` can read local limit caches and persist newer observations. Model fallback can read session files during projection. Projector git enumeration is now asynchronous/cached, but bounded safe source-file reads still occur to produce a slide. Do not assume adding a GET/view observer is side-effect-free.
 
