@@ -125,6 +125,34 @@ export function connect(services: Announcers, log: (line: string) => void = (lin
   };
 }
 
+/**
+ * Once per database: switches it to incremental auto-vacuum, which takes one VACUUM. That VACUUM also gives back
+ * the space migration 32 freed (the run copies in pipeline_requests). It cannot run inside a migration's transaction,
+ * so it runs here, after the migrations and before any service reads the database; a database already incremental
+ * costs one PRAGMA read. Nothing is removed: VACUUM rewrites the same rows into fewer pages.
+ */
+export function reclaimSpace(db: DatabaseSync, log: (line: string) => void = () => {}): void {
+  if (Number(db.prepare("PRAGMA auto_vacuum").get()!.auto_vacuum) === 2) return;
+  const started = performance.now();
+  db.exec("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
+  log(`database: switched to incremental auto-vacuum in ${Math.round(performance.now() - started)} ms`);
+}
+
+/**
+ * The sweep's daily database upkeep: `PRAGMA optimize` (refreshes the planner's statistics where they are stale) and
+ * `PRAGMA incremental_vacuum` (gives back pages left free since). Run at the first sweep, then once a day.
+ */
+export function databaseUpkeep(db: DatabaseSync, clock: () => number = Date.now, everyMs = 24 * 60 * 60 * 1000): () => boolean {
+  let last: number | null = null;
+  return () => {
+    const now = clock();
+    if (last !== null && now - last < everyMs) return false;
+    last = now;
+    db.exec("PRAGMA optimize; PRAGMA incremental_vacuum;");
+    return true;
+  };
+}
+
 /** One job of the regular sweep. */
 export interface SweepJob {
   name: string;
@@ -256,6 +284,7 @@ export function createOffice(config: OfficeConfig): Office {
   // What the office has queued for a pane keeps herdr from calling it stale (herdr.ts).
   const herdr = new Herdr(config.herdr?.bin, config.herdr?.socketPath, undefined, undefined, () => world.messages.queuedPanes(world.snapshot()));
   const db = openDatabase(join(dir, "inbox.sqlite"));
+  reclaimSpace(db, log);
   // What the office has reminded whom of, and when it may again: one durable ledger for every reminder.
   const nudges = new Nudges(db);
   const inbox = new Inbox(db, join(dir, "files"), herdr, undefined, {
@@ -327,8 +356,10 @@ export function createOffice(config: OfficeConfig): Office {
   const syncLaneRouting = () => laneRouting.sync(world.snapshot(), piPaused(crew.state().tree.mode, usage.crewPause()));
   // Work bound to a run that landed is accepted with its landing; this catches runs that closed before that, or whose acceptance failed.
   const reconcileLanded = () => world.pipelines.reconcileLanded();
+  const upkeep = databaseUpkeep(db);
   const sweeps = new Sweeps([
     { name: "landed work", run: reconcileLanded },
+    { name: "database upkeep", run: upkeep },
     { name: "due items", run: () => inbox.wakeDue() },
     { name: "usage", run: () => { if (usage.tellFounder(world.messages.founderNotices, crew.state().tree.mode === MIXED)) world.onChange("usage"); } },
     { name: "lane routing", run: syncLaneRouting },

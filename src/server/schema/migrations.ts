@@ -2,6 +2,7 @@
 // Only src/server/schema/ holds DDL: services never create or alter tables.
 import type { DatabaseSync } from "node:sqlite";
 import { addColumn, adoptLegacy } from "./legacy.ts";
+import { packReceipt } from "../pipelines/receipts.ts";
 
 /**
  * Every schema change, in order: migration N is MIGRATIONS[N - 1] and brings `PRAGMA user_version` to N (db.ts runs
@@ -167,7 +168,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
     ino INTEGER NOT NULL, size INTEGER NOT NULL, offset INTEGER NOT NULL, skipping INTEGER NOT NULL,
     last_total REAL NOT NULL, buckets TEXT NOT NULL, seen TEXT NOT NULL
   )`);
-}, officeTables, oneLeadPerTeam, nudgeLedger];
+}, officeTables, oneLeadPerTeam, nudgeLedger, compactPipelines];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -476,4 +477,53 @@ export function nudgeLedger(db: DatabaseSync): void {
   db.exec(`INSERT OR IGNORE INTO nudges (key, target, stage, next_at, cooldown_ms, resolved_at)
     SELECT 'unlanded-waiting:' || checkout, CASE WHEN lead_at = 0 THEN '' ELSE 'lead' END, 1, NULL, NULL, NULL
     FROM unlanded_watch WHERE agent_at IS NULL AND lead_at IS NOT NULL`);
+}
+
+/**
+ * Migration 32 (founder: "Compact only: store run ids instead of copies and tune the database; keep all history and
+ * files"). Removes no row and loses nothing a replay needs:
+ * - `pipeline_requests.result`, a full copy of the run per request (142 MB of a 190 MB office), becomes `run_id`,
+ *   `revision` and `body`: the same answer less the fields its run keeps for good, deflated (pipelines/receipts.ts).
+ *   Every row is rewritten 1:1; a replay answers with exactly the same body as before.
+ * - `pipeline_runs` gains `state`, `work_id`, `work_round` and `landed` as virtual columns generated from the snapshot,
+ *   so no writer can let them drift, and partial indexes for the queries that filter on them (open runs of a team,
+ *   delivered landed runs by work).
+ * The space freed is reclaimed by one VACUUM after migrating, which cannot run inside this transaction (office.ts).
+ */
+export function compactPipelines(db: DatabaseSync): void {
+  // Idempotent, like every migration a database whose version was reset re-runs: each part checks it is still to do.
+  const columns = (table: string) => new Set((db.prepare(`PRAGMA table_xinfo(${table})`).all() as { name: string }[]).map((c) => c.name));
+  if (columns("pipeline_requests").has("result")) {
+    db.exec(`CREATE TABLE pipeline_requests_compact (
+      client_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, run_id TEXT, revision INTEGER, body BLOB NOT NULL
+    )`);
+    const snapshots = new Map<string, Record<string, unknown> | null>();
+    const snapshotOf = (id: string) => {
+      if (!snapshots.has(id)) {
+        const row = db.prepare("SELECT snapshot FROM pipeline_runs WHERE id = ?").get(id);
+        snapshots.set(id, row ? JSON.parse(String(row.snapshot)) as Record<string, unknown> : null);
+      }
+      return snapshots.get(id)!;
+    };
+    const insert = db.prepare("INSERT INTO pipeline_requests_compact (client_id, fingerprint, run_id, revision, body) VALUES (?, ?, ?, ?, ?)");
+    for (const row of db.prepare("SELECT client_id, fingerprint, result FROM pipeline_requests").iterate()) {
+      const result = JSON.parse(String(row.result)) as unknown;
+      const id = typeof (result as { id?: unknown })?.id === "string" ? (result as { id: string }).id : null;
+      const receipt = packReceipt(result, id ? snapshotOf(id) : null);
+      insert.run(String(row.client_id), String(row.fingerprint), receipt.runId, receipt.revision, receipt.body);
+    }
+    const count = (table: string) => Number(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n);
+    if (count("pipeline_requests_compact") !== count("pipeline_requests")) throw new Error("migration 32: pipeline requests were not all kept");
+    db.exec("DROP TABLE pipeline_requests; ALTER TABLE pipeline_requests_compact RENAME TO pipeline_requests;");
+  }
+  const runs = columns("pipeline_runs");
+  const generated: Array<[string, string]> = [
+    ["state", "TEXT GENERATED ALWAYS AS (json_extract(snapshot, '$.state')) VIRTUAL"],
+    ["work_id", "TEXT GENERATED ALWAYS AS (json_extract(snapshot, '$.workId')) VIRTUAL"],
+    ["work_round", "INTEGER GENERATED ALWAYS AS (json_extract(snapshot, '$.workRound')) VIRTUAL"],
+    ["landed", "INTEGER GENERATED ALWAYS AS (json_extract(snapshot, '$.landed') IS NOT NULL) VIRTUAL"],
+  ];
+  for (const [name, definition] of generated) if (!runs.has(name)) db.exec(`ALTER TABLE pipeline_runs ADD COLUMN ${name} ${definition}`);
+  db.exec(`CREATE INDEX IF NOT EXISTS pipeline_runs_open ON pipeline_runs (team_id, created_at) WHERE state = 'open';
+    CREATE INDEX IF NOT EXISTS pipeline_runs_landed ON pipeline_runs (work_id, work_round) WHERE state = 'delivered' AND landed;`);
 }

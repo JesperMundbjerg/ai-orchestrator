@@ -18,6 +18,7 @@ import { isGitPending, outsidePass, rethrowPending, speculating } from "../gitca
 import { founderDecision, presentedBy } from "./approval.ts";
 import { PipelineTelemetry } from "./telemetry.ts";
 import { notAssignee, sameSession, type Named } from "./assignee.ts";
+import { packReceipt, unpackReceipt } from "./receipts.ts";
 
 const short = (sha = "") => sha.slice(0, 10);
 /** A refusal thrown rather than returned, as a telemetry reason code. */
@@ -217,8 +218,9 @@ export class Pipelines {
    */
   reconcileLanded(): number {
     // Only runs whose work is still in review at the bound round are read, so runs whose work was settled long ago cost no write.
-    const rows = this.db.prepare(`SELECT r.id FROM pipeline_runs r JOIN work w ON w.id = json_extract(r.snapshot, '$.workId') AND w.round = json_extract(r.snapshot, '$.workRound')
-      WHERE json_extract(r.snapshot, '$.state') = 'delivered' AND json_extract(r.snapshot, '$.landed') IS NOT NULL AND w.state = 'in_review'`).all();
+    // `state`, `landed`, `work_id` and `work_round` are generated from the snapshot (migration 32); the partial index reads no snapshot.
+    const rows = this.db.prepare(`SELECT r.id FROM pipeline_runs r JOIN work w ON w.id = r.work_id AND w.round = r.work_round
+      WHERE r.state = 'delivered' AND r.landed AND w.state = 'in_review'`).all();
     let accepted = 0;
     for (const row of rows) this.atomic(() => { if (this.acceptLanded(this.raw(String(row.id)))) accepted++; });
     return accepted;
@@ -287,15 +289,18 @@ export class Pipelines {
     if (!input.clientId?.trim()) throw new InboxError(400, "pipeline mutation needs a clientId");
     const fingerprint = requestFingerprint([actor.id, operation, input]);
     return this.atomic(() => {
-      const earlier = this.db.prepare("SELECT fingerprint, result FROM pipeline_requests WHERE client_id = ?").get(input.clientId);
+      const earlier = this.db.prepare("SELECT fingerprint, run_id, body FROM pipeline_requests WHERE client_id = ?").get(input.clientId);
       if (earlier) {
         if (earlier.fingerprint !== fingerprint) throw new InboxError(409, "clientId was used for another pipeline request", "replay_conflict");
-        return JSON.parse(String(earlier.result)) as T;
+        return unpackReceipt({ runId: earlier.run_id === null ? null : String(earlier.run_id), body: earlier.body as Uint8Array }, (id) => this.raw(id) as unknown as Record<string, unknown>) as T;
       }
       const result = fn();
       this.db.prepare("INSERT INTO events (at, actor, task_id, item_id, kind, detail) VALUES (?, 'agent', NULL, NULL, ?, ?)")
         .run(this.now().toISOString(), `pipeline.${operation}`, JSON.stringify({ agentId: actor.id, clientId: input.clientId, request: input }));
-      this.db.prepare("INSERT INTO pipeline_requests (client_id, fingerprint, result) VALUES (?, ?, ?)").run(input.clientId, fingerprint, JSON.stringify(result));
+      // The receipt keeps the run id and revision and the answer less what the run keeps for good (receipts.ts).
+      const run = typeof (result as { id?: unknown })?.id === "string" ? this.db.prepare("SELECT snapshot FROM pipeline_runs WHERE id = ?").get((result as { id: string }).id) : undefined;
+      const receipt = packReceipt(result, run ? JSON.parse(String(run.snapshot)) as Record<string, unknown> : null);
+      this.db.prepare("INSERT INTO pipeline_requests (client_id, fingerprint, run_id, revision, body) VALUES (?, ?, ?, ?, ?)").run(input.clientId, fingerprint, receipt.runId, receipt.revision, receipt.body);
       return result;
     });
   }
@@ -333,7 +338,7 @@ export class Pipelines {
    * bytes, work round and workflow contract (policy and source hashes), or null. A changed workflow is a new run, not a retry.
    */
   private sameStart(teamId: string, candidate: PipelineRun["candidate"], workId: string | null, workRound: number | null, policy: string, definitions: Record<string, string | null>): string | null {
-    for (const row of this.db.prepare("SELECT snapshot FROM pipeline_runs WHERE team_id = ? ORDER BY created_at DESC").all(teamId)) {
+    for (const row of this.db.prepare("SELECT snapshot FROM pipeline_runs WHERE team_id = ? AND state = 'open' ORDER BY created_at DESC").all(teamId)) {
       const run = JSON.parse(String(row.snapshot)) as PipelineRun;
       if (run.state === "open" && !run.archived && run.candidate.checkout === candidate.checkout && run.candidate.base === candidate.base
         && run.candidate.head === candidate.head && run.candidate.fingerprint === candidate.fingerprint && (run.workId ?? null) === workId && (run.workRound ?? null) === workRound

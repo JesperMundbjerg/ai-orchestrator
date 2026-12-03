@@ -654,3 +654,47 @@ test("a declared lane's worktree delivers outside runs, so a run can never be st
   assert.throws(() => f.p.start(f.lead, { clientId: "in-lane", checkout: lane }), { status: 409, code: "pipeline_lane_checkout" });
   assert.equal(f.start().state, "open", "the team's own checkout still starts runs");
 });
+
+test("a replayed request answers with the body it first did, after its run moved on and the office restarted; the receipt stores the run id, not a copy", t => {
+  const f = fixture(t); const started = f.p.start(f.lead, { clientId: "receipt-start" });
+  const assigned = f.p.assign(f.lead, { runId: started.id, clientId: "receipt-assign", expectedRevision: started.revision, nodeId: "checks", agentId: f.crew.id });
+  const done = { runId: started.id, clientId: "receipt-done", expectedRevision: assigned.revision, nodeId: "checks", notes: "checked", evidence: [{ kind: "check" as const, summary: "passed", command: "npm test", exitCode: 0 }] };
+  const completed = f.p.done(f.lead, done);
+  const abandon = { runId: started.id, clientId: "receipt-abandon", notes: "superseded" }; const abandoned = f.p.abandon(f.lead, abandon);
+  const answers = [started, assigned, completed, abandoned].map(r => JSON.stringify(r));
+  f.reopen();
+  // Each replay is the run as that request left it, not as it is now.
+  const replays = [f.p.start(f.lead, { clientId: "receipt-start" }), f.p.assign(f.lead, { runId: started.id, clientId: "receipt-assign", expectedRevision: started.revision, nodeId: "checks", agentId: f.crew.id }),
+    f.p.done(f.lead, done), f.p.abandon(f.lead, abandon)].map(r => JSON.stringify(r));
+  assert.deepEqual(replays, answers);
+  const rows = f.db.prepare("SELECT client_id, run_id, revision, length(body) AS size FROM pipeline_requests ORDER BY revision").all();
+  assert.deepEqual(rows.map(r => [r.run_id, r.revision]), [[started.id, 1], [started.id, 2], [started.id, 3], [started.id, 4]]);
+  for (const [i, row] of rows.entries()) assert.ok(Number(row.size) < answers[i]!.length / 2, "a receipt is far smaller than the answer it replays");
+});
+
+test("migration 32 rewrites stored run copies as receipts: no row lost, every replay the same body, a field that differs from its run kept as it was", t => {
+  const f = fixture(t); const started = f.p.start(f.lead, { clientId: "old-start" });
+  const completed = f.done(started);
+  const clientDone = String(f.db.prepare("SELECT client_id FROM pipeline_requests WHERE revision = ?").get(completed.revision)!.client_id);
+  // Rebuild this database as version 31 had it: full answers in `result`, no generated columns.
+  const oldStart = { ...started, policyHash: "a policy the run no longer has" };
+  const old: Array<[string, unknown]> = [["old-start", oldStart], [clientDone, completed], ["not-a-run", { ok: true, note: "kept whole" }]];
+  const fingerprints = new Map(f.db.prepare("SELECT client_id, fingerprint FROM pipeline_requests").all().map(r => [String(r.client_id), String(r.fingerprint)]));
+  f.db.exec(`DROP TABLE pipeline_requests; CREATE TABLE pipeline_requests (client_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL);
+    DROP INDEX pipeline_runs_open; DROP INDEX pipeline_runs_landed;
+    ALTER TABLE pipeline_runs DROP COLUMN state; ALTER TABLE pipeline_runs DROP COLUMN work_id; ALTER TABLE pipeline_runs DROP COLUMN work_round; ALTER TABLE pipeline_runs DROP COLUMN landed;
+    PRAGMA user_version = 31;`);
+  for (const [id, result] of old) f.db.prepare("INSERT INTO pipeline_requests VALUES (?, ?, ?)").run(id, fingerprints.get(id) ?? "fp", JSON.stringify(result));
+  f.reopen();
+  assert.equal(f.db.prepare("PRAGMA user_version").get()!.user_version, 32);
+  assert.equal(Number(f.db.prepare("SELECT count(*) AS n FROM pipeline_requests").get()!.n), 3);
+  assert.equal(JSON.stringify(f.p.start(f.lead, { clientId: "old-start" })), JSON.stringify(oldStart));
+  const replayed = f.p.done(f.lead, { runId: completed.id, clientId: clientDone, expectedRevision: completed.revision - 1, nodeId: "checks", notes: "Verified intended scope", evidence: [{ kind: "check", summary: "All checks passed", command: "npm test", exitCode: 0 }] });
+  assert.equal(JSON.stringify(replayed), JSON.stringify(completed));
+  const whole = f.db.prepare("SELECT run_id, revision FROM pipeline_requests WHERE client_id = 'not-a-run'").get()!;
+  assert.deepEqual([whole.run_id, whole.revision], [null, null]);
+  assert.deepEqual(f.db.prepare("PRAGMA foreign_key_check").all(), []);
+  // The run's state is read from columns the snapshot generates, through the partial index.
+  assert.match(JSON.stringify(f.db.prepare("EXPLAIN QUERY PLAN SELECT id FROM pipeline_runs WHERE team_id = 'authors' AND state = 'open' ORDER BY created_at DESC").all()), /pipeline_runs_open/);
+  assert.equal(f.db.prepare("SELECT state FROM pipeline_runs WHERE id = ?").get(started.id)!.state, f.p.get(started.id).state);
+});
