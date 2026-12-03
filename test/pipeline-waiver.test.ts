@@ -27,7 +27,7 @@ function office(t: TestContext) {
   const inbox = new Inbox(db, join(dir, "files"), noPresence, now);
   const lead = agent("captain", "lead"); const crew = agent("deckhand", "member");
   const state = { agents: [lead, crew], teams: [{ id: "repairs", name: "Repairs" }], work: [] } as unknown as WorldState;
-  const waivers = new Waivers(db, () => state, now); waivers.inbox = inbox;
+  const waivers = new Waivers(db, () => state, now, { inbox });
   const ask = (who: WorldAgent = lead, over: Partial<{ clientId: string; repo: string; ref: string; candidate: string; reason: string }> = {}) =>
     waivers.request(who, { clientId: "ask-1", repo, ref: "dev", candidate: repair, reason: "The Pi guard blocks every push; this one-line fix restores it.", ...over });
   const allow = (itemId: string, choice = "allow") => inbox.answer(itemId, { revision: inbox.item(itemId).revision, action: "choose", choice });

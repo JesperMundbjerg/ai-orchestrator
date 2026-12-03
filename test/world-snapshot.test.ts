@@ -5,14 +5,14 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
-import { World, type LiveAgent } from "../src/server/world.ts";
+import { World, type LiveAgent, type WorldWiring } from "../src/server/world.ts";
 import { CrewTreeStore } from "../src/server/crewtree.ts";
 import { closeServer, fakeHerdr, listenMade, tempOffice, waitFor } from "./helpers.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 
 /** A file-backed office (so a second connection can write to it) with two agents running and a clock the test moves. */
-function office(t: TestContext) {
+function office(t: TestContext, wiring: WorldWiring | ((dir: string) => WorldWiring) = {}) {
   let at = Date.parse("2026-11-20T09:00:00Z");
   const now = () => new Date(at);
   const { dir, db, inbox } = tempOffice(t, { prefix: "snapshot", file: true, now });
@@ -27,7 +27,7 @@ function office(t: TestContext) {
       { paneId: "p2", harness: "pi", sessionId: "s2", cwd: cwd("two"), status: "working", title: null, name: null },
     ],
   });
-  const world = new World(db, herdr.source, () => inbox.state(), now);
+  const world = new World(db, herdr.source, () => inbox.state(), now, undefined, typeof wiring === "function" ? wiring(dir) : wiring);
   return { dir, db, inbox, world, herdr, cwd, pass: (ms: number) => { at += ms; } };
 }
 
@@ -202,8 +202,7 @@ test("a session known only by an old task is found when it calls, and stays on t
 });
 
 test("the service's first reconcile is announced: a lead it appoints is told without waiting for another change", async (t) => {
-  const o = office(t);
-  o.world.crew = new CrewTreeStore(o.dir, { piStore: join(o.dir, "none.json") });
+  const o = office(t, (dir) => ({ crew: new CrewTreeStore(dir, { piStore: join(dir, "none.json") }) }));
   o.world.reconcile();
   const team = await o.world.createTeam({ name: "Mission Control", standing: true });
   o.world.updateTeam(team.id, { leadRole: "Dispatch only." });

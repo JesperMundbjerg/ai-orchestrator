@@ -24,8 +24,7 @@ async function withOffice(fn: (o: { base: string; inbox: Inbox; typed: string[] 
   const world = new World(db, {
     available: () => true, live: () => live, prompt: async (pane, text) => void typed.push(`${pane}: ${text}`), notify: async () => {},
     createWorktree: none, startAgent: none, closePane: none, removeWorktree: none,
-  }, () => inbox.state());
-  world.messages.uploads = inbox.uploads;
+  }, () => inbox.state(), undefined, undefined, { uploads: inbox.uploads });
   const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   try {
     await fn({ base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, inbox, typed });

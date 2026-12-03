@@ -54,17 +54,21 @@ function toWaiver(r: Row): PipelineWaiver {
 }
 const short = (sha: string) => sha.slice(0, 10);
 
+export type WaiverInbox = Pick<Inbox, "submit" | "acknowledge" | "closeItem" | "item">;
+
 export class Waivers {
   private db: DatabaseSync;
   private world: () => WorldState;
   private now: () => Date;
   /** The service redraws on this. */
-  changed: () => void = () => {};
-  /** The inbox the founder's decisions live in; the service wires it in. */
-  inbox: Pick<Inbox, "submit" | "acknowledge" | "closeItem" | "item"> | null = null;
+  private readonly changed: () => void;
+  /** The inbox the founder's decisions live in; without it a waiver cannot be asked for. */
+  private readonly inbox: WaiverInbox | null;
 
-  constructor(db: DatabaseSync, world: () => WorldState, now: () => Date = () => new Date()) {
+  constructor(db: DatabaseSync, world: () => WorldState, now: () => Date = () => new Date(), wiring: { inbox?: WaiverInbox; changed?: () => void } = {}) {
     this.db = db; this.world = world; this.now = now;
+    this.inbox = wiring.inbox ?? null;
+    this.changed = wiring.changed ?? (() => {});
   }
 
   private event(actor: "agent" | "user" | "system", kind: string, waiver: PipelineWaiver, detail: Record<string, unknown> = {}): void {

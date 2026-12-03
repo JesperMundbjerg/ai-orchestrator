@@ -58,12 +58,16 @@ test("the newest rollout's rate_limits.credits are read, and unknown credits sho
 
   const r = roots();
   rollout(r, { has_credits: true, unlimited: false, balance: "61461.2477720000" });
-  const c = credits(usage(r));
+  const scanned = usage(r);
+  scanned.scan();
+  const c = credits(scanned);
   assert.deepEqual([c.left, c.balance, c.unlimited, c.asOf, c.inUse], [true, 61461.247772, false, "2026-10-02T14:59:00.000Z", true]);
 
   const old = roots();
   rollout(old, null);
-  assert.equal(credits(usage(old)).left, null, "a rollout from before Codex wrote credits leaves them unknown");
+  const before = usage(old);
+  before.scan();
+  assert.equal(credits(before).left, null, "a rollout from before Codex wrote credits leaves them unknown");
 });
 
 test("at Codex's limit with credits left Pi is not paused: the guide keeps Codex crew and says it runs on credits", () => {

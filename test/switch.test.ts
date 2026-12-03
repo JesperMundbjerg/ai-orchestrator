@@ -68,9 +68,8 @@ function office(db: DatabaseSync = openDatabase(":memory:"), herdr = fakeHerdr()
   const dir = mkdtempSync(join(tmpdir(), "switch-test-"));
   const presence: PresenceSource = { available: () => true, forSession: () => null, resolvePane: () => null };
   const inbox = new Inbox(db, join(dir, "files"), presence, scheduler.now);
-  const world = new World(db, herdr.source, () => inbox.state(), scheduler.now);
-  world.crew = new CrewTreeStore(dir, { piStore: join(dir, "none.json") });
-  if (mode !== "mixed") world.crew.save({ ...world.crew.state().tree, mode } satisfies CrewTree);
+  const world = new World(db, herdr.source, () => inbox.state(), scheduler.now, undefined, { crew: new CrewTreeStore(dir, { piStore: join(dir, "none.json") }) });
+  if (mode !== "mixed") world.crew!.save({ ...world.crew!.state().tree, mode } satisfies CrewTree);
   const switches = new Switches(db, world, herdr.source, dir, { timing: { ...TIMING, ...timing }, ...scheduler });
   return { db, world, switches, herdr, dir };
 }

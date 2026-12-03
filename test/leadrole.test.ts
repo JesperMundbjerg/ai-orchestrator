@@ -64,8 +64,7 @@ async function office(t: TestContext) {
   const db = openDatabase(":memory:");
   const presence: PresenceSource = { available: () => true, forSession: () => null, resolvePane: () => null };
   const inbox = new Inbox(db, join(dir, "files"), presence);
-  const world = new World(db, h.source, () => inbox.state());
-  world.crew = new CrewTreeStore(dir, { piStore: join(dir, "none.json") });
+  const world = new World(db, h.source, () => inbox.state(), undefined, undefined, { crew: new CrewTreeStore(dir, { piStore: join(dir, "none.json") }) });
   const switches = new Switches(db, world, h.source, dir, { timing: TIMING });
   h.setLive([agent("p1", repo, "pi"), agent("p2", elsewhere, "pi")]);
   const team = await world.createTeam({ name: "Mission Control", standing: true });

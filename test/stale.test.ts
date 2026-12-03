@@ -25,15 +25,17 @@ if (args[0] === 'agent' && args[1] === 'list') console.log(JSON.stringify({resul
 else if (args[0] === 'pane' && args[1] === 'read') { if(state.fail) process.exit(1); process.stdout.write(state.screen); }
 else console.log('{}');\n`, { mode: 0o755 });
   let clock = Date.parse("2026-10-01T10:00:00Z");
-  const herdr = new Herdr(bin, join(dir, "missing.sock"), () => clock);
+  // What the office has queued for a pane, as herdr is given it; a test sets it with queue().
+  let queued: () => ReadonlySet<string> = () => new Set();
+  const herdr = new Herdr(bin, join(dir, "missing.sock"), () => clock, undefined, () => queued());
   t.after(() => { herdr.stop(); rmSync(dir, { recursive: true, force: true }); });
   const calls = () => readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((s) => JSON.parse(s) as string[]);
-  return { dir, state, save, herdr, calls, now: () => new Date(clock), advance: (ms: number) => { clock += ms; }, reads: () => calls().filter((a) => a[0] === "pane").length };
+  return { dir, state, save, herdr, queue: (fn: () => ReadonlySet<string>) => { queued = fn; }, calls, now: () => new Date(clock), advance: (ms: number) => { clock += ms; }, reads: () => calls().filter((a) => a[0] === "pane").length };
 }
 
 test("fake herdr: unchanged visible content is stale after three observed minutes; both presence paths agree", async (t) => {
   const o = setup(t);
-  o.herdr.queuedPanes = () => new Set(["w9:p1"]);
+  o.queue(() => new Set(["w9:p1"]));
   await o.herdr.refresh();
   for (let i = 0; i < 5; i++) { o.advance(30_000); await o.herdr.refresh(); }
   assert.equal(o.herdr.live()[0]!.status, "working");
@@ -47,7 +49,7 @@ test("fake herdr: unchanged visible content is stale after three observed minute
 });
 
 test("fake herdr: changing content never goes stale; rapid refreshes do not read panes", async (t) => {
-  const o = setup(t); o.herdr.queuedPanes = () => new Set(["w9:p1"]);
+  const o = setup(t); o.queue(() => new Set(["w9:p1"]));
   await o.herdr.refresh();
   await Promise.all([o.herdr.refresh(), o.herdr.refresh(), o.herdr.refresh()]);
   assert.equal(o.reads(), 1);
@@ -63,14 +65,14 @@ test("fake herdr: no reads without a queue or a long-working agent, and long-wor
   o.advance(1); await o.herdr.refresh(); assert.equal(o.reads(), 1);
   assert.equal(o.herdr.live()[0]!.status, "working");
   o.advance(3 * MIN); await o.herdr.refresh(); assert.equal(o.herdr.live()[0]!.status, "idle");
-  o.herdr.queuedPanes = () => new Set(["w9:p1"]);
+  o.queue(() => new Set(["w9:p1"]));
   o.state.status = "blocked"; o.save(); await o.herdr.refresh();
   const reads = o.reads(); o.advance(10 * MIN); await o.herdr.refresh(); assert.equal(o.reads(), reads);
   assert.equal(o.herdr.live()[0]!.status, "blocked");
 });
 
 test("fake herdr: Pi needs positive idle UI for stale recovery; other harnesses retain their fallback", async (t) => {
-  const o = setup(t); o.herdr.queuedPanes = () => new Set(["w9:p1"]);
+  const o = setup(t); o.queue(() => new Set(["w9:p1"]));
   o.state.harness = "pi"; o.state.screen = "any unchanged screen"; o.save();
   await o.herdr.refresh(); o.advance(3 * MIN); await o.herdr.refresh();
   assert.equal(o.herdr.forSession("pi", "s1")!.status, "working", "quiet output does not prove turn end");
@@ -85,7 +87,7 @@ test("fake herdr: Pi needs positive idle UI for stale recovery; other harnesses 
 });
 
 test("fake herdr: failed or empty reads and replacement sessions discard evidence", async (t) => {
-  const o = setup(t); o.herdr.queuedPanes = () => new Set(["w9:p1"]);
+  const o = setup(t); o.queue(() => new Set(["w9:p1"]));
   await o.herdr.refresh(); o.advance(3 * MIN); o.state.fail = true; o.save(); await o.herdr.refresh();
   assert.equal(o.herdr.live()[0]!.status, "working");
   o.state.fail = false; o.save(); o.advance(30_000); await o.herdr.refresh();
@@ -97,9 +99,8 @@ test("fake herdr: failed or empty reads and replacement sessions discard evidenc
 test("fake herdr: a stale agent takes its queued messages in the existing single batched prompt", async (t) => {
   const o = setup(t), db = openDatabase(":memory:"); t.after(() => db.close());
   const inbox = new Inbox(db, join(o.dir, "files"), o.herdr, o.now);
-  const world = new World(db, o.herdr, () => inbox.state(), o.now);
-  world.messages.replies = inbox;
-  o.herdr.queuedPanes = () => world.messages.queuedPanes(world.state());
+  const world = new World(db, o.herdr, () => inbox.state(), o.now, undefined, { replies: inbox });
+  o.queue(() => world.messages.queuedPanes(world.state()));
   await o.herdr.refresh();
   const agent = world.state().agents[0]!;
   world.messages.tell(agent.id, { text: "First note" });

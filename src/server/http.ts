@@ -32,6 +32,7 @@ import { InputLog, inputLogBatchSchema } from "./inputlog.ts";
 import { commentAnswerSchema, commentAskSchema, commentEditSchema, commentReleaseSchema, commentStatusSchema, commentVerifySchema, commentWithdrawSchema, pageCommentGroupSchema, pageCommentSchema, pageOriginsSchema, type PageComments } from "./pagecomments.ts";
 import { COMMENT_ID, commentEvent, parseVerificationFilter, type CommentVerificationFilter } from "../shared/pagecomments.ts";
 import { pipelineSchemas, waiverSchemas, overrideSchema, layoutSchema, deliveryHandoffSchema, deliveryReviewSchema, pipelineSubmitSchema, telemetryQuery, telemetryReportSchema } from "./pipelines/protocol.ts";
+import { connect, type ChangeBus } from "./office.ts";
 
 const TYPES: Record<string, string> = {
   ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
@@ -46,56 +47,15 @@ function route<T>(method: string, pattern: RegExp, schema: Schema<T>, handler: (
   return [method, pattern, (req, body, params) => handler(req, schema.parse(body), params)];
 }
 
-export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; inputLog?: InputLog }): Server {
+export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; inputLog?: InputLog; bus?: ChangeBus }): Server {
   const inputLog = opts.inputLog ?? new InputLog();
   const clients = new Set<ServerResponse>();
-  const broadcast = (reason: string) => {
-    // Whatever is announced may be shown in the office (usage, a switch): its next snapshot builds afresh.
-    opts.world?.invalidate();
+  // The office's announcements, wired by its composition root (office.ts); a server made without one wires its own.
+  const bus = opts.bus ?? connect({ inbox, herdr, world: opts.world, machine: opts.machine, usage: opts.usage, standing: opts.standing, leases: opts.leases, pageComments: opts.pageComments });
+  bus.subscribe((reason) => {
     for (const res of clients) res.write(`event: changed\ndata: ${JSON.stringify({ reason })}\n\n`);
-  };
+  });
   const world = opts.world;
-  // Whatever changes in the inbox or in herdr may free an agent for an instruction or block a team.
-  // Reactions are scheduled, never run inside the change that asked for them: a reaction's own writes
-  // would otherwise re-enter it. Changes within one event-loop turn share one reaction.
-  let reactScheduled = false;
-  const react = () => {
-    if (reactScheduled) return;
-    reactScheduled = true;
-    setImmediate(() => {
-      reactScheduled = false;
-      void world?.react().catch((err: Error) => console.error(`office: ${err.message}`));
-      // A delivery done or a lead back may move a page comment on.
-      try { opts.pageComments?.sync(); } catch (err) { console.error(`page comments: ${(err as Error).message}`); }
-    });
-  };
-  if (opts.pageComments) opts.pageComments.onChange = () => broadcast("page-comments");
-  inbox.onChange = (reason) => {
-    broadcast(reason);
-    react();
-  };
-  // A new message, a lead picked or a delivery done may each free the next delivery.
-  if (world) {
-    world.onChange = (reason) => {
-      broadcast(reason);
-      if (reason !== "activity") react();
-    };
-    // Reads never reconcile: the office records what it already sees once, before the first request, with its
-    // announcements wired, and a reaction follows to tell what that settled (a lead it appointed).
-    world.reconcile();
-    react();
-  }
-  // Browsers coming, going or needing a look change only what is drawn; so does a usage meter.
-  if (opts.machine) opts.machine.onChange = () => broadcast("machine");
-  if (opts.usage) opts.usage.onChange = () => broadcast("usage");
-  if (opts.standing) opts.standing.onChange = () => broadcast("lanes");
-  if (opts.leases) opts.leases.onChange = () => broadcast("lease");
-  if (herdr) {
-    herdr.onChange = () => {
-      broadcast("presence");
-      react();
-    };
-  }
 
   // A page that will not show inline is said at submit time, not discovered by the founder.
   const submitWithWarnings = (req: IncomingMessage, body: SubmitInput & { pipeline?: { runId: string } }) => {

@@ -337,9 +337,8 @@ test("the endpoints serve the tree and the catalog, and refuse an invalid save w
   const db = openDatabase(":memory:");
   const inbox = new Inbox(db, join(tmp(), "files"), noPresence);
   const none = async () => { throw new Error("not here"); };
-  const world = new World(db, { available: () => true, live: () => [], prompt: none, notify: async () => {}, createWorktree: none, startAgent: none, closePane: none, removeWorktree: none }, () => inbox.state());
   const { crew } = store();
-  world.crew = crew;
+  const world = new World(db, { available: () => true, live: () => [], prompt: none, notify: async () => {}, createWorktree: none, startAgent: none, closePane: none, removeWorktree: none }, () => inbox.state(), undefined, undefined, { crew });
   const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const json = { "content-type": "application/json" };

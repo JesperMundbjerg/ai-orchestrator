@@ -58,22 +58,33 @@ const BATCH_FULL_CHARS = 6000;
 /** How much of an older message its one line keeps. */
 const BATCH_LINE_CHARS = 160;
 
+/** What Messages is given by whoever builds it (World, from the office's composition root); each is optional for a test of messages alone. */
+export interface MessagesWiring {
+  replies?: Pick<Inbox, "typeable" | "claimTyping" | "typed">;
+  uploads?: Uploads;
+  laneRegistration?: LaneRegistration;
+  /** Read when used: World builds its Pipelines after its Messages. */
+  pipelines?: () => Pipelines | null;
+  goneAfterMs?: number | null;
+}
+
 export class Messages {
   private db: DatabaseSync;
   private source: AgentSource | null;
   private world: () => WorldState;
   private now: () => Date;
   private changed: (redrawOnly?: boolean) => void;
-  /** The inbox's replies waiting for a pane, when the service wires them in. */
-  replies: Pick<Inbox, "typeable" | "claimTyping" | "typed"> | null = null;
-  /** Where images you attach are stored, when the service wires them in; without it a message carries none. */
-  uploads: Uploads | null = null;
-  /** A lane's verified registered session, when the service wires standing lanes in: `inbox say mission-control` reaches it without a herdr rename. */
-  laneRegistration: LaneRegistration = () => null;
-  /** Domain gate, wired by World. Checks and delivery ledger share this store's transaction. */
-  pipelines: Pipelines | null = null;
-  /** How long an agent not running (nor holding a task) may be unseen before what waits for it fails as gone; null: only removed agents. Wired by World. */
-  goneAfterMs: number | null = null;
+  /** The inbox's replies waiting for a pane; without them (a test of messages alone) none is typed. */
+  private readonly replies: MessagesWiring["replies"] | null;
+  /** Where images you attach are stored; without it a message carries none. */
+  private readonly uploads: Uploads | null;
+  /** A lane's verified registered session: `inbox say mission-control` reaches it without a herdr rename. */
+  readonly laneRegistration: LaneRegistration;
+  /** Domain gate, World's: checks and delivery ledger share this store's transaction. */
+  private readonly wiredPipelines: () => Pipelines | null;
+  private get pipelines(): Pipelines | null { return this.wiredPipelines(); }
+  /** How long an agent not running (nor holding a task) may be unseen before what waits for it fails as gone; null: only removed agents. */
+  private readonly goneAfterMs: number | null;
   /** Agents being switched to another harness: what waits for them is held until the new session has its brief. */
   held: () => ReadonlySet<string> = () => new Set();
   /** Agents a reply is being typed into; like a message being sent, it keeps them busy. */
@@ -157,8 +168,13 @@ export class Messages {
     ]);
   }
 
-  constructor(db: DatabaseSync, source: AgentSource | null, world: () => WorldState, now: () => Date, changed: (redrawOnly?: boolean) => void) {
+  constructor(db: DatabaseSync, source: AgentSource | null, world: () => WorldState, now: () => Date, changed: (redrawOnly?: boolean) => void, wiring: MessagesWiring = {}) {
     this.db = db;
+    this.replies = wiring.replies ?? null;
+    this.uploads = wiring.uploads ?? null;
+    this.laneRegistration = wiring.laneRegistration ?? (() => null);
+    this.wiredPipelines = wiring.pipelines ?? (() => null);
+    this.goneAfterMs = wiring.goneAfterMs ?? null;
     this.source = source;
     this.world = world;
     this.now = now;

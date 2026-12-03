@@ -1,0 +1,152 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { createInboxServer } from "../src/server/http.ts";
+import { ChangeBus, createOffice, Sweeps, type ChangeReason, type OfficeConfig } from "../src/server/office.ts";
+import { closeServer, listenMade, tempDir, waitFor } from "./helpers.ts";
+
+const changes = (db: DatabaseSync) => Number((db.prepare("SELECT total_changes() AS n").get() as { n: number }).n);
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+/** An office in a scratch folder with herdr disabled (no binary, no socket) and every integration off. */
+function config(t: TestContext, dir = tempDir(t, "office")): OfficeConfig {
+  const home = join(dir, "home");
+  for (const d of [".claude/projects", ".codex/sessions", ".pi/agent/sessions"]) mkdirSync(join(home, d), { recursive: true });
+  return {
+    dir,
+    startup: { codexAccountPolling: false, presenceDiscovery: false, browserCleanup: false },
+    herdr: { bin: "/usr/bin/false", socketPath: "/nonexistent" },
+    piStore: join(dir, "no-pi.json"),
+    usageRoots: { claude: join(home, ".claude/projects"), codex: join(home, ".codex/sessions"), pi: join(home, ".pi/agent/sessions"), claudeJson: join(home, ".claude.json") },
+    stallWatch: false,
+    log: () => {},
+  };
+}
+
+function office(t: TestContext, cfg = config(t)) {
+  const o = createOffice(cfg);
+  t.after(async () => { await turn(); o.stop(); });
+  return o;
+}
+
+test("createOffice builds every service with what it depends on: nothing is set afterwards", (t) => {
+  const o = office(t);
+  assert.equal(o.herdr.available(), false, "herdr is disabled");
+  assert.ok(o.world.crew, "the crew tree is given to the world");
+  assert.equal(o.world.usage, o.usage, "and the usage it shows");
+  assert.equal(o.machine, undefined, "no process watcher without browser cleanup");
+  assert.equal(o.stalls, undefined);
+  assert.deepEqual(o.sweeps.jobs.map((j) => j.name), ["landed work", "due items", "usage", "lane routing", "capture leases", "page comments", "waivers", "office"]);
+  // main.ts composes nothing itself any more: it builds the office and serves it.
+  const main = readFileSync(new URL("../src/server/main.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(main, /^\s*[\w.]+\.\w+ = /m, "no late assignment in main.ts");
+  assert.ok(main.split("\n").length <= 20);
+});
+
+test("the office's wiring order: announcements reach the bus before the first reconcile, which runs before any request", async (t) => {
+  const cfg = config(t);
+  // A session the office knows only by its task, from an earlier run of the same data directory.
+  const earlier = createOffice(cfg);
+  earlier.inbox.submit({ session: { harness: "claude", sessionId: "s-away", cwd: join(cfg.dir, "away") }, item: { type: "milestone", title: "Shipped", fixed: "Fixed." } });
+  await turn();
+  earlier.stop();
+  const agents = (db: DatabaseSync) => Number((db.prepare("SELECT count(*) AS n FROM world_agents").get() as { n: number }).n);
+
+  const o = office(t, cfg);
+  assert.equal(agents(o.db), 1, "the office recorded what it sees as it was built, before anything read it");
+  const heard: ChangeReason[] = [];
+  o.bus.subscribe((reason) => heard.push(reason));
+  let reactions = 0;
+  const react = o.world.react.bind(o.world);
+  o.world.react = () => { reactions++; return react(); };
+  await turn(); // the reaction the first reconcile scheduled
+  reactions = 0;
+
+  o.inbox.submit({ session: { harness: "claude", sessionId: "s-here", cwd: join(cfg.dir, "here") }, item: { type: "milestone", title: "Done", fixed: "Fixed." } });
+  o.world.onChange("world");
+  o.usage.record("claude", [{ window: "five_hour", usedPercent: 12 }], "statusline");
+  o.herdr.onChange();
+  for (const reason of ["item", "world", "usage", "presence"] as const) assert.ok(heard.includes(reason), `${reason} reaches the bus`);
+  assert.equal(reactions, 0, "a reaction never runs inside the change that asked for it");
+  await turn();
+  assert.equal(reactions, 1, "the changes of one turn share one reaction");
+
+  heard.length = 0;
+  o.world.onChange("activity");
+  o.usage.record("claude", [{ window: "five_hour", usedPercent: 40 }], "statusline");
+  await turn();
+  assert.deepEqual(heard, ["activity", "usage"]);
+  assert.equal(reactions, 1, "what changes only the drawing asks no reaction");
+});
+
+test("the bus tells every subscriber; one that throws does not keep the others from hearing", () => {
+  const logged: string[] = [];
+  const bus = new ChangeBus((line) => logged.push(line));
+  const heard: string[] = [];
+  bus.subscribe(() => { throw new Error("broken view"); });
+  const stop = bus.subscribe((reason) => heard.push(`a:${reason}`));
+  bus.subscribe((reason) => heard.push(`b:${reason}`));
+  bus.publish("task");
+  stop();
+  bus.publish("item");
+  assert.deepEqual(heard, ["a:task", "b:task", "b:item"]);
+  assert.deepEqual(logged, ["change task: broken view", "change item: broken view"]);
+});
+
+test("the sweep runs every named job inside its own boundary, times each, and logs an overrun", async () => {
+  let clock = 0;
+  const logged: string[] = [];
+  const ran: string[] = [];
+  const sweeps = new Sweeps([
+    { name: "first", run: () => { ran.push("first"); clock += 5; } },
+    { name: "throws", run: () => { ran.push("throws"); throw new Error("database is locked"); } },
+    { name: "rejects", run: async () => { ran.push("rejects"); throw new Error("git timed out"); } },
+    { name: "slow", run: async () => { ran.push("slow"); clock += 2500; } },
+    { name: "last", run: () => { ran.push("last"); } },
+  ], { budgetMs: 1000, clock: () => clock, log: (line) => logged.push(line) });
+  const outcomes = (await sweeps.run())!;
+  assert.deepEqual(ran, ["first", "throws", "rejects", "slow", "last"], "a job that fails stops none after it");
+  assert.deepEqual(outcomes.map((o) => [o.name, o.ms, o.error]), [
+    ["first", 5, null], ["throws", 0, "database is locked"], ["rejects", 0, "git timed out"], ["slow", 2500, null], ["last", 0, null],
+  ]);
+  assert.deepEqual(logged, ["sweep throws: database is locked", "sweep rejects: git timed out", "sweep slow: took 2500 ms (budget 1000 ms)"]);
+
+  // A sweep still running when the next is due is skipped, not stacked.
+  let release!: () => void;
+  const held = new Sweeps([{ name: "held", run: () => new Promise<void>((resolve) => { release = resolve; }) }], { log: (line) => logged.push(line) });
+  const running = held.run();
+  assert.equal(await held.run(), null);
+  release();
+  assert.equal((await running)!.length, 1);
+  assert.throws(() => new Sweeps([{ name: "x", run: () => {} }, { name: "x", run: () => {} }]), /listed twice/);
+});
+
+test("with usage wired, reading the office writes nothing: Claude Code's cached use is read by the usage scan", async (t) => {
+  const cfg = config(t);
+  const o = office(t, cfg);
+  writeFileSync(cfg.usageRoots!.claudeJson, JSON.stringify({
+    cachedUsageUtilization: { fetchedAtMs: Date.now() - 60_000, utilization: { five_hour: { utilization: 57, resets_at: new Date(Date.now() + 3600_000).toISOString() } } },
+  }));
+  const { server, port } = await listenMade((port) => createInboxServer(o.inbox, o.herdr, { ...o, port, staticDir: null }));
+  t.after(() => closeServer(server));
+  const get = async (path: string) => {
+    const res = await fetch(`http://127.0.0.1:${port}${path}`);
+    assert.equal(res.status, 200, path);
+    return res.json();
+  };
+  await turn();
+  await turn();
+  const meter = (world: { usage: { meters: Array<{ id: string; usedPercent: number | null }> } }) => world.usage.meters.find((m) => m.id === "claude.five_hour")!.usedPercent;
+  const before = changes(o.db);
+  for (const path of ["/api/world", "/api/state", "/api/world"]) await get(path);
+  o.world.invalidate();
+  const cold = await get("/api/world");
+  assert.equal(changes(o.db), before, "GETs write nothing, with usage wired");
+  assert.equal(meter(cold), null, "a read shows only what was recorded");
+
+  o.usage.scan();
+  assert.ok(changes(o.db) > before, "the scan records Claude Code's cached use");
+  await waitFor(async () => meter(await get("/api/world")) === 57, { ms: 5000, what: "the scanned reading" });
+});

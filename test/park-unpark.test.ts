@@ -82,7 +82,7 @@ test("a waiver request on a parked waiver task unparks it and the request reache
   const inbox = new Inbox(db, join(dir, "files"), noPresence);
   const lead = { id: "captain", name: "captain", identity: "captain", harness: "manual", cwd: null, teamId: "repairs", role: "lead", paneId: null, status: "working", helpers: [], taskIds: [], doing: null, waitingOnYou: false, model: null, title: null, project: null, branch: null, sessionName: null, ran: false } as unknown as WorldAgent;
   const state = { agents: [lead], teams: [{ id: "repairs", name: "Repairs" }], work: [] } as unknown as WorldState;
-  const waivers = new Waivers(db, () => state); waivers.inbox = inbox;
+  const waivers = new Waivers(db, () => state, undefined, { inbox });
   const request = (clientId: string) => waivers.request(lead, { clientId, repo, ref: "dev", candidate: repair, reason: "The guard blocks every push; this restores it." });
 
   const earlier = request("ask-1");

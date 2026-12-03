@@ -30,8 +30,7 @@ function source(live: LiveAgent[], prompt: AgentSource["prompt"]): AgentSource &
 function office(dir: string, agents: AgentSource & PresenceSource, now: () => Date) {
   const db = openDatabase(join(dir, "inbox.sqlite"));
   const inbox = new Inbox(db, join(dir, "files"), agents, now);
-  const world = new World(db, agents, () => inbox.state(), now);
-  world.messages.replies = inbox;
+  const world = new World(db, agents, () => inbox.state(), now, undefined, { replies: inbox });
   return { db, inbox, world };
 }
 

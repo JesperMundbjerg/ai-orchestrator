@@ -75,6 +75,8 @@ test("Claude Code's cached /usage read is the fallback, shown with its age; the 
     { timestamp: "2026-09-29T19:02:20Z", type: "event_msg", payload: { type: "token_count", info: null, rate_limits: limits(39) } },
   ));
   const u = usage(r);
+  assert.equal(meter(u, "claude.five_hour").usedPercent, null, "reading the meters reads no file");
+  u.scan();
   const claude = meter(u, "claude.five_hour");
   assert.deepEqual([claude.usedPercent, claude.asOf, claude.stale], [57, iso(ago(10)), false]);
   assert.equal(meter(u, "claude.week").usedPercent, 56);
@@ -312,6 +314,7 @@ test("Codex's windows are told by their length, whichever of primary and seconda
     { timestamp: iso(ago(5)), type: "event_msg", payload: { type: "token_count", info: null, rate_limits: { primary: window(71, 10080, 1791046697), secondary: window(44, 300, Math.floor(NOW.getTime() / 1000) + 7200) } } },
   ));
   const v = usage(r);
+  v.scan();
   assert.deepEqual([meter(v, "codex.week").usedPercent, meter(v, "codex.week").resetsAt], [71, "2026-10-03T16:58:17.000Z"]);
   assert.deepEqual([meter(v, "codex.five_hour").usedPercent, meter(v, "codex.five_hour").resetsAt], [44, iso(new Date(NOW.getTime() + 7200_000))]);
 });

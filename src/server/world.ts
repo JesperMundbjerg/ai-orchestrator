@@ -22,7 +22,10 @@ import { ReviewFallback } from "./review-fallback.ts";
 import { DEFAULT_LEAD, type CrewChoice } from "../shared/crewtree.ts";
 import { startFlags, type CrewTreeStore } from "./crewtree.ts";
 import { ADAPTER_FILE, Adapters } from "./adapter.ts";
-import type { OfficeInputs } from "./inbox.ts";
+import type { Inbox as InboxService, OfficeInputs } from "./inbox.ts";
+import type { LaneRegistration } from "./queue.ts";
+import type { LeadWatchInbox } from "./leadwatch.ts";
+import type { WaiverInbox } from "./pipelines/waiver.ts";
 import { InboxError } from "./errors.ts";
 import { sessionKey } from "./db.ts";
 import { FOUNDER, Messages } from "./messages.ts";
@@ -89,6 +92,27 @@ export interface AgentSource {
 }
 
 type Inbox = () => OfficeInputs;
+
+/**
+ * What the office's composition root (office.ts) gives World as it is built. Each is optional so a test can
+ * build the office's floor alone; none is set afterwards.
+ */
+export interface WorldWiring {
+  /** The founder's crew tree. Leads read it, so an edit reaches them without a restart. */
+  crew?: CrewTreeStore;
+  /** The founder's subscription use. */
+  usage?: Usage;
+  /** The inbox's replies waiting for a pane, typed by the office. */
+  replies?: Pick<InboxService, "typeable" | "claimTyping" | "typed">;
+  /** Where images attached to a message are stored. */
+  uploads?: InboxService["uploads"];
+  /** Where the founder is asked: a team with no lead online that others wait on (lead watch), and exact-SHA repair waivers. */
+  decisions?: LeadWatchInbox & WaiverInbox;
+  /** A lane's verified registered session (standing.ts). */
+  laneRegistration?: LaneRegistration;
+  /** The standing lanes ("project/lane") an agent is the registered running session of (standing.ts). */
+  standingHolds?: (agent: WorldAgent) => string[];
+}
 type Joined = Omit<WorldAgent, "id" | "name" | "project" | "branch" | "teamId" | "role" | "waitingOnYou" | "doing" | "helpers" | "model" | "sessionName" | "ran"> & { sessionId: string | null };
 
 type Row = Record<string, unknown>;
@@ -262,8 +286,8 @@ export class World {
   readonly pipelines: Pipelines;
   /** Founder-only exact-SHA repair waivers; the service wires in the inbox. */
   readonly waivers: Waivers;
-  /** The founder's crew tree; the service sets it. Leads read it, so an edit reaches them without a restart. */
-  crew: CrewTreeStore | null = null;
+  /** The founder's crew tree (WorldWiring); none in a test of the floor alone. */
+  readonly crew: CrewTreeStore | null;
   private activity = new Activity();
   private reviewFallback = new ReviewFallback(undefined, () => this.onChange("activity"));
   private efforts = new Efforts();
@@ -288,18 +312,24 @@ export class World {
     this.revision++;
     this.listener(reason);
   };
-  /** The standing lanes ("project/lane") an agent is the registered running session of; the service wires it (standing.ts). */
-  standingHolds: (agent: WorldAgent) => string[] = () => [];
+  /** The standing lanes ("project/lane") an agent is the registered running session of (standing.ts). */
+  private readonly standingHolds: (agent: WorldAgent) => string[];
   /** Panes the office does not see yet or any more: an agent being switched to another harness (switch.ts) sets them. */
   hiddenPanes: () => ReadonlySet<string> = () => NONE;
   /** Agents being switched to another harness, and what each can be switched to; switch.ts sets it. */
   switches: { view(agents: WorldAgent[]): SwitchesView } | null = null;
-  /** The founder's subscription use; the service sets it. */
-  usage: Usage | null = null;
+  /** The founder's subscription use (WorldWiring). */
+  readonly usage: Usage | null;
 
-  constructor(db: DatabaseSync, source: AgentSource | null, inbox: Inbox, now: () => Date = () => new Date(), files = new SessionFiles()) {
+  constructor(db: DatabaseSync, source: AgentSource | null, inbox: Inbox, now: () => Date = () => new Date(), files = new SessionFiles(), wiring: WorldWiring = {}) {
     this.db = db;
-    this.unpresented = new Unpresented(db);
+    this.crew = wiring.crew ?? null;
+    this.usage = wiring.usage ?? null;
+    this.standingHolds = wiring.standingHolds ?? (() => []);
+    // Their ticks keep what the snapshot shows (unlanded work, unpresented commits, stalls) in memory: a tick that
+    // changed it, from the reaction or anywhere else, says so and the next snapshot builds afresh.
+    const ticked = () => { this.revision++; };
+    this.unpresented = new Unpresented(db, ticked);
     this.leadRoles = new LeadRoles(db);
     this.mergeInstructions = new MergeInstructions(db);
     this.source = source;
@@ -308,12 +338,15 @@ export class World {
     this.now = now;
     this.files = files;
     // Sending names its recipients: who they are must be reconciled first.
-    this.messages = new Messages(db, source, () => this.state(), now, (redrawOnly) => this.onChange(redrawOnly ? "activity" : "world"));
+    this.messages = new Messages(db, source, () => this.state(), now, (redrawOnly) => this.onChange(redrawOnly ? "activity" : "world"), {
+      replies: wiring.replies,
+      uploads: wiring.uploads,
+      laneRegistration: wiring.laneRegistration,
+      pipelines: () => this.pipelines,
+      goneAfterMs: PANE_RECORD_LIFE_MS,
+    });
     this.pipelines = new Pipelines(db, () => this.snapshot(), { now, changed: () => this.onChange("world"), landedWork: (run) => this.messages.acceptLanded(run) });
-    this.waivers = new Waivers(db, () => this.state(), now);
-    this.waivers.changed = () => this.onChange("world");
-    this.messages.pipelines = this.pipelines;
-    this.messages.goneAfterMs = PANE_RECORD_LIFE_MS;
+    this.waivers = new Waivers(db, () => this.state(), now, { inbox: wiring.decisions, changed: () => this.onChange("world") });
     this.unlanded = new Unlanded(db, {
       state: () => this.snapshot(),
       checkout: (cwd) => this.checkout(cwd),
@@ -323,27 +356,16 @@ export class World {
       switching: (state) => new Set((state.switches?.recent ?? []).filter((x) => x.step !== "done" && x.step !== "failed").map((x) => x.agentId)),
       tell: (agentId, text) => void this.messages.notice(agentId, text),
       tellFounder: (text, agentIds, at) => this.messages.founderNotices.record("Unlanded work", text, agentIds, at),
+      changed: ticked,
     });
-    // Their ticks keep what the snapshot shows (unlanded work, unpresented commits, stalls) in memory: a tick that
-    // changed it, from the reaction or anywhere else, makes the next snapshot build afresh.
-    const unlandedTick = this.unlanded.tick.bind(this.unlanded);
-    this.unlanded.tick = (state, at) => this.ticked(unlandedTick(state, at));
-    const unpresentedTick = this.unpresented.tick.bind(this.unpresented);
-    this.unpresented.tick = (state, at, notice) => this.ticked(unpresentedTick(state, at, notice));
     this.leadWatch = new LeadWatch(db, now, {
       makeLead: (id) => { this.updateAgent(id, { role: "lead" }); },
       desktopLead: (agent) => this.desktopSpoke(agent),
       handOver: (teamId, from, to) => this.messages.handOverQueued(teamId, from, to),
       openRuns: (teamId) => (this.db.prepare("SELECT id, snapshot FROM pipeline_runs WHERE team_id = ?").all(teamId) as Row[])
         .filter((r) => (JSON.parse(str(r.snapshot)) as { state?: string }).state === "open").map((r) => this.pipelines.get(str(r.id))),
-    });
-    const leadWatchTick = this.leadWatch.tick.bind(this.leadWatch);
-    this.leadWatch.tick = (state) => this.ticked(leadWatchTick(state));
-  }
-
-  private ticked(changed: boolean): boolean {
-    if (changed) this.revision++;
-    return changed;
+      changed: ticked,
+    }, wiring.decisions ?? null);
   }
 
   /**

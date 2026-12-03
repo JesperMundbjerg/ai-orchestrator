@@ -55,8 +55,7 @@ function office(t: { after: (fn: () => void) => void }, herdr = false) {
     closePane: async () => {},
     removeWorktree: async () => {},
   };
-  const world = new World(db, source, () => inbox.state(), now);
-  world.leadWatch.inbox = inbox;
+  const world = new World(db, source, () => inbox.state(), now, undefined, { decisions: inbox });
   t.after(() => { db.close(); rmSync(files, { recursive: true, force: true }); });
   return { db, inbox, world, live, asked, pass: (minutes: number) => { at += minutes * MINUTE; } };
 }

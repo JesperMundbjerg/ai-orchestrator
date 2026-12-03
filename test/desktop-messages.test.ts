@@ -15,8 +15,7 @@ function office(t: TestContext) {
   const now = () => new Date(at);
   const { dir, db, inbox } = tempOffice(t, { prefix: "desktop-messages", now });
   const { source, live, typed } = fakeHerdr();
-  const world = new World(db, source, () => inbox.state(), now);
-  world.leadWatch.inbox = inbox;
+  const world = new World(db, source, () => inbox.state(), now, undefined, { decisions: inbox });
   // Samir runs in herdr, in a plain folder (no repository: no project), free for a prompt.
   live.push({ paneId: "p-samir", harness: "claude", sessionId: "samir", cwd: dir, status: "idle", title: null, name: null });
   const freja = { harness: "claude" as const, sessionId: "freja", cwd: dir };

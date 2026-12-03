@@ -16,8 +16,7 @@ const source: AgentSource = {
   createWorktree: unused, startAgent: unused, closePane: unused, removeWorktree: unused,
 };
 const inbox = new Inbox(db, join(dataDir(), "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
-const world = new World(db, source, () => inbox.state());
-world.leadWatch.inbox = inbox;
+const world = new World(db, source, () => inbox.state(), undefined, undefined, { decisions: inbox });
 for (const a of world.state().agents) world.updateAgent(a.id, { name: a.paneId!.slice(8) });
 const id = (name: string) => world.state().agents.find((a) => a.name === name)!.id;
 const mc = await world.createTeam({ name: "Mission Control", standing: true });

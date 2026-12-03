@@ -248,7 +248,6 @@ export class Usage {
 
   /** Every meter as it stands now. A window that has reset since its reading shows empty, as not yet confirmed. */
   meters(): UsageMeter[] {
-    this.readLocal();
     const rows = new Map((this.db.prepare("SELECT * FROM usage_readings").all() as Entry[]).map((r) => [String(r.meter), r]));
     const ids = [...ALWAYS, ...[...rows.keys()].filter((id) => !ALWAYS.includes(id) && LABELS[id])];
     const meters = ids.map((id) => this.meter(id, rows.get(id)));
@@ -372,7 +371,8 @@ export class Usage {
     });
   }
 
-  /** Claude Code's cache of its last `/usage` read, and the newest Codex rollout's latest limits. */
+  /** Claude Code's cache of its last `/usage` read, and the newest Codex rollout's latest limits. Read with the
+   * session files (scan), never by a read of the meters: showing the office writes nothing. */
   private readLocal(): void {
     const now = this.now().getTime();
     if (now - this.checked.claudeJson >= RECHECK_MS) {
@@ -439,6 +439,7 @@ export class Usage {
    * scanAsync, which reads the same way a slice at a time.
    */
   scan(budget = Infinity): boolean {
+    this.readLocal();
     const now = this.now().getTime();
     if (now - this.listedAt >= RELIST_MS) {
       this.listedAt = now;
@@ -466,6 +467,7 @@ export class Usage {
 
   /** scan, without holding the event loop: the folders are listed, and the files read, with async calls. */
   async scanAsync(budget = Infinity): Promise<boolean> {
+    this.readLocal();
     const now = this.now().getTime();
     if (now - this.listedAt >= RELIST_MS) {
       this.listedAt = now;

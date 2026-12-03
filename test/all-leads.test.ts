@@ -32,7 +32,7 @@ async function fixture() {
     available: () => true, live: () => live,
     prompt: async (pane, text) => { typed.push({ pane, text }); },
     notify: async () => {}, createWorktree: none, startAgent: none, closePane: none, removeWorktree: none,
-  }, () => inbox.state());
+  }, () => inbox.state(), undefined, undefined, { uploads: inbox.uploads });
   const standing = await world.createTeam({ name: "Mission Control", standing: true });
   const offlineTeam = await world.createTeam({ name: "Night shift", standing: true });
   const empty = await world.createTeam({ name: "Empty team", standing: true });
@@ -42,7 +42,6 @@ async function fixture() {
   }
   const offline = world.state().agents.find((a) => a.paneId === "offline-lead")!;
   live = live.filter((a) => a.paneId !== "offline-lead");
-  world.messages.uploads = inbox.uploads;
   return {
     db, inbox, world, typed, empty, offline,
     returnOffline: () => { live = original; },

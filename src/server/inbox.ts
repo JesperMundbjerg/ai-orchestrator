@@ -74,13 +74,14 @@ export class Inbox {
   /** Images you paste into an answer or a message, kept beside the attachments in the data directory. */
   readonly uploads: Uploads;
   /** The office's assigned project, if known; otherwise the submitting session's worktree. */
-  presentationPath: (session: Binding) => string | null = (session) => session.cwd;
+  private readonly presentationPath: (session: Binding) => string | null;
   onChange: (reason: string) => void = () => {};
   /** Server-side inbox automation, run after a submission commits (including replays). */
   onSubmitted: (itemId: string) => void = () => {};
 
-  constructor(db: DatabaseSync, filesDir: string, presence: PresenceSource, now: () => Date = () => new Date()) {
+  constructor(db: DatabaseSync, filesDir: string, presence: PresenceSource, now: () => Date = () => new Date(), wiring: { presentationPath?: (session: Binding) => string | null } = {}) {
     this.db = db;
+    this.presentationPath = wiring.presentationPath ?? ((session) => session.cwd);
     this.filesDir = filesDir;
     this.presence = presence;
     this.now = now;

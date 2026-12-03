@@ -25,8 +25,7 @@ async function office(fn: (o: { base: string; world: World; typed: string[]; dir
   const world = new World(db, {
     available: () => true, live: () => live, prompt: async (pane, text) => void typed.push(`${pane}: ${text}`), notify: async () => {},
     createWorktree: none, startAgent: none, closePane: none, removeWorktree: none,
-  }, () => inbox.state());
-  world.messages.uploads = inbox.uploads;
+  }, () => inbox.state(), undefined, undefined, { uploads: inbox.uploads });
   const pageComments = new PageComments(db, {
     state: () => world.state(), instruct: (id, input) => world.messages.instruct(id, input),
     message: (id) => world.messages.message(id), resolve: (session) => world.resolve({ ...session, cwd: session.cwd ?? undefined }),

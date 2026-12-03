@@ -23,7 +23,7 @@ function office(t: TestContext) {
   const inbox = new Inbox(db, join(dir, "files"), noPresence);
   const lead = agent("captain", "lead"); const other = agent("other", "lead");
   const state = { agents: [lead, other], teams: [{ id: "repairs", name: "Repairs" }], work: [] } as unknown as WorldState;
-  const waivers = new Waivers(db, () => state); waivers.inbox = inbox;
+  const waivers = new Waivers(db, () => state, undefined, { inbox });
   const ask = (who: WorldAgent, candidate: string, clientId: string, ref = "dev") => waivers.request(who, { clientId, repo, ref, candidate, reason: "The guard blocks every push; this restores it." });
   const events = (kind: string) => db.prepare("SELECT detail FROM events WHERE kind = ?").all(kind).map((r) => JSON.parse(String(r.detail)));
   return { inbox, waivers, lead, other, one, two, three, ask, events };

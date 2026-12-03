@@ -46,7 +46,11 @@ async function office() {
   const source = { available: () => available, live: () => live } as unknown as AgentSource;
   const db = openDatabase(":memory:");
   const inbox = new Inbox(db, join(root, "..", "files"), noPresence);
-  const world = new World(db, source, () => inbox.state());
+  // The lanes are built below, from the world they read: the world reaches them only once both exist.
+  const world: World = new World(db, source, () => inbox.state(), undefined, undefined, {
+    laneRegistration: (repo, lane, state) => standing.registered(repo, lane, state),
+    standingHolds: (agent) => standing.holding(agent),
+  });
   const jensId = world.state().agents.find((a) => a.paneId === "w1:pS")!.id;
   const team = await world.createTeam({ name: "Dispatch", standing: true });
   world.updateAgent(jensId, { teamId: team.id, role: "lead" });
@@ -57,7 +61,7 @@ async function office() {
   const replies: Array<AttachRun | Promise<AttachRun>> = [];
   let status: AttachRun = connected("s-jens");
   let clock = Date.parse("2026-10-03T09:00:00Z");
-  const standing = new StandingLanes(() => world.state(), source, {
+  const standing: StandingLanes = new StandingLanes(() => world.state(), source, {
     now: () => new Date(clock),
     run: async (argv, cwd, _timeout) => {
       assert.equal(cwd, root, "the command runs in the lane's own checkout");
@@ -66,8 +70,6 @@ async function office() {
       return replies.shift() ?? answer("failed");
     },
   });
-  world.messages.laneRegistration = standing.registered;
-  world.standingHolds = standing.holding;
   const jens = () => world.state().agents.find((a) => a.id === jensId)!;
   return {
     root, db, world, inbox, standing, calls, jens, moId,
@@ -303,7 +305,7 @@ test("only the registered session in the lane's checkout, pane and harness holds
   assert.equal(lane.state, "disconnected", "registered to the pane in the wrong checkout");
   assert.match(lane.reason!, /session s-jens in pane w1:pW is not running in /);
   assert.equal(projectQueue(o.world.state(), "lantern", o.standing.registered).lanes[0]!.agentId, null);
-  assert.deepEqual(o.world.standingHolds(o.jens()), []);
+  assert.deepEqual(o.standing.holding(o.jens()), []);
   lane = await look(connected("s-jens", { registered: { session: "s-jens", pane: "w1:pQ" } }));
   assert.equal(lane.state, "disconnected", "the right session and checkout, but not the registered pane");
   lane = await look(connected("s-jens"));

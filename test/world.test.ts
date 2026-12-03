@@ -7,12 +7,12 @@ import { join } from "node:path";
 import { claudeHookEvents, describeTool } from "../src/server/activity.ts";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
-import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
+import { World, type WorldWiring, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 import { CrewTreeStore } from "../src/server/crewtree.ts";
 import { checkoutsIn, placeFor } from "../src/server/worktrees.ts";
 import { git } from "./helpers.ts";
 
-function setup(now?: () => Date) {
+function setup(now?: () => Date, wiring: WorldWiring = {}) {
   const db = openDatabase(":memory:");
   let live: LiveAgent[] = [];
   // Presence the way herdr gives it: a task's session found running in a pane.
@@ -53,7 +53,7 @@ function setup(now?: () => Date) {
     closePane: async (pane) => void closed.push(pane),
     removeWorktree: async (repoRoot, path) => void git(repoRoot, "worktree", "remove", path),
   };
-  const world = new World(db, source, () => inbox.state(), now);
+  const world = new World(db, source, () => inbox.state(), now, undefined, wiring);
   return { db, inbox, world, prompts, notices, started, closed, setLive: (next: LiveAgent[]) => void (live = next), refuse: (why: string | null) => void (refuse = why), failStart: (why: string | null) => void (startFails = why), whenStarted: (fn: () => void) => void (onStart = fn) };
 }
 
@@ -774,8 +774,7 @@ test("an agent can send more than 30 messages in an hour, including to the found
 
 test("inbox team tells a first mate how to run its crew, and its crew to report to it", () => {
   const { atoms } = repository();
-  const { world, setLive } = setup();
-  world.crew = new CrewTreeStore(mkdtempSync(join(tmpdir(), "world-crew-")), { piStore: "/nowhere" });
+  const { world, setLive } = setup(undefined, { crew: new CrewTreeStore(mkdtempSync(join(tmpdir(), "world-crew-")), { piStore: "/nowhere" }) });
   setLive([lane("p1", atoms, "s1")]);
   world.state();
   setLive([lane("p1", atoms, "s1"), { ...lane("p2", atoms, "s2"), name: "tests" }]);
@@ -792,9 +791,8 @@ test("inbox team tells a first mate how to run its crew, and its crew to report 
 
 test("an edit to the crew tree reaches a running first mate's next `inbox team`, and crew never see the tree", () => {
   const { atoms } = repository();
-  const { world, setLive } = setup();
   const crew = new CrewTreeStore(mkdtempSync(join(tmpdir(), "world-crew-")), { piStore: "/nowhere" });
-  world.crew = crew;
+  const { world, setLive } = setup(undefined, { crew });
   setLive([lane("p1", atoms, "s1")]);
   world.state();
   setLive([lane("p1", atoms, "s1"), lane("p2", atoms, "s2")]);
@@ -816,10 +814,9 @@ test("a project's lead starts on the crew tree's lead choice under the founder's
   const crewDir = mkdtempSync(join(tmpdir(), "world-lead-"));
   const lead = async (mode: string | null, name: string) => {
     const { root } = repository();
-    const { world, started, prompts } = setup();
     const crew = new CrewTreeStore(crewDir, { piStore: "/nowhere" });
     if (mode) crew.save({ ...crew.state().tree, mode });
-    world.crew = crew;
+    const { world, started, prompts } = setup(undefined, { crew });
     await world.createTeam({ name, purpose: "Build it.", repository: root });
     return { first: started[0]!, prompts };
   };
@@ -902,8 +899,7 @@ test("a Claude Code hook call becomes activity, with a sub-agent's own tools kep
 
 test("inbox team prints state only by default; the role, crew guide and reach-people text come with --brief", () => {
   const { atoms } = repository();
-  const { world, setLive } = setup();
-  world.crew = new CrewTreeStore(mkdtempSync(join(tmpdir(), "world-crew-")), { piStore: "/nowhere" });
+  const { world, setLive } = setup(undefined, { crew: new CrewTreeStore(mkdtempSync(join(tmpdir(), "world-crew-")), { piStore: "/nowhere" }) });
   setLive([lane("p1", atoms, "s1")]);
   world.state();
   setLive([lane("p1", atoms, "s1"), { ...lane("p2", atoms, "s2", "working"), name: "tests" }]);

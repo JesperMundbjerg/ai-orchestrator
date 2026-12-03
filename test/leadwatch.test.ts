@@ -22,8 +22,7 @@ function setup(t: { after: (fn: () => void) => void }) {
   const live: LiveAgent[] = [agent("Alma"), agent("Kai"), agent("Bo")];
   const source: AgentSource = { available: () => true, live: () => live, prompt: unused, notify: async () => {}, createWorktree: unused, startAgent: unused, closePane: unused, removeWorktree: unused };
   const inbox = new Inbox(db, join(dir, "files"), { available: () => true, forSession: () => null, resolvePane: () => null }, now);
-  const world = new World(db, source, () => inbox.state(), now);
-  world.leadWatch.inbox = inbox;
+  const world = new World(db, source, () => inbox.state(), now, undefined, { decisions: inbox });
   const iso = now().toISOString();
   db.prepare("INSERT INTO teams (id, name, standing, created_at) VALUES ('mc', 'Mission Control', 1, ?), ('cos', 'Cosmology', 1, ?)").run(iso, iso);
   const id = (name: string) => world.state().agents.find((a) => a.name === name)!.id;

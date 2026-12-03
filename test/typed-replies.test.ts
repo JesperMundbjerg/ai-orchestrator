@@ -40,8 +40,7 @@ function setup(clock = { t: Date.parse("2026-09-30T10:00:00Z") }) {
     notify: async () => {},
     createWorktree: none, startAgent: none, closePane: none, removeWorktree: none,
   };
-  const world = new World(db, source, () => inbox.state(), now);
-  world.messages.replies = inbox;
+  const world = new World(db, source, () => inbox.state(), now, undefined, { replies: inbox });
   const { itemId } = inbox.submit({ session: emil, item: { type: "decide", title: "Which prior for the dark energy fit?", options: ["Flat: simple", "Informative: faster"] } });
   const reply = inbox.answer(itemId, { revision: 1, action: "choose", choice: "a", text: "Flat, and note it in the paper." });
   const at = (status: LiveAgent["status"], sessionId: string | null = emil.sessionId!) =>

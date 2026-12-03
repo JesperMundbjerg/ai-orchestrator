@@ -35,8 +35,7 @@ async function office(fn: (o: { base: string; comments: PageComments; db: Databa
   const world = new World(db, {
     available: () => true, live: () => live, prompt: async () => {}, notify: async () => {},
     createWorktree: none, startAgent: none, closePane: none, removeWorktree: none,
-  }, () => inbox.state());
-  world.messages.uploads = inbox.uploads;
+  }, () => inbox.state(), undefined, undefined, { uploads: inbox.uploads });
   const comments = new PageComments(db, {
     state: () => world.state(), instruct: (id, input) => world.messages.instruct(id, input), message: (id) => world.messages.message(id),
   }, join(dir, "page-comments.json"), undefined, { landingPollMs: 0 });

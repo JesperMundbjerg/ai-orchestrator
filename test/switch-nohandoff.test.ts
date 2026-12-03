@@ -84,8 +84,7 @@ function office(t: TestContext, db: DatabaseSync = openDatabase(":memory:"), h =
     resolvePane: () => null,
   };
   const inbox = new Inbox(db, join(dir, "files"), presence);
-  const world = new World(db, h.source, () => inbox.state());
-  world.crew = new CrewTreeStore(dir, { piStore: join(dir, "none.json") });
+  const world = new World(db, h.source, () => inbox.state(), undefined, undefined, { crew: new CrewTreeStore(dir, { piStore: join(dir, "none.json") }) });
   const switches = new Switches(db, world, h.source, dir, { timing: TIMING, claudeRoot: join(dir, "claude-projects") });
   h.setLive(names.map((n, i): LiveAgent => ({ paneId: panes[i]!, harness: "pi", sessionId: transcripts[i]!, cwd: repo, status: "idle", title: null, name: n })));
   return { db, inbox, world, switches, h, dir, repo, head, transcripts };

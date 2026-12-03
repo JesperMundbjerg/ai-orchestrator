@@ -61,13 +61,13 @@ function fixture(t: TestContext, g = graph()) {
   db.prepare("UPDATE teams SET hands_to = 'reviewers' WHERE id = 'authors'").run();
   for (const a of state.agents) db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES (?, ?, ?, ?, ?, 'now')").run(a.id, a.identity, a.name, a.teamId, a.role);
   let p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") });
-  let m = new Messages(db, null, () => state, () => new Date(), () => {}); m.pipelines = p;
+  let m = new Messages(db, null, () => state, () => new Date(), () => {}, { pipelines: () => p });
   t.after(() => { db.close(); });
   const done = (run: PipelineRun, nodeId = "checks") => p.done(lead, { runId: run.id, clientId: `${nodeId}-${run.revision}-${Math.random()}`, expectedRevision: run.revision, nodeId, notes: "Verified intended scope", evidence: [{ kind: "check", summary: "All checks passed", command: "npm test", exitCode: 0 }] });
   const start = () => p.start(lead, { clientId: `wave-${Math.random()}` });
   const gate = (run: PipelineRun, delivery: PipelineGateInput["delivery"] = g.nodes.at(-1)!.delivery!): PipelineGateInput => ({ runId: run.id, delivery, round: run.round, candidate: run.candidate.head });
   const counts = () => ["work", "messages", "message_deliveries", "pipeline_requests"].map(table => Number(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n));
-  return { dir, root, state, lead, crew, reviewer, start, done, gate, counts, get db() { return db; }, get p() { return p; }, get m() { return m; }, reopen() { db.close(); db = openDatabase(file); p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") }); m = new Messages(db, null, () => state, () => new Date(), () => {}); m.pipelines = p; } };
+  return { dir, root, state, lead, crew, reviewer, start, done, gate, counts, get db() { return db; }, get p() { return p; }, get m() { return m; }, reopen() { db.close(); db = openDatabase(file); p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") }); m = new Messages(db, null, () => state, () => new Date(), () => {}, { pipelines: () => p }); } };
 }
 
 function mergedWave(t: TestContext, g = graph("dev"), integrationBranch = "dev") {

@@ -33,13 +33,12 @@ else if (args[0] === 'agent' && args[1] === 'prompt') {
 } else console.log('{}');
 `, { mode: 0o755 });
   let at = 0;
-  const source = new Herdr(bin, join(dir, "missing.sock"), () => at);
+  // What the office has queued keeps herdr from calling a pane stale; the world is built below.
+  const source: Herdr = new Herdr(bin, join(dir, "missing.sock"), () => at, undefined, () => world.messages.queuedPanes(world.state()));
   const db = openDatabase(":memory:");
   const now = () => new Date(at);
   const inbox = new Inbox(db, join(dir, "files"), source, now);
-  const world = new World(db, source, () => inbox.state(), now);
-  world.messages.replies = inbox;
-  source.queuedPanes = () => world.messages.queuedPanes(world.state());
+  const world: World = new World(db, source, () => inbox.state(), now, undefined, { replies: inbox });
   t.after(() => { source.stop(); db.close(); rmSync(dir, { recursive: true, force: true }); });
   const calls = () => readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((s) => JSON.parse(s) as string[]);
   return { native, save, source, inbox, world, db, calls,

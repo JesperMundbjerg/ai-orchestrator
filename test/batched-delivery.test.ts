@@ -45,9 +45,7 @@ function setup() {
     notify: async () => {},
     createWorktree: none, startAgent: none, closePane: none, removeWorktree: none,
   };
-  const world = new World(db, source, () => inbox.state(), now);
-  world.messages.replies = inbox;
-  world.messages.uploads = inbox.uploads;
+  const world = new World(db, source, () => inbox.state(), now, undefined, { replies: inbox, uploads: inbox.uploads });
   const agent = (name: string) => world.state().agents.find((a) => a.cwd === `/repo/${name}`)!;
   return {
     inbox, world, typed, clock, agent,

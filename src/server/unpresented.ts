@@ -36,7 +36,9 @@ export class Unpresented {
   private idle = new Map<string, { lead: string; since: number }>();
   private teamIdle = new Map<string, { members: string; since: number }>();
   private teamWorking = new Map<string, Map<string, { since: number; rearmed: boolean }>>();
-  constructor(db: DatabaseSync) { this.db = db; }
+  /** Said when what a tick keeps for the office (the counts it shows) changed. */
+  private changed: () => void;
+  constructor(db: DatabaseSync, changed: () => void = () => {}) { this.db = db; this.changed = changed; }
 
   private history(path: string): History | undefined {
     return this.db.prepare("SELECT * FROM unpresented_work WHERE path = ?").get(path) as History | undefined;
@@ -136,6 +138,12 @@ export class Unpresented {
 
   /** Called by office reactions and the existing 30-second poll. Returns whether counts changed. */
   tick(state: WorldState, now: number, notice: (leadId: string, text: string) => void): boolean {
+    const changed = this.observe(state, now, notice);
+    if (changed) this.changed();
+    return changed;
+  }
+
+  private observe(state: WorldState, now: number, notice: (leadId: string, text: string) => void): boolean {
     let changed = false;
     const active = new Set<string>();
     for (const team of state.teams) {

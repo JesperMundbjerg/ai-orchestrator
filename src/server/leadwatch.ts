@@ -94,6 +94,8 @@ export function stallItem(stall: TeamStall): SubmitInput["item"] {
   };
 }
 
+export type LeadWatchInbox = Pick<Inbox, "submit" | "pendingReplies" | "acknowledge" | "closeItem" | "state">;
+
 export interface LeadWatchEffects {
   /** The ordinary make-lead path (World.updateAgent with role lead). */
   makeLead(agentId: string): void;
@@ -103,6 +105,8 @@ export interface LeadWatchEffects {
   openRuns(teamId: string): PipelineRun[];
   /** When a lead that is a desktop session last spoke to the office; null for a lead herdr runs. */
   desktopLead?(lead: WorldAgent): string | null;
+  /** Said when what the board shows changed (the snapshot builds afresh). */
+  changed?(): void;
 }
 
 export class LeadWatch {
@@ -110,13 +114,14 @@ export class LeadWatch {
   private now: () => Date;
   private effects: LeadWatchEffects;
   private current = new Map<string, TeamStall>();
-  /** The inbox the founder's decision lives in; the service wires it in. Without it the board still shows stalls. */
-  inbox: Pick<Inbox, "submit" | "pendingReplies" | "acknowledge" | "closeItem" | "state"> | null = null;
+  /** The inbox the founder's decision lives in. Without it (a test of the board) the board still shows stalls. */
+  private readonly inbox: LeadWatchInbox | null;
 
-  constructor(db: DatabaseSync, now: () => Date, effects: LeadWatchEffects) {
+  constructor(db: DatabaseSync, now: () => Date, effects: LeadWatchEffects, inbox: LeadWatchInbox | null = null) {
     this.db = db;
     this.now = now;
     this.effects = effects;
+    this.inbox = inbox;
   }
 
   /** The latest observed stall for a team, for the board; null while it has a lead online or nothing waits long. */
@@ -158,6 +163,12 @@ export class LeadWatch {
    * lead runs again) and apply the founder's answers. Returns whether anything visible changed.
    */
   tick(state: WorldState): boolean {
+    const changed = this.observe(state);
+    if (changed) this.effects.changed?.();
+    return changed;
+  }
+
+  private observe(state: WorldState): boolean {
     const found = stalls(state, this.waiters(state), this.now().getTime(), STALL_MS, (lead) => this.effects.desktopLead?.(lead) ?? null);
     const led = this.inbox ? this.apply(state) : null;
     // A team just given a lead is judged afresh on the next tick, from the new state.

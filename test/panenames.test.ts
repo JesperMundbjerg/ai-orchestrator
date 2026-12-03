@@ -49,10 +49,9 @@ async function office(opts: { failLabels?: boolean } = {}) {
   } as unknown as AgentSource;
   const db = openDatabase(":memory:");
   const inbox = new Inbox(db, join(dir, "files"), noPresence);
-  const world = new World(db, source, () => inbox.state());
+  const world: World = new World(db, source, () => inbox.state(), undefined, undefined, { laneRegistration: (repo, lane, state) => standing.registered(repo, lane, state) });
   let status = connected("s-old");
-  const standing = new StandingLanes(() => world.state(), source, { run: async () => status });
-  world.messages.laneRegistration = standing.registered;
+  const standing: StandingLanes = new StandingLanes(() => world.state(), source, { run: async () => status });
   // The lanes are a standing team's worktrees, as FysikLab's are Mission Control's.
   const team = await world.createTeam({ name: "Dispatch", standing: true });
   for (const path of Object.values(lanes)) world.addWorktree(team.id, path);

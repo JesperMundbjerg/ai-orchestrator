@@ -4,7 +4,7 @@ Review Inbox is a local service, an HTTP client/CLI, harness integrations and tw
 
 ```text
 React UI ───────────────┐
-inbox CLI / hooks ──────┼─ HTTP + global SSE ── createInboxServer
+inbox CLI / hooks ──────┼─ HTTP + global SSE ── createInboxServer ── ChangeBus (createOffice)
 Pi extension ──────────┘                        │
                                         Inbox / World / controls
                                                 │
@@ -15,9 +15,10 @@ Pi extension ──────────┘                        │
 
 | Location | Actual ownership |
 |---|---|
-| `src/server/main.ts` | Composition: data directory, SQLite, Inbox, World, crew tree, Usage, Switches, optional Machine, timers and HTTP listener |
+| `src/server/main.ts` | Starts the service: `createOffice` on the data directory, `office.start()`, then the HTTP listener |
+| `src/server/office.ts` | The composition root. `createOffice(config)` builds every service with its dependencies passed to its constructor, in one explicit order (a dependency built later is reached through a function called only once all exist); `connect()` points every service's announcement at a `ChangeBus` (many subscribers, typed `ChangeReason`s), then reconciles once and schedules the first reaction; reactions are coalesced, one per event-loop turn; `Sweeps` is the 30 s sweep as named jobs, each in its own error boundary, timed and logged over budget, a sweep still running skipping the next. `start()` starts the opted-in integrations and the sweep; nothing is started by construction |
 | `src/server/startup-config.ts` | Independent opt-ins for authenticated Codex polling, continuous presence discovery and machine/browser cleanup |
-| `src/server/http.ts` | Routing, unknown-input decoding, Host/Origin/media guards, errors, SSE, evidence/static serving **and callback/reaction wiring**. Construction sets the services' single `onChange` callbacks and dispatches `world.react()` on relevant changes |
+| `src/server/http.ts` | Routing, unknown-input decoding, Host/Origin/media guards, errors, SSE, evidence/static serving. It subscribes the event stream to the office's `ChangeBus`; a server made without one (a test) gets its wiring from `office.ts` `connect()` |
 | `src/shared/agent-protocol.ts`, `src/server/request-validation.ts` | Executable agent request/response schemas and UI/control ingress schemas; syntax checks here, state/revision rules in services |
 | `src/server/db.ts` | Opens the database: runs the versioned migrations it has not had (`PRAGMA user_version`, one transaction each) and refuses a newer schema; data directory; not interrupted-operation recovery |
 | `src/server/schema/` | All DDL. `migrations.ts`: the one ordered, append-only `MIGRATIONS` list and the feature migrations in it; `legacy.ts`: the base tables and migration 1, adopting an unversioned database of any older shape. Services never create or alter tables |
@@ -45,9 +46,9 @@ Pi extension ──────────┘                        │
 | `src/ui/api.ts`, components | HTTP transport and inbox/board interactions. Capability-based controls; no direct harness/provider calls |
 | `src/ui/world/`, `src/ui/talk/` | `world/`: lazy-loaded spatial rendering/animation (three.js in its own `three` chunk, the wilds loaded later still), pure layout/activity rules and panels; not all renderer-neutral behavior has been extracted. `talk/`: 2D message rows/forms/selectors and status lamps shared by the office panels and TeamBoard, with no three.js import |
 
-**Office reads write nothing of the office's own.** `World.reconcile()` is the one place observations become durable identity/placement/lead records (registration, last seen at most once a minute, revival, adoption of new worktrees, seats in opened panes, folded and appointed leads, pruning of missing worktree records); it runs from the coalesced reaction, once when the service starts, and from `World.state()` before a change that needs fresh identity (`resolve`, sending, switching). `World.snapshot()` is a pure, shared, frozen projection memoised until the database (`total_changes()`, `PRAGMA data_version`), presence, an announced change, a watcher's tick, a repository adapter file or a second's time moves; `/api/world`, lane queues, leases, page comments, unlanded work, pipelines and machine read it. What stays impure in a read: the usage meters embedded in the projection (`Usage.meters()`) can record a newer local limit-cache reading, model fallback reads session files, and projector git enumeration is asynchronous/cached with bounded safe source-file reads for a slide.
+**Office reads write nothing of the office's own.** `World.reconcile()` is the one place observations become durable identity/placement/lead records (registration, last seen at most once a minute, revival, adoption of new worktrees, seats in opened panes, folded and appointed leads, pruning of missing worktree records); it runs from the coalesced reaction, once when the service starts, and from `World.state()` before a change that needs fresh identity (`resolve`, sending, switching). `World.snapshot()` is a pure, shared, frozen projection memoised until the database (`total_changes()`, `PRAGMA data_version`), presence, an announced change, a watcher's tick, a repository adapter file or a second's time moves; `/api/world`, lane queues, leases, page comments, unlanded work, pipelines and machine read it. The usage meters in the projection only read what is recorded: Claude Code's limit cache and the newest Codex rollout are read by the usage scan, never by `Usage.meters()`. What stays impure in a read: model fallback reads session files, and projector git enumeration is asynchronous/cached with bounded safe source-file reads for a slide.
 
-The service classes mix rules, SQL and effects; `createInboxServer()` currently owns application notification/dispatch wiring, and change callbacks are single slots, not a multi-subscriber event bus. A future application-composition extraction should preserve existing transactional and delivery semantics rather than documenting that separation as already present.
+The service classes mix rules, SQL and effects. Composition is in `office.ts`: no service has a dependency set after it is built, except four still assigned there once, in order (`crew.pause`, `switches.tookOver`, `machine.tellLead`; `Switches` sets the world's switch view, hidden panes and held agents as it is built), and each service's single `onChange` slot is pointed at the bus once by `connect()`.
 
 ## Glossary
 

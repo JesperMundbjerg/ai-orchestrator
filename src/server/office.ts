@@ -1,0 +1,333 @@
+// The office's composition root: every service built with what it depends on, in one explicit order, plus
+// the change bus their announcements go to, the coalesced reaction that follows a change, and the regular
+// sweep as a list of named jobs. main.ts starts it; http.ts only routes and streams what the bus says.
+
+import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { MIXED } from "../shared/crewtree.ts";
+import { AutoApprove } from "./autoapprove.ts";
+import { CrewTreeStore } from "./crewtree.ts";
+import { openDatabase } from "./db.ts";
+import { configureGit } from "./gitcache.ts";
+import { Herdr } from "./herdr.ts";
+import { Inbox } from "./inbox.ts";
+import { LaneRouting, piPaused } from "./lanerouting.ts";
+import { Leases } from "./leases.ts";
+import { Machine } from "./machine.ts";
+import { PageComments } from "./pagecomments.ts";
+import { StallWatch } from "./stallwatch.ts";
+import { StandingLanes } from "./standing.ts";
+import { startIntegrations, type StartupConfig } from "./startup-config.ts";
+import { Switches } from "./switch.ts";
+import { Usage, USAGE_ROOTS, type UsageRoots } from "./usage.ts";
+import { World } from "./world.ts";
+
+/** Why something changed, as the services say it and the board's event stream carries it. */
+export type ChangeReason =
+  | "item" | "reply" | "task" | "project" | "auto-approve" // the inbox
+  | "world" | "activity" // the office (activity: only what is drawn)
+  | "presence" // herdr
+  | "usage" | "machine" | "lanes" | "lease" | "page-comments";
+
+/** Reasons that change only what is drawn: no reaction follows them. */
+const DRAWN_ONLY: ReadonlySet<ChangeReason> = new Set(["activity", "usage", "machine", "lanes", "lease", "page-comments"]);
+
+/** Many subscribers to every change. A subscriber that throws is logged; the others are still told. */
+export class ChangeBus {
+  private subscribers = new Set<(reason: ChangeReason) => void>();
+  private log: (line: string) => void;
+
+  constructor(log: (line: string) => void = (line) => console.error(line)) {
+    this.log = log;
+  }
+
+  /** Called with every change from now on, in subscription order; returns the unsubscribe. */
+  subscribe(fn: (reason: ChangeReason) => void): () => void {
+    this.subscribers.add(fn);
+    return () => { this.subscribers.delete(fn); };
+  }
+
+  publish(reason: ChangeReason): void {
+    for (const fn of [...this.subscribers]) {
+      try { fn(reason); } catch (err) { this.log(`change ${reason}: ${(err as Error).message}`); }
+    }
+  }
+}
+
+/** The services whose announcements the bus carries; all but the inbox are optional (a test of the inbox alone). */
+export interface Announcers {
+  inbox: Inbox;
+  herdr?: Pick<Herdr, "onChange"> | null;
+  world?: World;
+  machine?: Pick<Machine, "onChange">;
+  usage?: Pick<Usage, "onChange">;
+  standing?: Pick<StandingLanes, "onChange">;
+  leases?: Pick<Leases, "onChange">;
+  pageComments?: Pick<PageComments, "onChange" | "sync">;
+}
+
+/**
+ * Points every service's announcement at a new bus, then has the office record once what it already sees and
+ * reacts. In this order: a lead the first reconcile appoints is announced, and the reaction tells them.
+ *
+ * Reactions are scheduled, never run inside the change that asked for them: a reaction's own writes would
+ * otherwise re-enter it. Changes within one event-loop turn share one reaction, and one runs at a time.
+ */
+export function connect(services: Announcers, log: (line: string) => void = (line) => console.error(line)): ChangeBus {
+  const bus = new ChangeBus(log);
+  const { inbox, herdr, world, machine, usage, standing, leases, pageComments } = services;
+  // Whatever is announced may be shown in the office (usage, a switch): its next snapshot builds afresh. First,
+  // so every later subscriber (the event stream) reads it afresh.
+  if (world) bus.subscribe(() => world.invalidate());
+  let scheduled = false;
+  const react = () => {
+    if (scheduled) return;
+    scheduled = true;
+    setImmediate(() => {
+      scheduled = false;
+      void world?.react().catch((err: Error) => log(`office: ${err.message}`));
+      // A delivery done or a lead back may move a page comment on.
+      try { pageComments?.sync(); } catch (err) { log(`page comments: ${(err as Error).message}`); }
+    });
+  };
+  // Whatever changes in the inbox, in herdr or in the office may free an agent for an instruction or block a team.
+  bus.subscribe((reason) => { if (!DRAWN_ONLY.has(reason)) react(); });
+  inbox.onChange = (reason) => bus.publish(reason as ChangeReason);
+  if (world) world.onChange = (reason) => bus.publish(reason as ChangeReason);
+  if (herdr) herdr.onChange = () => bus.publish("presence");
+  if (machine) machine.onChange = () => bus.publish("machine");
+  if (usage) usage.onChange = () => bus.publish("usage");
+  if (standing) standing.onChange = () => bus.publish("lanes");
+  if (leases) leases.onChange = () => bus.publish("lease");
+  if (pageComments) pageComments.onChange = () => bus.publish("page-comments");
+  if (world) {
+    // Reads never reconcile: the office records what it already sees once, before the first request.
+    world.reconcile();
+    react();
+  }
+  return bus;
+}
+
+/** One job of the regular sweep. */
+export interface SweepJob {
+  name: string;
+  run: () => unknown;
+}
+
+export interface SweepOutcome {
+  name: string;
+  ms: number;
+  error: string | null;
+}
+
+/**
+ * The regular sweep: named jobs run one after another, each inside its own error boundary and timed. A job that
+ * throws (or rejects) is logged and the next still runs; one over its budget is logged with how long it took.
+ * A sweep still running when the next is due is skipped, not stacked.
+ */
+export class Sweeps {
+  readonly jobs: readonly SweepJob[];
+  private budgetMs: number;
+  private log: (line: string) => void;
+  private clock: () => number;
+  private running = false;
+  private timer: NodeJS.Timeout | null = null;
+
+  constructor(jobs: SweepJob[], opts: { budgetMs?: number; log?: (line: string) => void; clock?: () => number } = {}) {
+    const names = new Set<string>();
+    for (const job of jobs) {
+      if (names.has(job.name)) throw new Error(`sweep job ${job.name} is listed twice`);
+      names.add(job.name);
+    }
+    this.jobs = jobs;
+    this.budgetMs = opts.budgetMs ?? 1000;
+    this.log = opts.log ?? ((line) => console.error(line));
+    this.clock = opts.clock ?? (() => performance.now());
+  }
+
+  /** Runs every job once; null when a sweep was already running. */
+  async run(): Promise<SweepOutcome[] | null> {
+    if (this.running) {
+      this.log("sweep: the last sweep is still running; this one is skipped");
+      return null;
+    }
+    this.running = true;
+    const outcomes: SweepOutcome[] = [];
+    try {
+      for (const job of this.jobs) {
+        const started = this.clock();
+        let error: string | null = null;
+        try {
+          await job.run();
+        } catch (err) {
+          error = (err as Error)?.message ?? String(err);
+          this.log(`sweep ${job.name}: ${error}`);
+        }
+        const ms = this.clock() - started;
+        if (ms > this.budgetMs) this.log(`sweep ${job.name}: took ${Math.round(ms)} ms (budget ${this.budgetMs} ms)`);
+        outcomes.push({ name: job.name, ms, error });
+      }
+    } finally {
+      this.running = false;
+    }
+    return outcomes;
+  }
+
+  start(everyMs: number): void {
+    this.stop();
+    this.timer = setInterval(() => void this.run(), everyMs);
+    this.timer.unref();
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+}
+
+export interface OfficeConfig {
+  /** The data directory: the database, attachments, the crew tree, switches and settings live here. */
+  dir: string;
+  startup: StartupConfig;
+  /** Which herdr; defaults to the one HERDR_BIN_PATH and HERDR_SOCKET_PATH name. It is only listened to with presence discovery on. */
+  herdr?: { bin: string; socketPath: string };
+  /** Where the founder's Pi settings are read; defaults to Pi's own. */
+  piStore?: string;
+  /** The harnesses' session files usage reads; defaults to the founder's. */
+  usageRoots?: UsageRoots;
+  /** Blocks of the event loop over a second, with a CPU profile of each; off unless asked. */
+  stallWatch?: boolean;
+  log?: (line: string) => void;
+}
+
+/** Every service of one office, built and wired but not started. */
+export interface Office {
+  dir: string;
+  db: DatabaseSync;
+  herdr: Herdr;
+  inbox: Inbox;
+  autoApprove: AutoApprove;
+  world: World;
+  usage: Usage;
+  standing: StandingLanes;
+  switches: Switches;
+  laneRouting: LaneRouting;
+  leases: Leases;
+  machine: Machine | undefined;
+  pageComments: PageComments;
+  stalls: StallWatch | undefined;
+  bus: ChangeBus;
+  sweeps: Sweeps;
+  /** Starts the integrations config opts into, resumes switches, catches up and starts the sweep. */
+  start(): void;
+  /** Stops what start started and closes the database. */
+  stop(): void;
+}
+
+/**
+ * Builds the office. The order is the dependency order; a dependency built later (the world, for the inbox's
+ * presentation path) is reached through a function only called once everything is built.
+ */
+export function createOffice(config: OfficeConfig): Office {
+  const { dir } = config;
+  const log = config.log ?? ((line: string) => console.error(line));
+  // The office's world, built below; the functions handed out before it exists only read it later.
+  let world!: World;
+  // What the office has queued for a pane keeps herdr from calling it stale (herdr.ts).
+  const herdr = new Herdr(config.herdr?.bin, config.herdr?.socketPath, undefined, undefined, () => world.messages.queuedPanes(world.snapshot()));
+  const db = openDatabase(join(dir, "inbox.sqlite"));
+  const inbox = new Inbox(db, join(dir, "files"), herdr, undefined, {
+    // Presented to the project the office has the session in, or else its own worktree.
+    presentationPath: (session) => {
+      try {
+        const agent = world.resolve({ ...session, cwd: session.cwd ?? undefined });
+        const team = world.snapshot().teams.find((t) => t.id === agent.teamId);
+        return team ? (team.standing ? null : team.path) : session.cwd;
+      } catch { return session.cwd; }
+    },
+  });
+  const autoApprove = new AutoApprove(db, inbox);
+  // The plan's limits and each agent's use; near Claude's 5-hour limit the crew guide gives Pi under Mix, and near Codex's limits Claude.
+  const usage = new Usage(db, undefined, config.usageRoots ?? USAGE_ROOTS);
+  const crew = new CrewTreeStore(dir, config.piStore ? { piStore: config.piStore } : {});
+  crew.pause = () => usage.crewPause();
+  crew.seed();
+  // Standing lanes whose project declares an attach command: checked when read, recovered only when you ask.
+  const standing = new StandingLanes(() => world.snapshot(), herdr);
+  world = new World(db, herdr, () => inbox.officeInputs(), undefined, undefined, {
+    crew,
+    usage,
+    replies: inbox,
+    uploads: inbox.uploads,
+    // A team with no lead online that others wait on is put to the founder as one inbox decision (lead watch), and
+    // exact-SHA repair waivers too, which only the founder's own choice grants.
+    decisions: inbox,
+    laneRegistration: standing.registered,
+    standingHolds: standing.holding,
+  });
+  // Office requests and timers never wait on a git process (gitcache.ts); a refreshed fact redraws the office.
+  configureGit({ nonblocking: true, changed: () => world.onChange("activity") });
+  const switches = new Switches(db, world, herdr, dir);
+  // A project that declares a lane-routing override gets its standing lanes' harness written there: by the founder's switch, and by the Pi pause.
+  const laneRouting = new LaneRouting(db, {
+    notice: (title, body, agentIds) => { world.messages.founderNotices.record(title, body, agentIds, Date.now()); world.onChange("world"); },
+    tree: () => crew.state().tree,
+    registered: standing.registered,
+  });
+  switches.tookOver = (agentId, to, model) => laneRouting.switched(world.snapshot(), agentId, to, model);
+  // The capture lease: one headless checker per repository, passed on FIFO and told through ordinary office notices.
+  const leases = new Leases(db, {
+    state: () => world.snapshot(),
+    notify: (agentId, text) => void world.messages.notice(agentId, text),
+    presence: () => herdr.available(),
+    telemetry: world.pipelines.telemetry,
+  });
+  const stalls = config.stallWatch ? new StallWatch({ dir: join(dir, "stalls") }) : undefined;
+  // When disabled there is no process watcher or process-control HTTP surface at all.
+  const machine = config.startup.browserCleanup ? new Machine(() => world.snapshot(), { capture: () => leases.participants() }) : undefined;
+  if (machine) machine.tellLead = (teamId, text) => world.tellLead(teamId, text);
+  // Comments from web pages go to a team by id as ordinary founder messages; hosting pages are the founder's setting.
+  const pageComments = new PageComments(db, {
+    state: () => world.snapshot(),
+    instruct: (teamId, input) => world.messages.instruct(teamId, input),
+    message: (id) => world.messages.message(id),
+    resolve: (session) => world.resolve({ ...session, cwd: session.cwd ?? undefined }),
+  }, join(dir, "page-comments.json"));
+
+  const bus = connect({ inbox, herdr, world, machine, usage, standing, leases, pageComments }, log);
+
+  const syncLaneRouting = () => laneRouting.sync(world.snapshot(), piPaused(crew.state().tree.mode, usage.crewPause()));
+  // Work bound to a run that landed is accepted with its landing; this catches runs that closed before that, or whose acceptance failed.
+  const reconcileLanded = () => world.pipelines.reconcileLanded();
+  const sweeps = new Sweeps([
+    { name: "landed work", run: reconcileLanded },
+    { name: "due items", run: () => inbox.wakeDue() },
+    { name: "usage", run: () => { if (usage.tellFounder(world.messages.founderNotices, crew.state().tree.mode === MIXED)) world.onChange("usage"); } },
+    { name: "lane routing", run: syncLaneRouting },
+    { name: "capture leases", run: () => leases.sweep() },
+    { name: "page comments", run: () => pageComments.sync() },
+    { name: "waivers", run: () => world.waivers.sync() },
+    { name: "office", run: () => world.react() },
+  ], { log });
+
+  const guarded = (name: string, fn: () => void) => { try { fn(); } catch (err) { log(`${name}: ${(err as Error).message}`); } };
+  return {
+    dir, db, herdr, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, stalls, bus, sweeps,
+    start() {
+      void stalls?.start().catch((err: Error) => log(`stall watch: ${err.message}`));
+      startIntegrations(config.startup, { herdr, machine, usage });
+      void switches.resume();
+      guarded("lane routing", syncLaneRouting);
+      guarded("landed work", reconcileLanded);
+      sweeps.start(30_000);
+    },
+    stop() {
+      sweeps.stop();
+      usage.stop();
+      herdr.stop();
+      machine?.stop();
+      stalls?.stop();
+      db.close();
+    },
+  };
+}

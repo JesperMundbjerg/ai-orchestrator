@@ -68,6 +68,8 @@ export interface UnlandedDeps {
   switching(state: WorldState): ReadonlySet<string>;
   tell(agentId: string, text: string): void;
   tellFounder(text: string, agentIds: string[], at: number): void;
+  /** Said when the list shown in the office changed (the snapshot builds afresh). */
+  changed?(): void;
 }
 
 interface Sample { key: string; head: string; branch: string | null; uncommitted: number; ahead: number; landing: string }
@@ -232,6 +234,12 @@ export class Unlanded {
    * changed. `notice` calls are made only after the stage is latched, so a failure cannot repeat one.
    */
   tick(state: WorldState, now: number): boolean {
+    const changed = this.observe(state, now);
+    if (changed) this.deps.changed?.();
+    return changed;
+  }
+
+  private observe(state: WorldState, now: number): boolean {
     const switching = this.deps.switching(state);
     const checkouts = new Map<string, Checkout>();
     for (const a of state.agents) {

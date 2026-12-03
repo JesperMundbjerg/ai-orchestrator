@@ -48,8 +48,7 @@ test("the founder switching a standing lane's agent routes the lane to the new h
   const db = openDatabase(":memory:");
   const presence: PresenceSource = { available: () => true, forSession: () => null, resolvePane: () => null };
   const inbox = new Inbox(db, join(dir, "files"), presence);
-  const world = new World(db, source, () => inbox.state());
-  world.crew = new CrewTreeStore(dir, { piStore: join(dir, "none.json") });
+  const world = new World(db, source, () => inbox.state(), undefined, undefined, { crew: new CrewTreeStore(dir, { piStore: join(dir, "none.json") }) });
   const switches = new Switches(db, world, source, dir, { timing: { pollMs: 5, freeMs: 2000, handoffMs: 2000, quietMs: 60_000 } });
   const notices: string[] = [];
   const routing = new LaneRouting(db, { notice: (_t, body) => void notices.push(body) });

@@ -31,9 +31,10 @@ function office(t: TestContext) {
   for (const x of state.teams) db.prepare("INSERT INTO teams (id, name, standing, created_at) VALUES (?, ?, 1, 'now')").run(x.id, x.name);
   db.prepare("UPDATE teams SET hands_to = 'reviewers' WHERE id = 'authors'").run();
   for (const a of state.agents) db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES (?, ?, ?, ?, ?, 'now')").run(a.id, a.identity, a.name, a.teamId, a.role);
-  const m = new Messages(db, null, () => state, () => new Date(), () => {});
-  // Wired as the world wires it, and the same office as it was before landings accepted work.
-  const p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies"), landedWork: run => m.acceptLanded(run) }); m.pipelines = p;
+  // Wired as the world wires it, and the same office as it was before landings accepted work; `gate` stands in for a failing acceptance.
+  let gate: "wired" | "missing" = "wired";
+  const m: Messages = new Messages(db, null, () => state, () => new Date(), () => {}, { pipelines: () => gate === "wired" ? p : null });
+  const p: Pipelines = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies"), landedWork: run => m.acceptLanded(run) });
   const before = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") });
   p.saveOverride("reviewers", { expectedRevision: 0, graph, repoRoot: root });
 
@@ -44,7 +45,7 @@ function office(t: TestContext) {
   const row = (id: string) => db.prepare("SELECT state, round, reviewer_id, notes FROM work WHERE id = ?").get(id)!;
   const reviews = (id: string) => db.prepare("SELECT m.id, m.from_agent_id, m.from_office, m.text, d.agent_id FROM messages m LEFT JOIN message_deliveries d ON d.message_id = m.id WHERE m.kind = 'review' AND m.work_id = ?").all(id).map(r => ({ ...r }));
   const binding = (id: string) => db.prepare("SELECT run_id, fingerprint FROM pipeline_work_bindings WHERE work_id = ?").all(id).map(r => ({ ...r }));
-  return { db, m, p, before, imani, clara, commit, handoff, start, land, row, reviews, binding };
+  return { db, m, p, before, imani, clara, commit, handoff, start, land, row, reviews, binding, unwire: () => { gate = "missing"; }, rewire: () => { gate = "wired"; } };
 }
 
 test("a run bound to handed-over work that lands on dev accepts the work, tells the hander once and records the receipt", t => {
@@ -99,11 +100,11 @@ test("nothing is accepted for an unbound run, a different handed-over candidate 
 test("a landing that cannot accept its work still closes the run, and the reconcile accepts it later", t => {
   const o = office(t);
   const work = o.handoff(); const head = o.commit("wave"); const run = o.start({ id: work.id, round: work.round });
-  o.m.pipelines = null; // the acceptance finds nothing to record the receipt with, as when it fails
+  o.unwire(); // the acceptance finds nothing to record the receipt with, as when it fails
   o.land(head);
   assert.equal(o.p.get(run.id).state, "delivered");
   assert.equal(o.row(work.id).state, "in_review");
-  o.m.pipelines = o.p;
+  o.rewire();
   assert.equal(o.p.reconcileLanded(), 1); assert.equal(o.row(work.id).state, "accepted");
 });
 

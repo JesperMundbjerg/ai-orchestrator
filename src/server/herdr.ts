@@ -60,7 +60,8 @@ export class Herdr implements PresenceSource, AgentSource {
   private events: { socket: Socket; panes: string; live: boolean } | null = null;
   private pending: NodeJS.Timeout | null = null;
   onChange: () => void = () => {};
-  queuedPanes: () => ReadonlySet<string> = () => new Set();
+  /** Panes the office has something queued for (Messages.queuedPanes); given by the office's composition root. */
+  private queuedPanes: () => ReadonlySet<string>;
   private stale = new StaleWorking();
   private refreshing: Promise<void> | null = null;
   private promptChecks = new Map<string, Promise<boolean>>();
@@ -68,7 +69,8 @@ export class Herdr implements PresenceSource, AgentSource {
   private promptKillMs: number;
 
   /** The socket is the session the CLI talks to: `HERDR_SOCKET_PATH` inside herdr, else the default session. */
-  constructor(bin = process.env.HERDR_BIN_PATH ?? "herdr", socketPath = process.env.HERDR_SOCKET_PATH ?? join(homedir(), ".config/herdr/herdr.sock"), now = Date.now, promptKillMs = PROMPT_KILL_MS) {
+  constructor(bin = process.env.HERDR_BIN_PATH ?? "herdr", socketPath = process.env.HERDR_SOCKET_PATH ?? join(homedir(), ".config/herdr/herdr.sock"), now = Date.now, promptKillMs = PROMPT_KILL_MS, queuedPanes: () => ReadonlySet<string> = () => new Set()) {
+    this.queuedPanes = queuedPanes;
     this.now = now;
     this.promptKillMs = promptKillMs;
     this.bin = bin;
