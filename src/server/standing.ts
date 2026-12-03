@@ -13,7 +13,7 @@ import { basename, resolve } from "node:path";
 import type { AdapterLane, AttachReport, LaneRecovery, Repository, StandingLane, WorldAgent, WorldState } from "../shared/types.ts";
 import { InboxError } from "./errors.ts";
 import { repositoryFor } from "./queue.ts";
-import type { AgentSource, LiveAgent } from "./world.ts";
+import type { AgentSource, LiveAgent } from "./agent-source.ts";
 
 /** How long a lane's status is reused before a read checks it again. */
 export const STATUS_TTL_MS = 30_000;

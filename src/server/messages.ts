@@ -23,7 +23,7 @@ import { MessageLoops } from "./loops.ts";
 import { OfficeNotices } from "./notices.ts";
 import { Undelivered, type GoneDeliveries } from "./undelivered.ts";
 import { leftBeforeArrival } from "../shared/delivery.ts";
-import type { AgentSource } from "./world.ts";
+import type { AgentSource } from "./agent-source.ts";
 import { AgentStartingError } from "./agent-starting.ts";
 import { requestFingerprint } from "./fingerprint.ts";
 import { withInboxPath } from "./inboxtext.ts";

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { HARNESSES, type Harness, type Presence } from "../shared/types.ts";
 import type { PresenceSource } from "./inbox.ts";
-import type { AgentSource, LiveAgent } from "./world.ts";
+import type { AgentSource, LiveAgent } from "./agent-source.ts";
 import { StaleWorking } from "./stale.ts";
 import { AgentStartingError } from "./agent-starting.ts";
 import { nextSplit, type PaneRect } from "../shared/panes.ts";

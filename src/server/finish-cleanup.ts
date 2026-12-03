@@ -6,7 +6,7 @@
 // else is left and said so. It never guesses: a plain shell in a shared main checkout that no
 // record gives the team is the founder's. Never `herdr server stop`, never `workspace close --group`.
 
-import type { AgentSource } from "./world.ts";
+import type { AgentSource } from "./agent-source.ts";
 
 /** A pane herdr has, an agent's or a plain shell's. */
 export interface PaneInfo {
