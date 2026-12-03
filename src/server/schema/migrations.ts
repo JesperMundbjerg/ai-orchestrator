@@ -454,4 +454,12 @@ export function nudgeLedger(db: DatabaseSync): void {
   // Undelivered messages (undelivered.ts): an agent whose episode was announced stays latched until its queue drains.
   db.exec(`INSERT OR IGNORE INTO nudges (key, target, stage, next_at, cooldown_ms, resolved_at)
     SELECT 'undelivered:' || agent_id, 'founder', 1, NULL, NULL, NULL FROM undelivered_episodes`);
+  // Unpresented work and a whole team idle (unpresented.ts): the project's last reminder of either starts the shared
+  // 30-minute cooldown; a whole-team reminder already sent stays latched until the team is seen working again.
+  db.exec(`INSERT OR IGNORE INTO nudges (key, target, stage, next_at, cooldown_ms, resolved_at)
+    SELECT 'presentation:' || path, '', 1, max(at) + 1800000, 1800000, NULL FROM (
+      SELECT path, reminded_at AS at FROM unpresented_work WHERE reminded_at IS NOT NULL
+      UNION ALL SELECT path, reminded_at FROM whole_team_idle WHERE reminded_at IS NOT NULL) GROUP BY path`);
+  db.exec(`INSERT OR IGNORE INTO nudges (key, target, stage, next_at, cooldown_ms, resolved_at)
+    SELECT 'team-idle:' || path, '', 1, NULL, NULL, NULL FROM whole_team_idle WHERE notified = 1`);
 }

@@ -1,7 +1,10 @@
 // Deterministic presentation bookkeeping. Git is polled once a minute and rechecked before sending; reminders use
-// office presence, never a model's judgement. Reminder history survives a service restart.
+// office presence, never a model's judgement. Reminder history survives a service restart: what was said is in the
+// nudge ledger (`presentation:<path>`, the shared 30-minute cooldown; `team-idle:<path>`, the whole-team latch),
+// what an explanation is measured against stays here (reminded head, lead and message; the idle episode's cutoff).
 import type { DatabaseSync } from "node:sqlite";
 import type { WorldAgent, WorldState, WorldTeam } from "../shared/types.ts";
+import { Nudges } from "./nudges.ts";
 import { checkoutOf, git } from "./worktrees.ts";
 import { withInboxPath } from "./inboxtext.ts";
 
@@ -24,10 +27,12 @@ export function recordPresented(db: DatabaseSync, itemId: string, point: Present
     ON CONFLICT(path) DO UPDATE SET presented_head = excluded.presented_head`).run(point.path, point.head);
 }
 
-type History = { presented_head: string | null; reminded_head: string | null; reminded_at: number | null; reminded_lead: string | null; reminded_message: number | null };
+type History = { presented_head: string | null; reminded_head: string | null; reminded_lead: string | null; reminded_message: number | null };
 type Sample = { head: string; count: number; latest: string };
-type TeamIdleHistory = { members: string | null; message_after: number | null; notified: number; reminded_at: number | null; head: string | null };
+type TeamIdleHistory = { members: string | null; message_after: number | null; head: string | null };
 const MINUTE = 60_000;
+/** Both reminders of one project share this cooldown. */
+const COOLDOWN_MS = 30 * MINUTE;
 const WHOLE_TEAM_IDLE = "Your whole team has been idle for 5 minutes. Present the work (inbox milestone, short --context and --fixed), or ask the founder for what you wait on (inbox decide, with options or an open question; until it answers keep working on whatever does not depend on it), or say what happens next (inbox say founder).";
 
 export class Unpresented {
@@ -38,7 +43,8 @@ export class Unpresented {
   private teamWorking = new Map<string, Map<string, { since: number; rearmed: boolean }>>();
   /** Said when what a tick keeps for the office (the counts it shows) changed. */
   private changed: () => void;
-  constructor(db: DatabaseSync, changed: () => void = () => {}) { this.db = db; this.changed = changed; }
+  private nudges: Nudges;
+  constructor(db: DatabaseSync, changed: () => void = () => {}, nudges = new Nudges(db)) { this.db = db; this.changed = changed; this.nudges = nudges; }
 
   private history(path: string): History | undefined {
     return this.db.prepare("SELECT * FROM unpresented_work WHERE path = ?").get(path) as History | undefined;
@@ -108,7 +114,8 @@ export class Unpresented {
         ON CONFLICT(path) DO UPDATE SET head = excluded.head`).run(path, head);
     }
     if (realWork) {
-      this.db.prepare("UPDATE whole_team_idle SET notified = 0, members = NULL, message_after = NULL WHERE path = ?").run(path);
+      this.db.prepare("UPDATE whole_team_idle SET members = NULL, message_after = NULL WHERE path = ?").run(path);
+      this.nudges.resolve(`team-idle:${path}`, now);
     }
     const lead = members.find((a) => a.role === "lead");
     if (!lead || team.status === "blocked" || members.some((a) => !["idle", "done"].includes(a.status) || a.waitingOnYou)) {
@@ -127,7 +134,7 @@ export class Unpresented {
     if (idle?.members !== key) { idle = { members: key, since: now }; this.teamIdle.set(path, idle); }
     // A restart begins five fresh minutes of observation but retains the episode's response
     // cutoff and notification latch, so neither an explanation nor a reminder is forgotten.
-    if (history!.notified || now - idle.since < 5 * MINUTE || this.saidToFounder(lead.id, history!.message_after!)) return false;
+    if (!this.nudges.due(`team-idle:${path}`, now) || now - idle.since < 5 * MINUTE || this.saidToFounder(lead.id, history!.message_after!)) return false;
     const taskIds = new Set(members.flatMap((a) => a.taskIds));
     const open = this.db.prepare(`SELECT i.presented_path, i.task_id, t.cwd FROM items i JOIN tasks t ON t.id = i.task_id
       WHERE i.state IN ('needs_attention', 'snoozed')`).all() as Array<{ presented_path: string | null; task_id: string; cwd: string | null }>;
@@ -163,8 +170,7 @@ export class Unpresented {
       if (idle?.lead !== lead.id) { idle = { lead: lead.id, since: now }; this.idle.set(team.path, idle); }
       if ((!sample?.count && !wholeTeam) || now - idle.since < 5 * MINUTE) continue;
       const history = this.history(team.path);
-      const lastReminder = Math.max(history?.reminded_at ?? -Infinity, this.teamHistory(team.path)?.reminded_at ?? -Infinity);
-      if (now - lastReminder < 30 * MINUTE) continue;
+      if (!this.nudges.due(`presentation:${team.path}`, now)) continue;
       const reasons: string[] = [];
       if (sample?.count || wholeTeam) {
         // Revalidate before sending: a decision or new commit may have appeared inside the
@@ -181,16 +187,18 @@ export class Unpresented {
         const explained = history?.reminded_head === sample?.head && history?.reminded_message != null
           && this.saidToFounder(history.reminded_lead, history.reminded_message);
         if (sample?.count && !openAtHead && !explained) {
-          this.db.prepare(`INSERT INTO unpresented_work (path, reminded_head, reminded_at, reminded_lead, reminded_message) VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(path) DO UPDATE SET reminded_head = excluded.reminded_head, reminded_at = excluded.reminded_at,
+          this.db.prepare(`INSERT INTO unpresented_work (path, reminded_head, reminded_lead, reminded_message) VALUES (?, ?, ?, ?)
+            ON CONFLICT(path) DO UPDATE SET reminded_head = excluded.reminded_head,
             reminded_lead = excluded.reminded_lead, reminded_message = excluded.reminded_message`)
-            .run(team.path, sample.head, now, lead.id, this.lastMessage());
+            .run(team.path, sample.head, lead.id, this.lastMessage());
           reasons.push(`Unpresented work: ${sample.count} ${sample.count === 1 ? "commit" : "commits"} since you last showed the founder (${sample.latest}). Show it now with inbox milestone (short --context and --fixed, then --screenshot, --page or --video), or say with inbox say founder why it is not ready.`);
         }
       }
       // Set both guards before enqueueing: its broadcast may re-enter office reactions.
-      if (wholeTeam) this.db.prepare("UPDATE whole_team_idle SET notified = 1, reminded_at = ? WHERE path = ?").run(now, team.path);
-      if (reasons.length) notice(lead.id, withInboxPath(reasons.join("\n\n")));
+      if (wholeTeam) this.nudges.say(`team-idle:${team.path}`, { target: lead.id, stage: 1, at: now, cooldownMs: null });
+      if (!reasons.length) continue;
+      this.nudges.say(`presentation:${team.path}`, { target: lead.id, stage: 1, at: now, cooldownMs: COOLDOWN_MS });
+      notice(lead.id, withInboxPath(reasons.join("\n\n")));
     }
     for (const path of this.idle.keys()) if (!active.has(path)) this.idle.delete(path);
     for (const path of this.samples.keys()) if (!active.has(path)) this.samples.delete(path);

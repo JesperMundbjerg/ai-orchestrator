@@ -131,3 +131,14 @@ test("upgrading keeps an announced undelivered episode latched until the agent's
     INSERT INTO message_deliveries (message_id, agent_id, state, updated_at) VALUES ('m2', 'a1', 'queued', '${queuedAt}');`);
   assert.equal(fresh.tick(state, at, new OfficeNotices(db)), true, "once the queue drained, a new episode is announced");
 });
+
+test("upgrading keeps a project's reminder cooldown, whichever reminder set it, and a sent whole-team reminder latched", (t) => {
+  const db = upgraded(t, `INSERT INTO unpresented_work (path, reminded_at) VALUES ('/w/atoms', ${10 * MIN}), ('/w/bonds', ${10 * MIN});
+    INSERT INTO whole_team_idle (path, notified, reminded_at) VALUES ('/w/atoms', 1, ${20 * MIN}), ('/w/cells', 0, NULL);`);
+  const n = new Nudges(db);
+  assert.equal(n.due("presentation:/w/atoms", 49 * MIN), false, "the later of the two reminders counts");
+  assert.equal(n.due("presentation:/w/atoms", 50 * MIN), true);
+  assert.equal(n.due("presentation:/w/bonds", 40 * MIN), true);
+  assert.equal(n.due("team-idle:/w/atoms", 1e12), false, "latched until the team is seen working");
+  assert.equal(n.due("team-idle:/w/cells", 0), true);
+});
