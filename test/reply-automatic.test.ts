@@ -52,7 +52,7 @@ test("migration 27 backfills automatic from the events of replies queued before 
 
   const reopened = openDatabase(file);
   t.after(() => reopened.close());
-  assert.equal(reopened.prepare("PRAGMA user_version").get()!.user_version, 27);
+  assert.ok(Number(reopened.prepare("PRAGMA user_version").get()!.user_version) >= 27, "migration 27 ran (later ones may follow)");
   assert.deepEqual(founderDecision(reopened, automatic, 1), { action: "accept", automatic: true, stale: false });
   assert.deepEqual(founderDecision(reopened, founder, 1), { action: "accept", automatic: false, stale: false });
   assert.deepEqual(founderDecision(reopened, changes, 1), { action: "request_changes", automatic: false, stale: false });
