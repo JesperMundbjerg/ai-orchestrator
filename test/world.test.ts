@@ -332,6 +332,17 @@ test("a new repository beside the ones agents work in is offered, known ones fir
   assert.ok(names().includes("motion video"), "the repository stays listed once it has a project");
 });
 
+test("finishing a project reconciles first: someone who just started working in its worktree stops it", async () => {
+  const { root, atoms } = repository();
+  const { world, setLive } = setup();
+  setLive([lane("p1", atoms, "s1", "idle"), lane("p9", root, "s9")]);
+  const team = world.state().teams[0]!;
+  // Someone starts working in the project's worktree, and no reaction has recorded them yet.
+  setLive([lane("p1", atoms, "s1", "idle"), lane("p2", atoms, "s2", "working"), lane("p9", root, "s9")]);
+  assert.ok(!world.snapshot().agents.some((a) => a.paneId === "p2"), "a read shows only what was recorded");
+  await assert.rejects(world.deleteTeam(team.id), /is still working/);
+});
+
 test("finishing a project closes its agents and removes the worktree, but never loses work", async () => {
   const { root, atoms } = repository();
   const { world, setLive, closed } = setup();

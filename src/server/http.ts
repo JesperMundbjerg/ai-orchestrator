@@ -76,12 +76,14 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
   };
   // A new message, a lead picked or a delivery done may each free the next delivery.
   if (world) {
-    // Reads never reconcile: the office records what it already sees once, before the first request.
-    world.reconcile();
     world.onChange = (reason) => {
       broadcast(reason);
       if (reason !== "activity") react();
     };
+    // Reads never reconcile: the office records what it already sees once, before the first request, with its
+    // announcements wired, and a reaction follows to tell what that settled (a lead it appointed).
+    world.reconcile();
+    react();
   }
   // Browsers coming, going or needing a look change only what is drawn; so does a usage meter.
   if (opts.machine) opts.machine.onChange = () => broadcast("machine");

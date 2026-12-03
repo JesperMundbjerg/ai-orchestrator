@@ -6,7 +6,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { World, type LiveAgent } from "../src/server/world.ts";
-import { closeServer, fakeHerdr, listenMade, tempOffice } from "./helpers.ts";
+import { CrewTreeStore } from "../src/server/crewtree.ts";
+import { closeServer, fakeHerdr, listenMade, tempOffice, waitFor } from "./helpers.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -169,4 +170,50 @@ test("the office reads the same floor from the inbox's lean query as from its wh
   const view = (w: World) => w.snapshot().agents.map((a) => ({ id: a.id, status: a.status, waitingOnYou: a.waitingOnYou, project: a.project, taskIds: a.taskIds }));
   assert.deepEqual(view(lean), view(o.world));
   assert.ok(view(lean).some((a) => a.waitingOnYou), "a decision that blocks still marks its agent");
+});
+
+test("a session known only by an old task is found when it calls, and stays on the floor while it keeps calling", (t) => {
+  const o = office(t);
+  const session = { harness: "claude" as const, sessionId: "away", cwd: o.cwd("away") };
+  const { itemId, revision } = o.inbox.submit({ session, item: { type: "milestone", title: "Shipped", fixed: "Fixed." } });
+  o.inbox.answer(itemId, { revision, action: "accept" });
+  o.db.prepare("UPDATE tasks SET updated_at = ? WHERE session_id = 'away'").run(new Date(Date.parse("2026-11-20T09:00:00Z") - 15 * DAY).toISOString());
+  o.world.reconcile();
+  const onFloor = () => o.world.snapshot().agents.find((a) => a.cwd === session.cwd);
+  assert.equal(onFloor(), undefined, "an old task alone keeps nobody on the floor");
+
+  // It never said hello and runs outside herdr: its task is how it is known.
+  const me = o.world.resolve({ harness: "claude", sessionId: "away" });
+  assert.equal(me.cwd, session.cwd);
+  assert.ok(onFloor(), "present again, so what is queued for it is not failed as gone");
+  const seen = () => (o.db.prepare("SELECT last_seen_at FROM world_agents WHERE id = ?").get(me.id) as { last_seen_at: string }).last_seen_at;
+
+  o.pass(13 * DAY);
+  o.world.reconcile();
+  assert.ok(onFloor(), "within two weeks of its call");
+  assert.equal(seen(), new Date(Date.parse("2026-11-20T09:00:00Z") + 13 * DAY).toISOString(), "and seen, which is what keeps its deliveries");
+  o.world.resolve({ harness: "claude", sessionId: "away" });
+  o.pass(13 * DAY);
+  o.world.reconcile();
+  assert.ok(onFloor(), "each call renews it");
+  o.pass(2 * DAY);
+  o.world.reconcile();
+  assert.equal(onFloor(), undefined, "two weeks without a call, it leaves the floor");
+});
+
+test("the service's first reconcile is announced: a lead it appoints is told without waiting for another change", async (t) => {
+  const o = office(t);
+  o.world.crew = new CrewTreeStore(o.dir, { piStore: join(o.dir, "none.json") });
+  o.world.reconcile();
+  const team = await o.world.createTeam({ name: "Mission Control", standing: true });
+  o.world.updateTeam(team.id, { leadRole: "Dispatch only." });
+  // Placed while nobody watches: the next reconcile appoints a lead, and only a reaction tells it.
+  const ids = o.world.snapshot().agents.map((a) => a.id);
+  o.db.prepare(`UPDATE world_agents SET team_id = ?, role = 'member' WHERE id IN (${ids.map(() => "?").join(",")})`).run(team.id, ...ids);
+  const told = () => o.world.messages.list().filter((m) => m.fromOffice && m.text.startsWith("You are now the lead of your team"));
+  assert.equal(told().length, 0);
+  const { server } = await listenMade((port) => createInboxServer(o.inbox, null, { port, staticDir: null, world: o.world }));
+  t.after(() => closeServer(server));
+  assert.ok(o.world.snapshot().agents.some((a) => a.teamId === team.id && a.role === "lead"), "appointed as the service starts");
+  await waitFor(() => told().length === 1, { ms: 5000, what: "the new lead's notice" });
 });

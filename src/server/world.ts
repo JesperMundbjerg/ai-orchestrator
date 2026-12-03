@@ -877,13 +877,34 @@ export class World {
     const holder = !seated && pane ? live.find((a) => a.paneId === pane) : undefined;
     if (holder) throw new InboxError(409, `pane ${pane} is held by ${holder.name ?? holder.harness} but is not seated in the office right now: try again in a moment`);
     const desktop = !seated ? this.desktopSession(session) : null;
-    const found = seated
-      ?? (desktop ? state.agents.find((a) => a.identity === desktopIdentity(desktop.harness, desktop.cwd, desktop.sessionId)) : undefined)
-      ?? (session.harness && session.cwd ? state.agents.find((a) => a.identity === identityOf(session.harness!, session.cwd!, "")) : undefined)
-      ?? (task ? state.agents.find((a) => a.taskIds.includes(task.id)) : undefined);
+    const find = (office: WorldState) => seated
+      ?? (desktop ? office.agents.find((a) => a.identity === desktopIdentity(desktop.harness, desktop.cwd, desktop.sessionId)) : undefined)
+      ?? (session.harness && session.cwd ? office.agents.find((a) => a.identity === identityOf(session.harness!, session.cwd!, "")) : undefined)
+      ?? (task ? office.agents.find((a) => a.taskIds.includes(task.id)) : undefined);
+    let found = find(state);
+    // A session known only by its task is on the floor while it calls, however old the task (OFFLINE_TASK_MS).
+    if (task && !desktop && !found?.paneId) {
+      const identity = found?.identity ?? identityOf(task.binding.harness, task.binding.cwd, task.binding.sessionId);
+      if (this.call(identity) && !found) found = find(this.state());
+    }
     if (!found) throw new InboxError(404, "the office does not know this session: run inside herdr, or post to the inbox first (a session outside herdr: inbox hello)", "unknown_session");
     if (desktop) this.spoke(desktop);
     return found;
+  }
+
+  /**
+   * Sessions known only by their task that called the office (resolve), by identity: such a session stays on the
+   * floor for OFFLINE_TASK_MS after its last call, however old its task. In memory: after a restart it is back on
+   * its next call. True when this changes who is on the floor.
+   */
+  private called = new Map<string, number>();
+  private call(identity: string): boolean {
+    const now = this.now().getTime();
+    for (const [id, at] of this.called) if (now - at >= OFFLINE_TASK_MS) this.called.delete(id);
+    const fresh = !this.called.has(identity);
+    this.called.set(identity, now);
+    if (fresh) this.revision++;
+    return fresh;
   }
 
   /** Every session outside herdr that said hello. */
@@ -1185,13 +1206,14 @@ export class World {
     }
     const desktops = this.desktopSessions();
     const desktopOf = new Map(desktops.map((d) => [`${d.harness}\0${d.sessionId}`, desktopIdentity(d.harness, d.cwd, d.sessionId)]));
-    const recent = new Date(this.now().getTime() - OFFLINE_TASK_MS).toISOString();
+    const now = this.now().getTime();
+    const recent = new Date(now - OFFLINE_TASK_MS).toISOString();
     for (const task of tasks) {
       // The office's own decisions (a stalled team's lead) are asked by nobody in the office.
       if (task.parked || (task.binding.harness === LEAD_WATCH_SESSION.harness && task.binding.sessionId === LEAD_WATCH_SESSION.sessionId)) continue;
       const byPane = task.presence ? [...out.values()].find((a) => a.paneId === task.presence!.paneId) : undefined;
       const known = byPane ?? out.get(desktopOf.get(`${task.binding.harness}\0${task.binding.sessionId}`) ?? identityOf(task.binding.harness, task.binding.cwd, task.binding.sessionId));
-      if (!known && task.updatedAt < recent && !waiting.has(task.id)) continue;
+      if (!known && task.updatedAt < recent && !waiting.has(task.id) && !((this.called.get(identityOf(task.binding.harness, task.binding.cwd, task.binding.sessionId)) ?? -Infinity) > now - OFFLINE_TASK_MS)) continue;
       // A desktop session's task is its own agent's, never that of a herdr agent in the same folder.
       const identity = byPane?.identity ?? desktopOf.get(`${task.binding.harness}\0${task.binding.sessionId}`) ?? identityOf(task.binding.harness, task.binding.cwd, task.binding.sessionId);
       const agent = out.get(identity);
@@ -1572,7 +1594,7 @@ export class World {
     const repo = this.repoOf(target);
     const elsewhere = repo ? moving.find((p) => { const c = this.checkout(p); return c && c.repoRoot !== repo; }) : undefined;
     if (elsewhere) throw new InboxError(409, `${elsewhere} is in another repository than ${target.name}'s (${repo}), so it cannot be one of its worktrees`);
-    const members = this.snapshot().agents.filter((a) => a.teamId === id).map((a) => a.name);
+    const members = this.state().agents.filter((a) => a.teamId === id).map((a) => a.name);
     const at = this.now().toISOString();
     atomic(this.db, () => {
       this.db.prepare("DELETE FROM team_worktrees WHERE team_id = ?").run(id);
@@ -1647,7 +1669,7 @@ export class World {
       if (!team.standing) this.tellFounder(team, note);
       return { ok: true, note, ...result };
     }
-    const working = this.snapshot().agents.filter((a) => a.teamId === id && a.status === "working");
+    const working = this.state().agents.filter((a) => a.teamId === id && a.status === "working");
     if (working.length) throw new InboxError(409, `${working.map((a) => a.name).join(" and ")} ${working.length === 1 ? "is" : "are"} still working on ${team.name}`);
     const inside = (cwd: string | null) => cwd === checkout.top || !!cwd?.startsWith(`${checkout.top}/`);
     const landing = landingRef(checkout.repoRoot, this.adapters.read(checkout.repoRoot, checkout.repoName).adapter?.integrationBranch ?? null);
@@ -1660,7 +1682,7 @@ export class World {
     const cleanup = await FinishCleanup.plan(this.source, this.finishScope(team, top, checkout.repoRoot));
     if (cleanup.refusal) throw new InboxError(409, `${team.name} cannot be finished: ${cleanup.refusal}`);
     const inLane = (cwd: string | null) => team.worktrees.some((l) => cwd === l || !!cwd?.startsWith(`${l}/`));
-    for (const a of this.snapshot().agents.filter((x) => (top && inside(x.cwd)) || (x.teamId === id && !inLane(x.cwd))).filter((x) => x.paneId)) {
+    for (const a of this.state().agents.filter((x) => (top && inside(x.cwd)) || (x.teamId === id && !inLane(x.cwd))).filter((x) => x.paneId)) {
       const why = this.standingGuard(a);
       if (why) throw new InboxError(409, `${team.name} cannot be finished: ${why}`);
     }
@@ -1692,7 +1714,7 @@ export class World {
 
   /** The records finishing `team` goes by: what the office knows is its own in herdr. */
   private finishScope(team: Team, top: string | null, repoRoot: string | null): FinishScope {
-    const state = this.snapshot();
+    const state = this.state();
     return {
       team: { id: team.id, name: team.name },
       top,
@@ -1730,7 +1752,7 @@ export class World {
    * and not again while the same one still waits to be delivered.
    */
   private refuseUnlanded(team: Team, checkout: Checkout, inside: (cwd: string | null) => boolean, landing: string, changes: number, ahead: number): never {
-    const state = this.snapshot();
+    const state = this.state();
     const lead = state.agents.find((a) => a.teamId === team.id && a.role === "lead");
     const told = lead ? [lead] : state.agents.filter((a) => inside(a.cwd));
     const them = changes + ahead === 1 ? "it" : "them";
