@@ -167,7 +167,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
     ino INTEGER NOT NULL, size INTEGER NOT NULL, offset INTEGER NOT NULL, skipping INTEGER NOT NULL,
     last_total REAL NOT NULL, buckets TEXT NOT NULL, seen TEXT NOT NULL
   )`);
-}, officeTables, oneLeadPerTeam];
+}, officeTables, oneLeadPerTeam, nudgeLedger];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -428,4 +428,20 @@ export function oneLeadPerTeam(db: DatabaseSync): void {
       SELECT k.id FROM world_agents k WHERE k.team_id = world_agents.team_id AND k.role = 'lead'
       ORDER BY k.removed ASC, k.last_seen_at IS NULL, k.last_seen_at DESC, k.first_seen_at ASC, k.id ASC LIMIT 1)`);
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS world_agents_one_lead ON world_agents (team_id) WHERE role = 'lead'");
+}
+
+/**
+ * Migration 31: the office's reminders in one ledger (nudges.ts): per episode (`<kind>:<subject>`) who heard its last
+ * stage, how many stages were said, when the next may be, the wait that was set from, and when the episode ended.
+ * BACKFILL: each mechanism moved onto it brings what its own latch held, so upgrading repeats nothing already said.
+ */
+export function nudgeLedger(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS nudges (
+    key TEXT PRIMARY KEY,
+    target TEXT NOT NULL DEFAULT '',
+    stage INTEGER NOT NULL DEFAULT 0,
+    next_at INTEGER,
+    cooldown_ms INTEGER,
+    resolved_at INTEGER
+  )`);
 }

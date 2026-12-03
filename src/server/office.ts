@@ -12,6 +12,7 @@ import { configureGit } from "./gitcache.ts";
 import { Herdr } from "./herdr.ts";
 import { Inbox } from "./inbox.ts";
 import { LaneRouting, piPaused } from "./lanerouting.ts";
+import { Nudges } from "./nudges.ts";
 import { Leases } from "./leases.ts";
 import { Machine } from "./machine.ts";
 import { PageComments } from "./pagecomments.ts";
@@ -231,6 +232,8 @@ export interface Office {
   leases: Leases;
   machine: Machine | undefined;
   pageComments: PageComments;
+  /** The reminders' ledger (nudges.ts); mechanisms built inside other services read the same table through their own. */
+  nudges: Nudges;
   stalls: StallWatch | undefined;
   bus: ChangeBus;
   sweeps: Sweeps;
@@ -253,6 +256,8 @@ export function createOffice(config: OfficeConfig): Office {
   // What the office has queued for a pane keeps herdr from calling it stale (herdr.ts).
   const herdr = new Herdr(config.herdr?.bin, config.herdr?.socketPath, undefined, undefined, () => world.messages.queuedPanes(world.snapshot()));
   const db = openDatabase(join(dir, "inbox.sqlite"));
+  // What the office has reminded whom of, and when it may again: one durable ledger for every reminder.
+  const nudges = new Nudges(db);
   const inbox = new Inbox(db, join(dir, "files"), herdr, undefined, {
     // Presented to the project the office has the session in, or else its own worktree.
     presentationPath: (session) => {
@@ -328,6 +333,8 @@ export function createOffice(config: OfficeConfig): Office {
     { name: "capture leases", run: () => leases.sweep() },
     { name: "page comments", run: () => pageComments.sync() },
     { name: "waivers", run: () => world.waivers.sync() },
+    // Reminder episodes long over are forgotten; open ones and recent ones (a recurrence reads them) are kept.
+    { name: "nudges", run: () => nudges.prune(Date.now()) },
     // Not awaited: a reaction delivers (a prompt can take 20 s), and the sweep waits on no delivery. One reaction
     // runs at a time (World.react), so a slow one is not stacked either.
     { name: "office", run: () => { void world.react().catch((err: Error) => log(`office: ${err.message}`)); } },
@@ -335,7 +342,7 @@ export function createOffice(config: OfficeConfig): Office {
 
   const guarded = (name: string, fn: () => void) => { try { fn(); } catch (err) { log(`${name}: ${(err as Error).message}`); } };
   return {
-    dir, db, herdr, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, stalls, bus, sweeps,
+    dir, db, herdr, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, nudges, stalls, bus, sweeps,
     start() {
       connection.begin();
       void stalls?.start().catch((err: Error) => log(`stall watch: ${err.message}`));

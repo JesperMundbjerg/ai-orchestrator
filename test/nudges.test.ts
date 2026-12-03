@@ -1,0 +1,78 @@
+// The reminders' ledger (src/server/nudges.ts): latches, cooldowns, escalation stages and overlaps, durable across a
+// restart because every instance reads the same table.
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { openDatabase } from "../src/server/db.ts";
+import { KEEP_RESOLVED_MS, Nudges } from "../src/server/nudges.ts";
+import { atomic } from "../src/server/store/atomic.ts";
+import { tempDir } from "./helpers.ts";
+
+const MIN = 60_000;
+
+/** A ledger on a database file, and a way to open it again as a restarted office would. */
+function ledger(t: TestContext) {
+  const file = join(tempDir(t, "nudges"), "inbox.sqlite");
+  let db = openDatabase(file);
+  t.after(() => db.close());
+  return {
+    nudges: () => new Nudges(db),
+    db: () => db,
+    restart: () => { db.close(); db = openDatabase(file); },
+  };
+}
+
+test("a latch says a stage once per episode, through a restart, and a resolved episode starts again at stage 1", (t) => {
+  const l = ledger(t);
+  assert.equal(l.nudges().due("undelivered:a1", 0), true, "nothing said yet");
+  l.nudges().say("undelivered:a1", { target: "founder", stage: 1, at: 1000, cooldownMs: null });
+  assert.equal(l.nudges().due("undelivered:a1", 10 * 24 * 60 * MIN), false, "a latch is never due while its episode is open");
+  l.restart();
+  assert.equal(l.nudges().due("undelivered:a1", 2000), false, "still latched after a restart");
+  l.nudges().resolve("undelivered:a1", 3000);
+  assert.equal(l.nudges().due("undelivered:a1", 3001), true, "the episode is over");
+  l.nudges().say("undelivered:a1", { target: "founder", stage: 1, at: 4000, cooldownMs: null });
+  assert.deepEqual(l.nudges().get("undelivered:a1"), { key: "undelivered:a1", target: "founder", stage: 1, nextAt: null, cooldownMs: null, resolvedAt: null });
+});
+
+test("a cooldown is due again once it has run out, also after a restart, and records when the stage was said", (t) => {
+  const l = ledger(t);
+  l.nudges().say("browser:t1", { target: "t1", stage: 1, at: 0, cooldownMs: 15 * MIN });
+  l.restart();
+  assert.equal(l.nudges().due("browser:t1", 15 * MIN - 1), false);
+  assert.equal(l.nudges().due("browser:t1", 15 * MIN), true);
+  assert.equal(Nudges.saidAt(l.nudges().get("browser:t1")), 0);
+});
+
+test("a stage recorded inside a transaction that rolls back was never said", (t) => {
+  const l = ledger(t);
+  assert.throws(() => atomic(l.db(), () => {
+    l.nudges().say("loop:x", { target: "a,b", stage: 1, at: 0, cooldownMs: 30 * MIN });
+    throw new Error("the notice failed");
+  }));
+  assert.equal(l.nudges().get("loop:x"), null);
+});
+
+test("an open unlanded nudge quiets the unpresented reminder for the same worktree, and only while it is open", (t) => {
+  const l = ledger(t);
+  assert.equal(l.nudges().quiet("unpresented", "/w/atoms"), false);
+  l.nudges().say("unlanded:/w/atoms", { target: "a1", stage: 1, at: 0, cooldownMs: 15 * MIN });
+  assert.equal(l.nudges().quiet("unpresented", "/w/atoms"), true);
+  assert.equal(l.nudges().quiet("unpresented", "/w/other"), false, "another worktree");
+  assert.equal(l.nudges().quiet("unlanded", "/w/atoms"), false, "nothing quiets the unlanded reminder");
+  l.nudges().resolve("unlanded:/w/atoms", 1);
+  assert.equal(l.nudges().quiet("unpresented", "/w/atoms"), false, "landed, cleaned or changed: the unpresented reminder may speak again");
+});
+
+test("the sweep forgets only episodes long over whose cooldown has run out", (t) => {
+  const l = ledger(t);
+  const n = l.nudges();
+  n.say("old", { target: "", stage: 1, at: 0, cooldownMs: null });
+  n.resolve("old", 0);
+  n.say("open", { target: "", stage: 2, at: 0, cooldownMs: null });
+  n.say("recent", { target: "", stage: 1, at: 0, cooldownMs: null });
+  n.resolve("recent", KEEP_RESOLVED_MS);
+  assert.equal(n.prune(KEEP_RESOLVED_MS + 1), 1);
+  assert.deepEqual(["old", "open", "recent"].map((k) => !!n.get(k)), [false, true, true]);
+  assert.deepEqual(n.openSubjects("unlanded"), []);
+});
