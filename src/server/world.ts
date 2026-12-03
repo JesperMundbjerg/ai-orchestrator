@@ -221,8 +221,9 @@ export class World {
       makeLead: (id) => { this.roster.updateAgent(id, { role: "lead" }); },
       desktopLead: (agent) => this.desktops.spokeAt(agent),
       handOver: (teamId, from, to) => this.messages.handOverQueued(teamId, from, to),
-      openRuns: (teamId) => (this.db.prepare("SELECT id, snapshot FROM pipeline_runs WHERE team_id = ?").all(teamId) as Row[])
-        .filter((r) => (JSON.parse(str(r.snapshot)) as { state?: string }).state === "open").map((r) => this.pipelines.get(str(r.id))),
+      // `state` is generated from the snapshot (migration 32): the partial index finds the open runs without reading the rest.
+      openRuns: (teamId) => (this.db.prepare("SELECT id FROM pipeline_runs WHERE team_id = ? AND state = 'open' ORDER BY created_at").all(teamId) as Row[])
+        .map((r) => this.pipelines.get(str(r.id))),
       changed: ticked,
     }, wiring.decisions ?? null);
     this.briefs = new Briefs({
