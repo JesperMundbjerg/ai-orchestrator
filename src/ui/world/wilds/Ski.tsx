@@ -1,12 +1,14 @@
 import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useRef } from "react";
-import { Box3, BufferAttribute, BufferGeometry, Color, Frustum, Group, InstancedMesh, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshStandardMaterial, Object3D, PerspectiveCamera, Vector3 } from "three";
+import { Box3, BufferAttribute, BufferGeometry, Color, Frustum, Group, InstancedMesh, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshStandardMaterial, Object3D, PerspectiveCamera, Raycaster, Vector2, Vector3 } from "three";
 import type { Rect } from "../building.ts";
 import { usePace } from "../Pace.tsx";
 import { away } from "./land.ts";
 import { hazed } from "./haze.ts";
 import { BOTTOM, MASSIF, RUN, TOP } from "./mountain.ts";
 import { CHAIRS, SKIERS, SkiArea, placement, type Placement } from "./ski.ts";
+import { lift as owlLift } from "./liftRide.ts";
+import { board, riding } from "./ride.ts";
 import { cablePoints, chair, liftStructure, skierCarving, skierSitting, skierStanding } from "./skiShapes.ts";
 
 /** Chairs and skiers are drawn and animated only within this plan distance of the ski area, in view. */
@@ -17,7 +19,9 @@ const JACKETS = ["#c7372f", "#1f5fa8", "#f2c230", "#2f8f5b", "#7a3fa0", "#e2682a
 const ZERO = new Matrix4().makeScale(0, 0, 0);
 
 /** Read by the opt-in wilds measurement hook only. */
-export const skiStatus = { outside: false, massif: false, lift: false, movers: false, animating: false, frames: 0, seconds: 0, skiers: [] as Placement[] };
+export const skiStatus = { outside: false, massif: false, lift: false, movers: false, animating: false, riding: false, frames: 0, seconds: 0, skiers: [] as Placement[] };
+/** For the opt-in measurement hook only: where on screen (CSS pixels) a chair that can be boarded is, if any is in view. */
+export const skiProbe: { boardable: () => { x: number; y: number } | null } = { boardable: () => null };
 
 interface Drawing {
   root: Group;
@@ -37,7 +41,7 @@ interface Drawing {
  * instanced chairs and skiers. Indoors, behind you or far away it is hidden and does no work.
  */
 export function Ski({ office }: { office: Rect }) {
-  const { scene, camera } = useThree();
+  const { scene, camera, gl, invalidate } = useThree();
   const pace = usePace();
   const drawing = useRef<Drawing | null>(null);
   const scratch = useRef({ o: new Object3D(), p: placement(), frustum: new Frustum(), m: new Matrix4(), probe: new PerspectiveCamera(), massifBox: new Box3(), skiBox: new Box3() });
@@ -78,6 +82,39 @@ export function Ski({ office }: { office: Rect }) {
     root.add(massif, lift, movers);
     const d: Drawing = { root, massif, lift, movers, chairs, skiers, area, requested: false, request: () => {} };
     drawing.current = d;
+    // A click (not a drag) on a chair or on the lift's towers and stations puts the owl on a chair going up.
+    const el = gl.domElement, raycaster = new Raycaster(), ndc = new Vector2();
+    raycaster.far = LIFT_FAR;
+    let pressed: { x: number; y: number } | null = null;
+    const press = (e: PointerEvent) => void (pressed = e.button === 0 ? { x: e.clientX, y: e.clientY } : null);
+    const release = (e: PointerEvent) => {
+      const from = pressed;
+      pressed = null;
+      if (!from || Math.hypot(e.clientX - from.x, e.clientY - from.y) > 6 || owlLift.riding || !root.visible || !lift.visible) return;
+      const rect = el.getBoundingClientRect();
+      ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+      raycaster.setFromCamera(ndc, camera);
+      const hit = raycaster.intersectObjects(movers.visible ? [chairs, structure] : [structure], false)[0];
+      if (!hit) return;
+      const ride = board(area, performance.now() / 1000, hit.point.x, hit.point.z, hit.object === chairs ? hit.instanceId ?? null : null);
+      if (!ride) return;
+      owlLift.riding = riding(area, ride);
+      invalidate();
+    };
+    el.addEventListener("pointerdown", press);
+    el.addEventListener("pointerup", release);
+    if (new URLSearchParams(location.search).has("wildsMeasure")) {
+      skiProbe.boardable = () => {
+        const seconds = performance.now() / 1000, rect = el.getBoundingClientRect(), p = placement(), v = new Vector3();
+        for (let c = 0; c < CHAIRS; c++) {
+          area.chairAt(c, seconds, p);
+          v.set(p.x, p.y - 2.2, p.z).project(camera);
+          const r = board(area, seconds, p.x, p.z, c);
+          if (r?.chair === c && Math.abs(v.x) < 0.9 && Math.abs(v.y) < 0.9 && v.z < 1) return { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((1 - v.y) / 2) * rect.height };
+        }
+        return null;
+      };
+    }
     let worker: Worker | null = null;
     const s = scratch.current;
     s.massifBox.set(new Vector3(MASSIF.minX, -2, MASSIF.minZ), new Vector3(MASSIF.maxX, 175, MASSIF.maxZ));
@@ -97,6 +134,10 @@ export function Ski({ office }: { office: Rect }) {
       worker.postMessage({ office });
     };
     return () => {
+      el.removeEventListener("pointerdown", press);
+      el.removeEventListener("pointerup", release);
+      skiProbe.boardable = () => null;
+      owlLift.riding = null;
       worker?.terminate();
       drawing.current = null;
       scene.remove(root);
@@ -104,7 +145,7 @@ export function Ski({ office }: { office: Rect }) {
       for (const g of [massif.geometry, structure.geometry, cableGeometry, chairs.geometry, ...skiers.map((m) => m.geometry)]) g.dispose();
       for (const m of [solid, massifMaterial, dressed, cableMaterial]) m.dispose();
     };
-  }, [scene, size]);
+  }, [scene, size, gl, camera, invalidate]);
 
   useFrame(() => {
     const d = drawing.current;
@@ -112,6 +153,7 @@ export function Ski({ office }: { office: Rect }) {
     const { x, z } = camera.position;
     const outside = away(office, x, z) > 4;
     skiStatus.outside = outside;
+    skiStatus.riding = owlLift.riding !== null;
     if (!outside || document.visibilityState !== "visible") {
       d.root.visible = false;
       skiStatus.massif = skiStatus.lift = skiStatus.movers = skiStatus.animating = false;

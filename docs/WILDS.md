@@ -75,6 +75,14 @@ A snowy massif rises north-west of the office (summit about 146 m at (-270, 520)
 - **Far massif** (`massif.ts`, `massifWorker.ts`): one 8 m-cell mesh of about 14k triangles, built once in a worker the first time anyone goes outside. It is never built indoors.
 - **Hand-over** (`haze.ts`): chunks draw within 124 m radial distance and the massif beyond it. The massif's depth beyond 124 m is squeezed into the sliver below the far plane, so the camera's far plane, the fog and the office's depth precision are untouched. A height-weighted haze softens high ground with distance but never whites it out.
 - **Lift and skiers** (`ski.ts`, pure): every chair and skier is a function of `performance.now()`, so nothing accumulates and there is nothing to catch up on after being out of view. Towers are raised until every span clears the snow by 7 m (3.35 m at the stations).
+- **Riding the lift** (`ride.ts`, pure; `liftRide.ts`; `Ski.tsx`; `Player.tsx`):
+  - Outdoors, a click on a chair or on the lift's towers and stations puts the founder's owl on a chair going up with a seat no skier takes. That is the chair clicked if it can be ridden, otherwise the one nearest the point clicked, and always with at least 15 m of line left. A drag of more than 6 px is still a look, not a click. The cable is too thin to hit, so it does not count.
+  - The ride is fixed when it starts: which chair, which side, where on the loop and when. The seat is worked out every frame from the same `SkiArea.gripAt` loop as the chairs, so the owl stays on its chair. A tab hidden for minutes still ends the ride at the top.
+  - While riding, the camera stands back from the owl along the view and never goes into the snow, so dragging to look around keeps the owl on its seat. The view moves at the outdoor rate.
+  - Any movement control (W/A/S/D, the arrows, Q/E, Shift, B) and any jump to a place (a panel, Front door) gets the owl off where it is. It then eases down to its usual height over the ground below, using the walking height, so never under the snow.
+  - At the top station the owl steps off by itself at the unload point, the seat at the station floor.
+  - The ride adds no draw calls and no per-frame allocations. The office chunk only gets `liftRide.ts` (the shared handle), and the ride logic stays in the lazily loaded wilds chunk.
+  - `test/ride.test.ts` covers boarding, staying on the chair and the top. With `?wildsMeasure=1`, `__wilds.boardable()` gives the screen point of a chair that can be boarded, and `__wilds.ski().riding` says whether the owl is on the lift.
 - **Drawing** (`Ski.tsx`, `skiShapes.ts`): at most 7 draw calls. They are the massif, the lift structure, the cable, 26 instanced chairs, and three instanced skier poses (carve, stand, sit) of 16 each; unused instances get a zero matrix. There are no per-frame allocations.
 - **Pacing**:
   - Indoors, or with the tab hidden, the group is invisible and the frame callback returns at once.

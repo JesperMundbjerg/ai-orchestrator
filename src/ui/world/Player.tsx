@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
-import type { Fog, Group, PerspectiveCamera } from "three";
+import { Vector3, type Fog, type Group, type PerspectiveCamera } from "three";
 import { away, walkingHeight } from "./wilds/land.ts";
+import { lift, seatPose, type Riding } from "./wilds/liftRide.ts";
 import type { Vec2 } from "./spatial.ts";
 import { usePace } from "./Pace.tsx";
 import { Bird } from "./Bird.tsx";
@@ -18,6 +19,8 @@ const FOV_MAX = 80;
 /** Looking down on the whole building from above, at full lift. */
 const OVERVIEW_PITCH = -1.35;
 const LEVEL_PITCH = -0.12;
+/** On the chairlift, the owl's middle sits this far above the seat. */
+const ON_SEAT = 0.35;
 
 export interface FlyTarget {
   pos: Vec2;
@@ -63,6 +66,10 @@ export function Player({ bounds, start, fly }: { bounds: { minX: number; maxX: n
   /** The jetpack boost, 0 (away) to 1 (full); B only counts outdoors, so the office walks as before. */
   const boost = useRef(0);
   const flight = useRef<{ from: { x: number; z: number; yaw: number; lift: number }; to: FlyTarget; t: number } | null>(null);
+  // Riding the chairlift: the ride last seen (to face uphill once on boarding), and scratch for the seat and the camera.
+  const rode = useRef<Riding | null>(null);
+  const seat = useRef({ pose: seatPose(), offset: new Vector3() });
+  useEffect(() => () => void (lift.riding = null), []);
 
   useEffect(() => {
     const el = gl.domElement;
@@ -164,6 +171,19 @@ export function Player({ bounds, start, fly }: { bounds: { minX: number; maxX: n
     boost.current = boostLevel(boost.current, boosting, step);
     const thrust = boost.current > BOOST_OFF;
     if (forward || strafe || turn || boosting) flight.current = null;
+    // Any movement control, or a jump to a place, gets the owl off the lift, right where it is.
+    const shift = k.has("ShiftLeft") || k.has("ShiftRight");
+    if (lift.riding && (forward || strafe || turn || shift || k.has("KeyB") || flight.current)) lift.riding = null;
+    const riding = lift.riding;
+    if (riding !== rode.current) {
+      rode.current = riding;
+      if (riding) {
+        // Just got on: face up the line, level, at eye height.
+        const p = riding.seat(performance.now() / 1000, seat.current.pose);
+        v.yaw = Math.atan2(Math.sin(p.yaw), -Math.cos(p.yaw));
+        v.pitch = LEVEL_PITCH; v.lift = 0;
+      }
+    }
     const turnSpeed = k.has("ShiftLeft") || k.has("ShiftRight") ? 2.7 : 1.8;
     v.yaw += turn * turnSpeed * step;
 
@@ -181,6 +201,8 @@ export function Player({ bounds, start, fly }: { bounds: { minX: number; maxX: n
       v.lift = f.from.lift + (lift - f.from.lift) * e;
       v.pitch += (pitchAt(lift) - v.pitch) * Math.min(1, step * 4);
       if (f.t >= 1) flight.current = null;
+    } else if (riding) {
+      // Placed after the camera's turn below, so the owl stays on its seat whichever way you look.
     } else if (forward || strafe || thrust) {
       // Without direction keys the jetpack alone pushes forward, spooling up from a hover.
       const steered = forward || strafe;
@@ -212,12 +234,23 @@ export function Player({ bounds, start, fly }: { bounds: { minX: number; maxX: n
     camera.position.set(v.x, v.eye, v.z);
     camera.rotation.set(v.pitch, -v.yaw, 0, "YXZ");
     const lens = camera as PerspectiveCamera;
+    if (riding) {
+      // The owl (drawn just ahead of the camera) sits on the seat, and the camera stands back from
+      // it along the view, never inside the snow. At the top station that seat is the unload point.
+      const p = riding.seat(performance.now() / 1000, seat.current.pose);
+      const framing = birdFraming(lens.fov);
+      const o = seat.current.offset.set(0, -framing.drop, -framing.distance).applyQuaternion(camera.quaternion);
+      v.x = p.x - o.x; v.z = p.z - o.z;
+      v.eye = Math.max(p.y + ON_SEAT - o.y, walkingHeight(v.x, v.z, bounds) + 0.6);
+      camera.position.set(v.x, v.eye, v.z);
+      if (p.done) lift.riding = null;
+    }
     // A slight widening while boosting, for speed; it eases with the boost itself.
     const fov = v.fov + boostFovKick(boost.current);
     const settling = Math.abs(v.eye - eye) > 0.01 || Math.abs(lens.fov - fov) > 0.01;
     const outside = away(bounds, v.x, v.z) > 4;
     pace?.outside(outside);
-    if (forward || strafe || turn || f || settling || thrust) {
+    if (forward || strafe || turn || f || settling || thrust || riding) {
       if (outside) pace?.walkedOutside(performance.now());
       else pace?.moved(performance.now());
     }
