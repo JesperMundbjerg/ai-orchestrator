@@ -38,6 +38,7 @@ test("createOffice builds every service with what it depends on: nothing is set 
   assert.equal(o.herdr.available(), false, "herdr is disabled");
   assert.ok(o.world.crew, "the crew tree is given to the world");
   assert.equal(o.world.usage, o.usage, "and the usage it shows");
+  assert.equal(o.world.nudges, o.nudges, "and the one reminder ledger");
   assert.equal(o.machine, undefined, "no process watcher without browser cleanup");
   assert.equal(o.stalls, undefined);
   assert.ok(o.world.snapshot().switches, "the switches are drawn, though built after the world");

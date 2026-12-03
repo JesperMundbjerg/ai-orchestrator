@@ -50,6 +50,7 @@ import { Repositories } from "./repositories.ts";
 import { NONE, PANE_RECORD_LIFE_MS, Roster } from "./roster.ts";
 import { Teams } from "./teams.ts";
 import { TeamStore } from "./teamstore.ts";
+import { Nudges } from "./nudges.ts";
 
 export type { AgentSource, LiveAgent } from "./agent-source.ts";
 export { hookSettings } from "./briefs.ts";
@@ -82,6 +83,8 @@ export interface WorldWiring {
   held?: () => ReadonlySet<string>;
   /** The switches, for the view of each (switch.ts; built after World, so read when drawn). */
   switches?: () => { view(agents: WorldAgent[]): SwitchesView } | null;
+  /** The office's reminder ledger (nudges.ts), one instance for every reminder the floor runs; one over `db` without it. */
+  nudges?: Nudges;
 }
 
 type Row = Record<string, unknown>;
@@ -158,6 +161,8 @@ export class World {
   private readonly switches: () => { view(agents: WorldAgent[]): SwitchesView } | null;
   /** The founder's subscription use (WorldWiring). */
   readonly usage: Usage | null;
+  /** What the office has reminded whom of (WorldWiring). */
+  readonly nudges: Nudges;
 
   constructor(db: DatabaseSync, source: AgentSource | null, inbox: Inbox, now: () => Date = () => new Date(), files = new SessionFiles(), wiring: WorldWiring = {}) {
     this.db = db;
@@ -169,7 +174,8 @@ export class World {
     // Their ticks keep what the snapshot shows (unlanded work, unpresented commits, stalls) in memory: a tick that
     // changed it, from the reaction or anywhere else, says so and the next snapshot builds afresh.
     const ticked = () => { this.revision++; };
-    this.unpresented = new Unpresented(db, ticked);
+    this.nudges = wiring.nudges ?? new Nudges(db);
+    this.unpresented = new Unpresented(db, ticked, this.nudges);
     this.source = source;
     this.inbox = inbox;
     this.now = now;
@@ -185,6 +191,7 @@ export class World {
       pipelines: () => this.pipelines,
       goneAfterMs: PANE_RECORD_LIFE_MS,
       held: wiring.held,
+      nudges: this.nudges,
     });
     this.roster = new Roster(db, {
       source, inbox, now, repos: this.repos, desktops: this.desktops, teams: this.teamStore, messages: this.messages,
@@ -205,7 +212,7 @@ export class World {
       tell: (agentId, text) => void this.messages.notice(agentId, text),
       tellFounder: (text, agentIds, at) => this.messages.founderNotices.record("Unlanded work", text, agentIds, at),
       changed: ticked,
-    });
+    }, {}, this.nudges);
     this.leadWatch = new LeadWatch(db, now, {
       makeLead: (id) => { this.roster.updateAgent(id, { role: "lead" }); },
       desktopLead: (agent) => this.desktops.spokeAt(agent),

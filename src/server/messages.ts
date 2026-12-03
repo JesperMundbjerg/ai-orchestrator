@@ -30,6 +30,7 @@ import { withInboxPath } from "./inboxtext.ts";
 import { inboxCommand } from "../shared/pipeline-cli.ts";
 import type { PipelineGateInput, PipelineRun } from "../shared/pipeline.ts";
 import type { Pipelines } from "./pipelines/store.ts";
+import { Nudges } from "./nudges.ts";
 
 type Replay = { clientId?: string; scope: string; fingerprint: string };
 const replayRequest = (operation: string, caller: string | null, target: string | null, input: unknown, clientId?: string): Replay =>
@@ -60,6 +61,8 @@ const BATCH_LINE_CHARS = 160;
 
 /** What Messages is given by whoever builds it (World, from the office's composition root); each is optional for a test of messages alone. */
 export interface MessagesWiring {
+  /** The office's reminder ledger (nudges.ts), for acknowledgment loops and undelivered episodes; one over `db` without it. */
+  nudges?: Nudges;
   replies?: Pick<Inbox, "typeable" | "claimTyping" | "typed">;
   uploads?: Uploads;
   laneRegistration?: LaneRegistration;
@@ -183,9 +186,10 @@ export class Messages {
     this.now = now;
     // Announced only once what changed is committed: inside a transaction, after its outermost commit; never after a rollback.
     this.changed = (redrawOnly) => afterCommit(db, () => changed(redrawOnly));
-    this.loops = new MessageLoops(db);
+    const nudges = wiring.nudges ?? new Nudges(db);
+    this.loops = new MessageLoops(db, nudges);
     this.founderNotices = new OfficeNotices(db);
-    this.undelivered = new Undelivered(db, FREE);
+    this.undelivered = new Undelivered(db, FREE, nudges);
     // This service owns all sends. On startup, a persisted claim has no sender left to
     // settle it and must not reserve its agent forever. It may already have been typed:
     // fail visibly, never acknowledge it or requeue it automatically.

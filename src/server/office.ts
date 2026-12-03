@@ -232,7 +232,7 @@ export interface Office {
   leases: Leases;
   machine: Machine | undefined;
   pageComments: PageComments;
-  /** The reminders' ledger (nudges.ts); mechanisms built inside other services read the same table through their own. */
+  /** The reminders' ledger (nudges.ts), the one instance every reminder uses. */
   nudges: Nudges;
   stalls: StallWatch | undefined;
   bus: ChangeBus;
@@ -285,6 +285,8 @@ export function createOffice(config: OfficeConfig): Office {
     // A team with no lead online that others wait on is put to the founder as one inbox decision (lead watch), and
     // exact-SHA repair waivers too, which only the founder's own choice grants.
     decisions: inbox,
+    // One reminder ledger for the office: the floor's reminders and the machine's share this instance.
+    nudges,
     laneRegistration: standing.registered,
     standingHolds: standing.holding,
     // Built below: what is being switched is read from them once they exist.
