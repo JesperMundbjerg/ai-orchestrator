@@ -1,0 +1,290 @@
+// What a lead and its crew are told: the first mate's brief and how it runs a crew, the Claude Code settings that run the
+// inbox hook in a lead the office starts, a lead's start text (role, merge instruction), `inbox team`, and the notice sent to
+// someone just made lead. The only place these are composed: a new project's system prompt, a takeover brief (switch.ts),
+// `inbox team` and the lead announcement all take them from here.
+
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { Harness, SessionInput, Team, TeamBrief, WorldAgent, WorldState } from "../shared/types.ts";
+import { serviceUrl } from "../shared/agent-client.ts";
+import { DEFAULT_LEAD, type CrewChoice } from "../shared/crewtree.ts";
+import type { CrewTreeStore } from "./crewtree.ts";
+import { INBOX_BIN, inboxCommand } from "../shared/pipeline-cli.ts";
+import { withInboxPath } from "./inboxtext.ts";
+import { OFFICE_TAG_RULES, effectiveRole, leadBrief, roleFileProblem } from "./leadrole.ts";
+import { mergeBrief, mergeFileProblem } from "./unlanded-merge.ts";
+import type { AgentSource } from "./agent-source.ts";
+import type { LeadWatch } from "./leadwatch.ts";
+import type { Messages } from "./messages.ts";
+import type { Pipelines } from "./pipelines/store.ts";
+import type { Repositories } from "./repositories.ts";
+import type { TeamStore } from "./teamstore.ts";
+
+/** A first mate's model when the service has no crew tree: it plans, splits and supervises, which is the deep thinking. */
+export const FIRST_MATE_CHOICE: CrewChoice = DEFAULT_LEAD.use;
+
+/** A string as one shell word. */
+const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+
+/** Prose passed as an agent argument: herdr refuses shell words containing controls.
+ * Keep word boundaries (including Unicode whitespace), strip other controls, and leave
+ * quotes and Unicode intact: herdr, not this helper, does the shell quoting.
+ */
+export function briefArgument(text: string): string {
+  return text.replace(/[\s\p{White_Space}]/gu, " ").replace(/\p{Cc}/gu, "").replace(/ +/g, " ").trim();
+}
+
+/**
+ * What a project's lead is, in the sense of firstmate (github.com/kunchenguid/firstmate): the
+ * founder's one contact for the project, who runs a crew rather than doing the work itself.
+ * Mission Control's lead is different: it dispatches a queue of comments to standing lanes.
+ */
+const FIRST_MATE_INTRO = "You are the project's first mate: the founder's one contact for it.";
+/** How a project's first mate starts crew: beside it, in its own worktree, which they share. */
+const PROJECT_CREW_START = [
+  "Start crew in this worktree:",
+  `\`P=$(${quote(INBOX_BIN)} pane)\` opens a pane in your tab, laid out with the others as a grid, and prints its id (never split panes yourself);`,
+  '`herdr agent start <name> --kind <kind> --pane "$P" -- <model>` starts a crew member in it (a unique lowercase name).',
+].join(" ");
+const PROJECT_CREW_FILES = "Crew share this checkout, so give each one files of its own: put a `Writes: <globs>` line in its task (for example `Writes: src/server/leases*.ts, test/lease*`), and before you land its work run `inbox surface-check --writes \"<the same globs>\" --base <sha it started from> [--commit <sha>]` in the repository, which names every file changed outside them (exit 1); send each stray file back or to its owner.";
+/** How a standing team's lead starts crew: each in a new worktree of its own, never in the main checkout it reads. */
+export const STANDING_CREW_START = [
+  "Start every crew member in a worktree of its own:",
+  `\`P=$(${quote(INBOX_BIN)} pane --worktree <slug>)\` makes a new worktree beside the main checkout (folder <repository>-<slug>, branch worktree-<slug>, from your checkout's branch) through herdr, adds it to your team, opens a pane there and prints its id;`,
+  '`herdr agent start <name> --kind <kind> --pane "$P" -- <model>` starts a crew member in it (a unique lowercase name; `inbox say` reaches it by that name or its office name).',
+  "Never make a worktree with `git worktree add` or a harness's own worktree flag: the repository's hooks may refuse it, and the office would not know it is your team's.",
+].join(" ");
+const STANDING_CREW_FILES = "Each worker has its own worktree, but their work still merges into one branch: give each one files of its own, with a `Writes: <globs>` line in its task, and before you have its work landed run `inbox surface-check --writes \"<the same globs>\" --base <sha it started from> --commit <its sha>` in the repository, which names every file changed outside them (exit 1); send each stray file back or to its owner.";
+const crewBody = (start: string, files: string) => [
+  "Split the work into tasks, start a crew member for each in herdr, supervise them to completion, check what they deliver, and report plain outcomes.",
+  start,
+  "Choose each member's harness, model and effort by the founder's crew guide, a decision tree they edit: `inbox crew` prints it with the exact start command for each choice. Read it before you start each member, not once, since it changes while you work: take the first rule whose \"when\" fits the task.",
+  "Never any other kind or model: crew run only as Claude Code or Pi, which have the permissions set up. The crew guide also carries the founder's switch, which can turn one of the two off for a while (its subscription is running out): `inbox crew` says so, and shows only the commands that run on the other; never start the harness it says is switched off.",
+  '`herdr agent prompt <name> "<task>"` gives it its task.',
+  files,
+  'Tell each crew member to report to you with `inbox say <your office name> "…"` when done or stuck, and not to ask the founder; their reports arrive in your terminal. Put the office-messages paragraph of your brief in each crew task once: crew the office did not start never get it otherwise.',
+  "Ask for each report in six parts, so reports compare at a glance: Changed (files) / Why / Verified (commands with their result) / Left undone / Needs outside my surface / Questions.",
+  "Do not answer acknowledgments or thanks, and tell your crew not to either; continue the work instead.",
+  "Close a member's pane when its work is done: `herdr pane close <pane id>`. Done in herdr means a turn ended, not that it can go: never close one `inbox team` marks as a standing lane's session (recover the lane onto its replacement first, `inbox lane`), and see what still waits for it.",
+  "Tell crew to close every browser they open: close its pages, `browser.close()` in a `finally`, one shared browser per task, and never leave a dev server's probe browser running; the office closes a headless browser left running (its script gone, or unused for 10 minutes) and tells you, and lists the ones still in use when they load the machine.",
+  "Tell crew never to open a visible browser window: it makes the founder's screen jump to it. They use headless browsers (Playwright headless, which can still use the GPU with `--use-angle=metal`), and to show the founder a page they add it to the review inbox with `--page \"Label=URL\"`, never `open URL`; if a real window is unavoidable, `open -g URL` (macOS: in the background, without taking focus).",
+  "Bring the founder only real decisions (`inbox decide`), each stating what, why, gain (measured where possible) and architecture (simpler or more complex, new risks), and finished, checked increments they can look at (`inbox milestone`): present every visible step as soon as it is done, even if the project is not finished, with a milestone per visible step. Keep each milestone short: a very short context (`--context`: why, one or two sentences) and a very short `--fixed` (what changed, one or two sentences), each at most 280 characters, because longer is refused; then screenshots (`--screenshot`), pages to step through (`--page \"Label=URL\"`) or a video (`--video`) carry the rest. The office reminds you about commits you have not shown; if they are not ready, tell the founder why in one line with `inbox say founder`.",
+  "When the whole team is idle, present finished work, ask for what you need with `inbox decide`, or tell the founder what happens next with `inbox say founder`; the office checks after five idle minutes and reminds you once until someone works again.",
+  'Answer each message from the founder in one or two sentences with `inbox say founder "…"`, and follow up the same way when the job is done or something new happens, such as a crew member finishing.',
+  "After you submit a decision, try or milestone, keep your team working on whatever does not depend on the answer, and for a decision with a recommendation have that path prepared without anything irreversible, since only the founder's answer is approval; check `inbox replies` when you next stop.",
+  "Ask a decision the way an engineer asks a colleague: the title is the question, the request says what you need and what happens if nobody answers, options read \"Label: consequence\", and the recommendation gives your pick and why; `inbox --help` has an example.",
+].join(" ");
+const FIRST_MATE_BODY = crewBody(PROJECT_CREW_START, PROJECT_CREW_FILES);
+const STANDING_LEAD_BODY = crewBody(STANDING_CREW_START, STANDING_CREW_FILES);
+/** A project's first mate brief: who it is, the founder's rule and its team's role (`lead`, from leadrole.ts), then how it runs a crew. */
+export const firstMate = (lead: string) => withInboxPath(`${FIRST_MATE_INTRO} ${lead}\n${FIRST_MATE_BODY}`);
+/** A standing team's lead started by the office: the same, with each worker in a worktree of its own. */
+export const standingLead = (lead: string) => withInboxPath(`You are the team's lead: the founder's one contact for it. ${lead}\n${STANDING_LEAD_BODY}`);
+
+/**
+ * Claude Code settings, for this session only, that run the inbox hook in a lead the office
+ * starts, so the founder's answers reach it at its turn boundaries, and the inbox statusline, which
+ * tells the office the plan's 5-hour and weekly use. Nothing is written to anyone's settings. The
+ * hook is left out when the settings Claude Code reads there already run it (two hooks would hand
+ * each reply over twice), and the statusline when they set one (the founder's own stays).
+ * The appended system prompt is the session's brief, or for a session started without one (a switch)
+ * the office-tag rules alone: once per session, surviving /compact, so each message need carry only its tag.
+ */
+export function hookSettings(cwd: string, systemPrompt = withInboxPath(OFFICE_TAG_RULES)): string[] {
+  const config = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
+  const files = [join(config, "settings.json"), join(cwd, ".claude", "settings.json"), join(cwd, ".claude", "settings.local.json")]
+    .flatMap((f) => (existsSync(f) ? [readFileSync(f, "utf8")] : []));
+  const inbox = `INBOX_URL=${quote(serviceUrl())} ${quote(INBOX_BIN)}`;
+  const hook = [{ hooks: [{ type: "command", command: `${inbox} hook claude` }] }];
+  const settings = {
+    ...(files.some((text) => /\bhook claude\b/.test(text)) ? {} : { hooks: { SessionStart: hook, UserPromptSubmit: hook, Stop: hook } }),
+    ...(files.some((text) => /"statusLine"/.test(text)) ? {} : { statusLine: { type: "command", command: `${inbox} statusline` } }),
+  };
+  return [...(Object.keys(settings).length ? ["--settings", JSON.stringify(settings)] : []), "--append-system-prompt", systemPrompt];
+}
+
+/** Start flags that carry a lead's brief: Claude takes it with its settings (hookSettings), Pi as its own appended system prompt. */
+export const briefFlags = (harness: Harness, cwd: string, brief: string): string[] =>
+  harness === "claude" ? hookSettings(cwd, briefArgument(brief)) : ["--append-system-prompt", briefArgument(brief)];
+
+export interface BriefsDeps {
+  source: AgentSource | null;
+  now: () => Date;
+  repos: Repositories;
+  teams: TeamStore;
+  messages: Messages;
+  pipelines: Pipelines;
+  leadWatch: LeadWatch;
+  crew: CrewTreeStore | null;
+  standingHolds: (agent: WorldAgent) => string[];
+  snapshot: () => WorldState;
+  /** Who a calling session is in the office (the roster). */
+  resolve: (session: SessionInput) => WorldAgent;
+}
+
+export class Briefs {
+  private source: AgentSource | null;
+  private now: () => Date;
+  private repos: Repositories;
+  private store: TeamStore;
+  private messages: Messages;
+  private pipelines: Pipelines;
+  private leadWatch: LeadWatch;
+  private crew: CrewTreeStore | null;
+  private standingHolds: (agent: WorldAgent) => string[];
+  private snapshot: () => WorldState;
+  private resolve: (session: SessionInput) => WorldAgent;
+
+  constructor(deps: BriefsDeps) {
+    this.source = deps.source;
+    this.now = deps.now;
+    this.repos = deps.repos;
+    this.store = deps.teams;
+    this.messages = deps.messages;
+    this.pipelines = deps.pipelines;
+    this.leadWatch = deps.leadWatch;
+    this.crew = deps.crew;
+    this.standingHolds = deps.standingHolds;
+    this.snapshot = deps.snapshot;
+    this.resolve = deps.resolve;
+  }
+
+  /** The roots a team's lead role file is looked for in: git checkouts of the lead, the team and its lanes, then its other members. */
+  roleRoots(team: Team, agents: ReadonlyArray<Pick<WorldAgent, "cwd" | "role">>): string[] {
+    const lead = agents.find((a) => a.role === "lead");
+    const cwds = [lead?.cwd, team.path, ...team.worktrees, ...agents.map((a) => a.cwd)];
+    return [...new Set(cwds.flatMap((c) => (c ? [this.repos.checkout(c)?.top ?? []].flat() : [])))];
+  }
+
+  leadRoleProblem(team: Team, world: readonly WorldAgent[]): string | null {
+    const setting = { text: team.leadRole ?? "", path: team.leadRolePath ?? "" };
+    return setting.path ? roleFileProblem(setting, this.roleRoots(team, world.filter((a) => a.teamId === team.id))) : null;
+  }
+
+  mergeProblem(team: Team, world: readonly WorldAgent[]): string | null {
+    const setting = { text: team.mergeInstruction ?? "", path: team.mergeInstructionPath ?? "" };
+    return setting.path ? mergeFileProblem(setting, this.roleRoots(team, world.filter((a) => a.teamId === team.id))) : null;
+  }
+
+  /**
+   * How to land work, for a brief: the team's merge instruction (text and file, read now) with the branch it
+   * lands on when the team has one worktree to say it by. Empty when the team has none.
+   */
+  private mergeStart(team: Team, members: ReadonlyArray<Pick<WorldAgent, "cwd" | "role">>, lead: boolean): string {
+    const setting = { text: team.mergeInstruction ?? "", path: team.mergeInstructionPath ?? "" };
+    if (!setting.text && !setting.path) return "";
+    const top = team.standing ? null : team.path && this.repos.checkout(team.path);
+    return mergeBrief(team.name, setting, this.roleRoots(team, members), top ? this.repos.landing(top).name : null, lead);
+  }
+
+  /**
+   * What a lead is told when it starts, for every start the office causes or sees: the founder's
+   * delegation rule and its team's lead role (text and role file, read now). The only place this is
+   * composed: a new project's system prompt, a takeover brief (switch.ts), `inbox team` and the notice
+   * sent to someone made lead all take it from here.
+   */
+  leadStart(team: Team, members: ReadonlyArray<Pick<WorldAgent, "cwd" | "role">> = []): string {
+    const role = effectiveRole(team.standing, { text: team.leadRole ?? "", path: team.leadRolePath ?? "" });
+    return [leadBrief(team.name, role, this.roleRoots(team, members)), this.mergeStart(team, members, true)].filter(Boolean).join("\n");
+  }
+
+  /**
+   * The same for an agent the office knows, or null when it does not lead a team. `cwd` is where its
+   * new session runs when that is known better than the record (a takeover for a lead whose pane is gone).
+   */
+  leadStartFor(agentId: string, cwd?: string | null): string | null {
+    const state = this.snapshot();
+    const agent = state.agents.find((a) => a.id === agentId);
+    const team = agent?.role === "lead" && agent.teamId ? state.teams.find((t) => t.id === agent.teamId) : null;
+    return team ? this.leadStart(team, [...(cwd ? [{ cwd, role: "lead" as const }] : []), ...state.agents.filter((a) => a.teamId === team.id)]) : null;
+  }
+
+  /** Tells someone just made lead what a lead is told (the office is not there to brief a session that is already running). */
+  announceLead(agentId: string): void {
+    // Only a team with a role of its own: the delegation rule alone is in every `inbox team`, and a notice for each lead
+    // the service appoints by itself would be noise.
+    const team = this.snapshot().agents.find((a) => a.id === agentId)?.teamId;
+    const set = team ? this.store.leadRoles.get(team) : null;
+    const merge = team ? this.store.mergeInstructions.get(team) : null;
+    if (!set?.text && !set?.path && !merge?.text && !merge?.path) return;
+    const text = this.leadStartFor(agentId);
+    if (!text) return;
+    this.messages.notice(agentId, withInboxPath(`You are now the lead of your team. ${text}\nRun \`inbox team\` for your crew and what waits for you.`));
+  }
+
+  /**
+   * What `inbox team` prints. `text` is everything, in reading order. `state` is what `inbox team` prints by default
+   * (who the agent is, its team, its members, what waits for it, the pipeline line, the other teams, and where the rest
+   * is); `brief` is the rest, which `inbox team --brief` prints: the role, merge instruction, crew guide and how to reach people.
+   */
+  brief(session: SessionInput): TeamBrief {
+    const me = this.resolve(session);
+    const state = this.snapshot();
+    const agents = new Map(state.agents.map((a) => [a.id, a]));
+    const teams = new Map(state.teams.map((t) => [t.id, t]));
+    const team = me.teamId ? teams.get(me.teamId) ?? null : null;
+    // The name herdr knows each running agent by, which `herdr agent prompt` and `inbox say` also take.
+    const herdrNames = new Map((this.source?.live() ?? []).flatMap((l) => (l.name ? [[l.paneId, l.name] as const] : [])));
+    const status = (a: WorldAgent) => {
+      const holds = this.standingHolds(a);
+      const waiting = holds.length ? this.messages.waitingFor(a.id) : 0;
+      const standing = holds.length ? `, the standing ${holds.join(" and ")} session: do not close it${waiting ? `; ${waiting} ${waiting === 1 ? "message waits" : "messages wait"} for it` : ""}` : "";
+      const herdr = a.paneId ? herdrNames.get(a.paneId) : undefined;
+      const known = herdr && herdr.toLowerCase() !== a.name.toLowerCase() ? ` (herdr ${herdr})` : "";
+      return `${a.name}${known}${a.role === "lead" ? " (lead)" : ""}: ${a.status}${a.doing ? `, ${a.doing}` : ""}${standing}`;
+    };
+    const lines: string[] = [];
+    const current: string[] = [];
+    const rest: string[] = [];
+    const put = (into: string[], line: string) => { lines.push(line); into.push(line); };
+    put(current, `You are ${me.name} (${me.harness}${me.cwd ? `, ${me.cwd}` : ""}).`);
+    for (const stall of this.leadWatch.all().filter((st) => st.blockingAgentIds.includes(me.id))) {
+      const minutes = (iso: string) => Math.floor((this.now().getTime() - Date.parse(iso)) / 60_000);
+      if (stall.leadLastSpokeAt) {
+        put(current, `${stall.teamName}'s lead ${stall.leadName ?? ""} works outside herdr (a desktop session) and last spoke to the office ${minutes(stall.leadLastSpokeAt)} min ago: what you are waiting on from it has waited ${minutes(stall.since)} min. It is not replaced; it answers when it next takes a turn.`);
+        continue;
+      }
+      put(current, `${stall.teamName} has no lead online${stall.leadName ? ` (${stall.leadName} is offline)` : ""}: what you are waiting on from it has waited ${Math.floor((this.now().getTime() - Date.parse(stall.since)) / 60_000)} min. The founder has been asked to make someone there lead.`);
+    }
+    if (!team) {
+      put(current, "You are not on a project: you work straight for the founder.");
+    } else {
+      const lead = state.agents.find((a) => a.teamId === team.id && a.role === "lead");
+      put(current, team.standing ? `Team: ${team.name}, a standing team.` : `Project: ${team.name}, in the worktree ${team.path} (branch ${team.branch ?? "unknown"}).`);
+      const part = team.standing
+        ? me.role === "lead" ? `${this.leadStart(team, state.agents.filter((a) => a.teamId === team.id))}\n${STANDING_CREW_START} Choose each member's harness and model by the founder's crew guide: \`inbox crew\`.\nDivide the work among your crew and keep them moving, and while the founder has not answered, continue with what does not depend on it and only prepare a recommendation, since only their answer is approval.` : `${lead ? lead.name : "Its lead"} leads it and divides the work; take yours from them.`
+        : me.role === "lead" ? `Your office name is ${me.name}. ${firstMate(this.leadStart(team, state.agents.filter((a) => a.teamId === team.id)))}` : `${lead ? lead.name : "Its first mate"} is its first mate: take your work from them and report back with \`inbox say ${lead?.name ?? "NAME"} "…"\`, not to the founder.`;
+      put(rest, withInboxPath(part));
+      // Its first line is the pipeline itself; the run and its steps follow, and `inbox pipeline status` shows them.
+      const pipeline = this.pipelines.brief(team.id, me.id);
+      const [pipelineLine = "", ...pipelineRest] = pipeline.split("\n");
+      lines.push(pipeline);
+      current.push(pipelineRest.length ? `${pipelineLine} Run and steps: ${inboxCommand("pipeline status")}` : pipelineLine);
+      if (pipelineRest.length) rest.push(pipelineRest.join("\n"));
+      // A lead has it in its role brief above; the crew is given it here.
+      if (me.role !== "lead") {
+        const merge = this.mergeStart(team, state.agents.filter((a) => a.teamId === team.id), false);
+        if (merge) put(rest, withInboxPath(merge));
+      }
+      if (me.role === "lead" && !team.standing && this.crew) put(rest, this.crew.text());
+      if (team.purpose) put(rest, `Purpose: ${team.purpose}`);
+      put(current, `On it: ${state.agents.filter((a) => a.teamId === team.id && a.id !== me.id).map(status).join("; ") || "just you"}.`);
+      const next = team.handsTo ? teams.get(team.handsTo) : null;
+      put(rest, next ? withInboxPath(`Finished work goes to ${next.name}: inbox handoff "title" --summary "what was done, where, how to check it"`) : "Finished work is not handed to another team.");
+    }
+    const toReview = state.work.filter((w) => w.state === "in_review" && w.toTeamId === me.teamId);
+    for (const w of toReview) {
+      put(current, `To review: work ${w.id} "${w.title}" from ${agents.get(w.fromAgentId)?.name ?? "someone"}. Verdict: ${withInboxPath(`inbox review ${w.id} accept|changes --notes "…"`)}`);
+    }
+    for (const w of state.work.filter((x) => x.fromAgentId === me.id)) {
+      const where = teams.get(w.toTeamId)?.name ?? "a disbanded team";
+      put(current, `Your handoff ${w.id} "${w.title}" to ${where}: ${w.state === "in_review" ? "under review" : w.state === "accepted" ? "accepted" : `changes requested${w.notes ? ` (${w.notes})` : ""}`}.`);
+    }
+    const others = state.teams.filter((t) => t.id !== team?.id);
+    if (others.length) put(current, `Other projects and teams: ${others.map((t) => `${t.name}${t.purpose ? ` (${t.purpose})` : ""}`).join("; ")}.`);
+    put(rest, withInboxPath('Talk to anyone, agent or team, by name: inbox say NAME "text". Messages arrive in their terminal when they are free. Answer the founder with inbox say founder "text".'));
+    current.push(withInboxPath("your brief: inbox team --brief · crew guide: inbox crew"));
+    return { agentId: me.id, text: lines.join("\n"), state: current.join("\n"), brief: rest.join("\n") };
+  }
+}
