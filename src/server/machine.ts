@@ -324,6 +324,8 @@ export function leadNote(b: HeadlessBrowser, flaggedMinutes: number): string {
 }
 
 export interface MachineDeps {
+  /** Tells a project's lead something; true when it was sent. */
+  tellLead?: (teamId: string, text: string) => boolean;
   /** The process list, as `ps` prints it. */
   ps?: () => Promise<string>;
   /** The working folder of each process asked about (null when it cannot be read). */
@@ -363,8 +365,8 @@ export class Machine {
   private reading: Promise<MachineState> | null = null;
   /** Called when what the office shows changes. */
   onChange: () => void = () => {};
-  /** Tells a project's lead something; wired to the office's messages. */
-  tellLead: (teamId: string, text: string) => boolean = () => false;
+  /** Tells a project's lead something: the office's messages (MachineDeps.tellLead). */
+  private readonly tellLead: (teamId: string, text: string) => boolean;
 
   constructor(world: () => Pick<WorldState, "teams" | "agents">, deps: MachineDeps = {}) {
     this.world = world;
@@ -373,6 +375,7 @@ export class Machine {
     this.kill = deps.kill ?? ((pid, signal) => process.kill(pid, signal));
     this.now = deps.now ?? Date.now;
     this.capture = deps.capture ?? (() => []);
+    this.tellLead = deps.tellLead ?? (() => false);
     this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms).unref()));
   }
 

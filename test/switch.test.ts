@@ -8,7 +8,7 @@ import { openDatabase } from "../src/server/db.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
 import { World, type LiveAgent } from "../src/server/world.ts";
 import { CrewTreeStore } from "../src/server/crewtree.ts";
-import { Switches, switchChoice, type SwitchSource } from "../src/server/switch.ts";
+import { Switches, switchWiring, switchChoice, type SwitchSource } from "../src/server/switch.ts";
 import type { CrewTree } from "../src/shared/crewtree.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { git, tempDir } from "./helpers.ts";
@@ -68,9 +68,9 @@ function office(db: DatabaseSync = openDatabase(":memory:"), herdr = fakeHerdr()
   const dir = mkdtempSync(join(tmpdir(), "switch-test-"));
   const presence: PresenceSource = { available: () => true, forSession: () => null, resolvePane: () => null };
   const inbox = new Inbox(db, join(dir, "files"), presence, scheduler.now);
-  const world = new World(db, herdr.source, () => inbox.state(), scheduler.now, undefined, { crew: new CrewTreeStore(dir, { piStore: join(dir, "none.json") }) });
+  const world: World = new World(db, herdr.source, () => inbox.state(), scheduler.now, undefined, { crew: new CrewTreeStore(dir, { piStore: join(dir, "none.json") }), ...switchWiring(() => switches) });
   if (mode !== "mixed") world.crew!.save({ ...world.crew!.state().tree, mode } satisfies CrewTree);
-  const switches = new Switches(db, world, herdr.source, dir, { timing: { ...TIMING, ...timing }, ...scheduler });
+  const switches: Switches = new Switches(db, world, herdr.source, dir, { timing: { ...TIMING, ...timing }, ...scheduler });
   return { db, world, switches, herdr, dir };
 }
 

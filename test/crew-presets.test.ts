@@ -3,14 +3,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { builtinCrewTrees, CrewTreeStore } from "../src/server/crewtree.ts";
+import { builtinCrewTrees, CrewTreeStore, type CrewPause } from "../src/server/crewtree.ts";
 import { BUILTIN_PRESETS, effectiveChoice, validateCrewGuide, validateCrewTree, type CrewChoice, type CrewTree } from "../src/shared/crewtree.ts";
 import { crewTreeSchema } from "../src/server/request-validation.ts";
 
-function fixture(t: { after: (fn: () => void) => void }) {
+function fixture(t: { after: (fn: () => void) => void }, pause?: () => CrewPause | null) {
   const dir = mkdtempSync(join(tmpdir(), "crew-presets-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return new CrewTreeStore(dir, { piStore: join(dir, "no-store") });
+  return new CrewTreeStore(dir, { piStore: join(dir, "no-store"), pause });
 }
 const select = (crew: CrewTreeStore, presetId: string) => crew.save({ action: "select", presetId });
 const edit = (crew: CrewTreeStore, presetId: string, tree: CrewTree) => crew.save({ action: "edit", presetId, tree });
@@ -104,7 +104,8 @@ test("presets have valid exact model ids, top-model pairs, economical work and s
 });
 
 test("every preset obeys the founder's switch and the temporary usage pause, including lead and fallback", (t) => {
-  const crew = fixture(t);
+  let pause: CrewPause | null = null;
+  const crew = fixture(t, () => pause);
   for (const preset of BUILTIN_PRESETS) {
     select(crew, preset.id);
     for (const mode of ["pi", "claude"]) {
@@ -113,7 +114,7 @@ test("every preset obeys the founder's switch and the temporary usage pause, inc
       assert.equal(crew.lead().harness, mode);
       const text = crew.text();
       assert.ok(text.split("\n").filter((l) => l.includes("Start: ")).every((l) => l.includes(`--kind ${mode} `)));
-      crew.pause = () => ({ harness: mode, why: "synthetic limit" });
+      pause = { harness: mode, why: "synthetic limit" };
       assert.equal(crew.lead().harness, mode, "explicit switch wins over the pause");
       assert.doesNotMatch(crew.text(), /paused/);
     }
@@ -121,7 +122,7 @@ test("every preset obeys the founder's switch and the temporary usage pause, inc
     assert.equal(crew.lead().harness, "pi", "paused Claude is replaced by Pi");
     assert.match(crew.text(), /paused Claude Code/);
     assert.doesNotMatch(crew.text(), /--kind claude/);
-    crew.pause = () => ({ harness: "pi", why: "synthetic limit" });
+    pause = { harness: "pi", why: "synthetic limit" };
     assert.equal(crew.lead().harness, "claude");
     assert.doesNotMatch(crew.text(), /--kind pi/);
   }

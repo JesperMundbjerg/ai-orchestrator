@@ -79,14 +79,13 @@ test("at Codex's limit with credits left Pi is not paused: the guide keeps Codex
   assert.equal(pause.why, "the founder's weekly Codex use is 100%, so Codex runs on the founder's Codex credits (1,240 left)");
 
   const dir = mkdtempSync(join(tmpdir(), "usage-credits-crew-"));
-  const crew = new CrewTreeStore(dir, { piStore: join(dir, "none.json") });
+  const crew = new CrewTreeStore(dir, { piStore: join(dir, "none.json"), pause: () => u.crewPause() });
   crew.seed();
   const tree = structuredClone(crew.state().tree) as CrewTree;
   const astra = { harness: "pi", model: "openai-codex/gpt-6-astra", effort: "high" };
   tree.fallback = { ...tree.fallback, ...astra, backup: { harness: "claude", model: "sonnet", effort: "high" } };
   tree.lead = { ...tree.lead, use: astra, backup: { harness: "claude", model: "opus", effort: "medium" } };
   crew.save(tree);
-  crew.pause = () => u.crewPause();
   const text = crew.text();
   assert.match(text, /^The founder's switch: mixed\. Each rule's own choice applies: Pi stays available .*runs on the founder's Codex credits \(1,240 left\)\./m);
   assert.match(text, /--kind pi/, "Pi crew can still be started");

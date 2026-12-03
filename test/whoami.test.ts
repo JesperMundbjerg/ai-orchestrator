@@ -25,8 +25,9 @@ function office(t: { after(fn: () => void): void }) {
   const herdr = new Herdr(bin, join(dir, "no.sock"), () => clock);
   const db = openDatabase(":memory:");
   const inbox = new Inbox(db, join(dir, "files"), herdr);
-  const world = new World(db, herdr, () => inbox.state(), () => new Date(clock));
-  return { herdr, world, inbox, show, breakList, later: (ms: number) => void (clock += ms) };
+  let hidden: ReadonlySet<string> = new Set(); // panes of agents being switched (switch.ts)
+  const world = new World(db, herdr, () => inbox.state(), () => new Date(clock), undefined, { hiddenPanes: () => hidden });
+  return { herdr, world, inbox, hide: (...panes: string[]) => { hidden = new Set(panes); }, show, breakList, later: (ms: number) => void (clock += ms) };
 }
 
 const samir = { pane_id: "w1:p15", agent: "claude", agent_status: "working", cwd: CWD, name: "samir-claude", agent_session: { value: SAMIR_SESSION } };
@@ -73,8 +74,8 @@ test("herdr staying silent for good empties the office again", async (t) => {
 });
 
 test("a pane held by a named live agent never falls back to the checkout's unnamed agent", async (t) => {
-  const { world, freja } = await seat(t);
-  world.hiddenPanes = () => new Set(["w1:p15"]);
+  const { world, freja, hide } = await seat(t);
+  hide("w1:p15");
   const caller = { harness: "claude" as const, sessionId: SAMIR_SESSION, cwd: CWD };
   assert.throws(() => world.resolve(caller), (err: Error) => !/Freja/.test(err.message) && /w1:p15/.test(err.message));
   assert.notEqual(world.state().agents.find((a) => a.id === freja.id)?.paneId, "w1:p15");

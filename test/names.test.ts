@@ -81,13 +81,14 @@ function setup(t: TestContext) {
     createWorktree: async () => { throw new Error("unused"); }, startAgent: async () => {},
     closePane: async () => {}, removeWorktree: async () => {},
   };
-  const world = new World(db, source, () => ({ tasks, projects: [], items: [] }), () => new Date(AT));
+  let hidden: ReadonlySet<string> = new Set(); // panes of agents being switched (switch.ts)
+  const world = new World(db, source, () => ({ tasks, projects: [], items: [] }), () => new Date(AT), undefined, { hiddenPanes: () => hidden });
   const pane = (id: string): LiveAgent => ({ paneId: id, harness: "pi", sessionId: null, cwd: null, status: "working", title: null, name: null });
   const seed = () => {
     const insert = db.prepare("INSERT INTO world_agents (id, identity, name, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?)");
     for (const [i, name] of NAMES.entries()) insert.run(`a${i}`, `pi:old-${i}`, name, stale, fresh);
   };
-  return { db, world, seed, pane, setLive: (...ids: string[]) => { live = ids.map(pane); }, holdTask: (sessionId: string) => { tasks = [{
+  return { db, world, seed, pane, hide: (...panes: string[]) => { hidden = new Set(panes); }, setLive: (...ids: string[]) => { live = ids.map(pane); }, holdTask: (sessionId: string) => { tasks = [{
     id: "task", projectId: "project", title: "Task", objective: "", activity: "", nextMilestone: "", lastDecision: "", lastAcceptedMilestone: "",
     parked: false, binding: { harness: "pi", sessionId, cwd: null }, presence: null,
     capabilities: { submit: true, reply: "pull", ack: false, openConversation: false, openPreview: false }, createdAt: fresh, updatedAt: fresh,
@@ -145,7 +146,7 @@ test("offline task holders and hidden running panes cannot lose their names", (t
       f.setLive("new");
     } else {
       f.setLive("new", "old");
-      f.world.hiddenPanes = () => new Set(["old"]);
+      f.hide("old");
     }
     assert.match(f.world.state().agents.find((a) => a.paneId === "new")!.name, / \d+$/);
     assert.equal((f.db.prepare("SELECT name FROM world_agents WHERE id = 'a0'").get() as { name: string }).name, "Tom");

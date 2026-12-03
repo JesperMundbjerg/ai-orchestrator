@@ -8,7 +8,7 @@ import { openDatabase } from "../src/server/db.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
 import { World, type LiveAgent } from "../src/server/world.ts";
 import { CrewTreeStore } from "../src/server/crewtree.ts";
-import { Switches, type SwitchSource } from "../src/server/switch.ts";
+import { Switches, switchWiring, type SwitchSource } from "../src/server/switch.ts";
 import { LaneRouting } from "../src/server/lanerouting.ts";
 import { git, tempDir } from "./helpers.ts";
 
@@ -48,11 +48,11 @@ test("the founder switching a standing lane's agent routes the lane to the new h
   const db = openDatabase(":memory:");
   const presence: PresenceSource = { available: () => true, forSession: () => null, resolvePane: () => null };
   const inbox = new Inbox(db, join(dir, "files"), presence);
-  const world = new World(db, source, () => inbox.state(), undefined, undefined, { crew: new CrewTreeStore(dir, { piStore: join(dir, "none.json") }) });
-  const switches = new Switches(db, world, source, dir, { timing: { pollMs: 5, freeMs: 2000, handoffMs: 2000, quietMs: 60_000 } });
+  const world: World = new World(db, source, () => inbox.state(), undefined, undefined, { crew: new CrewTreeStore(dir, { piStore: join(dir, "none.json") }), ...switchWiring(() => switches) });
+  // The new session's take-over routes the lane (lanerouting.ts), as the office wires it.
+  const switches: Switches = new Switches(db, world, source, dir, { timing: { pollMs: 5, freeMs: 2000, handoffMs: 2000, quietMs: 60_000 }, tookOver: (agentId, to, model) => routing.switched(world.state(), agentId, to, model) });
   const notices: string[] = [];
   const routing = new LaneRouting(db, { notice: (_t, body) => void notices.push(body) });
-  switches.tookOver = (agentId, to, model) => routing.switched(world.state(), agentId, to, model);
 
   const einstein = world.state().agents.find((a) => a.paneId === "old1")!;
   const done = await switches.settled(switches.start(einstein.name, { model: "openai-codex/gpt-6-astra" }).id);

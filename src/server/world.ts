@@ -112,6 +112,12 @@ export interface WorldWiring {
   laneRegistration?: LaneRegistration;
   /** The standing lanes ("project/lane") an agent is the registered running session of (standing.ts). */
   standingHolds?: (agent: WorldAgent) => string[];
+  /** Panes the office does not see yet or any more: those of agents being switched to another harness (switch.ts). */
+  hiddenPanes?: () => ReadonlySet<string>;
+  /** Agents being switched: what waits for them is held until the new session has its brief (switch.ts). */
+  held?: () => ReadonlySet<string>;
+  /** The switches, for the view of each (switch.ts; built after World, so read when drawn). */
+  switches?: () => { view(agents: WorldAgent[]): SwitchesView } | null;
 }
 type Joined = Omit<WorldAgent, "id" | "name" | "project" | "branch" | "teamId" | "role" | "waitingOnYou" | "doing" | "helpers" | "model" | "sessionName" | "ran"> & { sessionId: string | null };
 
@@ -315,9 +321,9 @@ export class World {
   /** The standing lanes ("project/lane") an agent is the registered running session of (standing.ts). */
   private readonly standingHolds: (agent: WorldAgent) => string[];
   /** Panes the office does not see yet or any more: an agent being switched to another harness (switch.ts) sets them. */
-  hiddenPanes: () => ReadonlySet<string> = () => NONE;
+  private readonly hiddenPanes: () => ReadonlySet<string>;
   /** Agents being switched to another harness, and what each can be switched to; switch.ts sets it. */
-  switches: { view(agents: WorldAgent[]): SwitchesView } | null = null;
+  private readonly switches: () => { view(agents: WorldAgent[]): SwitchesView } | null;
   /** The founder's subscription use (WorldWiring). */
   readonly usage: Usage | null;
 
@@ -326,6 +332,8 @@ export class World {
     this.crew = wiring.crew ?? null;
     this.usage = wiring.usage ?? null;
     this.standingHolds = wiring.standingHolds ?? (() => []);
+    this.hiddenPanes = wiring.hiddenPanes ?? (() => NONE);
+    this.switches = wiring.switches ?? (() => null);
     // Their ticks keep what the snapshot shows (unlanded work, unpresented commits, stalls) in memory: a tick that
     // changed it, from the reaction or anywhere else, says so and the next snapshot builds afresh.
     const ticked = () => { this.revision++; };
@@ -344,6 +352,7 @@ export class World {
       laneRegistration: wiring.laneRegistration,
       pipelines: () => this.pipelines,
       goneAfterMs: PANE_RECORD_LIFE_MS,
+      held: wiring.held,
     });
     this.pipelines = new Pipelines(db, () => this.snapshot(), { now, changed: () => this.onChange("world"), landedWork: (run) => this.messages.acceptLanded(run) });
     this.waivers = new Waivers(db, () => this.state(), now, { inbox: wiring.decisions, changed: () => this.onChange("world") });
@@ -552,6 +561,7 @@ export class World {
     const work = this.messages.work();
     const now = this.now().getTime();
     for (const agent of world) agent.reviewExcerpt = this.reviewFallback.forAgent(agent, world, work, teams, now);
+    const switches = this.switches();
 
     return {
       agents: world,
@@ -562,7 +572,7 @@ export class World {
       work,
       repositories: this.repositories(world, teams),
       herdr: this.source?.available() ? "connected" : "unavailable",
-      ...(this.switches ? { switches: this.switches.view(world) } : {}),
+      ...(switches ? { switches: switches.view(world) } : {}),
       ...(this.usage ? { usage: this.usage.view(world.map((a) => ({ ...a, sessionId: sessions.get(a.id) ?? null })), teams) } : {}),
     };
   }

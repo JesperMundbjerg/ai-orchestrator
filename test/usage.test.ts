@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { CrewTree } from "../src/shared/crewtree.ts";
 import type { Team } from "../src/shared/types.ts";
 import { codexHeaderReadings } from "../src/shared/usage.ts";
-import { CrewTreeStore } from "../src/server/crewtree.ts";
+import { CrewTreeStore, type CrewPause } from "../src/server/crewtree.ts";
 import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { Inbox } from "../src/server/inbox.ts";
@@ -221,13 +221,14 @@ test("the founder's rule: Claude crew pause at 90% of the 5-hour reading, until 
 
 test("near the limit the crew guide gives the Pi backups under Mix, and changes nothing on Claude Code only or Pi only", () => {
   const dir = mkdtempSync(join(tmpdir(), "usage-crew-"));
-  const crew = new CrewTreeStore(dir, { piStore: join(dir, "none.json") });
+  let pause: CrewPause | null = null;
+  const crew = new CrewTreeStore(dir, { piStore: join(dir, "none.json"), pause: () => pause });
   crew.seed();
   const tree = structuredClone(crew.state().tree) as CrewTree;
   const plain = crew.text();
   assert.equal(crew.lead().harness, "claude");
 
-  crew.pause = () => ({ harness: "claude", why: "the founder's 5-hour Claude use is 92%, until 17:40" });
+  pause = { harness: "claude", why: "the founder's 5-hour Claude use is 92%, until 17:40" };
   const paused = crew.text();
   assert.match(paused, /^The founder's switch: mixed, but the office has paused Claude Code for now: the founder's 5-hour Claude use is 92%, until 17:40\. Every choice below already runs on Pi/m);
   assert.ok(!/--kind claude/.test(paused), "no Claude Code start line is offered");
@@ -354,7 +355,8 @@ test("the mirror rule: a Codex meter at 90% or more pauses Pi until it resets, w
 
 test("near Codex's limit the crew guide gives the Claude backups under Mix, and changes nothing on Claude Code only or Pi only", () => {
   const dir = mkdtempSync(join(tmpdir(), "usage-crew-"));
-  const crew = new CrewTreeStore(dir, { piStore: join(dir, "none.json") });
+  let pause: CrewPause | null = null;
+  const crew = new CrewTreeStore(dir, { piStore: join(dir, "none.json"), pause: () => pause });
   crew.seed();
   const tree = structuredClone(crew.state().tree) as CrewTree;
   const astra = { harness: "pi", model: "openai-codex/gpt-6-astra", effort: "high" };
@@ -367,7 +369,7 @@ test("near Codex's limit the crew guide gives the Claude backups under Mix, and 
   assert.match(plain, /--kind pi/);
   assert.equal(crew.lead().harness, "pi");
 
-  crew.pause = () => ({ harness: "pi", why: "the founder's weekly Codex use is 94%, until Sat 16:58 when its window starts again" });
+  pause = { harness: "pi", why: "the founder's weekly Codex use is 94%, until Sat 16:58 when its window starts again" };
   const paused = crew.text();
   assert.match(paused, /^The founder's switch: mixed, but the office has paused Pi for now: the founder's weekly Codex use is 94%, until Sat 16:58 when its window starts again\. Every choice below already runs on Claude Code/m);
   assert.ok(!/--kind pi/.test(paused), "no Pi start line is offered");

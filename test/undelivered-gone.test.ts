@@ -24,7 +24,8 @@ function setup(t: { after: (fn: () => void) => void }, durable = false) {
   let live: LiveAgent[] = [pane("sender"), pane("sleepy")];
   const source: AgentSource = { available: () => available, live: () => live, prompt: unused,
     notify: async () => {}, createWorktree: unused, startAgent: unused, closePane: unused, removeWorktree: unused };
-  const build = () => new World(db, source, () => ({ tasks: [], projects: [], items: [] }), () => new Date(at));
+  let held: ReadonlySet<string> = new Set(); // agents being switched (switch.ts)
+  const build = () => new World(db, source, () => ({ tasks: [], projects: [], items: [] }), () => new Date(at), undefined, { held: () => held });
   let world = build();
   t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
   const find = (paneId: string): WorldAgent => world.state().agents.find((a) => a.paneId === paneId)!;
@@ -36,6 +37,7 @@ function setup(t: { after: (fn: () => void) => void }, durable = false) {
     setLive: (next: LiveAgent[]) => { live = next; },
     pane,
     advance: (ms: number) => { at += ms; },
+    hold: (ids: string[]) => { held = new Set(ids); },
     available: (v: boolean) => { available = v; },
     watch: () => world.messages.watch(world.state()),
     say: (text: string, to = sleepy.name) => world.messages.say(sender, { to, text }),
@@ -112,9 +114,9 @@ test("a team's offline lead keeps what waits for it, and a switching agent is he
   assert.deepEqual(s.deliveries(s.sleepy.id).map((d) => d.state), ["queued"]);
 
   s.db.prepare("UPDATE world_agents SET team_id = NULL, role = 'member' WHERE id = ?").run(s.sleepy.id); // left its team
-  s.messages.held = () => new Set([s.sleepy.id]);
+  s.hold([s.sleepy.id]);
   assert.equal(s.watch(), false, "a switch in progress holds, not fails");
-  s.messages.held = () => new Set();
+  s.hold([]);
   assert.equal(s.watch(), true);
   assert.deepEqual(s.deliveries(s.sleepy.id).map((d) => d.state), ["failed"]);
 });

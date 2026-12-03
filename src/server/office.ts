@@ -18,7 +18,7 @@ import { PageComments } from "./pagecomments.ts";
 import { StallWatch } from "./stallwatch.ts";
 import { StandingLanes } from "./standing.ts";
 import { startIntegrations, type StartupConfig } from "./startup-config.ts";
-import { Switches } from "./switch.ts";
+import { Switches, switchWiring } from "./switch.ts";
 import { Usage, USAGE_ROOTS, type UsageRoots } from "./usage.ts";
 import { World } from "./world.ts";
 
@@ -249,8 +249,7 @@ export function createOffice(config: OfficeConfig): Office {
   const autoApprove = new AutoApprove(db, inbox);
   // The plan's limits and each agent's use; near Claude's 5-hour limit the crew guide gives Pi under Mix, and near Codex's limits Claude.
   const usage = new Usage(db, undefined, config.usageRoots ?? USAGE_ROOTS);
-  const crew = new CrewTreeStore(dir, config.piStore ? { piStore: config.piStore } : {});
-  crew.pause = () => usage.crewPause();
+  const crew = new CrewTreeStore(dir, { piStore: config.piStore, pause: () => usage.crewPause() });
   crew.seed();
   // Standing lanes whose project declares an attach command: checked when read, recovered only when you ask.
   const standing = new StandingLanes(() => world.snapshot(), herdr);
@@ -264,17 +263,18 @@ export function createOffice(config: OfficeConfig): Office {
     decisions: inbox,
     laneRegistration: standing.registered,
     standingHolds: standing.holding,
+    // Built below: what is being switched is read from them once they exist.
+    ...switchWiring(() => switches),
   });
   // Office requests and timers never wait on a git process (gitcache.ts); a refreshed fact redraws the office.
   configureGit({ nonblocking: true, changed: () => world.onChange("activity") });
-  const switches = new Switches(db, world, herdr, dir);
   // A project that declares a lane-routing override gets its standing lanes' harness written there: by the founder's switch, and by the Pi pause.
   const laneRouting = new LaneRouting(db, {
     notice: (title, body, agentIds) => { world.messages.founderNotices.record(title, body, agentIds, Date.now()); world.onChange("world"); },
     tree: () => crew.state().tree,
     registered: standing.registered,
   });
-  switches.tookOver = (agentId, to, model) => laneRouting.switched(world.snapshot(), agentId, to, model);
+  const switches: Switches = new Switches(db, world, herdr, dir, { tookOver: (agentId, to, model) => laneRouting.switched(world.snapshot(), agentId, to, model) });
   // The capture lease: one headless checker per repository, passed on FIFO and told through ordinary office notices.
   const leases = new Leases(db, {
     state: () => world.snapshot(),
@@ -284,8 +284,9 @@ export function createOffice(config: OfficeConfig): Office {
   });
   const stalls = config.stallWatch ? new StallWatch({ dir: join(dir, "stalls") }) : undefined;
   // When disabled there is no process watcher or process-control HTTP surface at all.
-  const machine = config.startup.browserCleanup ? new Machine(() => world.snapshot(), { capture: () => leases.participants() }) : undefined;
-  if (machine) machine.tellLead = (teamId, text) => world.tellLead(teamId, text);
+  const machine = config.startup.browserCleanup
+    ? new Machine(() => world.snapshot(), { capture: () => leases.participants(), tellLead: (teamId, text) => world.tellLead(teamId, text) })
+    : undefined;
   // Comments from web pages go to a team by id as ordinary founder messages; hosting pages are the founder's setting.
   const pageComments = new PageComments(db, {
     state: () => world.snapshot(),

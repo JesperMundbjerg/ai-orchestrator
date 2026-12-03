@@ -160,8 +160,8 @@ function machine(ps: () => string, world: Pick<WorldState, "teams" | "agents">, 
     now: () => now,
     sleep: async () => {},
     capture,
+    tellLead: (teamId, text) => (told.push([teamId, text]), true),
   });
-  m.tellLead = (teamId, text) => (told.push([teamId, text]), true);
   return { m, lookedUp, killed, told, advance: (ms: number) => (now += ms) };
 }
 

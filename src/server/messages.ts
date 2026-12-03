@@ -66,6 +66,8 @@ export interface MessagesWiring {
   /** Read when used: World builds its Pipelines after its Messages. */
   pipelines?: () => Pipelines | null;
   goneAfterMs?: number | null;
+  /** Agents being switched (switch.ts): what waits for them is held. */
+  held?: () => ReadonlySet<string>;
 }
 
 export class Messages {
@@ -86,7 +88,7 @@ export class Messages {
   /** How long an agent not running (nor holding a task) may be unseen before what waits for it fails as gone; null: only removed agents. */
   private readonly goneAfterMs: number | null;
   /** Agents being switched to another harness: what waits for them is held until the new session has its brief. */
-  held: () => ReadonlySet<string> = () => new Set();
+  readonly held: () => ReadonlySet<string>;
   /** Agents a reply is being typed into; like a message being sent, it keeps them busy. */
   private typingTo = new Set<string>();
   private waiting = new WaitingMessages();
@@ -175,6 +177,7 @@ export class Messages {
     this.laneRegistration = wiring.laneRegistration ?? (() => null);
     this.wiredPipelines = wiring.pipelines ?? (() => null);
     this.goneAfterMs = wiring.goneAfterMs ?? null;
+    this.held = wiring.held ?? (() => new Set());
     this.source = source;
     this.world = world;
     this.now = now;

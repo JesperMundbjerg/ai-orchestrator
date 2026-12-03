@@ -129,12 +129,13 @@ export function pausedMode(tree: CrewTree, catalog: CrewCatalog, pause: CrewPaus
 export class CrewTreeStore {
   readonly file: string;
   private piStore: string;
-  /** A harness the office pauses for now (the service sets it from the usage meters). */
-  pause: () => CrewPause | null = () => null;
+  /** A harness the office pauses for now (from the usage meters, office.ts). */
+  readonly pause: () => CrewPause | null;
 
-  constructor(dir: string, opts: { piStore?: string } = {}) {
+  constructor(dir: string, opts: { piStore?: string; pause?: () => CrewPause | null } = {}) {
     this.file = join(dir, "crew-tree.json");
     this.piStore = opts.piStore ?? PI_MODELS_STORE;
+    this.pause = opts.pause ?? (() => null);
   }
 
   catalog(): CrewCatalog {

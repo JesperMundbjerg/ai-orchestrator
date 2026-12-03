@@ -24,7 +24,7 @@ import { startFlags } from "./crewtree.ts";
 import { InboxError } from "./errors.ts";
 import { AgentStartingError } from "./agent-starting.ts";
 import { codeOf, paneMissing } from "./upstream/herdr-refusal.ts";
-import { agentId, hookSettings, liveIdentity, type AgentSource, type LiveAgent, type World } from "./world.ts";
+import { agentId, hookSettings, liveIdentity, type AgentSource, type LiveAgent, type World, type WorldWiring } from "./world.ts";
 import { DEFAULT_ROOTS } from "./models.ts";
 import { withInboxPath } from "./inboxtext.ts";
 import { factualHandoff, isFactual, markFactual, transcriptPath, writeHandoff } from "./switch-handoff.ts";
@@ -120,6 +120,14 @@ function herdrName(text: string): string {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/**
+ * What World is given of the switches (WorldWiring), built after it: the panes it hides, the agents whose messages
+ * wait, and the view of each switch. Read through `get`, which is only called once both exist.
+ */
+export function switchWiring(get: () => Switches): Pick<WorldWiring, "hiddenPanes" | "held" | "switches"> {
+  return { hiddenPanes: () => get().hiddenPanes(), held: () => get().heldAgents(), switches: () => get() };
+}
+
 export class Switches {
   private db: DatabaseSync;
   private world: World;
@@ -134,11 +142,11 @@ export class Switches {
   private batches = new Map<string, Promise<void>>();
   private tree: { at: number; tree: CrewTree | null } | null = null;
   private claudeRoot: string;
-  /** The new session has taken over: a standing lane it stands behind is routed to its harness next time (lanerouting.ts); the service wires it. */
-  tookOver: (agentId: string, to: Harness, model: string) => void = () => {};
+  /** The new session has taken over: a standing lane it stands behind is routed to its harness next time (lanerouting.ts). */
+  private readonly tookOver: (agentId: string, to: Harness, model: string) => void;
 
   /** `dir` is the service's data directory: handoffs are written under it. */
-  constructor(db: DatabaseSync, world: World, source: SwitchSource | null, dir: string, opts: { now?: () => Date; timing?: Partial<SwitchTiming>; sleep?: (ms: number) => Promise<void>; claudeRoot?: string } = {}) {
+  constructor(db: DatabaseSync, world: World, source: SwitchSource | null, dir: string, opts: { now?: () => Date; timing?: Partial<SwitchTiming>; sleep?: (ms: number) => Promise<void>; claudeRoot?: string; tookOver?: (agentId: string, to: Harness, model: string) => void } = {}) {
     this.db = db;
     this.world = world;
     this.source = source;
@@ -147,10 +155,18 @@ export class Switches {
     this.timing = { ...SWITCH_TIMING, ...opts.timing };
     this.sleep = opts.sleep ?? sleep;
     this.claudeRoot = opts.claudeRoot ?? DEFAULT_ROOTS.claude;
-    world.hiddenPanes = () => this.hidden;
-    world.messages.held = () => this.held;
-    world.switches = this;
+    this.tookOver = opts.tookOver ?? (() => {});
     this.recount();
+  }
+
+  /** Panes the office does not see yet or any more: those of agents being switched. */
+  hiddenPanes(): ReadonlySet<string> {
+    return this.hidden;
+  }
+
+  /** Agents being switched: what waits for them is held until the new session has its brief. */
+  heldAgents(): ReadonlySet<string> {
+    return this.held;
   }
 
   /** Picks up every switch a restart interrupted, where it was. */

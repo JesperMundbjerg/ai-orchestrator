@@ -38,6 +38,10 @@ test("createOffice builds every service with what it depends on: nothing is set 
   assert.equal(o.world.usage, o.usage, "and the usage it shows");
   assert.equal(o.machine, undefined, "no process watcher without browser cleanup");
   assert.equal(o.stalls, undefined);
+  assert.ok(o.world.snapshot().switches, "the switches are drawn, though built after the world");
+  assert.equal(o.world.crew!.pause(), null);
+  o.usage.record("claude", [{ window: "five_hour", usedPercent: 95, resetsAt: new Date(Date.now() + 3600_000).toISOString() }], "statusline");
+  assert.equal(o.world.crew!.pause()?.harness, "claude", "the crew tree pauses what the usage meters say");
   assert.deepEqual(o.sweeps.jobs.map((j) => j.name), ["landed work", "due items", "usage", "lane routing", "capture leases", "page comments", "waivers", "office"]);
   // main.ts composes nothing itself any more: it builds the office and serves it.
   const main = readFileSync(new URL("../src/server/main.ts", import.meta.url), "utf8");

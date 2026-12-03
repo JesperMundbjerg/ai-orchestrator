@@ -166,14 +166,15 @@ test("an asynchronous readiness check rechecks holds and per-agent delivery rese
   const unused = async () => { throw new Error("unused"); };
   const source: AgentSource = { available: () => true, live: () => live, canPrompt: async () => { await readiness; return true; },
     prompt: async () => { prompts++; }, notify: async () => {}, createWorktree: unused, startAgent: unused, closePane: unused, removeWorktree: unused };
-  const world = new World(db, source, () => ({ tasks: [], projects: [], items: [] }));
+  let held: ReadonlySet<string> = new Set(); // agents being switched (switch.ts)
+  const world = new World(db, source, () => ({ tasks: [], projects: [], items: [] }), undefined, undefined, { held: () => held });
   const id = world.state().agents[0]!.id;
   world.messages.tell(id, { text: "Note" });
   const delivery = world.messages.deliver(world.state());
-  world.messages.held = () => new Set([id]); release(); await delivery;
+  held = new Set([id]); release(); await delivery;
   assert.equal(prompts, 0);
   assert.equal(world.messages.list()[0]!.deliveries[0]!.state, "queued");
-  world.messages.held = () => new Set();
+  held = new Set();
   await Promise.all([world.messages.deliver(world.state()), world.messages.deliver(world.state())]);
   assert.equal(prompts, 1);
 });

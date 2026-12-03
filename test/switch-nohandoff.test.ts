@@ -7,7 +7,7 @@ import { openDatabase } from "../src/server/db.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
 import { World, type LiveAgent } from "../src/server/world.ts";
 import { CrewTreeStore } from "../src/server/crewtree.ts";
-import { Switches, type SwitchSource } from "../src/server/switch.ts";
+import { Switches, switchWiring, type SwitchSource } from "../src/server/switch.ts";
 import { FACTUAL_NOTICE } from "../src/server/switch-handoff.ts";
 import { switchSchema, switchAllSchema } from "../src/shared/agent-protocol.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -84,10 +84,13 @@ function office(t: TestContext, db: DatabaseSync = openDatabase(":memory:"), h =
     resolvePane: () => null,
   };
   const inbox = new Inbox(db, join(dir, "files"), presence);
-  const world = new World(db, h.source, () => inbox.state(), undefined, undefined, { crew: new CrewTreeStore(dir, { piStore: join(dir, "none.json") }) });
-  const switches = new Switches(db, world, h.source, dir, { timing: TIMING, claudeRoot: join(dir, "claude-projects") });
+  // The switches the world reads: a test that restarts them (a second Switches) points the world at the new one.
+  let current: Switches;
+  const use = (s: Switches) => (current = s);
+  const world = new World(db, h.source, () => inbox.state(), undefined, undefined, { crew: new CrewTreeStore(dir, { piStore: join(dir, "none.json") }), ...switchWiring(() => current) });
+  const switches = use(new Switches(db, world, h.source, dir, { timing: TIMING, claudeRoot: join(dir, "claude-projects") }));
   h.setLive(names.map((n, i): LiveAgent => ({ paneId: panes[i]!, harness: "pi", sessionId: transcripts[i]!, cwd: repo, status: "idle", title: null, name: n })));
-  return { db, inbox, world, switches, h, dir, repo, head, transcripts };
+  return { db, inbox, world, switches, use, h, dir, repo, head, transcripts };
 }
 
 test("--no-handoff never prompts the old pane: the office writes a factual handoff, the new session is pointed at it, and the old pane closes last", async (t) => {
@@ -189,7 +192,7 @@ test("a restart keeps --no-handoff: the resumed switch still never asks the old 
   assert.ok(existsSync(first.switches.get(s.id).handoff!));
 
   h.hooks.startAgent = undefined;
-  const second = new Switches(db, first.world, h.source, first.dir, { timing: TIMING });
+  const second = first.use(new Switches(db, first.world, h.source, first.dir, { timing: TIMING }));
   await second.resume();
   const done = await second.settled(s.id);
   assert.equal(done.step, "done", done.says);
@@ -198,8 +201,8 @@ test("a restart keeps --no-handoff: the resumed switch still never asks the old 
 });
 
 test("an asked handoff that times out says how to switch without one", async (t) => {
-  const { db, world, h, dir } = office(t);
-  const timed = new Switches(db, world, h.source, dir, { timing: { ...TIMING, handoffMs: 30 } });
+  const { db, world, h, dir, use } = office(t);
+  const timed = use(new Switches(db, world, h.source, dir, { timing: { ...TIMING, handoffMs: 30 } }));
   const einstein = world.state().agents[0]!;
   const failed = await timed.settled(timed.start(einstein.name).id);
   assert.equal(failed.step, "failed");

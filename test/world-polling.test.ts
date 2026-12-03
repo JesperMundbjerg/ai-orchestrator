@@ -45,7 +45,8 @@ test("fast caller lookup follows current presence and distinguishes shared-check
   const db = openDatabase(":memory:");
   t.after(() => db.close());
   const live = [liveAgent("one"), liveAgent("two"), liveAgent("named", "crew")];
-  const world = new World(db, source(live), () => ({ tasks: [], projects: [], items: [] }));
+  let hidden: ReadonlySet<string> = new Set(); // panes of agents being switched (switch.ts)
+  const world = new World(db, source(live), () => ({ tasks: [], projects: [], items: [] }), undefined, undefined, { hiddenPanes: () => hidden });
   const initial = world.state();
   for (const a of live) {
     // Without paneId, the exact harness/session must still pick the right current pane.
@@ -58,7 +59,7 @@ test("fast caller lookup follows current presence and distinguishes shared-check
   restarted.sessionId = "new-session";
   assert.deepEqual(world.report({ harness: "pi", sessionId: "session-named" }, [{ kind: "idle" }]), { ok: false });
   assert.deepEqual(world.report({ harness: "pi", sessionId: restarted.sessionId }, [{ kind: "idle" }]), { ok: true });
-  world.hiddenPanes = () => new Set([restarted.paneId]);
+  hidden = new Set([restarted.paneId]);
   assert.deepEqual(world.report({ harness: "pi", sessionId: restarted.sessionId }, [{ kind: "idle" }]), { ok: false });
 });
 
