@@ -6,8 +6,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openDatabase } from "../src/server/db.ts";
 import { MessageLoops } from "../src/server/loops.ts";
+import { OfficeNotices } from "../src/server/notices.ts";
+import { Undelivered } from "../src/server/undelivered.ts";
 import { MIGRATIONS } from "../src/server/schema/migrations.ts";
-import type { Message } from "../src/shared/types.ts";
+import type { Message, WorldState } from "../src/shared/types.ts";
 import { KEEP_RESOLVED_MS, Nudges } from "../src/server/nudges.ts";
 import { atomic } from "../src/server/store/atomic.ts";
 import { tempDir } from "./helpers.ts";
@@ -111,4 +113,21 @@ test("upgrading keeps an acknowledgment loop's latch and its escalation: nothing
   const trip = Array.from({ length: 8 }, (_, i) => loops.observe(short(i % 2 ? "b" : "a", i % 2 ? "a" : "b", (17 + i) * MIN)))[7];
   assert.ok(trip, "a new episode trips");
   assert.equal(trip!.escalate, undefined, "the founder was already told in this recurrence");
+});
+
+test("upgrading keeps an announced undelivered episode latched until the agent's queue drains", (t) => {
+  const queuedAt = "2026-01-01T00:00:00.000Z";
+  const db = upgraded(t, `INSERT INTO world_agents (id, identity, name, first_seen_at) VALUES ('a1', 'pi:a1', 'Ada', 'now');
+    INSERT INTO messages (id, kind, text, created_at) VALUES ('m1', 'message', 'hi', '${queuedAt}');
+    INSERT INTO message_deliveries (message_id, agent_id, state, updated_at) VALUES ('m1', 'a1', 'queued', '${queuedAt}');
+    INSERT INTO undelivered_episodes (agent_id) VALUES ('a1');`);
+  const state = { agents: [{ id: "a1", name: "Ada", status: "idle", teamId: null, project: null }], teams: [] } as unknown as WorldState;
+  const at = Date.parse(queuedAt) + 60 * MIN;
+  assert.equal(new Undelivered(db, new Set(["idle"])).tick(state, at, new OfficeNotices(db)), false, "already announced before the upgrade");
+  db.exec("UPDATE message_deliveries SET state = 'delivered'");
+  const fresh = new Undelivered(db, new Set(["idle"]));
+  fresh.drained(at);
+  db.exec(`INSERT INTO messages (id, kind, text, created_at) VALUES ('m2', 'message', 'again', '${queuedAt}');
+    INSERT INTO message_deliveries (message_id, agent_id, state, updated_at) VALUES ('m2', 'a1', 'queued', '${queuedAt}');`);
+  assert.equal(fresh.tick(state, at, new OfficeNotices(db)), true, "once the queue drained, a new episode is announced");
 });

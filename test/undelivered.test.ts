@@ -126,14 +126,14 @@ test("a long busy wait delivered at turn end is not an undelivered episode", asy
   assert.ok(world.messages.list().every((m) => m.deliveries[0]!.state === "delivered"));
   assert.equal(world.messages.withFounder().filter((m) => m.fromOffice).length, 0);
   assert.equal(notifications, 0);
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM undelivered_episodes").get()!.n, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE key LIKE 'undelivered:%' AND resolved_at IS NULL").get()!.n, 0);
 });
 
 test("notice storage and durable latch are atomic", (t) => {
   const s = setup(t); s.status("idle"); s.queue();
   s.db.exec("CREATE TRIGGER refuse_notice BEFORE INSERT ON messages WHEN NEW.from_office = 1 BEGIN SELECT RAISE(ABORT, 'unavailable'); END;");
   assert.throws(() => s.tick(11), /unavailable/);
-  assert.equal(s.db.prepare("SELECT COUNT(*) AS n FROM undelivered_episodes").get()!.n, 0);
+  assert.equal(s.db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE key LIKE 'undelivered:%' AND resolved_at IS NULL").get()!.n, 0);
   s.db.exec("DROP TRIGGER refuse_notice");
   assert.equal(s.tick(0), true);
 });

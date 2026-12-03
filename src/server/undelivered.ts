@@ -1,7 +1,8 @@
 // Observation only: never claim, change or retry a delivery. Queue age is its updated_at,
-// so an explicit Retry starts a new wait. The latch and founder line commit together.
+// so an explicit Retry starts a new wait. The latch (the nudge `undelivered:<agent>`) and founder line commit together.
 import type { DatabaseSync } from "node:sqlite";
 import { atomic } from "./store/atomic.ts";
+import { Nudges } from "./nudges.ts";
 import type { WorldAgent, WorldState } from "../shared/types.ts";
 import type { OfficeNotices } from "./notices.ts";
 
@@ -19,15 +20,19 @@ export interface GoneDeliveries {
 export class Undelivered {
   private db: DatabaseSync;
   private free: ReadonlySet<WorldAgent["status"]>;
-  constructor(db: DatabaseSync, free: ReadonlySet<WorldAgent["status"]>) {
+  private nudges: Nudges;
+  constructor(db: DatabaseSync, free: ReadonlySet<WorldAgent["status"]>, nudges = new Nudges(db)) {
     this.db = db;
     this.free = free;
+    this.nudges = nudges;
   }
 
-  /** Called by the sender as well as the poll, so a drain between polls rearms immediately. */
-  drained(): void {
-    this.db.exec(`DELETE FROM undelivered_episodes WHERE agent_id NOT IN
-      (SELECT agent_id FROM message_deliveries WHERE state = 'queued')`);
+  /** Called by the sender as well as the poll, so a drain between polls rearms immediately: the agent's episode is over. */
+  drained(at = Date.now()): void {
+    const open = this.nudges.openSubjects("undelivered");
+    if (!open.length) return;
+    const queued = new Set((this.db.prepare("SELECT DISTINCT agent_id FROM message_deliveries WHERE state = 'queued'").all() as Array<{ agent_id: string }>).map((r) => r.agent_id));
+    for (const agentId of open) if (!queued.has(agentId)) this.nudges.resolve(`undelivered:${agentId}`, at);
   }
 
   /**
@@ -66,14 +71,16 @@ export class Undelivered {
   tick(state: WorldState, at: number, notices: OfficeNotices): boolean {
     let changed = false;
     atomic(this.db, () => {
-      this.drained();
+      this.drained(at);
       const queues = this.db.prepare(`SELECT agent_id, COUNT(*) AS n, MIN(updated_at) AS oldest
         FROM message_deliveries WHERE state = 'queued' GROUP BY agent_id`).all() as Array<{ agent_id: string; n: number; oldest: string }>;
       for (const q of queues) {
         const agent = state.agents.find((a) => a.id === q.agent_id);
         const age = at - Date.parse(q.oldest);
         if (!agent || !this.free.has(agent.status) || age <= WAIT_MS || !Number.isFinite(age)) continue;
-        if (!this.db.prepare("INSERT OR IGNORE INTO undelivered_episodes (agent_id) VALUES (?)").run(agent.id).changes) continue;
+        // Once per episode: until the agent's queue drains.
+        if (!this.nudges.due(`undelivered:${agent.id}`, at)) continue;
+        this.nudges.say(`undelivered:${agent.id}`, { target: "founder", stage: 1, at, cooldownMs: null });
         const project = state.teams.find((t) => t.id === agent.teamId)?.name ?? agent.project ?? "no project";
         notices.record(`${agent.name}: messages undelivered`,
           `${agent.name} (${project}) is free but ${q.n} messages have waited ${Math.floor(age / 60_000)} minutes undelivered.`, [agent.id], at);

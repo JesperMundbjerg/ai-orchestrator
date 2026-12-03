@@ -451,4 +451,7 @@ export function nudgeLedger(db: DatabaseSync): void {
     FROM message_loop_trips t`);
   db.exec(`INSERT OR IGNORE INTO nudges (key, target, stage, next_at, cooldown_ms, resolved_at)
     SELECT 'loop:' || pair, pair, 1, last_at + 1800000, 1800000, NULL FROM message_loops WHERE warned = 1`);
+  // Undelivered messages (undelivered.ts): an agent whose episode was announced stays latched until its queue drains.
+  db.exec(`INSERT OR IGNORE INTO nudges (key, target, stage, next_at, cooldown_ms, resolved_at)
+    SELECT 'undelivered:' || agent_id, 'founder', 1, NULL, NULL, NULL FROM undelivered_episodes`);
 }

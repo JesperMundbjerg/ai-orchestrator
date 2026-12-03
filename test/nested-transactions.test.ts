@@ -19,7 +19,7 @@ test("a latch-and-notice write inside another module's open transaction joins it
   const state = { agents: [{ id: "a1", name: "Ada", status: "idle", teamId: null, project: null }], teams: [] } as unknown as WorldState;
   const undelivered = new Undelivered(db, new Set(["idle"]));
   const at = Date.parse(queuedAt) + 60 * 60_000;
-  const episodes = () => (db.prepare("SELECT COUNT(*) AS n FROM undelivered_episodes").get() as { n: number }).n;
+  const episodes = () => (db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE key LIKE 'undelivered:%' AND resolved_at IS NULL").get() as { n: number }).n;
 
   db.exec("BEGIN IMMEDIATE");
   assert.equal(undelivered.tick(state, at, new OfficeNotices(db)), true);
