@@ -14,7 +14,11 @@ export const LEASE_HELP = `  inbox lease acquire capture [--run RUN] [--reason T
                                   yours. Exits 0 when you hold it, 3 while you wait in line. --wait SEC keeps asking until you
                                   hold it or SEC seconds pass (at most 7200 = 2 h; more is capped, and it says so). A slow or
                                   restarting office does not end the wait; a refusal (not your team, unknown run) does
-  inbox lease release capture     done: the next in line gets your slot and is told
+  inbox lease release capture [--if-reason-prefix TEXT]
+                                  done: the next in line gets your slot and is told. With --if-reason-prefix it releases only
+                                  when your hold's reason starts with TEXT (case-sensitive, exactly as typed, a trailing space
+                                  counts; not empty), checked and released in one step: for an exit hook that must not read
+                                  first. Otherwise, or when you hold nothing, it releases nothing, says why and exits 0
   inbox lease renew capture       extend your hold by the project's limit (default 30 min); an expired hold passes on
   inbox lease leave capture       leave the queue
   inbox lease status capture      holders, since, expiry, run, capacity and queue
@@ -29,7 +33,7 @@ export const LEASE_HELP = `  inbox lease acquire capture [--run RUN] [--reason T
 
 const ACTIONS = ["acquire", "release", "leave", "renew", "status", "revoke", "limit", "capacity"] as const;
 const OPTIONS = {
-  run: { type: "string" }, reason: { type: "string" }, wait: { type: "string" }, repo: { type: "string" }, minutes: { type: "string" }, holder: { type: "string" },
+  run: { type: "string" }, reason: { type: "string" }, "if-reason-prefix": { type: "string" }, wait: { type: "string" }, repo: { type: "string" }, minutes: { type: "string" }, holder: { type: "string" },
   json: { type: "boolean" }, harness: { type: "string" }, session: { type: "string" }, help: { type: "boolean", short: "h" },
 } as const;
 
@@ -48,6 +52,11 @@ export async function leaseCommand(argv: string[], session: (harness?: string, s
   if (!LEASE_RESOURCES.includes(resource as LeaseResource)) throw new Error(`inbox lease ${action} needs the resource: ${LEASE_RESOURCES.join(" or ")}`);
   const body: Record<string, unknown> = { session: session(flags.harness, flags.session), resource, repo: flags.repo };
   if (action === "acquire") Object.assign(body, { run: flags.run, reason: flags.reason });
+  if (flags["if-reason-prefix"] !== undefined) {
+    if (action !== "release") throw new Error("inbox lease: --if-reason-prefix belongs to release only");
+    if (!flags["if-reason-prefix"]) throw new Error("inbox lease release --if-reason-prefix needs a non-empty TEXT: an empty one matches every hold (an unset shell variable?); leave the flag out to release unconditionally");
+    body.ifReasonPrefix = flags["if-reason-prefix"];
+  }
   if (action === "revoke") {
     if (!flags.reason?.trim()) throw new Error("inbox lease revoke needs --reason TEXT: the holder and queue are told why");
     body.reason = flags.reason;

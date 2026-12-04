@@ -130,7 +130,7 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("GET", /^\/api\/world\/teams\/([\w-]+)\/pipeline\/waivers$/, emptySchema, (_r, _b, [id]) => needWorld().waivers.list(needWorld().pipelines.teamView(id!).repoRoot)),
     // The office-run capture lease: one per repository, FIFO; the caller is resolved by session, the repository from its checkout.
     route("POST", /^\/api\/agent\/lease\/acquire$/, leaseSchemas.acquire, (_r, b) => needLeases().acquire(needWorld().resolve(b.session), { resource: b.resource, path: b.repo ?? b.session.cwd, run: b.run, reason: b.reason })),
-    route("POST", /^\/api\/agent\/lease\/release$/, leaseSchemas.release, (_r, b) => needLeases().release(needWorld().resolve(b.session), { resource: b.resource, path: b.repo ?? b.session.cwd })),
+    route("POST", /^\/api\/agent\/lease\/release$/, leaseSchemas.release, (_r, b) => needLeases().release(needWorld().resolve(b.session), { resource: b.resource, path: b.repo ?? b.session.cwd, ifReasonPrefix: b.ifReasonPrefix })),
     route("POST", /^\/api\/agent\/lease\/leave$/, leaseSchemas.leave, (_r, b) => needLeases().leave(needWorld().resolve(b.session), { resource: b.resource, path: b.repo ?? b.session.cwd })),
     route("POST", /^\/api\/agent\/lease\/renew$/, leaseSchemas.renew, (_r, b) => needLeases().renew(needWorld().resolve(b.session), { resource: b.resource, path: b.repo ?? b.session.cwd })),
     route("POST", /^\/api\/agent\/lease\/status$/, leaseSchemas.status, (_r, b) => needLeases().status(needWorld().resolve(b.session), { resource: b.resource, path: b.repo ?? b.session.cwd })),

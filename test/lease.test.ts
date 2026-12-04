@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -167,6 +168,115 @@ test("acquiring again with a new reason updates a holder's or waiter's reason an
     s.leases.release(s.who("ada"), s.capture);
     assert.equal(s.leases.status(s.who("cy"), s.capture).holder?.reason, "second words", "the waiter keeps its new reason when it is granted");
   } finally { s.done(); }
+});
+
+test("release --if-reason-prefix releases only a hold whose reason starts with it, in one step, and grants the next waiter", () => {
+  const s = setup();
+  try {
+    s.leases.acquire(s.who("ada"), { ...s.capture, reason: "visual-probe dev server" });
+    s.leases.acquire(s.who("bo"), s.capture);
+    s.o.notices.length = 0;
+    const notes = s.o.notes.length;
+
+    const kept = s.leases.release(s.who("ada"), { ...s.capture, ifReasonPrefix: "Visual-probe " });
+    assert.equal(kept.released, false, "case-sensitive");
+    assert.match(kept.text, /^Nothing released: your hold's reason "visual-probe dev server" does not start with "Visual-probe "\.$/);
+    assert.equal(kept.you.state, "held");
+    assert.equal(s.leases.release(s.who("ada"), { ...s.capture, ifReasonPrefix: "visual-probe  " }).released, false, "the prefix is used exactly as given, not trimmed");
+    assert.equal(s.leases.release(s.who("ada"), { ...s.capture, ifReasonPrefix: "dev server" }).released, false, "a prefix, not a substring");
+    assert.equal(s.leases.status(s.who("cy"), s.capture).holder?.name, "Ada");
+    assert.equal(s.o.notes.length, notes, "a skipped release notes nothing");
+    assert.equal(s.o.notices.length, 0, "and tells nobody");
+
+    const done = s.leases.release(s.who("ada"), { ...s.capture, ifReasonPrefix: "visual-probe " });
+    assert.equal(done.released, true);
+    assert.equal(done.you.state, "none");
+    assert.equal(done.holder?.name, "Bo", "the next in line is granted as with any release");
+    assert.deepEqual(s.o.notices.map((n) => n.to), ["bo"]);
+    assert.match(s.o.notices[0]!.text, new RegExp(GRANTED));
+    assert.deepEqual(s.o.notes.slice(notes).map((n) => [n.detail.action, n.detail.holder]), [["release", "Ada"], ["grant", "Bo"]]);
+  } finally { s.done(); }
+});
+
+test("release --if-reason-prefix with no hold, or a hold without a reason, is a no-op and never an error; a queued caller keeps its place", () => {
+  const s = setup();
+  try {
+    const free = s.leases.release(s.who("ada"), { ...s.capture, ifReasonPrefix: "visual-probe " });
+    assert.equal(free.released, false);
+    assert.match(free.text, /^Nothing released: you hold nothing on fysiklab's capture lease\.$/);
+    assert.equal(free.you.state, "none");
+
+    s.leases.acquire(s.who("ada"), s.capture);
+    s.leases.acquire(s.who("bo"), { ...s.capture, reason: "visual-probe x" });
+    const bare = s.leases.release(s.who("ada"), { ...s.capture, ifReasonPrefix: "visual-probe " });
+    assert.equal(bare.released, false);
+    assert.match(bare.text, /your hold's reason is empty/);
+    const waiting = s.leases.release(s.who("bo"), { ...s.capture, ifReasonPrefix: "visual-probe " });
+    assert.equal(waiting.released, false, "a waiter holds nothing");
+    assert.deepEqual(waiting.you, { state: "queued", position: 1, leaseId: waiting.you.leaseId });
+    assert.equal(s.leases.status(s.who("cy"), s.capture).holder?.name, "Ada");
+
+    s.clock.advance(31 * 60_000);
+    assert.equal(s.leases.release(s.who("ada"), { ...s.capture, ifReasonPrefix: "x" }).released, false, "an expired hold is already gone");
+    assert.throws(() => s.leases.release(s.who("ada"), { ...s.capture, ifReasonPrefix: "" }), (err: Error & { status?: number }) => err.status === 400);
+  } finally { s.done(); }
+});
+
+test("release without the flag is as before: no `released` field, and not holding is still a 403", () => {
+  const s = setup();
+  try {
+    s.leases.acquire(s.who("ada"), { ...s.capture, reason: "visual-probe x" });
+    assert.throws(() => s.leases.release(s.who("bo"), s.capture), (err: Error & { status?: number; code?: string }) => err.status === 403 && err.code === "lease_not_holder");
+    const done = s.leases.release(s.who("ada"), s.capture);
+    assert.equal("released" in done, false);
+    assert.equal(done.holder, null);
+    assert.throws(() => s.leases.release(s.who("ada"), { ...s.capture, ifReasonPrefix: undefined }), (err: Error & { code?: string }) => err.code === "lease_not_holder", "an absent prefix is no flag");
+    assert.equal(s.leases.release(s.who("ada"), { ...s.capture, ifReasonPrefix: "visual-probe " }).released, false, "while the flag makes the same call a no-op");
+  } finally { s.done(); }
+});
+
+test("the release request decodes the prefix exactly as given and refuses an empty one", () => {
+  const session = { harness: "claude", sessionId: "s" };
+  assert.deepEqual(leaseSchemas.release.parse({ session, resource: "capture", ifReasonPrefix: "visual-probe " }), { session, resource: "capture", ifReasonPrefix: "visual-probe " });
+  assert.deepEqual(leaseSchemas.release.parse({ session, resource: "capture", ifReasonPrefix: " " }), { session, resource: "capture", ifReasonPrefix: " " });
+  assert.throws(() => leaseSchemas.release.parse({ session, resource: "capture", ifReasonPrefix: "" }), /ifReasonPrefix.*must not be empty/);
+  assert.throws(() => leaseSchemas.release.parse({ session, resource: "capture", ifReasonPrefix: 3 }), /ifReasonPrefix/);
+  assert.throws(() => leaseSchemas.leave.parse({ session, resource: "capture", ifReasonPrefix: "x" }), /ifReasonPrefix/);
+});
+
+test("inbox lease release --if-reason-prefix sends the prefix and exits 0 on a no-op; an empty one is refused before any request", async () => {
+  const bodies: unknown[] = [];
+  const server = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => { raw += c; });
+    req.on("end", () => {
+      bodies.push(JSON.parse(raw));
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ released: false, you: { state: "none", position: null, leaseId: null }, text: "Nothing released: you hold nothing on fysiklab's capture lease." }));
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const port = (server.address() as { port: number }).port;
+  const run = (...args: string[]) => new Promise<{ code: number | null; out: string; err: string }>((done) => {
+    const child = spawn(process.execPath, ["bin/inbox", "lease", "release", "capture", "--harness", "claude", "--session", "s1", ...args], { env: { ...process.env, INBOX_URL: `http://127.0.0.1:${port}` } });
+    let out = "", err = "";
+    child.stdout.on("data", (c) => { out += c; });
+    child.stderr.on("data", (c) => { err += c; });
+    child.on("close", (code) => done({ code, out, err }));
+  });
+  try {
+    const noop = await run("--if-reason-prefix", "visual-probe ");
+    assert.equal(noop.code, 0, noop.err);
+    assert.match(noop.out, /^Nothing released: you hold nothing/);
+    assert.equal((bodies[0] as { ifReasonPrefix?: string }).ifReasonPrefix, "visual-probe ");
+    const plain = await run();
+    assert.equal(plain.code, 0, plain.err);
+    assert.equal("ifReasonPrefix" in (bodies[1] as object), false);
+    const empty = await run("--if-reason-prefix", "");
+    assert.notEqual(empty.code, 0);
+    assert.match(empty.err, /non-empty/);
+    assert.equal(bodies.length, 2, "the empty prefix never reached the office");
+  } finally { server.close(); }
 });
 
 test("only the holder can release or renew; a waiter leaves the queue instead", () => {

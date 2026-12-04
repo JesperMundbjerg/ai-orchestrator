@@ -270,7 +270,7 @@ One office-run lease per repository and resource, keyed by the repository's Git 
 | Method/path | Request / response |
 |---|---|
 | `POST /api/agent/lease/acquire` | `{session, resource, repo?, run?, reason?}` → `LeaseResult`; granted at once when fewer than `capacity` hold it, else the caller joins the FIFO queue. Idempotent while held or queued, except that a non-empty `reason` different from the stored one replaces it on the caller's own hold or queue entry (lease id, since, expiry and place are unchanged; no `reason` changes nothing). `run` must exist (404 `lease_run_unknown`) and belong to the caller's team (403 `lease_run_other_team`) |
-| `POST /api/agent/lease/release` | `{session, resource, repo?}` → `LeaseResult`; a holder only (403 `lease_not_holder`), and only its own hold; the first in line is granted the freed slot and told |
+| `POST /api/agent/lease/release` | `{session, resource, repo?, ifReasonPrefix?}` → `LeaseResult`; a holder only (403 `lease_not_holder`), and only its own hold; the first in line is granted the freed slot and told. With `ifReasonPrefix` (1–500 characters, used exactly as given: case-sensitive, not trimmed; an empty one is a 400) the hold is released only if its stored reason starts with it, checked and released in the same transaction. Otherwise, and when the caller holds nothing (a waiter, an expired hold), nothing changes and nothing is noted or sent: 200 with `released: false` and `text` saying why, never the 403. The answer to a conditional release carries `released: true` when it released; without the field there is no `released` |
 | `POST /api/agent/lease/leave` | `{session, resource, repo?}` → `LeaseResult`; leaves the queue (no-op when not in it; 409 `lease_held` for the holder) |
 | `POST /api/agent/lease/renew` | `{session, resource, repo?}` → `LeaseResult`; a holder only, for its own hold; its expiry becomes now + the hold limit |
 | `POST /api/agent/lease/status` | `{session, resource, repo?}` → `LeaseResult` |
@@ -284,6 +284,7 @@ CLI (exits 0 when you hold it, 3 while you wait in line; `--json` prints the res
 ```sh
 inbox lease acquire capture [--run RUN] [--reason TEXT] [--wait SEC]   # --wait keeps re-acquiring until held or SEC s pass, at most 7200 s (2 h; more is capped, said on stderr); a timeout/connection error/5xx poll is logged and waiting goes on, a 4xx ends it; exit 0 held, 3 still queued
 inbox lease release|renew|leave|status capture
+inbox lease release capture --if-reason-prefix TEXT   # release only if your hold's reason starts with TEXT (exactly as typed, case-sensitive, not empty); else prints why nothing was released and exits 0, also when you hold nothing
 inbox lease revoke capture --reason TEXT [--holder NAME]   # --holder when several hold it
 inbox lease limit capture --minutes N
 inbox lease capacity capture N                # how many may hold it at once, 1–10

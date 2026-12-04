@@ -33,6 +33,8 @@ type Who = { leaseId: string; agentId: string; name: string; runId: string | nul
 type Effects = { notices: Array<[string, string]>; notes: Array<{ runId: string | null; teamId: string | null; detail: Record<string, unknown> }>; changed: boolean };
 type Place = { repo: string; root: string; resource: LeaseResource };
 type Office = { agents: WorldAgent[]; teams: Team[] };
+/** The answer to a release that named `ifReasonPrefix`: `released` says whether it did (false changes nothing). */
+export type ReleaseResult = LeaseResult & { released?: boolean };
 
 export interface LeaseOffice {
   /** The office as it stands (World.snapshot): a pure, shared, frozen read. */
@@ -103,17 +105,32 @@ export class Leases {
     fx.changed = true;
   }
 
-  /** Only the holder releases; the next in line is granted and told. */
-  release(actor: WorldAgent, input: LeaseInput): LeaseResult {
+  /**
+   * Only the holder releases; the next in line is granted and told. With `ifReasonPrefix` (a dev server's exit hook that
+   * cannot afford a status call first) the release happens only when the caller's stored reason starts with it, case-sensitive
+   * and exactly as given; the check and the release are one transaction. Otherwise, or without a hold, nothing changes and
+   * nothing is noted: the answer has `released: false` and says why. Without it, not holding is still the 403.
+   */
+  release(actor: WorldAgent, input: LeaseInput & { ifReasonPrefix?: string }): ReleaseResult {
     const state = this.office.state();
     const place = this.place(actor, input);
-    return this.op(state, place, (fx) => {
+    const prefix = input.ifReasonPrefix;
+    if (prefix === "") throw new InboxError(400, "the reason prefix is empty, so it would match every hold: leave it out to release unconditionally", "lease_prefix_empty");
+    const skip: { why: string | null } = { why: null };
+    const result = this.op(state, place, (fx) => {
       const mine = this.holderRow(place, actor.id);
+      if (prefix !== undefined) {
+        if (!mine) skip.why = `you hold nothing on ${this.project(place)}'s capture lease`;
+        else if (!str(mine.reason).startsWith(prefix)) skip.why = `your hold's reason ${mine.reason == null ? "is empty" : `"${str(mine.reason)}"`} does not start with "${prefix}"`;
+        if (skip.why) return;
+      }
       if (!mine) this.notHolder(place, actor, "release");
       this.note(fx, place, "release", this.who(mine!), { heldMs: this.since(mine!.granted_at) });
       this.removeHolder(place, mine!);
       this.fill(fx, place);
     }, actor);
+    if (prefix === undefined) return result;
+    return skip.why ? { ...result, released: false, text: `Nothing released: ${skip.why}.` } : { ...result, released: true };
   }
 
   /** Leaves the queue; nothing to do when not in it. */
