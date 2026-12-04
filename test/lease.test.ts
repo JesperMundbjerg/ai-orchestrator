@@ -130,6 +130,45 @@ test("acquiring again while holding, or queuing twice, changes nothing", () => {
   } finally { s.done(); }
 });
 
+test("acquiring again with a new reason updates a holder's or waiter's reason and nothing else", () => {
+  const s = setup();
+  try {
+    const first = s.leases.acquire(s.who("ada"), { ...s.capture, reason: "visual-probe queue" });
+    const queued = s.leases.acquire(s.who("bo"), { ...s.capture, reason: "first words" });
+    s.clock.advance(60_000);
+    const notes = s.o.notes.length;
+
+    const same = s.leases.acquire(s.who("ada"), { ...s.capture, reason: "visual-probe queue" });
+    const bare = s.leases.acquire(s.who("ada"), s.capture);
+    const blank = s.leases.acquire(s.who("ada"), { ...s.capture, reason: "   " });
+    for (const r of [same, bare, blank]) assert.equal(r.holder?.reason, "visual-probe queue");
+    assert.equal(s.o.notes.length, notes, "the same reason, none or a blank one records nothing");
+
+    const held = s.leases.acquire(s.who("ada"), { ...s.capture, reason: "  checking the lab pages  " });
+    assert.equal(held.holder?.reason, "checking the lab pages");
+    assert.equal(held.holder?.leaseId, first.holder?.leaseId);
+    assert.equal(held.holder?.since, first.holder?.since);
+    assert.equal(held.holder?.expiresAt, first.holder?.expiresAt, "a new reason is not a renewal");
+    assert.equal(held.you.state, "held");
+
+    const waiting = s.leases.acquire(s.who("bo"), { ...s.capture, reason: "second words" });
+    assert.equal(waiting.queue[0]?.reason, "second words");
+    assert.equal(waiting.queue[0]?.leaseId, queued.you.leaseId);
+    assert.equal(waiting.queue[0]?.since, queued.queue[0]?.since);
+    assert.deepEqual(waiting.you, queued.you);
+    assert.equal(s.leases.acquire(s.who("bo"), s.capture).queue[0]?.reason, "second words");
+
+    const status = s.leases.status(s.who("cy"), s.capture);
+    assert.equal(status.holder?.reason, "checking the lab pages");
+    assert.equal(status.queue[0]?.reason, "second words");
+    assert.deepEqual(s.o.notes.slice(notes).map((n) => [n.detail.action, n.detail.holder, n.detail.purpose, n.detail.replaced]),
+      [["reason", "Ada", "checking the lab pages", "visual-probe queue"], ["reason", "Bo", "second words", "first words"]]);
+
+    s.leases.release(s.who("ada"), s.capture);
+    assert.equal(s.leases.status(s.who("cy"), s.capture).holder?.reason, "second words", "the waiter keeps its new reason when it is granted");
+  } finally { s.done(); }
+});
+
 test("only the holder can release or renew; a waiter leaves the queue instead", () => {
   const s = setup();
   try {

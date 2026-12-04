@@ -70,14 +70,16 @@ export class Leases {
     this.now = now;
   }
 
-  /** Granted at once when free; otherwise the caller joins the queue and hears its position. Idempotent. */
+  /** Granted at once when free; otherwise the caller joins the queue and hears its position. Idempotent; a new reason from a holder or waiter replaces the stored one. */
   acquire(actor: WorldAgent, input: LeaseInput & { run?: string; reason?: string }): LeaseResult {
     const state = this.office.state();
     const place = this.place(actor, input);
     const run = input.run ? this.runFor(actor, input.run) : null;
     return this.op(state, place, (fx) => {
       const lease = this.lease(place);
-      if (this.holderRow(place, actor.id) || this.entry(place, actor.id)) return;
+      const held = this.holderRow(place, actor.id);
+      const waiting = held ? undefined : this.entry(place, actor.id);
+      if (held || waiting) return this.rename(fx, place, held ? "capture_lease_holders" : "capture_lease_queue", (held ?? waiting)!, input.reason);
       const who: Who = { leaseId: `cl_${randomUUID()}`, agentId: actor.id, name: actor.name, runId: run?.id ?? null, runTeamId: run?.teamId ?? null, reason: input.reason?.trim() || null };
       const at = this.now().toISOString();
       // The queue is first come first served: a free slot with someone waiting is filled by the sweep above, so it is free only when nobody waits.
@@ -86,6 +88,19 @@ export class Leases {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(place.repo, place.resource, who.leaseId, who.agentId, who.name, who.runId, who.runTeamId, who.reason, at);
       this.note(fx, place, "join", who, { position: this.queue(place).length });
     }, actor);
+  }
+
+  /**
+   * A repeated acquire by a holder or waiter that names a different reason replaces the stored one (the daemon and its
+   * agent share one identity, so the later words must not be lost). Lease id, grant/join time, expiry and place stay;
+   * no reason, or the same one, changes nothing. Noted as a "reason" action carrying the one it replaced.
+   */
+  private rename(fx: Effects, place: Place, table: "capture_lease_holders" | "capture_lease_queue", row: Row, asked: string | undefined): void {
+    const reason = asked?.trim();
+    if (!reason || reason === opt(row.reason)) return;
+    this.db.prepare(`UPDATE ${table} SET reason = ? WHERE seq = ?`).run(reason, Number(row.seq));
+    this.note(fx, place, "reason", { ...this.who(row), reason }, { replaced: opt(row.reason) });
+    fx.changed = true;
   }
 
   /** Only the holder releases; the next in line is granted and told. */
