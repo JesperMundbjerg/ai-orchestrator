@@ -35,6 +35,11 @@ type Rebase = PipelineRebase;
 /** A step's evidence as it stood before a re-base, and what of it may carry over an identical patch. */
 type Accepted = { was: PipelineStep; node: PipelineNode; approvals: PipelineEvidence[] };
 type Reported = { was: PipelineStep; node: PipelineNode; reports: PipelineEvidence[]; done: boolean };
+/**
+ * The integration branch a run captured at its start (orchestrator.json's `integrationBranch`, `dev` when unnamed), stored
+ * in the run snapshot beside the shared shape. A run started before it was captured has none.
+ */
+type Captured = PipelineRun & { integrationBranch?: string };
 /** Added to what a view shows while some of its Git facts are still being read (gitcache.ts). */
 const READING = "Some Git facts are still being read (the machine is busy): until they are, a step may show as stale or the repository as unavailable. Ask again in a few seconds.";
 type Config = { team_id: string; repo_root: string | null; graph: string | null; layout: string; revision: number; layout_revision: number; protected: number; observed_hash: string | null };
@@ -111,7 +116,9 @@ export class Pipelines {
       config.revision += bump;
     }
     const protectedTeam = Boolean(config.protected || graph);
-    if (protectedTeam && !graph) problems.push("Protected pipeline is missing; founder must explicitly reset or repair it.");
+    if (protectedTeam && !graph) problems.push(binding.root && this.fileInvalid(binding.root)
+      ? `${basename(binding.root)}/orchestrator.json is invalid: open runs keep the workflow they started with, and a new run refuses until the file is repaired.`
+      : "Protected pipeline is missing; founder must explicitly reset or repair it.");
     const palette = binding.root && !binding.problems.length ? discover(binding.root) : { entries: BUILTINS, problems: [] };
     problems.push(...palette.problems);
     if (graph) for (const n of graph.nodes) if (n.source && !palette.entries.some(d => d.id === n.source)) problems.push(`${n.label}: source ${n.source} is unavailable`);
@@ -181,8 +188,8 @@ export class Pipelines {
     if (!run.graph.nodes.some(n => n.kind === "delivery" && n.delivery === "dev" && active.has(n.id))) return null;
     const { repoRoot, base, head, fingerprint } = run.candidate;
     try {
-      const branch = this.adapters.read(repoRoot, basename(repoRoot)).adapter?.integrationBranch ?? "dev";
-      const target = ["main", "master"].includes(branch) ? null : publishedBranch(repoRoot, branch, run.candidate.checkout);
+      const branch = this.integrationBranch(run);
+      const target = !branch || ["main", "master"].includes(branch) ? null : publishedBranch(repoRoot, branch, run.candidate.checkout);
       // A candidate with nothing past its base (a run pinned before its work) has delivered nothing.
       if (!target || isAncestor(repoRoot, head, base) || !isAncestor(repoRoot, head, target.tip)) return null;
       return committedFingerprint(repoRoot, run.candidate) === fingerprint ? target : null;
@@ -308,7 +315,10 @@ export class Pipelines {
     return this.decide(["start", actor.id, input], () => this.replay(actor, "start", input, (): PipelineStartResult => {
       if (!actor.teamId) throw new InboxError(409, "join a team before starting a pipeline");
       this.lead(actor, actor.teamId); const view = this.teamView(actor.teamId);
-      if (!view.graph || !view.repoRoot) throw new InboxError(409, "no usable pipeline; configure the team graph and repository first");
+      if (!view.graph || !view.repoRoot) throw new InboxError(409, `no usable pipeline; configure the team graph and repository first${view.problems.length ? ` (${view.problems.join("; ")})` : ""}`);
+      // A run captures its integration branch here; an invalid file names none, so no new run starts on it.
+      const adapter = this.adapters.read(view.repoRoot, basename(view.repoRoot));
+      if (!adapter.adapter && adapter.problems.length) throw new InboxError(409, `repair orchestrator.json before starting a run: ${adapter.problems.join("; ")}`, "pipeline_adapter_invalid");
       const checkout = input.checkout ?? actor.cwd ?? view.repoRoot;
       const candidate = capture(checkout, input.base ?? "HEAD", input.candidate ?? "HEAD");
       if (repository(candidate.checkout).common !== repository(view.repoRoot).common) throw new InboxError(403, "candidate belongs to another repository");
@@ -328,8 +338,9 @@ export class Pipelines {
       const same = this.sameStart(actor.teamId, candidate, input.workId ?? null, input.workRound ?? null, view.policyHash!, definitions);
       if (same) return { ...this.get(same), note: `already started: run ${same} is open for this checkout, base ${short(candidate.base)} and candidate ${short(candidate.head)}; continue it (${inboxCommand(`pipeline status ${same}`)}), or abandon it before starting another` };
       const at = this.now().toISOString();
-      const run: PipelineRun = { id: randomUUID(), teamId: actor.teamId, leadId: actor.id, graph: view.graph, policyHash: view.policyHash!, definitionHashes: definitions, revision: 0, round: 1, candidate,
-        selections: {}, rationale: "", steps: view.graph.nodes.map(n => ({ nodeId: n.id, state: "inactive", assignedTo: null, completedBy: null, evidence: [], notes: "" })), state: "open", workId: input.workId ?? null, workRound: input.workRound ?? null, createdAt: at, updatedAt: at };
+      const run: Captured = { id: randomUUID(), teamId: actor.teamId, leadId: actor.id, graph: view.graph, policyHash: view.policyHash!, definitionHashes: definitions, revision: 0, round: 1, candidate,
+        selections: {}, rationale: "", steps: view.graph.nodes.map(n => ({ nodeId: n.id, state: "inactive", assignedTo: null, completedBy: null, evidence: [], notes: "" })), state: "open", workId: input.workId ?? null, workRound: input.workRound ?? null, createdAt: at, updatedAt: at,
+        integrationBranch: adapter.adapter?.integrationBranch ?? "dev" };
       return this.persist(run);
     }));
   }
@@ -374,9 +385,9 @@ export class Pipelines {
         const priorPaths = run.candidate.fingerprintPaths ?? (input.base && run.candidate.fingerprintVersion === 2 ? run.candidate.changedPaths : undefined);
         const next = capture(run.candidate.checkout, input.base ?? run.candidate.base, input.candidate ?? "HEAD", input.base ? 2 : run.candidate.fingerprintVersion ?? 1, priorPaths);
         if (input.base) {
-          const adapter = this.adapters.read(run.candidate.repoRoot, basename(run.candidate.repoRoot));
-          if (adapter.problems.length) throw new InboxError(422, adapter.problems.join("; "));
-          requirePublishedBase(next, adapter.adapter?.integrationBranch ?? "dev");
+          const branch = this.integrationBranch(run);
+          if (!branch) throw new InboxError(422, `this run's integration branch is unknown while orchestrator.json is invalid: ${this.adapters.read(run.candidate.repoRoot, basename(run.candidate.repoRoot)).problems.join("; ")}`, "pipeline_branch_unknown");
+          requirePublishedBase(next, branch);
           rebase = { oldBase: run.candidate.base, newBase: next.base, notes: input.rationale.trim(), byAgentId: actor.id, at: this.now().toISOString() };
           (run.rebases ??= []).push(rebase);
         }
@@ -767,7 +778,9 @@ export class Pipelines {
     // Only a Git delivery would turn a behind candidate into another commit; a readiness preflight names no operation.
     if (input.delivery === "dev" && run.state === "open" && input.operation && ["land", "publish", "push"].includes(input.operation)) { const behind = this.behind(run); if (behind) refuse("candidate_behind", behind); }
     const view = this.teamView(run.teamId);
-    if (!view.graph || !view.repoRoot) refuse("pipeline_unavailable", "protected pipeline or repository is unavailable");
+    // The run decides by the graph it copied at start (run.graph): an invalid edit of the repository's file does not stop it.
+    // A pipeline missing for any other reason (the founder's reset, no repository) still does.
+    if (!view.repoRoot || (!view.graph && !this.fileInvalid(view.repoRoot))) refuse("pipeline_unavailable", "protected pipeline or repository is unavailable");
     for (const p of selected(run.graph, run.selections)) refuse("selection_missing", p);
     for (const p of pathProblems(run.graph, run.selections, run.candidate.changedPaths)) refuse("path_scope", p);
     const { active, edges } = activation(run.graph, run.selections);
@@ -792,11 +805,27 @@ export class Pipelines {
       if (input.delivery !== "dev" || !input.repo || !input.ref) refuse("operation_incomplete", "protected Git operation needs dev boundary, repository and ref");
       if (["pr", "merge"].includes(input.operation)) refuse("operation_unsupported", "v1 has no authorized release/PR/merge boundary");
       if (input.repo) try { if (repository(input.repo).common !== repository(run.candidate.repoRoot).common) refuse("operation_repo_mismatch", "operation repository does not match run"); } catch (err) { rethrowPending(err); refuse("operation_repo_unavailable", "operation repository unavailable"); }
-      const branch = view.repoRoot ? this.adapters.read(view.repoRoot, basename(view.repoRoot)).adapter?.integrationBranch ?? "dev" : "dev";
+      const branch = this.integrationBranch(run);
       const target = input.ref?.replace(/^refs\/heads\//, "").replace(/^origin\//, "");
-      if (target !== branch || target === "main" || target === "master") refuse("ref_not_protected", "ref is not the run repository's protected dev delivery branch");
+      if (!branch) refuse("integration_branch_unknown", "this run's integration branch is unknown while orchestrator.json is invalid (the run started before runs captured it); repair the file");
+      else if (target !== branch || target === "main" || target === "master") refuse("ref_not_protected", "ref is not the run repository's protected dev delivery branch");
     }
     return { allowed: !reasons.length, runId: run.id, round: run.round, candidate: run.candidate.head, reasons: [...new Set(reasons)], ...(baselineFailures.length ? { baselineFailures } : {}) };
+  }
+  /** Whether the repository's orchestrator.json exists but cannot be used. */
+  private fileInvalid(root: string): boolean {
+    const read = this.adapters.read(root, basename(root));
+    return !read.adapter && read.problems.length > 0;
+  }
+  /**
+   * The integration branch an existing run delivers to: the current orchestrator.json's when it is valid (`dev` when it
+   * names none or there is no file), as before; while the file is invalid, the one the run captured at its start; null
+   * when the file is invalid and the run captured none (started before runs captured it), so nothing guesses `dev`.
+   */
+  private integrationBranch(run: PipelineRun): string | null {
+    const root = run.candidate.repoRoot;
+    if (!this.fileInvalid(root)) return this.adapters.read(root, basename(root)).adapter?.integrationBranch ?? "dev";
+    return (run as Captured).integrationBranch ?? null;
   }
   /**
    * Rebase first: why this dev run's candidate cannot land as itself, or null. A candidate that is neither on the
@@ -807,8 +836,8 @@ export class Pipelines {
   private behind(run: PipelineRun): string | null {
     const { repoRoot, checkout, head } = run.candidate;
     try {
-      const branch = this.adapters.read(repoRoot, basename(repoRoot)).adapter?.integrationBranch ?? "dev";
-      const target = ["main", "master"].includes(branch) ? null : publishedBranch(repoRoot, branch, checkout);
+      const branch = this.integrationBranch(run);
+      const target = !branch || ["main", "master"].includes(branch) ? null : publishedBranch(repoRoot, branch, checkout);
       if (!target || isAncestor(repoRoot, target.tip, head) || isAncestor(repoRoot, head, target.tip)) return null;
       const remote = target.ref.startsWith("refs/remotes/"); const name = remote ? `origin/${branch}` : branch;
       const move = remote ? `pipeline branch ${run.id} --base ${name} --candidate HEAD --notes "rebased onto ${name}"` : `pipeline branch ${run.id} --candidate HEAD --notes "rebased onto ${name}"`;
@@ -894,7 +923,8 @@ export class Pipelines {
     const run = given === undefined ? view.runs.find(r => r.state === "open" && !r.archived) ?? null : given;
     const role = actorId === undefined || this.context(teamId).lead?.id === actorId ? "You own this pipeline: select branches, assign/start crew, collect evidence and mark steps done. Only you may deliver." : `Do your assigned step and use ${inboxCommand("pipeline report RUN NODE --report FILE --notes \"result\"")}; only your first mate may complete steps or deliver.`;
     return [`Pipeline: ${view.graph?.label ?? "unavailable"} (${view.source}, policy ${view.policyHash?.slice(0, 12) ?? "missing"}). ${role}`,
-      ...view.problems, ...(run ? [`Run ${run.id} (${run.state}${run.abandonment ? `: ${run.abandonment.notes}` : ""}${run.landed ? `: on ${run.landed.ref.replace(/^refs\/(remotes|heads)\//, "")} at ${short(run.landed.tip)}` : ""}${run.archived ? `; archived: ${archivedText(run.archived)}, never delivered from here` : ""}), revision ${run.revision}, round ${run.round}, base ${run.candidate.base}, candidate ${run.candidate.head}. Branches: ${JSON.stringify(run.selections)}.`, ...(run.rebases ?? []).map((r: Rebase) => `Re-base ${r.oldBase} → ${r.newBase}: ${r.notes} (by ${r.byAgentId}, ${r.at}).${r.approval ? ` ${r.approval.text[0]!.toUpperCase()}${r.approval.text.slice(1)}.` : ""}${r.evidence ? ` ${r.evidence.text[0]!.toUpperCase()}${r.evidence.text.slice(1)}.` : ""}`), ...run.steps.filter(s => s.state !== "inactive").map(s => `${s.nodeId}: ${s.state} [${nodeBinding(run.graph.nodes.find(n => n.id === s.nodeId)!)}-bound]${s.assignedTo ? ` (${s.assignedTo})` : ""}; evidence: ${run.graph.nodes.find(n => n.id === s.nodeId)?.evidence?.join(", ") ?? "branch/boundary"}${s.state === "done" ? this.named(run, s.nodeId) : this.needs(run, s.nodeId, s.state)}${s.baselineFailures?.length ? `; fails as on base, not a pass: ${s.baselineFailures.join("; ")}` : ""}`)] : [`Start a bounded wave: ${inboxCommand("pipeline start --base BASE --candidate HEAD")}`]),
+      ...view.problems, ...(run && view.policyHash !== run.policyHash ? [`Run ${run.id} decides by the workflow it started with: ${run.graph.label}, policy ${run.policyHash.slice(0, 12)}.`] : []),
+      ...(run ? [`Run ${run.id} (${run.state}${run.abandonment ? `: ${run.abandonment.notes}` : ""}${run.landed ? `: on ${run.landed.ref.replace(/^refs\/(remotes|heads)\//, "")} at ${short(run.landed.tip)}` : ""}${run.archived ? `; archived: ${archivedText(run.archived)}, never delivered from here` : ""}), revision ${run.revision}, round ${run.round}, base ${run.candidate.base}, candidate ${run.candidate.head}. Branches: ${JSON.stringify(run.selections)}.`, ...(run.rebases ?? []).map((r: Rebase) => `Re-base ${r.oldBase} → ${r.newBase}: ${r.notes} (by ${r.byAgentId}, ${r.at}).${r.approval ? ` ${r.approval.text[0]!.toUpperCase()}${r.approval.text.slice(1)}.` : ""}${r.evidence ? ` ${r.evidence.text[0]!.toUpperCase()}${r.evidence.text.slice(1)}.` : ""}`), ...run.steps.filter(s => s.state !== "inactive").map(s => `${s.nodeId}: ${s.state} [${nodeBinding(run.graph.nodes.find(n => n.id === s.nodeId)!)}-bound]${s.assignedTo ? ` (${s.assignedTo})` : ""}; evidence: ${run.graph.nodes.find(n => n.id === s.nodeId)?.evidence?.join(", ") ?? "branch/boundary"}${s.state === "done" ? this.named(run, s.nodeId) : this.needs(run, s.nodeId, s.state)}${s.baselineFailures?.length ? `; fails as on base, not a pass: ${s.baselineFailures.join("; ")}` : ""}`)] : [`Start a bounded wave: ${inboxCommand("pipeline start --base BASE --candidate HEAD")}`]),
       `Commands: ${inboxCommand("pipeline start|branch|abandon|assign|done|report|check|status|gate")}. No model is called; a gate allow is preflight, never a publication receipt.`].join("\n");
   }
   /** What a step that names its command still needs, for refusals and the briefing; empty for any other step. */

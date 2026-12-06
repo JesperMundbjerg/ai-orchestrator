@@ -209,6 +209,12 @@ A check step normally takes any check evidence that carries a command and an exi
 
 The service verifies command, exit code, candidate and round, not who typed the evidence: it never runs anything, so a hand-written payload with the same fields is accepted. This closes the “any exit-0 check” gap; it is not a sandbox.
 
+## A run in flight survives an invalid edit of orchestrator.json
+
+A run copies its graph, policy hash and source hashes at start, and from now also the repository's integration branch (`integrationBranch`, `dev` when unnamed). When the main checkout's `orchestrator.json` later fails validation (bad JSON, an invalid `pipeline`, a wrong `integrationBranch`), the team view has no graph and says `orchestrator.json is invalid: open runs keep the workflow they started with, and a new run refuses until the file is repaired.` Every open run still works from its own copy: `status` (which adds `Run … decides by the workflow it started with: …`), `report`, `done`, `check`, `branch` (including `--base`) and the gate decide exactly as before. `start` refuses (409) until the file is repaired.
+
+The integration branch an existing run uses: the current file's while it is valid (so a deliberate change still applies to runs in flight, as before); while it is invalid, the one the run captured at start. A run started before runs captured it has none: while the file is invalid its protected `push`/`land`/`publish` gate refuses with `integration_branch_unknown`, `branch --base` refuses with `pipeline_branch_unknown`, and landing is not detected; nothing guesses `dev`. A valid file whose only problems are ignored unknown keys no longer blocks `branch --base`.
+
 ## Path rules, and files they ignore
 
 A graph's `pathRules` judge the run's changed paths (`candidate.changedPaths`) against repo-relative `prefixes` (a directory, or an exact file). A rule with `require` is flagged when any changed path is under a prefix while its field lacks the required value; `only: true` is flagged when any changed path is *outside* the prefixes. An optional `when` limits the rule to runs whose selection matches.
