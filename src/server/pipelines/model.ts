@@ -241,38 +241,51 @@ const covers = (g: PipelineGraph, values: Record<string, PipelineValue>, narrowe
   return [...theirs].every(([id, needs]) => mine.has(id) && [...needs].every(p => mine.get(id)!.has(p))) && deliveries(mine) === deliveries(theirs);
 };
 /**
- * The one evaluator of `set` path rules, read by start, branch, Runs, status and the gate alike, all over the run's own
- * `candidate.changedPaths`. Rules apply in order, and a rule's `when` reads the selections and what EARLIER rules set
- * (never a later one). A rule whose (non-excepted) paths match sets its field. A derived value never weakens a run: the
- * lead's explicit selection that differs stands when, on the final values (after every rule), it activates every node the
- * derived value would, each with at least its prerequisites, and the same delivery boundaries (it is `kept`, and status names both); otherwise it is refused with the rule's message. No match leaves the field as the
- * lead left it. Two rules that set different values for one diff are refused, naming both, until the lead selects a value
- * that activates every step either would.
+ * One pass of the `set` rules in order. An explicit selection holds its field unless `wins(field)`, in which case the rule's
+ * value replaces it (used only to build the world a differing selection is compared with). Nothing is judged here.
  */
-export function derive(g: PipelineGraph, selections: Record<string, PipelineValue>, paths: string[]): Derivation {
-  const values = { ...selections }; const derived: Derivation["derived"] = []; const differing: Derivation["kept"] = []; const conflicts: string[] = [];
+function apply(g: PipelineGraph, selections: Record<string, PipelineValue>, paths: string[], wins: (field: string) => boolean) {
+  const values = { ...selections }; const derived: Derivation["derived"] = []; const differing: Derivation["kept"] = []; const disagreements: string[] = [];
   for (const rule of g.pathRules ?? []) {
     if (!rule.set || (rule.when && values[rule.when.field] !== rule.when.equals) || !touches(rule, paths)) continue;
     const { field, equals } = rule.set;
-    if (Object.hasOwn(selections, field)) {
-      // Judged after every rule has applied, on the final values: a later rule can set a field that changes what this one activates.
+    if (Object.hasOwn(selections, field) && !wins(field)) {
       if (selections[field] !== equals) differing.push({ field, selected: selections[field]!, derived: equals, message: rule.message });
       continue;
     }
     const earlier = derived.find(d => d.field === field);
     if (earlier && earlier.equals !== equals) {
-      conflicts.push(`path rules disagree for this diff: "${earlier.message}" sets ${shown(g, field, earlier.equals)} and "${rule.message}" sets ${shown(g, field, equals)}. Select ${g.fields.find(f => f.id === field)?.label ?? field} explicitly with a value that activates every step either would; if no value does, abandon the run and fix the rules`);
+      disagreements.push(`path rules disagree for this diff: "${earlier.message}" sets ${shown(g, field, earlier.equals)} and "${rule.message}" sets ${shown(g, field, equals)}. Select ${g.fields.find(f => f.id === field)?.label ?? field} explicitly with a value that activates every step either would; if no value does, abandon the run and fix the rules`);
       continue;
     }
     if (!earlier) derived.push({ field, equals, message: rule.message });
     values[field] = equals;
   }
-  const kept: Derivation["kept"] = [];
-  for (const d of differing) {
-    if (covers(g, values, { ...values, [d.field]: d.derived })) kept.push(d);
+  return { values, derived: derived.filter(d => !Object.hasOwn(selections, d.field)), differing, disagreements };
+}
+/**
+ * The one evaluator of `set` path rules, read by start, branch, Runs, status and the gate alike, all over the run's own
+ * `candidate.changedPaths`. Rules apply in order, and a rule's `when` reads the selections and what EARLIER rules set
+ * (never a later one). A rule whose (non-excepted) paths match sets its field. A derived value never weakens a run: the
+ * lead's explicit selection that differs stands when its final values activate every node of the world the derived value
+ * makes (re-derived with it swapped in, so later rules whose `when` reads it fire as they would), each with at least its
+ * prerequisites, and the same delivery boundaries (it is `kept`, and status names both); otherwise it is refused with the
+ * rule's message. No match leaves the field as the
+ * lead left it. Two rules that set different values for one diff are refused, naming both, until the lead selects a value
+ * that activates every step either would.
+ */
+export function derive(g: PipelineGraph, selections: Record<string, PipelineValue>, paths: string[]): Derivation {
+  const base = apply(g, selections, paths, () => false);
+  const judged = new Set(base.differing.map(d => d.field));
+  const kept: Derivation["kept"] = []; const conflicts = [...base.disagreements];
+  for (const d of base.differing) {
+    // The world the derived value makes: re-derived with it swapped in, so later rules whose `when` reads it fire (or stop)
+    // as they would. There every rule wins over the lead's other selections too, except those judged on their own here.
+    const world = apply(g, { ...selections, [d.field]: d.derived }, paths, f => !judged.has(f));
+    if (!world.disagreements.length && covers(g, base.values, world.values)) kept.push(d);
     else conflicts.push(`${d.message} (the changed paths set ${shown(g, d.field, d.derived)}; the selection ${shown(g, d.field, d.selected)} would activate fewer steps or prerequisites, or other delivery boundaries, so it is refused: a derived value is never weakened)`);
   }
-  return { values, derived, kept, conflicts };
+  return { values: base.values, derived: base.derived, kept, conflicts };
 }
 /** Path-rule refusals for these selections and changed paths: `set` conflicts, then `require` and `only` judged against the derived values. */
 export function pathProblems(g: PipelineGraph, selections: Record<string, PipelineValue>, paths: string[]): string[] {

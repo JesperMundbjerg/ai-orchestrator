@@ -71,6 +71,26 @@ test("a kept selection is judged on the final values: a later rule's set can mak
   assert.deepEqual(derive(g, { danish: false }, paths).kept, []);
 });
 
+test("a kept selection is compared with the re-derived world: a later rule whose when reads the field fires there", () => {
+  // Rule 2 sets legal=true only when danish=true. Swapping danish alone changes no node; re-deriving fires rule 2 and its legal review.
+  const g = validateGraph({ version: 1, id: "chain", label: "Chain", entry: "checks",
+    fields: [{ id: "danish", label: "Danish", type: "boolean" }, { id: "legal", label: "Legal", type: "boolean" }],
+    nodes: [check, { id: "law", label: "Legal?", kind: "condition", field: "legal" }, { id: "lr", label: "Legal review", kind: "step", source: "builtin:check", evidence: ["report"] },
+      { id: "deliver", label: "Deliver", kind: "delivery", delivery: "handoff" }],
+    edges: [{ id: "a", from: "checks", to: "law" }, { id: "yes", from: "law", to: "lr", port: "true" }, { id: "no", from: "law", to: "deliver", port: "false" }, { id: "b", from: "lr", to: "deliver" }],
+    pathRules: [{ ...DANISH, set: { field: "danish", equals: true } }, { prefixes: ["messages"], when: { field: "danish", equals: true }, set: { field: "legal", equals: true }, message: "Danish copy needs a legal review" }] });
+  const paths = ["messages/da/terms.json"];
+  assert.deepEqual(derive(g, {}, paths).values, { danish: true, legal: true });
+  for (const selections of [{ danish: false }, { danish: false, legal: false }] as Array<Record<string, boolean>>) {
+    const refused = pathProblems(g, selections, paths);
+    assert.equal(refused.length, 1, JSON.stringify(selections));
+    assert.match(refused[0]!, /^Danish files changed: the Danish review applies \(the changed paths set Danish = true; the selection Danish = false would activate fewer/);
+  }
+  assert.deepEqual(pathProblems(g, { danish: true, legal: true }, paths), []);
+  // A differing selection judged on its own keeps its value in the other's world: legal=false here is refused for itself.
+  assert.match(pathProblems(g, { danish: true, legal: false }, paths).join(), /^Danish copy needs a legal review \(the changed paths set Legal = true; the selection Legal = false would activate fewer/);
+});
+
 test("a kept selection must keep every prerequisite: a node-scoped review's prerequisites travel over edges", () => {
   // f=false activates the same nodes as f=true, but drops the edge that makes prepare a prerequisite of review.
   const g = validateGraph({ version: 1, id: "edges", label: "Edges", entry: "checks", fields: [{ id: "f", label: "Prepared", type: "boolean" }],
