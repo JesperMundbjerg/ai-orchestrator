@@ -10,6 +10,7 @@ import { AttachedImages, Images, useAttachments } from "../components/Attach.tsx
 import { sendOnEnter } from "../sendKey.ts";
 import { useWritingBox } from "../writingBox.ts";
 import { WaitingMessage } from "../components/WaitingMessage.tsx";
+import { atBottom, chatSide } from "./chat.ts";
 
 const DELIVERY_LABEL = { queued: "waiting until free", sending: "typing…", delivered: "took it up", failed: "not delivered" } as const;
 
@@ -144,20 +145,96 @@ export function MessageRow({ message, agents }: { message: Message; agents: Map<
       {message.toFounder || !message.fromAgentId ? (message.text ? <div className="order-text">{message.text}</div> : null) : <Clamp text={message.text} className="order-text" />}
       <Images ids={message.images} />
       <WaitingMessage message={message} />
-      <div className="order-meta">
-        {message.deliveries.map((d) => (
-          <span key={d.agentId} className={`delivery ${d.state}`} title={d.error ?? undefined}>
-            {agents.get(d.agentId)?.name ?? "someone"}: {leftBeforeArrival(d, agents.get(d.agentId)) ? "left before it arrived" : DELIVERY_LABEL[d.state]}
-            {d.state === "failed" && !leftBeforeArrival(d, agents.get(d.agentId)) ? (
-              <button className="ghost small" onClick={() => void api.retryDelivery(message.id, d.agentId).catch((e: Error) => setError(e.message))}>Retry</button>
-            ) : null}
-          </span>
-        ))}
-      </div>
+      <Deliveries message={message} agents={agents} onError={setError} />
       {failure ? <div className="warn small-note">{failure}</div> : null}
       {error ? <div className="warn small-note">{error}</div> : null}
     </li>
   );
+}
+
+/** How far a message got with each recipient, with Retry where it was not delivered. */
+function Deliveries({ message, agents, onError }: { message: Message; agents: Map<string, WorldAgent>; onError: (error: string) => void }) {
+  if (!message.deliveries.length) return null;
+  return (
+    <div className="order-meta">
+      {message.deliveries.map((d) => (
+        <span key={d.agentId} className={`delivery ${d.state}`} title={d.error ?? undefined}>
+          {agents.get(d.agentId)?.name ?? "someone"}: {leftBeforeArrival(d, agents.get(d.agentId)) ? "left before it arrived" : DELIVERY_LABEL[d.state]}
+          {d.state === "failed" && !leftBeforeArrival(d, agents.get(d.agentId)) ? (
+            <button className="ghost small" onClick={() => void api.retryDelivery(message.id, d.agentId).catch((e: Error) => onError(e.message))}>Retry</button>
+          ) : null}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * One message in a team's chat: yours a tinted bubble on the right, an agent's a plain one on the
+ * left under its sender's name, the office's a quiet centred line. It carries what MessageRow
+ * does: who to, when, the whole text (agents' talk to each other folds), pictures, how far it
+ * got with each recipient and Retry.
+ */
+export function ChatMessage({ message, agents }: { message: Message; agents: Map<string, WorldAgent> }) {
+  const [error, setError] = useState<string | null>(null);
+  const side = chatSide(message);
+  const from = message.fromAgentId ? (agents.get(message.fromAgentId)?.name ?? "someone who left") : side === "office" ? "The office" : "You";
+  const to = message.toFounder ? "you" : message.deliveries.map((d) => agents.get(d.agentId)?.name ?? "someone").join(", ");
+  const failure = message.deliveries.find((d) => d.error && !leftBeforeArrival(d, agents.get(d.agentId)))?.error;
+  // Between agents: not addressed to you, so a plainer bubble than an answer to you.
+  const among = side === "them" && !message.toFounder;
+  return (
+    <li className={`say ${side} ${message.kind}${among ? " among" : ""}`}>
+      <div className="say-head">
+        {message.toFounder ? <span className="for-you">{side === "office" ? "notice to you" : "answer to you"}</span> : null}
+        {message.allLeads ? <span className="for-you mine">All-leads broadcast</span> : null}
+        <strong className="say-from">{from}</strong>
+        {message.toFounder ? "" : ` ${VERB[message.kind]} ${to || "nobody"}`}
+        {" · "}{ago(message.createdAt)}
+      </div>
+      {side === "them" && !message.toFounder ? <Clamp text={message.text} className="say-text" /> : message.text ? <div className="say-text">{message.text}</div> : null}
+      <Images ids={message.images} />
+      <WaitingMessage message={message} />
+      <Deliveries message={message} agents={agents} onError={setError} />
+      {failure ? <div className="warn small-note">{failure}</div> : null}
+      {error ? <div className="warn small-note">{error}</div> : null}
+    </li>
+  );
+}
+
+/**
+ * A scrolled chat that rests at its newest line: it opens at the bottom, follows new messages and
+ * pictures loading while it is there, and stays put when scrolled up to read. Sending your own
+ * message brings it back down. `reset` (the agent or team shown) starts again at the bottom.
+ */
+export function useStickToBottom(reset: string, newest: Message | undefined) {
+  const box = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const stuck = useRef(true);
+  const pin = () => {
+    const el = box.current;
+    if (el && stuck.current) el.scrollTop = el.scrollHeight;
+  };
+  useLayoutEffect(() => {
+    stuck.current = true;
+    pin();
+  }, [reset]);
+  useLayoutEffect(() => {
+    if (newest && chatSide(newest) === "you") stuck.current = true;
+    pin();
+  }, [newest?.id]);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const onScroll = () => void (stuck.current = atBottom(el));
+    el.addEventListener("scroll", onScroll, { passive: true });
+    // Content growing (a message, a picture, page comments loading above) or the box shrinking (a longer draft).
+    const watch = new ResizeObserver(pin);
+    watch.observe(el);
+    if (body.current) watch.observe(body.current);
+    return () => (el.removeEventListener("scroll", onScroll), watch.disconnect());
+  }, []);
+  return { box, body };
 }
 
 export function WorkRow({ work, world, agents }: { work: Work; world: WorldState; agents: Map<string, WorldAgent> }) {
@@ -178,7 +255,7 @@ export function WorkRow({ work, world, agents }: { work: Work; world: WorldState
 }
 
 /** Your instruction to a team: typed into its first mate's (or lead's) terminal once free. */
-export function TellTeam({ team, members, autoFocus = false }: { team: WorldTeam; members: WorldAgent[]; autoFocus?: boolean }) {
+export function TellTeam({ team, members, autoFocus = false, heading = true }: { team: WorldTeam; members: WorldAgent[]; autoFocus?: boolean; heading?: boolean }) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -204,11 +281,12 @@ export function TellTeam({ team, members, autoFocus = false }: { team: WorldTeam
         send();
       }}
     >
-      <div className="section-label">Tell {team.name}</div>
+      {heading ? <div className="section-label">Tell {team.name}</div> : null}
       <textarea
         {...box}
-        rows={3}
+        rows={heading ? 3 : 2}
         autoFocus={autoFocus}
+        aria-label={heading ? undefined : `Message ${team.name}`}
         placeholder={`Write to ${team.name}…`}
         onPaste={attachments.onPaste}
         onKeyDown={(e) => {
@@ -226,15 +304,12 @@ export function TellTeam({ team, members, autoFocus = false }: { team: WorldTeam
   );
 }
 
-/** The thread between you and an agent, newest at the bottom, kept in view as it grows. */
+/**
+ * The thread between you and an agent, oldest first, newest at the bottom next to the message box.
+ * The panel around it keeps the newest line in view (useStickToBottom).
+ */
 export function Conversation({ agent, messages, between }: { agent: WorldAgent; messages: Message[]; between: number }) {
   const [error, setError] = useState<string | null>(null);
-  const list = useRef<HTMLOListElement>(null);
-  const last = messages.at(-1)?.id;
-  // The thread is as tall as it is; the panel scrolls. Bring the newest line into view on open and on a reply.
-  useEffect(() => {
-    list.current?.lastElementChild?.scrollIntoView({ block: "nearest" });
-  }, [last]);
   const wrote = messages.some((m) => !m.fromAgentId && !m.fromOffice);
   const answered = messages.some((m) => m.fromAgentId);
   return (
@@ -243,16 +318,17 @@ export function Conversation({ agent, messages, between }: { agent: WorldAgent; 
         <div className="section-label thread-title">You and {agent.name}</div>
         <ThreadToggle />
       </div>
-      {wrote && !answered ? <div className="muted small-note thread-empty">{agent.name} hasn't answered you yet.</div> : null}
+      <HiddenLine count={between} />
       {messages.length ? (
-    <ol ref={list} className="chat" aria-label={`You and ${agent.name}`}>
+    <ol className="chat" aria-label={`You and ${agent.name}`}>
       {messages.map((m) => {
-        const mine = !m.fromAgentId && !m.fromOffice;
+        const side = chatSide(m);
+        const mine = side === "you";
         const delivery = mine ? m.deliveries.find((d) => d.agentId === agent.id) : undefined;
         return (
-          <li key={m.id} className={`say ${mine ? "you" : "them"}`}>
+          <li key={m.id} className={`say ${side}`}>
             <div className="say-head">
-              {mine ? "You" : <>{m.fromOffice ? "The office" : agent.name} <span className="for-you">{m.fromOffice ? "notice to you" : "to you"}</span></>}
+              {mine ? "You" : <>{side === "office" ? "The office" : agent.name} <span className="for-you">{side === "office" ? "notice to you" : "to you"}</span></>}
               {m.allLeads ? " · All-leads broadcast" : m.kind === "instruction" ? " to the project" : ""} · {ago(m.createdAt)}
               {delivery && delivery.state !== "delivered" ? ` · ${leftBeforeArrival(delivery, agent) ? "left before it arrived" : DELIVERY_LABEL[delivery.state]}` : ""}
               {delivery?.state === "failed" && !leftBeforeArrival(delivery, agent) ? <button className="ghost small" onClick={() => void api.retryDelivery(m.id, agent.id).catch((e: Error) => setError(e.message))}>Retry</button> : null}
@@ -265,8 +341,8 @@ export function Conversation({ agent, messages, between }: { agent: WorldAgent; 
       })}
     </ol>
       ) : null}
+      {wrote && !answered ? <div className="muted small-note thread-empty">{agent.name} hasn't answered you yet.</div> : null}
       {error ? <div className="warn small-note">{error}</div> : null}
-      <HiddenLine count={between} />
     </>
   );
 }
@@ -319,7 +395,7 @@ export function TellAgent({ agent }: { agent: WorldAgent }) {
     >
       <textarea
         {...box}
-        rows={3}
+        rows={2}
         autoFocus
         aria-label={`Message ${agent.name}`}
         placeholder={`Write to ${agent.name}…`}

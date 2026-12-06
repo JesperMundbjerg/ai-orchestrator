@@ -12,7 +12,8 @@ import { ago, TYPE_LABEL } from "../format.ts";
 import { usageLine } from "../usageLine.ts";
 import type { BuildingPlan } from "./building.ts";
 import type { Vec2 } from "./spatial.ts";
-import { agentMessages, Conversation, conversation, BetweenAgents, HiddenLine, MessageRow, teamMessages, teamWork, TellAgent, TellTeam, ThreadToggle, useThreadView, withMe, WorkRow } from "../talk/Talk.tsx";
+import { agentMessages, ChatMessage, Conversation, conversation, BetweenAgents, HiddenLine, teamMessages, teamWork, TellAgent, TellTeam, ThreadToggle, useStickToBottom, useThreadView, withMe, WorkRow } from "../talk/Talk.tsx";
+import { chatOrder } from "../talk/chat.ts";
 import { confirmRemove, LAMP, removable, TEAM_LAMP, teamLine } from "../talk/status.ts";
 import type { Waiting } from "./WorldView.tsx";
 import { PipelineButton } from "../pipelines/PipelineButton.tsx";
@@ -171,12 +172,14 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
   const work = teamWork(world, team.id);
   const [view] = useThreadView();
   const said = teamMessages(world, team.id);
-  const talk = (view === "me" ? said.filter(withMe) : said).slice(0, 15);
+  // A chat: the newest 30, oldest at the top and newest just above the message box.
+  const talk = chatOrder(view === "me" ? said.filter(withMe) : said, 30);
   const between = said.filter((m) => !withMe(m)).length;
   const lease = useLeaseLine(team.id, world);
+  const scroll = useStickToBottom(team.id, talk.at(-1));
 
   return (
-    <aside className="world-panel agent">
+    <aside className="world-panel agent chat-panel">
       <div className="panel-head">
         <strong className="team-title">{team.name}</strong>
         <PipelineButton teamId={team.id} teamName={team.name} />
@@ -187,14 +190,6 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
         <span className={team.status === "blocked" ? "team-blocked" : ""}>{line.text}</span>
         <span className="muted" title={team.path ?? undefined}> · {team.standing ? "always on" : `worktree on ${team.branch ?? "an unknown branch"}`}</span>
       </div>
-
-      {lease ? <p className="muted small-note">{lease}</p> : null}
-      {team.stalled ? <p className="warn small-note">{stallLine(team.stalled)}.</p> : null}
-      {!!team.unpresentedCommits && <p className="muted small-note">{team.unpresentedCommits} {team.unpresentedCommits === 1 ? "commit" : "commits"} not shown to you yet</p>}
-      <UnlandedList items={(world.unlanded ?? []).filter((u) => u.teamId === team.id)} />
-      {team.purpose ? <p className="team-purpose">{team.purpose}</p> : null}
-      {team.handsTo ? <div className="muted small-note">Hands its finished work to {world.teams.find((t) => t.id === team.handsTo)?.name ?? "another team"}.</div> : null}
-
       {team.blockedBy.length ? (
         <div className="agent-waiting">
           {team.blockedBy.map((id) => {
@@ -212,6 +207,17 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
         </div>
       ) : null}
 
+      {/* Everything between the header and the message box scrolls, resting at the newest message:
+          members, page comments and handed-over work are what you scroll up to. */}
+      <div className="chat-scroll" ref={scroll.box}>
+      <div className="chat-scroll-body" ref={scroll.body}>
+      {lease ? <p className="muted small-note">{lease}</p> : null}
+      {team.stalled ? <p className="warn small-note">{stallLine(team.stalled)}.</p> : null}
+      {!!team.unpresentedCommits && <p className="muted small-note">{team.unpresentedCommits} {team.unpresentedCommits === 1 ? "commit" : "commits"} not shown to you yet</p>}
+      <UnlandedList items={(world.unlanded ?? []).filter((u) => u.teamId === team.id)} />
+      {team.purpose ? <p className="team-purpose">{team.purpose}</p> : null}
+      {team.handsTo ? <div className="muted small-note">Hands its finished work to {world.teams.find((t) => t.id === team.handsTo)?.name ?? "another team"}.</div> : null}
+
       <div>
         <div className="section-label">Members</div>
         <ul className="member-list">
@@ -228,8 +234,6 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
         </ul>
       </div>
 
-      <TellTeam team={team} members={members} autoFocus />
-
       <PageCommentsSection teamId={team.id} />
 
       {work.length ? (
@@ -242,17 +246,21 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
       ) : null}
 
       {said.length ? (
-        <div>
+        <>
           <div className="thread-head">
             <div className="section-label">Said in and to {team.name}</div>
             <ThreadToggle />
           </div>
-          <ul className="order-list">
-            {talk.map((m) => <MessageRow key={m.id} message={m} agents={agents} />)}
-          </ul>
           <HiddenLine count={between} />
-        </div>
+          <ol className="chat" aria-label={`Said in and to ${team.name}`}>
+            {talk.map((m) => <ChatMessage key={m.id} message={m} agents={agents} />)}
+          </ol>
+        </>
       ) : null}
+      </div>
+      </div>
+
+      <TellTeam team={team} members={members} autoFocus heading={false} />
     </aside>
   );
 }
@@ -279,6 +287,7 @@ export function AgentPanel({ agent, world, state, waiting, onAnswer, onGo, onClo
   const team = world.teams.find((t) => t.id === agent.teamId) ?? null;
   const agents = new Map(world.agents.map((a) => [a.id, a]));
   const thread = conversation(world, agent.id).slice(-20);
+  const scroll = useStickToBottom(agent.id, thread.at(-1));
   // What you and the agent said is in the thread; the rest is the office talking.
   const said = agentMessages(world, agent.id).filter((m) => !withMe(m));
   const items = waiting ? waiting.itemIds.map((id) => state.items.find((i) => i.id === id)!).filter(Boolean) : [];
@@ -293,7 +302,7 @@ export function AgentPanel({ agent, world, state, waiting, onAnswer, onGo, onClo
   };
 
   return (
-    <aside className="world-panel agent">
+    <aside className="world-panel agent chat-panel">
       {onTeam && team ? <button className="ghost small back" onClick={onTeam}>← {team.name}</button> : null}
       <div className="panel-head">
         <input
@@ -315,18 +324,6 @@ export function AgentPanel({ agent, world, state, waiting, onAnswer, onGo, onClo
           {agent.project ? ` · ${agent.project}` : ""}
         </span>
       </div>
-      {agentUse ? <div className="muted small-note usage-line">{agentUse}</div> : null}
-      <Effort key={agent.id} agent={agent} />
-      <SwitchHarness key={`switch-${agent.id}`} agent={agent} switches={world.switches} />
-      <Conversation agent={agent} messages={thread} between={said.length} />
-      <TellAgent agent={agent} />
-      {agent.cwd ? <code className="agent-cwd" title={agent.cwd}>{agent.cwd}</code> : null}
-      {agent.doing ? <div className="agent-doing">{agent.doing}</div> : null}
-      {agent.helpers.length ? (
-        <div className="agent-helpers">
-          <span className="muted">Helpers running:</span> {agent.helpers.map((h) => `${h.type}, started ${ago(h.startedAt)}`).join(", ")}
-        </div>
-      ) : null}
 
       {items.length ? (
         <div className="agent-waiting">
@@ -336,6 +333,19 @@ export function AgentPanel({ agent, world, state, waiting, onAnswer, onGo, onClo
               <span className={`type ${i.type}`}>{TYPE_LABEL[i.type]}</span> {i.title}
             </button>
           ))}
+        </div>
+      ) : null}
+
+      {/* As in the team panel: the details scroll up out of the way, the chat rests above the message box. */}
+      <div className="chat-scroll" ref={scroll.box}>
+      <div className="chat-scroll-body" ref={scroll.body}>
+      {agentUse ? <div className="muted small-note usage-line">{agentUse}</div> : null}
+      <Effort key={agent.id} agent={agent} />
+      <SwitchHarness key={`switch-${agent.id}`} agent={agent} switches={world.switches} />
+      {agent.cwd ? <code className="agent-cwd" title={agent.cwd}>{agent.cwd}</code> : null}
+      {agent.helpers.length ? (
+        <div className="agent-helpers">
+          <span className="muted">Helpers running:</span> {agent.helpers.map((h) => `${h.type}, started ${ago(h.startedAt)}`).join(", ")}
         </div>
       ) : null}
 
@@ -378,6 +388,12 @@ export function AgentPanel({ agent, world, state, waiting, onAnswer, onGo, onClo
       {error ? <div className="warn warn-dismiss">{error}<button className="ghost small" onClick={() => setError(null)}>OK</button></div> : null}
 
       <BetweenAgents messages={said} agents={agents} />
+      {agent.doing ? <div className="agent-doing">{agent.doing}</div> : null}
+      <Conversation agent={agent} messages={thread} between={said.length} />
+      </div>
+      </div>
+
+      <TellAgent agent={agent} />
     </aside>
   );
 }
