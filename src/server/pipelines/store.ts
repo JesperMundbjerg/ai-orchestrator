@@ -13,7 +13,7 @@ import { requestFingerprint } from "../fingerprint.ts";
 import { Adapters } from "../adapter.ts";
 import { activation, derive, pathProblems, policyHash, selected, topological, validateGraph, validateLayout } from "./model.ts";
 import { BUILTINS, discover, within } from "./discovery.ts";
-import { capture, committedFingerprint, inRequest, inScope, isAncestor, laneCheckout, patchIdentity, publishedBranch, repository, requirePublishedBase, sameCandidate } from "./candidate.ts";
+import { candidateDrift, capture, committedFingerprint, inRequest, inScope, isAncestor, laneCheckout, patchIdentity, publishedBranch, repository, requirePublishedBase, sameCandidate } from "./candidate.ts";
 import { isGitPending, outsidePass, rethrowPending, speculating } from "../gitcache.ts";
 import { founderDecision, presentedBy } from "./approval.ts";
 import { PipelineTelemetry } from "./telemetry.ts";
@@ -172,7 +172,8 @@ export class Pipelines {
       const open = run.steps.filter(s => s.state !== "inactive" && s.state !== "done" && run.graph.nodes.find(n => n.id === s.nodeId)?.kind !== "delivery");
       if (!open.length && !selected(run.graph, this.values(run)).length && !pathProblems(run.graph, run.selections, run.candidate.changedPaths).length) return this.deliver(run, landed);
     }
-    this.project(run, run.state === "delivered" || Boolean(run.archived) || sameCandidate(run.candidate));
+    const drift = run.state === "delivered" || run.archived ? null : candidateDrift(run.candidate);
+    this.project(run, !drift, drift);
     const dev = landed && run.steps.find(s => run.graph.nodes.find(n => n.id === s.nodeId)?.delivery === "dev" && s.state !== "inactive");
     if (dev) dev.problems = [`candidate ${short(run.candidate.head)} is already on ${landed.ref.replace(/^refs\/(remotes|heads)\//, "")}, but this run's steps are not all done for it: it got there another way (a waiver or another run), or its evidence changed since. Abandon this run, saying which.`];
     return run;
@@ -233,14 +234,14 @@ export class Pipelines {
     return accepted;
   }
   /** Step states from the one evidence evaluator; `fresh` says whether candidate-bound evidence still describes the candidate. */
-  private project(run: PipelineRun, fresh: boolean): void {
+  private project(run: PipelineRun, fresh: boolean, drift: string | null = null): void {
     const values = this.values(run); const { active, edges } = activation(run.graph, values);
     for (const key of topological(run.graph)) {
       const step = run.steps.find(s => s.nodeId === key)!; const node = run.graph.nodes.find(n => n.id === key)!;
       if (!active.has(key)) { step.state = "inactive"; continue; }
       // The gate and done() judge evidence with this same evaluator, so Runs never shows done when delivery would refuse.
       const problem = (e: PipelineEvidence) => this.evidenceProblem(run, node, e, fresh);
-      const unpinned = nodeBinding(node) === "candidate" && !fresh ? [`the checkout no longer matches the pinned candidate; refresh the pin: ${repin(run.id)}`] : [];
+      const unpinned = nodeBinding(node) === "candidate" && !fresh ? [`the checkout no longer matches the pinned candidate${drift ? ` (${drift})` : ""}; check the candidate out there again, or refresh the pin: ${repin(run.id)}`] : [];
       delete step.problems; delete step.baselineFailures;
       const failures = step.evidence.filter(e => e.kind === "check" && !e.onBase && e.exitCode !== 0 && !problem(e))
         .map(e => `\`${e.command?.trim()}\` exit ${e.exitCode} (base ${short(run.candidate.base)})`);
@@ -558,7 +559,12 @@ export class Pipelines {
       if (!["step", "approval"].includes(node.kind)) throw new InboxError(409, "conditions are selected with branch; delivery completes only at its boundary");
       const { edges } = activation(run.graph, this.values(run));
       const blocked = run.graph.edges.some(e => e.to === node.id && edges.has(e.id) && live.steps.find(s => s.nodeId === e.from)?.state !== "done");
-      if (!["ready", "reported", "stale"].includes(status.state) || blocked || (nodeBinding(node) === "candidate" && !sameCandidate(run.candidate))) throw new InboxError(409, "step is inactive, blocked or candidate is stale", "pipeline_step_blocked");
+      // Each refusal names the condition that failed: one generic line sent a lead hunting through the office code.
+      const refuse = (why: string) => new InboxError(409, `step is inactive, blocked or candidate is stale: ${why}`, "pipeline_step_blocked");
+      if (!["ready", "reported", "stale"].includes(status.state)) throw refuse(`${node.label} (${node.id}) is ${status.state}`);
+      if (blocked) throw refuse(`${node.label} (${node.id}) waits on an active step before it that is not done`);
+      const drift = nodeBinding(node) === "candidate" ? candidateDrift(run.candidate) : null;
+      if (drift) throw refuse(`${drift}; check the candidate out there again, or refresh the pin: ${repin(run.id)}`);
       if (!done && actor.id !== live.leadId && step.assignedTo !== actor.id) {
         // The same harness session under a new agent id (a resumed session, a new herdr name) is still the assignee:
         // only on an exact harness + session id match, never on name or checkout. The step moves to the new id.

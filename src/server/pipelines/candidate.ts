@@ -212,9 +212,16 @@ export function requirePublishedBase(candidate: PipelineCandidate, integrationBr
   if (!refs.some(ref => ancestor(candidate.base, ref))) throw new InboxError(409, `new base is not published on a remote-tracking ${integrationBranch} branch; fetch the integration branch first`, "pipeline_base_unpublished");
   if (!ancestor(candidate.base, candidate.head)) throw new InboxError(409, "new base must be an ancestor of the candidate", "pipeline_base_not_ancestor");
 }
-export function sameCandidate(saved: PipelineCandidate): boolean {
-  try { const current = capture(saved.checkout, saved.base, "HEAD", saved.fingerprintVersion ?? 1, saved.fingerprintPaths); return current.head === saved.head && current.fingerprint === saved.fingerprint; }
-  catch (err) { rethrowPending(err); return false; }
+export function sameCandidate(saved: PipelineCandidate): boolean { return candidateDrift(saved) === null; }
+/** Why the checkout no longer holds the pinned candidate, or null when it does: moved to another commit, changed bytes, or unreadable. */
+export function candidateDrift(saved: PipelineCandidate): string | null {
+  const at = (sha: string) => sha.slice(0, 10);
+  try {
+    const current = capture(saved.checkout, saved.base, "HEAD", saved.fingerprintVersion ?? 1, saved.fingerprintPaths);
+    if (current.head !== saved.head) return `checkout ${saved.checkout} is at ${at(current.head)}, not the pinned candidate ${at(saved.head)}`;
+    if (current.fingerprint !== saved.fingerprint) return `checkout ${saved.checkout} at ${at(saved.head)} has bytes that differ from the pin`;
+    return null;
+  } catch (err) { rethrowPending(err); return `checkout ${saved.checkout} or its Git references are unavailable`; }
 }
 /** The lane whose worktree this checkout is, when `pipelineHooks.laneDelivery` lets that lane deliver outside
  * office runs. Such a checkout never holds a run: the hooks would treat its delivery as the lane's own. */
