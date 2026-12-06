@@ -232,6 +232,20 @@ A graph's `pathRules` judge the run's changed paths (`candidate.changedPaths`) a
 
 Patterns match the whole repo-relative, forward-slash path, case-sensitively. `*` and `?` stay inside one path segment; `**` crosses segments, and `**/` also matches zero directories (`**/*.test.ts` covers `a.test.ts` and `x/y/a.test.ts`). Everything else is literal, including `[`, `]`, `{` and `}`, so `space-app/app/[locale]/` needs no escaping. A change that mixes an ignored test with a real route file is still flagged because the route file still counts. `except` must be a non-empty list of non-empty strings (at most 200 characters each; no leading `/`, `..` or `\`); anything else is refused with `pipeline_invalid`. Rules without `except` behave as before.
 
+### Rules that set a field from the diff
+
+A rule with `set` (the founder's decision "All four") derives a field's value from the change instead of demanding it: when any changed path is under its prefixes (minus `except`), the field takes that value, so the step its condition or guard activates is active without a selection.
+
+```json
+{ "prefixes": ["messages/da"], "set": { "field": "danish", "equals": true }, "message": "Danish files changed: the Danish review applies" }
+```
+
+- One evaluator (`derive` in `pipelines/model.ts`) reads the run's own `candidate.changedPaths`, so start, `branch`, Runs, `status` and the gate all see the same diff and the same values. Derived values are never written into the run's `selections`; they follow the diff, and a value the diff starts or stops setting re-scopes the run like a selection change.
+- No match leaves the field as the lead left it (unset means the lead must still select it). A lead's explicit selection that agrees stands. One that conflicts is refused (`branch`: 422 `pipeline_branch_conflict`; gate: `path_scope`) with the rule's message and both values; it is never silently overridden. Two `set` rules that set different values for the same diff are refused the same way.
+- Rules apply in order: a later rule's `when` and `require` read what earlier rules set.
+- `status` and the briefing say `Set by the changed paths: danish=true (<message>).`
+- Validation: `set` names a declared field and a legal value (an enum option, or a boolean); a rule that sets a field has no `require` or `only` and does not read the field it sets in `when`. The field must still be read by a condition or guard.
+
 ## Crew-only steps
 
 A step with `"by": "crew"` takes evidence only from an agent other than the team's first mate, who delegates and never builds or repairs. The first mate's own report, or evidence attached to its `done`, is refused with a message to assign a crew member:

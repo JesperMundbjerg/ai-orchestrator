@@ -83,6 +83,12 @@ export interface PipelinePathRule {
   prefixes: string[];
   /** If any changed path matches, this field must have this value. */
   require?: PipelineMatch;
+  /**
+   * If any changed path matches (minus `except`), this field takes this value, derived from the diff: the step it
+   * activates is active without a selection. A lead's conflicting explicit selection is refused with `message`.
+   * A rule that sets a field neither requires one nor bounds the paths.
+   */
+  set?: PipelineMatch;
   /** If true, ALL changed paths must match these prefixes when the rule applies. */
   only?: boolean;
   /**

@@ -3,7 +3,7 @@ import { atomic } from "../store/atomic.ts";
 import { randomUUID, createHash } from "node:crypto";
 import { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { basename, extname, join } from "node:path";
-import type { PipelineAbandonInput, PipelineArchive, PipelineAssignInput, PipelineBranchInput, PipelineDoneInput, PipelineEvidence, PipelineEvidenceInput, PipelineGateInput, PipelineGateReason, PipelineGateResult, PipelineGraph, PipelineLayoutInput, PipelineOverrideInput, PipelineNode, PipelinePalette, PipelineProvenance, PipelineRebase, PipelineReportInput, PipelineRun, PipelineStartInput, PipelineStartResult, PipelineStatus, PipelineStep, PipelineTeamView, PipelineTelemetryReport } from "../../shared/pipeline.ts";
+import type { PipelineAbandonInput, PipelineArchive, PipelineAssignInput, PipelineBranchInput, PipelineDoneInput, PipelineEvidence, PipelineEvidenceInput, PipelineGateInput, PipelineGateReason, PipelineGateResult, PipelineGraph, PipelineLayoutInput, PipelineOverrideInput, PipelineNode, PipelinePalette, PipelineProvenance, PipelineRebase, PipelineReportInput, PipelineRun, PipelineStartInput, PipelineStartResult, PipelineStatus, PipelineStep, PipelineTeamView, PipelineTelemetryReport, PipelineValue } from "../../shared/pipeline.ts";
 import { archivedText, CHECK_OUTPUT_TAIL_MAX, nodeBinding, requiredCommands } from "../../shared/pipeline.ts";
 import { inboxCommand } from "../../shared/pipeline-cli.ts";
 import type { Team, WorldAgent, WorldState } from "../../shared/types.ts";
@@ -11,7 +11,7 @@ import { InboxError } from "../errors.ts";
 import { dataDir } from "../db.ts";
 import { requestFingerprint } from "../fingerprint.ts";
 import { Adapters } from "../adapter.ts";
-import { activation, pathProblems, policyHash, selected, topological, validateGraph, validateLayout } from "./model.ts";
+import { activation, derive, pathProblems, policyHash, selected, topological, validateGraph, validateLayout } from "./model.ts";
 import { BUILTINS, discover, within } from "./discovery.ts";
 import { capture, committedFingerprint, inRequest, inScope, isAncestor, laneCheckout, patchIdentity, publishedBranch, repository, requirePublishedBase, sameCandidate } from "./candidate.ts";
 import { isGitPending, outsidePass, rethrowPending, speculating } from "../gitcache.ts";
@@ -170,7 +170,7 @@ export class Pipelines {
       // The published commit holds exactly the pinned bytes, so the evidence is judged as fresh even though the checkout moved on.
       this.project(run, true);
       const open = run.steps.filter(s => s.state !== "inactive" && s.state !== "done" && run.graph.nodes.find(n => n.id === s.nodeId)?.kind !== "delivery");
-      if (!open.length && !selected(run.graph, run.selections).length && !pathProblems(run.graph, run.selections, run.candidate.changedPaths).length) return this.deliver(run, landed);
+      if (!open.length && !selected(run.graph, this.values(run)).length && !pathProblems(run.graph, run.selections, run.candidate.changedPaths).length) return this.deliver(run, landed);
     }
     this.project(run, run.state === "delivered" || Boolean(run.archived) || sameCandidate(run.candidate));
     const dev = landed && run.steps.find(s => run.graph.nodes.find(n => n.id === s.nodeId)?.delivery === "dev" && s.state !== "inactive");
@@ -184,7 +184,7 @@ export class Pipelines {
    */
   private landing(run: PipelineRun): { ref: string; tip: string } | null {
     if (run.state !== "open" || run.archived) return null;
-    const { active } = activation(run.graph, run.selections);
+    const { active } = activation(run.graph, this.values(run));
     if (!run.graph.nodes.some(n => n.kind === "delivery" && n.delivery === "dev" && active.has(n.id))) return null;
     const { repoRoot, base, head, fingerprint } = run.candidate;
     try {
@@ -234,7 +234,7 @@ export class Pipelines {
   }
   /** Step states from the one evidence evaluator; `fresh` says whether candidate-bound evidence still describes the candidate. */
   private project(run: PipelineRun, fresh: boolean): void {
-    const { active, edges } = activation(run.graph, run.selections);
+    const values = this.values(run); const { active, edges } = activation(run.graph, values);
     for (const key of topological(run.graph)) {
       const step = run.steps.find(s => s.nodeId === key)!; const node = run.graph.nodes.find(n => n.id === key)!;
       if (!active.has(key)) { step.state = "inactive"; continue; }
@@ -254,7 +254,7 @@ export class Pipelines {
       if (step.evidence.length && !currentEvidence) { step.state = "stale"; step.problems = [...new Set(step.evidence.map(problem).filter((p): p is string => p !== null))]; continue; }
       const parents = run.graph.edges.filter(e => e.to === key && edges.has(e.id)).map(e => run.steps.find(s => s.nodeId === e.from)!);
       if (parents.some(p => p.state !== "done")) step.state = "blocked";
-      else if (node.kind === "condition") step.state = Object.hasOwn(run.selections, node.field!) ? "done" : "blocked";
+      else if (node.kind === "condition") step.state = Object.hasOwn(values, node.field!) ? "done" : "blocked";
       else if (node.kind === "delivery") step.state = run.state === "delivered" ? "done" : "ready";
       else step.state = currentEvidence ? "reported" : "ready";
     }
@@ -376,8 +376,7 @@ export class Pipelines {
       if (!input.base && input.expectedRevision === undefined) throw new InboxError(400, "branch edit needs expectedRevision");
       const run = this.editable(actor, input.runId, input.expectedRevision);
       if (!input.rationale.trim()) throw new InboxError(400, "record why these branches apply");
-      const choices = { ...run.selections, ...input.selections }; const problems = selected(run.graph, choices);
-      if (problems.length) throw new InboxError(422, problems.join("; "));
+      const choices = { ...run.selections, ...input.selections };
       const prior = structuredClone(run); let rebase: Rebase | null = null;
       if (input.candidate || input.base) {
         // Publication can remove already-reviewed paths from base..HEAD without changing their
@@ -394,9 +393,13 @@ export class Pipelines {
         if (next.fingerprint !== run.candidate.fingerprint) { run.round++; run.steps.forEach(s => { s.completedBy = null; }); }
         run.candidate = next;
       }
+      // Selections are judged with what the (new) changed paths set, by the same evaluator the gate uses.
+      const problems = selected(run.graph, this.values(run, choices));
+      if (problems.length) throw new InboxError(422, problems.join("; "));
       const paths = pathProblems(run.graph, choices, run.candidate.changedPaths);
       if (paths.length) throw new InboxError(422, paths.join("; "), "pipeline_branch_conflict");
-      const rescoped = requestFingerprint(choices) !== requestFingerprint(run.selections);
+      // The scope is what activation reads: a value the diff sets or stops setting re-scopes the run like a selection.
+      const rescoped = requestFingerprint(this.values(run, choices)) !== requestFingerprint(this.values(prior));
       if (rescoped) {
         run.scopeRevision = (run.scopeRevision ?? 0) + 1;
         run.steps.forEach(s => { s.completedBy = null; });
@@ -553,7 +556,7 @@ export class Pipelines {
       const node = run.graph.nodes.find(n => n.id === input.nodeId);
       if (!step || !node || !status) throw new InboxError(404, "no such pipeline step");
       if (!["step", "approval"].includes(node.kind)) throw new InboxError(409, "conditions are selected with branch; delivery completes only at its boundary");
-      const { edges } = activation(run.graph, run.selections);
+      const { edges } = activation(run.graph, this.values(run));
       const blocked = run.graph.edges.some(e => e.to === node.id && edges.has(e.id) && live.steps.find(s => s.nodeId === e.from)?.state !== "done");
       if (!["ready", "reported", "stale"].includes(status.state) || blocked || (nodeBinding(node) === "candidate" && !sameCandidate(run.candidate))) throw new InboxError(409, "step is inactive, blocked or candidate is stale", "pipeline_step_blocked");
       if (!done && actor.id !== live.leadId && step.assignedTo !== actor.id) {
@@ -781,9 +784,10 @@ export class Pipelines {
     // The run decides by the graph it copied at start (run.graph): an invalid edit of the repository's file does not stop it.
     // A pipeline missing for any other reason (the founder's reset, no repository) still does.
     if (!view.repoRoot || (!view.graph && !this.fileInvalid(view.repoRoot))) refuse("pipeline_unavailable", "protected pipeline or repository is unavailable");
-    for (const p of selected(run.graph, run.selections)) refuse("selection_missing", p);
+    const values = this.values(run);
+    for (const p of selected(run.graph, values)) refuse("selection_missing", p);
     for (const p of pathProblems(run.graph, run.selections, run.candidate.changedPaths)) refuse("path_scope", p);
-    const { active, edges } = activation(run.graph, run.selections);
+    const { active, edges } = activation(run.graph, values);
     let required = new Set([...active].filter(id => run.graph.nodes.find(n => n.id === id)?.kind !== "delivery"));
     if (input.nodeId) {
       const node = run.graph.nodes.find(n => n.id === input.nodeId);
@@ -811,6 +815,10 @@ export class Pipelines {
       else if (target !== branch || target === "main" || target === "master") refuse("ref_not_protected", "ref is not the run repository's protected dev delivery branch");
     }
     return { allowed: !reasons.length, runId: run.id, round: run.round, candidate: run.candidate.head, reasons: [...new Set(reasons)], ...(baselineFailures.length ? { baselineFailures } : {}) };
+  }
+  /** The lead's selections plus what the run's changed paths set (`derive`, path rules with `set`): what activation reads. */
+  private values(run: PipelineRun, selections = run.selections): Record<string, PipelineValue> {
+    return derive(run.graph, selections, run.candidate.changedPaths).values;
   }
   /** Whether the repository's orchestrator.json exists but cannot be used. */
   private fileInvalid(root: string): boolean {
@@ -924,8 +932,13 @@ export class Pipelines {
     const role = actorId === undefined || this.context(teamId).lead?.id === actorId ? "You own this pipeline: select branches, assign/start crew, collect evidence and mark steps done. Only you may deliver." : `Do your assigned step and use ${inboxCommand("pipeline report RUN NODE --report FILE --notes \"result\"")}; only your first mate may complete steps or deliver.`;
     return [`Pipeline: ${view.graph?.label ?? "unavailable"} (${view.source}, policy ${view.policyHash?.slice(0, 12) ?? "missing"}). ${role}`,
       ...view.problems, ...(run && view.policyHash !== run.policyHash ? [`Run ${run.id} decides by the workflow it started with: ${run.graph.label}, policy ${run.policyHash.slice(0, 12)}.`] : []),
-      ...(run ? [`Run ${run.id} (${run.state}${run.abandonment ? `: ${run.abandonment.notes}` : ""}${run.landed ? `: on ${run.landed.ref.replace(/^refs\/(remotes|heads)\//, "")} at ${short(run.landed.tip)}` : ""}${run.archived ? `; archived: ${archivedText(run.archived)}, never delivered from here` : ""}), revision ${run.revision}, round ${run.round}, base ${run.candidate.base}, candidate ${run.candidate.head}. Branches: ${JSON.stringify(run.selections)}.`, ...(run.rebases ?? []).map((r: Rebase) => `Re-base ${r.oldBase} → ${r.newBase}: ${r.notes} (by ${r.byAgentId}, ${r.at}).${r.approval ? ` ${r.approval.text[0]!.toUpperCase()}${r.approval.text.slice(1)}.` : ""}${r.evidence ? ` ${r.evidence.text[0]!.toUpperCase()}${r.evidence.text.slice(1)}.` : ""}`), ...run.steps.filter(s => s.state !== "inactive").map(s => `${s.nodeId}: ${s.state} [${nodeBinding(run.graph.nodes.find(n => n.id === s.nodeId)!)}-bound]${s.assignedTo ? ` (${s.assignedTo})` : ""}; evidence: ${run.graph.nodes.find(n => n.id === s.nodeId)?.evidence?.join(", ") ?? "branch/boundary"}${s.state === "done" ? this.named(run, s.nodeId) : this.needs(run, s.nodeId, s.state)}${s.baselineFailures?.length ? `; fails as on base, not a pass: ${s.baselineFailures.join("; ")}` : ""}`)] : [`Start a bounded wave: ${inboxCommand("pipeline start --base BASE --candidate HEAD")}`]),
+      ...(run ? [`Run ${run.id} (${run.state}${run.abandonment ? `: ${run.abandonment.notes}` : ""}${run.landed ? `: on ${run.landed.ref.replace(/^refs\/(remotes|heads)\//, "")} at ${short(run.landed.tip)}` : ""}${run.archived ? `; archived: ${archivedText(run.archived)}, never delivered from here` : ""}), revision ${run.revision}, round ${run.round}, base ${run.candidate.base}, candidate ${run.candidate.head}. Branches: ${JSON.stringify(run.selections)}.${this.derivedText(run)}`, ...(run.rebases ?? []).map((r: Rebase) => `Re-base ${r.oldBase} → ${r.newBase}: ${r.notes} (by ${r.byAgentId}, ${r.at}).${r.approval ? ` ${r.approval.text[0]!.toUpperCase()}${r.approval.text.slice(1)}.` : ""}${r.evidence ? ` ${r.evidence.text[0]!.toUpperCase()}${r.evidence.text.slice(1)}.` : ""}`), ...run.steps.filter(s => s.state !== "inactive").map(s => `${s.nodeId}: ${s.state} [${nodeBinding(run.graph.nodes.find(n => n.id === s.nodeId)!)}-bound]${s.assignedTo ? ` (${s.assignedTo})` : ""}; evidence: ${run.graph.nodes.find(n => n.id === s.nodeId)?.evidence?.join(", ") ?? "branch/boundary"}${s.state === "done" ? this.named(run, s.nodeId) : this.needs(run, s.nodeId, s.state)}${s.baselineFailures?.length ? `; fails as on base, not a pass: ${s.baselineFailures.join("; ")}` : ""}`)] : [`Start a bounded wave: ${inboxCommand("pipeline start --base BASE --candidate HEAD")}`]),
       `Commands: ${inboxCommand("pipeline start|branch|abandon|assign|done|report|check|status|gate")}. No model is called; a gate allow is preflight, never a publication receipt.`].join("\n");
+  }
+  /** Values the run's changed paths set (path rules with `set`) and why, for the briefing; empty when none. */
+  private derivedText(run: PipelineRun): string {
+    const { derived } = derive(run.graph, run.selections, run.candidate.changedPaths);
+    return derived.length ? ` Set by the changed paths: ${derived.map(d => `${d.field}=${JSON.stringify(d.equals)} (${d.message})`).join("; ")}.` : "";
   }
   /** What a step that names its command still needs, for refusals and the briefing; empty for any other step. */
   private needs(run: PipelineRun, nodeId: string, state: string): string {

@@ -1,0 +1,135 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { openDatabase } from "../src/server/db.ts";
+import { derive, pathProblems, selected, validateGraph } from "../src/server/pipelines/model.ts";
+import { Pipelines } from "../src/server/pipelines/store.ts";
+import type { PipelineGraph, PipelinePathRule } from "../src/shared/pipeline.ts";
+import type { WorldAgent, WorldState } from "../src/shared/types.ts";
+import { git, tempDir } from "./helpers.ts";
+
+const DANISH: PipelinePathRule = { prefixes: ["messages/da"], set: { field: "danish", equals: true }, except: ["**/*.test.ts"], message: "Danish files changed: the Danish review applies" };
+const graph = (...pathRules: PipelinePathRule[]): PipelineGraph => ({ version: 1, id: "wave", label: "Locales", entry: "checks",
+  fields: [{ id: "danish", label: "Danish", type: "boolean" }],
+  nodes: [
+    { id: "checks", label: "Verify candidate", kind: "step", source: "builtin:check", evidence: ["check"] },
+    { id: "lang", label: "Danish?", kind: "condition", field: "danish" },
+    { id: "da", label: "Danish review", kind: "step", source: "builtin:check", evidence: ["report"] },
+    { id: "deliver", label: "Deliver", kind: "delivery", delivery: "handoff" }],
+  edges: [{ id: "a", from: "checks", to: "lang" }, { id: "yes", from: "lang", to: "da", port: "true" }, { id: "no", from: "lang", to: "deliver", port: "false" }, { id: "b", from: "da", to: "deliver" }],
+  pathRules });
+
+test("set: a matching change derives the field, which activates its step; no match leaves it unset", () => {
+  const g = validateGraph(graph(DANISH));
+  assert.deepEqual(g.pathRules, [DANISH], "set round-trips through validation");
+  const da = derive(g, {}, ["messages/da/common.json", "src/app.ts"]);
+  assert.deepEqual(da.values, { danish: true });
+  assert.deepEqual(da.derived, [{ field: "danish", equals: true, message: DANISH.message }]);
+  assert.deepEqual(da.conflicts, []);
+  assert.deepEqual(selected(g, da.values), [], "the condition reads the derived value");
+  const none = derive(g, {}, ["messages/en/common.json", "messages/da.json", "messages/da/x.test.ts"]);
+  assert.deepEqual(none, { values: {}, derived: [], conflicts: [] }, "a sibling prefix or an excepted path sets nothing");
+  assert.deepEqual(selected(g, none.values), ["select Danish"]);
+  assert.deepEqual(derive(g, { danish: false }, ["src/app.ts"]).values, { danish: false }, "no match keeps the lead's own selection");
+});
+
+test("set: a conflicting explicit selection is refused with the rule's message, an agreeing one stands", () => {
+  const g = graph(DANISH);
+  const [refusal, ...rest] = pathProblems(g, { danish: false }, ["messages/da/common.json"]);
+  assert.equal(rest.length, 0);
+  assert.match(refusal!, /^Danish files changed: the Danish review applies \(the changed paths set Danish = true; the selection says Danish = false\)$/);
+  assert.deepEqual(derive(g, { danish: false }, ["messages/da/common.json"]).values, { danish: false }, "never silently overridden");
+  assert.deepEqual(pathProblems(g, { danish: true }, ["messages/da/common.json"]), []);
+  assert.deepEqual(derive(g, { danish: true }, ["messages/da/common.json"]).derived, [], "a value the lead selected is the lead's, not derived");
+  // Two rules that disagree for one diff are refused, not resolved by order.
+  const off: PipelinePathRule = { prefixes: ["messages/da/legacy"], set: { field: "danish", equals: false }, message: "legacy Danish is not reviewed" };
+  assert.match(pathProblems(graph(DANISH, off), {}, ["messages/da/legacy/x.json"]).join(), /legacy Danish is not reviewed \(the changed paths set Danish = false here and Danish = true by an earlier rule/);
+});
+
+test("set: a later rule's require and when read the derived value; require alone behaves as before", () => {
+  const require: PipelinePathRule = { prefixes: ["messages"], when: { field: "danish", equals: true }, require: { field: "visible", equals: true }, message: "Danish copy is visible" };
+  const g = graph(DANISH, require);
+  assert.deepEqual(pathProblems(g, {}, ["messages/da/a.json"]), ["Danish copy is visible"]);
+  assert.deepEqual(pathProblems(g, { visible: true }, ["messages/da/a.json"]), []);
+  assert.deepEqual(pathProblems(g, {}, ["messages/en/a.json"]), [], "nothing set, so the guarded rule does not apply");
+  const plain = graph({ prefixes: ["messages"], require: { field: "visible", equals: true }, message: "visible" });
+  assert.deepEqual(pathProblems(plain, { visible: false }, ["messages/en/a.json"]), ["visible"]);
+  assert.deepEqual(pathProblems(plain, { visible: true }, ["messages/en/a.json"]), []);
+  assert.deepEqual(derive(plain, { visible: false }, ["messages/en/a.json"]), { values: { visible: false }, derived: [], conflicts: [] }, "require derives nothing");
+});
+
+test("set: validation names the field and its legal values", () => {
+  const refused = (rule: object, pattern: RegExp) => assert.throws(() => validateGraph({ ...graph(), pathRules: [rule] }), { code: "pipeline_invalid", message: pattern });
+  refused({ ...DANISH, set: { field: "nope", equals: true } }, /invalid match for nope/);
+  refused({ ...DANISH, set: { field: "danish", equals: "yes" } }, /invalid match for danish/);
+  refused({ ...DANISH, set: "danish" }, /expected an object/);
+  refused({ ...DANISH, require: { field: "visible", equals: true } }, /sets a field neither requires one nor sets only/);
+  refused({ ...DANISH, only: true }, /sets a field neither requires one nor sets only/);
+  refused({ ...DANISH, when: { field: "danish", equals: false } }, /cannot both read and set danish/);
+  refused({ prefixes: ["messages/da"], message: "nothing" }, /needs only, require or set/);
+  const en = { ...graph(), fields: [{ id: "locale", label: "Locale", type: "enum", options: ["en", "da"] }], nodes: graph().nodes.map(n => n.id === "lang" ? { ...n, field: "locale" } : n),
+    edges: graph().edges.map(e => e.port === "true" ? { ...e, port: "da" } : e.port === "false" ? { ...e, port: "en" } : e) };
+  assert.deepEqual(validateGraph({ ...en, pathRules: [{ ...DANISH, set: { field: "locale", equals: "da" } }] }).pathRules![0]!.set, { field: "locale", equals: "da" });
+  assert.throws(() => validateGraph({ ...en, pathRules: [{ ...DANISH, set: { field: "locale", equals: "de" } }] }), /invalid match for locale/);
+});
+
+function office(t: TestContext) {
+  const dir = tempDir(t, "pipeline-set-rule"); const root = join(dir, "repo");
+  mkdirSync(root); git(root, "init", "-q", "-b", "dev");
+  writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "test", pipeline: graph(DANISH) }));
+  mkdirSync(join(root, "messages", "da"), { recursive: true }); writeFileSync(join(root, "messages", "da", "common.json"), "{}\n");
+  git(root, "add", "."); git(root, "commit", "-qm", "base"); git(root, "checkout", "-q", "-b", "wave");
+  const db = openDatabase(join(dir, "office.sqlite")); t.after(() => db.close());
+  const lead = { id: "captain", name: "captain", identity: "captain", harness: "manual", cwd: root, teamId: "authors", role: "lead", paneId: null, status: "offline", helpers: [], taskIds: [], doing: null, waitingOnYou: false, model: null, title: null, project: null, branch: null, sessionName: null, ran: false } as WorldAgent;
+  const state = { agents: [lead], teams: [{ id: "authors", name: "Authors", purpose: "", standing: true, path: null, branch: null, worktrees: [root], handsTo: null, createdAt: "now" }], repositories: [], work: [], messages: [], withFounder: [], herdr: "unavailable" } as unknown as WorldState;
+  db.prepare("INSERT INTO teams (id, name, standing, created_at) VALUES ('authors', 'Authors', 1, 'now')").run();
+  db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES ('captain', 'captain', 'captain', 'authors', 'lead', 'now')").run();
+  const p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") });
+  const change = (path: string, text: string) => { mkdirSync(join(root, path, ".."), { recursive: true }); writeFileSync(join(root, path), text); git(root, "add", "-A"); git(root, "commit", "-qm", path); };
+  const start = () => p.start(lead, { clientId: `start-${Math.random()}`, base: "dev" });
+  const states = (id: string) => Object.fromEntries(p.get(id).steps.map(s => [s.nodeId, s.state]));
+  const gate = (id: string) => { const run = p.get(id); return p.gate(lead, { runId: id, delivery: "handoff", round: run.round, candidate: run.candidate.head }); };
+  return { root, p, lead, change, start, states, gate };
+}
+
+test("a Danish change activates the Danish step at start without a selection; status says why", t => {
+  const o = office(t);
+  o.change("messages/da/common.json", '{"hello": "hej"}\n');
+  const run = o.start();
+  assert.deepEqual(run.selections, {}, "nothing is written into the lead's selections");
+  assert.deepEqual(o.states(run.id), { checks: "ready", lang: "blocked", da: "blocked", deliver: "blocked" });
+  o.p.done(o.lead, { runId: run.id, clientId: "checks", expectedRevision: o.p.get(run.id).revision, nodeId: "checks", notes: "ok", evidence: [{ kind: "check", summary: "passed", command: "npm test", exitCode: 0 }] });
+  assert.deepEqual(o.states(run.id), { checks: "done", lang: "done", da: "ready", deliver: "blocked" }, "the derived value resolves the condition");
+  const text = o.p.status(o.lead, run.id).text;
+  assert.match(text, /Set by the changed paths: danish=true \(Danish files changed: the Danish review applies\)\./);
+  assert.match(text, /^da: ready/m);
+  const refused = o.gate(run.id);
+  assert.equal(refused.allowed, false);
+  assert.match(refused.reasons.join(), /da: ready/, "the gate requires the step the diff activated");
+  assert.doesNotMatch(refused.reasons.join(), /select Danish/);
+
+  // The lead may not switch it off against the diff, and is told the rule's message.
+  assert.throws(() => o.p.branch(o.lead, { runId: run.id, clientId: "off", expectedRevision: o.p.get(run.id).revision, selections: { danish: false }, rationale: "no Danish review" }),
+    (err: Error & { status?: number; code?: string }) => err.status === 422 && err.code === "pipeline_branch_conflict" && /^Danish files changed: the Danish review applies \(the changed paths set Danish = true/.test(err.message));
+  // Agreeing explicitly is fine and changes no scope.
+  const agreed = o.p.branch(o.lead, { runId: run.id, clientId: "on", expectedRevision: o.p.get(run.id).revision, selections: { danish: true }, rationale: "Danish copy changed" });
+  assert.equal(agreed.scopeRevision ?? 0, 0);
+  assert.equal(agreed.steps.find(s => s.nodeId === "checks")!.state, "done");
+});
+
+test("a change outside the Danish files leaves the field unset: the lead must select it", t => {
+  const o = office(t);
+  o.change("src/app.ts", "export {};\n");
+  const run = o.start();
+  o.p.done(o.lead, { runId: run.id, clientId: "checks", expectedRevision: o.p.get(run.id).revision, nodeId: "checks", notes: "ok", evidence: [{ kind: "check", summary: "passed", command: "npm test", exitCode: 0 }] });
+  assert.equal(o.states(run.id).lang, "blocked");
+  assert.doesNotMatch(o.p.status(o.lead, run.id).text, /Set by the changed paths/);
+  assert.match(o.gate(run.id).reasons.join(), /select Danish/);
+  const chosen = o.p.branch(o.lead, { runId: run.id, clientId: "no", expectedRevision: o.p.get(run.id).revision, selections: { danish: false }, rationale: "no Danish change" });
+  assert.equal(chosen.steps.find(s => s.nodeId === "da")!.state, "inactive");
+  // A new selection re-scopes the run, so its checks are done again for that scope.
+  o.p.done(o.lead, { runId: run.id, clientId: "checks-again", expectedRevision: chosen.revision, nodeId: "checks", notes: "ok", evidence: [{ kind: "check", summary: "passed", command: "npm test", exitCode: 0 }] });
+  const allowed = o.gate(run.id);
+  assert.equal(allowed.allowed, true, allowed.reasons.join("; "));
+});

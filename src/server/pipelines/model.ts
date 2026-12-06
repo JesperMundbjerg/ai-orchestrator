@@ -1,5 +1,5 @@
 // Pure pipeline validation and activation. Nothing here executes repository instructions.
-import type { PipelineGraph, PipelineLayout, PipelineMatch, PipelineValue } from "../../shared/pipeline.ts";
+import type { PipelineGraph, PipelineLayout, PipelineMatch, PipelinePathRule, PipelineValue } from "../../shared/pipeline.ts";
 import { orphanFieldProblems } from "../../shared/pipeline.ts";
 import { InboxError } from "../errors.ts";
 import { requestFingerprint } from "../fingerprint.ts";
@@ -133,10 +133,13 @@ export function validateGraph(input: unknown, options: { allowUnreferencedFields
     const r = obj(v); const prefixes = arr(r.prefixes).map(text);
     if (!prefixes.length || prefixes.some(p => p.startsWith("/") || p.split("/").includes("..") || p.includes("\\") || p.includes("\0"))) bad("path prefixes must be repo-relative");
     if (r.only !== undefined && typeof r.only !== "boolean") bad("only must be boolean");
-    if (!r.only && r.require === undefined) bad("path rule needs only or require");
+    if (!r.only && r.require === undefined && r.set === undefined) bad("path rule needs only, require or set");
+    const set = r.set === undefined ? undefined : match(r.set);
+    if (set && (r.only || r.require !== undefined)) bad("a path rule that sets a field neither requires one nor sets only: give it a rule of its own");
+    if (set && r.when !== undefined && obj(r.when).field === set.field) bad(`a path rule cannot both read and set ${set.field}`);
     const except = r.except === undefined ? undefined : arr(r.except).map(globPattern);
     if (except && !except.length) bad("path rule except needs at least one glob pattern; omit it to exclude nothing");
-    return { prefixes, message: text(r.message), ...(except ? { except } : {}), ...(r.when !== undefined ? { when: match(r.when) } : {}), ...(r.require !== undefined ? { require: match(r.require) } : {}), ...(r.only !== undefined ? { only: r.only as boolean } : {}) };
+    return { prefixes, message: text(r.message), ...(except ? { except } : {}), ...(r.when !== undefined ? { when: match(r.when) } : {}), ...(r.require !== undefined ? { require: match(r.require) } : {}), ...(set ? { set } : {}), ...(r.only !== undefined ? { only: r.only as boolean } : {}) };
   });
   if (!options.allowUnreferencedFields) {
     const details = orphanFieldProblems(graph);
@@ -200,12 +203,43 @@ export function activation(g: PipelineGraph, values: Record<string, PipelineValu
   }
   return { active, edges };
 }
-export function pathProblems(g: PipelineGraph, values: Record<string, PipelineValue>, paths: string[]): string[] {
-  const match = (path: string, prefix: string) => path === prefix || path.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`);
-  return (g.pathRules ?? []).filter(r => !r.when || values[r.when.field] === r.when.equals).filter(rule => {
-    // A path matching an `except` glob does not count for this rule, whether it requires or bounds.
-    const counted = rule.except?.length ? paths.filter(p => !rule.except!.some(glob => globMatches(glob, p))) : paths;
-    return (rule.only && counted.some(p => !rule.prefixes.some(prefix => match(p, prefix)))) ||
-      (rule.require && counted.some(p => rule.prefixes.some(prefix => match(p, prefix))) && values[rule.require.field] !== rule.require.equals);
-  }).map(r => r.message);
+const underPrefix = (path: string, prefix: string) => path === prefix || path.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`);
+/** The changed paths a rule reads: a path matching an `except` glob does not count for it, whether it requires, bounds or sets. */
+const counted = (rule: PipelinePathRule, paths: string[]) => rule.except?.length ? paths.filter(p => !rule.except!.some(glob => globMatches(glob, p))) : paths;
+const touches = (rule: PipelinePathRule, paths: string[]) => counted(rule, paths).some(p => rule.prefixes.some(prefix => underPrefix(p, prefix)));
+/** A field's value as text, for messages: an enum option, or true/false. */
+const shown = (g: PipelineGraph, field: string, value: PipelineValue) => `${g.fields.find(f => f.id === field)?.label ?? field} = ${String(value)}`;
+export type Derivation = {
+  /** The lead's selections with every value the diff set added: what activation, selection and path guards read. */
+  values: Record<string, PipelineValue>;
+  /** Values set by the changed paths that the lead did not select, each with the message of the rule that set it. */
+  derived: Array<{ field: string; equals: PipelineValue; message: string }>;
+  /** Refusals: an explicit selection, or another rule, that disagrees with a value the diff sets. */
+  conflicts: string[];
+};
+/**
+ * The one evaluator of `set` path rules, read by start, branch, Runs, status and the gate alike, all over the run's own
+ * `candidate.changedPaths`. Rules apply in order; a rule's `when` reads the selections and what earlier rules set. A
+ * rule whose (non-excepted) paths match sets its field, unless the lead selected another value, which is refused with
+ * the rule's message rather than overridden. No match leaves the field as the lead left it.
+ */
+export function derive(g: PipelineGraph, selections: Record<string, PipelineValue>, paths: string[]): Derivation {
+  const values = { ...selections }; const derived: Derivation["derived"] = []; const conflicts: string[] = [];
+  for (const rule of g.pathRules ?? []) {
+    if (!rule.set || (rule.when && values[rule.when.field] !== rule.when.equals) || !touches(rule, paths)) continue;
+    const { field, equals } = rule.set;
+    if (Object.hasOwn(selections, field) && selections[field] !== equals) { conflicts.push(`${rule.message} (the changed paths set ${shown(g, field, equals)}; the selection says ${shown(g, field, selections[field]!)})`); continue; }
+    const earlier = derived.find(d => d.field === field);
+    if (earlier && earlier.equals !== equals) { conflicts.push(`${rule.message} (the changed paths set ${shown(g, field, equals)} here and ${shown(g, field, earlier.equals)} by an earlier rule; the rules disagree for this diff)`); continue; }
+    if (!Object.hasOwn(selections, field) && !earlier) derived.push({ field, equals, message: rule.message });
+    values[field] = equals;
+  }
+  return { values, derived, conflicts };
+}
+/** Path-rule refusals for these selections and changed paths: `set` conflicts, then `require` and `only` judged against the derived values. */
+export function pathProblems(g: PipelineGraph, selections: Record<string, PipelineValue>, paths: string[]): string[] {
+  const { values, conflicts } = derive(g, selections, paths);
+  return [...conflicts, ...(g.pathRules ?? []).filter(r => !r.when || values[r.when.field] === r.when.equals).filter(rule =>
+    (rule.only && counted(rule, paths).some(p => !rule.prefixes.some(prefix => underPrefix(p, prefix)))) ||
+      (rule.require && touches(rule, paths) && values[rule.require.field] !== rule.require.equals)).map(r => r.message)];
 }
