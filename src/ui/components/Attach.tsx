@@ -139,8 +139,8 @@ export function AttachedImages({ attachments }: { attachments: Attachments }) {
   );
 }
 
-/** Images in a thread: thumbnails that open full size. */
-export function Images({ ids }: { ids: string[] }) {
+/** Images in a thread: thumbnails that open full size. `captions` labels some of them by id. */
+export function Images({ ids, captions = {} }: { ids: string[]; captions?: Record<string, string> }) {
   const [open, setOpen] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
@@ -153,9 +153,12 @@ export function Images({ ids }: { ids: string[] }) {
     <>
       <div className="images">
         {ids.map((id, i) => (
-          <button key={id} type="button" className="image-thumb" onClick={() => setOpen(id)} aria-label={`Enlarge image ${i + 1}`}>
-            <img src={`/uploads/${id}`} alt={`Image ${i + 1}`} loading="lazy" />
-          </button>
+          <figure key={id} className="image-figure">
+            <button type="button" className="image-thumb" onClick={() => setOpen(id)} aria-label={`Enlarge image ${i + 1}${captions[id] ? ` (${captions[id]})` : ""}`}>
+              <img src={`/uploads/${id}`} alt={captions[id] ?? `Image ${i + 1}`} loading="lazy" />
+            </button>
+            {captions[id] ? <figcaption className="image-caption">{captions[id]}</figcaption> : null}
+          </figure>
         ))}
       </div>
       {/* On the page itself, so no panel it sits in can clip it. */}

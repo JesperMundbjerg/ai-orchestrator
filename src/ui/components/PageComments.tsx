@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { attemptKind, isDoneComment, type PageComment } from "../../shared/pagecomments.ts";
 import { ago } from "../format.ts";
 import { useWritingBox } from "../writingBox.ts";
+import { commentMetaView, imageCaptions } from "../commentMeta.ts";
+import { Images } from "./Attach.tsx";
 
 const LABEL: Record<PageComment["status"], string> = {
   held: "held in a group", queued: "queued", delivered: "delivered", working: "working", asked: "asked",
@@ -102,6 +104,20 @@ function History({ comment }: { comment: PageComment }) {
   );
 }
 
+/** What the page sent along in `meta`: where it was, the viewport, the owning records, and the picked record's values behind a disclosure. */
+function MetaBlock({ meta }: { meta: unknown }) {
+  const view = commentMetaView(meta);
+  if (!view || (!view.where && !view.viewport && !view.owners.length && !view.values)) return null;
+  return (
+    <dl className="comment-meta">
+      {view.where ? <><dt>Where</dt><dd>{view.where}</dd></> : null}
+      {view.viewport ? <><dt>Viewport</dt><dd>{view.viewport}</dd></> : null}
+      {view.owners.length ? <><dt>Owners</dt><dd>{view.owners.map((o, i) => <code key={i} className="comment-meta-owner">{o}</code>)}</dd></> : null}
+      {view.values ? <><dt>Values</dt><dd><details><summary>Show values</summary><pre className="comment-meta-values">{view.values}</pre></details></dd></> : null}
+    </dl>
+  );
+}
+
 /** One comment as a list row. */
 function renderComment(c: PageComment) {
   return (
@@ -112,6 +128,8 @@ function renderComment(c: PageComment) {
         <span className="muted"> · {ago(c.createdAt)}</span>
       </div>
       <div className="order-text">{c.text}</div>
+      <MetaBlock meta={c.meta} />
+      {c.images?.length ? <Images ids={c.images} captions={imageCaptions(c.images, c.meta)} /> : null}
       {c.status === "asked" && c.question ? <AnswerQuestion comment={c} /> : null}
       {c.status === "answered" && c.note ? <div className="order-text order-answer"><strong>{c.by ? `${c.by} answered:` : "Answered:"}</strong> {c.note}</div> : null}
       {(c.status === "fixed" && !c.verification) || c.status === "answered" ? <VerifyFix comment={c} /> : null}
