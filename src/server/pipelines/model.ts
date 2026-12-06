@@ -214,27 +214,45 @@ export type Derivation = {
   values: Record<string, PipelineValue>;
   /** Values set by the changed paths that the lead did not select, each with the message of the rule that set it. */
   derived: Array<{ field: string; equals: PipelineValue; message: string }>;
-  /** Refusals: an explicit selection, or another rule, that disagrees with a value the diff sets. */
+  /** Explicit selections that differ from what a rule sets but activate every step it would (and more): they stand. */
+  kept: Array<{ field: string; selected: PipelineValue; derived: PipelineValue; message: string }>;
+  /** Refusals: an explicit selection that would activate fewer steps than the value the diff sets, or rules that disagree. */
   conflicts: string[];
+};
+/** Whether `values` activates at least every step `narrower` does. */
+const covers = (g: PipelineGraph, values: Record<string, PipelineValue>, narrower: Record<string, PipelineValue>) => {
+  const mine = activation(g, values).active;
+  return [...activation(g, narrower).active].every(id => mine.has(id));
 };
 /**
  * The one evaluator of `set` path rules, read by start, branch, Runs, status and the gate alike, all over the run's own
- * `candidate.changedPaths`. Rules apply in order; a rule's `when` reads the selections and what earlier rules set. A
- * rule whose (non-excepted) paths match sets its field, unless the lead selected another value, which is refused with
- * the rule's message rather than overridden. No match leaves the field as the lead left it.
+ * `candidate.changedPaths`. Rules apply in order, and a rule's `when` reads the selections and what EARLIER rules set
+ * (never a later one). A rule whose (non-excepted) paths match sets its field. A derived value never weakens a run: the
+ * lead's explicit selection that differs stands when it activates every step the derived value would (it is `kept`, and
+ * status names both); one that would activate fewer is refused with the rule's message. No match leaves the field as the
+ * lead left it. Two rules that set different values for one diff are refused, naming both, until the lead selects a value
+ * that activates every step either would.
  */
 export function derive(g: PipelineGraph, selections: Record<string, PipelineValue>, paths: string[]): Derivation {
-  const values = { ...selections }; const derived: Derivation["derived"] = []; const conflicts: string[] = [];
+  const values = { ...selections }; const derived: Derivation["derived"] = []; const kept: Derivation["kept"] = []; const conflicts: string[] = [];
   for (const rule of g.pathRules ?? []) {
     if (!rule.set || (rule.when && values[rule.when.field] !== rule.when.equals) || !touches(rule, paths)) continue;
     const { field, equals } = rule.set;
-    if (Object.hasOwn(selections, field) && selections[field] !== equals) { conflicts.push(`${rule.message} (the changed paths set ${shown(g, field, equals)}; the selection says ${shown(g, field, selections[field]!)})`); continue; }
+    if (Object.hasOwn(selections, field)) {
+      if (selections[field] === equals) continue;
+      if (covers(g, values, { ...values, [field]: equals })) kept.push({ field, selected: selections[field]!, derived: equals, message: rule.message });
+      else conflicts.push(`${rule.message} (the changed paths set ${shown(g, field, equals)}; the selection ${shown(g, field, selections[field]!)} would activate fewer steps, so it is refused: a derived value is never weakened)`);
+      continue;
+    }
     const earlier = derived.find(d => d.field === field);
-    if (earlier && earlier.equals !== equals) { conflicts.push(`${rule.message} (the changed paths set ${shown(g, field, equals)} here and ${shown(g, field, earlier.equals)} by an earlier rule; the rules disagree for this diff)`); continue; }
-    if (!Object.hasOwn(selections, field) && !earlier) derived.push({ field, equals, message: rule.message });
+    if (earlier && earlier.equals !== equals) {
+      conflicts.push(`path rules disagree for this diff: "${earlier.message}" sets ${shown(g, field, earlier.equals)} and "${rule.message}" sets ${shown(g, field, equals)}. Select ${g.fields.find(f => f.id === field)?.label ?? field} explicitly with a value that activates every step either would; if no value does, abandon the run and fix the rules`);
+      continue;
+    }
+    if (!earlier) derived.push({ field, equals, message: rule.message });
     values[field] = equals;
   }
-  return { values, derived, conflicts };
+  return { values, derived, kept, conflicts };
 }
 /** Path-rule refusals for these selections and changed paths: `set` conflicts, then `require` and `only` judged against the derived values. */
 export function pathProblems(g: PipelineGraph, selections: Record<string, PipelineValue>, paths: string[]): string[] {

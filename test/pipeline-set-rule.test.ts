@@ -29,7 +29,7 @@ test("set: a matching change derives the field, which activates its step; no mat
   assert.deepEqual(da.conflicts, []);
   assert.deepEqual(selected(g, da.values), [], "the condition reads the derived value");
   const none = derive(g, {}, ["messages/en/common.json", "messages/da.json", "messages/da/x.test.ts"]);
-  assert.deepEqual(none, { values: {}, derived: [], conflicts: [] }, "a sibling prefix or an excepted path sets nothing");
+  assert.deepEqual(none, { values: {}, derived: [], kept: [], conflicts: [] }, "a sibling prefix or an excepted path sets nothing");
   assert.deepEqual(selected(g, none.values), ["select Danish"]);
   assert.deepEqual(derive(g, { danish: false }, ["src/app.ts"]).values, { danish: false }, "no match keeps the lead's own selection");
 });
@@ -38,13 +38,29 @@ test("set: a conflicting explicit selection is refused with the rule's message, 
   const g = graph(DANISH);
   const [refusal, ...rest] = pathProblems(g, { danish: false }, ["messages/da/common.json"]);
   assert.equal(rest.length, 0);
-  assert.match(refusal!, /^Danish files changed: the Danish review applies \(the changed paths set Danish = true; the selection says Danish = false\)$/);
+  assert.match(refusal!, /^Danish files changed: the Danish review applies \(the changed paths set Danish = true; the selection Danish = false would activate fewer steps, so it is refused/);
   assert.deepEqual(derive(g, { danish: false }, ["messages/da/common.json"]).values, { danish: false }, "never silently overridden");
   assert.deepEqual(pathProblems(g, { danish: true }, ["messages/da/common.json"]), []);
   assert.deepEqual(derive(g, { danish: true }, ["messages/da/common.json"]).derived, [], "a value the lead selected is the lead's, not derived");
   // Two rules that disagree for one diff are refused, not resolved by order.
   const off: PipelinePathRule = { prefixes: ["messages/da/legacy"], set: { field: "danish", equals: false }, message: "legacy Danish is not reviewed" };
-  assert.match(pathProblems(graph(DANISH, off), {}, ["messages/da/legacy/x.json"]).join(), /legacy Danish is not reviewed \(the changed paths set Danish = false here and Danish = true by an earlier rule/);
+  const both = graph(DANISH, off);
+  assert.match(pathProblems(both, {}, ["messages/da/legacy/x.json"]).join(), /path rules disagree for this diff: "Danish files changed: the Danish review applies" sets Danish = true and "legacy Danish is not reviewed" sets Danish = false\. Select Danish explicitly with a value that activates every step either would; if no value does, abandon the run/);
+  // The lead resolves it by selecting the value that activates every step either would.
+  assert.deepEqual(pathProblems(both, { danish: true }, ["messages/da/legacy/x.json"]), []);
+  assert.deepEqual(derive(both, { danish: true }, ["messages/da/legacy/x.json"]).kept, [{ field: "danish", selected: true, derived: false, message: "legacy Danish is not reviewed" }]);
+});
+
+test("set never weakens a run: an explicit selection that activates more steps stands, so set and require cannot deadlock", () => {
+  const docs: PipelinePathRule = { prefixes: ["docs"], set: { field: "danish", equals: false }, message: "docs need no Danish review" };
+  const src: PipelinePathRule = { prefixes: ["src"], require: { field: "danish", equals: true }, message: "source changes need the Danish review" };
+  const g = graph(docs, src); const paths = ["docs/a.md", "src/app.ts"];
+  assert.deepEqual(pathProblems(g, {}, paths), ["source changes need the Danish review"], "the derived false does not satisfy the require");
+  assert.deepEqual(pathProblems(g, { danish: true }, paths), [], "the lead's explicit true activates more steps, so it stands");
+  const d = derive(g, { danish: true }, paths);
+  assert.deepEqual(d.values, { danish: true });
+  assert.deepEqual(d.kept, [{ field: "danish", selected: true, derived: false, message: "docs need no Danish review" }]);
+  assert.deepEqual(d.conflicts, []);
 });
 
 test("set: a later rule's require and when read the derived value; require alone behaves as before", () => {
@@ -56,7 +72,7 @@ test("set: a later rule's require and when read the derived value; require alone
   const plain = graph({ prefixes: ["messages"], require: { field: "visible", equals: true }, message: "visible" });
   assert.deepEqual(pathProblems(plain, { visible: false }, ["messages/en/a.json"]), ["visible"]);
   assert.deepEqual(pathProblems(plain, { visible: true }, ["messages/en/a.json"]), []);
-  assert.deepEqual(derive(plain, { visible: false }, ["messages/en/a.json"]), { values: { visible: false }, derived: [], conflicts: [] }, "require derives nothing");
+  assert.deepEqual(derive(plain, { visible: false }, ["messages/en/a.json"]), { values: { visible: false }, derived: [], kept: [], conflicts: [] }, "require derives nothing");
 });
 
 test("set: validation names the field and its legal values", () => {
@@ -74,10 +90,10 @@ test("set: validation names the field and its legal values", () => {
   assert.throws(() => validateGraph({ ...en, pathRules: [{ ...DANISH, set: { field: "locale", equals: "de" } }] }), /invalid match for locale/);
 });
 
-function office(t: TestContext) {
+function office(t: TestContext, rules: PipelinePathRule[] = [DANISH]) {
   const dir = tempDir(t, "pipeline-set-rule"); const root = join(dir, "repo");
   mkdirSync(root); git(root, "init", "-q", "-b", "dev");
-  writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "test", pipeline: graph(DANISH) }));
+  writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "test", pipeline: graph(...rules) }));
   mkdirSync(join(root, "messages", "da"), { recursive: true }); writeFileSync(join(root, "messages", "da", "common.json"), "{}\n");
   git(root, "add", "."); git(root, "commit", "-qm", "base"); git(root, "checkout", "-q", "-b", "wave");
   const db = openDatabase(join(dir, "office.sqlite")); t.after(() => db.close());
@@ -132,4 +148,27 @@ test("a change outside the Danish files leaves the field unset: the lead must se
   o.p.done(o.lead, { runId: run.id, clientId: "checks-again", expectedRevision: chosen.revision, nodeId: "checks", notes: "ok", evidence: [{ kind: "check", summary: "passed", command: "npm test", exitCode: 0 }] });
   const allowed = o.gate(run.id);
   assert.equal(allowed.allowed, true, allowed.reasons.join("; "));
+});
+
+test("an explicit selection kept over a derived value is named in status with both values", t => {
+  const off: PipelinePathRule = { prefixes: ["messages/da"], set: { field: "danish", equals: false }, message: "Danish copy needs no review" };
+  const o = office(t, [off]);
+  o.change("messages/da/common.json", '{"hello": "hej"}\n');
+  const run = o.start();
+  const kept = o.p.branch(o.lead, { runId: run.id, clientId: "on", expectedRevision: run.revision, selections: { danish: true }, rationale: "review it anyway" });
+  assert.equal(kept.steps.find(s => s.nodeId === "da")!.state, "blocked", "the review stays active");
+  assert.match(o.p.status(o.lead, run.id).text, /Selected over the changed paths, activating at least as many steps: danish=true \(the changed paths set false: Danish copy needs no review\)\./);
+});
+
+test("a re-pin that changes a derived value re-scopes the run, with no selection changed", t => {
+  const o = office(t, [DANISH, { prefixes: ["src"], set: { field: "danish", equals: false }, message: "source alone needs no Danish review" }]);
+  o.change("messages/da/common.json", '{"hello": "hej"}\n');
+  const run = o.start();
+  assert.equal(o.states(run.id).da, "blocked");
+  o.change("messages/da/common.json", "{}\n"); o.change("src/app.ts", "export {};\n");
+  const repinned = o.p.branch(o.lead, { runId: run.id, clientId: "repin", expectedRevision: o.p.get(run.id).revision, candidate: "HEAD", selections: {}, rationale: "Danish change reverted" });
+  assert.deepEqual(repinned.candidate.changedPaths, ["src/app.ts"]);
+  assert.deepEqual(repinned.selections, {});
+  assert.equal(repinned.scopeRevision, 1, "the diff now sets danish=false instead of true: a new selection scope");
+  assert.equal(o.states(run.id).da, "inactive");
 });

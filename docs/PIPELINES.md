@@ -241,8 +241,11 @@ A rule with `set` (the founder's decision "All four") derives a field's value fr
 ```
 
 - One evaluator (`derive` in `pipelines/model.ts`) reads the run's own `candidate.changedPaths`, so start, `branch`, Runs, `status` and the gate all see the same diff and the same values. Derived values are never written into the run's `selections`; they follow the diff, and a value the diff starts or stops setting re-scopes the run like a selection change.
-- No match leaves the field as the lead left it (unset means the lead must still select it). A lead's explicit selection that agrees stands. One that conflicts is refused (`branch`: 422 `pipeline_branch_conflict`; gate: `path_scope`) with the rule's message and both values; it is never silently overridden. Two `set` rules that set different values for the same diff are refused the same way.
-- Rules apply in order: a later rule's `when` and `require` read what earlier rules set.
+- No match leaves the field as the lead left it (unset means the lead must still select it).
+- **A derived value never weakens a run.** A lead's explicit selection that agrees stands. One that differs stands when it activates every step the derived value would (and more): status then says `Selected over the changed paths, activating at least as many steps: needsReview=true (the changed paths set false: <message>).` One that would activate fewer steps is refused (`branch`: 422 `pipeline_branch_conflict`; gate: `path_scope`) with the rule's message and both values. So a `set needsReview=false` on `docs` and a `require needsReview=true` on `src` cannot deadlock a docs+src change: the lead selects `true`.
+- Two `set` rules that set different values for the same diff are refused, naming both rules, until the lead selects a value that activates every step either would; if no value does, abandon the run and fix the rules.
+- **Rule order:** rules apply in the order written, and a rule's `when` (and a later `require`) sees only what *earlier* `set` rules derived, never a later one's.
+- A value the diff starts or stops setting re-scopes the run like a selection change, also when a re-pin or re-base changes it.
 - `status` and the briefing say `Set by the changed paths: danish=true (<message>).`
 - Validation: `set` names a declared field and a legal value (an enum option, or a boolean); a rule that sets a field has no `require` or `only` and does not read the field it sets in `when`. The field must still be read by a condition or guard.
 
