@@ -245,7 +245,7 @@ const covers = (g: PipelineGraph, values: Record<string, PipelineValue>, narrowe
  * value replaces it (used only to build the world a differing selection is compared with). Nothing is judged here.
  */
 function apply(g: PipelineGraph, selections: Record<string, PipelineValue>, paths: string[], wins: (field: string) => boolean) {
-  const values = { ...selections }; const derived: Derivation["derived"] = []; const differing: Derivation["kept"] = []; const disagreements: string[] = [];
+  const values = { ...selections }; const derived: Derivation["derived"] = []; const differing: Derivation["kept"] = []; const disagreements: Array<{ field: string; text: string }> = [];
   for (const rule of g.pathRules ?? []) {
     if (!rule.set || (rule.when && values[rule.when.field] !== rule.when.equals) || !touches(rule, paths)) continue;
     const { field, equals } = rule.set;
@@ -255,7 +255,7 @@ function apply(g: PipelineGraph, selections: Record<string, PipelineValue>, path
     }
     const earlier = derived.find(d => d.field === field);
     if (earlier && earlier.equals !== equals) {
-      disagreements.push(`path rules disagree for this diff: "${earlier.message}" sets ${shown(g, field, earlier.equals)} and "${rule.message}" sets ${shown(g, field, equals)}. Select ${g.fields.find(f => f.id === field)?.label ?? field} explicitly with a value that activates every step either would; if no value does, abandon the run and fix the rules`);
+      disagreements.push({ field, text: `path rules disagree for this diff: "${earlier.message}" sets ${shown(g, field, earlier.equals)} and "${rule.message}" sets ${shown(g, field, equals)}. Select ${g.fields.find(f => f.id === field)?.label ?? field} explicitly with a value that activates every step either would; if no value does, abandon the run and fix the rules` });
       continue;
     }
     if (!earlier) derived.push({ field, equals, message: rule.message });
@@ -267,23 +267,43 @@ function apply(g: PipelineGraph, selections: Record<string, PipelineValue>, path
  * The one evaluator of `set` path rules, read by start, branch, Runs, status and the gate alike, all over the run's own
  * `candidate.changedPaths`. Rules apply in order, and a rule's `when` reads the selections and what EARLIER rules set
  * (never a later one). A rule whose (non-excepted) paths match sets its field. A derived value never weakens a run: the
- * lead's explicit selection that differs stands when its final values activate every node of the world the derived value
- * makes (re-derived with it swapped in, so later rules whose `when` reads it fire as they would), each with at least its
- * prerequisites, and the same delivery boundaries (it is `kept`, and status names both); otherwise it is refused with the
- * rule's message. No match leaves the field as the
+ * lead's explicit selections that differ stand when their final values activate every node of the fully derived world
+ * (every rule re-applied winning over every selection, so chained `when` rules fire and combinations count), each with at
+ * least its prerequisites, and the same delivery boundaries (they are `kept`, and status names both); otherwise they are
+ * refused, each blamed selection with its rule's message (its own world, it alone swapped, is not covered), or together. No match leaves the field as the
  * lead left it. Two rules that set different values for one diff are refused, naming both, until the lead selects a value
  * that activates every step either would.
  */
+/**
+ * The fully derived worlds: every rule re-applied, winning over every selection. Where rules disagree on a field the lead
+ * selected (the lead settling it), there is one world per value a rule sets for it, and the lead must cover each; a
+ * disagreement on a field the lead did not select has no world (null), so nothing covers it.
+ */
+function fullyDerived(g: PipelineGraph, selections: Record<string, PipelineValue>, paths: string[], forced: Record<string, PipelineValue> = {}): Array<Record<string, PipelineValue> | null> {
+  const world = apply(g, { ...selections, ...forced }, paths, f => !Object.hasOwn(forced, f));
+  const open = world.disagreements.find(d => !Object.hasOwn(forced, d.field));
+  if (!open) return [world.values];
+  if (!Object.hasOwn(selections, open.field)) return [null];
+  const options = [...new Set((g.pathRules ?? []).filter(r => r.set?.field === open.field).map(r => r.set!.equals))];
+  return options.flatMap(value => fullyDerived(g, selections, paths, { ...forced, [open.field]: value }));
+}
 export function derive(g: PipelineGraph, selections: Record<string, PipelineValue>, paths: string[]): Derivation {
   const base = apply(g, selections, paths, () => false);
   const judged = new Set(base.differing.map(d => d.field));
-  const kept: Derivation["kept"] = []; const conflicts = [...base.disagreements];
-  for (const d of base.differing) {
-    // The world the derived value makes: re-derived with it swapped in, so later rules whose `when` reads it fire (or stop)
-    // as they would. There every rule wins over the lead's other selections too, except those judged on their own here.
-    const world = apply(g, { ...selections, [d.field]: d.derived }, paths, f => !judged.has(f));
-    if (!world.disagreements.length && covers(g, base.values, world.values)) kept.push(d);
-    else conflicts.push(`${d.message} (the changed paths set ${shown(g, d.field, d.derived)}; the selection ${shown(g, d.field, d.selected)} would activate fewer steps or prerequisites, or other delivery boundaries, so it is refused: a derived value is never weakened)`);
+  const kept: Derivation["kept"] = []; const conflicts = base.disagreements.map(d => d.text);
+  if (base.differing.length) {
+    // The requirement: the lead's values cover the fully derived world, every rule winning over every selection (activation
+    // is not monotone, so selections that pass one by one can still drop a step together).
+    if (fullyDerived(g, selections, paths).every(world => world && covers(g, base.values, world))) kept.push(...base.differing);
+    else {
+      // Only to name the blame: a selection whose own world (it alone swapped, re-derived) is not covered.
+      const blamed = base.differing.filter(d => {
+        const world = apply(g, { ...selections, [d.field]: d.derived }, paths, f => !judged.has(f));
+        return world.disagreements.some(x => !judged.has(x.field)) || !covers(g, base.values, world.values);
+      });
+      for (const d of blamed) conflicts.push(`${d.message} (the changed paths set ${shown(g, d.field, d.derived)}; the selection ${shown(g, d.field, d.selected)} would activate fewer steps or prerequisites, or other delivery boundaries, so it is refused: a derived value is never weakened)`);
+      if (!blamed.length) conflicts.push(`the selections ${base.differing.map(d => shown(g, d.field, d.selected)).join(", ")} together would activate fewer steps or prerequisites, or other delivery boundaries, than the changed paths set (${base.differing.map(d => `${shown(g, d.field, d.derived)}: ${d.message}`).join("; ")}), so they are refused: a derived value is never weakened`);
+    }
   }
   return { values: base.values, derived: base.derived, kept, conflicts };
 }

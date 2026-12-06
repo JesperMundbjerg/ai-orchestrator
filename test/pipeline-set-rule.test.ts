@@ -91,6 +91,25 @@ test("a kept selection is compared with the re-derived world: a later rule whose
   assert.match(pathProblems(g, { danish: true, legal: false }, paths).join(), /^Danish copy needs a legal review \(the changed paths set Legal = true; the selection Legal = false would activate fewer/);
 });
 
+test("selections that pass one by one are refused together when the fully derived world reaches a step they do not", () => {
+  // S is active only for a=true AND b=true: Q is active when a=true or b=false, and Q->S needs b=true. Activation is not monotone.
+  const g = validateGraph({ version: 1, id: "pair", label: "Pair", entry: "checks",
+    fields: [{ id: "a", label: "A", type: "boolean" }, { id: "b", label: "B", type: "boolean" }],
+    nodes: [check, { id: "q", label: "Q", kind: "step", source: "builtin:check", evidence: ["report"] }, { id: "s", label: "S", kind: "step", source: "builtin:check", evidence: ["report"] },
+      { id: "deliver", label: "Deliver", kind: "delivery", delivery: "handoff" }],
+    edges: [{ id: "qa", from: "checks", to: "q", when: { field: "a", equals: true } }, { id: "qb", from: "checks", to: "q", when: { field: "b", equals: false } },
+      { id: "qs", from: "q", to: "s", when: { field: "b", equals: true } }, { id: "c", from: "checks", to: "deliver" }, { id: "d", from: "q", to: "deliver" }, { id: "e", from: "s", to: "deliver" }],
+    pathRules: [{ prefixes: ["x"], set: { field: "a", equals: true }, message: "x sets A" }, { prefixes: ["x"], set: { field: "b", equals: true }, message: "x sets B" }] });
+  const paths = ["x/1"];
+  assert.deepEqual(derive(g, {}, paths).values, { a: true, b: true });
+  const refused = pathProblems(g, { a: false, b: false }, paths);
+  assert.deepEqual(refused, ["the selections A = false, B = false together would activate fewer steps or prerequisites, or other delivery boundaries, than the changed paths set (A = true: x sets A; B = true: x sets B), so they are refused: a derived value is never weakened"]);
+  assert.deepEqual(derive(g, { a: false, b: false }, paths).kept, []);
+  assert.deepEqual(pathProblems(g, { a: true, b: true }, paths), []);
+  // b=false alone (a derived true) is blamed on its own: the derived world reaches S.
+  assert.match(pathProblems(g, { b: false }, paths).join(), /^x sets B \(the changed paths set B = true; the selection B = false would activate fewer/);
+});
+
 test("a kept selection must keep every prerequisite: a node-scoped review's prerequisites travel over edges", () => {
   // f=false activates the same nodes as f=true, but drops the edge that makes prepare a prerequisite of review.
   const g = validateGraph({ version: 1, id: "edges", label: "Edges", entry: "checks", fields: [{ id: "f", label: "Prepared", type: "boolean" }],
