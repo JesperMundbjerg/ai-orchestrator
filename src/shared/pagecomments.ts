@@ -57,15 +57,18 @@ export interface PageCommentEdit {
 }
 
 /**
- * held while it waits in an unsent group; queued → delivered → working → fixed | declined; asked while the lead waits for the page's answer
+ * held while it waits in an unsent group; queued → delivered → working → fixed | declined | answered; asked while the lead waits for the page's answer
  * (answered → working); withdrawn when the page takes it back; failed when it cannot be delivered.
  */
-export const PAGE_COMMENT_STATUSES = ["held", "queued", "delivered", "working", "asked", "fixed", "declined", "withdrawn", "failed"] as const;
+export const PAGE_COMMENT_STATUSES = ["held", "queued", "delivered", "working", "asked", "fixed", "declined", "answered", "withdrawn", "failed"] as const;
 export type PageCommentStatus = (typeof PAGE_COMMENT_STATUSES)[number];
 /** What the fixer may set: the rest is the office's own delivery state. */
-export const AGENT_COMMENT_STATUSES = ["working", "fixed", "declined"] as const;
+export const AGENT_COMMENT_STATUSES = ["working", "fixed", "declined", "answered"] as const;
 export type AgentCommentStatus = (typeof AGENT_COMMENT_STATUSES)[number];
-/** The founder's check of a fixed comment: verified, or still wrong (which reopens the same comment for another attempt). */
+/**
+ * The founder's check of a fixed comment: verified, or still wrong (which reopens the same comment for another attempt).
+ * On an answered comment only still-wrong applies (the founder's "still unclear"), which reopens it the same way.
+ */
 export const COMMENT_VERDICTS = ["verified", "still-wrong"] as const;
 export type CommentVerdict = (typeof COMMENT_VERDICTS)[number];
 /** What a list can select a fixed comment by: `none` is fixed and not judged yet, the rest are the founder's verdicts. */
@@ -81,15 +84,15 @@ export function parseVerificationFilter(raw: string): CommentVerificationFilter[
 }
 
 /** Nothing moves a comment out of these. */
-export const CLOSED_COMMENT_STATUSES: readonly PageCommentStatus[] = ["fixed", "declined", "withdrawn"];
+export const CLOSED_COMMENT_STATUSES: readonly PageCommentStatus[] = ["fixed", "declined", "answered", "withdrawn"];
 
 /**
- * Nobody has anything left to do on it: withdrawn, declined, or fixed and checked by the founder. A still-wrong verdict
+ * Nobody has anything left to do on it: withdrawn, declined, answered, or fixed and checked by the founder. A still-wrong verdict
  * reopens the comment (working again), so only an old one — from before reopening, whose follow-up comment carries on —
  * is fixed with that verdict. A fixed comment still waiting for the check is not done.
  */
 export function isDoneComment(c: { status: PageCommentStatus; verification: CommentVerdict | null }): boolean {
-  return c.status === "withdrawn" || c.status === "declined" || (c.status === "fixed" && c.verification !== null);
+  return c.status === "withdrawn" || c.status === "declined" || c.status === "answered" || (c.status === "fixed" && c.verification !== null);
 }
 export const KIND_MAX = 40;
 /** The suggestions the widget offers; any short word is accepted. */
@@ -102,7 +105,7 @@ export function cleanKind(value: unknown): string | undefined {
   return s ? s.slice(0, KIND_MAX) : undefined;
 }
 
-/** An earlier attempt at a comment that the founder sent back as still wrong, kept when the comment reopened. */
+/** An earlier attempt at a comment that the founder sent back as still wrong (or, for an answer, still unclear), kept when the comment reopened. */
 export interface PageCommentAttempt {
   /** The fix commit that attempt named, if any. */
   commit: string | null;
@@ -124,7 +127,12 @@ export interface PageCommentRelease {
   note: string | null;
 }
 
-/** A page comment the office queues, delivers and tracks until it is fixed or declined. */
+/** What an earlier attempt was: a fix has a fixedAt (every fixed comment gets one); an answer, which is never fixed, has none. */
+export function attemptKind(a: Pick<PageCommentAttempt, "fixedAt">): "fix" | "answer" {
+  return a.fixedAt === null ? "answer" : "fix";
+}
+
+/** A page comment the office queues, delivers and tracks until it is fixed, declined or answered. */
 export interface PageComment {
   id: string;
   teamId: string;
@@ -142,14 +150,14 @@ export interface PageComment {
   meta: Record<string, unknown> | null;
   images: string[];
   status: PageCommentStatus;
-  /** The fixer's note (required to decline), or why delivery failed. */
+  /** The fixer's note (required to decline, and for answered, where it is the answer itself), or why delivery failed. */
   note: string | null;
   commit: string | null;
   /** The lead's last question about it (status "asked" until the page answers). */
   question: string | null;
   /** The page's (or the founder's) answer to that question. */
   answer: string | null;
-  /** Who set the last working/fixed/declined status or asked, by office name; null for the office or the founder. */
+  /** Who set the last working/fixed/declined/answered status or asked, by office name; null for the office or the founder. */
   by: string | null;
   /** How many times the page edited it. */
   revision: number;

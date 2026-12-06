@@ -1,15 +1,15 @@
 import { useEffect, useState } from "react";
-import { isDoneComment, type PageComment } from "../../shared/pagecomments.ts";
+import { attemptKind, isDoneComment, type PageComment } from "../../shared/pagecomments.ts";
 import { ago } from "../format.ts";
 import { useWritingBox } from "../writingBox.ts";
 
 const LABEL: Record<PageComment["status"], string> = {
   held: "held in a group", queued: "queued", delivered: "delivered", working: "working", asked: "asked",
-  fixed: "fixed", declined: "declined", withdrawn: "withdrawn", failed: "not delivered",
+  fixed: "fixed", declined: "declined", answered: "answered", withdrawn: "withdrawn", failed: "not delivered",
 };
 const DELIVERY_CLASS: Record<PageComment["status"], string> = {
   held: "queued", queued: "queued", delivered: "delivered", working: "sending", asked: "sending",
-  fixed: "delivered", declined: "failed", withdrawn: "failed", failed: "failed",
+  fixed: "delivered", declined: "failed", answered: "answered", withdrawn: "failed", failed: "failed",
 };
 // Done comments are collapsed, so fetch deep enough that they cannot push open ones out of view (the route allows 500).
 const FETCH = 500;
@@ -24,8 +24,12 @@ const post = async (path: string, body: unknown) => {
   if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `request failed (${res.status})`);
 };
 
-/** The founder's check of a fix: verified, or still wrong with what is wrong (that sends the same comment back to the team). */
+/**
+ * The founder's check of a fix: verified, or still wrong with what is wrong (that sends the same comment back to the team).
+ * On an answered comment there is no fix to verify: only "Still unclear…", which sends it back the same way.
+ */
 function VerifyFix({ comment }: { comment: PageComment }) {
+  const answered = comment.status === "answered";
   const [wrong, setWrong] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -38,12 +42,12 @@ function VerifyFix({ comment }: { comment: PageComment }) {
     <div className="order-verify" style={{ display: "flex", flexDirection: "column", gap: 6, margin: "6px 0" }}>
       {wrong === null ? (
         <div className="order-meta">
-          <button type="button" disabled={busy} onClick={() => void verify("verified")}>Verified</button>
-          <button type="button" disabled={busy} onClick={() => setWrong("")}>Still wrong…</button>
+          {answered ? null : <button type="button" disabled={busy} onClick={() => void verify("verified")}>Verified</button>}
+          <button type="button" disabled={busy} onClick={() => setWrong("")}>{answered ? "Still unclear…" : "Still wrong…"}</button>
         </div>
       ) : (
         <>
-          <textarea aria-label={`What is still wrong with ${comment.id}`} value={wrong} onChange={(e) => setWrong(e.target.value)} placeholder="What is still wrong?" rows={2} style={{ width: "100%", font: "inherit" }} />
+          <textarea aria-label={`What is still ${answered ? "unclear" : "wrong"} with ${comment.id}`} value={wrong} onChange={(e) => setWrong(e.target.value)} placeholder={answered ? "What is still unclear?" : "What is still wrong?"} rows={2} style={{ width: "100%", font: "inherit" }} />
           <div className="order-meta">
             <button type="button" className="primary" disabled={busy} onClick={() => void verify("still-wrong")}>Send back</button>
             <button type="button" disabled={busy} onClick={() => setWrong(null)}>Cancel</button>
@@ -90,7 +94,7 @@ function History({ comment }: { comment: PageComment }) {
       <ol>
         {comment.history.map((a, i) => (
           <li key={i}>
-            {a.note ?? "Fixed"}{a.commit ? ` (${a.commit.slice(0, 10)})` : ""} · still wrong {ago(a.judgedAt)}{a.verdictNote ? `: ${a.verdictNote}` : ""}
+            {a.note ?? (attemptKind(a) === "answer" ? "Answered" : "Fixed")}{a.commit ? ` (${a.commit.slice(0, 10)})` : ""} · {attemptKind(a) === "answer" ? "still unclear" : "still wrong"} {ago(a.judgedAt)}{a.verdictNote ? `: ${a.verdictNote}` : ""}
           </li>
         ))}
       </ol>
@@ -109,12 +113,13 @@ function renderComment(c: PageComment) {
       </div>
       <div className="order-text">{c.text}</div>
       {c.status === "asked" && c.question ? <AnswerQuestion comment={c} /> : null}
-      {c.status === "fixed" && !c.verification ? <VerifyFix comment={c} /> : null}
+      {c.status === "answered" && c.note ? <div className="order-text order-answer"><strong>{c.by ? `${c.by} answered:` : "Answered:"}</strong> {c.note}</div> : null}
+      {(c.status === "fixed" && !c.verification) || c.status === "answered" ? <VerifyFix comment={c} /> : null}
       <History comment={c} />
       {c.status !== "asked" && c.answer ? <div className="order-text muted">Asked: {c.question} · Answered: {c.answer}</div> : null}
       <div className="order-meta">
         <span className={`delivery ${DELIVERY_CLASS[c.status]}`} title={c.note ?? undefined}>
-          {c.landing ? `fixing — waiting for ${c.landing.branch}` : LABEL[c.status]}{c.by ? ` by ${c.by}` : ""}{c.note ? `: ${c.note}` : ""}
+          {c.landing ? `fixing — waiting for ${c.landing.branch}` : LABEL[c.status]}{c.by ? ` by ${c.by}` : ""}{c.note && c.status !== "answered" ? `: ${c.note}` : ""}
         </span>
         {c.landing ? <span className="muted" title={`Fixed in ${c.landing.commit}; it turns fixed once that commit is on origin/${c.landing.branch}`}> · {c.landing.commit.slice(0, 10)} not on {c.landing.branch} yet</span> : null}
         {c.verification ? <span className={`delivery ${c.verification === "verified" ? "delivered" : "failed"}`}>{c.verification === "verified" ? "verified" : "still wrong"}</span> : null}

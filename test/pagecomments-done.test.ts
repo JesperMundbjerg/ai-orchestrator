@@ -17,8 +17,9 @@ test("either verdict finishes a fixed comment, since still-wrong carries on in a
   assert.equal(done("fixed", "still-wrong"), true);
 });
 
-test("declined and withdrawn comments are done", () => {
+test("declined, answered and withdrawn comments are done", () => {
   assert.equal(done("declined"), true);
+  assert.equal(done("answered"), true);
   assert.equal(done("withdrawn"), true);
 });
 

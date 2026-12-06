@@ -64,7 +64,7 @@ function chainEnd(c: AwaitingComment, byId: Map<string, AwaitingComment>, seen: 
 
 /** One comment's place on the list, or null when the founder has nothing to do on it. */
 export function awaitingEntry<T extends AwaitingComment>(c: T, byId: Map<string, AwaitingComment>): AwaitingEntry<T> | null {
-  if (c.status === "withdrawn" || c.status === "declined") return null;
+  if (c.status === "withdrawn" || c.status === "declined" || c.status === "answered") return null;
   if (released(c)) return null;
   if (c.status === "fixed") {
     if (c.verification === null) return { comment: c, action: "judge", since: c.fixedAt ?? c.updatedAt, releaseWithout: false, waitingOn: null };
@@ -82,7 +82,7 @@ export function awaitingEntry<T extends AwaitingComment>(c: T, byId: Map<string,
 
 /**
  * Every comment the founder must act on, oldest first: fixed ones to judge, sent-back ones whose lead asked him something
- * to answer, and sent-back ones (reopened, or legacy chains not yet ended) he waits on; he may release without the last two. Declined, withdrawn, verified and released-without ones are
+ * to answer, and sent-back ones (reopened, or legacy chains not yet ended) he waits on; he may release without the last two. Declined, answered, withdrawn, verified and released-without ones are
  * not on it. `comments` must hold the follow-ups of legacy chains (a missing one counts as open); the filter picks
  * which comments are listed, never which are looked up.
  */

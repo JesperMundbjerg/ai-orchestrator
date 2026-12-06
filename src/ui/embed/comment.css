@@ -30,6 +30,7 @@ button:disabled { opacity: 0.55; cursor: default; }
 .status { font-size: 12.5px; min-height: 1.2em; }
 .status.error { color: var(--warn); }
 .status.ok { color: var(--ok); }
+.status.answer { color: var(--text); background: var(--soft); border-left: 3px solid var(--accent); border-radius: 4px; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .origins textarea { min-height: 120px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
 .buttons { display: flex; gap: 8px; margin-left: auto; }
 .muted { color: var(--muted); font-size: 12.5px; }

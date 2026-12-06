@@ -681,6 +681,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .work-state.in_review, .delivery.sending { background: var(--accent-soft); }
 .work-state.accepted, .delivery.delivered { background: var(--try-soft); }
 .delivery.failed, .work-state.changes_requested { background: var(--milestone-soft); }
+.delivery.answered { background: var(--accent-soft); color: var(--accent); }
+.order-answer { border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 4px; padding: 6px 8px; margin: 6px 0; }
 .agent-doing { background: var(--accent-soft); }
 
 /* Controls stay recognisable and keyboard focus is visible on every surface. */

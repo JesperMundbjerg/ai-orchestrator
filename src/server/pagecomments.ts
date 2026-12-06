@@ -2,7 +2,7 @@
 // owns everything after that. Pages pick a team by id from the list here, never by name. Each
 // comment is stored in the office's own queue and given to the team's lead as an ordinary founder
 // instruction through Messages.instruct (one delivery path: queued while the lead is busy or away,
-// batched, deduped); the lead closes it with `inbox comment fixed|declined`, or asks the page with
+// batched, deduped); the lead closes it with `inbox comment fixed|declined|answered`, or asks the page with
 // `inbox comment ask`. Pages may group comments (one message to the lead, each its own id), edit or
 // withdraw them (in place before the office hands them over, as a follow-up message after), and
 // answer questions. The founder judges a fix: verified, or still wrong, which reopens the same comment with his note as
@@ -69,6 +69,8 @@ export const commentStatusSchema = refine(object({
   status: oneOf(AGENT_COMMENT_STATUSES), note: optional(text), url: optional(httpUrl(1000)), commit: optional(nonempty), session: optional(sessionSchema),
 }), (b, p) => {
   if (b.status === "declined" && !b.note?.trim()) fail(`${p ? `${p}.` : ""}note`, "say why it is declined");
+  if (b.status === "answered" && !b.note?.trim()) fail(`${p ? `${p}.` : ""}note`, "give the answer");
+  if (b.status === "answered" && b.commit !== undefined) fail(`${p ? `${p}.` : ""}commit`, "an answer has no commit");
   if (b.commit !== undefined && !/^[0-9a-f]{7,64}$/i.test(b.commit)) fail(`${p ? `${p}.` : ""}commit`, "must be a commit SHA");
 });
 
@@ -287,7 +289,7 @@ export class PageComments {
       if (current.answer === answer) return current;
       throw Object.assign(new InboxError(409, `comment ${id} has no open question`), { code: "no_question" });
     }
-    this.followUp(current, `[Page comment ${id} answered]\nYou asked: ${current.question}\nThe answer: ${answer}\n\nIt is back to working. Close it as before: \`inbox comment fixed ${id} --commit SHA --note "how it was fixed, in a few words"\` once the fix is pushed, or \`inbox comment declined ${id} --note "why"\`.`, `answer:${current.updatedAt}`, input.images);
+    this.followUp(current, `[Page comment ${id} answered]\nYou asked: ${current.question}\nThe answer: ${answer}\n\nIt is back to working. Close it as before: \`inbox comment fixed ${id} --commit SHA --note "how it was fixed, in a few words"\` once the fix is pushed, \`inbox comment declined ${id} --note "why"\`, or, for a question that needs no change, \`inbox comment answered ${id} --note "the answer"\`.`, `answer:${current.updatedAt}`, input.images);
     this.update(id, { status: "working", answer }, false);
     this.emit(id);
     return this.get(id);
@@ -303,7 +305,10 @@ export class PageComments {
   verify(id: string, input: { verdict: CommentVerdict; note?: string }): { comment: PageComment; followUp: PageComment | null } {
     const current = this.get(id);
     const note = input.note?.trim() ? input.note.trim().slice(0, TEXT_MAX) : null;
-    if (current.status !== "fixed") {
+    // An answered comment is closed with no fix to check: the founder can only say it is still unclear, which reopens it like still wrong.
+    const answered = current.status === "answered";
+    if (answered && input.verdict === "verified") throw Object.assign(new InboxError(409, `comment ${id} is answered: there is no fix to verify; reply "still unclear" to send it back`), { code: "comment_not_fixed" });
+    if (current.status !== "fixed" && !answered) {
       // Sent back already and not fixed since: the same still-wrong again is the same answer.
       const last = current.history.at(-1);
       if (input.verdict === "still-wrong" && last && last.verdictNote === note && !FINAL.has(current.status)) return { comment: current, followUp: null };
@@ -329,7 +334,13 @@ export class PageComments {
     const said = note ?? "Still wrong after the fix.";
     const fix = [current.commit ? `commit ${current.commit.slice(0, 12)}` : null, current.note ? `“${current.note}”` : null].filter(Boolean).join(", ");
     // Told first, like an answer: when nobody can be told, nothing changes and the founder hears why.
-    this.followUp(current, `[Page comment ${id} still wrong]\nThe founder checked the fix${fix ? ` (${fix})` : ""} and it is still wrong:\n\n${said}\n\nThat is the new instruction on the same comment, which is back to working. The comment was:\n\n${pageCommentText(current.text, current.page, current.kind)}${opt(row.open_url) ? `\n\nOpen to check: ${opt(row.open_url)}` : ""}\n\nClose it as before: push the fix to the team's integration branch, then \`inbox comment fixed ${id} --commit SHA --note "how it was fixed, in a few words"\`, or \`inbox comment declined ${id} --note "why"\`; to ask the page, \`inbox comment ask ${id} "question"\`.`, `still-wrong:${n}`);
+    const closing = answered
+      ? `Answer it again: \`inbox comment answered ${id} --note "the clearer answer"\`; to ask the page, \`inbox comment ask ${id} "question"\`.`
+      : `Close it as before: push the fix to the team's integration branch, then \`inbox comment fixed ${id} --commit SHA --note "how it was fixed, in a few words"\`, or \`inbox comment declined ${id} --note "why"\`; to ask the page, \`inbox comment ask ${id} "question"\`.`;
+    const opening = answered
+      ? `[Page comment ${id} still unclear]\nThe founder read your answer${current.note ? ` (“${current.note}”)` : ""} and it is still unclear:\n\n${note ?? "Still unclear after the answer."}`
+      : `[Page comment ${id} still wrong]\nThe founder checked the fix${fix ? ` (${fix})` : ""} and it is still wrong:\n\n${said}`;
+    this.followUp(current, `${opening}\n\nThat is the new instruction on the same comment, which is back to working. The comment was:\n\n${pageCommentText(current.text, current.page, current.kind)}${opt(row.open_url) ? `\n\nOpen to check: ${opt(row.open_url)}` : ""}\n\n${closing}`, `still-wrong:${n}`);
     atomic(this.db, () => {
       this.db.prepare(`INSERT INTO page_comment_attempts (comment_id, n, commit_sha, note, url, fixed_at, by_name, verdict, verdict_note, judged_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, 'still-wrong', ?, ?)`).run(id, n, current.commit, current.note, opt(row.fixed_url), current.fixedAt, current.by, note, at);
@@ -346,7 +357,7 @@ export class PageComments {
    */
   awaiting(filter: { team?: string; origin?: string } = {}): { awaiting: AwaitingEntry[] } {
     const where = [`((status = 'fixed' AND (verification IS NULL OR verification = 'still-wrong'))
-      OR (status NOT IN ('fixed', 'declined', 'withdrawn') AND EXISTS (SELECT 1 FROM page_comment_attempts a WHERE a.comment_id = page_comments.id)))`];
+      OR (status NOT IN ('fixed', 'declined', 'answered', 'withdrawn') AND EXISTS (SELECT 1 FROM page_comment_attempts a WHERE a.comment_id = page_comments.id)))`];
     const args: string[] = [];
     if (filter.team) { where.push("team_id = ?"); args.push(filter.team); }
     if (filter.origin) { where.push("origin = ?"); args.push(filter.origin.toLowerCase()); }
@@ -426,7 +437,7 @@ export class PageComments {
 
   /**
    * The fixer closes the loop: working, fixed (with a note of at most FIX_NOTE_MAX characters saying how, and an
-   * optional url that overrides openUrl) or declined (with a note).
+   * optional url that overrides openUrl), declined (with a note) or answered (with the answer as its note: a question to the team that needs no change; no commit, closed for good).
    * For a team with an integration branch, fixed needs the commit, and is fixed only once that commit is on the
    * branch: until then the comment stays working, with `landing` naming the commit and branch it waits for
    * (DESIGN "A page comment is fixed only once its commit is on the team's integration branch").
@@ -445,14 +456,18 @@ export class PageComments {
     }
     if (current.editable) throw Object.assign(new InboxError(409, `comment ${id} has not reached the team yet`), { code: "comment_not_delivered" });
     if (input.status === "working" && current.status === "working" && !note) return current;
+    if (input.status === "answered") {
+      if (!note) throw Object.assign(new InboxError(400, `give the answer: inbox comment answered ${id} --note "the answer"`), { code: "note_required" });
+      if (input.commit) throw Object.assign(new InboxError(400, "an answer has no commit"), { code: "commit_not_allowed" });
+    }
     if (input.status === "fixed") {
       if (!note) throw Object.assign(new InboxError(400, `say how it was fixed, in a few words the founder understands: inbox comment fixed ${id} --commit SHA --note "Packets now fly inside a faint cone toward Earth."`), { code: "note_required" });
       if (note.length > FIX_NOTE_MAX) throw Object.assign(new InboxError(400, `--note is ${note.length} characters; keep it to ${FIX_NOTE_MAX} or fewer (one short line on what changed)`), { code: "note_too_long" });
     }
     let status: AgentCommentStatus = input.status;
     let commit = input.commit?.toLowerCase() ?? null;
-    // Waiting for a landing: [commit, branch, repo]; declined drops it; working keeps the one there.
-    let landing: [string, string, string] | null | undefined = input.status === "declined" ? null : undefined;
+    // Waiting for a landing: [commit, branch, repo]; declined and answered drop it; working keeps the one there.
+    let landing: [string, string, string] | null | undefined = input.status === "declined" || input.status === "answered" ? null : undefined;
     if (input.status === "fixed") {
       const found = this.fixedOn(id, current.teamId, commit);
       if (found) {
@@ -645,7 +660,7 @@ export class PageComments {
 
   /** The one line every comment message ends with: its id, the four verbs, and where the full rules are said. */
   private static closing(id: string): string {
-    return `Page comment ${id}: inbox comment working|fixed|declined|ask ${id} (rules: inbox comment --help).`;
+    return `Page comment ${id}: inbox comment working|fixed|declined|answered|ask ${id} (rules: inbox comment --help).`;
   }
 
   /** What the lead reads: the page context, the comment, where to open it, and where the rules for closing it are. */
@@ -670,7 +685,7 @@ export class PageComments {
       const open = c.openUrl ? `\nOpen to check: ${c.openUrl}` : "";
       return [head, ...pageContextLines(c.page), "", c.text].join("\n") + open + this.followsUpText(c).replace(/^\n\n/, "\n");
     });
-    return `[Page comments: ${comments.length} in group ${comments[0]!.groupId}]\n\n${parts.join("\n\n")}\n\nEach keeps its own id and status: inbox comment working|fixed|declined|ask ID (rules: inbox comment --help).`;
+    return `[Page comments: ${comments.length} in group ${comments[0]!.groupId}]\n\n${parts.join("\n\n")}\n\nEach keeps its own id and status: inbox comment working|fixed|declined|answered|ask ID (rules: inbox comment --help).`;
   }
 
   /** The page origins allowed to host the widget; local dev servers until the founder sets them. */

@@ -90,9 +90,9 @@ test("a page comment reaches the team's lead once, as a founder message with the
     const [pane, ...rest] = typed[0]!.split(": ");
     assert.equal(pane, "p1", "the lead's pane, not the crew's");
     const prompt = rest.join(": ");
-    assert.match(prompt, /^\[office · page comment, founder → Dispatch · [^\n]* · reply: [^\n]*inbox comment working\|fixed\|declined\|ask ID\]\n/, "a page comment is answered with inbox comment, not inbox say founder");
+    assert.match(prompt, /^\[office · page comment, founder → Dispatch · [^\n]* · reply: [^\n]*inbox comment working\|fixed\|declined\|answered\|ask ID\]\n/, "a page comment is answered with inbox comment, not inbox say founder");
     assert.doesNotMatch(prompt, /say founder/);
-    assert.match(prompt, new RegExp(`Page comment ${sent.id}: inbox comment working\\|fixed\\|declined\\|ask ${sent.id}`), "the lead is told the id and the four verbs");
+    assert.match(prompt, new RegExp(`Page comment ${sent.id}: inbox comment working\\|fixed\\|declined\\|answered\\|ask ${sent.id}`), "the lead is told the id and the four verbs");
     assert.match(prompt, /inbox comment --help/, "and where the rules are");
     assert.ok(!/--commit|--note|integration branch/.test(prompt), "the rules are not repeated with every comment");
     const closing = prompt.slice(prompt.indexOf(`Page comment ${sent.id}`)).split("\n")[0]!;
@@ -298,7 +298,7 @@ test("`inbox comment fixed` closes a comment as the agent running it, with its u
     for (const help of [["comment", "--help"], ["comment"]]) {
       const rules = await run(...help);
       assert.equal(rules.code, 0, rules.out);
-      for (const must of [/integration branch/, /--commit/, /--note/, /--url/, /declined/, /ask/, /edit or withdraw/, /stays "working"/]) assert.match(rules.out, must, `the help says ${must}`);
+      for (const must of [/integration branch/, /--commit/, /--note/, /--url/, /declined/, /answered/, /ask/, /edit or withdraw/, /stays "working"/]) assert.match(rules.out, must, `the help says ${must}`);
     }
     const declined = await run("comment", "declined", sent.id, "--harness", "pi", "--session", "s1");
     assert.notEqual(declined.code, 0);

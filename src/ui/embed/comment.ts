@@ -130,12 +130,18 @@ async function commentForm(): Promise<void> {
   let group: { id: string; teamId: string; teamName: string; count: number } | null = null;
   const STATUS_WORDS: Record<string, string> = {
     held: "held in the group", queued: "queued", delivered: "delivered to the lead", working: "being worked on", asked: "the lead has a question",
-    fixed: "fixed", declined: "declined", withdrawn: "withdrawn", failed: "not delivered",
+    fixed: "fixed", declined: "declined", answered: "answered", withdrawn: "withdrawn", failed: "not delivered",
   };
   const showLast = (event: PageCommentEvent) => {
     if (!last) return;
-    status.className = event.status === "failed" || event.status === "declined" ? "status error" : "status ok";
-    status.textContent = `Sent to ${last.teamName}: ${STATUS_WORDS[event.status] ?? event.status}${event.note ? ` (${event.note})` : ""}.`;
+    if (event.status === "answered") {
+      // The team's answer to a question: shown as the answer itself, neither as an error nor as a fix.
+      status.className = "status answer";
+      status.textContent = `${last.teamName} answered: ${event.note ?? ""}`;
+    } else {
+      status.className = event.status === "failed" || event.status === "declined" ? "status error" : "status ok";
+      status.textContent = `Sent to ${last.teamName}: ${STATUS_WORDS[event.status] ?? event.status}${event.note ? ` (${event.note})` : ""}.`;
+    }
     withdrawLast.hidden = CLOSED_COMMENT_STATUSES.includes(event.status);
   };
   const showGroup = () => {

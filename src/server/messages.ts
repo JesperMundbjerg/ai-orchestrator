@@ -853,7 +853,7 @@ function describe(message: Said, agent: WorldAgent, state: WorldState, work: Wor
       const part = team?.standing ? "you lead it: divide among your crew" : "first mate: plan, delegate, supervise";
       const to = message.allLeads ? `founder → ${teamName} (to selected leads)` : `founder → ${teamName}`;
       if (message.pageComment) {
-        return { ...plain, from: `page comment, ${to}`, label: `page comment, ${to}`, notes: [part], reply: `${inboxCommand("comment")} working|fixed|declined|ask ID`, body: said };
+        return { ...plain, from: `page comment, ${to}`, label: `page comment, ${to}`, notes: [part], reply: `${inboxCommand("comment")} working|fixed|declined|answered|ask ID`, body: said };
       }
       return { ...plain, from: to, label: to, notes: [part], reply: sayTo(FOUNDER), body: said };
     }
