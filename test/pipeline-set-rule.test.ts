@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
-import { derive, pathProblems, selected, validateGraph } from "../src/server/pipelines/model.ts";
+import { derive, pathProblems, prerequisites, selected, validateGraph } from "../src/server/pipelines/model.ts";
 import { Pipelines } from "../src/server/pipelines/store.ts";
 import type { PipelineGraph, PipelinePathRule } from "../src/shared/pipeline.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
@@ -38,7 +38,7 @@ test("set: a conflicting explicit selection is refused with the rule's message, 
   const g = graph(DANISH);
   const [refusal, ...rest] = pathProblems(g, { danish: false }, ["messages/da/common.json"]);
   assert.equal(rest.length, 0);
-  assert.match(refusal!, /^Danish files changed: the Danish review applies \(the changed paths set Danish = true; the selection Danish = false would activate fewer steps, so it is refused/);
+  assert.match(refusal!, /^Danish files changed: the Danish review applies \(the changed paths set Danish = true; the selection Danish = false would activate fewer steps or prerequisites, or other delivery boundaries, so it is refused/);
   assert.deepEqual(derive(g, { danish: false }, ["messages/da/common.json"]).values, { danish: false }, "never silently overridden");
   assert.deepEqual(pathProblems(g, { danish: true }, ["messages/da/common.json"]), []);
   assert.deepEqual(derive(g, { danish: true }, ["messages/da/common.json"]).derived, [], "a value the lead selected is the lead's, not derived");
@@ -49,6 +49,48 @@ test("set: a conflicting explicit selection is refused with the rule's message, 
   // The lead resolves it by selecting the value that activates every step either would.
   assert.deepEqual(pathProblems(both, { danish: true }, ["messages/da/legacy/x.json"]), []);
   assert.deepEqual(derive(both, { danish: true }, ["messages/da/legacy/x.json"]).kept, [{ field: "danish", selected: true, derived: false, message: "legacy Danish is not reviewed" }]);
+});
+
+const check = { id: "checks", label: "Verify candidate", kind: "step" as const, source: "builtin:check", evidence: ["check" as const] };
+const review = { id: "review", label: "Review", kind: "step" as const, source: "builtin:review", evidence: ["review" as const] };
+
+test("a kept selection is judged on the final values: a later rule's set can make the derived value activate a step", () => {
+  // The Danish review sits behind a condition on big, which a LATER rule sets: judged mid-loop, neither danish value reached it.
+  const g = validateGraph({ version: 1, id: "late", label: "Late", entry: "checks",
+    fields: [{ id: "danish", label: "Danish", type: "boolean" }, { id: "big", label: "Big", type: "boolean" }],
+    nodes: [check, { id: "size", label: "Big?", kind: "condition", field: "big" }, { id: "lang", label: "Danish?", kind: "condition", field: "danish" },
+      { id: "da", label: "Danish review", kind: "step", source: "builtin:check", evidence: ["report"] }, { id: "deliver", label: "Deliver", kind: "delivery", delivery: "handoff" }],
+    edges: [{ id: "a", from: "checks", to: "size" }, { id: "big", from: "size", to: "lang", port: "true" }, { id: "small", from: "size", to: "deliver", port: "false" },
+      { id: "yes", from: "lang", to: "da", port: "true" }, { id: "no", from: "lang", to: "deliver", port: "false" }, { id: "b", from: "da", to: "deliver" }],
+    pathRules: [DANISH, { prefixes: ["messages"], set: { field: "big", equals: true }, message: "message changes are big" }] });
+  const paths = ["messages/da/common.json"];
+  assert.deepEqual(derive(g, {}, paths).values, { danish: true, big: true });
+  const refused = pathProblems(g, { danish: false }, paths);
+  assert.equal(refused.length, 1);
+  assert.match(refused[0]!, /^Danish files changed: the Danish review applies \(the changed paths set Danish = true; the selection Danish = false would activate fewer/);
+  assert.deepEqual(derive(g, { danish: false }, paths).kept, []);
+});
+
+test("a kept selection must keep every prerequisite: a node-scoped review's prerequisites travel over edges", () => {
+  // f=false activates the same nodes as f=true, but drops the edge that makes prepare a prerequisite of review.
+  const g = validateGraph({ version: 1, id: "edges", label: "Edges", entry: "checks", fields: [{ id: "f", label: "Prepared", type: "boolean" }],
+    nodes: [check, { id: "prepare", label: "Prepare", kind: "step", source: "builtin:check", evidence: ["report"] }, review, { id: "deliver", label: "Deliver", kind: "delivery", delivery: "handoff" }],
+    edges: [{ id: "a", from: "checks", to: "prepare" }, { id: "b", from: "checks", to: "review" }, { id: "gated", from: "prepare", to: "review", when: { field: "f", equals: true } },
+      { id: "c", from: "prepare", to: "deliver" }, { id: "d", from: "review", to: "deliver" }],
+    pathRules: [{ prefixes: ["src"], set: { field: "f", equals: true }, message: "source changes are reviewed after preparation" }] });
+  assert.deepEqual([...prerequisites(g, { f: false }).get("review")!], ["checks"]);
+  assert.deepEqual([...prerequisites(g, { f: true }).get("review")!].sort(), ["checks", "prepare"]);
+  assert.match(pathProblems(g, { f: false }, ["src/a.ts"]).join(), /^source changes are reviewed after preparation \(the changed paths set Prepared = true; the selection Prepared = false would activate fewer steps or prerequisites/);
+});
+
+test("a kept selection must keep the same delivery boundaries: adding dev beside handoff is refused", () => {
+  const g = validateGraph({ version: 1, id: "boundary", label: "Boundary", entry: "checks", fields: [{ id: "direct", label: "Direct to dev", type: "boolean" }],
+    nodes: [check, { id: "handoff", label: "Hand off", kind: "delivery", delivery: "handoff" }, { id: "dev", label: "Deliver to dev", kind: "delivery", delivery: "dev" }],
+    edges: [{ id: "a", from: "checks", to: "handoff" }, { id: "b", from: "checks", to: "dev", when: { field: "direct", equals: true } }],
+    pathRules: [{ prefixes: ["infra"], set: { field: "direct", equals: false }, message: "infrastructure changes are handed off" }] });
+  // direct=true activates every node and edge direct=false does, plus a dev boundary: still refused.
+  assert.match(pathProblems(g, { direct: true }, ["infra/x.tf"]).join(), /^infrastructure changes are handed off \(the changed paths set Direct to dev = false; the selection Direct to dev = true would activate fewer steps or prerequisites, or other delivery boundaries/);
+  assert.deepEqual(pathProblems(g, { direct: false }, ["infra/x.tf"]), []);
 });
 
 test("set never weakens a run: an explicit selection that activates more steps stands, so set and require cannot deadlock", () => {

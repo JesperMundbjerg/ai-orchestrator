@@ -219,29 +219,44 @@ export type Derivation = {
   /** Refusals: an explicit selection that would activate fewer steps than the value the diff sets, or rules that disagree. */
   conflicts: string[];
 };
-/** Whether `values` activates at least every step `narrower` does. */
+/** Each active node's prerequisites: the nodes it reaches back to over active edges (what a node-scoped review gate collects). */
+export function prerequisites(g: PipelineGraph, values: Record<string, PipelineValue>): Map<string, Set<string>> {
+  const { active, edges } = activation(g, values); const before = new Map<string, Set<string>>();
+  for (const id of topological(g)) {
+    if (!active.has(id)) continue;
+    const mine = new Set<string>();
+    for (const e of g.edges) if (e.to === id && edges.has(e.id)) { mine.add(e.from); for (const p of before.get(e.from) ?? []) mine.add(p); }
+    before.set(id, mine);
+  }
+  return before;
+}
+/**
+ * Whether `values` is at least as strict as `narrower`: every node `narrower` activates is active, with at least the same
+ * prerequisites over active edges (a node-scoped review gate collects them that way), and exactly the same delivery
+ * boundaries are active (an extra boundary, such as dev beside handoff, is a new way to deliver, not more work).
+ */
 const covers = (g: PipelineGraph, values: Record<string, PipelineValue>, narrower: Record<string, PipelineValue>) => {
-  const mine = activation(g, values).active;
-  return [...activation(g, narrower).active].every(id => mine.has(id));
+  const mine = prerequisites(g, values), theirs = prerequisites(g, narrower);
+  const deliveries = (active: Map<string, Set<string>>) => g.nodes.filter(n => n.kind === "delivery" && active.has(n.id)).map(n => n.id).join("\0");
+  return [...theirs].every(([id, needs]) => mine.has(id) && [...needs].every(p => mine.get(id)!.has(p))) && deliveries(mine) === deliveries(theirs);
 };
 /**
  * The one evaluator of `set` path rules, read by start, branch, Runs, status and the gate alike, all over the run's own
  * `candidate.changedPaths`. Rules apply in order, and a rule's `when` reads the selections and what EARLIER rules set
  * (never a later one). A rule whose (non-excepted) paths match sets its field. A derived value never weakens a run: the
- * lead's explicit selection that differs stands when it activates every step the derived value would (it is `kept`, and
- * status names both); one that would activate fewer is refused with the rule's message. No match leaves the field as the
+ * lead's explicit selection that differs stands when, on the final values (after every rule), it activates every node the
+ * derived value would, each with at least its prerequisites, and the same delivery boundaries (it is `kept`, and status names both); otherwise it is refused with the rule's message. No match leaves the field as the
  * lead left it. Two rules that set different values for one diff are refused, naming both, until the lead selects a value
  * that activates every step either would.
  */
 export function derive(g: PipelineGraph, selections: Record<string, PipelineValue>, paths: string[]): Derivation {
-  const values = { ...selections }; const derived: Derivation["derived"] = []; const kept: Derivation["kept"] = []; const conflicts: string[] = [];
+  const values = { ...selections }; const derived: Derivation["derived"] = []; const differing: Derivation["kept"] = []; const conflicts: string[] = [];
   for (const rule of g.pathRules ?? []) {
     if (!rule.set || (rule.when && values[rule.when.field] !== rule.when.equals) || !touches(rule, paths)) continue;
     const { field, equals } = rule.set;
     if (Object.hasOwn(selections, field)) {
-      if (selections[field] === equals) continue;
-      if (covers(g, values, { ...values, [field]: equals })) kept.push({ field, selected: selections[field]!, derived: equals, message: rule.message });
-      else conflicts.push(`${rule.message} (the changed paths set ${shown(g, field, equals)}; the selection ${shown(g, field, selections[field]!)} would activate fewer steps, so it is refused: a derived value is never weakened)`);
+      // Judged after every rule has applied, on the final values: a later rule can set a field that changes what this one activates.
+      if (selections[field] !== equals) differing.push({ field, selected: selections[field]!, derived: equals, message: rule.message });
       continue;
     }
     const earlier = derived.find(d => d.field === field);
@@ -251,6 +266,11 @@ export function derive(g: PipelineGraph, selections: Record<string, PipelineValu
     }
     if (!earlier) derived.push({ field, equals, message: rule.message });
     values[field] = equals;
+  }
+  const kept: Derivation["kept"] = [];
+  for (const d of differing) {
+    if (covers(g, values, { ...values, [d.field]: d.derived })) kept.push(d);
+    else conflicts.push(`${d.message} (the changed paths set ${shown(g, d.field, d.derived)}; the selection ${shown(g, d.field, d.selected)} would activate fewer steps or prerequisites, or other delivery boundaries, so it is refused: a derived value is never weakened)`);
   }
   return { values, derived, kept, conflicts };
 }
