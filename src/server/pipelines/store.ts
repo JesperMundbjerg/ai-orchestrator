@@ -781,9 +781,11 @@ export class Pipelines {
     // Only a Git delivery would turn a behind candidate into another commit; a readiness preflight names no operation.
     if (input.delivery === "dev" && run.state === "open" && input.operation && ["land", "publish", "push"].includes(input.operation)) { const behind = this.behind(run); if (behind) refuse("candidate_behind", behind); }
     const view = this.teamView(run.teamId);
-    // The run decides by the graph it copied at start (run.graph): an invalid edit of the repository's file does not stop it.
-    // A pipeline missing for any other reason (the founder's reset, no repository) still does.
-    if (!view.repoRoot || (!view.graph && !this.fileInvalid(view.repoRoot))) refuse("pipeline_unavailable", "protected pipeline or repository is unavailable");
+    // The run decides by the graph it copied at start (run.graph): an invalid edit of its own repository's file does not stop it.
+    // A pipeline missing for any other reason still does: no repository, the founder's reset (no longer protected), or a team
+    // rebound to another repository, whatever that repository's file says.
+    const ownFileInvalid = view.repoRoot === run.candidate.repoRoot && this.fileInvalid(run.candidate.repoRoot);
+    if (!view.repoRoot || !view.protected || (!view.graph && !ownFileInvalid)) refuse("pipeline_unavailable", "protected pipeline or repository is unavailable");
     const values = this.values(run);
     for (const p of selected(run.graph, values)) refuse("selection_missing", p);
     for (const p of pathProblems(run.graph, run.selections, run.candidate.changedPaths)) refuse("path_scope", p);

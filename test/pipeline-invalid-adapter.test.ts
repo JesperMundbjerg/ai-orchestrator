@@ -56,7 +56,9 @@ test("a run in flight keeps passing its gate from its own copy when orchestrator
   assert.deepEqual(run.steps.map(s => s.state), ["done", "ready"], "the run is projected from its own graph");
   const after = o.gate(run);
   assert.deepEqual({ allowed: after.allowed, reasons: after.reasons }, { allowed: before.allowed, reasons: before.reasons }, "the gate decides as before");
-  assert.equal(o.gate(run, "refs/heads/elsewhere").allowed, false, "the captured integration branch still bounds the ref");
+  const elsewhere = o.gate(run, "refs/heads/elsewhere");
+  assert.equal(elsewhere.allowed, false, "the captured integration branch still bounds the ref");
+  assert.deepEqual(elsewhere.reasons, ["ref is not the run repository's protected dev delivery branch"]);
 
   const status = o.p.status(o.lead, run.id);
   assert.match(status.text, /orchestrator\.json is invalid/);
@@ -105,4 +107,46 @@ test("a run that captured no integration branch refuses a protected push while t
   // A readiness preflight with no Git operation still passes from the run's copy.
   const preflight = o.p.gate(o.lead, { runId: started.id, delivery: "dev", round: started.round, candidate: started.candidate.head });
   assert.equal(preflight.allowed, true, preflight.reasons.join("; "));
+});
+
+const preflight = (o: ReturnType<typeof office>, run: PipelineRun) => o.p.gate(o.lead, { runId: run.id, delivery: "dev", round: run.round, candidate: run.candidate.head });
+
+test("a founder reset with an invalid file still refuses an old run's gate", t => {
+  const o = office(t);
+  o.commit("wave");
+  const run = o.done(o.start());
+  assert.equal(preflight(o, run).allowed, true);
+  // Broken first, so the reset's own read cannot re-protect the team from a valid repository graph.
+  o.writeAdapter("{ not json");
+  o.p.saveOverride("authors", { expectedRevision: o.p.teamView("authors").revision, graph: null });
+  assert.equal(o.p.teamView("authors").protected, false);
+  const refused = preflight(o, o.p.get(run.id));
+  assert.equal(refused.allowed, false);
+  assert.ok(refused.reasons.includes("protected pipeline or repository is unavailable"), refused.reasons.join("; "));
+});
+
+test("a team rebound to another repository whose file is invalid still refuses an old run's gate", t => {
+  const o = office(t);
+  o.commit("wave");
+  const run = o.done(o.start());
+  const other = join(o.dir, "other"); mkdirSync(other); git(other, "init", "-q", "-b", "dev");
+  const otherFile = join(other, "orchestrator.json");
+  writeFileSync(otherFile, JSON.stringify({ project: "other", pipeline: graph })); git(other, "add", "."); git(other, "commit", "-qm", "base");
+  o.p.saveOverride("authors", { expectedRevision: o.p.teamView("authors").revision, graph: null, repoRoot: other });
+  assert.equal(o.p.teamView("authors").protected, true, "the other repository's valid graph protects the team");
+  writeFileSync(otherFile, "{ not json"); const at = new Date(Date.now() + 60_000); utimesSync(otherFile, at, at);
+  const view = o.p.teamView("authors");
+  assert.equal(view.graph, null); assert.equal(view.protected, true);
+  const refused = preflight(o, o.p.get(run.id));
+  assert.equal(refused.allowed, false, "another repository's invalid file never lets this run decide from its copy");
+  assert.ok(refused.reasons.includes("protected pipeline or repository is unavailable"), refused.reasons.join("; "));
+});
+
+test("with a team override supplying the graph, an invalid file refuses a new start with pipeline_adapter_invalid", t => {
+  const o = office(t);
+  o.p.saveOverride("authors", { expectedRevision: o.p.teamView("authors").revision, graph });
+  o.writeAdapter("{ not json");
+  assert.ok(o.p.teamView("authors").graph, "the override still gives the team a graph");
+  o.commit("wave");
+  assert.throws(() => o.start(), (err: Error & { status?: number; code?: string }) => err.status === 409 && err.code === "pipeline_adapter_invalid" && /repair orchestrator\.json before starting a run: orchestrator\.json is not valid JSON/.test(err.message));
 });
