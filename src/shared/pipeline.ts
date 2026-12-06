@@ -16,6 +16,7 @@ export interface PipelineField {
   options?: string[];
 }
 export interface PipelineMatch { field: string; equals: PipelineValue }
+export interface PipelineSet extends PipelineMatch { otherwise?: PipelineValue }
 export interface PipelinePosition { x: number; y: number }
 export type PipelineLayout = Record<string, PipelinePosition>;
 export type PipelineEvidenceKind = "report" | "check" | "artifact" | "review" | "approval";
@@ -87,8 +88,11 @@ export interface PipelinePathRule {
    * If any changed path matches (minus `except`), this field takes this value, derived from the diff: the step it
    * activates is active without a selection. A lead's conflicting explicit selection is refused with `message`.
    * A rule that sets a field neither requires one nor bounds the paths.
+   * `otherwise` (opt-in): when no `set` rule for the field has fired by this rule (this one included), the field takes
+   * this value here, exactly as if a rule had set it ("Set by the changed paths (no rule matched)"). Allowed only on the
+   * field's last `set` rule, once per field, and only for a field no `require`/`only` rule names (in `require` or `when`).
    */
-  set?: PipelineMatch;
+  set?: PipelineSet;
   /** If true, ALL changed paths must match these prefixes when the rule applies. */
   only?: boolean;
   /**

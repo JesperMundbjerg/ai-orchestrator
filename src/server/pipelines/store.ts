@@ -940,7 +940,9 @@ export class Pipelines {
   /** Values the run's changed paths set (path rules with `set`) and why, for the briefing; empty when none. */
   private derivedText(run: PipelineRun): string {
     const { derived, kept } = derive(run.graph, run.selections, run.candidate.changedPaths);
-    return (derived.length ? ` Set by the changed paths: ${derived.map(d => `${d.field}=${JSON.stringify(d.equals)} (${d.message})`).join("; ")}.` : "")
+    const matched = derived.filter(d => !d.unmatched), unmatched = derived.filter(d => d.unmatched);
+    return (matched.length ? ` Set by the changed paths: ${matched.map(d => `${d.field}=${JSON.stringify(d.equals)} (${d.message})`).join("; ")}.` : "")
+      + (unmatched.length ? ` Set by the changed paths (no rule matched): ${unmatched.map(d => `${d.field}=${JSON.stringify(d.equals)}`).join("; ")}.` : "")
       + (kept.length ? ` Selected over the changed paths, activating at least as many steps: ${kept.map(k => `${k.field}=${JSON.stringify(k.selected)} (the changed paths set ${JSON.stringify(k.derived)}: ${k.message})`).join("; ")}.` : "");
   }
   /** What a step that names its command still needs, for refusals and the briefing; empty for any other step. */

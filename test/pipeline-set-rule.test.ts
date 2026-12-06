@@ -171,10 +171,10 @@ test("set: validation names the field and its legal values", () => {
   assert.throws(() => validateGraph({ ...en, pathRules: [{ ...DANISH, set: { field: "locale", equals: "de" } }] }), /invalid match for locale/);
 });
 
-function office(t: TestContext, rules: PipelinePathRule[] = [DANISH]) {
+function office(t: TestContext, rules: PipelinePathRule[] = [DANISH], make: (...rules: PipelinePathRule[]) => PipelineGraph = graph) {
   const dir = tempDir(t, "pipeline-set-rule"); const root = join(dir, "repo");
   mkdirSync(root); git(root, "init", "-q", "-b", "dev");
-  writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "test", pipeline: graph(...rules) }));
+  writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "test", pipeline: make(...rules) }));
   mkdirSync(join(root, "messages", "da"), { recursive: true }); writeFileSync(join(root, "messages", "da", "common.json"), "{}\n");
   git(root, "add", "."); git(root, "commit", "-qm", "base"); git(root, "checkout", "-q", "-b", "wave");
   const db = openDatabase(join(dir, "office.sqlite")); t.after(() => db.close());
@@ -252,4 +252,86 @@ test("a re-pin that changes a derived value re-scopes the run, with no selection
   assert.deepEqual(repinned.selections, {});
   assert.equal(repinned.scopeRevision, 1, "the diff now sets danish=false instead of true: a new selection scope");
   assert.equal(o.states(run.id).da, "inactive");
+});
+
+// A field only set rules decide: shared code (lib/) needs the cross-team review; with `otherwise`, a change that touches no
+// shared code derives shared=false instead of waiting for a manual selection.
+const SHARED: PipelinePathRule = { prefixes: ["lib"], set: { field: "shared", equals: true, otherwise: false }, message: "Shared code changed: the cross-team review applies" };
+const sharedGraph = (...pathRules: PipelinePathRule[]): PipelineGraph => ({ version: 1, id: "shared", label: "Shared", entry: "checks",
+  fields: [{ id: "shared", label: "Shared", type: "boolean" }],
+  nodes: [check, { id: "who", label: "Shared?", kind: "condition", field: "shared" },
+    { id: "cross", label: "Cross-team review", kind: "step", source: "builtin:check", evidence: ["report"] }, { id: "deliver", label: "Deliver", kind: "delivery", delivery: "handoff" }],
+  edges: [{ id: "a", from: "checks", to: "who" }, { id: "yes", from: "who", to: "cross", port: "true" }, { id: "no", from: "who", to: "deliver", port: "false" }, { id: "b", from: "cross", to: "deliver" }],
+  pathRules });
+
+test("otherwise: no matching set rule derives the default, a match derives the rule's value, through the same evaluator", () => {
+  const g = validateGraph(sharedGraph(SHARED));
+  assert.deepEqual(g.pathRules, [SHARED], "otherwise round-trips through validation");
+  const da = derive(g, {}, ["messages/da/common.json"]);
+  assert.deepEqual(da, { values: { shared: false }, derived: [{ field: "shared", equals: false, message: "no rule matched", unmatched: true }], kept: [], conflicts: [] });
+  assert.deepEqual(selected(g, da.values), [], "no manual selection is needed");
+  assert.deepEqual(pathProblems(g, {}, ["messages/da/common.json"]), []);
+  const lib = derive(g, {}, ["lib/a.ts", "messages/da/common.json"]);
+  assert.deepEqual(lib.values, { shared: true });
+  assert.deepEqual(lib.derived, [{ field: "shared", equals: true, message: SHARED.message }]);
+  // The default is judged like any derived value: a stricter selection stands, named with both values.
+  assert.deepEqual(pathProblems(g, { shared: true }, ["messages/da/common.json"]), []);
+  assert.deepEqual(derive(g, { shared: true }, ["messages/da/common.json"]).kept, [{ field: "shared", selected: true, derived: false, message: "no rule matched" }]);
+  assert.deepEqual(derive(g, { shared: false }, ["messages/da/common.json"]), { values: { shared: false }, derived: [], kept: [], conflicts: [] }, "an agreeing selection is the lead's");
+  // ...and a weaker one against a match is still refused.
+  assert.match(pathProblems(g, { shared: false }, ["lib/a.ts"]).join(), /^Shared code changed: the cross-team review applies \(the changed paths set Shared = true; the selection Shared = false would activate fewer/);
+  // A later rule whose when reads the field sees the default where it is set, as it would a rule's value.
+  const chained = validateGraph({ ...sharedGraph(SHARED, { prefixes: ["messages"], when: { field: "shared", equals: false }, set: { field: "small", equals: true }, message: "local copy is small" }),
+    fields: [{ id: "shared", label: "Shared", type: "boolean" }, { id: "small", label: "Small", type: "boolean" }],
+    edges: sharedGraph().edges.map(e => e.id === "b" ? { ...e, when: { field: "small", equals: false } } : e).concat([{ id: "c", from: "cross", to: "deliver" }]) });
+  assert.deepEqual(derive(chained, {}, ["messages/da/common.json"]).values, { shared: false, small: true });
+});
+
+test("otherwise: without the opt-in nothing changes; a weaker selection against a stricter default is refused", () => {
+  const plain: PipelinePathRule = { ...SHARED, set: { field: "shared", equals: true } };
+  const g = validateGraph(sharedGraph(plain));
+  assert.deepEqual(derive(g, {}, ["messages/da/common.json"]), { values: {}, derived: [], kept: [], conflicts: [] });
+  assert.deepEqual(selected(g, {}), ["select Shared"]);
+  // The default can be the stricter value too: then the lead may not select a weaker one where no rule matched.
+  const strict = validateGraph(sharedGraph({ prefixes: ["messages"], set: { field: "shared", equals: false, otherwise: true }, message: "copy-only changes stay local" }));
+  assert.deepEqual(derive(strict, {}, ["lib/a.ts"]).values, { shared: true });
+  assert.match(pathProblems(strict, { shared: false }, ["lib/a.ts"]).join(), /^no rule matched \(the changed paths set Shared = true; the selection Shared = false would activate fewer/);
+});
+
+test("otherwise: validation allows it only on a field only set rules decide, on its last set rule, with a legal value", () => {
+  const refused = (rules: object[], pattern: RegExp) => assert.throws(() => validateGraph({ ...sharedGraph(), pathRules: rules }), { code: "pipeline_invalid", message: pattern });
+  refused([{ ...SHARED, set: { field: "shared", equals: true, otherwise: "no" } }], /invalid otherwise for shared/);
+  refused([SHARED, { prefixes: ["src"], require: { field: "shared", equals: true }, message: "src is shared" }], /otherwise for shared needs a field only set rules decide/);
+  refused([SHARED, { prefixes: ["src"], when: { field: "shared", equals: false }, only: true, message: "local only" }], /otherwise for shared needs a field only set rules decide/);
+  refused([SHARED, { prefixes: ["pkg"], set: { field: "shared", equals: true }, message: "pkg is shared" }], /otherwise for shared belongs on its last set rule/);
+  const two = validateGraph(sharedGraph({ prefixes: ["pkg"], set: { field: "shared", equals: true }, message: "pkg is shared" }, SHARED));
+  assert.deepEqual(derive(two, {}, ["pkg/x.ts"]).derived, [{ field: "shared", equals: true, message: "pkg is shared" }], "an earlier rule that fired keeps the default out");
+  assert.deepEqual(derive(two, {}, ["docs/x.md"]).values, { shared: false });
+});
+
+test("otherwise: a da-only change starts with shared=false and no selection; status says no rule matched", t => {
+  const o = office(t, [SHARED], sharedGraph);
+  o.change("messages/da/common.json", '{"hello": "hej"}\n');
+  const run = o.start();
+  assert.deepEqual(run.selections, {});
+  o.p.done(o.lead, { runId: run.id, clientId: "checks", expectedRevision: o.p.get(run.id).revision, nodeId: "checks", notes: "ok", evidence: [{ kind: "check", summary: "passed", command: "npm test", exitCode: 0 }] });
+  assert.deepEqual(o.states(run.id), { checks: "done", who: "done", cross: "inactive", deliver: "ready" });
+  assert.match(o.p.status(o.lead, run.id).text, /Set by the changed paths \(no rule matched\): shared=false\./);
+  const allowed = o.gate(run.id);
+  assert.equal(allowed.allowed, true, allowed.reasons.join("; "));
+  // The lead may choose the stricter value; it stands and status names both.
+  const kept = o.p.branch(o.lead, { runId: run.id, clientId: "on", expectedRevision: o.p.get(run.id).revision, selections: { shared: true }, rationale: "review it across teams anyway" });
+  assert.equal(kept.steps.find(s => s.nodeId === "cross")!.state, "blocked");
+  assert.match(o.p.status(o.lead, run.id).text, /Selected over the changed paths, activating at least as many steps: shared=true \(the changed paths set false: no rule matched\)\./);
+});
+
+test("otherwise: a lib/ change derives shared=true and activates the cross-team review", t => {
+  const o = office(t, [SHARED], sharedGraph);
+  o.change("lib/a.ts", "export {};\n");
+  const run = o.start();
+  o.p.done(o.lead, { runId: run.id, clientId: "checks", expectedRevision: o.p.get(run.id).revision, nodeId: "checks", notes: "ok", evidence: [{ kind: "check", summary: "passed", command: "npm test", exitCode: 0 }] });
+  assert.equal(o.states(run.id).cross, "ready");
+  const text = o.p.status(o.lead, run.id).text;
+  assert.match(text, /Set by the changed paths: shared=true \(Shared code changed: the cross-team review applies\)\./);
+  assert.doesNotMatch(text, /no rule matched/);
 });

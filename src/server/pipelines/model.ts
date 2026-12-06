@@ -1,5 +1,5 @@
 // Pure pipeline validation and activation. Nothing here executes repository instructions.
-import type { PipelineGraph, PipelineLayout, PipelineMatch, PipelinePathRule, PipelineValue } from "../../shared/pipeline.ts";
+import type { PipelineGraph, PipelineLayout, PipelineMatch, PipelinePathRule, PipelineSet, PipelineValue } from "../../shared/pipeline.ts";
 import { orphanFieldProblems } from "../../shared/pipeline.ts";
 import { InboxError } from "../errors.ts";
 import { requestFingerprint } from "../fingerprint.ts";
@@ -134,13 +134,25 @@ export function validateGraph(input: unknown, options: { allowUnreferencedFields
     if (!prefixes.length || prefixes.some(p => p.startsWith("/") || p.split("/").includes("..") || p.includes("\\") || p.includes("\0"))) bad("path prefixes must be repo-relative");
     if (r.only !== undefined && typeof r.only !== "boolean") bad("only must be boolean");
     if (!r.only && r.require === undefined && r.set === undefined) bad("path rule needs only, require or set");
-    const set = r.set === undefined ? undefined : match(r.set);
+    const set: PipelineSet | undefined = r.set === undefined ? undefined : match(r.set);
+    const otherwise = r.set === undefined ? undefined : obj(r.set).otherwise;
+    if (set && otherwise !== undefined) {
+      const f = fieldMap.get(set.field)!;
+      if (f.type === "boolean" ? typeof otherwise !== "boolean" : !f.options!.includes(otherwise as string)) bad(`invalid otherwise for ${set.field}`);
+      set.otherwise = otherwise as PipelineValue;
+    }
     if (set && (r.only || r.require !== undefined)) bad("a path rule that sets a field neither requires one nor sets only: give it a rule of its own");
     if (set && r.when !== undefined && obj(r.when).field === set.field) bad(`a path rule cannot both read and set ${set.field}`);
     const except = r.except === undefined ? undefined : arr(r.except).map(globPattern);
     if (except && !except.length) bad("path rule except needs at least one glob pattern; omit it to exclude nothing");
     return { prefixes, message: text(r.message), ...(except ? { except } : {}), ...(r.when !== undefined ? { when: match(r.when) } : {}), ...(r.require !== undefined ? { require: match(r.require) } : {}), ...(set ? { set } : {}), ...(r.only !== undefined ? { only: r.only as boolean } : {}) };
   });
+  for (const [i, rule] of (graph.pathRules ?? []).entries()) {
+    if (rule.set?.otherwise === undefined) continue;
+    const field = rule.set.field; const rules = graph.pathRules!;
+    if (rules.some((r, j) => j > i && r.set?.field === field)) bad(`otherwise for ${field} belongs on its last set rule: a later rule could fire after the default was taken`);
+    if (rules.some(r => !r.set && (r.require?.field === field || r.when?.field === field))) bad(`otherwise for ${field} needs a field only set rules decide: a require or only rule names it`);
+  }
   if (!options.allowUnreferencedFields) {
     const details = orphanFieldProblems(graph);
     if (details.length) throw Object.assign(new InboxError(422, `pipeline: ${details.map(d => `${d.path}: ${d.message}`).join("; ")}`, "pipeline_invalid"), { details });
@@ -208,12 +220,14 @@ const underPrefix = (path: string, prefix: string) => path === prefix || path.st
 const counted = (rule: PipelinePathRule, paths: string[]) => rule.except?.length ? paths.filter(p => !rule.except!.some(glob => globMatches(glob, p))) : paths;
 const touches = (rule: PipelinePathRule, paths: string[]) => counted(rule, paths).some(p => rule.prefixes.some(prefix => underPrefix(p, prefix)));
 /** A field's value as text, for messages: an enum option, or true/false. */
+/** The message of a value a `set` rule's `otherwise` gave because no rule for its field matched the changed paths. */
+export const NO_RULE_MATCHED = "no rule matched";
 const shown = (g: PipelineGraph, field: string, value: PipelineValue) => `${g.fields.find(f => f.id === field)?.label ?? field} = ${String(value)}`;
 export type Derivation = {
   /** The lead's selections with every value the diff set added: what activation, selection and path guards read. */
   values: Record<string, PipelineValue>;
   /** Values set by the changed paths that the lead did not select, each with the message of the rule that set it. */
-  derived: Array<{ field: string; equals: PipelineValue; message: string }>;
+  derived: Array<{ field: string; equals: PipelineValue; message: string; unmatched?: true }>;
   /** Explicit selections that differ from what a rule sets but activate every step it would (and more): they stand. */
   kept: Array<{ field: string; selected: PipelineValue; derived: PipelineValue; message: string }>;
   /** Refusals: an explicit selection that would activate fewer steps than the value the diff sets, or rules that disagree. */
@@ -246,19 +260,26 @@ const covers = (g: PipelineGraph, values: Record<string, PipelineValue>, narrowe
  */
 function apply(g: PipelineGraph, selections: Record<string, PipelineValue>, paths: string[], wins: (field: string) => boolean) {
   const values = { ...selections }; const derived: Derivation["derived"] = []; const differing: Derivation["kept"] = []; const disagreements: Array<{ field: string; text: string }> = [];
+  const fired = new Set<string>();
   for (const rule of g.pathRules ?? []) {
-    if (!rule.set || (rule.when && values[rule.when.field] !== rule.when.equals) || !touches(rule, paths)) continue;
-    const { field, equals } = rule.set;
+    if (!rule.set) continue;
+    const fires = !(rule.when && values[rule.when.field] !== rule.when.equals) && touches(rule, paths);
+    if (fires) fired.add(rule.set.field);
+    // `otherwise`: the field's last set rule, and none for it fired on this diff: the default is set here, like any value.
+    const unmatched = !fires && rule.set.otherwise !== undefined && !fired.has(rule.set.field);
+    if (!fires && !unmatched) continue;
+    const field = rule.set.field; const equals = unmatched ? rule.set.otherwise! : rule.set.equals;
+    const message = unmatched ? NO_RULE_MATCHED : rule.message;
     if (Object.hasOwn(selections, field) && !wins(field)) {
-      if (selections[field] !== equals) differing.push({ field, selected: selections[field]!, derived: equals, message: rule.message });
+      if (selections[field] !== equals) differing.push({ field, selected: selections[field]!, derived: equals, message });
       continue;
     }
     const earlier = derived.find(d => d.field === field);
     if (earlier && earlier.equals !== equals) {
-      disagreements.push({ field, text: `path rules disagree for this diff: "${earlier.message}" sets ${shown(g, field, earlier.equals)} and "${rule.message}" sets ${shown(g, field, equals)}. Select ${g.fields.find(f => f.id === field)?.label ?? field} explicitly with a value that activates every step either would; if no value does, abandon the run and fix the rules` });
+      disagreements.push({ field, text: `path rules disagree for this diff: "${earlier.message}" sets ${shown(g, field, earlier.equals)} and "${message}" sets ${shown(g, field, equals)}. Select ${g.fields.find(f => f.id === field)?.label ?? field} explicitly with a value that activates every step either would; if no value does, abandon the run and fix the rules` });
       continue;
     }
-    if (!earlier) derived.push({ field, equals, message: rule.message });
+    if (!earlier) derived.push({ field, equals, message, ...(unmatched ? { unmatched: true as const } : {}) });
     values[field] = equals;
   }
   return { values, derived: derived.filter(d => !Object.hasOwn(selections, d.field)), differing, disagreements };
