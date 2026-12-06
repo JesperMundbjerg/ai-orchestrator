@@ -1,32 +1,39 @@
-// `inbox lease …`: the office-run capture lease (one headless checker per repository, FIFO).
+// `inbox lease …`: the office-run leases, one per repository and resource, FIFO: `capture` (the headless checker) and
+// `land` (the turn on the integration branch).
 // Answers at once; --wait keeps asking (idempotent re-acquire keeps the place in line) until it holds the lease or the
 // deadline passes, up to MAX_WAIT_SECONDS. A poll that times out or cannot reach the office does not end the wait.
 
 import { parseArgs } from "node:util";
 import { AgentClientError, call } from "../shared/agent-client.ts";
-import { LEASE_RESOURCES, MAX_CAPACITY, MAX_WAIT_SECONDS, type LeaseResource, type LeaseResult } from "../shared/leases.ts";
+import { LEASE_KINDS, LEASE_RESOURCES, MAX_CAPACITY, MAX_WAIT_SECONDS, type LeaseResource, type LeaseResult } from "../shared/leases.ts";
 import type { SessionInput } from "../shared/types.ts";
 
-export const LEASE_HELP = `  inbox lease acquire capture [--run RUN] [--reason TEXT] [--wait SEC]
-                                  the project's headless checker (captures, npm run check, browser tests), shared by every
-                                  checkout, lane and team of the repository: yours at once when a slot is free (one slot unless
-                                  its lead raised the capacity), else you join the queue and the office tells you when it is
-                                  yours. Exits 0 when you hold it, 3 while you wait in line. --wait SEC keeps asking until you
-                                  hold it or SEC seconds pass (at most 7200 = 2 h; more is capped, and it says so). A slow or
-                                  restarting office does not end the wait; a refusal (not your team, unknown run) does
-  inbox lease release capture [--if-reason-prefix TEXT]
+export const LEASE_HELP = `  RESOURCE is one of ${LEASE_RESOURCES.join(", ")}; each is its own lease per repository (its own holders, queue, limit and
+  capacity), shared by every checkout, lane and team of it, and holding one never affects the other:
+    capture   the project's headless checker (captures, npm run check, browser tests); hold limit ${LEASE_KINDS.capture.holdMinutes} min by default
+    land      the project's turn on its integration branch: hold it while you rebase onto the integration branch, re-run
+              the checks and land; small no-run landings acquire it too, briefly, so nobody moves the branch under a
+              holder. Hold limit ${LEASE_KINDS.land.holdMinutes} min by default. The office does not enforce it on pushes or the gate:
+              the repository's land script opts into it
+  inbox lease acquire RESOURCE [--run RUN] [--reason TEXT] [--wait SEC]
+                                  yours at once when a slot is free (one slot unless its lead raised the capacity), else you
+                                  join the queue and the office tells you when it is yours. Exits 0 when you hold it, 3 while
+                                  you wait in line. --wait SEC keeps asking until you hold it or SEC seconds pass (at most
+                                  7200 = 2 h; more is capped, and it says so). A slow or restarting office does not end the
+                                  wait; a refusal (not your team, unknown run) does
+  inbox lease release RESOURCE [--if-reason-prefix TEXT]
                                   done: the next in line gets your slot and is told. With --if-reason-prefix it releases only
                                   when your hold's reason starts with TEXT (case-sensitive, exactly as typed, a trailing space
                                   counts; not empty), checked and released in one step: for an exit hook that must not read
                                   first. Otherwise, or when you hold nothing, it releases nothing, says why and exits 0
-  inbox lease renew capture       extend your hold by the project's limit (default 30 min); an expired hold passes on
-  inbox lease leave capture       leave the queue
-  inbox lease status capture      holders, since, expiry, run, capacity and queue
-  inbox lease revoke capture --reason TEXT [--holder NAME]
+  inbox lease renew RESOURCE      extend your hold by the project's limit for it; an expired hold passes on
+  inbox lease leave RESOURCE      leave the queue
+  inbox lease status RESOURCE     holders, since, expiry, run, capacity and queue
+  inbox lease revoke RESOURCE --reason TEXT [--holder NAME]
                                   the project's lead only: take it from a holder (--holder names which when several hold it);
                                   holder and queue are told
-  inbox lease limit capture --minutes N          the project's lead only: how long a hold lasts
-  inbox lease capacity capture N                 the project's lead only: how many agents may hold it at once (1–10, default 1).
+  inbox lease limit RESOURCE --minutes N         the project's lead only: how long a hold lasts (1–240)
+  inbox lease capacity RESOURCE N                the project's lead only: how many agents may hold it at once (1–10, default 1).
                                   Raising it grants waiters at once; lowering it never revokes a holder, it only stops granting
                                   until the holders are below it
       common: --repo PATH (a checkout of the repository; default: where you run it)  --json`;
@@ -49,7 +56,7 @@ export async function leaseCommand(argv: string[], session: (harness?: string, s
   const [action, resource, count] = positionals;
   if (!action || flags.help) return console.log(LEASE_HELP);
   if (!ACTIONS.includes(action as typeof ACTIONS[number])) throw new Error(`inbox lease ${action}: use ${ACTIONS.join(", ")}`);
-  if (!LEASE_RESOURCES.includes(resource as LeaseResource)) throw new Error(`inbox lease ${action} needs the resource: ${LEASE_RESOURCES.join(" or ")}`);
+  if (!LEASE_RESOURCES.includes(resource as LeaseResource)) throw new Error(`inbox lease ${action} needs the resource: ${LEASE_RESOURCES.join(" or ")}${resource ? ` (not ${resource})` : ""}`);
   const body: Record<string, unknown> = { session: session(flags.harness, flags.session), resource, repo: flags.repo };
   if (action === "acquire") Object.assign(body, { run: flags.run, reason: flags.reason });
   if (flags["if-reason-prefix"] !== undefined) {
@@ -69,7 +76,7 @@ export async function leaseCommand(argv: string[], session: (harness?: string, s
   }
   if (action === "limit") {
     const minutes = Number(flags.minutes);
-    if (!Number.isInteger(minutes) || minutes < 1) throw new Error("inbox lease limit needs --minutes N");
+    if (!Number.isInteger(minutes) || minutes < 1) throw new Error(`inbox lease limit ${resource} needs --minutes N`);
     body.minutes = minutes;
   }
   let result = await call<LeaseResult>(`/api/agent/lease/${action}`, body);

@@ -23,7 +23,9 @@ test("inbox help COMMAND and inbox COMMAND --help give the same detail, and ever
     assert.ok(detail.trim().length > 100, `${command} has detail`);
     assert.equal(inbox(command, "--help"), detail, `${command} --help is its help`);
   }
-  assert.match(inbox("lease", "--help"), /lease acquire capture/);
+  const lease = inbox("lease", "--help");
+  assert.match(lease, /RESOURCE is one of capture, land/);
+  assert.match(lease, /lease acquire RESOURCE/);
   assert.match(fails("help", "nope"), /no help for "nope"/);
 });
 

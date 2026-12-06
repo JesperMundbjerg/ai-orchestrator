@@ -1,6 +1,8 @@
-// The office-run capture lease: one per repository (its Git common dir), shared by all of its
-// checkouts, lanes and teams. It enforces the founder's rule of one headless checker at a time
-// (probe/take captures, npm run check, full browser tests), so it is mutual exclusion, not a port.
+// The office-run leases: one per repository (its Git common dir) and resource, shared by all of its
+// checkouts, lanes and teams. `capture` enforces the founder's rule of one headless checker at a time
+// (probe/take captures, npm run check, full browser tests); `land` is the FIFO turn on the integration
+// branch (rebase, re-check, land), which the repository's land script opts into: the office never
+// enforces it on a push or a gate. Each is mutual exclusion, not a port, and the two never touch.
 // Its capacity is how many agents may hold it at once (1 unless the lead raises it). Whoever asks
 // while every slot is taken joins a FIFO queue and gets an answer at once; when a slot frees, the
 // office tells the next in line through the ordinary delivery path. Each hold has its own expiry,
@@ -16,7 +18,7 @@ import { atomic } from "./store/atomic.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
-import { DEFAULT_HOLD_MINUTES, MAX_CAPACITY, MAX_HOLD_MINUTES, type LeaseResource, type LeaseResult, type LeaseView } from "../shared/leases.ts";
+import { LEASE_KINDS, MAX_CAPACITY, MAX_HOLD_MINUTES, type LeaseResource, type LeaseResult, type LeaseView } from "../shared/leases.ts";
 import type { Team, WorldAgent } from "../shared/types.ts";
 import { InboxError } from "./errors.ts";
 import { repository } from "./pipelines/candidate.ts";
@@ -25,7 +27,6 @@ import { repository } from "./pipelines/candidate.ts";
 export const GONE_MS = 5 * 60_000;
 /** A path's repository is looked up again after this long. */
 const REPO_CACHE_MS = 5 * 60_000;
-const RELEASE = "release with inbox lease release capture";
 
 type Repo = { common: string; root: string; top: string };
 type Row = Record<string, unknown>;
@@ -57,6 +58,8 @@ export interface LeaseInput {
 const str = (v: unknown): string => (v == null ? "" : String(v));
 const opt = (v: unknown): string | null => (v == null ? null : String(v));
 const clock = (iso: string): string => `${iso.slice(11, 16)} UTC`;
+/** "capture lease", "land lease". */
+const leaseName = (place: Place): string => `${place.resource} lease`;
 
 export class Leases {
   private db: DatabaseSync;
@@ -120,7 +123,7 @@ export class Leases {
     const result = this.op(state, place, (fx) => {
       const mine = this.holderRow(place, actor.id);
       if (prefix !== undefined) {
-        if (!mine) skip.why = `you hold nothing on ${this.project(place)}'s capture lease`;
+        if (!mine) skip.why = `you hold nothing on ${this.project(place)}'s ${leaseName(place)}`;
         else if (!str(mine.reason).startsWith(prefix)) skip.why = `your hold's reason ${mine.reason == null ? "is empty" : `"${str(mine.reason)}"`} does not start with "${prefix}"`;
         if (skip.why) return;
       }
@@ -138,7 +141,7 @@ export class Leases {
     const state = this.office.state();
     const place = this.place(actor, input);
     return this.op(state, place, (fx) => {
-      if (this.holderRow(place, actor.id)) throw new InboxError(409, "you hold the capture lease: release it with inbox lease release capture", "lease_held");
+      if (this.holderRow(place, actor.id)) throw new InboxError(409, `you hold the ${leaseName(place)}: release it with inbox lease release ${place.resource}`, "lease_held");
       const entry = this.entry(place, actor.id);
       if (entry) this.dropEntry(fx, place, entry, "left");
     }, actor);
@@ -168,17 +171,17 @@ export class Leases {
     const reason = input.reason.trim();
     return this.op(state, place, (fx) => {
       const all = this.holders(place);
-      if (!all.length) throw new InboxError(409, `nobody holds ${this.project(place)}'s capture lease`, "lease_free");
+      if (!all.length) throw new InboxError(409, `nobody holds ${this.project(place)}'s ${leaseName(place)}`, "lease_free");
       const named = input.holder?.trim().toLowerCase();
       const target = named ? all.find((h) => str(h.agent_id) === input.holder!.trim() || str(h.agent_name).toLowerCase() === named) : all.length === 1 ? all[0] : undefined;
-      if (!target) throw new InboxError(named ? 404 : 400, named ? `${input.holder} does not hold ${this.project(place)}'s capture lease; it is held by ${all.map((h) => str(h.agent_name)).join(", ")}` : `${all.length} agents hold ${this.project(place)}'s capture lease (${all.map((h) => str(h.agent_name)).join(", ")}): name the one to revoke with --holder NAME`, named ? "lease_holder_unknown" : "lease_holder_required");
+      if (!target) throw new InboxError(named ? 404 : 400, named ? `${input.holder} does not hold ${this.project(place)}'s ${leaseName(place)}; it is held by ${all.map((h) => str(h.agent_name)).join(", ")}` : `${all.length} agents hold ${this.project(place)}'s ${leaseName(place)} (${all.map((h) => str(h.agent_name)).join(", ")}): name the one to revoke with --holder NAME`, named ? "lease_holder_unknown" : "lease_holder_required");
       const holder = this.who(target);
       this.note(fx, place, "revoke", holder, { heldMs: this.since(target.granted_at), reason, by: actor.name, byAgentId: actor.id });
-      if (holder.agentId !== actor.id) fx.notices.push([holder.agentId, `${actor.name} revoked your capture lease on ${this.project(place)}: ${reason}. Stop capturing now; ask again with inbox lease acquire capture when you need it.`]);
+      if (holder.agentId !== actor.id) fx.notices.push([holder.agentId, `${actor.name} revoked your ${leaseName(place)} on ${this.project(place)}: ${reason}. ${LEASE_KINDS[place.resource].stop}; ask again with inbox lease acquire ${place.resource} when you need it.`]);
       this.removeHolder(place, target);
       const next = this.fill(fx, place);
       for (const w of this.queue(place)) {
-        fx.notices.push([str(w.agent_id), `${actor.name} revoked ${holder.name}'s capture lease on ${this.project(place)} (${reason}). ${this.after(place, next, "has it now", "It is free")}; you are #${this.position(place, str(w.agent_id))} in line, and the office tells you when it is yours.`]);
+        fx.notices.push([str(w.agent_id), `${actor.name} revoked ${holder.name}'s ${leaseName(place)} on ${this.project(place)} (${reason}). ${this.after(place, next, "has it now", "It is free")}; you are #${this.position(place, str(w.agent_id))} in line, and the office tells you when it is yours.`]);
       }
     }, actor);
   }
@@ -225,14 +228,14 @@ export class Leases {
     return rows.map((r) => ({ agentId: str(r.agent_id), runTeamId: opt(r.run_team_id) }));
   }
 
-  /** A project's lease for its team panel: read-only (expiry waits for the next sweep), null when never used. */
-  forTeam(teamId: string): LeaseView | null {
+  /** A project's lease of one resource for its team panel: read-only (expiry waits for the next sweep), null when never used. */
+  forTeam(teamId: string, resource: LeaseResource = "capture"): LeaseView | null {
     const state = this.office.state();
     const team = state.teams.find((t) => t.id === teamId);
     if (!team) throw new InboxError(404, "no such team");
     const repo = [team.path, ...team.worktrees].map((p) => (p ? this.repoOf(p) : null)).find(Boolean);
     if (!repo) return null;
-    const place: Place = { repo: repo.common, root: repo.root, resource: "capture" };
+    const place: Place = { repo: repo.common, root: repo.root, resource };
     if (!this.db.prepare("SELECT 1 FROM capture_leases WHERE repo = ? AND resource = ?").get(place.repo, place.resource)) return null;
     return this.view(place, state);
   }
@@ -266,7 +269,7 @@ export class Leases {
       try { this.office.telemetry?.note("lease", n.runId, n.teamId, n.detail); } catch { /* telemetry never blocks a lease */ }
     }
     for (const [agentId, text] of fx.notices) {
-      try { this.office.notify(agentId, text); } catch (err) { console.error(`capture lease notice: ${(err as Error).message}`); }
+      try { this.office.notify(agentId, text); } catch (err) { console.error(`lease notice: ${(err as Error).message}`); }
     }
     if (fx.changed || fx.notes.length || fx.notices.length) {
       try { this.onChange(); } catch { /* only a redraw */ }
@@ -288,9 +291,9 @@ export class Leases {
         this.note(fx, place, "expire", holder, { heldMs: this.since(row.granted_at) });
         this.removeHolder(place, row);
         const after = this.after(place, this.fill(fx, place), "", "it is free");
-        fx.notices.push([holder.agentId, `Your capture lease on ${this.project(place)} expired after ${minutes} min without a release or renewal, and ${after}. Stop capturing now; ask again with inbox lease acquire capture.`]);
+        fx.notices.push([holder.agentId, `Your ${leaseName(place)} on ${this.project(place)} expired after ${minutes} min without a release or renewal, and ${after}. ${LEASE_KINDS[place.resource].stop}; ask again with inbox lease acquire ${place.resource}.`]);
         const lead = this.leadFor(place, state);
-        if (lead && lead.agentId !== holder.agentId) fx.notices.push([lead.agentId, `Capture lease: ${holder.name}'s hold on ${this.project(place)} expired after ${minutes} min without a release; ${after}.`]);
+        if (lead && lead.agentId !== holder.agentId) fx.notices.push([lead.agentId, `${LEASE_KINDS[place.resource].label} lease: ${holder.name}'s hold on ${this.project(place)} expired after ${minutes} min without a release; ${after}.`]);
       }
     }
     // Free slots with someone waiting (a raised capacity, a restart): the queue moves on.
@@ -349,7 +352,8 @@ export class Leases {
       const minutes = Math.round(this.holdMs(lease) / 60_000);
       const capacity = this.capacityOf(lease);
       const slots = capacity > 1 ? ` (${this.holders(place).length} of ${capacity} slots in use)` : "";
-      fx.notices.push([who.agentId, `Capture lease granted: go ahead; ${RELEASE}. It is ${this.project(place)}'s ${capacity > 1 ? `headless checker, open to ${capacity} holders at once` : "one headless checker"} (captures, npm run check, browser tests), yours for ${minutes} min until ${clock(expiresAt)}${who.runId ? ` for run ${who.runId}` : ""}${slots}; extend with inbox lease renew capture.`]);
+      const kind = LEASE_KINDS[place.resource];
+      fx.notices.push([who.agentId, `${kind.label} lease granted: go ahead; release with inbox lease release ${place.resource}. It is ${this.project(place)}'s ${capacity > 1 ? `${kind.thing}, open to ${capacity} holders at once` : `one ${kind.thing}`} (${kind.does}), yours for ${minutes} min until ${clock(expiresAt)}${who.runId ? ` for run ${who.runId}` : ""}${slots}; extend with inbox lease renew ${place.resource}.`]);
     }
   }
 
@@ -368,13 +372,13 @@ export class Leases {
     const position = this.position(place, actor.id);
     const names = this.holders(place).map((h) => str(h.agent_name));
     const holder = names.length ? `${names.join(" and ")} ${names.length > 1 ? "hold" : "holds"} it` : "nobody holds it";
-    throw new InboxError(403, `only the holder can ${what} ${this.project(place)}'s capture lease, and ${holder}${position ? `; you are #${position} in line (leave with inbox lease leave capture)` : ""}`, "lease_not_holder");
+    throw new InboxError(403, `only the holder can ${what} ${this.project(place)}'s ${leaseName(place)}, and ${holder}${position ? `; you are #${position} in line (leave with inbox lease leave ${place.resource})` : ""}`, "lease_not_holder");
   }
 
   private requireLead(actor: WorldAgent, place: Place, state: Office, what: string): void {
     const lead = this.leadFor(place, state);
     if (lead?.agentId === actor.id) return;
-    throw new InboxError(403, lead ? `only ${lead.name}, the lead for ${this.project(place)}, can ${what} its capture lease` : `nobody leads a standing team for ${this.project(place)} (or its main checkout's project), so nobody can ${what} its capture lease`, "lease_lead_required");
+    throw new InboxError(403, lead ? `only ${lead.name}, the lead for ${this.project(place)}, can ${what} its ${leaseName(place)}` : `nobody leads a standing team for ${this.project(place)} (or its main checkout's project), so nobody can ${what} its ${leaseName(place)}`, "lease_lead_required");
   }
 
   /**
@@ -452,8 +456,9 @@ export class Leases {
     return { leaseId: str(row.lease_id), agentId: str(row.agent_id), name: str(row.agent_name), runId: opt(row.run_id), runTeamId: opt(row.run_team_id), reason: opt(row.reason) };
   }
 
+  /** The lead's limit, or the resource's own default (capture 30 min, land 45). */
   private holdMs(lease: Row): number {
-    return lease.hold_ms == null ? DEFAULT_HOLD_MINUTES * 60_000 : Number(lease.hold_ms);
+    return lease.hold_ms == null ? LEASE_KINDS[str(lease.resource) as LeaseResource].holdMinutes * 60_000 : Number(lease.hold_ms);
   }
 
   private since(iso: unknown): number {
@@ -488,14 +493,14 @@ export class Leases {
     const line = (w: { name: string; runId: string | null }) => `${w.name}${w.runId ? ` (run ${w.runId})` : ""}`;
     const queue = view.queue.length ? ` In line: ${view.queue.map((w) => `${w.position}. ${line(w)}`).join(", ")}.` : " Nobody is waiting.";
     const taken = `${view.holders.length} of ${view.capacity} slots in use`;
-    const held = view.holders.length === 0 ? `${view.project}'s capture lease is free.`
-      : view.capacity === 1 && view.holders.length === 1 ? `${line(view.holder!)} holds ${view.project}'s capture lease since ${clock(view.holder!.since)}, until ${clock(view.holder!.expiresAt)}.`
-      : `${view.holders.map((h) => `${line(h)} (since ${clock(h.since)}, until ${clock(h.expiresAt)})`).join(", ")} ${view.holders.length > 1 ? "hold" : "holds"} ${view.project}'s capture lease (${taken}).`;
+    const held = view.holders.length === 0 ? `${view.project}'s ${leaseName(place)} is free.`
+      : view.capacity === 1 && view.holders.length === 1 ? `${line(view.holder!)} holds ${view.project}'s ${leaseName(place)} since ${clock(view.holder!.since)}, until ${clock(view.holder!.expiresAt)}.`
+      : `${view.holders.map((h) => `${line(h)} (since ${clock(h.since)}, until ${clock(h.expiresAt)})`).join(", ")} ${view.holders.length > 1 ? "hold" : "holds"} ${view.project}'s ${leaseName(place)} (${taken}).`;
     const slots = view.capacity > 1 && mine ? ` (${taken})` : "";
     const text = mine
-      ? `You hold ${view.project}'s capture lease (since ${clock(mine.since)}, until ${clock(mine.expiresAt)}${mine.runId ? `, run ${mine.runId}` : ""})${slots}: go ahead; ${RELEASE} as soon as you are done, or extend with inbox lease renew capture.${queue}`
+      ? `You hold ${view.project}'s ${leaseName(place)} (since ${clock(mine.since)}, until ${clock(mine.expiresAt)}${mine.runId ? `, run ${mine.runId}` : ""})${slots}: go ahead; release with inbox lease release ${place.resource} as soon as you are done, or extend with inbox lease renew ${place.resource}.${queue}`
       : waiting
-        ? `${held} You are #${waiting.position} in line: do not capture or run checks yet; the office tells you when it is yours.${queue}`
+        ? `${held} You are #${waiting.position} in line: ${LEASE_KINDS[place.resource].wait}; the office tells you when it is yours.${queue}`
         : `${held}${queue}`;
     return { ...view, you, text: `${text} Hold limit ${view.holdMinutes} min${view.capacity > 1 ? `; capacity ${view.capacity}` : ""}${view.lead ? `; lead ${view.lead.name}` : ""}.` };
   }

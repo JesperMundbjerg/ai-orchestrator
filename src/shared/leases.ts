@@ -1,10 +1,41 @@
-// The office-run capture lease's contract, shared by the service, the CLI and the office UI.
+// The office-run leases' contract, shared by the service, the CLI and the office UI.
 
-/** The only lease resource so far: a project's one headless checker (probe/take captures, npm run check, browser tests). */
-export const LEASE_RESOURCES = ["capture"] as const;
+/**
+ * The lease resources. Each is its own lease per repository, with its own holders, queue, limit and capacity:
+ * holding one never affects another.
+ * - `capture`: the project's one headless checker (probe/take captures, npm run check, browser tests).
+ * - `land`: the project's turn on its integration branch: hold it while you rebase onto it, re-run the checks and
+ *   land; small no-run landings acquire it too, briefly, so nobody moves the branch under a holder. The office does
+ *   not enforce it on pushes or the gate: the repository's land script opts into it.
+ */
+export const LEASE_RESOURCES = ["capture", "land"] as const;
 export type LeaseResource = typeof LEASE_RESOURCES[number];
-/** A hold lasts this long unless the project's lead set another limit. */
-export const DEFAULT_HOLD_MINUTES = 30;
+
+/** What every notice, help line and panel says about one resource. */
+export interface LeaseKind {
+  /** "Capture", "Land": the panel line's label and a notice's first word. */
+  label: string;
+  /** What a hold is: "headless checker", "landing slot". */
+  thing: string;
+  /** What a holder does with it, in parentheses after `thing`. */
+  does: string;
+  /** Said to a holder who lost it (revoke, expiry). */
+  stop: string;
+  /** Said to a waiter. */
+  wait: string;
+  /** A hold lasts this long unless the project's lead set another limit. */
+  holdMinutes: number;
+}
+export const LEASE_KINDS: Record<LeaseResource, LeaseKind> = {
+  capture: {
+    label: "Capture", thing: "headless checker", does: "captures, npm run check, browser tests",
+    stop: "Stop capturing now", wait: "do not capture or run checks yet", holdMinutes: 30,
+  },
+  land: {
+    label: "Land", thing: "landing slot", does: "rebase onto the integration branch, re-run the checks, land",
+    stop: "Do not move the integration branch now", wait: "do not rebase onto or land on the integration branch yet", holdMinutes: 45,
+  },
+};
 export const MAX_HOLD_MINUTES = 240;
 /** `inbox lease acquire --wait` waits at most this long (2 hours); asking for more is capped, and said so. */
 export const MAX_WAIT_SECONDS = 7200;
@@ -55,10 +86,10 @@ export interface LeaseResult extends LeaseView {
   text: string;
 }
 
-/** The line a project's team panel shows (every holder, and the slots when it holds several); null while nobody holds or waits. */
-export function leaseLine(view: Pick<LeaseView, "holders" | "capacity" | "queue"> | null): string | null {
+/** The line a project's team panel shows for one lease (every holder, and the slots when it holds several); null while nobody holds or waits. */
+export function leaseLine(view: Pick<LeaseView, "resource" | "holders" | "capacity" | "queue"> | null): string | null {
   if (!view || (!view.holders.length && !view.queue.length)) return null;
   const slots = view.capacity > 1 ? ` · ${view.holders.length} of ${view.capacity} slots` : "";
   const waiting = view.queue.length ? ` · ${view.queue.length} waiting` : "";
-  return `Capture: ${view.holders.map((h) => h.name).join(", ") || "free"}${slots}${waiting}`;
+  return `${LEASE_KINDS[view.resource].label}: ${view.holders.map((h) => h.name).join(", ") || "free"}${slots}${waiting}`;
 }

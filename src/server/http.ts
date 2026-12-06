@@ -26,6 +26,7 @@ import type { StandingLanes } from "./standing.ts";
 import type { Switches } from "./switch.ts";
 import type { Leases } from "./leases.ts";
 import { leaseSchemas } from "./leases-protocol.ts";
+import { LEASE_RESOURCES } from "../shared/leases.ts";
 import type { Usage } from "./usage.ts";
 import type { World } from "./world.ts";
 import { InputLog, inputLogBatchSchema } from "./inputlog.ts";
@@ -128,7 +129,7 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("POST", /^\/api\/agent\/pipeline\/waiver$/, waiverSchemas.request, (_r, b) => needWorld().waivers.request(needWorld().resolve(b.session), b)),
     route("POST", /^\/api\/agent\/pipeline\/waiver\/gate$/, waiverSchemas.gate, (_r, b) => needWorld().waivers.gate(needWorld().resolve(b.session), b)),
     route("GET", /^\/api\/world\/teams\/([\w-]+)\/pipeline\/waivers$/, emptySchema, (_r, _b, [id]) => needWorld().waivers.list(needWorld().pipelines.teamView(id!).repoRoot)),
-    // The office-run capture lease: one per repository, FIFO; the caller is resolved by session, the repository from its checkout.
+    // The office-run leases (capture, land): one per repository and resource, FIFO; the caller is resolved by session, the repository from its checkout.
     route("POST", /^\/api\/agent\/lease\/acquire$/, leaseSchemas.acquire, (_r, b) => needLeases().acquire(needWorld().resolve(b.session), { resource: b.resource, path: b.repo ?? b.session.cwd, run: b.run, reason: b.reason })),
     route("POST", /^\/api\/agent\/lease\/release$/, leaseSchemas.release, (_r, b) => needLeases().release(needWorld().resolve(b.session), { resource: b.resource, path: b.repo ?? b.session.cwd, ifReasonPrefix: b.ifReasonPrefix })),
     route("POST", /^\/api\/agent\/lease\/leave$/, leaseSchemas.leave, (_r, b) => needLeases().leave(needWorld().resolve(b.session), { resource: b.resource, path: b.repo ?? b.session.cwd })),
@@ -137,7 +138,8 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("POST", /^\/api\/agent\/lease\/revoke$/, leaseSchemas.revoke, (_r, b) => needLeases().revoke(needWorld().resolve(b.session), { resource: b.resource, path: b.repo ?? b.session.cwd, reason: b.reason, holder: b.holder })),
     route("POST", /^\/api\/agent\/lease\/capacity$/, leaseSchemas.capacity, (_r, b) => needLeases().setCapacity(needWorld().resolve(b.session), { resource: b.resource, path: b.repo ?? b.session.cwd, capacity: b.capacity })),
     route("POST", /^\/api\/agent\/lease\/limit$/, leaseSchemas.limit, (_r, b) => needLeases().limit(needWorld().resolve(b.session), { resource: b.resource, path: b.repo ?? b.session.cwd, minutes: b.minutes })),
-    route("GET", /^\/api\/world\/teams\/([\w-]+)\/lease$/, emptySchema, (_r, _b, [id]) => ({ lease: needLeases().forTeam(id!) })),
+    // `lease` is the capture lease, as before; `leases` every resource the team's repository has used, in LEASE_RESOURCES order.
+    route("GET", /^\/api\/world\/teams\/([\w-]+)\/lease$/, emptySchema, (_r, _b, [id]) => ({ lease: needLeases().forTeam(id!, "capture"), leases: LEASE_RESOURCES.map((r) => needLeases().forTeam(id!, r)).filter((v) => v !== null) })),
     route("POST", /^\/api\/world\/teams\/([\w-]+)\/merge$/, validation.mergeSchema, (_r, b, [id]) => needWorld().mergeTeam(id!, b.into)),
     route("POST", /^\/api\/world\/all-leads\/messages$/, validation.allLeadsSchema, (_r, b) => needWorld().messages.tellAllLeads(b)),
     route("POST", /^\/api\/world\/teams\/([\w-]+)\/messages$/, validation.messageSchema, (_r, b, [id]) => needWorld().messages.instruct(id!, b)),
@@ -256,7 +258,7 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
   }
 
   function needLeases(): Leases {
-    if (!opts.leases) throw new InboxError(404, "this service runs no capture leases");
+    if (!opts.leases) throw new InboxError(404, "this service runs no leases");
     return opts.leases;
   }
 

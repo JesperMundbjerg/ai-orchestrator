@@ -11,7 +11,8 @@ import { GONE_MS, Leases, type LeaseOffice } from "../src/server/leases.ts";
 import { leaseSchemas } from "../src/server/leases-protocol.ts";
 import { migrateCaptureLeases, migrateLeaseCapacity } from "../src/server/schema/migrations.ts";
 import { PipelineTelemetry } from "../src/server/pipelines/telemetry.ts";
-import { leaseLine } from "../src/shared/leases.ts";
+import { LEASE_KINDS, leaseLine } from "../src/shared/leases.ts";
+import { LEASE_HELP } from "../src/cli/lease.ts";
 import type { Team, WorldAgent } from "../src/shared/types.ts";
 import { git } from "./helpers.ts";
 
@@ -634,4 +635,134 @@ test("capacity requests are strictly decoded", () => {
   assert.throws(() => leaseSchemas.capacity.parse({ session, resource: "capture", capacity: 0 }), /capacity/);
   assert.throws(() => leaseSchemas.capacity.parse({ session, resource: "capture", capacity: 2, minutes: 3 }), /minutes/);
   assert.deepEqual(leaseSchemas.revoke.parse({ session, resource: "capture", reason: "x", holder: "Bo" }), { session, resource: "capture", reason: "x", holder: "Bo" });
+});
+
+// ---- The land lease: a second resource, its own lease per repository ----------------------------------------------
+
+const LAND_GRANTED = "Land lease granted: go ahead; release with inbox lease release land";
+
+test("capture and land in one repository are independent: holding, queuing, releasing or revoking one never touches the other", () => {
+  const s = setup();
+  const land = { resource: "land" as const };
+  try {
+    assert.equal(s.leases.acquire(s.who("ada"), s.capture).you.state, "held");
+    assert.equal(s.leases.acquire(s.who("bo"), land).you.state, "held", "a held capture lease does not hold up land");
+    assert.equal(s.leases.acquire(s.who("ada"), land).you.position, 1);
+    assert.equal(s.leases.acquire(s.who("bo"), s.capture).you.position, 1, "Bo holds land and waits for capture");
+    s.leases.setCapacity(s.who("jens"), { ...land, capacity: 2 });
+    assert.equal(s.leases.status(s.who("jens"), s.capture).capacity, 1, "capacity is per resource");
+    assert.deepEqual(s.leases.status(s.who("jens"), land).holders.map((h) => h.name), ["Bo", "Ada"]);
+    s.leases.setCapacity(s.who("jens"), { ...land, capacity: 1 });
+    s.leases.release(s.who("ada"), s.capture);
+    assert.equal(s.leases.status(s.who("jens"), s.capture).holder?.name, "Bo");
+    assert.deepEqual(s.leases.status(s.who("jens"), land).holders.map((h) => h.name), ["Bo", "Ada"], "a capture release grants nobody land");
+    s.leases.revoke(s.who("jens"), { ...land, reason: "stuck rebase", holder: "Ada" });
+    assert.equal(s.leases.status(s.who("jens"), s.capture).holder?.name, "Bo", "revoking land leaves capture");
+    assert.equal(s.leases.status(s.who("jens"), land).holder?.name, "Bo");
+    assert.equal(s.leases.forTeam("mc", "capture")?.resource, "capture");
+    assert.equal(s.leases.forTeam("mc", "land")?.resource, "land");
+    assert.equal(s.leases.forTeam("other", "land"), null, "another repository's land lease was never used");
+    assert.ok(s.o.notes.every((n) => n.detail.resource === "capture" || n.detail.resource === "land"));
+    assert.ok(s.o.notes.some((n) => n.detail.action === "revoke" && n.detail.resource === "land"));
+  } finally { s.done(); }
+});
+
+test("land is FIFO: the next in line is granted and told, in land's words", () => {
+  const s = setup();
+  const land = { resource: "land" as const };
+  try {
+    s.leases.acquire(s.who("ada"), { ...land, reason: "class-3 run" });
+    const bo = s.leases.acquire(s.who("bo"), land);
+    s.leases.acquire(s.who("cy"), land);
+    assert.match(bo.text, /Ada holds fysiklab's land lease.*You are #1 in line: do not rebase onto or land on the integration branch yet/);
+    s.leases.release(s.who("ada"), land);
+    const toBo = s.o.notices.filter((n) => n.to === "bo").map((n) => n.text);
+    assert.equal(toBo.length, 1);
+    assert.ok(toBo[0]!.startsWith(LAND_GRANTED), toBo[0]);
+    assert.match(toBo[0]!, /fysiklab's one landing slot \(rebase onto the integration branch, re-run the checks, land\), yours for 45 min/);
+    assert.match(toBo[0]!, /extend with inbox lease renew land\.$/);
+    assert.ok(!/capture/i.test(toBo[0]!));
+    assert.equal(s.o.notices.filter((n) => n.to === "cy").length, 0, "the second in line is not told yet");
+    s.leases.release(s.who("bo"), land);
+    assert.ok(s.o.notices.find((n) => n.to === "cy")!.text.startsWith(LAND_GRANTED));
+    assert.equal(s.leases.status(s.who("jens"), land).holder?.name, "Cy");
+  } finally { s.done(); }
+});
+
+test("land's hold limit defaults to 45 min and capture's to 30; each expires on its own and the lead sets them apart", () => {
+  const s = setup();
+  const land = { resource: "land" as const };
+  try {
+    assert.equal(LEASE_KINDS.capture.holdMinutes, 30);
+    assert.equal(LEASE_KINDS.land.holdMinutes, 45);
+    const c = s.leases.acquire(s.who("ada"), s.capture);
+    const l = s.leases.acquire(s.who("bo"), land);
+    assert.equal(c.holdMinutes, 30);
+    assert.equal(l.holdMinutes, 45);
+    assert.equal(c.holder?.expiresAt, "2026-10-04T10:30:00.000Z");
+    assert.equal(l.holder?.expiresAt, "2026-10-04T10:45:00.000Z");
+    s.clock.advance(31 * 60_000);
+    s.leases.sweep();
+    assert.equal(s.leases.status(s.who("jens"), s.capture).holder, null, "capture expired at 30 min");
+    assert.equal(s.leases.status(s.who("jens"), land).holder?.name, "Bo", "land still held at 31 min");
+    s.clock.advance(15 * 60_000);
+    s.leases.sweep();
+    assert.equal(s.leases.status(s.who("jens"), land).holder, null);
+    const toBo = s.o.notices.filter((n) => n.to === "bo").map((n) => n.text).join("\n");
+    assert.match(toBo, /Your land lease on fysiklab expired after 46 min .*Do not move the integration branch now; ask again with inbox lease acquire land\./);
+    assert.match(s.o.notices.filter((n) => n.to === "jens").map((n) => n.text).join("\n"), /Land lease: Bo's hold on fysiklab expired/);
+    assert.equal(s.leases.limit(s.who("jens"), { ...land, minutes: 60 }).holdMinutes, 60);
+    assert.equal(s.leases.status(s.who("jens"), s.capture).holdMinutes, 30, "a land limit leaves capture's");
+  } finally { s.done(); }
+});
+
+test("every notice, refusal, panel line and help names the resource it is about", () => {
+  const s = setup();
+  const land = { resource: "land" as const };
+  try {
+    s.leases.acquire(s.who("ada"), land);
+    s.leases.acquire(s.who("bo"), land);
+    const held = s.leases.status(s.who("ada"), land);
+    assert.match(held.text, /You hold fysiklab's land lease .*release with inbox lease release land as soon as you are done, or extend with inbox lease renew land/);
+    assert.throws(() => s.leases.leave(s.who("ada"), land), /you hold the land lease: release it with inbox lease release land/);
+    assert.throws(() => s.leases.renew(s.who("bo"), land), /only the holder can renew fysiklab's land lease.*leave with inbox lease leave land/);
+    assert.throws(() => s.leases.limit(s.who("ada"), { ...land, minutes: 60 }), /only Jens, the lead for fysiklab, can set the hold limit its land lease/);
+    assert.equal(s.leases.release(s.who("cy"), { ...land, ifReasonPrefix: "x" }).text, "Nothing released: you hold nothing on fysiklab's land lease.");
+    assert.equal(leaseLine(s.leases.forTeam("mc", "land")), "Land: Ada · 1 waiting");
+    s.leases.revoke(s.who("jens"), { ...land, reason: "freeze" });
+    const toAda = s.o.notices.filter((n) => n.to === "ada").map((n) => n.text).join("\n");
+    assert.match(toAda, /Jens revoked your land lease on fysiklab: freeze\. Do not move the integration branch now; ask again with inbox lease acquire land/);
+    for (const n of s.o.notices) assert.ok(!/capture/i.test(n.text), n.text);
+    assert.match(LEASE_HELP, /land\s+the project's turn on its integration branch: hold it while you rebase onto the integration branch, re-run\s+the checks and land; small no-run landings acquire it too, briefly, so nobody moves the branch under a\s+holder/);
+    assert.match(LEASE_HELP, /Hold limit 45 min by default/);
+    assert.match(LEASE_HELP, /inbox lease acquire RESOURCE/);
+    assert.ok(!/lease \w+ capture/.test(LEASE_HELP), "no command line assumes capture");
+    assert.deepEqual(leaseSchemas.status.parse({ session: { harness: "claude", sessionId: "s" }, resource: "land" }).resource, "land");
+    assert.throws(() => leaseSchemas.status.parse({ session: { harness: "claude", sessionId: "s" }, resource: "deploy" }), /resource/);
+  } finally { s.done(); }
+});
+
+test("a database from before land keeps its capture rows: an old single-holder capture lease migrates and land starts beside it", () => {
+  const db = new DatabaseSync(":memory:");
+  const s = setup();
+  try {
+    migrateCaptureLeases(db);
+    db.exec(`INSERT INTO capture_leases (repo, resource, root, hold_ms, lease_id, holder_id, holder_name, queued_at, granted_at, expires_at)
+      VALUES ('/r/.git', 'capture', '/r', NULL, 'cl_1', 'ada', 'Ada', '2026-10-04T09:59:00.000Z', '2026-10-04T10:00:00.000Z', '2026-10-04T10:30:00.000Z');
+      INSERT INTO capture_lease_queue (repo, resource, lease_id, agent_id, agent_name, joined_at) VALUES ('/r/.git', 'capture', 'cl_2', 'cy', 'Cy', '2026-10-04T10:01:00.000Z')`);
+    migrateLeaseCapacity(db);
+    const before = db.prepare("SELECT * FROM capture_lease_holders UNION ALL SELECT seq, repo, resource, lease_id, agent_id, agent_name, run_id, run_team_id, reason, joined_at, NULL, NULL FROM capture_lease_queue").all().map((r) => ({ ...r }));
+    const port: LeaseOffice = { ...s.port, telemetry: null, repository: () => ({ common: "/r/.git", root: "/r", top: "/r" }) };
+    const leases = new Leases(db, port, s.clock.now);
+    const land = leases.acquire(s.who("bo"), { resource: "land" });
+    assert.equal(land.you.state, "held");
+    assert.equal(land.holdMinutes, 45);
+    const capture = leases.status(s.who("jens"), s.capture);
+    assert.equal(capture.holder?.name, "Ada");
+    assert.equal(capture.holder?.expiresAt, "2026-10-04T10:30:00.000Z");
+    assert.equal(capture.holdMinutes, 30, "an old capture row without a limit keeps capture's default");
+    assert.deepEqual(capture.queue.map((w) => w.name), ["Cy"]);
+    const after = db.prepare("SELECT * FROM capture_lease_holders WHERE resource = 'capture' UNION ALL SELECT seq, repo, resource, lease_id, agent_id, agent_name, run_id, run_team_id, reason, joined_at, NULL, NULL FROM capture_lease_queue WHERE resource = 'capture'").all().map((r) => ({ ...r }));
+    assert.deepEqual(after, before);
+  } finally { db.close(); s.done(); }
 });

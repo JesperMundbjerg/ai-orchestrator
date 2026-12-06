@@ -143,17 +143,17 @@ export function TeamsPanel({ world, plan, agents, onOpen, onCrewGuide }: {
  * One team up close: where it stands and who holds it up, what each member is doing, the
  * work it handed over or has to review, and what was said in it with how far each got.
  */
-/** The project's capture lease ("Capture: Ada · 2 waiting"), read again whenever the office changes. */
-function useLeaseLine(teamId: string, world: WorldState): string | null {
-  const [line, setLine] = useState<string | null>(null);
+/** The project's leases, one line each while held or waited on ("Capture: Ada · 2 waiting", "Land: Nga"), read again whenever the office changes. */
+function useLeaseLines(teamId: string, world: WorldState): string[] {
+  const [lines, setLines] = useState<string[]>([]);
   useEffect(() => {
     let live = true;
     fetch(`/api/world/teams/${teamId}/lease`)
-      .then((res) => (res.ok ? (res.json() as Promise<{ lease: LeaseView | null }>) : { lease: null }))
-      .then((body) => live && setLine(leaseLine(body.lease)), () => live && setLine(null));
+      .then((res) => (res.ok ? (res.json() as Promise<{ leases?: LeaseView[] }>) : { leases: [] }))
+      .then((body) => live && setLines((body.leases ?? []).map(leaseLine).filter((l): l is string => l !== null)), () => live && setLines([]));
     return () => { live = false; };
   }, [teamId, world]);
-  return line;
+  return lines;
 }
 
 export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnswer, onClose }: {
@@ -175,7 +175,7 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
   // A chat: the newest 30, oldest at the top and newest just above the message box.
   const talk = chatOrder(view === "me" ? said.filter(withMe) : said, 30);
   const between = said.filter((m) => !withMe(m)).length;
-  const lease = useLeaseLine(team.id, world);
+  const leases = useLeaseLines(team.id, world);
   const scroll = useStickToBottom(team.id, talk.at(-1));
 
   return (
@@ -211,7 +211,7 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
           members, page comments and handed-over work are what you scroll up to. */}
       <div className="chat-scroll" ref={scroll.box}>
       <div className="chat-scroll-body" ref={scroll.body}>
-      {lease ? <p className="muted small-note">{lease}</p> : null}
+      {leases.map((line) => <p key={line} className="muted small-note">{line}</p>)}
       {team.stalled ? <p className="warn small-note">{stallLine(team.stalled)}.</p> : null}
       {!!team.unpresentedCommits && <p className="muted small-note">{team.unpresentedCommits} {team.unpresentedCommits === 1 ? "commit" : "commits"} not shown to you yet</p>}
       <UnlandedList items={(world.unlanded ?? []).filter((u) => u.teamId === team.id)} />
