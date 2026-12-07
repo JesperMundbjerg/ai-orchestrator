@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, chmodSync, statSync, symlinkSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { openDatabase } from "../src/server/db.ts";
@@ -431,6 +431,18 @@ test("autonomous commits, canonical land/publish and PR creation never call the 
   assert.equal(guardTool(config, { input: { command: `node .claude/hooks/worktree-sync.mjs land '${s.repo}' ${s.candidate}` } }, s.repo, "pi"), null, "an earlier pinned ancestor need not disturb later work");
   s.git("checkout", "feature");
   assert.match(guardTool(config, { input: { command: `node .claude/hooks/worktree-sync.mjs land '${s.repo}' ${later}` } }, s.repo, "pi")!, /HEAD ancestry/);
+});
+
+test("autonomous land takes a linked worktree by its name, and says so when a name is neither a path nor a worktree", (t) => {
+  const s = scratch(t);
+  writeFileSync(join(s.repo, "orchestrator.json"), JSON.stringify({ project: "fysiklab", integrationBranch: "dev" }));
+  s.install({ deliveryMode: "autonomous", inboxCommand: ["/nonexistent/office"] });
+  const config = JSON.parse(readFileSync(join(s.repo, ".review-inbox-pipeline/config.json"), "utf8"));
+  const lane = join(dirname(s.repo), "lane");
+  s.git("worktree", "add", "-q", "-b", "worktree-lane", lane, s.candidate);
+  const land = (checkout: string) => guardTool(config, { tool_input: { command: `node .claude/hooks/worktree-sync.mjs land ${checkout} ${s.candidate}` } }, s.repo, "pi");
+  assert.equal(land(basename(lane)), null, "a worktree's directory name is its checkout, as worktree-sync names it");
+  assert.match(land("no-such-checkout")!, /neither a directory nor a linked worktree/);
 });
 
 test("autonomous mode retains main/master, merge, force and deletion protections", (t) => {

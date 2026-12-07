@@ -260,7 +260,12 @@ export function commandBoundaries(command: string, cwd: string, config: HookConf
         if (!rev) throw new Error(`Guarded ${guarded.operation} needs a pinned candidate`);
         const checkout = guarded.checkoutArgument === undefined ? "." : words[prefix.length + guarded.checkoutArgument];
         if (!checkout) throw new Error(`Guarded ${guarded.operation} needs its candidate checkout`);
-        add(guarded.operation, guarded.ref, rev, repo, resolve(repo, checkout));
+        // A bare name is a linked worktree's directory name, as FysikLab's worktree-sync names its checkouts
+        // (`land space-shuttle-ekg <sha>`); resolved against the repo it named a directory that does not exist.
+        const path = resolve(repo, checkout);
+        const named = existsSync(path) || /[\\/]/.test(checkout) ? [] : maybeGit(repo, "worktree", "list", "--porcelain").split("\n")
+          .filter((line) => line.startsWith("worktree ")).map((line) => line.slice(9)).filter((dir) => basename(dir) === checkout);
+        add(guarded.operation, guarded.ref, rev, repo, named.length === 1 ? named[0]! : path);
       }
     }
   }
@@ -346,6 +351,7 @@ function autonomousDecision(boundary: Boundary, base?: string): string | null {
     sha(boundary.repo, boundary.candidate);
     if (boundary.operation === "land") {
       const checkout = boundary.checkout;
+      if (checkout && !existsSync(checkout)) return `Protected delivery blocked: landing names checkout ${checkout}, which is neither a directory nor a linked worktree of this repository; give the checkout's path or its worktree name`;
       if (!checkout || realpathSync(git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")) !== realpathSync(git(boundary.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))) return "Protected delivery blocked: landing requires a candidate checkout in this repository";
       if (spawnSync("git", ["-C", checkout, "merge-base", "--is-ancestor", boundary.candidate, "HEAD"]).status !== 0) return "Protected delivery blocked: landing candidate is not in the named checkout's HEAD ancestry";
     }
