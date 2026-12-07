@@ -162,6 +162,58 @@ test("a rebase that adds no commit keeps a done step done, even after an earlier
   assert.equal(o.step(again, "build").completedBy, null);
 });
 
+test("edges that carry nothing, each with its reason: a merge, a shorter new range, an empty commit, old uncommitted bytes, an empty old range", t => {
+  const carriesNothing = (o: ReturnType<typeof office>, moved: PipelineRun, why: RegExp) => {
+    assert.equal(o.step(moved, "build").state, "stale", String(why));
+    assert.ok(o.step(moved, "build").evidence.every(e => !e.carriedFrom), "no copy");
+    assert.match(o.events("pipeline.evidence.rewritten").at(-1).why, why);
+    assert.equal(o.events("pipeline.evidence.added").length, 0);
+  };
+  { // A merge in the new range has no single patch to compare.
+    const o = office(t);
+    o.edit({ 2: "export const line2 = 'wave';" }, "wave");
+    const run = o.report(o.start(), "build");
+    git(o.root, "checkout", "-q", "-b", "side", "HEAD~1"); writeFileSync(join(o.root, "side.ts"), "export const side = 1;\n"); git(o.root, "add", "."); git(o.root, "commit", "-qm", "side");
+    git(o.root, "checkout", "-q", "wave"); git(o.root, "merge", "-q", "--no-ff", "-m", "merge side", "side");
+    const merge = git(o.root, "rev-parse", "HEAD");
+    carriesNothing(o, o.repin(run), new RegExp(`in the new range, commit ${short(merge)} is a merge`));
+  }
+  { // A new range shorter than the old one dropped a reported commit.
+    const o = office(t);
+    o.edit({ 2: "export const line2 = 'wave';" }, "wave");
+    const second = o.edit({ 5: "export const line5 = 'second';" }, "second");
+    const run = o.report(o.start(), "build");
+    git(o.root, "reset", "-q", "--hard", "HEAD~1");
+    carriesNothing(o, o.repin(run), new RegExp(`commit ${short(second)} is gone from the new range`));
+  }
+  { // An empty commit has no patch: named as empty, not as a merge.
+    const o = office(t);
+    o.edit({ 2: "export const line2 = 'wave';" }, "wave");
+    const run = o.report(o.start(), "build");
+    git(o.root, "commit", "-q", "--allow-empty", "-m", "empty");
+    const empty = git(o.root, "rev-parse", "HEAD");
+    o.edit({ 5: "export const line5 = 'repair';" }, "repair");
+    carriesNothing(o, o.repin(run), new RegExp(`in the new range, commit ${short(empty)} is empty \\(it changes nothing\\)`));
+  }
+  { // The OLD candidate held bytes no commit carries: its report covered those, not a commit.
+    const o = office(t);
+    o.edit({ 2: "export const line2 = 'wave';" }, "wave");
+    writeFileSync(join(o.root, "src.ts"), lines({ 2: "export const line2 = 'wave';", 7: "export const line7 = 'dirty';" }));
+    const run = o.report(o.start(), "build");
+    const dirtyHead = o.p.get(run.id).candidate.head;
+    o.edit({ 7: "export const line7 = 'dirty';", 2: "export const line2 = 'wave';" }, "commit the dirty line");
+    o.edit({ 9: "export const line9 = 'repair';" }, "repair");
+    carriesNothing(o, o.repin(run), new RegExp(`candidate ${short(dirtyHead)} was pinned with uncommitted bytes`));
+  }
+  { // An empty OLD range (pinned before the work): a report on no commits covers none of what was added.
+    const o = office(t);
+    const run = o.report(o.start(), "build");
+    assert.equal(run.candidate.base, run.candidate.head, "pinned before its work");
+    o.edit({ 2: "export const line2 = 'wave';" }, "wave");
+    carriesNothing(o, o.repin(run), new RegExp(`candidate ${short(run.candidate.head)} held no commits \\(pinned before its work\\)`));
+  }
+});
+
 test("only a reports-only, candidate-bound step may declare added-commits: checks, artifacts, reviews, approvals and run binding are refused", () => {
   const withNode = (node: Record<string, unknown>) => validateGraph({ ...graph, nodes: graph.nodes.map(n => n.id === "build" ? { ...n, ...node } : n) });
   assert.equal(withNode({}).nodes.find(n => n.id === "build")?.carry, "added-commits", "kept through validation");

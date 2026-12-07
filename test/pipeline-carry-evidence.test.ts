@@ -155,6 +155,25 @@ test("a report that was only reported carries as reported, for the first mate to
   assert.equal(o.events("pipeline.evidence.carried").length, 1, "only the re-base carried");
 });
 
+test("a run-bound same-patch step is kept over an identical re-base as it is, with no copy; a candidate-bound one is copied", t => {
+  const o = office(t);
+  // The team's graph makes the code review run-bound (same-patch is the one carry a run-bound step may declare).
+  const runBound = { ...graph, nodes: graph.nodes.map(n => n.id === "review" ? { ...n, binding: "run" as const } : n) };
+  o.p.saveOverride("authors", { expectedRevision: o.p.teamView("authors").revision, graph: runBound });
+  o.edit(o.root, { 2: "export const line2 = 'wave';" }, "wave");
+  const run = o.all(o.start());
+  const reviewed = o.step(run, "review").evidence[0]!;
+  o.advance({ 11: "export const line11 = 'upstream';" });
+  o.git(o.root, "rebase", "-q", "origin/dev");
+  const moved = o.rebase(run);
+  assert.equal(moved.round, run.round + 1);
+  assert.equal(o.step(moved, "review").state, "done");
+  assert.deepEqual(o.step(moved, "review").evidence.map(e => e.id), [reviewed.id], "the run-bound record itself, not a copy beside it");
+  assert.equal(o.step(moved, "design").state, "done");
+  assert.equal(o.step(moved, "design").evidence[0]!.carriedFrom?.round, run.round, "the candidate-bound review is copied, as before");
+  assert.deepEqual(moved.rebases!.at(-1)!.evidence?.steps.map(s => s.nodeId), ["design"]);
+});
+
 test("only a reports-only step may declare same-patch: checks, artifacts, reviews and approvals are refused", () => {
   const withNode = (node: Record<string, unknown>) => validateGraph({ ...graph, nodes: graph.nodes.map(n => n.id === "review" ? { ...n, ...node } : n) });
   assert.equal(withNode({}).nodes.find(n => n.id === "review")?.carry, "same-patch", "kept through validation");

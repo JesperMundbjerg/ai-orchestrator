@@ -137,6 +137,16 @@ test("a rebase plus an added commit asks for the added commit from the rebased o
   assert.deepEqual(o.step(moved, "review").delta, { from: rebased, to: repair, commits: 1, round: moved.round, fromRound: same.round });
 });
 
+test("over an empty old range (pinned before its work) the review carries and owes the whole new range", t => {
+  const o = office(t);
+  const run = o.report(o.report(o.start(), "build"), "review");
+  assert.equal(run.candidate.base, run.candidate.head);
+  const work = o.edit({ 2: "export const line2 = 'wave';" }, "wave");
+  const moved = o.repin(run);
+  assert.deepEqual(o.step(moved, "review").delta, { from: run.candidate.base, to: work, commits: 1, round: moved.round, fromRound: run.round }, "nothing was reviewed, so everything is owed");
+  assert.equal(o.step(moved, "build").state, "stale", "the undeclared build is done again");
+});
+
 test("only a reports-only, candidate-bound step may declare delta-review: checks, artifacts, reviews, approvals and run binding are refused", () => {
   const withNode = (node: Record<string, unknown>) => validateGraph({ ...graph, nodes: graph.nodes.map(n => n.id === "review" ? { ...n, ...node } : n) });
   assert.equal(withNode({}).nodes.find(n => n.id === "review")?.carry, "delta-review", "kept through validation");

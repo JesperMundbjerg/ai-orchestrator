@@ -442,7 +442,8 @@ export class Pipelines {
       const node = prior.graph.nodes.find(n => n.id === was.nodeId)!;
       const approvals = was.evidence.filter(e => e.kind === "approval" && e.approval && this.currentEvidence(prior, node, e) && !this.provenanceProblem(prior, e));
       if (approvals.length) accepted.push({ was, node, approvals });
-      if (node.carry !== "same-patch" || node.kind !== "step") continue;
+      // A run-bound step's evidence already counts over a re-base that keeps the run's scope (the only kind carried over): no copy.
+      if (node.carry !== "same-patch" || node.kind !== "step" || nodeBinding(node) === "run") continue;
       // Only reports that counted for the old candidate, by the one evaluator Runs, done and the gate use.
       const counted = was.evidence.filter(e => !this.evidenceProblem(prior, node, e, true));
       const reports = counted.filter(e => e.kind === "report");
@@ -549,10 +550,19 @@ export class Pipelines {
         .run(at, JSON.stringify({ ...base, why: compared.why, steps: reported.map(r => ({ nodeId: r.node.id, evidenceIds: r.reports.map(e => ({ from: e.id })) })) }));
       return { carried: false, fromRound: prior.round, steps: [], why: compared.why };
     }
+    // A report on no commits (a run pinned before its work: base == head) covers none of what was added: an added-commits
+    // step carries nothing. A delta review still carries, owing the whole new range.
+    const uncovered = compared.old.length ? [] : reported.filter(r => r.node.carry === "added-commits");
+    if (uncovered.length) {
+      const why = `candidate ${short(from)} held no commits (pinned before its work): a report on no commits covers none of the commits added`;
+      this.db.prepare("INSERT INTO events (at, actor, task_id, item_id, kind, detail) VALUES (?, 'office', NULL, NULL, 'pipeline.evidence.rewritten', ?)")
+        .run(at, JSON.stringify({ ...base, why, steps: uncovered.map(r => ({ nodeId: r.node.id, evidenceIds: r.reports.map(e => ({ from: e.id })) })) }));
+      if (uncovered.length === reported.length) return { carried: false, fromRound: prior.round, steps: [], why };
+    }
     const added = { from: compared.old.length ? compared.next[compared.old.length - 1]! : run.candidate.base, to: run.candidate.head, commits: compared.next.length - compared.old.length };
     const patch = `commits:${compared.old.length}+${added.commits}`;
     const steps: AddedCarry["steps"] = []; const moved: { nodeId: string; mode: string; evidenceIds: { from: string; to: string }[]; done: boolean }[] = [];
-    for (const { was, node, reports, done } of reported) {
+    for (const { was, node, reports, done } of reported.filter(r => !uncovered.includes(r))) {
       const step = run.steps.find(s => s.nodeId === was.nodeId)!;
       // A delta review asks only for what its carried reports did not review: from where they reached (the old head, or the
       // start of a delta still owed in the old round) to the new head.

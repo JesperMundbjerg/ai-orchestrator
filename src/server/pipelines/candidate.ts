@@ -188,15 +188,19 @@ export function patchIdentity(cwd: string, base: string, head: string): string |
     return `${id}:${createHash("sha256").update(modes.join("\n")).digest("hex").slice(0, 16)}`;
   } catch (err) { rethrowPending(err); return null; }
 }
-/** Each commit of `base..head`, oldest first, with its `patchIdentity`; null when a merge is in the range or Git cannot identify a commit. */
-function commitIdentities(cwd: string, base: string, head: string): Array<{ commit: string; identity: string }> | null {
+/** Each commit of `base..head`, oldest first, with its `patchIdentity`; or why not: a merge, an empty commit (no patch to identify), or a commit Git cannot identify. */
+function commitIdentities(cwd: string, base: string, head: string): Array<{ commit: string; identity: string }> | { why: string } {
   const listed = git(cwd, ["rev-list", "--reverse", "--parents", `${ref(base)}..${ref(head)}`]).split("\n").filter(Boolean);
   const commits: Array<{ commit: string; identity: string }> = [];
   for (const line of listed) {
     const [commit, ...parents] = line.split(" ");
-    if (!commit || parents.length !== 1) return null;
+    if (!commit) continue;
+    if (parents.length !== 1) return { why: `commit ${commit.slice(0, 10)} is a merge, which has no single patch to compare` };
     const identity = patchIdentity(cwd, parents[0]!, commit);
-    if (!identity) return null;
+    if (!identity) {
+      const empty = git(cwd, ["rev-parse", `${commit}^{tree}`]) === git(cwd, ["rev-parse", `${parents[0]!}^{tree}`]);
+      return { why: empty ? `commit ${commit.slice(0, 10)} is empty (it changes nothing), so it has no patch to compare` : `Git could not identify the patch of commit ${commit.slice(0, 10)}` };
+    }
     commits.push({ commit, identity });
   }
   return commits;
@@ -214,7 +218,8 @@ export function addedCommits(cwd: string, old: PipelineCandidate, next: Pipeline
   try {
     for (const c of [old, next]) if (committedFingerprint(cwd, c) !== c.fingerprint) return { why: `candidate ${at(c.head)} was pinned with uncommitted bytes, which no commit carries` };
     const before = commitIdentities(cwd, old.base, old.head), after = commitIdentities(cwd, next.base, next.head);
-    if (!before || !after) return { why: "a merge, or a commit Git cannot compare, is in one of the ranges" };
+    if ("why" in before) return { why: `in the old range, ${before.why}` };
+    if ("why" in after) return { why: `in the new range, ${after.why}` };
     const rewritten = before.findIndex((c, i) => c.identity !== after[i]?.identity);
     if (rewritten >= 0) return { why: after[rewritten] ? `commit ${at(before[rewritten]!.commit)} was rewritten: ${at(after[rewritten]!.commit)} in its place is another patch` : `commit ${at(before[rewritten]!.commit)} is gone from the new range` };
     return { old: before.map(c => c.commit), next: after.map(c => c.commit) };
