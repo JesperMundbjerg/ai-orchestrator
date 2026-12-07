@@ -246,14 +246,16 @@ export class Pipelines {
       const failures = step.evidence.filter(e => e.kind === "check" && !e.onBase && e.exitCode !== 0 && !problem(e))
         .map(e => `\`${e.command?.trim()}\` exit ${e.exitCode} (base ${short(run.candidate.base)})`);
       if (failures.length) step.baselineFailures = [...new Set(failures)];
+      const parents = run.graph.edges.filter(e => e.to === key && edges.has(e.id)).map(e => run.steps.find(s => s.nodeId === e.from)!);
       if (step.completedBy) {
         const problems = [...new Set([...unpinned, ...step.evidence.map(problem).filter((p): p is string => p !== null)])];
-        step.state = problems.length ? "stale" : "done"; if (problems.length) step.problems = problems; continue;
+        // A pin step is done by the pin, but only once the steps before it are: it never lets a later step start early.
+        const waiting = !problems.length && node.evidence?.includes("pin") && parents.some(p => p.state !== "done");
+        step.state = problems.length ? "stale" : waiting ? "blocked" : "done"; if (problems.length) step.problems = problems; continue;
       }
       const currentEvidence = step.evidence.some(e => !problem(e));
       // Retained history is not an endorsable report, even after branch() clears completion.
       if (step.evidence.length && !currentEvidence) { step.state = "stale"; step.problems = [...new Set(step.evidence.map(problem).filter((p): p is string => p !== null))]; continue; }
-      const parents = run.graph.edges.filter(e => e.to === key && edges.has(e.id)).map(e => run.steps.find(s => s.nodeId === e.from)!);
       if (parents.some(p => p.state !== "done")) step.state = "blocked";
       else if (node.kind === "condition") step.state = Object.hasOwn(values, node.field!) ? "done" : "blocked";
       else if (node.kind === "delivery") step.state = run.state === "delivered" ? "done" : "ready";
@@ -342,6 +344,7 @@ export class Pipelines {
       const run: Captured = { id: randomUUID(), teamId: actor.teamId, leadId: actor.id, graph: view.graph, policyHash: view.policyHash!, definitionHashes: definitions, revision: 0, round: 1, candidate,
         selections: {}, rationale: "", steps: view.graph.nodes.map(n => ({ nodeId: n.id, state: "inactive", assignedTo: null, completedBy: null, evidence: [], notes: "" })), state: "open", workId: input.workId ?? null, workRound: input.workRound ?? null, createdAt: at, updatedAt: at,
         integrationBranch: adapter.adapter?.integrationBranch ?? "dev" };
+      this.pinned(run, actor, "start");
       return this.persist(run);
     }));
   }
@@ -409,8 +412,10 @@ export class Pipelines {
       const rescoped = requestFingerprint(this.values(run, choices)) !== requestFingerprint(this.values(prior));
       if (rescoped) {
         run.scopeRevision = (run.scopeRevision ?? 0) + 1;
-        run.steps.forEach(s => { s.completedBy = null; });
+        // A pin step is done for the candidate, which a selection alone does not move.
+        run.steps.forEach(s => { if (!this.pinStep(run, s.nodeId)) s.completedBy = null; });
       }
+      if (input.candidate || input.base) this.pinned(run, actor, "branch");
       // A re-base that moved the run to a new round asks the founder again unless the change is identical.
       if (rebase && !rescoped && run.round !== prior.round && run.candidate.head !== prior.candidate.head) this.carryOver(prior, run, rebase);
       const before = this.raw(run.id);
@@ -618,6 +623,22 @@ export class Pipelines {
     const row = this.db.prepare("SELECT name FROM world_agents WHERE id = ?").get(id) as { name: string } | undefined;
     return { id, name: row?.name ?? id, offline: true, known: Boolean(row) };
   }
+  /** Whether this node is done by the pin itself (`evidence: ["pin"]`). */
+  private pinStep(run: PipelineRun, nodeId: string): boolean {
+    return run.graph.nodes.find(n => n.id === nodeId)?.evidence?.includes("pin") ?? false;
+  }
+  /**
+   * The call that pinned the run's candidate (`start`, or `branch` with a candidate or base) completes every pin step
+   * for exactly that candidate: the office's own record replaces what the step held. Nothing else ever writes one.
+   */
+  private pinned(run: PipelineRun, actor: WorldAgent, how: "start" | "branch"): void {
+    const at = this.now().toISOString();
+    for (const step of run.steps) if (this.pinStep(run, step.nodeId)) {
+      step.evidence = [{ kind: "pin", summary: `pinned by ${how}: candidate ${short(run.candidate.head)} on base ${short(run.candidate.base)}`, id: randomUUID(), byAgentId: actor.id,
+        fingerprint: run.candidate.fingerprint, round: run.round, createdAt: at, candidate: run.candidate.head }];
+      step.completedBy = actor.id; step.notes = `Pinned ${short(run.candidate.head)} by ${how}.`;
+    }
+  }
   private siblings(run: PipelineRun, node: PipelineNode): PipelineEvidence[] {
     return run.steps.find(s => s.nodeId === node.id)?.evidence ?? [];
   }
@@ -671,6 +692,7 @@ export class Pipelines {
   private evidenceProblem(run: PipelineRun, node: PipelineNode, evidence: PipelineEvidence, fresh: boolean, siblings = this.siblings(run, node)): string | null {
     if (nodeBinding(node) === "candidate" && !fresh) return `the checkout no longer matches the pinned candidate; refresh the pin: ${repin(run.id)}`;
     if (!this.currentEvidence(run, node, evidence)) return "recorded for an earlier round, selection scope or intended bytes";
+    if (evidence.kind === "pin" && evidence.candidate !== run.candidate.head) return `pinned ${short(evidence.candidate)}, not the run's current candidate ${short(run.candidate.head)}; ${repin(run.id)} pins it`;
     if (evidence.onBase && evidence.ranOn !== run.candidate.base) return `\`${evidence.command}\` was recorded on base ${short(evidence.ranOn)}, not this run's base ${short(run.candidate.base)}`;
     if (evidence.kind === "check" && requiredCommands(node).length) {
       const wrong = this.commandProblem(run, node, evidence);
@@ -729,6 +751,7 @@ export class Pipelines {
     this.db.prepare("UPDATE pipeline_runs SET snapshot = ? WHERE id = ?").run(JSON.stringify(run), runId);
   }
   private evidence(actor: WorldAgent, run: PipelineRun, input: PipelineEvidenceInput, created: string[], node?: PipelineNode): PipelineEvidence {
+    if (input.kind === "pin") throw new InboxError(422, `pin evidence is written by the office when start or branch pins the candidate; pin it with ${repin(run.id)}`, "pipeline_pin_by_office");
     if (!input.summary?.trim() || !["report", "check", "artifact", "review", "approval"].includes(input.kind)) throw new InboxError(422, "evidence needs a kind and non-empty summary");
     if (node && nodeBinding(node) === "run" && !["report", "artifact"].includes(input.kind)) throw new InboxError(422, "run-bound planning accepts reports/artifacts only; checks, reviews and approvals need candidate binding");
     // A nonzero exit is recorded as-is; it counts only beside a base record of the same failure (evidenceProblem).
@@ -966,6 +989,8 @@ export class Pipelines {
   /** What a step that names its command still needs, for refusals and the briefing; empty for any other step. */
   private needs(run: PipelineRun, nodeId: string, state: string): string {
     const node = run.graph.nodes.find(n => n.id === nodeId); const commands = node ? requiredCommands(node) : [];
+    // A pin step has no crew, carry or command (graph validation): the pin is all it needs.
+    if (node?.evidence?.includes("pin")) return state === "blocked" ? "" : `; done by the pin itself: ${repin(run.id)}`;
     const crew = node?.by === "crew" && state !== "reported" ? `; crew work: the first mate does not build or repair it, so assign a crew member (${inboxCommand(`pipeline assign ${run.id} ${nodeId} AGENT`)}) who reports it` : "";
     return crew + (node && commands.length ? `; requires check evidence for ${quoted(commands)} with exit 0 at candidate ${short(run.candidate.head)}: run ${this.checkCommand(run, node)}` : "");
   }

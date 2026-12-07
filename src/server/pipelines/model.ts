@@ -84,13 +84,16 @@ export function validateGraph(input: unknown, options: { allowUnreferencedFields
     const n = obj(v); const kind = n.kind;
     if (!["step", "condition", "approval", "delivery"].includes(kind as string)) bad("unknown node kind");
     const evidence = n.evidence === undefined ? [] : arr(n.evidence).map(e => {
-      if (!["report", "check", "artifact", "review", "approval"].includes(e as string)) bad("unknown evidence kind");
-      return e as "report" | "check" | "artifact" | "review" | "approval";
+      if (!["report", "check", "artifact", "review", "approval", "pin"].includes(e as string)) bad("unknown evidence kind");
+      return e as "report" | "check" | "artifact" | "review" | "approval" | "pin";
     });
     if (new Set(evidence).size !== evidence.length) bad("duplicate evidence requirement");
     if (n.binding !== undefined && n.binding !== "run" && n.binding !== "candidate") bad("binding must be run or candidate");
     if (n.binding === "run" && (kind === "approval" || kind === "delivery" || evidence.some(e => ["check", "review", "approval"].includes(e)))) bad("checks, reviews, approvals and delivery must remain candidate-bound");
     if (n.by !== undefined && (n.by !== "crew" || kind !== "step")) bad('"by" is "crew" and belongs to a step');
+    // A pin step is done by the office's own record of the call that pinned the candidate: nothing else may be asked of it.
+    if (evidence.includes("pin") && (kind !== "step" || evidence.length !== 1 || n.binding === "run" || n.by !== undefined || n.carry !== undefined || n.command !== undefined))
+      bad('"pin" evidence is written by the office when start or branch pins the candidate: it stands alone on a candidate-bound step without by, carry or command');
     // Only what cannot change when the base moves under an identical patch: a judgment of the diff, in reports.
     if (n.carry !== undefined && (n.carry !== "same-patch" || kind !== "step" || !evidence.length || evidence.some(e => e !== "report") || n.command !== undefined))
       bad('"carry" is "same-patch" and belongs to a step whose evidence is reports only: checks, artifacts, reviews and approvals depend on the merged tree or have their own rule');

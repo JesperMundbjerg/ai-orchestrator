@@ -19,7 +19,11 @@ export interface PipelineMatch { field: string; equals: PipelineValue }
 export interface PipelineSet extends PipelineMatch { otherwise?: PipelineValue }
 export interface PipelinePosition { x: number; y: number }
 export type PipelineLayout = Record<string, PipelinePosition>;
-export type PipelineEvidenceKind = "report" | "check" | "artifact" | "review" | "approval";
+/**
+ * `pin` is written by the office, never by an agent: the record of the call (`start`, or `branch` with a candidate or
+ * base) that pinned the run's current candidate. A step whose evidence is `["pin"]` is done by that call alone.
+ */
+export type PipelineEvidenceKind = "report" | "check" | "artifact" | "review" | "approval" | "pin";
 export interface PipelineNode {
   id: string;
   label: string;
@@ -28,7 +32,10 @@ export interface PipelineNode {
   source?: string;
   /** Condition nodes select this declared field; outgoing ports are its values. */
   field?: string;
-  /** All named evidence kinds are required, not an any-of choice. */
+  /**
+   * All named evidence kinds are required, not an any-of choice. `["pin"]` (alone, on a candidate-bound step without
+   * `by`, `carry` or `command`): the step is done by the call that pins the candidate, for exactly that candidate.
+   */
   evidence?: PipelineEvidenceKind[];
   /** Default candidate; conditions are intrinsically run-bound. Planning reports may opt in. */
   binding?: "run" | "candidate";

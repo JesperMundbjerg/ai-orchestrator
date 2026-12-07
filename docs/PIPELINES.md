@@ -209,6 +209,16 @@ A check step normally takes any check evidence that carries a command and an exi
 
 The service verifies command, exit code, candidate and round, not who typed the evidence: it never runs anything, so a hand-written payload with the same fields is accepted. This closes the “any exit-0 check” gap; it is not a sandbox.
 
+## Pin steps are done by the pin
+
+A bookkeeping step that only says "the final candidate is pinned" needs no filing. Declare its evidence as `["pin"]`:
+
+```json
+{ "id": "pin", "label": "Pin the final candidate", "kind": "step", "source": "builtin:work", "evidence": ["pin"] }
+```
+
+The call that pins the candidate (`inbox pipeline start`, or `inbox pipeline branch RUN --candidate HEAD` / `--base …`) completes it with the office's own `pin` record, naming exactly that commit. It is done for that candidate only: once the checkout moves on without a re-pin it is stale like any candidate-bound step, and the next pin completes it again. Until the steps before it are done it shows as blocked, so the steps after it (the checks) still wait for the build and repairs. An agent cannot file a `pin` record. Graph validation allows `pin` only alone, on a candidate-bound step without `by`, `carry` or `command`. A run keeps the graph it started with, so the declaration applies to runs started after the graph has it.
+
 ## A run in flight survives an invalid edit of orchestrator.json
 
 A run copies its graph, policy hash and source hashes at start, and from now also the repository's integration branch (`integrationBranch`, `dev` when unnamed). When the main checkout's `orchestrator.json` later fails validation (bad JSON, an invalid `pipeline`, a wrong `integrationBranch`), the team view has no graph and says `orchestrator.json is invalid: open runs keep the workflow they started with, and a new run refuses until the file is repaired.` Every open run still works from its own copy: `status` (which adds `Run … decides by the workflow it started with: …`), `report`, `done`, `check`, `branch` (including `--base`) and the gate decide exactly as before. `start` refuses (409) until the file is repaired. This holds only for the run's own repository while the team is still protected: after a founder reset (the team is no longer protected) or a rebind to another repository, an old run's gate refuses with `pipeline_unavailable` whatever the file says.
