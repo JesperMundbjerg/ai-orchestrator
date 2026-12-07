@@ -157,6 +157,16 @@ When the re-base moves the run to a new round and its change is identical (the s
 
 Only a step whose evidence is reports alone may declare it. Checks (with or without `command`), builds, visual captures and anything else that describes the merged tree are always done again, since that tree differs even when the patch is the same. A step whose reports alone completed it stays done; a report that was only reported stays reported, for the first mate to endorse. Each copy is a new record marked "Carried from round N · <old sha> · same change" in Runs, and the re-base history and briefing say "reports carried over from round N …" or "reports asked again: the change differs …". A run keeps the graph it started with, so the declaration applies to runs started after the graph has it.
 
+### A build or repair log carries over added commits
+
+Most new rounds are a repair commit added on top of commits that did not change. A report-only step such as a build or repair log can declare `"carry": "added-commits"`:
+
+```json
+{ "id": "build", "label": "Crew builds", "kind": "step", "source": "builtin:work", "evidence": ["report"], "by": "crew", "carry": "added-commits" }
+```
+
+On a re-pin (`inbox pipeline branch RUN --candidate HEAD`) or re-base that starts a new round with the same selections, the office lists both ranges' commits, oldest first. If every commit of the old `base..head` has the same patch identity as the commit at its place at the start of the new `base..head` (the base may have moved, as in a clean rebase), and both pins hold only committed bytes, the step's counted reports are copied to the new round, marked with the round and the added range. The step is then **reported**: complete it with `inbox pipeline done RUN build --notes "…"`; nothing is re-filed. When no commit was added (a clean rebase of the same commits), a step its reports completed stays **done**. Status and the briefing say "reports carried from round N (only commits were added: X..Y, k)". A rewritten, dropped or reordered commit, a merge, uncommitted bytes, or a comparison Git cannot make carries nothing, and the event `pipeline.evidence.rewritten` says why. Only a candidate-bound step whose evidence is reports alone may declare it; checks, artifacts, visual captures, reviews and approvals never carry this way.
+
 ## Planning evidence binds to the run, not changing implementation bytes
 
 A graph step may set `"binding": "run"` for a planning report or scope/assignment artifact. In the editor, select the step and choose **Evidence binding → Run · planning for this round and scope**. Omitted binding remains `candidate`; names such as `plan`, human instructions, `builtin:work` and generic reports are not reliable planning types and are never guessed. Conditions already describe declared run selections and are intrinsically run concepts. For example:

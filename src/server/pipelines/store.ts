@@ -13,7 +13,7 @@ import { requestFingerprint } from "../fingerprint.ts";
 import { Adapters } from "../adapter.ts";
 import { activation, derive, pathProblems, policyHash, selected, topological, validateGraph, validateLayout } from "./model.ts";
 import { BUILTINS, discover, within } from "./discovery.ts";
-import { candidateDrift, capture, committedFingerprint, inRequest, inScope, isAncestor, laneCheckout, patchIdentity, publishedBranch, repository, requirePublishedBase, sameCandidate } from "./candidate.ts";
+import { addedCommits, candidateDrift, capture, committedFingerprint, inRequest, inScope, isAncestor, laneCheckout, patchIdentity, publishedBranch, repository, requirePublishedBase, sameCandidate } from "./candidate.ts";
 import { isGitPending, outsidePass, rethrowPending, speculating } from "../gitcache.ts";
 import { founderDecision, presentedBy } from "./approval.ts";
 import { PipelineTelemetry } from "./telemetry.ts";
@@ -35,6 +35,8 @@ type Rebase = PipelineRebase;
 /** A step's evidence as it stood before a re-base, and what of it may carry over an identical patch. */
 type Accepted = { was: PipelineStep; node: PipelineNode; approvals: PipelineEvidence[] };
 type Reported = { was: PipelineStep; node: PipelineNode; reports: PipelineEvidence[]; done: boolean };
+/** What a re-pin carried over added commits (`carry: "added-commits"`), or why it carried nothing: for telemetry. */
+type AddedCarry = { carried: boolean; fromRound: number; steps: { nodeId: string; records: number; done: boolean }[]; added?: { from: string; to: string; commits: number }; why?: string };
 /**
  * The integration branch a run captured at its start (orchestrator.json's `integrationBranch`, `dev` when unnamed), stored
  * in the run snapshot beside the shared shape. A run started before it was captured has none.
@@ -375,7 +377,7 @@ export class Pipelines {
   private edit(actor: WorldAgent, input: PipelineBranchInput): PipelineRun {
     // A former first mate may not retrieve an earlier re-base receipt.
     this.lead(actor, this.unarchived(this.raw(input.runId)).teamId);
-    let changed: { before: PipelineRun; after: PipelineRun; rebase: Rebase | null } | null = null;
+    let changed: { before: PipelineRun; after: PipelineRun; rebase: Rebase | null; added: AddedCarry | null } | null = null;
     const result = this.replay(actor, "branch", input, () => {
       if (!input.base && input.expectedRevision === undefined) throw new InboxError(400, "branch edit needs expectedRevision");
       const run = this.editable(actor, input.runId, input.expectedRevision);
@@ -418,9 +420,11 @@ export class Pipelines {
       if (input.candidate || input.base) this.pinned(run, actor, "branch");
       // A re-base that moved the run to a new round asks the founder again unless the change is identical.
       if (rebase && !rescoped && run.round !== prior.round && run.candidate.head !== prior.candidate.head) this.carryOver(prior, run, rebase);
+      // Cheap rounds: a re-pin or re-base that only added commits carries what the graph declares for it.
+      const added = !rescoped && run.round !== prior.round && run.candidate.head !== prior.candidate.head ? this.carryAdded(prior, run) : null;
       const before = this.raw(run.id);
       run.selections = choices; run.rationale = input.rationale;
-      const after = this.persist(run); changed = { before, after, rebase }; return after;
+      const after = this.persist(run); changed = { before, after, rebase, added }; return after;
     });
     // Noted once the edit committed; a replayed request changed nothing and notes nothing.
     if (changed) this.integration(actor, changed);
@@ -495,17 +499,7 @@ export class Pipelines {
     const steps: NonNullable<Rebase["evidence"]>["steps"] = [];
     if (carried) for (const { was, node, reports, done } of reported) {
       const step = run.steps.find(s => s.nodeId === was.nodeId)!;
-      const copies = reports.map((e): PipelineEvidence => {
-        const id = randomUUID();
-        const copy: PipelineEvidence = { ...e, id, fingerprint: this.evidenceFingerprint(run, node), round: run.round, createdAt: at,
-          carriedFrom: { head: from, base: prior.candidate.base, patch: before!, evidenceId: e.id, round: prior.round } };
-        // The same stored file under the copy's id: evidenceFile still re-checks its hash on every read.
-        if (e.storedPath && e.sha256) {
-          this.db.prepare("INSERT INTO pipeline_files (id, run_id, file, sha256) VALUES (?, ?, ?, ?)").run(id, run.id, e.storedPath, e.sha256);
-          copy.fileUrl = `/api/pipeline/evidence/${id}`;
-        }
-        return copy;
-      });
+      const copies = reports.map(e => this.copied(run, node, e, at, { head: from, base: prior.candidate.base, patch: before!, evidenceId: e.id, round: prior.round }));
       if (done) { step.evidence = copies; step.completedBy = was.completedBy; }
       else step.evidence.push(...copies);
       steps.push({ nodeId: node.id, evidenceIds: copies.map((c, i) => ({ from: reports[i]!.id, to: c.id })), done });
@@ -515,7 +509,64 @@ export class Pipelines {
       .run(at, carried ? "pipeline.evidence.carried" : "pipeline.evidence.reasked", JSON.stringify({ runId: run.id, round: run.round, fromRound: prior.round, from, to: run.candidate.head, oldBase: prior.candidate.base, base: onto, patch: { before, after },
         steps: carried ? steps : reported.map(r => ({ nodeId: r.node.id, evidenceIds: r.reports.map(e => ({ from: e.id })), done: false })) }));
   }
-  private integration(actor: WorldAgent, { before, after, rebase }: { before: PipelineRun; after: PipelineRun; rebase: Rebase | null }): void {
+  /** A carried copy of a report: a new record written by the office, naming where it came from, in the run's current round. */
+  private copied(run: PipelineRun, node: PipelineNode, e: PipelineEvidence, at: string, carriedFrom: NonNullable<PipelineEvidence["carriedFrom"]>): PipelineEvidence {
+    const id = randomUUID();
+    const copy: PipelineEvidence = { ...e, id, fingerprint: this.evidenceFingerprint(run, node), round: run.round, createdAt: at, carriedFrom };
+    // The same stored file under the copy's id: evidenceFile still re-checks its hash on every read.
+    if (e.storedPath && e.sha256) {
+      this.db.prepare("INSERT INTO pipeline_files (id, run_id, file, sha256) VALUES (?, ?, ?, ?)").run(id, run.id, e.storedPath, e.sha256);
+      copy.fileUrl = `/api/pipeline/evidence/${id}`;
+    }
+    return copy;
+  }
+  /**
+   * Cheap rounds: on a re-pin or re-base to a new round (selections unchanged) where the old commits are unchanged and
+   * commits were only added (`addedCommits`), the counted reports of each step that declares `carry: "added-commits"`
+   * carry to the new round, as new records written by the office naming the round, candidate and record they came from
+   * and the added range. With a commit added the step is reported, not done: the first mate completes it again with
+   * `done`. With none added (a re-base of identical commits) a step those reports alone completed stays done. A rewritten,
+   * dropped or merged commit, uncommitted bytes, or a comparison Git cannot make carries nothing. Checks, artifacts and
+   * every step without the declaration are never carried.
+   */
+  private carryAdded(prior: PipelineRun, run: PipelineRun): AddedCarry | null {
+    const reported: Reported[] = [];
+    for (const was of prior.steps) {
+      const node = prior.graph.nodes.find(n => n.id === was.nodeId)!;
+      if (node.kind !== "step" || node.carry !== "added-commits") continue;
+      // Only reports that counted for the old candidate, by the one evaluator Runs, done and the gate use.
+      const reports = was.evidence.filter(e => e.kind === "report" && !this.evidenceProblem(prior, node, e, true));
+      // Done by these reports alone: every record that counted for the old candidate is one of them.
+      const done = Boolean(was.completedBy) && was.evidence.every(e => reports.includes(e) || this.evidenceProblem(prior, node, e, true));
+      if (reports.length) reported.push({ was, node, reports, done });
+    }
+    if (!reported.length) return null;
+    const compared = addedCommits(run.candidate.checkout, prior.candidate, run.candidate);
+    const from = prior.candidate.head, at = this.now().toISOString();
+    const base = { runId: run.id, round: run.round, fromRound: prior.round, from, to: run.candidate.head, oldBase: prior.candidate.base, base: run.candidate.base, mode: "added-commits" };
+    if ("why" in compared) {
+      this.db.prepare("INSERT INTO events (at, actor, task_id, item_id, kind, detail) VALUES (?, 'office', NULL, NULL, 'pipeline.evidence.rewritten', ?)")
+        .run(at, JSON.stringify({ ...base, why: compared.why, steps: reported.map(r => ({ nodeId: r.node.id, evidenceIds: r.reports.map(e => ({ from: e.id })) })) }));
+      return { carried: false, fromRound: prior.round, steps: [], why: compared.why };
+    }
+    const added = { from: compared.old.length ? compared.next[compared.old.length - 1]! : run.candidate.base, to: run.candidate.head, commits: compared.next.length - compared.old.length };
+    const patch = `commits:${compared.old.length}+${added.commits}`;
+    const steps: AddedCarry["steps"] = []; const moved: { nodeId: string; evidenceIds: { from: string; to: string }[]; done: boolean }[] = [];
+    for (const { was, node, reports, done } of reported) {
+      const step = run.steps.find(s => s.nodeId === was.nodeId)!;
+      const copies = reports.map(e => this.copied(run, node, e, at, { head: from, base: prior.candidate.base, patch, evidenceId: e.id, round: prior.round, mode: "added-commits", added }));
+      // No commit added (a re-base of identical commits): nothing new to log, so a step its reports completed stays done,
+      // as under same-patch. Any added commit leaves it reported, for the first mate to complete with done.
+      const kept = done && !added.commits;
+      if (kept) { step.evidence = copies; step.completedBy = was.completedBy; }
+      else step.evidence.push(...copies);
+      steps.push({ nodeId: node.id, records: copies.length, done: kept }); moved.push({ nodeId: node.id, evidenceIds: copies.map((c, i) => ({ from: reports[i]!.id, to: c.id })), done: kept });
+    }
+    this.db.prepare("INSERT INTO events (at, actor, task_id, item_id, kind, detail) VALUES (?, 'office', NULL, NULL, 'pipeline.evidence.added', ?)")
+      .run(at, JSON.stringify({ ...base, added, steps: moved }));
+    return { carried: true, fromRound: prior.round, steps, added };
+  }
+  private integration(actor: WorldAgent, { before, after, rebase, added }: { before: PipelineRun; after: PipelineRun; rebase: Rebase | null; added: AddedCarry | null }): void {
     try {
       const changes = [...(after.candidate.base !== before.candidate.base ? ["rebase"] : []), ...(after.candidate.head !== before.candidate.head || after.candidate.fingerprint !== before.candidate.fingerprint ? ["repin"] : []),
         ...((after.scopeRevision ?? 0) !== (before.scopeRevision ?? 0) ? ["rebranch"] : [])];
@@ -525,7 +576,9 @@ export class Pipelines {
         // What an identical patch carried over this re-base (or asked again), as the run's history records it.
         ...(rebase?.approval || rebase?.evidence ? { carried: {
           ...(rebase.approval ? { approval: { carried: rebase.approval.carried, fromRound: rebase.approval.fromRound, items: rebase.approval.items.length } } : {}),
-          ...(rebase.evidence ? { evidence: { carried: rebase.evidence.carried, fromRound: rebase.evidence.fromRound, steps: rebase.evidence.steps.map(s => ({ nodeId: s.nodeId, records: s.evidenceIds.length, done: s.done })) } } : {}) } } : {}) });
+          ...(rebase.evidence ? { evidence: { carried: rebase.evidence.carried, fromRound: rebase.evidence.fromRound, steps: rebase.evidence.steps.map(s => ({ nodeId: s.nodeId, records: s.evidenceIds.length, done: s.done })) } } : {}) } } : {}),
+        // What a re-pin that only added commits carried (`carry: "added-commits"`), or why it carried nothing.
+        ...(added ? { added } : {}) });
       if (after.candidate.head !== before.candidate.head) this.telemetry.note("publication", after.id, after.teamId, { how: "superseded", candidate: before.candidate.head });
     } catch { /* telemetry never fails an edit */ }
   }
@@ -992,7 +1045,9 @@ export class Pipelines {
     // A pin step has no crew, carry or command (graph validation): the pin is all it needs.
     if (node?.evidence?.includes("pin")) return state === "blocked" ? "" : `; done by the pin itself: ${repin(run.id)}`;
     const crew = node?.by === "crew" && state !== "reported" ? `; crew work: the first mate does not build or repair it, so assign a crew member (${inboxCommand(`pipeline assign ${run.id} ${nodeId} AGENT`)}) who reports it` : "";
-    return crew + (node && commands.length ? `; requires check evidence for ${quoted(commands)} with exit 0 at candidate ${short(run.candidate.head)}: run ${this.checkCommand(run, node)}` : "");
+    const carried = run.steps.find(s => s.nodeId === nodeId)?.evidence.find(e => e.round === run.round && e.carriedFrom?.mode === "added-commits")?.carriedFrom;
+    const added = carried?.added && state === "reported" ? `; reports carried from round ${carried.round} (only commits were added: ${short(carried.added.from)}..${short(carried.added.to)}, ${carried.added.commits}): complete it with ${inboxCommand(`pipeline done ${run.id} ${nodeId} --notes "…"`)}` : "";
+    return crew + added + (node && commands.length ? `; requires check evidence for ${quoted(commands)} with exit 0 at candidate ${short(run.candidate.head)}: run ${this.checkCommand(run, node)}` : "");
   }
   private named(run: PipelineRun, nodeId: string): string {
     const node = run.graph.nodes.find(n => n.id === nodeId); const commands = node ? requiredCommands(node) : [];

@@ -159,5 +159,5 @@ test("only a reports-only step may declare same-patch: checks, artifacts, review
   const withNode = (node: Record<string, unknown>) => validateGraph({ ...graph, nodes: graph.nodes.map(n => n.id === "review" ? { ...n, ...node } : n) });
   assert.equal(withNode({}).nodes.find(n => n.id === "review")?.carry, "same-patch", "kept through validation");
   for (const bad of [{ evidence: ["check"] }, { evidence: ["check"], command: "npm test" }, { evidence: ["report", "artifact"] }, { evidence: ["review"] }, { kind: "approval", evidence: ["approval"] }, { carry: "always" }])
-    assert.throws(() => withNode(bad), /"carry" is "same-patch" and belongs to a step whose evidence is reports only/, JSON.stringify(bad));
+    assert.throws(() => withNode(bad), /"carry" is "same-patch".* belongs to a step whose evidence is reports only/, JSON.stringify(bad));
 });

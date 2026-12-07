@@ -188,6 +188,38 @@ export function patchIdentity(cwd: string, base: string, head: string): string |
     return `${id}:${createHash("sha256").update(modes.join("\n")).digest("hex").slice(0, 16)}`;
   } catch (err) { rethrowPending(err); return null; }
 }
+/** Each commit of `base..head`, oldest first, with its `patchIdentity`; null when a merge is in the range or Git cannot identify a commit. */
+function commitIdentities(cwd: string, base: string, head: string): Array<{ commit: string; identity: string }> | null {
+  const listed = git(cwd, ["rev-list", "--reverse", "--parents", `${ref(base)}..${ref(head)}`]).split("\n").filter(Boolean);
+  const commits: Array<{ commit: string; identity: string }> = [];
+  for (const line of listed) {
+    const [commit, ...parents] = line.split(" ");
+    if (!commit || parents.length !== 1) return null;
+    const identity = patchIdentity(cwd, parents[0]!, commit);
+    if (!identity) return null;
+    commits.push({ commit, identity });
+  }
+  return commits;
+}
+/**
+ * Whether a re-pin only ADDED commits: every commit of the old `base..head` has the same patch identity (`patchIdentity`,
+ * one commit at a time) as the commit at the same place at the start of the new `base..head`, in order, and the new range
+ * may go on with more. The base may have moved (a clean rebase). Both candidates must hold no uncommitted intended bytes,
+ * since no commit carries those. `old`/`next` list both ranges' commits, oldest first, so a commit of the old range maps to
+ * the new commit at its index. Anything else, or a comparison Git cannot make, is `{ why }`: never "only added".
+ */
+export type AddedCommits = { old: string[]; next: string[] } | { why: string };
+export function addedCommits(cwd: string, old: PipelineCandidate, next: PipelineCandidate): AddedCommits {
+  const at = (sha: string) => sha.slice(0, 10);
+  try {
+    for (const c of [old, next]) if (committedFingerprint(cwd, c) !== c.fingerprint) return { why: `candidate ${at(c.head)} was pinned with uncommitted bytes, which no commit carries` };
+    const before = commitIdentities(cwd, old.base, old.head), after = commitIdentities(cwd, next.base, next.head);
+    if (!before || !after) return { why: "a merge, or a commit Git cannot compare, is in one of the ranges" };
+    const rewritten = before.findIndex((c, i) => c.identity !== after[i]?.identity);
+    if (rewritten >= 0) return { why: after[rewritten] ? `commit ${at(before[rewritten]!.commit)} was rewritten: ${at(after[rewritten]!.commit)} in its place is another patch` : `commit ${at(before[rewritten]!.commit)} is gone from the new range` };
+    return { old: before.map(c => c.commit), next: after.map(c => c.commit) };
+  } catch (err) { rethrowPending(err); return { why: "Git could not compare the two ranges" }; }
+}
 export function isAncestor(cwd: string, ancestor: string, descendant: string): boolean {
   try { git(cwd, ["merge-base", "--is-ancestor", ancestor, descendant]); return true; } catch (err) { rethrowPending(err); return false; }
 }

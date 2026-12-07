@@ -95,8 +95,10 @@ export function validateGraph(input: unknown, options: { allowUnreferencedFields
     if (evidence.includes("pin") && (kind !== "step" || evidence.length !== 1 || n.binding === "run" || n.by !== undefined || n.carry !== undefined || n.command !== undefined))
       bad('"pin" evidence is written by the office when start or branch pins the candidate: it stands alone on a candidate-bound step without by, carry or command');
     // Only what cannot change when the base moves under an identical patch: a judgment of the diff, in reports.
-    if (n.carry !== undefined && (n.carry !== "same-patch" || kind !== "step" || !evidence.length || evidence.some(e => e !== "report") || n.command !== undefined))
-      bad('"carry" is "same-patch" and belongs to a step whose evidence is reports only: checks, artifacts, reviews and approvals depend on the merged tree or have their own rule');
+    if (n.carry !== undefined && (!["same-patch", "added-commits"].includes(n.carry as string) || kind !== "step" || !evidence.length || evidence.some(e => e !== "report") || n.command !== undefined))
+      bad('"carry" is "same-patch" or "added-commits" and belongs to a step whose evidence is reports only: checks, artifacts, reviews and approvals depend on the merged tree or have their own rule');
+    // A run-bound step keeps its evidence over a re-pin already; a carry would copy what still counts.
+    if (n.carry !== undefined && n.carry !== "same-patch" && n.binding === "run") bad(`"carry": "${n.carry}" belongs to a candidate-bound step: a run-bound step is kept over a re-pin within its scope`);
     if (kind === "condition" && !fieldMap.has(n.field as string)) bad("condition needs a declared field");
     if (kind === "delivery" ? !["handoff", "review", "dev"].includes(n.delivery as string) : n.delivery !== undefined) bad("only delivery nodes may name a delivery boundary");
     if ((kind === "step" || kind === "approval") && (typeof n.source !== "string" || !n.source.trim())) bad("step/approval needs a palette source");
@@ -107,7 +109,7 @@ export function validateGraph(input: unknown, options: { allowUnreferencedFields
       ...(n.source !== undefined ? { source: text(n.source) } : {}), ...(n.field !== undefined ? { field: id(n.field) } : {}),
       ...(kind === "delivery" ? { delivery: n.delivery as "handoff" | "review" | "dev" } : {}), ...(n.instructions !== undefined ? { instructions: text(n.instructions) } : {}),
       ...(n.by !== undefined ? { by: "crew" as const } : {}),
-      ...(n.carry !== undefined ? { carry: "same-patch" as const } : {}),
+      ...(n.carry !== undefined ? { carry: n.carry as "same-patch" | "added-commits" } : {}),
       ...(n.command !== undefined ? { command: commandField(n.command, evidence) } : {}) };
   });
   const nodeMap = new Map(nodes.map(n => [n.id, n]));

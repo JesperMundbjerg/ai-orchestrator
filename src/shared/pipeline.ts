@@ -63,8 +63,13 @@ export interface PipelineNode {
    * whole base..candidate diff, with the same paths, statuses and modes). Only a step whose evidence is reports
    * alone may set it: checks, artifacts (captures, builds), cross-team reviews and approvals depend on the
    * merged tree or have their own rule. Absent: nothing carries, as before. Steps only.
+   *
+   * `"added-commits"`: on a re-pin or re-base to a new round where the old commits are unchanged and commits were only
+   * added (`addedCommits`: each commit of old base..old head has the same patch identity as the commit at its place at the
+   * start of new base..new head; the base may have moved), the step's counted reports carry to the new round as reported:
+   * the first mate completes it again with `done`, and nothing is re-filed. Allowed where same-patch is (reports only).
    */
-  carry?: "same-patch";
+  carry?: "same-patch" | "added-commits";
 }
 /** The commands a node requires, trimmed; empty when the node does not name one. */
 export function requiredCommands(node: Pick<PipelineNode, "command">): string[] {
@@ -245,7 +250,13 @@ export interface PipelineEvidence extends PipelineEvidenceInput {
    */
   carriedFrom?: PipelineCarriedFrom;
 }
-export interface PipelineCarriedFrom { head: string; base: string; patch: string; evidenceId: string; round?: number }
+export interface PipelineCarriedFrom {
+  head: string; base: string; patch: string; evidenceId: string; round?: number;
+  /** Which declaration carried it; absent for `same-patch`. */
+  mode?: "added-commits";
+  /** For a carry over added commits: the commits added on top of what was reported, `from..to` in the new range. */
+  added?: { from: string; to: string; commits: number };
+}
 /** What a re-base carried over, or asked again, for the run's approvals or its `carry: "same-patch"` steps. */
 export interface PipelineRebaseCarry {
   carried: boolean;
