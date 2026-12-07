@@ -88,7 +88,7 @@ try {
 
   const states = {};
   for (const [name, id] of Object.entries(ids)) states[name] = (await call("GET", `/api/page-comments/${id}`)).state;
-  assert.deepEqual(states, { draft: "draft", open: "open", working: "working", asked: "asked", fixed: "fixed", stillWrong: "still-wrong", done: "done", declined: "done" });
+  assert.deepEqual(states, { draft: "draft", open: "open", working: "working", asked: "asked", fixed: "fixed", stillWrong: "still-wrong", done: "done", declined: "declined" });
   const orbits = (await call("GET", "/api/page-comments?path=/en/orbits,/da/orbits&done=false")).comments.map((c) => c.id).sort();
   assert.deepEqual(orbits, [ids.draft, ids.open, ids.working, ids.asked, ids.fixed, ids.stillWrong].sort());
 
