@@ -168,7 +168,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
     ino INTEGER NOT NULL, size INTEGER NOT NULL, offset INTEGER NOT NULL, skipping INTEGER NOT NULL,
     last_total REAL NOT NULL, buckets TEXT NOT NULL, seen TEXT NOT NULL
   )`);
-}, officeTables, oneLeadPerTeam, nudgeLedger, compactPipelines];
+}, officeTables, oneLeadPerTeam, nudgeLedger, compactPipelines, pageCommentThreads];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -526,4 +526,80 @@ export function compactPipelines(db: DatabaseSync): void {
   for (const [name, definition] of generated) if (!runs.has(name)) db.exec(`ALTER TABLE pipeline_runs ADD COLUMN ${name} ${definition}`);
   db.exec(`CREATE INDEX IF NOT EXISTS pipeline_runs_open ON pipeline_runs (team_id, created_at) WHERE state = 'open';
     CREATE INDEX IF NOT EXISTS pipeline_runs_landed ON pipeline_runs (work_id, work_round) WHERE state = 'delivered' AND landed;`);
+}
+
+/** The notes the office itself writes on a withdrawn comment: not the founder's words, so no text in its withdraw entry. */
+const OFFICE_WITHDRAW_NOTES = new Set(["withdrawn before it reached the team", "withdrawn by the page", "the group was discarded"]);
+
+/**
+ * Migration 33 (founder: page comments become PR-review-style conversation threads). Each comment gets an append-only
+ * thread, `page_comment_entries` (pagecomments.ts appends one entry per transition), and `page_path`, the pathname of its
+ * page url, for the list's `path` filter. BACKFILL: every existing comment's thread is synthesized from what its row and
+ * its still-wrong attempts hold, in conversation order: the comment, each attempt sent back (its fix or answer, then the
+ * still-wrong verdict, which keeps the attempt's snapshot so `history` derives from the thread exactly as before), the
+ * open question and its answer, the current fix, decline, answer, withdrawal or working note, the founder's verdict, and
+ * the comments that follow it up. Times the old rows do not hold (a question's) are the best they do. Then
+ * `page_comment_attempts` is dropped: the thread is the one history. No column of page_comments changes value.
+ */
+export function pageCommentThreads(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS page_comment_entries (
+    comment_id TEXT NOT NULL REFERENCES page_comments(id), n INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('comment', 'follow-up', 'question', 'answer', 'reply', 'fix', 'decline', 'verdict', 'withdraw')),
+    from_side TEXT NOT NULL CHECK (from_side IN ('founder', 'team')), by_name TEXT,
+    text TEXT NOT NULL, explain TEXT, images TEXT, commit_sha TEXT, url TEXT,
+    verdict TEXT CHECK (verdict IN ('verified', 'still-wrong')), ref TEXT, attempt TEXT, client_id TEXT, at TEXT NOT NULL,
+    PRIMARY KEY (comment_id, n), UNIQUE (comment_id, client_id)
+  )`);
+  const pageColumns = new Set((db.prepare("PRAGMA table_info(page_comments)").all() as Array<{ name: string }>).map((c) => String(c.name)));
+  if (!pageColumns.size) return;
+  if (!pageColumns.has("page_path")) addColumn(db, "page_comments", "page_path", "TEXT");
+  const setPath = db.prepare("UPDATE page_comments SET page_path = ? WHERE id = ?");
+  for (const row of db.prepare("SELECT id, page FROM page_comments WHERE page_path IS NULL").all()) {
+    let path: string | null = null;
+    try { const url = (JSON.parse(String(row.page ?? "{}")) as { url?: unknown }).url; if (typeof url === "string") path = new URL(url).pathname; } catch { /* no page url */ }
+    if (path) setPath.run(path, String(row.id));
+  }
+  const attemptsTable = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'page_comment_attempts'").get();
+  const insert = db.prepare(`INSERT INTO page_comment_entries (comment_id, n, kind, from_side, by_name, text, explain, images, commit_sha, url, verdict, ref, attempt, client_id, at)
+    VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, ?)`);
+  const s = (v: unknown): string | null => (v == null ? null : String(v));
+  type Synth = { kind: string; from: "founder" | "team"; by?: string | null; text?: string | null; images?: string | null; commit?: string | null; url?: string | null; verdict?: string | null; ref?: string | null; attempt?: string | null; at: string };
+  for (const r of db.prepare("SELECT * FROM page_comments WHERE id NOT IN (SELECT DISTINCT comment_id FROM page_comment_entries) ORDER BY created_at, rowid").all()) {
+    const id = String(r.id);
+    const status = String(r.status);
+    const updated = String(r.updated_at);
+    const out: Synth[] = [{ kind: "comment", from: "founder", text: s(r.text), images: s(r.images), at: String(r.created_at) }];
+    const attempts = attemptsTable ? db.prepare("SELECT * FROM page_comment_attempts WHERE comment_id = ? ORDER BY n").all(id) : [];
+    for (const a of attempts) {
+      const fixedAt = s(a.fixed_at);
+      out.push({ kind: fixedAt === null ? "answer" : "fix", from: "team", by: s(a.by_name), text: s(a.note), commit: s(a.commit_sha), url: s(a.url), at: fixedAt ?? String(a.judged_at) });
+      out.push({
+        kind: "verdict", from: "founder", verdict: "still-wrong", text: s(a.verdict_note), commit: s(a.commit_sha), at: String(a.judged_at),
+        attempt: JSON.stringify({ commit: s(a.commit_sha), note: s(a.note), url: s(a.url), fixedAt, by: s(a.by_name) }),
+      });
+    }
+    if (r.question != null) {
+      const at = status === "asked" ? updated : String(attempts.at(-1)?.judged_at ?? r.created_at);
+      out.push({ kind: "question", from: "team", by: status === "asked" ? s(r.by_name) : null, text: s(r.question), at });
+      if (r.answer != null) out.push({ kind: "answer", from: "founder", text: s(r.answer), at });
+    }
+    const note = s(r.note);
+    if (status === "fixed") out.push({ kind: "fix", from: "team", by: s(r.by_name), text: note, commit: s(r.commit_sha), url: s(r.fixed_url), at: s(r.fixed_at) ?? updated });
+    else if (status === "working" && r.landing_commit != null) out.push({ kind: "fix", from: "team", by: s(r.by_name), text: note, commit: s(r.commit_sha), url: s(r.fixed_url), at: updated });
+    else if (status === "working" && note) out.push({ kind: "reply", from: "team", by: s(r.by_name), text: note, at: updated });
+    else if (status === "declined") out.push({ kind: "decline", from: "team", by: s(r.by_name), text: note, at: updated });
+    else if (status === "answered") out.push({ kind: "answer", from: "team", by: s(r.by_name), text: note, at: updated });
+    else if (status === "withdrawn") out.push({ kind: "withdraw", from: "founder", text: note && !OFFICE_WITHDRAW_NOTES.has(note) ? note : "", at: updated });
+    if (r.verification != null) out.push({ kind: "verdict", from: "founder", verdict: s(r.verification), commit: s(r.commit_sha), text: "", at: s(r.verified_at) ?? updated });
+    for (const f of db.prepare("SELECT id, text, created_at FROM page_comments WHERE follows_up = ? ORDER BY created_at, rowid").all(id)) {
+      out.push({ kind: "follow-up", from: "founder", text: s(f.text), ref: String(f.id), at: String(f.created_at) });
+    }
+    out.forEach((e, i) => insert.run(id, i + 1, e.kind, e.from, e.by ?? null, e.text ?? "", e.images ?? null, e.commit ?? null, e.url ?? null, e.verdict ?? null, e.ref ?? null, e.attempt ?? null, e.at));
+  }
+  if (attemptsTable) {
+    const kept = Number(db.prepare("SELECT count(*) AS n FROM page_comment_entries WHERE attempt IS NOT NULL").get()!.n);
+    const had = Number(db.prepare("SELECT count(*) AS n FROM page_comment_attempts").get()!.n);
+    if (kept !== had) throw new Error("migration 33: page comment attempts were not all kept");
+    db.exec("DROP TABLE page_comment_attempts");
+  }
 }

@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { attemptKind, isDoneComment, type PageComment } from "../../shared/pagecomments.ts";
+import { isDoneComment, type PageComment, type PageCommentThread } from "../../shared/pagecomments.ts";
 import { ago } from "../format.ts";
 import { useWritingBox } from "../writingBox.ts";
 import { commentMetaView, imageCaptions } from "../commentMeta.ts";
 import { Images } from "./Attach.tsx";
+import { threadView } from "../commentThread.ts";
 
 const LABEL: Record<PageComment["status"], string> = {
   held: "held in a group", queued: "queued", delivered: "delivered", working: "working", asked: "asked",
@@ -87,19 +88,57 @@ function AnswerQuestion({ comment }: { comment: PageComment }) {
   );
 }
 
-/** Earlier attempts the founder sent back, oldest first. */
-function History({ comment }: { comment: PageComment }) {
-  if (!comment.history.length) return null;
+/** The founder's free note on a comment's conversation: it reaches the lead as a message on the comment. */
+function ReplyBox({ comment }: { comment: PageComment }) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const box = useWritingBox(text, setText);
+  const send = async () => {
+    if (!text.trim()) return;
+    setBusy(true); setError(null);
+    try { await post(`/api/page-comments/${comment.id}/reply`, { text }); setText(""); }
+    catch (err) { setError((err as Error).message); } finally { setBusy(false); }
+  };
   return (
-    <details className="muted">
-      <summary>Sent back {comment.history.length}×</summary>
-      <ol>
-        {comment.history.map((a, i) => (
-          <li key={i}>
-            {a.note ?? (attemptKind(a) === "answer" ? "Answered" : "Fixed")}{a.commit ? ` (${a.commit.slice(0, 10)})` : ""} · {attemptKind(a) === "answer" ? "still unclear" : "still wrong"} {ago(a.judgedAt)}{a.verdictNote ? `: ${a.verdictNote}` : ""}
-          </li>
-        ))}
-      </ol>
+    <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+      <textarea aria-label={`Reply on ${comment.id}`} {...box} placeholder="Reply to the team on this comment" rows={2} style={{ width: "100%", font: "inherit" }} />
+      <div className="order-meta">
+        <button type="button" disabled={busy || !text.trim()} onClick={() => void send()}>Reply</button>
+        {error ? <span className="delivery failed"> {error}</span> : null}
+      </div>
+    </div>
+  );
+}
+
+/** The comment's whole conversation, fetched when opened and again whenever it grows: the founder's on the right, the team's on the left. */
+function Conversation({ comment }: { comment: PageComment }) {
+  const [open, setOpen] = useState(false);
+  const [thread, setThread] = useState<PageCommentThread | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    void fetch(`/api/page-comments/${comment.id}`).then((r) => (r.ok ? r.json() : null)).then((t: PageCommentThread | null) => { if (alive && t) setThread(t); }).catch(() => {});
+    return () => { alive = false; };
+  }, [open, comment.id, comment.entryCount]);
+  const canReply = !comment.editable && comment.status !== "withdrawn";
+  return (
+    <details className="comment-thread" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary className="muted">Conversation · {comment.entryCount} · last {comment.lastEntryFrom === "founder" ? "yours" : "the team's"} {ago(comment.lastEntryAt)}</summary>
+      {thread ? (
+        <div className="comment-thread-lines" style={{ display: "flex", flexDirection: "column", gap: 6, margin: "6px 0" }}>
+          {threadView(thread.entries).map((line) => (
+            <div key={line.n} className={`say ${line.side}`}>
+              <div className="say-head"><span className="say-from">{line.head}</span>{line.facts.length ? ` · ${line.facts.join(" · ")}` : ""} · {ago(line.at)}</div>
+              {line.text ? <div className="say-text">{line.text}</div> : null}
+              {line.explain ? <div className="say-text comment-thread-explain">{line.explain}</div> : null}
+              {line.images.length ? <Images ids={line.images} /> : null}
+              {line.url ? <a className="muted" href={line.url} target="_blank" rel="noreferrer">open</a> : null}
+            </div>
+          ))}
+        </div>
+      ) : <div className="muted">Loading…</div>}
+      {canReply ? <ReplyBox comment={comment} /> : null}
     </details>
   );
 }
@@ -133,8 +172,7 @@ function renderComment(c: PageComment) {
       {c.status === "asked" && c.question ? <AnswerQuestion comment={c} /> : null}
       {c.status === "answered" && c.note ? <div className="order-text order-answer"><strong>{c.by ? `${c.by} answered:` : "Answered:"}</strong> {c.note}</div> : null}
       {(c.status === "fixed" && !c.verification) || c.status === "answered" ? <VerifyFix comment={c} /> : null}
-      <History comment={c} />
-      {c.status !== "asked" && c.answer ? <div className="order-text muted">Asked: {c.question} · Answered: {c.answer}</div> : null}
+      <Conversation comment={c} />
       <div className="order-meta">
         <span className={`delivery ${DELIVERY_CLASS[c.status]}`} title={c.note ?? undefined}>
           {c.landing ? `fixing — waiting for ${c.landing.branch}` : LABEL[c.status]}{c.by ? ` by ${c.by}` : ""}{c.note && c.status !== "answered" ? `: ${c.note}` : ""}

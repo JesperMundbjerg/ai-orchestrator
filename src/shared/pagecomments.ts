@@ -105,7 +105,110 @@ export function cleanKind(value: unknown): string | undefined {
   return s ? s.slice(0, KIND_MAX) : undefined;
 }
 
-/** An earlier attempt at a comment that the founder sent back as still wrong (or, for an answer, still unclear), kept when the comment reopened. */
+/**
+ * What a comment's thread entry is. comment: the founder's comment (a draft's is rewritten by edits until it is sent);
+ * follow-up: the founder's changed text after the lead had it, or a later comment that follows this one up (`ref`);
+ * question: the lead asks; answer: the founder answers a question, or the team answers a comment that asked one;
+ * reply: a free note from either side (a team's `working --note` too); fix and decline: the team closes it;
+ * verdict: the founder's check (verified, or still wrong/unclear, which reopens it); withdraw: the founder takes it back.
+ */
+export const THREAD_ENTRY_KINDS = ["comment", "follow-up", "question", "answer", "reply", "fix", "decline", "verdict", "withdraw"] as const;
+export type ThreadEntryKind = (typeof THREAD_ENTRY_KINDS)[number];
+
+/** One entry of a comment's conversation, oldest first; entries are only ever appended (DESIGN "A page comment is a conversation"). */
+export interface ThreadEntry {
+  /** 1, 2, … within its comment, never reused: a page remembers the last n it showed to tell what is new. */
+  n: number;
+  kind: ThreadEntryKind;
+  /** Which side said it: the founder (or his page), or the team. */
+  from: "founder" | "team";
+  /** The agent's office name for a team entry, when known; null for the founder. */
+  by: string | null;
+  /** What was said ("" when only images); for a team's fix, decline or answer, its short note. */
+  text: string;
+  /** For a team's fix, decline or answer: the fuller explanation (`--explain`); else null. */
+  explain: string | null;
+  /** Upload ids, as a comment's images. */
+  images: string[];
+  /** A fix's commit; for a still-wrong verdict, the commit it judged. */
+  commit: string | null;
+  /** Where a fix is to be opened (the fixer's --url). */
+  url: string | null;
+  verdict: CommentVerdict | null;
+  /** For a follow-up made as its own comment: that comment's id. */
+  ref: string | null;
+  at: string;
+}
+
+/**
+ * One word for where a comment stands, for a page's pins and the office alike (derived; `commentState`):
+ * draft (held), open (queued, delivered or failed), working, asked, fixed (not judged yet), still-wrong (sent back and
+ * not fixed or answered again), done (`isDoneComment`).
+ */
+export const COMMENT_STATES = ["draft", "open", "working", "asked", "fixed", "still-wrong", "done"] as const;
+export type CommentState = (typeof COMMENT_STATES)[number];
+
+export function commentState(c: { status: PageCommentStatus; verification: CommentVerdict | null; history: readonly unknown[] }): CommentState {
+  if (isDoneComment(c)) return "done";
+  switch (c.status) {
+    case "held": return "draft";
+    case "asked": return "asked";
+    case "fixed": return "fixed";
+    case "queued": case "delivered": case "failed": return c.history.length ? "still-wrong" : "open";
+    default: return c.history.length ? "still-wrong" : "working";
+  }
+}
+
+/**
+ * Where a pin sits: `screen` in 0..1 of the viewport, `world` a scene point (either may be null), and optionally `rel`, where
+ * in its owner's screen box (0..1) the click fell; the owner itself stays in `meta.owners`. The page keeps it at `meta.pin`.
+ */
+export interface PagePin {
+  screen: { x: number; y: number } | null;
+  world: [number, number, number] | null;
+  rel?: { x: number; y: number };
+}
+
+/** Why `meta.pin` is not a pin, or null when it is one (or absent). */
+export function pinProblem(meta: Record<string, unknown> | null | undefined): string | null {
+  if (!meta || !("pin" in meta)) return null;
+  const pin = meta.pin as Record<string, unknown> | null;
+  const shape = "must be {screen: {x, y} in 0..1 or null, world: [x, y, z] or null, rel?: {x, y} in 0..1}";
+  if (!pin || typeof pin !== "object" || Array.isArray(pin)) return shape;
+  if (Object.keys(pin).some((k) => k !== "screen" && k !== "world" && k !== "rel")) return shape;
+  const unit = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1;
+  const point = (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 2 && unit((v as Record<string, unknown>).x) && unit((v as Record<string, unknown>).y);
+  if (pin.screen !== null && pin.screen !== undefined && !point(pin.screen)) return shape;
+  if ("rel" in pin && !point(pin.rel)) return shape;
+  const world = pin.world;
+  if (world !== null && world !== undefined && !(Array.isArray(world) && world.length === 3 && world.every((v) => typeof v === "number" && Number.isFinite(v)))) return shape;
+  return null;
+}
+
+/** Parses `path=/en/orbits,/da/orbits`: each a pathname prefix; an error message when one is not. */
+export function parsePathFilter(raw: string): string[] | string {
+  const parts = raw.split(",").map((p) => p.trim());
+  const bad = parts.find((p) => !/^\/[^\s?#]*$/.test(p) || p.length > 300);
+  if (bad !== undefined) return `path must be pathname prefixes such as /en/orbits (comma-separated), not "${bad.slice(0, 80)}"`;
+  return [...new Set(parts.map((p) => p.replace(/\/+$/, "") || "/"))];
+}
+
+/** Is a pathname one of the prefixes, or under one at a "/" boundary (/en/orbits matches /en/orbits/2, never /en/orbits2)? */
+export function pathUnder(pathname: string | null | undefined, prefixes: readonly string[]): boolean {
+  if (!pathname) return false;
+  return prefixes.some((p) => p === "/" || pathname === p || pathname.startsWith(`${p}/`));
+}
+
+/** The pathname of a page url, or null. */
+export function pagePath(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try { return new URL(url).pathname; } catch { return null; }
+}
+
+/**
+ * An earlier attempt at a comment that the founder sent back as still wrong (or, for an answer, still unclear). Derived from the
+ * thread (each still-wrong verdict keeps what it judged); kept as `history` for the screens and the awaiting rule that read it.
+ */
 export interface PageCommentAttempt {
   /** The fix commit that attempt named, if any. */
   commit: string | null;
@@ -168,8 +271,15 @@ export interface PageComment {
   /** The founder's check once it is fixed: null until checked. */
   verification: CommentVerdict | null;
   verifiedAt: string | null;
-  /** Earlier attempts the founder found still wrong, oldest first; the comment reopened after each. */
+  /** Earlier attempts the founder found still wrong, oldest first; the comment reopened after each (derived from the thread). */
   history: PageCommentAttempt[];
+  /** Where it stands in one word (derived; `commentState`). */
+  state: CommentState;
+  /** How many entries its thread has: the n of the newest (`GET /api/page-comments/:id` carries them). */
+  entryCount: number;
+  /** When the newest entry was made, and which side made it. */
+  lastEntryAt: string;
+  lastEntryFrom: "founder" | "team";
   /** The founder released without it (it left the awaiting list until it turns fixed again); null otherwise. */
   releasedWithout: PageCommentRelease | null;
   /** The office has not handed it to the lead yet, so an edit or withdraw changes it in place. */
@@ -186,6 +296,11 @@ export interface PageComment {
   fixedAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** One comment with its whole conversation: what `GET /api/page-comments/:id` answers. */
+export interface PageCommentThread extends PageComment {
+  entries: ThreadEntry[];
 }
 
 /** What a page hears when a comment changes: the event the SSE stream and the widget relay carry. */
@@ -212,6 +327,10 @@ export interface PageCommentEvent {
   history: PageCommentAttempt[];
   releasedWithout: PageCommentRelease | null;
   meta: Record<string, unknown> | null;
+  state: CommentState;
+  entryCount: number;
+  lastEntryAt: string;
+  lastEntryFrom: "founder" | "team";
   /** When it turned fixed (see PageComment.fixedAt); null while it is not fixed. */
   fixedAt: string | null;
   updatedAt: string;
@@ -221,7 +340,8 @@ export const commentEvent = (c: PageComment): PageCommentEvent => ({
   id: c.id, teamId: c.teamId, teamName: c.teamName, groupId: c.groupId, status: c.status, text: c.text, kind: c.kind,
   openUrl: c.openUrl, note: c.note, commit: c.commit, question: c.question, answer: c.answer, by: c.by,
   revision: c.revision, editable: c.editable, followsUp: c.followsUp, followUps: c.followUps,
-  verification: c.verification, verifiedAt: c.verifiedAt, history: c.history, releasedWithout: c.releasedWithout, meta: c.meta, fixedAt: c.fixedAt, updatedAt: c.updatedAt,
+  verification: c.verification, verifiedAt: c.verifiedAt, history: c.history, releasedWithout: c.releasedWithout, meta: c.meta,
+  state: c.state, entryCount: c.entryCount, lastEntryAt: c.lastEntryAt, lastEntryFrom: c.lastEntryFrom, fixedAt: c.fixedAt, updatedAt: c.updatedAt,
 });
 
 export const META_MAX_BYTES = 2048;

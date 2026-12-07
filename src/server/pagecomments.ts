@@ -6,7 +6,9 @@
 // `inbox comment ask`. Pages may group comments (one message to the lead, each its own id), edit or
 // withdraw them (in place before the office hands them over, as a follow-up message after), and
 // answer questions. The founder judges a fix: verified, or still wrong, which reopens the same comment with his note as
-// the new instruction (the attempt is kept as history); what he must act on is one list (shared/awaiting.ts).
+// the new instruction; what he must act on is one list (shared/awaiting.ts). Each comment is a conversation: every
+// transition appends an entry to its thread (page_comment_entries), and either side may reply; the row's own fields are
+// the derived summary lists read, and `history` (the attempts sent back) is read from the thread.
 // Pages hear every change from an SSE stream, or through the widget's postMessage relay.
 // Which page origins may host the widget is the founder's setting, kept in the data directory; it
 // governs postMessage and framing only, never the service's Origin guard.
@@ -19,8 +21,9 @@ import { basename, dirname } from "node:path";
 import { object, optional, list, text, nonempty, record, oneOf, refine, fail, sessionSchema, boolean, type Schema } from "../shared/agent-protocol.ts";
 import {
   AGENT_COMMENT_STATUSES, CLOSED_COMMENT_STATUSES, COMMENT_VERDICTS, COMMENT_ID, DEFAULT_PAGE_ORIGINS, GROUP_ID, GROUP_MAX, KIND_MAX, META_MAX_BYTES,
-  cleanKind, cleanMeta, cleanPageContext, commentEvent, normalizeOriginPattern, pageCommentText, pageContextLines,
-  type AgentCommentStatus, type CommentVerificationFilter, type PageComment, type PageCommentAttempt, type CommentVerdict, type PageCommentEdit, type PageCommentEvent, type PageCommentInput, type PageCommentStatus, type PageTeam,
+  cleanKind, cleanMeta, cleanPageContext, commentEvent, commentState, isDoneComment, normalizeOriginPattern, pageCommentText, pageContextLines, pagePath, pathUnder, pinProblem,
+  type AgentCommentStatus, type CommentVerificationFilter, type PageComment, type PageCommentAttempt, type CommentVerdict, type PageCommentEdit, type PageCommentEvent, type PageCommentInput, type PageCommentStatus,
+  type PageCommentThread, type PageTeam, type ThreadEntry, type ThreadEntryKind,
 } from "../shared/pagecomments.ts";
 import { awaitingEntry, awaitingFounder, type AwaitingEntry } from "../shared/awaiting.ts";
 import { leftBeforeArrival } from "../shared/delivery.ts";
@@ -45,6 +48,8 @@ const commentFields = {
 };
 const checkMeta = (b: { meta?: Record<string, unknown> }, p: string) => {
   if (b.meta !== undefined && !cleanMeta(b.meta)) fail(at(p, "meta"), `must be a JSON object of at most ${META_MAX_BYTES} bytes`);
+  const pin = pinProblem(b.meta);
+  if (pin) fail(at(p, "meta.pin"), pin);
 };
 export const pageCommentSchema: Schema<PageCommentInput> = refine(object({
   ...commentFields, groupId: optional(groupIdSchema), hold: optional(boolean),
@@ -62,11 +67,15 @@ export const commentEditSchema: Schema<PageCommentEdit> = refine(object({
 export const commentWithdrawSchema = object({ note: optional(text) });
 export const commentAskSchema = object({ question: nonempty, session: optional(sessionSchema) });
 export const commentAnswerSchema = object({ text: nonempty, images: optional(list(nonempty)) });
-export const commentVerifySchema = object({ verdict: oneOf(COMMENT_VERDICTS), note: optional(text), clientId: optional(nonempty) });
+export const commentVerifySchema = object({ verdict: oneOf(COMMENT_VERDICTS), note: optional(text), images: optional(list(nonempty)), clientId: optional(nonempty) });
+/** A free note on a comment's conversation: from the founder (his page or the office), or with `session` from the team. */
+export const commentReplySchema = refine(object({ text: optional(text), images: optional(list(nonempty)), clientId: optional(nonempty), session: optional(sessionSchema) }), (b, p) => {
+  if (!b.text?.trim() && !b.images?.length) fail(at(p, "text"), "say something, or attach an image");
+});
 export const commentReleaseSchema = object({ note: optional(text) });
 export const pageOriginsSchema = object({ origins: list(text) });
 export const commentStatusSchema = refine(object({
-  status: oneOf(AGENT_COMMENT_STATUSES), note: optional(text), url: optional(httpUrl(1000)), commit: optional(nonempty), session: optional(sessionSchema),
+  status: oneOf(AGENT_COMMENT_STATUSES), note: optional(text), explain: optional(text), url: optional(httpUrl(1000)), commit: optional(nonempty), session: optional(sessionSchema),
 }), (b, p) => {
   if (b.status === "declined" && !b.note?.trim()) fail(`${p ? `${p}.` : ""}note`, "say why it is declined");
   if (b.status === "answered" && !b.note?.trim()) fail(`${p ? `${p}.` : ""}note`, "give the answer");
@@ -76,6 +85,8 @@ export const commentStatusSchema = refine(object({
 
 /** The longest "how it was fixed" note a fixed comment may carry: the page shows it as the fix text. */
 export const FIX_NOTE_MAX = 120;
+/** The longest fuller explanation (`--explain`) a fix, decline or answer may carry in its thread entry. */
+export const EXPLAIN_MAX = 6000;
 
 /** A delivery that failed because its lead left is given to the team again, at most this many times in all. */
 export const MAX_ATTEMPTS = 3;
@@ -96,6 +107,25 @@ interface Office {
 }
 
 type Row = Record<string, unknown>;
+/** What a transition appends to a comment's thread. */
+type EntryInput = {
+  kind: ThreadEntryKind; from: "founder" | "team"; by?: string | null; text?: string | null; explain?: string | null; images?: string[];
+  commit?: string | null; url?: string | null; verdict?: CommentVerdict | null; ref?: string | null; attempt?: PageCommentAttemptSnapshot | null; clientId?: string | null;
+};
+/** What a still-wrong verdict judged, kept on its entry so `history` reads back exactly. */
+type PageCommentAttemptSnapshot = Pick<PageCommentAttempt, "commit" | "note" | "url" | "fixedAt" | "by">;
+/** The list's and stream's filters. */
+export type CommentFilter = { team?: string; origin?: string; ids?: string[]; status?: string; verified?: boolean; verification?: CommentVerificationFilter[]; done?: boolean; path?: string[]; limit?: number };
+
+/** Does a comment pass the filter? The stream's test; `list` applies the same in SQL. */
+export function commentMatches(c: PageComment, f: CommentFilter): boolean {
+  return (!f.team || c.teamId === f.team) && (!f.origin || c.origin === f.origin.toLowerCase()) && (!f.ids?.length || f.ids.includes(c.id))
+    && (!f.status || c.status === f.status)
+    && (f.verified === undefined || (c.status === "fixed" && (c.verification === "verified") === f.verified))
+    && (!f.verification || (c.status === "fixed" && f.verification.includes((c.verification ?? "none") as CommentVerificationFilter)))
+    && (f.done === undefined || isDoneComment(c) === f.done)
+    && (!f.path || pathUnder(pagePath(c.page.url), f.path));
+}
 const str = (v: unknown): string => (v == null ? "" : String(v));
 const opt = (v: unknown): string | null => (v == null ? null : String(v));
 
@@ -174,7 +204,14 @@ export class PageComments {
 
   /** A held group is dropped: its comments are withdrawn without reaching anyone. */
   discardGroup(groupId: string): { groupId: string; comments: PageComment[] } {
-    for (const row of this.groupRows(groupId)) if (str(row.status) === "held") this.update(str(row.id), { status: "withdrawn", note: "the group was discarded" });
+    for (const row of this.groupRows(groupId)) {
+      if (str(row.status) !== "held") continue;
+      const id = str(row.id);
+      atomic(this.db, () => {
+        this.append(id, { kind: "withdraw", from: "founder" });
+        this.update(id, { status: "withdrawn", note: "the group was discarded" }, false);
+      }, { onCommit: () => this.emit(id) });
+    }
     return { groupId, comments: this.groupRows(groupId).map((r) => this.toComment(r, this.teamNames())) };
   }
 
@@ -214,9 +251,13 @@ export class PageComments {
     const id = `pc-${randomBytes(5).toString("hex")}`;
     const now = this.now().toISOString();
     const origin = originOf(page.url) ?? originOf(input.openUrl);
-    this.db.prepare(`INSERT INTO page_comments (id, team_id, text, page, origin, open_url, meta, images, status, attempts, client_id, fingerprint, created_at, updated_at, kind, group_id, follows_up)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, teamId, body, JSON.stringify(page), origin, input.openUrl ?? null, meta ? JSON.stringify(meta) : null, images.length ? JSON.stringify(images) : null, status, input.clientId ?? null, fingerprint, now, now, kind, groupId, followsUp);
+    atomic(this.db, () => {
+      this.db.prepare(`INSERT INTO page_comments (id, team_id, text, page, origin, open_url, meta, images, status, attempts, client_id, fingerprint, created_at, updated_at, kind, group_id, follows_up, page_path)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, teamId, body, JSON.stringify(page), origin, input.openUrl ?? null, meta ? JSON.stringify(meta) : null, images.length ? JSON.stringify(images) : null, status, input.clientId ?? null, fingerprint, now, now, kind, groupId, followsUp, pagePath(page.url));
+      this.append(id, { kind: "comment", from: "founder", text: body, images });
+      if (followsUp) this.append(followsUp, { kind: "follow-up", from: "founder", text: body, ref: id });
+    });
     if (announce) this.emit(id);
     return id;
   }
@@ -247,8 +288,12 @@ export class PageComments {
       const changed = [fields.text !== undefined ? "text" : null, fields.kind !== undefined ? "kind" : null, fields.open_url !== undefined ? "open URL" : null, fields.meta !== undefined ? "page fields" : null].filter(Boolean).join(", ");
       this.followUp(current, `[Page comment ${id} edited]\nThe page changed this comment's ${changed} (revision ${fields.revision}); this replaces what you have:\n\n${pageCommentText(next.text, current.page, next.kind)}${next.openUrl ? `\n\nOpen to check: ${next.openUrl}` : ""}`, `edit:${fields.revision}`);
     }
-    this.update(id, fields, false);
-    this.emit(id);
+    atomic(this.db, () => {
+      // A draft has said nothing yet: its comment entry is rewritten. After the lead has it, the new text is a follow-up.
+      if (fields.text !== undefined && current.editable) this.db.prepare("UPDATE page_comment_entries SET text = ? WHERE comment_id = ? AND n = 1 AND kind = 'comment'").run(text!, id);
+      else if (fields.text !== undefined) this.append(id, { kind: "follow-up", from: "founder", text: text! });
+      this.update(id, fields, false);
+    }, { onCommit: () => this.emit(id) });
     return this.get(id);
   }
 
@@ -263,8 +308,10 @@ export class PageComments {
       try { this.followUp(current, `[Page comment ${id} withdrawn]\nThe page withdrew this comment${note ? `: ${note}` : ""}. Stop any work on it; it is closed and needs no status from you.`, "withdraw"); }
       catch { /* told in the comment's note below */ }
     }
-    this.update(id, { status: "withdrawn", note: note ?? (current.editable ? "withdrawn before it reached the team" : "withdrawn by the page") }, false);
-    this.emit(id);
+    atomic(this.db, () => {
+      this.append(id, { kind: "withdraw", from: "founder", text: note });
+      this.update(id, { status: "withdrawn", note: note ?? (current.editable ? "withdrawn before it reached the team" : "withdrawn by the page") }, false);
+    }, { onCommit: () => this.emit(id) });
     return this.get(id);
   }
 
@@ -276,8 +323,10 @@ export class PageComments {
     const question = input.question.trim().slice(0, 2000);
     if (current.status === "asked" && current.question === question) return current;
     const by = input.session && this.office.resolve ? this.office.resolve(input.session).name : null;
-    this.update(id, { status: "asked", question, answer: null, by_name: by }, false);
-    this.emit(id);
+    atomic(this.db, () => {
+      this.append(id, { kind: "question", from: "team", by, text: question });
+      this.update(id, { status: "asked", question, answer: null, by_name: by }, false);
+    }, { onCommit: () => this.emit(id) });
     return this.get(id);
   }
 
@@ -290,8 +339,10 @@ export class PageComments {
       throw Object.assign(new InboxError(409, `comment ${id} has no open question`), { code: "no_question" });
     }
     this.followUp(current, `[Page comment ${id} answered]\nYou asked: ${current.question}\nThe answer: ${answer}\n\nIt is back to working. Close it as before: \`inbox comment fixed ${id} --commit SHA --note "how it was fixed, in a few words"\` once the fix is pushed, \`inbox comment declined ${id} --note "why"\`, or, for a question that needs no change, \`inbox comment answered ${id} --note "the answer"\`.`, `answer:${current.updatedAt}`, input.images);
-    this.update(id, { status: "working", answer }, false);
-    this.emit(id);
+    atomic(this.db, () => {
+      this.append(id, { kind: "answer", from: "founder", text: answer, images: input.images });
+      this.update(id, { status: "working", answer }, false);
+    }, { onCommit: () => this.emit(id) });
     return this.get(id);
   }
 
@@ -302,7 +353,7 @@ export class PageComments {
    * same id (DESIGN "Still wrong reopens the same comment"). The same verdict again answers the same, changing nothing.
    * A comment found still wrong before reopening existed keeps its follow-up comment (`followUp`); none is made now.
    */
-  verify(id: string, input: { verdict: CommentVerdict; note?: string }): { comment: PageComment; followUp: PageComment | null } {
+  verify(id: string, input: { verdict: CommentVerdict; note?: string; images?: string[] }): { comment: PageComment; followUp: PageComment | null } {
     const current = this.get(id);
     const note = input.note?.trim() ? input.note.trim().slice(0, TEXT_MAX) : null;
     // An answered comment is closed with no fix to check: the founder can only say it is still unclear, which reopens it like still wrong.
@@ -324,9 +375,12 @@ export class PageComments {
     }
     if (current.verification === input.verdict) return { comment: current, followUp: null };
     const at = this.now().toISOString();
+    const images = [...new Set(input.images ?? [])];
     if (input.verdict === "verified") {
-      this.update(id, { verification: "verified", verified_at: at }, false);
-      this.emit(id);
+      atomic(this.db, () => {
+        this.append(id, { kind: "verdict", from: "founder", verdict: "verified", text: note, images, commit: current.commit });
+        this.update(id, { verification: "verified", verified_at: at }, false);
+      }, { onCommit: () => this.emit(id) });
       return { comment: this.get(id), followUp: null };
     }
     const row = this.row(id);
@@ -340,10 +394,12 @@ export class PageComments {
     const opening = answered
       ? `[Page comment ${id} still unclear]\nThe founder read your answer${current.note ? ` (“${current.note}”)` : ""} and it is still unclear:\n\n${note ?? "Still unclear after the answer."}`
       : `[Page comment ${id} still wrong]\nThe founder checked the fix${fix ? ` (${fix})` : ""} and it is still wrong:\n\n${said}`;
-    this.followUp(current, `${opening}\n\nThat is the new instruction on the same comment, which is back to working. The comment was:\n\n${pageCommentText(current.text, current.page, current.kind)}${opt(row.open_url) ? `\n\nOpen to check: ${opt(row.open_url)}` : ""}\n\n${closing}`, `still-wrong:${n}`);
+    this.followUp(current, `${opening}\n\nThat is the new instruction on the same comment, which is back to working. The comment was:\n\n${pageCommentText(current.text, current.page, current.kind)}${opt(row.open_url) ? `\n\nOpen to check: ${opt(row.open_url)}` : ""}\n\n${closing}`, `still-wrong:${n}`, images);
     atomic(this.db, () => {
-      this.db.prepare(`INSERT INTO page_comment_attempts (comment_id, n, commit_sha, note, url, fixed_at, by_name, verdict, verdict_note, judged_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'still-wrong', ?, ?)`).run(id, n, current.commit, current.note, opt(row.fixed_url), current.fixedAt, current.by, note, at);
+      this.append(id, {
+        kind: "verdict", from: "founder", verdict: "still-wrong", text: note, images, commit: current.commit,
+        attempt: { commit: current.commit, note: current.note, url: opt(row.fixed_url), fixedAt: current.fixedAt, by: current.by },
+      });
       this.db.prepare(`UPDATE page_comments SET status = 'working', verification = NULL, verified_at = NULL, note = NULL, commit_sha = NULL, fixed_url = NULL,
         fixed_at = NULL, by_name = NULL, question = NULL, answer = NULL, landing_commit = NULL, landing_branch = NULL, landing_repo = NULL,
         released_at = NULL, release_note = NULL, updated_at = ? WHERE id = ?`).run(at, id);
@@ -357,7 +413,7 @@ export class PageComments {
    */
   awaiting(filter: { team?: string; origin?: string } = {}): { awaiting: AwaitingEntry[] } {
     const where = [`((status = 'fixed' AND (verification IS NULL OR verification = 'still-wrong'))
-      OR (status NOT IN ('fixed', 'declined', 'answered', 'withdrawn') AND EXISTS (SELECT 1 FROM page_comment_attempts a WHERE a.comment_id = page_comments.id)))`];
+      OR (status NOT IN ('fixed', 'declined', 'answered', 'withdrawn') AND EXISTS (SELECT 1 FROM page_comment_entries e WHERE e.comment_id = page_comments.id AND e.attempt IS NOT NULL)))`];
     const args: string[] = [];
     if (filter.team) { where.push("team_id = ?"); args.push(filter.team); }
     if (filter.origin) { where.push("origin = ?"); args.push(filter.origin.toLowerCase()); }
@@ -385,6 +441,34 @@ export class PageComments {
   }
 
   /**
+   * A free note on the comment's conversation; its status does not move. From the founder (no session: his page, or the office),
+   * it reaches the lead as a message on the comment first (when nobody can be told, nothing is added and he hears why). From the
+   * team (a session, `inbox comment reply`), the page and the office show it. Not on a draft (edit it) or a withdrawn comment.
+   * The same client id returns the comment as it is and adds nothing.
+   */
+  reply(id: string, input: { text?: string; images?: string[]; clientId?: string; session?: SessionInput }): PageComment {
+    const current = this.get(id);
+    if (input.clientId && this.db.prepare("SELECT 1 FROM page_comment_entries WHERE comment_id = ? AND client_id = ?").get(id, input.clientId)) return current;
+    if (current.status === "withdrawn") throw Object.assign(new InboxError(409, `comment ${id} is withdrawn`), { code: "comment_closed" });
+    if (current.editable) throw Object.assign(new InboxError(409, `comment ${id} has not reached the team yet: edit it instead`), { code: "comment_not_delivered" });
+    const text = input.text?.trim() ?? "";
+    const images = [...new Set(input.images ?? [])];
+    if (!text && !images.length) throw new InboxError(400, "say something, or attach an image");
+    if (text.length > TEXT_MAX) throw new InboxError(413, `keep the reply under ${TEXT_MAX} characters`);
+    const team = !!input.session;
+    const by = input.session && this.office.resolve ? this.office.resolve(input.session).name : null;
+    if (!team) {
+      const n = current.entryCount + 1;
+      this.followUp(current, `[Page comment ${id} reply]\nThe founder wrote on this comment (${current.status}${current.note ? `: “${current.note}”` : ""}):\n\n${text || "(images attached)"}\n\nThe comment was:\n\n${pageCommentText(current.text, current.page, current.kind)}\n\n${PageComments.closing(id)} Reply on it: inbox comment reply ${id} "text".`, `reply:${input.clientId ?? n}`, images);
+    }
+    atomic(this.db, () => {
+      this.append(id, { kind: "reply", from: team ? "team" : "founder", by, text, images, clientId: input.clientId ?? null });
+      this.db.prepare("UPDATE page_comments SET updated_at = ? WHERE id = ?").run(this.now().toISOString(), id);
+    }, { onCommit: () => this.emit(id) });
+    return this.get(id);
+  }
+
+  /**
    * The founder releases without a comment he waits on: recorded on it (time and note), and it leaves the awaiting list
    * until it turns fixed again. Only a waiting one (a comment to judge is judged instead); the same call again changes nothing.
    */
@@ -407,6 +491,17 @@ export class PageComments {
     this.office.instruct(c.teamId, { text, ...(images?.length ? { images } : {}), clientId: `page-comment:${c.id}:${key}` });
   }
 
+  /** One comment with its whole conversation, oldest entry first. */
+  thread(id: string): PageCommentThread {
+    const comment = this.get(id);
+    const entries = (this.db.prepare("SELECT * FROM page_comment_entries WHERE comment_id = ? ORDER BY n").all(id) as Row[]).map((e): ThreadEntry => ({
+      n: Number(e.n), kind: str(e.kind) as ThreadEntryKind, from: str(e.from_side) as "founder" | "team", by: opt(e.by_name),
+      text: str(e.text), explain: opt(e.explain), images: e.images ? JSON.parse(str(e.images)) as string[] : [],
+      commit: opt(e.commit_sha), url: opt(e.url), verdict: opt(e.verdict) as CommentVerdict | null, ref: opt(e.ref), at: str(e.at),
+    }));
+    return { ...comment, entries };
+  }
+
   get(id: string): PageComment {
     if (!COMMENT_ID.test(id)) throw new InboxError(404, `no page comment ${id}`);
     const row = this.db.prepare("SELECT * FROM page_comments WHERE id = ?").get(id) as Row | undefined;
@@ -415,9 +510,9 @@ export class PageComments {
   }
 
   /** Newest first; filtered by team, page origin, ids, status or (for fixed ones) whether the founder verified them. */
-  list(filter: { team?: string; origin?: string; ids?: string[]; status?: string; verified?: boolean; verification?: CommentVerificationFilter[]; limit?: number } = {}): { comments: PageComment[] } {
+  list(filter: CommentFilter = {}): { comments: PageComment[] } {
     const where: string[] = [];
-    const args: string[] = [];
+    const args: Array<string | number> = [];
     // verified=true: fixed and verified; verified=false: fixed and not (yet) verified.
     if (filter.verified !== undefined) where.push(filter.verified ? "status = 'fixed' AND verification = 'verified'" : "status = 'fixed' AND (verification IS NULL OR verification != 'verified')");
     // verification: fixed comments whose check is one of the listed states (none = not judged yet).
@@ -429,6 +524,12 @@ export class PageComments {
     if (filter.origin) { where.push("origin = ?"); args.push(filter.origin.toLowerCase()); }
     if (filter.status) { where.push("status = ?"); args.push(filter.status); }
     if (filter.ids?.length) { where.push(`id IN (${filter.ids.map(() => "?").join(", ")})`); args.push(...filter.ids); }
+    // done: isDoneComment, as SQL.
+    if (filter.done !== undefined) where.push(`${filter.done ? "" : "NOT "}(status IN ('withdrawn', 'declined', 'answered') OR (status = 'fixed' AND verification IS NOT NULL))`);
+    if (filter.path?.length) {
+      where.push(`(${filter.path.map((p) => (p === "/" ? "page_path IS NOT NULL" : "(page_path = ? OR substr(page_path, 1, ?) = ?)")).join(" OR ")})`);
+      for (const p of filter.path) if (p !== "/") args.push(p, p.length + 1, `${p}/`);
+    }
     const limit = Math.min(Math.max(filter.limit ?? 100, 1), 500);
     const rows = this.db.prepare(`SELECT * FROM page_comments ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC, rowid DESC LIMIT ${limit}`).all(...args) as Row[];
     const names = this.teamNames();
@@ -442,7 +543,7 @@ export class PageComments {
    * branch: until then the comment stays working, with `landing` naming the commit and branch it waits for
    * (DESIGN "A page comment is fixed only once its commit is on the team's integration branch").
    */
-  setStatus(id: string, input: { status: AgentCommentStatus; note?: string; url?: string; commit?: string; session?: SessionInput }): PageComment {
+  setStatus(id: string, input: { status: AgentCommentStatus; note?: string; explain?: string; url?: string; commit?: string; session?: SessionInput }): PageComment {
     const current = this.get(id);
     const by = input.session && this.office.resolve ? this.office.resolve(input.session).name : null;
     // A fixed note is one line (whitespace collapsed); other notes keep their lines.
@@ -477,10 +578,15 @@ export class PageComments {
       }
     }
     const at = this.now().toISOString();
-    this.db.prepare(`UPDATE page_comments SET status = ?, note = COALESCE(?, note), fixed_url = COALESCE(?, fixed_url), commit_sha = COALESCE(?, commit_sha), by_name = ?, updated_at = ?, fixed_at = ?
-      ${landing === undefined ? "" : ", landing_commit = ?, landing_branch = ?, landing_repo = ?"} WHERE id = ?`)
-      .run(status, note, input.url ?? null, commit, by, at, status === "fixed" ? at : null, ...(landing === undefined ? [] : landing ?? [null, null, null]), id);
-    this.emit(id);
+    const explain = input.explain?.trim() ? input.explain.trim() : null;
+    if (explain && explain.length > EXPLAIN_MAX) throw Object.assign(new InboxError(400, `--explain is ${explain.length} characters; keep it to ${EXPLAIN_MAX} or fewer`), { code: "explain_too_long" });
+    const kind: ThreadEntryKind | null = input.status === "fixed" ? "fix" : input.status === "declined" ? "decline" : input.status === "answered" ? "answer" : note || explain ? "reply" : null;
+    atomic(this.db, () => {
+      if (kind) this.append(id, { kind, from: "team", by, text: note, explain, commit: kind === "fix" ? commit : null, url: kind === "fix" ? input.url ?? null : null });
+      this.db.prepare(`UPDATE page_comments SET status = ?, note = COALESCE(?, note), fixed_url = COALESCE(?, fixed_url), commit_sha = COALESCE(?, commit_sha), by_name = ?, updated_at = ?, fixed_at = ?
+        ${landing === undefined ? "" : ", landing_commit = ?, landing_branch = ?, landing_repo = ?"} WHERE id = ?`)
+        .run(status, note, input.url ?? null, commit, by, at, status === "fixed" ? at : null, ...(landing === undefined ? [] : landing ?? [null, null, null]), id);
+    }, { onCommit: () => this.emit(id) });
     if (landing) this.watchLandings();
     return this.get(id);
   }
@@ -751,11 +857,27 @@ export class PageComments {
     this.onChange();
   }
 
-  private history(id: string): PageCommentAttempt[] {
-    return (this.db.prepare("SELECT * FROM page_comment_attempts WHERE comment_id = ? ORDER BY n").all(id) as Row[]).map((a) => ({
-      commit: opt(a.commit_sha), note: opt(a.note), url: opt(a.url), fixedAt: opt(a.fixed_at), by: opt(a.by_name),
-      verdict: "still-wrong", verdictNote: opt(a.verdict_note), judgedAt: str(a.judged_at),
-    }));
+  /** Appends one entry to a comment's thread (n is the next number), at now. */
+  private append(id: string, e: EntryInput): void {
+    const n = Number((this.db.prepare("SELECT COALESCE(MAX(n), 0) AS n FROM page_comment_entries WHERE comment_id = ?").get(id) as Row).n) + 1;
+    this.db.prepare(`INSERT INTO page_comment_entries (comment_id, n, kind, from_side, by_name, text, explain, images, commit_sha, url, verdict, ref, attempt, client_id, at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      id, n, e.kind, e.from, e.by ?? null, e.text ?? "", e.explain ?? null, e.images?.length ? JSON.stringify(e.images) : null,
+      e.commit ?? null, e.url ?? null, e.verdict ?? null, e.ref ?? null, e.attempt ? JSON.stringify(e.attempt) : null, e.clientId ?? null, this.now().toISOString(),
+    );
+  }
+
+  /** The thread's summary for one comment: the attempts sent back (from its still-wrong verdicts), and its newest entry. */
+  private threadSummary(id: string): { history: PageCommentAttempt[]; entryCount: number; lastEntryAt: string | null; lastEntryFrom: "founder" | "team" } {
+    const rows = this.db.prepare("SELECT n, from_side, text, attempt, at FROM page_comment_entries WHERE comment_id = ? AND (attempt IS NOT NULL OR n = (SELECT MAX(n) FROM page_comment_entries WHERE comment_id = ?)) ORDER BY n").all(id, id) as Row[];
+    const last = rows.at(-1);
+    return {
+      history: rows.filter((a) => a.attempt != null).map((a) => {
+        const was = JSON.parse(str(a.attempt)) as PageCommentAttemptSnapshot;
+        return { commit: was.commit, note: was.note, url: was.url, fixedAt: was.fixedAt, by: was.by, verdict: "still-wrong", verdictNote: str(a.text) || null, judgedAt: str(a.at) };
+      }),
+      entryCount: last ? Number(last.n) : 0, lastEntryAt: last ? str(last.at) : null, lastEntryFrom: last ? str(last.from_side) as "founder" | "team" : "founder",
+    };
   }
 
   private teamNames(): Map<string, string> {
@@ -763,6 +885,9 @@ export class PageComments {
   }
 
   private toComment(r: Row, names: Map<string, string>): PageComment {
+    const thread = this.threadSummary(str(r.id));
+    const status = str(r.status) as PageCommentStatus;
+    const verification = opt(r.verification) as CommentVerdict | null;
     return {
       id: str(r.id), teamId: str(r.team_id), teamName: names.get(str(r.team_id)) ?? "",
       text: str(r.text), kind: opt(r.kind), groupId: opt(r.group_id), page: JSON.parse(str(r.page) || "{}"), origin: opt(r.origin),
@@ -773,7 +898,9 @@ export class PageComments {
       followsUp: opt(r.follows_up),
       followUps: (this.db.prepare("SELECT id FROM page_comments WHERE follows_up = ? ORDER BY created_at, rowid").all(str(r.id)) as Row[]).map((x) => str(x.id)),
       verification: opt(r.verification) as CommentVerdict | null, verifiedAt: opt(r.verified_at),
-      history: this.history(str(r.id)),
+      history: thread.history,
+      state: commentState({ status, verification, history: thread.history }),
+      entryCount: thread.entryCount, lastEntryAt: thread.lastEntryAt ?? str(r.created_at), lastEntryFrom: thread.lastEntryFrom,
       releasedWithout: r.released_at ? { at: str(r.released_at), note: opt(r.release_note) } : null,
       editable: str(r.status) === "held" || (str(r.status) === "queued" && !r.message_id),
       messageId: opt(r.message_id), attempts: Number(r.attempts),

@@ -16,7 +16,7 @@ import { acknowledge, call, createAgentClient, fetchReplies, formatReply, get, s
 import { lengthHints } from "../shared/decision.ts";
 import { parsePage } from "../shared/pages.ts";
 import { projectRoot } from "../shared/project.ts";
-import { AGENT_COMMENT_STATUSES, type PageComment } from "../shared/pagecomments.ts";
+import { AGENT_COMMENT_STATUSES, type PageComment, type PageCommentThread, type ThreadEntry } from "../shared/pagecomments.ts";
 import { changedFiles, parseWrites, strayFiles } from "../shared/surface.ts";
 import type { AgentSwitch, StandingLane, EvidenceInput, Item, ItemType, Message, Page, PendingReply, SessionInput, SubmitInput, SubmitResult, Team, TeamBrief, UnlandedAnswer, UnlandedWork, Work } from "../shared/types.ts";
 
@@ -24,11 +24,12 @@ import type { AgentSwitch, StandingLane, EvidenceInput, Item, ItemType, Message,
 export const COMMENT_HELP = `inbox comment — close the loop on a page comment the office gave you (a message headed [Page comment ID])
 
   inbox comment working ID        say you started on it
-  inbox comment fixed ID --commit SHA --note "how it was fixed" [--url URL]
-  inbox comment declined ID --note "why"
-  inbox comment answered ID --note "the answer"
+  inbox comment fixed ID --commit SHA --note "how it was fixed" [--explain "the fuller how"] [--url URL]
+  inbox comment declined ID --note "why" [--explain "more"]
+  inbox comment answered ID --note "the answer" [--explain "more"]
   inbox comment ask ID "question" ask the page about it (state what, why, gain and architecture, as for decide)
-  inbox comment show ID           its status, kind, group, question, attempts and open URL
+  inbox comment reply ID "text"   add to the comment's conversation; its status does not move
+  inbox comment show ID           its status and its whole conversation, oldest first
 
 The rules:
   - Push the fix to the team's integration branch (such as origin/dev) first, then say it is fixed.
@@ -36,6 +37,8 @@ The rules:
     in words the founder understands). One id per call, so each comment gets its own note and commit.
   - A fixed comment stays "working" until its commit is on the integration branch, and turns fixed by itself within
     seconds of the commit reaching it. If the team has no integration branch, it turns fixed at once.
+  - --explain is the fuller explanation of how it was fixed (or why declined, or the answer at length), shown in the
+    comment's conversation under the short --note; lists keep showing the note. Use it when one line is not enough.
   - --url is where to see the fix when that is not the page's own "Open to check" URL.
   - declined needs --note: say why it will not be fixed.
   - answered needs --note, the answer itself, for a comment that asks a question and needs no change (no commit). The page
@@ -43,6 +46,9 @@ The rules:
     comment back (working, with their note); answer it again.
   - ask puts a question to the page. The comment says "asked" until the page answers; the answer reaches you as a
     message on the same id, and the comment is working again.
+  - Each comment is a conversation the founder reads on his page: every status, question, answer and verdict is an
+    entry in it. He may reply on it; a reply reaches you as a message on the same id. reply answers him without
+    closing anything.
   - The page that sent a comment is told of each status. It may edit or withdraw the comment: an edit or a
     withdrawal reaches you as a follow-up message on the same id; a withdrawal means stop work on it.
   - If the founder finds a fix still wrong, the same comment reopens (working) with their note; fix it again.
@@ -84,6 +90,7 @@ const OPTIONS = {
   path: { type: "string" },
   notes: { type: "string" },
   note: { type: "string" },
+  explain: { type: "string" },
   ack: { type: "boolean" },
   brief: { type: "boolean" },
   verbose: { type: "boolean" },
@@ -536,10 +543,13 @@ function surfaceCheck(): void {
   process.exitCode = 1;
 }
 
-/** `inbox comment working|fixed|declined|answered|ask|show ID`: closes the loop on a page comment, or asks its page; the page is told. */
+/** `inbox comment working|fixed|declined|answered|ask|reply|show ID`: closes the loop on a page comment, asks its page or replies on it; the page is told. */
 async function commentCommand(sub: string | undefined, id: string | undefined, question: string | undefined): Promise<void> {
-  if (!sub || !id) throw new Error(`inbox comment needs what and which: inbox comment working|fixed|declined|answered|ask|show ID (the rules: inbox comment --help)`);
-  if (sub === "show") return console.log(commentLine(await get<PageComment>(`/api/page-comments/${encodeURIComponent(id)}`)));
+  if (!sub || !id) throw new Error(`inbox comment needs what and which: inbox comment working|fixed|declined|answered|ask|reply|show ID (the rules: inbox comment --help)`);
+  if (sub === "show") {
+    const thread = await get<PageCommentThread>(`/api/page-comments/${encodeURIComponent(id)}`);
+    return console.log([commentLine(thread), ...threadLines(thread.entries)].join("\n"));
+  }
   // Who marks it is recorded when this runs in an agent session; the founder may run it from any shell.
   let s: SessionInput | undefined;
   try { s = session(); } catch { s = undefined; }
@@ -548,13 +558,19 @@ async function commentCommand(sub: string | undefined, id: string | undefined, q
     const out = await call<PageComment>(`/api/page-comments/${encodeURIComponent(id)}/ask`, { question, ...(s ? { session: s } : {}) });
     return console.log(`${commentLine(out)}\nThe page is asked; its answer reaches you as a message on ${out.id}.`);
   }
-  if (!(AGENT_COMMENT_STATUSES as readonly string[]).includes(sub)) throw new Error(`unknown comment status "${sub}": use working, fixed, declined, answered, ask or show (the rules: inbox comment --help)`);
+  if (sub === "reply") {
+    if (!question?.trim()) throw new Error('say what to reply: inbox comment reply ID "text"');
+    if (!s) throw new Error("inbox comment reply speaks for an agent: run it in your agent session (the founder replies on the page or in the office)");
+    const out = await call<PageComment>(`/api/page-comments/${encodeURIComponent(id)}/reply`, { text: question, session: s });
+    return console.log(`${commentLine(out)}\nYour reply is entry ${out.entryCount} of its conversation; the page shows it.`);
+  }
+  if (!(AGENT_COMMENT_STATUSES as readonly string[]).includes(sub)) throw new Error(`unknown comment status "${sub}": use working, fixed, declined, answered, ask, reply or show (the rules: inbox comment --help)`);
   if (sub === "declined" && !flags.note?.trim()) throw new Error(`say why it will not be fixed: inbox comment declined ${id} --note "why"`);
   if (sub === "answered" && !flags.note?.trim()) throw new Error(`give the answer: inbox comment answered ${id} --note "the answer"`);
   if (sub === "answered" && flags.commit) throw new Error(`an answer has no commit: inbox comment answered ${id} --note "the answer"`);
   if (sub === "fixed" && !flags.note?.trim()) throw new Error(`say how it was fixed, in a few words (at most 120 characters): inbox comment fixed ${id} --commit SHA --note "Packets now fly inside a faint cone toward Earth." (push the fix to the integration branch first; the rules: inbox comment --help)`);
   const url = flags.url?.at(-1);
-  const out = await call<PageComment>(`/api/page-comments/${encodeURIComponent(id)}/status`, { status: sub, note: flags.note, url, commit: flags.commit, ...(s ? { session: s } : {}) });
+  const out = await call<PageComment>(`/api/page-comments/${encodeURIComponent(id)}/status`, { status: sub, note: flags.note, explain: flags.explain, url, commit: flags.commit, ...(s ? { session: s } : {}) });
   if (sub === "fixed" && out.landing) {
     const short = out.landing.commit.slice(0, 10);
     return console.log(`${commentLine(out)}\nWaiting for ${out.landing.branch}: commit ${short} is not on origin/${out.landing.branch} yet, so the comment stays working. It turns fixed by itself within seconds of the commit reaching the branch; push it there if you have not.`);
@@ -569,6 +585,7 @@ export function commentLine(c: PageComment): string {
   return [
     `Comment ${c.id} to ${c.teamName || c.teamId}: ${c.status}${c.note ? ` (${c.note})` : ""}`,
     `  on ${where}`,
+    c.state ? `  state: ${c.state}` : null,
     c.kind ? `  kind: ${c.kind}` : null,
     c.groupId ? `  group: ${c.groupId}` : null,
     c.question ? `  asked: ${c.question}` : null,
@@ -583,6 +600,23 @@ export function commentLine(c: PageComment): string {
   ].filter(Boolean).join("\n");
 }
 
+/** A comment's conversation as `inbox comment show` prints it: one entry per line (more lines for a long one), who and what. */
+export function threadLines(entries: ThreadEntry[]): string[] {
+  if (!entries.length) return [];
+  const what: Record<ThreadEntry["kind"], string> = {
+    comment: "commented", "follow-up": "followed up", question: "asked", answer: "answered", reply: "replied",
+    fix: "fixed", decline: "declined", verdict: "judged", withdraw: "withdrew",
+  };
+  return ["  conversation:", ...entries.map((e) => {
+    const who = e.from === "founder" ? "founder" : e.by ?? "team";
+    const facts = [
+      e.verdict ? (e.verdict === "verified" ? "verified" : "still wrong") : null, e.commit && e.kind === "fix" ? `commit ${e.commit.slice(0, 10)}` : null,
+      e.url ? `open ${e.url}` : null, e.ref ? `as ${e.ref}` : null, e.images.length ? `${e.images.length} image${e.images.length > 1 ? "s" : ""}` : null,
+    ].filter(Boolean).join(", ");
+    const head = `    ${e.n}. ${e.at} ${who} ${what[e.kind]}${facts ? ` (${facts})` : ""}${e.text ? `: ${e.text}` : ""}`;
+    return e.explain ? `${head}\n       ${e.explain.replace(/\n/g, "\n       ")}` : head;
+  })];
+}
 
 export function run(argv = process.argv.slice(2)): void {
   main(argv).catch((err: Error) => {

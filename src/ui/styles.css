@@ -263,6 +263,9 @@ h1, h2, h3 { margin: 0; }
 .image-caption { font-size: 11px; color: var(--muted); }
 /* The page's own context on a page comment: compact label/value rows that never outgrow the panel. */
 .comment-meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; margin: 0; font-size: 12px; }
+.comment-thread { margin: 4px 0; }
+.comment-thread .say { max-width: 88%; }
+.comment-thread-explain { font-size: 12.5px; border-top: 1px solid var(--line); padding-top: 4px; margin-top: 2px; }
 .comment-meta dt { color: var(--muted); }
 .comment-meta dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .comment-meta-owner { display: block; font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }

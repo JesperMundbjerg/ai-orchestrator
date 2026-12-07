@@ -686,7 +686,7 @@ test("migration 32 rewrites stored run copies as receipts: no row lost, every re
     PRAGMA user_version = 31;`);
   for (const [id, result] of old) f.db.prepare("INSERT INTO pipeline_requests VALUES (?, ?, ?)").run(id, fingerprints.get(id) ?? "fp", JSON.stringify(result));
   f.reopen();
-  assert.equal(f.db.prepare("PRAGMA user_version").get()!.user_version, 32);
+  assert.ok(Number(f.db.prepare("PRAGMA user_version").get()!.user_version) >= 32, "migrated through 32");
   assert.equal(Number(f.db.prepare("SELECT count(*) AS n FROM pipeline_requests").get()!.n), 3);
   assert.equal(JSON.stringify(f.p.start(f.lead, { clientId: "old-start" })), JSON.stringify(oldStart));
   const replayed = f.p.done(f.lead, { runId: completed.id, clientId: clientDone, expectedRevision: completed.revision - 1, nodeId: "checks", notes: "Verified intended scope", evidence: [{ kind: "check", summary: "All checks passed", command: "npm test", exitCode: 0 }] });
