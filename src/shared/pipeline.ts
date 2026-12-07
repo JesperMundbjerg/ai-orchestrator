@@ -68,8 +68,12 @@ export interface PipelineNode {
    * added (`addedCommits`: each commit of old base..old head has the same patch identity as the commit at its place at the
    * start of new base..new head; the base may have moved), the step's counted reports carry to the new round as reported:
    * the first mate completes it again with `done`, and nothing is re-filed. Allowed where same-patch is (reports only).
+   *
+   * `"delta-review"`: a review step. In the same added-commits case its counted reports carry, and the step asks only for
+   * a review of the added commits (`PipelineStep.delta`); `done` needs the carried report plus a report filed in the new
+   * round. When no commit was added the step stays as its carried reports left it. Allowed where same-patch is.
    */
-  carry?: "same-patch" | "added-commits";
+  carry?: "same-patch" | "added-commits" | "delta-review";
 }
 /** The commands a node requires, trimmed; empty when the node does not name one. */
 export function requiredCommands(node: Pick<PipelineNode, "command">): string[] {
@@ -253,8 +257,8 @@ export interface PipelineEvidence extends PipelineEvidenceInput {
 export interface PipelineCarriedFrom {
   head: string; base: string; patch: string; evidenceId: string; round?: number;
   /** Which declaration carried it; absent for `same-patch`. */
-  mode?: "added-commits";
-  /** For a carry over added commits: the commits added on top of what was reported, `from..to` in the new range. */
+  mode?: "added-commits" | "delta-review";
+  /** For a carry over added commits: the commits added on top of what was reported, `from..to` in the new range (for a delta review, what it still owes). */
   added?: { from: string; to: string; commits: number };
 }
 /** What a re-base carried over, or asked again, for the run's approvals or its `carry: "same-patch"` steps. */
@@ -287,6 +291,11 @@ export interface PipelineStep {
   problems?: string[];
   /** Counted checks that fail exactly as recorded on the base; shown as "fails as on base", never as a pass. */
   baselineFailures?: string[];
+  /**
+   * A delta review owed in `round` (`carry: "delta-review"`): the review carried from `fromRound` covers the candidate up
+   * to `from`, and only `from..to` (`commits` added commits) is asked for. Ignored in any other round.
+   */
+  delta?: { from: string; to: string; commits: number; round: number; fromRound: number };
 }
 export interface PipelineRun {
   id: string;

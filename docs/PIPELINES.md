@@ -167,6 +167,16 @@ Most new rounds are a repair commit added on top of commits that did not change.
 
 On a re-pin (`inbox pipeline branch RUN --candidate HEAD`) or re-base that starts a new round with the same selections, the office lists both ranges' commits, oldest first. If every commit of the old `base..head` has the same patch identity as the commit at its place at the start of the new `base..head` (the base may have moved, as in a clean rebase), and both pins hold only committed bytes, the step's counted reports are copied to the new round, marked with the round and the added range. The step is then **reported**: complete it with `inbox pipeline done RUN build --notes "…"`; nothing is re-filed. When no commit was added (a clean rebase of the same commits), a step its reports completed stays **done**. Status and the briefing say "reports carried from round N (only commits were added: X..Y, k)". A rewritten, dropped or reordered commit, a merge, uncommitted bytes, or a comparison Git cannot make carries nothing, and the event `pipeline.evidence.rewritten` says why. Only a candidate-bound step whose evidence is reports alone may declare it; checks, artifacts, visual captures, reviews and approvals never carry this way.
 
+### A review of unchanged commits carries; only the added commits are reviewed
+
+A review step (architecture, physics, specialists) can declare `"carry": "delta-review"`:
+
+```json
+{ "id": "architecture", "label": "Architecture review", "kind": "step", "source": "agent:.claude/agents/architecture-reviewer.md", "evidence": ["report"], "carry": "delta-review" }
+```
+
+On the same condition as `added-commits` above, its counted reports carry to the new round and the step asks only for a review of the added commits: `inbox pipeline status` and the briefing show `delta review: review only <from>..<to> (k added commits: git log -p <from>..<to>), on top of the review carried from round N`, with the report command, and the gate's refusal names the same range. `from` is the rebased copy of the old head (or, if a delta was still owed, of where it started), so nothing unreviewed is skipped. The reviewer files one report on that range; `done` needs the carried review and that report together (409 `pipeline_delta_review` otherwise). If no commit was added, the step stays as the carried review left it. If the commits were rewritten, or anything else fails the condition, nothing carries and the full review is asked as before. A step can declare one `carry`: `same-patch` (identical whole patch over a re-base) or one of these.
+
 ## Planning evidence binds to the run, not changing implementation bytes
 
 A graph step may set `"binding": "run"` for a planning report or scope/assignment artifact. In the editor, select the step and choose **Evidence binding → Run · planning for this round and scope**. Omitted binding remains `candidate`; names such as `plan`, human instructions, `builtin:work` and generic reports are not reliable planning types and are never guessed. Conditions already describe declared run selections and are intrinsically run concepts. For example:

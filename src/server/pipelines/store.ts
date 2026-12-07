@@ -36,7 +36,7 @@ type Rebase = PipelineRebase;
 type Accepted = { was: PipelineStep; node: PipelineNode; approvals: PipelineEvidence[] };
 type Reported = { was: PipelineStep; node: PipelineNode; reports: PipelineEvidence[]; done: boolean };
 /** What a re-pin carried over added commits (`carry: "added-commits"`), or why it carried nothing: for telemetry. */
-type AddedCarry = { carried: boolean; fromRound: number; steps: { nodeId: string; records: number; done: boolean }[]; added?: { from: string; to: string; commits: number }; why?: string };
+type AddedCarry = { carried: boolean; fromRound: number; steps: { nodeId: string; records: number; done: boolean; delta?: { from: string; to: string; commits: number } }[]; added?: { from: string; to: string; commits: number }; why?: string };
 /**
  * The integration branch a run captured at its start (orchestrator.json's `integrationBranch`, `dev` when unnamed), stored
  * in the run snapshot beside the shared shape. A run started before it was captured has none.
@@ -533,7 +533,7 @@ export class Pipelines {
     const reported: Reported[] = [];
     for (const was of prior.steps) {
       const node = prior.graph.nodes.find(n => n.id === was.nodeId)!;
-      if (node.kind !== "step" || node.carry !== "added-commits") continue;
+      if (node.kind !== "step" || (node.carry !== "added-commits" && node.carry !== "delta-review")) continue;
       // Only reports that counted for the old candidate, by the one evaluator Runs, done and the gate use.
       const reports = was.evidence.filter(e => e.kind === "report" && !this.evidenceProblem(prior, node, e, true));
       // Done by these reports alone: every record that counted for the old candidate is one of them.
@@ -543,7 +543,7 @@ export class Pipelines {
     if (!reported.length) return null;
     const compared = addedCommits(run.candidate.checkout, prior.candidate, run.candidate);
     const from = prior.candidate.head, at = this.now().toISOString();
-    const base = { runId: run.id, round: run.round, fromRound: prior.round, from, to: run.candidate.head, oldBase: prior.candidate.base, base: run.candidate.base, mode: "added-commits" };
+    const base = { runId: run.id, round: run.round, fromRound: prior.round, from, to: run.candidate.head, oldBase: prior.candidate.base, base: run.candidate.base };
     if ("why" in compared) {
       this.db.prepare("INSERT INTO events (at, actor, task_id, item_id, kind, detail) VALUES (?, 'office', NULL, NULL, 'pipeline.evidence.rewritten', ?)")
         .run(at, JSON.stringify({ ...base, why: compared.why, steps: reported.map(r => ({ nodeId: r.node.id, evidenceIds: r.reports.map(e => ({ from: e.id })) })) }));
@@ -551,20 +551,37 @@ export class Pipelines {
     }
     const added = { from: compared.old.length ? compared.next[compared.old.length - 1]! : run.candidate.base, to: run.candidate.head, commits: compared.next.length - compared.old.length };
     const patch = `commits:${compared.old.length}+${added.commits}`;
-    const steps: AddedCarry["steps"] = []; const moved: { nodeId: string; evidenceIds: { from: string; to: string }[]; done: boolean }[] = [];
+    const steps: AddedCarry["steps"] = []; const moved: { nodeId: string; mode: string; evidenceIds: { from: string; to: string }[]; done: boolean }[] = [];
     for (const { was, node, reports, done } of reported) {
       const step = run.steps.find(s => s.nodeId === was.nodeId)!;
-      const copies = reports.map(e => this.copied(run, node, e, at, { head: from, base: prior.candidate.base, patch, evidenceId: e.id, round: prior.round, mode: "added-commits", added }));
-      // No commit added (a re-base of identical commits): nothing new to log, so a step its reports completed stays done,
-      // as under same-patch. Any added commit leaves it reported, for the first mate to complete with done.
-      const kept = done && !added.commits;
+      // A delta review asks only for what its carried reports did not review: from where they reached (the old head, or the
+      // start of a delta still owed in the old round) to the new head.
+      const delta = node.carry === "delta-review" ? this.deltaRange(prior, was, compared, run) : null;
+      if (node.carry === "delta-review" && !delta) continue;
+      const mode = node.carry === "delta-review" ? "delta-review" as const : "added-commits" as const;
+      const copies = reports.map(e => this.copied(run, node, e, at, { head: from, base: prior.candidate.base, patch, evidenceId: e.id, round: prior.round, mode, added: delta ?? added }));
+      // Nothing new to log or review (no commit added, or none a delta still owes): a step its reports completed stays done,
+      // as under same-patch. Anything added leaves it reported, or owing its delta.
+      const kept = done && !(delta ?? added).commits;
       if (kept) { step.evidence = copies; step.completedBy = was.completedBy; }
       else step.evidence.push(...copies);
-      steps.push({ nodeId: node.id, records: copies.length, done: kept }); moved.push({ nodeId: node.id, evidenceIds: copies.map((c, i) => ({ from: reports[i]!.id, to: c.id })), done: kept });
+      if (delta?.commits) step.delta = { ...delta, round: run.round, fromRound: prior.round };
+      steps.push({ nodeId: node.id, records: copies.length, done: kept, ...(delta ? { delta } : {}) }); moved.push({ nodeId: node.id, mode, evidenceIds: copies.map((c, i) => ({ from: reports[i]!.id, to: c.id })), done: kept });
     }
     this.db.prepare("INSERT INTO events (at, actor, task_id, item_id, kind, detail) VALUES (?, 'office', NULL, NULL, 'pipeline.evidence.added', ?)")
       .run(at, JSON.stringify({ ...base, added, steps: moved }));
     return { carried: true, fromRound: prior.round, steps, added };
+  }
+  /**
+   * The range a delta review still owes in the new round, or null when it cannot be placed (nothing carries for the step).
+   * The carried reports reach the old head when the step was done or owed no delta; while a delta from the old round was
+   * still owed, they reach only that delta's start. That commit maps to the new commit at its place in the range.
+   */
+  private deltaRange(prior: PipelineRun, was: PipelineStep, compared: { old: string[]; next: string[] }, run: PipelineRun): { from: string; to: string; commits: number } | null {
+    const owed = was.delta && was.delta.round === prior.round && !was.completedBy ? was.delta.from : null;
+    const covered = owed === null ? compared.old.length : owed === prior.candidate.base ? 0 : compared.old.indexOf(owed) + 1;
+    if (covered === 0 && owed !== null && owed !== prior.candidate.base) return null;
+    return { from: covered ? compared.next[covered - 1]! : run.candidate.base, to: run.candidate.head, commits: compared.next.length - covered };
   }
   private integration(actor: WorldAgent, { before, after, rebase, added }: { before: PipelineRun; after: PipelineRun; rebase: Rebase | null; added: AddedCarry | null }): void {
     try {
@@ -650,6 +667,10 @@ export class Pipelines {
         // A step that names its command is satisfied by that command, passing on the current candidate, and nothing else.
         for (const command of requiredCommands(node)) if (!endorsed.some(e => e.kind === "check" && !e.onBase && e.command?.trim() === command && e.exitCode === 0))
           throw new InboxError(409, `${node.label} (${node.id}) needs check evidence for \`${command}\` with exit 0 at candidate ${short(run.candidate.head)}; run ${this.checkCommand(run, node)}`, "pipeline_check_command");
+        // A delta review: the carried review and a report filed this round on the added range, together.
+        const delta = node.carry === "delta-review" && step.delta?.round === run.round ? step.delta : null;
+        if (delta && (!endorsed.some(e => e.kind === "report" && e.carriedFrom?.mode === "delta-review") || !endorsed.some(e => e.kind === "report" && !e.carriedFrom)))
+          throw new InboxError(409, `${node.label} (${node.id}) is a delta review: done needs the review carried from round ${delta.fromRound} and a report filed in this round on ${short(delta.from)}..${short(delta.to)} (${delta.commits} added commit${delta.commits === 1 ? "" : "s"}); ${this.deltaAsk(run, node.id, delta)}`, "pipeline_delta_review");
         // A base record only explains a candidate failure; the candidate itself must be checked.
         if ((node.evidence ?? []).some(kind => !endorsed.some(e => e.kind === kind && !e.onBase))) throw new InboxError(409, "required evidence is missing or stale", "pipeline_evidence_required");
         step.evidence = endorsed; step.completedBy = actor.id;
@@ -1047,7 +1068,13 @@ export class Pipelines {
     const crew = node?.by === "crew" && state !== "reported" ? `; crew work: the first mate does not build or repair it, so assign a crew member (${inboxCommand(`pipeline assign ${run.id} ${nodeId} AGENT`)}) who reports it` : "";
     const carried = run.steps.find(s => s.nodeId === nodeId)?.evidence.find(e => e.round === run.round && e.carriedFrom?.mode === "added-commits")?.carriedFrom;
     const added = carried?.added && state === "reported" ? `; reports carried from round ${carried.round} (only commits were added: ${short(carried.added.from)}..${short(carried.added.to)}, ${carried.added.commits}): complete it with ${inboxCommand(`pipeline done ${run.id} ${nodeId} --notes "…"`)}` : "";
-    return crew + added + (node && commands.length ? `; requires check evidence for ${quoted(commands)} with exit 0 at candidate ${short(run.candidate.head)}: run ${this.checkCommand(run, node)}` : "");
+    const step = run.steps.find(s => s.nodeId === nodeId);
+    const delta = node?.carry === "delta-review" && step?.delta?.round === run.round && state !== "done" ? `; delta review: ${this.deltaAsk(run, nodeId, step.delta)}` : "";
+    return crew + added + delta + (node && commands.length ? `; requires check evidence for ${quoted(commands)} with exit 0 at candidate ${short(run.candidate.head)}: run ${this.checkCommand(run, node)}` : "");
+  }
+  /** What a delta review asks of its reviewer: only the added range, with the report command. */
+  private deltaAsk(run: PipelineRun, nodeId: string, delta: NonNullable<PipelineStep["delta"]>): string {
+    return `review only ${short(delta.from)}..${short(delta.to)} (${delta.commits} added commit${delta.commits === 1 ? "" : "s"}: \`git log -p ${delta.from}..${delta.to}\`), on top of the review carried from round ${delta.fromRound}, and report it with ${inboxCommand(`pipeline report ${run.id} ${nodeId} --report FILE --notes "delta ${short(delta.from)}..${short(delta.to)}"`)}`;
   }
   private named(run: PipelineRun, nodeId: string): string {
     const node = run.graph.nodes.find(n => n.id === nodeId); const commands = node ? requiredCommands(node) : [];

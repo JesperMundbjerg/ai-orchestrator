@@ -84,7 +84,7 @@ test("a re-pin that adds a commit carries the build's reports as reported; one d
   assert.equal(o.step(moved, "checks").state, "stale", "checks are never carried");
 
   const [event] = o.events("pipeline.evidence.added");
-  assert.deepEqual([event.runId, event.round, event.fromRound, event.from, event.to, event.mode, event.added.commits], [run.id, moved.round, run.round, first, repair, "added-commits", 1]);
+  assert.deepEqual([event.runId, event.round, event.fromRound, event.from, event.to, event.steps[0].mode, event.added.commits], [run.id, moved.round, run.round, first, repair, "added-commits", 1]);
   const noted = o.telemetry().at(-1) as { added?: unknown };
   assert.deepEqual(noted.added, { carried: true, fromRound: run.round, steps: [{ nodeId: "build", records: 1, done: false }], added: { from: first, to: repair, commits: 1 } });
 
