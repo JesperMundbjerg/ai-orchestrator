@@ -79,7 +79,7 @@ function seed(comments: PageComments, db: DatabaseSync, team: string, other: str
   const fix = (id: string, note = "Fixed") => comments.setStatus(id, { status: "fixed", note });
   comments.sync();
   const ids = {
-    judge: make("judge"), verified: make("verified"), declined: make("declined"), withdrawn: make("withdrawn"), open: make("open"),
+    judge: make("judge"), verified: make("verified"), declined: make("declined"), declinedSeen: make("declined seen"), withdrawn: make("withdrawn"), open: make("open"),
     reopened: make("reopened"), reworked: make("reworked"), asked: make("asked"), legacyOpen: make("legacy open"), legacyDone: make("legacy done"),
     legacyDeep: make("legacy deep"), elsewhere: make("elsewhere", other), otherOrigin: make("other origin", team, "http://127.0.0.1:5173"),
   };
@@ -87,6 +87,8 @@ function seed(comments: PageComments, db: DatabaseSync, team: string, other: str
   for (const id of [ids.judge, ids.verified, ids.reopened, ids.reworked, ids.asked, ids.legacyOpen, ids.legacyDone, ids.legacyDeep, ids.elsewhere, ids.otherOrigin]) fix(id);
   comments.verify(ids.verified, { verdict: "verified" });
   comments.setStatus(ids.declined, { status: "declined", note: "no" });
+  comments.setStatus(ids.declinedSeen, { status: "declined", note: "no" });
+  comments.verify(ids.declinedSeen, { verdict: "verified" });
   comments.withdraw(ids.withdrawn);
   comments.verify(ids.reopened, { verdict: "still-wrong", note: "still off" });
   comments.verify(ids.reworked, { verdict: "still-wrong", note: "still off" });
@@ -118,7 +120,8 @@ test("the list holds what to judge and what is sent back, with each one's action
     const s = seed(comments, db, team, other);
     await flush();
     const list = by(await awaiting(base, `?team=${team}`));
-    assert.deepEqual([...list.keys()].sort(), [s.judge, s.reworked, s.reopened, s.asked, s.legacyOpen, s.legacyDeep, s.deep1, s.otherOrigin].sort(), "the middle of a legacy chain is still wrong too");
+    assert.deepEqual([...list.keys()].sort(), [s.judge, s.declined, s.reworked, s.reopened, s.asked, s.legacyOpen, s.legacyDeep, s.deep1, s.otherOrigin].sort(), "the middle of a legacy chain is still wrong too");
+    assert.deepEqual([list.get(s.declined)!.action, list.get(s.declined)!.releaseWithout, list.get(s.declined)!.waitingOn], ["judge", false, null], "a decline he has not seen is his to OK; one he has OK'd is not listed");
     assert.deepEqual(list.get(s.judge)!.action, "judge");
     assert.deepEqual([list.get(s.judge)!.releaseWithout, list.get(s.judge)!.waitingOn], [false, null]);
     assert.equal(list.get(s.reworked)!.action, "judge", "reworked, then fixed: judge it again");

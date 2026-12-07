@@ -67,7 +67,8 @@ export const AGENT_COMMENT_STATUSES = ["working", "fixed", "declined", "answered
 export type AgentCommentStatus = (typeof AGENT_COMMENT_STATUSES)[number];
 /**
  * The founder's check of a fixed comment: verified, or still wrong (which reopens the same comment for another attempt).
- * On an answered comment only still-wrong applies (the founder's "still unclear"), which reopens it the same way.
+ * On a declined or answered comment that waits for his look (`awaitsAck`), verified is his OK (it is then done) and still
+ * wrong ("still unclear" for an answer, "fix it after all" for a decline) reopens it the same way.
  */
 export const COMMENT_VERDICTS = ["verified", "still-wrong"] as const;
 export type CommentVerdict = (typeof COMMENT_VERDICTS)[number];
@@ -87,12 +88,14 @@ export function parseVerificationFilter(raw: string): CommentVerificationFilter[
 export const CLOSED_COMMENT_STATUSES: readonly PageCommentStatus[] = ["fixed", "declined", "answered", "withdrawn"];
 
 /**
- * Nobody has anything left to do on it: withdrawn, declined, answered, or fixed and checked by the founder. A still-wrong verdict
- * reopens the comment (working again), so only an old one — from before reopening, whose follow-up comment carries on —
- * is fixed with that verdict. A fixed comment still waiting for the check is not done.
+ * Nobody has anything left to do on it: withdrawn; declined or answered and seen by the founder (his OK, or closed before
+ * the office asked for one: `awaitsAck` null); or fixed and checked by him. A still-wrong verdict reopens the comment
+ * (working again), so only an old one — from before reopening, whose follow-up comment carries on — is fixed with that
+ * verdict. A fixed comment still waiting for the check, and a declined or answered one waiting for his OK, are not done.
  */
-export function isDoneComment(c: { status: PageCommentStatus; verification: CommentVerdict | null }): boolean {
-  return c.status === "withdrawn" || c.status === "declined" || c.status === "answered" || (c.status === "fixed" && c.verification !== null);
+export function isDoneComment(c: { status: PageCommentStatus; verification: CommentVerdict | null; awaitsAck?: string | null }): boolean {
+  if (c.status === "declined" || c.status === "answered") return (c.awaitsAck ?? null) === null;
+  return c.status === "withdrawn" || (c.status === "fixed" && c.verification !== null);
 }
 export const KIND_MAX = 40;
 /** The suggestions the widget offers; any short word is accepted. */
@@ -142,18 +145,21 @@ export interface ThreadEntry {
 
 /**
  * One word for where a comment stands, for a page's pins and the office alike (derived; `commentState`):
- * draft (held), open (queued, delivered or failed), working, asked, fixed (not judged yet), still-wrong (sent back and
- * not fixed or answered again), done (`isDoneComment`).
+ * draft (held), open (queued, delivered or failed), working, asked, fixed (not judged yet), declined and answered (the
+ * team closed it that way and it waits for the founder's OK), still-wrong (sent back and not fixed or answered again),
+ * done (`isDoneComment`).
  */
-export const COMMENT_STATES = ["draft", "open", "working", "asked", "fixed", "still-wrong", "done"] as const;
+export const COMMENT_STATES = ["draft", "open", "working", "asked", "fixed", "declined", "answered", "still-wrong", "done"] as const;
 export type CommentState = (typeof COMMENT_STATES)[number];
 
-export function commentState(c: { status: PageCommentStatus; verification: CommentVerdict | null; history: readonly unknown[] }): CommentState {
+export function commentState(c: { status: PageCommentStatus; verification: CommentVerdict | null; awaitsAck?: string | null; history: readonly unknown[] }): CommentState {
   if (isDoneComment(c)) return "done";
   switch (c.status) {
     case "held": return "draft";
     case "asked": return "asked";
     case "fixed": return "fixed";
+    case "declined": return "declined";
+    case "answered": return "answered";
     case "queued": case "delivered": case "failed": return c.history.length ? "still-wrong" : "open";
     default: return c.history.length ? "still-wrong" : "working";
   }
@@ -268,8 +274,11 @@ export interface PageComment {
   followsUp: string | null;
   /** Later comments that follow this one up, oldest first. */
   followUps: string[];
-  /** The founder's check once it is fixed: null until checked. */
+  /** The founder's check once it is fixed (or his OK on a decline or answer: verified); null until checked. */
   verification: CommentVerdict | null;
+  /** Declined or answered and waiting for the founder's OK (`POST /:id/verify`): since when; null otherwise, and for one
+   * closed before the office asked for an OK (it is history, and done). */
+  awaitsAck: string | null;
   verifiedAt: string | null;
   /** Earlier attempts the founder found still wrong, oldest first; the comment reopened after each (derived from the thread). */
   history: PageCommentAttempt[];
@@ -294,6 +303,9 @@ export interface PageComment {
   /** When it turned fixed (a direct fix, or its waiting landing reaching the branch); null while it is not fixed.
    * Unlike updatedAt, verification and other edits never move it. */
   fixedAt: string | null;
+  /** For a fixed comment, the integration branch its commit was found on (`origin/<branch>`); null when its team has no
+   * integration branch (fixed at once), when it was fixed before the office kept this, and while it is not fixed. */
+  fixedOn: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -324,6 +336,8 @@ export interface PageCommentEvent {
   followUps: string[];
   verification: CommentVerdict | null;
   verifiedAt: string | null;
+  /** See PageComment.awaitsAck. */
+  awaitsAck: string | null;
   history: PageCommentAttempt[];
   releasedWithout: PageCommentRelease | null;
   meta: Record<string, unknown> | null;
@@ -340,7 +354,7 @@ export const commentEvent = (c: PageComment): PageCommentEvent => ({
   id: c.id, teamId: c.teamId, teamName: c.teamName, groupId: c.groupId, status: c.status, text: c.text, kind: c.kind,
   openUrl: c.openUrl, note: c.note, commit: c.commit, question: c.question, answer: c.answer, by: c.by,
   revision: c.revision, editable: c.editable, followsUp: c.followsUp, followUps: c.followUps,
-  verification: c.verification, verifiedAt: c.verifiedAt, history: c.history, releasedWithout: c.releasedWithout, meta: c.meta,
+  verification: c.verification, verifiedAt: c.verifiedAt, awaitsAck: c.awaitsAck, history: c.history, releasedWithout: c.releasedWithout, meta: c.meta,
   state: c.state, entryCount: c.entryCount, lastEntryAt: c.lastEntryAt, lastEntryFrom: c.lastEntryFrom, fixedAt: c.fixedAt, updatedAt: c.updatedAt,
 });
 

@@ -10,6 +10,7 @@ import { configureGit, isGitPending, resetGitCache } from "../src/server/gitcach
 import { InboxError } from "../src/server/inbox.ts";
 import { PageComments } from "../src/server/pagecomments.ts";
 import type { Message, WorldState } from "../src/shared/types.ts";
+import { fixedText } from "../src/cli/inbox.ts";
 import { git } from "./helpers.ts";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
@@ -71,6 +72,8 @@ test("a fix committed off the integration branch stays working, waiting for dev,
   assert.equal(fixed.landing, null);
   assert.equal(fixed.commit, sha);
   assert.deepEqual(heard, ["fixed"], "the page hears it turn fixed");
+  assert.equal(fixed.fixedOn, "dev", "a fix that waited names the branch it landed on");
+  assert.match(fixedText(fixed), /origin\/dev/);
 });
 
 test("a fix already on origin/dev is fixed at once", () => {
@@ -80,6 +83,8 @@ test("a fix already on origin/dev is fixed at once", () => {
   const marked = comments.setStatus(id, { status: "fixed", commit: sha, note: "Relabelled" });
   assert.equal(marked.status, "fixed");
   assert.equal(marked.landing, null);
+  assert.equal(marked.fixedOn, "dev", "the branch it was checked on is named");
+  assert.equal(fixedText(marked), `Fixed: commit ${sha.slice(0, 10)} is on origin/dev, the team's integration branch.`);
 });
 
 test("fixed without a commit is refused for a team with an integration branch, naming --commit; working and declined are not", () => {
@@ -97,6 +102,8 @@ test("a team with no integration branch is fixed as before, with or without a co
   assert.equal(out.status, "fixed");
   assert.equal(out.commit, "abc1234");
   assert.equal(out.landing, null);
+  assert.equal(out.fixedOn, null);
+  assert.match(fixedText(out), /the team has no integration branch/, "the fixed output says the team has none, not \"or\"");
   const other = setup({ repo: false });
   assert.equal(other.comments.setStatus(other.id, { status: "fixed", note: "Relabelled" }).status, "fixed");
 });

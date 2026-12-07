@@ -89,7 +89,10 @@ export const DETAIL: Record<string, string> = {
   "replies": `  inbox activity "what you are doing now" [--next "next milestone"]
   inbox replies [--ack]          print answers waiting for this session
   inbox ack DELIVERY_ID           confirm you have received an answer (or an office message, by its delivery or message id)
-  inbox messages [--ack]          outside herdr: print office messages waiting for this session (a herdr pane has them typed in)
+  inbox messages [--ack] [--all | --last N]
+                                  outside herdr: print office messages waiting for this session (a herdr pane has them typed in):
+                                  the newest 5 in full, older ones still waiting as one line each; --all prints every one,
+                                  --last N the newest N. --ack settles the ones printed in full
   inbox withdraw KEY | inbox resolve KEY`,
   "hook": `  inbox hook claude               Claude Code hook (Stop / UserPromptSubmit / SessionStart): answers, and outside herdr office messages
   inbox statusline                Claude Code statusline: tells the office the plan's 5-hour and weekly use, prints them`,

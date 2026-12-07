@@ -4,7 +4,8 @@
 
 import type { PageComment, PageCommentStatus } from "./pagecomments.ts";
 
-/** judge: fixed and not judged yet. answer: sent back, and the lead asked him a question about it. waiting: sent back (or a
+/** judge: fixed and not judged yet, or declined or answered and waiting for his OK (verified is the OK; still wrong
+ * sends it back). answer: sent back, and the lead asked him a question about it. waiting: sent back (or a
  * legacy follow-up chain still open); the team is on it. */
 export type AwaitingAction = "judge" | "answer" | "waiting";
 
@@ -21,7 +22,7 @@ export type AwaitingOn =
 export interface AwaitingEntry<T extends AwaitingComment = PageComment> {
   comment: T;
   action: AwaitingAction;
-  /** Since when it has awaited the founder: when it turned fixed (judge), when he sent it back (answer, waiting). */
+  /** Since when it has awaited the founder: when it turned fixed, declined or answered (judge), when he sent it back (answer, waiting). */
   since: string;
   /** Whether he may release without it (POST /api/page-comments/:id/release-without): one to answer or waiting, never one to judge. */
   releaseWithout: boolean;
@@ -31,7 +32,10 @@ export interface AwaitingEntry<T extends AwaitingComment = PageComment> {
 
 /** The fields the rule reads. */
 export type AwaitingComment = Pick<PageComment,
-  "id" | "teamId" | "origin" | "status" | "verification" | "verifiedAt" | "followUps" | "fixedAt" | "history" | "releasedWithout" | "question" | "landing" | "updatedAt">;
+  "id" | "teamId" | "origin" | "status" | "verification" | "verifiedAt" | "followUps" | "fixedAt" | "history" | "releasedWithout" | "question" | "landing" | "updatedAt"> & {
+  /** PageComment.awaitsAck; a caller that does not carry it (from before it existed) has nothing waiting for an OK. */
+  awaitsAck?: string | null;
+};
 
 /** Released without it, and not fixed again since. */
 function released(c: AwaitingComment): boolean {
@@ -64,6 +68,8 @@ function chainEnd(c: AwaitingComment, byId: Map<string, AwaitingComment>, seen: 
 
 /** One comment's place on the list, or null when the founder has nothing to do on it. */
 export function awaitingEntry<T extends AwaitingComment>(c: T, byId: Map<string, AwaitingComment>): AwaitingEntry<T> | null {
+  // A decline or an answer the founder has not seen yet is his to judge, like a fix: never released without.
+  if ((c.status === "declined" || c.status === "answered") && c.awaitsAck != null) return { comment: c, action: "judge", since: c.awaitsAck, releaseWithout: false, waitingOn: null };
   if (c.status === "withdrawn" || c.status === "declined" || c.status === "answered") return null;
   if (released(c)) return null;
   if (c.status === "fixed") {
@@ -81,8 +87,8 @@ export function awaitingEntry<T extends AwaitingComment>(c: T, byId: Map<string,
 }
 
 /**
- * Every comment the founder must act on, oldest first: fixed ones to judge, sent-back ones whose lead asked him something
- * to answer, and sent-back ones (reopened, or legacy chains not yet ended) he waits on; he may release without the last two. Declined, answered, withdrawn, verified and released-without ones are
+ * Every comment the founder must act on, oldest first: fixed ones to judge, declined and answered ones to OK, sent-back ones whose lead asked him something
+ * to answer, and sent-back ones (reopened, or legacy chains not yet ended) he waits on; he may release without the last two. Declined and answered ones he has seen, withdrawn, verified and released-without ones are
  * not on it. `comments` must hold the follow-ups of legacy chains (a missing one counts as open); the filter picks
  * which comments are listed, never which are looked up.
  */

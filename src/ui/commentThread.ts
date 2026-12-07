@@ -26,9 +26,12 @@ const VERB: Record<ThreadEntry["kind"], string> = {
 
 /** Each entry as a chat line, oldest first. */
 export function threadView(entries: readonly ThreadEntry[]): ThreadLine[] {
+  // A verdict judges the team's last close: a fix is verified; a decline or an answer gets the founder's OK.
+  let closed: ThreadEntry["kind"] | null = null;
   return entries.map((e) => {
     const founder = e.from === "founder";
-    const verb = e.kind === "verdict" ? (e.verdict === "verified" ? "verified it" : "sent it back") : VERB[e.kind];
+    if (e.kind === "fix" || e.kind === "decline" || (e.kind === "answer" && !founder)) closed = e.kind;
+    const verb = e.kind === "verdict" ? (e.verdict === "verified" ? (closed === "fix" || closed === null ? "verified it" : "said OK") : "sent it back") : VERB[e.kind];
     const facts = [
       e.kind === "fix" && e.commit ? e.commit.slice(0, 10) : null,
       e.kind === "verdict" && e.verdict === "still-wrong" && e.commit ? `judged ${e.commit.slice(0, 10)}` : null,

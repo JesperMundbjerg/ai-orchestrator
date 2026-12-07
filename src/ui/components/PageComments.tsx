@@ -29,10 +29,15 @@ const post = async (path: string, body: unknown) => {
 
 /**
  * The founder's check of a fix: verified, or still wrong with what is wrong (that sends the same comment back to the team).
- * On an answered comment there is no fix to verify: only "Still unclear…", which sends it back the same way.
+ * A decline or an answer he has not seen yet (`awaitsAck`) gets his OK the same way (verified), or goes back: "Still
+ * unclear…" for an answer, "Fix it after all…" for a decline. An answer he has seen can still be sent back as unclear.
  */
 function VerifyFix({ comment }: { comment: PageComment }) {
   const answered = comment.status === "answered";
+  const declined = comment.status === "declined";
+  const ok = comment.status === "fixed" || comment.awaitsAck !== null;
+  const back = answered ? "Still unclear…" : declined ? "Fix it after all…" : "Still wrong…";
+  const what = answered ? "unclear" : declined ? "wrong with leaving it" : "wrong";
   const [wrong, setWrong] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -45,12 +50,12 @@ function VerifyFix({ comment }: { comment: PageComment }) {
     <div className="order-verify" style={{ display: "flex", flexDirection: "column", gap: 6, margin: "6px 0" }}>
       {wrong === null ? (
         <div className="order-meta">
-          {answered ? null : <button type="button" disabled={busy} onClick={() => void verify("verified")}>Verified</button>}
-          <button type="button" disabled={busy} onClick={() => setWrong("")}>{answered ? "Still unclear…" : "Still wrong…"}</button>
+          {ok ? <button type="button" disabled={busy} onClick={() => void verify("verified")}>{comment.status === "fixed" ? "Verified" : "OK"}</button> : null}
+          <button type="button" disabled={busy} onClick={() => setWrong("")}>{back}</button>
         </div>
       ) : (
         <>
-          <textarea aria-label={`What is still ${answered ? "unclear" : "wrong"} with ${comment.id}`} value={wrong} onChange={(e) => setWrong(e.target.value)} placeholder={answered ? "What is still unclear?" : "What is still wrong?"} rows={2} style={{ width: "100%", font: "inherit" }} />
+          <textarea aria-label={`What is still ${what} with ${comment.id}`} value={wrong} onChange={(e) => setWrong(e.target.value)} placeholder={answered ? "What is still unclear?" : declined ? "Why should it be fixed after all?" : "What is still wrong?"} rows={2} style={{ width: "100%", font: "inherit" }} />
           <div className="order-meta">
             <button type="button" className="primary" disabled={busy} onClick={() => void verify("still-wrong")}>Send back</button>
             <button type="button" disabled={busy} onClick={() => setWrong(null)}>Cancel</button>
@@ -171,14 +176,16 @@ function renderComment(c: PageComment) {
       {c.images?.length ? <Images ids={c.images} captions={imageCaptions(c.images, c.meta)} /> : null}
       {c.status === "asked" && c.question ? <AnswerQuestion comment={c} /> : null}
       {c.status === "answered" && c.note ? <div className="order-text order-answer"><strong>{c.by ? `${c.by} answered:` : "Answered:"}</strong> {c.note}</div> : null}
-      {(c.status === "fixed" && !c.verification) || c.status === "answered" ? <VerifyFix comment={c} /> : null}
+      {c.status === "declined" && c.note && c.awaitsAck ? <div className="order-text order-answer"><strong>{c.by ? `${c.by} declined:` : "Declined:"}</strong> {c.note}</div> : null}
+      {(c.status === "fixed" && !c.verification) || c.status === "answered" || (c.status === "declined" && c.awaitsAck) ? <VerifyFix comment={c} /> : null}
       <Conversation comment={c} />
       <div className="order-meta">
         <span className={`delivery ${DELIVERY_CLASS[c.status]}`} title={c.note ?? undefined}>
-          {c.landing ? `fixing — waiting for ${c.landing.branch}` : LABEL[c.status]}{c.by ? ` by ${c.by}` : ""}{c.note && c.status !== "answered" ? `: ${c.note}` : ""}
+          {c.landing ? `fixing — waiting for ${c.landing.branch}` : LABEL[c.status]}{c.by ? ` by ${c.by}` : ""}{c.note && c.status !== "answered" && !c.awaitsAck ? `: ${c.note}` : ""}
         </span>
+        {c.awaitsAck ? <span className="muted"> · waiting for your OK</span> : null}
         {c.landing ? <span className="muted" title={`Fixed in ${c.landing.commit}; it turns fixed once that commit is on origin/${c.landing.branch}`}> · {c.landing.commit.slice(0, 10)} not on {c.landing.branch} yet</span> : null}
-        {c.verification ? <span className={`delivery ${c.verification === "verified" ? "delivered" : "failed"}`}>{c.verification === "verified" ? "verified" : "still wrong"}</span> : null}
+        {c.verification ? <span className={`delivery ${c.verification === "verified" ? "delivered" : "failed"}`}>{c.verification !== "verified" ? "still wrong" : c.status === "fixed" ? "verified" : "seen"}</span> : null}
         {c.releasedWithout ? <span className="muted" title={c.releasedWithout.note ?? undefined}> · released without {ago(c.releasedWithout.at)}</span> : null}
         {c.openUrl ? <a className="muted" href={c.openUrl} target="_blank" rel="noreferrer"> open</a> : null}
         <span className="muted"> {c.id}{c.groupId ? ` · group ${c.groupId}` : ""}{c.revision ? ` · edited ${c.revision}×` : ""}{c.followsUp ? ` · follows up ${c.followsUp}` : ""}{c.followUps.length ? ` · followed up by ${c.followUps.join(", ")}` : ""}</span>
@@ -204,11 +211,13 @@ export function PageCommentsSection({ teamId }: { teamId: string }) {
   if (!comments.length) return null;
   const done = comments.filter(isDoneComment);
   const todo = comments.filter((c) => !isDoneComment(c));
-  const open = todo.filter((c) => c.status !== "fixed").length;
+  // Fixed, declined and answered ones left to do are the founder's to check; the rest are with the team.
+  const check = todo.filter((c) => c.status === "fixed" || c.status === "declined" || c.status === "answered").length;
+  const open = todo.length - check;
   const asked = todo.filter((c) => c.status === "asked").length;
   return (
     <div>
-      <div className="section-label">Page comments{open ? ` · ${open} open` : ""}{asked ? ` · ${asked} asked` : ""}</div>
+      <div className="section-label">Page comments{open ? ` · ${open} open` : ""}{asked ? ` · ${asked} asked` : ""}{check ? ` · ${check} to check` : ""}</div>
       {todo.length ? <ul className="order-list">{todo.map(renderComment)}</ul> : null}
       {done.length ? (
         <details className="muted">

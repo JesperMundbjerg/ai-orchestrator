@@ -75,7 +75,7 @@ function before(t: TestContext): string {
 }
 
 /** What the office showed of a stored comment before threads (its row and attempts, field by field). */
-function oldView(db: DatabaseSync, id: string): Omit<PageComment, "state" | "entryCount" | "lastEntryAt" | "lastEntryFrom"> {
+function oldView(db: DatabaseSync, id: string): Omit<PageComment, "state" | "entryCount" | "lastEntryAt" | "lastEntryFrom" | "fixedOn" | "awaitsAck"> {
   const r = db.prepare("SELECT * FROM page_comments WHERE id = ?").get(id) as Old;
   const o = (v: unknown) => (v == null ? null : String(v));
   const s = String(r.status) as PageComment["status"];
@@ -112,10 +112,11 @@ test("every old comment keeps every field a screen reads, and the awaiting list 
   const { comments } = open(t, file);
   for (const w of want) {
     const got = comments.get(w.id);
-    const { state: _s, entryCount: _n, lastEntryAt: _a, lastEntryFrom: _f, ...rest } = got;
+    // Fields added after threads (fixedOn, awaitsAck) are not part of what the old rows said.
+    const { state: _s, entryCount: _n, lastEntryAt: _a, lastEntryFrom: _f, fixedOn: _o, awaitsAck: _k, ...rest } = got;
     assert.deepEqual(rest, w, w.id);
   }
-  const awaitingThen = awaitingFounder(want.map((w) => ({ ...w, state: "open" as const, entryCount: 0, lastEntryAt: "", lastEntryFrom: "founder" as const }))).map((e) => [e.comment.id, e.action, e.since]);
+  const awaitingThen = awaitingFounder(want.map((w) => ({ ...w, fixedOn: null, awaitsAck: null, state: "open" as const, entryCount: 0, lastEntryAt: "", lastEntryFrom: "founder" as const }))).map((e) => [e.comment.id, e.action, e.since]);
   assert.deepEqual(comments.awaiting().awaiting.map((e) => [e.comment.id, e.action, e.since]), awaitingThen);
   assert.ok(awaitingThen.length >= 3, "the fixture covers judge, waiting and answer");
 });

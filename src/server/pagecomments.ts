@@ -18,7 +18,8 @@ import { atomic } from "./store/atomic.ts";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { object, optional, list, text, nonempty, record, oneOf, refine, fail, sessionSchema, boolean, type Schema } from "../shared/agent-protocol.ts";
+import { object, optional, list, text, nonempty, record, oneOf, refine, fail, sessionSchema, boolean, ValidationError, type Schema } from "../shared/agent-protocol.ts";
+import { HARNESSES } from "../shared/types.ts";
 import {
   AGENT_COMMENT_STATUSES, CLOSED_COMMENT_STATUSES, COMMENT_VERDICTS, COMMENT_ID, DEFAULT_PAGE_ORIGINS, GROUP_ID, GROUP_MAX, KIND_MAX, META_MAX_BYTES,
   cleanKind, cleanMeta, cleanPageContext, commentEvent, commentState, isDoneComment, normalizeOriginPattern, pageCommentText, pageContextLines, pagePath, pathUnder, pinProblem,
@@ -41,6 +42,15 @@ const httpUrl = (max: number): Schema<string> => refine(nonempty, (s, p) => {
 const at = (p: string, key: string) => `${p ? `${p}.` : ""}${key}`;
 const kindSchema = refine(text, (s, p) => { if (s.length > KIND_MAX) fail(p, `keep it under ${KIND_MAX} characters`); });
 const groupIdSchema = refine(nonempty, (s, p) => { if (!GROUP_ID.test(s)) fail(p, "must be a group id from the office (pg-…)"); });
+/** The shape a comment route's `session` takes, said whenever one is refused (the CLI sends it for you). */
+export const SESSION_SHAPE = `must be an object: {"harness": ${HARNESSES.map((h) => `"${h}"`).join(" | ")}, "sessionId": "…", "cwd"?: "…"} or {"paneId": "…"} (the agent's own session; \`inbox comment\` sends it for you)`;
+/** sessionSchema, refusing with the expected shape instead of only "must be an object". */
+const commentSession: Schema<SessionInput> = {
+  parse: (v, p = "") => {
+    try { return sessionSchema.parse(v, p); }
+    catch (err) { if (err instanceof ValidationError) fail(p, SESSION_SHAPE); throw err; }
+  },
+};
 const commentFields = {
   text: optional(text), page: optional(record), images: optional(list(nonempty)), clientId: optional(nonempty),
   openUrl: optional(httpUrl(1000)), meta: optional(record), kind: optional(kindSchema),
@@ -65,17 +75,17 @@ export const commentEditSchema: Schema<PageCommentEdit> = refine(object({
   if (b.text === undefined && b.kind === undefined && b.openUrl === undefined && b.meta === undefined) fail(p, "say what to change: text, kind, openUrl or meta");
 });
 export const commentWithdrawSchema = object({ note: optional(text) });
-export const commentAskSchema = object({ question: nonempty, session: optional(sessionSchema) });
+export const commentAskSchema = object({ question: nonempty, session: optional(commentSession) });
 export const commentAnswerSchema = object({ text: nonempty, images: optional(list(nonempty)) });
 export const commentVerifySchema = object({ verdict: oneOf(COMMENT_VERDICTS), note: optional(text), images: optional(list(nonempty)), clientId: optional(nonempty) });
 /** A free note on a comment's conversation: from the founder (his page or the office), or with `session` from the team. */
-export const commentReplySchema = refine(object({ text: optional(text), images: optional(list(nonempty)), clientId: optional(nonempty), session: optional(sessionSchema) }), (b, p) => {
+export const commentReplySchema = refine(object({ text: optional(text), images: optional(list(nonempty)), clientId: optional(nonempty), session: optional(commentSession) }), (b, p) => {
   if (!b.text?.trim() && !b.images?.length) fail(at(p, "text"), "say something, or attach an image");
 });
 export const commentReleaseSchema = object({ note: optional(text) });
 export const pageOriginsSchema = object({ origins: list(text) });
 export const commentStatusSchema = refine(object({
-  status: oneOf(AGENT_COMMENT_STATUSES), note: optional(text), explain: optional(text), url: optional(httpUrl(1000)), commit: optional(nonempty), session: optional(sessionSchema),
+  status: oneOf(AGENT_COMMENT_STATUSES), note: optional(text), explain: optional(text), url: optional(httpUrl(1000)), commit: optional(nonempty), session: optional(commentSession),
 }), (b, p) => {
   if (b.status === "declined" && !b.note?.trim()) fail(`${p ? `${p}.` : ""}note`, "say why it is declined");
   if (b.status === "answered" && !b.note?.trim()) fail(`${p ? `${p}.` : ""}note`, "give the answer");
@@ -359,14 +369,23 @@ export class PageComments {
    * working again with its fix and verdict cleared, and the founder's note reaches the lead as the new instruction on the
    * same id (DESIGN "Still wrong reopens the same comment"). The same verdict again answers the same, changing nothing.
    * A comment found still wrong before reopening existed keeps its follow-up comment (`followUp`); none is made now.
+   * A declined or answered comment waiting for his look (`awaitsAck`) is checked the same way: verified is his OK (then
+   * it is done), still wrong reopens it. One closed before the office asked for an OK is history: only an answer may
+   * still be sent back as unclear, as before.
    */
   verify(id: string, input: { verdict: CommentVerdict; note?: string; images?: string[] }): { comment: PageComment; followUp: PageComment | null } {
     const current = this.get(id);
     const note = input.note?.trim() ? input.note.trim().slice(0, TEXT_MAX) : null;
-    // An answered comment is closed with no fix to check: the founder can only say it is still unclear, which reopens it like still wrong.
-    const answered = current.status === "answered";
-    if (answered && input.verdict === "verified") throw Object.assign(new InboxError(409, `comment ${id} is answered: there is no fix to verify; reply "still unclear" to send it back`), { code: "comment_not_fixed" });
-    if (current.status !== "fixed" && !answered) {
+    const closedBy = current.status === "declined" || current.status === "answered" ? current.status : null;
+    const answered = closedBy === "answered";
+    if (closedBy) {
+      if (current.verification === "verified" && input.verdict === "verified") return { comment: current, followUp: null };
+      if (current.awaitsAck === null && !(answered && input.verdict === "still-wrong")) {
+        const how = answered ? `; reply "still unclear" to send it back` : "";
+        throw Object.assign(new InboxError(409, `comment ${id} is ${closedBy} and closed: there is nothing to verify${how}`), { code: "comment_closed" });
+      }
+    }
+    if (current.status !== "fixed" && !closedBy) {
       // Sent back already and not fixed since: the same still-wrong again is the same answer.
       const last = current.history.at(-1);
       if (input.verdict === "still-wrong" && last && last.verdictNote === note && !FINAL.has(current.status)) return { comment: current, followUp: null };
@@ -386,7 +405,7 @@ export class PageComments {
     if (input.verdict === "verified") {
       atomic(this.db, () => {
         this.append(id, { kind: "verdict", from: "founder", verdict: "verified", text: note, images, commit: current.commit, at });
-        this.update(id, { verification: "verified", verified_at: at }, false, at);
+        this.update(id, { verification: "verified", verified_at: at, ...(closedBy ? { awaits_ack: null } : {}) }, false, at);
       }, { onCommit: () => this.emit(id) });
       return { comment: this.get(id), followUp: null };
     }
@@ -400,6 +419,8 @@ export class PageComments {
       : `Close it as before: push the fix to the team's integration branch, then \`inbox comment fixed ${id} --commit SHA --note "how it was fixed, in a few words"\`, or \`inbox comment declined ${id} --note "why"\`; to ask the page, \`inbox comment ask ${id} "question"\`.`;
     const opening = answered
       ? `[Page comment ${id} still unclear]\nThe founder read your answer${current.note ? ` (“${current.note}”)` : ""} and it is still unclear:\n\n${note ?? "Still unclear after the answer."}`
+      : closedBy === "declined"
+      ? `[Page comment ${id} decline not accepted]\nThe founder read why you declined it${current.note ? ` (“${current.note}”)` : ""} and wants it done after all:\n\n${note ?? "Please fix it after all."}`
       : `[Page comment ${id} still wrong]\nThe founder checked the fix${fix ? ` (${fix})` : ""} and it is still wrong:\n\n${said}`;
     this.followUp(current, `${opening}\n\nThat is the new instruction on the same comment, which is back to working. The comment was:\n\n${pageCommentText(current.text, current.page, current.kind)}${opt(row.open_url) ? `\n\nOpen to check: ${opt(row.open_url)}` : ""}\n\n${closing}`, `still-wrong:${n}`, images);
     atomic(this.db, () => {
@@ -409,7 +430,7 @@ export class PageComments {
       });
       this.db.prepare(`UPDATE page_comments SET status = 'working', verification = NULL, verified_at = NULL, note = NULL, commit_sha = NULL, fixed_url = NULL,
         fixed_at = NULL, by_name = NULL, question = NULL, answer = NULL, landing_commit = NULL, landing_branch = NULL, landing_repo = NULL,
-        released_at = NULL, release_note = NULL, updated_at = ? WHERE id = ?`).run(at, id);
+        released_at = NULL, release_note = NULL, awaits_ack = NULL, updated_at = ? WHERE id = ?`).run(at, id);
     }, { onCommit: () => this.emit(id) });
     return { comment: this.get(id), followUp: null };
   }
@@ -420,6 +441,7 @@ export class PageComments {
    */
   awaiting(filter: { team?: string; origin?: string } = {}): { awaiting: AwaitingEntry[] } {
     const where = [`((status = 'fixed' AND (verification IS NULL OR verification = 'still-wrong'))
+      OR (status IN ('declined', 'answered') AND awaits_ack IS NOT NULL)
       OR (status NOT IN ('fixed', 'declined', 'answered', 'withdrawn') AND EXISTS (SELECT 1 FROM page_comment_entries e WHERE e.comment_id = page_comments.id AND e.attempt IS NOT NULL)))`];
     const args: string[] = [];
     if (filter.team) { where.push("team_id = ?"); args.push(filter.team); }
@@ -486,7 +508,7 @@ export class PageComments {
     if (current.releasedWithout && !(current.fixedAt && current.fixedAt > current.releasedWithout.at)) return current;
     const entry = awaitingEntry(current, new Map([current, ...this.legacyChains([current])].map((c) => [c.id, c])));
     if (!entry?.releaseWithout) {
-      const why = !entry ? "is not awaiting the founder" : "is fixed and waits to be judged; verify it or send it back";
+      const why = !entry ? "is not awaiting the founder" : `is ${current.status} and waits for the founder's check; verify it or send it back`;
       throw Object.assign(new InboxError(409, `comment ${id} ${why}`), { code: "not_releasable" });
     }
     this.update(id, { released_at: this.now().toISOString(), release_note: note }, false);
@@ -533,7 +555,7 @@ export class PageComments {
     if (filter.status) { where.push("status = ?"); args.push(filter.status); }
     if (filter.ids?.length) { where.push(`id IN (${filter.ids.map(() => "?").join(", ")})`); args.push(...filter.ids); }
     // done: isDoneComment, as SQL.
-    if (filter.done !== undefined) where.push(`${filter.done ? "" : "NOT "}(status IN ('withdrawn', 'declined', 'answered') OR (status = 'fixed' AND verification IS NOT NULL))`);
+    if (filter.done !== undefined) where.push(`${filter.done ? "" : "NOT "}(status = 'withdrawn' OR (status IN ('declined', 'answered') AND awaits_ack IS NULL) OR (status = 'fixed' AND verification IS NOT NULL))`);
     if (filter.path?.length) {
       where.push(`(${filter.path.map((p) => (p === "/" ? "page_path IS NOT NULL" : "(page_path = ? OR substr(page_path, 1, ?) = ?)")).join(" OR ")})`);
       for (const p of filter.path) if (p !== "/") args.push(p, p.length + 1, `${p}/`);
@@ -575,15 +597,15 @@ export class PageComments {
     }
     let status: AgentCommentStatus = input.status;
     let commit = input.commit?.toLowerCase() ?? null;
-    // Waiting for a landing: [commit, branch, repo]; declined and answered drop it; working keeps the one there.
-    let landing: [string, string, string] | null | undefined = input.status === "declined" || input.status === "answered" ? null : undefined;
+    // Waiting for a landing: [commit, branch, repo]; landed: only the branch it is on (fixedOn); declined and answered drop it; working keeps the one there.
+    let landing: [string | null, string | null, string | null] | null | undefined = input.status === "declined" || input.status === "answered" ? null : undefined;
     if (input.status === "fixed") {
       const found = this.fixedOn(id, current.teamId, commit);
       if (found) {
         commit = found.commit;
         if (!found.landed) { status = "working"; landing = [found.commit, found.branch, found.repo]; }
-        else landing = null;
-      }
+        else landing = [null, found.branch, null];
+      } else landing = null;
     }
     const at = this.now().toISOString();
     const explain = input.explain?.trim() ? input.explain.trim() : null;
@@ -591,9 +613,11 @@ export class PageComments {
     const kind: ThreadEntryKind | null = input.status === "fixed" ? "fix" : input.status === "declined" ? "decline" : input.status === "answered" ? "answer" : note || explain ? "reply" : null;
     atomic(this.db, () => {
       if (kind) this.append(id, { kind, from: "team", by, text: note, explain, commit: kind === "fix" ? commit : null, url: kind === "fix" ? input.url ?? null : null, at });
-      this.db.prepare(`UPDATE page_comments SET status = ?, note = COALESCE(?, note), fixed_url = COALESCE(?, fixed_url), commit_sha = COALESCE(?, commit_sha), by_name = ?, updated_at = ?, fixed_at = ?
+      // A decline or an answer waits for the founder's OK before it is done (DESIGN "A page comment is a conversation").
+      const awaitsAck = status === "declined" || status === "answered" ? at : null;
+      this.db.prepare(`UPDATE page_comments SET status = ?, note = COALESCE(?, note), fixed_url = COALESCE(?, fixed_url), commit_sha = COALESCE(?, commit_sha), by_name = ?, updated_at = ?, fixed_at = ?, awaits_ack = ?
         ${landing === undefined ? "" : ", landing_commit = ?, landing_branch = ?, landing_repo = ?"} WHERE id = ?`)
-        .run(status, note, input.url ?? null, commit, by, at, status === "fixed" ? at : null, ...(landing === undefined ? [] : landing ?? [null, null, null]), id);
+        .run(status, note, input.url ?? null, commit, by, at, status === "fixed" ? at : null, awaitsAck, ...(landing === undefined ? [] : landing ?? [null, null, null]), id);
     }, { onCommit: () => this.emit(id) });
     if (landing) this.watchLandings();
     return this.get(id);
@@ -688,7 +712,8 @@ export class PageComments {
       }
       if (!landed) continue;
       const flippedAt = this.now().toISOString();
-      this.db.prepare("UPDATE page_comments SET status = 'fixed', landing_commit = NULL, landing_branch = NULL, landing_repo = NULL, updated_at = ?, fixed_at = ? WHERE id = ? AND status = 'working' AND landing_commit = ?")
+      // landing_branch stays: a fixed comment's branch is where its commit was found (fixedOn).
+      this.db.prepare("UPDATE page_comments SET status = 'fixed', landing_commit = NULL, landing_repo = NULL, updated_at = ?, fixed_at = ? WHERE id = ? AND status = 'working' AND landing_commit = ?")
         .run(flippedAt, flippedAt, str(row.id), str(row.landing_commit));
       waiting--;
       this.emit(str(row.id));
@@ -906,14 +931,16 @@ export class PageComments {
       followsUp: opt(r.follows_up),
       followUps: (this.db.prepare("SELECT id FROM page_comments WHERE follows_up = ? ORDER BY created_at, rowid").all(str(r.id)) as Row[]).map((x) => str(x.id)),
       verification: opt(r.verification) as CommentVerdict | null, verifiedAt: opt(r.verified_at),
+      awaitsAck: (status === "declined" || status === "answered") ? opt(r.awaits_ack) : null,
       history: thread.history,
-      state: commentState({ status, verification, history: thread.history }),
+      state: commentState({ status, verification, awaitsAck: (status === "declined" || status === "answered") ? opt(r.awaits_ack) : null, history: thread.history }),
       entryCount: thread.entryCount, lastEntryAt: thread.lastEntryAt ?? str(r.created_at), lastEntryFrom: thread.lastEntryFrom,
       releasedWithout: r.released_at ? { at: str(r.released_at), note: opt(r.release_note) } : null,
       editable: str(r.status) === "held" || (str(r.status) === "queued" && !r.message_id),
       messageId: opt(r.message_id), attempts: Number(r.attempts),
       landing: str(r.status) === "working" && r.landing_commit ? { commit: str(r.landing_commit), branch: str(r.landing_branch) } : null,
       fixedAt: str(r.status) === "fixed" ? opt(r.fixed_at) : null,
+      fixedOn: str(r.status) === "fixed" ? opt(r.landing_branch) : null,
       createdAt: str(r.created_at), updatedAt: str(r.updated_at),
     };
   }

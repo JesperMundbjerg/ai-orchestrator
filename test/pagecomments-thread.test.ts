@@ -195,9 +195,11 @@ test("state is one word, derived, and done is exactly isDoneComment", () => {
   const fixed = send("fixed"); comments.setStatus(fixed, { status: "fixed", note: "n", session: lead });
   const wrong = send("wrong"); comments.setStatus(wrong, { status: "fixed", note: "n", session: lead }); comments.verify(wrong, { verdict: "still-wrong" });
   const wrongAsked = send("wrong asked"); comments.setStatus(wrongAsked, { status: "fixed", note: "n", session: lead }); comments.verify(wrongAsked, { verdict: "still-wrong" }); comments.ask(wrongAsked, { question: "?", session: lead });
-  const done = send("done"); comments.setStatus(done, { status: "declined", note: "no", session: lead });
-  const states = Object.fromEntries([draft, open, working, asked, fixed, wrong, wrongAsked, done].map((id) => [comments.get(id).text, comments.get(id).state]));
-  assert.deepEqual(states, { draft: "draft", open: "open", working: "working", asked: "asked", fixed: "fixed", wrong: "still-wrong", "wrong asked": "asked", done: "done" });
+  const declined = send("declined"); comments.setStatus(declined, { status: "declined", note: "no", session: lead });
+  const answered = send("answered"); comments.setStatus(answered, { status: "answered", note: "yes", session: lead });
+  const done = send("done"); comments.setStatus(done, { status: "declined", note: "no", session: lead }); comments.verify(done, { verdict: "verified" });
+  const states = Object.fromEntries([draft, open, working, asked, fixed, wrong, wrongAsked, declined, answered, done].map((id) => [comments.get(id).text, comments.get(id).state]));
+  assert.deepEqual(states, { draft: "draft", open: "open", working: "working", asked: "asked", fixed: "fixed", wrong: "still-wrong", "wrong asked": "asked", declined: "declined", answered: "answered", done: "done" });
   for (const c of comments.list({}).comments) assert.equal(c.state === "done", isDoneComment(c), c.text);
   assert.equal(commentState({ status: "fixed", verification: "still-wrong", history: [] }), "done", "a legacy still-wrong comment: its follow-up carries on");
 });
@@ -211,6 +213,7 @@ test("list and stream filter alike by done and by page path prefix at a / bounda
   at("/en/waves/1", "waves");
   const closed = at("/en/orbits/3", "closed");
   comments.setStatus(closed, { status: "declined", note: "no", session: lead });
+  comments.verify(closed, { verdict: "verified" });
   const filter = { path: ["/en/orbits", "/da/orbits"], done: false };
   const listed = comments.list(filter).comments.map((c) => c.text).sort();
   assert.deepEqual(listed, ["da step", "en root"]);

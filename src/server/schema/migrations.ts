@@ -168,7 +168,11 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
     ino INTEGER NOT NULL, size INTEGER NOT NULL, offset INTEGER NOT NULL, skipping INTEGER NOT NULL,
     last_total REAL NOT NULL, buckets TEXT NOT NULL, seen TEXT NOT NULL
   )`);
-}, officeTables, oneLeadPerTeam, nudgeLedger, compactPipelines, pageCommentThreads];
+}, officeTables, oneLeadPerTeam, nudgeLedger, compactPipelines, pageCommentThreads, (db) => {
+  // 34: a declined or answered page comment waits for the founder's OK (pagecomments.ts verify) before it is done: awaits_ack
+  // is when it was closed that way, cleared by the OK. NULL for every existing comment: old declines and answers stay done.
+  addColumn(db, "page_comments", "awaits_ack", "TEXT");
+}];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 

@@ -1,5 +1,6 @@
 // A page comment that only asks a question is closed as `answered`: the note is the answer, it is final like declined,
-// it is done and off the awaiting list, the page reads the answer in the event, and the founder can only say it is still unclear.
+// the page reads the answer in the event, and it waits for the founder's look: his OK (verified) makes it done, still
+// unclear sends it back. One answered before the OK existed is done (pagecomments-ack.test.ts has the rest).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -68,29 +69,33 @@ test("answered is final: the same close repeats, anything else is refused, it ca
   assert.throws(() => comments.edit(id, { text: "Why is it so?" }), /already answered/);
 });
 
-test("answered is done and the founder has nothing to act on", () => {
-  assert.equal(isDoneComment({ status: "answered", verification: null }), true);
+test("answered waits for the founder's OK, as a fix waits for his check; after the OK he has nothing to act on", () => {
+  assert.equal(isDoneComment({ status: "answered", verification: null }), true, "one without the marker (from before the OK existed) is done");
+  assert.equal(isDoneComment({ status: "answered", verification: null, awaitsAck: "2026-12-01T10:00:00.000Z" }), false);
   const { comments, id } = setup();
   comments.setStatus(id, { status: "answered", note: ANSWER });
+  assert.deepEqual(comments.awaiting().awaiting.map((e) => [e.comment.id, e.action, e.since, e.releaseWithout]), [[id, "judge", "2026-12-01T10:00:00.000Z", false]]);
+  assert.deepEqual(awaitingFounder(comments.list({}).comments).map((e) => e.comment.id), [id], "the shared rule agrees");
+  comments.verify(id, { verdict: "verified" });
   assert.deepEqual(comments.awaiting().awaiting, []);
   assert.deepEqual(awaitingFounder(comments.list({}).comments), []);
 });
 
-test("answered, even after a send-back, stays off the awaiting list", () => {
+test("answered after a send-back waits for the OK again", () => {
   const { comments, id } = setup();
   comments.setStatus(id, { status: "answered", note: ANSWER });
   comments.verify(id, { verdict: "still-wrong", note: "What is tidal locking?" });
   assert.deepEqual(comments.awaiting().awaiting.map((e) => [e.comment.id, e.action]), [[id, "waiting"]], "while it is back with the team it is awaited");
   comments.setStatus(id, { status: "answered", note: "Gravity grips the moon's lopsided bulge, so it spins once per orbit." });
-  assert.deepEqual(comments.awaiting().awaiting, [], "answered again, it is closed again");
+  assert.deepEqual(comments.awaiting().awaiting.map((e) => [e.comment.id, e.action]), [[id, "judge"]], "answered again, it waits for his look again");
+  comments.verify(id, { verdict: "verified" });
   assert.deepEqual(awaitingFounder(comments.list({}).comments), []);
 });
 
-test("the founder cannot verify an answer; still unclear reopens the same comment, keeps the answer and tells the lead", () => {
+test("still unclear reopens the same answered comment, keeps the answer and tells the lead", () => {
   const { comments, id, told } = setup();
   const answered = comments.setStatus(id, { status: "answered", note: ANSWER });
-  assert.throws(() => comments.verify(id, { verdict: "verified" }), /no fix to verify/);
-  assert.equal(comments.get(id).status, "answered");
+  assert.equal(comments.get(id).state, "answered");
 
   const { comment, followUp } = comments.verify(id, { verdict: "still-wrong", note: "I do not follow the tidal part." });
   assert.equal(followUp, null);

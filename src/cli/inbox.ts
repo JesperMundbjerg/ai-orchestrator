@@ -18,17 +18,21 @@ import { parsePage } from "../shared/pages.ts";
 import { projectRoot } from "../shared/project.ts";
 import { AGENT_COMMENT_STATUSES, type PageComment, type PageCommentThread, type ThreadEntry } from "../shared/pagecomments.ts";
 import { changedFiles, parseWrites, strayFiles } from "../shared/surface.ts";
-import type { AgentSwitch, StandingLane, EvidenceInput, Item, ItemType, Message, Page, PendingReply, SessionInput, SubmitInput, SubmitResult, Team, TeamBrief, UnlandedAnswer, UnlandedWork, Work } from "../shared/types.ts";
+import type { AgentSwitch, StandingLane, EvidenceInput, Item, ItemType, Message, Page, PendingMessage, PendingReply, SessionInput, SubmitInput, SubmitResult, Team, TeamBrief, UnlandedAnswer, UnlandedWork, Work } from "../shared/types.ts";
 
 /** The full rules for page comments, said once here; each comment message points to this. */
+/** What a question to the page looks like: what, why, gain and architecture, each in a few words, as for decide. */
+export const ASK_EXAMPLE = 'inbox comment ask ID "What: label the orbit in km or in Earth radii? Why: the comment says the number means nothing. Gain: readers can compare it with Earth. Architecture: no change, one string per language."';
+
 export const COMMENT_HELP = `inbox comment — close the loop on a page comment the office gave you (a message headed [Page comment ID])
 
   inbox comment working ID        say you started on it
   inbox comment fixed ID --commit SHA --note "how it was fixed" [--explain "the fuller how"] [--url URL]
   inbox comment declined ID --note "why" [--explain "more"]
   inbox comment answered ID --note "the answer" [--explain "more"]
-  inbox comment ask ID "question" ask the page about it (state what, why, gain and architecture, as for decide)
-  inbox comment reply ID "text"   add to the comment's conversation; its status does not move
+  inbox comment ask ID "question" ask the page about it, stating what, why, gain and architecture, as for decide:
+    ${ASK_EXAMPLE}
+  inbox comment reply ID "text" [--image FILE]...  add to the comment's conversation; its status does not move
   inbox comment show ID           its status and its whole conversation, oldest first
 
 The rules:
@@ -40,7 +44,8 @@ The rules:
   - --explain is the fuller explanation of how it was fixed (or why declined, or the answer at length), shown in the
     comment's conversation under the short --note; lists keep showing the note. Use it when one line is not enough.
   - --url is where to see the fix when that is not the page's own "Open to check" URL.
-  - declined needs --note: say why it will not be fixed.
+  - declined needs --note: say why it will not be fixed. A decline (and an answer) stays on the founder's page until he
+    has read it: his OK closes it for good; if he disagrees, the same comment comes back to you (working, with his note).
   - answered needs --note, the answer itself, for a comment that asks a question and needs no change (no commit). The page
     shows it as the answer, not as fixed and not as an error. If the answer is still unclear, the founder sends the same
     comment back (working, with their note); answer it again.
@@ -103,6 +108,8 @@ const OPTIONS = {
   session: { type: "string" },
   help: { type: "boolean", short: "h" },
   writes: { type: "string", multiple: true }, commit: { type: "string" },
+  image: { type: "string", multiple: true },
+  all: { type: "boolean" }, last: { type: "string" },
 } as const;
 
 type Flags = ReturnType<typeof parseArgs<{ allowPositionals: true; options: typeof OPTIONS }>>["values"];
@@ -201,12 +208,44 @@ export function pagesFrom(given: Array<{ name: string; value: string | undefined
   return pages;
 }
 
-/** `inbox messages`: what the office holds for a session outside herdr, as a pane would have had it typed. */
+/** How many of the waiting messages `inbox messages` prints in full by default: the newest ones. */
+export const MESSAGES_SHOWN = 5;
+/** At most this many older ones are listed by a line each. */
+const OLDER_LISTED = 20;
+
+/**
+ * What `inbox messages` prints: the newest `last` waiting messages in full (oldest of them first), every one with --all;
+ * older ones that still wait as one line each, so a backlog nobody acknowledged does not bury what is new.
+ */
+export function messagesView(pending: readonly PendingMessage[], options: { all: boolean; last: number }): { shown: PendingMessage[]; older: string[] } {
+  const shown = options.all ? [...pending] : pending.slice(Math.max(0, pending.length - options.last));
+  const rest = pending.slice(0, pending.length - shown.length);
+  if (!rest.length) return { shown, older: [] };
+  const line = (m: PendingMessage) => {
+    const first = m.text.split("\n").find((l) => l.trim()) ?? "";
+    return `  ${m.deliveryId} · ${m.fromName} · ${m.createdAt}: ${first.length > 90 ? `${first.slice(0, 89)}…` : first}`;
+  };
+  const listed = rest.slice(-OLDER_LISTED);
+  return {
+    shown,
+    older: [
+      `${rest.length} older ${rest.length === 1 ? "message waits" : "messages wait"}, not shown in full (inbox messages --all prints every one; inbox ack ID settles one you have read):`,
+      ...(rest.length > listed.length ? [`  … and ${rest.length - listed.length} before these`] : []),
+      ...listed.map(line),
+    ],
+  };
+}
+
+/** `inbox messages [--all | --last N] [--ack]`: what the office holds for a session outside herdr, as a pane would have had it typed. */
 async function messages(): Promise<void> {
   const client = createAgentClient({ session: session() });
+  const last = flags.last === undefined ? MESSAGES_SHOWN : Number(flags.last);
+  if (!Number.isSafeInteger(last) || last < 1) throw new Error(`--last takes a whole number of messages, such as --last 10, not "${flags.last}"`);
   const pending = await client.messages({ mode: "pull" });
   if (!pending.length) return console.log("No messages waiting.");
-  for (const m of pending) {
+  const view = messagesView(pending, { all: !!flags.all, last });
+  if (view.older.length) console.log(`${view.older.join("\n")}\n`);
+  for (const m of view.shown) {
     console.log(m.prompt);
     if (flags.ack) await client.acknowledgeMessage({ deliveryId: m.deliveryId });
     else console.log(`(Confirm receipt: inbox ack ${m.deliveryId})`);
@@ -553,15 +592,20 @@ async function commentCommand(sub: string | undefined, id: string | undefined, q
   // Who marks it is recorded when this runs in an agent session; the founder may run it from any shell.
   let s: SessionInput | undefined;
   try { s = session(); } catch { s = undefined; }
+  // In a herdr pane the pane says who this is even before herdr has seen the harness's session id; without it the office
+  // falls back to the checkout, which a crew member may share with its lead (the entry would then name the lead).
+  if (s && !s.paneId && process.env.HERDR_PANE_ID && !(flags.harness && flags.session)) s = { ...s, paneId: process.env.HERDR_PANE_ID };
   if (sub === "ask") {
-    if (!question?.trim()) throw new Error('say what to ask: inbox comment ask ID "question"');
+    if (!question?.trim()) throw new Error(`say what to ask, stating what, why, gain and architecture, for example:\n  ${ASK_EXAMPLE.replace("ID", id)}`);
     const out = await call<PageComment>(`/api/page-comments/${encodeURIComponent(id)}/ask`, { question, ...(s ? { session: s } : {}) });
     return console.log(`${commentLine(out)}\nThe page is asked; its answer reaches you as a message on ${out.id}.`);
   }
   if (sub === "reply") {
-    if (!question?.trim()) throw new Error('say what to reply: inbox comment reply ID "text"');
+    const files = flags.image ?? [];
+    if (!question?.trim() && !files.length) throw new Error('say what to reply, or attach an image: inbox comment reply ID "text" [--image FILE]');
     if (!s) throw new Error("inbox comment reply speaks for an agent: run it in your agent session (the founder replies on the page or in the office)");
-    const out = await call<PageComment>(`/api/page-comments/${encodeURIComponent(id)}/reply`, { text: question, session: s });
+    const images = await uploadImages(files);
+    const out = await call<PageComment>(`/api/page-comments/${encodeURIComponent(id)}/reply`, { text: question ?? "", ...(images.length ? { images } : {}), session: s });
     return console.log(`${commentLine(out)}\nYour reply is entry ${out.entryCount} of its conversation; the page shows it.`);
   }
   if (!(AGENT_COMMENT_STATUSES as readonly string[]).includes(sub)) throw new Error(`unknown comment status "${sub}": use working, fixed, declined, answered, ask, reply or show (the rules: inbox comment --help)`);
@@ -575,8 +619,29 @@ async function commentCommand(sub: string | undefined, id: string | undefined, q
     const short = out.landing.commit.slice(0, 10);
     return console.log(`${commentLine(out)}\nWaiting for ${out.landing.branch}: commit ${short} is not on origin/${out.landing.branch} yet, so the comment stays working. It turns fixed by itself within seconds of the commit reaching the branch; push it there if you have not.`);
   }
-  if (sub === "fixed" && out.status === "fixed" && out.commit) return console.log(`${commentLine(out)}\nFixed: commit ${out.commit.slice(0, 10)} is on the team's integration branch (or the team has none). The page that sent it is told.`);
+  if (sub === "fixed" && out.status === "fixed") return console.log(`${commentLine(out)}\n${fixedText(out)} The page that sent it is told.`);
   console.log(`${commentLine(out)}\nThe page that sent it is told.`);
+}
+
+/** What a fixed call says of where the fix is: the integration branch the office found its commit on, or that the team has none. */
+export function fixedText(c: Pick<PageComment, "commit" | "fixedOn">): string {
+  const commit = c.commit ? `commit ${c.commit.slice(0, 10)}` : "the fix";
+  return c.fixedOn
+    ? `Fixed: ${commit} is on origin/${c.fixedOn}, the team's integration branch.`
+    : `Fixed at once: the team has no integration branch, so ${commit} was not checked against one.`;
+}
+
+/** Uploads image files (PNG, JPEG, GIF or WebP; the office checks the bytes) and returns their upload ids, in order. */
+async function uploadImages(files: string[]): Promise<string[]> {
+  if (files.length > 8) throw new Error(`attach at most 8 images, not ${files.length}`);
+  const ids: string[] = [];
+  for (const file of files) {
+    let bytes: Buffer;
+    try { bytes = readFileSync(resolve(file)); } catch (err) { throw new Error(`cannot read --image ${file}: ${(err as Error).message}`); }
+    const out = await call<{ id: string }>("/api/uploads", { data: bytes.toString("base64") }, 30_000);
+    ids.push(out.id);
+  }
+  return ids;
 }
 
 /** What `inbox comment show` (and each status call) prints of a comment, earlier attempts and a release included. */
