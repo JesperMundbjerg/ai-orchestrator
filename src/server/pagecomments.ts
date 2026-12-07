@@ -111,6 +111,8 @@ type Row = Record<string, unknown>;
 type EntryInput = {
   kind: ThreadEntryKind; from: "founder" | "team"; by?: string | null; text?: string | null; explain?: string | null; images?: string[];
   commit?: string | null; url?: string | null; verdict?: CommentVerdict | null; ref?: string | null; attempt?: PageCommentAttemptSnapshot | null; clientId?: string | null;
+  /** The transition's one instant, which also stamps the comment's updatedAt (lastEntryAt equals it); now when omitted. */
+  at?: string;
 };
 /** What a still-wrong verdict judged, kept on its entry so `history` reads back exactly. */
 type PageCommentAttemptSnapshot = Pick<PageCommentAttempt, "commit" | "note" | "url" | "fixedAt" | "by">;
@@ -207,9 +209,10 @@ export class PageComments {
     for (const row of this.groupRows(groupId)) {
       if (str(row.status) !== "held") continue;
       const id = str(row.id);
+      const at = this.now().toISOString();
       atomic(this.db, () => {
-        this.append(id, { kind: "withdraw", from: "founder" });
-        this.update(id, { status: "withdrawn", note: "the group was discarded" }, false);
+        this.append(id, { kind: "withdraw", from: "founder", at });
+        this.update(id, { status: "withdrawn", note: "the group was discarded" }, false, at);
       }, { onCommit: () => this.emit(id) });
     }
     return { groupId, comments: this.groupRows(groupId).map((r) => this.toComment(r, this.teamNames())) };
@@ -255,8 +258,8 @@ export class PageComments {
       this.db.prepare(`INSERT INTO page_comments (id, team_id, text, page, origin, open_url, meta, images, status, attempts, client_id, fingerprint, created_at, updated_at, kind, group_id, follows_up, page_path)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(id, teamId, body, JSON.stringify(page), origin, input.openUrl ?? null, meta ? JSON.stringify(meta) : null, images.length ? JSON.stringify(images) : null, status, input.clientId ?? null, fingerprint, now, now, kind, groupId, followsUp, pagePath(page.url));
-      this.append(id, { kind: "comment", from: "founder", text: body, images });
-      if (followsUp) this.append(followsUp, { kind: "follow-up", from: "founder", text: body, ref: id });
+      this.append(id, { kind: "comment", from: "founder", text: body, images, at: now });
+      if (followsUp) this.append(followsUp, { kind: "follow-up", from: "founder", text: body, ref: id, at: now });
     });
     if (announce) this.emit(id);
     return id;
@@ -288,11 +291,12 @@ export class PageComments {
       const changed = [fields.text !== undefined ? "text" : null, fields.kind !== undefined ? "kind" : null, fields.open_url !== undefined ? "open URL" : null, fields.meta !== undefined ? "page fields" : null].filter(Boolean).join(", ");
       this.followUp(current, `[Page comment ${id} edited]\nThe page changed this comment's ${changed} (revision ${fields.revision}); this replaces what you have:\n\n${pageCommentText(next.text, current.page, next.kind)}${next.openUrl ? `\n\nOpen to check: ${next.openUrl}` : ""}`, `edit:${fields.revision}`);
     }
+    const at = this.now().toISOString();
     atomic(this.db, () => {
       // A draft has said nothing yet: its comment entry is rewritten. After the lead has it, the new text is a follow-up.
       if (fields.text !== undefined && current.editable) this.db.prepare("UPDATE page_comment_entries SET text = ? WHERE comment_id = ? AND n = 1 AND kind = 'comment'").run(text!, id);
-      else if (fields.text !== undefined) this.append(id, { kind: "follow-up", from: "founder", text: text! });
-      this.update(id, fields, false);
+      else if (fields.text !== undefined) this.append(id, { kind: "follow-up", from: "founder", text: text!, at });
+      this.update(id, fields, false, at);
     }, { onCommit: () => this.emit(id) });
     return this.get(id);
   }
@@ -308,9 +312,10 @@ export class PageComments {
       try { this.followUp(current, `[Page comment ${id} withdrawn]\nThe page withdrew this comment${note ? `: ${note}` : ""}. Stop any work on it; it is closed and needs no status from you.`, "withdraw"); }
       catch { /* told in the comment's note below */ }
     }
+    const at = this.now().toISOString();
     atomic(this.db, () => {
-      this.append(id, { kind: "withdraw", from: "founder", text: note });
-      this.update(id, { status: "withdrawn", note: note ?? (current.editable ? "withdrawn before it reached the team" : "withdrawn by the page") }, false);
+      this.append(id, { kind: "withdraw", from: "founder", text: note, at });
+      this.update(id, { status: "withdrawn", note: note ?? (current.editable ? "withdrawn before it reached the team" : "withdrawn by the page") }, false, at);
     }, { onCommit: () => this.emit(id) });
     return this.get(id);
   }
@@ -323,9 +328,10 @@ export class PageComments {
     const question = input.question.trim().slice(0, 2000);
     if (current.status === "asked" && current.question === question) return current;
     const by = input.session && this.office.resolve ? this.office.resolve(input.session).name : null;
+    const at = this.now().toISOString();
     atomic(this.db, () => {
-      this.append(id, { kind: "question", from: "team", by, text: question });
-      this.update(id, { status: "asked", question, answer: null, by_name: by }, false);
+      this.append(id, { kind: "question", from: "team", by, text: question, at });
+      this.update(id, { status: "asked", question, answer: null, by_name: by }, false, at);
     }, { onCommit: () => this.emit(id) });
     return this.get(id);
   }
@@ -339,9 +345,10 @@ export class PageComments {
       throw Object.assign(new InboxError(409, `comment ${id} has no open question`), { code: "no_question" });
     }
     this.followUp(current, `[Page comment ${id} answered]\nYou asked: ${current.question}\nThe answer: ${answer}\n\nIt is back to working. Close it as before: \`inbox comment fixed ${id} --commit SHA --note "how it was fixed, in a few words"\` once the fix is pushed, \`inbox comment declined ${id} --note "why"\`, or, for a question that needs no change, \`inbox comment answered ${id} --note "the answer"\`.`, `answer:${current.updatedAt}`, input.images);
+    const at = this.now().toISOString();
     atomic(this.db, () => {
-      this.append(id, { kind: "answer", from: "founder", text: answer, images: input.images });
-      this.update(id, { status: "working", answer }, false);
+      this.append(id, { kind: "answer", from: "founder", text: answer, images: input.images, at });
+      this.update(id, { status: "working", answer }, false, at);
     }, { onCommit: () => this.emit(id) });
     return this.get(id);
   }
@@ -378,8 +385,8 @@ export class PageComments {
     const images = [...new Set(input.images ?? [])];
     if (input.verdict === "verified") {
       atomic(this.db, () => {
-        this.append(id, { kind: "verdict", from: "founder", verdict: "verified", text: note, images, commit: current.commit });
-        this.update(id, { verification: "verified", verified_at: at }, false);
+        this.append(id, { kind: "verdict", from: "founder", verdict: "verified", text: note, images, commit: current.commit, at });
+        this.update(id, { verification: "verified", verified_at: at }, false, at);
       }, { onCommit: () => this.emit(id) });
       return { comment: this.get(id), followUp: null };
     }
@@ -398,7 +405,7 @@ export class PageComments {
     atomic(this.db, () => {
       this.append(id, {
         kind: "verdict", from: "founder", verdict: "still-wrong", text: note, images, commit: current.commit,
-        attempt: { commit: current.commit, note: current.note, url: opt(row.fixed_url), fixedAt: current.fixedAt, by: current.by },
+        attempt: { commit: current.commit, note: current.note, url: opt(row.fixed_url), fixedAt: current.fixedAt, by: current.by }, at,
       });
       this.db.prepare(`UPDATE page_comments SET status = 'working', verification = NULL, verified_at = NULL, note = NULL, commit_sha = NULL, fixed_url = NULL,
         fixed_at = NULL, by_name = NULL, question = NULL, answer = NULL, landing_commit = NULL, landing_branch = NULL, landing_repo = NULL,
@@ -461,9 +468,10 @@ export class PageComments {
       const n = current.entryCount + 1;
       this.followUp(current, `[Page comment ${id} reply]\nThe founder wrote on this comment (${current.status}${current.note ? `: “${current.note}”` : ""}):\n\n${text || "(images attached)"}\n\nThe comment was:\n\n${pageCommentText(current.text, current.page, current.kind)}\n\n${PageComments.closing(id)} Reply on it: inbox comment reply ${id} "text".`, `reply:${input.clientId ?? n}`, images);
     }
+    const at = this.now().toISOString();
     atomic(this.db, () => {
-      this.append(id, { kind: "reply", from: team ? "team" : "founder", by, text, images, clientId: input.clientId ?? null });
-      this.db.prepare("UPDATE page_comments SET updated_at = ? WHERE id = ?").run(this.now().toISOString(), id);
+      this.append(id, { kind: "reply", from: team ? "team" : "founder", by, text, images, clientId: input.clientId ?? null, at });
+      this.db.prepare("UPDATE page_comments SET updated_at = ? WHERE id = ?").run(at, id);
     }, { onCommit: () => this.emit(id) });
     return this.get(id);
   }
@@ -582,7 +590,7 @@ export class PageComments {
     if (explain && explain.length > EXPLAIN_MAX) throw Object.assign(new InboxError(400, `--explain is ${explain.length} characters; keep it to ${EXPLAIN_MAX} or fewer`), { code: "explain_too_long" });
     const kind: ThreadEntryKind | null = input.status === "fixed" ? "fix" : input.status === "declined" ? "decline" : input.status === "answered" ? "answer" : note || explain ? "reply" : null;
     atomic(this.db, () => {
-      if (kind) this.append(id, { kind, from: "team", by, text: note, explain, commit: kind === "fix" ? commit : null, url: kind === "fix" ? input.url ?? null : null });
+      if (kind) this.append(id, { kind, from: "team", by, text: note, explain, commit: kind === "fix" ? commit : null, url: kind === "fix" ? input.url ?? null : null, at });
       this.db.prepare(`UPDATE page_comments SET status = ?, note = COALESCE(?, note), fixed_url = COALESCE(?, fixed_url), commit_sha = COALESCE(?, commit_sha), by_name = ?, updated_at = ?, fixed_at = ?
         ${landing === undefined ? "" : ", landing_commit = ?, landing_branch = ?, landing_repo = ?"} WHERE id = ?`)
         .run(status, note, input.url ?? null, commit, by, at, status === "fixed" ? at : null, ...(landing === undefined ? [] : landing ?? [null, null, null]), id);
@@ -837,13 +845,13 @@ export class PageComments {
     return this.db.prepare("SELECT * FROM page_comments WHERE id = ?").get(id) as Row;
   }
 
-  private update(id: string, fields: Record<string, string | number | null>, announce = true): void {
+  private update(id: string, fields: Record<string, string | number | null>, announce = true, at = this.now().toISOString()): void {
     const before = this.row(id);
     const keys = Object.keys(fields);
     if (keys.every((k) => (before[k] ?? null) === fields[k])) return;
     // Leaving fixed (a status other than fixed) forgets when it turned fixed.
     const leavesFixed = "status" in fields && fields.status !== "fixed" && before.status === "fixed";
-    this.db.prepare(`UPDATE page_comments SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = ?${leavesFixed ? ", fixed_at = NULL" : ""} WHERE id = ?`).run(...keys.map((k) => fields[k]!), this.now().toISOString(), id);
+    this.db.prepare(`UPDATE page_comments SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = ?${leavesFixed ? ", fixed_at = NULL" : ""} WHERE id = ?`).run(...keys.map((k) => fields[k]!), at, id);
     if (announce && "status" in fields && fields.status !== before.status) this.emit(id);
     else this.onChange();
   }
@@ -857,13 +865,13 @@ export class PageComments {
     this.onChange();
   }
 
-  /** Appends one entry to a comment's thread (n is the next number), at now. */
+  /** Appends one entry to a comment's thread (n is the next number), at the transition's instant (`e.at`, else now). */
   private append(id: string, e: EntryInput): void {
     const n = Number((this.db.prepare("SELECT COALESCE(MAX(n), 0) AS n FROM page_comment_entries WHERE comment_id = ?").get(id) as Row).n) + 1;
     this.db.prepare(`INSERT INTO page_comment_entries (comment_id, n, kind, from_side, by_name, text, explain, images, commit_sha, url, verdict, ref, attempt, client_id, at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       id, n, e.kind, e.from, e.by ?? null, e.text ?? "", e.explain ?? null, e.images?.length ? JSON.stringify(e.images) : null,
-      e.commit ?? null, e.url ?? null, e.verdict ?? null, e.ref ?? null, e.attempt ? JSON.stringify(e.attempt) : null, e.clientId ?? null, this.now().toISOString(),
+      e.commit ?? null, e.url ?? null, e.verdict ?? null, e.ref ?? null, e.attempt ? JSON.stringify(e.attempt) : null, e.clientId ?? null, e.at ?? this.now().toISOString(),
     );
   }
 
