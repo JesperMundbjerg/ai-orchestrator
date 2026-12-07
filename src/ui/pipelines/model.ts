@@ -1,5 +1,5 @@
-import { requiredCommands } from "../../shared/pipeline.ts";
-import type { PipelineDefinition, PipelineEdge, PipelineGraph, PipelineLayout, PipelineNode, PipelineRun, PipelineStep } from "../../shared/pipeline.ts";
+import { nodeBinding, requiredCommands } from "../../shared/pipeline.ts";
+import type { PipelineCarriedFrom, PipelineDefinition, PipelineEdge, PipelineEvidenceKind, PipelineGraph, PipelineLayout, PipelineNode, PipelineRun, PipelineStep } from "../../shared/pipeline.ts";
 
 export function ports(graph: PipelineGraph, node: PipelineNode): string[] {
   if (node.kind !== "condition") return [];
@@ -123,3 +123,35 @@ export function commandFromText(text: string): PipelineNode["command"] {
 
 /** The team view and the palette both report e.g. a missing checkout; show each problem once. */
 export const mergeProblems = (...lists: (readonly string[] | undefined)[]): string[] => [...new Set(lists.flatMap((list) => list ?? []))];
+
+/** How a carried record reads in the run ledger: by the declaration that carried it (`carriedFrom.mode`). */
+export function carriedText(c: PipelineCarriedFrom): { label: string; title: string } {
+  const range = c.added ? `${c.added.from.slice(0, 10)}..${c.added.to.slice(0, 10)}` : "";
+  const commits = (n: number) => `${n} commit${n === 1 ? "" : "s"}`;
+  const original = `Original record ${c.evidenceId}.`;
+  if (c.mode === "added-commits" && c.added) return c.added.commits
+    ? { label: `commits added ${range}`, title: `Carried by the office over a re-pin that only added ${commits(c.added.commits)} (${range}); the earlier commits are unchanged. The first mate completes the step again. ${original}` }
+    : { label: "same commits, rebased", title: `Carried by the office over a re-base of the same commits; no commit was added. ${original}` };
+  if (c.mode === "delta-review" && c.added) return c.added.commits
+    ? { label: `delta review ${range}`, title: `The review carried by the office over added commits; only ${range} (${commits(c.added.commits)}) still needs review, with a delta report filed this round. ${original}` }
+    : { label: "same commits, rebased", title: `The review carried by the office over a re-base of the same commits; nothing is left to review. ${original}` };
+  return { label: "same change", title: `Carried by the office over a re-base: the change is identical (patch ${c.patch.slice(0, 12)}). ${original}` };
+}
+
+/** The carry declarations a node may make (graph validation's rule): a step whose evidence is reports alone; the cheap-round modes only candidate-bound. */
+export function carryChoices(node: PipelineNode): NonNullable<PipelineNode["carry"]>[] {
+  if (node.kind !== "step" || !node.evidence?.length || node.evidence.some((k) => k !== "report") || node.command !== undefined) return [];
+  return nodeBinding(node) === "run" ? ["same-patch"] : ["same-patch", "added-commits", "delta-review"];
+}
+
+/**
+ * The node after ticking or clearing one evidence kind. "pin" stands alone (the office writes it when the candidate is
+ * pinned): ticking it clears every other kind, the crew rule, carry, command and run binding; ticking another kind drops it.
+ * A carry the new evidence no longer allows is cleared, as is the command once check goes.
+ */
+export function withEvidence(node: PipelineNode, kind: PipelineEvidenceKind, checked: boolean): PipelineNode {
+  if (checked && kind === "pin") return { ...node, evidence: ["pin"], by: undefined, carry: undefined, command: undefined, binding: undefined };
+  const evidence = checked ? [...(node.evidence ?? []).filter((k) => k !== "pin" && k !== kind), kind] : (node.evidence ?? []).filter((k) => k !== kind);
+  const next: PipelineNode = { ...node, evidence, ...(kind === "check" && !checked ? { command: undefined } : {}) };
+  return next.carry !== undefined && !carryChoices(next).includes(next.carry) ? { ...next, carry: undefined } : next;
+}

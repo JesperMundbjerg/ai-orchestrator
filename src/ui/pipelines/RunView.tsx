@@ -1,6 +1,6 @@
 import type { PipelineEvidence, PipelineRun } from "../../shared/pipeline.ts";
 import { archivedText, nodeBinding, requiredCommands } from "../../shared/pipeline.ts";
-import { runSummary, safeEvidenceUrl, stepState } from "./model.ts";
+import { carriedText, runSummary, safeEvidenceUrl, stepState } from "./model.ts";
 
 function Evidence({ evidence, failsAsOnBase }: { evidence: PipelineEvidence; failsAsOnBase: boolean }) {
   const fileUrl = "fileUrl" in evidence && typeof evidence.fileUrl === "string" ? evidence.fileUrl : undefined;
@@ -15,7 +15,7 @@ function Evidence({ evidence, failsAsOnBase }: { evidence: PipelineEvidence; fai
     {evidence.outputTail && <details><summary>Output (end)</summary><pre className="pipeline-output">{evidence.outputTail}</pre></details>}
     {evidence.onBase && <> · <span className="pipeline-baseline">Base record · ran on base {evidence.ranOn?.slice(0, 10) ?? "unknown"}</span></>}
     {!evidence.onBase && evidence.kind === "check" && evidence.exitCode !== 0 && <> · <span className="pipeline-baseline">{failsAsOnBase ? `fails as on base · exit ${evidence.exitCode}` : `failed · exit ${evidence.exitCode}`}</span></>}
-    {evidence.carriedFrom && <> · <span className="pipeline-carried" title={`Carried by the office over a re-base: the change is identical (patch ${evidence.carriedFrom.patch.slice(0, 12)}). Original record ${evidence.carriedFrom.evidenceId}.`}>Carried from {evidence.carriedFrom.round !== undefined ? `round ${evidence.carriedFrom.round}` : "an earlier round"} · {evidence.carriedFrom.head.slice(0, 10)} · same change</span></>}
+    {evidence.carriedFrom && <> · <span className="pipeline-carried" title={carriedText(evidence.carriedFrom).title}>Carried from {evidence.carriedFrom.round !== undefined ? `round ${evidence.carriedFrom.round}` : "an earlier round"} · {evidence.carriedFrom.head.slice(0, 10)} · {carriedText(evidence.carriedFrom).label}</span></>}
     {" "}<small className="pipeline-evidence-by muted">Recorded by {evidence.byAgentId} · round {evidence.round} · {evidence.binding ?? "candidate"}-bound</small>
   </li>;
 }

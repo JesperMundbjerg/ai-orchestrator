@@ -1,9 +1,14 @@
 import { useState } from "react";
 import type { PipelineEvidenceKind, PipelineField, PipelineGraph, PipelineLayout, PipelineNode } from "../../shared/pipeline.ts";
-import { commandFromText, commandText, ports } from "./model.ts";
+import { carryChoices, commandFromText, commandText, ports, withEvidence } from "./model.ts";
 import { nodeBinding } from "../../shared/pipeline.ts";
 
-const evidenceKinds: PipelineEvidenceKind[] = ["report", "check", "artifact", "review", "approval"];
+const evidenceKinds: PipelineEvidenceKind[] = ["report", "check", "artifact", "review", "approval", "pin"];
+const carryLabels: Record<NonNullable<PipelineNode["carry"]>, string> = {
+  "same-patch": "Same change · keep over a re-base when the patch is identical",
+  "added-commits": "Added commits · keep the log, the first mate completes it again",
+  "delta-review": "Delta review · keep the review, review only the added commits",
+};
 export function Inspector({ graph, node, layout, disabled, onGraph, onLayout, onConnect, onRemove }: {
   graph: PipelineGraph; node: PipelineNode; layout: PipelineLayout; disabled: boolean;
   onGraph: (graph: PipelineGraph) => void; onLayout: (positions: PipelineLayout) => void;
@@ -38,21 +43,30 @@ export function Inspector({ graph, node, layout, disabled, onGraph, onLayout, on
       </>}
     </> : <>
       <h4>Evidence rule · all of</h4>
-      {evidenceKinds.map((kind) => <label key={kind}><input type="checkbox" disabled={node.kind === "approval" && kind === "approval"} checked={node.evidence?.includes(kind) ?? false} onChange={(event) => update({ evidence: event.target.checked ? [...(node.evidence ?? []), kind] : node.evidence?.filter((k) => k !== kind), ...(kind === "check" && !event.target.checked ? { command: undefined } : {}) })} /> {kind}</label>)}
+      {evidenceKinds.map((kind) => <label key={kind}><input type="checkbox" disabled={(node.kind === "approval" && kind === "approval") || (kind === "pin" && node.kind !== "step")} checked={node.evidence?.includes(kind) ?? false} onChange={(event) => update(withEvidence(node, kind, event.target.checked))} /> {kind === "pin" ? "pin · done by the pin itself" : kind}</label>)}
+      {node.evidence?.includes("pin") && <p className="pipeline-help">The office completes this step when <code>inbox pipeline start</code> or a re-pin pins the candidate, for exactly that candidate. It stands alone: no other evidence, crew rule, carry or command.</p>}
     </>}
     {node.kind === "step" && <label>Evidence comes from<select aria-label="Evidence comes from" value={node.by ?? "anyone"} onChange={(event) => update({ by: event.target.value === "crew" ? "crew" : undefined })}>
       <option value="anyone">Anyone on the team</option>
-      <option value="crew">Crew only · never the first mate</option>
+      <option value="crew" disabled={node.evidence?.includes("pin")}>Crew only · never the first mate</option>
     </select></label>}
+    {node.kind === "step" && <label>Over a new round<select aria-label="Over a new round" value={node.carry ?? ""} disabled={!carryChoices(node).length && node.carry === undefined} onChange={(event) => update({ carry: (event.target.value || undefined) as PipelineNode["carry"] })}>
+      <option value="">Start over · evidence is filed again</option>
+      {(["same-patch", "added-commits", "delta-review"] as const).map((mode) => <option key={mode} value={mode} disabled={!carryChoices(node).includes(mode)}>{carryLabels[mode]}</option>)}
+    </select></label>}
+    {node.kind === "step" && !carryChoices(node).length && !node.evidence?.includes("pin") && <p className="pipeline-help">Only a step whose evidence is reports alone can keep it over a new round; checks, artifacts, reviews and approvals are never carried.</p>}
     {node.kind === "step" && node.by === "crew" && <p className="pipeline-help">The first mate only delegates: its own evidence for this step is refused. It assigns a crew member, who reports; the first mate then completes the step.</p>}
     {node.kind !== "condition" && node.evidence?.includes("check") && <>
       <label>Required command · one per line<textarea aria-label="Required command" rows={2} key={`${node.id}-command`} defaultValue={commandText(node)} placeholder="npm run typecheck"
         onBlur={(event) => update({ command: commandFromText(event.target.value) })} /></label>
       <p className="pipeline-help">Optional. When set, the step completes only with a passing run of exactly this command on the current candidate, recorded by <code>inbox pipeline check</code>. Empty: any check evidence with a command and exit code.</p>
     </>}
-    {node.kind === "step" && <label>Evidence binding<select aria-label="Evidence binding" value={nodeBinding(node)} onChange={(event) => update({ binding: event.target.value as PipelineNode["binding"] })}>
+    {node.kind === "step" && <label>Evidence binding<select aria-label="Evidence binding" value={nodeBinding(node)} onChange={(event) => {
+      const next = { ...node, binding: event.target.value as PipelineNode["binding"] };
+      update({ binding: next.binding, ...(next.carry !== undefined && !carryChoices(next).includes(next.carry) ? { carry: undefined } : {}) });
+    }}>
       <option value="candidate">Candidate · final intended bytes</option>
-      <option value="run" disabled={node.evidence?.some(k => ["check", "review", "approval"].includes(k))}>Run · planning for this round and scope</option>
+      <option value="run" disabled={node.evidence?.some(k => ["check", "review", "approval", "pin"].includes(k))}>Run · planning for this round and scope</option>
     </select></label>}
     {node.kind === "condition" && <p className="pipeline-help">Branch selections describe the run, not candidate bytes.</p>}
     {node.kind === "delivery" && <label>Delivery boundary<select aria-label="Delivery boundary" value={node.delivery ?? "handoff"} onChange={(event) => update({ delivery: event.target.value as PipelineNode["delivery"] })}><option value="handoff">Hand off to a team</option><option value="review">Accept a team's result</option><option value="dev">Deliver to dev</option></select></label>}
