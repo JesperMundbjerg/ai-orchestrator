@@ -391,7 +391,13 @@ export class Pipelines {
           rebase = { oldBase: run.candidate.base, newBase: next.base, notes: input.rationale.trim(), byAgentId: actor.id, at: this.now().toISOString() };
           (run.rebases ??= []).push(rebase);
         }
-        if (next.fingerprint !== run.candidate.fingerprint) { run.round++; run.steps.forEach(s => { s.completedBy = null; }); }
+        // New intended bytes are a new round: every candidate-bound completion is cleared. A run-bound step (planning) is
+        // bound to the run and its selection scope, which new bytes alone do not change, so it keeps its completion; a
+        // re-pin that re-scopes the run clears it below.
+        if (next.fingerprint !== run.candidate.fingerprint) {
+          run.round++;
+          for (const s of run.steps) if (nodeBinding(run.graph.nodes.find(n => n.id === s.nodeId)!) !== "run") s.completedBy = null;
+        }
         run.candidate = next;
       }
       // Selections are judged with what the (new) changed paths set, by the same evaluator the gate uses.
@@ -626,8 +632,14 @@ export class Pipelines {
   private evidenceFingerprint(run: PipelineRun, node?: PipelineNode): string {
     return node && nodeBinding(node) === "run" ? requestFingerprint([run.id, run.scopeRevision ?? 0]) : run.candidate.fingerprint;
   }
+  /**
+   * Whether evidence was recorded for what the run is now. Candidate-bound: this round and these intended bytes.
+   * Run-bound: this run and selection scope (its fingerprint), whatever the round: a re-pin that leaves the scope
+   * unchanged cannot have changed a plan, and a re-scope moves `scopeRevision`, which never goes back.
+   */
   private currentEvidence(run: PipelineRun, node: PipelineNode, evidence: PipelineEvidence): boolean {
-    return (evidence.binding ?? "candidate") === nodeBinding(node) && evidence.round === run.round && evidence.fingerprint === this.evidenceFingerprint(run, node);
+    const binding = nodeBinding(node);
+    return (evidence.binding ?? "candidate") === binding && (binding === "run" || evidence.round === run.round) && evidence.fingerprint === this.evidenceFingerprint(run, node);
   }
   /** The team's first mate now, or the last one recorded when the team is gone. */
   private leadOf(run: PipelineRun): string | null {

@@ -262,12 +262,12 @@ test("run-bound planning can be reported and endorsed during changing implementa
   run = f.p.done(f.lead, { runId: run.id, clientId: "endorse-plan", expectedRevision: run.revision, nodeId: "plan", notes: "Scope accepted", evidence: [], evidenceIds: [evidence.id] });
   assert.equal(run.steps[0]!.state, "done"); assert.equal(f.p.gate(f.lead, f.gate(run)).allowed, false);
   assert.throws(() => f.done(run), /candidate is stale/);
-  // New bytes mean a new round: even a run-bound plan must be renewed.
+  // New bytes mean a new round for the candidate-bound steps; the run-bound plan, whose scope is unchanged, stays done.
   git(f.root, "add", "."); git(f.root, "commit", "-qm", "final implementation");
   run = f.p.branch(f.lead, { runId: run.id, clientId: "new-round", expectedRevision: run.revision, selections: {}, rationale: "Final bytes ready", candidate: "HEAD" });
-  assert.equal(run.round, 2); assert.equal(run.steps[0]!.state, "stale");
-  assert.throws(() => f.p.done(f.lead, { runId: run.id, clientId: "reuse-plan", expectedRevision: run.revision, nodeId: "plan", notes: "Reuse", evidence: [] }), { code: "pipeline_evidence_required" });
-  run = plan(f, run); run = f.done(run); assert.equal(f.p.gate(f.lead, f.gate(run)).allowed, true);
+  assert.equal(run.round, 2); assert.equal(run.steps[0]!.state, "done"); assert.equal(run.steps[0]!.completedBy, f.lead.id);
+  assert.equal(run.steps[0]!.evidence[0]!.id, evidence.id, "the same record, not a copy");
+  run = f.done(run); assert.equal(f.p.gate(f.lead, f.gate(run)).allowed, true);
   writeFileSync(join(f.root, "src.ts"), "yet another edit\n");
   assert.equal(f.p.get(run.id).steps[0]!.state, "done"); assert.equal(f.p.get(run.id).steps[1]!.state, "stale");
   assert.equal(f.p.gate(f.lead, f.gate(run)).allowed, false);
