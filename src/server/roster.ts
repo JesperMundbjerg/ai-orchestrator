@@ -400,17 +400,25 @@ export class Roster {
     return { agentId: me.id, name: me.name, team: team ? { id: team.id, name: team.name, path: team.path, branch: team.branch } : null };
   }
 
-  helloAgent(session: SessionInput): WorldAgent {
+  /**
+   * `at`: record a desktop session there instead of its own folder, moving one already known elsewhere (its record goes
+   * with it). A desktop team's lead is recorded at the repository's main checkout this way (teams.ts createDesktopTeam).
+   */
+  helloAgent(session: SessionInput, at?: string): WorldAgent {
     if (!session.harness || !session.sessionId || !session.cwd || !isAbsolute(session.cwd)) {
       throw new InboxError(400, "hello needs the session's harness, session id and full working folder", "invalid_request");
     }
+    const cwd = at ?? session.cwd;
     if (!this.desktops.find(session)) {
       // A session herdr runs is already known by its pane; hello leaves it as it is.
       const live = this.source?.live() ?? [];
       if (session.paneId || live.some((a) => a.harness === session.harness && a.sessionId === session.sessionId)) return this.resolve(session);
       // Anyone else is a desktop session: an agent of its own, keyed by its session id, never one found by its folder,
       // which may be a herdr agent's or another desktop session's.
-      this.desktops.register({ harness: session.harness, sessionId: session.sessionId, cwd: session.cwd });
+      this.desktops.register({ harness: session.harness, sessionId: session.sessionId, cwd });
+      this.onChange("world");
+    } else if (at) {
+      this.desktops.move({ harness: session.harness, sessionId: session.sessionId }, at);
       this.onChange("world");
     }
     return this.resolve(session);

@@ -157,7 +157,7 @@ test("an idle desktop lead is never replaced: its stall offers nobody, asks the 
   assert.equal(o.world.state().teams.find((x) => x.id === team.id)!.stalled!.leadLastSpokeAt, "2026-11-09T09:15:00.000Z");
 });
 
-test("the HTTP routes answer hello and team create, with {error, code} for a taken name", async (t) => {
+test("the HTTP routes answer hello, team create and team checkout, with {error, code} for a taken name", async (t) => {
   const { root } = repository(t);
   const o = office(t);
   // The service checks the Host header against its own port, so find a free one first.
@@ -175,6 +175,9 @@ test("the HTTP routes answer hello and team create, with {error, code} for a tak
   const taken = await post("/api/agent/team/create", { session: desktop(root), name: "Atlas" });
   assert.equal(taken.status, 409);
   assert.equal((await taken.json() as { code: string }).code, "name_taken");
+  const checkout = await post("/api/agent/team/checkout", { session: desktop(root), slug: "atlas-crew" });
+  assert.equal(checkout.status, 200);
+  assert.deepEqual(Object.keys(await checkout.json() as object).sort(), ["base", "branch", "path"], "no pane in the answer");
 });
 
 test("a desktop session in a herdr lead's folder is its own agent: never merged with it or with another desktop session there", (t) => {
@@ -212,4 +215,74 @@ test("the board's stall detail names a desktop lead's last word and offers no on
   assert.equal(stallDetail({ ...stall, leadLastSpokeAt: "2026-11-09T09:48:00Z" }, now), "Led from a desktop session, last spoke 12 min ago · 1 waiting, the oldest from 20 min ago");
   assert.doesNotMatch(stallDetail({ ...stall, leadLastSpokeAt: "2026-11-09T09:48:00Z" }, now), /make lead|Needs you/);
   assert.match(stallDetail(stall, now), /Freja is offline .* Nobody else is on it to make lead/);
+});
+
+test("team create from an app session's worktree records the lead at the main checkout, keeps its record, and adopts no project for that worktree", async (t) => {
+  const { dir, root } = repository(t);
+  const o = office(t);
+  // The lead's app session sits in a throwaway worktree of its own, and said hello there before (which adopted it as a project).
+  const sessionTree = join(dir, "repo-session");
+  git(root, "worktree", "add", "-q", "-b", "claude/session", sessionTree);
+  const before = o.world.hello(desktop(sessionTree, "lead-1"));
+  assert.equal(before.team?.path, sessionTree, "hello there joined that worktree, as the office does for anyone working in one");
+
+  const { team } = await o.world.createDesktopTeam(desktop(sessionTree, "lead-1"), { name: "Lesson modes" });
+  const lead = o.world.state().agents.find((a) => a.teamId === team.id && a.role === "lead")!;
+  assert.deepEqual([lead.id, lead.name, lead.cwd], [before.agentId, before.name, root], "the same agent, now shown where it leads and lands from");
+  assert.equal(o.world.state().agents.length, 1, "no second agent for the session");
+  assert.equal(o.world.hello(desktop(sessionTree, "lead-1")).team?.id, team.id, "a later hello from the session's folder keeps it there");
+
+  // A fresh session that creates a team from its own worktree never adopts that worktree as a project.
+  const freshTree = join(dir, "repo-fresh");
+  git(root, "worktree", "add", "-q", "-b", "claude/fresh", freshTree);
+  const other = await o.world.createDesktopTeam(desktop(freshTree, "lead-2"), { name: "Orbit" });
+  assert.equal(o.world.state().teams.some((x) => x.path === freshTree), false);
+  assert.equal(o.world.state().agents.find((a) => a.teamId === other.team.id)?.cwd, root);
+});
+
+test("a desktop team starts with the repository's merge instruction, and team merge still overrides it", async (t) => {
+  const { dir, root } = repository(t);
+  const o = office(t);
+  const lane = join(dir, "repo-einstein");
+  git(root, "worktree", "add", "-q", "-b", "worktree-einstein", lane);
+  const control = await o.world.createTeam({ name: "Mission Control", standing: true });
+  o.world.addWorktree(control.id, lane);
+  o.world.updateTeam(control.id, { mergeInstruction: "Land finished work with: land <checkout> <sha>", mergeInstructionPath: ".claude/commands/worktree-sync.md" });
+
+  const { team } = await o.world.createDesktopTeam(desktop(root), { name: "Atlas" });
+  const made = o.world.state().teams.find((x) => x.id === team.id)!;
+  assert.deepEqual([made.mergeInstruction, made.mergeInstructionPath], ["Land finished work with: land <checkout> <sha>", ".claude/commands/worktree-sync.md"]);
+  o.world.updateTeam(team.id, { mergeInstruction: "land it by hand", mergeInstructionPath: "" });
+  const now = o.world.state().teams.find((x) => x.id === team.id)!;
+  assert.deepEqual([now.mergeInstruction, now.mergeInstructionPath], ["land it by hand", ""]);
+
+  // A repository with no standing team that has one: the project starts with none, as before.
+  const other = repository(t);
+  const bare = await o.world.createDesktopTeam(desktop(other.root, "desk-2"), { name: "Comet" });
+  assert.equal(o.world.state().teams.find((x) => x.id === bare.team.id)?.mergeInstruction, "");
+});
+
+test("team checkout gives a desktop team one more worktree with git, and a crew session that says hello there is a member anyone can message", async (t) => {
+  const { dir, root } = repository(t);
+  const o = office(t);
+  const { team } = await o.world.createDesktopTeam(desktop(root, "lead"), { name: "Atlas" });
+
+  const made = await o.world.openWorktree(desktop(root, "lead"), "atlas-video", { pane: false });
+  assert.deepEqual(made, { paneId: null, path: join(dir, "repo-atlas-video"), branch: "worktree-atlas-video", base: "dev" });
+  assert.equal(git(made.path, "rev-parse", "HEAD"), git(root, "rev-parse", "dev"));
+  assert.deepEqual(o.asked, { worktrees: [], starts: [] }, "no herdr pane");
+  assert.deepEqual(o.world.state().teams.find((x) => x.id === team.id)?.worktrees, [made.path]);
+
+  // Two crew: one in the team's own worktree, one in the new checkout. Each says hello and is on the team.
+  const engine = o.world.hello(desktop(team.path, "crew-engine"));
+  const video = o.world.hello(desktop(join(made.path), "crew-video"));
+  assert.deepEqual([engine.team?.id, video.team?.id], [team.id, team.id]);
+  const members = o.world.state().agents.filter((a) => a.teamId === team.id);
+  assert.deepEqual(members.map((a) => a.role).sort(), ["lead", "member", "member"]);
+  const lead = members.find((a) => a.role === "lead")!;
+  const said = o.world.messages.say(lead, { to: video.name, text: "Rebase onto dev." });
+  assert.deepEqual(said.deliveries.map((d) => d.agentId), [video.agentId]);
+
+  await assert.rejects(o.world.openWorktree(desktop(root, "lead"), "atlas-video", { pane: false }), (e: { status: number; code: string }) => e.status === 409 && e.code === "folder_exists");
+  await assert.rejects(o.world.openWorktree(desktop(join(dir, "plain-nobody"), "stranger"), "x", { pane: false }), (e: { status: number }) => e.status === 404);
 });

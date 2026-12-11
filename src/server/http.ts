@@ -191,6 +191,10 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     // A session outside herdr (a Claude Code desktop session): known without a task, and a project it leads itself.
     route("POST", /^\/api\/agent\/hello$/, protocol.hello.request, (_r, b) => needWorld().hello(b.session)),
     route("POST", /^\/api\/agent\/team\/create$/, protocol.createTeam.request, (_r, b) => needWorld().createDesktopTeam(b.session, b)),
+    route("POST", /^\/api\/agent\/team\/checkout$/, protocol.teamCheckout.request, async (_r, b) => {
+      const { path, branch, base } = await needWorld().openWorktree(b.session, b.slug, { pane: false });
+      return { path, branch, base };
+    }),
     route("POST", /^\/api\/agent\/crew$/, protocol.crew.request, () => ({ text: needWorld().crewTree().text() })),
     route("POST", /^\/api\/agent\/say$/, protocol.say.request, (_r, b) => needWorld().messages.say(needWorld().resolve(b.session), b)),
     route("POST", /^\/api\/agent\/events$/, protocol.events.request, (_r, b) => needWorld().report(b.session, b.events ?? [])),

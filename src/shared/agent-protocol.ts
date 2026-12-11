@@ -235,6 +235,7 @@ export const agentOperations = {
   worktree: post("/api/agent/worktree", worktreePaneSchema, object({ paneId: text, path: text, branch: text, base: nullText })),
   hello: post("/api/agent/hello", sessionRequestSchema, object({ agentId: text, name: text, team: nullable(object({ id: text, name: text, path: nullText, branch: nullText })) })),
   createTeam: post("/api/agent/team/create", desktopTeamSchema, object({ team: object({ id: text, name: text, path: text, branch: text }) })),
+  teamCheckout: post("/api/agent/team/checkout", worktreePaneSchema, object({ path: text, branch: text, base: nullText })),
   crew: post("/api/agent/crew", emptySchema, object({ text })),
   say: post("/api/agent/say", saySchema, messageResponse),
   events: post("/api/agent/events", eventsSchema, okResponse),

@@ -97,10 +97,15 @@ export const DETAIL: Record<string, string> = {
   "hook": `  inbox hook claude               Claude Code hook (Stop / UserPromptSubmit / SessionStart): answers, and outside herdr office messages
   inbox statusline                Claude Code statusline: tells the office the plan's 5-hour and weekly use, prints them`,
   "team": `  inbox team                      who you are, your project, your part in it, what waits for you
-  inbox hello                     outside herdr (a Claude Code desktop session): make this session known to the office, no task needed
+  inbox hello                     outside herdr (a Claude Code desktop session): make this session known to the office, no task needed.
+                                  Said in a team's worktree (its own or one of its checkouts), it puts you on that team as a member
   inbox team create NAME [--purpose "…"]
                                   outside herdr: a new project you lead yourself, in a worktree beside the main checkout of this
-                                  repository on a new branch from its branch; no lead is started for it. Prints the worktree's path
+                                  repository on a new branch from its branch; no lead is started for it. You are shown at the main
+                                  checkout, and the team starts with the repository's merge instruction. Prints the worktree's path
+  inbox team checkout NAME        one more checkout for your team, for a crew member working beside another: folder
+                                  <repository>-NAME beside the main checkout, branch worktree-NAME from your checkout's branch,
+                                  made with git (no pane); finishing the project lets it go but never removes it. Prints its path
   inbox team role TEAM [--role "text"] [--role-file PATH]
                                   a team's lead role: shown, or set (an empty value clears it). The office gives it, with the rule that
                                   a lead only delegates, to its lead on every start; the file (in the team's repository) is read afresh each time

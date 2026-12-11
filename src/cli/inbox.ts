@@ -510,6 +510,13 @@ async function main(argv: string[]): Promise<void> {
         console.error(`inbox: ${team.name}, on branch ${team.branch}, led by you; its worktree:`);
         return console.log(team.path);
       }
+      if (arg === "checkout") {
+        const slug = parsed.positionals[2];
+        if (!slug) throw new Error("inbox team checkout needs the checkout's name: inbox team checkout NAME");
+        const made = await call<{ path: string; branch: string; base: string | null }>("/api/agent/team/checkout", { session: session(), slug }, 60_000);
+        console.error(`inbox: a checkout for your team, on branch ${made.branch}${made.base ? ` from ${made.base}` : ""}; whoever says inbox hello there joins your team:`);
+        return console.log(made.path);
+      }
       if (arg === "role") return teamRoleCommand(parsed.positionals[2]);
       if (arg === "merge") return teamMergeCommand(parsed.positionals[2]);
       return console.log(teamText(await call<TeamBrief>("/api/agent/team", { session: session() }), flags.brief === true));

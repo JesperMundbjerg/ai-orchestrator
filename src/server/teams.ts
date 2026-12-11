@@ -98,6 +98,11 @@ export class Teams {
    * the main checkout's branch, the same name rules); through herdr when it runs (a workspace opens there, with no
    * agent in it), else with git directly. The caller is registered as hello does and seated as lead. No lead is started,
    * and the office never replaces this one (leadwatch.ts).
+   *
+   * Why the lead is recorded at the main checkout, not its session's folder: a desktop lead never works in a checkout of
+   * its own; it reads the main checkout and lands from it, and its session usually sits in a throwaway app worktree that
+   * would otherwise be shown as where it leads (and adopted as a project of its own on its first call).
+   * The team starts with the repository's merge instruction (`repositoryMerge`), so it can land without setup.
    */
   async createDesktopTeam(session: SessionInput, input: { name: string; purpose?: string }): Promise<{ team: { id: string; name: string; path: string; branch: string } }> {
     const cwd = session.cwd;
@@ -111,7 +116,7 @@ export class Teams {
     let branchTaken = false;
     try { git(checkout.repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${place.branch}`]); branchTaken = true; } catch { /* no such branch */ }
     if (branchTaken) throw new InboxError(409, `the branch ${place.branch} already exists in ${checkout.repoRoot}`, "branch_exists");
-    const me = this.roster.helloAgent(session);
+    const me = this.roster.helloAgent(session, checkout.repoRoot);
     const base = checkoutOf(checkout.repoRoot)?.branch ?? null;
     let alsoOpened: string[] = [];
     if (this.source?.available()) {
@@ -129,7 +134,9 @@ export class Teams {
     }
     const team = this.store.insert({ name, purpose, handsTo: null, path: checkoutOf(place.path)?.top ?? place.path, branch: place.branch, standing: false });
     for (const workspace of alsoOpened) this.recordWorkspace(workspace, team.id, checkout.repoRoot);
+    const merge = this.repositoryMerge(checkout.repoRoot);
     atomic(this.db, () => {
+      if (merge) this.store.mergeInstructions.set(team.id, merge);
       this.db.prepare("UPDATE world_agents SET role = 'member' WHERE team_id = ? AND id != ?").run(team.id, me.id);
       this.db.prepare("UPDATE world_agents SET team_id = ?, role = 'lead' WHERE id = ?").run(team.id, me.id);
     }, { onCommit: () => this.onChange("world") });
@@ -272,7 +279,7 @@ export class Teams {
     return source.openPane!(root, beside, label);
   }
 
-  /** The merge instruction another standing team in the repository has, for a new one there to inherit. */
+  /** The repository's merge instruction, as a standing team there has it: a new standing team or desktop project there inherits it. */
   private repositoryMerge(root: string): { text: string; path: string } | null {
     const agents = this.snapshot().agents;
     for (const t of this.store.teams()) {
@@ -284,36 +291,53 @@ export class Teams {
   }
 
   /**
-   * `inbox pane --worktree SLUG`: a crew member's own worktree, made through herdr (as a project's is,
-   * so a repository hook that refuses `git worktree add` by hand does not stop it) beside the
-   * repository's main checkout, on a new branch from the branch of the caller's checkout. It becomes
-   * one of the caller's team's worktrees, so whoever runs there is on the team, and its pane is returned.
+   * A crew member's own worktree beside the repository's main checkout, on a new branch from the branch of the caller's
+   * checkout. It becomes one of the caller's team's worktrees, so whoever works there is on the team (a desktop session
+   * once it says hello). Finishing the project lets it go, as it does a lane; it never removes it.
+   *
+   * - `inbox pane --worktree SLUG` (`pane`): made through herdr, as a project's is, and its pane is returned for a crew
+   *   member started there.
+   * - `inbox team checkout SLUG`: made with git, as a desktop team's is, with no pane: the lead starts a desktop session
+   *   there itself.
    */
-  async openWorktree(session: SessionInput, slug: unknown): Promise<{ paneId: string; path: string; branch: string; base: string | null }> {
-    if (typeof slug !== "string" || !slug.trim()) throw new InboxError(400, "name the worktree: inbox pane --worktree <slug>");
+  async openWorktree(session: SessionInput, slug: unknown, how: { pane: boolean } = { pane: true }): Promise<{ paneId: string | null; path: string; branch: string; base: string | null }> {
+    const command = how.pane ? "inbox pane --worktree" : "inbox team checkout";
+    if (typeof slug !== "string" || !slug.trim()) throw new InboxError(400, `name the worktree: ${command} <slug>`);
     const me = this.roster.resolve(session);
     if (!me.teamId) throw new InboxError(409, "you are on no team, so a worktree would be nobody's: ask the founder to put you on one");
     const checkout = me.cwd ? this.repos.checkout(me.cwd) : null;
     if (!checkout) throw new InboxError(400, `${me.cwd ?? "your folder"} is not a git checkout`);
     const place = placeFor(checkout.repoRoot, slug);
     if (!place) throw new InboxError(400, "start the worktree's name with a letter");
-    if (existsSync(place.path)) throw new InboxError(409, `${place.path} already exists: pick another name`);
-    if (!this.source?.available()) throw new InboxError(409, "a worktree is made through herdr, and herdr is not running");
+    if (existsSync(place.path)) throw new InboxError(409, `${place.path} already exists: pick another name`, "folder_exists");
     const base = checkout.branch;
-    let created: { paneId: string; alsoOpened?: string[] };
-    try {
-      created = await this.source.createWorktree(checkout.repoRoot, { path: place.path, branch: place.branch, base, label: place.slug });
-    } catch (err) {
-      throw new InboxError(502, `herdr could not make the worktree: ${(err as Error).message}`);
+    let paneId: string | null = null;
+    if (how.pane) {
+      if (!this.source?.available()) throw new InboxError(409, "a worktree with a pane is made through herdr, and herdr is not running");
+      try {
+        const created = await this.source.createWorktree(checkout.repoRoot, { path: place.path, branch: place.branch, base, label: place.slug });
+        paneId = created.paneId;
+        for (const workspace of created.alsoOpened ?? []) this.recordWorkspace(workspace, me.teamId, checkout.repoRoot);
+      } catch (err) {
+        throw new InboxError(502, `herdr could not make the worktree: ${(err as Error).message}`);
+      }
+    } else {
+      let branchTaken = false;
+      try { git(checkout.repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${place.branch}`]); branchTaken = true; } catch { /* no such branch */ }
+      if (branchTaken) throw new InboxError(409, `the branch ${place.branch} already exists in ${checkout.repoRoot}: pick another name`, "branch_exists");
+      try {
+        await gitWorktreeAdd(checkout.repoRoot, place.path, place.branch, base);
+      } catch (err) {
+        throw new InboxError(502, `git could not make the worktree: ${(err as Error).message}`);
+      }
     }
     const path = checkoutOf(place.path)?.top ?? place.path;
-    for (const workspace of created.alsoOpened ?? []) this.recordWorkspace(workspace, me.teamId, checkout.repoRoot);
     try {
       this.addWorktree(me.teamId, path);
     } catch (err) {
-      throw new InboxError(409, `the worktree ${path} and its pane ${created.paneId} are made, but it is not your team's: ${(err as Error).message}`);
+      throw new InboxError(409, `the worktree ${path}${paneId ? ` and its pane ${paneId}` : ""} are made, but it is not your team's: ${(err as Error).message}`);
     }
-    return { paneId: created.paneId, path, branch: place.branch, base };
+    return { paneId, path, branch: place.branch, base };
   }
 
   updateTeam(id: string, patch: { name?: string; purpose?: string; handsTo?: string | null; leadRole?: string; leadRolePath?: string; mergeInstruction?: string; mergeInstructionPath?: string }): Team {

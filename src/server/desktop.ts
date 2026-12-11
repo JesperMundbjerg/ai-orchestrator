@@ -5,6 +5,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Harness, SessionInput, WorldAgent } from "../shared/types.ts";
 import { desktopIdentity } from "./identity.ts";
+import { atomic } from "./store/atomic.ts";
 
 type Row = Record<string, unknown>;
 const str = (v: unknown): string => (v == null ? "" : String(v));
@@ -60,6 +61,19 @@ export class Desktops {
     this.db.prepare("INSERT INTO desktop_sessions (harness, session_id, cwd, registered_at, last_spoke_at) VALUES (?, ?, ?, ?, ?)")
       .run(session.harness, session.sessionId, session.cwd, at, at);
     this.db.prepare("UPDATE world_agents SET removed = 0 WHERE identity = ?").run(desktopIdentity(session.harness, session.cwd, session.sessionId));
+  }
+
+  /**
+   * Records a known session at another folder and keeps its agent: the agent's record is re-keyed to the new identity, so
+   * its id, name, team and seat stay. A record already at `cwd`, or a session that never said hello, is left alone.
+   */
+  move(session: { harness: Harness; sessionId: string }, cwd: string): void {
+    const d = this.find(session);
+    if (!d || d.cwd === cwd) return;
+    atomic(this.db, () => {
+      this.db.prepare("UPDATE desktop_sessions SET cwd = ? WHERE harness = ? AND session_id = ?").run(cwd, d.harness, d.sessionId);
+      this.db.prepare("UPDATE world_agents SET identity = ? WHERE identity = ?").run(desktopIdentity(d.harness, cwd, d.sessionId), desktopIdentity(d.harness, d.cwd, d.sessionId));
+    });
   }
 
   /** The session collected its messages live just now: it counts as running for a few seconds. */
