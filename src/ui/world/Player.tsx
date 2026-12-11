@@ -3,11 +3,12 @@ import { useFrame, useThree } from "@react-three/fiber";
 import { Vector3, type Fog, type Group, type PerspectiveCamera } from "three";
 import { away, walkingHeight } from "./wilds/land.ts";
 import { lift, seatPose, type Riding } from "./wilds/liftRide.ts";
-import type { Vec2 } from "./spatial.ts";
+import { WALL_H, type Vec2 } from "./spatial.ts";
+import type { Rect } from "./building.ts";
 import { usePace } from "./Pace.tsx";
 import { Bird } from "./Bird.tsx";
 import { advanceFlap, birdFraming, FLIGHT_HEIGHT, flightMotion, flightPose } from "./flight.ts";
-import { BOOST_OFF, boostFovKick, boostLevel, boostSpeed } from "./jetpack.ts";
+import { BOOST_OFF, boostFovKick, boostLevel, boostSpeed, boostStep, boostTop } from "./jetpack.ts";
 import { Jetpack } from "./jetpackMesh.tsx";
 
 const EYE = FLIGHT_HEIGHT + 0.55;
@@ -36,14 +37,14 @@ const pitchAt = (lift: number) => LEVEL_PITCH + lift * (OVERVIEW_PITCH - LEVEL_P
 
 /**
  * You are the bird, just ahead of the viewpoint: WASD/arrows fly, Q/E or left/right turn,
- * Shift flies faster, and holding B outdoors straps on a jetpack and boosts. Dragging turns, and scrolling (or pinching, or + and -) zooms.
+ * Shift flies faster, and holding B straps on a jetpack and boosts, indoors (slower, and only out through the front door) or out. Dragging turns, and scrolling (or pinching, or + and -) zooms.
  * The bird follows the camera, including overview lifts and panel jumps; no separate walker.
  * Zooming out past the widest view lifts you
  * up and tilts the view down, for an overview of the building; zooming in
  * brings you back down first. The pointer stays free, so a click still reaches the person
  * under it.
  */
-export function Player({ bounds, start, fly }: { bounds: { minX: number; maxX: number; minZ: number; maxZ: number }; start: FlyTarget; fly: FlyTarget | null }) {
+export function Player({ bounds, outline, door, start, fly }: { bounds: Rect; outline: Rect; door: { x: number; width: number }; start: FlyTarget; fly: FlyTarget | null }) {
   const { camera, gl, invalidate, scene } = useThree();
   const pace = usePace();
   // You moved the view: draw it now, and smoothly while it moves.
@@ -63,8 +64,9 @@ export function Player({ bounds, start, fly }: { bounds: { minX: number; maxX: n
   const bird = useRef<Group>(null);
   const beats = useRef({ phase: 0, motion: 0, time: 0 });
   const pose = useRef(flightPose(0, 0, 0));
-  /** The jetpack boost, 0 (away) to 1 (full); B only counts outdoors, so the office walks as before. */
+  /** The jetpack boost, 0 (away) to 1 (full), anywhere the owl flies. */
   const boost = useRef(0);
+  const stepped = useRef({ x: 0, z: 0 });
   const flight = useRef<{ from: { x: number; z: number; yaw: number; lift: number }; to: FlyTarget; t: number } | null>(null);
   // Riding the chairlift: the ride last seen (to face uphill once on boarding), and scratch for the seat and the camera.
   const rode = useRef<Riding | null>(null);
@@ -167,7 +169,7 @@ export function Player({ bounds, start, fly }: { bounds: { minX: number; maxX: n
     const forward = Number(k.has("KeyW") || k.has("ArrowUp")) - Number(k.has("KeyS") || k.has("ArrowDown"));
     const strafe = Number(k.has("KeyD")) - Number(k.has("KeyA"));
     const turn = Number(k.has("ArrowRight") || k.has("KeyE")) - Number(k.has("ArrowLeft") || k.has("KeyQ"));
-    const boosting = k.has("KeyB") && away(bounds, v.x, v.z) > 4;
+    const boosting = k.has("KeyB");
     boost.current = boostLevel(boost.current, boosting, step);
     const thrust = boost.current > BOOST_OFF;
     if (forward || strafe || turn || boosting) flight.current = null;
@@ -208,11 +210,22 @@ export function Player({ bounds, start, fly }: { bounds: { minX: number; maxX: n
       const steered = forward || strafe;
       const ahead = steered ? forward : 1;
       const base = !steered ? 0 : k.has("ShiftLeft") || k.has("ShiftRight") ? RUN : WALK;
-      const speed = (thrust ? boostSpeed(base, boost.current) : base) * step;
+      // Indoors the boost tops out lower, rising smoothly to the full boost past the front wall.
+      const speed = (thrust ? boostSpeed(base, boost.current, boostTop(away(outline, v.x, v.z))) : base) * step;
       const len = Math.hypot(ahead, strafe);
       // Yaw 0 looks north (-z), the camera's default; forward is (sin, -cos), right is (cos, sin).
-      v.x += ((Math.sin(v.yaw) * ahead + Math.cos(v.yaw) * strafe) / len) * speed;
-      v.z += ((-Math.cos(v.yaw) * ahead + Math.sin(v.yaw) * strafe) / len) * speed;
+      const x = v.x + ((Math.sin(v.yaw) * ahead + Math.cos(v.yaw) * strafe) / len) * speed;
+      const z = v.z + ((-Math.cos(v.yaw) * ahead + Math.sin(v.yaw) * strafe) / len) * speed;
+      if (thrust && v.eye < WALL_H) {
+        // Below the wall tops a boost takes the owl (drawn ahead of the view) in or out of the
+        // building only through the front door; the view follows it.
+        const ahead = birdFraming((camera as PerspectiveCamera).fov).distance * Math.cos(v.pitch);
+        const ox = Math.sin(v.yaw) * ahead, oz = -Math.cos(v.yaw) * ahead;
+        const to = boostStep(v.x + ox, v.z + oz, x + ox, z + oz, outline, door, stepped.current);
+        v.x = to.x - ox; v.z = to.z - oz;
+      } else {
+        v.x = x; v.z = z;
+      }
     }
     // No office-sized clamp: beyond the front door the same controls follow the land.
     // Lakes are traversable at water level in this first version (no underwater camera).

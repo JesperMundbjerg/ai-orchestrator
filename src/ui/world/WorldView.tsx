@@ -200,7 +200,7 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide }: { state: Inbox
           <button className="ghost small" type="button" aria-expanded={controlsOpen} aria-controls="world-controls-popover" onClick={() => setControlsOpen((open) => !open)}>Controls</button>
           {controlsOpen ? (
             <div className="world-controls-popover" id="world-controls-popover" role="dialog" aria-label="Office controls">
-              <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> fly · <kbd>Q</kbd><kbd>E</kbd> turn · <kbd>Shift</kbd> fly faster · hold <kbd>B</kbd> outside to boost with a jetpack · release to hover · drag to turn · scroll or <kbd>+</kbd><kbd>−</kbd> to zoom · your bird stays with the view · click someone
+              <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> fly · <kbd>Q</kbd><kbd>E</kbd> turn · <kbd>Shift</kbd> fly faster · hold <kbd>B</kbd> to boost with a jetpack · release to hover · drag to turn · scroll or <kbd>+</kbd><kbd>−</kbd> to zoom · your bird stays with the view · click someone
             </div>
           ) : null}
         </div>
@@ -549,7 +549,7 @@ function Scene({ office, plan, world, agents, teams, waiting, arrivals, talk, ca
         );
       })}
       </OfficeEdge>
-      <Player bounds={plan.bounds} start={OPENING_VIEW} fly={fly} />
+      <Player bounds={plan.bounds} outline={plan.outline} door={plan.frontDoor} start={OPENING_VIEW} fly={fly} />
       <Outdoors office={plan.bounds} />
     </PingContext>
     </GymContext>
