@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
@@ -17,7 +17,8 @@ import { gymCorner, gymSpot, PLATE_R, PLATFORM_H, PULL_Y, PULL_Z, routine, STATI
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const home = await mkdtemp(join(tmpdir(), "inbox-gym-test-"));
-const shots = process.env.SHOTS ?? join(homedir(), ".review-inbox/handoffs/agent-office/gym");
+// Output stays out of the real ~/.review-inbox: a kept temp dir unless SHOTS names one.
+const shots = process.env.SHOTS ?? await mkdtemp(join(tmpdir(), "gym-shots-"));
 await mkdir(shots, { recursive: true });
 const socket = createServer();
 await new Promise((resolve) => socket.listen(0, "127.0.0.1", resolve));

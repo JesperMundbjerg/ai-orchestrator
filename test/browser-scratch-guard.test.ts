@@ -63,17 +63,10 @@ test("the guard refuses a bare spawn, a missing opt-in and an unlaunched office"
   assert.match(scratchProblems(`process.env.HOME = home; process.env.HERDR_SOCKET_PATH = '/nonexistent'; process.env.HERDR_BIN_PATH = '/usr/bin/false';\ncreateInboxServer(inbox, null, { port }).listen(port);`).join("\n"), /in-process office lacks INBOX_CODEX_ACCOUNT_POLLING/);
 });
 
-// Still default their screenshots into the real ~/.review-inbox; each leaves this list when it moves to a temp dir.
-const HOME_OUTPUT_PENDING = ["credits.browser.mjs", "gym-pingpong.browser.mjs", "gym.browser.mjs", "regulars.browser.mjs", "wilds.browser.mjs"];
-const HOME_OUTPUT = "writes under the real ~/.review-inbox by default";
-
-test("every test/*.browser.mjs starts its office isolated through the scratch launcher or in-process", () => {
+test("every test/*.browser.mjs starts its office isolated through the scratch launcher or in-process, and keeps its output out of ~/.review-inbox", () => {
   const dir = import.meta.dirname;
   const scripts = readdirSync(dir).filter((f) => f.endsWith(".browser.mjs"));
   assert.ok(scripts.length > 0);
-  const found = scripts.map((f) => [f, scratchProblems(readFileSync(join(dir, f), "utf8"))] as const);
-  const problems = found.flatMap(([f, ps]) => ps.filter((p) => !(p === HOME_OUTPUT && HOME_OUTPUT_PENDING.includes(f))).map((p) => `${f}: ${p}`));
+  const problems = scripts.flatMap((f) => scratchProblems(readFileSync(join(dir, f), "utf8")).map((p) => `${f}: ${p}`));
   assert.deepEqual(problems, []);
-  const pending = found.filter(([, ps]) => ps.includes(HOME_OUTPUT)).map(([f]) => f);
-  assert.deepEqual(pending, HOME_OUTPUT_PENDING, "a script that no longer writes into ~/.review-inbox leaves HOME_OUTPUT_PENDING");
 });

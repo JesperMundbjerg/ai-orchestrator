@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
-import { tmpdir, homedir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { ground, WATER } from "../src/ui/world/wilds/land.ts";
@@ -30,7 +30,8 @@ assert.notEqual(port, 4870);
 const url = `http://localhost:${port}`;
 const ski = process.env.WILDS_SKI;
 const down = ski === "down" || ski === "down-baseline";
-const out = process.env.WILDS_OUTPUT ?? join(homedir(), ".review-inbox/handoffs/agent-office", down ? "ski-down" : ski ? "ski" : "wilds");
+// Output stays out of the real ~/.review-inbox: a kept temp dir unless WILDS_OUTPUT names one.
+const out = process.env.WILDS_OUTPUT ?? join(await mkdtemp(join(tmpdir(), "wilds-output-")), down ? "ski-down" : ski ? "ski" : "wilds");
 await mkdir(out, { recursive: true });
 const root = process.env.WILDS_OFFICE_ROOT ?? process.cwd();
 const { child: office, stop } = await spawnScratchOffice(process.execPath, [join(root, "src/server/main.ts")], {
