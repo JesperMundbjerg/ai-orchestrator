@@ -148,7 +148,10 @@ await withOffice(3, true, async ({ open }) => {
   const placed = await page.evaluate(() => window.__scene().regulars);
   const acts = placed.map((p) => p.act);
   assert.equal(acts.filter((a) => a === "play").length, 2, "two regulars play each other");
-  assert.ok(acts.filter((a) => a === "lift").length >= 3, `the gym is busy: ${acts}`);
+  // The last visit of a shift, whoever takes over at the table leaves the gym to watch by their end (6f10ebb), so the
+  // gym has one lifter fewer then; with no agent at the gym or the table, a watcher means exactly that changeover.
+  const changeover = acts.includes("watch");
+  assert.ok(acts.filter((a) => a === "lift").length >= (changeover ? 2 : 3), `the gym is busy: ${acts}`);
   assert.equal(new Set(placed.filter((p) => p.gym).map((p) => p.gym)).size, acts.filter((a) => a === "lift").length, "one to a station");
   await rallying(page);
   const pair = await page.evaluate(() => [...window.__scene().ping.playback.pair]);
@@ -159,9 +162,19 @@ await withOffice(3, true, async ({ open }) => {
   await look(page, "pingpong");
   await page.screenshot({ path: join(shots, "1-nobody-idle-table.png") });
   await look(page, "gym", { distance: 4.5, side: -1.8, pitch: -0.35 });
-  // Someone standing to lift: the click goes a little above where they stand, which over a bench is empty air.
-  const lifter = (placed.find((p) => p.act === "lift" && (p.gym === "platform" || p.gym === "rack")) ?? placed.find((p) => p.act === "lift")).name;
-  const click = await clickRegular(page, lifter);
+  // Someone standing to lift: the click goes a little above where they stand, which over a bench is empty air. A
+  // regular resting on a mat (d193314) can stand in front of them for a moment and take the click; try again then.
+  const standing = (p) => p.act === "lift" && (p.gym === "platform" || p.gym === "rack");
+  const lifters = [...placed.filter(standing), ...placed.filter((p) => p.act === "lift" && !standing(p))].map((p) => p.name);
+  let lifter, click;
+  pick: for (lifter of lifters) {
+    for (let i = 0; i < 3; i++) {
+      click = await clickRegular(page, lifter);
+      if ((click.card ?? "").startsWith(`${lifter} · `)) break pick;
+      assert.equal(click.panel, false, "no agent panel for a regular");
+      await page.waitForTimeout(700);
+    }
+  }
   await page.screenshot({ path: join(shots, "1-click-regular.png") });
   assert.match(click.card ?? "", new RegExp(`${lifter} · Regular at the gym`));
   assert.equal(click.panel, false, "no agent panel for a regular");
@@ -206,7 +219,8 @@ await withOffice(3, true, async ({ open }) => {
   await v.page.video().saveAs(join(shots, "4-moving-round.webm"));
   assert.deepEqual(v.errors, []);
   const moved = before.filter((p) => p.gym).filter((p) => after.find((q) => q.name === p.name).gym !== p.gym);
-  assert.ok(moved.length >= 3, `the gym's regulars moved on: ${moved.map((p) => p.name)}`);
+  // Starting in a shift's last visit, one of the gym's regulars has already gone to watch the table (6f10ebb).
+  assert.ok(moved.length >= (before.some((p) => p.act === "watch") ? 2 : 3), `the gym's regulars moved on: ${moved.map((p) => p.name)}`);
   assert.ok(seen.rests.size >= 2, `rests between sets: ${[...seen.rests]}`);
   report.push(`moving round: ${moved.map((p) => `${p.name} ${p.gym}→${after.find((q) => q.name === p.name).act === "lift" ? after.find((q) => q.name === p.name).gym : after.find((q) => q.name === p.name).act}`).join(", ")}; rests seen ${[...seen.rests].map((r) => r.slice("regular:".length)).join(", ")}; aside ${[...seen.aside].join(", ") || "nobody"}`);
 });
