@@ -2,14 +2,15 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
-import { tmpdir, homedir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { spawnScratchOffice } from '../scripts/lib/scratch-office.ts';
 import { populate } from '../src/ui/world/wilds/animals.ts';
 import { planBuilding } from '../src/ui/world/building.ts';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE);
-const out = join(homedir(), '.review-inbox/handoffs/agent-office/wilds-fix', process.env.WILDS_RUN ?? 'after');
+// Output stays out of the real ~/.review-inbox: a kept temp dir unless WILDS_FIX_OUTPUT names one.
+const out = join(process.env.WILDS_FIX_OUTPUT ?? await mkdtemp(join(tmpdir(), 'wilds-fix-output-')), process.env.WILDS_RUN ?? 'after');
 await mkdir(out, { recursive: true });
 const home = await mkdtemp(join(tmpdir(), 'wilds-fix-'));
 const socket = createServer();
@@ -132,6 +133,7 @@ try {
   await writeFile(join(out, 'measurements.json'), JSON.stringify(result, null, 2));
   await writeFile(join(out, 'frames.json'), JSON.stringify(samples));
   console.log(JSON.stringify(result, null, 2));
+  console.log(`Output: ${out}`);
 } finally {
   await browser?.close();
   await office.stop();

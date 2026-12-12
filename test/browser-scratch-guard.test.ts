@@ -43,6 +43,7 @@ export function scratchProblems(source: string): string[] {
   if (!launches.length && !inProcess) problems.push("starts no office through spawnScratchOffice or in-process");
   launches.forEach((args, i) => { for (const m of missingIsolation(args)) problems.push(`spawnScratchOffice call ${i + 1} lacks ${m}`); });
   if (inProcess) for (const m of missingIsolation(source)) problems.push(`in-process office lacks ${m}`);
+  if (/\bhomedir\(/.test(source) && /\.review-inbox\b/.test(source)) problems.push("writes under the real ~/.review-inbox by default");
   return problems;
 }
 
@@ -58,13 +59,21 @@ test("the guard refuses a bare spawn, a missing opt-in and an unlaunched office"
   assert.deepEqual(missing, ['spawnScratchOffice call 1 lacks INBOX_CODEX_ACCOUNT_POLLING="0"', 'spawnScratchOffice call 1 lacks INBOX_BROWSER_CLEANUP="0"']);
   assert.match(scratchProblems(`import { spawnScratchOffice } from "./elsewhere.ts";\nawait spawnScratchOffice(process.execPath, [], { env: ${ISOLATED} });`).join("\n"), /must come from/);
   assert.match(scratchProblems(`const response = await fetch("http://localhost:4871/api/state");`).join("\n"), /starts no office/);
+  assert.match(scratchProblems(`${LAUNCHER}await spawnScratchOffice(process.execPath, [], { env: ${ISOLATED} });\nconst out = process.env.OUT ?? join(homedir(), ".review-inbox/handoffs/x");`).join("\n"), /real ~\/\.review-inbox/);
   assert.match(scratchProblems(`process.env.HOME = home; process.env.HERDR_SOCKET_PATH = '/nonexistent'; process.env.HERDR_BIN_PATH = '/usr/bin/false';\ncreateInboxServer(inbox, null, { port }).listen(port);`).join("\n"), /in-process office lacks INBOX_CODEX_ACCOUNT_POLLING/);
 });
+
+// Still default their screenshots into the real ~/.review-inbox; each leaves this list when it moves to a temp dir.
+const HOME_OUTPUT_PENDING = ["credits.browser.mjs", "gym-pingpong.browser.mjs", "gym.browser.mjs", "regulars.browser.mjs", "wilds.browser.mjs"];
+const HOME_OUTPUT = "writes under the real ~/.review-inbox by default";
 
 test("every test/*.browser.mjs starts its office isolated through the scratch launcher or in-process", () => {
   const dir = import.meta.dirname;
   const scripts = readdirSync(dir).filter((f) => f.endsWith(".browser.mjs"));
   assert.ok(scripts.length > 0);
-  const problems = scripts.flatMap((f) => scratchProblems(readFileSync(join(dir, f), "utf8")).map((p) => `${f}: ${p}`));
+  const found = scripts.map((f) => [f, scratchProblems(readFileSync(join(dir, f), "utf8"))] as const);
+  const problems = found.flatMap(([f, ps]) => ps.filter((p) => !(p === HOME_OUTPUT && HOME_OUTPUT_PENDING.includes(f))).map((p) => `${f}: ${p}`));
   assert.deepEqual(problems, []);
+  const pending = found.filter(([, ps]) => ps.includes(HOME_OUTPUT)).map(([f]) => f);
+  assert.deepEqual(pending, HOME_OUTPUT_PENDING, "a script that no longer writes into ~/.review-inbox leaves HOME_OUTPUT_PENDING");
 });

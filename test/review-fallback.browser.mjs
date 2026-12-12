@@ -3,11 +3,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir, homedir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const executablePath = chromium.executablePath();
-const output = process.env.PROJECTOR_SCREENSHOTS || join(homedir(), '.review-inbox/handoffs/agent-office/projector');
+// Screenshots stay out of the real ~/.review-inbox: a kept temp dir unless PROJECTOR_SCREENSHOTS names one.
+const output = process.env.PROJECTOR_SCREENSHOTS || mkdtempSync(join(tmpdir(), 'office-projector-shots-'));
 const home = mkdtempSync(join(tmpdir(), 'office-projector-'));
 process.env.HOME = home; process.env.INBOX_DATA_DIR = join(home, 'data');
 process.env.HERDR_SOCKET_PATH = '/nonexistent'; process.env.HERDR_BIN_PATH = '/usr/bin/false';
