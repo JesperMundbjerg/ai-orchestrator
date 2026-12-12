@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GAUGE, LIFT_SPEED, POSE, QUEUE, SKIERS, SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
+import { GAUGE, HANGER, LIFT_SPEED, POSE, QUEUE, SEAT, SKIERS, SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
 import { descend, pairAt, skiAt } from "../src/ui/world/wilds/descent.ts";
 import { board, seatAt } from "../src/ui/world/wilds/ride.ts";
 import { seatPose, skiPose } from "../src/ui/world/wilds/liftRide.ts";
@@ -18,6 +18,20 @@ test("the pair stands on the snow at the top station, beside the unload point an
   const fromUnload = Math.hypot(pair.x - unload.x, pair.z - unload.z);
   assert.ok(fromUnload > 3 && fromUnload < 6, `beside the unload point (${fromUnload.toFixed(1)} m)`);
   assert.equal(pair.y, ground(pair.x, pair.z, office));
+});
+
+test("the chairs swinging round the top bull wheel never pass through the pair", () => {
+  const pair = pairAt(area), grip = placement();
+  let nearest = Infinity;
+  for (let s = 0; s < area.loop; s += 0.05) {
+    area.gripAt(s, grip);
+    for (const side of [-1, 1]) {
+      const x = grip.x + Math.cos(grip.yaw) * side * SEAT, z = grip.z - Math.sin(grip.yaw) * side * SEAT;
+      // Only a seat low enough to touch a pair standing 1 m tall.
+      if (grip.y - HANGER - ground(x, z, office) < 1.2) nearest = Math.min(nearest, Math.hypot(x - pair.x, z - pair.z));
+    }
+  }
+  assert.ok(nearest > 1, `a seat passes ${nearest.toFixed(2)} m from the pair`);
 });
 
 test("lift up, then skis down: the owl starts at the pair it stepped off beside, and stops at the bottom however long the tab slept", () => {
@@ -65,18 +79,24 @@ test("on the way down the skis are on the snow, never under it, the owl carves S
 
 test("the descent keeps clear of every skier on the snow, whenever the skis go on", () => {
   const p = placement(), out = skiPose();
-  let worst = Infinity;
+  let moving = Infinity, standing = Infinity;
   for (let i = 0; i < 60; i++) {
     const at = T + i * (area.period / 60) + 0.37, d = descend(area, at);
     let least = Infinity;
-    for (let t = 0; t <= d.total; t += 0.1) {
+    for (let t = 0; t <= d.total + 1e-9; t += 0.1) {
       skiAt(area, d, at + t, out);
-      for (let k = 0; k < SKIERS; k++) if (area.skierAt(k, at + t, p).kind !== POSE.sit) least = Math.min(least, Math.hypot(p.x - out.x, p.z - out.z));
+      for (let k = 0; k < SKIERS; k++) {
+        if (area.skierAt(k, at + t, p).kind === POSE.sit) continue;
+        const gap = Math.hypot(p.x - out.x, p.z - out.z);
+        if (t < d.wait - 1e-9) standing = Math.min(standing, gap);
+        else { moving = Math.min(moving, gap); least = Math.min(least, gap); }
+      }
     }
     assert.ok(Math.abs(least - d.clearance) < 0.5, "the clearance it was picked for is the clearance it gets");
-    worst = Math.min(worst, least);
   }
-  assert.ok(worst >= 3.5, `never closer than 3.5 m to a skier (${worst.toFixed(2)} m)`);
+  // Standing at the pair, a skier may step off the chair at the unload point, 3.2 m away; skiing, never that close.
+  assert.ok(standing >= 3, `standing at the pair, never closer than 3 m to a skier (${standing.toFixed(2)} m)`);
+  assert.ok(moving >= 3.5, `skiing, never closer than 3.5 m to a skier (${moving.toFixed(2)} m)`);
 });
 
 test("a descent is fixed when it starts: the same moment gives the same descent, and any pose comes from the clock alone", () => {

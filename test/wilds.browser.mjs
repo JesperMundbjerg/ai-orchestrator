@@ -281,11 +281,14 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
   await page.waitForFunction(() => !window.__wilds.ski().riding, null, { timeout: 150000, polling: 500 });
   checks.liftSeconds = (Date.now() - rideStart) / 1000;
   await delay(1500);
-  // 3. The skis, waiting beside the unload point, in view as the owl steps off.
+  // 3. The skis, waiting just ahead of the unload point, in the middle of the view as the owl steps
+  // off: the exact arrival view, untouched.
   const waiting = await page.evaluate(() => window.__wilds.skis());
   assert.ok(waiting, "the skis are in view right after stepping off the lift");
-  assert.equal(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.tagName, waiting), "CANVAS", "and not under a panel");
-  screenshots.waiting = await shot("skis-waiting-at-top");
+  checks.arrivalSkisOnScreen = waiting;
+  assert.ok(Math.abs(waiting.x - 720) < 200 && waiting.y > 180 && waiting.y < 640, `in the middle of the arrival view (${waiting.x}, ${waiting.y})`);
+  for (const dy of [-70, 0, 70]) assert.equal(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.tagName, { x: waiting.x, y: waiting.y + dy }), "CANVAS", "the whole pair clear of the header and the panels");
+  screenshots.arrival = await shot("arrival-view");
   await measure("top-after-lift-skis-waiting");
   await page.mouse.click(waiting.x, waiting.y);
   await page.waitForFunction(() => window.__wilds.ski().skiing, null, { timeout: 3000 });

@@ -10,13 +10,19 @@
 // lift line and the queue), with smaller turns, so the two bands do not overlap. It glides from the
 // pair straight to that lane and stops in it, south of the queue, so it never joins the skiers'
 // glide off the chairs or their skate into the queue. The push-off moment, pace and turn phase are
-// then picked, from a few, to keep furthest from every skier on the snow over the whole descent.
+// then picked, from a few, to keep furthest from every skier on the snow once it is moving (standing
+// at the pair, a skier may step off the chair at the unload point 3.2 m away, whatever is picked).
 import type { SkiPose, Skiing } from "./liftRide.ts";
 import { BOTTOM, RUN_LENGTH, TOP, between } from "./mountain.ts";
 import { GLIDE, POSE, SKIERS, type Lane, type Placement, placement, profile, runProgress, runTime, type SkiArea } from "./ski.ts";
 
-/** The pair's spot from the top station's middle: this far up the line and to the up line's side: 4 m on from the unload point, just ahead of the owl as it steps off, and 1.2 m outside the wheel housing. */
-const PAIR_ALONG = 4, PAIR_RIGHT = 4.6;
+/**
+ * The pair's spot from the top station's middle: this far up the line and to the up line's side.
+ * That is 3.2 m straight on from the unload point, between the two seats' lines, so it stands in the
+ * middle of the view as the owl steps off (just above the owl's head), and 1.2 m clear of the chairs
+ * as they swing round the bull wheel.
+ */
+const PAIR_ALONG = 3.2, PAIR_RIGHT = 2.8;
 /** The owl's lane, metres right of the centreline going down, and its S-turns' half-width and wavelength. */
 export const LANE = 11.5;
 const AMP = 2.5, WAVE = 24;
@@ -47,7 +53,7 @@ export interface Descent extends Lane {
   wait: number;
   /** Seconds from the skis going on to the stop at the bottom. */
   total: number;
-  /** The least plan distance to any skier on the snow over the whole descent, as worked out when it started. */
+  /** The least plan distance to any skier on the snow from pushing off to the stop, as worked out when it started. */
   clearance: number;
 }
 
@@ -112,7 +118,7 @@ export function descend(area: SkiArea, seconds: number): Descent {
   let best: Descent | null = null;
   search: for (const wait of WAITS) for (const pace of PACES) for (const phase of [0, Math.PI]) {
     const d: Descent = { since: seconds, wait, pace, amp: AMP, wave: WAVE, phase, shift: LANE, total: totalOf(wait, pace), clearance: Infinity };
-    for (let k = 0; k * STEP <= d.total && d.clearance > (best?.clearance ?? -1); k++) {
+    for (let k = Math.ceil(wait / STEP); k * STEP <= d.total && d.clearance > (best?.clearance ?? -1); k++) {
       place(area, pair, d, k * STEP, p, true);
       for (let i = 0; i < SKIERS; i++) {
         const at = (k * SKIERS + i) * 2, x = others[at]!;
