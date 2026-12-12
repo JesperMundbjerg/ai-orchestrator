@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -58,6 +59,29 @@ test("scratch cleanup stops only its recorded group; another office keeps answer
   await first.stop(); // idempotent cleanup does not select a new target
   assert.ok(inspectScratchProcess(second.record.pid));
   await answering(secondPort, second.child);
+});
+
+test("a launcher that dies of an uncaught error before its finally still stops its own office", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "inbox-crashed-launcher-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const port = await freePort();
+  const script = join(dir, "crash.mjs");
+  writeFileSync(script, `import { spawnScratchOffice } from ${JSON.stringify(resolve("scripts/lib/scratch-office.ts"))};
+const office = await spawnScratchOffice(process.execPath, [${JSON.stringify(resolve("src/server/main.ts"))}], { env: ${JSON.stringify(envFor(join(dir, "home"), port))}, stdio: "ignore" });
+for (let i = 0; ; i++) { try { if ((await fetch("http://127.0.0.1:${port}/api/state")).ok) break; } catch {} if (i === 200) process.exit(3); await new Promise(r => setTimeout(r, 50)); }
+console.log(office.record.pid);
+setTimeout(() => { throw new Error("crash before finally"); });
+`);
+  const launcher = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "ignore"] });
+  let out = "";
+  launcher.stdout.on("data", (d) => out += d);
+  const code = await new Promise((r) => launcher.once("exit", r));
+  assert.equal(code, 1, "the launcher died of its uncaught error");
+  const pid = Number(out.trim());
+  assert.ok(pid > 1, "the office started and answered before the crash");
+  for (let i = 0; inspectScratchProcess(pid) && i < 100; i++) await delay(50);
+  assert.equal(inspectScratchProcess(pid), null, "the crashed launcher's office is gone");
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/api/state`, { signal: AbortSignal.timeout(500) }));
 });
 
 test("refuses live port, live data (including symlink aliases), real HOME and enabled integrations before spawning", async (t) => {

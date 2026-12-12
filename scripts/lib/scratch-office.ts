@@ -96,8 +96,15 @@ export async function spawnScratchOffice(executable: string, args: string[], opt
   const identity = inspectScratchProcess(child.pid!);
   if (!identity || identity.token !== token || identity.pgid !== child.pid) throw new Error(`Could not verify scratch child ${child.pid}; no cleanup signal sent`);
   const record = Object.freeze({ ...identity, executable, args: [...args], port });
+  // A launcher that dies before its finally (an uncaught error) still ends this group: synchronous
+  // TERM on exit, after the same identity recheck, never escalated.
+  const onExit = () => {
+    if (!sameProcess(record, inspectScratchProcess(record.pid))) return;
+    try { process.kill(-record.pgid, "SIGTERM"); } catch {}
+  };
+  process.once("exit", onExit);
   let stopping: Promise<void> | undefined;
-  return { child, record, stop: () => stopping ??= stopScratchRecord(record).then(() => {}) };
+  return { child, record, stop: () => stopping ??= stopScratchRecord(record).finally(() => process.off("exit", onExit)).then(() => {}) };
 }
 
 // The documented custom verification launcher: Ctrl-C/TERM cleans up this launch only.

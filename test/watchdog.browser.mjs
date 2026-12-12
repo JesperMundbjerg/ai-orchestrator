@@ -1,12 +1,12 @@
 // npm run build && PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs node test/watchdog.browser.mjs
 // A unique-port scratch office, temp HOME/data, no live herdr, headless only; always close in finally.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const home = await mkdtemp(join(tmpdir(), "inbox-watchdog-browser-"));
@@ -18,13 +18,13 @@ assert.notEqual(port, 4870);
 const url = `http://localhost:${port}`;
 const artifacts = process.env.TEST_ARTIFACT_DIR ?? await mkdtemp(join(tmpdir(), "review-inbox-artifacts-"));
 const screenshot = join(artifacts, "watchdog.png");
-const office = spawn(process.execPath, ["test/fixtures/watchdog-office.ts"], {
+const office = await spawnScratchOffice(process.execPath, ["test/fixtures/watchdog-office.ts"], {
   env: { ...process.env, HOME: home, INBOX_DATA_DIR: join(home, "data"), INBOX_PORT: String(port), HERDR_BIN_PATH: "/usr/bin/false", HERDR_SOCKET_PATH: "/nonexistent", INBOX_CODEX_ACCOUNT_POLLING: "0", INBOX_PRESENCE_DISCOVERY: "0", INBOX_BROWSER_CLEANUP: "0" },
   stdio: ["ignore", "pipe", "pipe"],
 });
 let logs = "";
-office.stdout.on("data", (data) => { logs += data; });
-office.stderr.on("data", (data) => { logs += data; });
+office.child.stdout.on("data", (data) => { logs += data; });
+office.child.stderr.on("data", (data) => { logs += data; });
 let browser;
 try {
   for (let i = 0; ; i++) {
@@ -56,7 +56,6 @@ try {
   console.log(`PASS: office notice alongside agent's answer, clearly from The office; desktop notice sent. ${screenshot}`);
 } finally {
   await browser?.close();
-  office.kill("SIGTERM");
-  await new Promise((resolve) => office.exitCode !== null ? resolve() : office.once("exit", resolve));
+  await office.stop();
   await rm(home, { recursive: true, force: true });
 }

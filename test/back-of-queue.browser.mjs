@@ -3,12 +3,12 @@
 // Starts its own isolated office, uses headless Chromium, and closes both in finally.
 // Back of queue moves an item behind every other waiting one, by button and by `b`, and nothing is sent.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const home = await mkdtemp(join(tmpdir(), "inbox-backqueue-test-"));
@@ -20,7 +20,7 @@ const port = socket.address().port;
 await new Promise((resolve) => socket.close(resolve));
 assert.notEqual(port, 4870);
 const url = `http://localhost:${port}`;
-const office = spawn(process.execPath, ["src/server/main.ts"], {
+const office = await spawnScratchOffice(process.execPath, ["src/server/main.ts"], {
   env: { ...process.env, HOME: home, INBOX_DATA_DIR: join(home, "data"), INBOX_PORT: String(port), HERDR_BIN_PATH: "/usr/bin/false", HERDR_SOCKET_PATH: "/nonexistent", INBOX_CODEX_ACCOUNT_POLLING: "0", INBOX_PRESENCE_DISCOVERY: "0", INBOX_BROWSER_CLEANUP: "0" },
   stdio: "ignore",
 });
@@ -114,7 +114,7 @@ try {
   console.log(`back of queue: ok (screenshots in ${shots})`);
 } finally {
   await browser?.close();
-  office.kill();
+  await office.stop();
   if (!process.env.SHOTS) await rm(home, { recursive: true, force: true });
   else await rm(join(home, "data"), { recursive: true, force: true });
 }

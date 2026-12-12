@@ -11,6 +11,7 @@ const output = process.env.PROJECTOR_SCREENSHOTS || join(homedir(), '.review-inb
 const home = mkdtempSync(join(tmpdir(), 'office-projector-'));
 process.env.HOME = home; process.env.INBOX_DATA_DIR = join(home, 'data');
 process.env.HERDR_SOCKET_PATH = '/nonexistent'; process.env.HERDR_BIN_PATH = '/usr/bin/false';
+Object.assign(process.env, { INBOX_CODEX_ACCOUNT_POLLING: '0', INBOX_PRESENCE_DISCOVERY: '0', INBOX_BROWSER_CLEANUP: '0' });
 const { openDatabase } = await import('../src/server/db.ts');
 const { Inbox } = await import('../src/server/inbox.ts');
 const { World } = await import('../src/server/world.ts');

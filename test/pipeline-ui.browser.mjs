@@ -2,12 +2,13 @@
 // PIPELINE_MOCK=1 is only for developing against an unfinished service contract.
 // Always starts a separate office: temporary HOME/data/repo, free port, no integrations.
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
 import { graphFixture, paletteFixture, teamFixture } from "./pipeline-ui.fixture.ts";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
@@ -43,10 +44,10 @@ const request = async (path, method = "GET", body) => {
 };
 const current = () => mock ? Promise.resolve(structuredClone(state)) : request(root);
 try {
-  office = spawn(process.execPath, ["src/server/main.ts"], {
+  office = await spawnScratchOffice(process.execPath, ["src/server/main.ts"], {
     env: { ...process.env, HOME: home, INBOX_DATA_DIR: join(home, "data"), INBOX_PORT: String(port), HERDR_SOCKET_PATH: "/nonexistent", HERDR_BIN_PATH: "/usr/bin/false", INBOX_CODEX_ACCOUNT_POLLING: "0", INBOX_PRESENCE_DISCOVERY: "0", INBOX_BROWSER_CLEANUP: "0" }, stdio: ["ignore", "pipe", "pipe"],
   });
-  let output = ""; office.stdout.on("data", (chunk) => output += chunk); office.stderr.on("data", (chunk) => output += chunk);
+  let output = ""; office.child.stdout.on("data", (chunk) => output += chunk); office.child.stderr.on("data", (chunk) => output += chunk);
   for (let i = 0; ; i++) {
     try { if ((await fetch(url + "/api/state")).ok) break; } catch {}
     if (i === 100) throw new Error(`Scratch office failed: ${output}`);
@@ -189,6 +190,6 @@ try {
   console.log(`Pipeline browser passed (${mock ? "mock protocol" : "real policy/layout HTTP; fixture run evidence"}): lazy loading, drag/save/reopen, inheritance, inspector, graph save, cycle/delete, concurrent conflict, reset, evidence, phone/dark and office entry. Screenshots: ${shots}`);
 } finally {
   await browser?.close();
-  if (office && office.exitCode === null) { const exited = new Promise((resolve) => office.once("exit", resolve)); office.kill("SIGTERM"); await exited; }
+  await office?.stop();
   await rm(home, { recursive: true, force: true });
 }

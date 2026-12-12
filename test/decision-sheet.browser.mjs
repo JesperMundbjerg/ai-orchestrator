@@ -2,12 +2,12 @@
 // npm run build && PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs node test/decision-sheet.browser.mjs
 // Starts its own isolated office, uses headless Chromium, and closes both in finally.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const home = await mkdtemp(join(tmpdir(), "inbox-decision-test-"));
@@ -17,7 +17,7 @@ const port = socket.address().port;
 await new Promise((resolve) => socket.close(resolve));
 assert.notEqual(port, 4870);
 const url = `http://localhost:${port}`;
-const office = spawn(process.execPath, ["src/server/main.ts"], {
+const office = await spawnScratchOffice(process.execPath, ["src/server/main.ts"], {
   env: { ...process.env, HOME: home, INBOX_DATA_DIR: join(home, "data"), INBOX_PORT: String(port), HERDR_BIN_PATH: "/usr/bin/false", HERDR_SOCKET_PATH: "/nonexistent", INBOX_CODEX_ACCOUNT_POLLING: "0", INBOX_PRESENCE_DISCOVERY: "0", INBOX_BROWSER_CLEANUP: "0" },
   stdio: "ignore",
 });
@@ -128,7 +128,6 @@ try {
   console.log("PASS: decision sheet, Details, stale refusal, native keyboard choices, optional note, Other, multiline open answer, revision reopening, snooze, mobile navigation, unchanged milestone/try views and reply payloads.");
 } finally {
   await browser?.close();
-  office.kill("SIGTERM");
-  await new Promise((resolve) => office.exitCode !== null ? resolve() : office.once("exit", resolve));
+  await office.stop();
   await rm(home, { recursive: true, force: true });
 }

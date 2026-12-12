@@ -1,11 +1,11 @@
 // Production-only real kilometre walk, isolated scratch office. No live data or founder prompts.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { spawnScratchOffice } from '../scripts/lib/scratch-office.ts';
 import { populate } from '../src/ui/world/wilds/animals.ts';
 import { planBuilding } from '../src/ui/world/building.ts';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE);
@@ -18,10 +18,10 @@ const port = socket.address().port;
 await new Promise(r => socket.close(r));
 assert.notEqual(port, 4870);
 const url = `http://localhost:${port}`;
-const office = spawn(process.execPath, ['src/server/main.ts'], { env: { ...process.env, HOME: home, INBOX_DATA_DIR: join(home, 'data'), INBOX_PORT: String(port), HERDR_SOCKET_PATH: '/nonexistent', HERDR_BIN_PATH: '/usr/bin/false' }, stdio: ['ignore', 'pipe', 'pipe'] });
+const office = await spawnScratchOffice(process.execPath, ['src/server/main.ts'], { env: { ...process.env, HOME: home, INBOX_DATA_DIR: join(home, 'data'), INBOX_PORT: String(port), HERDR_SOCKET_PATH: '/nonexistent', HERDR_BIN_PATH: '/usr/bin/false', INBOX_CODEX_ACCOUNT_POLLING: '0', INBOX_PRESENCE_DISCOVERY: '0', INBOX_BROWSER_CLEANUP: '0' }, stdio: ['ignore', 'pipe', 'pipe'] });
 let logs = '', browser;
-office.stdout.on('data', d => logs += d);
-office.stderr.on('data', d => logs += d);
+office.child.stdout.on('data', d => logs += d);
+office.child.stderr.on('data', d => logs += d);
 const summary = values => {
   const sorted = [...values].sort((a,b) => a-b);
   return { count: sorted.length, p50: sorted[Math.floor(sorted.length * .5)], p95: sorted[Math.floor(sorted.length * .95)], p99: sorted[Math.floor(sorted.length * .99)], max: sorted.at(-1) };
@@ -134,6 +134,6 @@ try {
   console.log(JSON.stringify(result, null, 2));
 } finally {
   await browser?.close();
-  if (office.exitCode === null) { office.kill('SIGTERM'); await new Promise(r => office.once('exit', r)); }
+  await office.stop();
   await rm(home, { recursive: true, force: true });
 }

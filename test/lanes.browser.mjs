@@ -2,12 +2,13 @@
 // Projects made for Mission Control's crew worktrees, merged into it from the board and the office panel.
 // Scratch office: unique port, temp HOME/data, no herdr, headless only.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
 
 const repoDir = process.cwd();
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
@@ -32,14 +33,14 @@ assert.notEqual(port, 4870);
 const url = `http://localhost:${port}`;
 const shots = process.env.TEST_ARTIFACT_DIR ?? mkdtempSync(join(tmpdir(), "review-inbox-artifacts-"));
 mkdirSync(shots, { recursive: true });
-const office = spawn(process.execPath, ["src/server/main.ts"], {
+const office = await spawnScratchOffice(process.execPath, ["src/server/main.ts"], {
   cwd: repoDir,
   env: { ...process.env, HOME: home, INBOX_DATA_DIR: join(home, "data"), INBOX_PORT: String(port), HERDR_BIN_PATH: "/usr/bin/false", HERDR_SOCKET_PATH: "/nonexistent", INBOX_CODEX_ACCOUNT_POLLING: "0", INBOX_PRESENCE_DISCOVERY: "0", INBOX_BROWSER_CLEANUP: "0" },
   stdio: ["ignore", "pipe", "pipe"],
 });
 let logs = "";
-office.stdout.on("data", (d) => { logs += d; });
-office.stderr.on("data", (d) => { logs += d; });
+office.child.stdout.on("data", (d) => { logs += d; });
+office.child.stderr.on("data", (d) => { logs += d; });
 const call = async (method, path, body) => {
   const res = await fetch(`${url}${path}`, { method, headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
   const out = await res.json();
@@ -126,5 +127,5 @@ try {
   console.log("ok", shots);
 } finally {
   await browser?.close();
-  office.kill();
+  await office.stop();
 }
