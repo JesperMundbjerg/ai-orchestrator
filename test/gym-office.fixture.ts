@@ -20,8 +20,9 @@ const agents: WorldAgent[] = Array.from({ length: Number(process.env.GYM_AGENTS 
   sessionName: null, ran: true,
 }));
 const state = { teams, agents, messages: [], withFounder: [], work: [], repositories: [], herdr: "unavailable" };
-// The server sets onChange to its broadcast.
-const world = { state: () => state, react: async () => {}, onChange: (_reason: string) => {} };
+// The server sets onChange to its broadcast. GET /api/world reads snapshot(); the office's wiring (office.ts connect)
+// calls reconcile() once at start and invalidate() on every change, which a fixed fake world has nothing to do for.
+const world = { state: () => state, snapshot: () => state, reconcile: () => {}, invalidate: () => {}, react: async () => {}, onChange: (_reason: string) => {} };
 mkdirSync(process.env.INBOX_DATA_DIR!, { recursive: true });
 const db = openDatabase(join(process.env.INBOX_DATA_DIR!, "inbox.sqlite"));
 const inbox = new Inbox(db, join(home, "files"), { available: () => false, forSession: () => null, resolvePane: () => null });

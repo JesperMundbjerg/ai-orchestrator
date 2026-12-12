@@ -189,6 +189,11 @@ try {
   assert.deepEqual(errors, []);
   console.log(`Pipeline browser passed (${mock ? "mock protocol" : "real policy/layout HTTP; fixture run evidence"}): lazy loading, drag/save/reopen, inheritance, inspector, graph save, cycle/delete, concurrent conflict, reset, evidence, phone/dark and office entry. Screenshots: ${shots}`);
 } finally {
+  // A route handler still fetching when the run ends must not throw into a closed context ('Request context disposed').
+  for (const context of browser?.contexts() ?? []) {
+    for (const page of context.pages()) await page.unrouteAll({ behavior: "ignoreErrors" });
+    await context.unrouteAll({ behavior: "ignoreErrors" });
+  }
   await browser?.close();
   await office?.stop();
   await rm(home, { recursive: true, force: true });

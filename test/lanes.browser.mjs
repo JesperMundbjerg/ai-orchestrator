@@ -84,6 +84,9 @@ try {
   await form.screenshot({ path: join(shots, "lanes-2-edit-galilei.png") });
   await form.getByRole("button", { name: "Merge", exact: true }).click();
   await page.locator(".board-note").getByText(/Galilei is merged into Mission Control/).waitFor();
+  // The note comes with the merge's answer; the board redraws on the next world event, which reaches the page in a
+  // 100 ms window (a4b3d89). Wait for that redraw before looking at the columns.
+  await column("Galilei").waitFor({ state: "detached" });
   await page.screenshot({ path: join(shots, "lanes-3-merged-on-board.png") });
   assert.equal(await column("Galilei").count(), 0);
 
