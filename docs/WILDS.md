@@ -83,7 +83,15 @@ A snowy massif rises north-west of the office (summit about 146 m at (-270, 520)
   - At the top station the owl steps off by itself at the unload point, the seat at the station floor.
   - The ride adds no draw calls and no per-frame allocations. The office chunk only gets `liftRide.ts` (the shared handle), and the ride logic stays in the lazily loaded wilds chunk.
   - `test/ride.test.ts` covers boarding, staying on the chair and the top. With `?wildsMeasure=1`, `__wilds.boardable()` gives the screen point of a chair that can be boarded, and `__wilds.ski().riding` says whether the owl is on the lift.
-- **Drawing** (`Ski.tsx`, `skiShapes.ts`): at most 7 draw calls. They are the massif, the lift structure, the cable, 26 instanced chairs, and three instanced skier poses (carve, stand, sit) of 16 each; unused instances get a zero matrix. There are no per-frame allocations.
+- **Skiing down** (`descent.ts`, pure; `liftRide.ts`; `Ski.tsx`; `Player.tsx`):
+  - A pair of red skis, sized for the owl, stands upright in the snow at the top station, 4 m on up the line from the unload point and 1.2 m outside the wheel housing, so it is just ahead of the owl as it steps off the lift.
+  - Outdoors, a click on the pair (same rules as the lift: a drag of more than 6 px is a look) puts the skis on the owl's feet. The owl stands a moment, turning to face down, glides off and carves S-turns down the groomed run with the skiers' own carve (`SkiArea.carve`), then runs out to a stop beside the base station, south of the queue. Lift up, then skis down, then a click on a chair at the bottom chain without a step between.
+  - The descent is fixed when it starts and every pose is a function of time, like the lift ride: a tab hidden for minutes still ends at the bottom. The skis sit on the drawn snow (`ground`, the chunk triangles), pitched with the slope and leaning into each turn.
+  - Keeping out of the skiers' way: the skiers carve at most 8 m either side of the centreline and meet on it at the top and the bottom. The owl skis its own lane 11.5 m out on the run's outer side (north-east at the top, south at the bottom: away from the lift line and the queue) with smaller turns, glides from the pair straight into that lane and stops in it. Its push-off moment (0.6–3 s), pace and turn phase are then picked from 24 candidates, each checked against all sixteen skiers over its whole length, keeping the one furthest from any skier on the snow (riders on chairs don't count). Over a full lift cycle of start times the owl is never closer than 4 m to a skier; the pick takes under 10 ms, once, on the click.
+  - The camera follows as on the lift: it stands back from the owl along the view, and turns with the run (not with each turn), so a drag to look around keeps its offset. Where standing back would put the camera in the snow (looking back up, or on the steepest pitches), the view tilts down round the owl instead of lifting the owl off its skis. Skiing asks for the outdoor 60 fps tier.
+  - Any movement control (W/A/S/D, the arrows, Q/E, Shift, B), any jump to a place, or a click on a chair takes the skis off where the owl is; it eases to its usual height. At the bottom the owl stops and the skis come off by themselves. The same pair is back at the top the moment it comes off: it is one mesh that moves from the top station to the owl's feet and back.
+  - `test/descent.test.ts` covers the pair's place, the start at the pair after the lift, the stop at the bottom however late, staying on the snow, the S-turns, no jumps, the lane on the piste, the clearance from the skiers over a whole lift cycle, and that the skiers are unchanged. With `?wildsMeasure=1`, `__wilds.skis()` gives the waiting pair's screen point, and `__wilds.ski()` adds `skiing`, the `descent` picked and the skis' `worn` pose.
+- **Drawing** (`Ski.tsx`, `skiShapes.ts`): at most 8 draw calls. They are the massif, the lift structure, the cable, 26 instanced chairs, three instanced skier poses (carve, stand, sit) of 16 each, and the founder's pair of skis (frustum-culled, so it costs a call only in view); unused instances get a zero matrix. There are no per-frame allocations.
 - **Pacing**:
   - Indoors, or with the tab hidden, the group is invisible and the frame callback returns at once.
   - Outdoors, a 5 km probe frustum gates each part. The massif needs to be in view; the lift needs to be in view within 1,200 m; the chairs and skiers need to be in view within 420 m.
@@ -104,3 +112,15 @@ Measured in headless Chromium, ANGLE Metal, 1440×1000, empty office. Each value
 | Indoors again after the visit | — | 93 (250) · 120k, nothing of the mountain drawn | 53.5 / 54.6 · 1.1 / 1.5 ms |
 
 Indoor draw calls and pacing are unchanged. The ~2k fewer triangles indoors are the trees the door trail removed from the view through the windows.
+
+To check skiing down, run `WILDS_SKI=down node test/wilds.browser.mjs` with the same scratch-office environment. It measures fixed poses at the top station (as the lift lets you off), mid-run and at the bottom. It then rides the lift up from the base by a real click on a chair, clicks the waiting skis, and follows the owl to the bottom. Every 100 ms it checks that the skis are on the snow, the camera is out of it, and how near the nearest skier on the snow is. It then puts the skis on again, takes them off with W, and records a webm of a descent. `WILDS_SKI=down-baseline` with `WILDS_OFFICE_ROOT` measures only the fixed poses, for before-numbers.
+
+Measured the same way as the table above (`489275c` before). Descending samples renderer.info and the last frame every 100 ms for the whole 63 s descent.
+
+| Pose | Before: calls · triangles | After: calls · triangles | After: frame interval · CPU |
+|---|---:|---:|---:|
+| Top station, as the lift lets you off (the pair in view) | 51 · 52.2k | 52 · 52.3k | 53.3 / 56.6 · 0.9 / 1.0 ms |
+| Mid-run / bottom, fixed poses (the pair out of view) | 56 · 59.8k / 54 · 73.2k | 56 · 59.8k / 54 · 73.2k | 53.2 / 56.1 · 0.9 / 1.0 ms |
+| Descending, start to stop (median, p95, max) | — | 52, 57, 58 · 59k, 73k, 74k | 20.4 / 27.5 · 2.2 / 2.8 ms |
+
+The pair adds one draw call and 144 triangles, and only while it is in view. Descending runs at the outdoor 60 fps tier, as walking and boosting do (18.5 / 26 ms there). Its calls stay within the outdoor poses' range. In that run the owl's nearest skier on the snow was 8.7 m away. The skis were never under the snow, the camera stayed at least 0.6 m above it, and the owl stopped 20 m from the base station.

@@ -112,6 +112,27 @@ export function skierSitting(): BufferGeometry {
   return m.finish();
 }
 
+/** Half the gap between the owl's skis, centre to centre; its feet are about this far apart. */
+export const OWL_SKI_GAUGE = 0.085;
+/**
+ * The founder's owl's pair of skis, lying flat side by side: origin at the soles under the
+ * bindings, tips towards +Z, sized for the owl as drawn at its usual zoom (about 0.45 m tall).
+ * Stood on end they are the pair waiting at the top station.
+ */
+export function owlSkis(): BufferGeometry {
+  const m = new Parts();
+  for (const s of [-1, 1]) {
+    const x = s * OWL_SKI_GAUGE;
+    m.box([x, 0.012, 0.03], [0.09, 0.024, 0.86], "#d8392b");
+    m.box([x, 0.045, 0.52], [0.09, 0.022, 0.16], "#d8392b", [-0.5, 0, 0]);
+    m.box([x, 0.026, -0.43], [0.09, 0.02, 0.1], "#d8392b", [0.35, 0, 0]);
+    m.box([x, 0.026, 0.3], [0.092, 0.006, 0.07], "#f2c230");
+    m.box([x, 0.045, -0.03], [0.1, 0.05, 0.17], "#23262b");
+    m.box([x, 0.05, 0.08], [0.08, 0.045, 0.06], "#f2c230");
+  }
+  return m.finish();
+}
+
 const FRAME = "#3b434d", SEAT_BLUE = "#1d6aa3";
 /** A double chair hanging from its grip (origin), facing +Z. */
 export function chair(): BufferGeometry {

@@ -4,6 +4,9 @@
 // WILDS_SKI=1 instead measures the office indoors, at the door and at the ski mountain, and
 // captures the mountain's screenshots and video; WILDS_SKI=baseline runs only the parts that
 // exist without the mountain (pair it with WILDS_OFFICE_ROOT=<built checkout of the base>).
+// WILDS_SKI=down rides the lift up from the base, clicks the skis at the top station, follows the
+// owl down to the bottom, gets off a second descent with W, and records a video of a descent;
+// WILDS_SKI=down-baseline measures only the same fixed poses (top station, mid-run, bottom).
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -12,6 +15,9 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { ground, WATER } from "../src/ui/world/wilds/land.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
+import { SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
+import { pairAt } from "../src/ui/world/wilds/descent.ts";
+import { BOTTOM, RUN, TOP } from "../src/ui/world/wilds/mountain.ts";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
@@ -23,7 +29,8 @@ await new Promise((r) => socket.close(r));
 assert.notEqual(port, 4870);
 const url = `http://localhost:${port}`;
 const ski = process.env.WILDS_SKI;
-const out = process.env.WILDS_OUTPUT ?? join(homedir(), ".review-inbox/handoffs/agent-office", ski ? "ski" : "wilds");
+const down = ski === "down" || ski === "down-baseline";
+const out = process.env.WILDS_OUTPUT ?? join(homedir(), ".review-inbox/handoffs/agent-office", down ? "ski-down" : ski ? "ski" : "wilds");
 await mkdir(out, { recursive: true });
 const root = process.env.WILDS_OFFICE_ROOT ?? process.cwd();
 const { child: office, stop } = await spawnScratchOffice(process.execPath, [join(root, "src/server/main.ts")], {
@@ -61,7 +68,9 @@ try {
     await delay(1800);
   };
   const shot = async (name) => { const path = join(out, `${name}.png`); await page.screenshot({ path }); return path; };
-  if (ski) {
+  if (down) {
+    await skiDownEvidence({ browser, page, url, out, read, pose, shot, summary, errors, failed, baseline: ski === "down-baseline" });
+  } else if (ski) {
     await skiEvidence({ browser, page, url, out, read, pose, shot, summary, errors, failed, baseline: ski === "baseline" });
   } else {
   const screenshots = {};
@@ -219,6 +228,136 @@ async function skiEvidence({ browser, page, url, out, read, pose, shot, summary,
     assert.ok(failed.every((u) => new URL(u).pathname === "/api/machine"), failed.join(", "));
     assert.deepEqual(errors.filter((e) => !(failed.length && e.includes("404"))), []);
     const result = { date: new Date().toISOString(), browser: await browser.version(), viewport: "1440x1000 DPR 1", renderer: "Chromium headless, ANGLE Metal", baseline, method: "Built production UI; empty scratch office, Building layout. 60 samples of renderer.info over 6 s per pose (median/p95/max); frame intervals and CPU frame times are the last 40 paced frames.", metrics, screenshots };
+    await writeFile(join(out, baseline ? "measurements-before.json" : "measurements.json"), JSON.stringify(result, null, 2));
+  }
+}
+
+/** Skiing down as the owl: up the lift, the skis at the top, the descent, the bottom; getting off; a video. */
+async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summary, errors, failed, baseline }) {
+  const look = (from, to, pitch = -0.08, lift = 0) => ({ x: from[0], z: from[1], yaw: Math.atan2(to[0] - from[0], -(to[1] - from[1])), pitch, lift });
+  const bounds = planBuilding([], [], []).bounds, area = new SkiArea(bounds), pair = pairAt(area);
+  const unload = area.gripAt(area.line, placement()), dx = (TOP.x - BOTTOM.x) / area.line, dz = (TOP.z - BOTTOM.z) / area.line;
+  // As the owl sees it stepping off the lift: 3.2 m back down the line from the unload point, looking up it.
+  const topPose = look([unload.x - dx * 3.2, unload.z - dz * 3.2], [unload.x + dx * 10, unload.z + dz * 10], -0.12);
+  const m = Math.floor(RUN.length / 4) * 2, midPose = look([RUN[m], RUN[m + 1]], [RUN[m + 24], RUN[m + 25]], -0.3);
+  const end = RUN.length - 2, bottomPose = look([RUN[end] + 4, RUN[end + 1] - 14], [BOTTOM.x, BOTTOM.z], -0.1);
+  const skiState = () => page.evaluate(() => window.__wilds.ski?.() ?? null);
+  const metrics = [], screenshots = {}, checks = {};
+  const measure = async (label, seconds = 6) => {
+    const frames = [];
+    for (let i = 0; i < seconds * 10; i++) { frames.push(await read()); await delay(100); }
+    const last = frames.at(-1), state = await skiState();
+    const m = { label, position: last.position.map((v) => Math.round(v * 10) / 10), calls: summary(frames.map((f) => f.calls)), triangles: summary(frames.map((f) => f.triangles)), geometries: last.geometries, frameIntervalMs: summary(last.intervals.slice(-40)), frameCpuMs: summary(last.costs.slice(-40)), skiing: state?.skiing ?? null };
+    metrics.push(m); console.log(JSON.stringify(m));
+    return m;
+  };
+  await page.getByRole("button", { name: "Front door ↗" }).click();
+  await delay(2500);
+  // 1. The same fixed poses before and after: the top station as the lift lets you off, mid-run, the bottom.
+  await pose(topPose);
+  await page.waitForFunction(() => window.__wilds.ski().massif, null, { timeout: 30000 });
+  await delay(1500);
+  await measure("top-station-pose");
+  screenshots.topPose = await shot(baseline ? "top-station-before" : "top-station");
+  if (!baseline) {
+    // The pair up close, from the side, to see it stands in the snow.
+    // From 5 m down the line, aimed a little to its side so the owl (drawn ahead) doesn't hide it.
+    await pose(look([pair.x - dx * 5, pair.z - dz * 5], [pair.x + dz * 1.8, pair.z - dx * 1.8], 0));
+    screenshots.pairClose = await shot("skis-close-up");
+  }
+  await pose(midPose);
+  await measure("mid-run-pose");
+  await pose(bottomPose);
+  await measure("bottom-pose");
+  if (baseline) return finish();
+  // 2. Up the lift for real: a click on a chair that can be boarded, from beside the base station.
+  await pose(look([-112, 176], [-150, 232], -0.02));
+  let chair = null;
+  for (let i = 0; i < 100 && !chair; i++) { chair = await page.evaluate(() => window.__wilds.boardable()); if (!chair) await delay(200); }
+  assert.ok(chair, "a chair that can be boarded is in view at the base");
+  await page.mouse.click(chair.x, chair.y);
+  await page.waitForFunction(() => window.__wilds.ski().riding, null, { timeout: 3000 });
+  const rideStart = Date.now();
+  await page.waitForFunction(() => !window.__wilds.ski().riding, null, { timeout: 150000, polling: 500 });
+  checks.liftSeconds = (Date.now() - rideStart) / 1000;
+  await delay(1500);
+  // 3. The skis, waiting beside the unload point, in view as the owl steps off.
+  const waiting = await page.evaluate(() => window.__wilds.skis());
+  assert.ok(waiting, "the skis are in view right after stepping off the lift");
+  assert.equal(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.tagName, waiting), "CANVAS", "and not under a panel");
+  screenshots.waiting = await shot("skis-waiting-at-top");
+  await measure("top-after-lift-skis-waiting");
+  await page.mouse.click(waiting.x, waiting.y);
+  await page.waitForFunction(() => window.__wilds.ski().skiing, null, { timeout: 3000 });
+  const descent = (await skiState()).descent;
+  checks.descent = descent;
+  // 4. All the way down: on the snow, the camera out of it, clear of the skiers; a shot mid-run.
+  const started = Date.now(), frames = [];
+  let least = Infinity, snow = Infinity, camera = Infinity, last = null;
+  for (;;) {
+    const f = await page.evaluate(() => { const r = window.__wilds.read(), s = window.__wilds.ski(); return { position: r.position, calls: r.calls, triangles: r.triangles, interval: r.intervals.at(-1), cost: r.costs.at(-1), skiing: s.skiing, worn: s.worn, skiers: s.skiers }; });
+    if (!f.skiing) break;
+    frames.push(f); last = f;
+    snow = Math.min(snow, f.worn.y - ground(f.worn.x, f.worn.z, bounds));
+    camera = Math.min(camera, f.position[1] - ground(f.position[0], f.position[2], bounds));
+    for (const k of f.skiers) if (k.kind !== 2) least = Math.min(least, Math.hypot(k.x - f.worn.x, k.z - f.worn.z));
+    const t = (Date.now() - started) / 1000;
+    if (!screenshots.mid && t > descent.total * 0.45) screenshots.mid = await shot("owl-skiing-mid-run");
+    if (!screenshots.upper && t > descent.total * 0.2) screenshots.upper = await shot("owl-skiing-upper-run");
+    assert.ok(t < descent.total + 20, "the descent ends");
+    await delay(100);
+  }
+  checks.descentSeconds = (Date.now() - started) / 1000;
+  checks.skisAboveSnowMinMetres = snow; checks.cameraAboveSnowMinMetres = camera; checks.nearestSkierMetres = least;
+  checks.stoppedFromBaseStationMetres = Math.hypot(last.worn.x - BOTTOM.x, last.worn.z - BOTTOM.z);
+  const during = { label: "descending", samples: frames.length, calls: summary(frames.map((f) => f.calls)), triangles: summary(frames.map((f) => f.triangles)), frameIntervalMs: summary(frames.map((f) => f.interval)), frameCpuMs: summary(frames.map((f) => f.cost)) };
+  metrics.push(during); console.log(JSON.stringify(during), JSON.stringify(checks));
+  assert.ok(snow > -0.01, "the skis are never under the snow");
+  assert.ok(camera >= 0.5, "the camera is never in the snow");
+  assert.ok(least >= 3, `never through a skier (${least.toFixed(2)} m)`);
+  assert.ok(checks.stoppedFromBaseStationMetres < 30, "stops at the bottom, by the base station");
+  await delay(2500);
+  screenshots.bottom = await shot("owl-arrived-at-bottom");
+  await measure("bottom-after-descent");
+  // 5. Getting off: skis on again at the top, then W; the skis are back at the top, the owl at its usual height.
+  await pose(topPose);
+  const again = await page.evaluate(() => window.__wilds.skis());
+  assert.ok(again, "the pair is back at the top after the descent");
+  await page.mouse.click(again.x, again.y);
+  await page.waitForFunction(() => window.__wilds.ski().skiing, null, { timeout: 3000 });
+  await delay(5000);
+  await page.keyboard.down("w"); await delay(120); await page.keyboard.up("w");
+  await page.waitForFunction(() => !window.__wilds.ski().skiing, null, { timeout: 2000 });
+  await delay(2500);
+  const settled = (await read()).position;
+  checks.eyeAfterGettingOff = settled[1] - ground(settled[0], settled[2], bounds);
+  assert.ok(Math.abs(checks.eyeAfterGettingOff - 2.8) < 0.5, `eases back to its usual height (${checks.eyeAfterGettingOff.toFixed(2)} m)`);
+  await pose(topPose);
+  assert.ok(await page.evaluate(() => window.__wilds.skis()), "the pair is back at the top after getting off");
+  checks.pair = pair;
+  // 6. A short real-time video of a descent from the top station.
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, recordVideo: { dir: out, size: { width: 1280, height: 720 } } });
+  const video = await context.newPage();
+  try {
+    await video.addInitScript(() => localStorage.setItem("review-inbox.office-layout", "building"));
+    await video.goto(`${url}/?wildsMeasure=1#/world`);
+    await video.waitForFunction(() => window.__wilds?.read().chunks === 81, null, { timeout: 30000 });
+    await video.evaluate((detail) => dispatchEvent(new CustomEvent("wilds-measure-pose", { detail })), topPose);
+    await video.waitForFunction(() => window.__wilds.read().pending === 0 && window.__wilds.ski().massif && window.__wilds.skis(), null, { timeout: 30000 });
+    await delay(1500);
+    const p = await video.evaluate(() => window.__wilds.skis());
+    await video.mouse.click(p.x, p.y);
+    await delay(32000);
+  } finally {
+    await video.close();
+    screenshots.video = await video.video().path();
+    await context.close();
+  }
+  return finish();
+  async function finish() {
+    assert.ok(failed.every((u) => new URL(u).pathname === "/api/machine"), failed.join(", "));
+    assert.deepEqual(errors.filter((e) => !(failed.length && e.includes("404"))), []);
+    const result = { date: new Date().toISOString(), browser: await browser.version(), viewport: "1440x1000 DPR 1", renderer: "Chromium headless, ANGLE Metal", baseline, method: "Built production UI; empty scratch office, Building layout. Fixed poses: 60 samples of renderer.info over 6 s (median/p95/max), frame intervals and CPU frame times of the last 40 paced frames. Descending: one sample of renderer.info, the last frame interval and CPU time every 100 ms for the whole descent.", metrics, checks, screenshots };
     await writeFile(join(out, baseline ? "measurements-before.json" : "measurements.json"), JSON.stringify(result, null, 2));
   }
 }

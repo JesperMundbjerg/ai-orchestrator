@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Vector3, type Fog, type Group, type PerspectiveCamera } from "three";
 import { away, walkingHeight } from "./wilds/land.ts";
-import { lift, seatPose, type Riding } from "./wilds/liftRide.ts";
+import { lift, SKI_STANCE, seatPose, skiPose, type Riding, type Skiing } from "./wilds/liftRide.ts";
 import { WALL_H, type Vec2 } from "./spatial.ts";
 import type { Rect } from "./building.ts";
 import { usePace } from "./Pace.tsx";
@@ -22,6 +22,20 @@ const OVERVIEW_PITCH = -1.35;
 const LEVEL_PITCH = -0.12;
 /** On the chairlift, the owl's middle sits this far above the seat. */
 const ON_SEAT = 0.35;
+/** On skis, the view looks this far down the slope at first; the first seconds it turns to face down the run. */
+const SKI_PITCH = -0.32;
+const TURN_IN = 2.5;
+/** The owl's drawn scale at the usual zoom, which its skis are made for. */
+const OWL_SCALE = birdFraming(FOV).scale;
+const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+/** The view's yaw (0 looks to -z) facing a heading in the lift's convention (atan2(dx, dz)). */
+const facing = (heading: number) => Math.atan2(Math.sin(heading), -Math.cos(heading));
+/** How far above the snow the camera would be (less 0.6 m) standing back from the owl along a view pitched so. */
+function headroom(camera: PerspectiveCamera, pitch: number, yaw: number, framing: { distance: number; drop: number }, x: number, y: number, z: number, offset: Vector3, bounds: Rect): number {
+  camera.rotation.set(pitch, -yaw, 0, "YXZ");
+  offset.set(0, -framing.drop, -framing.distance).applyQuaternion(camera.quaternion);
+  return y - offset.y - (walkingHeight(x - offset.x, z - offset.z, bounds) + 0.6);
+}
 
 export interface FlyTarget {
   pos: Vec2;
@@ -71,7 +85,10 @@ export function Player({ bounds, outline, door, start, fly }: { bounds: Rect; ou
   // Riding the chairlift: the ride last seen (to face uphill once on boarding), and scratch for the seat and the camera.
   const rode = useRef<Riding | null>(null);
   const seat = useRef({ pose: seatPose(), offset: new Vector3() });
-  useEffect(() => () => void (lift.riding = null), []);
+  // Skiing down: the descent last seen, when it began, the run's heading last frame (the view turns
+  // with it), and how far the view is tilted down to keep the camera out of the snow.
+  const skied = useRef({ on: null as Skiing | null, since: 0, heading: 0, dip: 0, pose: skiPose() });
+  useEffect(() => () => { lift.riding = null; lift.skiing = null; }, []);
 
   useEffect(() => {
     const el = gl.domElement;
@@ -173,10 +190,21 @@ export function Player({ bounds, outline, door, start, fly }: { bounds: Rect; ou
     boost.current = boostLevel(boost.current, boosting, step);
     const thrust = boost.current > BOOST_OFF;
     if (forward || strafe || turn || boosting) flight.current = null;
-    // Any movement control, or a jump to a place, gets the owl off the lift, right where it is.
+    // Any movement control, or a jump to a place, gets the owl off the lift or its skis, right where it is.
     const shift = k.has("ShiftLeft") || k.has("ShiftRight");
-    if (lift.riding && (forward || strafe || turn || shift || k.has("KeyB") || flight.current)) lift.riding = null;
+    if ((lift.riding || lift.skiing) && (forward || strafe || turn || shift || k.has("KeyB") || flight.current)) { lift.riding = null; lift.skiing = null; }
     const riding = lift.riding;
+    const skiing = riding ? null : lift.skiing;
+    const ski = skied.current;
+    if (skiing !== ski.on) {
+      ski.on = skiing;
+      if (skiing) {
+        // Skis on: look a little down the slope; the view turns to face down the run below.
+        const now = performance.now() / 1000;
+        ski.since = now; ski.heading = skiing.pose(now, ski.pose).heading; ski.dip = 0;
+        v.pitch = SKI_PITCH; v.lift = 0;
+      }
+    }
     if (riding !== rode.current) {
       rode.current = riding;
       if (riding) {
@@ -203,8 +231,8 @@ export function Player({ bounds, outline, door, start, fly }: { bounds: Rect; ou
       v.lift = f.from.lift + (lift - f.from.lift) * e;
       v.pitch += (pitchAt(lift) - v.pitch) * Math.min(1, step * 4);
       if (f.t >= 1) flight.current = null;
-    } else if (riding) {
-      // Placed after the camera's turn below, so the owl stays on its seat whichever way you look.
+    } else if (riding || skiing) {
+      // Placed after the camera's turn below, so the owl stays on its seat or skis whichever way you look.
     } else if (forward || strafe || thrust) {
       // Without direction keys the jetpack alone pushes forward, spooling up from a hover.
       const steered = forward || strafe;
@@ -257,13 +285,45 @@ export function Player({ bounds, outline, door, start, fly }: { bounds: Rect; ou
       v.eye = Math.max(p.y + ON_SEAT - o.y, walkingHeight(v.x, v.z, bounds) + 0.6);
       camera.position.set(v.x, v.eye, v.z);
       if (p.done) lift.riding = null;
+    } else if (skiing) {
+      // On skis: the view turns with the run (so a drag's offset stays) and, while the owl clicks in,
+      // turns to face down it. The owl stands on its skis on the snow and the camera stands back from
+      // it along the view; where that would be in the snow (looking back up, or on the steepest
+      // pitches), the view tilts down round the owl instead of lifting it off its skis.
+      const now = performance.now() / 1000, p = skiing.pose(now, ski.pose);
+      v.yaw -= wrap(p.heading - ski.heading);
+      ski.heading = p.heading;
+      if (now - ski.since < TURN_IN) v.yaw += wrap(facing(p.heading) - v.yaw) * Math.min(1, step * 3);
+      const framing = birdFraming(lens.fov), o = seat.current.offset, y = p.y + SKI_STANCE * framing.scale;
+      let need = 0;
+      const most = Math.max(0, v.pitch + 1.45);
+      if (headroom(lens, v.pitch, v.yaw, framing, p.x, y, p.z, o, bounds) < 0) {
+        if (headroom(lens, v.pitch - most, v.yaw, framing, p.x, y, p.z, o, bounds) < 0) need = most;
+        else {
+          let lo = 0, hi = most;
+          for (let i = 0; i < 10; i++) { const mid = (lo + hi) / 2; if (headroom(lens, v.pitch - mid, v.yaw, framing, p.x, y, p.z, o, bounds) < 0) lo = mid; else hi = mid; }
+          need = hi;
+        }
+      }
+      // Tilt down at once, back up gently.
+      ski.dip = need > ski.dip ? need : ski.dip + (need - ski.dip) * Math.min(1, step * 2);
+      headroom(lens, v.pitch - ski.dip, v.yaw, framing, p.x, y, p.z, o, bounds);
+      v.x = p.x - o.x; v.z = p.z - o.z;
+      v.eye = Math.max(y - o.y, walkingHeight(v.x, v.z, bounds) + 0.6);
+      camera.position.set(v.x, v.eye, v.z);
+      // Where the skis go this frame: under the owl as drawn, at its drawn size.
+      const w = lift.worn;
+      w.x = p.x; w.y = v.eye + o.y - SKI_STANCE * framing.scale; w.z = p.z;
+      w.yaw = p.yaw; w.pitch = p.pitch; w.roll = p.roll; w.heading = p.heading; w.done = p.done;
+      w.scale = framing.scale / OWL_SCALE;
+      if (p.done) lift.skiing = null;
     }
     // A slight widening while boosting, for speed; it eases with the boost itself.
     const fov = v.fov + boostFovKick(boost.current);
     const settling = Math.abs(v.eye - eye) > 0.01 || Math.abs(lens.fov - fov) > 0.01;
     const outside = away(bounds, v.x, v.z) > 4;
     pace?.outside(outside);
-    if (forward || strafe || turn || f || settling || thrust || riding) {
+    if (forward || strafe || turn || f || settling || thrust || riding || skiing) {
       if (outside) pace?.walkedOutside(performance.now());
       else pace?.moved(performance.now());
     }

@@ -21,7 +21,9 @@ export const SEAT = 0.42;
 export const CLEARANCE = 7;
 /** Queue lane behind the loading point. */
 export const QUEUE = 13;
-const GLIDE = 4.5, SKATE = 3, SPAN = 40;
+/** Seconds from stepping off the chair to the top of the piste. */
+export const GLIDE = 4.5;
+const SKATE = 3, SPAN = 40;
 export const POSE = { ski: 0, stand: 1, sit: 2 } as const;
 export type PoseKind = (typeof POSE)[keyof typeof POSE];
 
@@ -30,10 +32,16 @@ export interface Support { x: number; z: number; ground: number; cable: number; 
 export interface Placement { kind: PoseKind; x: number; y: number; z: number; yaw: number; pitch: number; roll: number }
 export const placement = (): Placement => ({ kind: POSE.stand, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 });
 
-interface Skier { chair: number; seat: number; pace: number; amp: number; wave: number; phase: number; skiing: number; wait: number }
+/**
+ * How one skier carves the piste: progress down the fall line (pace, m/s at full profile), the
+ * S-turns' half-width, wavelength and phase, and an optional lane parallel to the centreline
+ * (metres to the right of the way down; the skiers keep to the centreline).
+ */
+export interface Lane { pace: number; amp: number; wave: number; phase: number; shift?: number }
+interface Skier extends Lane { chair: number; seat: number; skiing: number; wait: number }
 
 // Base speed profile along the piste (a fraction of each skier's pace): push off, cruise, slow into the queue.
-const profile = (u: number) => 0.25 + 0.75 * between(0, 35, u) - 0.68 * between(RUN_LENGTH - 70, RUN_LENGTH - 12, u);
+export const profile = (u: number) => 0.25 + 0.75 * between(0, 35, u) - 0.68 * between(RUN_LENGTH - 70, RUN_LENGTH - 12, u);
 /** Time (at pace 1) to each metre of the centreline; inverted per frame by binary search. */
 const RUN_TIME = (() => {
   const out = new Float64Array(Math.ceil(RUN_LENGTH) + 1);
@@ -43,8 +51,15 @@ const RUN_TIME = (() => {
   }
   return out;
 })();
-const RUN_DURATION = RUN_TIME[RUN_TIME.length - 1]!;
-function runProgress(time: number): number {
+/** Seconds down the whole piste at pace 1. */
+export const RUN_DURATION = RUN_TIME[RUN_TIME.length - 1]!;
+/** Seconds at pace 1 to plan distance u down the centreline. */
+export function runTime(u: number): number {
+  const i = Math.max(0, Math.min(RUN_TIME.length - 2, Math.floor(u)));
+  return RUN_TIME[i]! + (RUN_TIME[i + 1]! - RUN_TIME[i]!) * Math.max(0, Math.min(1, u - i));
+}
+/** Plan metres down the centreline after `time` seconds at pace 1. */
+export function runProgress(time: number): number {
   if (time >= RUN_DURATION) return RUN_LENGTH;
   let lo = 0, hi = RUN_TIME.length - 1;
   while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (RUN_TIME[mid]! <= time) lo = mid; else hi = mid; }
@@ -171,8 +186,8 @@ export class SkiArea {
     return (((seconds - board) % this.period) + this.period) % this.period;
   }
 
-  /** Where skier i is, and in which pose, at a time in seconds. */
-  skierAt(i: number, seconds: number, out: Placement): Placement {
+  /** Where skier i is, and in which pose, at a time in seconds. `flat` skips the snow height and slope (plan position only). */
+  skierAt(i: number, seconds: number, out: Placement, flat = false): Placement {
     const k = this.skiers[i]!, tau = this.lap(i, seconds), seat = k.seat * SEAT;
     out.pitch = 0; out.roll = 0;
     if (tau < this.ride) {
@@ -186,38 +201,44 @@ export class SkiArea {
     if (tau < this.ride + GLIDE) {
       // Off the chair, glide away from the top station to the start of the piste.
       const t = between(0, 1, (tau - this.ride) / GLIDE);
-      this.ground(out, POSE.stand, offX + (RUN[0]! - offX) * t, offZ + (RUN[1]! - offZ) * t, Math.atan2(RUN[0]! - offX, RUN[1]! - offZ));
+      this.ground(out, POSE.stand, offX + (RUN[0]! - offX) * t, offZ + (RUN[1]! - offZ) * t, Math.atan2(RUN[0]! - offX, RUN[1]! - offZ), flat);
       return out;
     }
     const run = tau - this.ride - GLIDE;
-    if (run < k.skiing) return this.carve(k, runProgress(run * k.pace), out);
+    if (run < k.skiing) return this.carve(k, runProgress(run * k.pace), out, flat);
     // Skate from the end of the piste into a place in the queue, then shuffle forward to board.
     const remaining = this.period - tau, q = Math.min(QUEUE, remaining * this.queueSpeed);
     const lx = BOTTOM.x + this.dz * GAUGE - this.dx * q + Math.cos(Math.atan2(this.dx, this.dz)) * seat;
     const lz = BOTTOM.z - this.dx * GAUGE - this.dz * q - Math.sin(Math.atan2(this.dx, this.dz)) * seat;
     const end = RUN.length - 2, t = between(0, 1, (run - k.skiing) / SKATE);
     const x = RUN[end]! + (lx - RUN[end]!) * t, z = RUN[end + 1]! + (lz - RUN[end + 1]!) * t;
-    this.ground(out, POSE.stand, x, z, t < 1 ? Math.atan2(lx - RUN[end]!, lz - RUN[end + 1]!) * (1 - t) + Math.atan2(this.dx, this.dz) * t : Math.atan2(this.dx, this.dz));
+    this.ground(out, POSE.stand, x, z, t < 1 ? Math.atan2(lx - RUN[end]!, lz - RUN[end + 1]!) * (1 - t) + Math.atan2(this.dx, this.dz) * t : Math.atan2(this.dx, this.dz), flat);
     return out;
   }
 
   /** The drawn terrain's height (the same triangles as the chunk meshes). */
   groundAt(x: number, z: number): number { return ground(x, z, this.office); }
 
-  private ground(out: Placement, kind: PoseKind, x: number, z: number, yaw: number) {
-    out.kind = kind; out.x = x; out.z = z; out.yaw = yaw; out.y = ground(x, z, this.office);
+  private ground(out: Placement, kind: PoseKind, x: number, z: number, yaw: number, flat = false) {
+    out.kind = kind; out.x = x; out.z = z; out.yaw = yaw; out.y = flat ? 0 : ground(x, z, this.office);
   }
 
-  /** Carving: S-turns across the centreline, leaning into each turn and pitched with the slope. */
-  private carve(k: Skier, u: number, out: Placement): Placement {
+  /**
+   * Carving at plan distance u down the centreline: S-turns across the lane, leaning into each turn
+   * and pitched with the slope. The skiers and the founder's owl (descent.ts) carve with this one
+   * function. `flat` gives only the plan position and heading (no snow height, slope or lean).
+   */
+  carve(k: Lane, u: number, out: Placement, flat = false): Placement {
     const c = this.c;
     centre(u, c);
     const nx = -c.tz, nz = c.tx, w = 2 * Math.PI / k.wave, arg = u * w + k.phase, env = envelope(u);
-    const off = k.amp * env * Math.sin(arg), slope = k.amp * env * w * Math.cos(arg);
+    const off = (k.shift ?? 0) + k.amp * env * Math.sin(arg), slope = k.amp * env * w * Math.cos(arg);
     const x = c.x + nx * off, z = c.z + nz * off;
     let fx = c.tx + nx * slope, fz = c.tz + nz * slope;
     const fl = Math.hypot(fx, fz); fx /= fl; fz /= fl;
-    this.ground(out, POSE.ski, x, z, Math.atan2(fx, fz));
+    this.ground(out, POSE.ski, x, z, Math.atan2(fx, fz), flat);
+    out.pitch = 0; out.roll = 0;
+    if (flat) return out;
     // Lateral acceleration of the weave, (du/dt)^2 * w'', towards the skier's right is a lean right.
     const speed = k.pace * profile(u), accel = -k.amp * env * w * w * Math.sin(arg) * speed * speed;
     out.roll = Math.max(-0.85, Math.min(0.85, Math.atan2(accel * (nx * -fz + nz * fx), 9.81)));

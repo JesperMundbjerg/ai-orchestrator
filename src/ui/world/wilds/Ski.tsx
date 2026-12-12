@@ -1,6 +1,6 @@
 import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useRef } from "react";
-import { Box3, BufferAttribute, BufferGeometry, Color, Frustum, Group, InstancedMesh, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshStandardMaterial, Object3D, PerspectiveCamera, Raycaster, Vector2, Vector3 } from "three";
+import { Box3, BufferAttribute, BufferGeometry, Color, Frustum, Group, InstancedMesh, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshStandardMaterial, Object3D, PerspectiveCamera, Raycaster, Sphere, Vector2, Vector3 } from "three";
 import type { Rect } from "../building.ts";
 import { usePace } from "../Pace.tsx";
 import { away } from "./land.ts";
@@ -9,7 +9,8 @@ import { BOTTOM, MASSIF, RUN, TOP } from "./mountain.ts";
 import { CHAIRS, SKIERS, SkiArea, placement, type Placement } from "./ski.ts";
 import { lift as owlLift } from "./liftRide.ts";
 import { board, riding } from "./ride.ts";
-import { cablePoints, chair, liftStructure, skierCarving, skierSitting, skierStanding } from "./skiShapes.ts";
+import { descend, pairAt, skiing, type Descent } from "./descent.ts";
+import { cablePoints, chair, liftStructure, owlSkis, skierCarving, skierSitting, skierStanding } from "./skiShapes.ts";
 
 /** Chairs and skiers are drawn and animated only within this plan distance of the ski area, in view. */
 export const SKI_NEAR = 420;
@@ -17,11 +18,16 @@ export const SKI_NEAR = 420;
 export const LIFT_FAR = 1200;
 const JACKETS = ["#c7372f", "#1f5fa8", "#f2c230", "#2f8f5b", "#7a3fa0", "#e2682a", "#13a0b5", "#202733"];
 const ZERO = new Matrix4().makeScale(0, 0, 0);
+/** The waiting pair stands on its tails, this far of each sunk in the snow, leaning back a little. */
+const SUNK = 0.12, LEAN = 0.1;
 
 /** Read by the opt-in wilds measurement hook only. */
-export const skiStatus = { outside: false, massif: false, lift: false, movers: false, animating: false, riding: false, frames: 0, seconds: 0, skiers: [] as Placement[] };
-/** For the opt-in measurement hook only: where on screen (CSS pixels) a chair that can be boarded is, if any is in view. */
-export const skiProbe: { boardable: () => { x: number; y: number } | null } = { boardable: () => null };
+export const skiStatus = { outside: false, massif: false, lift: false, movers: false, animating: false, riding: false, skiing: false, descent: null as Descent | null, frames: 0, seconds: 0, skiers: [] as Placement[] };
+/**
+ * For the opt-in measurement hook only: where on screen (CSS pixels) a chair that can be boarded
+ * is, and the pair of skis waiting at the top station, if in view.
+ */
+export const skiProbe: { boardable: () => { x: number; y: number } | null; skis: () => { x: number; y: number } | null } = { boardable: () => null, skis: () => null };
 
 interface Drawing {
   root: Group;
@@ -30,6 +36,10 @@ interface Drawing {
   movers: Group;
   chairs: InstancedMesh;
   skiers: InstancedMesh[];
+  /** The founder's pair of skis: standing at the top station, or on the owl's feet while it skis. */
+  skis: Mesh;
+  standing: boolean;
+  stand: () => void;
   area: SkiArea;
   requested: boolean;
   request: () => void;
@@ -79,11 +89,21 @@ export function Ski({ office }: { office: Rect }) {
       return mesh;
     });
     for (const m of [chairs, ...skiers]) { m.frustumCulled = false; movers.add(m); }
+    // One more mesh, one draw call (none when out of view): the pair moves to the owl's feet and back.
+    const pair = pairAt(area), skis = new Mesh(owlSkis(), solid);
+    skis.name = "Ski mountain — the founder's skis";
+    movers.add(skis);
+    const stand = () => {
+      skis.position.set(pair.x, pair.y + 0.43 - SUNK, pair.z); skis.rotation.set(-Math.PI / 2 + LEAN, pair.yaw, 0, "YXZ"); skis.scale.setScalar(1);
+    };
+    stand();
+    const waiting = new Sphere(new Vector3(pair.x, pair.y + 0.45, pair.z), 0.6);
     root.add(massif, lift, movers);
-    const d: Drawing = { root, massif, lift, movers, chairs, skiers, area, requested: false, request: () => {} };
+    const d: Drawing = { root, massif, lift, movers, chairs, skiers, skis, standing: true, stand, area, requested: false, request: () => {} };
     drawing.current = d;
-    // A click (not a drag) on a chair or on the lift's towers and stations puts the owl on a chair going up.
-    const el = gl.domElement, raycaster = new Raycaster(), ndc = new Vector2();
+    // A click (not a drag) on a chair or on the lift's towers and stations puts the owl on a chair
+    // going up; on the waiting skis (a generous sphere round them), puts them on and skis down.
+    const el = gl.domElement, raycaster = new Raycaster(), ndc = new Vector2(), at = new Vector3();
     raycaster.far = LIFT_FAR;
     let pressed: { x: number; y: number } | null = null;
     const press = (e: PointerEvent) => void (pressed = e.button === 0 ? { x: e.clientX, y: e.clientY } : null);
@@ -95,9 +115,19 @@ export function Ski({ office }: { office: Rect }) {
       ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
       raycaster.setFromCamera(ndc, camera);
       const hit = raycaster.intersectObjects(movers.visible ? [chairs, structure] : [structure], false)[0];
+      const toSkis = movers.visible && !owlLift.skiing && raycaster.ray.intersectSphere(waiting, at) ? at.distanceTo(raycaster.ray.origin) : Infinity;
+      if (toSkis < (hit?.distance ?? Infinity)) {
+        const descent = descend(area, performance.now() / 1000);
+        skiStatus.descent = descent;
+        owlLift.skiing = skiing(area, descent);
+        invalidate();
+        return;
+      }
       if (!hit) return;
       const ride = board(area, performance.now() / 1000, hit.point.x, hit.point.z, hit.object === chairs ? hit.instanceId ?? null : null);
       if (!ride) return;
+      // From the skis straight onto a chair: they come off first.
+      owlLift.skiing = null;
       owlLift.riding = riding(area, ride);
       invalidate();
     };
@@ -113,6 +143,11 @@ export function Ski({ office }: { office: Rect }) {
           if (r?.chair === c && Math.abs(v.x) < 0.9 && Math.abs(v.y) < 0.9 && v.z < 1) return { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((1 - v.y) / 2) * rect.height };
         }
         return null;
+      };
+      skiProbe.skis = () => {
+        if (owlLift.skiing || !root.visible || !movers.visible) return null;
+        const rect = el.getBoundingClientRect(), v = new Vector3(pair.x, pair.y + 0.45, pair.z).project(camera);
+        return Math.abs(v.x) < 0.95 && Math.abs(v.y) < 0.95 && v.z < 1 ? { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((1 - v.y) / 2) * rect.height } : null;
       };
     }
     let worker: Worker | null = null;
@@ -137,12 +172,14 @@ export function Ski({ office }: { office: Rect }) {
       el.removeEventListener("pointerdown", press);
       el.removeEventListener("pointerup", release);
       skiProbe.boardable = () => null;
+      skiProbe.skis = () => null;
       owlLift.riding = null;
+      owlLift.skiing = null;
       worker?.terminate();
       drawing.current = null;
       scene.remove(root);
       for (const m of [chairs, ...skiers]) m.dispose();
-      for (const g of [massif.geometry, structure.geometry, cableGeometry, chairs.geometry, ...skiers.map((m) => m.geometry)]) g.dispose();
+      for (const g of [massif.geometry, structure.geometry, cableGeometry, chairs.geometry, skis.geometry, ...skiers.map((m) => m.geometry)]) g.dispose();
       for (const m of [solid, massifMaterial, dressed, cableMaterial]) m.dispose();
     };
   }, [scene, size, gl, camera, invalidate]);
@@ -154,6 +191,7 @@ export function Ski({ office }: { office: Rect }) {
     const outside = away(office, x, z) > 4;
     skiStatus.outside = outside;
     skiStatus.riding = owlLift.riding !== null;
+    skiStatus.skiing = owlLift.skiing !== null;
     if (!outside || document.visibilityState !== "visible") {
       d.root.visible = false;
       skiStatus.massif = skiStatus.lift = skiStatus.movers = skiStatus.animating = false;
@@ -191,6 +229,15 @@ export function Ski({ office }: { office: Rect }) {
       o.position.set(p.x, p.y, p.z); o.rotation.set(p.pitch, p.yaw, p.roll); o.updateMatrix();
       for (let k = 0; k < 3; k++) d.skiers[k]!.setMatrixAt(i, k === p.kind ? o.matrix : ZERO);
       if (skiStatus.skiers.length === SKIERS) Object.assign(skiStatus.skiers[i]!, p);
+    }
+    // On the owl's feet while it skis (Player put them there this frame); back at the top once off.
+    const worn = owlLift.skiing ? owlLift.worn : null;
+    if (worn) {
+      d.skis.position.set(worn.x, worn.y, worn.z); d.skis.rotation.set(worn.pitch, worn.yaw, worn.roll, "YXZ"); d.skis.scale.setScalar(worn.scale);
+      d.standing = false;
+    } else if (!d.standing) {
+      d.stand();
+      d.standing = true;
     }
     d.chairs.instanceMatrix.needsUpdate = true;
     for (const m of d.skiers) m.instanceMatrix.needsUpdate = true;
