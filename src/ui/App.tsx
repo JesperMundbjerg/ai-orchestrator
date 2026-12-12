@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api.ts";
 import { ItemDetailView } from "./components/ItemDetail.tsx";
 import { CrewGuide } from "./components/CrewGuide.tsx";
@@ -10,7 +10,7 @@ import { Sidebar } from "./components/Sidebar.tsx";
 import { TaskBoard } from "./components/TaskBoard.tsx";
 import { TeamBoard } from "./components/TeamBoard.tsx";
 import { useChangeSignal, useInboxState, useItemDetail, useRoute } from "./hooks.ts";
-import { needsYou, nextAfterResponse, nextNeeding, type Filter } from "./queue.ts";
+import { forgetCaughtUp, needsYou, nextAfterResponse, nextNeeding, notePutAway, type Filter, type PutAway } from "./queue.ts";
 
 // The 3D office is loaded only when opened, so the inbox stays light.
 const WorldView = lazy(() => import("./world/WorldView.tsx").then((m) => ({ default: m.WorldView })));
@@ -24,29 +24,38 @@ export function App() {
   const [filter, setFilter] = useState<Filter>("all");
   const detail = useItemDetail(route.itemId, tick);
   const queue = useMemo(() => (state ? needsYou(state, filter, route.projectId) : []), [state, filter, route.projectId]);
+  // What you just answered, snoozed or sent back: "next" passes it by until the state shows the change (queue.ts).
+  const putAway = useRef<PutAway>(new Map()).current;
+  if (state) forgetCaughtUp(putAway, state);
 
   const selectedItem = state?.items.find((item) => item.id === route.itemId);
   const decisionSheet = route.view === "needs" && (selectedItem?.type === "decide" || (!route.itemId && (filter === "all" || filter === "decide")));
 
   const openNext = () => {
-    const id = nextNeeding(queue, route.itemId);
+    const id = nextNeeding(queue, route.itemId, putAway);
     if (id) navigate({ view: "needs", itemId: id });
   };
 
   // After any response to the open item: on to the next one needing you, or the empty state.
-  const afterResponse = () => navigate({ view: "needs", itemId: nextAfterResponse(queue, route.itemId) });
+  const afterResponse = () => {
+    notePutAway(putAway, queue, route.itemId);
+    navigate({ view: "needs", itemId: nextAfterResponse(queue, route.itemId, putAway) });
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (route.view === "world" || route.view === "teams" || route.view === "crew" || e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest("input, textarea, select, [contenteditable]")) return;
       const currentId = (e.target as HTMLElement).closest<HTMLElement>("[data-decision-id]")?.dataset.decisionId ?? route.itemId;
       if (e.key === "n") {
-        const id = nextNeeding(queue, currentId);
+        const id = nextNeeding(queue, currentId, putAway);
         if (id) navigate({ view: "needs", itemId: id });
       }
       // Back of queue: it keeps needing you, but the others come first. A refused request (the item moved on meanwhile) leaves the page to refresh itself.
       if (e.key === "b" && currentId && queue.length > 1 && queue.some((q) => q.item.id === currentId)) {
-        void api.backOfQueue(currentId).then(() => navigate({ view: "needs", itemId: nextAfterResponse(queue, currentId) }), () => {});
+        void api.backOfQueue(currentId).then(() => {
+          notePutAway(putAway, queue, currentId);
+          navigate({ view: "needs", itemId: nextAfterResponse(queue, currentId, putAway) });
+        }, () => {});
       }
       if ((e.key === "j" || e.key === "k") && queue.length) {
         const at = queue.findIndex((q) => q.item.id === currentId);

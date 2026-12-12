@@ -113,9 +113,8 @@ try {
   await page.getByRole("button", { name: /Snooze 1/ }).click();
   await on(ids.t3);
   assert.equal(await state(ids.m3), "snoozed");
-  // Change events reach the page in 100 ms windows (a4b3d89), so the queue learns of the snooze a moment after the
-  // page moves on; answer the last item once the queue shows it is the only one left, as a person would.
-  await page.getByRole("tab", { name: "All 1", exact: true }).waitFor();
+  // Answered at once, before the page's queue has heard of the snooze (change events come in 100 ms windows,
+  // a4b3d89): next still passes the snoozed item by (queue.ts, notePutAway).
 
   // The last item needing you: the empty state, not the answered item.
   await page.getByRole("button", { name: "Approve", exact: true }).click();

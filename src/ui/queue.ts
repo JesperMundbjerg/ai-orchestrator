@@ -45,16 +45,42 @@ export function filterCounts(state: InboxState, projectId: string | null): Recor
   };
 }
 
-/** The next item needing the user after the one open now, wrapping around. */
-export function nextNeeding(list: Entry[], currentId: string | null): string | null {
-  if (!list.length) return null;
+/**
+ * Items the founder has just put away (answered, snoozed, sent to the back), each with how it looked then. Change
+ * events reach the page in short windows, so for a moment the queue can still list such an item as it was; while it
+ * does, "next" passes it by. Once the state shows the item changed (or gone), it counts again as the queue says.
+ */
+export type PutAway = Map<string, string>;
+const NONE: ReadonlyMap<string, string> = new Map();
+/** What changes when an item is answered, snoozed or sent back. */
+const stamp = (item: ItemSummary) => `${item.state}|${item.updatedAt}|${item.backedAt ?? ""}`;
+const stale = (e: Entry, putAway: ReadonlyMap<string, string>) => putAway.get(e.item.id) === stamp(e.item);
+
+/** Notes that the founder put this item away, as the queue they acted on showed it. */
+export function notePutAway(putAway: PutAway, list: Entry[], id: string | null): void {
+  const entry = list.find((e) => e.item.id === id);
+  if (entry) putAway.set(entry.item.id, stamp(entry.item));
+}
+
+/** Forgets the items the state has caught up with: changed since they were put away, or no longer there. */
+export function forgetCaughtUp(putAway: PutAway, state: InboxState): void {
+  const items = new Map(state.items.map((i) => [i.id, i]));
+  for (const [id, was] of putAway) if (items.get(id) === undefined || stamp(items.get(id)!) !== was) putAway.delete(id);
+}
+
+/** The next item needing the user after the one open now, wrapping around, passing by what was just put away. */
+export function nextNeeding(list: Entry[], currentId: string | null, putAway: ReadonlyMap<string, string> = NONE): string | null {
   const at = list.findIndex((e) => e.item.id === currentId);
-  return list[(at + 1) % list.length]!.item.id;
+  for (let k = 1; k <= list.length; k++) {
+    const entry = list[(at + k + list.length) % list.length]!;
+    if (entry.item.id === currentId || !stale(entry, putAway)) return entry.item.id;
+  }
+  return null;
 }
 
 /** Where to go once the open item has been answered: the item "Next" would open, or nothing when no other item needs the user. */
-export function nextAfterResponse(list: Entry[], currentId: string | null): string | null {
-  const id = nextNeeding(list, currentId);
+export function nextAfterResponse(list: Entry[], currentId: string | null, putAway: ReadonlyMap<string, string> = NONE): string | null {
+  const id = nextNeeding(list, currentId, putAway);
   return id === currentId ? null : id;
 }
 
