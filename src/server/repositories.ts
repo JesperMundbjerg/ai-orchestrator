@@ -1,5 +1,6 @@
 // What git and the adapter files say about the folders agents work in: the checkout of a folder, the branch its work lands
 // on, the repositories a new project can be made in, and the repository a team works in. Reads only; it keeps two caches.
+// Neither holds "not a checkout" for good: a folder that went away and came back (moved to the Trash and back) is one again.
 
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
@@ -9,15 +10,26 @@ import { checkoutOf, checkoutsIn, currentBranch, isProjectsFolder, landingRef, t
 
 /** How long the folders beside known repositories are trusted before they are read again. */
 const SCAN_CACHE_MS = 3000;
+/**
+ * How long "git knows nothing of this folder" is trusted for a folder that is there, before git is asked again (a
+ * `git init`, or a git read that failed for a moment). One git process per such folder per period, never one per call.
+ */
+export const NOT_A_CHECKOUT_MS = 30_000;
+
+/** What git said about a folder: its checkout, or none; and whether the folder was there when asked, which costs only a stat to check again. */
+interface Known { checkout: Checkout | null; at: number; present: boolean }
 
 export class Repositories {
   private now: () => Date;
-  private checkouts = new Map<string, Checkout | null>();
+  private checkouts = new Map<string, Known>();
   private scanned = new Map<string, { at: number; found: ReturnType<typeof checkoutsIn> }>();
   private adapters = new Adapters();
+  private read: (cwd: string) => Checkout | null;
 
-  constructor(now: () => Date) {
+  /** `read` asks git about a folder (worktrees.ts checkoutOf); tests count its calls. */
+  constructor(now: () => Date, read: (cwd: string) => Checkout | null = checkoutOf) {
     this.now = now;
+    this.read = read;
   }
 
   /** The top of the checkout a folder is in, or the folder itself when git knows nothing of it. */
@@ -25,12 +37,28 @@ export class Repositories {
     return this.checkout(cwd)?.top ?? cwd;
   }
 
-  /** What git says about a folder, asked again once a worktree it was in is removed; its branch is read fresh, as a checkout can switch. */
+  /**
+   * What git says about a folder; its branch is read fresh, as a checkout can switch. Asked again once the worktree it
+   * was in is removed, once a folder that was gone is back (a stat per call while it is gone, no git), and every
+   * NOT_A_CHECKOUT_MS for a folder that is there but in no checkout.
+   */
   checkout(cwd: string): Checkout | null {
-    const known = this.checkouts.get(cwd);
-    if (known === undefined || (known && !existsSync(known.top))) this.checkouts.set(cwd, checkoutOf(cwd));
-    const checkout = this.checkouts.get(cwd)!;
+    let known = this.checkouts.get(cwd);
+    if (!known || this.stale(cwd, known)) {
+      const at = this.now().getTime();
+      const present = existsSync(cwd);
+      known = { checkout: present ? this.read(cwd) : null, at, present };
+      this.checkouts.set(cwd, known);
+    }
+    const checkout = known.checkout;
     return checkout && { ...checkout, branch: currentBranch(checkout) };
+  }
+
+  private stale(cwd: string, known: Known): boolean {
+    if (known.checkout) return !existsSync(known.checkout.top);
+    if (!known.present) return existsSync(cwd);
+    const age = this.now().getTime() - known.at;
+    return age < 0 || age >= NOT_A_CHECKOUT_MS;
   }
 
   /** The branch a checkout's work lands on: its repository's integration branch, else the main checkout's. */
