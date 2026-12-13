@@ -3,15 +3,16 @@ import { useFrame } from "@react-three/fiber";
 import { AdditiveBlending, BoxGeometry, Color, ConeGeometry, CylinderGeometry, Float32BufferAttribute, MeshBasicMaterial, MeshStandardMaterial, type BufferGeometry, type Group, type Mesh } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import type { FlightPose } from "./flight.ts";
+import { BODY_PITCH } from "./owlPose.ts";
 import { BOOST_OFF, flameLength, packScale } from "./jetpack.ts";
 
 type V3 = [number, number, number];
-/** The pack is built upright (tanks along +Y, nozzles firing down -Y, the owl's back towards -Z),
- * then tilted along the owl's spine (owlPose.BODY_TILT, a little more) so the tanks show in profile
- * from the chase camera and the exhaust fires back and down past the tail, not at the viewer. */
-const TILT = -0.55;
-/** Where the pack sits on the owl's body (it faces -Z; its back is +Z, between the wings' roots). */
-const MOUNT: V3 = [0, 0.19, 0.27];
+/** The pack is built upright (tanks along +Y, nozzles firing down -Y, its back plate towards -Z),
+ * then laid along the eagle's back, tanks forward and a little up, so they show in profile from the
+ * chase camera and the exhaust fires back and down past the tail, not at the viewer. */
+const TILT = -1.2;
+/** Where the pack sits on the eagle's body (it faces -Z, its back up +Y): between the wings' roots. */
+const MOUNT: V3 = [0, 0.17, 0.02];
 const NOZZLES: V3[] = [[-0.085, -0.22, 0], [0.085, -0.22, 0]];
 
 /** Two faceted tanks with flared nozzles on a back plate, baked into one vertex-coloured geometry. */
@@ -68,9 +69,9 @@ export function Jetpack({ pose, level, clock }: { pose: RefObject<FlightPose>; l
     const l = level.current;
     g.visible = l > BOOST_OFF;
     if (!g.visible) return;
-    // Same transform as the bird's body, which rides on its bob and dips with its lean.
+    // Same transform as the bird's body, which rides on its bob and pitches with its lean.
     g.position.y = pose.current.bob;
-    g.rotation.x = pose.current.lean;
+    g.rotation.x = BODY_PITCH + pose.current.lean;
     const s = packScale(l);
     p.scale.setScalar(Math.max(0.001, s));
     // Unfolds up off the back rather than popping in place.

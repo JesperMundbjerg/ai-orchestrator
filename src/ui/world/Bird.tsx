@@ -1,14 +1,37 @@
 import { useEffect, useMemo, type RefObject } from "react";
 import { createPortal, useFrame, useThree } from "@react-three/fiber";
-import { BufferAttribute, BufferGeometry, Color, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Quaternion, ShaderMaterial, Vector3 } from "three";
-import type { OwlPose, P3 } from "./owlPose.ts";
-import { legSegment, owlBody, owlFoot, owlHead, owlRig, owlWing, owlWingTip, poseRig, skiBoot, skiWithBinding, SHIN_COLOR, SHIN_RADIUS, THIGH_COLOR, THIGH_RADIUS } from "./owlShapes.ts";
+import { BufferAttribute, BufferGeometry, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Quaternion, ShaderMaterial, SkinnedMesh, Vector3, type Object3D } from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { clone } from "three/addons/utils/SkeletonUtils.js";
+import { SHIN, THIGH, type OwlPose } from "./owlPose.ts";
+import { eagleRig, poseEagle } from "./eagleRig.ts";
+import { skiBoot, skiWithBinding } from "./owlShapes.ts";
 import type { Rect } from "./building.ts";
 import { walkingHeight } from "./wilds/land.ts";
 
 const ZERO = new Matrix4().makeScale(0, 0, 0);
-const X = new Vector3(1, 0, 0), Y = new Vector3(0, 1, 0), Z = new Vector3(0, 0, 1);
+const X = new Vector3(1, 0, 0), Z = new Vector3(0, 0, 1);
 const passThrough = () => {};
+
+/**
+ * The eagle (scripts/blender/eagle.py makes it), loaded with this module: the office's chunk waits
+ * for it (a top-level await), so the office opens with the eagle in it and never draws a frame
+ * without the bird. If it cannot load, the office opens all the same, without the bird.
+ */
+const model = await new GLTFLoader().loadAsync(new URL("./models/eagle.glb", import.meta.url).href).then((gltf) => {
+  gltf.scene.traverse((o) => {
+    if (!(o instanceof Mesh)) return;
+    o.raycast = passThrough;
+    // Skinned: the bounds at rest say nothing of the posed bird, so never cull it.
+    o.frustumCulled = false;
+    // Feather cards: cut out at their edge, softened by the canvas's multisampling.
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (m.alphaTest > 0) m.alphaToCoverage = true;
+  });
+  return gltf.scene;
+}, (error: unknown) => {
+  console.error("the eagle model did not load", error);
+  return null;
+});
 
 /** Three soft lobes (body, each wing) as one mesh: four corners each, rewritten in world space every frame. */
 function lobes(): BufferGeometry {
@@ -24,29 +47,25 @@ function lobes(): BufferGeometry {
   return g;
 }
 
+interface Anchor { bone: Object3D | undefined; inverse: Matrix4 | undefined; rest: Vector3 }
+
 /**
- * Ref-driven animation: no React updates, textures, skeleton, or per-frame mesh creation. The body,
- * head, wings and wing tips are posed by owlShapes.poseRig; the legs, feet, ski boots and skis are four
- * small instanced meshes, built once. Fully flying, the legs are tucked in and nothing of them is drawn;
- * boots and skis are hidden until the owl wears them. Nothing of the owl takes a click.
+ * Ref-driven animation: no React updates, nothing created per frame. The eagle is one skinned model
+ * (three draw calls: plumage, feather cards, eyes) whose bones eagleRig poses; the ski boots and skis
+ * are two small instanced meshes, hidden until worn. Nothing of the bird takes a click.
  */
 export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect }) {
   const scene = useThree(s => s.scene);
   const parts = useMemo(() => {
-    const feathers = new MeshStandardMaterial({ vertexColors: true, roughness: 1, flatShading: true });
+    // Its own skeleton per mount; the geometry, materials and textures are shared and live with the module.
+    const eagle = model ? clone(model) : null;
+    const rig = eagle ? eagleRig(eagle) : null;
+    const skinned: SkinnedMesh[] = [];
+    eagle?.traverse((o) => { if (o instanceof SkinnedMesh) skinned.push(o); });
+    const skeleton = skinned[0]?.skeleton;
     const plastic = new MeshStandardMaterial({ vertexColors: true, roughness: 0.55, flatShading: true });
-    const rig = owlRig();
-    const mesh = (geometry: BufferGeometry) => {
-      const m = new Mesh(geometry, feathers);
-      m.raycast = passThrough;
-      return m;
-    };
-    const body = owlBody(), head = owlHead(), wing = owlWing(), tip = owlWingTip();
-    rig.body.add(mesh(body));
-    rig.head.add(mesh(head));
-    for (let i = 0; i < 2; i++) { rig.wings[i]!.add(mesh(wing)); rig.tips[i]!.add(mesh(tip)); }
-    const instanced = (geometry: ConstructorParameters<typeof InstancedMesh>[0], material: MeshStandardMaterial, count: number, name: string) => {
-      const m = new InstancedMesh(geometry, material, count);
+    const instanced = (geometry: BufferGeometry, count: number, name: string) => {
+      const m = new InstancedMesh(geometry, plastic, count);
       m.name = name;
       m.frustumCulled = false;
       m.raycast = passThrough;
@@ -54,15 +73,18 @@ export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect 
       m.visible = false;
       return m;
     };
-    const legs = instanced(legSegment(), new MeshStandardMaterial({ roughness: 1, flatShading: true }), 4, "founder-bird-legs");
-    // Feathered thighs, and feathered (paler) shins.
-    for (let i = 0; i < 4; i++) legs.setColorAt(i, new Color(i < 2 ? THIGH_COLOR : SHIN_COLOR));
+    // Shadow anchors: rest points in the eagle's frame, carried by the bones that move them.
+    const anchor = (bone: string, x: number, y: number, z: number): Anchor => {
+      const index = skeleton ? skeleton.bones.findIndex((b) => b.name === bone) : -1;
+      return { bone: skeleton?.bones[index], inverse: skeleton?.boneInverses[index], rest: new Vector3(x, y, z) };
+    };
     return {
-      rig, geometries: [body, head, wing, tip], feathers, plastic, legs,
-      feet: instanced(owlFoot(), feathers, 2, "founder-bird-feet"),
-      boots: instanced(skiBoot(), plastic, 2, "founder-bird-boots"),
-      skis: instanced(skiWithBinding(), plastic, 2, "founder-bird-skis"),
-      m: new Matrix4(), q: new Quaternion(), qa: new Quaternion(), at: new Vector3(), dir: new Vector3(), size: new Vector3(),
+      eagle, rig, plastic,
+      boots: instanced(skiBoot(), 2, "founder-bird-boots"),
+      skis: instanced(skiWithBinding(), 2, "founder-bird-skis"),
+      body: [anchor("body", 0, 0.03, -0.32), anchor("tail", 0, 0.03, 0.45)] as const,
+      wings: [[anchor("upperarm_L", -0.14, 0.075, -0.06), anchor("primary_L_08", -1.0, 0.06, 0.1)], [anchor("upperarm_R", 0.14, 0.075, -0.06), anchor("primary_R_08", 1.0, 0.06, 0.1)]] as const,
+      m: new Matrix4(), q: new Quaternion(), qa: new Quaternion(), at: new Vector3(), size: new Vector3(),
     };
   }, []);
   // The office shadow map is deliberately only 5 Hz. Do not cast into it: these
@@ -85,45 +107,33 @@ export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect 
     return { mesh, material, a: new Vector3(), b: new Vector3() };
   }, []);
   useEffect(() => () => {
-    for (const g of [...parts.geometries, parts.legs.geometry, parts.feet.geometry, parts.boots.geometry, parts.skis.geometry]) g.dispose();
-    for (const m of [parts.legs, parts.feet, parts.boots, parts.skis]) m.dispose();
-    for (const m of [parts.feathers, parts.plastic, parts.legs.material as MeshStandardMaterial]) m.dispose();
+    for (const m of [parts.boots, parts.skis]) { m.geometry.dispose(); m.dispose(); }
+    parts.plastic.dispose();
     shadow.mesh.geometry.dispose();
     shadow.material.dispose();
   }, [parts, shadow]);
   useFrame(() => {
-    const p = pose.current, { rig } = parts;
-    poseRig(rig, p);
-    const { legs, feet, boots, skis, m, q, qa, at, dir, size } = parts;
-    const segment = (index: number, from: P3, to: P3, radius: number) => {
-      dir.set(to.x - from.x, to.y - from.y, to.z - from.z);
-      const length = dir.length();
-      dir.divideScalar(length || 1);
-      // Each end runs on into the joint a little, so a bent knee never shows a gap.
-      const lap = radius * 0.7;
-      at.set(from.x, from.y, from.z).addScaledVector(dir, -lap);
-      q.setFromUnitVectors(Y, dir);
-      legs.setMatrixAt(index, m.compose(at, q, size.set(radius, length + lap * 2, radius)));
-    };
+    const p = pose.current, { rig, eagle, boots, skis, m, q, qa, at, size } = parts;
+    if (!rig || !eagle) return;
+    poseEagle(rig, p, THIGH, SHIN);
     const turn = (a: number, b: number, c: number) => q.setFromAxisAngle(Z, a).multiply(qa.setFromAxisAngle(X, b)).multiply(qa.setFromAxisAngle(Z, c));
-    const shown = !p.tucked, booted = p.boot > 0.01, bare = shown && p.boot < 0.98;
+    const shown = !p.tucked, booted = p.boot > 0.01;
     if (shown) for (let i = 0; i < 2; i++) {
       const leg = p.legs[i]!;
-      segment(i, leg.hip, leg.knee, THIGH_RADIUS);
-      segment(2 + i, leg.knee, leg.ankle, SHIN_RADIUS);
       turn(leg.roll, leg.pitch, leg.edge);
       at.set(leg.ankle.x, leg.ankle.y, leg.ankle.z);
-      feet.setMatrixAt(i, m.compose(at, q, size.setScalar(1)));
       // The boot closes round the foot as the skis go on, and opens away as they come off.
       boots.setMatrixAt(i, booted ? m.compose(at, q, size.setScalar(p.boot)) : ZERO);
       turn(leg.skiRoll, leg.skiPitch, leg.skiEdge);
       skis.setMatrixAt(i, p.skis ? m.compose(at.set(leg.ski.x, leg.ski.y, leg.ski.z), q, size.setScalar(1)) : ZERO);
     }
-    legs.visible = shown; feet.visible = bare; boots.visible = shown && booted; skis.visible = shown && p.skis;
-    if (shown) for (const mesh of [legs, feet, boots, skis]) mesh.instanceMatrix.needsUpdate = true;
-    rig.body.updateWorldMatrix(true, true);
+    boots.visible = shown && booted; skis.visible = shown && p.skis;
+    if (shown) for (const mesh of [boots, skis]) mesh.instanceMatrix.needsUpdate = true;
+    eagle.updateWorldMatrix(true, true);
     const { a, b } = shadow;
-    const scale = a.setFromMatrixScale(rig.body.matrixWorld).x;
+    // A rest point carried by its bone, in the world: bone · its inverse bind · point.
+    const carried = (out: Vector3, k: Anchor) => k.bone && k.inverse ? out.copy(k.rest).applyMatrix4(k.inverse).applyMatrix4(k.bone.matrixWorld) : out.set(0, 0, 0);
+    const scale = a.setFromMatrixScale(eagle.matrixWorld).x;
     const vertices = shadow.mesh.geometry.getAttribute("position") as BufferAttribute;
     const project = (index: number, width: number) => {
       const dx = b.x - a.x, dz = b.z - a.z, length = Math.hypot(dx, dz);
@@ -136,26 +146,24 @@ export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect 
         vertices.setXYZ(index * 4 + i, x, walkingHeight(x, z, bounds) + 0.065, z);
       }
     };
-    rig.body.localToWorld(a.set(0, 0, -0.18));
-    rig.body.localToWorld(b.set(0, 0, 0.22));
+    carried(a, parts.body[0]);
+    carried(b, parts.body[1]);
     const altitude = a.y - walkingHeight(a.x, a.z, bounds);
     // No giant aerial shadow at overview height; softly disappear instead. None on the chair, which casts none either.
     const opacity = 0.22 * p.shadow * Math.max(0, Math.min(1, (10 - altitude) / 7));
     shadow.material.uniforms.opacity!.value = opacity;
     shadow.mesh.visible = opacity > 0.002;
     if (!shadow.mesh.visible) return;
-    project(0, 0.52);
+    project(0, 0.34);
     for (let i = 0; i < 2; i++) {
-      rig.wings[i]!.localToWorld(a.set(0, 0, 0));
-      rig.tips[i]!.localToWorld(b.set(0.36, 0, 0));
+      carried(a, parts.wings[i]![0]);
+      carried(b, parts.wings[i]![1]);
       project(1 + i, 0.3);
     }
     vertices.needsUpdate = true;
   });
   return <>
-    <primitive object={parts.rig.root} />
-    <primitive object={parts.legs} />
-    <primitive object={parts.feet} />
+    {parts.eagle && <primitive object={parts.eagle} />}
     <primitive object={parts.boots} />
     <primitive object={parts.skis} />
     {createPortal(<primitive object={shadow.mesh} />, scene)}

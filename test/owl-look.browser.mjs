@@ -1,13 +1,16 @@
 // npm run build && OWL_OUTPUT=/dir PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node test/owl-look.browser.mjs
-// The founder's owl, looked at and measured: close-ups of the face (front, three-quarter, side and
-// from behind with the jetpack), flying indoors at the default camera, the jetpack on, flying
-// outdoors, seated on the lift (behind, side, front) and skiing (side). For each pose: the scene's
+// The founder's bird (the bald eagle), looked at and measured: close-ups of the face (front,
+// three-quarter, side and from behind with the jetpack), flying indoors at the default camera, the
+// jetpack on, flying outdoors (behind, and from below), at night, seated on the lift (behind, side,
+// front) and skiing (side). For each pose: the scene's
 // calls and triangles (renderer.info), the owl's own calls and triangles, and frame interval / CPU.
 // Isolated scratch office (temporary HOME and data, free port, no integrations), started through
 // scripts/lib/scratch-office.ts; headless Chromium on ANGLE Metal; closed in finally.
 // WILDS_OFFICE_ROOT=<a built older checkout> measures that build instead (the "before" side).
-// The close-ups turn the drawn owl to face the camera from a test-only frame callback, after the
-// Player has placed it: the shipped camera, controls and debug API are unchanged.
+// The close-ups turn the drawn bird to face the camera from a test-only frame callback, after the
+// Player has placed it: the shipped camera, controls and debug API are unchanged. The office has no
+// night: the night views dim the scene's own sky and lights to moonlight from the page (test-only),
+// then put them back.
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -99,6 +102,23 @@ try {
       }
       state.invalidate();
     };
+    // Moonlight on the scene's own lights and sky, or (false) the day back as it was.
+    window.__night = (on) => {
+      const state = window.__store().getState(), scene = state.scene;
+      window.__day ??= { background: scene.background?.clone(), fog: scene.fog?.color.clone(), lights: [] };
+      const day = window.__day;
+      scene.traverse((o) => {
+        if (!o.isLight) return;
+        let saved = day.lights.find((l) => l.light === o);
+        if (!saved) day.lights.push(saved = { light: o, intensity: o.intensity, color: o.color.clone(), ground: o.groundColor?.clone() });
+        if (!on) { o.intensity = saved.intensity; o.color.copy(saved.color); if (saved.ground) o.groundColor.copy(saved.ground); return; }
+        if (o.isHemisphereLight) { o.intensity = 0.32; o.color.set("#7f93bd"); o.groundColor.set("#22293a"); }
+        else { o.intensity = 0.5; o.color.set("#b4c3ff"); }
+      });
+      if (on) { scene.background?.set("#0e1524"); scene.fog?.color.set("#0e1524"); }
+      else { if (day.background) scene.background.copy(day.background); if (day.fog) scene.fog.color.copy(day.fog); }
+      state.invalidate();
+    };
   });
   await page.goto(`${url}/?wildsMeasure=1#/world`);
   await page.waitForFunction(() => window.__wilds?.read().chunks === 81, null, { timeout: 30000 });
@@ -158,6 +178,19 @@ try {
   await pose(look([0, bounds.maxZ + 6], [-138, 200], 0.1));
   await measure("outdoors-flying");
   screenshots.flyingOutdoors = await shot("flying-outdoors");
+  // From below against the sky, wings spread: turned belly to the camera, above the view's centre.
+  await studio({ distance: 2.1, drop: -0.45, angle: 0.25, pitch: 1.15, scale: 0.62 });
+  screenshots.flyingOutdoorsBelow = await shot("flying-outdoors-below");
+  // At night: the chase camera, and close.
+  await studio(null);
+  await page.evaluate(() => window.__night(true));
+  await delay(900);
+  screenshots.nightOutdoors = await shot("night-outdoors");
+  await studio({ distance: 1.3, drop: 0.02, angle: 0.65, scale: 0.62 });
+  screenshots.nightClose = await shot("night-close");
+  await studio(null);
+  await page.evaluate(() => window.__night(false));
+  await delay(900);
   // 5. On the lift: a real click on a chair at the base; behind, side, side close, front close.
   await pose(look([-112, 176], [-150, 232], -0.02));
   await boardAChair();
