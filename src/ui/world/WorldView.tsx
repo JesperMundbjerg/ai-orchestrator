@@ -280,6 +280,7 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide }: { state: Inbox
           detail={detail}
           agent={[...waiting.entries()].find(([, w]) => w.itemIds.includes(answering))?.[0] ?? null}
           agents={agents}
+          inLine={entries.some((e) => e.item.id === answering)}
           position={handled.length + 1}
           of={handled.length + 1 + following.length}
           onNext={following.length ? advance : null}

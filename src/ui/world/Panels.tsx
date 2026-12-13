@@ -16,6 +16,8 @@ import { agentMessages, ChatMessage, Conversation, conversation, BetweenAgents, 
 import { chatOrder } from "../talk/chat.ts";
 import { confirmRemove, LAMP, removable, TEAM_LAMP, teamLine } from "../talk/status.ts";
 import type { Waiting } from "./WorldView.tsx";
+import { answerHeading } from "./chat.ts";
+import { agentName } from "../turn.ts";
 import { PipelineButton } from "../pipelines/PipelineButton.tsx";
 import { stallLine } from "../components/StalledTeams.tsx";
 import { PageCommentsSection } from "../components/PageComments.tsx";
@@ -399,9 +401,11 @@ export function AgentPanel({ agent, world, state, waiting, onAnswer, onGo, onClo
 }
 
 /** Answering in the office: the same review view as the inbox, over the office. */
-export function AnswerModal({ detail, agent, agents, position, of, onNext, onDone, onClose }: {
+export function AnswerModal({ detail, agent, agents, inLine = true, position, of, onNext, onDone, onClose }: {
   detail: ItemDetail | null;
   agent: string | null;
+  /** Whether the item is one waiting on you; one opened from a timeline link may be answered already. */
+  inLine?: boolean;
   agents: Map<string, WorldAgent>;
   /** Which question this is of how many, for a chat that goes on through several. */
   position: number;
@@ -412,13 +416,14 @@ export function AnswerModal({ detail, agent, agents, position, of, onNext, onDon
   onClose: () => void;
 }) {
   const who = agent ? agents.get(agent) : null;
+  const heading = answerHeading({ inLine, asker: who?.name ?? null, item: detail?.item ?? null, owner: detail ? agentName(detail.task) : null, position, of });
   return (
     <div className="world-modal" role="dialog" aria-label="Answer" onClick={onClose}>
       <div className="world-modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="panel-head">
           <span>
-            <strong>{who ? `${who.name} is asking` : "Waiting for you"}</strong>
-            {of > 1 ? <span className="muted"> · {position} of {of}</span> : null}
+            <strong>{heading.title}</strong>
+            {heading.note ? <span className="muted"> · {heading.note}</span> : null}
           </span>
           <button className="ghost small" onClick={onClose} aria-label="Close">✕ <kbd>Esc</kbd></button>
         </div>

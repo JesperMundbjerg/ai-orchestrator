@@ -13,3 +13,27 @@ export function followingQuestions<E extends { item: { id: string }; task: { id:
   const theirs = (e: E) => asker !== undefined && agentOf.get(e.task.id) === asker;
   return [...rest.filter(theirs), ...rest.filter((e) => !theirs(e))];
 }
+
+const NOUN = { decide: "question", try: "try-it request", milestone: "milestone" } as const;
+const WHERE: Record<string, string> = {
+  answer_queued: "answered, on its way", delivered: "answered", snoozed: "snoozed", resolved: "handled", withdrawn: "withdrawn", needs_attention: "waiting for you",
+};
+
+/**
+ * The answer chat's heading. A question in the line says who is asking and, in a chat through several, which one
+ * this is. An item that no longer waits on you (opened from a timeline link) says whose it is and where it stands,
+ * and is not counted in the line.
+ */
+export function answerHeading({ inLine, asker, item, owner, position, of }: {
+  inLine: boolean;
+  asker: string | null;
+  item: { type: keyof typeof NOUN; state: string } | null;
+  owner: string | null;
+  position: number;
+  of: number;
+}): { title: string; note: string | null } {
+  if (inLine) return { title: asker ? `${asker} is asking` : "Waiting for you", note: of > 1 ? `${position} of ${of}` : null };
+  if (!item) return { title: "Opening…", note: null };
+  const noun = NOUN[item.type];
+  return { title: owner ? `${owner}'s ${noun}` : `${noun[0]!.toUpperCase()}${noun.slice(1)}`, note: WHERE[item.state] ?? null };
+}
