@@ -389,7 +389,7 @@ export function AgentPanel({ agent, world, state, waiting, onAnswer, onGo, onClo
 
       <BetweenAgents messages={said} agents={agents} />
       {agent.doing ? <div className="agent-doing">{agent.doing}</div> : null}
-      <Conversation agent={agent} messages={thread} between={said.length} />
+      <Conversation agent={agent} messages={thread} between={said.length} onOpenItem={onAnswer} />
       </div>
       </div>
 
