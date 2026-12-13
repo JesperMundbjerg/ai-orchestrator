@@ -6,12 +6,12 @@ import type { FlightPose } from "./flight.ts";
 import { BOOST_OFF, flameLength, packScale } from "./jetpack.ts";
 
 type V3 = [number, number, number];
-/** The pack is built upright (tanks along +Y, nozzles firing down -Y, the bird's back towards -Z),
- * then tilted onto the back so the tanks show in profile from the chase camera and the exhaust
- * fires back and down past the tail, instead of straight at the viewer. */
-const TILT = -0.6;
-/** Where the pack sits on the bird's body (the bird faces -Z; its back is +Y). */
-const MOUNT: V3 = [0, 0.52, 0.15];
+/** The pack is built upright (tanks along +Y, nozzles firing down -Y, the owl's back towards -Z),
+ * then tilted along the owl's spine (owlPose.BODY_TILT, a little more) so the tanks show in profile
+ * from the chase camera and the exhaust fires back and down past the tail, not at the viewer. */
+const TILT = -0.55;
+/** Where the pack sits on the owl's body (it faces -Z; its back is +Z, between the wings' roots). */
+const MOUNT: V3 = [0, 0.19, 0.27];
 const NOZZLES: V3[] = [[-0.085, -0.22, 0], [0.085, -0.22, 0]];
 
 /** Two faceted tanks with flared nozzles on a back plate, baked into one vertex-coloured geometry. */

@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Box3, Euler, Matrix4, Quaternion, Vector3, type BufferGeometry } from "three";
+import { Box3, Euler, Matrix4, Mesh, Quaternion, Vector3, type BufferGeometry } from "three";
 import { flightPose } from "../src/ui/world/flight.ts";
-import { BOOT_HEIGHT, knee, OWL_SCALE, owlPose, PLATE, poseOwl, seatedAt, settle, SKI_BACK, SKI_FRONT, SKI_HALF_WIDTH, SKI_THICK, standingAt, type Leg, type OwlPose } from "../src/ui/world/owlPose.ts";
-import { birdBody, skiBoot, skiWithBinding } from "../src/ui/world/owlShapes.ts";
+import { BODY_TILT, BOOT_HEIGHT, knee, OWL_SCALE, owlPose, PLATE, poseOwl, seatedAt, settle, SIT_HEIGHT, SKI_BACK, SKI_FRONT, SKI_HALF_WIDTH, SKI_THICK, standingAt, type Leg, type OwlPose } from "../src/ui/world/owlPose.ts";
+import { CORE, owlBody, owlHead, owlRig, owlWing, owlWingTip, poseRig, skiBoot, skiWithBinding } from "../src/ui/world/owlShapes.ts";
 import { chair } from "../src/ui/world/wilds/skiShapes.ts";
 import { SkiArea, HANGER, placement } from "../src/ui/world/wilds/ski.ts";
 import { board, seatAt } from "../src/ui/world/wilds/ride.ts";
@@ -33,6 +33,30 @@ const skiFrame = (l: Leg) => frame(l.ski, l.skiRoll, l.skiPitch, l.skiEdge);
 const footFrame = (l: Leg) => frame(l.ankle, l.roll, l.pitch, l.edge);
 const box = (g: BufferGeometry, m: Matrix4) => new Box3().setFromBufferAttribute(g.getAttribute("position") as never).applyMatrix4(m);
 
+/** The owl's feathered parts on its rig, as Bird draws them: body, head, and each wing and wing tip. */
+const rig = owlRig();
+const parts = { body: new Mesh(owlBody()), head: new Mesh(owlHead()), wings: [new Mesh(owlWing()), new Mesh(owlWing())], tips: [new Mesh(owlWingTip()), new Mesh(owlWingTip())] };
+rig.body.add(parts.body); rig.head.add(parts.head);
+for (let i = 0; i < 2; i++) { rig.wings[i]!.add(parts.wings[i]!); rig.tips[i]!.add(parts.tips[i]!); }
+/** Every vertex of these parts in the owl's root frame (owl units), posed. */
+function vertices(p: OwlPose, meshes: Mesh[]): Vector3[] {
+  poseRig(rig, p);
+  rig.root.updateMatrixWorld(true);
+  const out: Vector3[] = [];
+  for (const m of meshes) {
+    const pos = m.geometry.getAttribute("position");
+    for (let i = 0; i < pos.count; i++) out.push(new Vector3().fromBufferAttribute(pos as never, i).applyMatrix4(m.matrixWorld));
+  }
+  return out;
+}
+const feathered = () => [parts.body, parts.head, ...parts.wings, ...parts.tips];
+/** Where the face looks, in the root frame: the head's forward (-Z). */
+function gaze(p: OwlPose): Vector3 {
+  poseRig(rig, p);
+  rig.root.updateMatrixWorld(true);
+  return new Vector3(0, 0, -1).transformDirection(rig.head.matrixWorld);
+}
+
 test("pose weights ease in and out at any frame rate, never snapping", () => {
   let w = 0;
   for (let i = 0; i < 60; i++) w = settle(w, true, 1 / 60);
@@ -58,7 +82,38 @@ test("flight is unchanged at weight zero: the flight pose's body and wings, legs
   const p = poseOwl(owlPose(), flying, 0, 0, { roll: 0.4, pitch: 0.2, bank: 0.1 }, 3, false);
   for (const k of ["bob", "flap", "fold", "lean"] as const) assert.equal(p[k], flying[k]);
   assert.equal(p.sweep, 0); assert.equal(p.twist, 0); assert.equal(p.boot, 0); assert.equal(p.shadow, 1);
-  for (const l of p.legs) assert.ok(l.ankle.y < 0 && l.ankle.y > -0.34 && l.pitch < -2.5, "tucked, toes back");
+  assert.equal(p.tucked, true, "fully flying, nothing of the legs is drawn");
+  for (const l of p.legs) {
+    assert.ok(l.pitch < -2.5, "toes back");
+    // Tucked inside the body's feathers, so they come out of it, not out of thin air, as the owl sits or skis.
+    for (const j of [l.hip, l.knee, l.ankle]) {
+      const b = new Vector3(j.x, j.y - p.bob, j.z).applyAxisAngle(new Vector3(1, 0, 0), -p.lean).applyAxisAngle(new Vector3(1, 0, 0), BODY_TILT);
+      const e = b.sub(new Vector3(...CORE.at)).divide(new Vector3(...CORE.radii)).length();
+      assert.ok(e < 0.95, `joint inside the body (${e.toFixed(2)})`);
+    }
+  }
+  assert.equal(poseOwl(owlPose(), flying, 0.002, 0, FLAT, 0, false).tucked, false, "drawn as soon as it starts to sit");
+  assert.equal(poseOwl(owlPose(), flying, 0, 0.002, FLAT, 0, true).tucked, false, "or to ski");
+});
+
+test("the face looks ahead whether flying, seated or skiing; seated, the owl looks slowly about", () => {
+  const poses = [
+    poseOwl(owlPose(), flightPose(0.4, 1.1, 1), 0, 0, FLAT, 0, false),
+    poseOwl(owlPose(), flightPose(0.4, 1.1, 0), 0, 0, FLAT, 0, false),
+    ...[0, 2, 5, 9].map((t) => poseOwl(owlPose(), flying, 1, 0, FLAT, t, false)),
+    ...[[0, 0], [0.5, 0.3], [-0.7, 0.4]].map(([roll, pitch]) => poseOwl(owlPose(), flying, 0, 1, { roll: roll!, pitch: pitch!, bank: 0 }, 1, true)),
+  ];
+  for (const p of poses) {
+    const g = gaze(p), up = Math.asin(g.y);
+    assert.ok(Math.abs(up) < 0.12, `level within 7° (${up.toFixed(3)} rad)`);
+    assert.ok(Math.abs(p.look) < 0.75 && g.z < -0.7, "facing forward, turned at most a little over 40°");
+  }
+  const looks = [0, 3, 6, 9, 12].map((t) => poseOwl(owlPose(), flying, 1, 0, FLAT, t, false).look);
+  assert.ok(Math.max(...looks) - Math.min(...looks) > 0.4, "seated, the head turns as time passes");
+  for (let t = 0; t < 10; t += 1 / 60) {
+    const a = poseOwl(owlPose(), flying, 1, 0, FLAT, t, false).look, b = poseOwl(owlPose(), flying, 1, 0, FLAT, t + 1 / 60, false).look;
+    assert.ok(Math.abs(b - a) < 0.01, "slowly, never a jerk");
+  }
 });
 
 test("seated: wings folded and still, upright, resting on the seat without sinking into it or the chair's back", () => {
@@ -66,8 +121,7 @@ test("seated: wings folded and still, upright, resting on the seat without sinki
   const beats = [0, 0.7, 1.9, 4.2].map((t) => poseOwl(owlPose(), flightPose(t, t * 10, 1), 1, 0, FLAT, t, false));
   for (const p of beats) {
     assert.ok(Math.abs(p.flap - beats[0]!.flap) < 1e-12 && Math.abs(p.sweep - beats[0]!.sweep) < 1e-12, "no flapping");
-    assert.ok(p.sweep > 1.2 && p.twist > 1, "folded back along the flanks");
-    assert.ok(p.lean > 0.3, "upright, beak up");
+    assert.ok(Math.abs(p.lean - BODY_TILT) < 1e-9, "upright: the body's forward tilt undone");
     assert.equal(p.shadow, 0, "no ground shadow under the chair, which casts none");
     assert.ok(Math.abs(p.roll) < 0.04, "only a gentle sway");
   }
@@ -77,20 +131,23 @@ test("seated: wings folded and still, upright, resting on the seat without sinki
   const at = seatedAt(seat, { x: 0, y: 0, z: 0 });
   const fx = Math.sin(seat.yaw), fz = Math.cos(seat.yaw);
   const ahead = (at.x - seat.x) * fx + (at.z - seat.z) * fz, inward = -((at.x - seat.x) * fz - (at.z - seat.z) * fx) * seat.side;
-  assert.ok(Math.abs(at.y - (seat.y + SEAT_TOP) - 0.336 * OWL_SCALE) < 1e-9);
+  assert.ok(Math.abs(at.y - (seat.y + SEAT_TOP) - SIT_HEIGHT * OWL_SCALE) < 1e-9);
   assert.ok(inward > 0.03, "in from the chair's outer side");
-  const body = birdBody(), v = new Vector3();
-  const m = new Matrix4().makeRotationX(beats[0]!.lean), pos = body.getAttribute("position");
-  let lowest = Infinity, rearmost = Infinity;
-  for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos as never, i).applyMatrix4(m);
-    const y = (at.y - seat.y) + v.y * OWL_SCALE, z = ahead - v.z * OWL_SCALE;
-    lowest = Math.min(lowest, y - SEAT_TOP);
-    if (y - SEAT_TOP < 0.4) rearmost = Math.min(rearmost, z);
+  // Every feathered part, posed as drawn (body, head turned as it looks about, folded wings), in the chair's frame.
+  const above = (v: Vector3) => (at.y - seat.y) + v.y * OWL_SCALE - SEAT_TOP, back = (v: Vector3) => ahead - v.z * OWL_SCALE;
+  for (const p of beats) {
+    const body = vertices(p, [parts.body]), all = vertices(p, feathered());
+    const lowest = Math.min(...body.map(above)), anything = Math.min(...all.map(above));
+    assert.ok(lowest > -0.004 && lowest < 0.008, `the body rests on the seat (${lowest.toFixed(4)} m)`);
+    assert.ok(anything > -0.004, `nothing sinks into the seat (${anything.toFixed(4)} m)`);
+    // The seat's back (skiShapes.chair): its front face is 0.07 m behind the grip line, leaning back.
+    const rearmost = Math.min(...all.filter((v) => above(v) < 0.4).map(back));
+    assert.ok(rearmost > -0.045, `the tail and wings clear the seat back (${rearmost.toFixed(3)} m)`);
+    // Folded: the wings lie down its flanks, below the shoulders and close in, not spread or stuck out behind.
+    const wings = vertices(p, [...parts.wings, ...parts.tips]);
+    assert.ok(Math.max(...wings.map((v) => Math.abs(v.x))) < CORE.radii[0] + 0.1, "close in at the flanks");
+    assert.ok(Math.max(...wings.map((v) => v.y)) < 0.26 && Math.max(...wings.map((v) => v.z)) < CORE.radii[2] + 0.12, "down its sides, not behind it");
   }
-  assert.ok(lowest > -0.004 && lowest < 0.008, `rests on the seat (${lowest.toFixed(4)} m)`);
-  // The seat's back (skiShapes.chair): its front face is 0.07 m behind the grip line, leaning back.
-  assert.ok(rearmost > -0.045, `the tail clears the seat back (${rearmost.toFixed(3)} m)`);
   // Its legs hang over the seat's front edge, feet below the seat, clear of the footrest far below.
   for (const l of beats[0]!.legs) {
     const kneeAhead = ahead - l.knee.z * OWL_SCALE, ankleY = (at.y - seat.y) + l.ankle.y * OWL_SCALE;
@@ -109,6 +166,10 @@ test("on skis: no flapping, a skier's stance with bent knees, each boot standing
     assert.equal(p.boot, 1);
     assert.ok(p.lean < -0.2, "leaning forward");
     assert.ok(Math.sign(p.tilt) === Math.sign(roll) || roll === 0, "wings balance into the turn");
+    assert.ok(roll === 0 ? p.look === 0 : Math.sign(p.look) === -Math.sign(roll), "looking into the turn (a positive roll turns right; a positive look is to its left)");
+    // Folded but held a little out from the flanks, never spread as in flight (about 1 across).
+    const wings = vertices(p, [...parts.wings, ...parts.tips]), span = Math.max(...wings.map((v) => Math.abs(v.x)));
+    assert.ok(span > CORE.radii[0] && span < 0.65, `held a little out (${span.toFixed(2)})`);
     for (const l of p.legs) {
       // Knee in front of the hip-to-ankle line: bent forward, not backward or straight.
       const mid = { x: (l.hip.x + l.ankle.x) / 2, y: (l.hip.y + l.ankle.y) / 2, z: (l.hip.z + l.ankle.z) / 2 };

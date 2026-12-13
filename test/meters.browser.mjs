@@ -24,7 +24,8 @@ const meter = (id, label, window) => ({ id, label, window, usedPercent: 20, rese
 const state = { teams: [], agents: [], messages: [], withFounder: [], work: [], repositories: [], herdr: 'unavailable', usage: {
   meters: [meter('week', 'Claude week', 'week'), meter('five', 'Claude 5-hour', 'five_hour')], agents: {}, teams: {},
 } };
-const world = { state: () => state, react: async () => {}, onChange: () => {} };
+// The office calls reconcile() once at start and invalidate() on every change; a fixed fake world has nothing to do for them.
+const world = { state: () => state, snapshot: () => state, reconcile: () => {}, invalidate: () => {}, react: async () => {}, onChange: () => {} };
 const probe = createServer();
 await new Promise((r) => probe.listen(0, '127.0.0.1', r));
 const port = probe.address().port;

@@ -1,38 +1,65 @@
-import { useEffect, useMemo, useRef, type RefObject } from "react";
+import { useEffect, useMemo, type RefObject } from "react";
 import { createPortal, useFrame, useThree } from "@react-three/fiber";
-import { Color, InstancedMesh, Matrix4, MeshStandardMaterial, PlaneGeometry, Quaternion, ShaderMaterial, Vector3, type Group } from "three";
+import { BufferAttribute, BufferGeometry, Color, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Quaternion, ShaderMaterial, Vector3 } from "three";
 import type { OwlPose, P3 } from "./owlPose.ts";
-import { birdBody, birdFoot, birdWing, birdWingTip, legSegment, skiBoot, skiWithBinding, SHIN_COLOR, SHIN_RADIUS, THIGH_COLOR, THIGH_RADIUS } from "./owlShapes.ts";
+import { legSegment, owlBody, owlFoot, owlHead, owlRig, owlWing, owlWingTip, poseRig, skiBoot, skiWithBinding, SHIN_COLOR, SHIN_RADIUS, THIGH_COLOR, THIGH_RADIUS } from "./owlShapes.ts";
 import type { Rect } from "./building.ts";
 import { walkingHeight } from "./wilds/land.ts";
 
 const ZERO = new Matrix4().makeScale(0, 0, 0);
 const X = new Vector3(1, 0, 0), Y = new Vector3(0, 1, 0), Z = new Vector3(0, 0, 1);
+const passThrough = () => {};
+
+/** Three soft lobes (body, each wing) as one mesh: four corners each, rewritten in world space every frame. */
+function lobes(): BufferGeometry {
+  const g = new BufferGeometry(), uv = new Float32Array(24), index: number[] = [];
+  for (let k = 0; k < 3; k++) {
+    uv.set([0, 1, 1, 1, 0, 0, 1, 0], k * 8);
+    const o = k * 4;
+    index.push(o, o + 2, o + 1, o + 2, o + 3, o + 1);
+  }
+  g.setAttribute("position", new BufferAttribute(new Float32Array(36), 3));
+  g.setAttribute("uv", new BufferAttribute(uv, 2));
+  g.setIndex(index);
+  return g;
+}
 
 /**
- * Ref-driven animation: no React updates, textures, skeleton, or per-frame mesh creation. The legs,
- * bare feet, ski boots and skis are four small instanced meshes, built once; boots and skis are
- * hidden (no draw call) until the owl wears them, and their pose comes from owlPose.ts.
+ * Ref-driven animation: no React updates, textures, skeleton, or per-frame mesh creation. The body,
+ * head, wings and wing tips are posed by owlShapes.poseRig; the legs, feet, ski boots and skis are four
+ * small instanced meshes, built once. Fully flying, the legs are tucked in and nothing of them is drawn;
+ * boots and skis are hidden until the owl wears them. Nothing of the owl takes a click.
  */
 export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect }) {
   const scene = useThree(s => s.scene);
   const parts = useMemo(() => {
     const feathers = new MeshStandardMaterial({ vertexColors: true, roughness: 1, flatShading: true });
     const plastic = new MeshStandardMaterial({ vertexColors: true, roughness: 0.55, flatShading: true });
+    const rig = owlRig();
+    const mesh = (geometry: BufferGeometry) => {
+      const m = new Mesh(geometry, feathers);
+      m.raycast = passThrough;
+      return m;
+    };
+    const body = owlBody(), head = owlHead(), wing = owlWing(), tip = owlWingTip();
+    rig.body.add(mesh(body));
+    rig.head.add(mesh(head));
+    for (let i = 0; i < 2; i++) { rig.wings[i]!.add(mesh(wing)); rig.tips[i]!.add(mesh(tip)); }
     const instanced = (geometry: ConstructorParameters<typeof InstancedMesh>[0], material: MeshStandardMaterial, count: number, name: string) => {
-      const mesh = new InstancedMesh(geometry, material, count);
-      mesh.name = name;
-      mesh.frustumCulled = false;
-      mesh.raycast = () => {};
-      for (let i = 0; i < count; i++) mesh.setMatrixAt(i, ZERO);
-      return mesh;
+      const m = new InstancedMesh(geometry, material, count);
+      m.name = name;
+      m.frustumCulled = false;
+      m.raycast = passThrough;
+      for (let i = 0; i < count; i++) m.setMatrixAt(i, ZERO);
+      m.visible = false;
+      return m;
     };
     const legs = instanced(legSegment(), new MeshStandardMaterial({ roughness: 1, flatShading: true }), 4, "founder-bird-legs");
-    // Thighs feathered, shins bare.
+    // Feathered thighs, and feathered (paler) shins.
     for (let i = 0; i < 4; i++) legs.setColorAt(i, new Color(i < 2 ? THIGH_COLOR : SHIN_COLOR));
     return {
-      body: birdBody(), wing: birdWing(), tip: birdWingTip(), feathers, plastic, legs,
-      feet: instanced(birdFoot(), feathers, 2, "founder-bird-feet"),
+      rig, geometries: [body, head, wing, tip], feathers, plastic, legs,
+      feet: instanced(owlFoot(), feathers, 2, "founder-bird-feet"),
       boots: instanced(skiBoot(), plastic, 2, "founder-bird-boots"),
       skis: instanced(skiWithBinding(), plastic, 2, "founder-bird-skis"),
       m: new Matrix4(), q: new Quaternion(), qa: new Quaternion(), at: new Vector3(), dir: new Vector3(), size: new Vector3(),
@@ -41,10 +68,8 @@ export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect 
   // The office shadow map is deliberately only 5 Hz. Do not cast into it: these
   // three soft lobes project the actual animated transforms on EVERY drawn frame.
   // No second clock, shadow camera, render target or office-wide shadow refresh.
-  const shadow = useMemo(() => ({
-    lobes: [new PlaneGeometry(1, 1), new PlaneGeometry(1, 1), new PlaneGeometry(1, 1)],
-    a: new Vector3(), b: new Vector3(),
-    material: new ShaderMaterial({
+  const shadow = useMemo(() => {
+    const material = new ShaderMaterial({
       transparent: true, depthWrite: false,
       uniforms: { opacity: { value: 0.2 } },
       vertexShader: `varying vec2 vUv;
@@ -52,29 +77,23 @@ export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect 
       fragmentShader: `varying vec2 vUv; uniform float opacity;
         void main() { float r = length(vUv * 2.0 - 1.0);
           gl_FragColor = vec4(0.16, 0.12, 0.08, opacity * (1.0 - smoothstep(0.2, 1.0, r))); }`,
-    }),
-  }), []);
-  const body = useRef<Group>(null), left = useRef<Group>(null), right = useRef<Group>(null);
-  const leftTip = useRef<Group>(null), rightTip = useRef<Group>(null);
+    });
+    const mesh = new Mesh(lobes(), material);
+    mesh.name = "founder-bird-shadow";
+    mesh.frustumCulled = false;
+    mesh.raycast = passThrough;
+    return { mesh, material, a: new Vector3(), b: new Vector3() };
+  }, []);
   useEffect(() => () => {
-    for (const g of [parts.body, parts.wing, parts.tip, parts.legs.geometry, parts.feet.geometry, parts.boots.geometry, parts.skis.geometry]) g.dispose();
+    for (const g of [...parts.geometries, parts.legs.geometry, parts.feet.geometry, parts.boots.geometry, parts.skis.geometry]) g.dispose();
     for (const m of [parts.legs, parts.feet, parts.boots, parts.skis]) m.dispose();
     for (const m of [parts.feathers, parts.plastic, parts.legs.material as MeshStandardMaterial]) m.dispose();
-    shadow.lobes.forEach(part => part.dispose());
+    shadow.mesh.geometry.dispose();
     shadow.material.dispose();
   }, [parts, shadow]);
   useFrame(() => {
-    if (!body.current || !left.current || !right.current || !leftTip.current || !rightTip.current) return;
-    const p = pose.current;
-    body.current.position.y = p.bob;
-    body.current.rotation.set(p.lean, 0, p.roll);
-    for (const [wing, side] of [[left.current, -1], [right.current, 1]] as const) {
-      // Sweep back (Y), turn about its length (X), then raise or lower (Z); mirrored per side.
-      wing.position.set(side * p.shoulder, 0.08, 0);
-      wing.rotation.set(-p.twist, -side * p.sweep, side * p.flap - p.tilt, "YXZ");
-    }
-    // Mirroring the left wing also mirrors its wrist: both tips sweep back on recovery.
-    leftTip.current.rotation.y = rightTip.current.rotation.y = -p.fold;
+    const p = pose.current, { rig } = parts;
+    poseRig(rig, p);
     const { legs, feet, boots, skis, m, q, qa, at, dir, size } = parts;
     const segment = (index: number, from: P3, to: P3, radius: number) => {
       dir.set(to.x - from.x, to.y - from.y, to.z - from.z);
@@ -87,8 +106,8 @@ export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect 
       legs.setMatrixAt(index, m.compose(at, q, size.set(radius, length + lap * 2, radius)));
     };
     const turn = (a: number, b: number, c: number) => q.setFromAxisAngle(Z, a).multiply(qa.setFromAxisAngle(X, b)).multiply(qa.setFromAxisAngle(Z, c));
-    const booted = p.boot > 0.01, bare = p.boot < 0.98;
-    for (let i = 0; i < 2; i++) {
+    const shown = !p.tucked, booted = p.boot > 0.01, bare = shown && p.boot < 0.98;
+    if (shown) for (let i = 0; i < 2; i++) {
       const leg = p.legs[i]!;
       segment(i, leg.hip, leg.knee, THIGH_RADIUS);
       segment(2 + i, leg.knee, leg.ankle, SHIN_RADIUS);
@@ -100,52 +119,45 @@ export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect 
       turn(leg.skiRoll, leg.skiPitch, leg.skiEdge);
       skis.setMatrixAt(i, p.skis ? m.compose(at.set(leg.ski.x, leg.ski.y, leg.ski.z), q, size.setScalar(1)) : ZERO);
     }
-    feet.visible = bare; boots.visible = booted; skis.visible = p.skis;
-    for (const mesh of [legs, feet, boots, skis]) mesh.instanceMatrix.needsUpdate = true;
-    body.current.updateWorldMatrix(true, true);
-    const scale = shadow.a.setFromMatrixScale(body.current.matrixWorld).x;
+    legs.visible = shown; feet.visible = bare; boots.visible = shown && booted; skis.visible = shown && p.skis;
+    if (shown) for (const mesh of [legs, feet, boots, skis]) mesh.instanceMatrix.needsUpdate = true;
+    rig.body.updateWorldMatrix(true, true);
+    const { a, b } = shadow;
+    const scale = a.setFromMatrixScale(rig.body.matrixWorld).x;
+    const vertices = shadow.mesh.geometry.getAttribute("position") as BufferAttribute;
     const project = (index: number, width: number) => {
-      const { a, b } = shadow;
       const dx = b.x - a.x, dz = b.z - a.z, length = Math.hypot(dx, dz);
       const ux = length > 0.00001 ? dx / length : 1, uz = length > 0.00001 ? dz / length : 0;
-      const lobe = shadow.lobes[index]!, vertices = lobe.getAttribute("position"), uv = lobe.getAttribute("uv");
-      for (let i = 0; i < vertices.count; i++) {
-        const along = (uv.getX(i) - 0.5) * (length + width * scale);
-        const across = (0.5 - uv.getY(i)) * width * scale;
+      for (let i = 0; i < 4; i++) {
+        const along = ((i & 1) - 0.5) * (length + width * scale);
+        const across = ((i >> 1) - 0.5) * width * scale;
         const x = (a.x + b.x) / 2 + along * ux - across * uz;
         const z = (a.z + b.z) / 2 + along * uz + across * ux;
-        vertices.setXYZ(i, x, walkingHeight(x, z, bounds) + 0.065, z);
+        vertices.setXYZ(index * 4 + i, x, walkingHeight(x, z, bounds) + 0.065, z);
       }
-      vertices.needsUpdate = true;
     };
-    body.current.localToWorld(shadow.a.set(0, 0, -0.2));
-    body.current.localToWorld(shadow.b.set(0, 0, 0.26));
-    const altitude = shadow.a.y - walkingHeight(shadow.a.x, shadow.a.z, bounds);
+    rig.body.localToWorld(a.set(0, 0, -0.18));
+    rig.body.localToWorld(b.set(0, 0, 0.22));
+    const altitude = a.y - walkingHeight(a.x, a.z, bounds);
     // No giant aerial shadow at overview height; softly disappear instead. None on the chair, which casts none either.
-    shadow.material.uniforms.opacity!.value = 0.22 * p.shadow * Math.max(0, Math.min(1, (10 - altitude) / 7));
-    project(0, 0.55);
-    left.current.localToWorld(shadow.a.set(0, 0, 0));
-    leftTip.current.localToWorld(shadow.b.set(0.36, 0, 0));
-    project(1, 0.3);
-    right.current.localToWorld(shadow.a.set(0, 0, 0));
-    rightTip.current.localToWorld(shadow.b.set(0.36, 0, 0));
-    project(2, 0.3);
+    const opacity = 0.22 * p.shadow * Math.max(0, Math.min(1, (10 - altitude) / 7));
+    shadow.material.uniforms.opacity!.value = opacity;
+    shadow.mesh.visible = opacity > 0.002;
+    if (!shadow.mesh.visible) return;
+    project(0, 0.52);
+    for (let i = 0; i < 2; i++) {
+      rig.wings[i]!.localToWorld(a.set(0, 0, 0));
+      rig.tips[i]!.localToWorld(b.set(0.36, 0, 0));
+      project(1 + i, 0.3);
+    }
+    vertices.needsUpdate = true;
   });
-  return <><group ref={body}>
-    <mesh geometry={parts.body} material={parts.feathers} />
-    {([-1, 1] as const).map(side => <group key={side} ref={side < 0 ? left : right} position={[side * 0.19, 0.08, 0]} scale={[side, 1, 1]}>
-      <mesh geometry={parts.wing} material={parts.feathers} />
-      <group ref={side < 0 ? leftTip : rightTip} position={[0.43, 0, 0]}>
-        <mesh geometry={parts.tip} material={parts.feathers} />
-      </group>
-    </group>)}
-  </group>
+  return <>
+    <primitive object={parts.rig.root} />
     <primitive object={parts.legs} />
     <primitive object={parts.feet} />
     <primitive object={parts.boots} />
     <primitive object={parts.skis} />
-    {createPortal(<group name="founder-bird-shadow">
-      {shadow.lobes.map((lobe, i) => <mesh key={i} geometry={lobe} material={shadow.material} frustumCulled={false} raycast={() => {}} />)}
-    </group>, scene)}
+    {createPortal(<primitive object={shadow.mesh} />, scene)}
   </>;
 }
