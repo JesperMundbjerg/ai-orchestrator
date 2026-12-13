@@ -155,9 +155,21 @@ It supplies `review_submit` and `review_activity`, reports activity, and deliver
 
 The command hooks deliver at turn boundaries, prompt submission and session start. The HTTP hooks report current tools/helpers and do not change Claude's behavior; omit them if unwanted. An idle session connected through herdr can receive the terminal fallback. Hooks do nothing useful while the service is down; check PATH and inherited URL when troubleshooting.
 
-### Codex: explicit pull
+### Codex: turn-boundary delivery
 
-Submit via the CLI, then collect with `inbox replies --ack`. Do not assume Codex hooks or `codex queue` are verified live delivery paths. See the [compatibility notes](docs/ARCHITECTURE.md).
+Codex hooks are enabled by default; register `inbox hook codex` for three events in the repository's `.codex/hooks.json` (or your own `~/.codex/hooks.json`). **Merge, do not replace**, existing entries:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "inbox hook codex", "timeout": 30 }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "inbox hook codex", "timeout": 30 }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "inbox hook codex", "timeout": 30 }] }]
+  }
+}
+```
+
+Like the Claude hook, it hands over answers at session start and prompt submission as context, and at Stop continues the turn with them; outside herdr it also hands over office messages, and it tells the office the session's model. A linked worktree reads the main checkout's `.codex/hooks.json`. **Codex runs a project's hooks only in a trusted project, and only once you have reviewed and trusted the hook definitions:** run `/hooks` in Codex once after adding them, and again after any change to them. Without the hook, submit via the CLI and collect with `inbox replies --ack`. `codex queue` is not a verified delivery path. See [DESIGN](docs/DESIGN.md#codex).
 
 ## Office reference (optional)
 
