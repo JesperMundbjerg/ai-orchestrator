@@ -21,9 +21,13 @@
 // Skiers: within AVOID metres the eagle slides aside, away from the skier (across the run), and no
 // closer than GAP: a skier closing faster than the slide is undone by pushing the eagle back out
 // to GAP, straight away from the skier. The skiers themselves never notice; their motion is theirs.
+//
+// The top: steering may start at the pair, before the run's own start, so above u = 0 the frame
+// carries on straight up the run's first heading (to U_TOP, the pair's level). The top station's
+// bull wheel and the low chairs coming into it are kept out of: the eagle slides round them.
 import type { Lane, SkiArea } from "./ski.ts";
 import { POSE, SKIERS, placement } from "./ski.ts";
-import { RUN_LENGTH, between } from "./mountain.ts";
+import { BOTTOM, RUN_LENGTH, TOP as STATION, between } from "./mountain.ts";
 
 /** Seconds per step: every descent is stepped on this grid of the skiers' clock. */
 export const H = 1 / 120;
@@ -36,6 +40,13 @@ const HERD_FROM = 175, HERD_TO = 255;
 /** The run-out: braking begins LEAVE metres before the run's end and stops within RUN_OUT. */
 export const LEAVE = 14, RUN_OUT = 6;
 export const U_STOP = RUN_LENGTH - LEAVE;
+/** The frame reaches this far above the run's start: the pair's level, a little above. */
+export const U_TOP = -13;
+/** Kept this far (plan metres) from the top station's bull wheel and from the line's first STATION_DOWN metres below it. */
+export const STATION_R = 3.6;
+export const STATION_DOWN = 6;
+/** Above this far down the run the station is near enough to check. */
+const STATION_BELOW = 12;
 /** Standing still hands off within this of the run-out (on the flat apron) ends the descent there. */
 const STILL = 30;
 /** Skiers: slid away from within AVOID, never closer than GAP (plan metres, centre to centre). */
@@ -96,13 +107,39 @@ export interface Run {
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const TRACK: Lane = { pace: 1, amp: 0, wave: 1, phase: 0, shift: 0 };
-const AT = placement(), SK = placement();
+const AT = placement(), SK = placement(), TOP_AT = { u: 0, s: 0 };
 const OTHERS = new Float64Array(SKIERS * 4);
 
 /** The plan point s metres right of the centreline at u, and the centreline's heading there (AT.yaw). Reuses AT. */
 export function runPoint(area: SkiArea, u: number, s: number) {
   TRACK.shift = s;
-  return area.carve(TRACK, u, AT, true);
+  area.carve(TRACK, Math.max(0, u), AT, true);
+  // Above the run's start, straight on up its first heading.
+  if (u < 0) { AT.x += Math.sin(AT.yaw) * u; AT.z += Math.cos(AT.yaw) * u; }
+  return AT;
+}
+/** (u, s) of a plan point at or above the run's start (exact there, where the frame is straight), written into `out`. */
+export function runAt(area: SkiArea, x: number, z: number, out: { u: number; s: number }) {
+  const o = runPoint(area, 0, 0), tx = Math.sin(o.yaw), tz = Math.cos(o.yaw), dx = x - o.x, dz = z - o.z;
+  out.u = Math.min(0, dx * tx + dz * tz); out.s = dx * -tz + dz * tx;
+  return out;
+}
+/**
+ * Pushes (u, s) out of the top station: the bull wheel, with the chairs swinging round it, and the
+ * line's first STATION_DOWN metres below it, where the chairs still hang low. Returns the push in
+ * metres (0 when clear).
+ */
+function station(area: SkiArea, at: { u: number; s: number }): number {
+  const p = runPoint(area, at.u, at.s), dx = (STATION.x - BOTTOM.x) / area.line, dz = (STATION.z - BOTTOM.z) / area.line;
+  const down = clamp(-((p.x - STATION.x) * dx + (p.z - STATION.z) * dz), 0, STATION_DOWN);
+  const ox = p.x - (STATION.x - dx * down), oz = p.z - (STATION.z - dz * down), d = Math.hypot(ox, oz);
+  if (d >= STATION_R) return 0;
+  const tx = Math.sin(p.yaw), tz = Math.cos(p.yaw), push = STATION_R - d;
+  // Straight out from the line (to the run's right, the pair's side, when right on it).
+  const ux = d > 1e-6 ? ox / d : -tz, uz = d > 1e-6 ? oz / d : tx;
+  at.s = clamp(at.s + push * (ux * -tz + uz * tx), -LIMIT, LIMIT);
+  at.u = clamp(at.u + push * (ux * tx + uz * tz), U_TOP, RUN_LENGTH);
+  return push;
 }
 /** How fast the centreline turns at u, radians a metre (positive turning left, as yaw grows). */
 function bend(area: SkiArea, u: number): number {
@@ -122,6 +159,15 @@ export function startRun(area: SkiArea, clock: number, view: number): Run {
 }
 
 export const copyRun = (from: Run, to: Run): Run => Object.assign(to, from);
+
+/**
+ * The first steered state when A or D is pressed before the top of the lane, standing at the pair or
+ * gliding off: at (x, z), the skis heading `yaw`, moving at `v` along them, the view's heading `view`.
+ */
+export function startAt(area: SkiArea, clock: number, x: number, z: number, yaw: number, v: number, view: number): Run {
+  const at = runAt(area, x, z, { u: 0, s: 0 }), a = wrap(runPoint(area, at.u, at.s).yaw - yaw);
+  return { clock, u: at.u, s: at.s, a, v, turn: 0, auto: 0, line: at.s, phase: a >= 0 ? 0 : Math.PI, yaw, lean: 0, view, brake: 0, done: false, shoved: 0 };
+}
 
 /**
  * One step of H seconds: from `from` with the founder's steer held (-1 is A, left; 1 is D, right;
@@ -176,7 +222,7 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
   let across = v * Math.sin(a) * H;
   across *= across > 0 ? 1 - right : 1 - left;
   const k = bend(area, u), held = (to: number, was: number) => clamp(to, Math.min(leftAt(u), was), hi);
-  u = clamp(u + along / Math.max(0.3, 1 + s * k), 0, RUN_LENGTH);
+  u = clamp(u + along / Math.max(0.3, 1 + s * k), U_TOP, RUN_LENGTH);
   s = held(s + across, s);
   r.phase += along * K;
   // Out of the skiers' way: slide aside within AVOID (now, or LEAD seconds on), and never closer than GAP.
@@ -216,10 +262,12 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
     // groomed run, though maybe past the finish's moving left side.
     const ux = d > 1e-6 ? dx / d : nx * (middle >= s ? 1 : -1), uz = d > 1e-6 ? dz / d : nz * (middle >= s ? 1 : -1), push = GAP - d;
     s = clamp(s + push * (ux * nx + uz * nz), -LIMIT, hi);
-    u = clamp(u + (push * (ux * tx + uz * tz)) / Math.max(0.3, 1 + s * k), 0, RUN_LENGTH);
+    u = clamp(u + (push * (ux * tx + uz * tz)) / Math.max(0.3, 1 + s * k), U_TOP, RUN_LENGTH);
     r.shoved++;
     p = runPoint(area, u, s); tx = Math.sin(p.yaw); tz = Math.cos(p.yaw); nx = -tz; nz = tx;
   }
+  // Round the top station, never into it.
+  if (u < STATION_BELOW) { TOP_AT.u = u; TOP_AT.s = s; if (station(area, TOP_AT) > 0) { u = TOP_AT.u; s = TOP_AT.s; } }
   // The run-out: an even stop within RUN_OUT, whatever the speed it arrives with. Standing still on
   // the last stretch, hands off a while, it has stopped there.
   if (r.brake === 0 && u >= U_STOP) r.brake = Math.max(0.6, (v * v) / (2 * RUN_OUT));

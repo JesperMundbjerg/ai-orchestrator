@@ -10,7 +10,9 @@
 // are fixed when the skis go on: the moment it pushes off is picked, from a few, to keep furthest
 // from every skier on the snow while it glides (standing at the pair, a skier may step off the chair
 // at the unload point 3.2 m away, whatever is picked). Once steering, it slides aside from skiers
-// itself (steer.ts).
+// itself (steer.ts). A or D pressed while it stands or glides off starts the steering there and
+// then, from where it is, the way its skis point and as fast as it glides: the rest of the wait and
+// the glide are skipped, and from then on the slide aside is its only way round the skiers.
 //
 // Time: standing and gliding off are functions of time. Steering is stepped on a fixed grid of the
 // skiers' clock (steer.H), so the frame rate never changes the path. A tab hidden mid-run pauses
@@ -19,7 +21,7 @@ import type { SkiPose, Skiing } from "./liftRide.ts";
 import { OWL_SCALE, SKI_BACK, SKI_FRONT, SKI_GAUGE, SKI_HALF_WIDTH } from "../owlPose.ts";
 import { BOTTOM, TOP, between } from "./mountain.ts";
 import { GLIDE, POSE, SKIERS, type Lane, type Placement, placement, type SkiArea } from "./ski.ts";
-import { H, LANE, copyRun, runPoint, startRun, stepRun, type Run } from "./steer.ts";
+import { H, LANE, copyRun, runPoint, startAt, startRun, stepRun, type Run } from "./steer.ts";
 
 export { LANE };
 /**
@@ -39,6 +41,8 @@ const FRONT = SKI_FRONT * OWL_SCALE, BACK = SKI_BACK * OWL_SCALE, ACROSS = (SKI_
 const LOOK = 1.5, LOOK_SPEED = 2;
 /** A frame this long after the last step means the tab was hidden: the descent pauses, and goes on CATCH_UP seconds back. */
 const GAP = 0.25, CATCH_UP = 0.1;
+/** The glide's speed, when A or D takes over from it, is read over this last stretch of seconds. */
+const SPEED_SPAN = 0.02;
 
 export interface Pair { x: number; y: number; z: number; yaw: number }
 
@@ -54,7 +58,7 @@ export interface Descent {
   /** When the skis went on (seconds), and how long the eagle stands before pushing off. */
   since: number;
   wait: number;
-  /** When A and D start to steer: the top of its lane, at the end of the glide off. */
+  /** When steering starts hands off: the top of its lane, at the end of the glide off (A or D starts it sooner). */
   steers: number;
   /** The least plan distance to any skier on the snow while gliding off, as worked out when it started. */
   clearance: number;
@@ -146,8 +150,9 @@ export interface Steered extends Skiing {
 
 /**
  * The descent as the eagle reads it. Standing and gliding off, every pose is a function of time; from
- * the top of its lane, each call takes whole steps of steer.H up to `seconds` with the steer given
- * (-1 left, 1 right, 0 hands off), and draws between the last two. Nothing is allocated per call.
+ * the top of its lane, or from the first call with A or D held if that is sooner, each call takes
+ * whole steps of steer.H up to `seconds` with the steer given (-1 left, 1 right, 0 hands off), and
+ * draws between the last two. Nothing is allocated per call.
  */
 export function skiing(area: SkiArea, d: Descent): Steered {
   const pair = pairAt(area), scratch = placement();
@@ -158,11 +163,19 @@ export function skiing(area: SkiArea, d: Descent): Steered {
     pose(seconds, out, steer = 0) {
       if (!now && seconds < d.steers) {
         const t = Math.max(0, seconds - d.since);
-        glide(area, pair, d.wait, t, scratch, true);
-        out.x = scratch.x; out.z = scratch.z; out.yaw = scratch.yaw; out.roll = 0; out.done = false;
-        out.heading = lookOf(area, pair, d.wait, t, scratch);
-        lie(area, out);
-        return out;
+        if (steer !== 0) {
+          // A or D: steering starts here, from the glide as it is (standing still before the push-off).
+          const view = lookOf(area, pair, d.wait, t, scratch), b = glide(area, pair, d.wait, Math.max(0, t - SPEED_SPAN), scratch, true), bx = b.x, bz = b.z;
+          const g = glide(area, pair, d.wait, t, scratch, true), v = Math.hypot(g.x - bx, g.z - bz) / SPEED_SPAN;
+          now = startAt(area, seconds, g.x, g.z, g.yaw, v, view);
+          was = copyRun(now, { ...now });
+        } else {
+          glide(area, pair, d.wait, t, scratch, true);
+          out.x = scratch.x; out.z = scratch.z; out.yaw = scratch.yaw; out.roll = 0; out.done = false;
+          out.heading = lookOf(area, pair, d.wait, t, scratch);
+          lie(area, out);
+          return out;
+        }
       }
       if (!now || !was) {
         now = startRun(area, d.steers, lookOf(area, pair, d.wait, d.wait + GLIDE, scratch));

@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GAUGE, POSE, QUEUE, SKIERS, SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
+import { GAUGE, GLIDE, POSE, QUEUE, SKIERS, SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
 import { descend, skiing, type Descent, type Steered } from "../src/ui/world/wilds/descent.ts";
 import { skiPose, type SkiPose } from "../src/ui/world/wilds/liftRide.ts";
 import { BOTTOM, PISTE_HALF_WIDTH, RUN_LENGTH, TOP, runDistance } from "../src/ui/world/wilds/mountain.ts";
-import { GAP, H, LIMIT, copyRun, leftAt, runPoint, startRun, stepRun, type Run } from "../src/ui/world/wilds/steer.ts";
+import { GAP, H, LIMIT, STATION_DOWN, STATION_R, copyRun, leftAt, runPoint, startRun, stepRun, type Run } from "../src/ui/world/wilds/steer.ts";
 
 const office = { minX: -24, maxX: 24, minZ: -22, maxZ: 21 };
 const area = new SkiArea(office);
@@ -207,6 +207,66 @@ test("the frame rate doesn't change the path", () => {
     assert.ok(worst < 0.05 && turned < 0.01, `${fps} fps: the same path as 60 fps (${(worst * 100).toFixed(1)} cm, ${turned.toFixed(4)} rad apart at most)`);
     assert.ok(Math.abs(r.t - base.t) < 0.05, `${fps} fps: the same finish (${r.t.toFixed(2)} s against ${base.t.toFixed(2)} s)`);
   }
+});
+
+/** Plan distance from the top station: its bull wheel, and the line's first STATION_DOWN metres below it. */
+function fromStation(x: number, z: number): number {
+  const dx = (TOP.x - BOTTOM.x) / area.line, dz = (TOP.z - BOTTOM.z) / area.line;
+  const down = Math.max(0, Math.min(STATION_DOWN, -((x - TOP.x) * dx + (z - TOP.z) * dz)));
+  return Math.hypot(x - (TOP.x + -dx * down), z - (TOP.z + -dz * down));
+}
+
+test("A or D pressed standing at the pair or gliding off steers from there at once: no wait, no jump, and the turn goes its way", () => {
+  const d = descend(area, T), step = 1 / 60;
+  // Standing (before the push-off), early in the glide, and late in it.
+  for (const press of [Math.round(d.wait / 2 / step) * step, Math.round((d.wait + GLIDE * 0.3) / step) * step, Math.round((d.wait + GLIDE * 0.8) / step) * step]) {
+    for (const key of [-1, 1]) {
+      const hands = skiing(area, d), steered = skiing(area, d), a = skiPose(), b = skiPose();
+      let t = 0;
+      for (; t < press - step / 2; t += step) { hands.pose(T + t, a, 0); steered.pose(T + t, b, 0); }
+      assert.equal(steered.run(), null, "hands off, standing and gliding off are as before");
+      hands.pose(T + t, a, 0); steered.pose(T + t, b, key);
+      const run = steered.run();
+      assert.ok(run && Math.abs(run.clock - (T + t)) < 1e-9, `${key < 0 ? "A" : "D"} at ${press.toFixed(2)} s steers from that moment, ${(d.steers - T - press).toFixed(2)} s before the top of the lane`);
+      assert.ok(Math.hypot(a.x - b.x, a.z - b.z) < 1e-6 && Math.abs(wrap(a.yaw - b.yaw)) < 1e-6 && Math.abs(wrap(a.heading - b.heading)) < 1e-6, "from exactly where it was, facing the same way, the view unmoved");
+      // The view's right on screen as the key goes down; a second later the eagle has turned and gone that way.
+      const view = Math.atan2(Math.sin(b.heading), -Math.cos(b.heading)), rx = Math.cos(view), rz = Math.sin(view), yaw0 = b.yaw;
+      let last = { ...b }, jump = 0;
+      for (let k = 0; k < 60; k++) {
+        t += step; hands.pose(T + t, a, 0); steered.pose(T + t, b, key);
+        jump = Math.max(jump, Math.hypot(b.x - last.x, b.z - last.z) / step); last = { ...b };
+      }
+      assert.ok(jump < 9, `no jump (${jump.toFixed(1)} m/s at most)`);
+      assert.ok(Math.sign(wrap(b.yaw - yaw0)) === -key && Math.abs(wrap(b.yaw - yaw0)) > 0.5, `the skis turned ${key < 0 ? "left" : "right"} (${wrap(b.yaw - yaw0).toFixed(2)} rad)`);
+      const onScreen = (b.x - a.x) * rx + (b.z - a.z) * rz;
+      assert.ok(Math.sign(onScreen) === key, `and it went ${key < 0 ? "left" : "right"} of where hands off would be (${onScreen.toFixed(2)} m on screen)`);
+      // Then hands off it carves on down to the stop as ever.
+      for (; t < 300 && !b.done; t += step) steered.pose(T + t, b, 0);
+      assert.ok(b.done && Math.hypot(b.x - BOTTOM.x, b.z - BOTTOM.z) < 30, "and still stops beside the base station");
+    }
+  }
+});
+
+test("steering from the pair, the eagle slides round the top station and the skiers, never into them, and reaches the bottom", () => {
+  let station = Infinity, least = Infinity, slowest = 0;
+  const next = random(11);
+  // Half held A from the pair for 5 s (left, round towards the station), half random keys from a random moment.
+  for (let i = 0; i < 16; i++) {
+    const start = T + i * (area.period / 16) + 0.21, d = descend(area, start), run = skiing(area, d), out = skiPose(), towards = i % 2 === 0;
+    const press = towards ? 0.1 : next() * (d.steers - start), keys = Array.from({ length: 200 }, () => (next() < 0.3 ? 0 : next() < 0.5 ? -1 : 1));
+    let t = 0;
+    for (; t < 300 && !out.done; t += 1 / 60) {
+      run.pose(start + t, out, t < press ? 0 : towards ? (t < press + 5 ? -1 : 0) : keys[Math.floor((t - press) / 0.8) % keys.length]!);
+      if (t < press) continue;
+      station = Math.min(station, fromStation(out.x, out.z));
+      least = Math.min(least, nearest(out.x, out.z, start + t));
+    }
+    assert.ok(out.done, `start ${i} reaches the bottom`);
+    slowest = Math.max(slowest, t);
+  }
+  assert.ok(station >= STATION_R - 0.05, `never into the top station or the low chairs coming into it (${station.toFixed(2)} m from its line)`);
+  assert.ok(least >= GAP - 0.15, `never closer than ${GAP} m to a skier on the snow (${least.toFixed(2)} m)`);
+  assert.ok(slowest < 200, `the slowest took ${slowest.toFixed(0)} s`);
 });
 
 test("a hidden tab pauses the descent: it goes on from where it was", () => {
