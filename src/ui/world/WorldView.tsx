@@ -200,7 +200,7 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide }: { state: Inbox
           <button className="ghost small" type="button" aria-expanded={controlsOpen} aria-controls="world-controls-popover" onClick={() => setControlsOpen((open) => !open)}>Controls</button>
           {controlsOpen ? (
             <div className="world-controls-popover" id="world-controls-popover" role="dialog" aria-label="Office controls">
-              <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> fly · <kbd>Q</kbd><kbd>E</kbd> turn · <kbd>Shift</kbd> fly faster · hold <kbd>B</kbd> to boost with a jetpack · release to hover · drag to turn · scroll or <kbd>+</kbd><kbd>−</kbd> to zoom · your bird stays with the view · click someone
+              <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> fly · <kbd>Q</kbd><kbd>E</kbd> turn · <kbd>Shift</kbd> fly faster · hold <kbd>B</kbd> to boost with a jetpack · release to hover · drag to turn · scroll or <kbd>+</kbd><kbd>−</kbd> to zoom · on skis <kbd>A</kbd><kbd>D</kbd> steer, any other key takes them off · your bird stays with the view · click someone
             </div>
           ) : null}
         </div>

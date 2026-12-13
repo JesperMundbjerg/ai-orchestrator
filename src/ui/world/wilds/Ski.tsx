@@ -9,7 +9,8 @@ import { BOTTOM, MASSIF, RUN, TOP } from "./mountain.ts";
 import { CHAIRS, SKIERS, SkiArea, placement, type Placement } from "./ski.ts";
 import { lift as owlLift } from "./liftRide.ts";
 import { board, riding } from "./ride.ts";
-import { descend, pairAt, skiing, type Descent } from "./descent.ts";
+import { descend, pairAt, skiing, type Descent, type Steered } from "./descent.ts";
+import type { Run } from "./steer.ts";
 import { cablePoints, chair, liftStructure, owlSkis, skierCarving, skierSitting, skierStanding } from "./skiShapes.ts";
 
 /** Chairs and skiers are drawn and animated only within this plan distance of the ski area, in view. */
@@ -22,7 +23,9 @@ const ZERO = new Matrix4().makeScale(0, 0, 0);
 const SUNK = 0.12, LEAN = 0.1;
 
 /** Read by the opt-in wilds measurement hook only. */
-export const skiStatus = { outside: false, massif: false, lift: false, movers: false, animating: false, riding: false, skiing: false, descent: null as Descent | null, frames: 0, seconds: 0, skiers: [] as Placement[] };
+export const skiStatus = { outside: false, massif: false, lift: false, movers: false, animating: false, riding: false, skiing: false, descent: null as Descent | null, steered: null as Steered | null, frames: 0, seconds: 0, skiers: [] as Placement[] };
+/** The steered state of the descent last put on (null while standing and gliding off), for the measurement hook. */
+export const steeredRun = (): Run | null => skiStatus.steered?.run() ?? null;
 /**
  * For the opt-in measurement hook only: where on screen (CSS pixels) a chair that can be boarded
  * is, and the pair of skis waiting at the top station, if in view.
@@ -112,9 +115,9 @@ export function Ski({ office }: { office: Rect }) {
       const hit = raycaster.intersectObjects(movers.visible ? [chairs, structure] : [structure], false)[0];
       const toSkis = movers.visible && !owlLift.skiing && raycaster.ray.intersectSphere(waiting, at) ? at.distanceTo(raycaster.ray.origin) : Infinity;
       if (toSkis < (hit?.distance ?? Infinity)) {
-        const descent = descend(area, performance.now() / 1000);
-        skiStatus.descent = descent;
-        owlLift.skiing = skiing(area, descent);
+        const descent = descend(area, performance.now() / 1000), steered = skiing(area, descent);
+        skiStatus.descent = descent; skiStatus.steered = steered;
+        owlLift.skiing = steered;
         invalidate();
         return;
       }

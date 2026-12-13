@@ -47,7 +47,7 @@ export interface SkiPose {
   bank: number;
   /** How far the soles' middle stands above the snow at (x, z) so the skis rest on it end to end and edge to edge (in a hollow). */
   rise: number;
-  /** Where the descent is heading, smoothed over the turns: the view turns with it. Same convention as yaw. */
+  /** The skis' heading smoothed, so a carve doesn't whip the view: the view turns with it. Same convention as yaw. */
   heading: number;
   /** At the bottom: this pose is where the owl stops, and the skis come off. */
   done: boolean;
@@ -55,9 +55,13 @@ export interface SkiPose {
 
 export const skiPose = (): SkiPose => ({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, bank: 0, rise: 0, heading: 0, done: false });
 
-/** A descent in progress; `pose` writes the owl's pose at a time in seconds (performance.now() / 1000) into `out`. */
+/**
+ * A descent in progress; `pose` moves it on to a time in seconds (performance.now() / 1000), the
+ * founder's steer held meanwhile (-1 is A, left; 1 is D, right; 0 or left out, hands off), and
+ * writes the eagle's pose then into `out`.
+ */
 export interface Skiing {
-  pose(seconds: number, out: SkiPose): SkiPose;
+  pose(seconds: number, out: SkiPose, steer?: number): SkiPose;
 }
 
 /**

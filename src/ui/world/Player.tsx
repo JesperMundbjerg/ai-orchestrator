@@ -53,7 +53,8 @@ export interface FlyTarget {
 const pitchAt = (lift: number) => LEVEL_PITCH + lift * (OVERVIEW_PITCH - LEVEL_PITCH);
 
 /**
- * You are the bird, just ahead of the viewpoint: WASD/arrows fly, Q/E or left/right turn,
+ * You are the bird, just ahead of the viewpoint: WASD/arrows fly, Q/E or left/right turn (on skis A
+ * and D steer instead),
  * Shift flies faster, and holding B straps on a jetpack and boosts, indoors (slower, and only out through the front door) or out. Dragging turns, and scrolling (or pinching, or + and -) zooms.
  * The bird follows the camera, including overview lifts and panel jumps; no separate walker.
  * Zooming out past the widest view lifts you
@@ -197,10 +198,12 @@ export function Player({ bounds, outline, door, start, fly }: { bounds: Rect; ou
     const boosting = k.has("KeyB");
     boost.current = boostLevel(boost.current, boosting, step);
     const thrust = boost.current > BOOST_OFF;
-    if (forward || strafe || turn || boosting) flight.current = null;
-    // Any movement control, or a jump to a place, gets the owl off the lift or its skis, right where it is.
+    // On skis A and D steer them (left and right as the eagle faces); everywhere else they strafe.
+    const steer = lift.skiing && !lift.riding ? strafe : 0, sideways = steer ? 0 : strafe;
+    if (forward || sideways || turn || boosting) flight.current = null;
+    // Any other movement control, or a jump to a place, gets the owl off the lift or its skis, right where it is.
     const shift = k.has("ShiftLeft") || k.has("ShiftRight");
-    if ((lift.riding || lift.skiing) && (forward || strafe || turn || shift || k.has("KeyB") || flight.current)) { lift.riding = null; lift.skiing = null; }
+    if ((lift.riding || lift.skiing) && (forward || sideways || turn || shift || k.has("KeyB") || flight.current)) { lift.riding = null; lift.skiing = null; }
     const riding = lift.riding;
     const skiing = riding ? null : lift.skiing;
     const ski = skied.current;
@@ -325,11 +328,12 @@ export function Player({ bounds, outline, door, start, fly }: { bounds: Rect; ou
       camera.position.set(v.x, v.eye, v.z);
       if (p.done) lift.riding = null;
     } else if (skiing) {
-      // On skis: the view turns with the run (so a drag's offset stays) and, while the owl clicks in,
-      // turns to face down it. The owl stands on its skis on the snow and the camera stands back from
-      // it along the view; where that would be in the snow (looking back up, or on the steepest
+      // On skis, A or D held steers the descent on to now. The view turns with the skis' smoothed
+      // heading (so a drag's offset stays, and a carve doesn't whip it) and, while the owl clicks in,
+      // turns to face down the run. The owl stands on its skis on the snow and the camera stands back
+      // from it along the view; where that would be in the snow (looking back up, or on the steepest
       // pitches), the view tilts down round the owl instead of lifting it off its skis.
-      const now = performance.now() / 1000, p = skiing.pose(now, ski.pose);
+      const now = performance.now() / 1000, p = skiing.pose(now, ski.pose, steer);
       v.yaw -= wrap(p.heading - ski.heading);
       ski.heading = p.heading;
       if (now - ski.since < TURN_IN) v.yaw += wrap(facing(p.heading) - v.yaw) * Math.min(1, step * 3);

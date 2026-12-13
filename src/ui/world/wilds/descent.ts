@@ -1,44 +1,44 @@
-// Skiing down as the founder's owl. A pair of skis stands upright at the top station beside the
-// unload point; a click puts them on, and the owl carves down the groomed run with the skiers' own
-// carve (SkiArea.carve) to a stop beside the base station. A descent is fixed when it starts (its
-// pace, turn phase and push-off moment, picked clear of the skiers), and every pose is a pure
-// function of time, so a tab hidden for minutes still ends at the bottom.
+// Skiing down as the founder's eagle. A pair of skis stands upright at the top station beside the
+// unload point; a click puts them on. The eagle stands a moment, turning to face down, glides off to
+// the top of its own lane, and from there the founder steers it with A and D (steer.ts) down the
+// groomed run to a stop beside the base station; hands off, it carves gentle S-turns on its own.
 //
 // Keeping out of the skiers' way: they carve S-turns at most 8 m either side of the centreline and
-// meet on it at the top and bottom. The owl skis its own lane parallel to it, LANE metres out on
-// the run's outer side (right going down: north-east at the top, south at the bottom, away from the
-// lift line and the queue), with smaller turns, so the two bands do not overlap. It glides from the
-// pair straight to that lane and stops in it, south of the queue, so it never joins the skiers'
-// glide off the chairs or their skate into the queue. The push-off moment, pace and turn phase are
-// then picked, from a few, to keep furthest from every skier on the snow once it is moving (standing
-// at the pair, a skier may step off the chair at the unload point 3.2 m away, whatever is picked).
+// meet on it at the top and bottom. The eagle's lane starts LANE metres out on the run's outer side
+// (right going down: north-east at the top, away from the lift line and the skiers stepping off the
+// chairs), and finishes there (south at the bottom, away from the queue). Standing and gliding off
+// are fixed when the skis go on: the moment it pushes off is picked, from a few, to keep furthest
+// from every skier on the snow while it glides (standing at the pair, a skier may step off the chair
+// at the unload point 3.2 m away, whatever is picked). Once steering, it slides aside from skiers
+// itself (steer.ts).
+//
+// Time: standing and gliding off are functions of time. Steering is stepped on a fixed grid of the
+// skiers' clock (steer.H), so the frame rate never changes the path. A tab hidden mid-run pauses
+// the descent: on its return it goes on from where it was, with the skiers where they are by then.
 import type { SkiPose, Skiing } from "./liftRide.ts";
 import { OWL_SCALE, SKI_BACK, SKI_FRONT, SKI_GAUGE, SKI_HALF_WIDTH } from "../owlPose.ts";
-import { BOTTOM, RUN_LENGTH, TOP, between } from "./mountain.ts";
-import { GLIDE, POSE, SKIERS, type Lane, type Placement, placement, profile, runProgress, runTime, type SkiArea } from "./ski.ts";
+import { BOTTOM, TOP, between } from "./mountain.ts";
+import { GLIDE, POSE, SKIERS, type Lane, type Placement, placement, type SkiArea } from "./ski.ts";
+import { H, LANE, copyRun, runPoint, startRun, stepRun, type Run } from "./steer.ts";
 
+export { LANE };
 /**
  * The pair's spot from the top station's middle: this far up the line and to the up line's side.
  * That is 3.2 m straight on from the unload point, between the two seats' lines, so it stands in the
- * middle of the view as the owl steps off (just above the owl's head), and 1.2 m clear of the chairs
+ * middle of the view as the eagle steps off (just above its head), and 1.2 m clear of the chairs
  * as they swing round the bull wheel.
  */
 const PAIR_ALONG = 3.2, PAIR_RIGHT = 2.8;
-/** The owl's lane, metres right of the centreline going down, and its S-turns' half-width and wavelength. */
-export const LANE = 11.5;
-const AMP = 2.5, WAVE = 24;
-/** The owl leaves the piste this far before its end (by then the turns have faded out), and runs straight on, slowing evenly to a stop. */
-const LEAVE = 14, RUN_OUT = 6;
 /** Seconds standing at the pair, clicking in and turning to face down, before the push-off. */
 const WAITS = [0.6, 1.4, 2.2, 3.0];
-const PACES = [7.2, 6.4, 8.0];
-/** The descent is checked against the skiers every STEP seconds; one this clear of all of them is taken at once. */
+/** The glide is checked against the skiers every STEP seconds; one this clear of all of them is taken at once. */
 const STEP = 0.1, ROOMY = 4;
-/** The owl's skis (owlPose.ts) as worn, in metres: from the binding to the tip and to the tail, and to their outer edges. */
+/** The eagle's skis (owlPose.ts) as worn, in metres: from the binding to the tip and to the tail, and to their outer edges. */
 const FRONT = SKI_FRONT * OWL_SCALE, BACK = SKI_BACK * OWL_SCALE, ACROSS = (SKI_GAUGE + SKI_HALF_WIDTH) * OWL_SCALE;
-/** The view's heading looks this many seconds ahead along the lane, so it turns with the run, not with each turn. */
-const LOOK = 1.5;
-const U_END = RUN_LENGTH - LEAVE;
+/** Standing and gliding off, the view's heading looks this many seconds ahead, past the glide at this speed down the lane. */
+const LOOK = 1.5, LOOK_SPEED = 2;
+/** A frame this long after the last step means the tab was hidden: the descent pauses, and goes on CATCH_UP seconds back. */
+const GAP = 0.25, CATCH_UP = 0.1;
 
 export interface Pair { x: number; y: number; z: number; yaw: number }
 
@@ -50,115 +50,129 @@ export function pairAt(area: SkiArea): Pair {
   return { x, z, y: area.groundAt(x, z), yaw: Math.atan2(dx, dz) };
 }
 
-export interface Descent extends Lane {
-  /** When the skis went on (seconds), and how long the owl stands before pushing off. */
+export interface Descent {
+  /** When the skis went on (seconds), and how long the eagle stands before pushing off. */
   since: number;
   wait: number;
-  /** Seconds from the skis going on to the stop at the bottom. */
-  total: number;
-  /** The least plan distance to any skier on the snow from pushing off to the stop, as worked out when it started. */
+  /** When A and D start to steer: the top of its lane, at the end of the glide off. */
+  steers: number;
+  /** The least plan distance to any skier on the snow while gliding off, as worked out when it started. */
   clearance: number;
 }
 
-/** Seconds carving the lane, at a pace. */
-const carving = (pace: number) => runTime(U_END) / pace;
-/** Seconds to slow evenly from the speed where the owl leaves the piste to a stop, RUN_OUT further on. */
-const runOut = (pace: number) => (2 * RUN_OUT) / (pace * profile(U_END));
-const totalOf = (wait: number, pace: number) => wait + GLIDE + carving(pace) + runOut(pace);
-/** The lane without its turns (amp 0); reused, so reading a pose allocates nothing. */
+/** The lane at the top of the run, without turns; reused, so reading a pose allocates nothing. */
 const TRACK: Lane = { pace: 1, amp: 0, wave: 1, phase: 0, shift: LANE };
+const lerpAngle = (a: number, b: number, t: number) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
 
 /**
- * The owl's plan position and the skis' heading at t seconds into a descent; with `flat`, nothing
- * else, otherwise also the snow height and the skis' slope and lean. Returns whether it has stopped.
+ * Standing at the pair and gliding off to the top of its lane, t seconds after the skis went on
+ * (at most wait + GLIDE): the plan position and the skis' heading, turning from the way it glides to
+ * face down the run as it arrives. With `flat` nothing else, otherwise the snow height too.
  */
-function place(area: SkiArea, pair: Pair, d: Descent, t: number, out: Placement, flat: boolean, lane: Lane = d): boolean {
-  if (t < d.wait + GLIDE) {
-    // Standing at the pair, then gliding to the top of its lane, as the skiers glide off the chair.
-    area.carve(TRACK, 0, out, true);
-    const e = between(0, 1, (t - d.wait) / GLIDE), sx = out.x, sz = out.z;
-    out.x = pair.x + (sx - pair.x) * e; out.z = pair.z + (sz - pair.z) * e; out.yaw = Math.atan2(sx - pair.x, sz - pair.z);
-    return settle(area, out, flat, false);
-  }
-  const r = t - d.wait - GLIDE, skiing = carving(d.pace);
-  if (r < skiing) {
-    area.carve(lane, runProgress(r * d.pace), out, flat);
-    if (!flat) out.y = area.groundAt(out.x, out.z);
-    out.kind = POSE.ski;
-    return false;
-  }
-  // Off the end of its lane: straight on at the speed it left with, slowing evenly to a stop.
-  area.carve(TRACK, U_END, out, true);
-  const q = r - skiing, T = runOut(d.pace), v0 = d.pace * profile(U_END), s = q < T ? v0 * q - (v0 / (2 * T)) * q * q : RUN_OUT;
-  out.x += Math.sin(out.yaw) * s; out.z += Math.cos(out.yaw) * s;
-  return settle(area, out, flat, q >= T);
-}
-/** On the snow, pitched with the slope along the skis (as SkiArea.carve does), level across. */
-function settle(area: SkiArea, out: Placement, flat: boolean, done: boolean): boolean {
+function glide(area: SkiArea, pair: Pair, wait: number, t: number, out: Placement, flat: boolean): Placement {
+  area.carve(TRACK, 0, out, true);
+  const down = out.yaw, e = between(0, 1, (t - wait) / GLIDE), sx = out.x, sz = out.z;
+  out.x = pair.x + (sx - pair.x) * e; out.z = pair.z + (sz - pair.z) * e;
+  out.yaw = lerpAngle(Math.atan2(sx - pair.x, sz - pair.z), down, between(0.5, 1, e));
   out.kind = POSE.ski; out.pitch = 0; out.roll = 0;
-  if (flat) return done;
-  const fx = Math.sin(out.yaw), fz = Math.cos(out.yaw);
-  out.y = area.groundAt(out.x, out.z);
-  out.pitch = Math.atan2(area.groundAt(out.x - fx, out.z - fz) - area.groundAt(out.x + fx, out.z + fz), 2);
-  return done;
+  out.y = flat ? 0 : area.groundAt(out.x, out.z);
+  return out;
+}
+/** Where the view looks, standing and gliding off: from where it is (or pushes off) to LOOK seconds further, past the glide down the lane. */
+function lookOf(area: SkiArea, pair: Pair, wait: number, t: number, scratch: Placement): number {
+  const ahead = (when: number) => {
+    if (when <= wait + GLIDE) return glide(area, pair, wait, when, scratch, true);
+    return area.carve(TRACK, (when - wait - GLIDE) * LOOK_SPEED, scratch, true);
+  };
+  const a = Math.max(wait, t), from = ahead(a), x = from.x, z = from.z, to = ahead(a + LOOK);
+  return Math.atan2(to.x - x, to.z - z);
 }
 
 /**
- * Puts the skis on at `seconds` and fixes the whole descent: how long the owl stands before pushing
- * off, its pace and its turn phase. Each candidate is checked against all sixteen skiers over its
- * whole length (they are functions of time too), and the one keeping furthest from any skier on the
- * snow is taken; riders on the chairs don't count.
+ * Puts the skis on at `seconds` and fixes standing and gliding off: how long the eagle stands before
+ * pushing off. Each candidate's glide is checked against all sixteen skiers (functions of time), and
+ * the one keeping furthest from any skier on the snow is taken; riders on the chairs don't count.
  */
 export function descend(area: SkiArea, seconds: number): Descent {
-  const pair = pairAt(area), p = placement();
-  const samples = Math.ceil(Math.max(...PACES.map((pace) => totalOf(Math.max(...WAITS), pace))) / STEP) + 1;
-  const others = new Float64Array(samples * SKIERS * 2);
-  for (let k = 0; k < samples; k++) for (let i = 0; i < SKIERS; i++) {
-    area.skierAt(i, seconds + k * STEP, p, true);
-    const at = (k * SKIERS + i) * 2;
-    others[at] = p.kind === POSE.sit ? NaN : p.x; others[at + 1] = p.z;
-  }
+  const pair = pairAt(area), p = placement(), q = placement();
   let best: Descent | null = null;
-  search: for (const wait of WAITS) for (const pace of PACES) for (const phase of [0, Math.PI]) {
-    const d: Descent = { since: seconds, wait, pace, amp: AMP, wave: WAVE, phase, shift: LANE, total: totalOf(wait, pace), clearance: Infinity };
-    for (let k = Math.ceil(wait / STEP); k * STEP <= d.total && d.clearance > (best?.clearance ?? -1); k++) {
-      place(area, pair, d, k * STEP, p, true);
+  for (const wait of WAITS) {
+    const d: Descent = { since: seconds, wait, steers: seconds + wait + GLIDE, clearance: Infinity };
+    for (let k = Math.ceil(wait / STEP); k * STEP <= wait + GLIDE + 1e-9; k++) {
+      glide(area, pair, wait, k * STEP, p, true);
       for (let i = 0; i < SKIERS; i++) {
-        const at = (k * SKIERS + i) * 2, x = others[at]!;
-        if (x === x) d.clearance = Math.min(d.clearance, Math.hypot(x - p.x, others[at + 1]! - p.z));
+        if (area.skierAt(i, seconds + k * STEP, q, true).kind === POSE.sit) continue;
+        d.clearance = Math.min(d.clearance, Math.hypot(q.x - p.x, q.z - p.z));
       }
     }
     if (!best || d.clearance > best.clearance) best = d;
-    if (best.clearance >= ROOMY) break search;
+    if (best.clearance >= ROOMY) break;
   }
   return best!;
 }
 
-/** The owl on its skis at a time: standing at the pair, gliding off, carving down its lane, and stopped (done) at the bottom. */
-export function skiAt(area: SkiArea, d: Descent, seconds: number, out: SkiPose, scratch: Placement = placement(), pair: Pair = pairAt(area)): SkiPose {
-  const t = Math.min(Math.max(0, seconds - d.since), d.total);
-  out.done = place(area, pair, d, t, scratch, false) || seconds - d.since >= d.total;
-  out.x = scratch.x; out.y = scratch.y; out.z = scratch.z; out.yaw = scratch.yaw; out.pitch = scratch.pitch; out.roll = scratch.roll;
-  // The skis lie on the snow under their own ends and outer edges: their slope along and across
-  // them, and in a hollow the rise of their middle above the snow there. Right is (-cos yaw, sin yaw).
+/**
+ * The skis on the snow under the eagle at (x, z) facing yaw: their slope along and across them, and
+ * in a hollow the rise of their middle above the snow there. Right is (-cos yaw, sin yaw).
+ */
+function lie(area: SkiArea, out: SkiPose) {
   const fx = Math.sin(out.yaw), fz = Math.cos(out.yaw);
+  out.y = area.groundAt(out.x, out.z);
   const tip = area.groundAt(out.x + fx * FRONT, out.z + fz * FRONT), tail = area.groundAt(out.x - fx * BACK, out.z - fz * BACK);
   const right = area.groundAt(out.x - fz * ACROSS, out.z + fx * ACROSS), left = area.groundAt(out.x + fz * ACROSS, out.z - fx * ACROSS);
   out.pitch = Math.atan2(tail - tip, FRONT + BACK);
   out.bank = Math.atan2(right - left, 2 * ACROSS);
   out.rise = Math.max(0, tail + (tip - tail) * BACK / (FRONT + BACK) - out.y) + Math.max(0, (left + right) / 2 - out.y);
-  // The heading: along the lane without its turns, from where it will be to where it will be LOOK seconds later.
-  const a = Math.max(d.wait, Math.min(t, d.total - LOOK));
-  TRACK.pace = d.pace;
-  place(area, pair, d, a, scratch, true, TRACK);
-  const ax = scratch.x, az = scratch.z;
-  place(area, pair, d, a + LOOK, scratch, true, TRACK);
-  out.heading = Math.atan2(scratch.x - ax, scratch.z - az);
+}
+
+/** The eagle on its skis between two steered states, `t` of the way from `was` to `now`. */
+export function runPose(area: SkiArea, was: Run, now: Run, t: number, out: SkiPose): SkiPose {
+  const u = was.u + (now.u - was.u) * t, s = was.s + (now.s - was.s) * t;
+  const p = runPoint(area, u, s);
+  out.x = p.x; out.z = p.z;
+  out.yaw = lerpAngle(was.yaw, now.yaw, t);
+  out.roll = was.lean + (now.lean - was.lean) * t;
+  out.heading = lerpAngle(was.view, now.view, t);
+  out.done = now.done;
+  lie(area, out);
   return out;
 }
 
-/** A descent as the owl reads it; its scratch is its own, so reading it allocates nothing. */
-export function skiing(area: SkiArea, d: Descent): Skiing {
-  const scratch = placement(), pair = pairAt(area);
-  return { pose: (seconds, out) => skiAt(area, d, seconds, out, scratch, pair) };
+/** A descent the founder steers: `pose` moves it on to a time with A or D held meanwhile, `run` is the steered state (null standing and gliding off). */
+export interface Steered extends Skiing {
+  readonly descent: Descent;
+  run(): Run | null;
+}
+
+/**
+ * The descent as the eagle reads it. Standing and gliding off, every pose is a function of time; from
+ * the top of its lane, each call takes whole steps of steer.H up to `seconds` with the steer given
+ * (-1 left, 1 right, 0 hands off), and draws between the last two. Nothing is allocated per call.
+ */
+export function skiing(area: SkiArea, d: Descent): Steered {
+  const pair = pairAt(area), scratch = placement();
+  let now: Run | null = null, was: Run | null = null;
+  return {
+    descent: d,
+    run: () => now,
+    pose(seconds, out, steer = 0) {
+      if (!now && seconds < d.steers) {
+        const t = Math.max(0, seconds - d.since);
+        glide(area, pair, d.wait, t, scratch, true);
+        out.x = scratch.x; out.z = scratch.z; out.yaw = scratch.yaw; out.roll = 0; out.done = false;
+        out.heading = lookOf(area, pair, d.wait, t, scratch);
+        lie(area, out);
+        return out;
+      }
+      if (!now || !was) {
+        now = startRun(area, d.steers, lookOf(area, pair, d.wait, d.wait + GLIDE, scratch));
+        was = copyRun(now, { ...now });
+      }
+      // Hidden, no frames come: the descent waits, and goes on from there.
+      const behind = seconds - now.clock;
+      if (behind > GAP) { now.clock += behind - CATCH_UP; was.clock += behind - CATCH_UP; }
+      while (!now.done && now.clock + H <= seconds) { copyRun(now, was); stepRun(area, was, steer, now); }
+      return runPose(area, was, now, now.done ? 1 : Math.min(1, Math.max(0, (seconds - now.clock) / H)), out);
+    },
+  };
 }

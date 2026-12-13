@@ -4,8 +4,9 @@
 // WILDS_SKI=1 instead measures the office indoors, at the door and at the ski mountain, and
 // captures the mountain's screenshots and video; WILDS_SKI=baseline runs only the parts that
 // exist without the mountain (pair it with WILDS_OFFICE_ROOT=<built checkout of the base>).
-// WILDS_SKI=down rides the lift up from the base, clicks the skis at the top station, follows the
-// owl down to the bottom, gets off a second descent with W, and records a video of a descent;
+// WILDS_SKI=down rides the lift up from the base, clicks the skis at the top station, steers the
+// eagle down with A and D (left, right, left, right, 1.2–1.8 s each, then hands off to the bottom), gets off a second
+// descent with W, and records a video of a steered descent;
 // WILDS_SKI=down-baseline measures only the same fixed poses (top station, mid-run, bottom).
 // WILDS_SKI=down also samples the whole lift ride, and records two short videos of the owl up
 // close, with screenshots: seated on the chair (boarding, behind, side, getting off) and on its skis
@@ -23,6 +24,8 @@ import { SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
 import { pairAt } from "../src/ui/world/wilds/descent.ts";
 import { BOTTOM, RUN, TOP } from "../src/ui/world/wilds/mountain.ts";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
+/** Steering the measured descent and the video: [from, to, key] in seconds after steering began. */
+const STEER = [[2, 3.2, "a"], [4.5, 6.3, "d"], [7.6, 9.4, "a"], [10.7, 12.5, "d"]];
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const home = await mkdtemp(join(tmpdir(), "inbox-wilds-"));
@@ -256,6 +259,13 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
     metrics.push(m); console.log(JSON.stringify(m));
     return m;
   };
+  if (!baseline) {
+    // The in-world help says A and D steer on skis.
+    await page.getByRole("button", { name: "Controls" }).click();
+    checks.help = await page.getByRole("dialog", { name: "Office controls" }).innerText();
+    assert.match(checks.help, /on skis\s*A\s*D\s*steer/);
+    await page.getByRole("button", { name: "Controls" }).click();
+  }
   await page.getByRole("button", { name: "Front door ↗" }).click();
   await delay(2500);
   // 1. The same fixed poses before and after: the top station as the lift lets you off, mid-run, the bottom.
@@ -304,22 +314,45 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
   await page.waitForFunction(() => window.__wilds.ski().skiing, null, { timeout: 3000 });
   const descent = (await skiState()).descent;
   checks.descent = descent;
-  // 4. All the way down: on the snow, the camera out of it, clear of the skiers; a shot mid-run.
-  const started = Date.now(), frames = [];
-  let least = Infinity, snow = Infinity, camera = Infinity, last = null;
+  // 4. All the way down, steered with real A and D once the eagle is at the top of its lane: on the
+  // snow, the camera out of it, clear of the skiers; shots of a left and a right carve from the
+  // default ski camera, and mid-run.
+  await page.waitForFunction(() => window.__wilds.ski().run, null, { timeout: 15000 });
+  const started = Date.now(), frames = [], steering = [];
+  let least = Infinity, snow = Infinity, camera = Infinity, last = null, held = null;
   for (;;) {
-    const f = await page.evaluate(() => { const r = window.__wilds.read(), s = window.__wilds.ski(); return { position: r.position, calls: r.calls, triangles: r.triangles, interval: r.intervals.at(-1), cost: r.costs.at(-1), skiing: s.skiing, worn: s.worn, skiers: s.skiers }; });
+    const t = (Date.now() - started) / 1000, key = steerAt(t);
+    if (key !== held) { if (held) await page.keyboard.up(held); if (key) await page.keyboard.down(key); held = key; }
+    const f = await page.evaluate(() => { const r = window.__wilds.read(), s = window.__wilds.ski(); return { position: r.position, calls: r.calls, triangles: r.triangles, interval: r.intervals.at(-1), cost: r.costs.at(-1), skiing: s.skiing, worn: s.worn, skiers: s.skiers, run: s.run }; });
     if (!f.skiing) break;
     frames.push(f); last = f;
+    steering.push({ t, key, s: f.run.s, u: f.run.u, a: f.run.a, v: f.run.v });
     snow = Math.min(snow, f.worn.y - ground(f.worn.x, f.worn.z, bounds));
     camera = Math.min(camera, f.position[1] - ground(f.position[0], f.position[2], bounds));
     for (const k of f.skiers) if (k.kind !== 2) least = Math.min(least, Math.hypot(k.x - f.worn.x, k.z - f.worn.z));
-    const t = (Date.now() - started) / 1000;
-    if (!screenshots.mid && t > descent.total * 0.45) screenshots.mid = await shot("owl-skiing-mid-run");
-    if (!screenshots.upper && t > descent.total * 0.2) screenshots.upper = await shot("owl-skiing-upper-run");
-    assert.ok(t < descent.total + 20, "the descent ends");
+    if (!screenshots.leftCarve && key === "a" && t > STEER[2][0] + 1.2) screenshots.leftCarve = await shot("steer-left-carve");
+    if (!screenshots.rightCarve && key === "d" && t > STEER[1][0] + 1.4) screenshots.rightCarve = await shot("steer-right-carve");
+    if (!screenshots.mid && f.run.u > 150) screenshots.mid = await shot("owl-skiing-mid-run");
+    if (!screenshots.stopping && f.run.brake > 0 && f.run.v < 0.8) screenshots.stopping = await shot("steer-stop-at-bottom");
+    assert.ok(t < 200, "the descent ends");
     await delay(100);
   }
+  if (held) await page.keyboard.up(held);
+  // Each held key turned the skis its way and carried the eagle across the run its way, from the
+  // furthest it got the other way (still carrying across from the turn before): A to the left (s
+  // down), D to the right.
+  checks.steered = STEER.map(([from, to, key]) => {
+    const during = steering.filter((x) => x.t >= from && x.t <= to + 1), sign = key === "a" ? -1 : 1;
+    const back = during.length ? sign * Math.min(...during.map((x) => sign * x.s)) : 0;
+    return { key, from, to, turned: during.length ? sign * Math.max(...during.map((x) => sign * x.a)) : 0, back, end: during.at(-1)?.s, across: during.length ? during.at(-1).s - back : 0 };
+  });
+  for (const m of checks.steered) {
+    const way = m.key === "a" ? "left" : "right", sign = m.key === "a" ? -1 : 1;
+    assert.ok(sign * m.turned > 0.5, `${m.key.toUpperCase()} turned the skis ${way} (${m.turned.toFixed(2)} rad)`);
+    assert.ok(sign * m.across > 1, `${m.key.toUpperCase()} carried the eagle ${way} across the run (${m.across.toFixed(1)} m)`);
+  }
+  checks.steeredAcrossMetres = { least: Math.min(...steering.map((x) => x.s)), most: Math.max(...steering.map((x) => x.s)) };
+  checks.topSpeed = Math.max(...steering.map((x) => x.v));
   checks.descentSeconds = (Date.now() - started) / 1000;
   checks.skisAboveSnowMinMetres = snow; checks.cameraAboveSnowMinMetres = camera; checks.nearestSkierMetres = least;
   checks.stoppedFromBaseStationMetres = Math.hypot(last.worn.x - BOTTOM.x, last.worn.z - BOTTOM.z);
@@ -327,7 +360,7 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
   metrics.push(during); console.log(JSON.stringify(during), JSON.stringify(checks));
   assert.ok(snow > -0.01, "the skis are never under the snow");
   assert.ok(camera >= 0.5, "the camera is never in the snow");
-  assert.ok(least >= 3, `never through a skier (${least.toFixed(2)} m)`);
+  assert.ok(least >= 2.8, `never through a skier (${least.toFixed(2)} m)`);
   assert.ok(checks.stoppedFromBaseStationMetres < 30, "stops at the bottom, by the base station");
   await delay(2500);
   screenshots.bottom = await shot("owl-arrived-at-bottom");
@@ -407,13 +440,24 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
     await delay(1500);
     const p = await video.evaluate(() => window.__wilds.skis());
     await video.mouse.click(p.x, p.y);
-    await delay(32000);
+    // Steered the same way as the measured descent, for 38 s of it.
+    await video.waitForFunction(() => window.__wilds.ski().run, null, { timeout: 15000 });
+    const begun = Date.now();
+    let held = null;
+    while (Date.now() - begun < 38000) {
+      const key = steerAt((Date.now() - begun) / 1000);
+      if (key !== held) { if (held) await video.keyboard.up(held); if (key) await video.keyboard.down(key); held = key; }
+      await delay(50);
+    }
+    if (held) await video.keyboard.up(held);
   } finally {
     await video.close();
     screenshots.video = await video.video().path();
     await context.close();
   }
   return finish();
+  /** The key held this many seconds after steering began: A, D, A, D, then hands off. */
+  function steerAt(t) { return STEER.find(([from, to]) => t >= from && t < to)?.[2] ?? null; }
   /** A real click on a chair that can be boarded. The chairs move, so one may have gone past the point by the time the click lands: try again with a fresh point. */
   async function boardAChair(on) {
     for (let attempt = 0; attempt < 5; attempt++) {

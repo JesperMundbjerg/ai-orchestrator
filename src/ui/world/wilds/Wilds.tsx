@@ -7,7 +7,7 @@ import { CHUNK, GRID, MAX_CHUNKS, Stream, WATER, type Chunk, type Kind } from ".
 import { animalMaterial, creature, scenery } from "./shapes.tsx";
 import { gaitPose } from "./gait.ts";
 import { hazed } from "./haze.ts";
-import { Ski, skiProbe, skiStatus } from "./Ski.tsx";
+import { Ski, skiProbe, skiStatus, steeredRun } from "./Ski.tsx";
 import { placement, SKIERS } from "./ski.ts";
 import { lift } from "./liftRide.ts";
 
@@ -203,7 +203,7 @@ export function Wilds({ office }: { office: Rect }) {
     });
     const api = { read: () => ({ officeVisible: scene.getObjectByName('Office — visibility gate')?.visible, samples: [...samples], position: camera.position.toArray(), calls: gl.info.render.calls, triangles: gl.info.render.triangles, geometries: gl.info.memory.geometries, textures: gl.info.memory.textures, chunks: drawing.current?.stream.chunks.size ?? 0, terrainSlots: drawing.current ? drawing.current.slots.size + drawing.current.free.length : 0, instanceBatches: drawing.current ? drawing.current.plants.size + drawing.current.life.size + 1 : 0, pending: drawing.current?.stream.desired.filter((w) => !drawing.current?.stream.chunks.has(w.key)).length ?? 0, animals: drawing.current?.animals.map((a) => ({ ...a })) ?? [], intervals: [...intervals], costs: [...costs] }) };
     skiStatus.skiers = Array.from({ length: SKIERS }, placement);
-    Object.assign(api, { ski: () => ({ ...skiStatus, descent: skiStatus.descent && { ...skiStatus.descent }, worn: { ...lift.worn }, skiers: skiStatus.skiers.map((p) => ({ ...p })) }), boardable: () => skiProbe.boardable(), skis: () => skiProbe.skis() });
+    Object.assign(api, { ski: () => { const run = steeredRun(); return { ...skiStatus, steered: undefined, descent: skiStatus.descent && { ...skiStatus.descent }, run: run && { ...run }, worn: { ...lift.worn }, skiers: skiStatus.skiers.map((p) => ({ ...p })) }; }, boardable: () => skiProbe.boardable(), skis: () => skiProbe.skis() });
     Object.assign(window, { __wilds: api });
     return () => { off(); Reflect.deleteProperty(window, "__wilds"); };
   }, [camera, gl, scene]);

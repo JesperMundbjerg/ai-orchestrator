@@ -9,7 +9,7 @@ import { loadEagle, skinned, turned } from "./eagle.fixture.ts";
 import { chair } from "../src/ui/world/wilds/skiShapes.ts";
 import { SkiArea, HANGER, placement } from "../src/ui/world/wilds/ski.ts";
 import { board, seatAt } from "../src/ui/world/wilds/ride.ts";
-import { descend, skiAt } from "../src/ui/world/wilds/descent.ts";
+import { descend, skiing } from "../src/ui/world/wilds/descent.ts";
 import { SEAT_FRONT, SEAT_TOP, seatPose, skiPose, type SkiPose } from "../src/ui/world/wilds/liftRide.ts";
 import { ground } from "../src/ui/world/wilds/land.ts";
 import { BOTTOM } from "../src/ui/world/wilds/mountain.ts";
@@ -214,10 +214,11 @@ test("on skis: no flapping, a skier's stance with bent knees, each boot standing
 });
 
 test("all the way down a descent the skis lie on the snow, never under it, and the boots stay on them", () => {
-  const d = descend(area, T), out = skiPose(), scratch = placement(), pose = owlPose(), v = new Vector3();
+  // Steered: hands off, then A and D in turn, so the skis lie across the slope both ways too.
+  const run = skiing(area, descend(area, T)), out = skiPose(), pose = owlPose(), v = new Vector3();
   let under = 0, above = 0, worst = 0;
-  for (let t = 0; t <= d.total; t += 0.25) {
-    skiAt(area, d, T + t, out, scratch);
+  for (let t = 0; !out.done && t < 200; t += 0.25) {
+    run.pose(T + t, out, t > 10 && t < 40 ? (Math.floor(t / 2.5) % 2 ? 1 : -1) : 0);
     poseOwl(pose, flying, 0, 1, out, t, true);
     const root = rootOnSkis(out);
     for (const l of pose.legs) {
