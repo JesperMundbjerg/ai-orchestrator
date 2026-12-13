@@ -349,7 +349,7 @@ export class Teams {
     }
     if (patch.mergeInstructionPath !== undefined) {
       merge.path = patch.mergeInstructionPath.trim();
-      if (merge.path.length > MERGE_PATH_MAX_CHARS || /[\0\r\n]/.test(merge.path)) throw new InboxError(400, "the merge instruction file is one path, such as .claude/commands/worktree-sync.md");
+      if (merge.path.length > MERGE_PATH_MAX_CHARS || /[\0\r\n]/.test(merge.path)) throw new InboxError(400, "the merge instruction file is one path, such as .claude/skills/worktree-sync/SKILL.md");
     }
     const role: Partial<{ text: string; path: string }> = {};
     if (patch.leadRole !== undefined) {
@@ -358,7 +358,7 @@ export class Teams {
     }
     if (patch.leadRolePath !== undefined) {
       role.path = patch.leadRolePath.trim();
-      if (role.path.length > ROLE_PATH_MAX_CHARS || /[\0\r\n]/.test(role.path)) throw new InboxError(400, "the lead role file is one path, such as .claude/commands/mission-control.md");
+      if (role.path.length > ROLE_PATH_MAX_CHARS || /[\0\r\n]/.test(role.path)) throw new InboxError(400, "the lead role file is one path, such as .claude/skills/mission-control/SKILL.md");
     }
     const name = patch.name === undefined ? team.name : this.store.name(patch.name, id);
     if (patch.handsTo === id) throw new InboxError(400, "a team cannot hand its work to itself");

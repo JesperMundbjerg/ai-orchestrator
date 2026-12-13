@@ -1,5 +1,5 @@
 // A team's merge instruction: how its agents land finished work ("land <checkout> <sha>", a command
-// file such as .claude/commands/worktree-sync.md). Set by the founder as text, a file in the team's
+// file such as .claude/skills/worktree-sync/SKILL.md). Set by the founder as text, a file in the team's
 // repository, or both, and delivered by the office wherever it tells someone to land work: in every
 // lead and crew brief, and in the nudge to an agent that went idle with work that never landed
 // (unlanded.ts). The file is read when the words are made, never cached, so an edit reaches the next

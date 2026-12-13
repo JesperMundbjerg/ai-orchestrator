@@ -113,7 +113,7 @@ export function TeamForm({ initial, teams, repositories, submit, onSubmit, extra
         <div className="field lead-role">
           <span>Lead role</span>
           <textarea rows={3} aria-label="Lead role" placeholder="What this team's lead is for. The office gives it to the lead on every start, with the rule that a lead only delegates." value={leadRole} onChange={(e) => setLeadRole(e.target.value)} />
-          <input aria-label="Lead role file" placeholder="…or a file in the team's repository, e.g. .claude/commands/mission-control.md" value={leadRolePath} onChange={(e) => setLeadRolePath(e.target.value)} />
+          <input aria-label="Lead role file" placeholder="…or a file in the team's repository, e.g. .claude/skills/mission-control/SKILL.md" value={leadRolePath} onChange={(e) => setLeadRolePath(e.target.value)} />
           {leadRoleWarning({ leadRolePath, leadRoleProblem: leadRolePath === initial.leadRolePath ? initial.leadRoleProblem : null }) ? (
             <span className="warn small-note" role="alert" style={{ overflowWrap: "anywhere" }}>{leadRoleWarning(initial)}</span>
           ) : null}
@@ -124,7 +124,7 @@ export function TeamForm({ initial, teams, repositories, submit, onSubmit, extra
         <div className="field merge-instruction">
           <span>Merge instruction</span>
           <textarea rows={2} aria-label="Merge instruction" placeholder='How this team lands work, e.g. "land <checkout> <sha>". Given to every lead and crew brief, and to an agent that idles with work that never landed.' value={mergeInstruction} onChange={(e) => setMergeInstruction(e.target.value)} />
-          <input aria-label="Merge instruction file" placeholder="…or a command file in the team's repository, e.g. .claude/commands/worktree-sync.md" value={mergeInstructionPath} onChange={(e) => setMergeInstructionPath(e.target.value)} />
+          <input aria-label="Merge instruction file" placeholder="…or a file in the team's repository, e.g. .claude/skills/worktree-sync/SKILL.md" value={mergeInstructionPath} onChange={(e) => setMergeInstructionPath(e.target.value)} />
           {mergeInstructionWarning({ mergeInstructionPath, mergeInstructionProblem: mergeInstructionPath === initial.mergeInstructionPath ? initial.mergeInstructionProblem : null }) ? (
             <span className="warn small-note" role="alert" style={{ overflowWrap: "anywhere" }}>{mergeInstructionWarning(initial)}</span>
           ) : null}

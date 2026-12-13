@@ -112,7 +112,7 @@ export const DETAIL: Record<string, string> = {
                                   a team's lead role: shown, or set (an empty value clears it). The office gives it, with the rule that
                                   a lead only delegates, to its lead on every start; the file (in the team's repository) is read afresh each time
   inbox team merge TEAM [--merge "text"] [--merge-file PATH]
-                                  how a team lands work, e.g. "land <checkout> <sha>" or .claude/commands/worktree-sync.md: shown, or set (an empty value
+                                  how a team lands work, e.g. "land <checkout> <sha>" or .claude/skills/worktree-sync/SKILL.md: shown, or set (an empty value
                                   clears it). Given to every lead and crew brief and to an agent that goes idle with work that never landed`,
   "unlanded": `  inbox unlanded                  the unlanded work the office watches or holds for your team: where, how much, how far it has told
   inbox unlanded hold "why" [--path DIR]

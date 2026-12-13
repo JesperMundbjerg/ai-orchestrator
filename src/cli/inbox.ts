@@ -325,7 +325,7 @@ async function unlandedCommand(sub: string | undefined, reason: string | undefin
 
 /** A team's lead role: shown, or set with --role "text" and/or --role-file PATH (an empty value clears it). */
 async function teamRoleCommand(name: string | undefined): Promise<void> {
-  if (!name) throw new Error('inbox team role needs the team: inbox team role TEAM [--role "text"] [--role-file .claude/commands/lead.md]');
+  if (!name) throw new Error('inbox team role needs the team: inbox team role TEAM [--role "text"] [--role-file .claude/skills/mission-control/SKILL.md]');
   const teams = (await get<{ teams: Team[] }>("/api/world")).teams;
   const team = teams.find((t) => t.name.toLowerCase() === name.toLowerCase() || t.id === name);
   if (!team) throw new Error(`no team ${name}${teams.length ? `; the teams are ${teams.map((t) => t.name).join(", ")}` : ""}`);
@@ -345,7 +345,7 @@ async function teamRoleCommand(name: string | undefined): Promise<void> {
 
 /** A team's merge instruction: shown, or set with --merge "text" and/or --merge-file PATH (an empty value clears it). */
 async function teamMergeCommand(name: string | undefined): Promise<void> {
-  if (!name) throw new Error('inbox team merge needs the team: inbox team merge TEAM [--merge "land <checkout> <sha>"] [--merge-file .claude/commands/worktree-sync.md]');
+  if (!name) throw new Error('inbox team merge needs the team: inbox team merge TEAM [--merge "land <checkout> <sha>"] [--merge-file .claude/skills/worktree-sync/SKILL.md]');
   const teams = (await get<{ teams: Team[] }>("/api/world")).teams;
   const team = teams.find((t) => t.name.toLowerCase() === name.toLowerCase() || t.id === name);
   if (!team) throw new Error(`no team ${name}${teams.length ? `; the teams are ${teams.map((t) => t.name).join(", ")}` : ""}`);

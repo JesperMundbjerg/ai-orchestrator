@@ -341,13 +341,13 @@ export interface Team {
   createdAt: string;
   /** What its lead is for, in the founder's words; delivered to the lead on every start the office causes. Empty for none. */
   leadRole?: string;
-  /** A role file in the team's repository (for example `.claude/commands/mission-control.md`), read afresh at each lead start. Empty for none. */
+  /** A role file in the team's repository (for example `.claude/skills/mission-control/SKILL.md`), read afresh at each lead start. Empty for none. */
   leadRolePath?: string;
   /** Why that file is not (fully) delivered right now: not found, unreadable, empty or cut. Null when it is, or none is set. */
   leadRoleProblem?: string | null;
   /** How the team lands work, in the founder's words ("land <checkout> <sha>"); given to every lead and crew brief and to an agent that idles with unlanded work. Empty for none. */
   mergeInstruction?: string;
-  /** A command file in the team's repository (for example `.claude/commands/worktree-sync.md`), read afresh each time it is delivered. Empty for none. */
+  /** A file in the team's repository (for example `.claude/skills/worktree-sync/SKILL.md`), read afresh each time it is delivered. Empty for none. */
   mergeInstructionPath?: string;
   /** Why that file is not (fully) delivered right now; null when it is, or none is set. */
   mergeInstructionProblem?: string | null;
