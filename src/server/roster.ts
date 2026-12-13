@@ -12,7 +12,7 @@ import type { OfficeInputs } from "./inbox.ts";
 import type { Desktops } from "./desktop.ts";
 import type { Messages } from "./messages.ts";
 import type { Repositories } from "./repositories.ts";
-import type { TeamStore } from "./teamstore.ts";
+import { MISSING_GRACE_MS, type TeamStore } from "./teamstore.ts";
 import { InboxError } from "./errors.ts";
 import { FOUNDER } from "./messages.ts";
 import { allocateName, NAMES } from "./names.ts";
@@ -169,7 +169,12 @@ export class Roster {
       const row = rows.get(agents[i]!.identity);
       if (!row || (!agents[i]!.paneId && row.removed)) agents.splice(i, 1);
     }
-    const teams = this.store.teams(write);
+    // A folder gone missing is held a while; the reconcile that knows who runs may forget it (teamstore.ts).
+    const teams = this.store.teams(write, write ? this.runningCwds() : undefined);
+    // Someone on a team that is no longer there (forgotten just now, or by another path) is on no team in this pass too,
+    // not shown with the old team's id until the next one.
+    const known = new Set(teams.map((t) => t.id));
+    for (const row of rows.values()) if (row.team_id && !known.has(str(row.team_id))) Object.assign(row, { team_id: null, role: "member" });
 
     // Working in a project's worktree puts an agent on that project, which is made for a worktree seen for the first time.
     // A worktree a team owns besides its own (a lane) puts the agent on that team instead, and is never made a project.
@@ -211,6 +216,20 @@ export class Roster {
       agents.push({ identity: str(row.identity), harness, cwd, status: "offline", title: null, paneId: null, taskIds: [], sessionId: null });
     }
     return { agents, rows, teams };
+  }
+
+  /**
+   * The working folders of every agent running now: every agent herdr shows (panes being switched included), and each
+   * desktop session that collects its messages live or called the office within the grace a missing folder is held. None
+   * while herdr is configured but has not answered (it starts after the first reconcile, and may be down): who runs is then
+   * unknown, so nothing missing may be forgotten on it.
+   */
+  private runningCwds(): string[] | undefined {
+    if (this.source && !this.source.available()) return undefined;
+    const now = this.now().getTime();
+    const herdr = (this.source?.live() ?? []).flatMap((a) => (a.cwd ? [a.cwd] : []));
+    const desktops = this.desktops.list().filter((d) => d.listening || now - Date.parse(d.lastSpokeAt) < MISSING_GRACE_MS).map((d) => d.cwd);
+    return [...herdr, ...desktops];
   }
 
   /**

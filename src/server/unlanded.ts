@@ -295,9 +295,11 @@ export class Unlanded {
       if (row.hold_reason == null) row = this.escalate({ top, checkout, here, held, team, lead, sample, row, since: Math.max(idleSince, row.resume_at ?? 0), idleSince }, now) ?? row;
       next.push(...here.map((a) => this.entry(a, top, sample, row)));
     }
-    // A checkout that is gone leaves nothing to say.
+    // A checkout that is gone leaves nothing to say. One a team holds missing (teamstore.ts) may come back as it was: its
+    // state, hold and what was said stay until the team lets it go, so nothing is said again and missing is never landed.
+    const held = new Set(state.teams.flatMap((t) => (t.missing ?? []).map((m) => m.path)));
     for (const r of this.db.prepare("SELECT checkout FROM unlanded_watch").all() as Array<{ checkout: string }>) {
-      if (!existsSync(r.checkout)) this.clear(r.checkout, now);
+      if (!existsSync(r.checkout) && !held.has(r.checkout)) this.clear(r.checkout, now);
     }
     for (const top of this.idle.keys()) if (!checkouts.has(top)) this.idle.delete(top);
     for (const top of this.samples.keys()) if (!checkouts.has(top)) this.samples.delete(top);

@@ -172,6 +172,11 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // 34: a declined or answered page comment waits for the founder's OK (pagecomments.ts verify) before it is done: awaits_ack
   // is when it was closed that way, cleared by the OK. NULL for every existing comment: old declines and answers stay done.
   addColumn(db, "page_comments", "awaits_ack", "TEXT");
+}, (db) => {
+  // 35: when a project's folder, or a lane's, was first seen missing (teamstore.ts): the team keeps it for a grace period
+  // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
+  addColumn(db, "teams", "missing_since", "TEXT");
+  addColumn(db, "team_worktrees", "missing_since", "TEXT");
 }];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────

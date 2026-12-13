@@ -125,7 +125,9 @@ test("merging twice moves the history along, and seeing a checkout missing delet
 
   team("p", "Project", "/nonexistent/review-inbox-history-checkout"); const fromP = runs("p");
   const before = ["pipeline_runs", "pipeline_files"].map(table => count(db, table));
-  assert.ok(!world.teams().some(t => t.id === "p"), "the project whose worktree has gone is over");
+  assert.ok(world.teams().some(t => t.id === "p"), "a project whose worktree has gone is held a while first");
+  db.prepare("UPDATE teams SET missing_since = '2026-01-01T00:00:00.000Z' WHERE id = 'p'").run();
+  assert.ok(!world.teams(true, []).some(t => t.id === "p"), "and over once its grace is past and nobody runs there");
   assert.deepEqual(["pipeline_runs", "pipeline_files"].map(table => count(db, table)), before, "a read deletes no run or file");
   for (const id of fromP) assert.equal(world.pipelines.get(id).archived?.reason, "missing");
 });

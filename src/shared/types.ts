@@ -338,6 +338,12 @@ export interface Team {
   standing: boolean;
   /** Worktrees it owns besides its own (its lanes): an agent working in one is on it, and finishing it never removes one. */
   worktrees: string[];
+  /**
+   * Its folders (its own worktree, lanes) that are missing on disk, each since it was first seen missing. The team keeps
+   * them, with its settings, lanes and agents, for 10 minutes and while a running agent works inside; a folder that comes
+   * back is simply the team's again. Empty or absent while every folder is there.
+   */
+  missing?: Array<{ path: string; since: string }>;
   createdAt: string;
   /** What its lead is for, in the founder's words; delivered to the lead on every start the office causes. Empty for none. */
   leadRole?: string;

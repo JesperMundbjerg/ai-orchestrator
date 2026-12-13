@@ -22,7 +22,7 @@ import type { Messages } from "./messages.ts";
 import type { Pipelines } from "./pipelines/store.ts";
 import type { Repositories } from "./repositories.ts";
 import type { Roster } from "./roster.ts";
-import type { TeamStore } from "./teamstore.ts";
+import { MISSING_GRACE_MS, type TeamStore } from "./teamstore.ts";
 import type { WorldState } from "../shared/types.ts";
 
 type Row = Record<string, unknown>;
@@ -113,6 +113,7 @@ export class Teams {
     const place = placeFor(checkout.repoRoot, name);
     if (!place) throw new InboxError(400, "start the project's name with a letter", "invalid_name");
     if (existsSync(place.path)) throw new InboxError(409, `${place.path} already exists`, "folder_exists");
+    this.refuseHeld(place.path);
     let branchTaken = false;
     try { git(checkout.repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${place.branch}`]); branchTaken = true; } catch { /* no such branch */ }
     if (branchTaken) throw new InboxError(409, `the branch ${place.branch} already exists in ${checkout.repoRoot}`, "branch_exists");
@@ -166,6 +167,7 @@ export class Teams {
     const place = placeFor(repository.root, name);
     if (!place) throw new InboxError(400, "start the project's name with a letter");
     if (existsSync(place.path)) throw new InboxError(409, `${place.path} already exists`);
+    this.refuseHeld(place.path);
     const base = checkoutOf(repository.root)?.branch ?? null;
     let paneId: string;
     let alsoOpened: string[] = [];
@@ -279,6 +281,15 @@ export class Teams {
     return source.openPane!(root, beside, label);
   }
 
+  /**
+   * Refuses to make anything at `path` while a team holds it missing (teamstore.ts): the folder may come back, and the
+   * team's id, settings and lanes are kept for it. Finishing that team frees the path at once.
+   */
+  private refuseHeld(path: string): void {
+    const held = this.store.owner(path);
+    if (held) throw new InboxError(409, `${path} is ${held.name}'s folder, missing since ${held.missing?.find((m) => m.path === path)?.since ?? "a moment ago"}: ${held.name} keeps it for ${MISSING_GRACE_MS / 60_000} minutes and while its agents run. Finish ${held.name} to free it now, or pick another name.`, "folder_held");
+  }
+
   /** The repository's merge instruction, as a standing team there has it: a new standing team or desktop project there inherits it. */
   private repositoryMerge(root: string): { text: string; path: string } | null {
     const agents = this.snapshot().agents;
@@ -310,6 +321,7 @@ export class Teams {
     const place = placeFor(checkout.repoRoot, slug);
     if (!place) throw new InboxError(400, "start the worktree's name with a letter");
     if (existsSync(place.path)) throw new InboxError(409, `${place.path} already exists: pick another name`, "folder_exists");
+    this.refuseHeld(place.path);
     const base = checkout.branch;
     let paneId: string | null = null;
     if (how.pane) {
@@ -503,7 +515,9 @@ export class Teams {
       const result = { closed: done.closed, left: done.left };
       const detail = cleanup ? cleanup.summary() : result.left.length ? ` Left in herdr: ${result.left.join("; ")}.` : "";
       this.store.forget(team, { reason: "deleted" });
-      const note = `${team.standing ? `${team.name} is disbanded.` : `${team.name} is finished; its worktree was already gone.`}${detail}`;
+      // Nothing on disk is touched: not the folder if it comes back, nor its branch, whose commits git still has.
+      const gone = team.missing?.some((m) => m.path === team.path) ? `its folder ${team.path} is missing, and nothing on disk was touched (its branch${team.branch ? ` ${team.branch}` : ""} is kept)` : "its worktree was already gone";
+      const note = `${team.standing ? `${team.name} is disbanded.` : `${team.name} is finished; ${gone}.`}${detail}`;
       if (!team.standing) this.tellFounder(team, note);
       return { ok: true, note, ...result };
     }

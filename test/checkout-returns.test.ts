@@ -73,7 +73,7 @@ test("a folder git knows nothing of stays no checkout without asking git on ever
   assert.equal(asked.length, 2);
 });
 
-test("an agent in a project worktree that went away and came back is on a project again", (t) => {
+test("an agent in a project worktree that went away and came back is on the same project again", (t) => {
   const { dir, db, inbox } = tempOffice(t, { prefix: "checkout-team" });
   const { alpha } = repository(dir);
   const clock = { at: new Date("2026-12-13T10:00:00Z") };
@@ -98,16 +98,17 @@ test("an agent in a project worktree that went away and came back is on a projec
 
   renameSync(alpha, join(dir, "trashed"));
   tick();
-  assert.equal(world.state().teams.some((x) => x.path === alpha), false, "a project whose worktree is gone is over");
+  // Changed deliberately (DESIGN, projects): a folder gone missing is held, not forgotten at once (test/missing-folder.test.ts).
+  assert.deepEqual(world.state().teams.find((x) => x.id === team.id)?.missing?.map((m) => m.path), [alpha], "held while it is away, marked missing");
   tick();
   const away = world.state();
-  assert.equal(away.agents.find((a) => a.paneId === "p1")?.teamId ?? null, null, "its agent is on no project while it is away");
+  assert.equal(away.agents.find((a) => a.paneId === "p1")?.teamId, team.id, "its agent stays on it while it is away");
 
   renameSync(join(dir, "trashed"), alpha);
   tick();
   const back = world.state();
   const again = back.teams.find((x) => x.path === alpha);
-  assert.ok(again, "the worktree is adopted again once it is back");
-  assert.equal(again.name, "Alpha");
-  assert.equal(back.agents.find((a) => a.paneId === "p1")?.teamId, again.id, "its agent is on that project again");
+  assert.equal(again?.id, team.id, "the same project once it is back");
+  assert.deepEqual(again.missing, []);
+  assert.equal(back.agents.find((a) => a.paneId === "p1")?.teamId, team.id, "its agent is on that project");
 });

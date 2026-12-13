@@ -371,9 +371,10 @@ test("finishing a project closes its agents and removes the worktree, but never 
   assert.deepEqual(world.state().teams, []);
 });
 
-test("a finished project's merged branch is deleted, and a project whose worktree is gone is over", async () => {
+test("a finished project's merged branch is deleted, and a project whose worktree is gone is over once its grace is", async () => {
   const { root, atoms } = repository();
-  const { world, setLive } = setup();
+  const clock = { at: Date.parse("2026-12-13T10:00:00Z") };
+  const { world, setLive } = setup(() => new Date(clock.at));
   setLive([lane("p1", atoms, "s1")]);
   const team = world.state().teams[0]!;
   assert.match((await world.deleteTeam(team.id)).note, /Branch worktree-atoms-light was merged and is deleted/);
@@ -384,7 +385,11 @@ test("a finished project's merged branch is deleted, and a project whose worktre
   assert.equal(world.state().teams.length, 1);
   setLive([]);
   git(again.root, "worktree", "remove", again.atoms);
-  assert.deepEqual(world.state().teams, [], "removed outside the office");
+  clock.at += 1000;
+  // Changed deliberately (DESIGN, projects): held for ten minutes first, marked missing (test/missing-folder.test.ts).
+  assert.deepEqual(world.state().teams.map((t) => t.missing?.map((m) => m.path)), [[again.atoms]], "removed outside the office: held a while");
+  clock.at += 10 * 60_000;
+  assert.deepEqual(world.state().teams, [], "and over once nobody has run there for ten minutes");
 });
 
 test("an agent known only from the inbox appears offline with its project and its tasks", () => {
