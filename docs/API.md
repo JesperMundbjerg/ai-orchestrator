@@ -50,7 +50,7 @@ A `session` is `{harness, sessionId, cwd?}` or `{paneId, cwd?}` resolved through
 
 - Pi: **absolute `.jsonl` session-file path**, not the UUID in the file header.
 - Claude Code: `CLAUDE_CODE_SESSION_ID`.
-- Codex: explicit thread id (or `CODEX_THREAD_ID` when the harness actually exports it).
+- Codex: its thread id, `CODEX_THREAD_ID` in Codex's tool shells; its hooks get the same id as `session_id`.
 - Manual: a caller-chosen stable id.
 
 `cwd` supplies checkout context, not authorization. A session task is unique to `(harness, sessionId)`; an office agent's durable identity is a different concept. Repository grouping id, team id and adapter project key are also different: see [ARCHITECTURE.md](ARCHITECTURE.md#glossary).
@@ -137,7 +137,7 @@ Exact replay returns the stored result, including the handoff/review's original 
 ### Claim/ack lifecycle
 
 1. Answering creates a `queued` reply addressed to the exact owning harness/session.
-2. `replies` is POST because it **claims replies and learns delivery capability**. Mode defaults to `pull`; `live` is fresh for 15 seconds and boundary activity learns `boundary`. A poll does not confirm receipt or delete a reply.
+2. `replies` is POST because it **claims replies and learns delivery capability**. Mode defaults to `pull`; `live` is fresh for 15 seconds and boundary activity learns `boundary` (`inbox hook claude` and `inbox hook codex` poll in that mode at each turn boundary). A poll does not confirm receipt or delete a reply.
 3. Integration claims can be returned again until ack: deduplicate by `deliveryId` in the same session. Only acknowledge success after actual receipt, not after invoking a fire-and-forget send function. Success ack is `{session, deliveryId}`; definite failure includes non-empty `error`.
 4. A claimed reply with no acknowledgement after 30 seconds projects as `uncertain`. Failed replies return the item to Needs you; `POST /api/replies/:id/retry` explicitly queues another attempt. Retry may duplicate an unconfirmed receipt.
 5. For a free idle/done pane without a fresh live integration, the office may claim the reply durably for terminal delivery. Pane claims cannot be read or acknowledged by a hook/pull integration. They count as delivered only when herdr observes uptake. Restart marks interrupted pane/legacy-unknown claims failed with a may-have-arrived warning; it never reroutes them automatically. Integration claims retain re-poll/deduplication semantics after restart.

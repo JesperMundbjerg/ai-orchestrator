@@ -14,6 +14,7 @@ import { detailFor, HELP, topicNames } from "./help.ts";
 import { leaseArgs, leaseCommand } from "./lease.ts";
 import { acknowledge, call, createAgentClient, fetchReplies, formatReply, get, serviceUrl } from "../shared/agent-client.ts";
 import { lengthHints } from "../shared/decision.ts";
+import { modelLabel } from "../shared/models.ts";
 import { parsePage } from "../shared/pages.ts";
 import { projectRoot } from "../shared/project.ts";
 import { AGENT_COMMENT_STATUSES, type PageComment, type PageCommentThread, type ThreadEntry } from "../shared/pagecomments.ts";
@@ -393,13 +394,37 @@ async function laneCommand(args: string[]): Promise<void> {
   console.log(lanes.length ? lanes.map(laneLine).join("\n") : "No standing lane declares an attach command.");
 }
 
-/** Claude Code hook: hands queued replies to the session at its turn boundaries, and tells the office a new session's model. */
-async function claudeHook(): Promise<void> {
-  const input = JSON.parse(readFileSync(0, "utf8") || "{}") as { hook_event_name?: string; session_id?: string; cwd?: string };
-  if (!input.session_id) return;
-  const s: SessionInput = { harness: "claude", sessionId: input.session_id, cwd: input.cwd };
-  // A starting session says which model it runs; the office hears it as it hears the HTTP hooks.
-  if (input.hook_event_name === "SessionStart") await call("/api/hooks/claude", input, 1500).catch(() => {});
+/** The harnesses `inbox hook` serves: their hook input and output agree on the three events it answers. */
+export const TURN_HOOK_HARNESSES = ["claude", "codex"] as const;
+type TurnHookHarness = (typeof TURN_HOOK_HARNESSES)[number];
+
+/**
+ * The turn-boundary hook (`inbox hook claude|codex`): hands queued replies to the session at its turn boundaries, outside
+ * herdr also what is said to it in the office, and tells the office the model it runs. Claude Code and Codex give the same
+ * stdin fields (session_id, cwd, hook_event_name; Codex adds model to every event) and read the same answers:
+ * hookSpecificOutput.additionalContext on SessionStart and UserPromptSubmit, `decision: "block"` with the text as `reason`
+ * on Stop, which continues the turn with it. Codex 0.156.1's own schemas for those events say so. A hook never fails its
+ * harness: unreadable input, or an office that is not running, prints nothing and exits 0.
+ */
+async function turnHook(harness: TurnHookHarness): Promise<void> {
+  let input: { hook_event_name?: string; session_id?: string; cwd?: string; model?: string; agent_id?: string };
+  try {
+    input = JSON.parse(readFileSync(0, "utf8") || "{}");
+  } catch {
+    return;
+  }
+  if (!input || typeof input.session_id !== "string" || !input.session_id) return;
+  // A helper's hook carries its parent's session id and its own agent_id (Codex documents it): its turn is not the session's.
+  if (input.agent_id) return;
+  const event = input.hook_event_name;
+  const s: SessionInput = { harness, sessionId: input.session_id, cwd: input.cwd };
+  const client = createAgentClient({ session: s });
+  // A session says which model it runs. Claude Code's input is the office's Claude hook route's to read (the model, or
+  // its transcript); Codex names the model on every event, so a /model change mid-session is heard at its next turn.
+  if (harness === "claude" && event === "SessionStart") await call("/api/hooks/claude", input, 1500).catch(() => {});
+  if (harness === "codex" && typeof input.model === "string" && input.model) {
+    await client.events({ events: [{ kind: "model", model: { id: input.model, label: modelLabel(input.model) } }] }, { timeoutMs: 1500 }).catch(() => {});
+  }
   let pending: PendingReply[];
   try {
     pending = await fetchReplies(s, "boundary");
@@ -408,11 +433,9 @@ async function claudeHook(): Promise<void> {
   }
   // Outside herdr nobody types the office's messages in: they come here too. A herdr pane has them typed, never both
   // (the office hands a herdr agent nothing here either).
-  const client = createAgentClient({ session: s });
   const said = process.env.HERDR_PANE_ID ? [] : await client.messages({ mode: "boundary" }).catch(() => []);
   if (!pending.length && !said.length) return;
   const text = [...pending.map(formatReply), ...said.map((m) => m.prompt)].join("\n\n---\n\n");
-  const event = input.hook_event_name;
   if (event === "Stop") process.stdout.write(JSON.stringify({ decision: "block", reason: text }));
   else if (event === "UserPromptSubmit" || event === "SessionStart") {
     process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } }));
@@ -562,8 +585,8 @@ async function main(argv: string[]): Promise<void> {
       return console.log(paneId);
     }
     case "hook":
-      if (arg !== "claude") throw new Error("supported hooks: claude");
-      return claudeHook();
+      if (!(TURN_HOOK_HARNESSES as readonly string[]).includes(arg ?? "")) throw new Error(`supported hooks: ${TURN_HOOK_HARNESSES.join(", ")}`);
+      return turnHook(arg as TurnHookHarness);
     case "statusline":
       return statusline();
     default:

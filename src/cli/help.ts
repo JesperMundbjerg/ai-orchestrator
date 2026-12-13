@@ -94,7 +94,9 @@ export const DETAIL: Record<string, string> = {
                                   the newest 5 in full, older ones still waiting as one line each; --all prints every one,
                                   --last N the newest N. --ack settles the ones printed in full
   inbox withdraw KEY | inbox resolve KEY`,
-  "hook": `  inbox hook claude               Claude Code hook (Stop / UserPromptSubmit / SessionStart): answers, and outside herdr office messages
+  "hook": `  inbox hook claude|codex         Claude Code or Codex command hook (SessionStart / UserPromptSubmit / Stop): answers, and outside
+                                  herdr office messages, at the session's turn boundaries; the same hook command for all three events.
+                                  Codex also tells the office its model. Silent, exit 0, when the office is not running
   inbox statusline                Claude Code statusline: tells the office the plan's 5-hour and weekly use, prints them`,
   "team": `  inbox team                      who you are, your project, your part in it, what waits for you
   inbox hello                     outside herdr (a Claude Code desktop session): make this session known to the office, no task needed.
@@ -193,7 +195,7 @@ export const HELP = `inbox — review items and the office, from any shell. Deta
   answers          replies [--ack]  ack ID  messages  withdraw KEY  resolve KEY  activity "doing now"
   the office       team [--brief]  crew  hello  say NAME|founder "text"  handoff  review  unlanded  switch  lane  comment  pane
   pipeline         pipeline start|branch|abandon|assign|report|done|check|status|gate|telemetry|waiver  lease  surface-check
-  hooks            hook claude  statusline
+  hooks            hook claude|codex  statusline
 
 Session: CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID or HERDR_PANE_ID, or --harness H --session ID (inbox help session). Service: INBOX_URL.`;
 

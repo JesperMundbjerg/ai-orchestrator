@@ -13,14 +13,14 @@ This keeps the UI vendor-neutral. The service keeps three things per task:
 | Kept | Why |
 |---|---|
 | **Harness** (`pi`, `claude`, `codex`, `manual`) | shown as a label; it picks the setup hint, never a code path in the UI |
-| **Stable session id** (Pi: session file; Claude: `CLAUDE_CODE_SESSION_ID`; Codex: explicit thread id or `CODEX_THREAD_ID` when exported; else the herdr pane resolved to its agent session) | the reply's address. It survives restarts, and it is the same id herdr reports, so presence joins on it |
+| **Stable session id** (Pi: session file; Claude: `CLAUDE_CODE_SESSION_ID`; Codex: `CODEX_THREAD_ID`, which Codex exports to its tool shells and which is the `session_id` its hooks are given; else the herdr pane resolved to its agent session) | the reply's address. It survives restarts, and it is the same id herdr reports, so presence joins on it |
 | **Capabilities**, learned from behaviour | what the UI branches on |
 
 A Pi session's id is the **absolute path of its `.jsonl` file** (as the extension registers it and herdr reports it), never the id in the file's header. Anything submitting on a Pi agent's behalf, such as a daemon using `inbox --harness pi --session <path>`, must use that path: a reply is handed only to the session id it was submitted under, so the header id names a session nobody listens to.
 
 The reply route is **learned, not configured**:
 - **live**: an integration has polled with `mode: "live"` in the last 15 s (the Pi extension). The reply appears in the running session within seconds.
-- **boundary**: a hook has called (Claude Code Stop / UserPromptSubmit / SessionStart). The reply lands at the next turn boundary.
+- **boundary**: a hook has called (`inbox hook claude` or `inbox hook codex`, on Stop / UserPromptSubmit / SessionStart). The reply lands at the next turn boundary.
 - **pull**: neither has happened. The reply waits for `inbox replies`, unless the session runs in a herdr pane (below).
 
 A session without a live integration that sits idle would never see an answer: a hook hands replies over only at a turn boundary, and an idle agent reaches none until someone prompts it. So when herdr shows such a session (pull or boundary) idle or done, the office **types the reply into its pane**, in the words the hook uses. It is claimed before typing, so it is typed once, and while it is typed no hook or pull is handed it (the prompt itself fires Claude Code's UserPromptSubmit). It is `delivered` only once herdr sees the agent take the prompt up; if herdr cannot type it, it fails like any other delivery, back in Needs you with Retry. A reply a hook or `inbox replies` already collected is never typed.
@@ -248,11 +248,9 @@ First-mate-only delivery is a rule **inside** office pipeline runs. Lanes named 
 
 ## Codex
 
-Codex posts through the CLI and receives by **pull** today. Two routes could make it boundary or live; each needs a check against the installed Codex before building on it:
-1. **Codex hooks** (a Stop-style hook). This would reuse the Claude hook's shape.
-2. **`codex queue --thread <id>`** to push a follow-up into a running thread. This would give live delivery without a terminal.
+Codex gets the founder's answers and office messages at its turn boundaries through **`inbox hook codex`**, the same hook as Claude Code's, registered in a checkout's `.codex/hooks.json` for SessionStart, UserPromptSubmit and Stop (`test/codex-hook.test.ts`). Codex 0.156.1's hook contract matches Claude Code's for these three events: stdin carries `session_id`, `cwd` and `hook_event_name` (plus `model` on every event), and Codex reads `hookSpecificOutput.additionalContext` at SessionStart and UserPromptSubmit as developer context, and `{"decision":"block","reason":…}` at Stop as a new user prompt that continues the turn. The one function in `src/cli/inbox.ts` serves both harnesses; only how the model reaches the office differs (Codex names it on each event, so the hook reports it as a `model` event; Claude Code's input goes to `/api/hooks/claude`). A hook input with an `agent_id` is a helper's, which Codex gives its parent's session id, and takes nothing. Codex exports `CODEX_THREAD_ID` to its tool shells, equal to the hooks' `session_id`, so what a Codex session submits with `inbox` and what its hook collects share one session task. Codex runs project hooks only in a trusted project, after the hook definition itself has been reviewed and trusted (`/hooks`).
 
-Also unconfirmed: that Codex exports the thread id to tool shells as `CODEX_THREAD_ID`. Until that is checked, run the CLI with `--harness codex --session <thread id>` or inside herdr, which resolves the pane.
+A further route, **`codex queue --thread <id>`**, could push a follow-up into a running thread for live delivery without a terminal; it is unchecked.
 
 ## Verification boundary
 
