@@ -11,7 +11,7 @@ import { basename, extname, join } from "node:path";
 import {
   HARNESSES, ITEM_TYPES, REPLY_ACTIONS,
   type ActivityInput, type Binding, type Capabilities, type Evidence, type EvidenceInput, type Harness,
-  type AgentGlance, type HistoryEvent, type InboxState, type Item, type ItemDetail, type ItemMessage, type ItemSummary, type Option,
+  type AgentGlance, type HistoryEvent, type InboxState, type Item, type ItemDetail, type ItemMessage, type ItemSummary, type ItemTalk, type Option,
   type PendingReply, type Presence, type Page, type Preview, type Project, type Reply, type ReplyAction,
   type SessionInput, type SubmitInput, type SubmitResult, type Task,
 } from "../shared/types.ts";
@@ -67,7 +67,12 @@ const nullable = (v: unknown): string | null => (v == null ? null : String(v));
 export type OfficeInputs = Pick<InboxState, "projects" | "tasks"> & {
   /** `awaitingAgent`: the founder wrote on it and the agent owes the answer, so the agent is not waiting on them. */
   items: ReadonlyArray<Pick<ItemSummary, "taskId" | "state" | "blocking"> & { awaitingAgent?: boolean }>;
+  /** Recent conversation on items (`Inbox.itemTalk()`), for the agents' timelines. */
+  talk?: ItemTalk[];
 };
+
+/** How many lines of item conversation the office timelines get: the newest, both sides together. */
+const ITEM_TALK_SHOWN = 200;
 
 export class Inbox {
   private db: DatabaseSync;
@@ -681,7 +686,27 @@ export class Inbox {
       const { replies, messages } = this.conversation(item.id);
       return { taskId: item.taskId, state: "needs_attention" as const, blocking: item.blocking, awaitingAgent: threadOf(item, replies, messages).turn === "agent" };
     });
-    return { projects, tasks, items };
+    return { projects, tasks, items, talk: this.itemTalk() };
+  }
+
+  /**
+   * The newest lines of every item's conversation, oldest first: the founder's own replies (not Approve all's) and the
+   * agents' answers, each with its item. The office shows them in each agent's timeline, beside what was said there.
+   */
+  itemTalk(limit = ITEM_TALK_SHOWN): ItemTalk[] {
+    const ref = (r: Row) => ({ id: str(r.item_id), key: str(r.key), title: str(r.item_title), type: str(r.item_type) as Item["type"] });
+    const replies = (this.db.prepare(`SELECT r.*, i.task_id, i.key, i.title AS item_title, i.type AS item_type, i.options FROM replies r JOIN items i ON i.id = r.item_id
+      WHERE r.automatic = 0 ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?`).all(limit) as Row[]).map((r): ItemTalk => {
+      const reply = this.toReply(r);
+      return { id: reply.id, taskId: str(r.task_id), item: ref(r), createdAt: reply.createdAt, reply, message: null,
+        choiceLabel: reply.choice ? (JSON.parse(str(r.options)) as Option[]).find((o) => o.id === reply.choice)?.label ?? reply.choice : null };
+    });
+    const messages = (this.db.prepare(`SELECT m.*, i.task_id, i.key, i.title AS item_title, i.type AS item_type FROM item_messages m JOIN items i ON i.id = m.item_id
+      ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?`).all(limit) as Row[]).map((r): ItemTalk => {
+      const message = toItemMessage(r);
+      return { id: message.id, taskId: str(r.task_id), item: ref(r), createdAt: message.createdAt, reply: null, choiceLabel: null, message };
+    });
+    return [...replies, ...messages].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit).reverse();
   }
 
   detail(itemId: string): ItemDetail {

@@ -353,6 +353,7 @@ export class World {
       unlanded: [...this.unlanded.list()],
       messages: withOffline(this.messages.list(), world, teams),
       withFounder: withOffline(this.messages.withFounder(), world, teams),
+      itemTalk: inbox.talk ?? [],
       work,
       repositories: this.repos.list(world, teams),
       herdr: this.source?.available() ? "connected" : "unavailable",

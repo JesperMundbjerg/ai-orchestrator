@@ -222,6 +222,22 @@ export interface ItemThread {
   lastAgentAt: string | null;
 }
 
+/**
+ * One line of an item's conversation as the office timeline shows it, beside what you said to the agent: your reply
+ * (with its delivery state) or the agent's answer on the item, with the item it belongs to.
+ */
+export interface ItemTalk {
+  id: string;
+  taskId: string;
+  item: { id: string; key: string; title: string; type: ItemType };
+  createdAt: string;
+  /** Yours: the reply, and the label of the option it chose. */
+  reply: Reply | null;
+  choiceLabel: string | null;
+  /** The agent's message on the item. */
+  message: ItemMessage | null;
+}
+
 export interface HistoryEvent {
   id: number;
   at: string;
@@ -758,6 +774,8 @@ export interface WorldState {
   messages: Message[];
   /** What you and the agents said to each other, newest first: kept apart so the office's own talk never pushes it out. */
   withFounder: Message[];
+  /** Recent conversation on inbox items, both sides, oldest first: the agents' timelines show it beside withFounder. */
+  itemTalk?: ItemTalk[];
   /** Work under review, and the latest reviewed. */
   work: Work[];
   repositories: Repository[];

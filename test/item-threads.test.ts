@@ -209,3 +209,30 @@ test("inbox reply answers on the item from the agent's shell, by key, through th
   assert.equal(missing.code, 1);
   assert.match(missing.out, /inbox reply KEY "text"/);
 });
+
+test("the office timeline gets both sides of item conversations, oldest first, with the item and the chosen label, never Approve all's answers", () => {
+  const { inbox, later } = setup();
+  const { itemId, taskId } = inbox.submit(submission());
+  later();
+  const asked = inbox.answer(itemId, { revision: 1, action: "discuss", text: "Could it slide in from the right?" });
+  inbox.pendingReplies(alma, "pull");
+  inbox.acknowledge(alma, asked.id);
+  later();
+  inbox.replyOnItem(alma, { item: "search-panel", text: "From the right it covers the scrollbar." });
+  later();
+  inbox.answer(itemId, { revision: 1, action: "choose", choice: "b", text: "Docked then." });
+  later();
+  const { itemId: cut } = inbox.submit(submission({ type: "milestone", key: "cut", title: "Launch cut", fixed: "Fixed." }));
+  inbox.answer(cut, { revision: 1, action: "accept" }, "approve_all");
+
+  const talk = inbox.officeInputs().talk!;
+  assert.deepEqual(talk.map((t) => [t.reply?.action ?? t.message?.kind, t.reply?.text ?? t.message?.text]), [
+    ["discuss", "Could it slide in from the right?"],
+    ["answer", "From the right it covers the scrollbar."],
+    ["choose", "Docked then."],
+  ], "oldest first, and Approve all's acceptance is not the founder's word");
+  assert.ok(talk.every((t) => t.taskId === taskId && t.item.id === itemId && t.item.key === "search-panel" && t.item.title === "Where should the search panel sit?"));
+  assert.equal(talk[2]!.choiceLabel, "Docked");
+  assert.equal(inbox.itemTalk(2).length, 2, "only the newest lines");
+  assert.deepEqual(inbox.itemTalk(2).map((t) => t.reply?.action ?? t.message?.kind), ["answer", "choose"]);
+});
