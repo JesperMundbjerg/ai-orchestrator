@@ -166,7 +166,12 @@ function inlineRun(words: string[]): { run: string | undefined; round: string | 
 }
 function sha(repo: string, rev: string): string {
   if (!rev || rev.startsWith("-")) throw new Error("Protected delivery needs a pinned candidate SHA");
-  return git(repo, "rev-parse", "--verify", `${rev}^{commit}`);
+  // The hook reads the command before any shell runs it, so `$(git rev-parse HEAD)`, backticks and `$VAR` reach
+  // rev-parse unexpanded (the lexer even splits `$(…)` at its parentheses, leaving `$`). Same refusal, plainer reason.
+  try { return git(repo, "rev-parse", "--verify", `${rev}^{commit}`); } catch (err) {
+    if (/[$`]/.test(rev)) throw new Error("the candidate SHA must be written literally as the full 40-character commit SHA, not as a shell expansion like $(git rev-parse HEAD); run git rev-parse HEAD first, then paste its output into the command");
+    throw err;
+  }
 }
 
 /** Find literal boundaries, resolving cd / git -C and branch switches without changing Git. */
@@ -237,6 +242,8 @@ export function commandBoundaries(command: string, cwd: string, config: HookConf
         if (targets.some((t) => protectedRef(config, t))) {
           if (args.includes("--continue")) throw new Error("Protected merge continuation needs a pinned integration candidate and the canonical guarded landing command");
           const sources = args.filter((a) => !a.startsWith("-"));
+          // Backticks split `git rev-parse HEAD` into several sources; send that to sha() for the literal-SHA reason.
+          if (sources.length !== 1 && sources.some((a) => /[$`]/.test(a))) sha(at, sources.find((a) => /[$`]/.test(a))!);
           if (sources.length !== 1 || args.some((a) => ["--squash", "--no-commit", "--no-ff"].includes(a))) throw new Error("Protected merge requires one pinned fast-forward candidate; use the canonical guarded landing command for integration merges");
           const candidate = sha(at, sources[0]!);
           if (spawnSync("git", ["-C", at, "merge-base", "--is-ancestor", current || "HEAD", candidate]).status !== 0) throw new Error("Protected non-fast-forward merge needs the canonical guarded landing command and its pinned integration candidate");

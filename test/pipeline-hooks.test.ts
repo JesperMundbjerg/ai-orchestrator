@@ -208,6 +208,44 @@ test("the guarded command names its own run: inline and env-prefixed, process en
   assert.doesNotMatch(r.reason!, /prefix it with INBOX_PIPELINE_RUN/);
 });
 
+test("a candidate SHA written as a shell expansion is still refused, and the reason says to paste the literal SHA", (t) => {
+  const s = scratch(t);
+  const land = "node .claude/hooks/worktree-sync.mjs land";
+  const literal = /written literally as the full 40-character commit SHA, not as a shell expansion like \$\(git rev-parse HEAD\); run git rev-parse HEAD first, then paste its output/;
+  for (const deliveryMode of ["office", "autonomous"] as const) {
+    const config: HookConfig = { ...s.config, deliveryMode, guardedCommands: [{ command: land, operation: "land", ref: "dev", candidateArgument: 1 }] };
+    const guard = (command: string) => {
+      const before = s.readCalls().length; const reason = guardTool(config, { tool_input: { command } }, s.repo, "claude", "scratch");
+      return { reason, calls: s.readCalls().slice(before) };
+    };
+    const expansions = ["$(git rev-parse HEAD)", '"$(git rev-parse HEAD)"', "`git rev-parse HEAD`", "$SHA", "${SHA}"];
+    // An unquoted `$(…)` refspec is left out on purpose: the lexer splits it at the parentheses, so the
+    // preflight sees no protected destination and Git's pre-push checks the real SHA (unchanged behaviour).
+    const commands = [
+      ...expansions.map((e) => `${land} '${s.repo}' ${e}`),
+      ...expansions.filter((e) => !e.startsWith("$(")).map((e) => `git push origin ${e}:refs/heads/dev`),
+      ...expansions.map((e) => `git checkout dev && git merge ${e}`),
+    ];
+    for (const command of commands) {
+      const r = guard(command);
+      assert.match(r.reason ?? "", /^Protected delivery blocked: /, `${deliveryMode}: ${command}`);
+      assert.match(r.reason!, literal, `${deliveryMode}: ${command}`);
+      assert.equal(r.calls.length, 0, "refused before any gate call");
+    }
+    // The fix the message names works: the same commands with the pasted SHA reach the (allowing) gate.
+    for (const command of [`${land} '${s.repo}' ${s.candidate}`, `git push origin ${s.candidate}:dev`]) assert.equal(guard(command).reason, null, `${deliveryMode}: ${command}`);
+    // A literal that simply is not a commit keeps Git's own reason.
+    const r = guard(`${land} '${s.repo}' no-such-commit`);
+    assert.match(r.reason!, /^Protected delivery blocked: git rev-parse/); assert.doesNotMatch(r.reason!, literal);
+  }
+  // The installed runner the harness hooks start says the same.
+  s.install(); const local = join(s.repo, ".review-inbox-pipeline");
+  const r = spawnSync(process.execPath, [join(local, "pipeline-hooks.ts"), "claude", join(local, "config.json")], { cwd: s.repo, env: { ...process.env, HOME: s.root }, input: JSON.stringify({ tool_input: { command: "git push origin `git rev-parse HEAD`:dev" } }), encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.hookSpecificOutput.permissionDecision, "deny"); assert.match(out.hookSpecificOutput.permissionDecisionReason, literal);
+});
+
 test("installed harness hooks read the run from the command; a Git push passes its env to pre-push", (t) => {
   const s = scratch(t); const remote = join(s.root, "remote.git");
   assert.equal(spawnSync("git", ["init", "--bare", remote]).status, 0);
