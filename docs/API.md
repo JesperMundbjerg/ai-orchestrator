@@ -82,6 +82,7 @@ Every row is checked by `test/api-reference.test.ts` against `agentOperations`. 
 | `review` | `POST` | `/api/agent/review` | `session`, `work`, `verdict: accept \| changes`, `notes?`, `clientId?`, `round?` | `{work: Work, message: Message}` |
 | `withdraw` | `POST` | `/api/agent/withdraw` | `session`, `item` (id or key owned by session, or the `waiver-<id>` key / item id of a waiver the caller requested) | `Item` |
 | `resolve` | `POST` | `/api/agent/resolve` | `session`, `item` (id or key owned by session) | `Item` |
+| `reply` | `POST` | `/api/agent/item-reply` | `session`, `item` (id or key owned by session), `text`, optional `clientId`, `interim`, `settles` | `ItemMessage` |
 | `switchAgent` | `POST` | `/api/world/switches` | `agent` (id/name), `to?: claude \| pi`, `model?`, `effort?`, `handoff?: boolean` (no session) | `AgentSwitch` |
 | `switchAll` | `POST` | `/api/world/switches/all-from` | `from: claude \| pi`, `to?`, `model?`, `effort?`, `handoff?` (no session) | `{batchId, switches, skipped: [{name, why}]}` |
 
@@ -143,6 +144,14 @@ Exact replay returns the stored result, including the handoff/review's original 
 5. For a free idle/done pane without a fresh live integration, the office may claim the reply durably for terminal delivery. Pane claims cannot be read or acknowledged by a hook/pull integration. They count as delivered only when herdr observes uptake. Restart marks interrupted pane/legacy-unknown claims failed with a may-have-arrived warning; it never reroutes them automatically. Integration claims retain re-poll/deduplication semantics after restart.
 6. Revision changes make old queued replies stale. Ack of a reply not owned by that session returns 404; ack of a stale/non-queued reply is refused with 409. Delivered ack is idempotent.
 
+### Item conversations
+
+A `discuss` reply is the founder writing on the item. On an item that needs them (`needs_attention`, or `snoozed`, which it wakes) it does **not** answer it: the item stays `needs_attention`, keeps its place in the queue (`updatedAt` and `backedAt` unchanged), and its reply is delivered like any other. On an item already answered it follows that answer's delivery (`answer_queued`, then `delivered`), as before. Retrying a failed `discuss` on an undecided item leaves it `needs_attention`. The agent reads it as `The founder wrote on your … request …`, followed by the exact command to answer on the item.
+
+The agent answers with the `reply` operation (`inbox reply KEY "text" [--interim] [--settles]`), stored as an `ItemMessage` in `item_messages` (never deleted). `clientId` is the message id (the CLI makes one per call): an exact resend returns the stored message, any other reuse is **409 `replay_conflict`**. A withdrawn or resolved item refuses it (409). `interim: true` is a progress line, the answer still owed. `settles: true` says the founder's own words decided a **decide** item: it is refused (409) for a try or milestone (Accept is the founder's own), for a pipeline approval, for a decision already answered, and until a `discuss` at the current revision has reached the agent (delivered, or claimed); it then marks the item `delivered` (answered), sets the task's last decision from the founder's words and logs `item.settled`. After that, `choose` and `answer` on that revision are refused (409): its options are retired.
+
+`ItemDetail.messages` lists the agent's messages; `ItemDetail.thread` and `ItemSummary.thread` say whose move the conversation waits on (`founder`, `agent`, `answered`, `closed`), derived by `threadOf` (`src/shared/thread.ts`) from the current revision's replies and the messages, never stored: the newest live reply decides; an unanswered `discuss` (no `answer` message since) is the agent's turn; a failed one is the founder's (`failed`); a new revision answers whatever came before it. `unread` counts agent messages the founder has not seen; `POST /api/items/:id/seen` marks them seen. In `state()` and `detail()` a task carries `agent: {name, status, doing}` when the office knows who runs it, for the card's whose-turn line. `item.answered`, `item.progress` and `item.settled` are the item events.
+
 ## Other implemented routes
 
 These routes use `src/server/request-validation.ts` and domain DTOs in `src/shared/types.ts`; they share the guards/error policy above. No speculative comment/fix/landing routes exist.
@@ -155,6 +164,7 @@ These routes use `src/server/request-validation.ts` and domain DTOs in `src/shar
 | `POST /api/items/:id/snooze` | `{until: timestamp}` |
 | `POST /api/items/:id/back-of-queue` | `{}`; the founder moves an item that needs them behind every other waiting item. It stays `needs_attention` (not snoozed, not resolved), no reply is created and nothing is sent to the agent. Returns the item with `backedAt` set; 409 unless it is `needs_attention`. Logged as the item event `item.backqueued`. Order rule in [DESIGN](DESIGN.md#layout) |
 | `POST /api/items/:id/resolve` | `{}`; mark handled without an agent reply |
+| `POST /api/items/:id/seen` | `{}`; the founder saw the agent's messages on the item: `{seen: n}`, its unread marker goes |
 | `GET /api/items/:id/preview-check`; `GET /api/items/:id/pages/:index/check` | Reachability/framing check of item's own URL, zero-based index |
 | `POST /api/replies/:id/retry` | `{}`; explicit delivery retry |
 | `PATCH /api/tasks/:id` | Optional `title`, `objective`, `activity`, `nextMilestone`, `lastDecision`, `lastAcceptedMilestone`, `parked` |

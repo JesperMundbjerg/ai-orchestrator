@@ -177,7 +177,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}];
+}, itemMessages];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -611,4 +611,25 @@ export function pageCommentThreads(db: DatabaseSync): void {
     if (kept !== had) throw new Error("migration 33: page comment attempts were not all kept");
     db.exec("DROP TABLE page_comment_attempts");
   }
+}
+
+/**
+ * Append-only migration 36: the agent's side of an item's conversation (`inbox reply KEY "…"`). The founder's side
+ * stays in replies, which carry delivery. kind answer hands the turn back to the founder, interim is a progress line
+ * with the answer still owed; settles marks the answer that retired a decision's options because the founder's own
+ * words decided it. id is the caller's client id (replay), seen_at when the founder saw it (unread). Never deleted.
+ */
+export function itemMessages(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS item_messages (
+    id TEXT PRIMARY KEY,
+    item_id TEXT NOT NULL REFERENCES items(id),
+    revision INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('answer', 'interim')),
+    settles INTEGER NOT NULL DEFAULT 0 CHECK (settles IN (0, 1)),
+    text TEXT NOT NULL,
+    replay_fingerprint TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    seen_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS item_messages_item ON item_messages (item_id, created_at);`);
 }

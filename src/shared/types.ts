@@ -83,6 +83,16 @@ export interface Task {
   presence: Presence | null;
   createdAt: string;
   updatedAt: string;
+  /** Who in the office runs this task and what they are doing, when the office knows (state() and detail() only). */
+  agent?: AgentGlance | null;
+}
+
+/** An office agent at a glance, for an item's whose-turn line: built only from what the office sees. */
+export interface AgentGlance {
+  name: string;
+  status: Presence["status"] | "offline";
+  /** What its harness reports it doing right now ("Bash: npm test"), only while working. */
+  doing: string | null;
 }
 
 export interface Option {
@@ -173,6 +183,45 @@ export interface Reply {
   deliveredAt: string | null;
 }
 
+/**
+ * The agent's side of an item's conversation, from `inbox reply KEY "…"`. The founder's side is the item's replies.
+ * Stored for good, like every message.
+ */
+export interface ItemMessage {
+  id: string;
+  itemId: string;
+  revision: number;
+  /** answer: the agent has answered, the turn is the founder's again; interim: a progress line, its answer still owed. */
+  kind: "answer" | "interim";
+  /** The founder's own words decided this decision; its options are retired (decide only). */
+  settles: boolean;
+  text: string;
+  createdAt: string;
+  /** When the founder saw it; null while unread. */
+  seenAt: string | null;
+}
+
+/**
+ * Whose move an item's conversation waits on, derived from stored facts (shared/thread.ts), never stored:
+ * founder (the item needs you), agent (you wrote, the agent owes an answer), answered (you answered; the agent acts),
+ * closed (resolved or withdrawn).
+ */
+export interface ItemThread {
+  turn: "founder" | "agent" | "answered" | "closed";
+  /** The founder's message the agent owes an answer to (turn agent). */
+  waitingOn: string | null;
+  /** The newest delivery that failed at the current revision: the founder's move is Retry. */
+  failed: string | null;
+  /** The agent's newest progress line since the founder's message it owes an answer to. */
+  interim: ItemMessage | null;
+  /** Agent messages the founder has not seen yet. */
+  unread: number;
+  /** Messages on the item, both sides. */
+  messages: number;
+  /** When the agent last wrote on the item. */
+  lastAgentAt: string | null;
+}
+
 export interface HistoryEvent {
   id: number;
   at: string;
@@ -189,6 +238,7 @@ export interface ItemSummary extends Item {
   videoCount?: number;
   thumbnail: string | null;
   lastReply: Reply | null;
+  thread: ItemThread;
 }
 
 export interface InboxState {
@@ -204,6 +254,9 @@ export interface ItemDetail {
   project: Project;
   evidence: Evidence[];
   replies: Reply[];
+  /** The agent's messages on the item, oldest first; with replies, the item's conversation. */
+  messages: ItemMessage[];
+  thread: ItemThread;
   history: HistoryEvent[];
   /** Present when a pipeline run presented this revision for its "Founder approves" step. Approve-all never
    * answers it; only the founder's own Accept counts, and a later message does not withdraw it. */

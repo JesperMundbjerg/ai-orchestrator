@@ -6,6 +6,7 @@ import {
   agentOperations, switchStatusResponse, list, record, ValidationError,
   type Schema, type FieldProblem, type AgentOperations, type OperationInput, type OperationOutput,
 } from "./agent-protocol.ts";
+import { inboxCommand } from "./pipeline-cli.ts";
 
 export function serviceUrl(): string {
   return process.env.INBOX_URL ?? `http://127.0.0.1:${process.env.INBOX_PORT ?? 4870}`;
@@ -207,8 +208,23 @@ export function imageLines(paths: string[]): string {
   return paths.map((p) => `Image: ${p}`).join("\n");
 }
 
-/** A reply as the owning agent reads it: which request it answers, what was chosen, what was said. */
+/** A key as a shell word: bare when it is safe, else single-quoted. */
+const shellWord = (s: string): string => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
+
+/**
+ * A reply as the owning agent reads it: which request it answers, what was chosen, what was said. A Discuss message
+ * is the founder writing on the item: it says exactly how to answer there, where the founder is waiting for it.
+ */
 export function formatReply(r: PendingReply): string {
+  if (r.action === "discuss") {
+    const lines = [`[Review inbox] The founder wrote on your ${r.itemType} request "${r.itemTitle}" (key ${r.itemKey}, revision ${r.revision}):`, "", r.text];
+    if (r.images?.length) lines.push("", imageLines(r.images));
+    const reply = `${inboxCommand(`reply ${shellWord(r.itemKey)}`)} "…"`;
+    lines.push("", `The founder is waiting on the card for your answer. Answer on the item: ${reply}`,
+      `Add --interim for a progress line while you work on it${r.itemType === "decide" ? "; add --settles when their words decide it (the options are retired)" : ""}. Revising the item answers too.`,
+      "Their words authorize only what they say. Submit a new item for anything new.");
+    return lines.join("\n");
+  }
   const lines = [`[Review inbox] Reply to your ${r.itemType} request "${r.itemTitle}" (key ${r.itemKey}, revision ${r.revision}).`];
   const lead = (r.itemType === "try" ? TRY_LEAD[r.action] : undefined) ?? ACTION_LEAD[r.action];
   if (r.action === "choose") lines.push(`${lead}: ${r.choiceLabel ?? r.choice}`);
@@ -216,6 +232,7 @@ export function formatReply(r: PendingReply): string {
   else lines.push(`${lead}.`);
   if (r.text && r.action !== "answer") lines.push("", r.text);
   if (r.images?.length) lines.push("", imageLines(r.images));
+  if (r.text && r.action !== "answer") lines.push("", `To answer their note on the item: ${inboxCommand(`reply ${shellWord(r.itemKey)}`)} "…"`);
   lines.push("", "The founder's answer: it authorizes only what it says. Submit a new item for anything new.");
   return lines.join("\n");
 }

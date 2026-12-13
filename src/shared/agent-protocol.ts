@@ -6,7 +6,7 @@ import {
   DELIVERY_STATES, WORK_STATES,
   type SessionInput, type SubmitInput, type ActivityInput, type ActivityEvent,
   type EffortReport, type SubmitResult, type PendingReply, type Task, type Item,
-  type Reply, type Message, type Work, type TeamBrief, type AgentSwitch, type PendingMessage, type MessageAck,
+  type Reply, type Message, type Work, type TeamBrief, type AgentSwitch, type PendingMessage, type MessageAck, type ItemMessage,
 } from "./types.ts";
 import type { LimitReading } from "./usage.ts";
 import { parsePage } from "./pages.ts";
@@ -133,6 +133,8 @@ export const ackSchema = object({ session: sessionSchema, deliveryId: nonempty, 
 export const messagesSchema = repliesSchema;
 export const messageAckSchema = ackSchema;
 export const closeItemSchema = object({ session: sessionSchema, item: nonempty });
+/** The owning agent answers on one of its items, by key or id: `interim` keeps its answer owed, `settles` retires a decision's options. */
+export const itemReplySchema = object({ session: sessionSchema, item: nonempty, text: nonempty, clientId: optional(nonempty), interim: optional(boolean), settles: optional(boolean) });
 export const paneSchema = object({ session: sessionSchema, paneId: nonempty });
 export const worktreePaneSchema = object({ session: sessionSchema, slug: nonempty });
 export const desktopTeamSchema = object({ session: sessionSchema, name: nonempty, purpose: optional(text) });
@@ -163,6 +165,7 @@ export const emptySchema = object({});
 export type RepliesRequest = Infer<typeof repliesSchema>;
 export type AcknowledgeRequest = Infer<typeof ackSchema>;
 export type SayRequest = Infer<typeof saySchema>;
+export type ItemReplyRequest = Infer<typeof itemReplySchema>;
 export type HandoffRequest = Infer<typeof handoffSchema>;
 export type ReviewRequest = Infer<typeof reviewSchema>;
 export type EventsRequest = Infer<typeof eventsSchema>;
@@ -189,6 +192,9 @@ export const replyResponse: Schema<Reply> = object({
 const pendingReplyResponse: Schema<PendingReply> = object({
   deliveryId: text, itemId: text, itemKey: text, itemTitle: text, itemType: oneOf(ITEM_TYPES), revision: positiveInteger,
   action: oneOf(REPLY_ACTIONS), choice: nullText, choiceLabel: nullText, text, images: strings, createdAt: text,
+});
+export const itemMessageResponse: Schema<ItemMessage> = object({
+  id: text, itemId: text, revision: positiveInteger, kind: oneOf(["answer", "interim"]), settles: boolean, text, createdAt: text, seenAt: nullText,
 });
 export const taskResponse: Schema<Task> = object({
   id: text, projectId: text, title: text, objective: text, activity: text, nextMilestone: text,
@@ -245,6 +251,7 @@ export const agentOperations = {
   review: post("/api/agent/review", reviewSchema, workResult),
   withdraw: post("/api/agent/withdraw", closeItemSchema, itemResponse),
   resolve: post("/api/agent/resolve", closeItemSchema, itemResponse),
+  reply: post("/api/agent/item-reply", itemReplySchema, itemMessageResponse),
   switchAgent: post("/api/world/switches", switchSchema, switchResponse),
   switchAll: post("/api/world/switches/all-from", switchAllSchema, object({ batchId: text, switches: list(switchResponse), skipped: list(object({ name: text, why: text })) })),
 };

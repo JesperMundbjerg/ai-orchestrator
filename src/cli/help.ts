@@ -93,6 +93,11 @@ export const DETAIL: Record<string, string> = {
                                   outside herdr: print office messages waiting for this session (a herdr pane has them typed in):
                                   the newest 5 in full, older ones still waiting as one line each; --all prints every one,
                                   --last N the newest N. --ack settles the ones printed in full
+  inbox reply KEY "text" [--interim] [--settles]
+                                  answer the founder on one of your items (key or id), where they wrote: the card shows it
+                                  at once and the turn is theirs again. --interim: a progress line, your answer still owed.
+                                  --settles (decide only): their words decided it, so its options are retired; refused for a
+                                  try or milestone (their Accept is theirs to give) and for a pipeline approval
   inbox withdraw KEY | inbox resolve KEY`,
   "hook": `  inbox hook claude|codex         Claude Code or Codex command hook (SessionStart / UserPromptSubmit / Stop): answers, and outside
                                   herdr office messages, at the session's turn boundaries; the same hook command for all three events.
@@ -184,7 +189,7 @@ The service is INBOX_URL (default http://127.0.0.1:4870).`,
 
 /** The commands that share another command's detail. */
 const ALIASES: Record<string, string> = {
-  activity: "replies", ack: "replies", messages: "replies", withdraw: "replies", resolve: "replies",
+  activity: "replies", ack: "replies", messages: "replies", withdraw: "replies", resolve: "replies", reply: "replies",
   statusline: "hook", hello: "team", review: "handoff",
 };
 
@@ -192,7 +197,7 @@ const ALIASES: Record<string, string> = {
 export const HELP = `inbox — review items and the office, from any shell. Detail: inbox help COMMAND (or inbox COMMAND --help)
 
   ask the founder  decide "Q?" --request … --option …   try "Title" --preview URL   milestone "Title" --context … --fixed … --screenshot FILE
-  answers          replies [--ack]  ack ID  messages  withdraw KEY  resolve KEY  activity "doing now"
+  answers          replies [--ack]  ack ID  reply KEY "text"  messages  withdraw KEY  resolve KEY  activity "doing now"
   the office       team [--brief]  crew  hello  say NAME|founder "text"  handoff  review  unlanded  switch  lane  comment  pane
   pipeline         pipeline start|branch|abandon|assign|report|done|check|status|gate|telemetry|waiver  lease  surface-check
   hooks            hook claude|codex  statusline

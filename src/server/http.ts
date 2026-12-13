@@ -82,6 +82,8 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("POST", /^\/api\/items\/([\w-]+)\/snooze$/, validation.snoozeSchema, (_r, b, [id]) => inbox.snooze(id!, b.until)),
     route("POST", /^\/api\/items\/([\w-]+)\/back-of-queue$/, emptySchema, (_r, _b, [id]) => inbox.backOfQueue(id!)),
     route("POST", /^\/api\/items\/([\w-]+)\/resolve$/, emptySchema, (_r, _b, [id]) => inbox.resolve(id!)),
+    // The founder saw the agent's messages on an item: its unread marker goes.
+    route("POST", /^\/api\/items\/([\w-]+)\/seen$/, emptySchema, (_r, _b, [id]) => inbox.markSeen(id!)),
     route("GET", /^\/api\/items\/([\w-]+)\/preview-check$/, emptySchema, (_r, _b, [id]) => checkPreview(inbox.item(id!).preview?.url)),
     route("GET", /^\/api\/items\/([\w-]+)\/pages\/(\d+)\/check$/, emptySchema, (r, _b, [id, n]) => checkPreview(inbox.item(id!).pages[Number(n)]?.url, `http://${r.headers.host ?? "localhost"}`)),
     route("POST", /^\/api\/replies\/([\w-]+)\/retry$/, emptySchema, (_r, _b, [id]) => inbox.retry(id!)),
@@ -231,6 +233,7 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
       return inputLog.add(b.events);
     }),
     route("POST", /^\/api\/agent\/resolve$/, protocol.resolve.request, (_r, b) => inbox.closeItem(b.session, b.item, "resolved")),
+    route("POST", /^\/api\/agent\/item-reply$/, protocol.reply.request, (_r, b) => inbox.replyOnItem(b.session, b)),
   ];
 
   function needAutoApprove(): AutoApprove {

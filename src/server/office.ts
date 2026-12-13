@@ -298,6 +298,11 @@ export function createOffice(config: OfficeConfig): Office {
     },
     // Approve all answers what is submitted, once it is committed.
     onSubmitted: (itemId) => autoApprove.answer(itemId),
+    // Who runs a task and what they are doing, for an item's whose-turn line.
+    agentOf: (taskId) => {
+      const agent = world?.snapshot().agents.find((a) => a.taskIds.includes(taskId));
+      return agent ? { name: agent.name, status: agent.status, doing: agent.doing } : null;
+    },
   });
   const autoApprove: AutoApprove = new AutoApprove(db, inbox);
   // The plan's limits and each agent's use; near Claude's 5-hour limit the crew guide gives Pi under Mix, and near Codex's limits Claude.

@@ -315,7 +315,8 @@ export class World {
   private build(write: boolean): WorldState {
     const inbox = this.inbox();
     const projectOfTask = new Map(inbox.tasks.map((t) => [t.id, inbox.projects.find((p) => p.id === t.projectId)?.name ?? null]));
-    const waitedOn = new Set(inbox.items.filter((i) => i.state === "needs_attention" && i.blocking).map((i) => i.taskId));
+    // An item the founder wrote on waits on the agent's answer, not on the founder.
+    const waitedOn = new Set(inbox.items.filter((i) => i.state === "needs_attention" && i.blocking && !i.awaitingAgent).map((i) => i.taskId));
     const { agents, rows, teams } = this.roster.identify(inbox.tasks, new Set(inbox.items.filter((i) => i.state === "needs_attention").map((i) => i.taskId)), write);
 
     const sessions = new Map<string, string | null>();

@@ -19,7 +19,7 @@ import { parsePage } from "../shared/pages.ts";
 import { projectRoot } from "../shared/project.ts";
 import { AGENT_COMMENT_STATUSES, type PageComment, type PageCommentThread, type ThreadEntry } from "../shared/pagecomments.ts";
 import { changedFiles, parseWrites, strayFiles } from "../shared/surface.ts";
-import type { AgentSwitch, StandingLane, EvidenceInput, Item, ItemType, Message, Page, PendingMessage, PendingReply, SessionInput, SubmitInput, SubmitResult, Team, TeamBrief, UnlandedAnswer, UnlandedWork, Work } from "../shared/types.ts";
+import type { AgentSwitch, StandingLane, EvidenceInput, Item, ItemMessage, ItemType, Message, Page, PendingMessage, PendingReply, SessionInput, SubmitInput, SubmitResult, Team, TeamBrief, UnlandedAnswer, UnlandedWork, Work } from "../shared/types.ts";
 
 /** The full rules for page comments, said once here; each comment message points to this. */
 /** What a question to the page looks like: what, why, gain and architecture, each in a few words, as for decide. */
@@ -98,6 +98,8 @@ const OPTIONS = {
   note: { type: "string" },
   explain: { type: "string" },
   ack: { type: "boolean" },
+  interim: { type: "boolean" },
+  settles: { type: "boolean" },
   brief: { type: "boolean" },
   verbose: { type: "boolean" },
   harness: { type: "string" },
@@ -516,6 +518,15 @@ async function main(argv: string[]): Promise<void> {
       if (!arg) throw new Error(`inbox ${command} needs an item key or id`);
       const item = await call<Item>(`/api/agent/${command}`, { session: session(), item: arg });
       return console.log(`"${item.title}" is ${item.state}.`);
+    }
+    case "reply": {
+      const text = parsed.positionals[2];
+      if (!arg || !text?.trim()) throw new Error('inbox reply needs the item key and your answer: inbox reply KEY "text" [--interim] [--settles]');
+      const message = await call<ItemMessage>("/api/agent/item-reply", {
+        session: session(), item: arg, text, clientId: flags["client-id"] ?? randomUUID(), interim: flags.interim === true, settles: flags.settles === true,
+      });
+      return console.log(message.settles ? "Answered on the item: their words decided it; its options are retired."
+        : message.kind === "interim" ? "Progress line on the item; your answer is still owed." : "Answered on the item; the turn is the founder's.");
     }
     case "unlanded":
       return unlandedCommand(arg, parsed.positionals[2]);

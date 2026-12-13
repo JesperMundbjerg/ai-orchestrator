@@ -11,7 +11,7 @@ import { basename, extname, join } from "node:path";
 import {
   HARNESSES, ITEM_TYPES, REPLY_ACTIONS,
   type ActivityInput, type Binding, type Capabilities, type Evidence, type EvidenceInput, type Harness,
-  type HistoryEvent, type InboxState, type Item, type ItemDetail, type ItemSummary, type Option,
+  type AgentGlance, type HistoryEvent, type InboxState, type Item, type ItemDetail, type ItemMessage, type ItemSummary, type Option,
   type PendingReply, type Presence, type Page, type Preview, type Project, type Reply, type ReplyAction,
   type SessionInput, type SubmitInput, type SubmitResult, type Task,
 } from "../shared/types.ts";
@@ -20,6 +20,7 @@ import { Uploads } from "./uploads.ts";
 import { presentedPoint, recordPresented } from "./unpresented.ts";
 import { requestFingerprint } from "./fingerprint.ts";
 import { founderDecision, presentedBy } from "./pipelines/approval.ts";
+import { threadOf } from "../shared/thread.ts";
 
 /** Live session facts from a terminal multiplexer (herdr); absent sessions simply have none. */
 export interface PresenceSource {
@@ -63,7 +64,10 @@ const str = (v: unknown): string => (v == null ? "" : String(v));
 const nullable = (v: unknown): string | null => (v == null ? null : String(v));
 
 /** The inbox as the office floor reads it: `Inbox.officeInputs()`, or the whole `state()`. */
-export type OfficeInputs = Pick<InboxState, "projects" | "tasks"> & { items: ReadonlyArray<Pick<ItemSummary, "taskId" | "state" | "blocking">> };
+export type OfficeInputs = Pick<InboxState, "projects" | "tasks"> & {
+  /** `awaitingAgent`: the founder wrote on it and the agent owes the answer, so the agent is not waiting on them. */
+  items: ReadonlyArray<Pick<ItemSummary, "taskId" | "state" | "blocking"> & { awaitingAgent?: boolean }>;
+};
 
 export class Inbox {
   private db: DatabaseSync;
@@ -78,11 +82,14 @@ export class Inbox {
   onChange: (reason: string) => void = () => {};
   /** Server-side inbox automation (Approve all), run after a submission commits (including replays). */
   private readonly onSubmitted: (itemId: string) => void;
+  /** The office agent running a task, for an item's whose-turn line; null when the office does not know it. */
+  private readonly agentOf: (taskId: string) => AgentGlance | null;
 
-  constructor(db: DatabaseSync, filesDir: string, presence: PresenceSource, now: () => Date = () => new Date(), wiring: { presentationPath?: (session: Binding) => string | null; onSubmitted?: (itemId: string) => void } = {}) {
+  constructor(db: DatabaseSync, filesDir: string, presence: PresenceSource, now: () => Date = () => new Date(), wiring: { presentationPath?: (session: Binding) => string | null; onSubmitted?: (itemId: string) => void; agentOf?: (taskId: string) => AgentGlance | null } = {}) {
     this.db = db;
     this.presentationPath = wiring.presentationPath ?? ((session) => session.cwd);
     this.onSubmitted = wiring.onSubmitted ?? (() => {});
+    this.agentOf = wiring.agentOf ?? (() => null);
     this.filesDir = filesDir;
     this.presence = presence;
     this.now = now;
@@ -412,13 +419,71 @@ export class Inbox {
 
   /** The agent withdraws a request that no longer applies, or resolves one it has acted on. */
   closeItem(session: SessionInput, itemRef: string, outcome: "withdrawn" | "resolved", note?: string): Item {
+    return this.setItemState(this.ownItem(session, itemRef), outcome, "agent", note ? { note } : {});
+  }
+
+  /** An item of the calling session's task, by id or key. */
+  private ownItem(session: SessionInput, itemRef: string): string {
     const binding = this.resolveSession(session);
     const task = this.taskRow(binding);
     const row = task
       ? (this.db.prepare("SELECT id FROM items WHERE task_id = ? AND (id = ? OR key = ?)").get(str(task.id), itemRef, itemRef) as Row | undefined)
       : undefined;
     if (!row) throw new InboxError(404, `no item "${itemRef}" for this session`);
-    return this.setItemState(str(row.id), outcome, "agent", note ? { note } : {});
+    return str(row.id);
+  }
+
+  /**
+   * The owning agent answers on its item (`inbox reply KEY "…"`): the founder sees it on the card at once. An answer
+   * hands the conversation back to the founder; `interim` is a progress line, the answer still owed. `settles` says
+   * the founder's own words decided a decision: its options are retired and it counts as answered. Never for a try
+   * or a milestone, whose Accept is the founder's to give, nor for a pipeline's approval; and only once the founder's
+   * message at this revision has reached the agent. `clientId` makes a resend return the first message.
+   */
+  replyOnItem(session: SessionInput, input: { item: string; text: string; clientId?: string; interim?: boolean; settles?: boolean }): ItemMessage {
+    const binding = this.resolveSession(session);
+    const itemId = this.ownItem(session, input.item);
+    const text = input.text.trim();
+    if (!text) throw new InboxError(400, "write your answer");
+    if (input.interim && input.settles) throw new InboxError(400, "--interim and --settles do not go together: settling is your answer");
+    const kind = input.interim ? "interim" : "answer";
+    const settles = Boolean(input.settles);
+    const id = input.clientId ?? randomUUID();
+    const fingerprint = requestFingerprint(["item-reply", binding.harness, binding.sessionId, itemId, kind, settles, text]);
+    const prior = this.db.prepare("SELECT * FROM item_messages WHERE id = ?").get(id) as Row | undefined;
+    if (prior) {
+      if (str(prior.replay_fingerprint) !== fingerprint) throw new InboxError(409, "client id was already used for a different message", "replay_conflict");
+      return toItemMessage(prior);
+    }
+    const item = this.item(itemId);
+    if (item.state === "withdrawn" || item.state === "resolved") throw new InboxError(409, `this item is ${item.state}; to tell the founder something new: inbox say founder "…"`);
+    let words: Row | undefined;
+    if (settles) {
+      if (item.type !== "decide") throw new InboxError(409, `--settles is for decisions; a ${item.type} needs the founder's own Accept`);
+      if (presentedBy(this.db, itemId, item.revision)) throw new InboxError(409, "a pipeline approval needs the founder's own Accept; answer without --settles");
+      if (this.decided(itemId, item.revision)) throw new InboxError(409, "this decision is already answered; answer without --settles");
+      words = this.db.prepare(`SELECT * FROM replies WHERE item_id = ? AND revision = ? AND action = 'discuss'
+        AND (state = 'delivered' OR (state = 'queued' AND claimed_at IS NOT NULL)) ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(itemId, item.revision) as Row | undefined;
+      if (!words) throw new InboxError(409, "--settles needs the founder's own words on this revision, and none has reached you yet");
+    }
+    atomic(this.db, () => {
+      const now = this.iso();
+      this.db.prepare("INSERT INTO item_messages (id, item_id, revision, kind, settles, text, replay_fingerprint, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(id, itemId, item.revision, kind, settles ? 1 : 0, text, fingerprint, now);
+      if (words) {
+        this.db.prepare("UPDATE items SET state = 'delivered', snoozed_until = NULL, backed_at = NULL, updated_at = ? WHERE id = ?").run(now, itemId);
+        this.db.prepare("UPDATE tasks SET last_decision = ? WHERE id = ?").run(`${firstLine(str(words.text))} (${item.title})`, item.taskId);
+      }
+      this.log("agent", settles ? "item.settled" : kind === "interim" ? "item.progress" : "item.answered", { taskId: item.taskId, itemId }, { messageId: id, ...(words ? { deliveryId: str(words.id) } : {}) });
+    });
+    this.onChange("reply");
+    return this.itemMessage(id);
+  }
+
+  /** A decisive answer stands at this revision: a choice, open answer, Accept or Needs changes, or a settled conversation. */
+  private decided(itemId: string, revision: number): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM replies WHERE item_id = ? AND revision = ? AND action != 'discuss' AND state != 'stale'
+      UNION ALL SELECT 1 FROM item_messages WHERE item_id = ? AND revision = ? AND settles = 1 LIMIT 1`).get(itemId, revision, itemId, revision));
   }
 
   // ── User actions ──────────────────────────────────────────────────────────────────────
@@ -457,6 +522,9 @@ export class Inbox {
     if (input.action === "choose" && !item.options.length) throw new InboxError(400, "this is an open question: answer it in words");
     if (input.action === "answer" && !text) throw new InboxError(400, "write your answer");
     if ((input.action === "discuss" || input.action === "request_changes") && !text && !images.length) throw new InboxError(400, "write what you want to say");
+    if ((input.action === "choose" || input.action === "answer") && this.db.prepare("SELECT 1 FROM item_messages WHERE item_id = ? AND revision = ? AND settles = 1").get(itemId, item.revision)) {
+      throw new InboxError(409, "your own words settled this decision and its options are retired; write on it to change that");
+    }
 
     const task = this.task(item.taskId);
     atomic(this.db, () => {
@@ -464,7 +532,13 @@ export class Inbox {
       this.db
         .prepare("INSERT INTO replies (id, item_id, revision, action, choice, text, images, state, created_at, replay_fingerprint, automatic) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)")
         .run(deliveryId, itemId, item.revision, input.action, choice, text, images.length ? JSON.stringify(images) : null, now, fingerprint, source ? 1 : 0);
-      this.db.prepare("UPDATE items SET state = 'answer_queued', snoozed_until = NULL, backed_at = NULL, updated_at = ? WHERE id = ?").run(now, itemId);
+      // Discuss on an item that needs the founder is a message, not an answer: the item stays where it is, in Needs you,
+      // and its conversation waits on the agent (shared/thread.ts). After an answer it follows that answer's delivery.
+      if (input.action === "discuss" && (item.state === "needs_attention" || item.state === "snoozed")) {
+        this.db.prepare("UPDATE items SET state = 'needs_attention', snoozed_until = NULL WHERE id = ?").run(itemId);
+      } else {
+        this.db.prepare("UPDATE items SET state = 'answer_queued', snoozed_until = NULL, backed_at = NULL, updated_at = ? WHERE id = ?").run(now, itemId);
+      }
       if (option) this.db.prepare("UPDATE tasks SET last_decision = ? WHERE id = ?").run(`${option.label} (${item.title})`, task.id);
       if (input.action === "accept" && item.type === "milestone") this.db.prepare("UPDATE tasks SET last_accepted_milestone = ? WHERE id = ?").run(item.title, task.id);
       this.log(source ? "system" : "user", "reply.queued", { taskId: task.id, itemId }, { deliveryId, action: input.action, choice, ...(source ? { autoApproved: true } : {}) });
@@ -481,7 +555,8 @@ export class Inbox {
     if (reply.revision !== item.revision) throw new InboxError(409, "stale: the item changed since this answer");
     atomic(this.db, () => {
       this.db.prepare("UPDATE replies SET state = 'queued', error = NULL, claimed_at = NULL, claim_transport = NULL, claim_owner = NULL WHERE id = ?").run(deliveryId);
-      this.db.prepare("UPDATE items SET state = 'answer_queued', updated_at = ? WHERE id = ?").run(this.iso(), item.id);
+      // A message on an undecided item goes out again without answering it.
+      if (reply.action !== "discuss" || this.decided(item.id, item.revision)) this.db.prepare("UPDATE items SET state = 'answer_queued', updated_at = ? WHERE id = ?").run(this.iso(), item.id);
       this.log("user", "reply.retried", { taskId: item.taskId, itemId: item.id }, { deliveryId });
     });
     this.onChange("reply");
@@ -579,18 +654,19 @@ export class Inbox {
                 WHERE i.state NOT IN ('resolved', 'withdrawn') OR i.updated_at >= ?
                 ORDER BY i.updated_at DESC`)
       .all(new Date(this.now().getTime() - 7 * 86_400_000).toISOString()) as Row[];
-    const lastReply = this.db.prepare("SELECT * FROM replies WHERE item_id = ? ORDER BY created_at DESC LIMIT 1");
     const items: ItemSummary[] = rows.map((r) => {
-      const reply = lastReply.get(str(r.id)) as Row | undefined;
+      const item = toItem(r);
+      const { replies, messages } = this.conversation(item.id);
       return {
-        ...toItem(r),
+        ...item,
         evidenceCount: Number(r.evidence_count),
         videoCount: Number(r.video_count),
         thumbnail: r.thumb ? `/files/${str(r.thumb)}` : null,
-        lastReply: reply ? this.toReply(reply) : null,
+        lastReply: replies.at(-1) ?? null,
+        thread: threadOf(item, replies, messages),
       };
     });
-    return { projects, tasks, items, herdr: this.presence.available() ? "connected" : "unavailable" };
+    return { projects, tasks: tasks.map((t) => this.withAgent(t)), items, herdr: this.presence.available() ? "connected" : "unavailable" };
   }
 
   /**
@@ -600,8 +676,11 @@ export class Inbox {
   officeInputs(): OfficeInputs {
     const projects = (this.db.prepare("SELECT * FROM projects ORDER BY pinned DESC, name").all() as Row[]).map(toProject);
     const tasks = (this.db.prepare("SELECT * FROM tasks ORDER BY updated_at DESC").all() as Row[]).map((r) => this.toTask(r));
-    const items = (this.db.prepare("SELECT task_id, state, blocking FROM items WHERE state = 'needs_attention'").all() as Row[])
-      .map((r) => ({ taskId: str(r.task_id), state: "needs_attention" as const, blocking: Boolean(r.blocking) }));
+    const items = (this.db.prepare("SELECT * FROM items WHERE state = 'needs_attention'").all() as Row[]).map((r) => {
+      const item = toItem(r);
+      const { replies, messages } = this.conversation(item.id);
+      return { taskId: item.taskId, state: "needs_attention" as const, blocking: item.blocking, awaitingAgent: threadOf(item, replies, messages).turn === "agent" };
+    });
     return { projects, tasks, items };
   }
 
@@ -610,15 +689,47 @@ export class Inbox {
     const task = this.task(item.taskId);
     const presented = presentedBy(this.db, itemId, item.revision);
     const decision = presented ? founderDecision(this.db, itemId, item.revision) : null;
+    const { replies, messages } = this.conversation(itemId);
     return {
       ...(presented ? { pipelineApproval: { runId: presented.runId, accepted: decision?.action === "accept" && !decision.automatic && !decision.stale } } : {}),
       item,
-      task,
+      task: this.withAgent(task),
       project: this.project(task.projectId),
       evidence: (this.db.prepare("SELECT * FROM evidence WHERE item_id = ? ORDER BY revision DESC, rowid").all(itemId) as Row[]).map(toEvidence),
-      replies: (this.db.prepare("SELECT * FROM replies WHERE item_id = ? ORDER BY created_at").all(itemId) as Row[]).map((r) => this.toReply(r)),
+      replies,
+      messages,
+      thread: threadOf(item, replies, messages),
       history: (this.db.prepare("SELECT * FROM events WHERE item_id = ? ORDER BY id").all(itemId) as Row[]).map(toEvent),
     };
+  }
+
+  /** Both sides of an item's conversation, oldest first: the founder's replies and the agent's messages. */
+  private conversation(itemId: string): { replies: Reply[]; messages: ItemMessage[] } {
+    return {
+      replies: (this.db.prepare("SELECT * FROM replies WHERE item_id = ? ORDER BY created_at, rowid").all(itemId) as Row[]).map((r) => this.toReply(r)),
+      messages: (this.db.prepare("SELECT * FROM item_messages WHERE item_id = ? ORDER BY created_at, rowid").all(itemId) as Row[]).map(toItemMessage),
+    };
+  }
+
+  /** The founder has seen the agent's messages on an item: its unread marker goes. */
+  markSeen(itemId: string): { seen: number } {
+    this.item(itemId);
+    const seen = Number(this.db.prepare("UPDATE item_messages SET seen_at = ? WHERE item_id = ? AND seen_at IS NULL").run(this.iso(), itemId).changes);
+    if (seen) this.onChange("seen");
+    return { seen };
+  }
+
+  itemMessage(id: string): ItemMessage {
+    const row = this.db.prepare("SELECT * FROM item_messages WHERE id = ?").get(id) as Row | undefined;
+    if (!row) throw new InboxError(404, `no item message ${id}`);
+    return toItemMessage(row);
+  }
+
+  /** A task with the office agent running it, when the office knows; a failing lookup leaves it out. */
+  private withAgent(task: Task): Task {
+    let agent: AgentGlance | null = null;
+    try { agent = this.agentOf(task.id); } catch {}
+    return agent ? { ...task, agent } : task;
   }
 
   evidenceFile(id: string): { path: string; name: string } | null {
@@ -831,6 +942,25 @@ function toItem(r: Row): Item {
     createdAt: str(r.created_at),
     updatedAt: str(r.updated_at),
   };
+}
+
+function toItemMessage(r: Row): ItemMessage {
+  return {
+    id: str(r.id),
+    itemId: str(r.item_id),
+    revision: Number(r.revision),
+    kind: str(r.kind) as ItemMessage["kind"],
+    settles: Boolean(r.settles),
+    text: str(r.text),
+    createdAt: str(r.created_at),
+    seenAt: nullable(r.seen_at),
+  };
+}
+
+/** The first line of what the founder wrote, short enough for a task's last decision. */
+function firstLine(text: string): string {
+  const line = text.trim().split("\n")[0]!.trim();
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
 }
 
 function toEvidence(r: Row): Evidence {
