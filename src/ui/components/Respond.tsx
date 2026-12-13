@@ -1,44 +1,63 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ItemDetail, ReplyAction } from "../../shared/types.ts";
 import { api } from "../api.ts";
-import { deliveryLabel, snoozeChoices } from "../format.ts";
-import { enterPlan, SEND_HINT, sendOnEnter } from "../sendKey.ts";
+import { useDraft } from "../draft.ts";
+import { snoozeChoices } from "../format.ts";
+import type { PendingSend } from "../itemThread.ts";
+import { enterPlan, sendOnEnter } from "../sendKey.ts";
+import { agentName } from "../turn.ts";
 import { useWritingBox } from "../writingBox.ts";
-import { AttachedImages, useAttachments, type Attachments } from "./Attach.tsx";
+import { AttachedImages, useAttachments } from "./Attach.tsx";
 import { recommendedOption } from "./decision.ts";
 
 /**
- * The answer area. Each type has one primary action; Discuss and Later are always there, and a
- * choice never prevents writing more. Each send carries a fresh delivery id, so a retried
- * request cannot become a second answer.
+ * The answer area: one writing field, always open. Enter sends what it holds to the agent as a message on the item
+ * (Discuss), which keeps the item with you; an option, Accept/Approve or Needs changes sends that choice with the
+ * field's words as its note. An open question's words are its answer, so there Enter answers. Each send carries a
+ * fresh delivery id, so a retried request cannot become a second answer, and shows in the thread at once (onSending).
+ * The draft stays in this browser until it is sent.
  */
-export function Respond({ detail, onNext, onDone, onOpenPreview, onAnswered, othersWaiting = onNext !== null }: { detail: ItemDetail; onNext: (() => void) | null; onDone?: () => void; onOpenPreview: () => void; onAnswered?: () => void; othersWaiting?: boolean }) {
-  const { item, replies } = detail;
-  const [text, setText] = useState("");
-  const [mode, setMode] = useState<"answer" | "discuss" | "withdraw">("answer");
+export function Respond({ detail, onNext, onDone, onOpenPreview, onAnswered, othersWaiting = onNext !== null, onSending, onSendFailed }: {
+  detail: ItemDetail; onNext: (() => void) | null; onDone?: () => void; onOpenPreview: () => void; onAnswered?: () => void; othersWaiting?: boolean;
+  onSending?: (p: PendingSend) => void; onSendFailed?: (id: string) => void;
+}) {
+  const { item, task } = detail;
+  const [text, setText] = useDraft(item.id);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [showLater, setShowLater] = useState(false);
-  const [showNote, setShowNote] = useState(false);
+  const field = useRef<HTMLTextAreaElement | null>(null);
   const recommended = recommendedOption(item.options, item.recommendation);
   const box = useWritingBox(text, setText);
   const attachments = useAttachments();
-  const last = replies.at(-1);
+  const name = agentName(task);
   // Something to say: words, or images you pasted or dropped. Nothing is sent while an image is still uploading.
   const said = Boolean(text.trim() || attachments.ids.length);
   const waiting = busy || attachments.uploading;
+  const answered = item.state === "answer_queued" || item.state === "delivered";
 
   const send = async (action: ReplyAction, extra: { choice?: string } = {}) => {
+    if (waiting) return;
+    const id = crypto.randomUUID();
+    const words = text;
+    const images = attachments.ids;
+    const choiceLabel = extra.choice ? item.options.find((o) => o.id === extra.choice)?.label ?? extra.choice : null;
     setBusy(true);
     setError(null);
+    onSending?.({ id, action, text: words.trim(), choiceLabel, images: images.length, at: new Date().toISOString() });
+    // A message leaves the field at once, ready for the next; it comes back if the service refuses it.
+    if (action === "discuss") setText("");
     try {
-      await api.answer(item.id, { id: crypto.randomUUID(), revision: item.revision, action, text, images: attachments.ids, ...extra });
-      setText("");
+      await api.answer(item.id, { id, revision: item.revision, action, text: words, images, ...extra });
+      // A message's words left the field when it was sent; whatever was typed since stays.
+      if (action !== "discuss") setText("");
       attachments.clear();
-      setMode("answer");
-      if (item.type === "decide") onAnswered?.();
+      if (action === "discuss") field.current?.focus();
+      else if (item.type === "decide") onAnswered?.();
       else onDone?.();
     } catch (e) {
+      onSendFailed?.(id);
+      setText(words);
       setError((e as Error).message);
     } finally {
       setBusy(false);
@@ -60,59 +79,43 @@ export function Respond({ detail, onNext, onDone, onOpenPreview, onAnswered, oth
   // only an explicit change of decision does. Approve-all leaves these items for you.
   const approval = detail.pipelineApproval && (item.type === "milestone" || item.type === "try") ? detail.pipelineApproval : null;
   const acceptLabel = item.type === "milestone" ? "Accept milestone" : "Approve";
-
-  if (item.state === "answer_queued" || item.state === "delivered") {
-    return (
-      <footer className={`respond answered${attachments.dragging ? " dropping" : ""}`} {...attachments.drop}>
-        {last ? <div className={`delivery ${last.state}`}>{deliveryLabel(last)}</div> : null}
-        {approval ? <p className="muted small-note pipeline-approval">{approval.accepted
-          ? "A pipeline counts your acceptance of this revision. Messages do not change it; withdraw it only if you no longer approve."
-          : "A pipeline's \u201cFounder approves\u201d step needs your own acceptance of this revision; approve-all does not count."}</p> : null}
-        <div className="row">
-          {approval && !approval.accepted ? <button className="primary small" disabled={waiting} onClick={() => void send("accept")}>{acceptLabel}</button> : null}
-          <button className="ghost small" onClick={() => setMode("discuss")}>Add a message</button>
-          {approval?.accepted ? <button className="ghost small" onClick={() => setMode("withdraw")}>Withdraw approval</button> : null}
-          {onNext ? <button className="primary small" onClick={onNext}>Next needing you <kbd>n</kbd></button> : null}
-        </div>
-        {mode === "discuss" ? <Discuss text={text} setText={setText} attachments={attachments} busy={waiting} said={said} onSend={() => void send("discuss")} onCancel={() => setMode("answer")} /> : null}
-        {mode === "withdraw" ? <Discuss text={text} setText={setText} attachments={attachments} busy={waiting} said={said} placeholder="Say what needs to change before you approve again…" sendLabel={item.type === "milestone" ? "Request changes" : "Needs changes"} onSend={() => void send("request_changes")} onCancel={() => setMode("answer")} /> : null}
-        {error ? <div className="warn">{error}</div> : null}
-      </footer>
-    );
-  }
-
+  const changesLabel = item.type === "milestone" ? "Request changes" : "Needs changes";
   // A decision with no options is an open question: the words are the answer.
-  const open = item.type === "decide" && !item.options.length;
+  const open = !answered && item.type === "decide" && !item.options.length;
+  const enter = () => {
+    const { action } = enterPlan({ openQuestion: open, text, said });
+    if (action) void send(action);
+  };
+  const hint = open ? "Enter to answer · Shift+Enter for a new line"
+    : answered ? `Enter sends it to ${name} · Shift+Enter for a new line`
+    : item.type === "decide" ? `Enter sends it to ${name} as a message · or choose an option to send it as your note`
+    : `Enter sends it to ${name} as a message · or ${acceptLabel} / ${changesLabel} with it as your note`;
 
-  // Enter in the note box does the highlighted action; when that needs words or a choice that
-  // are missing, or a note is typed on an item that is approved, Enter does nothing.
-  const kind = item.type === "decide" ? (open ? "answer" : "choose") : "approve";
-  const label = open ? "Answer" : item.type === "decide" ? "Send decision" : item.type === "milestone" ? "Accept milestone" : "Approve";
-  const enter = enterPlan(kind, label, { text, choice: null, said }, item.type === "milestone" ? "Request changes" : "Needs changes");
-  const run = () => (kind === "answer" ? void send("answer") : kind === "approve" ? void send("accept") : undefined);
-  const submit = waiting || !enter.enabled ? undefined : run;
-
-  const note = (
-    <>
+  const writing = (
+    <div className="write">
       <textarea
         className="note"
-        aria-label={open ? "Your answer" : "Optional note"}
-        placeholder={open ? "Write your answer. Paste or drop images to show it." : item.type === "decide" ? "Add a note (optional). Paste or drop images to show it." : "Add a note (optional to approve, required if it needs changes). Paste or drop images to show it."}
+        aria-label={open ? "Your answer" : `Write to ${name}`}
+        placeholder={open ? "Write your answer. Paste or drop images to show it." : answered ? `Write to ${name}…` : item.type === "decide" ? `Write to ${name}, or a note for your choice…` : `Write to ${name}, or a note for your verdict…`}
         {...box}
+        ref={(el) => { box.ref.current = el; field.current = el; }}
         onPaste={attachments.onPaste}
-        onKeyDown={sendOnEnter(() => submit?.())}
-        rows={open ? 4 : 2}
+        onKeyDown={(e) => {
+          sendOnEnter(enter)(e);
+          if (e.key === "Escape") e.currentTarget.blur();
+        }}
+        rows={open ? 3 : 2}
       />
-      <div className="muted small-note">{kind === "choose" ? "Choose an option above to send with this note · Shift+Enter for a new line" : enter.hint}</div>
+      <div className="muted small-note write-hint">{hint}</div>
       <AttachedImages attachments={attachments} />
-    </>
+    </div>
   );
+  const message = <button className={open ? "ghost" : "ghost send-message"} disabled={waiting || !said} onClick={() => void send("discuss")}>{open ? "Send as a message" : "Send message"}</button>;
 
   const secondary = (
     <span className="secondary">
-      <button className="ghost" onClick={() => setMode("discuss")}>{item.type === "decide" && item.options.length ? "Other / discuss" : "Discuss"}</button>
-      {othersWaiting ? <button className="ghost" onClick={() => void putAside(api.backOfQueue(item.id))} title="Keep waiting on you, but show the others first. Nothing is sent to the agent.">Back of queue <kbd>b</kbd></button> : null}
-      <span className="later">
+      {othersWaiting && !answered ? <button className="ghost" onClick={() => void putAside(api.backOfQueue(item.id))} title="Keep waiting on you, but show the others first. Nothing is sent to the agent.">Back of queue <kbd>b</kbd></button> : null}
+      {!answered ? <span className="later">
         <button className="ghost" onClick={() => setShowLater(!showLater)} aria-expanded={showLater}>Later ▾</button>
         {showLater ? (
           <span className="menu">
@@ -122,88 +125,64 @@ export function Respond({ detail, onNext, onDone, onOpenPreview, onAnswered, oth
             <button onClick={() => void putAside(api.resolve(item.id))} title="Hide this item; the task itself is not marked finished">Mark handled</button>
           </span>
         ) : null}
-      </span>
+      </span> : null}
     </span>
   );
 
+  if (answered) {
+    return (
+      <footer className={`respond answered${attachments.dragging ? " dropping" : ""}`} {...attachments.drop}>
+        {approval ? <p className="muted small-note pipeline-approval">{approval.accepted
+          ? "A pipeline counts your acceptance of this revision. Messages do not change it; withdraw it only if you no longer approve."
+          : "A pipeline's “Founder approves” step needs your own acceptance of this revision; approve-all does not count."}</p> : null}
+        {writing}
+        <div className="row">
+          {message}
+          {approval && !approval.accepted ? <button className="primary small" disabled={waiting} onClick={() => void send("accept")}>{acceptLabel}</button> : null}
+          {approval?.accepted ? <button className="ghost small" disabled={waiting || !said} title="Write what needs to change first" onClick={() => void send("request_changes")}>Withdraw approval</button> : null}
+          {onNext ? <button className="primary small" onClick={onNext}>Next needing you <kbd>n</kbd></button> : null}
+        </div>
+        {error ? <div className="warn" role="alert">{error}</div> : null}
+      </footer>
+    );
+  }
+
   return (
     <footer className={`respond${attachments.dragging ? " dropping" : ""}`} {...attachments.drop}>
-      {last?.state === "failed" || last?.state === "stale" ? <div className={`delivery ${last.state}`}>{deliveryLabel(last)}</div> : null}
       {approval ? <p className="muted small-note pipeline-approval">A pipeline's “Founder approves” step waits for your own acceptance; approve-all leaves this for you.</p> : null}
-      {mode === "discuss" ? (
-        <Discuss text={text} setText={setText} attachments={attachments} busy={waiting} said={said} onSend={() => void send("discuss")} onCancel={() => setMode("answer")} />
+      {item.type === "decide" ? (
+        <>
+          {item.recommendation && !recommended ? <p className="recommendation">Recommended: {item.recommendation}</p> : null}
+          {open ? null : <div className="options" aria-label="Choose an answer">
+            {item.options.map((o) => (
+              <button key={o.id} disabled={waiting} className={`option ${recommended === o.id ? "recommended" : ""}`} onClick={() => void send("choose", { choice: o.id })}>
+                <span className="option-label">{o.label}{recommended === o.id ? <span className="recommend-badge">Recommended</span> : null}</span>
+                {o.consequence ? <span className="option-consequence">{o.consequence}</span> : null}
+                {recommended === o.id ? <span className="option-reason">{item.recommendation}</span> : null}
+                {said ? <span className="option-note">with your note</span> : null}
+              </button>
+            ))}
+          </div>}
+          {writing}
+          <div className="row decision-secondary">
+            {open ? <button className="primary" disabled={!text.trim() || waiting} onClick={() => void send("answer")}>Answer</button> : null}
+            {message}
+            {secondary}
+          </div>
+        </>
       ) : (
         <>
-          {item.type === "decide" ? (
-            <>
-              {item.recommendation && !recommended ? <p className="recommendation">Recommended: {item.recommendation}</p> : null}
-              {open ? null : <div className="options" aria-label="Choose an answer">
-                {item.options.map((o) => (
-                  <button key={o.id} disabled={waiting} className={`option ${recommended === o.id ? "recommended" : ""}`} onClick={() => void send("choose", { choice: o.id })}>
-                    <span className="option-label">{o.label}{recommended === o.id ? <span className="recommend-badge">Recommended</span> : null}</span>
-                    {o.consequence ? <span className="option-consequence">{o.consequence}</span> : null}
-                    {recommended === o.id ? <span className="option-reason">{item.recommendation}</span> : null}
-                  </button>
-                ))}
-              </div>}
-              {open || showNote ? note : <AttachedImages attachments={attachments} />}
-              <div className="row decision-secondary">
-                {open ? <button className="primary" disabled={!text.trim() || waiting} onClick={() => void send("answer")}>Answer</button> : (
-                  <button className="ghost" aria-expanded={showNote} onClick={() => setShowNote(!showNote)}>Add a note</button>
-                )}
-                {secondary}
-              </div>
-            </>
-          ) : null}
-          {item.type === "try" ? (
-            <>
-              {note}
-              <div className="row">
-                <button className="ghost" onClick={onOpenPreview}>Try it</button>
-                <button className="primary" disabled={waiting} onClick={() => void send("accept")}>Approve</button>
-                <button className="ghost" disabled={waiting || !said} onClick={() => void send("request_changes")}>Needs changes</button>
-                {secondary}
-              </div>
-            </>
-          ) : null}
-          {item.type === "milestone" ? (
-            <>
-              {note}
-              <div className="row">
-                <button className="primary" disabled={waiting} onClick={() => void send("accept")}>{acceptLabel}</button>
-                <button className="ghost" disabled={waiting || !said} onClick={() => void send("request_changes")}>Request changes</button>
-                {secondary}
-              </div>
-            </>
-          ) : null}
+          {writing}
+          <div className="row">
+            {item.type === "try" ? <button className="ghost" onClick={onOpenPreview}>Try it</button> : null}
+            <button className="primary" disabled={waiting} onClick={() => void send("accept")}>{acceptLabel}</button>
+            <button className="ghost" disabled={waiting || !said} title="Write what needs changing first" onClick={() => void send("request_changes")}>{changesLabel}</button>
+            {message}
+            {secondary}
+          </div>
         </>
       )}
       {error ? <div className="warn" role="alert">{error}</div> : null}
     </footer>
-  );
-}
-
-function Discuss({ text, setText, attachments, busy, said, onSend, onCancel, placeholder = "Write to the agent that owns this work… Paste or drop images to show it.", sendLabel = "Send to the agent" }: {
-  text: string; setText: (t: string) => void; attachments: Attachments; busy: boolean; said: boolean; onSend: () => void; onCancel: () => void; placeholder?: string; sendLabel?: string;
-}) {
-  const box = useWritingBox(text, setText);
-  return (
-    <div className="discuss">
-      <textarea
-        autoFocus
-        className="note"
-        placeholder={placeholder}
-        {...box}
-        onPaste={attachments.onPaste}
-        onKeyDown={sendOnEnter(() => !busy && said && onSend())}
-        rows={4}
-      />
-      <div className="muted small-note">{SEND_HINT}</div>
-      <AttachedImages attachments={attachments} />
-      <div className="row">
-        <button className="primary" disabled={busy || !said} onClick={onSend}>{sendLabel}</button>
-        <button className="ghost" onClick={onCancel}>Cancel</button>
-      </div>
-    </div>
   );
 }

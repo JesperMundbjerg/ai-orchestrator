@@ -758,3 +758,66 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 }
 .say.office .say-text { font-size: 12.5px; }
 .say.office .order-meta { justify-content: center; }
+
+/* ── Conversations on the cards ───────────────────────────────────────────────────
+   An item's thread reads under its question like the agent panels' chat: yours on the
+   right on tinted paper, the agent's on the left with the accent edge, each revision a
+   quiet centred line. It ends in the whose-turn line; the one writing field sits below. */
+.item-thread { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 2px; }
+.item-chat { max-height: min(26rem, 55vh); overflow-y: auto; overscroll-behavior: contain; padding: 4px 6px 6px; margin: 0 -6px; }
+.item-chat .say { max-width: 84%; }
+.say-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 4px; }
+.say.you .say-head { justify-content: flex-end; }
+.say-did { font-weight: 600; color: var(--text); }
+.say-tag { font-size: 11px; border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; color: var(--muted); }
+.say-tag.settled { border-color: var(--accent); color: var(--accent); }
+.say.them.interim { border-left-style: dashed; }
+.say.you.pending { opacity: 0.72; }
+.say.you.failed { border-color: var(--warn); }
+.say.you.stale .say-text { text-decoration: line-through; text-decoration-color: var(--muted); }
+.say-state { font-size: 11.5px; color: var(--muted); text-align: right; display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
+.say-state.failed { color: var(--warn); }
+.say-state.stale { color: var(--warn); }
+.say.office.revised { font-size: 12px; }
+time { font-variant-numeric: tabular-nums; }
+
+/* Whose turn: one line of facts. The dot is the only colour; the words say it all. */
+.turn { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 12.5px; color: var(--muted); flex-wrap: wrap; }
+.turn-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.turn.you { color: var(--text); font-weight: 600; }
+.turn.you .turn-dot { background: var(--decide); box-shadow: 0 0 0 3px var(--decide-soft); }
+.turn.them .turn-dot { background: var(--accent); animation: turn-pulse 2.4s ease-in-out infinite; }
+.turn.done .turn-dot { background: var(--ok); }
+.turn.warn { color: var(--warn); }
+.turn.warn .turn-dot { background: var(--warn); }
+@keyframes turn-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .turn.them .turn-dot { animation: none; } }
+.turn-chip { font-size: 12px; color: var(--accent); }
+
+/* Unread: a quiet pill where the card is named. */
+.unread-pill { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; font-size: 11.5px; font-weight: 600; line-height: 1.5;
+  color: var(--on-accent); background: var(--accent); border-radius: 999px; padding: 0 8px; vertical-align: middle; letter-spacing: 0; }
+h2 .unread-pill { font-size: 12px; }
+.say-head .unread-pill { margin-left: 2px; }
+
+/* The one writing field, always open. */
+.write { display: flex; flex-direction: column; gap: 6px; }
+.write .note { min-height: 2.9em; }
+.write-hint { margin: 0; }
+.option-note { font-size: 11.5px; color: var(--accent); }
+.send-message { white-space: nowrap; }
+
+/* The agent panel's timeline: your replies and choices on its items, linked to the item. */
+.on-item { color: var(--accent); font-weight: 600; text-decoration: none; }
+.on-item:hover { text-decoration: underline; }
+.chat-panel .turn { padding: 2px 2px 0; }
+
+@media (max-width: 600px) {
+  .item-chat .say { max-width: 92%; }
+  .item-chat { max-height: 60vh; }
+  .respond .secondary { margin-left: 0; }
+  .unread-pill { margin-left: 4px; }
+}
+@media (forced-colors: active) {
+  .turn-dot, .unread-pill { forced-color-adjust: none; }
+}

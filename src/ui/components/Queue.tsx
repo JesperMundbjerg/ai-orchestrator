@@ -3,6 +3,7 @@ import type { InboxState } from "../../shared/types.ts";
 import { ago, TYPE_LABEL } from "../format.ts";
 import { filterCounts, SORT_EXPLANATION, type Entry, type Filter } from "../queue.ts";
 import { Owner } from "./Owner.tsx";
+import { agentName } from "../turn.ts";
 
 const FILTERS: Array<{ id: Filter; label: string }> = [
   { id: "all", label: "All" },
@@ -54,6 +55,9 @@ export function Queue({ state, entries, filter, onFilter, selectedId, projectId,
 
 function ItemCard({ entry: { item, task, project }, selected, onSelect }: { entry: Entry; selected: boolean; onSelect: () => void }) {
   const failed = item.lastReply?.state === "failed";
+  const name = agentName(task);
+  // You wrote on it: the agent owes the answer, though the item stays here with you.
+  const theirs = item.thread.turn === "agent";
   return (
     <button className={`card ${selected ? "selected" : ""}`} onClick={onSelect} aria-current={selected}>
       <div className="card-top">
@@ -70,7 +74,9 @@ function ItemCard({ entry: { item, task, project }, selected, onSelect }: { entr
       </div>
       <div className="card-foot">
         <Owner task={task} compact />
-        <span className={item.blocking ? "blocking" : "muted"}>{item.blocking ? "Agent waiting on this" : "Agent continuing"}</span>
+        {theirs ? <span className="turn-chip them">Waiting for {name}'s answer</span>
+          : <span className={item.blocking ? "blocking" : "muted"}>{item.blocking ? "Agent waiting on this" : "Agent continuing"}</span>}
+        {item.thread.unread ? <span className="unread-pill">{item.thread.unread === 1 ? "1 new" : `${item.thread.unread} new`} from {name}</span> : null}
         {item.videoCount ? <span className="video-badge">▶ {item.videoCount === 1 ? "Video" : `${item.videoCount} videos`}</span> : null}
         {item.revision > 1 ? <span className="muted">rev {item.revision}</span> : null}
         {item.backedAt ? <span className="muted">sent to the back</span> : null}

@@ -22,20 +22,13 @@ export function sendOnEnter(send: () => void) {
   };
 }
 
-/** What Enter does in the answer box, by kind of item. */
-export type EnterKind = "answer" | "choose" | "approve";
-
 /**
- * Whether Enter in the answer box acts, and the hint that says so. An open question needs words
- * and a decision needs an option. A try item or milestone is approved by Enter only while the
- * note is empty (words or images): with a note typed, Enter does nothing, so a note is never
- * approved by accident and Approve or Needs changes is a click.
+ * What Enter does in a card's one writing field. Enter sends the words to the agent as a message on the item
+ * (Discuss), which keeps the item with you; a choice, Accept or Needs changes is always a click, so Enter never
+ * approves or chooses by accident. An open question (a decision with no options) is answered in words, so there
+ * Enter answers. With nothing written, Enter does nothing.
  */
-export function enterPlan(kind: EnterKind, label: string, { text, choice, said }: { text: string; choice: string | null; said: boolean }, changes = "Needs changes") {
-  const newLine = "Shift+Enter for a new line";
-  if (kind === "approve" && said) {
-    return { enabled: false, hint: `Type a note, then click ${label} or ${changes} · ${newLine}` };
-  }
-  const enabled = kind === "answer" ? Boolean(text.trim()) : kind === "choose" ? Boolean(choice) : true;
-  return { enabled, hint: `Enter to ${label.toLowerCase()} · ${newLine}` };
+export function enterPlan({ openQuestion, text, said }: { openQuestion: boolean; text: string; said: boolean }): { action: "answer" | "discuss" | null } {
+  if (openQuestion) return { action: text.trim() ? "answer" : null };
+  return { action: said ? "discuss" : null };
 }

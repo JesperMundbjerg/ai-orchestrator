@@ -2,7 +2,7 @@
 // panel and the board both show.
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { Message, MessageKind, WorkState, Work, WorldAgent, WorldState, WorldTeam } from "../../shared/types.ts";
+import type { ItemTalk, Message, MessageKind, WorkState, Work, WorldAgent, WorldState, WorldTeam } from "../../shared/types.ts";
 import { api } from "../api.ts";
 import { leftBeforeArrival } from "../../shared/delivery.ts";
 import { ago } from "../format.ts";
@@ -11,6 +11,9 @@ import { sendOnEnter } from "../sendKey.ts";
 import { useWritingBox } from "../writingBox.ts";
 import { WaitingMessage } from "../components/WaitingMessage.tsx";
 import { atBottom, chatSide } from "./chat.ts";
+import { Turn } from "../components/ItemThread.tsx";
+import { replyDid } from "../itemThread.ts";
+import { agentTurn } from "../turn.ts";
 
 const DELIVERY_LABEL = { queued: "waiting until free", sending: "typing…", delivered: "took it up", failed: "not delivered" } as const;
 
@@ -36,9 +39,21 @@ function talkMessages(world: WorldState): Message[] {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-/** You and an agent talking: what you said, its answers, and office notices concerning it, oldest first. */
-export function conversation(world: WorldState, agentId: string): Message[] {
-  return world.withFounder.filter((m) => (m.toFounder ? m.fromAgentId === agentId || m.aboutAgentIds?.includes(agentId) : m.deliveries.some((d) => d.agentId === agentId))).reverse();
+/** A line of your conversation with an agent; `onItem` marks a reply or answer on one of its inbox items. */
+export type TalkLine = Message & { onItem?: ItemTalk };
+
+/**
+ * You and an agent talking, oldest first: what you said, its answers and office notices concerning it, and, in the
+ * same timeline, your replies and choices on its inbox items and its answers there, each linked to its item.
+ */
+export function conversation(world: WorldState, agentId: string): TalkLine[] {
+  const said: TalkLine[] = world.withFounder.filter((m) => (m.toFounder ? m.fromAgentId === agentId || m.aboutAgentIds?.includes(agentId) : m.deliveries.some((d) => d.agentId === agentId))).reverse();
+  const tasks = new Set(world.agents.find((a) => a.id === agentId)?.taskIds ?? []);
+  const onItems = (world.itemTalk ?? []).filter((t) => tasks.has(t.taskId)).map((t): TalkLine => ({
+    id: `item:${t.id}`, kind: "message", fromAgentId: t.message ? agentId : null, teamId: null, text: t.reply?.text ?? t.message?.text ?? "",
+    images: t.reply?.images ?? [], workId: null, createdAt: t.createdAt, deliveries: [], toFounder: Boolean(t.message), onItem: t,
+  }));
+  return [...said, ...onItems].map((m, i) => [m, i] as const).sort(([a, i], [b, j]) => a.createdAt.localeCompare(b.createdAt) || i - j).map(([m]) => m);
 }
 
 /** Whether a message is part of your own thread: something you said, or an answer addressed to you. */
@@ -308,10 +323,15 @@ export function TellTeam({ team, members, autoFocus = false, heading = true }: {
  * The thread between you and an agent, oldest first, newest at the bottom next to the message box.
  * The panel around it keeps the newest line in view (useStickToBottom).
  */
-export function Conversation({ agent, messages, between }: { agent: WorldAgent; messages: Message[]; between: number }) {
+export function Conversation({ agent, messages, between, onOpenItem }: { agent: WorldAgent; messages: TalkLine[]; between: number; onOpenItem?: (itemId: string) => void }) {
   const [error, setError] = useState<string | null>(null);
-  const wrote = messages.some((m) => !m.fromAgentId && !m.fromOffice);
-  const answered = messages.some((m) => m.fromAgentId);
+  // Whose move: your newest line (and how far it got), or the agent's newest answer. Office notices are neither.
+  const newest = messages.findLast((m) => !m.fromOffice || m.fromAgentId);
+  const mine = Boolean(newest && !newest.fromAgentId);
+  const delivery = !newest || !mine ? null
+    : newest.onItem?.reply ? (newest.onItem.reply.state === "delivered" ? "item-delivered" : newest.onItem.reply.state === "failed" ? "item-failed" : newest.onItem.reply.state === "stale" ? null : "item-queued")
+    : newest.deliveries.find((d) => d.agentId === agent.id)?.state ?? null;
+  const turn = newest && !(mine && newest.onItem?.reply?.state === "stale") ? agentTurn(agent.name, { name: agent.name, status: agent.status, doing: agent.doing }, { mine, delivery, at: newest.createdAt }) : null;
   return (
     <>
       <div className="thread-head">
@@ -322,6 +342,7 @@ export function Conversation({ agent, messages, between }: { agent: WorldAgent; 
       {messages.length ? (
     <ol className="chat" aria-label={`You and ${agent.name}`}>
       {messages.map((m) => {
+        if (m.onItem) return <ItemLine key={m.id} talk={m.onItem} agent={agent} onOpenItem={onOpenItem} onError={setError} />;
         const side = chatSide(m);
         const mine = side === "you";
         const delivery = mine ? m.deliveries.find((d) => d.agentId === agent.id) : undefined;
@@ -341,9 +362,40 @@ export function Conversation({ agent, messages, between }: { agent: WorldAgent; 
       })}
     </ol>
       ) : null}
-      {wrote && !answered ? <div className="muted small-note thread-empty">{agent.name} hasn't answered you yet.</div> : null}
+      <Turn line={turn} />
       {error ? <div className="warn small-note">{error}</div> : null}
     </>
+  );
+}
+
+/** A reply or an answer on one of the agent's inbox items, in its timeline: what was done, on which item (a link). */
+function ItemLine({ talk, agent, onOpenItem, onError }: { talk: ItemTalk; agent: WorldAgent; onOpenItem?: (itemId: string) => void; onError: (error: string) => void }) {
+  const { item, reply, message } = talk;
+  const link = (
+    <a className="on-item" href={`#/needs?item=${encodeURIComponent(item.id)}`} onClick={onOpenItem ? (e) => (e.preventDefault(), onOpenItem(item.id)) : undefined}>“{item.title}”</a>
+  );
+  if (message) {
+    return (
+      <li className={`say them on-item-line${message.kind === "interim" ? " interim" : ""}`}>
+        <div className="say-head">
+          <strong className="say-from">{agent.name}</strong> · <span className="say-did">{message.settles ? "Settled" : message.kind === "interim" ? "Progress on" : "Answered on"}</span> {link} · {ago(message.createdAt)}
+        </div>
+        <div className="say-text">{message.text}</div>
+      </li>
+    );
+  }
+  if (!reply) return null;
+  const did = replyDid(reply, item.type, talk.choiceLabel) ?? "Discussed";
+  return (
+    <li className="say you on-item-line">
+      <div className="say-head">
+        <strong className="say-from">You</strong> · <span className="say-did">{did}</span> {link} · {ago(reply.createdAt)}
+        {reply.state === "delivered" ? "" : reply.state === "failed" ? " · not delivered" : reply.state === "stale" ? " · not sent: the item changed" : ` · ${reply.error ? "not confirmed" : "not with them yet"}`}
+        {reply.state === "failed" ? <button className="ghost small" onClick={() => void api.retry(reply.id).catch((e: Error) => onError(e.message))}>Retry</button> : null}
+      </div>
+      {reply.text ? <div className="say-text">{reply.text}</div> : null}
+      <Images ids={reply.images} />
+    </li>
   );
 }
 

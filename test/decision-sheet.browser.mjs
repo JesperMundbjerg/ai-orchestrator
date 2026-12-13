@@ -58,7 +58,8 @@ try {
   await card(0).getByRole("button", { name: /^Docked/ }).waitFor();
   assert.equal(await page.locator(".decision-card").count(), 4);
   assert.equal(await page.locator(".tabs:visible").count(), 0);
-  assert.equal(await page.locator("textarea:visible").count(), 1);
+  // Every card's writing field is open without a click.
+  assert.equal(await page.locator("textarea:visible").count(), 4);
   await card(0).locator("summary").click();
   await card(0).getByText("Both approaches work on desktop and mobile.", { exact: true }).waitFor();
   await card(0).locator("summary").click();
@@ -71,17 +72,35 @@ try {
   await card(0).getByText("Answered: Docked", { exact: true }).waitFor();
   await page.waitForFunction(() => document.activeElement?.textContent === "Should sound start off?");
   await page.getByText("3 remaining", { exact: true }).waitFor();
-  await card(1).getByRole("button", { name: "Add a note", exact: true }).click();
-  await card(1).getByRole("textbox", { name: "Optional note" }).fill("Keep mute visible.");
+  // Words in the field go with the option you choose, as its note.
+  await card(1).locator("textarea").fill("Keep mute visible.");
+  await card(1).getByRole("button", { name: /^Sound off/ }).getByText("with your note").waitFor();
   await card(1).getByRole("button", { name: /^Sound off/ }).focus();
   await page.keyboard.press("Space");
   await card(1).getByText("Answered: Sound off", { exact: true }).waitFor();
   await page.waitForFunction(() => document.activeElement?.textContent === "How should uncertain receipts be handled?");
-  await card(2).getByRole("button", { name: "Other / discuss", exact: true }).click();
-  await card(2).locator("textarea").fill("Review only the larger receipts.");
-  await card(2).getByRole("button", { name: "Send to the agent", exact: true }).click();
+  // Enter sends the field to the agent as a message: the card stays, open, its thread shows the words at once, and the
+  // turn line says the agent owes the answer. The field clears and keeps focus.
+  const field = card(2).locator("textarea");
+  await field.fill("Review only the larger receipts.");
+  await field.press("Enter");
+  await card(2).locator(".item-thread .say.you", { hasText: "Review only the larger receipts." }).waitFor();
+  await card(2).locator(".turn.them").waitFor();
+  assert.equal(await field.inputValue(), "");
+  assert.ok(await field.evaluate((el) => el === document.activeElement));
+  assert.equal(await card(2).locator(".decision-receipt").count(), 0);
+  await card(2).getByRole("button", { name: /^Overlay/ }).waitFor();
+  await page.getByText("2 remaining", { exact: true }).waitFor();
+  // The agent collects it and answers on the item that the founder's words decided it; the card updates live.
+  const agnes = { harness: "manual", sessionId: "Agnes" };
+  const pulled = await post("/api/agent/replies", { session: agnes, mode: "pull" });
+  const discussed = pulled.find((r) => r.itemId === ids[2]);
+  assert.equal(discussed.action, "discuss");
+  await post("/api/agent/ack", { session: agnes, deliveryId: discussed.deliveryId });
+  await post("/api/agent/item-reply", { session: agnes, item: "question-2", text: "Understood: larger receipts only.", settles: true });
   await card(2).getByText("Answered: Review only the larger receipts.", { exact: true }).waitFor();
-  await page.waitForFunction(() => document.activeElement?.textContent === "What should the video closing line say?");
+  await page.getByText("1 remaining", { exact: true }).waitFor();
+  await card(3).locator("summary").first().waitFor();
   const answer = card(3).getByRole("textbox", { name: "Your answer" });
   assert.ok(await card(3).getByRole("button", { name: "Answer", exact: true }).isDisabled());
   await answer.fill("Make room");
@@ -92,6 +111,7 @@ try {
   await card(3).getByText("Answered: Make room for discovery.", { exact: true }).waitFor();
   await page.getByText("All caught up", { exact: true }).waitFor();
   assert.deepEqual(requests.map((r) => r.action), ["choose", "choose", "choose", "discuss", "answer"]);
+  assert.equal(requests[3].text, "Review only the larger receipts.");
   assert.equal(requests[2].text, "Keep mute visible.");
   assert.equal(requests[4].text, "Make room\nfor discovery.");
   assert.ok(requests.every((r) => r.revision === 1 && r.id && Array.isArray(r.images)));
@@ -125,7 +145,7 @@ try {
   assert.ok(await page.getByRole("button", { name: "Needs changes", exact: true }).isDisabled());
   assert.equal(await page.locator(".decision-sheet").count(), 0);
   assert.deepEqual(errors, []);
-  console.log("PASS: decision sheet, Details, stale refusal, native keyboard choices, optional note, Other, multiline open answer, revision reopening, snooze, mobile navigation, unchanged milestone/try views and reply payloads.");
+  console.log("PASS: decision sheet, Details, stale refusal, native keyboard choices, a note with a choice, a message that keeps the card until the agent settles it, multiline open answer, revision reopening, snooze, mobile navigation, unchanged milestone/try views and reply payloads.");
 } finally {
   await browser?.close();
   await office.stop();

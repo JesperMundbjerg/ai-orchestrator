@@ -4,13 +4,15 @@ import type { Evidence, HistoryEvent, ItemDetail } from "../../shared/types.ts";
 import { api } from "../api.ts";
 import { actionLabel, ago, clock, deliveryLabel, TYPE_LABEL } from "../format.ts";
 import { Images } from "./Attach.tsx";
+import { ItemConversation } from "./ItemThread.tsx";
 import { Owner } from "./Owner.tsx";
 import { PageWalk } from "./PageWalk.tsx";
 import { Respond } from "./Respond.tsx";
 import { VideoEvidence } from "./VideoEvidence.tsx";
 import { decisionAnswer } from "./decision.ts";
+import { agentName } from "../turn.ts";
 
-type Tab = "context" | "screenshots" | "pages" | "conversation";
+type Tab = "context" | "screenshots" | "pages" | "history";
 
 /** onDone moves on once any response to the item has been accepted; without it, onNext does. */
 export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiting }: { detail: ItemDetail; onNext: (() => void) | null; onDone?: () => void; onAnswered?: () => void; othersWaiting?: boolean }) {
@@ -20,7 +22,7 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
     { id: "context", label: "Context" },
     ...(evidence.length ? [{ id: "screenshots" as const, label: `${evidence.some((e) => e.kind === "video") ? "Evidence" : "Screenshots"} ${current.length ? `(${current.length})` : ""}` }] : []),
     ...(item.pages.length ? [{ id: "pages" as const, label: item.pages.length > 1 ? `Pages (${item.pages.length})` : "Live preview" }] : []),
-    ...(replies.length || item.revision > 1 ? [{ id: "conversation" as const, label: "Conversation" }] : []),
+    ...(replies.length || detail.messages.length || item.revision > 1 ? [{ id: "history" as const, label: "History" }] : []),
   ];
   // A walkthrough is what the agent wants you to see first.
   const [tab, setTab] = useState<Tab>(item.pages.length > 1 ? "pages" : current.some((e) => e.kind === "image" || e.kind === "video") ? "screenshots" : "context");
@@ -32,6 +34,9 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
   const openConversation = () =>
     api.openConversation(task.id).then(() => setOpenError(null), (e: Error) => setOpenError(e.message));
 
+  // A marker for agent messages you have not seen yet, on the card itself.
+  const unread = detail.thread.unread ? <span className="unread-pill" title={`${agentName(task)} wrote on this; you have not seen it yet`}>{detail.thread.unread === 1 ? "1 new" : `${detail.thread.unread} new`} from {agentName(task)}</span> : null;
+
   if (item.type === "decide") {
     const answer = decisionAnswer(detail);
     const collapsed = answer !== null && !expandedAnswer;
@@ -39,16 +44,18 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
       <article data-decision-id={item.id} className={`item decision-card${collapsed ? " collapsed" : ""}`} aria-label={collapsed ? item.title : undefined} aria-labelledby={collapsed ? undefined : `question-${item.id}`}>
         {collapsed ? (
           <button className="decision-receipt" onClick={() => setExpandedAnswer(true)} title={item.title}>
-            <span className="receipt-question">{item.title}</span><span className="receipt-answer">Answered: {answer}</span><span aria-hidden>⌄</span>
+            <span className="receipt-question">{item.title}</span><span className="receipt-answer">Answered: {answer}</span>{unread}<span aria-hidden>⌄</span>
           </button>
         ) : (
           <>
             <header className="decision-head">
-              <p className="decision-asker">{project.name} · {task.presence?.name ?? task.presence?.title ?? task.title}</p>
+              <p className="decision-asker">{project.name} · {task.agent?.name ?? task.presence?.name ?? task.presence?.title ?? task.title}{unread}</p>
               <h2 id={`question-${item.id}`} tabIndex={-1}>{item.title}</h2>
               {item.request ? <p className="decision-request" title={item.request}>{item.request}</p> : null}
             </header>
-            <Respond key={item.revision} detail={detail} onNext={onNext} onDone={onDone ?? onNext ?? undefined} othersWaiting={othersWaiting} onOpenPreview={() => (setDetailsOpen(true), setTab("pages"))} onAnswered={() => { setDetailsOpen(false); setExpandedAnswer(false); onAnswered?.(); }} />
+            <ItemConversation detail={detail}>
+              {(sending) => <Respond key={item.revision} detail={detail} {...sending} onNext={onNext} onDone={onDone ?? onNext ?? undefined} othersWaiting={othersWaiting} onOpenPreview={() => (setDetailsOpen(true), setTab("pages"))} onAnswered={() => { setDetailsOpen(false); setExpandedAnswer(false); onAnswered?.(); }} />}
+            </ItemConversation>
             {answer !== null ? <button className="link small" onClick={() => setExpandedAnswer(false)}>Collapse answer</button> : null}
           </>
         )}
@@ -69,7 +76,7 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
               {activeTab === "context" ? <ContextTab detail={detail} /> : null}
               {activeTab === "screenshots" ? <EvidenceTab evidence={evidence} revision={item.revision} /> : null}
               {activeTab === "pages" ? <PageWalk itemId={item.id} pages={item.pages} viewport={item.preview?.viewport ?? null} setup={item.preview?.setup ?? ""} /> : null}
-              {activeTab === "conversation" ? <ConversationTab detail={detail} /> : null}
+              {activeTab === "history" ? <HistoryTab detail={detail} /> : null}
             </div>
           </> : null}
         </details>
@@ -97,7 +104,7 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
           ) : null}
           <span className="muted">revision {item.revision} · {ago(item.updatedAt)}</span>
         </div>
-        <h2>{item.title}</h2>
+        <h2>{item.title}{unread}</h2>
         {item.request ? <p className="request">{item.request}</p> : null}
       </header>
 
@@ -115,10 +122,12 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
         {activeTab === "context" ? <ContextTab detail={detail} /> : null}
         {activeTab === "screenshots" ? <EvidenceTab evidence={evidence} revision={item.revision} /> : null}
         {activeTab === "pages" ? <PageWalk itemId={item.id} pages={item.pages} viewport={item.preview?.viewport ?? null} setup={item.preview?.setup ?? ""} /> : null}
-        {activeTab === "conversation" ? <ConversationTab detail={detail} /> : null}
+        {activeTab === "history" ? <HistoryTab detail={detail} /> : null}
       </div>
 
-      <Respond detail={detail} onNext={onNext} onDone={onDone ?? onNext ?? undefined} othersWaiting={othersWaiting} onOpenPreview={() => setTab("pages")} />
+      <ItemConversation detail={detail}>
+        {(sending) => <Respond key={item.revision} detail={detail} {...sending} onNext={onNext} onDone={onDone ?? onNext ?? undefined} othersWaiting={othersWaiting} onOpenPreview={() => setTab("pages")} />}
+      </ItemConversation>
       <p className="route-note">{DELIVERY_LABEL[task.capabilities.reply]}.</p>
     </article>
   );
@@ -245,7 +254,8 @@ function answeredBy(h: HistoryEvent): string {
   return h.actor === "system" ? "Answered automatically" : "You";
 }
 
-function ConversationTab({ detail: { item, history, replies } }: { detail: ItemDetail }) {
+/** Everything that happened to the item, in order: the conversation reads above the answer field; this is the log. */
+function HistoryTab({ detail: { item, history, replies } }: { detail: ItemDetail }) {
   const byId = new Map(replies.map((r) => [r.id, r]));
   return (
     <ol className="thread">
@@ -284,6 +294,9 @@ const EVENT_TEXT: Record<string, (d: Record<string, unknown>) => string> = {
   "item.backqueued": () => "Put at the back of the queue; still waiting on you",
   "item.resolved": () => "Marked handled",
   "item.withdrawn": () => "The agent withdrew this request",
+  "item.answered": () => "The agent answered on the item",
+  "item.progress": () => "The agent wrote a progress line",
+  "item.settled": () => "The agent settled it by your words; the options were retired",
 };
 
 function Prose({ text }: { text: string }) {

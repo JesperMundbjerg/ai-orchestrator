@@ -25,6 +25,8 @@ export const api = {
   resolve: (itemId: string) => request<Item>("POST", `/api/items/${itemId}/resolve`, {}),
   checkPage: (itemId: string, index: number) => request<PageCheck>("GET", `/api/items/${itemId}/pages/${index}/check`),
   retry: (replyId: string) => request<Reply>("POST", `/api/replies/${replyId}/retry`, {}),
+  /** You saw the agent's messages on an item: its unread marker goes. */
+  seen: (itemId: string) => request<{ seen: number }>("POST", `/api/items/${itemId}/seen`, {}),
   updateTask: (taskId: string, patch: Partial<Task>) => request<Task>("PATCH", `/api/tasks/${taskId}`, patch),
   openConversation: (taskId: string) => request<{ ok: true }>("POST", `/api/tasks/${taskId}/open`, {}),
   pin: (projectId: string, pinned: boolean) => request<Project>("POST", `/api/projects/${projectId}/pin`, { pinned }),

@@ -67,8 +67,11 @@ try {
   assert.equal((await get(`/api/items/${question}`)).replies.length, 0);
   await page.screenshot({ path: join(shots, "02-on.png") });
   await page.goto(`${url}/#/needs?item=${milestone}`);
-  await page.getByRole("tab", { name: "Conversation", exact: true }).click();
-  await page.getByText("Auto-approved (approve all).", { exact: true }).waitFor();
+  // The card's thread credits Approve all, never you; the History tab keeps the log.
+  await page.locator(".item-thread .say-from", { hasText: "Approve all" }).waitFor();
+  assert.equal(await page.locator(".item-thread .say-from", { hasText: /^You$/ }).count(), 0);
+  await page.getByRole("tab", { name: "History", exact: true }).click();
+  await page.getByText("Auto-approved (approve all).", { exact: true }).first().waitFor();
   await page.screenshot({ path: join(shots, "03-history.png") });
   await page.goto(`${url}/#/world`);
   await page.locator(".world-top").waitFor();

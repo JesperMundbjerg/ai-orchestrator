@@ -75,25 +75,32 @@ try {
   await on(ids.t1);
   assert.equal(await action(ids.m1), "accept");
 
-  // Approve a try item with a note.
+  // Approve a try item with a note: the words in the always-open field go with the verdict.
   await page.getByRole("button", { name: "Approve", exact: true }).waitFor();
-  await page.getByRole("textbox", { name: "Optional note" }).fill("Looks good.");
+  await page.locator(".respond textarea").fill("Looks good.");
   await page.getByRole("button", { name: "Approve", exact: true }).click();
   await on(ids.m2);
   assert.equal(await action(ids.t1), "accept");
 
   // Request changes advances too.
-  await page.getByRole("textbox", { name: "Optional note" }).fill("Please redo the intro.");
+  await page.locator(".respond textarea").fill("Please redo the intro.");
   await page.getByRole("button", { name: "Request changes", exact: true }).click();
   await on(ids.t2);
   assert.equal(await action(ids.m2), "request_changes");
 
-  // Discuss advances.
-  await page.getByRole("button", { name: "Discuss", exact: true }).click();
-  await page.locator(".discuss textarea").fill("Why this approach?");
-  await page.getByRole("button", { name: "Send to the agent", exact: true }).click();
-  await on(ids.m3);
+  // A message does not advance: the item stays with you, its thread shows the words and the agent owes the answer.
+  await page.locator(".respond textarea").fill("Why this approach?");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await page.locator(".item-thread .say.you", { hasText: "Why this approach?" }).waitFor();
+  await page.locator(".turn.them").waitFor();
+  await delay(300);
+  assert.equal(at(), ids.t2);
   assert.equal(await action(ids.t2), "discuss");
+  assert.equal(await state(ids.t2), "needs_attention");
+  // A verdict after it still moves on.
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  await on(ids.m3);
+  assert.equal(await action(ids.t2), "accept");
 
   // A refused response stays on the item with the error visible, and nothing advances.
   await page.route(`**/api/items/${ids.m3}/replies`, (route) => route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "stale: revision changed" }) }), { times: 1 });
@@ -122,7 +129,7 @@ try {
   await page.getByText(/All caught up|Nothing needs you right now/).first().waitFor();
   assert.equal(await action(ids.t3), "accept");
   assert.deepEqual(errors, []);
-  console.log("PASS: accept, approve, choose, request changes, discuss and snooze each open the next item; refused requests stay put; the last one shows the empty state.");
+  console.log("PASS: accept, approve, choose, request changes and snooze each open the next item; a message keeps the item open with the agent's turn; refused requests stay put; the last one shows the empty state.");
 } finally {
   await browser?.close();
   await office.stop();
