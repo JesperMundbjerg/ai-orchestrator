@@ -51,10 +51,12 @@ test("at the top station the ride ends at the unload point, however long the tab
   const arrive = T + (area.line - ride.start) / LIFT_SPEED;
   const grip = placement(), before = seatAt(area, ride, arrive - 0.5, seatPose(), grip);
   assert.equal(before.done, false);
+  assert.ok(Math.abs(before.left - 0.5 * LIFT_SPEED) < 1e-9, "what is still to go, for the view to look up on arrival");
   for (const late of [arrive + 0.01, arrive + 600]) {
     const out = seatAt(area, ride, late, seatPose(), grip);
     assert.equal(out.done, true);
     assert.equal(out.along, area.line);
+    assert.equal(out.left, 0);
     assert.ok(Math.hypot(out.x - TOP.x, out.z - TOP.z) < 4, "at the top station");
     assert.ok(out.y >= ground(out.x, out.z, office) - 0.5, "the unload point is at the station floor, not under the snow");
   }

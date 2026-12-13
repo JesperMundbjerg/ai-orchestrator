@@ -36,7 +36,7 @@ export interface FlightPose {
 }
 
 /** Pure local mesh pose, in metres/radians. Camera and ground navigation never receive the bob. */
-export function flightPose(seconds: number, phase: number, moving: number): FlightPose {
+export function flightPose(seconds: number, phase: number, moving: number, out: FlightPose = { bob: 0, flap: 0, fold: 0, lean: 0 }): FlightPose {
   const motion = unit(moving);
   const wave = Math.sin(seconds * TAU * 0.65);
   const cycle = ((phase / TAU) % 1 + 1) % 1;
@@ -45,11 +45,10 @@ export function flightPose(seconds: number, phase: number, moving: number): Flig
   const stroke = Math.min(1, cycle / 0.72);
   const cruise = Math.sin(TAU * stroke * stroke * (3 - 2 * stroke));
   const beat = Math.sin(phase) * (1 - motion) + cruise * motion;
-  return {
-    bob: wave * (0.065 + 0.075 * motion),
-    flap: 0.08 + beat * (0.48 - 0.14 * motion),
-    fold: 0.65 * Math.max(0, beat) ** 2,
-    // The mesh faces -Z: a negative X rotation dips its beak forward.
-    lean: motion * (-0.28 + wave * 0.045),
-  };
+  out.bob = wave * (0.065 + 0.075 * motion);
+  out.flap = 0.08 + beat * (0.48 - 0.14 * motion);
+  out.fold = 0.65 * Math.max(0, beat) ** 2;
+  // The mesh faces -Z: a negative X rotation dips its beak forward.
+  out.lean = motion * (-0.28 + wave * 0.045);
+  return out;
 }

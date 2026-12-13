@@ -13,6 +13,7 @@
 // then picked, from a few, to keep furthest from every skier on the snow once it is moving (standing
 // at the pair, a skier may step off the chair at the unload point 3.2 m away, whatever is picked).
 import type { SkiPose, Skiing } from "./liftRide.ts";
+import { OWL_SCALE, SKI_BACK, SKI_FRONT, SKI_GAUGE, SKI_HALF_WIDTH } from "../owlPose.ts";
 import { BOTTOM, RUN_LENGTH, TOP, between } from "./mountain.ts";
 import { GLIDE, POSE, SKIERS, type Lane, type Placement, placement, profile, runProgress, runTime, type SkiArea } from "./ski.ts";
 
@@ -33,6 +34,8 @@ const WAITS = [0.6, 1.4, 2.2, 3.0];
 const PACES = [7.2, 6.4, 8.0];
 /** The descent is checked against the skiers every STEP seconds; one this clear of all of them is taken at once. */
 const STEP = 0.1, ROOMY = 4;
+/** The owl's skis (owlPose.ts) as worn, in metres: from the binding to the tip and to the tail, and to their outer edges. */
+const FRONT = SKI_FRONT * OWL_SCALE, BACK = SKI_BACK * OWL_SCALE, ACROSS = (SKI_GAUGE + SKI_HALF_WIDTH) * OWL_SCALE;
 /** The view's heading looks this many seconds ahead along the lane, so it turns with the run, not with each turn. */
 const LOOK = 1.5;
 const U_END = RUN_LENGTH - LEAVE;
@@ -136,6 +139,14 @@ export function skiAt(area: SkiArea, d: Descent, seconds: number, out: SkiPose, 
   const t = Math.min(Math.max(0, seconds - d.since), d.total);
   out.done = place(area, pair, d, t, scratch, false) || seconds - d.since >= d.total;
   out.x = scratch.x; out.y = scratch.y; out.z = scratch.z; out.yaw = scratch.yaw; out.pitch = scratch.pitch; out.roll = scratch.roll;
+  // The skis lie on the snow under their own ends and outer edges: their slope along and across
+  // them, and in a hollow the rise of their middle above the snow there. Right is (-cos yaw, sin yaw).
+  const fx = Math.sin(out.yaw), fz = Math.cos(out.yaw);
+  const tip = area.groundAt(out.x + fx * FRONT, out.z + fz * FRONT), tail = area.groundAt(out.x - fx * BACK, out.z - fz * BACK);
+  const right = area.groundAt(out.x - fz * ACROSS, out.z + fx * ACROSS), left = area.groundAt(out.x + fz * ACROSS, out.z - fx * ACROSS);
+  out.pitch = Math.atan2(tail - tip, FRONT + BACK);
+  out.bank = Math.atan2(right - left, 2 * ACROSS);
+  out.rise = Math.max(0, tail + (tip - tail) * BACK / (FRONT + BACK) - out.y) + Math.max(0, (left + right) / 2 - out.y);
   // The heading: along the lane without its turns, from where it will be to where it will be LOOK seconds later.
   const a = Math.max(d.wait, Math.min(t, d.total - LOOK));
   TRACK.pace = d.pace;

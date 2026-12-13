@@ -57,12 +57,14 @@ export function seatAt(area: SkiArea, ride: Ride, seconds: number, out: SeatPose
   const travelled = ride.start + Math.max(0, seconds - ride.since) * LIFT_SPEED;
   out.done = travelled >= area.line;
   out.along = Math.min(travelled, area.line);
+  out.left = area.line - out.along;
   area.gripAt(out.along, grip);
   const offset = ride.seat * SEAT;
   out.x = grip.x + Math.cos(grip.yaw) * offset;
   out.z = grip.z - Math.sin(grip.yaw) * offset;
   out.y = grip.y - HANGER;
   out.yaw = grip.yaw;
+  out.side = ride.seat;
   return out;
 }
 

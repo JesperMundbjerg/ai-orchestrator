@@ -3,6 +3,7 @@
 import { BoxGeometry, BufferGeometry, Color, CylinderGeometry, Euler, Float32BufferAttribute, IcosahedronGeometry, Matrix4, Quaternion, Vector3 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { GAUGE, HANGER, placement, type SkiArea } from "./ski.ts";
+import { SEAT_FRONT, SEAT_TOP } from "./liftRide.ts";
 import { BOTTOM, PISTE_HALF_WIDTH, RUN, RUN_LENGTHS, TOP } from "./mountain.ts";
 
 type V3 = [number, number, number];
@@ -112,12 +113,13 @@ export function skierSitting(): BufferGeometry {
   return m.finish();
 }
 
-/** Half the gap between the owl's skis, centre to centre; its feet are about this far apart. */
+/** Half the gap between the owl's skis, centre to centre: owlPose.SKI_GAUGE at the owl's usual scale. */
 export const OWL_SKI_GAUGE = 0.085;
 /**
  * The founder's owl's pair of skis, lying flat side by side: origin at the soles under the
  * bindings, tips towards +Z, sized for the owl as drawn at its usual zoom (about 0.45 m tall).
- * Stood on end they are the pair waiting at the top station.
+ * Stood on end they are the pair waiting at the top station; on the owl's feet they are drawn by
+ * the owl itself (owlShapes.skiWithBinding, the same skis in its own units), and this pair hides.
  */
 export function owlSkis(): BufferGeometry {
   const m = new Parts();
@@ -142,7 +144,7 @@ export function chair(): BufferGeometry {
   m.beam([0, -HANGER + 0.55, -0.1], [0, -HANGER + 0.42, -0.12], 0.04, FRAME);
   m.beam([-0.62, -HANGER + 0.42, -0.12], [0.62, -HANGER + 0.42, -0.12], 0.035, FRAME);
   m.box([0, -HANGER + 0.18, -0.1], [1.2, 0.42, 0.06], SEAT_BLUE, [-0.12, 0, 0]);
-  m.box([0, -HANGER - 0.04, 0.17], [1.2, 0.07, 0.52], SEAT_BLUE);
+  m.box([0, -HANGER + SEAT_TOP - 0.035, SEAT_FRONT - 0.26], [1.2, 0.07, 0.52], SEAT_BLUE);
   for (const s of [-1, 1]) {
     m.beam([s * 0.62, -HANGER + 0.42, -0.12], [s * 0.62, -HANGER - 0.06, 0.05], 0.03, FRAME);
     m.beam([s * 0.62, -HANGER + 0.22, -0.05], [s * 0.62, -HANGER + 0.22, 0.42], 0.025, FRAME);

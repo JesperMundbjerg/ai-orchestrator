@@ -10,20 +10,29 @@ export interface SeatPose {
   z: number;
   /** Direction of travel, in the lift's own convention (atan2(dx, dz), model forward +Z). */
   yaw: number;
-  /** Plan metres from the bottom station along the line. */
+  /** Plan metres from the bottom station along the line, and still to go to the unload point. */
   along: number;
+  left: number;
+  /** Which of the double chair's seats: -1 or 1, the side of the grip line the seat is on (its plan offset is side × (cos yaw, -sin yaw)). */
+  side: number;
   /** At the top station: this pose is the unload point, and the ride ends here. */
   done: boolean;
 }
 
-export const seatPose = (): SeatPose => ({ x: 0, y: 0, z: 0, yaw: 0, along: 0, done: false });
+export const seatPose = (): SeatPose => ({ x: 0, y: 0, z: 0, yaw: 0, along: 0, left: 0, side: 1, done: false });
+
+/**
+ * The chair's seat (skiShapes.chair) from a seat pose, along the direction of travel: its top
+ * surface is SEAT_TOP above the pose, its front edge SEAT_FRONT ahead of it.
+ */
+export const SEAT_TOP = -0.005, SEAT_FRONT = 0.43;
 
 /** A ride in progress; `seat` writes the seat at a time in seconds (performance.now() / 1000) into `out`. */
 export interface Riding {
   seat(seconds: number, out: SeatPose): SeatPose;
 }
 
-/** Where the owl is on its skis this instant: the snow under it, and how the skis lie on it. */
+/** Where the owl is on its skis this instant: the snow under it, and how the skis lie on it (owlPose.ts stands the owl on them). */
 export interface SkiPose {
   x: number;
   /** The snow surface under the skis. */
@@ -31,24 +40,25 @@ export interface SkiPose {
   z: number;
   /** The skis' heading, in the lift's convention (atan2(dx, dz), model forward +Z). */
   yaw: number;
-  /** Nose down the slope (positive), and the lean into a turn. */
+  /** Nose down the slope (positive), and the lean into a turn (positive leans right). */
   pitch: number;
   roll: number;
+  /** The snow's slope across the skis: positive where it rises to the right. */
+  bank: number;
+  /** How far the soles' middle stands above the snow at (x, z) so the skis rest on it end to end and edge to edge (in a hollow). */
+  rise: number;
   /** Where the descent is heading, smoothed over the turns: the view turns with it. Same convention as yaw. */
   heading: number;
   /** At the bottom: this pose is where the owl stops, and the skis come off. */
   done: boolean;
 }
 
-export const skiPose = (): SkiPose => ({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, heading: 0, done: false });
+export const skiPose = (): SkiPose => ({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, bank: 0, rise: 0, heading: 0, done: false });
 
 /** A descent in progress; `pose` writes the owl's pose at a time in seconds (performance.now() / 1000) into `out`. */
 export interface Skiing {
   pose(seconds: number, out: SkiPose): SkiPose;
 }
-
-/** The owl's middle stands this far above the skis' soles, in the owl's own drawn scale (Bird at scale 1). */
-export const SKI_STANCE = 0.52;
 
 /**
  * `riding`: set by a click on the lift, cleared by the owl getting off (a movement control, a jump,

@@ -7,6 +7,10 @@
 // WILDS_SKI=down rides the lift up from the base, clicks the skis at the top station, follows the
 // owl down to the bottom, gets off a second descent with W, and records a video of a descent;
 // WILDS_SKI=down-baseline measures only the same fixed poses (top station, mid-run, bottom).
+// WILDS_SKI=down also samples the whole lift ride, and records two short videos of the owl up
+// close, with screenshots: seated on the chair (boarding, behind, side, getting off) and on its skis
+// (clicking in, boots and bindings, mid-carve behind and side, getting off). WILDS_OWL=0 leaves those
+// two out, to measure the same ride and descent on a base without them (with WILDS_OFFICE_ROOT).
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -273,14 +277,19 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
   if (baseline) return finish();
   // 2. Up the lift for real: a click on a chair that can be boarded, from beside the base station.
   await pose(look([-112, 176], [-150, 232], -0.02));
-  let chair = null;
-  for (let i = 0; i < 100 && !chair; i++) { chair = await page.evaluate(() => window.__wilds.boardable()); if (!chair) await delay(200); }
-  assert.ok(chair, "a chair that can be boarded is in view at the base");
-  await page.mouse.click(chair.x, chair.y);
-  await page.waitForFunction(() => window.__wilds.ski().riding, null, { timeout: 3000 });
-  const rideStart = Date.now();
-  await page.waitForFunction(() => !window.__wilds.ski().riding, null, { timeout: 150000, polling: 500 });
+  await boardAChair(page);
+  // The whole ride, untouched: renderer.info, the last frame interval and CPU time every 100 ms.
+  const rideStart = Date.now(), riding = [];
+  for (;;) {
+    const f = await page.evaluate(() => { const r = window.__wilds.read(); return { riding: !!window.__wilds.ski().riding, calls: r.calls, triangles: r.triangles, interval: r.intervals.at(-1), cost: r.costs.at(-1) }; });
+    if (!f.riding) break;
+    riding.push(f);
+    assert.ok(Date.now() - rideStart < 150000, "the ride ends at the top");
+    await delay(100);
+  }
   checks.liftSeconds = (Date.now() - rideStart) / 1000;
+  const ride = { label: "riding-the-lift", samples: riding.length, calls: summary(riding.map((f) => f.calls)), triangles: summary(riding.map((f) => f.triangles)), frameIntervalMs: summary(riding.map((f) => f.interval)), frameCpuMs: summary(riding.map((f) => f.cost)) };
+  metrics.push(ride); console.log(JSON.stringify(ride));
   await delay(1500);
   // 3. The skis, waiting just ahead of the unload point, in the middle of the view as the owl steps
   // off: the exact arrival view, untouched.
@@ -339,7 +348,54 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
   await pose(topPose);
   assert.ok(await page.evaluate(() => window.__wilds.skis()), "the pair is back at the top after getting off");
   checks.pair = pair;
-  // 6. A short real-time video of a descent from the top station.
+  // 6. The owl up close, each in its own short video: seated on the chair, then on its skis.
+  if (process.env.WILDS_OWL !== "0") {
+    await owlCloseUp("owl-seated", async ({ page, shot, drag, zoom, poseAt }) => {
+      await poseAt(look([-112, 176], [-150, 232], -0.02));
+      await boardAChair(page);
+      // Mid-blend: wings folding, legs coming forward, gliding onto the seat.
+      await delay(250); screenshots.boarding = await shot("owl-boarding-mid-blend");
+      await delay(3500); screenshots.seatedBehind = await shot("owl-seated-behind");
+      await drag(393); await delay(800); screenshots.seatedSide = await shot("owl-seated-side");
+      await zoom(-4); await delay(800); screenshots.seatedSideClose = await shot("owl-seated-side-close");
+      await drag(-393); await delay(800); screenshots.seatedBehindClose = await shot("owl-seated-behind-close");
+      await drag(-393); await drag(0, -100); await delay(800); screenshots.seatedOtherSideClose = await shot("owl-seated-other-side-close");
+      await zoom(4); await delay(800);
+      // Getting off with a movement key, mid-blend.
+      await page.keyboard.down("w"); await delay(60); await page.keyboard.up("w");
+      await delay(200); screenshots.unboarding = await shot("owl-getting-off-the-chair-mid-blend");
+      assert.ok(!(await page.evaluate(() => window.__wilds.ski().riding)), "W got the owl off");
+      await delay(1500);
+    });
+    await owlCloseUp("owl-skiing", async ({ page, shot, drag, zoom, poseAt }) => {
+      await poseAt(topPose);
+      await page.waitForFunction(() => window.__wilds.skis(), null, { timeout: 30000 });
+      const p = await page.evaluate(() => window.__wilds.skis());
+      await page.mouse.click(p.x, p.y);
+      await page.waitForFunction(() => window.__wilds.ski().skiing, null, { timeout: 3000 });
+      // Clicking in, mid-blend: boots and longer legs growing in, the pair already on its feet. (The
+      // camera, standing back from the owl, may pass through the top station's parts for a moment.)
+      await delay(200); screenshots.skisOn = await shot("owl-clicking-in-mid-blend");
+      // Standing at the top (the view turns to face down the run meanwhile): boots, bindings and
+      // skis up close from behind and a little above.
+      await delay(250); screenshots.skisOnLater = await shot("owl-clicking-in-later");
+      await delay(350); await zoom(-3); await drag(0, 120); await delay(800); screenshots.bootClose = await shot("owl-boots-bindings-skis-close");
+      await drag(0, -120); await zoom(3);
+      const d = (await page.evaluate(() => window.__wilds.ski())).descent;
+      // Into the first long carves: behind, from the side, and both up close and a little above.
+      await delay((d.wait + 4.5 + 6) * 1000 - 2500);
+      screenshots.carveBehind = await shot("owl-carving-behind");
+      await drag(393); await delay(300); screenshots.carveSide = await shot("owl-carving-side");
+      await zoom(-3); await drag(0, 80); await delay(600); screenshots.carveSideClose = await shot("owl-carving-side-close");
+      await drag(-393); await delay(600); screenshots.carveBehindClose = await shot("owl-carving-behind-close");
+      await drag(0, -80); await zoom(3);
+      await page.keyboard.down("w"); await delay(60); await page.keyboard.up("w");
+      await delay(200); screenshots.skisOff = await shot("owl-skis-off-mid-blend");
+      assert.ok(!(await page.evaluate(() => window.__wilds.ski().skiing)), "W took the skis off");
+      await delay(1500);
+    });
+  }
+  // 7. A short real-time video of a descent from the top station.
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, recordVideo: { dir: out, size: { width: 1280, height: 720 } } });
   const video = await context.newPage();
   try {
@@ -358,10 +414,50 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
     await context.close();
   }
   return finish();
+  /** A real click on a chair that can be boarded. The chairs move, so one may have gone past the point by the time the click lands: try again with a fresh point. */
+  async function boardAChair(on) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      let chair = null;
+      for (let i = 0; i < 100 && !chair; i++) { chair = await on.evaluate(() => window.__wilds.boardable()); if (!chair) await delay(200); }
+      assert.ok(chair, "a chair that can be boarded is in view at the base");
+      await on.mouse.click(chair.x, chair.y);
+      try { await on.waitForFunction(() => window.__wilds.ski().riding, null, { timeout: 1500 }); checks.boardingClicks = attempt + 1; return; } catch {}
+    }
+    assert.fail("a click on a chair boards it");
+  }
+  /** A fresh page in a fresh context recording `name`.webm, with its own camera helpers. */
+  async function owlCloseUp(name, run) {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1, recordVideo: { dir: out, size: { width: 1440, height: 1000 } } });
+    const p = await context.newPage();
+    const pageErrors = [];
+    p.on("pageerror", (e) => pageErrors.push(e.message));
+    try {
+      await p.addInitScript(() => localStorage.setItem("review-inbox.office-layout", "building"));
+      await p.goto(`${url}/?wildsMeasure=1#/world`);
+      await p.waitForFunction(() => window.__wilds?.read().chunks === 81, null, { timeout: 30000 });
+      await run({
+        page: p,
+        shot: async (file) => { const path = join(out, `${file}.png`); await p.screenshot({ path }); return path; },
+        // A drag turns the view round the owl; the wheel zooms (in for negative ticks).
+        drag: async (dx, dy = 0) => { await p.mouse.move(400, 500); await p.mouse.down(); for (let i = 1; i <= 10; i++) await p.mouse.move(400 + dx * i / 10, 500 + dy * i / 10); await p.mouse.up(); },
+        zoom: async (n) => { await p.mouse.move(720, 500); for (let i = 0; i < Math.abs(n); i++) { await p.mouse.wheel(0, n > 0 ? 200 : -200); await delay(60); } },
+        poseAt: async (at) => {
+          await p.evaluate((detail) => dispatchEvent(new CustomEvent("wilds-measure-pose", { detail })), at);
+          await p.waitForFunction(() => window.__wilds.read().pending === 0 && window.__wilds.ski().massif, null, { timeout: 30000 });
+          await delay(1500);
+        },
+      });
+    } finally {
+      await p.close();
+      screenshots[`${name}Video`] = await p.video().path();
+      await context.close();
+    }
+    assert.deepEqual(pageErrors, [], `${name}: no page errors`);
+  }
   async function finish() {
     assert.ok(failed.every((u) => new URL(u).pathname === "/api/machine"), failed.join(", "));
     assert.deepEqual(errors.filter((e) => !(failed.length && e.includes("404"))), []);
-    const result = { date: new Date().toISOString(), browser: await browser.version(), viewport: "1440x1000 DPR 1", renderer: "Chromium headless, ANGLE Metal", baseline, method: "Built production UI; empty scratch office, Building layout. Fixed poses: 60 samples of renderer.info over 6 s (median/p95/max), frame intervals and CPU frame times of the last 40 paced frames. Descending: one sample of renderer.info, the last frame interval and CPU time every 100 ms for the whole descent.", metrics, checks, screenshots };
+    const result = { date: new Date().toISOString(), browser: await browser.version(), viewport: "1440x1000 DPR 1", renderer: "Chromium headless, ANGLE Metal", baseline, method: "Built production UI; empty scratch office, Building layout. Fixed poses: 60 samples of renderer.info over 6 s (median/p95/max), frame intervals and CPU frame times of the last 40 paced frames. Riding the lift and descending: one sample of renderer.info, the last frame interval and CPU time every 100 ms for the whole ride and the whole descent.", metrics, checks, screenshots };
     await writeFile(join(out, baseline ? "measurements-before.json" : "measurements.json"), JSON.stringify(result, null, 2));
   }
 }
