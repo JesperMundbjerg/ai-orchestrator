@@ -196,3 +196,39 @@ Measured the same way (`WILDS_SKI=down`, headless Chromium, ANGLE Metal, 1440×1
 Steering adds no draw calls or meshes; its fixed 1/120 s steps cost about 13 µs each in Node (two a frame at 60 fps, about 0.03 ms; most of it reading the 16 skiers twice a step). Frame intervals and CPU stay within run-to-run noise. In the measured run A turned the skis 1.32 and 1.29 rad left and carried the eagle 10.6 and 7.4 m left across the run; D turned them 1.59 and 1.69 rad right and carried it 9.1 m right each time; it reached 8.0 m/s.
 
 Steering from the pair (A 1.5 s after the click, while the eagle still stood or glided off; then D, A, D and hands off), measured the same way: steering began 1.59 s after the click, 3.5 s before the top of the lane. Descending calls 49 / 54 / 57, 80.8k triangles, frame interval 21.0 / 28.0 / 31.7 ms, frame CPU 2.4 / 4.2 / 13.7 ms (one CPU spike; an earlier run had 14.8 ms and 67 ms once each, and other runs none, so they look like scheduling rather than the steering). Each key swung the skis 1.55–2.28 rad its way; the eagle went 8.2 m left on the first A, 6.2 and 7.2 m right on the two Ds; the second A carried it only 0.8 m, with a skier alongside. 82 s from the click to the stop, 20.5 m from the base station, the nearest skier 5.3 m, the camera at least 0.60 m above the snow.
+
+## Areas
+
+**Areas ▾**, beside **Front door ↗** in the office's toolbar, takes the eagle to a named place. The places are one list of data in `areas.ts` (`AREAS`): an id, a label, a one-line hint and where to stand and look. Adding an area is one more line there; `AreasMenu.tsx` lists whatever is in it.
+
+- **The office**: the opening view at the clearing.
+- **Front door**: 2.5 m inside the open door, facing out, as the Front door button has always done. The button stays, and goes the same way as the menu does.
+- **The mountain**: the top station, where the founder's skis stand waiting. One click on them and the eagle skis down. The view stands 5 m down the line and 14 m out to its right, clear of the chairs swinging round the bull wheel. It looks across the slope at the skis, with the station and the lift beside them.
+- **Lift base**: the bottom station from beside the queue. One click on a chair rides up.
+
+**Getting there** (`Player.tsx`): a place within 60 m (`FLY_FAR`) is flown to, as before (1.1 s). A place further away is a jump instead. A flight that long would cross hills and walls faster than the land is drawn. For a jump:
+1. The view fades to the sky's colour (200 ms).
+2. The eagle is put there at the usual zoom, facing the place's way, off the lift or its skis.
+3. The view fades back in once the land there is drawn: all 81 resident chunks round it and the far massif.
+
+The wilds load lazily, and the massif is built only once someone is outside, so the first trip waits for both. The office chunk doesn't import the wilds, so it finds them by their scene names: `Wilds — bounded landscape` and `Ski mountain — far massif`. If either name changes, `landReady` in `Player.tsx` has to change with it. Whatever happens, the view comes back after 8 s. A jump into the office waits for nothing. Any other jump to a place cuts a jump short (a lead coming over, a panel's Go): it flies from where the eagle is.
+
+**Using it**:
+- It is a menu button. Enter, Space or the down arrow opens it on the first place, and the up arrow on the last. The arrows, Home and End move, Enter picks, and Escape or Tab closes. The keys it handles stop there, so the arrows don't also fly the eagle and Escape doesn't also close a panel.
+- At phone width (≤600 px) the toolbar wraps, and the places open as a sheet the toolbar's width.
+- It is disabled only during a jump. On the lift or on skis it works, as Front door does: any jump to a place gets the eagle off where it is. That makes it the quickest way back to the office from the mountain.
+
+**Checking**: `test/areas.test.ts` covers the list and the places:
+- the front door inside the door, looking out;
+- the skis straight ahead of the mountain's view, 8–16 m away, clear of the line and the bull wheel, on snow;
+- the bottom station ahead of the lift base, off the lift line and the run;
+- flying near places and jumping far ones.
+
+`WILDS_AREAS=1 node test/wilds.browser.mjs` (the same scratch-office environment as above) checks the menu in headless Chromium:
+- Fresh page at 1440×1000, before the wilds have loaded. By keyboard: the menu opens on the first place, Escape closes it, and the arrows don't move the eagle. Enter on The mountain shows the view again only once all 81 chunks and the massif are drawn. A real click on the skis then skis down.
+- While skiing, by mouse: Lift base. The skis come off, and a real click on a chair rides up.
+- Front door from the lift gets the eagle off, inside the door.
+- The office from the door flies, with no fade.
+- At 390×844 by touch: the menu fits on screen and the mountain arrives.
+
+It saves `areas-menu`, `arrive-mountain`, `mountain-skiing`, `arrive-lift-base`, `arrive-front-door`, `areas-menu-phone` and `arrive-mountain-phone` screenshots and `areas.json`. Measured there, from the choice to the view coming back: 0.80 s to the mountain on the first trip (the massif built meanwhile), 0.33 s to the lift base, 0.31 s back to the front door, 0.82 s to the mountain at phone width. The menu and the jump add no draw calls. The waiting asks for no faster frames: the view keeps the 20 fps motion tier it always has while the eagle hovers (the worker's chunk messages pump themselves, not the frames), and the outdoor 60 fps tier starts only once the founder moves.

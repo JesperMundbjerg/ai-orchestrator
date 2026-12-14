@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
-import { Euler, Quaternion, Vector3, type Fog, type Group, type PerspectiveCamera } from "three";
-import { away, walkingHeight } from "./wilds/land.ts";
+import { Euler, Quaternion, Vector3, type Fog, type Group, type InstancedMesh, type Mesh, type Object3D, type PerspectiveCamera } from "three";
+import { away, CHUNK, chunkAt, walkingHeight } from "./wilds/land.ts";
 import { lift, seatPose, skiPose, type Riding, type Skiing } from "./wilds/liftRide.ts";
 import { WALL_H, type Vec2 } from "./spatial.ts";
 import type { Rect } from "./building.ts";
@@ -11,6 +11,7 @@ import { advanceFlap, birdFraming, FLIGHT_HEIGHT, flightMotion, flightPose } fro
 import { OWL_SCALE, owlPose, poseOwl, seatedAt, settle, SIT_HEIGHT, standingAt } from "./owlPose.ts";
 import { BOOST_OFF, boostFovKick, boostLevel, boostSpeed, boostStep, boostTop } from "./jetpack.ts";
 import { Jetpack } from "./jetpackMesh.tsx";
+import { travel } from "./areas.ts";
 
 const EYE = FLIGHT_HEIGHT + 0.55;
 const WALK = 4.2;
@@ -40,11 +41,37 @@ function headroom(camera: PerspectiveCamera, pitch: number, yaw: number, framing
   return y - offset.y - (walkingHeight(x - offset.x, z - offset.z, bounds) + 0.6);
 }
 
+/** A jump to a far place: the view fades to the sky over this long, moves, and fades back in once the land there is drawn. */
+const COVER_MS = 220;
+/** However long the land takes, the view comes back after this. */
+const WAIT_MAX_MS = 8000;
+/** Arriving outdoors, the chunks within this Chebyshev radius of the view (all 81 resident ones) are drawn first. */
+const READY_RADIUS = 4;
+/** The wilds' terrain group (Wilds.tsx) and the far massif (Ski.tsx), found by name: the office chunk does not import the lazily loaded wilds. */
+const LAND = "Wilds — bounded landscape", MASSIF = "Ski mountain — far massif";
+/** Whether the view at (x, z) has its land drawn: always indoors; outdoors, the terrain round it and the far massif. */
+function landReady(scene: Object3D, x: number, z: number, bounds: Rect): boolean {
+  if (away(bounds, x, z) <= 4) return true;
+  const land = scene.getObjectByName(LAND), massif = scene.getObjectByName(MASSIF) as Mesh | undefined;
+  if (!land || !massif?.geometry.getAttribute("position")) return false;
+  const [cx, cz] = chunkAt(x, z);
+  let near = 0;
+  for (const m of land.children) {
+    if (!m.visible || !(m as Mesh).isMesh || (m as InstancedMesh).isInstancedMesh) continue;
+    if (Math.max(Math.abs(Math.round(m.position.x / CHUNK) - cx), Math.abs(Math.round(m.position.z / CHUNK) - cz)) <= READY_RADIUS) near++;
+  }
+  return near >= (READY_RADIUS * 2 + 1) ** 2;
+}
+
 export interface FlyTarget {
   pos: Vec2;
   yaw: number;
   /** How far up towards the overview, 0 (eye height, the default) to 1. */
   lift?: number;
+  /** How far down to look on arrival; by default, what the lift gives. */
+  pitch?: number;
+  /** A place in the Areas menu: far away, the eagle jumps there behind a fade instead of flying. */
+  jumpIfFar?: boolean;
   /** Changes on every request, so asking twice for the same place still flies. */
   seq: number;
 }
@@ -62,7 +89,7 @@ const pitchAt = (lift: number) => LEVEL_PITCH + lift * (OVERVIEW_PITCH - LEVEL_P
  * brings you back down first. The pointer stays free, so a click still reaches the person
  * under it.
  */
-export function Player({ bounds, outline, door, start, fly }: { bounds: Rect; outline: Rect; door: { x: number; width: number }; start: FlyTarget; fly: FlyTarget | null }) {
+export function Player({ bounds, outline, door, start, fly, onCover }: { bounds: Rect; outline: Rect; door: { x: number; width: number }; start: FlyTarget; fly: FlyTarget | null; onCover?: (covered: boolean) => void }) {
   const { camera, gl, invalidate, scene } = useThree();
   const pace = usePace();
   // You moved the view: draw it now, and smoothly while it moves.
@@ -91,6 +118,10 @@ export function Player({ bounds, outline, door, start, fly }: { bounds: Rect; ou
   const boost = useRef(0);
   const stepped = useRef({ x: 0, z: 0 });
   const flight = useRef<{ from: { x: number; z: number; yaw: number; lift: number }; to: FlyTarget; t: number } | null>(null);
+  // A jump to a far place: covering until `since` + COVER_MS, then there and waiting for the land.
+  const jump = useRef<{ to: FlyTarget; since: number; landed: boolean } | null>(null);
+  const cover = useRef(onCover);
+  cover.current = onCover;
   // Riding the chairlift: the ride last seen (to face uphill once on boarding), and scratch for the seat and the camera.
   const rode = useRef<Riding | null>(null);
   const seat = useRef({ pose: seatPose(), offset: new Vector3() });
@@ -183,9 +214,18 @@ export function Player({ bounds, outline, door, start, fly }: { bounds: Rect; ou
   useEffect(() => {
     if (!fly) return;
     const v = view.current;
-    flight.current = { from: { x: v.x, z: v.z, yaw: v.yaw, lift: v.lift }, to: fly, t: 0 };
+    if (fly.jumpIfFar && travel([v.x, v.z], fly.pos) === "jump") {
+      flight.current = null;
+      jump.current = { to: fly, since: performance.now(), landed: false };
+      cover.current?.(true);
+    } else {
+      // Any other jump to a place, such as a lead coming over, cuts a jump short: it flies from here.
+      if (jump.current) { jump.current = null; cover.current?.(false); }
+      flight.current = { from: { x: v.x, z: v.z, yaw: v.yaw, lift: v.lift }, to: fly, t: 0 };
+    }
     stir.current();
   }, [fly?.seq]);
+  useEffect(() => () => { if (jump.current) cover.current?.(false); }, []);
 
   useFrame((_, dt) => {
     const v = view.current;
@@ -201,6 +241,19 @@ export function Player({ bounds, outline, door, start, fly }: { bounds: Rect; ou
     // On skis A and D steer them (left and right as the eagle faces); everywhere else they strafe.
     const steer = lift.skiing && !lift.riding ? strafe : 0, sideways = steer ? 0 : strafe;
     if (forward || sideways || turn || boosting) flight.current = null;
+    // A jump: once the view is covered, it is there, off the lift or its skis, facing the place's way
+    // at the usual zoom; it is shown again once the land there is drawn.
+    const j = jump.current;
+    let landed = false;
+    if (j && !j.landed && performance.now() - j.since >= COVER_MS) {
+      j.landed = landed = true; j.since = performance.now();
+      v.x = j.to.pos[0]; v.z = j.to.pos[1]; v.yaw = j.to.yaw; v.lift = j.to.lift ?? 0;
+      v.pitch = j.to.pitch ?? pitchAt(v.lift); v.fov = FOV;
+      lift.riding = null; lift.skiing = null;
+    } else if (j?.landed && (landReady(scene, v.x, v.z, bounds) || performance.now() - j.since > WAIT_MAX_MS)) {
+      jump.current = null;
+      cover.current?.(false);
+    }
     // Any other movement control, or a jump to a place, gets the owl off the lift or its skis, right where it is.
     const shift = k.has("ShiftLeft") || k.has("ShiftRight");
     if ((lift.riding || lift.skiing) && (forward || sideways || turn || shift || k.has("KeyB") || flight.current)) { lift.riding = null; lift.skiing = null; }
@@ -260,7 +313,7 @@ export function Player({ bounds, outline, door, start, fly }: { bounds: Rect; ou
       v.yaw = f.from.yaw + dyaw * e;
       const lift = f.to.lift ?? 0;
       v.lift = f.from.lift + (lift - f.from.lift) * e;
-      v.pitch += (pitchAt(lift) - v.pitch) * Math.min(1, step * 4);
+      v.pitch += ((f.to.pitch ?? pitchAt(lift)) - v.pitch) * Math.min(1, step * 4);
       if (f.t >= 1) flight.current = null;
     } else if (riding || skiing) {
       // Placed after the camera's turn below, so the owl stays on its seat or skis whichever way you look.
@@ -292,7 +345,7 @@ export function Player({ bounds, outline, door, start, fly }: { bounds: Rect; ou
     // Boosting, also read the ground ahead, so the owl climbs before a slope rather than into it.
     if (thrust) ground = Math.max(ground, walkingHeight(v.x + Math.sin(v.yaw) * 8 * boost.current, v.z - Math.cos(v.yaw) * 8 * boost.current, bounds));
     const eye = ground + EYE + v.lift * (top - EYE);
-    v.eye += (eye - v.eye) * Math.min(1, step * 8);
+    v.eye = landed ? eye : v.eye + (eye - v.eye) * Math.min(1, step * 8);
     // Never trail far below: at boost speed a steep climb outruns the easing and would sink the view
     // into the hillside. Walking and Shift lag this far only on the steepest rock, if at all.
     v.eye = Math.max(v.eye, eye - 1);

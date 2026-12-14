@@ -466,6 +466,17 @@ h1, h2, h3 { margin: 0; }
 .agent-seat select { padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; }
 .world-controls { position: relative; }
 .world-controls-popover { position: absolute; z-index: 6; top: calc(100% + 8px); right: 0; width: max-content; max-width: min(440px, calc(100vw - 24px)); padding: 10px 14px; color: var(--muted); font-size: 12.5px; line-height: 1.7; white-space: normal; }
+/* Areas: a menu button beside Front door; its places list under it. */
+.world-areas { position: relative; }
+.world-areas-menu { position: absolute; z-index: 6; top: calc(100% + 8px); right: 0; width: max-content; min-width: 220px; max-width: calc(100vw - 24px); padding: 6px; display: flex; flex-direction: column; gap: 2px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 6px 24px rgba(16, 24, 40, 0.14); }
+.world-areas-menu > button { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.world-areas-menu > button:hover, .world-areas-menu > button:focus-visible { background: var(--panel-2); }
+.world-areas-label { font-size: 13.5px; font-weight: 600; }
+.world-areas-hint { font-size: 12px; color: var(--muted); }
+/* A jump to a far area fades the view to the sky until the land there is drawn; the toolbar and panels stay above it. */
+.world-cover { position: absolute; inset: 0; background: #dde5ee; opacity: 0; pointer-events: none; transition: opacity 200ms ease; }
+.world-cover.on { opacity: 1; pointer-events: auto; }
+@media (prefers-reduced-motion: reduce) { .world-cover { transition: none; } }
 .world-modal { position: absolute; inset: 0; background: rgba(10, 14, 20, 0.45); display: grid; place-items: center; padding: 24px; z-index: 5; }
 .world-modal-card {
   width: min(880px, 100%); max-height: 100%; overflow: auto; background: var(--panel); border-radius: 14px;
@@ -718,6 +729,10 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
   .team-columns { grid-template-columns: minmax(0, 1fr); }
   .team-column, .team-activity > section { padding: 16px; }
   .world-top { flex-wrap: wrap; gap: 6px; }
+  /* On a phone the places open as a sheet the width of the toolbar, wherever the button wrapped to. */
+  .world-areas { position: static; }
+  .world-areas-menu { left: 0; right: 0; width: auto; min-width: 0; max-width: none; }
+  .world-areas-menu > button { padding: 10px 12px; }
   .world-panel.agent { padding: 16px; }
   .agent-seat label:first-child { flex-wrap: wrap; min-width: 0; max-width: 100%; }
   .agent-seat select { max-width: 100%; }

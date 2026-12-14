@@ -34,6 +34,8 @@ import { Pacer } from "./pace.ts";
 import { Player, type FlyTarget } from "./Player.tsx";
 import { Outdoors } from "./Outdoors.tsx";
 import { OfficeEdge } from "./wilds/OfficeEdge.tsx";
+import { AreasMenu } from "./AreasMenu.tsx";
+import { areaById, type Area } from "./areas.ts";
 import { calls, GRACE_MS, plan as planTalk, walkMs, type Bubble, type Call, type Visit } from "./visits.ts";
 
 export interface Waiting {
@@ -65,6 +67,8 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide }: { state: Inbox
   const [handled, setHandled] = useState<string[]>([]);
   const [fly, setFly] = useState<FlyTarget | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
+  // A jump to a far area is under way: the view is faded out until the land there is drawn.
+  const [covered, setCovered] = useState(false);
   // A regular clicked: who they are, and nothing more.
   const [regular, setRegular] = useState<RegularCardInfo | null>(null);
   const controls = useRef<HTMLDivElement>(null);
@@ -142,6 +146,12 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide }: { state: Inbox
   const onSelect = useCallback((id: string) => latestSelect.current(id), []);
   const onRegular = useCallback((r: RegularCardInfo) => (setSelected(null), setRegular(r)), []);
   const flyTo = (pos: Vec2, yaw: number) => setFly((f) => ({ pos, yaw, seq: (f?.seq ?? 0) + 1 }));
+  // An area flies there when near, and jumps when far (Player decides, from where the view is).
+  const goTo = (area: Area) => {
+    if (!office) return;
+    const p = area.place(office);
+    setFly((f) => ({ pos: p.pos, yaw: p.yaw, pitch: p.pitch, lift: p.lift, jumpIfFar: true, seq: (f?.seq ?? 0) + 1 }));
+  };
 
   // When a lead has come over, you turn to face them.
   const faced = useRef<string | null>(null);
@@ -184,9 +194,10 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide }: { state: Inbox
       <Canvas shadows frameloop="demand" dpr={[1, 1.5]} camera={{ fov: 62, near: 0.1, far: 160 }} onPointerMissed={() => (setSelected(null), setRegular(null))}>
         <Pace pacer={pacer} />
         <PaceContext value={pacer}>
-          <Scene office={office!} plan={plan} world={world} agents={agents} teams={teams} waiting={waiting} arrivals={arrivals} talk={talk} calling={calling} selected={selected} onSelect={onSelect} onRegular={onRegular} fly={fly} />
+          <Scene office={office!} plan={plan} world={world} agents={agents} teams={teams} waiting={waiting} arrivals={arrivals} talk={talk} calling={calling} selected={selected} onSelect={onSelect} onRegular={onRegular} fly={fly} onCover={setCovered} />
         </PaceContext>
       </Canvas>
+      <div className={covered ? "world-cover on" : "world-cover"} aria-hidden="true" />
 
       <header className="world-top">
         <button className="ghost small" onClick={onLeave}>← Inbox</button>
@@ -204,7 +215,8 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide }: { state: Inbox
             </div>
           ) : null}
         </div>
-        <button className="ghost small" onClick={() => flyTo([0, office.frontDoor.z - 2.5], Math.PI)} title="Face the open door, then walk into the wilds">Front door ↗</button>
+        <button className="ghost small" onClick={() => goTo(areaById("front-door")!)} title="Face the open door, then walk into the wilds">Front door ↗</button>
+        <AreasMenu onGo={goTo} disabled={covered} />
         {entries.length ? (
           <button className="primary small" onClick={() => setAnswering(entries[0]!.item.id)}>
             {queue.length} in line · answer the first
@@ -460,7 +472,7 @@ function tagColor(teamId: string): string {
   return `#${new Color(lookFor(teamId).shirt).lerp(new Color("#ffffff"), 0.35).getHexString()}`;
 }
 
-function Scene({ office, plan, world, agents, teams, waiting, arrivals, talk, calling, selected, onSelect, onRegular, fly }: {
+function Scene({ office, plan, world, agents, teams, waiting, arrivals, talk, calling, selected, onSelect, onRegular, fly, onCover }: {
   /** The office as drawn; `plan` has where everyone is in it. */
   office: BuildingPlan;
   plan: BuildingPlan;
@@ -475,6 +487,7 @@ function Scene({ office, plan, world, agents, teams, waiting, arrivals, talk, ca
   onSelect: (id: string) => void;
   onRegular: (card: RegularCardInfo) => void;
   fly: FlyTarget | null;
+  onCover: (covered: boolean) => void;
 }) {
   const { minX, maxX, minZ, maxZ } = plan.bounds;
   const gamePlan = { ...plan, spots: new Map([...plan.spots].filter(([id]) => !calling.some(c => c.leadId === id) && !talk.visits.some(v => v.fromId === id))) };
@@ -550,7 +563,7 @@ function Scene({ office, plan, world, agents, teams, waiting, arrivals, talk, ca
         );
       })}
       </OfficeEdge>
-      <Player bounds={plan.bounds} outline={plan.outline} door={plan.frontDoor} start={OPENING_VIEW} fly={fly} />
+      <Player bounds={plan.bounds} outline={plan.outline} door={plan.frontDoor} start={OPENING_VIEW} fly={fly} onCover={onCover} />
       <Outdoors office={plan.bounds} />
     </PingContext>
     </GymContext>

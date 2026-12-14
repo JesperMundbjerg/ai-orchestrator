@@ -13,6 +13,7 @@
 // close, with screenshots: seated on the chair (boarding, behind, side, getting off) and on its skis
 // (clicking in, boots and bindings, mid-carve behind and side, getting off). WILDS_OWL=0 leaves those
 // two out, to measure the same ride and descent on a base without them (with WILDS_OFFICE_ROOT).
+// WILDS_AREAS=1 checks the Areas menu beside Front door instead (areasEvidence, at the end).
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -25,6 +26,7 @@ import { SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
 import { pairAt } from "../src/ui/world/wilds/descent.ts";
 import { BOTTOM, RUN, TOP } from "../src/ui/world/wilds/mountain.ts";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
+import { AREAS } from "../src/ui/world/areas.ts";
 /** Steering the measured descent and the video: [from, to, key] in seconds after the click on the skis (the first A while standing or gliding off). */
 const STEER = [[1.5, 3, "a"], [4.3, 6.1, "d"], [7.4, 9.2, "a"], [10.5, 12.3, "d"]];
 
@@ -77,7 +79,9 @@ try {
     await delay(1800);
   };
   const shot = async (name) => { const path = join(out, `${name}.png`); await page.screenshot({ path }); return path; };
-  if (down) {
+  if (process.env.WILDS_AREAS === "1") {
+    await areasEvidence({ browser, url, out, errors, failed });
+  } else if (down) {
     await skiDownEvidence({ browser, page, url, out, read, pose, shot, summary, errors, failed, baseline: ski === "down-baseline" });
   } else if (ski) {
     await skiEvidence({ browser, page, url, out, read, pose, shot, summary, errors, failed, baseline: ski === "baseline" });
@@ -514,4 +518,145 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
     const result = { date: new Date().toISOString(), browser: await browser.version(), viewport: "1440x1000 DPR 1", renderer: "Chromium headless, ANGLE Metal", baseline, method: "Built production UI; empty scratch office, Building layout. Fixed poses: 60 samples of renderer.info over 6 s (median/p95/max), frame intervals and CPU frame times of the last 40 paced frames. Riding the lift and descending: one sample of renderer.info, the last frame interval and CPU time every 100 ms for the whole ride and the whole descent.", metrics, checks, screenshots };
     await writeFile(join(out, baseline ? "measurements-before.json" : "measurements.json"), JSON.stringify(result, null, 2));
   }
+}
+
+/**
+ * The Areas menu beside Front door, on a fresh page each (the first before the wilds have loaded):
+ * by keyboard to the mountain, arriving only once its land is drawn, one real click on the skis
+ * skiing down; by mouse to the lift base while skiing, a click on a chair riding up; Front door
+ * from the lift; and at phone width by touch. Screenshots of the menu and of each arrival.
+ */
+async function areasEvidence({ browser, url, out, errors, failed }) {
+  const checks = {}, screenshots = {};
+  const open = async (viewport, extra = {}) => {
+    const context = await browser.newContext({ viewport, deviceScaleFactor: 1, ...extra });
+    const page = await context.newPage();
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("response", (r) => { if (r.status() >= 400) failed.push(r.url()); });
+    page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+    await page.addInitScript(() => localStorage.setItem("review-inbox.office-layout", "building"));
+    await page.goto(`${url}/?wildsMeasure=1#/world`);
+    return { context, page };
+  };
+  const shot = async (page, name) => { const path = join(out, `${name}.png`); await page.screenshot({ path }); return (screenshots[name] = path); };
+  const camera = (page) => page.evaluate(() => window.__wilds?.read().position ?? null);
+  /** Waits for the cover to go and come back off; returns ms from `since` until the view is shown again. */
+  const arrive = async (page, since) => {
+    await page.waitForSelector(".world-cover.on", { timeout: 2000 });
+    await page.waitForSelector(".world-cover:not(.on)", { timeout: 15000 });
+    const ms = Date.now() - since;
+    const state = await page.evaluate(() => { const r = window.__wilds.read(), s = window.__wilds.ski(); return { pending: r.pending, chunks: r.chunks, position: r.position, massif: s.massif, lift: s.lift, riding: s.riding, skiing: s.skiing }; });
+    assert.equal(state.pending, 0, "every resident chunk is drawn when the view comes back");
+    assert.equal(state.chunks, 81);
+    await delay(300); // the fade back in
+    return { ms, ...state };
+  };
+  const near = (position, [x, z], m = 3) => Math.hypot(position[0] - x, position[2] - z) < m;
+  const area = (id) => AREAS.find((a) => a.id === id).place(planBuilding([], [], []));
+
+  // 1. Desktop, by keyboard, before the wilds have loaded: Tab-free focus on the button, down arrow opens on the first place.
+  const desk = await open({ width: 1440, height: 1000 });
+  try {
+    const { page } = desk;
+    const button = page.getByRole("button", { name: "Areas ▾" });
+    await button.waitFor();
+    checks.wildsLoadedBeforeChoosing = await page.evaluate(() => !!window.__wilds);
+    await button.focus();
+    await page.keyboard.press("ArrowDown");
+    const menu = page.getByRole("menu", { name: "Areas" });
+    await menu.waitFor();
+    checks.menuItems = await page.getByRole("menuitem").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
+    assert.deepEqual(checks.menuItems, ["The office", "Front door", "The mountain", "Lift base"]);
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "The office");
+    // Escape closes it, back on the button, and nothing else.
+    await page.keyboard.press("Escape");
+    assert.equal(await menu.count(), 0);
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Areas ▾");
+    await page.keyboard.press("Enter");
+    await menu.waitFor();
+    const before = await camera(page);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "The mountain");
+    await delay(400);
+    const after = await camera(page);
+    if (before && after) assert.deepEqual(after, before, "the arrows in the menu do not fly the eagle");
+    await shot(page, "areas-menu");
+    const chose = Date.now();
+    await page.keyboard.press("Enter");
+    const mountain = await arrive(page, chose);
+    const want = area("mountain");
+    assert.ok(near(mountain.position, want.pos), `at the mountain place: ${mountain.position}`);
+    assert.equal(mountain.massif, true, "the far massif is drawn on arrival");
+    checks.mountain = mountain;
+    await shot(page, "arrive-mountain");
+    // One step to ski: a real click on the waiting skis.
+    const skis = await page.evaluate(() => window.__wilds.skis());
+    assert.ok(skis, "the waiting skis are in view on arrival");
+    await page.mouse.click(skis.x, skis.y);
+    await page.waitForFunction(() => window.__wilds.ski().skiing, null, { timeout: 2000 });
+    await delay(2500);
+    await shot(page, "mountain-skiing");
+    // 2. By mouse, while skiing: the lift base. The skis come off; a chair is a click away.
+    await page.getByRole("button", { name: "Areas ▾" }).click();
+    const toBase = Date.now();
+    await page.getByRole("menuitem", { name: "Lift base" }).click();
+    const base = await arrive(page, toBase);
+    assert.equal(base.skiing, false, "the skis come off");
+    assert.ok(near(base.position, area("lift-base").pos), `at the lift base: ${base.position}`);
+    checks.liftBase = base;
+    await shot(page, "arrive-lift-base");
+    let rode = false;
+    for (let attempt = 0; attempt < 5 && !rode; attempt++) {
+      let chair = null;
+      for (let i = 0; i < 100 && !chair; i++) { chair = await page.evaluate(() => window.__wilds.boardable()); if (!chair) await delay(200); }
+      assert.ok(chair, "a chair that can be boarded is in view at the lift base");
+      await page.mouse.click(chair.x, chair.y);
+      rode = await page.waitForFunction(() => window.__wilds.ski().riding, null, { timeout: 1500 }).then(() => true, () => false);
+    }
+    assert.ok(rode, "a click on a chair at the lift base rides up");
+    await delay(3000);
+    // 3. Front door from the lift: off the chair, inside the open door facing out.
+    const toDoor = Date.now();
+    await page.getByRole("button", { name: "Front door ↗" }).click();
+    const door = await page.waitForSelector(".world-cover.on", { timeout: 2000 }).then(async () => { await page.waitForSelector(".world-cover:not(.on)", { timeout: 15000 }); return { ms: Date.now() - toDoor, position: await camera(page), riding: await page.evaluate(() => window.__wilds.ski().riding) }; });
+    assert.equal(door.riding, false, "Front door gets the eagle off the lift");
+    assert.ok(near(door.position, area("front-door").pos, 0.5), `inside the front door: ${door.position}`);
+    checks.frontDoorFromLift = door;
+    await delay(400);
+    await shot(page, "arrive-front-door");
+    // From the door, the office is near: it flies (no cover).
+    await page.getByRole("button", { name: "Areas ▾" }).click();
+    await page.getByRole("menuitem", { name: "The office" }).click();
+    await delay(150);
+    checks.officeFromDoorCovered = await page.locator(".world-cover.on").count() > 0;
+    assert.equal(checks.officeFromDoorCovered, false, "near places fly");
+    await delay(1500);
+    assert.ok(near(await camera(page), area("office").pos, 0.5));
+  } finally {
+    await desk.context.close();
+  }
+
+  // 4. Phone width, by touch: the menu fits, the mountain arrives.
+  const phone = await open({ width: 390, height: 844 }, { hasTouch: true, isMobile: true });
+  try {
+    const { page } = phone;
+    await page.waitForFunction(() => window.__wilds?.read().chunks === 81, null, { timeout: 30000 });
+    await page.getByRole("button", { name: "Areas ▾" }).tap();
+    const box = await page.getByRole("menu", { name: "Areas" }).boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.y + box.height <= 844, `menu on screen: ${JSON.stringify(box)}`);
+    checks.phoneMenu = box;
+    await shot(page, "areas-menu-phone");
+    const chose = Date.now();
+    await page.getByRole("menuitem", { name: "The mountain" }).tap();
+    checks.phoneMountain = await arrive(page, chose);
+    await shot(page, "arrive-mountain-phone");
+  } finally {
+    await phone.context.close();
+  }
+  assert.ok(failed.every((u) => new URL(u).pathname === "/api/machine"), failed.join(", "));
+  assert.deepEqual(errors.filter((e) => !(failed.length && e.includes("404"))), []);
+  const result = { date: new Date().toISOString(), browser: await browser.version(), renderer: "Chromium headless, ANGLE Metal", checks, screenshots };
+  await writeFile(join(out, "areas.json"), JSON.stringify(result, null, 2));
+  console.log(JSON.stringify(result, null, 2));
 }
