@@ -7,9 +7,10 @@ import { away } from "./land.ts";
 import { hazed } from "./haze.ts";
 import { BOTTOM, MASSIF, RUN, TOP } from "./mountain.ts";
 import { CHAIRS, SKIERS, SkiArea, placement, type Placement } from "./ski.ts";
-import { lift as owlLift } from "./liftRide.ts";
+import { lift as owlLift, skisHere, skisReady } from "./liftRide.ts";
 import { board, riding } from "./ride.ts";
-import { descend, pairAt, skiing, type Descent, type Steered } from "./descent.ts";
+import { descend, descendHere, pairAt, skiing, type Descent, type Steered } from "./descent.ts";
+import { skiSpot, spot } from "./anywhere.ts";
 import { runPoint, type Run } from "./steer.ts";
 import { cablePoints, chair, liftStructure, offPisteObstacles, owlSkis, skierCarving, skierSitting, skierStanding, snowClod } from "./skiShapes.ts";
 
@@ -59,7 +60,7 @@ export function Ski({ office }: { office: Rect }) {
   const { scene, camera, gl, invalidate } = useThree();
   const pace = usePace();
   const drawing = useRef<Drawing | null>(null);
-  const scratch = useRef({ o: new Object3D(), p: placement(), frustum: new Frustum(), m: new Matrix4(), probe: new PerspectiveCamera(), massifBox: new Box3(), skiBox: new Box3() });
+  const scratch = useRef({ o: new Object3D(), p: placement(), here: spot(), frustum: new Frustum(), m: new Matrix4(), probe: new PerspectiveCamera(), massifBox: new Box3(), skiBox: new Box3() });
   const size = JSON.stringify(office);
   useEffect(() => {
     const root = new Group();
@@ -142,6 +143,20 @@ export function Ski({ office }: { office: Rect }) {
     };
     el.addEventListener("pointerdown", press);
     el.addEventListener("pointerup", release);
+    // "Put on skis" (WorldView's button, or K): on where the eagle is, or the nearest skiable snow.
+    // The pair at the top station hides while they are worn, as when clicked, and is back once off.
+    const here = spot();
+    skisHere.putOn = () => {
+      if (!skisHere.ready || owlLift.riding || owlLift.skiing) return false;
+      const e = skisHere.eagle, at = skiSpot(area, e.x, e.z, e.yaw, here);
+      if (!at) return false;
+      const descent = descendHere(area, performance.now() / 1000, at), steered = skiing(area, descent);
+      skiStatus.descent = descent; skiStatus.steered = steered;
+      owlLift.skiing = steered;
+      skisReady(false);
+      invalidate();
+      return true;
+    };
     if (new URLSearchParams(location.search).has("wildsMeasure")) {
       skiProbe.boardable = () => {
         const seconds = performance.now() / 1000, rect = el.getBoundingClientRect(), p = placement(), v = new Vector3();
@@ -184,6 +199,8 @@ export function Ski({ office }: { office: Rect }) {
     return () => {
       el.removeEventListener("pointerdown", press);
       el.removeEventListener("pointerup", release);
+      skisHere.putOn = null;
+      skisReady(false);
       skiProbe.boardable = () => null;
       skiProbe.skis = () => null;
       owlLift.riding = null;
@@ -206,6 +223,7 @@ export function Ski({ office }: { office: Rect }) {
     skiStatus.riding = owlLift.riding !== null;
     skiStatus.skiing = owlLift.skiing !== null;
     if (!outside || document.visibilityState !== "visible") {
+      skisReady(false);
       d.root.visible = false;
       skiStatus.massif = skiStatus.lift = skiStatus.movers = skiStatus.animating = false;
       return;
@@ -221,6 +239,9 @@ export function Ski({ office }: { office: Rect }) {
     s.frustum.setFromProjectionMatrix(s.m.multiplyMatrices(probe.projectionMatrix, camera.matrixWorldInverse));
     const box = s.skiBox, dx = Math.max(box.min.x - x, 0, x - box.max.x), dz = Math.max(box.min.z - z, 0, z - box.max.z);
     const distance = Math.hypot(dx, dz);
+    // Whether the eagle is on the mountain, free to put its skis on (not on them, not on the lift).
+    const e = skisHere.eagle, at = !owlLift.riding && !owlLift.skiing ? skiSpot(d.area, e.x, e.z, e.yaw, s.here) : null;
+    skisReady(at !== null, at?.moved);
     const massifSeen = s.frustum.intersectsBox(s.massifBox), skiSeen = s.frustum.intersectsBox(box);
     d.massif.visible = massifSeen && d.massif.geometry.getAttribute("position") !== undefined;
     d.lift.visible = skiSeen && distance < LIFT_FAR;

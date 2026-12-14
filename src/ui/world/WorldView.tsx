@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Canvas } from "@react-three/fiber";
 import { Color } from "three";
 import type { InboxState, ItemType, UsageMeter, WorldAgent, WorldState, WorldTeam } from "../../shared/types.ts";
@@ -36,6 +36,7 @@ import { Outdoors } from "./Outdoors.tsx";
 import { OfficeEdge } from "./wilds/OfficeEdge.tsx";
 import { AreasMenu } from "./AreasMenu.tsx";
 import { areaById, type Area } from "./areas.ts";
+import { skisHere, skisSnapshot, subscribeSkis } from "./wilds/liftRide.ts";
 import { calls, GRACE_MS, plan as planTalk, walkMs, type Bubble, type Call, type Visit } from "./visits.ts";
 
 export interface Waiting {
@@ -198,6 +199,7 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide }: { state: Inbox
         </PaceContext>
       </Canvas>
       <div className={covered ? "world-cover on" : "world-cover"} aria-hidden="true" />
+      <SkisHere hidden={covered} />
 
       <header className="world-top">
         <button className="ghost small" onClick={onLeave}>← Inbox</button>
@@ -211,7 +213,7 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide }: { state: Inbox
           <button className="ghost small" type="button" aria-expanded={controlsOpen} aria-controls="world-controls-popover" onClick={() => setControlsOpen((open) => !open)}>Controls</button>
           {controlsOpen ? (
             <div className="world-controls-popover" id="world-controls-popover" role="dialog" aria-label="Office controls">
-              <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> fly · <kbd>Q</kbd><kbd>E</kbd> turn · <kbd>Shift</kbd> fly faster · hold <kbd>B</kbd> to boost with a jetpack · release to hover · drag to turn · scroll or <kbd>+</kbd><kbd>−</kbd> to zoom · on skis <kbd>A</kbd><kbd>D</kbd> steer, any other key takes them off · your bird stays with the view · click someone
+              <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> fly · <kbd>Q</kbd><kbd>E</kbd> turn · <kbd>Shift</kbd> fly faster · hold <kbd>B</kbd> to boost with a jetpack · release to hover · drag to turn · scroll or <kbd>+</kbd><kbd>−</kbd> to zoom · on the mountain <kbd>K</kbd> puts on skis where you are · on skis <kbd>A</kbd><kbd>D</kbd> steer, any other key takes them off · your bird stays with the view · click someone
             </div>
           ) : null}
         </div>
@@ -470,6 +472,33 @@ function useTalk(world: WorldState | null, office: BuildingPlan | null): { visit
 /** A team's colour, light enough to read on a name tag. */
 function tagColor(teamId: string): string {
   return `#${new Color(lookFor(teamId).shirt).lerp(new Color("#ffffff"), 0.35).getHexString()}`;
+}
+
+/**
+ * "Put on skis": while the eagle is on the mountain (over the ski area, not on its skis or the lift),
+ * on screen just under it, so the action sits where the eye already is and the toolbar never shifts.
+ * K does the same. The skis go on right below the eagle, or on the nearest skiable snow (the ski
+ * area works that out, wilds/anywhere.ts). Only this button re-renders as the eagle moves about.
+ */
+function SkisHere({ hidden }: { hidden: boolean }) {
+  const moved = useSyncExternalStore(subscribeSkis, skisSnapshot);
+  const show = moved >= 0 && !hidden;
+  useEffect(() => {
+    if (!show) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== "KeyK" || e.repeat || e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest("input, textarea, select, [contenteditable]")) return;
+      skisHere.putOn?.();
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [show]);
+  if (!show) return null;
+  const where = moved > 2 ? `at the nearest skiable snow, ${moved} m away` : "right below you";
+  return (
+    <button className="primary world-skis" type="button" title={`Put the skis on ${where}, and ski from there (K)`} onClick={(e) => { e.currentTarget.blur(); skisHere.putOn?.(); }}>
+      Put on skis <kbd>K</kbd>
+    </button>
+  );
 }
 
 function Scene({ office, plan, world, agents, teams, waiting, arrivals, talk, calling, selected, onSelect, onRegular, fly, onCover }: {

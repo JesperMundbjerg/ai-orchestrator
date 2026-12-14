@@ -17,7 +17,8 @@ import type { SkiPose, Skiing } from "./liftRide.ts";
 import { OWL_SCALE, SKI_BACK, SKI_FRONT, SKI_GAUGE, SKI_HALF_WIDTH } from "../owlPose.ts";
 import { BOTTOM, TOP } from "./mountain.ts";
 import type { SkiArea } from "./ski.ts";
-import { FALL, H, copyRun, runPoint, startAt, stepRun, type Run } from "./steer.ts";
+import { FALL, H, copyRun, runPoint, startAt, startOn, stepRun, type Run } from "./steer.ts";
+import type { Spot } from "./anywhere.ts";
 
 /**
  * The pair's spot from the top station's middle: this far up the line and to the up line's side.
@@ -47,11 +48,17 @@ export interface Descent {
   since: number;
   steers: number;
   wait: number;
+  /** Where they went on, if not at the pair: put on anywhere on the mountain (anywhere.ts). */
+  from: Spot | null;
 }
 
 /** Puts the skis on at `seconds`: the eagle steers from the pair at once. */
 export function descend(_area: SkiArea, seconds: number): Descent {
-  return { since: seconds, steers: seconds, wait: 0 };
+  return { since: seconds, steers: seconds, wait: 0, from: null };
+}
+/** Puts the skis on at `seconds` where the eagle is (`from`, anywhere.skiSpot): it steers from there at once. */
+export function descendHere(_area: SkiArea, seconds: number, from: Spot): Descent {
+  return { since: seconds, steers: seconds, wait: 0, from: { ...from } };
 }
 
 /**
@@ -112,6 +119,9 @@ export function runPose(area: SkiArea, was: Run, now: Run, t: number, out: SkiPo
   return out;
 }
 
+/** Skis put on anywhere: the eagle glides down onto them from up to this far (from the pair, the usual 12 m). */
+export const LAND_FAR = 40;
+
 /** A descent the founder steers: `pose` moves it on to a time with A or D held meanwhile, `run` is the steered state. */
 export interface Steered extends Skiing {
   readonly descent: Descent;
@@ -120,14 +130,16 @@ export interface Steered extends Skiing {
 
 /**
  * The descent as the eagle reads it: from the pair, pointing straight down the run's first heading
- * and standing still, each call takes whole steps of steer.H up to `seconds` with the steer given
- * (-1 left, 1 right, 0 hands off), and draws between the last two. Nothing is allocated per call.
+ * (or from where it was put on, pointing as anywhere.skiSpot says), standing still, each call takes
+ * whole steps of steer.H up to `seconds` with the steer given (-1 left, 1 right, 0 hands off), and
+ * draws between the last two. Nothing is allocated per call.
  */
 export function skiing(area: SkiArea, d: Descent): Steered {
-  const pair = pairAt(area), first = runPoint(area, 0, 0).yaw;
-  const now = startAt(area, d.since, pair.x, pair.z, first, 0, first), was = copyRun(now, { ...now });
+  const pair = pairAt(area), first = runPoint(area, 0, 0).yaw, f = d.from;
+  const now = f ? startOn(area, d.since, f.u, f.s, f.yaw, 0, f.yaw) : startAt(area, d.since, pair.x, pair.z, first, 0, first), was = copyRun(now, { ...now });
   return {
     descent: d,
+    glide: f ? LAND_FAR : undefined,
     run: () => now,
     pose(seconds, out, steer = 0) {
       // Hidden, no frames come: the descent waits, and goes on from there.

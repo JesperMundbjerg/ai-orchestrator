@@ -62,6 +62,8 @@ export const skiPose = (): SkiPose => ({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0, rol
  */
 export interface Skiing {
   pose(seconds: number, out: SkiPose, steer?: number): SkiPose;
+  /** The eagle glides onto its skis from up to this far (metres; left out, the usual distance). */
+  readonly glide?: number;
 }
 
 /**
@@ -71,3 +73,24 @@ export interface Skiing {
  * the owl's drawn scale, for the ski area to draw them there.
  */
 export const lift: { riding: Riding | null; skiing: Skiing | null; worn: SkiPose & { scale: number } } = { riding: null, skiing: null, worn: { ...skiPose(), scale: 1 } };
+
+/**
+ * "Put on skis" anywhere on the mountain. The owl (Player) writes where it is drawn each frame
+ * (`eagle`: plan position, and the way it faces in the lift's convention). The ski area works out
+ * from that whether skis put on now would go on within reach (`ready`, and `moved`, how many whole
+ * metres from the eagle that snow is) and keeps `putOn` set: it puts them on there and says whether
+ * it did. The button (WorldView) shows while ready; it reads `ready` through `skisSnapshot`, which
+ * changes only when the button would, and `subscribeSkis` is told then.
+ */
+export const skisHere: { eagle: { x: number; z: number; yaw: number }; ready: boolean; moved: number; putOn: (() => boolean) | null } = { eagle: { x: 0, z: 0, yaw: 0 }, ready: false, moved: 0, putOn: null };
+const watchers = new Set<() => void>();
+export const subscribeSkis = (watch: () => void) => (watchers.add(watch), () => void watchers.delete(watch));
+/** -1 while there is no button; otherwise how far (whole metres) the skis would go on from the eagle. */
+export const skisSnapshot = () => (skisHere.ready ? skisHere.moved : -1);
+/** The ski area's verdict this frame; watchers hear only of a change. */
+export function skisReady(ready: boolean, moved = 0) {
+  const metres = ready ? Math.round(moved) : 0;
+  if (ready === skisHere.ready && metres === skisHere.moved) return;
+  skisHere.ready = ready; skisHere.moved = metres;
+  for (const watch of watchers) watch();
+}

@@ -41,7 +41,7 @@
 // the obstacle's side and keeps only the speed that carries it past.
 import type { Lane, SkiArea } from "./ski.ts";
 import { POSE, SKIERS, placement } from "./ski.ts";
-import { BOTTOM, RUN_LENGTH, TOP as STATION, between, outerAt } from "./mountain.ts";
+import { BOTTOM, RUN, RUN_LENGTH, RUN_LENGTHS, TOP as STATION, between, outerAt } from "./mountain.ts";
 import { EAGLE_R, OBSTACLES, touching } from "./offPiste.ts";
 
 /** Seconds per step: every descent is stepped on this grid of the skiers' clock. */
@@ -61,7 +61,8 @@ export const STATION_DOWN = 6;
 /** Above this far down the run the station is near enough to check. */
 const STATION_BELOW = 12;
 /** Standing still hands off for STILL_FOR seconds within STILL metres of the run-out (on the flat apron) ends the descent there. */
-const STILL = 30, STILL_FOR = 1.6;
+export const STILL = 30;
+const STILL_FOR = 1.6;
 /** Skiers: slid away from within AVOID, never closer than GAP (plan metres, centre to centre). */
 export const AVOID = 8, GAP = 3;
 /** Sliding aside: up to NUDGE m/s, judged on where both will be LEAD seconds on as well as where they are. */
@@ -143,11 +144,39 @@ export function runAt(area: SkiArea, x: number, z: number, out: { u: number; s: 
   return out;
 }
 /**
+ * (u, s) of any plan point near the run (skis put on anywhere, anywhere.ts): u where the frame's
+ * crossing line through the point meets the centreline (straight on up above the run's start, held
+ * at the run's end below it), s how far right of it. Where the point is within the bends' radius
+ * of the centreline (on the run and the off-piste), runPoint(u, s) is the point again. Written into
+ * `out`; no allocation.
+ */
+export function runFrom(area: SkiArea, x: number, z: number, out: { u: number; s: number }) {
+  // The nearest centreline segment, or the line straight on up above the start.
+  const o = runPoint(area, 0, 0), up = (x - o.x) * Math.sin(o.yaw) + (z - o.z) * Math.cos(o.yaw);
+  let u = 0, best = up < 0 ? (x - o.x) ** 2 + (z - o.z) ** 2 - up * up : Infinity;
+  if (up < 0) u = up;
+  for (let i = 0; i < RUN.length / 2 - 1; i++) {
+    const ax = RUN[i * 2]!, az = RUN[i * 2 + 1]!, dx = RUN[i * 2 + 2]! - ax, dz = RUN[i * 2 + 3]! - az, l = Math.hypot(dx, dz) || 1;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (l * l))), ex = x - ax - dx * t, ez = z - az - dz * t, d = ex * ex + ez * ez;
+    if (d < best) { best = d; u = RUN_LENGTHS[i]! + t * l; }
+  }
+  // Then onto the frame's own crossing line (its tangents are blended between the samples).
+  for (let k = 0; k < 24; k++) {
+    const p = runPoint(area, u, 0), along = (x - p.x) * Math.sin(p.yaw) + (z - p.z) * Math.cos(p.yaw);
+    const next = Math.min(RUN_LENGTH, u + along);
+    if (Math.abs(next - u) < 1e-7) break;
+    u = next;
+  }
+  const p = runPoint(area, u, 0);
+  out.u = u; out.s = (x - p.x) * -Math.cos(p.yaw) + (z - p.z) * Math.sin(p.yaw);
+  return out;
+}
+/**
  * Pushes (u, s) out of the top station: the bull wheel, with the chairs swinging round it, and the
  * line's first STATION_DOWN metres below it, where the chairs still hang low. Returns the push in
  * metres (0 when clear).
  */
-function station(area: SkiArea, at: { u: number; s: number }): number {
+export function station(area: SkiArea, at: { u: number; s: number }): number {
   const p = runPoint(area, at.u, at.s), dx = (STATION.x - BOTTOM.x) / area.line, dz = (STATION.z - BOTTOM.z) / area.line;
   const down = clamp(-((p.x - STATION.x) * dx + (p.z - STATION.z) * dz), 0, STATION_DOWN);
   const ox = p.x - (STATION.x - dx * down), oz = p.z - (STATION.z - dz * down), d = Math.hypot(ox, oz);
@@ -180,8 +209,13 @@ export const copyRun = (from: Run, to: Run): Run => Object.assign(to, from);
  * heading `yaw`, moving at `v` along them, the view's heading `view`.
  */
 export function startAt(area: SkiArea, clock: number, x: number, z: number, yaw: number, v: number, view: number): Run {
-  const at = runAt(area, x, z, { u: 0, s: 0 }), a = wrap(runPoint(area, at.u, at.s).yaw - yaw);
-  return { clock, u: at.u, s: at.s, a, v, turn: 0, idle: 0, yaw, lean: 0, view, brake: 0, done: false, shoved: 0, fallen: 0, side: 1, crashes: 0, hit: -1, hitAt: -1, touch: -1 };
+  const at = runAt(area, x, z, { u: 0, s: 0 });
+  return startOn(area, clock, at.u, at.s, yaw, v, view);
+}
+/** A steered state at (u, s) in the run's frame (anywhere on the mountain, anywhere.ts), otherwise as startAt. */
+export function startOn(area: SkiArea, clock: number, u: number, s: number, yaw: number, v: number, view: number): Run {
+  const a = wrap(runPoint(area, u, s).yaw - yaw);
+  return { clock, u, s, a, v, turn: 0, idle: 0, yaw, lean: 0, view, brake: 0, done: false, shoved: 0, fallen: 0, side: 1, crashes: 0, hit: -1, hitAt: -1, touch: -1 };
 }
 
 /**

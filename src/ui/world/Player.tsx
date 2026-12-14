@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Euler, Quaternion, Vector3, type Fog, type Group, type InstancedMesh, type Mesh, type Object3D, type PerspectiveCamera } from "three";
 import { away, CHUNK, chunkAt, walkingHeight } from "./wilds/land.ts";
-import { lift, seatPose, skiPose, type Riding, type Skiing } from "./wilds/liftRide.ts";
+import { lift, seatPose, skiPose, skisHere, type Riding, type Skiing } from "./wilds/liftRide.ts";
 import { WALL_H, type Vec2 } from "./spatial.ts";
 import type { Rect } from "./building.ts";
 import { usePace } from "./Pace.tsx";
@@ -293,7 +293,8 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
         hold.fresh = false;
         const was = bird.current?.position;
         hold.glide.set(was ? was.x - at.x : 0, was ? was.y - at.y : 0, was ? was.z - at.z : 0);
-        if (hold.glide.length() > GLIDE_FAR) hold.glide.set(0, 0, 0);
+        // Skis put on anywhere: it glides down onto them from further, landing on the snow below.
+        if (hold.glide.length() > ((riding ? undefined : skiing?.glide) ?? GLIDE_FAR)) hold.glide.set(0, 0, 0);
       }
       at.x += hold.glide.x; at.y += hold.glide.y; at.z += hold.glide.z;
       return at;
@@ -453,6 +454,8 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       // zoom (so zooming in looks closer); it eases back to following the view as it gets off.
       bird.current.quaternion.copy(camera.quaternion).slerp(hold.turn, attached);
       bird.current.scale.setScalar(framing.scale + (OWL_SCALE - framing.scale) * attached);
+      // Where the eagle is, for "Put on skis" (the ski area works out where they would go on).
+      skisHere.eagle.x = bird.current.position.x; skisHere.eagle.z = bird.current.position.z; skisHere.eagle.yaw = facing(v.yaw); // facing() is its own inverse: view yaw to heading.
     }
     // Hover beats need the existing 20 Hz motion tier, not the 5 Hz idle tier. Only
     // actual outdoor travel above requests 60 Hz; hidden tabs still draw no frames.

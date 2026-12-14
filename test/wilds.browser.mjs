@@ -26,6 +26,11 @@
 // second and four through the crash, the steered states, and draw calls at three fixed poses
 // looking over the off-piste; WILDS_SKI=offpiste-baseline measures only those poses (pair it with
 // WILDS_OFFICE_ROOT=<built checkout of the base>).
+// WILDS_SKI=anywhere puts the skis on away from the pair: flies with real Shift+W from high on the
+// run to mid-mountain, presses K, and skis on (test/ski-pilot.fixture.ts) to the bottom; then hovers
+// high over the lift line beside the run and clicks "Put on skis", which lands it on the run's edge, and
+// takes them off with W; then checks there is no button indoors, at the lift base or on the lift.
+// A webm and frames for each, and anywhere.json.
 // WILDS_AREAS=1 checks the Areas menu beside Front door instead (areasEvidence, at the end).
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -37,7 +42,8 @@ import { ground, WATER } from "../src/ui/world/wilds/land.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
 import { pairAt } from "../src/ui/world/wilds/descent.ts";
-import { EDGE, LIMIT, leftAt, runPoint } from "../src/ui/world/wilds/steer.ts";
+import { EDGE, LIMIT, leftAt, runFrom, runPoint } from "../src/ui/world/wilds/steer.ts";
+import { REACH, START_LAST } from "../src/ui/world/wilds/anywhere.ts";
 import { BOTTOM, OFF_IN, OFF_OUT, RUN, RUN_LENGTH, TOP } from "../src/ui/world/wilds/mountain.ts";
 import { pilot } from "./ski-pilot.fixture.ts";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
@@ -59,8 +65,9 @@ const ski = process.env.WILDS_SKI;
 const down = ski === "down" || ski === "down-baseline";
 const straight = ski === "straight";
 const offpiste = ski === "offpiste" || ski === "offpiste-baseline";
+const anywhere = ski === "anywhere";
 // Output stays out of the real ~/.review-inbox: a kept temp dir unless WILDS_OUTPUT names one.
-const out = process.env.WILDS_OUTPUT ?? join(await mkdtemp(join(tmpdir(), "wilds-output-")), offpiste ? ski : straight ? "ski-straight" : down ? "ski-down" : ski ? "ski" : "wilds");
+const out = process.env.WILDS_OUTPUT ?? join(await mkdtemp(join(tmpdir(), "wilds-output-")), offpiste || anywhere ? `ski-${ski}` : straight ? "ski-straight" : down ? "ski-down" : ski ? "ski" : "wilds");
 await mkdir(out, { recursive: true });
 const root = process.env.WILDS_OFFICE_ROOT ?? process.cwd();
 const { child: office, stop } = await spawnScratchOffice(process.execPath, [join(root, "src/server/main.ts")], {
@@ -102,6 +109,8 @@ try {
     await areasEvidence({ browser, url, out, errors, failed });
   } else if (straight) {
     await skiStraightEvidence({ browser, url, out, errors, failed });
+  } else if (anywhere) {
+    await skiAnywhereEvidence({ browser, url, out, errors, failed });
   } else if (offpiste) {
     await skiOffPisteEvidence({ browser, url, out, errors, failed, baseline: ski === "offpiste-baseline" });
   } else if (down) {
@@ -463,6 +472,171 @@ async function skiOffPisteEvidence({ browser, url, out, errors, failed, baseline
   assert.ok(failed.every((u) => new URL(u).pathname === "/api/machine"), failed.join(", "));
   assert.deepEqual(errors.filter((e) => !(failed.length && e.includes("404"))), []);
   await writeFile(join(out, "measurements.json"), JSON.stringify(result, null, 2));
+}
+
+/**
+ * Skis put on anywhere on the mountain: flown to mid-mountain with real keys, K, and skied on to the
+ * bottom; over the lift line beside the run, a click on "Put on skis" lands it on the run's edge; W takes
+ * them off. No button indoors, at the lift base or on the lift.
+ */
+async function skiAnywhereEvidence({ browser, url, out, errors, failed }) {
+  const area = new SkiArea(planBuilding([], [], []).bounds), wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  /** A view standing `back` metres behind (u, s) on the run, looking down it, the eagle drawn ahead. */
+  const view = (u, s, lift, pitch, back = 3.2) => { const p = runPoint(area, u, s), x = p.x - Math.sin(p.yaw) * back, z = p.z - Math.cos(p.yaw) * back; return { x, z, yaw: Math.atan2(Math.sin(p.yaw), -Math.cos(p.yaw)), pitch, lift }; };
+  const frame = (u, s) => { const q = { u: 0, s: 0 }; runFrom(area, u, s, q); return q; };
+  const result = { date: new Date().toISOString(), browser: await browser.version(), viewport: "1280x720 DPR 1", renderer: "Chromium headless, ANGLE Metal", runs: {} };
+  const button = (page) => page.getByRole("button", { name: /Put on skis/ });
+  const state = (page) => page.evaluate(() => { const k = window.__wilds.ski(), h = window.__wilds.skisHere(); return { skiing: k.skiing, riding: k.riding, descent: k.descent, run: k.run, ready: h.ready, moved: h.moved, eagle: h.eagle, calls: window.__wilds.read().calls }; });
+  const open = async (name) => {
+    const dir = join(out, name);
+    await mkdir(dir, { recursive: true });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, recordVideo: { dir, size: { width: 1280, height: 720 } } });
+    const page = await context.newPage();
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("response", (r) => { if (r.status() >= 400) failed.push(r.url()); });
+    page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+    await page.addInitScript(() => localStorage.setItem("review-inbox.office-layout", "building"));
+    await page.goto(`${url}/?wildsMeasure=1#/world`);
+    await page.waitForFunction(() => window.__wilds?.read().chunks === 81, null, { timeout: 30000 });
+    return { dir, context, page };
+  };
+  const posed = async (page, p) => {
+    await page.evaluate((detail) => dispatchEvent(new CustomEvent("wilds-measure-pose", { detail })), p);
+    await page.waitForFunction(() => window.__wilds.read().pending === 0 && window.__wilds.ski().massif, null, { timeout: 30000 });
+    await delay(1200);
+  };
+  const shot = async (page, dir, frames, label, extra = {}) => { const path = join(dir, `${String(frames.length).padStart(3, "0")}-${label}.png`); await page.screenshot({ path }); frames.push({ label, path, ...extra }); return path; };
+
+  // 1. Mid-mountain: no button indoors; from 30 m down the run, real Shift+W flies on down to about
+  // 100 m, where the button is; K puts the skis on there, and the pilot skis on to the bottom.
+  {
+    const { dir, context, page } = await open("mid-mountain"), frames = [], samples = [], log = {};
+    let held = null;
+    try {
+      log.indoorsButton = await button(page).count();
+      assert.equal(log.indoorsButton, 0, "no button indoors");
+      await posed(page, view(30, 2, 0.1, -0.2));
+      await shot(page, dir, frames, "high-on-the-run");
+      await page.keyboard.down("Shift"); await page.keyboard.down("w");
+      const flown = Date.now();
+      for (;;) {
+        const s = await state(page), at = frame(s.eagle.x, s.eagle.z);
+        if (at.u >= 100) break;
+        assert.ok(Date.now() - flown < 20000, "flew to mid-mountain");
+        await delay(50);
+      }
+      await page.keyboard.up("w"); await page.keyboard.up("Shift");
+      await page.waitForFunction(() => window.__wilds.skisHere().ready, null, { timeout: 5000 });
+      await delay(600);
+      const before = await state(page);
+      log.flewSeconds = (Date.now() - flown) / 1000;
+      log.before = { eagle: before.eagle, inRunFrame: frame(before.eagle.x, before.eagle.z), moved: before.moved };
+      await button(page).waitFor({ state: "visible", timeout: 3000 });
+      log.buttonText = (await button(page).textContent()).trim();
+      log.buttonTitle = await button(page).getAttribute("title");
+      await shot(page, dir, frames, "button-mid-mountain");
+      await page.keyboard.press("k");
+      await page.waitForFunction(() => window.__wilds.ski().skiing, null, { timeout: 3000 });
+      const started = Date.now();
+      let nextFrame = 0.2;
+      for (;;) {
+        const t = (Date.now() - started) / 1000, s = await state(page);
+        if (!s.skiing) break;
+        const r = s.run;
+        if (r && !log.start) {
+          log.start = { from: s.descent.from, u: r.u, s: r.s, yaw: r.yaw, v: r.v, eagleFacing: before.eagle.yaw };
+          log.buttonWhileSkiing = await button(page).count();
+          log.pairWhileSkiing = await page.evaluate(() => window.__wilds.skis());
+        }
+        // A second or so standing, hands off, to see it set off by itself; then steered on.
+        const k = r && t > 2.5 ? pilot(area, r) : 0, key = k < 0 ? "a" : k > 0 ? "d" : null;
+        if (key !== held) { if (held) await page.keyboard.up(held); if (key) await page.keyboard.down(key); held = key; }
+        if (r) samples.push({ t: Math.round(t * 100) / 100, key, calls: s.calls, u: r.u, s: r.s, a: r.a, v: r.v, yaw: r.yaw, fallen: r.fallen, crashes: r.crashes, done: r.done });
+        if (t >= nextFrame) { await shot(page, dir, frames, "skiing", r && { t: +t.toFixed(1), u: +r.u.toFixed(1), s: +r.s.toFixed(1), v: +r.v.toFixed(2) }); nextFrame = t < 2 ? t + 0.4 : t + 1.5; }
+        assert.ok(t < 150, "it reaches the bottom");
+        await delay(80);
+      }
+      await delay(800);
+      await shot(page, dir, frames, "bottom");
+      const end = samples.at(-1);
+      Object.assign(log, { seconds: end.t, end: { u: end.u, s: end.s, done: end.done }, crashes: end.crashes, top: Math.max(...samples.map((x) => x.v)), callsWhileSkiing: summary(samples.map((x) => x.calls)), buttonAtTheBottom: await button(page).count() });
+      const handsOff = samples.filter((x) => x.t <= 2.5);
+      log.handsOffHeadingHeld = handsOff.every((x) => x.yaw === handsOff[0].yaw);
+      assert.ok(log.start.from, "the skis went on where the eagle was, not at the pair");
+      assert.ok(log.start.from.moved <= REACH && Math.abs(log.start.u - log.start.from.u) < 1 && log.start.u > 80 && log.start.u < START_LAST, `on at ${log.start.u.toFixed(1)} m down`);
+      assert.equal(log.start.v, 0, "it stands where the skis went on");
+      assert.equal(log.buttonWhileSkiing, 0, "no button while skiing");
+      assert.equal(log.pairWhileSkiing, null, "the pair at the top is on the eagle's feet");
+      assert.ok(log.handsOffHeadingHeld, "hands off, the heading held");
+      assert.ok(end.u > RUN_LENGTH - 45, `reached the bottom (${end.u.toFixed(1)})`);
+      await writeFile(join(dir, "steering.json"), JSON.stringify(samples));
+    } finally {
+      for (const k of [held, "w", "Shift"]) if (k) await page.keyboard.up(k).catch(() => {});
+      await page.close();
+      log.video = await page.video().path();
+      await context.close();
+    }
+    log.frames = frames;
+    result.runs.midMountain = log;
+    console.log(JSON.stringify({ ...log, frames: frames.length }));
+  }
+
+  // 2. High over the lift line beside the run (13 m past its left side): a real click on the button lands it on the run's edge;
+  // W takes the skis off and the button is back. At the lift base and on the lift there is none.
+  {
+    const { dir, context, page } = await open("beside-the-run"), frames = [], log = {};
+    try {
+      await posed(page, view(150, -LIMIT - 13, 0.55, -0.75));
+      await page.waitForFunction(() => window.__wilds.skisHere().ready, null, { timeout: 5000 });
+      const before = await state(page);
+      log.before = { eagle: before.eagle, inRunFrame: frame(before.eagle.x, before.eagle.z), moved: before.moved };
+      await button(page).waitFor({ state: "visible", timeout: 3000 });
+      log.buttonTitle = await button(page).getAttribute("title");
+      await shot(page, dir, frames, "button-over-the-lift-line");
+      const box = await button(page).boundingBox();
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await page.waitForFunction(() => window.__wilds.ski().skiing, null, { timeout: 3000 });
+      const clicked = Date.now();
+      for (const t of [0.15, 0.35, 0.7, 1.5, 3]) { await delay(Math.max(0, t * 1000 - (Date.now() - clicked))); const s = await state(page); await shot(page, dir, frames, "landing", s.run && { t, u: +s.run.u.toFixed(1), s: +s.run.s.toFixed(1), v: +s.run.v.toFixed(2) }); }
+      const s = await state(page);
+      log.start = { from: s.descent.from };
+      assert.ok(Math.abs(s.descent.from.s - (leftAt(s.descent.from.u) + 1)) < 0.1, `on at the run's left side (${s.descent.from.s.toFixed(2)})`);
+      assert.ok(s.descent.from.moved > 8 && s.descent.from.moved <= REACH, `moved ${s.descent.from.moved.toFixed(1)} m onto the snow`);
+      await page.keyboard.down("w"); await delay(150); await page.keyboard.up("w");
+      await page.waitForFunction(() => !window.__wilds.ski().skiing, null, { timeout: 3000 });
+      await page.waitForFunction(() => window.__wilds.skisHere().ready, null, { timeout: 5000 });
+      log.buttonAfterW = await button(page).count();
+      await shot(page, dir, frames, "skis-off-with-w");
+      assert.equal(log.buttonAfterW, 1, "skis off on the mountain, the button is back");
+      // The lift base: no button; on a chair going up: none.
+      await page.getByRole("button", { name: /Areas/ }).click();
+      await page.getByRole("menuitem", { name: /Lift base/ }).click();
+      await page.waitForFunction(() => window.__wilds.boardable(), null, { timeout: 15000 });
+      await delay(800);
+      log.buttonAtLiftBase = await button(page).count();
+      await shot(page, dir, frames, "lift-base");
+      const chair = await page.evaluate(() => window.__wilds.boardable());
+      await page.mouse.click(chair.x, chair.y);
+      await page.waitForFunction(() => window.__wilds.ski().riding, null, { timeout: 3000 });
+      await delay(3000);
+      log.buttonOnTheLift = await button(page).count();
+      log.kOnTheLift = await page.keyboard.press("k").then(() => delay(300)).then(() => state(page)).then((x) => ({ riding: x.riding, skiing: x.skiing }));
+      await shot(page, dir, frames, "on-the-lift");
+      assert.equal(log.buttonAtLiftBase, 0, "no button at the lift base");
+      assert.equal(log.buttonOnTheLift, 0, "no button on the lift");
+      assert.ok(log.kOnTheLift.riding && !log.kOnTheLift.skiing, "K on the lift does nothing");
+    } finally {
+      await page.close();
+      log.video = await page.video().path();
+      await context.close();
+    }
+    log.frames = frames;
+    result.runs.besideTheRun = log;
+    console.log(JSON.stringify({ ...log, frames: frames.length }));
+  }
+  assert.ok(failed.every((u) => new URL(u).pathname === "/api/machine"), failed.join(", "));
+  assert.deepEqual(errors.filter((e) => !(failed.length && e.includes("404"))), []);
+  await writeFile(join(out, "anywhere.json"), JSON.stringify(result, null, 2));
 }
 
 /** Skiing down as the owl: up the lift, the skis at the top, the descent, the bottom; getting off; a video. */
