@@ -153,10 +153,17 @@ export class Roster {
         .run(lastSeenAt, ...due.map((r) => str(r.id)));
       for (const row of due) row.last_seen_at = lastSeenAt;
       for (const a of agents) if (!rows.has(a.identity)) rows.set(a.identity, this.register(a.identity, rows, protectedIds));
-      // Someone you removed stays out while nothing runs behind them; running again brings them back.
+      // Someone you removed stays out while nothing runs behind them; running again brings them back: in herdr, or a desktop
+      // session collecting its messages live (which never counts as having run in herdr).
       for (const a of agents) {
         const row = rows.get(a.identity)!;
-        if (!a.paneId) continue;
+        if (!a.paneId) {
+          if (row.removed && a.status !== "offline") {
+            row.removed = 0;
+            this.db.prepare("UPDATE world_agents SET removed = 0 WHERE id = ?").run(str(row.id));
+          }
+          continue;
+        }
         if (row.removed || !row.ran_at) {
           row.ran_at ??= this.now().toISOString();
           row.removed = 0;
@@ -187,11 +194,12 @@ export class Roster {
       Object.assign(row, { team_id: team.id, role: "member" });
     }
 
-    const seen = new Set(agents.map((a) => a.identity));
     if (write) {
       this.placeInOpenedPanes(agents, rows, teams);
-      this.seatLeads(agents, rows, seen);
+      this.seatLeads(agents, rows, new Set(agents.map((a) => a.identity)));
+      this.letGo(agents, rows);
     }
+    const seen = new Set(agents.map((a) => a.identity));
     // A standing team keeps its members' desks, and a project its lead's, while they are neither running nor holding a task,
     // unless someone else runs in the same checkout: that one replaced them, so they leave (the record stays, unplaced).
     // A lead is stricter, as a standing team's lead often works in a main checkout other projects' agents run in: it leaves
@@ -216,6 +224,39 @@ export class Roster {
       agents.push({ identity: str(row.identity), harness, cwd, status: "offline", title: null, paneId: null, taskIds: [], sessionId: null });
     }
     return { agents, rows, teams };
+  }
+
+  /**
+   * Someone whose team ended (finished, disbanded, or forgotten when its folder went: teamstore.ts forget) leaves the office
+   * once nothing runs behind it, as if the founder had removed it: `removed`, out of `agents`, and what still waits for it
+   * fails as gone, its senders told (messages.ts failGone). One still running stays in the lounge, marked, and leaves when it
+   * stops. Joining a team again keeps it; running again brings anyone back. Only someone offline leaves, so never a standing
+   * lane's session (a lane is held by a running pane, standing.ts) nor anyone with a pane. Nobody leaves while herdr is
+   * configured but not answering: who runs is unknown then.
+   */
+  private letGo(agents: Joined[], rows: Map<string, Row>): void {
+    const marked = [...rows.values()].filter((r) => r.left_team_at);
+    if (!marked.length || (this.source && !this.source.available())) return;
+    const running = new Set([
+      ...(this.source?.live() ?? []).map(liveIdentity),
+      ...agents.filter((a) => a.paneId || a.status !== "offline").map((a) => a.identity),
+    ]);
+    const settled: string[] = [];
+    const leaving: string[] = [];
+    for (const row of marked) {
+      if (row.team_id || row.removed) settled.push(str(row.id));
+      else if (!running.has(str(row.identity))) {
+        leaving.push(str(row.id));
+        row.removed = 1;
+      } else continue;
+      row.left_team_at = null;
+    }
+    const ids = (list: string[]) => list.map(() => "?").join(",");
+    if (settled.length) this.db.prepare(`UPDATE world_agents SET left_team_at = NULL WHERE id IN (${ids(settled)})`).run(...settled);
+    if (!leaving.length) return;
+    this.db.prepare(`UPDATE world_agents SET removed = 1, left_team_at = NULL, team_id = NULL, role = 'member' WHERE id IN (${ids(leaving)})`).run(...leaving);
+    const gone = new Set(leaving);
+    for (let i = agents.length - 1; i >= 0; i--) if (gone.has(str(rows.get(agents[i]!.identity)?.id))) agents.splice(i, 1);
   }
 
   /**
@@ -385,6 +426,14 @@ export class Roster {
     if (task && !desktop && !found?.paneId) {
       const identity = found?.identity ?? identityOf(task.binding.harness, task.binding.cwd, task.binding.sessionId);
       if (this.call(identity) && !found) found = find(this.state());
+    }
+    // A session someone removed (or that left with its team) runs again by calling: it comes back, as one herdr runs does.
+    if (!found && (desktop || task)) {
+      const identity = desktop ? desktopIdentity(desktop.harness, desktop.cwd, desktop.sessionId) : identityOf(task!.binding.harness, task!.binding.cwd, task!.binding.sessionId);
+      if (this.db.prepare("UPDATE world_agents SET removed = 0 WHERE identity = ? AND removed = 1").run(identity).changes) {
+        this.invalidate();
+        found = find(this.state());
+      }
     }
     if (!found) throw new InboxError(404, "the office does not know this session: run inside herdr, or post to the inbox first (a session outside herdr: inbox hello)", "unknown_session");
     if (desktop) this.desktops.spoke(desktop);

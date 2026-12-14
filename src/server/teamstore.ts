@@ -149,13 +149,14 @@ export class TeamStore {
   }
 
   /**
-   * Removes a team; anyone still on it goes back to the lounge with their name and face. Its
+   * Removes a team; anyone still on it is let go, marked as having left an ended team (`left_team_at`): the roster takes
+   * them out of the office once nothing runs behind them, and one still running waits in the lounge until it stops. Its
    * pipeline runs stay, archived: a team going (even a checkout seen missing) never erases history.
    */
   forget(team: Team, why: { reason: "deleted" | "missing" }): void {
     const forget = () => {
       this.pipelines().archiveTeam(team.id, { reason: why.reason, teamName: team.name });
-      this.db.prepare("UPDATE world_agents SET team_id = NULL, role = 'member' WHERE team_id = ?").run(team.id);
+      this.db.prepare("UPDATE world_agents SET team_id = NULL, role = 'member', left_team_at = ? WHERE team_id = ?").run(this.now().toISOString(), team.id);
       this.db.prepare("DELETE FROM teams WHERE id = ?").run(team.id);
     };
     // teams() can be read inside another transaction: then this is a savepoint in it, announced after its commit.

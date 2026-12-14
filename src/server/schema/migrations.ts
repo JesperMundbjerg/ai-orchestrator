@@ -1,6 +1,9 @@
 // Schema, part 2: the one ordered list of migrations (MIGRATIONS) and the feature migrations in it.
 // Only src/server/schema/ holds DDL: services never create or alter tables.
 import type { DatabaseSync } from "node:sqlite";
+import { existsSync } from "node:fs";
+import type { Harness } from "../../shared/types.ts";
+import { desktopIdentity, identityOf, splitIdentity } from "../identity.ts";
 import { addColumn, adoptLegacy } from "./legacy.ts";
 import { packReceipt } from "../pipelines/receipts.ts";
 
@@ -177,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages];
+}, itemMessages, teamLeavers];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -632,4 +635,38 @@ export function itemMessages(db: DatabaseSync): void {
     seen_at TEXT
   );
   CREATE INDEX IF NOT EXISTS item_messages_item ON item_messages (item_id, created_at);`);
+}
+
+/**
+ * Append-only migration 37: `world_agents.left_team_at`, when the team an agent was on ended (finished, disbanded or
+ * forgotten as missing; teamstore.ts forget). Such an agent leaves the office once nothing runs behind it (roster.ts letGo).
+ * BACKFILL, once (founder's decision team-leftovers-cleanup-rule, 2026-12-14: "Proven plus gone folder"): before this,
+ * ending a team only put its members back in the lounge, where they stayed. Marked are agents on no team, not removed, that
+ * - the lead ledger (`lead:<team>`, migration 31) names as the lead of a team that no longer exists: the only record that
+ *   ties an agent to a team that is gone; or
+ * - the office draws on the floor for an inbox task or a desktop session (roster.ts join: a task unparked and changed in
+ *   the last 14 days or waiting on the founder, any desktop session) whose working folder no longer exists: a worktree
+ *   a finished project removed, where nothing can run again. Records the office no longer draws are left alone.
+ * Nobody else is marked, and the roster removes only those of them that nothing runs behind (running again brings anyone back).
+ */
+export function teamLeavers(db: DatabaseSync): void {
+  addColumn(db, "world_agents", "left_team_at", "TEXT");
+  const at = new Date().toISOString();
+  db.prepare(`UPDATE world_agents SET left_team_at = ?
+    WHERE team_id IS NULL AND removed = 0 AND left_team_at IS NULL AND id IN (
+      SELECT n.target FROM nudges n WHERE n.key LIKE 'lead:%' AND NOT EXISTS (SELECT 1 FROM teams t WHERE 'lead:' || t.id = n.key))`).run(at);
+  const drawn = new Set<string>();
+  for (const d of db.prepare("SELECT harness, session_id, cwd FROM desktop_sessions").all()) {
+    drawn.add(desktopIdentity(String(d.harness) as Harness, String(d.cwd), String(d.session_id)));
+  }
+  const recent = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
+  for (const t of db.prepare(`SELECT harness, session_id, cwd FROM tasks WHERE parked = 0
+      AND (updated_at >= ? OR id IN (SELECT task_id FROM items WHERE state = 'needs_attention'))`).all(recent)) {
+    drawn.add(identityOf(String(t.harness) as Harness, t.cwd == null ? null : String(t.cwd), String(t.session_id)));
+  }
+  const mark = db.prepare("UPDATE world_agents SET left_team_at = ? WHERE id = ?");
+  for (const r of db.prepare("SELECT id, identity FROM world_agents WHERE team_id IS NULL AND removed = 0 AND left_team_at IS NULL").all()) {
+    const [, cwd] = splitIdentity(String(r.identity));
+    if (cwd && drawn.has(String(r.identity)) && !existsSync(cwd)) mark.run(at, String(r.id));
+  }
 }
