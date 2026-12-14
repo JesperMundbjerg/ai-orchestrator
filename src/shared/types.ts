@@ -877,6 +877,8 @@ export interface TeamBrief {
   state?: string;
   /** The rest, which `inbox team --brief` prints: the role, merge instruction, crew guide and how to reach people. */
   brief?: string;
+  /** What `inbox team protocol` prints: the office's part of a lead's brief for this team, and where the team's own part comes from. */
+  protocol?: string;
 }
 
 

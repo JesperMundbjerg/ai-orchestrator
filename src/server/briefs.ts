@@ -108,9 +108,6 @@ export function hookSettings(cwd: string, systemPrompt = withInboxPath(OFFICE_TA
 export const briefFlags = (harness: Harness, cwd: string, brief: string): string[] =>
   harness === "claude" ? hookSettings(cwd, briefArgument(brief)) : ["--append-system-prompt", briefArgument(brief)];
 
-/** `POST /api/agent/team`'s answer: the team brief, and what `inbox team protocol` prints (`Briefs.protocol`). */
-export type TeamBriefAnswer = TeamBrief & { protocol: string };
-
 export interface BriefsDeps {
   source: AgentSource | null;
   now: () => Date;
@@ -235,7 +232,7 @@ export class Briefs {
    * is); `brief` is the rest, which `inbox team --brief` prints: the role, merge instruction, crew guide and how to reach people;
    * `protocol` is what `inbox team protocol` prints (`protocol` above).
    */
-  brief(session: SessionInput): TeamBriefAnswer {
+  brief(session: SessionInput): TeamBrief {
     const me = this.resolve(session);
     const state = this.snapshot();
     const agents = new Map(state.agents.map((a) => [a.id, a]));
