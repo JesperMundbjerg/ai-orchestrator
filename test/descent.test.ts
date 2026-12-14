@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GAUGE, GLIDE, HANGER, LIFT_SPEED, POSE, QUEUE, SEAT, SKIERS, SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
+import { GAUGE, HANGER, LIFT_SPEED, POSE, QUEUE, SEAT, SKIERS, SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
 import { descend, pairAt, skiing } from "../src/ui/world/wilds/descent.ts";
 import { GAP, LIMIT, leftAt, type Run } from "../src/ui/world/wilds/steer.ts";
 import { board, seatAt } from "../src/ui/world/wilds/ride.ts";
@@ -66,7 +66,7 @@ test("lift up, then skis down: the eagle starts at the pair it stepped off besid
   assert.ok(Math.hypot(pair.x - off.x, pair.z - off.z) < 6, "the skis are beside where the lift lets the eagle off");
   const start = skiing(area, d).pose(d.since, skiPose());
   assert.ok(Math.hypot(start.x - pair.x, start.z - pair.z) < 1e-9 && !start.done, "starts standing at the pair");
-  assert.equal(d.steers, d.since + d.wait + GLIDE, "steering starts at the end of the glide off");
+  assert.equal(d.steers, d.since, "steering starts as the skis go on: no wait, no glide");
   const { run, out: stop, t } = descent(top + 2);
   assert.equal(stop.done, true);
   assert.ok(t > 40 && t < 100, `about as long as the descent always took (${t.toFixed(0)} s)`);
@@ -98,26 +98,22 @@ test("on the way down the skis are on the snow, never under it, and nothing jump
   assert.ok(onPiste > 500, `${onPiste} samples on the piste`);
 });
 
-test("the descent keeps clear of every skier on the snow, whenever the skis go on", () => {
+test("the descent keeps clear of every skier on the snow, whenever the skis go on, hands off or steered", () => {
   const p = placement();
-  let moving = Infinity, standing = Infinity, glide = Infinity;
+  let least = Infinity;
   for (let i = 0; i < 60; i++) {
-    const at = T + i * (area.period / 60) + 0.37, picked = descend(area, at);
-    let gliding = Infinity;
-    const { d } = descent(at, founder, 0.1, (t, out) => {
+    const at = T + i * (area.period / 60) + 0.37;
+    // Hands off (it stops at the first edge it points out of; 40 s is well past that), or steered down the run.
+    descent(at, i % 2 ? founder : () => 0, 0.1, (t, out) => {
+      if (t > 40 && i % 2 === 0) return;
       for (let k = 0; k < SKIERS; k++) {
         if (area.skierAt(k, at + t, p, true).kind === POSE.sit) continue;
-        const gap = Math.hypot(p.x - out.x, p.z - out.z);
-        if (t < picked.wait - 1e-9) standing = Math.min(standing, gap);
-        else { moving = Math.min(moving, gap); if (at + t <= picked.steers + 1e-9) gliding = Math.min(gliding, gap); }
+        least = Math.min(least, Math.hypot(p.x - out.x, p.z - out.z));
       }
     });
-    glide = Math.min(glide, gliding);
-    assert.ok(Math.abs(gliding - d.clearance) < 0.5, "gliding off, the clearance it was picked for is the clearance it gets");
   }
-  // Standing at the pair, a skier may step off the chair at the unload point, 3.2 m away; skiing, never that close.
-  assert.ok(standing >= 3, `standing at the pair, never closer than 3 m to a skier (${standing.toFixed(2)} m)`);
-  assert.ok(moving >= GAP - 0.15, `skiing, never closer than ${GAP} m to a skier (${moving.toFixed(2)} m; ${glide.toFixed(2)} m gliding off)`);
+  // From the pair on, a skier stepping off at the unload point 3.2 m away included: held to GAP at every step.
+  assert.ok(least >= GAP - 0.15, `never closer than ${GAP} m to a skier (${least.toFixed(2)} m)`);
 });
 
 test("a descent is fixed by when it starts and what is held: the same give the same, however the frames fall", () => {

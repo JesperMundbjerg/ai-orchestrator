@@ -5,7 +5,7 @@
 // captures the mountain's screenshots and video; WILDS_SKI=baseline runs only the parts that
 // exist without the mountain (pair it with WILDS_OFFICE_ROOT=<built checkout of the base>).
 // WILDS_SKI=down rides the lift up from the base, clicks the skis at the top station, steers the
-// eagle down with A and D from 1.5 s after the click, while it still stands or glides off (left,
+// eagle down with A and D from 1.5 s after the click, just under way from the pair (left,
 // right, left, right, 1.5–1.8 s each, then hands off to the bottom), gets off a second
 // descent with W, and records a video of a steered descent;
 // WILDS_SKI=down-baseline measures only the same fixed poses (top station, mid-run, bottom).
@@ -35,8 +35,10 @@ import { EDGE, LIMIT, leftAt, runPoint } from "../src/ui/world/wilds/steer.ts";
 import { BOTTOM, RUN, RUN_LENGTH, TOP } from "../src/ui/world/wilds/mountain.ts";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
 import { AREAS } from "../src/ui/world/areas.ts";
-/** Steering the measured descent and the video: [from, to, key] in seconds after the click on the skis (the first A while standing or gliding off). */
-const STEER = [[1.5, 3, "a"], [4.3, 6.1, "d"], [7.4, 9.2, "a"], [10.5, 12.3, "d"]];
+/** Steering the measured descent and the video: [from, to, key] in seconds after the click on the skis (steering starts at the click). */
+// A short A, then longer holds: the skis keep their heading, so each key has to swing them past
+// straight down to carry the eagle across the run its way.
+const STEER = [[1.5, 2.3, "a"], [3, 4.6, "d"], [5.6, 7.2, "a"], [8.2, 9.8, "d"]];
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const home = await mkdtemp(join(tmpdir(), "inbox-wilds-"));
@@ -432,8 +434,8 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
   await page.waitForFunction(() => window.__wilds.ski().skiing, null, { timeout: 3000 });
   const descent = (await skiState()).descent;
   checks.descent = descent;
-  // 4. All the way down, steered with real A and D from 1.5 s after the click (standing at the pair
-  // or gliding off, which A cuts short): on the snow, the camera out of it, clear of the skiers;
+  // 4. All the way down, steered with real A and D from 1.5 s after the click (just under way from
+  // the pair): on the snow, the camera out of it, clear of the skiers;
   // shots of a left and a right carve from the default ski camera, mid-run and the stop.
   const frames = [], steering = [];
   let least = Infinity, snow = Infinity, camera = Infinity, last = null, held = null, steered = null;
@@ -457,9 +459,9 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
   }
   if (held) await page.keyboard.up(held);
   await writeFile(join(out, "steering.json"), JSON.stringify(steering));
-  // The first A started the steering then and there, seconds before the top of the lane.
-  checks.steeringStartedSeconds = { afterClick: steered, laneTopAfterClick: descent.steers - descent.since };
-  assert.ok(steered !== null && steered < STEER[0][0] + 0.5 && steered < descent.steers - descent.since - 2, `A steered at once, standing or gliding off (${steered?.toFixed(2)} s after the click; the top of the lane at ${(descent.steers - descent.since).toFixed(2)} s)`);
+  // Steering began at the click: no wait and no glide.
+  checks.steeringStartedSeconds = { afterClick: steered, steersAfterClick: descent.steers - descent.since };
+  assert.ok(steered !== null && steered < 0.5 && descent.steers === descent.since, `steering from the click (the first state ${steered?.toFixed(2)} s after it)`);
   // Each held key turned the skis its way and carried the eagle across the run its way, from the
   // furthest it got the other way (still carrying across from the turn before): A to the left (s
   // down), D to the right.
@@ -541,9 +543,9 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
       await delay(250); screenshots.skisOnLater = await shot("owl-clicking-in-later");
       await delay(350); await zoom(-3); await drag(0, 120); await delay(800); screenshots.bootClose = await shot("owl-boots-bindings-skis-close");
       await drag(0, -120); await zoom(3);
-      const d = (await page.evaluate(() => window.__wilds.ski())).descent;
-      // Into the first long carves: behind, from the side, and both up close and a little above.
-      await delay((d.wait + 4.5 + 6) * 1000 - 2500);
+      // Under way, straight down hands off (it stops at the first edge about 10 s in): behind, from
+      // the side, and both up close and a little above.
+      await delay(1500);
       screenshots.carveBehind = await shot("owl-carving-behind");
       await drag(393); await delay(300); screenshots.carveSide = await shot("owl-carving-side");
       await zoom(-3); await drag(0, 80); await delay(600); screenshots.carveSideClose = await shot("owl-carving-side-close");

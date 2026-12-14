@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GAUGE, GLIDE, POSE, QUEUE, SKIERS, SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
-import { descend, skiing, type Descent, type Steered } from "../src/ui/world/wilds/descent.ts";
+import { GAUGE, POSE, QUEUE, SKIERS, SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
+import { descend, pairAt, skiing, type Descent, type Steered } from "../src/ui/world/wilds/descent.ts";
 import { skiPose, type SkiPose } from "../src/ui/world/wilds/liftRide.ts";
 import { BOTTOM, PISTE_HALF_WIDTH, RUN_LENGTH, TOP, runDistance } from "../src/ui/world/wilds/mountain.ts";
-import { EDGE, GAP, H, LANE, LIMIT, SHORT, STATION_DOWN, STATION_R, copyRun, leftAt, runPoint, startRun, stepRun, type Run } from "../src/ui/world/wilds/steer.ts";
+import { EDGE, GAP, H, LIMIT, SHORT, STATION_DOWN, STATION_R, copyRun, leftAt, runPoint, startAt, stepRun, type Run } from "../src/ui/world/wilds/steer.ts";
 
 const office = { minX: -24, maxX: 24, minZ: -22, maxZ: 21 };
 const area = new SkiArea(office);
@@ -14,7 +14,7 @@ const p = placement();
 
 /** A steered state at (u, s) on the run, the skis at angle a to the way down, at speed v. */
 function at(u: number, s: number, a: number, v: number, clock: number): Run {
-  const r = startRun(area, clock, 0);
+  const pair = pairAt(area), r = startAt(area, clock, pair.x, pair.z, 0, 0, 0);
   r.u = u; r.s = s; r.a = a; r.v = v;
   r.yaw = runPoint(area, u, s).yaw - a; r.view = r.yaw;
   return r;
@@ -192,8 +192,6 @@ function random(seed: number) {
 
 test("hands off the skis start straight down the run's first heading and keep their heading in the world: only A and D turn them", () => {
   const first = runPoint(area, 0, 0).yaw;
-  // The heading the run's frame has at the top of the lane is the run's first heading (the frame is straight there).
-  assert.ok(Math.abs(wrap(runPoint(area, 0, LANE).yaw - first)) < 1e-9);
   let handsOff = 0, atEdges = 0, skiersNear = 0, stopped = 0;
   for (let n = 0; n < 16; n++) {
     const start = T + n * (area.period / 16) + 0.37, rand = random(n + 101), changes: [number, number][] = [];
@@ -210,7 +208,7 @@ test("hands off the skis start straight down the run's first heading and keep th
       if (!r || t > 60) return;
       if (!started) {
         started = true;
-        if (n % 2 === 0) assert.ok(Math.abs(wrap(r.yaw - first)) < 1e-9 && r.clock === d.steers, `hands off, start ${n} sets off pointing straight down the run's first heading`);
+        if (n % 2 === 0) assert.ok(Math.abs(wrap(r.yaw - first)) < 1e-9 && r.clock - d.since <= 1 / 60 + 1e-9, `hands off, start ${n} sets off from the pair pointing straight down the run's first heading`);
       }
       if (was && key === 0 && was.turn === 0 && !r.done) {
         handsOff++;
@@ -305,19 +303,17 @@ function fromStation(x: number, z: number): number {
   return Math.hypot(x - (TOP.x + -dx * down), z - (TOP.z + -dz * down));
 }
 
-test("A or D pressed standing at the pair or gliding off steers from there at once: no wait, no jump, and the turn goes its way", () => {
-  const d = descend(area, T), step = 1 / 60;
-  // Standing (before the push-off), early in the glide, and late in it.
-  for (const press of [Math.round(d.wait / 2 / step) * step, Math.round((d.wait + GLIDE * 0.3) / step) * step, Math.round((d.wait + GLIDE * 0.8) / step) * step]) {
+test("the skis go on at the pair, standing, pointing straight down the run's first heading; A or D steers from that moment, with no jump, the turn its way", () => {
+  const d = descend(area, T), step = 1 / 60, pair = pairAt(area), first = runPoint(area, 0, 0).yaw;
+  assert.ok(d.steers === d.since && d.wait === 0, "no wait and no glide: steering starts as the skis go on");
+  // Pressed at once, after half a second (gravity has it moving), and after a second and a half.
+  for (const press of [0, 0.5, 1.5]) {
     for (const key of [-1, 1]) {
       const hands = skiing(area, d), steered = skiing(area, d), a = skiPose(), b = skiPose();
+      hands.pose(T, a, 0); steered.pose(T, b, 0);
+      assert.ok(Math.hypot(b.x - pair.x, b.z - pair.z) < 1e-6 && Math.abs(wrap(b.yaw - first)) < 1e-9 && steered.run()!.v === 0, "at the pair, standing, pointing down the run's first heading");
       let t = 0;
-      for (; t < press - step / 2; t += step) { hands.pose(T + t, a, 0); steered.pose(T + t, b, 0); }
-      assert.equal(steered.run(), null, "hands off, standing and gliding off are as before");
-      hands.pose(T + t, a, 0); steered.pose(T + t, b, key);
-      const run = steered.run();
-      assert.ok(run && Math.abs(run.clock - (T + t)) < 1e-9, `${key < 0 ? "A" : "D"} at ${press.toFixed(2)} s steers from that moment, ${(d.steers - T - press).toFixed(2)} s before the top of the lane`);
-      assert.ok(Math.hypot(a.x - b.x, a.z - b.z) < 1e-6 && Math.abs(wrap(a.yaw - b.yaw)) < 1e-6 && Math.abs(wrap(a.heading - b.heading)) < 1e-6, "from exactly where it was, facing the same way, the view unmoved");
+      for (; t < press - step / 2;) { t += step; hands.pose(T + t, a, 0); steered.pose(T + t, b, 0); }
       // The view's right on screen as the key goes down; a second later the eagle has turned and gone that way.
       const view = Math.atan2(Math.sin(b.heading), -Math.cos(b.heading)), rx = Math.cos(view), rz = Math.sin(view), yaw0 = b.yaw;
       let last = { ...b }, jump = 0;
@@ -325,11 +321,12 @@ test("A or D pressed standing at the pair or gliding off steers from there at on
         t += step; hands.pose(T + t, a, 0); steered.pose(T + t, b, key);
         jump = Math.max(jump, Math.hypot(b.x - last.x, b.z - last.z) / step); last = { ...b };
       }
-      assert.ok(jump < 9, `no jump (${jump.toFixed(1)} m/s at most)`);
-      assert.ok(Math.sign(wrap(b.yaw - yaw0)) === -key && Math.abs(wrap(b.yaw - yaw0)) > 0.5, `the skis turned ${key < 0 ? "left" : "right"} (${wrap(b.yaw - yaw0).toFixed(2)} rad)`);
+      assert.ok(jump < 12, `no jump (${jump.toFixed(1)} m/s at most)`);
+      assert.ok(Math.sign(wrap(b.yaw - yaw0)) === -key && Math.abs(wrap(b.yaw - yaw0)) > 0.5, `${key < 0 ? "A" : "D"} at ${press} s: the skis turned ${key < 0 ? "left" : "right"} (${wrap(b.yaw - yaw0).toFixed(2)} rad)`);
+      assert.ok(Math.abs(wrap(a.yaw - first)) < 1e-9, "hands off, the other kept its heading");
       const onScreen = (b.x - a.x) * rx + (b.z - a.z) * rz;
       assert.ok(Math.sign(onScreen) === key, `and it went ${key < 0 ? "left" : "right"} of where hands off would be (${onScreen.toFixed(2)} m on screen)`);
-      // Then steered back down the run and hands off, it skis on down to the stop.
+      // Then steered down the run, it skis on down to the stop.
       for (; t < 300 && !b.done; t += step) steered.pose(T + t, b, homeward(steered.run()));
       assert.ok(b.done && Math.hypot(b.x - BOTTOM.x, b.z - BOTTOM.z) < 30, "and still stops beside the base station");
     }
@@ -342,7 +339,7 @@ test("steering from the pair, the eagle slides round the top station and the ski
   // Half held A from the pair for 5 s (left, round towards the station), half random keys from a random moment; then back down the run.
   for (let i = 0; i < 16; i++) {
     const start = T + i * (area.period / 16) + 0.21, d = descend(area, start), run = skiing(area, d), out = skiPose(), towards = i % 2 === 0;
-    const press = towards ? 0.1 : next() * (d.steers - start), keys = Array.from({ length: 200 }, () => (next() < 0.3 ? 0 : next() < 0.5 ? -1 : 1));
+    const press = towards ? 0.1 : next() * 5, keys = Array.from({ length: 200 }, () => (next() < 0.3 ? 0 : next() < 0.5 ? -1 : 1));
     let t = 0;
     for (; t < 300 && !out.done; t += 1 / 60) {
       run.pose(start + t, out, t < press ? 0 : t > press + 40 ? homeward(run.run()) : towards ? (t < press + 5 ? -1 : homeward(run.run())) : keys[Math.floor((t - press) / 0.8) % keys.length]!);

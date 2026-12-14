@@ -28,7 +28,7 @@
 // closer than GAP: a skier closing faster than the slide is undone by pushing the eagle back out
 // to GAP, straight away from the skier. The skiers themselves never notice; their motion is theirs.
 //
-// The top: steering may start at the pair, before the run's own start, so above u = 0 the frame
+// The top: steering starts at the pair, before the run's own start, so above u = 0 the frame
 // carries on straight up the run's first heading (to U_TOP, the pair's level). The top station's
 // bull wheel and the low chairs coming into it are kept out of: the eagle slides round them.
 import type { Lane, SkiArea } from "./ski.ts";
@@ -37,8 +37,6 @@ import { BOTTOM, RUN_LENGTH, TOP as STATION, between } from "./mountain.ts";
 
 /** Seconds per step: every descent is stepped on this grid of the skiers' clock. */
 export const H = 1 / 120;
-/** The lane the eagle starts in (and finishes in), metres right of the centreline going down. */
-export const LANE = 11.5;
 /** The groomed band: skis pointing out of it stop SHORT inside a side, braking from EDGE inside it; never past LIMIT; at the finish the left side is at FINISH_LEFT. */
 export const LIMIT = 17.5, EDGE = 3.5, SHORT = 0.5, FINISH_LEFT = 9;
 /** The left side moves from -LIMIT to FINISH_LEFT between these distances down the run. */
@@ -73,8 +71,6 @@ const TURN_IN = 0.2, TURN_OUT = 0.35;
 const STOPPED = 0.005;
 /** On the flat, pointing down the run, the eagle skates up to V_SKATE; never uphill. */
 const SKATE = 1.5, V_SKATE = 3.2;
-/** The speed it sets off from the top of its lane with. */
-const V0 = 1.5;
 /** The lean eases over LEAN_IN seconds; the view's heading follows the skis over VIEW seconds. */
 const LEAN_IN = 0.12, LEAN_MOST = 0.85, VIEW = 0.8;
 
@@ -152,17 +148,11 @@ export const leftAt = (u: number) => -LIMIT + (LIMIT + FINISH_LEFT) * between(HE
 /** How far the band's left side moves right per metre down the run at u. */
 const leftSlope = (u: number) => (leftAt(u + 0.5) - leftAt(u - 0.5));
 
-/** The first steered state, at the top of the eagle's lane, facing down the run; `view` is the heading the view had. */
-export function startRun(area: SkiArea, clock: number, view: number): Run {
-  const yaw = runPoint(area, 0, LANE).yaw;
-  return { clock, u: 0, s: LANE, a: 0, v: V0, turn: 0, idle: STILL_FOR, yaw, lean: 0, view, brake: 0, done: false, shoved: 0 };
-}
-
 export const copyRun = (from: Run, to: Run): Run => Object.assign(to, from);
 
 /**
- * The first steered state when A or D is pressed before the top of the lane, standing at the pair or
- * gliding off: at (x, z), the skis heading `yaw`, moving at `v` along them, the view's heading `view`.
+ * A steered state at (x, z), at or above the run's start (the pair, as the skis go on), the skis
+ * heading `yaw`, moving at `v` along them, the view's heading `view`.
  */
 export function startAt(area: SkiArea, clock: number, x: number, z: number, yaw: number, v: number, view: number): Run {
   const at = runAt(area, x, z, { u: 0, s: 0 }), a = wrap(runPoint(area, at.u, at.s).yaw - yaw);

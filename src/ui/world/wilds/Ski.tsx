@@ -24,7 +24,7 @@ const SUNK = 0.12, LEAN = 0.1;
 
 /** Read by the opt-in wilds measurement hook only. */
 export const skiStatus = { outside: false, massif: false, lift: false, movers: false, animating: false, riding: false, skiing: false, descent: null as Descent | null, steered: null as Steered | null, frames: 0, seconds: 0, skiers: [] as Placement[] };
-/** The steered state of the descent last put on (null while standing and gliding off), for the measurement hook. */
+/** The steered state of the descent last put on (null before its first pose), for the measurement hook. */
 export const steeredRun = (): Run | null => skiStatus.steered?.run() ?? null;
 /**
  * For the opt-in measurement hook only: where on screen (CSS pixels) a chair that can be boarded
