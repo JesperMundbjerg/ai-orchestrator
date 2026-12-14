@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GAUGE, GLIDE, HANGER, LIFT_SPEED, POSE, QUEUE, SEAT, SKIERS, SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
 import { descend, pairAt, skiing } from "../src/ui/world/wilds/descent.ts";
-import { GAP } from "../src/ui/world/wilds/steer.ts";
+import { GAP, LIMIT, leftAt, type Run } from "../src/ui/world/wilds/steer.ts";
 import { board, seatAt } from "../src/ui/world/wilds/ride.ts";
 import { seatPose, skiPose, type SkiPose } from "../src/ui/world/wilds/liftRide.ts";
 import { ground } from "../src/ui/world/wilds/land.ts";
@@ -35,16 +35,29 @@ test("the chairs swinging round the top bull wheel never pass through the pair",
   assert.ok(nearest > 1, `a seat passes ${nearest.toFixed(2)} m from the pair`);
 });
 
-/** A whole descent from skis on at `start`, drawn every `dt` seconds with `steer(t)` held, until it stops. */
-function descent(start: number, steer: (t: number) => number = () => 0, dt = 1 / 60, each: (t: number, pose: SkiPose) => void = () => {}) {
+/**
+ * The founder steering down the run: towards the middle of the groomed band 8 m on, A or D until the
+ * skis point within 0.1 rad of it, then hands off (standing still, nearly down the run, to get going). Hands off alone, the skis go straight and stop at
+ * the first edge they point out of.
+ */
+function founder(_t: number, r: Run | null): number {
+  if (!r || r.done) return 0;
+  // Standing, nearly down the run to get going; past the moving left side's own angle near it.
+  const most = r.v < 0.5 ? 0.3 : 0.8, lo = leftAt(r.u), slope = Math.atan(leftAt(r.u + 0.5) - leftAt(r.u - 0.5));
+  let want = Math.max(-most, Math.min(most, Math.atan2((leftAt(r.u + 8) + LIMIT) / 2 - r.s, 8)));
+  if (r.s < lo + 4) want = Math.max(want, slope + 0.2);
+  return Math.abs(r.a - want) < 0.1 ? 0 : r.a > want ? -1 : 1;
+}
+/** A whole descent from skis on at `start`, drawn every `dt` seconds with `steer(t, run)` held, until it stops. */
+function descent(start: number, steer: (t: number, r: Run | null) => number = founder, dt = 1 / 60, each: (t: number, pose: SkiPose) => void = () => {}) {
   const d = descend(area, start), run = skiing(area, d), out = skiPose();
   let t = 0;
-  each(0, run.pose(start, out, steer(0)));
-  while (!out.done && t < 300) { t += dt; run.pose(start + t, out, steer(t)); each(t, out); }
+  each(0, run.pose(start, out, steer(0, run.run())));
+  while (!out.done && t < 300) { t += dt; run.pose(start + t, out, steer(t, run.run())); each(t, out); }
   return { d, run, out, t };
 }
 
-test("lift up, then skis down: the eagle starts at the pair it stepped off beside, and hands off stops at the bottom", () => {
+test("lift up, then skis down: the eagle starts at the pair it stepped off beside, and steered down the run stops at the bottom", () => {
   const ride = board(area, T, BOTTOM.x, BOTTOM.z)!;
   const top = T + (area.line - ride.start) / LIFT_SPEED + 0.01;
   const off = seatAt(area, ride, top, seatPose(), placement());
@@ -56,7 +69,7 @@ test("lift up, then skis down: the eagle starts at the pair it stepped off besid
   assert.equal(d.steers, d.since + d.wait + GLIDE, "steering starts at the end of the glide off");
   const { run, out: stop, t } = descent(top + 2);
   assert.equal(stop.done, true);
-  assert.ok(t > 40 && t < 100, `hands off, about as long as the descent always took (${t.toFixed(0)} s)`);
+  assert.ok(t > 40 && t < 100, `about as long as the descent always took (${t.toFixed(0)} s)`);
   assert.ok(Math.hypot(stop.x - BOTTOM.x, stop.z - BOTTOM.z) < 30, "stops beside the base station");
   for (const late of [0.01, 600]) {
     const out = run.pose(top + 2 + t + late, skiPose());
@@ -68,10 +81,10 @@ test("lift up, then skis down: the eagle starts at the pair it stepped off besid
   for (let q = 0; q <= QUEUE; q++) assert.ok(Math.hypot(BOTTOM.x + dz * GAUGE - dx * q - stop.x, BOTTOM.z - dx * GAUGE - dz * q - stop.z) > 6, "clear of the queue");
 });
 
-test("on the way down the skis are on the snow, never under it, hands off the eagle carves S-turns, and nothing jumps", () => {
-  let last: SkiPose | null = null, turns = 0, side = 0, leaning = 0, onPiste = 0;
+test("on the way down the skis are on the snow, never under it, and nothing jumps", () => {
+  let last: SkiPose | null = null, onPiste = 0;
   const d = descend(area, T);
-  descent(T, () => 0, 0.05, (t, out) => {
+  descent(T, founder, 0.05, (t, out) => {
     assert.ok(Math.abs(out.y - ground(out.x, out.z, office)) < 1e-9, `on the snow at ${t.toFixed(2)} s`);
     if (last) {
       const step = Math.hypot(out.x - last.x, out.z - last.z);
@@ -79,14 +92,9 @@ test("on the way down the skis are on the snow, never under it, hands off the ea
       assert.ok(Math.abs(Math.atan2(Math.sin(out.yaw - last.yaw), Math.cos(out.yaw - last.yaw))) < 0.05 * 2.5, `the skis turn, never snap, at ${t.toFixed(2)} s`);
       assert.ok(Math.abs(Math.atan2(Math.sin(out.heading - last.heading), Math.cos(out.heading - last.heading))) < 0.05, `the view's heading turns smoothly at ${t.toFixed(2)} s`);
     }
-    const across = Math.sign(Math.sin(out.yaw - out.heading));
-    if (Math.abs(Math.sin(out.yaw - out.heading)) > 0.1 && across !== side) { turns++; side = across; }
-    if (Math.abs(out.roll) > 0.1) leaning++;
     if (t > d.steers - d.since + 6 && !out.done && runDistance(out.x, out.z) < 40) { assert.ok(runDistance(out.x, out.z) < PISTE_HALF_WIDTH - 1, "on the piste"); onPiste++; }
     last = { ...out };
   });
-  assert.ok(turns >= 10, `carves S-turns (${turns} turns)`);
-  assert.ok(leaning > 100, `leaning into them (${leaning} samples)`);
   assert.ok(onPiste > 500, `${onPiste} samples on the piste`);
 });
 
@@ -96,7 +104,7 @@ test("the descent keeps clear of every skier on the snow, whenever the skis go o
   for (let i = 0; i < 60; i++) {
     const at = T + i * (area.period / 60) + 0.37, picked = descend(area, at);
     let gliding = Infinity;
-    const { d } = descent(at, () => 0, 0.1, (t, out) => {
+    const { d } = descent(at, founder, 0.1, (t, out) => {
       for (let k = 0; k < SKIERS; k++) {
         if (area.skierAt(k, at + t, p, true).kind === POSE.sit) continue;
         const gap = Math.hypot(p.x - out.x, p.z - out.z);

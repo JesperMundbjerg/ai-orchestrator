@@ -1,7 +1,9 @@
 // Skiing down as the founder's eagle. A pair of skis stands upright at the top station beside the
 // unload point; a click puts them on. The eagle stands a moment, turning to face down, glides off to
 // the top of its own lane, and from there the founder steers it with A and D (steer.ts) down the
-// groomed run to a stop beside the base station; hands off, it carves gentle S-turns on its own.
+// groomed run to a stop beside the base station. It sets off pointing straight down the run's first
+// heading, and hands off it keeps whatever heading it has: only A and D turn it. Pointing out of the
+// groomed run, it stops at the edge until they turn it back in.
 //
 // Keeping out of the skiers' way: they carve S-turns at most 8 m either side of the centreline and
 // meet on it at the top and bottom. The eagle's lane starts LANE metres out on the run's outer side

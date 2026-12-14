@@ -13,6 +13,13 @@
 // close, with screenshots: seated on the chair (boarding, behind, side, getting off) and on its skis
 // (clicking in, boots and bindings, mid-carve behind and side, getting off). WILDS_OWL=0 leaves those
 // two out, to measure the same ride and descent on a base without them (with WILDS_OFFICE_ROOT).
+// After the last key it steers down the run as the founder would (hands off, the skis keep whatever
+// heading they have, and stop at the first edge they point out of).
+// WILDS_SKI=straight records two descents from the top station, each a webm, a frame every 1.5 s
+// and its steered states: one hands off until it has stood at the edge it stopped at for 4 s, and one
+// with A and D pressed now and then, then steered down the run to the bottom. It asserts that the
+// eagle sets off pointing down the run's first heading, that with no key held the heading never
+// changes, and that hands off it stops at an edge.
 // WILDS_AREAS=1 checks the Areas menu beside Front door instead (areasEvidence, at the end).
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -24,7 +31,8 @@ import { ground, WATER } from "../src/ui/world/wilds/land.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
 import { pairAt } from "../src/ui/world/wilds/descent.ts";
-import { BOTTOM, RUN, TOP } from "../src/ui/world/wilds/mountain.ts";
+import { EDGE, LIMIT, leftAt, runPoint } from "../src/ui/world/wilds/steer.ts";
+import { BOTTOM, RUN, RUN_LENGTH, TOP } from "../src/ui/world/wilds/mountain.ts";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
 import { AREAS } from "../src/ui/world/areas.ts";
 /** Steering the measured descent and the video: [from, to, key] in seconds after the click on the skis (the first A while standing or gliding off). */
@@ -40,8 +48,9 @@ assert.notEqual(port, 4870);
 const url = `http://localhost:${port}`;
 const ski = process.env.WILDS_SKI;
 const down = ski === "down" || ski === "down-baseline";
+const straight = ski === "straight";
 // Output stays out of the real ~/.review-inbox: a kept temp dir unless WILDS_OUTPUT names one.
-const out = process.env.WILDS_OUTPUT ?? join(await mkdtemp(join(tmpdir(), "wilds-output-")), down ? "ski-down" : ski ? "ski" : "wilds");
+const out = process.env.WILDS_OUTPUT ?? join(await mkdtemp(join(tmpdir(), "wilds-output-")), straight ? "ski-straight" : down ? "ski-down" : ski ? "ski" : "wilds");
 await mkdir(out, { recursive: true });
 const root = process.env.WILDS_OFFICE_ROOT ?? process.cwd();
 const { child: office, stop } = await spawnScratchOffice(process.execPath, [join(root, "src/server/main.ts")], {
@@ -81,6 +90,8 @@ try {
   const shot = async (name) => { const path = join(out, `${name}.png`); await page.screenshot({ path }); return path; };
   if (process.env.WILDS_AREAS === "1") {
     await areasEvidence({ browser, url, out, errors, failed });
+  } else if (straight) {
+    await skiStraightEvidence({ browser, url, out, errors, failed });
   } else if (down) {
     await skiDownEvidence({ browser, page, url, out, read, pose, shot, summary, errors, failed, baseline: ski === "down-baseline" });
   } else if (ski) {
@@ -245,6 +256,107 @@ async function skiEvidence({ browser, page, url, out, read, pose, shot, summary,
   }
 }
 
+/**
+ * The founder steering down the run: towards the middle of the groomed band 8 m on (standing still,
+ * nearly down the run to get going; past the moving left side's own angle near it), A or D until
+ * the skis point within 0.1 rad of it.
+ */
+function homeward(run) {
+  if (!run || run.done) return null;
+  const most = run.v < 0.5 ? 0.3 : 0.8, slope = Math.atan(leftAt(run.u + 0.5) - leftAt(run.u - 0.5));
+  let want = Math.max(-most, Math.min(most, Math.atan2((leftAt(run.u + 8) + LIMIT) / 2 - run.s, 8)));
+  if (run.s < leftAt(run.u) + 4) want = Math.max(want, slope + 0.2);
+  return Math.abs(run.a - want) < 0.1 ? null : run.a > want ? "a" : "d";
+}
+
+/**
+ * Skis that go straight: two descents from the top station, recorded. Hands off, the heading holds
+ * in the world and the eagle stops at the first edge it points out of; with A and D, only the keys turn it.
+ */
+async function skiStraightEvidence({ browser, url, out, errors, failed }) {
+  const look = (from, to, pitch = -0.08, lift = 0) => ({ x: from[0], z: from[1], yaw: Math.atan2(to[0] - from[0], -(to[1] - from[1])), pitch, lift });
+  const area = new SkiArea(planBuilding([], [], []).bounds), wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  const unload = area.gripAt(area.line, placement()), dx = (TOP.x - BOTTOM.x) / area.line, dz = (TOP.z - BOTTOM.z) / area.line;
+  const topPose = look([unload.x - dx * 3.2, unload.z - dz * 3.2], [unload.x + dx * 10, unload.z + dz * 10], -0.12);
+  const first = runPoint(area, 0, 0).yaw, atEdge = (r) => r.s >= LIMIT - EDGE || r.s <= leftAt(r.u) + EDGE;
+  /** After steering starts: [from, to, key] in seconds; then back down the run. */
+  const KEYS = [[3, 4, "a"], [7, 9, "d"], [12, 13, "a"]];
+  const result = { date: new Date().toISOString(), browser: await browser.version(), viewport: "1280x720 DPR 1", renderer: "Chromium headless, ANGLE Metal", firstHeading: first, runs: {} };
+  for (const name of ["hands-off", "a-and-d"]) {
+    const dir = join(out, name);
+    await mkdir(dir, { recursive: true });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, recordVideo: { dir, size: { width: 1280, height: 720 } } });
+    const page = await context.newPage();
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("response", (r) => { if (r.status() >= 400) failed.push(r.url()); });
+    const samples = [], frames = [], log = { name };
+    let held = null;
+    try {
+      await page.addInitScript(() => localStorage.setItem("review-inbox.office-layout", "building"));
+      await page.goto(`${url}/?wildsMeasure=1#/world`);
+      await page.waitForFunction(() => window.__wilds?.read().chunks === 81, null, { timeout: 30000 });
+      await page.evaluate((detail) => dispatchEvent(new CustomEvent("wilds-measure-pose", { detail })), topPose);
+      await page.waitForFunction(() => window.__wilds.read().pending === 0 && window.__wilds.ski().massif && window.__wilds.skis(), null, { timeout: 30000 });
+      await delay(1500);
+      const pair = await page.evaluate(() => window.__wilds.skis());
+      await page.mouse.click(pair.x, pair.y);
+      await page.waitForFunction(() => window.__wilds.ski().skiing, null, { timeout: 3000 });
+      const started = Date.now();
+      let steered = null, nextFrame = 0, stoodSince = null;
+      for (;;) {
+        const t = (Date.now() - started) / 1000;
+        const s = await page.evaluate(() => { const k = window.__wilds.ski(); return { skiing: k.skiing, run: k.run }; });
+        if (!s.skiing) break;
+        const r = s.run;
+        if (r) steered ??= t;
+        const since = steered === null ? -1 : t - steered;
+        const key = name === "hands-off" || !r ? null : KEYS.find(([from, to]) => since >= from && since < to)?.[2] ?? (since > KEYS.at(-1)[1] + 2 ? homeward(r) : null);
+        if (key !== held) { if (held) await page.keyboard.up(held); if (key) await page.keyboard.down(key); held = key; }
+        if (r) samples.push({ t: Math.round(t * 100) / 100, key, u: r.u, s: r.s, a: r.a, v: r.v, yaw: r.yaw, turn: r.turn, done: r.done });
+        // Hands off, it stops at an edge: 4 s standing there is enough to see.
+        stoodSince = r && r.v === 0 && name === "hands-off" ? stoodSince ?? t : null;
+        if (stoodSince !== null && t - stoodSince > 4) break;
+        if (t >= nextFrame) { const path = join(dir, `frame-${String(frames.length).padStart(3, "0")}.png`); await page.screenshot({ path }); frames.push({ t: Math.round(t * 10) / 10, path, run: r && { u: +r.u.toFixed(1), s: +r.s.toFixed(1), yaw: +r.yaw.toFixed(3), key } }); nextFrame += 1.5; }
+        assert.ok(t < 200, "the descent ends");
+        await delay(100);
+      }
+    } finally {
+      if (held) await page.keyboard.up(held).catch(() => {});
+      await page.close();
+      log.video = await page.video().path();
+      await context.close();
+    }
+    // The checks: where it set off, and where the heading changed with no key held.
+    const start = samples[0];
+    log.startHeadingFromFirst = wrap(start.yaw - first);
+    let still = 0, changed = 0, edge = 0, keyTurn = 0;
+    for (let i = 1; i < samples.length; i++) {
+      const was = samples[i - 1], now = samples[i], change = wrap(now.yaw - was.yaw);
+      if (now.key || was.key || was.turn !== 0) { keyTurn += Math.abs(change); continue; }
+      still++;
+      if (atEdge(now)) edge++;
+      if (now.yaw !== was.yaw) changed++;
+    }
+    const end = samples.at(-1);
+    Object.assign(log, { samples: samples.length, handsOffSamples: still, handsOffAtEdgeSamples: edge, handsOffHeadingChanged: changed, keyTurnRad: keyTurn, seconds: end?.t, last: end && { u: end.u, s: end.s, v: end.v, yaw: end.yaw }, reachedBottom: end?.u > RUN_LENGTH - 45, frames });
+    await writeFile(join(dir, "steering.json"), JSON.stringify(samples));
+    result.runs[name] = log;
+    console.log(JSON.stringify({ ...log, frames: frames.length }));
+    assert.ok(still > 50, `hands off for ${still} samples, ${edge} of them at an edge`);
+    assert.equal(changed, 0, "hands off, the heading never changed, at the edges or not");
+    if (name === "hands-off") {
+      assert.ok(Math.abs(log.startHeadingFromFirst) < 1e-6, `sets off pointing down the run's first heading (${log.startHeadingFromFirst})`);
+      assert.ok(end.v === 0 && atEdge(end) && end.yaw === start.yaw, `stopped at an edge (${end.s.toFixed(2)} m across, ${end.u.toFixed(1)} m down), still pointing as it set off`);
+    } else {
+      assert.ok(keyTurn > 1, `A and D turned the skis (${keyTurn.toFixed(2)} rad)`);
+      assert.ok(log.reachedBottom, "steered down the run, it reaches the bottom");
+    }
+  }
+  assert.ok(failed.every((u) => new URL(u).pathname === "/api/machine"), failed.join(", "));
+  assert.deepEqual(errors.filter((e) => !(failed.length && e.includes("404"))), []);
+  await writeFile(join(out, "measurements.json"), JSON.stringify(result, null, 2));
+}
+
 /** Skiing down as the owl: up the lift, the skis at the top, the descent, the bottom; getting off; a video. */
 async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summary, errors, failed, baseline }) {
   const look = (from, to, pitch = -0.08, lift = 0) => ({ x: from[0], z: from[1], yaw: Math.atan2(to[0] - from[0], -(to[1] - from[1])), pitch, lift });
@@ -326,7 +438,7 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
   const frames = [], steering = [];
   let least = Infinity, snow = Infinity, camera = Infinity, last = null, held = null, steered = null;
   for (;;) {
-    const t = (Date.now() - started) / 1000, key = steerAt(t);
+    const t = (Date.now() - started) / 1000, key = steerAt(t, last?.run);
     if (key !== held) { if (held) await page.keyboard.up(held); if (key) await page.keyboard.down(key); held = key; }
     const f = await page.evaluate(() => { const r = window.__wilds.read(), s = window.__wilds.ski(); return { position: r.position, calls: r.calls, triangles: r.triangles, interval: r.intervals.at(-1), cost: r.costs.at(-1), skiing: s.skiing, worn: s.worn, skiers: s.skiers, run: s.run }; });
     if (!f.skiing) break;
@@ -459,7 +571,7 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
     const begun = Date.now();
     let held = null;
     while (Date.now() - begun < 38000) {
-      const key = steerAt((Date.now() - begun) / 1000);
+      const key = steerAt((Date.now() - begun) / 1000, await video.evaluate(() => window.__wilds.ski().run));
       if (key !== held) { if (held) await video.keyboard.up(held); if (key) await video.keyboard.down(key); held = key; }
       await delay(50);
     }
@@ -470,8 +582,8 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
     await context.close();
   }
   return finish();
-  /** The key held this many seconds after steering began: A, D, A, D, then hands off. */
-  function steerAt(t) { return STEER.find(([from, to]) => t >= from && t < to)?.[2] ?? null; }
+  /** The key held this many seconds after steering began: A, D, A, D, then back round to point down the run (with the run's state) and hands off. */
+  function steerAt(t, run) { return STEER.find(([from, to]) => t >= from && t < to)?.[2] ?? (t > STEER.at(-1)[1] + 1 ? homeward(run) : null); }
   /** A real click on a chair that can be boarded. The chairs move, so one may have gone past the point by the time the click lands: try again with a fresh point. */
   async function boardAChair(on) {
     for (let attempt = 0; attempt < 5; attempt++) {
