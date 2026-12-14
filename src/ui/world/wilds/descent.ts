@@ -17,7 +17,7 @@ import type { SkiPose, Skiing } from "./liftRide.ts";
 import { OWL_SCALE, SKI_BACK, SKI_FRONT, SKI_GAUGE, SKI_HALF_WIDTH } from "../owlPose.ts";
 import { BOTTOM, TOP } from "./mountain.ts";
 import type { SkiArea } from "./ski.ts";
-import { H, copyRun, runPoint, startAt, stepRun, type Run } from "./steer.ts";
+import { FALL, H, copyRun, runPoint, startAt, stepRun, type Run } from "./steer.ts";
 
 /**
  * The pair's spot from the top station's middle: this far up the line and to the up line's side.
@@ -79,16 +79,36 @@ function lie(area: SkiArea, out: SkiPose) {
 
 const lerpAngle = (a: number, b: number, t: number) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
 
+/**
+ * A crash (steer.ts): the eagle goes over onto its side, away from what it hit, in OVER seconds,
+ * lies there rolled LIE radians (its body on the snow, the skis on their edges), twisted TWIST
+ * radians round, and gets back up over UP seconds at the end of the FALL.
+ */
+const OVER = 0.3, UP = 0.6, LIE = 1.3, TWIST = 0.45;
+/**
+ * Rolled further than the legs lean with it (LEAN_MOST, 0.85 rad), the skis tip an edge into the
+ * snow, LIFT metres a radian more, and on a steep slope a few cm more still (CLEAR): lying, the
+ * eagle is lifted that much, so they rest on it. It falls downhill (steer.ts), where the snow falls
+ * away under it; uphill it would need twice the lift.
+ */
+const LEAN_MOST = 0.85, LIFT = 0.14, CLEAR = 0.03;
+const ease = (t: number) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+/** How far over the eagle is with `fallen` seconds still to lie: 0 standing, 1 on its side. */
+export const over = (fallen: number) => (fallen <= 0 ? 0 : Math.min(ease((FALL - fallen) / OVER), ease(fallen / UP)));
+
 /** The eagle on its skis between two steered states, `t` of the way from `was` to `now`. */
 export function runPose(area: SkiArea, was: Run, now: Run, t: number, out: SkiPose): SkiPose {
   const u = was.u + (now.u - was.u) * t, s = was.s + (now.s - was.s) * t;
   const p = runPoint(area, u, s);
   out.x = p.x; out.z = p.z;
-  out.yaw = lerpAngle(was.yaw, now.yaw, t);
-  out.roll = was.lean + (now.lean - was.lean) * t;
+  // Down in the snow after a crash: twisted round and rolled over onto its side, then back up.
+  const down = over(was.fallen + (now.fallen - was.fallen) * t);
+  out.yaw = lerpAngle(was.yaw, now.yaw, t) - now.side * TWIST * down;
+  out.roll = was.lean + (now.lean - was.lean) * t + now.side * LIE * down;
   out.heading = lerpAngle(was.view, now.view, t);
   out.done = now.done;
   lie(area, out);
+  if (down > 0) out.rise += LIFT * Math.max(0, Math.abs(out.roll) - LEAN_MOST) + CLEAR * down;
   return out;
 }
 

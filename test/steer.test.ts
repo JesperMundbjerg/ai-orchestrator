@@ -143,7 +143,7 @@ test("the eagle never skis uphill on its own: standing it only pivots or goes do
 
 test("at an edge, skis pointing out of the groomed band brake evenly to a stop just inside it, never turned; pointed back in, the eagle goes on", () => {
   for (const side of [-1, 1]) {
-    const c = quiet(60, side * 10, 12), r = at(60, side * 10, side * 0.5, 8, c), yaw = r.yaw;
+    const c = quiet(45, side * 10, 12), r = at(45, side * 10, side * 0.5, 8, c), yaw = r.yaw;
     let decel = 0, last = r.v, furthest = 0;
     hold(r, 0, 6, (s) => {
       // The last step, from a walking pace to standing, aside.

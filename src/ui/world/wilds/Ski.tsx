@@ -10,8 +10,8 @@ import { CHAIRS, SKIERS, SkiArea, placement, type Placement } from "./ski.ts";
 import { lift as owlLift } from "./liftRide.ts";
 import { board, riding } from "./ride.ts";
 import { descend, pairAt, skiing, type Descent, type Steered } from "./descent.ts";
-import type { Run } from "./steer.ts";
-import { cablePoints, chair, liftStructure, owlSkis, skierCarving, skierSitting, skierStanding } from "./skiShapes.ts";
+import { runPoint, type Run } from "./steer.ts";
+import { cablePoints, chair, liftStructure, offPisteObstacles, owlSkis, skierCarving, skierSitting, skierStanding, snowClod } from "./skiShapes.ts";
 
 /** Chairs and skiers are drawn and animated only within this plan distance of the ski area, in view. */
 export const SKI_NEAR = 420;
@@ -21,6 +21,8 @@ const JACKETS = ["#c7372f", "#1f5fa8", "#f2c230", "#2f8f5b", "#7a3fa0", "#e2682a
 const ZERO = new Matrix4().makeScale(0, 0, 0);
 /** The waiting pair stands on its tails, this far of each sunk in the snow, leaning back a little. */
 const SUNK = 0.12, LEAN = 0.1;
+/** A crash throws up CLODS clods of snow that fly out and fall back over PUFF seconds. */
+const CLODS = 10, PUFF = 1.1;
 
 /** Read by the opt-in wilds measurement hook only. */
 export const skiStatus = { outside: false, massif: false, lift: false, movers: false, animating: false, riding: false, skiing: false, descent: null as Descent | null, steered: null as Steered | null, frames: 0, seconds: 0, skiers: [] as Placement[] };
@@ -41,6 +43,8 @@ interface Drawing {
   skiers: InstancedMesh[];
   /** The founder's pair of skis, standing at the top station; hidden while the owl wears them. */
   skis: Mesh;
+  /** The snow a crash throws up (drawn only just after one). */
+  puff: InstancedMesh;
   area: SkiArea;
   requested: boolean;
   request: () => void;
@@ -82,6 +86,10 @@ export function Ski({ office }: { office: Rect }) {
     cableGeometry.setAttribute("position", new BufferAttribute(cablePoints(area), 3));
     const cable = new LineSegments(cableGeometry, cableMaterial);
     for (const m of [structure, cable]) { m.frustumCulled = false; lift.add(m); }
+    // The off-piste's trees, rocks and stumps: one merged mesh, one draw call, culled out of view.
+    const obstacles = new Mesh(offPisteObstacles(area), solid);
+    obstacles.name = "Ski mountain — off-piste obstacles";
+    lift.add(obstacles);
     const movers = new Group();
     const chairs = new InstancedMesh(chair(), solid, CHAIRS);
     const skiers = [skierCarving(), skierStanding(), skierSitting()].map((g) => {
@@ -96,8 +104,11 @@ export function Ski({ office }: { office: Rect }) {
     movers.add(skis);
     skis.position.set(pair.x, pair.y + 0.43 - SUNK, pair.z); skis.rotation.set(-Math.PI / 2 + LEAN, pair.yaw, 0, "YXZ");
     const waiting = new Sphere(new Vector3(pair.x, pair.y + 0.45, pair.z), 0.6);
+    const puff = new InstancedMesh(snowClod(), solid, CLODS);
+    puff.name = "Ski mountain — crash snow"; puff.frustumCulled = false; puff.visible = false;
+    movers.add(puff);
     root.add(massif, lift, movers);
-    const d: Drawing = { root, massif, lift, movers, chairs, skiers, skis, area, requested: false, request: () => {} };
+    const d: Drawing = { root, massif, lift, movers, chairs, skiers, skis, puff, area, requested: false, request: () => {} };
     drawing.current = d;
     // A click (not a drag) on a chair or on the lift's towers and stations puts the owl on a chair
     // going up; on the waiting skis (a generous sphere round them), puts them on and skis down.
@@ -180,8 +191,8 @@ export function Ski({ office }: { office: Rect }) {
       worker?.terminate();
       drawing.current = null;
       scene.remove(root);
-      for (const m of [chairs, ...skiers]) m.dispose();
-      for (const g of [massif.geometry, structure.geometry, cableGeometry, chairs.geometry, skis.geometry, ...skiers.map((m) => m.geometry)]) g.dispose();
+      for (const m of [chairs, puff, ...skiers]) m.dispose();
+      for (const g of [massif.geometry, structure.geometry, cableGeometry, obstacles.geometry, chairs.geometry, skis.geometry, puff.geometry, ...skiers.map((m) => m.geometry)]) g.dispose();
       for (const m of [solid, massifMaterial, dressed, cableMaterial]) m.dispose();
     };
   }, [scene, size, gl, camera, invalidate]);
@@ -234,6 +245,20 @@ export function Ski({ office }: { office: Rect }) {
     }
     // On the owl's feet while it skis, the owl draws them (Bird, in its bindings); back at the top once off.
     d.skis.visible = owlLift.skiing === null;
+    // Just after a crash: clods of snow fly out round the eagle and fall back.
+    const run = owlLift.skiing !== null && owlLift.skiing === skiStatus.steered ? skiStatus.steered.run() : null, since = run && run.hit >= 0 ? seconds - run.hitAt : Infinity;
+    d.puff.visible = since >= 0 && since < PUFF;
+    if (d.puff.visible && run) {
+      const at = runPoint(d.area, run.u, run.s), ground = d.area.groundAt(at.x, at.z), t = since / PUFF;
+      for (let i = 0; i < CLODS; i++) {
+        const angle = i * 2.39996 + run.crashes, out = (0.6 + 0.25 * (i % 3)) * (0.4 + 2.2 * t), up = (0.8 + 0.3 * (i % 4)) * t - 1.4 * t * t;
+        o.position.set(at.x + Math.sin(angle) * out, ground + 0.25 + Math.max(0, up * 1.8), at.z + Math.cos(angle) * out);
+        o.rotation.set(angle, angle * 2, 0); o.scale.setScalar(0.45 * (1 - t) * (0.7 + 0.15 * (i % 3))); o.updateMatrix();
+        d.puff.setMatrixAt(i, o.matrix);
+      }
+      o.scale.setScalar(1);
+      d.puff.instanceMatrix.needsUpdate = true;
+    }
     d.chairs.instanceMatrix.needsUpdate = true;
     for (const m of d.skiers) m.instanceMatrix.needsUpdate = true;
     skiStatus.frames++; skiStatus.seconds = seconds;

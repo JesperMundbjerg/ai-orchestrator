@@ -20,6 +20,12 @@
 // with A and D pressed now and then, then steered down the run to the bottom. It asserts that the
 // eagle sets off pointing down the run's first heading, that with no key held the heading never
 // changes, and that hands off it stops at an edge.
+// WILDS_SKI=offpiste clicks the skis at the top station and steers into the off-piste off the run's
+// right side (test/ski-pilot.fixture.ts): carelessly at its trees until it crashes, then, up again,
+// off the obstacle with A or D and carefully through and back onto the run. A webm, a frame each
+// second and four through the crash, the steered states, and draw calls at three fixed poses
+// looking over the off-piste; WILDS_SKI=offpiste-baseline measures only those poses (pair it with
+// WILDS_OFFICE_ROOT=<built checkout of the base>).
 // WILDS_AREAS=1 checks the Areas menu beside Front door instead (areasEvidence, at the end).
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -32,7 +38,8 @@ import { planBuilding } from "../src/ui/world/building.ts";
 import { SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
 import { pairAt } from "../src/ui/world/wilds/descent.ts";
 import { EDGE, LIMIT, leftAt, runPoint } from "../src/ui/world/wilds/steer.ts";
-import { BOTTOM, RUN, RUN_LENGTH, TOP } from "../src/ui/world/wilds/mountain.ts";
+import { BOTTOM, OFF_IN, OFF_OUT, RUN, RUN_LENGTH, TOP } from "../src/ui/world/wilds/mountain.ts";
+import { pilot } from "./ski-pilot.fixture.ts";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
 import { AREAS } from "../src/ui/world/areas.ts";
 /** Steering the measured descent and the video: [from, to, key] in seconds after the click on the skis (steering starts at the click). */
@@ -51,8 +58,9 @@ const url = `http://localhost:${port}`;
 const ski = process.env.WILDS_SKI;
 const down = ski === "down" || ski === "down-baseline";
 const straight = ski === "straight";
+const offpiste = ski === "offpiste" || ski === "offpiste-baseline";
 // Output stays out of the real ~/.review-inbox: a kept temp dir unless WILDS_OUTPUT names one.
-const out = process.env.WILDS_OUTPUT ?? join(await mkdtemp(join(tmpdir(), "wilds-output-")), straight ? "ski-straight" : down ? "ski-down" : ski ? "ski" : "wilds");
+const out = process.env.WILDS_OUTPUT ?? join(await mkdtemp(join(tmpdir(), "wilds-output-")), offpiste ? ski : straight ? "ski-straight" : down ? "ski-down" : ski ? "ski" : "wilds");
 await mkdir(out, { recursive: true });
 const root = process.env.WILDS_OFFICE_ROOT ?? process.cwd();
 const { child: office, stop } = await spawnScratchOffice(process.execPath, [join(root, "src/server/main.ts")], {
@@ -94,6 +102,8 @@ try {
     await areasEvidence({ browser, url, out, errors, failed });
   } else if (straight) {
     await skiStraightEvidence({ browser, url, out, errors, failed });
+  } else if (offpiste) {
+    await skiOffPisteEvidence({ browser, url, out, errors, failed, baseline: ski === "offpiste-baseline" });
   } else if (down) {
     await skiDownEvidence({ browser, page, url, out, read, pose, shot, summary, errors, failed, baseline: ski === "down-baseline" });
   } else if (ski) {
@@ -353,6 +363,102 @@ async function skiStraightEvidence({ browser, url, out, errors, failed }) {
       assert.ok(keyTurn > 1, `A and D turned the skis (${keyTurn.toFixed(2)} rad)`);
       assert.ok(log.reachedBottom, "steered down the run, it reaches the bottom");
     }
+  }
+  assert.ok(failed.every((u) => new URL(u).pathname === "/api/machine"), failed.join(", "));
+  assert.deepEqual(errors.filter((e) => !(failed.length && e.includes("404"))), []);
+  await writeFile(join(out, "measurements.json"), JSON.stringify(result, null, 2));
+}
+
+/**
+ * Off the piste: draw calls at fixed poses over it, then a recorded descent from the top station into
+ * it, a crash into one of its trees, rocks or stumps, getting up, off it with A or D, and on through
+ * it back onto the run.
+ */
+async function skiOffPisteEvidence({ browser, url, out, errors, failed, baseline }) {
+  const look = (from, to, pitch, lift) => ({ x: from.x, z: from.z, yaw: Math.atan2(to.x - from.x, -(to.z - from.z)), pitch, lift });
+  const area = new SkiArea(planBuilding([], [], []).bounds), wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  const unload = area.gripAt(area.line, placement()), dx = (TOP.x - BOTTOM.x) / area.line, dz = (TOP.z - BOTTOM.z) / area.line;
+  const topPose = { x: unload.x - dx * 3.2, z: unload.z - dz * 3.2, yaw: Math.atan2(dx, -dz), pitch: -0.12, lift: 0 };
+  const result = { date: new Date().toISOString(), browser: await browser.version(), viewport: "1280x720 DPR 1", renderer: "Chromium headless, ANGLE Metal", root: process.env.WILDS_OFFICE_ROOT ?? process.cwd(), poses: {} };
+  // Fixed poses: from the run's top over the gap, from the groomed band across it, and from inside it.
+  const POSES = {
+    "top-station": topPose,
+    "across-from-run": look(runPoint(area, 55, -8), runPoint(area, 105, 38), -0.55, 0.35),
+    "inside-off-piste": look(runPoint(area, 82, 30), runPoint(area, 130, 36), -0.7, 0.6),
+  };
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, recordVideo: baseline ? undefined : { dir: out, size: { width: 1280, height: 720 } } });
+  const page = await context.newPage();
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("response", (r) => { if (r.status() >= 400) failed.push(r.url()); });
+  const samples = [], frames = [], read = () => page.evaluate(() => { const r = window.__wilds.read(), k = window.__wilds.ski(); return { calls: r.calls, triangles: r.triangles, skiing: k.skiing, run: k.run }; });
+  const frame = async (label, run) => { const path = join(out, `${String(frames.length).padStart(3, "0")}-${label}.png`); await page.screenshot({ path }); frames.push({ label, path, run: run && { u: +run.u.toFixed(1), s: +run.s.toFixed(1), v: +run.v.toFixed(2), fallen: +run.fallen.toFixed(2), crashes: run.crashes } }); };
+  let held = null;
+  try {
+    await page.addInitScript(() => localStorage.setItem("review-inbox.office-layout", "building"));
+    await page.goto(`${url}/?wildsMeasure=1#/world`);
+    await page.waitForFunction(() => window.__wilds?.read().chunks === 81, null, { timeout: 30000 });
+    for (const [name, pose] of Object.entries(POSES)) {
+      await page.evaluate((detail) => dispatchEvent(new CustomEvent("wilds-measure-pose", { detail })), pose);
+      await page.waitForFunction(() => window.__wilds.read().pending === 0 && window.__wilds.ski().massif, null, { timeout: 30000 });
+      await delay(1800);
+      const calls = [];
+      for (let i = 0; i < 10; i++) { calls.push((await read()).calls); await delay(100); }
+      const path = join(out, `pose-${name}.png`);
+      await page.screenshot({ path });
+      result.poses[name] = { calls: Math.max(...calls), path };
+    }
+    console.log(JSON.stringify(result.poses));
+    if (baseline) return;
+    // The descent: from the pair at the top station.
+    await page.evaluate((detail) => dispatchEvent(new CustomEvent("wilds-measure-pose", { detail })), topPose);
+    await page.waitForFunction(() => window.__wilds.read().pending === 0 && window.__wilds.skis(), null, { timeout: 30000 });
+    await delay(1500);
+    const pair = await page.evaluate(() => window.__wilds.skis());
+    await page.mouse.click(pair.x, pair.y);
+    await page.waitForFunction(() => window.__wilds.ski().skiing, null, { timeout: 3000 });
+    const started = Date.now(), crashFrames = [0.3, 0.8, 1.4, 2.2];
+    // Out into the off-piste from the top of its gap, 22 m past the groomed band; careless until the first crash.
+    const into = (u) => (u < OFF_IN - 6 ? 4 : u < 150 ? 39.5 : 0);
+    let nextFrame = 0, hitAt = null, crashShots = 0, upAt = null;
+    for (;;) {
+      const t = (Date.now() - started) / 1000, s = await read();
+      if (!s.skiing) break;
+      const r = s.run;
+      if (r && r.crashes && hitAt === null) hitAt = t;
+      if (r && hitAt !== null && upAt === null && r.fallen === 0) upAt = t;
+      const k = r ? pilot(area, r, into, !r.crashes) : 0, key = k < 0 ? "a" : k > 0 ? "d" : null;
+      if (key !== held) { if (held) await page.keyboard.up(held); if (key) await page.keyboard.down(key); held = key; }
+      if (r) samples.push({ t: Math.round(t * 100) / 100, key, calls: s.calls, u: r.u, s: r.s, a: r.a, v: r.v, yaw: r.yaw, fallen: r.fallen, crashes: r.crashes, hit: r.hit });
+      if (hitAt !== null && crashShots < crashFrames.length && t - hitAt >= crashFrames[crashShots]) await frame(`crash-${crashShots++}`, r);
+      else if (t >= nextFrame) { await frame("run", r); nextFrame = t + 1; }
+      // Back on the groomed run below the off-piste: enough.
+      if (r && r.u > OFF_OUT + 15) break;
+      assert.ok(t < 150, "it comes back onto the run");
+      await delay(60);
+    }
+  } finally {
+    if (held) await page.keyboard.up(held).catch(() => {});
+    await page.close();
+    result.video = baseline ? null : await page.video().path();
+    await context.close();
+  }
+  result.frames = frames;
+  if (!baseline) {
+    const first = samples.findIndex((x) => x.crashes > 0), hit = samples[first], last = samples.at(-1);
+    const down = samples.filter((x) => x.fallen > 0), lying = down.length && down.every((x) => x.u === down[0].u || x.crashes > down[0].crashes);
+    const after = samples.slice(first).find((x) => x.fallen === 0 && x.v > 2);
+    result.descent = {
+      seconds: last.t, crashes: last.crashes,
+      crash: hit && { t: hit.t, u: +hit.u.toFixed(1), s: +hit.s.toFixed(1), obstacle: hit.hit, speedBefore: +samples[first - 1].v.toFixed(2) },
+      goingAgain: after && { t: after.t, u: +after.u.toFixed(1), s: +after.s.toFixed(1), v: +after.v.toFixed(2) },
+      callsWhileSkiing: summary(samples.map((x) => x.calls)), end: { u: +last.u.toFixed(1), s: +last.s.toFixed(1) },
+    };
+    await writeFile(join(out, "steering.json"), JSON.stringify(samples));
+    console.log(JSON.stringify(result.descent));
+    assert.ok(hit, "it crashed into one of the off-piste's obstacles");
+    assert.ok(lying, "down, it lies where it fell");
+    assert.ok(after, "it got up and went on");
+    assert.ok(last.u > OFF_OUT, "back onto the run below the off-piste");
   }
   assert.ok(failed.every((u) => new URL(u).pathname === "/api/machine"), failed.join(", "));
   assert.deepEqual(errors.filter((e) => !(failed.length && e.includes("404"))), []);

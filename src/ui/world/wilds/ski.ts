@@ -65,8 +65,8 @@ export function runProgress(time: number): number {
   while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (RUN_TIME[mid]! <= time) lo = mid; else hi = mid; }
   return Math.min(RUN_LENGTH, lo + (time - RUN_TIME[lo]!) / (RUN_TIME[hi]! - RUN_TIME[lo]!));
 }
-/** Centreline position and unit tangent at plan distance u (top to bottom). */
-function centre(u: number, out: { x: number; z: number; tx: number; tz: number }) {
+/** The centreline's plan point u metres down it and its unit direction there (shared by the skiers, the eagle and the off-piste). */
+export function centre(u: number, out: { x: number; z: number; tx: number; tz: number }) {
   let lo = 0, hi = RUN_LENGTHS.length - 1;
   while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (RUN_LENGTHS[mid]! <= u) lo = mid; else hi = mid; }
   const t = Math.max(0, Math.min(1, (u - RUN_LENGTHS[lo]!) / (RUN_LENGTHS[hi]! - RUN_LENGTHS[lo]! || 1)));

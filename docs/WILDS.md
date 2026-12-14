@@ -199,6 +199,27 @@ Steering adds no draw calls or meshes; its fixed 1/120 s steps cost about 13 µs
 
 Steering from the pair (A 1.5 s after the click, while the eagle still stood or glided off; then D, A, D and hands off), measured the same way, before the glide was taken out: steering began 1.59 s after the click, 3.5 s before the top of the lane. Descending calls 49 / 54 / 57, 80.8k triangles, frame interval 21.0 / 28.0 / 31.7 ms, frame CPU 2.4 / 4.2 / 13.7 ms (one CPU spike; an earlier run had 14.8 ms and 67 ms once each, and other runs none, so they look like scheduling rather than the steering). Each key swung the skis 1.55–2.28 rad its way; the eagle went 8.2 m left on the first A, 6.2 and 7.2 m right on the two Ds; the second A carried it only 0.8 m, with a skier alongside. 82 s from the click to the stop, 20.5 m from the base station, the nearest skier 5.3 m, the camera at least 0.60 m above the snow.
 
+### Off the piste
+
+The founder wanted "more obstacles I can crash into": an off-piste that is less normal. It opens off the groomed run's **right** side (looking down), from 62 m to 190 m down the run, away from the lift and the skiers, who keep to the groomed band. From 78 m to 130 m it is 40 m wide past the band; above that it opens over 16 m, and below 130 m it funnels back onto the run over 60 m. Where it doesn't open, the run's edges are as they were: the skis stop at the edge they point out of and wait for A or D. Its outer side and the funnel stop the eagle the same way (`steer.rightAt`, which is `mountain.outerAt`).
+
+- **The snow** (`mountain.ts`): ungroomed (`offPisteWeight`, 4 m soft sides), with ±0.5 m bumps over about 7 m. The world's own trees and rocks are kept out of it (`clearOfRuns`), so the only things standing in it are its own obstacles.
+- **The obstacles** (`offPiste.ts`): 78 fixed ones on a jittered 5 m lattice: 36 pines, 24 rocks and 18 stumps, each a plan circle (pine trunk-and-branches 1.05 m, rock 1.1 m, stump 0.32 m, scaled 0.7–1.35). They stay 3.5 m clear of the groomed band (the way in is open) and 1.5 m inside the outer side, with at least 1.2 m between any two, so there is always a line through. They are one merged mesh (`skiShapes.offPisteObstacles`), snow on their tops, frustum-culled: one draw call when in view.
+- **Hitting one** (`steer.ts`): the eagle is a 0.45 m circle (`EAGLE_R`), tested each 1/120 s step against an 8 m grid (`offPiste.touching`, no allocation). It never goes into an obstacle: it is held at its side. Straight at it faster than 3 m/s (`CRASH_V`, the speed into it) is a **crash**. The eagle stops dead, falls over onto its side, downhill, with a puff of snow, lies there, and gets up after 1.8 s (`FALL`) where it fell, skis on, its heading as it was. While down, no key does anything. Standing against the obstacle, it stays there until A or D turn it off it, then gravity takes it on. Slower than `CRASH_V`, or glancing, there is no fall: it is held at the side and keeps only the speed that carries it past, so a glancing touch slides round. The founder chose this ("Fall and get up", `offpiste-crash`) over the skis coming off or bouncing off.
+- **Drawn** (`descent.runPose`): the fall is a roll onto the side (1.3 rad) and a twist, eased in over 0.3 s and out over 0.6 s. The eagle is lifted while it lies so its skis rest on their edges, never in the snow (`test/owl-pose.test.ts`). The puff is 10 instanced snow clods for 1.1 s after a crash: one more draw call, only then.
+
+Checks: `node --test test/offpiste.test.ts` (the zone, the obstacles' placement, `touching`, crashes and getting up, slow and glancing touches, the outer side and the funnel, random keys never into an obstacle or past a side, the same crashes at 30, 60 or 144 fps). `test/ski-pilot.fixture.ts` steers as a careful founder would: round obstacles, off one it stands against, downhill on the bumps. Careless, it skis into them.
+
+Measured with `WILDS_SKI=offpiste` (headless Chromium, ANGLE Metal, 1280×720 DPR 1), and `WILDS_SKI=offpiste-baseline WILDS_OFFICE_ROOT=<built 67ac289>` for before, at the same fixed poses:
+
+| Pose | Before (67ac289) | After |
+| --- | ---: | ---: |
+| Top station (off-piste out of view) | 51 | 51 |
+| Over the off-piste from the run | 40 | 41 |
+| Over the off-piste from inside it | 42 | 43 |
+
+The obstacles add one draw call where they are in view, and the puff one more for the 1.1 s after a crash. In the recorded run (skis clicked at the top station, carelessly at the trees, then carefully through and back onto the run), the eagle crashed into a pine at 8.8 m/s 84 m down the run, lay there, and was moving again 2.4 s later. On the way through, with ~100 ms between the script's reads and its keys, it crashed five more times. It was back on the run 205 m down after 72 s. Draw calls while skiing were 52 / 58 / 61 (p50 / p95 / max), along a route that has the forest and the off-piste in view.
+
 ## Areas
 
 **Areas ▾**, beside **Front door ↗** in the office's toolbar, takes the eagle to a named place. The places are one list of data in `areas.ts` (`AREAS`): an id, a label, a one-line hint and where to stand and look. Adding an area is one more line there; `AreasMenu.tsx` lists whatever is in it.

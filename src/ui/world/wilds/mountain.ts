@@ -95,6 +95,49 @@ export function runDistance(x: number, z: number): number {
   }
   return Math.sqrt(best);
 }
+// The off-piste: a gap in the groomed run's right side (going down; the pair's side, away from the
+// lift and the skiers) opens onto rough, ungroomed snow with trees, rocks and stumps (offPiste.ts),
+// and funnels back in lower down. In the run's own frame (u metres down the centreline, s metres
+// right of it): from OFF_IN to OFF_OPEN the outer side moves out to OFF_WIDE beyond the groomed
+// band, and from OFF_CLOSE to OFF_OUT back in to it.
+/** The groomed band's right side, metres right of the centreline (steer.LIMIT). */
+export const BAND = PISTE_HALF_WIDTH - 1.5;
+export const OFF_IN = 62, OFF_OPEN = 78, OFF_CLOSE = 130, OFF_OUT = 190, OFF_WIDE = 40;
+/** The off-piste's outer side at u, metres right of the centreline: the band's right side where it is shut. */
+export const outerAt = (u: number) => BAND + OFF_WIDE * between(OFF_IN, OFF_OPEN, u) * (1 - between(OFF_CLOSE, OFF_OUT, u));
+/** The off-piste's snow fades in over SOFT metres beyond the groomed band, and out SOFT beyond its outer side. */
+const SOFT = 4;
+// The centreline samples the off-piste lies beside, and a box round it all: most points skip it.
+const OFF_FIRST = RUN_LENGTHS.findIndex((l) => l >= OFF_IN - 20), OFF_LAST = RUN_LENGTHS.findIndex((l) => l >= OFF_OUT + 20);
+const OFF_BOX = (() => {
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (let i = OFF_FIRST; i <= OFF_LAST; i++) {
+    const r = BAND + OFF_WIDE + SOFT + 2;
+    minX = Math.min(minX, RUN[i * 2]! - r); maxX = Math.max(maxX, RUN[i * 2]! + r); minZ = Math.min(minZ, RUN[i * 2 + 1]! - r); maxZ = Math.max(maxZ, RUN[i * 2 + 1]! + r);
+  }
+  return [minX, maxX, minZ, maxZ] as const;
+})();
+/**
+ * 1 on the off-piste's snow, fading to 0 at its sides; 0 on the groomed run and everywhere else.
+ * (u, s) is the nearest point of the centreline, which is the run's frame wherever the bend's
+ * radius is wider than the off-piste (it is, at least 110 m).
+ */
+export function offPisteWeight(x: number, z: number): number {
+  if (x < OFF_BOX[0] || x > OFF_BOX[1] || z < OFF_BOX[2] || z > OFF_BOX[3]) return 0;
+  let best = Infinity, u = 0, s = 0;
+  for (let i = OFF_FIRST; i < OFF_LAST; i++) {
+    const ax = RUN[i * 2]!, az = RUN[i * 2 + 1]!, dx = RUN[i * 2 + 2]! - ax, dz = RUN[i * 2 + 3]! - az, l = Math.hypot(dx, dz) || 1;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (l * l)));
+    const ex = x - ax - dx * t, ez = z - az - dz * t, d = ex * ex + ez * ez;
+    if (d < best) { best = d; u = RUN_LENGTHS[i]! + t * l; s = (ex * -dz + ez * dx) / l; }
+  }
+  const outer = outerAt(u);
+  if (outer - BAND < SOFT) return 0;
+  return between(BAND, BAND + SOFT, s) * (1 - between(outer, outer + SOFT, s));
+}
+/** The off-piste's bumps: up and down by MOGUL metres over a few metres, never steep enough to make a hollow on its slope. */
+const MOGUL = 0.5;
+
 /** 1 on the groomed piste, fading to 0 just beyond its edge. */
 export const pisteWeight = (x: number, z: number) => 1 - between(PISTE_HALF_WIDTH - 5, PISTE_HALF_WIDTH + 5, runDistance(x, z));
 
@@ -129,8 +172,9 @@ export function rise(x: number, z: number): number {
   const ridges = ridged(wx / 95, wz / 95, 3) - 0.55;
   const ribs = ridged(x / 36, z / 36, 7) - 0.5;
   const grain = noise(x / 15, z / 15, 11) - 0.5;
-  const calm = 1 - 0.85 * pisteWeight(x, z);
-  return Math.max(0, h + (ridges * 26 * e ** 0.7 + ribs * 6 * e + grain * 2.4 * e) * calm);
+  const calm = 1 - 0.85 * pisteWeight(x, z), rough = offPisteWeight(x, z);
+  const bumps = rough > 0 ? (noise(x / 7, z / 7, 53) - 0.5) * 2 * MOGUL * rough : 0;
+  return Math.max(0, h + (ridges * 26 * e ** 0.7 + ribs * 6 * e + grain * 2.4 * e) * calm + bumps);
 }
 /** The whole wilds height where the mountain stands, given the meadow's height `meadow` there. */
 export function onMountain(x: number, z: number, meadow: number): number {
@@ -186,5 +230,8 @@ export function treeAllowed(x: number, z: number, y: number, chance: number, doo
   if (!clearOfRuns(x, z)) return false;
   return chance < 1 - between(40, 95, y);
 }
-/** Away from the piste, the lift line and the base area (where rocks and trees may stand). */
-export const clearOfRuns = (x: number, z: number) => runDistance(x, z) >= PISTE_HALF_WIDTH + 3 && liftDistance(x, z) >= 9 && apronWeight(x, z) <= 0;
+/**
+ * Away from the piste, the lift line, the base area and the off-piste (where rocks and trees may
+ * stand; the off-piste has its own, the eagle's obstacles, in offPiste.ts).
+ */
+export const clearOfRuns = (x: number, z: number) => runDistance(x, z) >= PISTE_HALF_WIDTH + 3 && liftDistance(x, z) >= 9 && apronWeight(x, z) <= 0 && offPisteWeight(x, z) <= 0;

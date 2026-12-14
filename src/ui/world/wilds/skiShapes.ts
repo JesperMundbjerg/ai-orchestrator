@@ -1,10 +1,11 @@
 // Baked low-poly ski-area models: one merged, vertex-coloured geometry per kind. Skier jackets
 // carry a `skiTint` weight so each instance's colour reaches only the jacket.
-import { BoxGeometry, BufferGeometry, Color, CylinderGeometry, Euler, Float32BufferAttribute, IcosahedronGeometry, Matrix4, Quaternion, Vector3 } from "three";
+import { BoxGeometry, BufferGeometry, Color, ConeGeometry, CylinderGeometry, Euler, Float32BufferAttribute, IcosahedronGeometry, Matrix4, Quaternion, Vector3 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { GAUGE, HANGER, placement, type SkiArea } from "./ski.ts";
 import { SEAT_FRONT, SEAT_TOP } from "./liftRide.ts";
 import { BOTTOM, PISTE_HALF_WIDTH, RUN, RUN_LENGTHS, TOP } from "./mountain.ts";
+import { OBSTACLE, OBSTACLES, PINE_R, ROCK_R, STUMP_R } from "./offPiste.ts";
 
 type V3 = [number, number, number];
 class Parts {
@@ -216,4 +217,43 @@ export function cablePoints(area: SkiArea): Float32Array {
     out.push(grip.x, grip.y + 0.04, grip.z);
   }
   return new Float32Array(out);
+}
+
+const NEEDLES = ["#2c5640", "#355f45", "#2a4d3b"], SNOW_CAP = "#eef2f7", BARK = "#5b4330", STONE = ["#8a867d", "#7b776f", "#96918a"];
+/**
+ * The off-piste's trees, rocks and stumps (offPiste.ts), in world space, one merged geometry: one
+ * draw call for all of them. Each is drawn as wide at the eagle's height as what the eagle meets
+ * of it: a young spruce's lowest branches sweep down to the snow, a rock's flank, a stump. Their
+ * feet sit at the lowest snow under them, so none floats on the slope.
+ */
+export function offPisteObstacles(area: SkiArea): BufferGeometry {
+  const m = new Parts();
+  OBSTACLES.forEach((o, n) => {
+    let y = Infinity;
+    for (let k = 0; k < 6; k++) y = Math.min(y, area.groundAt(o.x + Math.sin(k) * o.r, o.z + Math.cos(k) * o.r));
+    const z = o.size, turn: V3 = [0, o.yaw, 0];
+    if (o.kind === OBSTACLE.pine) {
+      m.add(new CylinderGeometry(0.1, 0.16, 1, 6), [o.x, y + 0.45 * z, o.z], [z, 0.9 * z, z], BARK);
+      // Three tiers, the lowest PINE_R wide at the eagle's middle, each with snow on its shoulders.
+      for (const [base, wide, tall] of [[0.2, 1.2, 1.6], [1.05, 0.92, 1.45], [1.9, 0.64, 1.3]] as const) {
+        const r = (wide * PINE_R) / 1.05;
+        m.add(new ConeGeometry(r, tall, 7), [o.x, y + (base + tall / 2) * z, o.z], [z, z, z], NEEDLES[n % 3]!, turn);
+        m.add(new ConeGeometry(r * 0.55, tall * 0.4, 7), [o.x, y + (base + tall * 0.62) * z, o.z], [z, z, z], SNOW_CAP, turn);
+      }
+    } else if (o.kind === OBSTACLE.rock) {
+      m.add(new IcosahedronGeometry(1, 0), [o.x, y + 0.3 * z, o.z], [ROCK_R * z, 0.75 * z, ROCK_R * 0.9 * z], STONE[n % 3]!, turn);
+      m.add(new IcosahedronGeometry(1, 0), [o.x, y + 0.72 * z, o.z], [ROCK_R * 0.7 * z, 0.22 * z, ROCK_R * 0.6 * z], SNOW_CAP, turn);
+    } else {
+      m.add(new CylinderGeometry(STUMP_R * 0.85, STUMP_R, 1, 7), [o.x, y + 0.25 * z, o.z], [z, 0.55 * z, z], BARK, turn);
+      m.add(new CylinderGeometry(STUMP_R * 0.9, STUMP_R * 0.85, 1, 7), [o.x, y + 0.55 * z, o.z], [z, 0.07 * z, z], SNOW_CAP, turn);
+    }
+  });
+  return m.finish();
+}
+
+/** One clod of snow thrown up by a crash, a unit across: the crash's puff draws a few, instanced. */
+export function snowClod(): BufferGeometry {
+  const m = new Parts();
+  m.blob([0, 0, 0], [0.5, 0.42, 0.5], SNOW_CAP);
+  return m.finish();
 }

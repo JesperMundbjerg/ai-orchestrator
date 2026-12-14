@@ -31,9 +31,18 @@
 // The top: steering starts at the pair, before the run's own start, so above u = 0 the frame
 // carries on straight up the run's first heading (to U_TOP, the pair's level). The top station's
 // bull wheel and the low chairs coming into it are kept out of: the eagle slides round them.
+//
+// The off-piste (mountain.ts, offPiste.ts): from OFF_IN to OFF_OUT the right side is a gap onto
+// rough snow, and the band's right side there is the off-piste's outer side (`rightAt`), with the
+// same stop at the edge. Its trees, rocks and stumps are never skied into: running into one faster
+// than CRASH_V is a crash. The eagle falls over beside it, downhill, lies FALL seconds and gets up
+// where it fell, skis on and heading as it was, and stands there until A or D turn it off the
+// obstacle (the founder's choice, `offpiste-crash`). Slower, or a glancing touch, it is held at
+// the obstacle's side and keeps only the speed that carries it past.
 import type { Lane, SkiArea } from "./ski.ts";
 import { POSE, SKIERS, placement } from "./ski.ts";
-import { BOTTOM, RUN_LENGTH, TOP as STATION, between } from "./mountain.ts";
+import { BOTTOM, RUN_LENGTH, TOP as STATION, between, outerAt } from "./mountain.ts";
+import { EAGLE_R, OBSTACLES, touching } from "./offPiste.ts";
 
 /** Seconds per step: every descent is stepped on this grid of the skiers' clock. */
 export const H = 1 / 120;
@@ -73,6 +82,10 @@ const STOPPED = 0.005;
 const SKATE = 1.5, V_SKATE = 3.2;
 /** The lean eases over LEAN_IN seconds; the view's heading follows the skis over VIEW seconds. */
 const LEAN_IN = 0.12, LEAN_MOST = 0.85, VIEW = 0.8;
+/** Into an obstacle faster than this (m/s, the speed straight at it) is a crash. */
+export const CRASH_V = 3;
+/** Seconds a crash keeps the eagle down: falling over, lying in the snow and getting up. */
+export const FALL = 1.8;
 
 export interface Run {
   /** The skiers' clock this state is at (seconds, as performance.now() / 1000). */
@@ -98,6 +111,15 @@ export interface Run {
   done: boolean;
   /** Steps on which a skier closed in faster than the eagle slid aside, so it was pushed back out to GAP. */
   shoved: number;
+  /** Seconds still to lie in the snow after a crash (0 standing); which way it fell (1 to its right, -1 left). */
+  fallen: number;
+  side: number;
+  /** Crashes so far; the obstacle last crashed into (its index in OBSTACLES, -1 none) and when (the clock). */
+  crashes: number;
+  hit: number;
+  hitAt: number;
+  /** The obstacle it is held at the side of (-1 none). */
+  touch: number;
 }
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -147,6 +169,9 @@ function bend(area: SkiArea, u: number): number {
 export const leftAt = (u: number) => -LIMIT + (LIMIT + FINISH_LEFT) * between(HERD_FROM, HERD_TO, u);
 /** How far the band's left side moves right per metre down the run at u. */
 const leftSlope = (u: number) => (leftAt(u + 0.5) - leftAt(u - 0.5));
+/** The band's right side at u: LIMIT, or where the off-piste opens, its outer side. */
+export const rightAt = (u: number) => outerAt(u);
+const rightSlope = (u: number) => (rightAt(u + 0.5) - rightAt(u - 0.5));
 
 export const copyRun = (from: Run, to: Run): Run => Object.assign(to, from);
 
@@ -156,7 +181,7 @@ export const copyRun = (from: Run, to: Run): Run => Object.assign(to, from);
  */
 export function startAt(area: SkiArea, clock: number, x: number, z: number, yaw: number, v: number, view: number): Run {
   const at = runAt(area, x, z, { u: 0, s: 0 }), a = wrap(runPoint(area, at.u, at.s).yaw - yaw);
-  return { clock, u: at.u, s: at.s, a, v, turn: 0, idle: 0, yaw, lean: 0, view, brake: 0, done: false, shoved: 0 };
+  return { clock, u: at.u, s: at.s, a, v, turn: 0, idle: 0, yaw, lean: 0, view, brake: 0, done: false, shoved: 0, fallen: 0, side: 1, crashes: 0, hit: -1, hitAt: -1, touch: -1 };
 }
 
 /**
@@ -169,8 +194,16 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
   const r = out;
   r.clock = from.clock + H;
   if (r.done) return r;
+  // Lying in the snow after a crash: nothing moves and no key turns the skis until it is up.
+  if (r.fallen > 0) {
+    r.fallen = Math.max(0, r.fallen - H); r.v = 0; r.turn = 0;
+    r.idle = steer === 0 ? Math.min(STILL_FOR, r.idle + H) : 0;
+    r.lean -= r.lean * (1 - Math.exp(-H / LEAN_IN));
+    r.view = wrap(r.view + wrap(r.yaw - r.view) * (1 - Math.exp(-H / VIEW)));
+    return r;
+  }
   let { u, s, a, v } = r;
-  const lo = leftAt(u), hi = LIMIT;
+  const lo = leftAt(u), hi = rightAt(u), v0 = v;
   // What the skis are asked to do: the key held, else nothing (the turn eases out and the heading holds).
   const command = r.brake > 0 || steer === 0 ? 0 : Math.sign(steer);
   r.idle = steer === 0 ? Math.min(STILL_FOR, r.idle + H) : 0;
@@ -195,7 +228,7 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
     // Near a side with the skis pointing out of the band (out of the left side's own line, where it
     // moves right towards the finish): gravity no longer pushes, and it brakes evenly to a stop SHORT
     // inside the side. Pointing back in, it goes again.
-    const out = s > hi - EDGE ? Math.sin(a) : s < lo + EDGE ? Math.sin(Math.atan(leftSlope(u)) - a) : 0;
+    const out = s > hi - EDGE ? Math.sin(a - Math.atan(rightSlope(u))) : s < lo + EDGE ? Math.sin(Math.atan(leftSlope(u)) - a) : 0;
     if (out > 0) {
       const room = s > hi - EDGE ? hi - SHORT - s : s - lo - SHORT;
       accel = room <= STOPPED ? -Infinity : Math.min(0, accel) - (v * v * out) / (2 * room);
@@ -205,7 +238,7 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
   // Along the run and across it. The band's sides hold it in, and the finish's moving left side
   // carries it along; once outside that (pushed by a skier) it goes no further out.
   const along = v * Math.cos(a) * H, across = v * Math.sin(a) * H;
-  const k = bend(area, u), held = (to: number, was: number) => clamp(to, Math.min(leftAt(u), was), hi);
+  const k = bend(area, u), held = (to: number, was: number) => clamp(to, Math.min(leftAt(u), was), Math.max(rightAt(u), Math.min(was, hi)));
   u = clamp(u + along / Math.max(0.3, 1 + s * k), U_TOP, RUN_LENGTH);
   s = held(s + across, s);
   // Out of the skiers' way: slide aside within AVOID (now, or LEAD seconds on), and never closer than GAP.
@@ -216,7 +249,7 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
     area.skierAt(i, now + LEAD, SK, true);
     OTHERS[i * 4 + 2] = SK.kind === POSE.sit ? NaN : SK.x; OTHERS[i * 4 + 3] = SK.z;
   }
-  const middle = (leftAt(u) + hi) / 2;
+  const middle = (leftAt(u) + LIMIT) / 2;
   let p = runPoint(area, u, s), nx = -Math.cos(p.yaw), nz = Math.sin(p.yaw);
   const ex = p.x + Math.sin(p.yaw - a) * v * LEAD, ez = p.z + Math.cos(p.yaw - a) * v * LEAD;
   const nudged = s;
@@ -244,13 +277,37 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
     // Straight away from the skier (across the run when right on top of it), back out to GAP; on the
     // groomed run, though maybe past the finish's moving left side.
     const ux = d > 1e-6 ? dx / d : nx * (middle >= s ? 1 : -1), uz = d > 1e-6 ? dz / d : nz * (middle >= s ? 1 : -1), push = GAP - d;
-    s = clamp(s + push * (ux * nx + uz * nz), -LIMIT, hi);
+    s = clamp(s + push * (ux * nx + uz * nz), -LIMIT, Math.max(hi, rightAt(u)));
     u = clamp(u + (push * (ux * tx + uz * tz)) / Math.max(0.3, 1 + s * k), U_TOP, RUN_LENGTH);
     r.shoved++;
     p = runPoint(area, u, s); tx = Math.sin(p.yaw); tz = Math.cos(p.yaw); nx = -tz; nz = tx;
   }
   // Round the top station, never into it.
   if (u < STATION_BELOW) { TOP_AT.u = u; TOP_AT.s = s; if (station(area, TOP_AT) > 0) { u = TOP_AT.u; s = TOP_AT.s; } p = runPoint(area, u, s); }
+  // Never into an obstacle: held at its side, out along the line from its middle. Straight at it
+  // faster than CRASH_V is a crash; otherwise only the speed that carries the skis past it is kept,
+  // and held there, only that share of the pull gets it going: turned well off it, it slides round.
+  const struck = touching(p.x, p.z);
+  if (struck >= 0) {
+    const o = OBSTACLES[struck]!, dx = p.x - o.x, dz = p.z - o.z, d = Math.hypot(dx, dz);
+    tx = Math.sin(p.yaw); tz = Math.cos(p.yaw);
+    // Out from its middle (back the way the skis came, if right on it).
+    const ox = d > 1e-6 ? dx / d : -Math.sin(yaw), oz = d > 1e-6 ? dz / d : -Math.cos(yaw);
+    const into = -(Math.sin(yaw) * ox + Math.cos(yaw) * oz), push = o.r + EAGLE_R + 1e-6 - d;
+    s = clamp(s + push * (ox * -tz + oz * tx), -LIMIT, Math.max(hi, rightAt(u)));
+    u = clamp(u + (push * (ox * tx + oz * tz)) / Math.max(0.3, 1 + s * k), U_TOP, RUN_LENGTH);
+    if (v * into > CRASH_V) {
+      r.crashes++; r.hit = struck; r.hitAt = r.clock; r.turn = 0; v = 0;
+      // Falls over sideways, downhill: to its left where the snow rises to its right.
+      r.side = gx * -Math.cos(yaw) + gz * Math.sin(yaw) > 0 ? -1 : 1;
+      r.fallen = FALL;
+    } else if (into > 0) {
+      const past = Math.sqrt(Math.max(0, 1 - into * into));
+      v = (r.touch === struck ? v0 : v0 * past) + Math.max(0, v - v0) * past;
+    }
+    p = runPoint(area, u, s);
+  }
+  r.touch = struck;
   // The run-out: an even stop within RUN_OUT, whatever the speed it arrives with. Standing still on
   // the last stretch, hands off a while, it has stopped there.
   if (r.brake === 0 && u >= U_STOP) r.brake = Math.max(0.6, (v * v) / (2 * RUN_OUT));

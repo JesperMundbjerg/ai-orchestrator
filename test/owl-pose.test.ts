@@ -9,7 +9,9 @@ import { loadEagle, skinned, turned } from "./eagle.fixture.ts";
 import { chair } from "../src/ui/world/wilds/skiShapes.ts";
 import { SkiArea, HANGER, placement } from "../src/ui/world/wilds/ski.ts";
 import { board, seatAt } from "../src/ui/world/wilds/ride.ts";
-import { descend, skiing } from "../src/ui/world/wilds/descent.ts";
+import { descend, runPose, skiing } from "../src/ui/world/wilds/descent.ts";
+import { FALL, runPoint, startAt } from "../src/ui/world/wilds/steer.ts";
+import { EAGLE_R, OBSTACLES } from "../src/ui/world/wilds/offPiste.ts";
 import { SEAT_FRONT, SEAT_TOP, seatPose, skiPose, type SkiPose } from "../src/ui/world/wilds/liftRide.ts";
 import { ground } from "../src/ui/world/wilds/land.ts";
 import { BOTTOM } from "../src/ui/world/wilds/mountain.ts";
@@ -216,7 +218,7 @@ test("on skis: no flapping, a skier's stance with bent knees, each boot standing
 test("all the way down a descent the skis lie on the snow, never under it, and the boots stay on them", () => {
   // Steered: hands off, then A and D in turn, so the skis lie across the slope both ways too.
   const run = skiing(area, descend(area, T)), out = skiPose(), pose = owlPose(), v = new Vector3();
-  let under = 0, above = 0, worst = 0;
+  let under = 0, above = 0, worst = 0, fallen = 0, lifted = 0;
   for (let t = 0; !out.done && t < 200; t += 0.25) {
     run.pose(T + t, out, t > 10 && t < 40 ? (Math.floor(t / 2.5) % 2 ? 1 : -1) : 0);
     poseOwl(pose, flying, 0, 1, out, t, true);
@@ -232,12 +234,15 @@ test("all the way down a descent the skis lie on the snow, never under it, and t
         worst = Math.min(worst, gap);
       }
       if (lowest < -0.03) under++;
-      if (lowest > 0.03) above++;
+      // Fallen over after a crash, the skis are on their edges: off the snow but close to it.
+      if (run.run()!.fallen > 0) { fallen++; lifted = Math.max(lifted, lowest); }
+      else if (lowest > 0.03) above++;
     }
   }
   assert.ok(worst > -0.035, `never more than a few cm into the snow (${worst.toFixed(3)} m)`);
   assert.equal(under, 0, "no ski sunk into the snow");
   assert.equal(above, 0, "no ski floating above the snow");
+  assert.ok(lifted < 0.15, `fallen over, the skis rest on their edges close to the snow (${lifted.toFixed(3)} m at most, ${fallen} samples)`);
 });
 
 test("the knee solver keeps both segment lengths, bending forward", () => {
@@ -263,4 +268,32 @@ test("the pose writes into its own objects: no allocation per frame", () => {
   const q = rig.head.bone.quaternion;
   poseEagle(rig, both, THIGH, SHIN);
   assert.equal(rig.head.bone.quaternion, q);
+});
+
+test("fallen over beside an obstacle, on any slope and facing any way, the skis never go into the snow", () => {
+  const area = new SkiArea(office), v = new Vector3(), out = skiPose();
+  let worst = Infinity, lying = 0;
+  for (const o of OBSTACLES.filter((_, i) => i % 3 === 0)) for (let k = 0; k < 12; k++) {
+    // Stopped at the obstacle's side, facing it, then fallen over (downhill, as steer.ts has it).
+    const yaw = (k * Math.PI) / 6, r = startAt(area, 0, 0, 0, yaw, 0, yaw);
+    r.u = o.u - Math.cos(yaw - runPoint(area, o.u, o.s).yaw) * (o.r + EAGLE_R);
+    r.s = o.s + Math.sin(yaw - runPoint(area, o.u, o.s).yaw) * (o.r + EAGLE_R);
+    r.yaw = yaw;
+    for (const fallen of [FALL - 0.15, FALL / 2, 0.3]) {
+      r.side = 1; r.fallen = fallen;
+      runPose(area, r, r, 1, out);
+      if (out.bank > 0) { r.side = -1; runPose(area, r, r, 1, out); }
+      lying = Math.max(lying, Math.abs(out.roll));
+      const pose = poseOwl(owlPose(), flying, 0, 1, out, 5, true), root = rootOnSkis(out);
+      for (const l of pose.legs) {
+        const m = root.clone().multiply(skiFrame(l));
+        for (const z of [-SKI_FRONT, 0, SKI_BACK]) for (const x of [-SKI_HALF_WIDTH, SKI_HALF_WIDTH]) {
+          v.set(x, -SKI_THICK, z).applyMatrix4(m);
+          worst = Math.min(worst, v.y - ground(v.x, v.z, office));
+        }
+      }
+    }
+  }
+  assert.ok(lying > 1.2, `it lies right over on its side (${lying.toFixed(2)} rad)`);
+  assert.ok(worst > -0.03, `never into the snow (${worst.toFixed(3)} m at worst)`);
 });
