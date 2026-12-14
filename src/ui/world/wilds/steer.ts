@@ -7,8 +7,11 @@
 // not. The skis carve: they go where they point, never sideways, at the speed along them (v), so
 // turning is all the founder decides; gravity does the rest. The pull along the skis is read from
 // the drawn snow itself (`SkiArea.groundAt`), so the fall line, not the centreline, is fastest;
-// turning across it slows the eagle, pointing back up stops it, and it never climbs on its own. Drag
-// keeps the top speed near the skiers' pace.
+// turning across it slows the eagle, and pointing back up stops it and never climbs on its own. Drag
+// keeps the top speed near the skiers' pace. Pointing down the run or across it, a minimum push keeps
+// it going at V_MIN at least wherever the snow alone would stop it (gentle or bumpy snow, across the
+// hill, just up after a crash), so the skis are never stuck unless pointed back up the hill, at an
+// edge's stop, or squarely at an obstacle.
 //
 // Every step is H seconds of the skiers' own clock, whatever the frame rate: `stepRun` is a pure
 // function of (state, steer) to the next state, and a frame takes as many whole steps as fit (the
@@ -36,9 +39,10 @@
 // rough snow, and the band's right side there is the off-piste's outer side (`rightAt`), with the
 // same stop at the edge. Its trees, rocks and stumps are never skied into: running into one faster
 // than CRASH_V is a crash. The eagle falls over beside it, downhill, lies FALL seconds and gets up
-// where it fell, skis on and heading as it was, and stands there until A or D turn it off the
-// obstacle (the founder's choice, `offpiste-crash`). Slower, or a glancing touch, it is held at
-// the obstacle's side and keeps only the speed that carries it past.
+// where it fell, skis on and heading as it was (the founder's choice, `offpiste-crash`). Slower,
+// or a glancing touch, it is held at the obstacle's side and keeps only the speed that carries it
+// past. Up again, the minimum push slides it round the obstacle and on, unless it points squarely
+// at it: then it stands against it until A or D turn it off.
 import type { Lane, SkiArea } from "./ski.ts";
 import { POSE, SKIERS, placement } from "./ski.ts";
 import { BOTTOM, RUN, RUN_LENGTH, RUN_LENGTHS, TOP as STATION, between, outerAt } from "./mountain.ts";
@@ -81,6 +85,13 @@ const TURN_IN = 0.2, TURN_OUT = 0.35;
 const STOPPED = 0.005;
 /** On the flat, pointing down the run, the eagle skates up to V_SKATE; never uphill. */
 const SKATE = 1.5, V_SKATE = 3.2;
+/**
+ * The minimum push: pointing down the run or across it (within UPHILL of the way down), the skis
+ * are always pushed on to at least V_MIN, PUSH m/s² from standing, whatever the snow underfoot
+ * does (the off-piste's bumps, a gentle stretch, getting up after a crash), so they are never stuck.
+ * Pointing back up the hill there is none, and the edge's stop and the run-out's brake override it.
+ */
+export const V_MIN = 1.5, PUSH = 1.2, UPHILL = Math.PI / 2;
 /** The lean eases over LEAN_IN seconds; the view's heading follows the skis over VIEW seconds. */
 const LEAN_IN = 0.12, LEAN_MOST = 0.85, VIEW = 0.8;
 /** Into an obstacle faster than this (m/s, the speed straight at it) is a crash. */
@@ -259,6 +270,7 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
   else {
     let accel = (G * drop) / norm - (MU * G) / norm - DRAG * v * v - OVER * Math.max(0, v - TOP) ** 2 - SCRUB * v * Math.abs(spin);
     if (drop > FLAT && Math.abs(a) < 1) accel += SKATE * Math.max(0, 1 - v / V_SKATE) * (1 - Math.abs(a));
+    if (Math.abs(a) <= UPHILL) accel = Math.max(accel, PUSH * (1 - v / V_MIN));
     // Near a side with the skis pointing out of the band (out of the left side's own line, where it
     // moves right towards the finish): gravity no longer pushes, and it brakes evenly to a stop SHORT
     // inside the side. Pointing back in, it goes again.

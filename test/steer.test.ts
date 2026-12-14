@@ -4,7 +4,7 @@ import { GAUGE, POSE, QUEUE, SKIERS, SkiArea, placement } from "../src/ui/world/
 import { descend, pairAt, skiing, type Descent, type Steered } from "../src/ui/world/wilds/descent.ts";
 import { skiPose, type SkiPose } from "../src/ui/world/wilds/liftRide.ts";
 import { BOTTOM, PISTE_HALF_WIDTH, RUN_LENGTH, TOP, runDistance } from "../src/ui/world/wilds/mountain.ts";
-import { EDGE, GAP, H, LIMIT, SHORT, STATION_DOWN, STATION_R, copyRun, leftAt, runPoint, startAt, stepRun, type Run } from "../src/ui/world/wilds/steer.ts";
+import { EDGE, GAP, H, LIMIT, SHORT, STATION_DOWN, STATION_R, U_STOP, UPHILL, V_MIN, copyRun, leftAt, rightAt, runPoint, startAt, stepRun, type Run } from "../src/ui/world/wilds/steer.ts";
 
 const office = { minX: -24, maxX: 24, minZ: -22, maxZ: 21 };
 const area = new SkiArea(office);
@@ -45,7 +45,7 @@ const plan = (r: Run) => { const q = runPoint(area, r.u, r.s); return { x: q.x, 
 /**
  * The founder steering down the run: towards the middle of the groomed band 8 m on, A or D until the
  * skis point within 0.1 rad of it, then hands off (standing still, nearly down the run, to get going). Hands off alone, the skis go straight and stop at
- * the first edge they point out of, or wherever they point across the hill or up it.
+ * the first edge they point out of, or wherever they point back up the hill (pointing across it, the minimum push keeps them going).
  */
 function homeward(r: Run | null): number {
   if (!r || r.done) return 0;
@@ -117,13 +117,15 @@ test("speed builds down the fall line, drops turning across it, and pointing bac
   }
 });
 
-test("the eagle never skis uphill on its own: standing it only pivots or goes down, and moving uphill it slows to a stop", () => {
+test("pointing back up the hill the eagle never skis uphill on its own: standing it only pivots, and moving uphill it slows to a stop", () => {
   for (const u of [40, 120, 200]) {
     const c = quiet(u, 0);
-    for (const key of [0, -1, 1]) for (const a of [Math.PI, Math.PI / 2, -Math.PI / 2, 2.5]) {
+    // Pointing up the run (more than UPHILL from the way down) there is no minimum push; held, a key only pivots it.
+    for (const [key, a] of [[0, Math.PI], [0, 2.5], [0, -2.5], [0, UPHILL + 0.15], [0, -UPHILL - 0.15], [-1, Math.PI], [1, Math.PI]] as const) {
+      const seconds = key ? 1 : 4;
       const r = at(u, 0, a, 0, c), start = plan(r), h0 = area.groundAt(start.x, start.z);
       let highest = -Infinity;
-      hold(r, key, 4, (s) => { const q = plan(s); highest = Math.max(highest, area.groundAt(q.x, q.z) - h0); });
+      hold(r, key, seconds, (s) => { const q = plan(s); highest = Math.max(highest, area.groundAt(q.x, q.z) - h0); });
       assert.ok(highest < 0.01, `from rest at u ${u}, angle ${a.toFixed(2)}, steer ${key}: never higher (${highest.toFixed(3)} m)`);
     }
     // Moving straight up the run with no key: while the snow rises along its skis it slows every step,
@@ -139,6 +141,29 @@ test("the eagle never skis uphill on its own: standing it only pivots or goes do
     assert.equal(faster, 0, "pointing uphill it never speeds up");
     assert.ok(highest <= (6 * 6) / (2 * 9.81) + 0.05, `it climbs no higher than its speed carries it (${highest.toFixed(2)} m)`);
   }
+});
+
+/** The edge's stop (the founder's choice, `ski-straight-edge`): within EDGE of a side, pointing out of the band. */
+const edgeStop = (r: Run) => (r.s > rightAt(r.u) - EDGE && Math.sin(r.a - Math.atan(rightAt(r.u + 0.5) - rightAt(r.u - 0.5))) > 0) || (r.s < leftAt(r.u) + EDGE && Math.sin(Math.atan(leftAt(r.u + 0.5) - leftAt(r.u - 0.5)) - r.a) > 0);
+
+test("the minimum push: standing anywhere on the run pointed down it or across it, hands off, the eagle gets going and keeps going, unless at an edge's stop", () => {
+  let tried = 0, waited = 0;
+  for (let u = -8; u < U_STOP - 40; u += 29) for (let s = leftAt(u) + 1; s < LIMIT - 1; s += 7) for (let k = -3; k <= 3; k++) {
+    // Down the run, and round to straight across it either way (a hundredth of a radian inside, so rounding never tips it up the hill).
+    const a = (k / 3) * (UPHILL - 0.01);
+    const r = at(u, s, a, 0, quiet(u, s, 4));
+    // The way it went (round the top station, sliding along its side, is going too).
+    let slowest = Infinity, moved = 0, step = 0, last = plan(r);
+    hold(r, 0, 4, (x) => { if (++step * H > 2) slowest = Math.min(slowest, edgeStop(x) ? Infinity : x.v); const q = plan(x); moved += Math.hypot(q.x - last.x, q.z - last.z); last = q; });
+    tried++;
+    // Into the off-piste and against one of its obstacles: test/offpiste.test.ts.
+    if (r.crashes || r.touch >= 0) continue;
+    // Pointing out of the band at an edge: its stop, as before (tested below).
+    if (edgeStop(r)) { waited++; continue; }
+    assert.ok(moved > 1.5, `from (${u}, ${s.toFixed(1)}) pointed ${a.toFixed(2)} off the way down it got going (${moved.toFixed(2)} m)`);
+    assert.ok(slowest >= V_MIN * 0.75, `from (${u}, ${s.toFixed(1)}) pointed ${a.toFixed(2)}: kept going, at ${slowest.toFixed(2)} m/s at least over its last 2 s (ended at ${r.u.toFixed(1)}, ${r.s.toFixed(2)}, a ${r.a.toFixed(2)}, v ${r.v.toFixed(2)}, brake ${r.brake}, done ${r.done})`);
+  }
+  assert.ok(tried > 150 && waited < tried / 3, `${tried} tried, ${waited} at an edge's stop`);
 });
 
 test("at an edge, skis pointing out of the groomed band brake evenly to a stop just inside it, never turned; pointed back in, the eagle goes on", () => {

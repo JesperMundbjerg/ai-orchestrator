@@ -4,7 +4,7 @@ import { POSE, SKIERS, SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
 import { generate, chunkAt } from "../src/ui/world/wilds/land.ts";
 import { BAND, OFF_CLOSE, OFF_IN, OFF_OPEN, OFF_OUT, OFF_WIDE, liftDistance, offPisteWeight, outerAt, pisteWeight } from "../src/ui/world/wilds/mountain.ts";
 import { EAGLE_R, OBSTACLES, touching } from "../src/ui/world/wilds/offPiste.ts";
-import { CRASH_V, EDGE, FALL, H, LIMIT, SHORT, leftAt, rightAt, runPoint, startAt, stepRun, type Run } from "../src/ui/world/wilds/steer.ts";
+import { CRASH_V, EDGE, FALL, H, LIMIT, SHORT, UPHILL, V_MIN, leftAt, rightAt, runPoint, startAt, stepRun, type Run } from "../src/ui/world/wilds/steer.ts";
 import { descend, over, runPose, skiing } from "../src/ui/world/wilds/descent.ts";
 import { skiPose } from "../src/ui/world/wilds/liftRide.ts";
 import { clearAhead, dropAlong, pilot } from "./ski-pilot.fixture.ts";
@@ -191,6 +191,63 @@ test("straight into an obstacle at speed the eagle crashes: it falls over, lies 
   assert.ok(crashes >= 5, `crashed into ${crashes} different obstacles`);
 });
 
+/** Where standing still hands off is the founder's choice: at an edge's stop, pointing out of the band; or against an obstacle it ran into. */
+function waiting(r: Run): boolean {
+  if (r.touch >= 0) return true;
+  const right = Math.atan(rightAt(r.u + 0.5) - rightAt(r.u - 0.5)), left = Math.atan(leftAt(r.u + 0.5) - leftAt(r.u - 0.5));
+  return (r.s > rightAt(r.u) - EDGE && Math.sin(r.a - right) > 0) || (r.s < leftAt(r.u) + EDGE && Math.sin(left - r.a) > 0);
+}
+
+test("the minimum push off the piste: standing anywhere on its rough snow pointed down or across the hill, hands off, the eagle gets going", () => {
+  let tried = 0, waited = 0;
+  for (let u = OFF_OPEN; u < OFF_CLOSE + 30; u += 6.5) for (let s = LIMIT + 1; s < rightAt(u) - 1; s += 4.3) for (let k = -3; k <= 3; k++) {
+    const p = runPoint(area, u, s), px = p.x, pz = p.z, down = p.yaw;
+    if (touching(px, pz) >= 0) continue;
+    const a = (k / 3) * (UPHILL - 0.01), r = at(u, s, wrap(down - a), 0);
+    let moved = 0;
+    hold(r, 0, 3, (x) => { const q = plan(x); moved = Math.max(moved, Math.hypot(q.x - px, q.z - pz)); });
+    tried++;
+    if (waiting(r) || r.crashes) { waited++; continue; }
+    assert.ok(moved > 1.5 && r.v > V_MIN * 0.6, `from (${u.toFixed(1)}, ${s.toFixed(1)}) pointed ${a.toFixed(2)} off the way down it got going (${moved.toFixed(2)} m, ${r.v.toFixed(2)} m/s)`);
+  }
+  assert.ok(tried > 500 && waited < tried / 2, `${tried} tried, ${waited} reached an edge's stop or an obstacle within 3 s`);
+});
+
+test("up after a crash: pointed squarely at the obstacle it stands against it; a little off its middle the minimum push slides it round and on; A or D always take it off", () => {
+  let tried = 0;
+  for (const { n } of aimable.filter((_, i) => i % 3 === 0)) {
+    for (const frac of [0, 0.15, 0.3]) {
+      const o = OBSTACLES[n]!;
+      if (!approach(n, 14, (o.r + EAGLE_R) * frac)) continue;
+      const r = aimedAt(n, 14, 8, (o.r + EAGLE_R) * frac);
+      hold(r, 0, 4, () => {});
+      if (r.crashes !== 1 || r.hit !== n) continue;
+      while (r.fallen > 0) stepRun(area, r, 0, r);
+      const up = plan(r), copy = { ...r };
+      let freed = Infinity, t = 0;
+      hold(r, 0, 6, (x) => { t += H; if (freed === Infinity && x.touch !== n && (x.v > 1 || waiting(x))) freed = t; });
+      if (frac === 0) {
+        const now = plan(r);
+        assert.ok(Math.hypot(now.x - up.x, now.z - up.z) < 0.3, `obstacle ${n}: squarely at it, it stands against it`);
+      } else assert.ok(freed < 4, `obstacle ${n}, ${frac} off its middle: slid round and on (or to an edge's stop) after ${freed.toFixed(1)} s`);
+      // A or D (whichever turns it off the obstacle): 0.6 s of it, and 2 s on it is going, round the obstacle or clear of it.
+      let going = false;
+      for (const key of [-1, 1]) {
+        const k = { ...copy };
+        let path = 0, last = plan(k);
+        const way = (x: Run) => { const q = plan(x); path += Math.hypot(q.x - last.x, q.z - last.z); last = q; };
+        hold(k, key, 0.6, way);
+        hold(k, 0, 1.4, way);
+        // (Into the next obstacle on, if careless, is going too.)
+        if (k.v > 1 || (path > 1.5 && k.touch !== n)) going = true;
+      }
+      assert.ok(going, `obstacle ${n}, ${frac} off its middle: A or D took it on`);
+      tried++;
+    }
+  }
+  assert.ok(tried >= 8, `${tried} crashes tried`);
+});
+
 test("slowly into an obstacle the eagle only stops against it; a glancing touch at speed slides it past", () => {
   let glanced = 0;
   for (const { n } of aimable.filter((_, i) => i % 4 === 1)) {
@@ -246,18 +303,22 @@ test("the off-piste's outer side and the funnel back onto the run stop the eagle
 });
 
 test("random keys through the off-piste: never into an obstacle or past its sides, every crash ends standing, and steered out it reaches the bottom", () => {
-  let rand = 7, crashes = 0, slowest = 0;
+  let rand = 7, crashes = 0, slowest = 0, stuck = 0;
   const next = () => (rand = (rand * 16807) % 2147483647) / 2147483647;
   for (let n = 0; n < 12; n++) {
     // In through the gap, at its top, heading out across it.
     const u = OFF_OPEN + next() * 20, s = LIMIT + 1, r = at(u, s, runPoint(area, u, s).yaw - (0.3 + next() * 0.6), 4 + next() * 4);
     const keys = Array.from({ length: 60 }, () => (next() < 0.4 ? 0 : next() < 0.5 ? -1 : 1));
-    let t = 0, deepest = -Infinity, wide = -Infinity, down = 0;
+    let t = 0, deepest = -Infinity, wide = -Infinity, down = 0, still = 0;
     for (; t < 240 && !r.done; t += H) {
-      stepRun(area, r, t < 20 ? keys[Math.floor(t / 0.5) % keys.length]! : pilot(area, r), r);
+      const key = t < 20 ? keys[Math.floor(t / 0.5) % keys.length]! : pilot(area, r);
+      stepRun(area, r, key, r);
       deepest = Math.max(deepest, into(r));
       wide = Math.max(wide, r.s - rightAt(r.u), leftAt(r.u) - r.s);
       if (r.fallen > 0) down += H;
+      // Never stuck: standing, up and hands off, pointed down or across the hill, only ever at an edge's stop or against an obstacle.
+      still = r.v < 0.05 && r.fallen === 0 && key === 0 && Math.abs(r.a) <= UPHILL && !waiting(r) ? still + H : 0;
+      stuck = Math.max(stuck, still);
     }
     assert.ok(deepest < 0.005, `start ${n}: never into an obstacle (${deepest.toFixed(4)} m)`);
     assert.ok(wide <= 1e-9, `start ${n}: never past a side (${wide.toFixed(3)} m)`);
@@ -267,6 +328,7 @@ test("random keys through the off-piste: never into an obstacle or past its side
   }
   assert.ok(crashes > 0, `careless keys crash (${crashes} in all)`);
   assert.ok(slowest < 200, `the slowest took ${slowest.toFixed(0)} s`);
+  assert.ok(stuck < 0.5, `never stuck hands off (stood ${stuck.toFixed(2)} s at most)`);
 });
 
 test("drawn, the eagle falls over onto its side away downhill, lies there and gets back up; where it lies does not move", () => {

@@ -11,7 +11,7 @@
 // docs/WILDS.md, "Putting the skis on anywhere").
 //
 // They point the way the eagle faces when the snow falls that way (FALLS), so the founder chooses the
-// line by looking down it. Facing up or across the hill, where it would only stand there, they point
+// line by looking down it. Facing up or across the hill, where it would stand or only creep along at the minimum push, they point
 // down the fall line instead, and on the flat down the run.
 import type { SkiArea } from "./ski.ts";
 import { BAND, OFF_WIDE, RUN } from "./mountain.ts";
