@@ -23,10 +23,27 @@ This sets `deliveryMode` in the existing local config/manifest. New installs def
 
 In autonomous mode:
 - Ordinary commits, normal fast-forward integration pushes, canonical land/publish and PR creation do not contact the office, even if stale run variables are present. PR creation may name a remote-only head or `--repo`; creating a PR does not merge it.
-- Pushes and merges to `main`/`master`, and `gh pr merge`, remain refused. Shared integration ref deletion is refused. Git's pre-push checks the **actual remote old tip** for a fast-forward, independently of stale tracking refs; an unavailable old object fails closed (fetch and integrate first). Creating a new integration ref has no old tip to preserve.
+- Pushes and merges to `main`/`master`, and `gh pr merge`, remain refused (except ordinary fast-forward pushes and merges in a repository the owner exempted; see below). Shared integration ref deletion is refused. Git's pre-push checks the **actual remote old tip** for a fast-forward, independently of stale tracking refs; an unavailable old object fails closed (fetch and integrate first). Creating a new integration ref has no old tip to preserve.
 - Tool preflight refuses forced shared-ref pushes and `--no-verify`. Unprotected disposable PR refs retain their existing force-push behavior; this does not relax a repository's rule that only `main-pr` may be force-pushed.
 - Canonical land requires a candidate in the named checkout's HEAD ancestry, within the same Git common directory. The existing landing tool still owns safe integration, checkout preservation and successful-publication reporting. A diverged input may be integrated there; its resulting publication must fast-forward the remote integration ref.
 - Policy-file changes follow the same local safety rules, not the office-mode lane waiver rules. Ownership, required tests, marker disposition, release pinning and founder-retained publication authority remain obligations; these hooks neither run those checks nor certify them.
+
+### Main/master exemption for one repository (explicit opt-in, autonomous only)
+
+```sh
+inbox pipeline install-hooks /path/to/main-checkout --allow-main-push /path/to/other-repo --dry-run
+inbox pipeline install-hooks /path/to/main-checkout --allow-main-push /path/to/other-repo
+inbox pipeline install-hooks /path/to/main-checkout --status
+# Take it back:
+inbox pipeline install-hooks /path/to/main-checkout --disallow-main-push /path/to/other-repo
+```
+
+The guard that refuses an agent's push is the one installed in **the session's project**, not in the repository the command reaches: a session in a FysikLab worktree that runs `cd ~/projects/fysiklab-assets && git push origin main` (or `git -C … push origin main`) is stopped by FysikLab's own Claude/Codex/Pi hook, which follows `cd` and `git -C` into the other repository and applies its autonomous policy there. So the exemption is stored where that guard reads its policy: `mainPushRepos` in the installing checkout's local `.review-inbox-pipeline/config.json` (and the manifest's copy), as each exempted repository's main-checkout realpath. It names this machine's paths, so it is never written into a committed file. An office setting would not do: autonomous hooks never contact the office.
+
+- Off by default; nothing is exempt until an owner names a repository. The value must be that repository's main checkout (not a subfolder or a linked worktree), and it needs `--delivery-mode autonomous` (installed or given): office mode gates main/master through the office and has no exemption. Reinstall keeps the list; `--disallow-main-push` removes an entry.
+- In an exempted repository (any worktree or subfolder of it, found through its Git common dir), ordinary pushes and merges to `main`/`master` get the same checks as any shared integration ref: a single pinned fast-forward merge candidate; no `--force`/`-f`/`--force-with-lease`/`+refspec`, no deletion, no `--no-verify`, no `-c`/`--git-dir` context overrides; in a repository whose own pre-push is installed, a fast-forward of the actual remote tip. Without a pre-push there (a plain repository with no hooks) the remote's own refusal of a non-fast-forward push without force is the last check. `gh pr merge`, canonical land and publish to main/master stay refused.
+- Every other repository, the installing project itself included unless it names itself, keeps the main/master refusal. For the Git pre-push backstop to honour an exemption, the repository must have hooks installed and name itself (`install-hooks <repo> --delivery-mode autonomous --allow-main-push <repo>`); its pre-push then judges `main` by the same rule.
+- `--status` reads the install of the checkout's main checkout and prints the delivery mode and the main/master rule, naming every exempted repository; install output prints the same lines. Anything pushed to an exempted main lands unreviewed.
 
 Install before the final release pin: regeneration can change tracked hook entrypoints. Inspect the dry-run, preserve unrelated edits, commit the intended generated changes and validate the actual final source. Do not hand-edit generated guards. The office-mode run/waiver rules below still apply when `deliveryMode` is absent or `office`; they are not additional autonomous delivery gates.
 

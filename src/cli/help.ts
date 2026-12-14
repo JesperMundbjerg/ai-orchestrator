@@ -159,6 +159,10 @@ export const DETAIL: Record<string, string> = {
   inbox pipeline telemetry log --kind lease --action grant|release|expire --lease ID --holder NAME [--run RUN --resource TEXT --at ISO]
   inbox pipeline telemetry log --kind attempt --attempt ID --outcome started|succeeded|failed|abandoned [--lease ID --run RUN --reason CODE --at ISO]
       report a capture lease or attempt; fire-and-forget: always exits 0 (warns on stderr), gives up after 2 s
+  inbox pipeline install-hooks CHECKOUT [--dry-run] [--uninstall] [--delivery-mode office|autonomous]
+      [--allow-main-push REPO]... [--disallow-main-push REPO]...    owner only: install this project's delivery guard;
+      --allow-main-push lets this project's autonomous guard pass fast-forward pushes and merges to REPO's main/master
+  inbox pipeline install-hooks CHECKOUT --status                  read-only: delivery mode and any repository exempt from the main/master refusal
   inbox pipeline waiver --repo PATH --ref dev --candidate SHA --reason "why"   ask the founder to allow exactly this commit to that branch once, without a run
       --json FILE supplies an operation payload (including structured evidence); --revision N is an optimistic lock
       --client-id ID makes a lost-response retry replay-safe. Gate is preflight, not a publication receipt.`,

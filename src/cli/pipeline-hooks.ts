@@ -53,7 +53,8 @@ export type GuardedCommand = { command: string; operation: Operation; ref: strin
 /** A fix-comments lane that delivers its own fixes outside office runs, from exactly this checkout (a realpath). */
 export type DeliveryLane = { name: string; checkout: string };
 export type DeliveryMode = "office" | "autonomous";
-export type HookConfig = { marker: string; protectedRefs: string[]; guardedCommands: GuardedCommand[]; inboxCommand: string[]; deliveryMode?: DeliveryMode; lanes?: DeliveryLane[]; policyPaths?: string[] };
+/** mainPushRepos: autonomous mode only, the main checkouts (realpaths) whose main/master take ordinary fast-forward pushes and merges. */
+export type HookConfig = { marker: string; protectedRefs: string[]; guardedCommands: GuardedCommand[]; inboxCommand: string[]; deliveryMode?: DeliveryMode; lanes?: DeliveryLane[]; policyPaths?: string[]; mainPushRepos?: string[] };
 type Boundary = { repo: string; operation: Operation; ref: string; candidate: string; checkout?: string; run?: string; round?: string };
 type Json = Record<string, any>;
 type Change = { path: string; content: string | null; mode?: number; renameFrom?: string };
@@ -348,12 +349,26 @@ function laneDecision(boundary: Boundary, config: HookConfig, run: string | unde
   try { if (jsonFile(record).ref !== boundary.ref) return null; } catch { return null; }
   return policyClean(config, boundary.repo, boundary.ref, boundary.candidate, base) ? "" : null;
 }
+const MAIN_REFS = ["refs/heads/main", "refs/heads/master"];
+/** The repositories the owner exempted from the main/master refusal, as installed; anything malformed exempts nothing. */
+function mainPushRepos(config: HookConfig): string[] {
+  return config.deliveryMode === "autonomous" && Array.isArray(config.mainPushRepos) ? config.mainPushRepos.filter((r) => typeof r === "string" && isAbsolute(r)) : [];
+}
+/** A boundary in an exempted repository: an ordinary push or merge, judged by the main checkout its Git common dir
+ * names (so its worktrees and subfolders count, and a session in another project reaching in with cd or git -C too).
+ * Land, publish and PR merges are never exempt; Git that cannot say which repository this is exempts nothing. */
+function mainPushAllowed(config: HookConfig, boundary: Boundary): boolean {
+  const repos = mainPushRepos(config);
+  if (!repos.length || !["push", "merge"].includes(boundary.operation)) return false;
+  try { return repos.includes(realpathSync(mainCheckout(boundary.repo))); } catch { return false; }
+}
 /** Autonomous mode removes office permission checks, not ref safety. Git's pre-push supplies
  * the authoritative remote tip; a canonical land may integrate a diverged candidate in its
  * disposable checkout, but its eventual push must still fast-forward the shared ref. */
-function autonomousDecision(boundary: Boundary, base?: string): string | null {
+function autonomousDecision(boundary: Boundary, config: HookConfig, base?: string): string | null {
   if (boundary.operation === "pr") return null;
-  if (["refs/heads/main", "refs/heads/master"].includes(boundary.ref)) return "Protected delivery blocked: pushes and merges to main/master remain forbidden in autonomous mode";
+  // An exempted repository's main/master then takes the same checks as any shared integration ref below.
+  if (MAIN_REFS.includes(boundary.ref) && !mainPushAllowed(config, boundary)) return "Protected delivery blocked: pushes and merges to main/master remain forbidden in autonomous mode";
   try {
     sha(boundary.repo, boundary.candidate);
     if (boundary.operation === "land") {
@@ -369,7 +384,7 @@ function autonomousDecision(boundary: Boundary, base?: string): string | null {
   } catch { return "Protected delivery blocked: candidate or checkout unavailable for local ref-safety checks"; }
 }
 function decide(boundary: Boundary, config: HookConfig, identity: Json, base?: string): string | null {
-  if (config.deliveryMode === "autonomous") return autonomousDecision(boundary, base);
+  if (config.deliveryMode === "autonomous") return autonomousDecision(boundary, config, base);
   const lane = laneDecision(boundary, config, boundary.run || process.env.INBOX_PIPELINE_RUN, base);
   if (lane === "") return null;
   return lane ?? gate(boundary, config, identity);
@@ -581,8 +596,27 @@ ${failClosed(words, reason)}
 `;
 }
 
+/** The main checkout a --allow-main-push names, as its realpath; nothing else is accepted, so the stored path is the one the guard compares. */
+function exemptRepo(path: string): string {
+  let dir: string;
+  try { dir = realpathSync(resolve(path)); } catch { throw new Error(`--allow-main-push: ${path} does not exist`); }
+  let main: string;
+  try { main = realpathSync(mainCheckout(dir)); } catch (err) { throw new Error(`--allow-main-push: ${path} is not a Git checkout with its own .git (${(err as Error).message})`); }
+  if (main !== dir) throw new Error(`--allow-main-push names a repository by its main checkout: ${main}, not ${dir}`);
+  return main;
+}
+/** What the installed policy does with main/master, for the install output and --status. */
+function describePolicy(config: Partial<HookConfig>): string[] {
+  const mode = config.deliveryMode ?? "office";
+  const repos = Array.isArray(config.mainPushRepos) ? config.mainPushRepos : [];
+  const lines = [`Delivery mode: ${mode}`];
+  if (!repos.length) lines.push(`Main/master: ${mode === "autonomous" ? "pushes and merges refused in every repository" : "office-gated"}`);
+  else if (mode !== "autonomous") lines.push(`Main/master: office-gated; exempt repositories (inactive outside autonomous mode): ${repos.join(", ")}`);
+  else lines.push(`Main/master: fast-forward pushes and merges allowed in ${repos.join(", ")} (force, deletion, --no-verify and gh pr merge still refused); refused in every other repository`);
+  return lines;
+}
 /** Validate a complete plan before touching disk. Existing unrelated settings are retained. */
-export function installHooks(path: string, options: { dryRun?: boolean; uninstall?: boolean; deliveryMode?: DeliveryMode; inboxCommand?: string[]; node?: string; warn?: (message: string) => void } = {}): Change[] {
+export function installHooks(path: string, options: { dryRun?: boolean; uninstall?: boolean; deliveryMode?: DeliveryMode; allowMainPush?: string[]; disallowMainPush?: string[]; inboxCommand?: string[]; node?: string; warn?: (message: string) => void } = {}): Change[] {
   const repo = realpathSync(git(resolve(path), "rev-parse", "--show-toplevel")); rejectGlobal(repo);
   const local = join(repo, LOCAL); const manifestPath = join(local, "manifest.json");
   const prior = existsSync(manifestPath) ? jsonFile(manifestPath) as Manifest : undefined;
@@ -629,11 +663,18 @@ export function installHooks(path: string, options: { dryRun?: boolean; uninstal
     // Lanes are a permission: only the current adapter grants them. Policy paths only accumulate.
     config.policyPaths = [...new Set([...(previous.policyPaths ?? []), ...(config.policyPaths ?? [])])];
     config.deliveryMode = previous.deliveryMode;
+    // An exemption is the owner's explicit choice: reinstall keeps it until --disallow-main-push takes it away.
+    config.mainPushRepos = previous.mainPushRepos;
   }
   if (config) {
     config.deliveryMode = options.deliveryMode ?? config.deliveryMode ?? "office";
     if (!["office", "autonomous"].includes(config.deliveryMode)) throw new Error("delivery-mode must be office or autonomous");
-  }
+    const allow = (options.allowMainPush ?? []).map(exemptRepo);
+    if (allow.length && config.deliveryMode !== "autonomous") throw new Error("--allow-main-push exempts a repository from the autonomous main/master refusal; it needs --delivery-mode autonomous (office mode gates main/master through the office)");
+    const drop = new Set((options.disallowMainPush ?? []).flatMap((p) => { const at = resolve(p); try { return [at, realpathSync(at)]; } catch { return [at]; } }));
+    const repos = [...new Set([...(Array.isArray(config.mainPushRepos) ? config.mainPushRepos : []), ...allow])].filter((r) => !drop.has(r));
+    if (repos.length) config.mainPushRepos = repos; else delete config.mainPushRepos;
+  } else if (options.allowMainPush?.length) throw new Error("--allow-main-push cannot be combined with --uninstall");
   const changes: Change[] = [];
   const settings: Manifest["settings"] = prior?.settings ?? {};
   for (const [i, p] of settingsPaths.entries()) {
@@ -699,16 +740,34 @@ export function installHooks(path: string, options: { dryRun?: boolean; uninstal
   return changes;
 }
 
+/** What is installed for the checkout's repository, read-only: the main checkout's local config (or the manifest's copy). */
+export function hookStatus(path: string): { repo: string; installed: boolean; lines: string[] } {
+  const repo = realpathSync(mainCheckout(realpathSync(resolve(path))));
+  const local = join(repo, LOCAL);
+  let policy: Partial<HookConfig> | undefined;
+  try { policy = jsonFile(join(local, "config.json")) as Partial<HookConfig>; } catch { /* Fall back to the manifest. */ }
+  if (!policy?.marker) try { policy = (jsonFile(join(local, "manifest.json")) as Partial<Manifest>).policy; } catch { policy = undefined; }
+  if (!policy?.marker) return { repo, installed: false, lines: [`Pipeline hooks: not installed in ${repo}`] };
+  return { repo, installed: true, lines: [`Pipeline hooks: installed in ${repo}`, ...describePolicy(policy)] };
+}
+const USAGE = "Usage: inbox pipeline install-hooks <main-checkout> [--dry-run] [--uninstall] [--delivery-mode office|autonomous] [--allow-main-push <repo main checkout>]... [--disallow-main-push <repo>]... | --status";
 export function installHooksCommand(argv: string[]): void {
-  const parsed = parseArgs({ args: argv, allowPositionals: true, options: { "dry-run": { type: "boolean" }, uninstall: { type: "boolean" }, "delivery-mode": { type: "string" } } });
-  if (parsed.positionals.length !== 1) throw new Error("Usage: inbox pipeline install-hooks <main-checkout> [--dry-run] [--uninstall] [--delivery-mode office|autonomous]");
+  const parsed = parseArgs({ args: argv, allowPositionals: true, options: { "dry-run": { type: "boolean" }, uninstall: { type: "boolean" }, "delivery-mode": { type: "string" },
+    "allow-main-push": { type: "string", multiple: true }, "disallow-main-push": { type: "string", multiple: true }, status: { type: "boolean" } } });
+  if (parsed.positionals.length !== 1) throw new Error(USAGE);
+  if (parsed.values.status) {
+    if (Object.keys(parsed.values).length > 1) throw new Error(`--status only reads; ${USAGE}`);
+    for (const line of hookStatus(parsed.positionals[0]!).lines) console.log(line);
+    return;
+  }
   const mode = parsed.values["delivery-mode"];
   if (mode !== undefined && mode !== "office" && mode !== "autonomous") throw new Error("delivery-mode must be office or autonomous");
-  const changes = installHooks(parsed.positionals[0]!, { dryRun: parsed.values["dry-run"], uninstall: parsed.values.uninstall, deliveryMode: mode, warn: (message) => console.error(`warning: ${message}`) });
+  const changes = installHooks(parsed.positionals[0]!, { dryRun: parsed.values["dry-run"], uninstall: parsed.values.uninstall, deliveryMode: mode,
+    allowMainPush: parsed.values["allow-main-push"], disallowMainPush: parsed.values["disallow-main-push"], warn: (message) => console.error(`warning: ${message}`) });
   for (const change of changes) console.log(`${parsed.values["dry-run"] ? "Would " : ""}${change.renameFrom ? "restore/chain" : change.content === null ? "remove" : "write"} ${change.path}`);
   if (!parsed.values.uninstall) {
     const config = changes.find(c => c.path.endsWith(`/${LOCAL}/config.json`));
-    if (config?.content) console.log(`Delivery mode: ${JSON.parse(config.content).deliveryMode}`);
+    if (config?.content) for (const line of describePolicy(JSON.parse(config.content))) console.log(line);
   }
   if (!parsed.values.uninstall) console.log(`Commit the changed tracked files (${[".claude/settings.json", ".codex/hooks.json", ".claude/hooks/review-inbox-pipeline.mjs", LAUNCHER, ".pi/extensions/review-inbox-pipeline.ts"].join(", ")}); ${LOCAL}/ stays local and ignores itself. Trust/reload project hooks in each harness before delivery. Preflight is not delivery evidence; protected pre-push rechecks every ref.`);
 }
