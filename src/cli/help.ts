@@ -113,9 +113,12 @@ export const DETAIL: Record<string, string> = {
   inbox team checkout NAME        one more checkout for your team, for a crew member working beside another: folder
                                   <repository>-NAME beside the main checkout, branch worktree-NAME from your checkout's branch,
                                   made with git (no pane); finishing the project lets it go but never removes it. Prints its path
+  inbox team protocol             the office's lead protocol, as your team's lead is given it at every start before the team's own part
+                                  (a standing team's with its standing part), and where that own part comes from. A team's own
+                                  command can run this and then follow its own file
   inbox team role TEAM [--role "text"] [--role-file PATH]
-                                  a team's lead role: shown, or set (an empty value clears it). The office gives it, with the rule that
-                                  a lead only delegates, to its lead on every start; the file (in the team's repository) is read afresh each time
+                                  a team's own part of its lead role: shown, or set (an empty value clears it). The office gives it to the
+                                  lead on every start after its own lead protocol, adding to it; the file (in the team's repository) is read afresh each time
   inbox team merge TEAM [--merge "text"] [--merge-file PATH]
                                   how a team lands work, e.g. "land <checkout> <sha>" or .claude/skills/worktree-sync/SKILL.md: shown, or set (an empty value
                                   clears it). Given to every lead and crew brief and to an agent that goes idle with work that never landed`,

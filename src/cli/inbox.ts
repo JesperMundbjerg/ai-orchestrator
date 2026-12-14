@@ -552,6 +552,11 @@ async function main(argv: string[]): Promise<void> {
         return console.log(made.path);
       }
       if (arg === "role") return teamRoleCommand(parsed.positionals[2]);
+      if (arg === "protocol") {
+        const { protocol } = await call<TeamBrief & { protocol?: string }>("/api/agent/team", { session: session() });
+        if (!protocol) throw new Error("the office running here does not give its lead protocol yet; inbox team --brief prints the whole brief with it");
+        return console.log(protocol);
+      }
       if (arg === "merge") return teamMergeCommand(parsed.positionals[2]);
       return console.log(teamText(await call<TeamBrief>("/api/agent/team", { session: session() }), flags.brief === true));
     case "crew":

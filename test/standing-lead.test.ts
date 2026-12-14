@@ -1,6 +1,7 @@
 // A standing team made with New project works like Mission Control by default: a read-only lead
-// started in the repository's main checkout, which hands each worker a worktree of its own made
-// through herdr (`inbox pane --worktree`). herdr is a fake here: no real pane or agent starts.
+// started in the repository's main checkout, given the office's lead protocol for a standing team,
+// which hands work to its lanes or to workers each in a worktree of its own made through herdr
+// (`inbox pane --worktree`). herdr is a fake here: no real pane or agent starts.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -11,7 +12,9 @@ import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
-import { STANDING_LEAD_ROLE } from "../src/server/leadrole.ts";
+import { readLeadProtocol } from "../src/server/leadrole.ts";
+import { briefArgument } from "../src/server/briefs.ts";
+import { withInboxPath } from "../src/server/inboxtext.ts";
 import { mergePaths, paneEnvArgs } from "../src/shared/shellpath.ts";
 import { git } from "./helpers.ts";
 
@@ -70,6 +73,8 @@ const claude = (paneId: string, cwd: string, name: string | null = null): LiveAg
   ({ paneId, harness: "claude", sessionId: `s-${paneId}`, cwd, status: "idle", title: null, name });
 
 const systemPrompt = (args: string[]) => args[args.indexOf("--append-system-prompt") + 1] ?? "";
+/** The office's lead protocol as it ships. */
+const PROTOCOL = readLeadProtocol();
 
 test("a standing team made with a repository starts a read-only lead in its main checkout, in a pane of that checkout's workspace", async () => {
   const { root } = repository();
@@ -86,7 +91,8 @@ test("a standing team made with a repository starts a read-only lead in its main
   assert.ok(start.args.includes("--settings"), "Claude Code gets the inbox hook for this session");
   const brief = systemPrompt(start.args);
   assert.match(brief, /main checkout .*shuttle \(branch dev\), which you only read/);
-  assert.ok(brief.includes(STANDING_LEAD_ROLE.split(" ").slice(0, 8).join(" ")), "the default standing lead role");
+  assert.ok(brief.includes(briefArgument(withInboxPath(PROTOCOL.standing))), "the office's protocol for a standing team's lead");
+  assert.ok(brief.includes(briefArgument(withInboxPath(PROTOCOL.comments))), "and for page comments");
   assert.match(brief, /pane --worktree <slug>/, "how to give a worker its own worktree");
   assert.deepEqual(h.prompts, [{ pane: "w1:p9", text: "Start on the team's work: Answer the founder's page comments" }]);
 
@@ -117,17 +123,20 @@ test("a standing team is refused with nothing made when herdr is not running, or
   assert.deepEqual(h.closed, ["w1:p9"], "the pane opened for it is closed");
 });
 
-test("a standing team without a role of its own gets the default lead role; its own role replaces it; a project never gets it", async () => {
+test("a standing team's lead always gets the office's standing protocol; its own role comes after it, not instead; a project never gets that part", async () => {
   const { root } = repository();
   const h = setup();
   const named = await h.world.createTeam({ name: "Dispatch", standing: true });
-  assert.ok(h.world.leadStart(named).includes(`Dispatch's lead role, the office's default for a standing team until the founder sets one: ${STANDING_LEAD_ROLE}`));
+  assert.ok(h.world.leadStart(named).includes(PROTOCOL.standing));
+  assert.ok(!h.world.leadStart(named).includes("own part"), "no own part without a role");
   const own = h.world.updateTeam(named.id, { leadRole: "Route comments to the lanes." });
   const brief = h.world.leadStart(own);
-  assert.ok(!brief.includes(STANDING_LEAD_ROLE));
-  assert.match(brief, /Route comments to the lanes\./);
+  assert.ok(brief.includes(PROTOCOL.standing), "the team's own role adds to the protocol");
+  assert.ok(brief.indexOf(PROTOCOL.standing) < brief.indexOf("Dispatch's own part follows."));
+  assert.ok(brief.indexOf("Dispatch's own part follows.") < brief.indexOf("Route comments to the lanes."));
   const project = await h.world.createTeam({ name: "Atoms", repository: root });
-  assert.ok(!h.world.leadStart(project).includes(STANDING_LEAD_ROLE));
+  assert.ok(!h.world.leadStart(project).includes(PROTOCOL.standing));
+  assert.ok(h.world.leadStart(project).includes(PROTOCOL.comments), "every lead gets the page-comment part");
 });
 
 test("a new standing team inherits the merge instruction of another standing team in the same repository", async () => {

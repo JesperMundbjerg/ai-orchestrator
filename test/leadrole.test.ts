@@ -8,7 +8,7 @@ import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
 import { World, type LiveAgent } from "../src/server/world.ts";
 import { CrewTreeStore } from "../src/server/crewtree.ts";
 import { Switches, switchWiring, type SwitchSource } from "../src/server/switch.ts";
-import { DELEGATION_RULE, PAGE_COMMENT_RULES, ROLE_FILE_MAX_BYTES, STANDING_LEAD_ROLE } from "../src/server/leadrole.ts";
+import { DELEGATION_RULE, LEAD_PROTOCOL_FILE, ROLE_FILE_MAX_BYTES, officePart, readLeadProtocol } from "../src/server/leadrole.ts";
 import { InboxError } from "../src/server/inbox.ts";
 import { withInboxPath } from "../src/server/inboxtext.ts";
 import { inboxCommand } from "../src/shared/pipeline-cli.ts";
@@ -16,6 +16,11 @@ import { git, tempDir } from "./helpers.ts";
 
 const TIMING = { pollMs: 5, freeMs: 2000, handoffMs: 2000, quietMs: 60_000 };
 const ROLE_FILE = ".claude/commands/mission-control.md";
+/** The office's lead protocol as it ships, each part as an agent reads it (its `inbox` commands with the CLI's path). */
+const PROTOCOL = readLeadProtocol();
+const COMMENTS = withInboxPath(PROTOCOL.comments);
+const STANDING = withInboxPath(PROTOCOL.standing);
+const count = (text: string, part: string) => text.split(part).length - 1;
 const ROLE = "Own getting queued comments into working lanes. Do not implement.";
 
 /** herdr as the switch sees it, and what is typed into each pane. */
@@ -115,23 +120,92 @@ test("a missing role file is reported to the lead in its brief and in the team's
   assert.equal(team.leadRolePath, ".claude/commands/gone.md");
 });
 
-test("a team without a role still gives its lead the delegation rule, on takeover and in `inbox team`", async (t) => {
+test("a team without a role still gives its lead the delegation rule and the office's protocol, on takeover and in `inbox team`", async (t) => {
   const o = await office(t);
   const brief = await takeOver(o);
   assert.ok(brief.includes(DELEGATION_RULE));
-  // A standing team without a role of its own (this one) gets the default standing lead role, and nothing else.
-  assert.ok(brief.includes(`Mission Control's lead role, the office's default for a standing team until the founder sets one: ${STANDING_LEAD_ROLE.slice(0, 60)}`));
+  // A standing team without a role of its own (this one) gets the office's whole protocol, and nothing of its own.
+  assert.ok(brief.includes(COMMENTS) && brief.includes(STANDING), "the page-comment and standing parts");
+  assert.ok(!brief.includes("own part"), "no own part is invented");
   assert.ok(!brief.includes("lead role file"), "no role file is invented");
   assert.match(brief, /What \(the change\), Why, Gain .*Architecture .*new risks/s, "a lead is told every founder question states what, why, gain and architecture");
   const lead = o.world.agent(o.lead.id);
   const team = o.world.brief({ harness: "claude", sessionId: "session-new1", cwd: o.repo });
   assert.equal(lead.role, "lead");
   assert.ok(team.text.includes(DELEGATION_RULE));
-  assert.ok(team.text.includes(PAGE_COMMENT_RULES), "a lead is told once how page comments are closed");
-  for (const must of [/integration branch/, /--commit/, /--note/, /declined/, /answered/, /ask/, /withdraw/]) assert.match(PAGE_COMMENT_RULES, must);
+  assert.equal(count(team.text, COMMENTS), 1, "a lead is told once how page comments are closed");
+  for (const must of [/integration branch/, /--commit/, /--note/, /declined/, /answered/, /ask/, /withdraw/]) assert.match(PROTOCOL.comments, must);
   // A member is not told to lead.
   const member = o.world.brief({ harness: "pi", sessionId: "session-p2", cwd: o.repo });
   assert.ok(!member.text.includes(DELEGATION_RULE));
+  assert.ok(!member.text.includes(COMMENTS));
+});
+
+test("a standing team's role file comes after the office's protocol and adds to it: the protocol, then the file, each once", async (t) => {
+  const o = await office(t);
+  o.world.updateTeam(o.team.id, { leadRole: "Dispatch only.", leadRolePath: ROLE_FILE });
+  const own = "Mission Control's own part follows. It adds to the office's protocol above";
+  for (const [where, brief] of [["takeover", await takeOver(o)], ["inbox team --brief", o.world.brief({ harness: "claude", sessionId: "session-new1", cwd: o.repo }).brief!]] as const) {
+    const order = [DELEGATION_RULE, COMMENTS, STANDING, own, "Dispatch only.", ROLE].map((part) => brief.indexOf(part));
+    assert.ok(order.every((at) => at >= 0), `${where}: every part is there (${order})`);
+    assert.deepEqual(order, [...order].sort((a, b) => a - b), `${where}: the rule, the office's protocol, then the team's own part, text before file`);
+    for (const part of [COMMENTS, STANDING, own, ROLE]) assert.equal(count(brief, part), 1, `${where}: said once: ${part.slice(0, 40)}`);
+  }
+});
+
+test("a project's lead gets the protocol's page-comment part but not its standing part, and its own role after it", async (t) => {
+  const o = await office(t);
+  const project = await o.world.createTeam({ name: "Atoms", repository: o.repo });
+  // leadStart is the raw text; each brief that carries it gives its commands the CLI's path.
+  assert.ok(o.world.leadStart(project).includes(PROTOCOL.comments));
+  assert.ok(!o.world.leadStart(project).includes(PROTOCOL.standing.split("\n")[0]!), "no standing part");
+  const own = o.world.updateTeam(project.id, { leadRole: "Ship the atoms chapter." });
+  const brief = o.world.leadStart(own);
+  const role = brief.indexOf("Atoms's lead role, set by the founder: Ship the atoms chapter.");
+  assert.ok(role > brief.indexOf(PROTOCOL.comments) && brief.indexOf(PROTOCOL.comments) >= 0);
+});
+
+test("the office's lead protocol ships with the office and carries the generic rules a standing lead needs", () => {
+  assert.equal(PROTOCOL.problem, null, LEAD_PROTOCOL_FILE);
+  const all = `${PROTOCOL.comments}\n${PROTOCOL.standing}`;
+  assert.ok(!all.includes("<!--") && !all.includes("# The office's lead protocol"), "the maintainers' comment and title are not delivered");
+  for (const [rule, must] of [
+    ["the delivery shape", /Open to check:.*Image:|Image:.*Open to check:/s], ["edits, withdrawals and reopenings on the same id", /same id: an edit.*withdrawal.*still wrong/s],
+    ["reading the comment and its attempts", /inbox comment show ID.*attempts sent back/s], ["a findings paragraph", /findings paragraph of at most about 1,200 characters/],
+    ["idle first, follow-ups to the holder", /idle.*follow-up on an id goes to whoever has it/s], ["no owner or lease", /no owner or lease/],
+    ["re-briefing a stalled comment", /stalls.*re-brief/s], ["a material fork to the founder", /inbox comment ask ID.*What \(the change\), Why, Gain.*Architecture/s],
+    ["declining", /inbox comment declined ID --note/], ["lanes and workers", /lanes.*inbox pane --worktree/s],
+    ["keeping lanes reachable", /herdr agent list.*ListAgents.*inbox lane recover PROJECT LANE --to NAME/s], ["read only", /never commit, review diffs or run tests, builds or the repository's checks/],
+  ] as const) assert.match(all, must, rule);
+  assert.ok(PROTOCOL.comments.split("\n").every((line) => line.length > 0), "each paragraph on one line");
+});
+
+test("a protocol the office cannot read, or one missing a part, is said to the lead; an edit reaches the next read", (t) => {
+  const dir = tempDir(t, "protocol");
+  const gone = officePart(true, join(dir, "gone.md"));
+  assert.ok(gone.includes(DELEGATION_RULE), "the rule still comes");
+  assert.match(gone.join("\n"), /could not give you its own lead protocol: .*gone\.md could not be read \(ENOENT\)/);
+  const file = join(dir, "protocol.md");
+  writeFileSync(file, "# P\n\n## Page comments\n\nComments\nwrapped.\n");
+  assert.match(readLeadProtocol(file).problem ?? "", /has no "## A standing team" part/);
+  writeFileSync(file, "# P\n<!-- for maintainers -->\n## Page comments\n\nComments\nwrapped.\n\nSecond.\n\n## A standing team\n\nStanding.\n");
+  assert.deepEqual(readLeadProtocol(file), { comments: "## Page comments\nComments wrapped.\nSecond.", standing: "## A standing team\nStanding.", problem: null });
+  assert.deepEqual(officePart(false, file).slice(2), ["The office's lead protocol:", "## Page comments\nComments wrapped.\nSecond."]);
+});
+
+test("inbox team protocol gives the office's part for the caller's team and names its own part without printing it", async (t) => {
+  const o = await office(t);
+  o.world.updateTeam(o.team.id, { leadRolePath: ROLE_FILE });
+  await takeOver(o);
+  const lead = o.world.brief({ harness: "claude", sessionId: "session-new1", cwd: o.repo }).protocol!;
+  assert.ok(lead.startsWith(DELEGATION_RULE));
+  assert.ok(lead.includes(COMMENTS) && lead.includes(STANDING));
+  assert.ok(!lead.includes(ROLE), "the team's file is named, not printed: its own command already has it");
+  assert.match(lead, /Mission Control's own part comes after this in every lead brief: the file \.claude\/commands\/mission-control\.md\./);
+  const member = o.world.brief({ harness: "pi", sessionId: "session-p2", cwd: o.repo }).protocol!;
+  assert.match(member, /^You do not lead Mission Control \(.+ does\): this is what its lead is told\./);
+  o.world.updateTeam(o.team.id, { leadRolePath: "" });
+  assert.match(o.world.brief({ harness: "claude", sessionId: "session-new1", cwd: o.repo }).protocol!, /Mission Control has no part of its own: this is all of its lead protocol\.$/);
 });
 
 test("the role file is read at each start: an edit is picked up by the next one", async (t) => {

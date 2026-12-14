@@ -12,7 +12,7 @@ import { DEFAULT_LEAD, type CrewChoice } from "../shared/crewtree.ts";
 import type { CrewTreeStore } from "./crewtree.ts";
 import { INBOX_BIN, inboxCommand } from "../shared/pipeline-cli.ts";
 import { withInboxPath } from "./inboxtext.ts";
-import { OFFICE_TAG_RULES, effectiveRole, leadBrief, roleFileProblem } from "./leadrole.ts";
+import { OFFICE_TAG_RULES, leadBrief, officePart, ownPartSources, roleFileProblem } from "./leadrole.ts";
 import { mergeBrief, mergeFileProblem } from "./unlanded-merge.ts";
 import type { AgentSource } from "./agent-source.ts";
 import type { LeadWatch } from "./leadwatch.ts";
@@ -69,7 +69,7 @@ const crewBody = (start: string, files: string) => [
   "Close a member's pane when its work is done: `herdr pane close <pane id>`. Done in herdr means a turn ended, not that it can go: never close one `inbox team` marks as a standing lane's session (recover the lane onto its replacement first, `inbox lane`), and see what still waits for it.",
   "Tell crew to close every browser they open: close its pages, `browser.close()` in a `finally`, one shared browser per task, and never leave a dev server's probe browser running; the office closes a headless browser left running (its script gone, or unused for 10 minutes) and tells you, and lists the ones still in use when they load the machine.",
   "Tell crew never to open a visible browser window: it makes the founder's screen jump to it. They use headless browsers (Playwright headless, which can still use the GPU with `--use-angle=metal`), and to show the founder a page they add it to the review inbox with `--page \"Label=URL\"`, never `open URL`; if a real window is unavoidable, `open -g URL` (macOS: in the background, without taking focus).",
-  "Bring the founder only real decisions (`inbox decide`), each stating what, why, gain (measured where possible) and architecture (simpler or more complex, new risks), and finished, checked increments they can look at (`inbox milestone`): present every visible step as soon as it is done, even if the project is not finished, with a milestone per visible step. Keep each milestone short: a very short context (`--context`: why, one or two sentences) and a very short `--fixed` (what changed, one or two sentences), each at most 280 characters, because longer is refused; then screenshots (`--screenshot`), pages to step through (`--page \"Label=URL\"`) or a video (`--video`) carry the rest. The office reminds you about commits you have not shown; if they are not ready, tell the founder why in one line with `inbox say founder`.",
+  "Bring the founder only real decisions (`inbox decide`, asked as the lead protocol above says), and finished, checked increments they can look at (`inbox milestone`): present every visible step as soon as it is done, even if the project is not finished, with a milestone per visible step. Keep each milestone short: a very short context (`--context`: why, one or two sentences) and a very short `--fixed` (what changed, one or two sentences), each at most 280 characters, because longer is refused; then screenshots (`--screenshot`), pages to step through (`--page \"Label=URL\"`) or a video (`--video`) carry the rest. The office reminds you about commits you have not shown; if they are not ready, tell the founder why in one line with `inbox say founder`.",
   "When the whole team is idle, present finished work, ask for what you need with `inbox decide`, or tell the founder what happens next with `inbox say founder`; the office checks after five idle minutes and reminds you once until someone works again.",
   'Answer each message from the founder in one or two sentences with `inbox say founder "…"`, and follow up the same way when the job is done or something new happens, such as a crew member finishing.',
   "After you submit a decision, try or milestone, keep your team working on whatever does not depend on the answer, and for a decision with a recommendation have that path prepared without anything irreversible, since only the founder's answer is approval; check `inbox replies` when you next stop.",
@@ -107,6 +107,9 @@ export function hookSettings(cwd: string, systemPrompt = withInboxPath(OFFICE_TA
 /** Start flags that carry a lead's brief: Claude takes it with its settings (hookSettings), Pi as its own appended system prompt. */
 export const briefFlags = (harness: Harness, cwd: string, brief: string): string[] =>
   harness === "claude" ? hookSettings(cwd, briefArgument(brief)) : ["--append-system-prompt", briefArgument(brief)];
+
+/** `POST /api/agent/team`'s answer: the team brief, and what `inbox team protocol` prints (`Briefs.protocol`). */
+export type TeamBriefAnswer = TeamBrief & { protocol: string };
 
 export interface BriefsDeps {
   source: AgentSource | null;
@@ -179,14 +182,27 @@ export class Briefs {
   }
 
   /**
-   * What a lead is told when it starts, for every start the office causes or sees: the founder's
-   * delegation rule and its team's lead role (text and role file, read now). The only place this is
-   * composed: a new project's system prompt, a takeover brief (switch.ts), `inbox team` and the notice
-   * sent to someone made lead all take it from here.
+   * What a lead is told when it starts, for every start the office causes or sees: the founder's delegation rule,
+   * the office's lead protocol (with its standing part for a standing team), then its team's own part (text and
+   * role file, read now), which adds to the protocol, and how the team lands work. The only place this is composed:
+   * a new lead's system prompt, a takeover brief (switch.ts), `inbox team` and the notice sent to someone made lead
+   * all take it from here.
    */
   leadStart(team: Team, members: ReadonlyArray<Pick<WorldAgent, "cwd" | "role">> = []): string {
-    const role = effectiveRole(team.standing, { text: team.leadRole ?? "", path: team.leadRolePath ?? "" });
-    return [leadBrief(team.name, role, this.roleRoots(team, members)), this.mergeStart(team, members, true)].filter(Boolean).join("\n");
+    const own = { text: team.leadRole ?? "", path: team.leadRolePath ?? "" };
+    return [leadBrief(team.name, team.standing, own, this.roleRoots(team, members)), this.mergeStart(team, members, true)].filter(Boolean).join("\n");
+  }
+
+  /**
+   * What `inbox team protocol` prints: the office's part of a lead's brief for the caller's team (a standing team's
+   * with its standing part), and where the team's own part comes from, named rather than printed, so a team's own
+   * command can run it and then follow its own file without reading that file twice. On no team, all of it.
+   */
+  protocol(me: Pick<WorldAgent, "role">, team: Team | null, leadName: string | null): string {
+    if (!team) return withInboxPath(["You are on no team. A project's lead is given the first part of this protocol; a standing team's lead both.", ...officePart(true)].join("\n"));
+    const own = { text: team.leadRole ?? "", path: team.leadRolePath ?? "" };
+    const whose = me.role === "lead" ? [] : [`You do not lead ${team.name}${leadName ? ` (${leadName} does)` : ""}: this is what its lead is told.`];
+    return withInboxPath([...whose, ...officePart(team.standing), ownPartSources(team.name, own)].join("\n"));
   }
 
   /**
@@ -202,8 +218,8 @@ export class Briefs {
 
   /** Tells someone just made lead what a lead is told (the office is not there to brief a session that is already running). */
   announceLead(agentId: string): void {
-    // Only a team with a role of its own: the delegation rule alone is in every `inbox team`, and a notice for each lead
-    // the service appoints by itself would be noise.
+    // Only a team with a role of its own: the delegation rule and the office's lead protocol are in every `inbox team`, and
+    // a notice for each lead the service appoints by itself would be noise.
     const team = this.snapshot().agents.find((a) => a.id === agentId)?.teamId;
     const set = team ? this.store.leadRoles.get(team) : null;
     const merge = team ? this.store.mergeInstructions.get(team) : null;
@@ -216,9 +232,10 @@ export class Briefs {
   /**
    * What `inbox team` prints. `text` is everything, in reading order. `state` is what `inbox team` prints by default
    * (who the agent is, its team, its members, what waits for it, the pipeline line, the other teams, and where the rest
-   * is); `brief` is the rest, which `inbox team --brief` prints: the role, merge instruction, crew guide and how to reach people.
+   * is); `brief` is the rest, which `inbox team --brief` prints: the role, merge instruction, crew guide and how to reach people;
+   * `protocol` is what `inbox team protocol` prints (`protocol` above).
    */
-  brief(session: SessionInput): TeamBrief {
+  brief(session: SessionInput): TeamBriefAnswer {
     const me = this.resolve(session);
     const state = this.snapshot();
     const agents = new Map(state.agents.map((a) => [a.id, a]));
@@ -285,6 +302,7 @@ export class Briefs {
     if (others.length) put(current, `Other projects and teams: ${others.map((t) => `${t.name}${t.purpose ? ` (${t.purpose})` : ""}`).join("; ")}.`);
     put(rest, withInboxPath('Talk to anyone, agent or team, by name: inbox say NAME "text". Messages arrive in their terminal when they are free. Answer the founder with inbox say founder "text".'));
     current.push(withInboxPath("your brief: inbox team --brief · crew guide: inbox crew"));
-    return { agentId: me.id, text: lines.join("\n"), state: current.join("\n"), brief: rest.join("\n") };
+    const leadName = team ? state.agents.find((a) => a.teamId === team.id && a.role === "lead")?.name ?? null : null;
+    return { agentId: me.id, text: lines.join("\n"), state: current.join("\n"), brief: rest.join("\n"), protocol: this.protocol(me, team, leadName) };
   }
 }
