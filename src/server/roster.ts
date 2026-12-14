@@ -31,11 +31,12 @@ export const PANE_RECORD_LIFE_MS = 24 * 60 * 60 * 1000;
 /** How often an agent's last sighting is written. Names are reused only after days unseen (names.ts NAME_REUSE_MS). */
 const LAST_SEEN_WRITE_MS = 60_000;
 /**
- * A task nobody runs shows its session as an offline agent for this long after the task last changed. Without a bound
- * every task ever made sits on the floor, and each snapshot costs more as the database ages. Two weeks spans a holiday;
- * a task still waiting on the founder stays regardless, and posting again brings a session back.
+ * An offline agent nothing holds stays on the floor this long: a task's session after the task last changed or the session
+ * last called, a desktop session after it last called (hello, any call, its hooks). Without a bound every session ever seen
+ * sits on the floor, and each snapshot costs more as the database ages. Two weeks spans a holiday; a task still waiting on
+ * the founder stays regardless, and posting, calling or collecting live brings a session back.
  */
-const OFFLINE_TASK_MS = 14 * 24 * 60 * 60 * 1000;
+const OFFLINE_MS = 14 * 24 * 60 * 60 * 1000;
 
 type Joined = Omit<WorldAgent, "id" | "name" | "project" | "branch" | "teamId" | "role" | "waitingOnYou" | "doing" | "helpers" | "model" | "sessionName" | "ran"> & { sessionId: string | null };
 
@@ -417,38 +418,40 @@ export class Roster {
     const holder = !seated && pane ? live.find((a) => a.paneId === pane) : undefined;
     if (holder) throw new InboxError(409, `pane ${pane} is held by ${holder.name ?? holder.harness} but is not seated in the office right now: try again in a moment`);
     const desktop = !seated ? this.desktops.find(session) : null;
+    // Calling is running again: it keeps a desktop session on the floor (OFFLINE_MS), and brings back one that aged off it.
+    const spoke = desktop ? this.desktops.spoke(desktop) : false;
     const find = (office: WorldState) => seated
       ?? (desktop ? office.agents.find((a) => a.identity === desktopIdentity(desktop.harness, desktop.cwd, desktop.sessionId)) : undefined)
       ?? (session.harness && session.cwd ? office.agents.find((a) => a.identity === identityOf(session.harness!, session.cwd!, "")) : undefined)
       ?? (task ? office.agents.find((a) => a.taskIds.includes(task.id)) : undefined);
     let found = find(state);
-    // A session known only by its task is on the floor while it calls, however old the task (OFFLINE_TASK_MS).
+    // A session known only by its task is on the floor while it calls, however old the task (OFFLINE_MS).
     if (task && !desktop && !found?.paneId) {
       const identity = found?.identity ?? identityOf(task.binding.harness, task.binding.cwd, task.binding.sessionId);
       if (this.call(identity) && !found) found = find(this.state());
     }
     // A session someone removed (or that left with its team) runs again by calling: it comes back, as one herdr runs does.
+    // So does a desktop session that aged off the floor: its call was just noted.
     if (!found && (desktop || task)) {
       const identity = desktop ? desktopIdentity(desktop.harness, desktop.cwd, desktop.sessionId) : identityOf(task!.binding.harness, task!.binding.cwd, task!.binding.sessionId);
-      if (this.db.prepare("UPDATE world_agents SET removed = 0 WHERE identity = ? AND removed = 1").run(identity).changes) {
+      if (this.db.prepare("UPDATE world_agents SET removed = 0 WHERE identity = ? AND removed = 1").run(identity).changes || spoke) {
         this.invalidate();
         found = find(this.state());
       }
     }
     if (!found) throw new InboxError(404, "the office does not know this session: run inside herdr, or post to the inbox first (a session outside herdr: inbox hello)", "unknown_session");
-    if (desktop) this.desktops.spoke(desktop);
     return found;
   }
 
   /**
    * Sessions known only by their task that called the office (resolve), by identity: such a session stays on the
-   * floor for OFFLINE_TASK_MS after its last call, however old its task. In memory: after a restart it is back on
+   * floor for OFFLINE_MS after its last call, however old its task. In memory: after a restart it is back on
    * its next call. True when this changes who is on the floor.
    */
   private called = new Map<string, number>();
   private call(identity: string): boolean {
     const now = this.now().getTime();
-    for (const [id, at] of this.called) if (now - at >= OFFLINE_TASK_MS) this.called.delete(id);
+    for (const [id, at] of this.called) if (now - at >= OFFLINE_MS) this.called.delete(id);
     const fresh = !this.called.has(identity);
     this.called.set(identity, now);
     if (fresh) this.invalidate();
@@ -508,13 +511,13 @@ export class Roster {
     const desktops = this.desktops.list();
     const desktopOf = new Map(desktops.map((d) => [`${d.harness}\0${d.sessionId}`, desktopIdentity(d.harness, d.cwd, d.sessionId)]));
     const now = this.now().getTime();
-    const recent = new Date(now - OFFLINE_TASK_MS).toISOString();
+    const recent = new Date(now - OFFLINE_MS).toISOString();
     for (const task of tasks) {
       // The office's own decisions (a stalled team's lead) are asked by nobody in the office.
       if (task.parked || (task.binding.harness === LEAD_WATCH_SESSION.harness && task.binding.sessionId === LEAD_WATCH_SESSION.sessionId)) continue;
       const byPane = task.presence ? [...out.values()].find((a) => a.paneId === task.presence!.paneId) : undefined;
       const known = byPane ?? out.get(desktopOf.get(`${task.binding.harness}\0${task.binding.sessionId}`) ?? identityOf(task.binding.harness, task.binding.cwd, task.binding.sessionId));
-      if (!known && task.updatedAt < recent && !waiting.has(task.id) && !((this.called.get(identityOf(task.binding.harness, task.binding.cwd, task.binding.sessionId)) ?? -Infinity) > now - OFFLINE_TASK_MS)) continue;
+      if (!known && task.updatedAt < recent && !waiting.has(task.id) && !((this.called.get(identityOf(task.binding.harness, task.binding.cwd, task.binding.sessionId)) ?? -Infinity) > now - OFFLINE_MS)) continue;
       // A desktop session's task is its own agent's, never that of a herdr agent in the same folder.
       const identity = byPane?.identity ?? desktopOf.get(`${task.binding.harness}\0${task.binding.sessionId}`) ?? identityOf(task.binding.harness, task.binding.cwd, task.binding.sessionId);
       const agent = out.get(identity);
@@ -528,7 +531,10 @@ export class Roster {
       const status = d.listening ? "idle" : "offline";
       const known = out.get(identity);
       if (known) known.status = status;
-      else out.set(identity, { identity, harness: d.harness, cwd: d.cwd, status, title: null, paneId: null, taskIds: [], sessionId: d.sessionId });
+      // Offline with no task on the floor, it stays OFFLINE_MS after it last called, as a task's session does.
+      else if (d.listening || Date.parse(d.lastSpokeAt) > now - OFFLINE_MS) {
+        out.set(identity, { identity, harness: d.harness, cwd: d.cwd, status, title: null, paneId: null, taskIds: [], sessionId: d.sessionId });
+      }
     }
     return [...out.values()];
   }
@@ -536,8 +542,7 @@ export class Roster {
   private register(identity: string, known: Map<string, Row>, protectedIds: ReadonlySet<string>): Row {
     const start = parseInt(agentId(identity).slice(0, 8), 16) % NAMES.length;
     const { name, retired } = allocateName([...known.values()].map((r) => ({
-      id: str(r.id), name: str(r.name), teamId: r.team_id ? str(r.team_id) : null,
-      removed: Boolean(r.removed), lastSeenAt: str(r.last_seen_at),
+      id: str(r.id), name: str(r.name), teamId: r.team_id ? str(r.team_id) : null, lastSeenAt: str(r.last_seen_at),
     })), protectedIds, start, this.now().getTime());
     const at = this.now().toISOString();
     const row = { id: agentId(identity), identity, name, team_id: null, role: "member", first_seen_at: at, last_seen_at: at };
@@ -558,12 +563,12 @@ export class Roster {
    */
   claimName(id: string, name: string): void {
     const rows = this.db.prepare("SELECT * FROM world_agents").all() as Row[];
-    const records = rows.map((r) => ({ id: str(r.id), name: str(r.name), teamId: r.team_id ? str(r.team_id) : null, removed: Boolean(r.removed), lastSeenAt: str(r.last_seen_at) }));
+    const records = rows.map((r) => ({ id: str(r.id), name: str(r.name), teamId: r.team_id ? str(r.team_id) : null, lastSeenAt: str(r.last_seen_at) }));
     const kept = new Set(records.map((r) => r.id));
     atomic(this.db, () => {
       for (const other of rows.filter((r) => str(r.id) !== id && str(r.name).toLowerCase() === name.toLowerCase())) {
         const fresh = allocateName(records, kept, parseInt(str(other.id).slice(0, 8), 16) % NAMES.length, this.now().getTime()).name;
-        records.push({ id: str(other.id), name: fresh, teamId: null, removed: false, lastSeenAt: "" });
+        records.push({ id: str(other.id), name: fresh, teamId: null, lastSeenAt: "" });
         this.db.prepare("UPDATE world_agents SET name = ? WHERE id = ?").run(fresh, str(other.id));
       }
       this.db.prepare("UPDATE world_agents SET name = ? WHERE id = ?").run(name, id);

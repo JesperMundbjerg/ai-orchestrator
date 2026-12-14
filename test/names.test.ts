@@ -12,7 +12,7 @@ import { World, agentId, type AgentSource, type LiveAgent } from "../src/server/
 const AT = Date.parse("2026-10-10T12:00:00Z");
 const fresh = new Date(AT).toISOString();
 const stale = new Date(AT - NAME_REUSE_MS).toISOString();
-const record = (name: string, i: number): NameRecord => ({ id: `a${i}`, name, teamId: null, removed: false, lastSeenAt: fresh });
+const record = (name: string, i: number): NameRecord => ({ id: `a${i}`, name, teamId: null, lastSeenAt: fresh });
 const pool = () => NAMES.map(record);
 
 test("the pool contains at least 600 short distinct first names, without reserved names or numbers", () => {
@@ -48,9 +48,9 @@ test("unused names win before recycling; comparisons and archival names are case
   });
 });
 
-test("only stale, unplaced, nonremoved, unobserved records can release a name", () => {
+test("only stale, unplaced, unobserved records can release a name", () => {
   for (const patch of [
-    { teamId: "team" }, { removed: true }, { lastSeenAt: new Date(AT - NAME_REUSE_MS + 1).toISOString() },
+    { teamId: "team" }, { lastSeenAt: new Date(AT - NAME_REUSE_MS + 1).toISOString() },
     { lastSeenAt: "" }, { lastSeenAt: "invalid" },
   ]) {
     const records = pool();
@@ -177,4 +177,35 @@ test("legacy databases get a conservative last-seen grace period without renamin
   assert.equal(row.name, "Agnes 193");
   assert.ok(Date.parse(row.last_seen_at) >= before);
   assert.ok(Date.parse(row.last_seen_at) <= Date.now());
+});
+
+test("a removed agent unseen for three days gives its name back; coming back, it keeps a name unique on the floor", (t) => {
+  const f = setup(t);
+  f.seed();
+  // Tom ran, was removed, and has been unseen for a moment short of three days: its name is still its own.
+  f.db.prepare("UPDATE world_agents SET identity = 'pi:old' WHERE id = 'a0'").run();
+  f.setLive("old");
+  const old = f.world.state().agents.find((a) => a.paneId === "old")!;
+  assert.equal(old.name, "Tom");
+  f.setLive();
+  // Removed, as the founder's remove or a team's ending leaves it (roster.ts removeAgent, letGo).
+  f.db.prepare("UPDATE world_agents SET removed = 1 WHERE id = 'a0'").run();
+  assert.equal(f.world.state().agents.some((a) => a.id === old.id), false, "removed: off the floor");
+  f.db.prepare("UPDATE world_agents SET last_seen_at = ? WHERE id = 'a0'").run(new Date(AT - NAME_REUSE_MS + 1).toISOString());
+  f.setLive("first");
+  assert.match(f.world.state().agents.find((a) => a.paneId === "first")!.name, / \d+$/, "not yet: the newcomer is numbered");
+  assert.equal((f.db.prepare("SELECT name FROM world_agents WHERE id = 'a0'").get() as { name: string }).name, "Tom");
+
+  // Three days unseen: the next newcomer gets Tom, and the removed record is Tom (earlier), as an unplaced one would be.
+  f.db.prepare("UPDATE world_agents SET last_seen_at = ? WHERE id = 'a0'").run(stale);
+  f.setLive("first", "new");
+  assert.equal(f.world.state().agents.find((a) => a.paneId === "new")!.name, "Tom");
+  assert.deepEqual({ ...f.db.prepare("SELECT name, removed FROM world_agents WHERE id = 'a0'").get() }, { name: "Tom (earlier)", removed: 1 });
+
+  // Running again brings it back under that name, beside the new Tom: no two share a name on the floor.
+  f.setLive("first", "new", "old");
+  const floor = f.world.state().agents;
+  assert.equal(floor.find((a) => a.paneId === "old")!.id, old.id, "the same agent comes back");
+  assert.equal(floor.find((a) => a.paneId === "old")!.name, "Tom (earlier)");
+  assert.equal(new Set(floor.map((a) => a.name.toLowerCase())).size, floor.length);
 });

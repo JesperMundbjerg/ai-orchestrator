@@ -26,7 +26,7 @@ export class Desktops {
     this.now = now;
   }
 
-  /** Every session outside herdr that said hello. */
+  /** Every session outside herdr that said hello, however long ago: which of them are on the floor is the roster's rule. */
   list(): DesktopSession[] {
     const now = this.now().getTime();
     return (this.db.prepare("SELECT harness, session_id, cwd, last_spoke_at, listener_seen_at FROM desktop_sessions ORDER BY registered_at").all() as Row[])
@@ -39,11 +39,15 @@ export class Desktops {
     return this.list().find((d) => d.harness === session.harness && d.sessionId === session.sessionId) ?? null;
   }
 
-  /** Notes that a desktop session called the office now (at most every few seconds: hooks call often). */
-  spoke(d: { harness: Harness; sessionId: string; lastSpokeAt: string }): void {
+  /**
+   * Notes that a desktop session called the office now (at most every few seconds: hooks call often). True when it wrote:
+   * a session offline long enough has left the floor (roster.ts OFFLINE_MS), and this call brings it back.
+   */
+  spoke(d: { harness: Harness; sessionId: string; lastSpokeAt: string }): boolean {
     const now = this.now();
-    if (now.getTime() - Date.parse(d.lastSpokeAt) < SPOKE_WRITE_MS) return;
+    if (now.getTime() - Date.parse(d.lastSpokeAt) < SPOKE_WRITE_MS) return false;
     this.db.prepare("UPDATE desktop_sessions SET last_spoke_at = ? WHERE harness = ? AND session_id = ?").run(now.toISOString(), d.harness, d.sessionId);
+    return true;
   }
 
   /**

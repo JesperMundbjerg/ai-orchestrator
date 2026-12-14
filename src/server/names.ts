@@ -91,17 +91,20 @@ export const NAMES: readonly string[] = [
   "Keola", "Kiana", "Leilani", "Liko", "Malia", "Manu", "Nohea", "Pua", "Tasi", "Teuila", "Vaea",
 ];
 
+/**
+ * How long a record on no team must go unseen before its name may pass to a newcomer: one nothing runs behind, whether
+ * merely unplaced or removed (by the founder, or let go with its team). Coming back later, it keeps its "(earlier)" name.
+ */
 export const NAME_REUSE_MS = 3 * 24 * 60 * 60 * 1000;
 
 export interface NameRecord {
   id: string;
   name: string;
   teamId: string | null;
-  removed: boolean;
   lastSeenAt: string;
 }
 
-/** Prefer unused names, then stale unplaced records, then numbers. No existing active name changes. */
+/** Prefer unused names, then stale records on no team (removed or not), then numbers. No existing active name changes. */
 export function allocateName(records: readonly NameRecord[], protectedIds: ReadonlySet<string>, start: number, now: number): {
   name: string;
   retired?: { id: string; name: string };
@@ -115,7 +118,7 @@ export function allocateName(records: readonly NameRecord[], protectedIds: Reado
     // Be conservative about any pre-existing duplicate custom names.
     if (owners.length !== 1) continue;
     const old = owners[0]!;
-    if (old.teamId || old.removed || protectedIds.has(old.id) || !(Date.parse(old.lastSeenAt) <= now - NAME_REUSE_MS)) continue;
+    if (old.teamId || protectedIds.has(old.id) || !(Date.parse(old.lastSeenAt) <= now - NAME_REUSE_MS)) continue;
     let earlier = `${old.name} (earlier)`;
     for (let n = 2; taken.has(earlier.toLowerCase()); n++) earlier = `${old.name} (earlier ${n})`;
     return { name, retired: { id: old.id, name: earlier } };

@@ -286,3 +286,35 @@ test("team checkout gives a desktop team one more worktree with git, and a crew 
   await assert.rejects(o.world.openWorktree(desktop(root, "lead"), "atlas-video", { pane: false }), (e: { status: number; code: string }) => e.status === 409 && e.code === "folder_exists");
   await assert.rejects(o.world.openWorktree(desktop(join(dir, "plain-nobody"), "stranger"), "x", { pane: false }), (e: { status: number }) => e.status === 404);
 });
+
+test("a desktop session leaves the floor two weeks after it last called, as a task's session does; calling brings it back, and a lead keeps its desk", async (t) => {
+  const { root, plain } = repository(t);
+  const o = office(t);
+  const DAY = 24 * 60;
+  const ayse = o.world.hello(desktop(plain, "ayse"));
+  const { team } = await o.world.createDesktopTeam(desktop(root, "lead"), { name: "Note search", purpose: "Search the notes" });
+  const lead = o.world.resolve(desktop(root, "lead"));
+  // Alonso runs in herdr: nothing about desktop sessions touches him.
+  o.live.push({ paneId: "p-alonso", harness: "claude", sessionId: "alonso", cwd: plain, status: "working", title: null, name: "alonso" });
+  o.pass(13 * DAY);
+  const gael = o.world.hello(desktop(plain, "gael"));
+  const floor = () => new Map(o.world.state().agents.map((a) => [a.id, a]));
+
+  o.pass(DAY - 1);
+  assert.ok(floor().has(ayse.agentId), "a minute short of two weeks unheard from: still on the floor");
+  o.pass(1);
+  const after = floor();
+  assert.equal(after.has(ayse.agentId), false, "two weeks unheard from: Ayse leaves");
+  assert.ok(after.has(gael.agentId), "Gael called a day ago and stays");
+  assert.deepEqual([after.get(lead.id)?.teamId, after.get(lead.id)?.role], [team.id, "lead"], "a project's lead keeps its desk, never replaced");
+  assert.equal(after.get(lead.id)?.status, "offline");
+  assert.equal([...after.values()].find((a) => a.paneId === "p-alonso")?.status, "working", "a running agent stays");
+  assert.equal((o.db.prepare("SELECT removed FROM world_agents WHERE id = ?").get(ayse.agentId) as { removed: number }).removed, 0, "leaving the floor is not being removed");
+
+  // Calling the office is running again: the same agent, under the same name, is back for another two weeks.
+  assert.match(o.world.brief(desktop(plain, "ayse")).text, new RegExp(`You are ${ayse.name}`));
+  assert.equal(floor().get(ayse.agentId)?.name, ayse.name);
+  o.pass(14 * DAY - 1);
+  assert.ok(floor().has(ayse.agentId));
+  assert.equal(floor().has(gael.agentId), false, "and Gael's two weeks are up meanwhile");
+});
