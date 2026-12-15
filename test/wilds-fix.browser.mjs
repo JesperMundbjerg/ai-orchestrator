@@ -36,8 +36,9 @@ try {
   assert.equal((await (await fetch(`${url}/api/world`)).json()).agents.length, 0);
   browser = await chromium.launch({ headless: true, args: ['--use-angle=metal'] });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
-  const errors = [];
+  const errors = [], failed = [];
   page.on('pageerror', e => errors.push(e.message));
+  page.on('response', r => { if (r.status() >= 400) failed.push(r.url()); });
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   await page.addInitScript(() => localStorage.setItem('review-inbox.office-layout', 'building'));
   await page.goto(`${url}/?wildsMeasure=1#/world`);
@@ -128,7 +129,9 @@ try {
     assert.ok(summary(samples.map(f => f.interval)).p95 < 35, 'outdoor motion must not regress to office pacing');
     assert.ok(Math.max(...samples.map(f => f.interval)) < 100, 'no long outdoor hitches');
   }
-  assert.deepEqual(errors, []);
+  // With the integration opt-ins at 0 the machine endpoint is absent; nothing else may fail.
+  assert.ok(failed.every(u => new URL(u).pathname === '/api/machine'), failed.join(', '));
+  assert.deepEqual(errors.filter(e => !(failed.length && e.includes('404'))), []);
   const result = { date: new Date().toISOString(), browser: await browser.version(), viewport: '1440x1000 DPR1', method: 'Built production, headless Chromium ANGLE Metal; empty scratch Building; real Shift+W 9 m/s for 1 km; every rendered frame retained, no GC/screenshots/teleports during measured walk. CPU is callback-through-render submission, not GPU timing.', distance: end.position[2] - z0, clips, officeCheck, intervalMs: summary(samples.map(f => f.interval)), cpuMs: summary(samples.map(f => f.cpu)), swapIntervalMs: summary(samples.filter(f => f.swaps).map(f => f.interval)), rebuildMs: summary(samples.filter(f => f.rebuildMs).map(f => f.rebuildMs)), installMs: summary(samples.filter(f => f.installMs).map(f => f.installMs)), calls: summary(samples.map(f => f.calls)), triangles: summary(samples.map(f => f.triangles)), hitchesOver100: samples.filter(f => f.interval > 100).length, worst: [...samples].sort((a,b) => b.interval-a.interval).slice(0, 15), heapBefore, heapAfter, final: { chunks: end.chunks, geometries: end.geometries, terrainSlots: end.terrainSlots, instanceBatches: end.instanceBatches }, stillMs, errors };
   await writeFile(join(out, 'measurements.json'), JSON.stringify(result, null, 2));
   await writeFile(join(out, 'frames.json'), JSON.stringify(samples));
