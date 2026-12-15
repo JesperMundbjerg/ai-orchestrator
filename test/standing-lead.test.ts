@@ -1,7 +1,7 @@
 // A standing team made with New project works like Mission Control by default: a read-only lead
 // started in the repository's main checkout, given the office's lead protocol for a standing team,
-// which hands work to its lanes or to workers each in a worktree of its own made through herdr
-// (`inbox pane --worktree`). herdr is a fake here: no real pane or agent starts.
+// which hands work to its lanes or to workers each in a crew worktree of its own (`inbox pane`).
+// herdr is a fake here: no real pane or agent starts.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -157,7 +157,7 @@ test("a new standing team inherits the merge instruction of another standing tea
   assert.equal(elsewhere.mergeInstructionPath, "", "another repository's instruction is not inherited");
 });
 
-test("inbox pane --worktree makes a worker's own worktree through herdr from the lead's branch, and makes it the team's", async () => {
+test("inbox pane --worktree makes a worker's own worktree through herdr from where work lands, and makes it the team's crew worktree", async () => {
   const { dir, root } = repository();
   git(root, "checkout", "-q", "-b", "release");
   const h = setup();
@@ -166,9 +166,12 @@ test("inbox pane --worktree makes a worker's own worktree through herdr from the
 
   const made = await h.world.openWorktree({ paneId: "w1:p9" }, "cosmo-intro");
   const path = join(dir, "shuttle-cosmo-intro");
-  assert.deepEqual(made, { paneId: "wt:worktree-cosmo-intro", path, branch: "worktree-cosmo-intro", base: "release" });
+  // No orchestrator.json names an integration branch, so work lands on the main checkout's branch.
+  assert.deepEqual(made, { paneId: "wt:worktree-cosmo-intro", path, branch: "worktree-cosmo-intro", base: "release", devServer: null });
   assert.deepEqual(h.worktrees, [{ repoRoot: root, path, branch: "worktree-cosmo-intro", base: "release", label: "cosmo-intro" }]);
-  assert.deepEqual(h.world.state().teams.find((t) => t.id === team.id)!.worktrees, [path]);
+  const after = h.world.state().teams.find((t) => t.id === team.id)!;
+  assert.deepEqual(after.worktrees, [path]);
+  assert.deepEqual(after.crewWorktrees, [{ path, devPort: null }]);
 
   // The worker who starts there is on the team, as crew.
   h.setLive([claude("w1:p9", root, "lead-cosmology"), claude("wt:worktree-cosmo-intro", path, "kepler")]);

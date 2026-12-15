@@ -110,9 +110,10 @@ export const DETAIL: Record<string, string> = {
                                   outside herdr: a new project you lead yourself, in a worktree beside the main checkout of this
                                   repository on a new branch from its branch; no lead is started for it. You are shown at the main
                                   checkout, and the team starts with the repository's merge instruction. Prints the worktree's path
-  inbox team checkout NAME        one more checkout for your team, for a crew member working beside another: folder
-                                  <repository>-NAME beside the main checkout, branch worktree-NAME from your checkout's branch,
-                                  made with git (no pane); finishing the project lets it go but never removes it. Prints its path
+  inbox team checkout [NAME]      a crew worktree with no pane, for a desktop session to work in: as inbox pane makes one
+                                  (folder <repository>-NAME, crew-N without a name, from where work lands, a dev server port when
+                                  the repository declares one), to start the session in yourself; inbox pane finish NAME removes
+                                  it, and finishing the project removes it with the project. Prints its path
   inbox team protocol             the office's lead protocol, as your team's lead is given it at every start before the team's own part
                                   (a standing team's with its standing part), and where that own part comes from. A team's own
                                   command can run this and then follow its own file
@@ -180,10 +181,20 @@ export const DETAIL: Record<string, string> = {
   "surface-check": `  inbox surface-check --writes "GLOB,GLOB" --base SHA [--commit SHA]
                                   in the repository: the files changed from base to commit (default HEAD) outside a crew
                                   member's write surface; exits 1 when there are any. ** spans folders, * stays in one`,
-  "pane": `  inbox pane [--cwd DIR]          open a pane in your herdr tab (a grid: 2x2 first, then it grows) and print its id: P=$(inbox pane)
-  inbox pane --worktree SLUG      make a new worktree for a crew member through herdr (folder <repository>-SLUG beside the main
-                                  checkout, branch worktree-SLUG from your checkout's branch), add it to your team, and print
-                                  the id of its pane: P=$(inbox pane --worktree cosmo-intro)`,
+  "pane": `  inbox pane [--worktree SLUG]    start a crew member's place: a worktree of its own beside the main checkout (folder
+                                  <repository>-SLUG, branch worktree-SLUG; crew-1, crew-2, … without --worktree), made through
+                                  herdr from where work lands (orchestrator.json's integrationBranch, origin/<it> when fetched,
+                                  else the main checkout's branch; never fetched), made one of your team's, with a pane in it.
+                                  When orchestrator.json has a devServer, the worktree is given a dev server port of its own, in
+                                  the pane as its variable (devServer.env, default PORT). Prints the pane's id: P=$(inbox pane)
+  inbox pane --shared [--cwd DIR] open a pane in your own checkout (or DIR), shared with you, instead, in your herdr tab (a grid:
+                                  2x2 first, then it grows): P=$(inbox pane --shared)
+  inbox pane finish SLUG [--force]
+                                  once a crew worktree's work has landed: close its panes, remove it and its branch, and free
+                                  its port. Refused while someone works there, while anything still runs there once its panes
+                                  are closed (stop its dev server first: the office stops nothing it did not start), or while
+                                  anything is uncommitted; commits not on the integration branch refuse too, unless --force,
+                                  which keeps the branch`,
   "cards": `  Cards: a reply, a question or a fix on a page comment may be a card that the page and the office both show.
   Images upload as --image always does; a video (MP4, MOV or WebM, at most 200 MB) is copied by the office from the
   path you give, which only a local call may name.

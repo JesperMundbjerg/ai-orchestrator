@@ -36,6 +36,13 @@ there and then turns fixed; `inbox comment answered ID --note "the answer"` when
 change. One that will not be fixed, or is already satisfied, is `inbox comment declined ID --note "why"`. If a comment
 stalls with its holder, re-brief it to another lane or crew member and tell the first.
 
+**Each crew member in a worktree of its own.** `inbox pane` starts one in a new worktree from the branch your team's
+work lands on, so it lands its own commits without waiting behind anyone else's. When the repository declares a dev
+server, that worktree has a port of its own (`inbox team` lists it): whoever checks a page opens the comment's URL on
+that port, never on another worktree's. Share your own checkout with a member (`inbox pane --shared`) only when the
+work has to happen there. Once a member's work has landed, `inbox pane finish <slug>` removes its worktree, branch and
+port.
+
 **Decide.** Within the scope the founder approved you decide routine and cross-owner technical questions, following
 earlier answers, and reply with an instruction. Only a material product or scope fork goes to the founder:
 `inbox comment ask ID "…"` for a page comment, otherwise `inbox decide`, with the options and your recommendation, in
@@ -52,8 +59,8 @@ finished work, when your team has its lead land it, is not editing. Handle every
 handle a page comment: investigate briefly, then delegate it with your findings.
 
 **Lanes and workers.** Your team's lanes are standing sessions, each in a worktree of its own, which `inbox team`
-lists. When no lane fits the work or the team has none, open a worker in a new worktree of its own
-(`inbox pane --worktree <slug>`; `inbox team --brief` says how), up to 4 workers at once.
+lists. When no lane fits the work or the team has none, open a worker in a new worktree of its own (`inbox pane`, or
+`inbox pane --worktree <slug>` to name it; `inbox team --brief` says how), up to 4 workers at once.
 
 **Keep lanes reachable.** Before calling a lane unreachable, look at the live panes (`herdr agent list`; in Claude Code
 also ListAgents). `inbox lane` shows each lane's state, and `inbox lane recover PROJECT LANE --to NAME` re-attaches a

@@ -1,18 +1,19 @@
 // A project's own description of itself: `orchestrator.json` in its main checkout names its
 // checks, reviewers, landing rules, where its pages are served and its standing lanes. The service
 // reads it and runs nothing from it but a lane's own `attach` argv (standing.ts); `laneRouting` is
-// read by lanerouting.ts, which writes the override it names. A missing file
+// read by lanerouting.ts, which writes the override it names; `devServer` gives the port range the
+// office hands crew worktrees their dev server ports from (teams.ts). A missing file
 // is fine; an invalid one is reported rather than half-used, and the file is read again whenever it changes.
 
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { HARNESSES, type AdapterLane, type Harness, type ProjectAdapter } from "../shared/types.ts";
+import { HARNESSES, type AdapterLane, type DevServer, type Harness, type ProjectAdapter } from "../shared/types.ts";
 import { projectSlug } from "../shared/slug.ts";
 import { validateGraph } from "./pipelines/model.ts";
 
 export const ADAPTER_FILE = "orchestrator.json";
 
-const KNOWN = ["project", "integrationBranch", "preview", "comments", "decisions", "checks", "reviewers", "land", "lanes", "pipeline", "laneRouting"];
+const KNOWN = ["project", "integrationBranch", "preview", "comments", "decisions", "checks", "reviewers", "land", "lanes", "pipeline", "laneRouting", "devServer"];
 
 type Json = Record<string, unknown>;
 
@@ -54,6 +55,24 @@ function attachArgv(c: Check, v: unknown, at: string): string[] | null {
   const argv = c.strings(v, at);
   if (Array.isArray(v) && !v.length) c.errors.push(`${at} must name a command`);
   return argv.length ? argv : null;
+}
+
+/** The environment variable names a dev server may take its port from: a plain name, never one the pane needs for itself. */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** `devServer`: the port range the office hands crew worktrees ports from, the variable it passes the port in, and the start command it tells them. */
+function devServer(c: Check, v: unknown): DevServer | null {
+  const o = c.object(v, "devServer");
+  if (!o) return null;
+  const ports = o.ports;
+  const port = (n: unknown) => typeof n === "number" && Number.isInteger(n) && n >= 1024 && n <= 65535;
+  if (!Array.isArray(ports) || ports.length !== 2 || !port(ports[0]) || !port(ports[1]) || ports[0] > ports[1]) {
+    c.errors.push("devServer.ports must be [first, last]: two whole numbers from 1024 to 65535, the first no larger than the last");
+    return null;
+  }
+  const env = c.string(o.env, "devServer.env") ?? "PORT";
+  if (!ENV_NAME.test(env) || env === "PATH") c.errors.push(`devServer.env must be an environment variable name other than PATH: "${env}"`);
+  return { ports: [ports[0], ports[1]], env, command: c.string(o.command, "devServer.command") };
 }
 
 /**
@@ -136,6 +155,7 @@ export function parseAdapter(text: string, repoRoot: string, repoName: string): 
     land: land && { mode: c.string(land.mode, "land.mode"), publish: c.string(land.publish, "land.publish"), setup: c.string(land.setup, "land.setup") },
     lanes,
     ...(top.pipeline !== undefined ? { pipeline: pipeline ?? null } : {}),
+    ...(top.devServer !== undefined ? { devServer: devServer(c, top.devServer) } : {}),
   };
   if (c.errors.length) return { adapter: null, problems: c.errors.map((e) => `${ADAPTER_FILE}: ${e}`) };
   return { adapter, problems: ignored };

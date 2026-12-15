@@ -19,7 +19,7 @@ import { parsePage } from "../shared/pages.ts";
 import { projectRoot } from "../shared/project.ts";
 import { AGENT_COMMENT_STATUSES, CARD_MEDIA_MAX, CARD_OPTIONS_MAX, isPlanKind, type PageComment, type PageCommentThread, type ThreadEntry } from "../shared/pagecomments.ts";
 import { changedFiles, parseWrites, strayFiles } from "../shared/surface.ts";
-import type { AgentSwitch, StandingLane, EvidenceInput, Item, ItemMessage, ItemType, Message, Page, PendingMessage, PendingReply, SessionInput, SubmitInput, SubmitResult, Team, TeamBrief, UnlandedAnswer, UnlandedWork, Work } from "../shared/types.ts";
+import type { AgentSwitch, CrewWorktreeMade, StandingLane, EvidenceInput, Item, ItemMessage, ItemType, Message, Page, PendingMessage, PendingReply, SessionInput, SubmitInput, SubmitResult, Team, TeamBrief, UnlandedAnswer, UnlandedWork, Work } from "../shared/types.ts";
 
 /** The full rules for page comments, said once here; each comment message points to this. */
 /** What a question to the page looks like: what, why, gain and architecture, each in a few words, as for decide. */
@@ -95,6 +95,8 @@ const OPTIONS = {
   work: { type: "string" },
   cwd: { type: "string" },
   worktree: { type: "string" },
+  shared: { type: "boolean" },
+  force: { type: "boolean" },
   path: { type: "string" },
   notes: { type: "string" },
   note: { type: "string" },
@@ -133,6 +135,16 @@ function session(): SessionInput {
   if (process.env.CODEX_THREAD_ID) return { harness: "codex", sessionId: process.env.CODEX_THREAD_ID, cwd };
   if (process.env.HERDR_PANE_ID) return { paneId: process.env.HERDR_PANE_ID, cwd };
   throw new Error("cannot tell which agent session this is: run inside Claude Code, Codex or a herdr pane, or pass --harness and --session");
+}
+
+/**
+ * What `inbox pane` and `inbox team checkout` say of the crew worktree they made: where, on what branch from what, and its
+ * dev server port (in the pane's environment when `pane`; otherwise to be given on the command line).
+ */
+export function crewWorktreeText(made: CrewWorktreeMade, pane: boolean): string {
+  const dev = made.devServer;
+  const port = !dev ? "" : `; its dev server's port is ${dev.port}${pane ? ` (${dev.env}=${dev.port} in its pane)` : ` (start it with ${dev.env}=${dev.port})`}${dev.command ? `, started with ${dev.command}` : ""}, at ${dev.url}`;
+  return `worktree ${made.path} on branch ${made.branch}${made.base ? ` from ${made.base}` : ""}, one of your team's${port}; inbox pane finish ${made.branch.replace(/^worktree-/, "")} removes it once its work has landed`;
 }
 
 /** What `inbox team` prints: the state by default, the role and crew body with --brief. A service that does not split the brief gives all of it. */
@@ -552,9 +564,8 @@ async function main(argv: string[]): Promise<void> {
       }
       if (arg === "checkout") {
         const slug = parsed.positionals[2];
-        if (!slug) throw new Error("inbox team checkout needs the checkout's name: inbox team checkout NAME");
-        const made = await call<{ path: string; branch: string; base: string | null }>("/api/agent/team/checkout", { session: session(), slug }, 60_000);
-        console.error(`inbox: a checkout for your team, on branch ${made.branch}${made.base ? ` from ${made.base}` : ""}; whoever says inbox hello there joins your team:`);
+        const made = await call<CrewWorktreeMade>("/api/agent/team/checkout", { session: session(), ...(slug ? { slug } : {}) }, 60_000);
+        console.error(`inbox: ${crewWorktreeText(made, false)}; whoever says inbox hello there joins your team:`);
         return console.log(made.path);
       }
       if (arg === "role") return teamRoleCommand(parsed.positionals[2]);
@@ -595,16 +606,24 @@ async function main(argv: string[]): Promise<void> {
     case "surface-check":
       return surfaceCheck();
     case "pane": {
-      if (flags.worktree !== undefined) {
-        // A crew member's own worktree, made by the office through herdr; the pane id alone goes to stdout for P=$(…).
-        const made = await call<{ paneId: string; path: string; branch: string; base: string | null }>("/api/agent/worktree", { session: session(), slug: flags.worktree }, 40_000);
-        console.error(`inbox: worktree ${made.path} on branch ${made.branch}${made.base ? ` from ${made.base}` : ""}, one of your team's; its pane:`);
-        return console.log(made.paneId);
+      if (arg === "finish") {
+        const which = parsed.positionals[2];
+        if (!which) throw new Error("inbox pane finish needs the crew worktree: inbox pane finish <slug> [--force]");
+        const done = await call<{ note: string }>("/api/agent/worktree/finish", { session: session(), worktree: which, force: flags.force === true }, 120_000);
+        return console.log(done.note);
       }
-      const paneId = await openPane(resolve(flags.cwd ?? process.cwd()));
-      // The agent that starts there joins the caller's team even outside its worktree. Opening the pane has worked, so this only warns.
-      await call("/api/agent/pane", { session: session(), paneId }).catch((err: Error) => console.error(`inbox: the pane is open, but the office was not told whose crew it is for: ${err.message}`));
-      return console.log(paneId);
+      if (arg) throw new Error(`inbox pane takes no word but finish: inbox pane [--worktree SLUG | --shared | --cwd DIR], inbox pane finish <slug>`);
+      if (flags.shared || flags.cwd !== undefined) {
+        if (flags.worktree !== undefined) throw new Error("--worktree makes a worktree of its own, and --shared or --cwd opens a pane in a folder that is there: pick one");
+        const paneId = await openPane(resolve(flags.cwd ?? process.cwd()));
+        // The agent that starts there joins the caller's team even outside its worktree. Opening the pane has worked, so this only warns.
+        await call("/api/agent/pane", { session: session(), paneId }).catch((err: Error) => console.error(`inbox: the pane is open, but the office was not told whose crew it is for: ${err.message}`));
+        return console.log(paneId);
+      }
+      // The crew start: a worktree of the crew member's own, off the integration branch, with its pane beside yours; the pane id alone goes to stdout for P=$(…).
+      const made = await call<CrewWorktreeMade>("/api/agent/worktree", { session: session(), ...(flags.worktree ? { slug: flags.worktree } : {}) }, 60_000);
+      console.error(`inbox: ${crewWorktreeText(made, true)}; its pane:`);
+      return console.log(made.paneId);
     }
     case "hook":
       if (!(TURN_HOOK_HARNESSES as readonly string[]).includes(arg ?? "")) throw new Error(`supported hooks: ${TURN_HOOK_HARNESSES.join(", ")}`);

@@ -5,7 +5,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import type { Team } from "../shared/types.ts";
+import type { CrewWorktree, Team } from "../shared/types.ts";
 import { atomic } from "./store/atomic.ts";
 import { InboxError } from "./errors.ts";
 import { LeadRoles } from "./leadrole.ts";
@@ -67,15 +67,18 @@ export class TeamStore {
     const rows = this.db.prepare("SELECT * FROM teams ORDER BY standing DESC, created_at, name").all() as Row[];
     const own = new Set(rows.flatMap((r) => (r.path == null ? [] : [str(r.path)])));
     const lanes = new Map<string, string[]>();
+    const crew = new Map<string, CrewWorktree[]>();
     const missing = new Map<string, Array<{ path: string; since: string }>>();
-    for (const r of this.db.prepare("SELECT path, team_id, missing_since FROM team_worktrees ORDER BY added_at, path").all() as Row[]) {
+    for (const r of this.db.prepare("SELECT path, team_id, missing_since, crew, dev_port FROM team_worktrees ORDER BY added_at, path").all() as Row[]) {
       const [path, teamId] = [str(r.path), str(r.team_id)];
       const since = this.seen("team_worktrees", "path", path, path, r.missing_since, write);
+      // A worktree whose record goes frees its dev server port with it.
       if (since && (due(since, path) || (write && own.has(path)))) {
         this.db.prepare("DELETE FROM team_worktrees WHERE path = ?").run(path);
         continue;
       }
       lanes.set(teamId, [...(lanes.get(teamId) ?? []), path]);
+      if (Number(r.crew) === 1) crew.set(teamId, [...(crew.get(teamId) ?? []), { path, devPort: r.dev_port == null ? null : Number(r.dev_port) }]);
       if (since) missing.set(teamId, [...(missing.get(teamId) ?? []), { path, since }]);
     }
     const teams: Team[] = [];
@@ -92,6 +95,7 @@ export class TeamStore {
         branch: r.branch == null ? null : str(r.branch),
         standing: Boolean(r.standing),
         worktrees: lanes.get(id) ?? [],
+        crewWorktrees: crew.get(id) ?? [],
         missing: [...(since && path ? [{ path, since }] : []), ...(missing.get(id) ?? [])],
         createdAt: str(r.created_at),
         leadRole: this.leadRoles.get(id).text,
@@ -123,7 +127,7 @@ export class TeamStore {
     return this.teams(false).find((t) => t.path === path || t.worktrees.includes(path));
   }
 
-  insert(t: Omit<Team, "id" | "createdAt" | "worktrees" | "missing" | "leadRole" | "leadRolePath" | "leadRoleProblem" | "mergeInstruction" | "mergeInstructionPath" | "mergeInstructionProblem">): Team {
+  insert(t: Omit<Team, "id" | "createdAt" | "worktrees" | "crewWorktrees" | "missing" | "leadRole" | "leadRolePath" | "leadRoleProblem" | "mergeInstruction" | "mergeInstructionPath" | "mergeInstructionProblem">): Team {
     const id = randomUUID();
     this.db
       .prepare("INSERT INTO teams (id, name, purpose, hands_to, path, branch, standing, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")

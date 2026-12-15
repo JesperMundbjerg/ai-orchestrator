@@ -136,7 +136,10 @@ export const closeItemSchema = object({ session: sessionSchema, item: nonempty }
 /** The owning agent answers on one of its items, by key or id: `interim` keeps its answer owed, `settles` retires a decision's options. */
 export const itemReplySchema = object({ session: sessionSchema, item: nonempty, text: nonempty, clientId: optional(nonempty), interim: optional(boolean), settles: optional(boolean) });
 export const paneSchema = object({ session: sessionSchema, paneId: nonempty });
-export const worktreePaneSchema = object({ session: sessionSchema, slug: nonempty });
+/** A crew worktree (`inbox pane`, `inbox team checkout`): without a slug the office names it crew-N. */
+export const worktreePaneSchema = object({ session: sessionSchema, slug: optional(nonempty) });
+/** `inbox pane finish SLUG [--force]`: `worktree` is the slug, folder name or path of one of the caller's team's crew worktrees. */
+export const worktreeFinishSchema = object({ session: sessionSchema, worktree: nonempty, force: optional(boolean) });
 export const desktopTeamSchema = object({ session: sessionSchema, name: nonempty, purpose: optional(text) });
 export const saySchema = object({ session: sessionSchema, to: nonempty, text: nonempty, clientId: optional(nonempty) });
 export const handoffSchema = object({ session: sessionSchema, title: maybeText, summary: nonempty, to: maybeText, work: maybeText, clientId: optional(nonempty) });
@@ -226,6 +229,8 @@ const switchResponse: Schema<AgentSwitch> = object({
   batchId: nullText, startedAt: text, updatedAt: text,
 });
 const okResponse = object({ ok: boolean });
+/** A crew worktree's dev server: the port the office handed it, the variable it is passed in, its address and start command. */
+const devServerResponse = object({ port: positiveInteger, env: text, url: text, command: nullText });
 const workResult = object({ work: workResponse, message: messageResponse });
 export interface Operation<I, O> { method: "POST" | "GET"; path: string; request: Schema<I>; response: Schema<O> }
 const post = <I, O>(path: string, request: Schema<I>, response: Schema<O>): Operation<I, O> => ({ method: "POST", path, request, response });
@@ -238,10 +243,11 @@ export const agentOperations = {
   acknowledgeMessage: post("/api/agent/messages/ack", messageAckSchema, messageAckResponse),
   team: post("/api/agent/team", sessionRequestSchema, object({ agentId: text, text, state: maybeText, brief: maybeText }) satisfies Schema<TeamBrief>),
   pane: post("/api/agent/pane", paneSchema, object({ recorded: boolean })),
-  worktree: post("/api/agent/worktree", worktreePaneSchema, object({ paneId: text, path: text, branch: text, base: nullText })),
+  worktree: post("/api/agent/worktree", worktreePaneSchema, object({ paneId: text, path: text, branch: text, base: nullText, devServer: optional(nullable(devServerResponse)) })),
+  worktreeFinish: post("/api/agent/worktree/finish", worktreeFinishSchema, object({ ok: boolean, note: text, closed: strings, left: strings })),
   hello: post("/api/agent/hello", sessionRequestSchema, object({ agentId: text, name: text, team: nullable(object({ id: text, name: text, path: nullText, branch: nullText })) })),
   createTeam: post("/api/agent/team/create", desktopTeamSchema, object({ team: object({ id: text, name: text, path: text, branch: text }) })),
-  teamCheckout: post("/api/agent/team/checkout", worktreePaneSchema, object({ path: text, branch: text, base: nullText })),
+  teamCheckout: post("/api/agent/team/checkout", worktreePaneSchema, object({ path: text, branch: text, base: nullText, devServer: optional(nullable(devServerResponse)) })),
   crew: post("/api/agent/crew", emptySchema, object({ text })),
   say: post("/api/agent/say", saySchema, messageResponse),
   events: post("/api/agent/events", eventsSchema, okResponse),

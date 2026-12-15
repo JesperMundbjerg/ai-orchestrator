@@ -405,8 +405,17 @@ export interface Team {
   path: string | null;
   branch: string | null;
   standing: boolean;
-  /** Worktrees it owns besides its own (its lanes): an agent working in one is on it, and finishing it never removes one. */
+  /**
+   * Worktrees it owns besides its own (its lanes): an agent working in one is on it. Finishing it never removes a lane
+   * someone added; a crew worktree the office made for it (`crewWorktrees`) goes with it once its work has landed.
+   */
   worktrees: string[];
+  /**
+   * The worktrees among `worktrees` that the office made for crew (`inbox pane`, `inbox team checkout`), each with the dev
+   * server port it hands out there (null when the repository's orchestrator.json names no `devServer`). `inbox pane
+   * finish` removes one; finishing the project removes them all. Absent from a service that predates them.
+   */
+  crewWorktrees?: CrewWorktree[];
   /**
    * Its folders (its own worktree, lanes) that are missing on disk, each since it was first seen missing. The team keeps
    * them, with its settings, lanes and agents, for 10 minutes and while a running agent works inside; a folder that comes
@@ -595,6 +604,8 @@ export interface ProjectAdapter {
   land: { mode: string | null; publish: string | null; setup: string | null } | null;
   /** The project's standing agents, by the names its own tools use. */
   lanes: AdapterLane[];
+  /** How its dev server takes a port, so each crew worktree gets one of its own; present only when the file names one. */
+  devServer?: DevServer | null;
 }
 
 /** One of a project's standing lanes as the office sees it: the adapter's name joined to an agent. */
@@ -621,6 +632,38 @@ export interface ProjectQueue {
   counts: { waiting: number; assigned: number; working: number; held: number; fixed: number };
   held: unknown[];
   paused: boolean;
+}
+
+/** A crew worktree the office made for a team, and the dev server port it gave it. */
+export interface CrewWorktree {
+  path: string;
+  /** The port its dev server listens on, which the office handed out and nobody else is given; null when the repository declares no dev server. */
+  devPort: number | null;
+}
+
+/**
+ * How a repository's dev server takes its port (orchestrator.json `devServer`): the office hands each crew worktree its own
+ * port from `ports`, passes it to the crew member's pane as the environment variable `env`, and frees it when the worktree
+ * goes. `command` is what starts it, told to the crew; the office never runs it.
+ */
+export interface DevServer {
+  /** The first and last port the office may hand out, inclusive. */
+  ports: [number, number];
+  /** The environment variable the dev server reads its port from. */
+  env: string;
+  command: string | null;
+}
+
+/** What making a crew worktree answers (`inbox pane`, `inbox team checkout`). */
+export interface CrewWorktreeMade {
+  /** The pane opened in it for the crew member; null for `inbox team checkout`, which opens none. */
+  paneId: string | null;
+  path: string;
+  branch: string;
+  /** What it branched from: the repository's integration branch as git has it (`origin/dev`, `dev`), or the main checkout's branch. */
+  base: string | null;
+  /** Its dev server's port and how to reach it; null when the repository declares no dev server. */
+  devServer: { port: number; env: string; url: string; command: string | null } | null;
 }
 
 export interface AdapterLane {

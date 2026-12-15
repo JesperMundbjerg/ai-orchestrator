@@ -274,7 +274,7 @@ export function crewText(tree: CrewTree, catalog: CrewCatalog, problem: string |
         : pause?.onCredits
           ? `The founder's switch: mixed. Each rule's own choice applies: ${label(pause.harness)} stays available although its limit is near or reached, since ${pause.why}.`
           : "The founder's switch: mixed. Each rule's own choice applies.",
-    "Crew guide (the founder's decision tree; they edit it, so read it again before each crew member): take the first rule whose \"when\" fits the task. A rule with sub-rules is a question that narrows further; its own choice applies when none of its sub-rules fits. Start the member with the command shown, with `P=$(inbox pane)` and a unique lowercase <name>. Never any other harness or model.",
+    "Crew guide (the founder's decision tree; they edit it, so read it again before each crew member): take the first rule whose \"when\" fits the task. A rule with sub-rules is a question that narrows further; its own choice applies when none of its sub-rules fits. Start the member with the command shown, with `P=$(inbox pane)` (a worktree of its own from the branch work lands on, with its own dev server port; `inbox pane --shared` only to share your checkout) and a unique lowercase <name>. Never any other harness or model.",
   ];
   if (problem) lines.push(`Note: ${problem}`);
   const walk = (rules: CrewRule[], prefix: string, indent: string) =>

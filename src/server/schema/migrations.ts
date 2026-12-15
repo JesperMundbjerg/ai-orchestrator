@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -678,4 +678,17 @@ export function teamLeavers(db: DatabaseSync): void {
  */
 export function markerCards(db: DatabaseSync): void {
   addColumn(db, "page_comment_entries", "card", "TEXT");
+}
+
+/**
+ * Append-only migration 39: a team's crew worktrees and their dev server ports (teams.ts). `team_worktrees.crew` is 1 for a
+ * worktree the office made for crew (`inbox pane`, `inbox team checkout`), which `inbox pane finish` and finishing its
+ * project remove; 0 for a lane someone added, which is only ever let go. `dev_port` is the port the office handed it from
+ * the repository's `devServer` range, freed with the row; the unique index means no two worktrees are ever given one port.
+ * Every existing row stays a lane with no port.
+ */
+export function crewWorktrees(db: DatabaseSync): void {
+  addColumn(db, "team_worktrees", "crew", "INTEGER NOT NULL DEFAULT 0 CHECK (crew IN (0, 1))");
+  addColumn(db, "team_worktrees", "dev_port", "INTEGER");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS team_worktrees_dev_port ON team_worktrees (dev_port) WHERE dev_port IS NOT NULL");
 }

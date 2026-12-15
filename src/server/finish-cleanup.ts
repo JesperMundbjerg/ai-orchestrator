@@ -47,6 +47,16 @@ export interface FinishScope {
   openedWorkspaces: ReadonlyArray<{ workspaceId: string; teamId: string; repoRoot: string }>;
   /** The pane the office itself runs in, when it runs in one. */
   ownPane: string | null;
+  /**
+   * The team's crew worktrees going with it (a project's finish): what runs in them is closed as what runs in `top` is,
+   * and refuses the same way. They are not lanes, so nobody in them "stays".
+   */
+  alsoRemoved?: string[];
+  /**
+   * Finishing one crew worktree (`inbox pane finish`), not the team: only what works in `top` is closed. The lead's pane,
+   * the team's other crew and the panes opened for it are not looked at.
+   */
+  worktreeOnly?: boolean;
 }
 
 interface Candidate { why: string; inside: boolean }
@@ -73,6 +83,11 @@ export class FinishCleanup {
 
   private inside(cwd: string | null | undefined, top = this.scope.top): boolean {
     return !!top && !!cwd && (cwd === top || cwd.startsWith(`${top}/`));
+  }
+
+  /** Whether `cwd` is in a folder finishing removes: the team's own worktree or one of the crew worktrees going with it. */
+  private removing(cwd: string | null | undefined): boolean {
+    return this.inside(cwd) || (this.scope.alsoRemoved ?? []).some((p) => this.inside(cwd, p));
   }
 
   /** Works out, before anything is closed, which panes go and which are left. */
@@ -108,19 +123,19 @@ export class FinishCleanup {
       } else this.candidates.set(paneId, { why, inside });
     };
     const agentName = (paneId: string) => scope.agents.find((a) => a.paneId === paneId)?.name ?? liveBy.get(paneId)?.name ?? "an agent";
-    // What runs in the folder going away.
-    for (const l of live) if (this.inside(l.cwd)) consider(l.paneId, `${agentName(l.paneId)} working in the worktree`, true, agentName(l.paneId));
-    for (const p of this.panes ?? []) if (this.inside(p.cwd) || this.inside(p.foregroundCwd)) consider(p.paneId, `a shell in the worktree`, true, `a shell`);
-    // What the office knows is the team's, wherever it is.
-    for (const a of scope.agents) {
+    // What runs in the folders going away.
+    for (const l of live) if (this.removing(l.cwd)) consider(l.paneId, `${agentName(l.paneId)} working in the worktree`, true, agentName(l.paneId));
+    for (const p of this.panes ?? []) if (this.removing(p.cwd) || this.removing(p.foregroundCwd)) consider(p.paneId, `a shell in the worktree`, true, `a shell`);
+    // What the office knows is the team's, wherever it is; not when only one crew worktree goes.
+    for (const a of scope.worktreeOnly ? [] : scope.agents) {
       if (!a.paneId || a.teamId !== scope.team.id) continue;
       const lane = scope.lanes.find((l) => this.inside(a.cwd, l));
-      if (lane && exists(a.paneId) && !this.inside(a.cwd)) this.left.push(`${a.name} (${a.paneId}) works in the lane ${lane}, which stays`);
-      else consider(a.paneId, `${a.name}, ${a.role === "lead" ? "the lead" : "crew"}`, this.inside(a.cwd), a.name);
+      if (lane && exists(a.paneId) && !this.removing(a.cwd)) this.left.push(`${a.name} (${a.paneId}) works in the lane ${lane}, which stays`);
+      else consider(a.paneId, `${a.name}, ${a.role === "lead" ? "the lead" : "crew"}`, this.removing(a.cwd), a.name);
     }
-    if (scope.leadPane) consider(scope.leadPane, "the lead's pane", false, "the lead's pane");
-    for (const o of scope.openedPanes) if (o.teamId === scope.team.id) consider(o.paneId, "a pane opened for the crew", false, "a pane opened for the crew");
-    if (strangers.length) this.refusal = `${strangers.join(" and ")} and works in ${scope.top}, which is being removed`;
+    if (scope.leadPane && !scope.worktreeOnly) consider(scope.leadPane, "the lead's pane", false, "the lead's pane");
+    for (const o of scope.worktreeOnly ? [] : scope.openedPanes) if (o.teamId === scope.team.id) consider(o.paneId, "a pane opened for the crew", false, "a pane opened for the crew");
+    if (strangers.length) this.refusal = `${strangers.join(" and ")} and works in ${[scope.top, ...(scope.alsoRemoved ?? [])].filter(Boolean).join(" or ")}, which ${scope.alsoRemoved?.length ? "are" : "is"} being removed`;
     else for (const paneId of this.candidates.keys()) this.touched.add(this.workspaceOf(paneId) ?? "");
     this.touched.delete("");
   }
@@ -152,7 +167,8 @@ export class FinishCleanup {
   async closeWorkspaces(): Promise<{ handOn: Array<{ workspaceId: string; repoRoot: string }> }> {
     const handOn: Array<{ workspaceId: string; repoRoot: string }> = [];
     const { scope } = this;
-    const record = new Map(scope.openedWorkspaces.filter((w) => w.teamId === scope.team.id).map((w) => [w.workspaceId, w.repoRoot]));
+    // The workspaces the office opened for the team go with the team, never with one crew worktree.
+    const record = new Map(scope.worktreeOnly ? [] : scope.openedWorkspaces.filter((w) => w.teamId === scope.team.id).map((w) => [w.workspaceId, w.repoRoot]));
     const recorded = new Set(record.keys());
     if (!this.source.workspaces || !this.source.closeWorkspace) {
       if (recorded.size) this.left.push(`workspace ${[...recorded].join(", ")} opened by the office: this herdr cannot list or close workspaces`);
@@ -170,16 +186,17 @@ export class FinishCleanup {
     const live = new Map(this.source.live().map((l) => [l.paneId, l]));
     const ownWorkspace = panes.find((p) => p.paneId === scope.ownPane)?.workspaceId ?? null;
     const label = (w: WorkspaceInfo) => `${w.label ? `"${w.label}" ` : ""}(${w.workspaceId})`;
-    const siblingsOf = (repo: string) => workspaces.filter((w) => w.linked && w.repoRoot === repo && w.checkoutPath !== scope.top);
+    const gone = new Set([scope.top, ...(scope.alsoRemoved ?? [])].filter((p): p is string => !!p));
+    const siblingsOf = (repo: string) => workspaces.filter((w) => w.linked && w.repoRoot === repo && !gone.has(w.checkoutPath ?? ""));
     for (const w of workspaces) {
-      // The project's own workspace went with its worktree.
-      if (scope.top && w.checkoutPath === scope.top) continue;
+      // A removed worktree's own workspace went with it.
+      if (w.checkoutPath && gone.has(w.checkoutPath)) continue;
       // A record counts only while the workspace is still the main checkout it was opened on: herdr may give an id to something else later.
       const opened = recorded.has(w.workspaceId) && !w.linked && w.checkoutPath === record.get(w.workspaceId);
       const mainOfRepo = !w.linked && !!w.checkoutPath && w.checkoutPath === scope.repoRoot;
       const emptied = this.touched.has(w.workspaceId);
       if (!opened && !emptied) {
-        if (mainOfRepo) this.left.push(`workspace ${label(w)} on the main checkout is kept: the office did not open it for ${scope.team.name}, so it is the founder's`);
+        if (mainOfRepo && !scope.worktreeOnly) this.left.push(`workspace ${label(w)} on the main checkout is kept: the office did not open it for ${scope.team.name}, so it is the founder's`);
         continue;
       }
       const inside = panes.filter((p) => p.workspaceId === w.workspaceId);

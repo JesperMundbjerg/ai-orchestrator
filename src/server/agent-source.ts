@@ -27,8 +27,11 @@ export interface AgentSource {
   notify(title: string, body: string): Promise<void>;
   /** Makes a worktree with a workspace of its own and resolves with the pane a lead can start in. */
   createWorktree(repoRoot: string, place: { path: string; branch: string; base: string | null; label: string }): Promise<{ paneId: string; alsoOpened?: string[] }>;
-  /** A shell pane in `cwd`: beside `beside` in its tab, or in a workspace of its own when null. A standing team's lead starts in one. */
-  openPane?(cwd: string, beside: string | null, label: string): Promise<string>;
+  /**
+   * A shell pane in `cwd`: beside `beside` in its tab, or in a workspace of its own when null. A standing team's lead starts
+   * in one, and so does a crew member in its own worktree, given `env` (its dev server's port) besides the working PATH.
+   */
+  openPane?(cwd: string, beside: string | null, label: string, env?: Record<string, string>): Promise<string>;
   /** Starts an agent in a pane. One stopped at a question while starting still counts: it is there, waiting on you. */
   startAgent(paneId: string, name: string, harness: Harness, args: string[]): Promise<void>;
   /** Reads the agent list again now, rather than waiting for the next change or poll. */

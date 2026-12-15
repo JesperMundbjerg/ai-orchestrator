@@ -7,7 +7,7 @@ import { atomic } from "./store/atomic.ts";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
-import type { Harness, SessionInput, Team } from "../shared/types.ts";
+import type { CrewWorktree, CrewWorktreeMade, Harness, SessionInput, Team } from "../shared/types.ts";
 import { startFlags, type CrewTreeStore } from "./crewtree.ts";
 import { withInboxPath } from "./inboxtext.ts";
 import { InboxError } from "./errors.ts";
@@ -15,7 +15,7 @@ import { projectSlug } from "../shared/slug.ts";
 import { MERGE_PATH_MAX_CHARS, MERGE_TEXT_MAX_CHARS } from "./unlanded-merge.ts";
 import { ROLE_PATH_MAX_CHARS, ROLE_TEXT_MAX_CHARS } from "./leadrole.ts";
 import { FinishCleanup, type FinishScope } from "./finish-cleanup.ts";
-import { checkoutOf, deleteMergedBranch, git, linkedWorktrees, notLanded, placeFor, processesIn, stopProcesses, uncommitted, type Checkout } from "./worktrees.ts";
+import { checkoutOf, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePort, git, linkedWorktrees, notLanded, placeFor, portBusy, processesIn, refName, removeWorktreeWithGit, stopProcesses, uncommitted, unlinkDependencyLinks, untrack, type Checkout } from "./worktrees.ts";
 import type { AgentSource } from "./agent-source.ts";
 import { FIRST_MATE_CHOICE, briefFlags, firstMate, standingLead, type Briefs } from "./briefs.ts";
 import type { Messages } from "./messages.ts";
@@ -42,6 +42,22 @@ function gitWorktreeAdd(repoRoot: string, path: string, branch: string, base: st
 
 /** "1 commit", "2 commits"; `plural` for other forms ("1 commit is", "2 commits are"). */
 const count = (n: number, one: string, plural = `${one}s`) => `${n} ${n === 1 ? one : plural}`;
+
+/** What removing one crew worktree takes, read before anything is closed (`Teams.crewPlan`). */
+interface CrewPlan {
+  path: string;
+  /** Its checkout's top; null when the folder is already gone, so only its record is left to go. */
+  top: string | null;
+  repoRoot: string | null;
+  branch: string | null;
+  landing: { ref: string; name: string } | null;
+  /** Uncommitted changes, and commits its landing branch lacks. */
+  changes: number;
+  ahead: number;
+  devPort: number | null;
+  /** Why it must stay, with the error code; null when it can go. */
+  refusal: { text: string; code: string } | null;
+}
 
 export interface TeamsDeps {
   source: AgentSource | null;
@@ -301,55 +317,226 @@ export class Teams {
     return null;
   }
 
+  /** Folders crew worktrees are being made at, and ports being handed out, right now: two `inbox pane` at once never pick the same. */
+  private making = new Set<string>();
+  private handing = new Set<number>();
+
   /**
-   * A crew member's own worktree beside the repository's main checkout, on a new branch from the branch of the caller's
-   * checkout. It becomes one of the caller's team's worktrees, so whoever works there is on the team (a desktop session
-   * once it says hello). Finishing the project lets it go, as it does a lane; it never removes it.
+   * A crew member's own worktree beside the repository's main checkout (`<repository>-<slug>`, branch `worktree-<slug>`;
+   * `crew-N` when nobody named it), branched from where its work lands: the repository's integration branch as git last
+   * fetched it (`origin/dev`, else the local `dev`), or the main checkout's branch when orchestrator.json names none, never
+   * the caller's own checkout; its branch tracks nothing. It becomes one of the caller's team's crew worktrees, so whoever
+   * works there is on the team (a desktop session once it says hello); `inbox pane finish` removes it and finishing the
+   * project removes it with the project. When the repository declares a dev server, the worktree is handed a port of its
+   * own (`freePort`), recorded with it and freed when its record goes.
    *
-   * - `inbox pane --worktree SLUG` (`pane`): made through herdr, as a project's is, and its pane is returned for a crew
-   *   member started there.
-   * - `inbox team checkout SLUG`: made with git, as a desktop team's is, with no pane: the lead starts a desktop session
-   *   there itself.
+   * - `inbox pane` (`pane`): the crew start, made through herdr as a project's worktree is (so a repository hook that
+   *   refuses `git worktree add` in a session does not stop it), with the pane herdr opens in it. herdr's `worktree create`
+   *   takes no environment, so with a dev server port the crew's pane is split from that one with the port (as
+   *   `devServer.env`, besides the working PATH) and the first one closed. herdr must be running, or nothing is made; a
+   *   pane that cannot open takes the worktree back with it.
+   * - `inbox team checkout`: made with git as a desktop team's is, with no pane; the lead starts a desktop session there itself.
    */
-  async openWorktree(session: SessionInput, slug: unknown, how: { pane: boolean } = { pane: true }): Promise<{ paneId: string | null; path: string; branch: string; base: string | null }> {
+  async openWorktree(session: SessionInput, slug: unknown, how: { pane: boolean } = { pane: true }): Promise<CrewWorktreeMade> {
     const command = how.pane ? "inbox pane --worktree" : "inbox team checkout";
-    if (typeof slug !== "string" || !slug.trim()) throw new InboxError(400, `name the worktree: ${command} <slug>`);
+    if (slug != null && (typeof slug !== "string" || !slug.trim())) throw new InboxError(400, `name the worktree, or leave the name out for crew-N: ${command} <slug>`);
     const me = this.roster.resolve(session);
     if (!me.teamId) throw new InboxError(409, "you are on no team, so a worktree would be nobody's: ask the founder to put you on one");
     const checkout = me.cwd ? this.repos.checkout(me.cwd) : null;
-    if (!checkout) throw new InboxError(400, `${me.cwd ?? "your folder"} is not a git checkout`);
-    const place = placeFor(checkout.repoRoot, slug);
+    if (!checkout) throw new InboxError(400, `${me.cwd ?? "your folder"} is not a git checkout`, "not_a_repository");
+    if (how.pane && !this.source?.available()) throw new InboxError(409, "a crew worktree with a pane is made through herdr, and herdr is not running: nothing was made (inbox team checkout makes one without a pane)");
+    const name = typeof slug === "string" ? slug : crewSlug(checkout.repoRoot, (p) => this.making.has(p) || !!this.store.owner(p));
+    const place = placeFor(checkout.repoRoot, name);
     if (!place) throw new InboxError(400, "start the worktree's name with a letter");
-    if (existsSync(place.path)) throw new InboxError(409, `${place.path} already exists: pick another name`, "folder_exists");
+    if (existsSync(place.path) || this.making.has(place.path)) throw new InboxError(409, `${place.path} already exists: pick another name`, "folder_exists");
     this.refuseHeld(place.path);
-    const base = checkout.branch;
-    let paneId: string | null = null;
-    if (how.pane) {
-      if (!this.source?.available()) throw new InboxError(409, "a worktree with a pane is made through herdr, and herdr is not running");
-      try {
-        const created = await this.source.createWorktree(checkout.repoRoot, { path: place.path, branch: place.branch, base, label: place.slug });
-        paneId = created.paneId;
-        for (const workspace of created.alsoOpened ?? []) this.recordWorkspace(workspace, me.teamId, checkout.repoRoot);
-      } catch (err) {
-        throw new InboxError(502, `herdr could not make the worktree: ${(err as Error).message}`);
-      }
-    } else {
-      let branchTaken = false;
-      try { git(checkout.repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${place.branch}`]); branchTaken = true; } catch { /* no such branch */ }
-      if (branchTaken) throw new InboxError(409, `the branch ${place.branch} already exists in ${checkout.repoRoot}: pick another name`, "branch_exists");
-      try {
-        await gitWorktreeAdd(checkout.repoRoot, place.path, place.branch, base);
-      } catch (err) {
-        throw new InboxError(502, `git could not make the worktree: ${(err as Error).message}`);
-      }
-    }
-    const path = checkoutOf(place.path)?.top ?? place.path;
+    let branchTaken = false;
+    try { git(checkout.repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${place.branch}`]); branchTaken = true; } catch { /* no such branch */ }
+    if (branchTaken) throw new InboxError(409, `the branch ${place.branch} already exists in ${checkout.repoRoot}: pick another name`, "branch_exists");
+    const landing = this.repos.landing(checkout);
+    const base = refName(landing);
+    const dev = this.repos.devServer(checkout);
+    if (how.pane && dev && !this.source!.openPane) throw new InboxError(409, "this herdr cannot open a pane with an environment, so the crew worktree's dev server port could not reach it: nothing was made");
+    this.making.add(place.path);
+    let port: number | null = null;
     try {
-      this.addWorktree(me.teamId, path);
-    } catch (err) {
-      throw new InboxError(409, `the worktree ${path}${paneId ? ` and its pane ${paneId}` : ""} are made, but it is not your team's: ${(err as Error).message}`);
+      if (dev) {
+        const held = this.db.prepare("SELECT 1 FROM team_worktrees WHERE dev_port = ?");
+        port = await freePort(dev.ports, (p) => this.handing.has(p) || !!held.get(p), async (p) => {
+          // Claimed while it is checked, so a make running alongside passes over it.
+          this.handing.add(p);
+          const busy = await portBusy(p);
+          if (busy) this.handing.delete(p);
+          return busy;
+        });
+        if (port === null) throw new InboxError(409, `every dev server port from ${dev.ports[0]} to ${dev.ports[1]} is held by a crew worktree or in use: finish one (inbox pane finish <slug>), or widen devServer.ports in orchestrator.json. Nothing was made.`, "no_dev_port");
+      }
+      let first: string | null = null;
+      if (how.pane) {
+        try {
+          const created = await this.source!.createWorktree(checkout.repoRoot, { path: place.path, branch: place.branch, base, label: place.slug });
+          first = created.paneId;
+          for (const workspace of created.alsoOpened ?? []) this.recordWorkspace(workspace, me.teamId, checkout.repoRoot);
+        } catch (err) {
+          throw new InboxError(502, `herdr could not make the worktree: ${(err as Error).message}`);
+        }
+      } else {
+        try {
+          await gitWorktreeAdd(checkout.repoRoot, place.path, place.branch, base);
+        } catch (err) {
+          throw new InboxError(502, `git could not make the worktree: ${(err as Error).message}`);
+        }
+      }
+      untrack(checkout.repoRoot, place.branch);
+      const path = checkoutOf(place.path)?.top ?? place.path;
+      try {
+        this.ownWorktree(me.teamId, path, { crew: true, devPort: port });
+      } catch (err) {
+        const undone = await this.undoCrewWorktree(checkout.repoRoot, path, place.branch, base);
+        throw new InboxError(409, `the worktree could not be made your team's (${(err as Error).message}): ${undone}`);
+      }
+      let paneId = first;
+      if (first && dev && port !== null) {
+        try {
+          paneId = await this.source!.openPane!(path, first, place.slug, { [dev.env]: String(port) });
+        } catch (err) {
+          // Nothing of anyone's is in it yet, so it is taken back whole: folder, branch, record and port.
+          const undone = await this.undoCrewWorktree(checkout.repoRoot, path, place.branch, base);
+          throw new InboxError(502, `herdr could not open the crew's pane with its dev server port (${(err as Error).message}): ${undone}`);
+        }
+        // The pane herdr's create opened has no port; an idle shell left beside the crew's, if herdr will not close it, harms nothing.
+        await this.source!.closePane(first).catch(() => {});
+      }
+      if (paneId) this.roster.paneOpened(session, paneId);
+      return { paneId, path, branch: place.branch, base, devServer: dev && port !== null ? { port, env: dev.env, url: devUrl(port, dev.previewBase), command: dev.command } : null };
+    } finally {
+      this.making.delete(place.path);
+      if (port !== null) this.handing.delete(port);
     }
-    return { paneId, path, branch: place.branch, base };
+  }
+
+  /** Takes back a crew worktree made a moment ago that cannot be used: its record (so its port), its folder and its untouched branch. */
+  private async undoCrewWorktree(repoRoot: string, path: string, branch: string, start: string): Promise<string> {
+    this.db.prepare("DELETE FROM team_worktrees WHERE path = ?").run(path);
+    this.onChange("world");
+    try {
+      if (this.source?.available()) await this.source.removeWorktree(repoRoot, path);
+      else await removeWorktreeWithGit(repoRoot, path);
+    } catch (err) {
+      return `the worktree ${path} stays, but is no longer your team's (it could not be removed: ${(err as Error).message})`;
+    }
+    const gone = deleteUntouchedBranch(repoRoot, branch, start);
+    return `the worktree was removed again${gone ? "" : `, and its branch ${branch} kept`}: nothing is left of it`;
+  }
+
+  /**
+   * `inbox pane finish SLUG [--force]`: removes one of the caller's team's crew worktrees, the way finishing a project removes
+   * its worktree. Refused while someone works there, and before anything is closed while its work has not landed:
+   * anything uncommitted (always), or commits the integration branch lacks (unless `force`, which keeps the branch). Then
+   * it closes the panes in it (by folder only: the team's other panes stay), refuses while anything still runs there (the
+   * office stops nothing it did not start: a dev server is the crew's to stop), removes the worktree (ignored files such as
+   * node_modules go with it; a node_modules link is unlinked, its target never followed), deletes the branch when every
+   * commit is on the integration branch, and lets the record go, which frees its dev server port. Without herdr it
+   * refuses before anything while a process works inside it.
+   * A lane someone added is refused: removing one only lets it go (the team's Edit form).
+   */
+  async finishWorktree(session: SessionInput, which: unknown, opts: { force?: boolean } = {}): Promise<{ ok: true; note: string; closed: string[]; left: string[] }> {
+    if (typeof which !== "string" || !which.trim()) throw new InboxError(400, "name the crew worktree: inbox pane finish <slug>");
+    const me = this.roster.resolve(session);
+    if (!me.teamId) throw new InboxError(409, "you are on no team, so no crew worktree is yours to finish");
+    const team = this.store.team(me.teamId);
+    const repoRoot = this.repos.repoOf(team) ?? (me.cwd ? this.repos.checkout(me.cwd)?.repoRoot : null) ?? null;
+    const wanted = which.trim();
+    const matches = (path: string) => path === wanted || basename(path) === wanted || (!!repoRoot && placeFor(repoRoot, wanted)?.path === path);
+    const crew = (team.crewWorktrees ?? []).find((c) => matches(c.path));
+    if (!crew) {
+      const lane = team.worktrees.find(matches);
+      if (lane) throw new InboxError(409, `${lane} is a lane someone added to ${team.name}, not a crew worktree the office made: removing it only lets it go, on the team's Edit form`, "not_crew_worktree");
+      const names = (team.crewWorktrees ?? []).map((c) => basename(c.path));
+      throw new InboxError(404, `${wanted} is not one of ${team.name}'s crew worktrees${names.length ? `; they are ${names.join(", ")}` : "; it has none"}`, "not_crew_worktree");
+    }
+    const plan = this.crewPlan(crew, !!opts.force);
+    if (plan.refusal) throw new InboxError(409, `${basename(crew.path)} is not finished: ${plan.refusal.text}`, plan.refusal.code);
+    const cleanup = this.source?.available() ? await FinishCleanup.plan(this.source, { ...this.finishScope(team, plan.top, plan.repoRoot), worktreeOnly: true }) : null;
+    if (cleanup?.refusal) throw new InboxError(409, `${basename(crew.path)} cannot be finished: ${cleanup.refusal}`);
+    if (!cleanup && plan.top) {
+      const running = await processesIn(plan.top);
+      if (running.length) throw new InboxError(409, `herdr is not running, so the panes in ${plan.top} cannot be closed, and ${[...new Set(running.map((p) => p.command))].join(", ")} still ${running.length === 1 ? "runs" : "run"} there: nothing was removed`);
+    }
+    try {
+      await cleanup?.closePanes();
+    } catch (err) {
+      throw new InboxError(502, `a pane in ${plan.top} could not be closed: ${(err as Error).message}`);
+    }
+    const said = await this.removeCrew(plan);
+    if (cleanup) await this.closeWorkspaces(team, cleanup);
+    const note = `${basename(crew.path)} is finished: ${said}${cleanup ? cleanup.summary() : ""}`;
+    return { ok: true, note, closed: cleanup?.closed ?? [], left: cleanup?.left ?? [] };
+  }
+
+  /**
+   * What removing a crew worktree takes, read before anything is closed: its checkout, what has not landed, and why it must
+   * stay (`refusal`): someone working there, anything uncommitted, or (unless `force`) commits not on its landing branch. A
+   * worktree whose folder is already gone has nothing to refuse: only its record goes.
+   */
+  private crewPlan(crew: CrewWorktree, force: boolean): CrewPlan {
+    const checkout = checkoutOf(crew.path);
+    if (!checkout || !checkout.linked) return { path: crew.path, top: null, repoRoot: null, branch: null, landing: null, changes: 0, ahead: 0, devPort: crew.devPort, refusal: null };
+    const inside = (cwd: string | null) => cwd === checkout.top || !!cwd?.startsWith(`${checkout.top}/`);
+    const working = this.state().agents.filter((a) => inside(a.cwd) && a.status === "working");
+    const landing = this.repos.landing(checkout);
+    const changes = uncommitted(checkout.top, { dependencyLinks: true });
+    const ahead = notLanded(checkout.repoRoot, checkout.top, landing.ref);
+    const plan: CrewPlan = { path: crew.path, top: checkout.top, repoRoot: checkout.repoRoot, branch: checkout.branch, landing, changes, ahead, devPort: crew.devPort, refusal: null };
+    if (working.length) plan.refusal = { text: `${working.map((a) => a.name).join(" and ")} ${working.length === 1 ? "is" : "are"} still working in it`, code: "finish_working" };
+    else if (changes) plan.refusal = { text: `${count(changes, "uncommitted change")} in ${checkout.top}: commit and land ${changes === 1 ? "it" : "them"} first. Nothing was closed or removed.`, code: "finish_uncommitted" };
+    else if (ahead && !force) plan.refusal = { text: `${count(ahead, "commit")} not on ${landing.name}: land ${ahead === 1 ? "it" : "them"} first, or finish it anyway with --force and keep its branch. Nothing was closed or removed.`, code: "finish_unlanded" };
+    return plan;
+  }
+
+  /**
+   * Removes a crew worktree whose plan refused nothing and whose panes are closed: refuses (`finish_running`) while anything
+   * still runs inside, since the office stops only what it started and it starts nothing there (a dev server is the crew's);
+   * unlinks a `node_modules` link (never its target); removes the folder through herdr when it runs, else with git; deletes
+   * the branch when every commit is on the landing branch; and lets the record go, freeing its port. Returns what was done.
+   */
+  private async removeCrew(plan: CrewPlan): Promise<string> {
+    const free = () => {
+      this.db.prepare("DELETE FROM team_worktrees WHERE path = ?").run(plan.path);
+      this.onChange("world");
+    };
+    const port = plan.devPort !== null ? `, and its dev server port ${plan.devPort} is free` : "";
+    if (!plan.top || !plan.repoRoot) {
+      free();
+      return `its folder ${plan.path} was already gone, so only its record went${port}.`;
+    }
+    const running = await this.stillRunning(plan.top);
+    if (running.length) {
+      const what = [...new Set(running.map((p) => `${p.command} (pid ${p.pid})`))].join(", ");
+      throw new InboxError(409, `${what} still ${running.length === 1 ? "runs" : "run"} in ${plan.top}, which the office did not start and does not stop: stop ${running.length === 1 ? "it" : "them"} (a dev server, say), then finish it again. Its worktree, branch and port are kept.`, "finish_running");
+    }
+    try {
+      unlinkDependencyLinks(plan.top);
+      if (this.source?.available()) await this.source.removeWorktree(plan.repoRoot, plan.top);
+      else await removeWorktreeWithGit(plan.repoRoot, plan.top);
+    } catch (err) {
+      throw new InboxError(502, `${plan.top} could not be removed: ${(err as Error).message}`);
+    }
+    free();
+    const deleted = plan.branch && !plan.ahead ? deleteLandedBranch(plan.repoRoot, plan.branch, plan.landing!.ref) : false;
+    const branch = !plan.branch ? "" : deleted ? ` Branch ${plan.branch} is deleted: its commits are on ${plan.landing!.name}.`
+      : plan.ahead ? ` Branch ${plan.branch} is kept: ${count(plan.ahead, "commit is", "commits are")} not on ${plan.landing!.name} yet.` : ` Branch ${plan.branch} is kept.`;
+    return `${plan.top} is removed${port}.${branch}`;
+  }
+
+  /** What still works in `top` once its panes are closed, after the moment a closed pane's processes take to end. */
+  private async stillRunning(top: string): Promise<Array<{ pid: number; command: string }>> {
+    let running = await processesIn(top);
+    for (let i = 0; i < 4 && running.length; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      running = await processesIn(top);
+    }
+    return running;
   }
 
   updateTeam(id: string, patch: { name?: string; purpose?: string; handsTo?: string | null; leadRole?: string; leadRolePath?: string; mergeInstruction?: string; mergeInstructionPath?: string }): Team {
@@ -407,6 +594,11 @@ export class Teams {
    * project instead, so its agents and history come along.
    */
   addWorktree(id: string, path: unknown): Team {
+    return this.ownWorktree(id, path, { crew: false, devPort: null });
+  }
+
+  /** Records a worktree as the team's: a lane someone added, or a crew worktree the office made with its dev server port. */
+  private ownWorktree(id: string, path: unknown, as: { crew: boolean; devPort: number | null }): Team {
     const team = this.store.team(id);
     if (typeof path !== "string" || !isAbsolute(path)) throw new InboxError(400, "name the worktree by its full path");
     const checkout = checkoutOf(path);
@@ -422,12 +614,15 @@ export class Teams {
     }
     const repo = this.repos.repoOf(team);
     if (repo && repo !== checkout.repoRoot) throw new InboxError(409, `${top} is in another repository than ${team.name}'s (${repo})`);
-    this.db.prepare("INSERT INTO team_worktrees (path, team_id, added_at) VALUES (?, ?, ?)").run(top, id, this.now().toISOString());
+    this.db.prepare("INSERT INTO team_worktrees (path, team_id, added_at, crew, dev_port) VALUES (?, ?, ?, ?, ?)").run(top, id, this.now().toISOString(), as.crew ? 1 : 0, as.devPort);
     this.onChange("world");
     return this.store.team(id);
   }
 
-  /** Lets a team's lane go. Only the record goes: the folder, its branch and whoever works there are left as they are. */
+  /**
+   * Lets a team's lane go. Only the record goes: the folder, its branch and whoever works there are left as they are. A crew
+   * worktree let go this way frees its dev server port with its record; `inbox pane finish` is what removes one.
+   */
   removeWorktree(id: string, path: unknown): Team {
     const team = this.store.team(id);
     if (typeof path !== "string" || !team.worktrees.includes(path)) {
@@ -464,8 +659,9 @@ export class Teams {
     const members = this.state().agents.filter((a) => a.teamId === id).map((a) => a.name);
     const at = this.now().toISOString();
     atomic(this.db, () => {
-      this.db.prepare("DELETE FROM team_worktrees WHERE team_id = ?").run(id);
-      for (const p of moving) this.db.prepare("INSERT INTO team_worktrees (path, team_id, added_at) VALUES (?, ?, ?)").run(p, target.id, at);
+      // Its lanes and crew worktrees move as they are, keeping their dev server ports; its own worktree becomes a lane.
+      this.db.prepare("UPDATE team_worktrees SET team_id = ? WHERE team_id = ?").run(target.id, id);
+      if (source.path) this.db.prepare("INSERT INTO team_worktrees (path, team_id, added_at) VALUES (?, ?, ?)").run(source.path, target.id, at);
       this.db.prepare("UPDATE world_agents SET team_id = ?, role = 'member' WHERE team_id = ?").run(target.id, id);
       this.db.prepare("UPDATE messages SET team_id = ? WHERE team_id = ?").run(target.id, id);
       this.db.prepare("UPDATE work SET from_team_id = ? WHERE from_team_id = ?").run(target.id, id);
@@ -493,6 +689,12 @@ export class Teams {
    * beside the worktree when the office made it (`finish-cleanup.ts`); the result and a
    * notice to the founder list what was closed and what was left. A standing team is
    * disbanded: its members go back to the lounge. Its lanes are never removed, only let go.
+   *
+   * Its crew worktrees (those the office made, `inbox pane`) go with it the way its own worktree does: anything unlanded in
+   * one refuses the finish as its own would (`force` past unlanded commits, keeping that branch), what works in one is closed,
+   * and each is removed with its branch once landed, freeing its port. A team going without a worktree of its own to remove
+   * (a standing team disbanded, a project whose folder is gone) refuses nothing for them: each landed one is removed, and
+   * one holding unlanded work is kept on disk and let go, said in the note.
    */
   async deleteTeam(id: string, opts: { force?: boolean } = {}): Promise<{ ok: true; note: string; closed: string[]; left: string[] }> {
     const team = this.store.team(id);
@@ -501,40 +703,49 @@ export class Teams {
     }
     const checkout = team.path ? checkoutOf(team.path) : null;
     if (!checkout) {
+      // Its crew worktrees whose work has landed go first, so their panes are closed by folder and not listed as staying.
+      const crew = await this.removeLandedCrew(team);
       // Its worktree is gone, but the panes and workspace it had may not be.
       let cleanup: FinishCleanup | null = null;
       const nothing = { closed: [] as string[], left: [] as string[] };
       if (!team.standing && team.path) {
         if (this.source?.available()) {
-          cleanup = await FinishCleanup.plan(this.source, this.finishScope(team, team.path, null));
+          cleanup = await FinishCleanup.plan(this.source, { ...this.finishScope(team, team.path, null), lanes: crew.kept });
           if (!cleanup.refusal) { await cleanup.closePanes().catch((err) => cleanup!.left.push(`its panes could not be closed: ${(err as Error).message}`)); await this.closeWorkspaces(team, cleanup); }
           else cleanup.left.push(`nothing was closed: ${cleanup.refusal}`);
         } else nothing.left.push("herdr is not running, so none of its panes or workspaces was looked at");
       }
       const done = cleanup ?? nothing;
-      const result = { closed: done.closed, left: done.left };
-      const detail = cleanup ? cleanup.summary() : result.left.length ? ` Left in herdr: ${result.left.join("; ")}.` : "";
+      const result = { closed: [...crew.closed, ...done.closed], left: [...crew.left, ...done.left] };
+      const detail = cleanup ? cleanup.summary() : done.left.length ? ` Left in herdr: ${done.left.join("; ")}.` : "";
       this.store.forget(team, { reason: "deleted" });
-      // Nothing on disk is touched: not the folder if it comes back, nor its branch, whose commits git still has.
+      // Nothing else on disk is touched: not the folder if it comes back, nor its branch, whose commits git still has.
       const gone = team.missing?.some((m) => m.path === team.path) ? `its folder ${team.path} is missing, and nothing on disk was touched (its branch${team.branch ? ` ${team.branch}` : ""} is kept)` : "its worktree was already gone";
-      const note = `${team.standing ? `${team.name} is disbanded.` : `${team.name} is finished; ${gone}.`}${detail}`;
+      const note = `${team.standing ? `${team.name} is disbanded.` : `${team.name} is finished; ${gone}.`}${crew.said.map((x) => ` ${x}`).join("")}${detail}`;
       if (!team.standing) this.tellFounder(team, note);
       return { ok: true, note, ...result };
     }
     const working = this.state().agents.filter((a) => a.teamId === id && a.status === "working");
     if (working.length) throw new InboxError(409, `${working.map((a) => a.name).join(" and ")} ${working.length === 1 ? "is" : "are"} still working on ${team.name}`);
+    const crew = (team.crewWorktrees ?? []).map((c) => this.crewPlan(c, !!opts.force));
+    const busy = crew.find((c) => c.refusal?.code === "finish_working");
+    if (busy) throw new InboxError(409, `${team.name} cannot be finished: in ${busy.top}, ${busy.refusal!.text}`);
     const inside = (cwd: string | null) => cwd === checkout.top || !!cwd?.startsWith(`${checkout.top}/`);
+    const crewTops = crew.flatMap((c) => (c.top ? [c.top] : []));
+    const inCrew = (cwd: string | null) => crewTops.some((t) => cwd === t || !!cwd?.startsWith(`${t}/`));
     const landing = this.repos.landing(checkout);
     const changes = uncommitted(checkout.top);
     const ahead = notLanded(checkout.repoRoot, checkout.top, landing.ref);
-    if (changes || (ahead && !opts.force)) this.refuseUnlanded(team, checkout, inside, landing.name, changes, ahead);
+    const crewUnlanded = crew.filter((c) => c.changes || (c.ahead && !opts.force));
+    if (changes || (ahead && !opts.force) || crewUnlanded.length) this.refuseUnlanded(team, checkout, (cwd) => inside(cwd) || inCrew(cwd), landing.name, changes, ahead, crewUnlanded);
     if (!this.source?.available()) throw new InboxError(409, `herdr closes the project's agents and removes its worktree, and herdr is not running: nothing was closed or removed, and ${team.name}'s panes and workspaces stay as they are`);
-    // The team's own worktree is the only folder whose panes are the team's by place; a main checkout is shared.
+    // The team's own worktree and its crew worktrees are the only folders whose panes are the team's by place; a main checkout is shared.
     const top = checkout.linked ? checkout.top : null;
-    const cleanup = await FinishCleanup.plan(this.source, this.finishScope(team, top, checkout.repoRoot));
+    const lanes = team.worktrees.filter((p) => !crew.some((c) => c.path === p));
+    const cleanup = await FinishCleanup.plan(this.source, { ...this.finishScope(team, top, checkout.repoRoot), lanes, alsoRemoved: crewTops });
     if (cleanup.refusal) throw new InboxError(409, `${team.name} cannot be finished: ${cleanup.refusal}`);
-    const inLane = (cwd: string | null) => team.worktrees.some((l) => cwd === l || !!cwd?.startsWith(`${l}/`));
-    for (const a of this.state().agents.filter((x) => (top && inside(x.cwd)) || (x.teamId === id && !inLane(x.cwd))).filter((x) => x.paneId)) {
+    const inLane = (cwd: string | null) => lanes.some((l) => cwd === l || !!cwd?.startsWith(`${l}/`));
+    for (const a of this.state().agents.filter((x) => (top && inside(x.cwd)) || inCrew(x.cwd) || (x.teamId === id && !inLane(x.cwd))).filter((x) => x.paneId)) {
       const why = this.roster.standingGuard(a);
       if (why) throw new InboxError(409, `${team.name} cannot be finished: ${why}`);
     }
@@ -551,6 +762,11 @@ export class Teams {
     } catch (err) {
       throw new InboxError(502, `herdr could not remove ${checkout.top}: ${(err as Error).message}`);
     }
+    const crewSaid: string[] = [];
+    for (const plan of crew) {
+      // The project is gone by now: a crew worktree that cannot be removed is said and let go with it (its port freed).
+      crewSaid.push(`Crew worktree ${basename(plan.path)}: ${await this.removeCrew(plan).catch((err: Error) => `${err.message}; it is kept on disk and let go.`)}`);
+    }
     await this.closeWorkspaces(team, cleanup);
     const branch = team.branch ?? checkout.branch;
     // A branch with commits not on the integration branch stays, even when the main checkout has them.
@@ -559,9 +775,37 @@ export class Teams {
     const about = !branch || !top ? "" : deleted ? ` Branch ${branch} was merged and is deleted.`
       : ahead ? ` Branch ${branch} is kept: ${count(ahead, "commit is", "commits are")} not on ${landing.name} yet.` : ` Branch ${branch} is kept; its commits are on ${landing.name}.`;
     const also = stopped.length ? ` Stopped what was still running there: ${stopped.join(", ")}.` : "";
-    const note = `${team.name} is finished and ${checkout.top} ${top ? "removed" : "kept (it is the repository's main checkout)"}.${also}${about}${cleanup.summary()}`;
-    this.tellFounder(team, cleanup.onlyWorktree() ? `${team.name} is finished: ${top ? "its worktree removed" : "its folder kept"}${cleanup.closed.length ? `, ${count(cleanup.closed.length, "pane")} closed` : ""}.` : note);
+    const note = `${team.name} is finished and ${checkout.top} ${top ? "removed" : "kept (it is the repository's main checkout)"}.${also}${about}${crewSaid.map((x) => ` ${x}`).join("")}${cleanup.summary()}`;
+    const crewShort = crew.length ? `, ${count(crew.length, "crew worktree")} removed` : "";
+    this.tellFounder(team, cleanup.onlyWorktree() ? `${team.name} is finished: ${top ? "its worktree removed" : "its folder kept"}${crewShort}${cleanup.closed.length ? `, ${count(cleanup.closed.length, "pane")} closed` : ""}.` : note);
     return { ok: true, note, closed: cleanup.closed, left: cleanup.left };
+  }
+
+  /**
+   * A team going without a worktree of its own to remove (a standing team disbanded, a project whose folder is gone): each
+   * crew worktree whose work has all landed is removed as `inbox pane finish` removes it; one holding anything unlanded, or
+   * one that cannot be cleaned up now, is kept on disk (its record goes with the team, freeing its port). Refuses nothing.
+   * `kept` are the folders left, which the team's cleanup then treats as lanes that stay.
+   */
+  private async removeLandedCrew(team: Team): Promise<{ said: string[]; closed: string[]; left: string[]; kept: string[] }> {
+    const out = { said: [] as string[], closed: [] as string[], left: [] as string[], kept: team.worktrees.filter((p) => !(team.crewWorktrees ?? []).some((c) => c.path === p)) };
+    for (const c of team.crewWorktrees ?? []) {
+      const name = basename(c.path);
+      const keep = (why: string) => { out.kept.push(c.path); out.said.push(`Crew worktree ${name} is kept on disk and let go: ${why}`); };
+      const plan = this.crewPlan(c, false);
+      if (plan.refusal) { keep(plan.refusal.text.replace(/ Nothing was closed or removed\.$/, "").replace(/ first, or finish it anyway with --force and keep its branch\.$/, ".")); continue; }
+      try {
+        const cleanup = plan.top && this.source?.available() ? await FinishCleanup.plan(this.source, { ...this.finishScope(team, plan.top, plan.repoRoot), worktreeOnly: true }) : null;
+        if (cleanup?.refusal) { keep(`${cleanup.refusal}.`); continue; }
+        if (!cleanup && plan.top && (await processesIn(plan.top)).length) { keep("herdr is not running, and something still runs in it."); continue; }
+        await cleanup?.closePanes();
+        out.said.push(`Crew worktree ${name}: ${await this.removeCrew(plan)}`);
+        if (cleanup) { out.closed.push(...cleanup.closed); out.left.push(...cleanup.left); }
+      } catch (err) {
+        keep(`${(err as Error).message}.`);
+      }
+    }
+    return out;
   }
 
   /** The records finishing `team` goes by: what the office knows is its own in herdr. */
@@ -603,12 +847,20 @@ export class Teams {
    * one, whoever works in its worktree) to land it: an ordinary office message, once per attempt,
    * and not again while the same one still waits to be delivered.
    */
-  private refuseUnlanded(team: Team, checkout: Checkout, inside: (cwd: string | null) => boolean, landing: string, changes: number, ahead: number): never {
+  private refuseUnlanded(team: Team, checkout: Checkout, inside: (cwd: string | null) => boolean, landing: string, changes: number, ahead: number, crew: CrewPlan[] = []): never {
     const state = this.state();
     const lead = state.agents.find((a) => a.teamId === team.id && a.role === "lead");
     const told = lead ? [lead] : state.agents.filter((a) => inside(a.cwd));
-    const them = changes + ahead === 1 ? "it" : "them";
-    const unlanded = [changes ? `${count(changes, "uncommitted change")} in ${checkout.top}` : "", ahead ? `${count(ahead, "commit")} not on ${landing}` : ""].filter(Boolean).join(" and ");
+    // Its crew worktrees count as its own: what they hold is the project's work too.
+    const crewChanges = crew.reduce((n, c) => n + c.changes, 0);
+    const crewAhead = crew.reduce((n, c) => n + c.ahead, 0);
+    changes += crewChanges;
+    const them = changes + ahead + crewAhead === 1 ? "it" : "them";
+    const unlanded = [
+      changes - crewChanges ? `${count(changes - crewChanges, "uncommitted change")} in ${checkout.top}` : "",
+      ahead ? `${count(ahead, "commit")} not on ${landing}` : "",
+      ...crew.map((c) => [c.changes ? `${count(c.changes, "uncommitted change")} in ${c.top}` : "", c.ahead ? `${count(c.ahead, "commit")} in ${c.top} not on ${landing}` : ""].filter(Boolean).join(" and ")),
+    ].filter(Boolean).join(" and ");
     const notice = withInboxPath(`The founder wants to finish ${team.name}, but its work has not landed: ${unlanded}. `
       + `Commit and land ${them} on ${landing} the usual way (through the project's pipeline), then tell the founder it is ready to finish with \`inbox say founder\`.`);
     const pending = this.db.prepare(`SELECT 1 FROM messages m JOIN message_deliveries d ON d.message_id = m.id

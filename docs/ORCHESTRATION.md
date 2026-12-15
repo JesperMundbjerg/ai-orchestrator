@@ -18,6 +18,7 @@ A fictional example:
   "project": "garden-notes",
   "integrationBranch": "main",
   "preview": { "base": "http://localhost:3000" },
+  "devServer": { "ports": [3100, 3139], "env": "PORT", "command": "npm run dev" },
   "comments": {
     "kinds": ["bug", "idea"],
     "anchor": ["page", "section"],
@@ -42,8 +43,9 @@ Optional scalar fields generally accept omission or `null`; provided strings mus
 | Field | Accepted value | Implemented use |
 |---|---|---|
 | `project` | Lowercase slug (letters, digits, dashes), default derived from repository name | Namespace for `GET /api/p/:project/queue`; not a repository UUID or team id |
-| `integrationBranch` | String | Descriptive metadata only; no landing operation |
-| `preview.base` | String starting with an http(s) address | Descriptive metadata; no port substitution or preview server startup |
+| `integrationBranch` | String | Where work lands: crew worktrees are made from it, and finishing and the unlanded watch compare against it (`origin/<branch>` when that ref exists, else the local branch; never fetched; the main checkout's branch when absent). No landing operation |
+| `preview.base` | String starting with an http(s) address | Descriptive metadata; a crew worktree's dev server address takes its scheme and host with the worktree's port; no preview server startup |
+| `devServer.ports`, `devServer.env`, `devServer.command` | `[first, last]` integers 1024–65535; variable name, default `PORT`; string | Each crew worktree is handed a port of its own from the range, passed in `env` (below); `command` is only shown, never run |
 | `comments.kinds`, `comments.anchor` | Lists of non-empty strings | Metadata only; no comments API or anchor filtering |
 | `comments.charter` | String | Metadata only; no file read or charter enforcement |
 | `comments.leaseMinutes` | Positive integer | Metadata only; no lease runner |
@@ -55,6 +57,20 @@ Optional scalar fields generally accept omission or `null`; provided strings mus
 | `laneRouting.override`, `laneRouting.tracked` | Paths; `override` required when `laneRouting` is given | Opt-in: the office becomes the only writer of the untracked `override`, routing standing lanes there on the founder's switch and the Pi pause; `tracked` is only read (below) |
 
 An empty `preview` object yields `null`. A lane requires `name`, unique case-insensitively. Its optional `worktree`, `agent`, `model`, `role` and `harness` are non-empty strings; `harness` must be `pi`, `claude`, `codex` or `manual`. Relative worktree paths resolve against the main checkout root; absolute paths stay absolute. These paths are descriptions, not requests to create or claim worktrees. `harness` and `model` supply offline display fallbacks, not launch instructions or match filters. Optional `attach` is a non-empty list of non-empty strings (argv, not a shell line).
+
+## A crew worktree's dev server
+
+With `devServer`, each crew worktree the office makes (`inbox pane`, `inbox team checkout`) is handed the lowest port of
+`ports` that no other crew worktree holds and nothing is listening on now (the service tries to listen on it, on every
+interface and on 127.0.0.1, and lets it go at once).
+The port is kept with the worktree's record (`team_worktrees.dev_port`, unique) and freed when that record goes:
+`inbox pane finish`, finishing the project, removing it on the Edit form, or its folder staying missing. The pane the
+office opens there is given `<env>=<port>`; `inbox pane`, `inbox team checkout` and `inbox team` print the port, the
+variable, `command` and the address (`preview.base` with the port, else `http://localhost:<port>`). The office never
+starts or stops the dev server: whoever works there runs `command` on the port given, and stops it before the worktree
+is finished (finishing is refused, `finish_running`, while anything still runs in its folder). The repository's dev server has to read its port from `env`: one that reads it only from
+a file does not see it. With every port held or busy, making a crew worktree is refused (409 `no_dev_port`) and nothing
+is made. Without `devServer`, crew worktrees get no port.
 
 ## A standing lane's attach command
 

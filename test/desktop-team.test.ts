@@ -177,7 +177,7 @@ test("the HTTP routes answer hello, team create and team checkout, with {error, 
   assert.equal((await taken.json() as { code: string }).code, "name_taken");
   const checkout = await post("/api/agent/team/checkout", { session: desktop(root), slug: "atlas-crew" });
   assert.equal(checkout.status, 200);
-  assert.deepEqual(Object.keys(await checkout.json() as object).sort(), ["base", "branch", "path"], "no pane in the answer");
+  assert.deepEqual(Object.keys(await checkout.json() as object).sort(), ["base", "branch", "devServer", "path"], "no pane in the answer");
 });
 
 test("a desktop session in a herdr lead's folder is its own agent: never merged with it or with another desktop session there", (t) => {
@@ -268,7 +268,7 @@ test("team checkout gives a desktop team one more worktree with git, and a crew 
   const { team } = await o.world.createDesktopTeam(desktop(root, "lead"), { name: "Atlas" });
 
   const made = await o.world.openWorktree(desktop(root, "lead"), "atlas-video", { pane: false });
-  assert.deepEqual(made, { paneId: null, path: join(dir, "repo-atlas-video"), branch: "worktree-atlas-video", base: "dev" });
+  assert.deepEqual(made, { paneId: null, path: join(dir, "repo-atlas-video"), branch: "worktree-atlas-video", base: "dev", devServer: null });
   assert.equal(git(made.path, "rev-parse", "HEAD"), git(root, "rev-parse", "dev"));
   assert.deepEqual(o.asked, { worktrees: [], starts: [] }, "no herdr pane");
   assert.deepEqual(o.world.state().teams.find((x) => x.id === team.id)?.worktrees, [made.path]);

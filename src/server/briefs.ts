@@ -5,8 +5,8 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import type { Harness, SessionInput, Team, TeamBrief, WorldAgent, WorldState } from "../shared/types.ts";
+import { basename, join } from "node:path";
+import type { CrewWorktree, Harness, SessionInput, Team, TeamBrief, WorldAgent, WorldState } from "../shared/types.ts";
 import { serviceUrl } from "../shared/agent-client.ts";
 import { DEFAULT_LEAD, type CrewChoice } from "../shared/crewtree.ts";
 import type { CrewTreeStore } from "./crewtree.ts";
@@ -20,6 +20,7 @@ import type { Messages } from "./messages.ts";
 import type { Pipelines } from "./pipelines/store.ts";
 import type { Repositories } from "./repositories.ts";
 import type { TeamStore } from "./teamstore.ts";
+import { devUrl } from "./worktrees.ts";
 
 /** A first mate's model when the service has no crew tree: it plans, splits and supervises, which is the deep thinking. */
 export const FIRST_MATE_CHOICE: CrewChoice = DEFAULT_LEAD.use;
@@ -41,21 +42,24 @@ export function briefArgument(text: string): string {
  * Mission Control's lead is different: it dispatches a queue of comments to standing lanes.
  */
 const FIRST_MATE_INTRO = "You are the project's first mate: the founder's one contact for it.";
-/** How a project's first mate starts crew: beside it, in its own worktree, which they share. */
-const PROJECT_CREW_START = [
-  "Start crew in this worktree:",
-  `\`P=$(${quote(INBOX_BIN)} pane)\` opens a pane in your tab, laid out with the others as a grid, and prints its id (never split panes yourself);`,
-  '`herdr agent start <name> --kind <kind> --pane "$P" -- <model>` starts a crew member in it (a unique lowercase name).',
-].join(" ");
-const PROJECT_CREW_FILES = "Crew share this checkout, so give each one files of its own: put a `Writes: <globs>` line in its task (for example `Writes: src/server/leases*.ts, test/lease*`), and before you land its work run `inbox surface-check --writes \"<the same globs>\" --base <sha it started from> [--commit <sha>]` in the repository, which names every file changed outside them (exit 1); send each stray file back or to its owner.";
-/** How a standing team's lead starts crew: each in a new worktree of its own, never in the main checkout it reads. */
-export const STANDING_CREW_START = [
+/**
+ * How a lead starts crew: each in a worktree of its own, off the branch the team's work lands on, so a finished fix lands
+ * without waiting behind another member's commits (the founder's decision).
+ * `shared` is the one difference: a project's first mate may still share its own worktree with a member on purpose; a
+ * standing team's lead reads a main checkout that takes no edits.
+ */
+const crewStart = (shared: string) => [
   "Start every crew member in a worktree of its own:",
-  `\`P=$(${quote(INBOX_BIN)} pane --worktree <slug>)\` makes a new worktree beside the main checkout (folder <repository>-<slug>, branch worktree-<slug>, from your checkout's branch) through herdr, adds it to your team, opens a pane there and prints its id;`,
+  `\`P=$(${quote(INBOX_BIN)} pane)\` makes a new worktree beside the main checkout (folder <repository>-crew-N, branch worktree-crew-N; \`--worktree <slug>\` names it <repository>-<slug>, branch worktree-<slug>) from the branch your team's work lands on (the repository's integration branch, not your checkout's), adds it to your team, opens a pane there (never split panes yourself), gives it a dev server port of its own when the repository declares one (in that pane's environment; \`inbox team\` lists each worktree's port) and prints the pane's id;`,
   '`herdr agent start <name> --kind <kind> --pane "$P" -- <model>` starts a crew member in it (a unique lowercase name; `inbox say` reaches it by that name or its office name).',
+  "Each member lands its own commits from its worktree the way your team lands work, so a finished fix never waits behind another member's.",
+  shared,
   "Never make a worktree with `git worktree add` or a harness's own worktree flag: the repository's hooks may refuse it, and the office would not know it is your team's.",
 ].join(" ");
-const STANDING_CREW_FILES = "Each worker has its own worktree, but their work still merges into one branch: give each one files of its own, with a `Writes: <globs>` line in its task, and before you have its work landed run `inbox surface-check --writes \"<the same globs>\" --base <sha it started from> --commit <its sha>` in the repository, which names every file changed outside them (exit 1); send each stray file back or to its owner.";
+const PROJECT_CREW_START = crewStart(`Only when a member must work in your own checkout with you, \`P=$(${quote(INBOX_BIN)} pane --shared)\` opens its pane in this worktree instead.`);
+/** How a standing team's lead starts crew: each in a new worktree of its own, never in the main checkout it reads. */
+export const STANDING_CREW_START = crewStart("Never start crew in the main checkout you read.");
+const CREW_FILES = "Each member has its own worktree, but their work still lands on one branch: give each one files of its own, with a `Writes: <globs>` line in its task (for example `Writes: src/server/leases*.ts, test/lease*`), and before you have its work landed run `inbox surface-check --writes \"<the same globs>\" --base <sha it started from> --commit <its sha>` in the repository, which names every file changed outside them (exit 1); send each stray file back or to its owner.";
 const crewBody = (start: string, files: string) => [
   "Split the work into tasks, start a crew member for each in herdr, supervise them to completion, check what they deliver, and report plain outcomes.",
   start,
@@ -66,7 +70,7 @@ const crewBody = (start: string, files: string) => [
   'Tell each crew member to report to you with `inbox say <your office name> "…"` when done or stuck, and not to ask the founder; their reports arrive in your terminal. Put the office-messages paragraph of your brief in each crew task once: crew the office did not start never get it otherwise.',
   "Ask for each report in six parts, so reports compare at a glance: Changed (files) / Why / Verified (commands with their result) / Left undone / Needs outside my surface / Questions.",
   "Do not answer acknowledgments or thanks, and tell your crew not to either; continue the work instead.",
-  "Close a member's pane when its work is done: `herdr pane close <pane id>`. Done in herdr means a turn ended, not that it can go: never close one `inbox team` marks as a standing lane's session (recover the lane onto its replacement first, `inbox lane`), and see what still waits for it.",
+  "When a member's work has landed, `inbox pane finish <slug>` closes its pane, removes the worktree and its branch and frees its port; it refuses while anything there has not landed or still runs once its pane is closed (have the member stop its dev server first: the office stops nothing it did not start). A member started with `--shared` has no worktree to finish: close its pane with `herdr pane close <pane id>`. Done in herdr means a turn ended, not that it can go: never close one `inbox team` marks as a standing lane's session (recover the lane onto its replacement first, `inbox lane`), and see what still waits for it.",
   "Tell crew to close every browser they open: close its pages, `browser.close()` in a `finally`, one shared browser per task, and never leave a dev server's probe browser running; the office closes a headless browser left running (its script gone, or unused for 10 minutes) and tells you, and lists the ones still in use when they load the machine.",
   "Tell crew never to open a visible browser window: it makes the founder's screen jump to it. They use headless browsers (Playwright headless, which can still use the GPU with `--use-angle=metal`), and to show the founder a page they add it to the review inbox with `--page \"Label=URL\"`, never `open URL`; if a real window is unavoidable, `open -g URL` (macOS: in the background, without taking focus).",
   "Bring the founder only real decisions (`inbox decide`, asked as the lead protocol above says), and finished, checked increments they can look at (`inbox milestone`): present every visible step as soon as it is done, even if the project is not finished, with a milestone per visible step. Keep each milestone short: a very short context (`--context`: why, one or two sentences) and a very short `--fixed` (what changed, one or two sentences), each at most 280 characters, because longer is refused; then screenshots (`--screenshot`), pages to step through (`--page \"Label=URL\"`) or a video (`--video`) carry the rest. The office reminds you about commits you have not shown; if they are not ready, tell the founder why in one line with `inbox say founder`.",
@@ -75,8 +79,8 @@ const crewBody = (start: string, files: string) => [
   "After you submit a decision, try or milestone, keep your team working on whatever does not depend on the answer, and for a decision with a recommendation have that path prepared without anything irreversible, since only the founder's answer is approval; check `inbox replies` when you next stop.",
   "Ask a decision the way an engineer asks a colleague: the title is the question, the request says what you need and what happens if nobody answers, options read \"Label: consequence\", and the recommendation gives your pick and why; `inbox --help` has an example.",
 ].join(" ");
-const FIRST_MATE_BODY = crewBody(PROJECT_CREW_START, PROJECT_CREW_FILES);
-const STANDING_LEAD_BODY = crewBody(STANDING_CREW_START, STANDING_CREW_FILES);
+const FIRST_MATE_BODY = crewBody(PROJECT_CREW_START, CREW_FILES);
+const STANDING_LEAD_BODY = crewBody(STANDING_CREW_START, CREW_FILES);
 /** A project's first mate brief: who it is, the founder's rule and its team's role (`lead`, from leadrole.ts), then how it runs a crew. */
 export const firstMate = (lead: string) => withInboxPath(`${FIRST_MATE_INTRO} ${lead}\n${FIRST_MATE_BODY}`);
 /** A standing team's lead started by the office: the same, with each worker in a worktree of its own. */
@@ -227,6 +231,31 @@ export class Briefs {
   }
 
   /**
+   * The team's crew worktrees for `inbox team`: for whoever works in one, its own (where, its dev server port and how to
+   * start it); for the lead, each of them with who works there and its port, and how to finish one. Null when there is none
+   * to say, so a team without crew worktrees reads as before.
+   */
+  private crewWorktreesLine(team: Team, me: WorldAgent, agents: readonly WorldAgent[]): string | null {
+    const crew = team.crewWorktrees ?? [];
+    if (!crew.length) return null;
+    const inside = (cwd: string | null | undefined, top: string) => !!cwd && (cwd === top || cwd.startsWith(`${top}/`));
+    const server = (c: CrewWorktree) => {
+      if (c.devPort === null) return "";
+      const checkout = this.repos.checkout(c.path);
+      const dev = checkout ? this.repos.devServer(checkout) : null;
+      return `, dev server port ${c.devPort}${dev ? ` (${dev.env}=${c.devPort}${dev.command ? `, ${dev.command}` : ""}; ${devUrl(c.devPort, dev.previewBase)})` : ""}`;
+    };
+    const mine = crew.find((c) => inside(me.cwd, c.path));
+    if (mine && me.role !== "lead") {
+      return `Your worktree: ${mine.path}, your own${server(mine)}. Start your dev server there on that port, and open pages on it, never on another worktree's; ${mine.devPort === null ? "" : "it is in your pane's environment when the office opened your pane. "}Land your commits from here the way your team lands work.`;
+    }
+    if (me.role !== "lead") return null;
+    const who = (c: CrewWorktree) => agents.filter((a) => a.teamId === team.id && inside(a.cwd, c.path)).map((a) => a.name).join(", ");
+    const each = crew.map((c) => `${basename(c.path)} (${c.path}${who(c) ? `, ${who(c)}` : ", nobody there"}${server(c)})`);
+    return `Crew worktrees: ${each.join("; ")}. Once one's work has landed: inbox pane finish <slug>.`;
+  }
+
+  /**
    * What `inbox team` prints. `text` is everything, in reading order. `state` is what `inbox team` prints by default
    * (who the agent is, its team, its members, what waits for it, the pipeline line, the other teams, and where the rest
    * is); `brief` is the rest, which `inbox team --brief` prints: the role, merge instruction, crew guide and how to reach people;
@@ -284,6 +313,8 @@ export class Briefs {
       if (me.role === "lead" && !team.standing && this.crew) put(rest, this.crew.text());
       if (team.purpose) put(rest, `Purpose: ${team.purpose}`);
       put(current, `On it: ${state.agents.filter((a) => a.teamId === team.id && a.id !== me.id).map(status).join("; ") || "just you"}.`);
+      const crewLine = this.crewWorktreesLine(team, me, state.agents);
+      if (crewLine) put(current, withInboxPath(crewLine));
       const next = team.handsTo ? teams.get(team.handsTo) : null;
       put(rest, next ? withInboxPath(`Finished work goes to ${next.name}: inbox handoff "title" --summary "what was done, where, how to check it"`) : "Finished work is not handed to another team.");
     }

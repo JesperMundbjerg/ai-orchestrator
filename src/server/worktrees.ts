@@ -3,7 +3,8 @@
 
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { projectSlug } from "../shared/slug.ts";
@@ -60,8 +61,24 @@ export function linkedWorktrees(repoRoot: string): string[] {
 }
 
 /** Changed and untracked files, which removing the worktree would throw away. */
-export function uncommitted(path: string): number {
-  return dirtyState(path).count;
+export function uncommitted(path: string, opts: { dependencyLinks?: boolean } = {}): number {
+  return dirtyState(path, opts).count;
+}
+
+/**
+ * An untracked symlink named `node_modules`: how a repository's own worktree setup shares the main checkout's dependencies
+ * (a `node_modules/` ignore rule matches only a folder, so git lists the link). It is never work: removing it removes the
+ * link, and git never follows it to the dependencies it points at.
+ */
+function dependencyLink(top: string, token: string): boolean {
+  if (!token.startsWith("?? ")) return false;
+  const path = token.slice(3);
+  if (basename(path) !== "node_modules") return false;
+  try {
+    return lstatSync(join(top, path)).isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
 
 /** An untracked `.DS_Store`, or an untracked folder whose only files are `.DS_Store`s (git lists such a folder as one entry). */
@@ -80,7 +97,7 @@ function finderMetadataOnly(top: string, token: string): boolean {
  * paths with their sizes and times, so editing a file that was already dirty is a change too. The
  * count is that of `uncommitted`.
  */
-export function dirtyState(top: string): { count: number; fingerprint: string } {
+export function dirtyState(top: string, opts: { dependencyLinks?: boolean } = {}): { count: number; fingerprint: string } {
   const args = ["status", "--porcelain=v1", "-z"];
   const out = gitOutput({ cwd: top, args, timeout: 5000, maxBuffer: 20_000_000 }, () => execFileSync("git", args, { cwd: top, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000, maxBuffer: 20_000_000 }));
   const tokens = out.split("\0").filter(Boolean);
@@ -90,6 +107,8 @@ export function dirtyState(top: string): { count: number; fingerprint: string } 
     const token = tokens[i]!;
     // Finder writes a .DS_Store into any folder it shows: untracked, never work to land, and rewritten on every view.
     if (finderMetadataOnly(top, token)) continue;
+    // Finishing a crew worktree also passes over a linked node_modules (`dependencyLink`).
+    if (opts.dependencyLinks && dependencyLink(top, token)) continue;
     entries.push(token);
     paths.push(token.slice(3));
     // A rename or copy is followed by the path it came from.
@@ -194,6 +213,130 @@ export function placeFor(repoRoot: string, name: string): { slug: string; path: 
   const slug = projectSlug(name);
   if (!slug) return null;
   return { slug, path: join(dirname(repoRoot), `${basename(repoRoot)}-${slug}`), branch: `worktree-${slug}` };
+}
+
+/** What a landing ref is called where people read it: `origin/dev`, `dev`, or the main checkout's branch for its HEAD. */
+export function refName(landing: { ref: string; name: string }): string {
+  if (landing.ref.startsWith("refs/remotes/")) return landing.ref.slice("refs/remotes/".length);
+  if (landing.ref.startsWith("refs/heads/")) return landing.ref.slice("refs/heads/".length);
+  return landing.name;
+}
+
+/** Runs git in `cwd` without blocking the event loop; rejects with git's own message. */
+function gitAsync(cwd: string, args: string[]): Promise<string> {
+  return new Promise((done, fail) => {
+    execFile("git", args, { cwd, encoding: "utf8", timeout: 60_000 }, (err, out, stderr) => {
+      if (err) fail(new Error(String(stderr ?? "").trim() || err.message)); else done(String(out ?? ""));
+    });
+  });
+}
+
+/**
+ * Makes a new branch track nothing. A crew branch made from `origin/dev` would otherwise track it, and `git push` or
+ * `git pull` there would reach the integration branch itself. Best effort: a branch git cannot change is left as it is.
+ */
+export function untrack(repoRoot: string, branch: string): void {
+  try {
+    git(repoRoot, ["rev-parse", "--verify", "--quiet", `${branch}@{upstream}`]);
+  } catch {
+    return;
+  }
+  try { git(repoRoot, ["branch", "--unset-upstream", branch]); } catch { /* left tracking */ }
+}
+
+/**
+ * Removes a crew worktree with git, when herdr is not running to remove it. `--force` only lets git also delete what the
+ * office never counts as work: ignored files (a `node_modules`) and Finder's `.DS_Store`s; the caller has already refused
+ * anything else uncommitted (`uncommitted` with `dependencyLinks`) and unlinked any `node_modules` link (`unlinkDependencyLinks`).
+ */
+export async function removeWorktreeWithGit(repoRoot: string, path: string): Promise<void> {
+  await gitAsync(repoRoot, ["worktree", "remove", "--force", path]);
+}
+
+/**
+ * Unlinks the untracked `node_modules` symlinks in a worktree about to be removed (`dependencyLink`): only the links,
+ * never what they point at. Without this a plain `git worktree remove`, as herdr runs it, refuses the worktree as untracked.
+ */
+export function unlinkDependencyLinks(top: string): void {
+  const args = ["status", "--porcelain=v1", "-z"];
+  const out = gitOutput({ cwd: top, args, timeout: 5000, maxBuffer: 20_000_000 }, () => execFileSync("git", args, { cwd: top, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000, maxBuffer: 20_000_000 }));
+  for (const token of out.split("\0").filter(Boolean)) {
+    if (dependencyLink(top, token)) unlinkSync(join(top, token.slice(3)));
+  }
+}
+
+/** Deletes a branch every commit of which is on `ref` (its landing branch), so deleting it loses nothing; true when it did. */
+export function deleteLandedBranch(repoRoot: string, branch: string, ref: string): boolean {
+  try {
+    git(repoRoot, ["merge-base", "--is-ancestor", `refs/heads/${branch}`, `${ref}^{commit}`]);
+    git(repoRoot, ["branch", "-D", branch]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Deletes a branch the office made a moment ago that never got a commit of its own (its tip is still `start`): a crew worktree whose pane could not open. */
+export function deleteUntouchedBranch(repoRoot: string, branch: string, start: string): boolean {
+  try {
+    if (git(repoRoot, ["rev-parse", `refs/heads/${branch}`]) !== git(repoRoot, ["rev-parse", `${start}^{commit}`])) return false;
+    git(repoRoot, ["branch", "-D", branch]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The name for a crew worktree nobody named: `crew-1`, `crew-2`, …, the first whose folder, branch and record are all free
+ * (`taken` says whether the office holds or is making that folder).
+ */
+export function crewSlug(repoRoot: string, taken: (path: string) => boolean): string {
+  for (let n = 1; ; n++) {
+    const place = placeFor(repoRoot, `crew-${n}`)!;
+    if (existsSync(place.path) || taken(place.path)) continue;
+    try {
+      git(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${place.branch}`]);
+      continue;
+    } catch { /* no such branch: free */ }
+    return place.slug;
+  }
+}
+
+/** Whether something already listens on `port`, on any interface or on loopback, as a dev server would bind it. */
+export async function portBusy(port: number): Promise<boolean> {
+  const tryListen = (host?: string) => new Promise<boolean>((resolve) => {
+    const server = createServer();
+    server.once("error", () => resolve(true));
+    server.once("listening", () => server.close(() => resolve(false)));
+    if (host) server.listen(port, host); else server.listen(port);
+  });
+  return (await tryListen()) || (await tryListen("127.0.0.1"));
+}
+
+/**
+ * The port to hand a new crew worktree: the lowest in `[from, to]` that is not `taken` (held by a worktree, or being handed
+ * out; asked afresh for each port) and nothing listens on now (a lane's own dev server on a port picked by hand, or one
+ * left running after its worktree's record went). Null when every port in the range is taken.
+ */
+export async function freePort(range: readonly [number, number], taken: (port: number) => boolean, busy: (port: number) => Promise<boolean> = portBusy): Promise<number | null> {
+  for (let port = range[0]; port <= range[1]; port++) {
+    if (taken(port)) continue;
+    if (!(await busy(port))) return port;
+  }
+  return null;
+}
+
+/** Where a crew worktree's dev server answers: the repository's preview address with that port, else localhost. */
+export function devUrl(port: number, previewBase: string | null): string {
+  try {
+    if (previewBase) {
+      const url = new URL(previewBase);
+      url.port = String(port);
+      return url.origin;
+    }
+  } catch { /* not an address: localhost */ }
+  return `http://localhost:${port}`;
 }
 
 /** A project's name from its worktree's folder: `lantern-note-search` → "Note search". */

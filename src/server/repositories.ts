@@ -4,7 +4,7 @@
 
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
-import type { Repository, Team, WorldAgent } from "../shared/types.ts";
+import type { DevServer, Repository, Team, WorldAgent } from "../shared/types.ts";
 import { Adapters } from "./adapter.ts";
 import { checkoutOf, checkoutsIn, currentBranch, isProjectsFolder, landingRef, type Checkout } from "./worktrees.ts";
 
@@ -64,6 +64,15 @@ export class Repositories {
   /** The branch a checkout's work lands on: its repository's integration branch, else the main checkout's. */
   landing(checkout: Checkout): { ref: string; name: string } {
     return landingRef(checkout.repoRoot, this.adapters.read(checkout.repoRoot, checkout.repoName).adapter?.integrationBranch ?? null);
+  }
+
+  /**
+   * How the checkout's repository runs a dev server for each crew worktree (orchestrator.json `devServer`), with the
+   * address its pages are served at (`preview.base`); null when the file names none, or cannot be used.
+   */
+  devServer(checkout: Checkout): (DevServer & { previewBase: string | null }) | null {
+    const adapter = this.adapters.read(checkout.repoRoot, checkout.repoName).adapter;
+    return adapter?.devServer ? { ...adapter.devServer, previewBase: adapter.preview?.base ?? null } : null;
   }
 
   /**
