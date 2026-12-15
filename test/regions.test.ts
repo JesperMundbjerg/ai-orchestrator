@@ -56,9 +56,13 @@ test("no visible change: heights at points everywhere, and the far massif, are e
     const x = m.minX + (m.maxX - m.minX) * f, z = m.minZ + (m.maxZ - m.minZ) * f;
     for (const [px, pz] of [[x, m.minZ + d], [x, m.maxZ + d], [m.minX + d, z], [m.maxX + d, z]] as const) assert.equal(height(px, pz, office), heightBefore(px, pz, office));
   }
-  const after = massifMesh(office), was = massifBefore(office);
-  assert.ok(after.positions.length > 100_000);
-  assert.ok(bytes(after.positions).equals(bytes(was.positions)) && bytes(after.colors).equals(bytes(was.colors)));
+  // Now built round its far bounds' corner, where the drawing places it: the same vertices, exactly.
+  const after = massifMesh(office), was = massifBefore(office), corner = WORLD.byId("mountain")!.far!.bounds;
+  assert.ok(after.positions.length > 100_000 && after.positions.length === was.positions.length);
+  for (let k = 0; k < after.positions.length; k += 3) {
+    assert.ok(after.positions[k]! + corner.minX === was.positions[k] && after.positions[k + 1] === was.positions[k + 1] && after.positions[k + 2]! + corner.minZ === was.positions[k + 2], `vertex ${k / 3}`);
+  }
+  assert.ok(bytes(after.colors).equals(bytes(was.colors)));
 });
 
 test("lookup by chunk: the office and the mountain meet at the front door, the summit is the mountain's, far away is no one's", () => {

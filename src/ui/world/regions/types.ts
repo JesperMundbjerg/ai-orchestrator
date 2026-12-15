@@ -50,10 +50,11 @@ export interface Terrain {
 
 /**
  * A coarse mesh of the region for beyond the resident chunks (haze.ts HAND_OVER, 124 m), built
- * once off-thread from the same `height()` and colours (regions/far.ts `farMesh`).
+ * once off-thread from the same `height()` and colours (regions/far.ts `farMesh`). Its positions
+ * are relative to its bounds' corner, (minX, 0, minZ): the drawing places the mesh there.
  */
 export interface Far {
-  /** The box the mesh spans. */
+  /** The box the mesh spans; its (minX, minZ) corner is the mesh's own origin. */
   bounds: Bounds;
   /** Cell size in metres. */
   cell: number;

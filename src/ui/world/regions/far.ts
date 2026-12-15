@@ -1,6 +1,7 @@
 // A region's far mesh (Region.far), for distances beyond the resident chunks: the world's one height
 // and every region's colour over the far bounds, at the far cell size. Built once, off-thread
-// (farWorker.ts); the mountain's is its massif (mountain/massif.ts).
+// (farWorker.ts); the mountain's is its massif (mountain/massif.ts). Positions are relative to the far
+// bounds' corner, (minX, 0, minZ), where the drawing places the mesh (docs/REGIONS.md, rule 2).
 import type { Rect } from "../building.ts";
 import { WORLD } from "./index.ts";
 import type { Region } from "./types.ts";
@@ -32,7 +33,7 @@ export function farMesh(region: Region, office: Rect): { positions: Float32Array
       const cx = (a[0] + b[0] + d[0]) / 3, cy = (a[1] + b[1] + d[1]) / 3 + drop, cz = (a[2] + b[2] + d[2]) / 3;
       c[0] = 0.22; c[1] = 0.34; c[2] = 0.13;
       WORLD.color(c, cx, cz, cy, Math.hypot(n0, n2) / Math.abs(n1));
-      for (const v of p) { positions.push(v[0], v[1], v[2]); colors.push(c[0]!, c[1]!, c[2]!); }
+      for (const v of p) { positions.push(v[0] - box.minX, v[1], v[2] - box.minZ); colors.push(c[0]!, c[1]!, c[2]!); }
     }
   }
   return { positions: new Float32Array(positions), colors: new Float32Array(colors) };

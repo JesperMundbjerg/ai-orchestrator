@@ -14,6 +14,7 @@ import { descend, descendHere, pairAt, skiing, type Descent, type Steered } from
 import { skiSpot, spot } from "./anywhere.ts";
 import { runPoint, type Run } from "./steer.ts";
 import { cablePoints, chair, liftStructure, offPisteObstacles, owlSkis, skierCarving, skierSitting, skierStanding, snowClod } from "./skiShapes.ts";
+import { mountain } from "./region.ts";
 
 /** Chairs and skiers are drawn and animated only within this plan distance of the ski area, in view. */
 export const SKI_NEAR = 420;
@@ -25,6 +26,12 @@ const ZERO = new Matrix4().makeScale(0, 0, 0);
 const SUNK = 0.12, LEAN = 0.1;
 /** A crash throws up CLODS clods of snow that fly out and fall back over PUFF seconds. */
 const CLODS = 10, PUFF = 1.1;
+/**
+ * Everything is built round the region's own corner and the root placed there (docs/REGIONS.md,
+ * rule 2), so a floating origin only has to move the root. The rules (ski.ts and the rest) and the
+ * clicks stay in world metres: raycast hits come back in world space.
+ */
+const OX = mountain.bounds.minX, OZ = mountain.bounds.minZ, FAR = mountain.far!.bounds;
 
 /** Read by the opt-in wilds measurement hook only. */
 export const skiStatus = { outside: false, massif: false, lift: false, movers: false, animating: false, riding: false, skiing: false, ridingSkis: false, descent: null as Descent | null, steered: null as Steered | null, line: null as { since: number; start: number; top: number; boards: number; chair: number; seat: number } | null, frames: 0, seconds: 0, skiers: [] as Placement[] };
@@ -67,6 +74,7 @@ export function Ski({ office }: { office: Rect }) {
     const root = new Group();
     root.name = "Ski mountain";
     root.visible = false;
+    root.position.set(OX, 0, OZ);
     scene.add(root);
     const area = new SkiArea(office);
     const solid = hazed(new MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9 }), "any");
@@ -82,14 +90,16 @@ export function Ski({ office }: { office: Rect }) {
 
     const massif = new Mesh(new BufferGeometry(), massifMaterial);
     massif.frustumCulled = false; massif.visible = false; massif.name = "Ski mountain — far massif";
+    massif.position.set(FAR.minX - OX, 0, FAR.minZ - OZ); // farMesh builds it round its far bounds' corner
     const lift = new Group();
-    const structure = new Mesh(liftStructure(area), solid);
+    const structure = new Mesh(liftStructure(area).translate(-OX, 0, -OZ), solid);
     const cableGeometry = new BufferGeometry();
     cableGeometry.setAttribute("position", new BufferAttribute(cablePoints(area), 3));
+    cableGeometry.translate(-OX, 0, -OZ);
     const cable = new LineSegments(cableGeometry, cableMaterial);
     for (const m of [structure, cable]) { m.frustumCulled = false; lift.add(m); }
     // The off-piste's trees, rocks and stumps: one merged mesh, one draw call, culled out of view.
-    const obstacles = new Mesh(offPisteObstacles(area), solid);
+    const obstacles = new Mesh(offPisteObstacles(area).translate(-OX, 0, -OZ), solid);
     obstacles.name = "Ski mountain — off-piste obstacles";
     lift.add(obstacles);
     const movers = new Group();
@@ -104,7 +114,7 @@ export function Ski({ office }: { office: Rect }) {
     const pair = pairAt(area), skis = new Mesh(owlSkis(), solid);
     skis.name = "Ski mountain — the founder's skis";
     movers.add(skis);
-    skis.position.set(pair.x, pair.y + 0.43 - SUNK, pair.z); skis.rotation.set(-Math.PI / 2 + LEAN, pair.yaw, 0, "YXZ");
+    skis.position.set(pair.x - OX, pair.y + 0.43 - SUNK, pair.z - OZ); skis.rotation.set(-Math.PI / 2 + LEAN, pair.yaw, 0, "YXZ");
     const waiting = new Sphere(new Vector3(pair.x, pair.y + 0.45, pair.z), 0.6);
     const puff = new InstancedMesh(snowClod(), solid, CLODS);
     puff.name = "Ski mountain — crash snow"; puff.frustumCulled = false; puff.visible = false;
@@ -265,12 +275,12 @@ export function Ski({ office }: { office: Rect }) {
     o.rotation.order = "YXZ";
     for (let i = 0; i < CHAIRS; i++) {
       d.area.chairAt(i, seconds, p);
-      o.position.set(p.x, p.y, p.z); o.rotation.set(0, p.yaw, 0); o.updateMatrix();
+      o.position.set(p.x - OX, p.y, p.z - OZ); o.rotation.set(0, p.yaw, 0); o.updateMatrix();
       d.chairs.setMatrixAt(i, o.matrix);
     }
     for (let i = 0; i < SKIERS; i++) {
       d.area.skierAt(i, seconds, p);
-      o.position.set(p.x, p.y, p.z); o.rotation.set(p.pitch, p.yaw, p.roll); o.updateMatrix();
+      o.position.set(p.x - OX, p.y, p.z - OZ); o.rotation.set(p.pitch, p.yaw, p.roll); o.updateMatrix();
       for (let k = 0; k < 3; k++) d.skiers[k]!.setMatrixAt(i, k === p.kind ? o.matrix : ZERO);
       if (skiStatus.skiers.length === SKIERS) Object.assign(skiStatus.skiers[i]!, p);
     }
@@ -284,7 +294,7 @@ export function Ski({ office }: { office: Rect }) {
       const at = runPoint(d.area, run.u, run.s), ground = d.area.groundAt(at.x, at.z), t = since / PUFF;
       for (let i = 0; i < CLODS; i++) {
         const angle = i * 2.39996 + run.crashes, out = (0.6 + 0.25 * (i % 3)) * (0.4 + 2.2 * t), up = (0.8 + 0.3 * (i % 4)) * t - 1.4 * t * t;
-        o.position.set(at.x + Math.sin(angle) * out, ground + 0.25 + Math.max(0, up * 1.8), at.z + Math.cos(angle) * out);
+        o.position.set(at.x - OX + Math.sin(angle) * out, ground + 0.25 + Math.max(0, up * 1.8), at.z - OZ + Math.cos(angle) * out);
         o.rotation.set(angle, angle * 2, 0); o.scale.setScalar(0.45 * (1 - t) * (0.7 + 0.15 * (i % 3))); o.updateMatrix();
         d.puff.setMatrixAt(i, o.matrix);
       }

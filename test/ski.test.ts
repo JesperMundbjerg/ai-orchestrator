@@ -138,7 +138,8 @@ test("the far massif is a lowered copy of the mountain beyond the near chunks", 
   assert.equal(positions.length, colors.length);
   assert.ok(positions.length / 9 < 40000, "triangle budget");
   for (let i = 0; i < positions.length; i += 3 * 97) {
-    const x = positions[i]!, y = positions[i + 1]!, z = positions[i + 2]!;
+    // Built round the massif's corner (its far bounds), where the drawing places it.
+    const x = positions[i]! + MASSIF.minX, y = positions[i + 1]!, z = positions[i + 2]! + MASSIF.minZ;
     assert.ok(x >= MASSIF.minX && x <= MASSIF.maxX + MASSIF_CELL && z >= MASSIF.minZ && z <= MASSIF.maxZ + MASSIF_CELL);
     assert.ok(Math.abs(y - (height(x, z, office) - MASSIF_DROP)) < 1e-3);
   }
