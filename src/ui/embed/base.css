@@ -1,0 +1,26 @@
+/* What the office's embedded views share (the composer, comment.css; the thread view, thread.css): the theme tokens a host
+   page may set (THEME_TOKENS, office-comment:theme) with the office's garden palette as their defaults, and the plain
+   controls. Each view loads this and its own sheet, nothing of the other's. */
+:root {
+  --bg: #f8faf2; --line: #c5d0b8; --control-line: #7b8d71; --text: #243322; --muted: #4b5b43;
+  --accent: #32613d; --on-accent: #fff; --warn: #a03629; --ok: #28613c; --soft: #e5ecdb;
+  --team: #ffffff; --founder: #e5ecdb; --radius: 8px; --font: system-ui, -apple-system, "Segoe UI", sans-serif; --font-size: 14px;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #1e2a20; --line: #3a4a37; --control-line: #7f9374; --text: #e4ecdc; --muted: #b3c2a8; --accent: #8cc79a; --on-accent: #10200f; --warn: #ff9b8a; --ok: #8cc79a; --soft: #2b3829; --team: #26332a; --founder: #2b3829; color-scheme: dark; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: var(--font-size)/1.4 var(--font); }
+main { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+select, textarea, input[type="text"] { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--control-line); border-radius: 8px; padding: 7px 9px; width: 100%; }
+textarea { min-height: 92px; resize: vertical; }
+select:focus-visible, textarea:focus-visible, input:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.row { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+button { font: inherit; border-radius: 8px; padding: 7px 14px; border: 1px solid var(--control-line); background: var(--bg); color: var(--text); cursor: pointer; }
+button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
+button:disabled { opacity: 0.55; cursor: default; }
+.status { font-size: 12.5px; min-height: 1.2em; }
+.status.error { color: var(--warn); }
+.status.ok { color: var(--ok); }
+.muted { color: var(--muted); font-size: 12.5px; }

@@ -1,41 +1,17 @@
-/* The page-comment widget: small, self-contained, the office's garden palette. */
-:root {
-  --bg: #f8faf2; --line: #c5d0b8; --control-line: #7b8d71; --text: #243322; --muted: #4b5b43;
-  --accent: #32613d; --on-accent: #fff; --warn: #a03629; --ok: #28613c; --soft: #e5ecdb;
-  /* Marker cards (proposed): the rest of the tokens a host page may set (THEME_TOKENS). */
-  --team: #ffffff; --founder: #e5ecdb; --radius: 8px; --font: system-ui, -apple-system, "Segoe UI", sans-serif; --font-size: 14px;
-  color-scheme: light;
-}
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #1e2a20; --line: #3a4a37; --control-line: #7f9374; --text: #e4ecdc; --muted: #b3c2a8; --accent: #8cc79a; --on-accent: #10200f; --warn: #ff9b8a; --ok: #8cc79a; --soft: #2b3829; --team: #26332a; --founder: #2b3829; color-scheme: dark; }
-}
-* { box-sizing: border-box; }
-html, body { margin: 0; background: var(--bg); color: var(--text); font: var(--font-size)/1.4 var(--font); }
-main { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+/* The page-comment composer: small, self-contained; its tokens and plain controls are in base.css. */
 h1 { font-size: 15px; margin: 0; }
 label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--muted); }
-select, textarea, input[type="text"] { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--control-line); border-radius: 8px; padding: 7px 9px; width: 100%; }
-textarea { min-height: 92px; resize: vertical; }
-select:focus-visible, textarea:focus-visible, input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .context { font-size: 12px; color: var(--muted); background: var(--soft); border-radius: 8px; padding: 6px 8px; overflow-wrap: anywhere; }
 .context b { color: var(--text); font-weight: 600; }
 .team-note { font-size: 12px; color: var(--muted); }
-.row { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
-button { font: inherit; border-radius: 8px; padding: 7px 14px; border: 1px solid var(--control-line); background: var(--bg); color: var(--text); cursor: pointer; }
-button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
-button:disabled { opacity: 0.55; cursor: default; }
 .attach { font-size: 12.5px; color: var(--muted); }
 .thumbs { display: flex; gap: 6px; flex-wrap: wrap; margin: 0; padding: 0; list-style: none; }
 .thumbs li { position: relative; width: 48px; height: 48px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .thumbs img { width: 100%; height: 100%; object-fit: cover; }
 .thumbs button { position: absolute; top: 0; right: 0; padding: 0 4px; font-size: 11px; line-height: 16px; border-radius: 0 0 0 6px; }
-.status { font-size: 12.5px; min-height: 1.2em; }
-.status.error { color: var(--warn); }
-.status.ok { color: var(--ok); }
 .status.answer { color: var(--text); background: var(--soft); border-left: 3px solid var(--accent); border-radius: 4px; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .origins textarea { min-height: 120px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
 .buttons { display: flex; gap: 8px; margin-left: auto; }
-.muted { color: var(--muted); font-size: 12.5px; }
 .group { background: var(--soft); border-radius: 8px; padding: 6px 8px; }
 button.link { border: 0; background: none; padding: 2px 4px; color: var(--muted); text-decoration: underline; font-size: 12.5px; }
 .questions { display: flex; flex-direction: column; gap: 8px; }

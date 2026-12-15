@@ -19,11 +19,12 @@ export default defineConfig({
   root: "src/ui",
   plugins: [react()],
   // The office view is a lazily loaded chunk of about 400 kB, with three.js (about 750 kB) beside it.
-  // The page-comment widget is its own small entry (embed/comment.html), and its loader a plain script at a fixed name.
+  // The page-comment composer (embed/comment.html) and a comment's conversation as cards (embed/thread.html) are small
+  // entries of their own, sharing only base.css; the loader is a plain script at a fixed name.
   build: {
     outDir: "../../dist", emptyOutDir: true, chunkSizeWarningLimit: 1200,
     rollupOptions: {
-      input: { main: ui("index.html"), comment: ui("embed/comment.html"), loader: ui("embed/loader.ts") },
+      input: { main: ui("index.html"), comment: ui("embed/comment.html"), thread: ui("embed/thread.html"), loader: ui("embed/loader.ts") },
       output: {
         entryFileNames: (chunk) => (chunk.name === "loader" ? "embed/loader.js" : "assets/[name]-[hash].js"),
         // three.js in a chunk of its own, cached apart from the office's code, which changes far more often.

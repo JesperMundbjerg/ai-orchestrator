@@ -1,10 +1,11 @@
-// PROPOSED (marker cards): one page comment's conversation as cards, served at /embed/comment?view=thread on the office's
-// own origin. A host page frames it (the loader's openThread does), says which comment with `office-comment:show`, and
+// Marker cards: one page comment's conversation as cards, served at /embed/thread on the office's own origin, an entry of
+// its own (thread.html: base.css and thread.css, nothing of the composer's). A host page frames it (the loader's openThread does), says which comment with `office-comment:show`, and
 // may pass theme tokens with `office-comment:theme`; the view accepts both only from an allowed page origin, the first one
 // staying the host, and shows only a comment made on that origin. Its requests are same-origin, so the office's Origin
 // guard is unchanged. It follows the comment on the office's stream and refetches the thread when an entry is added, so the
 // page and the office show the same conversation live. The office renders the same lines its own way (PageComments.tsx).
 
+import "./base.css";
 import "./thread.css";
 import { actOn, api, applyTheme, type CommentAction } from "./actions.ts";
 import { CARD_BADGE, chosenOption, markerLines, markerTurn, type MarkerLine } from "../markerThread.ts";
@@ -23,7 +24,7 @@ const STATE_LABEL: Record<PageCommentThread["state"], string> = {
 
 const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-export async function threadView(root: HTMLElement): Promise<void> {
+async function threadView(root: HTMLElement): Promise<void> {
   const framed = window.parent !== window;
   const { origins } = await api<{ origins: string[] }>("/api/page-comments/origins");
   let host: string | null = null;
@@ -95,7 +96,7 @@ export async function threadView(root: HTMLElement): Promise<void> {
       if (!line.choosable) return el("li", { className: `option${chosen === o.id ? " chosen" : ""}` }, body);
       const pick = el("button", { type: "button", className: `option${rec ? " recommended" : ""}` }, body);
       pick.setAttribute("aria-label", `Choose ${o.label}`);
-      pick.addEventListener("click", () => { void act({ type: "choose", requestId: null, id: thread!.id, option: o.id, ...(field.value.trim() ? { note: field.value.trim() } : {}) }).then((ok) => { if (ok) field.value = ""; }); });
+      pick.addEventListener("click", () => { void act({ type: "choose", requestId: null, id: thread!.id, option: o.id, question: line.n, ...(field.value.trim() ? { note: field.value.trim() } : {}) }).then((ok) => { if (ok) field.value = ""; }); });
       return el("li", {}, pick);
     }));
   };
@@ -185,3 +186,6 @@ export async function threadView(root: HTMLElement): Promise<void> {
   new ResizeObserver(() => post({ type: "office-comment:resize", version: EMBED_VERSION, height: Math.ceil(document.documentElement.scrollHeight) })).observe(document.body);
   post({ type: "office-comment:ready", version: EMBED_VERSION });
 }
+
+const root = document.getElementById("thread")!;
+threadView(root).catch((err: Error) => root.replaceChildren(el("p", { className: "status error" }, `The office could not be reached: ${err.message}`)));

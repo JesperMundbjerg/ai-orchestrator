@@ -371,9 +371,11 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
         return sendFile(res, found.path, { "content-disposition": "inline", "x-content-type-options": "nosniff", "content-security-policy": "sandbox", "cache-control": "private, max-age=31536000, immutable" });
       }
 
-      // The page-comment widget, framable only by the page origins the founder allowed.
-      if (/^\/embed\/comment(?:\.html)?$/.test(url.pathname) && method === "GET") {
-        const path = opts.staticDir ? join(opts.staticDir, "embed", "comment.html") : null;
+      // The page-comment composer and a comment's conversation as cards (the thread view), framable only by the page
+      // origins the founder allowed.
+      const embed = url.pathname.match(/^\/embed\/(comment|thread)(?:\.html)?$/);
+      if (embed && method === "GET") {
+        const path = opts.staticDir ? join(opts.staticDir, "embed", `${embed[1]}.html`) : null;
         if (!path || !existsSync(path)) throw new InboxError(404, "UI not built: run npm run build");
         return sendFile(res, path, needPageComments().embedHeaders());
       }

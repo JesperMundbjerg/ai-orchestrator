@@ -6,9 +6,9 @@
 // The host page may also act on its own comments through it (edit, withdraw, answer, send a group);
 // the widget checks that each comment was made on the host's origin before it asks the office.
 
+import "./base.css";
 import "./comment.css";
 import { actOn, api, applyTheme } from "./actions.ts";
-import { threadView } from "./thread.ts";
 import {
   acceptEmbedMessage, commentEvent, pageContextLines, CLOSED_COMMENT_STATUSES, EMBED_VERSION, KIND_MAX, SUGGESTED_KINDS,
   type AcceptedEmbedMessage, type EmbedOutMessage, type PageCommentEvent, type PageComment, type PageContext, type PageTeam,
@@ -348,11 +348,8 @@ async function originsForm(): Promise<void> {
   ));
 }
 
-// `?view=thread` is the thread view (marker cards, proposed): one comment's conversation as cards, themed by the host.
-const view = new URLSearchParams(location.search).get("view");
 void (async () => {
   try {
-    if (view === "thread") return await threadView(root);
     await commentForm();
     if (!framed) await originsForm();
   } catch (err) {

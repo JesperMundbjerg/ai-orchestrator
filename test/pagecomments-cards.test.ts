@@ -7,7 +7,7 @@
 // video is copied in from a local path, which no page may name.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -242,4 +242,25 @@ test("video bytes: MP4 and MOV by their ftyp brand, WebM by its EBML header, any
   assert.equal(videoExtension(Buffer.from([0, 0, 0, 0x14, ...Buffer.from("ftypmp42")])), "mp4");
   assert.equal(videoExtension(Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01])), "webm");
   assert.equal(videoExtension(Buffer.from("GIF89a......")), null);
+});
+
+test("the thread view is its own page on the office, framable only by the allowed page origins, as the composer is", async (t) => {
+  const { comments, db, dir } = setup();
+  const ui = join(dir, "dist");
+  mkdirSync(join(ui, "embed"), { recursive: true });
+  writeFileSync(join(ui, "index.html"), "<!doctype html><title>app</title>");
+  writeFileSync(join(ui, "embed", "comment.html"), "<!doctype html><title>Comment to a team</title>");
+  writeFileSync(join(ui, "embed", "thread.html"), "<!doctype html><title>Conversation with the team</title>");
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
+  const { server } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: ui, pageComments: comments }));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  for (const path of ["/embed/thread", "/embed/thread.html"]) {
+    const res = await fetch(`${base}${path}`);
+    assert.equal(res.status, 200);
+    assert.match(await res.text(), /Conversation with the team/);
+    assert.equal(res.headers.get("content-security-policy"), "frame-ancestors 'self' http://localhost:* http://127.0.0.1:*");
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+  }
+  assert.equal((await fetch(`${base}/embed/thread`, { method: "POST" })).status, 405);
 });

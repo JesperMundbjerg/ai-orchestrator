@@ -9,10 +9,11 @@
 // The page acts on its own comments with promises that settle on the widget's answer:
 //   officeComment.edit(id, {text, kind, openUrl, meta}), .withdraw(id, note?), .answer(id, text),
 //   .verify(id, "verified" | "still-wrong", note?), .sendGroup([{text, kind, page, openUrl, meta}], {teamId, clientId})
-// PROPOSED (marker cards): .openThread(id) opens one comment's conversation as cards in a second panel (the office's
-// /embed/comment?view=thread), .closeThread(), .theme({bg, text, accent, …}) restyles both views and the button with the
-// page's own tokens, and .reply(id, text) / .choose(id, option, note?) act from the page's own UI. The page draws its own
-// markers from the "office-comment:status" events (meta.pin, state, choices) and calls openThread when one is clicked.
+// Marker cards: .openThread(id) opens one comment's conversation as cards in a second panel (the office's /embed/thread),
+// .closeThread(), .theme({bg, text, accent, …}) restyles both views and the button with the page's own tokens (theme({})
+// restores the office's), and .reply(id, text) / .choose(id, option, note?, question?) act from the page's own UI
+// (question: the event's choices.n, so a choice sent twice is a no-op). The page draws its own markers from the
+// "office-comment:status" events (meta.pin, state, choices) and calls openThread when one is clicked.
 
 type Context = { url?: string; title?: string; selector?: string; anchor?: string; selectedText?: string; viewport?: string };
 type Extra = { openUrl?: string; meta?: Record<string, unknown>; kind?: string };
@@ -76,7 +77,7 @@ type Extra = { openUrl?: string; meta?: Record<string, unknown>; kind?: string }
     threadId = id;
     if (!threadFrame) {
       threadFrame = document.createElement("iframe");
-      threadFrame.src = `${office}/embed/comment?view=thread`;
+      threadFrame.src = `${office}/embed/thread`;
       threadFrame.title = "Conversation with the team";
       threadFrame.style.cssText = "border:0;width:100%;height:100%";
       threadPanel.append(threadFrame);
@@ -163,7 +164,7 @@ type Extra = { openUrl?: string; meta?: Record<string, unknown>; kind?: string }
   const sendGroup = (comments: unknown[], opts: { teamId?: string; clientId?: string } = {}) => request("send-group", { comments, ...opts });
   const watch = (ids?: string[]) => { watching = ids?.length ? ids : null; ensureFrame(); send(); };
   const reply = (id: string, text: string) => request("reply", { id, text });
-  const choose = (id: string, option: string, note?: string) => request("choose", { id, option, ...(note ? { note } : {}) });
+  const choose = (id: string, option: string, note?: string, question?: number) => request("choose", { id, option, ...(note ? { note } : {}), ...(question ? { question } : {}) });
   const mount = () => { document.body.append(panel, threadPanel, button); ensureFrame(); };
   if (document.body) mount(); else addEventListener("DOMContentLoaded", mount);
   (window as unknown as { officeComment: unknown }).officeComment = { open, close, watch, edit, withdraw, answer, verify, sendGroup, reply, choose, openThread, closeThread, theme };
