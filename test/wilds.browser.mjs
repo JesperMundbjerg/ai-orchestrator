@@ -33,7 +33,7 @@
 // takes them off with W; then checks there is no button indoors, at the lift base or on the lift.
 // A webm and frames for each, and anywhere.json.
 // WILDS_SKI=lift records the legs and the lift on skis: K puts the skis on at 262 m down, on the
-// gentle finish, steered along it the legs push it on to the run-out ("stuck-pushing"); K at 150 m
+// gentle finish, steered along it: slow on snow that should carry it the legs always push, never stuck, to the run-out ("stuck-pushing"); K at 150 m
 // down and D into the right side's stop, where it stands and shuffles ("stuck-edge"); then, from the pair, a descent steered down the run (test/ski-pilot.fixture.ts)
 // and, at the bottom, A towards the lift into the lift line: up its lane, onto its chair with the
 // skis on, up the lift (close-ups of the skis hanging from its feet), and at the top off onto the
@@ -58,11 +58,11 @@ import { ground, WATER } from "../src/ui/world/wilds/land.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { SkiArea, placement } from "../src/ui/world/regions/mountain/ski.ts";
 import { pairAt } from "../src/ui/world/regions/mountain/descent.ts";
-import { EDGE, LIMIT, U_STOP, leftAt, runFrom, runPoint } from "../src/ui/world/regions/mountain/steer.ts";
+import { EDGE, LIMIT, STILL, U_STOP, UPHILL, V_LEGS, leftAt, runFrom, runPoint } from "../src/ui/world/regions/mountain/steer.ts";
 import { REACH, START_LAST } from "../src/ui/world/regions/mountain/anywhere.ts";
 import { BOTTOM, OFF_IN, OFF_OUT, RUN, RUN_LENGTH, TOP } from "../src/ui/world/regions/mountain/mountain.ts";
 import { pilot } from "./ski-pilot.fixture.ts";
-import { STUCK_FOR, STUCK_V, STYLES, why as stuckWhy } from "./ski-person.fixture.ts";
+import { STUCK_FOR, STUCK_V, STYLES, pointingOut, why as stuckWhy } from "./ski-person.fixture.ts";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
 import { AREAS } from "../src/ui/world/areas.ts";
 /** Steering the measured descent and the video: [from, to, key] in seconds after the click on the skis (steering starts at the click). */
@@ -719,13 +719,13 @@ async function skiLiftEvidence({ browser, url, out, errors, failed }) {
   // A drag turns the view round the eagle; the wheel zooms (in for negative ticks).
   const drag = async (page, dx, dy = 0) => { await page.mouse.move(400, 400); await page.mouse.down(); for (let i = 1; i <= 10; i++) await page.mouse.move(400 + dx * i / 10, 400 + dy * i / 10); await page.mouse.up(); };
   const zoom = async (page, n) => { await page.mouse.move(640, 360); for (let i = 0; i < Math.abs(n); i++) { await page.mouse.wheel(0, n > 0 ? 200 : -200); await delay(60); } };
-  const brief = (r) => r && { u: +r.u.toFixed(1), s: +r.s.toFixed(1), a: +r.a.toFixed(2), v: +r.v.toFixed(2), push: +r.push.toFixed(2), stride: +r.stride.toFixed(2), still: +r.still.toFixed(2) };
+  const brief = (r) => r && { u: +r.u.toFixed(1), s: +r.s.toFixed(1), a: +r.a.toFixed(2), v: +r.v.toFixed(2), push: +r.push.toFixed(2), stride: +r.stride.toFixed(2), still: +r.still.toFixed(2), skid: +r.skid.toFixed(3), brake: +r.brake.toFixed(2), touch: r.touch, fallen: +r.fallen.toFixed(2) };
   /** The key that holds the skis at `want` radians off the way down (D is positive). */
   const toward = (r, want) => (Math.abs(r.a - want) < 0.05 ? null : r.a < want ? "d" : "a");
 
-  // 1. Stuck: on the gentle finish, steered along it as the founder would, the snow alone would
-  // hold it at a crawl and the legs push it on, to the run-out's stop; then, mid-mountain, D into
-  // the right side's stop, where it stands and shuffles.
+  // 1. Stuck: on the gentle finish, steered along it as the founder would: wherever it is slow on
+  // snow that should carry it, the legs push it on, it is never stuck and it reaches the run-out's
+  // stop; then, mid-mountain, D into the right side's stop, where it stands and shuffles.
   for (const [name, on] of [["stuck-pushing", { u: 262, s: 13.5 }], ["stuck-edge", { u: 150, s: 0 }]]) {
     const { dir, context, page, clicked } = await open(name, on), frames = [], samples = [], log = { name, on };
     let held = null;
@@ -758,8 +758,30 @@ async function skiLiftEvidence({ browser, url, out, errors, failed }) {
     await writeFile(join(dir, "steering.json"), JSON.stringify(samples));
     result.runs[name] = log;
     console.log(JSON.stringify({ ...log, frames: frames.length }));
-    if (name === "stuck-pushing") assert.ok(pushing.length > 40, `the legs pushed it on along the finish (${pushing.length} samples)`);
-    else assert.ok(still.length > 40 && log.standingPushMax < 0.05 && log.standingMoved === 0, "at the edge's stop it stands, no push, not moving");
+    if (name === "stuck-pushing") {
+      // On snow that should carry it (not braking for the run-out, not against an obstacle, down,
+      // not at an edge's stop, pointed up the hill or skidding: the founder's stops and a turn's
+      // braking), every moment it is slower than V_LEGS the legs push: after the effort's 0.25 s
+      // ease-in, so where that has held for the last 0.4 s.
+      const carries = (x) => x.brake === 0 && x.touch < 0 && x.fallen <= 0 && Math.abs(x.a) <= UPHILL && pointingOut(x) <= 0 && Math.abs(Math.sin(x.skid)) < 0.25;
+      let since = null, slowFrom = null, slowest = 0;
+      const idle = [];
+      for (const x of samples) {
+        if (!(carries(x) && x.v < V_LEGS - 0.05)) since = null; else since ??= x.t;
+        if (since !== null && x.t - since >= 0.4 && x.push < 0.5) idle.push(x);
+        // Never slower than STUCK_V for more than STUCK_FOR seconds while it should be going.
+        if (carries(x) && x.v < STUCK_V) { slowFrom ??= x.t; slowest = Math.max(slowest, x.t - slowFrom); } else slowFrom = null;
+      }
+      Object.assign(log, { legsIdleWhenSlow: idle.length, longestSlow: +slowest.toFixed(2) });
+      assert.deepEqual(idle.map((x) => `${x.t} s: ${x.v} m/s, push ${x.push}`), [], "slower than V_LEGS on snow that should carry it, the legs always push");
+      assert.ok(slowest <= STUCK_FOR, `never below ${STUCK_V} m/s for over ${STUCK_FOR} s on snow that should carry it (longest ${slowest.toFixed(2)} s)`);
+      // At the run-out's stop in good time (it took 20–25 s; the snow now carries it most of the way).
+      const last = samples.at(-1);
+      assert.ok(log.endedAt !== undefined && log.endedAt < 40 && last.u > U_STOP - STILL, `at the run-out (${last.u} m down) in ${log.endedAt} s`);
+      // A floor, so the run still exercises the stride: from standing and on the apron the legs do
+      // push, though since the physics of December 2026 the finish itself glides at about 5 m/s.
+      assert.ok(pushing.length > 10, `the legs pushed in a stride for ${pushing.length} samples`);
+    } else assert.ok(still.length > 40 && log.standingPushMax < 0.05 && log.standingMoved === 0, "at the edge's stop it stands, no push, not moving");
   }
 
   // 2. Lift: steered down the run, at the bottom A towards the lift into its line, onto a chair
