@@ -109,8 +109,11 @@ try {
       await view.locator(".world-top").waitFor();
       await view.getByText("Orbits").first().click().catch(() => {});
       await view.getByText("Page comments").waitFor();
+      // A conversation opens by itself on the founder's turn (a fix to check); the others open on a click.
+      const openConversation = async (r) => { if (!(await r.locator("details.comment-thread[open]").count())) await r.locator("summary", { hasText: "Conversation" }).click(); };
       const row = view.locator("li.order", { hasText: "The orbit label overlaps the planet on phones." });
-      await row.locator("summary", { hasText: "Conversation" }).click();
+      await row.locator("details.comment-thread[open]").waitFor();
+      await openConversation(row);
       await row.getByText("Moved the orbit label outside the ring on phones").first().waitFor();
       await row.getByText("Below 600 px the label now sits outside").waitFor();
       assert.equal(await row.locator(".say.you").count(), 4, "comment, two answers, a reply, on the right");
@@ -119,11 +122,12 @@ try {
       await row.screenshot({ path: join(shots, "thread-fixed.png") });
       // The founder replies from the office; the lead gets it and the conversation grows live.
       await row.getByLabel(`Reply on ${ids.fixed}`).fill("Looks right on my phone too.");
-      await row.getByRole("button", { name: "Reply" }).click();
+      assert.equal(await row.locator("textarea").count(), 1, "one field for every move on the comment");
+      await row.getByRole("button", { name: "Reply", exact: true }).click();
       await row.getByText("Looks right on my phone too.").last().waitFor();
       await row.screenshot({ path: join(shots, "thread-fixed-replied.png") });
       const wrong = view.locator("li.order", { hasText: "The focus marker is missing." });
-      await wrong.locator("summary", { hasText: "Conversation" }).click();
+      await openConversation(wrong);
       await wrong.getByText("It is on the wrong focus.").waitFor();
       await wrong.screenshot({ path: join(shots, "thread-still-wrong.png") });
       await view.screenshot({ path: join(shots, "panel.png"), fullPage: true });

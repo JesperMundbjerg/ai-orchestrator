@@ -112,7 +112,7 @@ try {
   assert.equal(sent[0].fromAgentId, null);
   assert.deepEqual(sent[0].deliveries.map((d) => d.agentId), [lead.id]);
   assert.match(sent[0].text, new RegExp(`^\\[Page comment · bug\\]\\nOn "Orbits lesson" http://localhost:${hostPort}/lessons/orbits#chart\\nAt: element #chart · #chart · viewport 1440x900\\n`));
-  assert.match(sent[0].text, new RegExp(`The chart needs axis labels[^]*Open to check: http://localhost:${hostPort}/lessons/orbits\\?step=2[^]*inbox comment fixed ${commentId}`));
+  assert.match(sent[0].text, new RegExp(`The chart needs axis labels[^]*Open to check: http://localhost:${hostPort}/lessons/orbits\\?step=2[^]*inbox comment working\\|fixed\\|declined\\|answered\\|ask ${commentId}`));
   const queued = await call("GET", `/api/page-comments/${commentId}`);
   assert.deepEqual(queued.meta, { lesson: "orbits", step: 2 });
   assert.equal(queued.status, "queued", "the lead is offline, so it waits in the office's queue");
@@ -138,10 +138,9 @@ try {
   assert.deepEqual(statuses.filter((e) => e.id === commentId).map((e) => e.status).slice(-1), ["fixed"]);
   await desk.screenshot({ path: join(shots, "02b-desktop-fixed.png") });
 
-  // The host page checks the fix through the loader: still wrong opens a follow-up that names it.
+  // The host page checks the fix through the loader: still wrong sends the same comment back to the team, working again.
   const verdict = await desk.evaluate((id) => window.officeComment.verify(id, "still-wrong", "The y label is cut off."), commentId);
-  assert.deepEqual(verdict.map((e) => e.id === commentId ? e.verification : e.followsUp), ["still-wrong", commentId]);
-  const followUpId = verdict[1].id;
+  assert.deepEqual(verdict.map((e) => [e.id, e.status, e.verification]), [[commentId, "working", null]]);
   const refused = await desk.evaluate(() => window.officeComment.verify("pc-0000000000", "verified").then(() => "ok", (e) => e.message));
   assert.match(refused, /no page comment/);
 
@@ -154,16 +153,16 @@ try {
   await officePage.getByText("Page comments").waitFor();
   const shownInOffice = await officePage.getByText("The chart needs axis labels", { exact: false }).count();
   assert.ok(shownInOffice >= 2, "in the team's thread and in its page-comment queue");
-  assert.ok(await officePage.getByText("fixed: Labelled both axes").count(), "the queue shows its status and note");
-  assert.ok(await officePage.getByText("still wrong", { exact: true }).count(), "and the founder's check");
-  assert.ok(await officePage.getByText(`follows up ${commentId}`, { exact: false }).count(), "the follow-up names the fixed comment");
-  // The follow-up is fixed too; the founder verifies it in the panel.
-  await call("POST", `/api/page-comments/${followUpId}/status`, { status: "fixed", note: "Moved the label in" });
-  await officePage.getByRole("button", { name: "Verified" }).waitFor();
+  const row = officePage.locator("li.order", { hasText: "The chart needs axis labels" });
+  assert.ok(await row.getByText("working", { exact: true }).count(), "the queue shows it back with the team");
+  // Fixed again; it is the founder's turn, so its conversation opens by itself with the check, in the one field.
+  await call("POST", `/api/page-comments/${commentId}/status`, { status: "fixed", note: "Moved the label in" });
+  await row.getByRole("button", { name: "Looks right" }).waitFor();
+  await row.getByText("The y label is cut off.").first().waitFor();
   await officePage.screenshot({ path: join(shots, "03-office.png") });
-  await officePage.getByRole("button", { name: "Verified" }).click();
-  for (let i = 0; (await call("GET", `/api/page-comments/${followUpId}`)).verification !== "verified"; i++) { if (i === 50) throw new Error("not verified"); await delay(100); }
-  assert.deepEqual((await call("GET", `/api/page-comments?team=${dispatch.id}&verified=true`)).comments.map((c) => c.id), [followUpId]);
+  await row.getByRole("button", { name: "Looks right" }).click();
+  for (let i = 0; (await call("GET", `/api/page-comments/${commentId}`)).verification !== "verified"; i++) { if (i === 50) throw new Error("not verified"); await delay(100); }
+  assert.deepEqual((await call("GET", `/api/page-comments?team=${dispatch.id}&verified=true`)).comments.map((c) => c.id), [commentId]);
   await officePage.close();
 
   // The widget remembers the last team for this page origin.
@@ -210,7 +209,7 @@ try {
   const cross = await fetch(`${url}/api/page-comments/teams/${dispatch.id}/comments`, { method: "POST", headers: { "content-type": "application/json", origin: `http://localhost:${hostPort}` }, body: JSON.stringify({ text: "direct" }) });
   assert.equal(cross.status, 403);
 
-  // Comment, answer, still-wrong follow-up, group.
+  // Comment, answer, still wrong sent back and checked again from the office, group.
   assert.equal((await call("GET", "/api/world")).withFounder.filter((m) => m.teamId === dispatch.id).length, 4);
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ ok: true, shots, shownInOffice }));

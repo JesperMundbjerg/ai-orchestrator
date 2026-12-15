@@ -8,6 +8,7 @@ import { enterPlan, sendOnEnter } from "../sendKey.ts";
 import { agentName } from "../turn.ts";
 import { useWritingBox } from "../writingBox.ts";
 import { AttachedImages, useAttachments } from "./Attach.tsx";
+import { CardOptions } from "./Card.tsx";
 import { recommendedOption } from "./decision.ts";
 
 /**
@@ -153,16 +154,7 @@ export function Respond({ detail, onNext, onDone, onOpenPreview, onAnswered, oth
       {item.type === "decide" ? (
         <>
           {item.recommendation && !recommended ? <p className="recommendation">Recommended: {item.recommendation}</p> : null}
-          {open ? null : <div className="options" aria-label="Choose an answer">
-            {item.options.map((o) => (
-              <button key={o.id} disabled={waiting} className={`option ${recommended === o.id ? "recommended" : ""}`} onClick={() => void send("choose", { choice: o.id })}>
-                <span className="option-label">{o.label}{recommended === o.id ? <span className="recommend-badge">Recommended</span> : null}</span>
-                {o.consequence ? <span className="option-consequence">{o.consequence}</span> : null}
-                {recommended === o.id ? <span className="option-reason">{item.recommendation}</span> : null}
-                {said ? <span className="option-note">with your note</span> : null}
-              </button>
-            ))}
-          </div>}
+          {open ? null : <CardOptions options={item.options} recommended={recommended} reason={item.recommendation} disabled={waiting} withNote={said} onChoose={(choice) => void send("choose", { choice })} />}
           {writing}
           <div className="row decision-secondary">
             {open ? <button className="primary" disabled={!text.trim() || waiting} onClick={() => void send("answer")}>Answer</button> : null}

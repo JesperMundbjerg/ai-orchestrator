@@ -1,6 +1,7 @@
-// PROPOSED (marker cards): a page comment's conversation as lines that may be cards, for the office (MarkerCard.tsx) and
-// the page's embedded thread view (embed/thread.ts) alike, so both say the same thing about the same entry, each in its
-// own look. Pure, so it is tested without a browser. It builds on the office's plain thread lines (commentThread.ts).
+// Marker cards: a page comment's conversation as lines that may be cards, whose move it waits on, and what the founder
+// can do with its one field, for the office (PageComments.tsx, MarkerCard.tsx) and the page's embedded thread view
+// (embed/thread.ts) alike, so both say the same thing about the same entry, each in its own look. Pure, so it is tested
+// without a browser. It builds on the office's plain thread lines (commentThread.ts).
 
 import type { CardType, EntryCard, PageComment, ThreadEntry } from "../shared/pagecomments.ts";
 import { threadView, type ThreadLine } from "./commentThread.ts";
@@ -37,6 +38,11 @@ export function markerLines(entries: readonly ThreadEntry[], openQuestion: numbe
   });
 }
 
+/** Whether a card shows its badge: a question with neither options nor a title reads as a plain question; a choice is a line. */
+export function showsBadge(card: EntryCard): boolean {
+  return card.type !== "choice" && (card.type !== "question" || card.options.length > 0 || !!card.title);
+}
+
 /** Which option the founder chose on question entry `n`: the choice card of the answer that followed it. */
 export function chosenOption(entries: readonly ThreadEntry[], n: number): string | null {
   let question: number | null = null;
@@ -66,4 +72,46 @@ export function markerTurn(c: Pick<PageComment, "state" | "status" | "by" | "tea
       if (c.landing) return { who: "team", text: `Fixed, waiting for ${c.landing.branch}` };
       return c.lastEntryFrom === "founder" ? { who: "team", text: `Waiting for ${team}'s answer` } : { who: "team", text: `${team} is on it` };
   }
+}
+
+/** What the founder can do on a marker's conversation, all with its one field: the same moves on the page and in the office. */
+export interface MarkerMoves {
+  /** False while nothing can be written: a draft not sent yet, or a withdrawn comment. */
+  open: boolean;
+  /** What the field's words do sent on their own (Enter, or the send button): answer an open question in words, else reply. */
+  send: "answer" | "reply";
+  sendLabel: "Answer" | "Reply";
+  placeholder: string;
+  /** While the open question offers options: choosing one sends the field's words as its note. */
+  choose: boolean;
+  /** The founder's OK (verdict verified): on a fix, or on an answer or decline that waits for their look. */
+  ok: string | null;
+  /** Sending it back (verdict still-wrong) with the field's words, which it needs: `needs` says so. */
+  back: { label: string; needs: string } | null;
+}
+
+export function markerMoves(c: Pick<PageComment, "status" | "editable" | "choices" | "verification" | "awaitsAck" | "by" | "teamName">): MarkerMoves {
+  const who = c.by ?? (c.teamName || "the team");
+  const open = !c.editable && c.status !== "withdrawn";
+  const answering = c.status === "asked" && !c.choices;
+  const fix = c.status === "fixed" && !c.verification;
+  // An answer can be sent back as unclear even once seen; a decline only while it waits for the founder's look.
+  const checks = fix || c.status === "answered" || (c.status === "declined" && !!c.awaitsAck);
+  const back = !open || !checks ? null
+    : c.status === "answered" ? { label: "Still unclear", needs: "Say what is still unclear in the field first.", why: "say what is still unclear" }
+    : c.status === "declined" ? { label: "Fix it after all", needs: "Say why it should be fixed after all in the field first.", why: "say why it should be fixed after all" }
+    : { label: "Still wrong", needs: "Say what is still wrong in the field first.", why: "say what is still wrong" };
+  return {
+    open,
+    send: answering ? "answer" : "reply",
+    sendLabel: answering ? "Answer" : "Reply",
+    placeholder: !open ? (c.editable ? "Not with the team yet" : "Withdrawn")
+      : answering ? `Answer ${who}…`
+      : c.status === "asked" && c.choices ? "A note with your choice, or a reply…"
+      : back ? `Reply to ${who}, or ${back.why} and send it back…`
+      : `Reply to ${who}…`,
+    choose: open && c.status === "asked" && !!c.choices,
+    ok: open && checks && (fix || !!c.awaitsAck) ? (fix ? "Looks right" : "OK") : null,
+    back: back ? { label: back.label, needs: back.needs } : null,
+  };
 }

@@ -8,6 +8,7 @@ import { TellAllLeads } from "../components/TellAllLeads.tsx";
 import { ItemDetailView } from "../components/ItemDetail.tsx";
 import { finishAnyway, finishTeam, FinishRefused, leadRoleWarning, leadTitle, mergeInstructionWarning, TeamForm } from "../components/TeamForm.tsx";
 import { UnlandedList } from "../components/UnlandedList.tsx";
+import { CardBadge } from "../components/Card.tsx";
 import { ago, TYPE_LABEL } from "../format.ts";
 import { usageLine } from "../usageLine.ts";
 import type { BuildingPlan } from "./building.ts";
@@ -200,7 +201,7 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
             if (!a) return null;
             return w ? (
               <button key={id} className="waiting-item" onClick={() => onAnswer(w.itemIds[0]!)}>
-                <span className={`type ${w.type}`}>{TYPE_LABEL[w.type]}</span> {a.name} is waiting for your answer
+                <CardBadge kind={w.type}>{TYPE_LABEL[w.type]}</CardBadge> {a.name} is waiting for your answer
               </button>
             ) : (
               <button key={id} className="waiting-item" onClick={() => onAgent(id)}>{a.name} is stuck at a question: open them</button>
@@ -332,7 +333,7 @@ export function AgentPanel({ agent, world, state, waiting, onAnswer, onGo, onClo
           <div className="section-label">Waiting for you</div>
           {items.map((i) => (
             <button key={i.id} className="waiting-item" onClick={() => onAnswer(i.id)}>
-              <span className={`type ${i.type}`}>{TYPE_LABEL[i.type]}</span> {i.title}
+              <CardBadge kind={i.type}>{TYPE_LABEL[i.type]}</CardBadge> {i.title}
             </button>
           ))}
         </div>

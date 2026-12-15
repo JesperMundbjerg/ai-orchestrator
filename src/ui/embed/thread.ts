@@ -8,7 +8,7 @@
 import "./base.css";
 import "./thread.css";
 import { actOn, api, applyTheme, type CommentAction } from "./actions.ts";
-import { CARD_BADGE, chosenOption, markerLines, markerTurn, type MarkerLine } from "../markerThread.ts";
+import { CARD_BADGE, chosenOption, markerLines, markerMoves, markerTurn, showsBadge, type MarkerLine } from "../markerThread.ts";
 import { acceptEmbedMessage, commentEvent, mediaUrl, EMBED_VERSION, type EmbedOutMessage, type PageCommentEvent, type PageCommentThread } from "../../shared/pagecomments.ts";
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> & { className?: string } = {}, ...children: Array<Node | string | null>): HTMLElementTagNameMap[K] => {
@@ -46,7 +46,7 @@ async function threadView(root: HTMLElement): Promise<void> {
   const field = el("textarea", { className: "say", rows: 2, placeholder: "Write…" });
   field.setAttribute("aria-label", "Your reply");
   const status = el("span", { className: "status" });
-  const send = el("button", { type: "button", className: "primary" }, "Send");
+  const send = el("button", { type: "button", className: "primary" }, "Reply");
   const foot = el("footer", { className: "answer" }, turn, checks, field, el("div", { className: "row" }, status, send));
   const card = el("article", { className: "thread", hidden: true }, head, list, foot);
   const waiting = el("p", { className: "muted" }, framed ? "Waiting for the page to say which marker to open…" : "This view opens inside a page: its markers open it.");
@@ -66,11 +66,11 @@ async function threadView(root: HTMLElement): Promise<void> {
     }
   };
 
-  /** Enter sends what is written: the answer to an open question without options, else a reply. Shift+Enter is a new line. */
+  /** Enter sends what is written (markerMoves): the answer to an open question without options, else a reply. Shift+Enter is a new line. */
   const sendField = async () => {
     const text = field.value.trim();
     if (!text || !thread) return;
-    const answering = thread.status === "asked" && !thread.choices;
+    const answering = markerMoves(thread).send === "answer";
     if (await act(answering ? { type: "answer", requestId: null, id: thread.id, text } : { type: "reply", requestId: null, id: thread.id, text })) field.value = "";
     field.focus();
   };
@@ -111,7 +111,7 @@ async function threadView(root: HTMLElement): Promise<void> {
       const c = line.card;
       return el("li", { className: `entry ${line.side === "you" ? "from-founder" : "from-team"}${c ? ` card card-${c.type}` : ""}` },
         el("div", { className: "entry-head" }, el("span", { className: "who" }, line.head), line.facts.length ? ` · ${line.facts.join(" · ")}` : "", " · ", el("time", { dateTime: line.at }, clock(line.at))),
-        c && c.type !== "choice" && !(c.type === "question" && !c.options.length && !c.title) ? el("div", { className: "badge" }, CARD_BADGE[c.type]) : null,
+        c && showsBadge(c) ? el("div", { className: "badge" }, CARD_BADGE[c.type]) : null,
         c?.title ? el("h2", { className: "card-title" }, c.title) : null,
         line.text ? el("p", { className: "entry-text" }, line.text) : null,
         line.explain ? el("p", { className: "entry-text explain" }, line.explain) : null,
@@ -123,22 +123,27 @@ async function threadView(root: HTMLElement): Promise<void> {
     const who = markerTurn(t);
     turn.className = `turn ${who.who}`;
     turn.textContent = who.text;
-    // The founder's check of a fix, or their OK on a decline or an answer: the same two moves as in the office.
+    // The founder's check of a fix, or their OK on a decline or an answer, with the one field: the office offers the same.
+    const moves = markerMoves(t);
     checks.replaceChildren();
-    if ((t.status === "fixed" && !t.verification) || t.awaitsAck) {
-      const ok = el("button", { type: "button", className: "primary" }, t.status === "fixed" ? "Looks right" : "OK");
-      const back = el("button", { type: "button" }, t.status === "answered" ? "Still unclear" : t.status === "declined" ? "Fix it after all" : "Still wrong");
+    if (moves.ok) {
+      const ok = el("button", { type: "button", className: "primary" }, moves.ok);
       ok.addEventListener("click", () => void act({ type: "verify", requestId: null, id: t.id, verdict: "verified" }));
+      checks.append(ok);
+    }
+    if (moves.back) {
+      const { label, needs } = moves.back;
+      const back = el("button", { type: "button" }, label);
       back.addEventListener("click", () => {
-        if (!field.value.trim()) { status.className = "status error"; status.textContent = "Say what is still wrong in the field first."; field.focus(); return; }
+        if (!field.value.trim()) { status.className = "status error"; status.textContent = needs; field.focus(); return; }
         void act({ type: "verify", requestId: null, id: t.id, verdict: "still-wrong", note: field.value.trim() }).then((done) => { if (done) field.value = ""; });
       });
-      checks.append(ok, back);
+      checks.append(back);
     }
-    const closed = t.status === "withdrawn" || t.editable;
-    field.disabled = closed;
-    send.disabled = closed;
-    field.placeholder = closed ? (t.editable ? "Not with the team yet" : "Withdrawn") : t.status === "asked" && !t.choices ? `Answer ${t.by ?? t.teamName}…` : t.choices ? "A note with your choice, or a reply (Enter)…" : `Reply to ${t.by ?? t.teamName}…`;
+    field.disabled = !moves.open;
+    send.disabled = !moves.open;
+    send.textContent = moves.sendLabel;
+    field.placeholder = moves.placeholder;
     waiting.hidden = true;
     card.hidden = false;
     card.dataset.state = t.state;

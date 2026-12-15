@@ -17,7 +17,7 @@ import { Inbox } from "../src/server/inbox.ts";
 import { PageComments } from "../src/server/pagecomments.ts";
 import { videoExtension } from "../src/server/uploads.ts";
 import { acceptEmbedMessage, cleanCard, cleanTheme, commentEvent, mediaUrl } from "../src/shared/pagecomments.ts";
-import { markerLines as threadView, markerTurn } from "../src/ui/markerThread.ts";
+import { markerLines as threadView, markerMoves, markerTurn, showsBadge } from "../src/ui/markerThread.ts";
 import type { Message, WorldAgent, WorldState } from "../src/shared/types.ts";
 import { listenMade, noPresence } from "./helpers.ts";
 
@@ -154,6 +154,48 @@ test("fixed, please check: a fix card with what to look at, verified as any fix"
   assert.equal(comments.verify(id, { verdict: "verified" }).comment.state, "done");
 });
 
+test("one field for every move: the page's thread view and the office offer the founder the same moves on the same comment", () => {
+  const { comments, send, lead } = setup();
+  const moves = (id: string) => { const m = markerMoves(comments.get(id)!); return [m.send, m.choose, m.ok, m.back?.label ?? null]; };
+  // A question in words is answered in the field; with options, an option takes the field's words as its note.
+  const words = send();
+  assert.deepEqual(moves(words), ["reply", false, null, null], "with the team, the field replies");
+  comments.ask(words, { question: "Which orbit?", session: lead });
+  assert.deepEqual([...moves(words), markerMoves(comments.get(words)!).sendLabel], ["answer", false, null, null, "Answer"]);
+  const options = send("The label.");
+  const asked = comments.ask(options, { question: "Where?", session: lead, card: { options: ["Inside", "Outside"] } });
+  assert.deepEqual(moves(options), ["reply", true, null, null], "options take the note; the field alone replies");
+  assert.equal(acceptEmbedMessage("http://localhost:3000", { type: "office-comment:choose", version: 1, id: options, option: "a", question: asked.choices!.n }, ["http://localhost:*"])?.type, "choose");
+  assert.deepEqual(acceptEmbedMessage("http://localhost:3000", { type: "office-comment:choose", version: 1, id: options, option: "a", question: -1 }, ["http://localhost:*"]), { type: "choose", requestId: null, id: options, option: "a" }, "a question that is no n is dropped, not guessed");
+  // A fix is checked: Looks right, or Still wrong with the words, which it needs. Once checked, nothing is left to check.
+  const fix = send("The focus.");
+  comments.setStatus(fix, { status: "fixed", note: "Moved", commit: "abc1234", session: lead });
+  assert.deepEqual(moves(fix), ["reply", false, "Looks right", "Still wrong"]);
+  assert.match(markerMoves(comments.get(fix)!).back!.needs, /what is still wrong in the field/);
+  comments.verify(fix, { verdict: "verified" });
+  assert.deepEqual(moves(fix), ["reply", false, null, null]);
+  // An answer or a decline waits for the founder's OK; an answer can still be sent back once seen, a decline cannot.
+  const answer = send("Why?");
+  comments.setStatus(answer, { status: "answered", note: "Because.", session: lead });
+  assert.deepEqual(moves(answer), ["reply", false, "OK", "Still unclear"]);
+  comments.verify(answer, { verdict: "verified" });
+  assert.deepEqual(moves(answer), ["reply", false, null, "Still unclear"]);
+  const decline = send("Bigger sun.");
+  comments.setStatus(decline, { status: "declined", note: "It is to scale.", session: lead });
+  assert.deepEqual(moves(decline), ["reply", false, "OK", "Fix it after all"]);
+  comments.verify(decline, { verdict: "verified" });
+  assert.deepEqual(moves(decline), ["reply", false, null, null]);
+  // Withdrawn, nothing can be written.
+  const gone = send("Never mind.");
+  comments.withdraw(gone, {});
+  assert.deepEqual([markerMoves(comments.get(gone)!).open, markerMoves(comments.get(gone)!).placeholder], [false, "Withdrawn"]);
+  // A question with neither options nor a title reads as plain words; every other card shows its badge, a choice none.
+  assert.equal(showsBadge({ type: "question", title: null, media: [], options: [], recommend: null, choice: null }), false);
+  assert.equal(showsBadge({ type: "question", title: "Where?", media: [], options: [], recommend: null, choice: null }), true);
+  assert.equal(showsBadge({ type: "finding", title: null, media: [], options: [], recommend: null, choice: null }), true);
+  assert.equal(showsBadge({ type: "choice", title: null, media: [], options: [], recommend: null, choice: { id: "a", label: "Inside", consequence: null } }), false);
+});
+
 test("a card is checked: options only on a question, at least two, at most 6; a recommendation must be one of them", () => {
   assert.match(cleanCard({ options: ["a: b", "c"] }, "reply") as string, /only a question offers options/);
   assert.match(cleanCard({ options: ["a: b", "c"] }, "fix", "plan") as string, /only a question offers options/);
@@ -218,6 +260,11 @@ test("a card video is an upload: by its bytes, from a local path, never from a p
   assert.equal(ranged.headers.get("content-type"), "video/webm");
   assert.deepEqual([...new Uint8Array(await ranged.arrayBuffer())], [0x1a, 0x45, 0xdf, 0xa3]);
   assert.equal((await fetch(`${base}${saved.url}`, { method: "HEAD" })).headers.get("accept-ranges"), "bytes");
+  // An image upload answers HEAD too, its headers without the bytes; the Allow of /uploads/ID says both.
+  const pixel = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+  const image = await (await post("/api/uploads", { data: pixel })).json() as { id: string };
+  const head = await fetch(`${base}/uploads/${image.id}`, { method: "HEAD" });
+  assert.deepEqual([head.status, head.headers.get("content-type"), head.headers.get("content-length"), (await head.arrayBuffer()).byteLength], [200, "image/png", "70", 0]);
   assert.equal((await fetch(`${base}/uploads/..%2Fpage-comments.json`)).status, 404);
   assert.equal((await fetch(`${base}/uploads/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.webm`)).status, 404);
   assert.throws(() => inbox!.uploads.check([saved.id]), /no uploaded image/, "a message's images are images: a video id is none");

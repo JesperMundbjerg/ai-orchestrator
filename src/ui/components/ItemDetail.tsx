@@ -4,6 +4,7 @@ import type { Evidence, HistoryEvent, ItemDetail } from "../../shared/types.ts";
 import { api } from "../api.ts";
 import { actionLabel, ago, clock, deliveryLabel, TYPE_LABEL } from "../format.ts";
 import { Images } from "./Attach.tsx";
+import { CardBadge, CardMedia, type CardMediaItem } from "./Card.tsx";
 import { ItemConversation } from "./ItemThread.tsx";
 import { Owner } from "./Owner.tsx";
 import { PageWalk } from "./PageWalk.tsx";
@@ -14,18 +15,29 @@ import { agentName } from "../turn.ts";
 
 type Tab = "context" | "screenshots" | "pages" | "history";
 
-/** onDone moves on once any response to the item has been accepted; without it, onNext does. */
+/** The current revision's images and videos: shown on the card itself, as a marker card shows its media. */
+const onCard = (e: Evidence, revision: number) => e.revision === revision && (e.kind === "image" || e.kind === "video");
+
+/**
+ * An item as a card, in the same card parts as a page comment's cards (Card.tsx): its badge, title and request, the
+ * current images and videos inline, the options with the recommended one marked (Respond), the conversation with its
+ * whose-turn line, and the one field that is always open. Older evidence and documents stay in the Evidence tab.
+ * onDone moves on once any response to the item has been accepted; without it, onNext does.
+ */
 export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiting }: { detail: ItemDetail; onNext: (() => void) | null; onDone?: () => void; onAnswered?: () => void; othersWaiting?: boolean }) {
   const { item, task, project, evidence, replies } = detail;
-  const current = evidence.filter((e) => e.revision === item.revision);
+  const media: CardMediaItem[] = evidence.filter((e) => onCard(e, item.revision)).map((e) => ({
+    id: e.id, kind: e.kind as "image" | "video", src: e.href, caption: e.caption, note: `captured ${clock(e.capturedAt)}${e.sourceRevision ? ` · ${e.sourceRevision}` : ""}`,
+  }));
+  const elsewhere = evidence.filter((e) => !onCard(e, item.revision));
   const tabs: Array<{ id: Tab; label: string }> = [
     { id: "context", label: "Context" },
-    ...(evidence.length ? [{ id: "screenshots" as const, label: `${evidence.some((e) => e.kind === "video") ? "Evidence" : "Screenshots"} ${current.length ? `(${current.length})` : ""}` }] : []),
+    ...(elsewhere.length ? [{ id: "screenshots" as const, label: `${media.length ? "Earlier evidence" : "Evidence"} (${elsewhere.length})` }] : []),
     ...(item.pages.length ? [{ id: "pages" as const, label: item.pages.length > 1 ? `Pages (${item.pages.length})` : "Live preview" }] : []),
     ...(replies.length || detail.messages.length || item.revision > 1 ? [{ id: "history" as const, label: "History" }] : []),
   ];
-  // A walkthrough is what the agent wants you to see first.
-  const [tab, setTab] = useState<Tab>(item.pages.length > 1 ? "pages" : current.some((e) => e.kind === "image" || e.kind === "video") ? "screenshots" : "context");
+  // A walkthrough is what the agent wants you to see first; the current images and videos are on the card already.
+  const [tab, setTab] = useState<Tab>(item.pages.length > 1 ? "pages" : "context");
   const [openError, setOpenError] = useState<string | null>(null);
   const [expandedAnswer, setExpandedAnswer] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -41,7 +53,7 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
     const answer = decisionAnswer(detail);
     const collapsed = answer !== null && !expandedAnswer;
     return (
-      <article data-decision-id={item.id} className={`item decision-card${collapsed ? " collapsed" : ""}`} aria-label={collapsed ? item.title : undefined} aria-labelledby={collapsed ? undefined : `question-${item.id}`}>
+      <article data-decision-id={item.id} className={`item item-card decision-card${collapsed ? " collapsed" : ""}`} aria-label={collapsed ? item.title : undefined} aria-labelledby={collapsed ? undefined : `question-${item.id}`}>
         {collapsed ? (
           <button className="decision-receipt" onClick={() => setExpandedAnswer(true)} title={item.title}>
             <span className="receipt-question">{item.title}</span><span className="receipt-answer">Answered: {answer}</span>{unread}<span aria-hidden>⌄</span>
@@ -49,10 +61,11 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
         ) : (
           <>
             <header className="decision-head">
-              <p className="decision-asker">{project.name} · {task.agent?.name ?? task.presence?.name ?? task.presence?.title ?? task.title}{unread}</p>
+              <p className="decision-asker"><CardBadge kind="decide">{TYPE_LABEL.decide}</CardBadge> {project.name} · {task.agent?.name ?? task.presence?.name ?? task.presence?.title ?? task.title}{unread}</p>
               <h2 id={`question-${item.id}`} tabIndex={-1}>{item.title}</h2>
               {item.request ? <p className="decision-request" title={item.request}>{item.request}</p> : null}
             </header>
+            <CardMedia items={media} label={`What ${agentName(task)} shows with this question`} />
             <ItemConversation detail={detail}>
               {(sending) => <Respond key={item.revision} detail={detail} {...sending} onNext={onNext} onDone={onDone ?? onNext ?? undefined} othersWaiting={othersWaiting} onOpenPreview={() => (setDetailsOpen(true), setTab("pages"))} onAnswered={() => { setDetailsOpen(false); setExpandedAnswer(false); onAnswered?.(); }} />}
             </ItemConversation>
@@ -74,7 +87,7 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
             </div>
             <div className="tab-body">
               {activeTab === "context" ? <ContextTab detail={detail} /> : null}
-              {activeTab === "screenshots" ? <EvidenceTab evidence={evidence} revision={item.revision} /> : null}
+              {activeTab === "screenshots" ? <EvidenceTab evidence={elsewhere} revision={item.revision} /> : null}
               {activeTab === "pages" ? <PageWalk itemId={item.id} pages={item.pages} viewport={item.preview?.viewport ?? null} setup={item.preview?.setup ?? ""} /> : null}
               {activeTab === "history" ? <HistoryTab detail={detail} /> : null}
             </div>
@@ -85,7 +98,7 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
   }
 
   return (
-    <article className="item">
+    <article className={`item item-card item-${item.type}`}>
       <header className="item-head">
         <div className="item-where">
           <span>{task.title} · {project.name}</span>
@@ -98,7 +111,7 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
         </div>
         {openError ? <div className="warn">{openError}</div> : null}
         <div className="item-kind">
-          <span className={`type ${item.type}`}>{TYPE_LABEL[item.type]}</span>
+          <CardBadge kind={item.type}>{TYPE_LABEL[item.type]}</CardBadge>
           {item.state === "needs_attention" ? (
             <span className={item.blocking ? "blocking" : "muted"}>{item.blocking ? "The agent is waiting on this" : "The agent carries on meanwhile"}</span>
           ) : null}
@@ -109,6 +122,7 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
       </header>
 
       <MilestoneSummary item={item} />
+      <CardMedia items={media} label={`What ${agentName(task)} shows with this ${item.type === "try" ? "to try" : "milestone"}`} />
 
       <div className="tabs" role="tablist">
         {tabs.map((t) => (
@@ -120,7 +134,7 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
 
       <div className="tab-body">
         {activeTab === "context" ? <ContextTab detail={detail} /> : null}
-        {activeTab === "screenshots" ? <EvidenceTab evidence={evidence} revision={item.revision} /> : null}
+        {activeTab === "screenshots" ? <EvidenceTab evidence={elsewhere} revision={item.revision} /> : null}
         {activeTab === "pages" ? <PageWalk itemId={item.id} pages={item.pages} viewport={item.preview?.viewport ?? null} setup={item.preview?.setup ?? ""} /> : null}
         {activeTab === "history" ? <HistoryTab detail={detail} /> : null}
       </div>

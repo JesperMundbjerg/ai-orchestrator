@@ -63,8 +63,8 @@ try {
     await page.getByText(/Page comments · 2 to check/).waitFor();
     assert.equal(await page.getByText("waiting for your OK").count(), 2, "both wait for the founder");
     assert.ok(await page.getByText("The sun is drawn to scale.").count(), "the reason is shown");
-    assert.ok(await page.getByRole("button", { name: "Fix it after all…" }).count());
-    assert.ok(await page.getByRole("button", { name: "Still unclear…" }).count());
+    assert.ok(await page.getByRole("button", { name: "Fix it after all", exact: true }).count());
+    assert.ok(await page.getByRole("button", { name: "Still unclear", exact: true }).count());
     assert.equal(await page.getByRole("button", { name: "OK", exact: true }).count(), 2);
     await page.getByText(/Page comments · 2 to check/).scrollIntoViewIfNeeded();
     await page.screenshot({ path: join(shots, "01-waiting-for-ok.png") });

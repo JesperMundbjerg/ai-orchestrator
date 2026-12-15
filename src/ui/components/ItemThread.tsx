@@ -34,6 +34,8 @@ export function ItemConversation({ detail, children }: { detail: ItemDetail; chi
   );
 }
 
+const ASKS: Record<ItemDetail["item"]["type"], string> = { decide: "asks you to decide", try: "asks you to try it", milestone: "asks you to review it" };
+
 /**
  * Your replies and choices on the right, the agent's answers on the left, each revision a quiet line between, with
  * times; the newest stays in view. It ends in the whose-turn line. Agent messages you had not seen are marked New,
@@ -76,7 +78,8 @@ export function ItemThread({ detail, pending = [] }: { detail: ItemDetail; pendi
     return () => (clearTimeout(timer), watch.disconnect());
   }, [item.id, thread.unread]);
 
-  if (!entries.length) return null;
+  // Before anything is said, the card still says whose move it is, as a marker card does.
+  if (!entries.length) return item.state === "needs_attention" ? <section className="item-thread empty"><Turn line={{ text: `Your turn: ${name} ${ASKS[item.type]}`, tone: "you" }} /></section> : null;
   const turn = itemTurn(detail);
   const retry = (id: string) => void api.retry(id).then(() => setError(null), (e: Error) => setError(e.message));
   return (

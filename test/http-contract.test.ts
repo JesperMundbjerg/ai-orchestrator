@@ -165,7 +165,7 @@ test("known paths enforce methods and Allow (including SSE, reads and evidence);
     ["/api/agent/replies", "GET", "POST"], ["/api/agent/items", "PUT", "POST"],
     ["/api/world/teams/id", "POST", "PATCH, DELETE"], ["/api/world/switches", "DELETE", "GET, POST"],
     ["/api/world/switches/all-from", "GET", "POST"],
-    ["/files/id", "POST", "GET, HEAD"], ["/uploads/id.png", "POST", "GET"],
+    ["/files/id", "POST", "GET, HEAD"], ["/uploads/id.png", "POST", "GET, HEAD"],
   ]) {
     // No content type required merely to learn a path's supported verbs.
     const out = await f.request(method!, path!, {}, { "content-type": "" });

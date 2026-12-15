@@ -1,5 +1,6 @@
 import type { InboxState, Task } from "../../shared/types.ts";
 import { api } from "../api.ts";
+import { CardBadge } from "./Card.tsx";
 import { ago, deliveryLabel, TYPE_LABEL } from "../format.ts";
 import { isParked, openItemsOf } from "../queue.ts";
 import { Brief } from "./ItemDetail.tsx";
@@ -49,7 +50,7 @@ function TaskCard({ task, state, onOpenItem }: { task: Task; state: InboxState; 
           {items.map((i) => (
             <li key={i.id}>
               <button className="link" onClick={() => onOpenItem(i.id)}>
-                <span className={`type ${i.type}`}>{TYPE_LABEL[i.type]}</span> {i.title}
+                <CardBadge kind={i.type}>{TYPE_LABEL[i.type]}</CardBadge> {i.title}
               </button>
               <span className="muted">{i.state === "needs_attention" ? "needs you" : i.state === "snoozed" ? "snoozed" : i.lastReply ? deliveryLabel(i.lastReply) : i.state}</span>
             </li>

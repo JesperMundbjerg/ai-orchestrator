@@ -1,10 +1,10 @@
 // npm run build && PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node test/marker-cards.browser.mjs
-// PROPOSED (marker cards prototype). A stand-in lesson page on another origin draws its own markers from the office's
+// Marker cards, end to end. A stand-in lesson page on another origin draws its own markers from the office's
 // status events and opens the office's card conversation on one; the same thread shows in the office's team panel in the
 // office's look. The agent's side is the real CLI against the scratch office (scripted lines, no model): a finding with
 // an image and a video, a question with options, "fixed, please check". The founder replies, chooses and checks on the
 // page, both sides update live, the page restyles the office's view with its theme tokens, and a planning thread starts
-// on a chapter heading. Screenshots and a side-by-side video of the round trip go to EVIDENCE_DIR (default: a temporary
+// on a chapter heading. At phone width both sides fit and the office's one field gives a choice its note. Screenshots and a side-by-side video of the round trip go to EVIDENCE_DIR (default: a temporary
 // folder). Scratch office: own free ports, temporary HOME/data, no herdr, no integrations, headless only.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -97,7 +97,7 @@ try {
   await shot(page, "02-page-finding-card.png");
 
   // Office: the same thread, in the office's own look.
-  await bugItem.locator("summary", { hasText: "Conversation" }).click();
+  if (!(await bugItem.locator("details.comment-thread[open]").count())) await bugItem.locator("summary", { hasText: "Conversation" }).click();
   await bugItem.locator(".marker-card video").waitFor();
   await bugItem.locator(".marker-card").first().scrollIntoViewIfNeeded();
   await beat();
@@ -113,9 +113,10 @@ try {
   // Agent: a question with options; both sides show the choice live.
   agent.question(inbox, bug);
   await view.getByRole("button", { name: "Choose Real eccentricity" }).waitFor();
-  await bugItem.getByRole("button", { name: "Choose" }).first().waitFor();
+  await bugItem.getByRole("button", { name: /^Real eccentricity/ }).waitFor();
+  await bugItem.locator(".marker-card .option.recommended").waitFor();
   assert.match(await view.getByRole("status").textContent(), /Your turn: Ada asks you to choose/);
-  await bugItem.locator(".marker-card-options").scrollIntoViewIfNeeded();
+  await bugItem.locator(".marker-card .card-options").scrollIntoViewIfNeeded();
   await beat(1200);
   await shot(page, "04-page-question-options.png");
   await shot(officePage, "05-office-question-options.png");
@@ -186,7 +187,8 @@ try {
   await shot(officePage, "10-office-plan-thread.png");
 
   const planThread = await thread(planId);
-  assert.deepEqual(planThread.entries.map((e) => e.card?.type ?? e.kind), ["comment", "plan", "choice", "reply"]);
+  // On a comment of kind "plan" every word of the team's is a plan card, its follow-up included.
+  assert.deepEqual(planThread.entries.map((e) => e.card?.type ?? e.kind), ["comment", "plan", "choice", "plan"]);
   assert.equal(planThread.kind, "plan");
   assert.deepEqual(errors, [], "no page errors");
 
@@ -205,7 +207,71 @@ try {
     await rename(officeVideo, join(out, "round-trip-office.webm"));
     console.log("  round-trip-page.webm, round-trip-office.webm");
   }
-  console.log(`marker cards: page and office round trip ok; evidence in ${out}`);
+
+  // Phone width (390 px): the page's thread view and the office's marker card fit with no sideways scroll, and their
+  // buttons are in reach. A fresh question, so there are options to choose and the one field to write in.
+  const phoneQ = await founderMarker(url, teamId, pageOrigin, { text: "On a phone the orbit label covers the planet.", kind: "bug", meta: { lesson: "kepler-1", pin: { screen: { x: 0.3, y: 0.62 }, world: null } } });
+  agent.question(inbox, phoneQ);
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const officePhone = await browser.newContext({ viewport: { width: 1280, height: 844 }, deviceScaleFactor: 2, hasTouch: true });
+  const inReach = async (locator, what) => {
+    await locator.scrollIntoViewIfNeeded();
+    const box = await locator.boundingBox();
+    assert.ok(box && box.x >= 0 && box.x + box.width <= 390 && box.width > 0, `${what} is within the screen (${JSON.stringify(box)})`);
+  };
+  const sideways = (target) => target.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  try {
+    const small = await phone.newPage();
+    small.on("pageerror", (e) => errors.push(e.message));
+    await small.goto(`${pageOrigin}${LESSON_PATH}?office=${encodeURIComponent(url)}`);
+    await small.locator(`.pin[data-id="${phoneQ}"]`).tap();
+    const smallView = small.frameLocator('iframe[title="Conversation with the team"]');
+    await smallView.getByRole("button", { name: "Choose Real eccentricity" }).waitFor();
+    await beat();
+    await shot(small, "11-phone-page-thread.png");
+    const frame = small.frames().find((f) => f.url().endsWith("/embed/thread"));
+    assert.ok(frame, "the thread view is its own page");
+    assert.ok((await sideways(small)) <= 0, "no sideways scroll on the page at 390 px");
+    assert.ok((await sideways(frame)) <= 0, "no sideways scroll in the thread view at 390 px");
+    for (const name of ["Choose Real eccentricity", "Choose Gentler orbit", "Reply"]) await inReach(smallView.getByRole("button", { name, exact: true }), name);
+    await inReach(smallView.getByLabel("Your reply"), "the field");
+
+    // Below 900 px the office hides its Projects list (a team opens by walking up to it), so the team panel is opened
+    // wide and the window then narrowed to a phone's width.
+    const officeSmall = await officePhone.newPage();
+    officeSmall.on("pageerror", (e) => errors.push(e.message));
+    await officeSmall.goto(`${url}/#/world`);
+    await officeSmall.locator(".world-top").waitFor({ timeout: 30_000 });
+    await officeSmall.locator(".team-name", { hasText: "Cosmology" }).first().click();
+    await officeSmall.getByText("Page comments").first().waitFor();
+    await officeSmall.setViewportSize({ width: 390, height: 844 });
+    const row = officeSmall.locator("li.order").filter({ hasText: "On a phone the orbit label" }).first();
+    await row.locator("details.comment-thread[open]").waitFor();
+    const option = row.getByRole("button", { name: /^Real eccentricity/ });
+    await option.scrollIntoViewIfNeeded();
+    await beat();
+    await shot(officeSmall, "12-phone-office-marker-card.png");
+    assert.ok((await sideways(officeSmall)) <= 0, "no sideways scroll in the office at 390 px");
+    await inReach(option, "the recommended option");
+    await inReach(row.getByRole("button", { name: /^Gentler orbit/ }), "the other option");
+    await inReach(row.getByLabel(`Reply on ${phoneQ}`), "the one field");
+    // The one field: an option takes its words as the note.
+    await row.getByLabel(`Reply on ${phoneQ}`).fill("Keep the label outside the ring.");
+    await row.getByText("with your note").first().waitFor();
+    await option.click();
+    await row.getByText("You chose Real eccentricity").waitFor();
+    const chosen = await thread(phoneQ);
+    assert.deepEqual([chosen.entries.at(-1).card?.type, chosen.entries.at(-1).text], ["choice", "Keep the label outside the ring."]);
+    await smallView.getByText("You chose Real eccentricity").waitFor();
+    await beat();
+    await shot(officeSmall, "13-phone-office-chosen.png");
+    await shot(small, "14-phone-page-chosen.png");
+  } finally {
+    await phone.close();
+    await officePhone.close();
+  }
+  assert.deepEqual(errors, [], "no page errors at phone width");
+  console.log(`marker cards: page and office round trip ok, and both fit a phone; evidence in ${out}`);
 } finally {
   await browser?.close();
   lesson?.close();

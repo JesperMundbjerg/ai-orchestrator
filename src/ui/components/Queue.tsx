@@ -1,5 +1,6 @@
 import { firstSentence } from "../../shared/decision.ts";
 import type { InboxState } from "../../shared/types.ts";
+import { CardBadge } from "./Card.tsx";
 import { ago, TYPE_LABEL } from "../format.ts";
 import { filterCounts, SORT_EXPLANATION, type Entry, type Filter } from "../queue.ts";
 import { Owner } from "./Owner.tsx";
@@ -61,7 +62,7 @@ function ItemCard({ entry: { item, task, project }, selected, onSelect }: { entr
   return (
     <button className={`card ${selected ? "selected" : ""}`} onClick={onSelect} aria-current={selected}>
       <div className="card-top">
-        <span className={`type ${item.type}`}>{TYPE_LABEL[item.type]}</span>
+        <CardBadge kind={item.type}>{TYPE_LABEL[item.type]}</CardBadge>
         <span className="card-where">{task.title} · {project.name}</span>
         <span className="card-age">{ago(item.updatedAt)}</span>
       </div>

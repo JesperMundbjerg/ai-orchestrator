@@ -365,10 +365,9 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
       if (upload && (method === "GET" || method === "HEAD")) {
         const found = inbox.uploads.media(upload[1]!);
         if (!found) throw new InboxError(404, "no such upload");
-        // A video with byte ranges, so it seeks; an image whole, as before.
+        // A video with byte ranges, so it seeks; an image whole, as before. HEAD answers either with its headers alone.
         if (found.kind === "video") return sendEvidence(req, res, found.path, TYPES[extname(found.path).toLowerCase()] ?? "application/octet-stream");
-        if (method === "HEAD") throw new InboxError(405, "method not allowed");
-        return sendFile(res, found.path, { "content-disposition": "inline", "x-content-type-options": "nosniff", "content-security-policy": "sandbox", "cache-control": "private, max-age=31536000, immutable" });
+        return sendFile(res, found.path, { "content-disposition": "inline", "x-content-type-options": "nosniff", "content-security-policy": "sandbox", "cache-control": "private, max-age=31536000, immutable" }, method === "HEAD");
       }
 
       // The page-comment composer and a comment's conversation as cards (the thread view), framable only by the page
@@ -495,9 +494,10 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-function sendFile(res: ServerResponse, path: string, headers: Record<string, string> = {}): void {
+function sendFile(res: ServerResponse, path: string, headers: Record<string, string> = {}, headOnly = false): void {
   res.writeHead(200, { "content-type": TYPES[extname(path).toLowerCase()] ?? "application/octet-stream", "content-length": statSync(path).size, ...headers });
-  createReadStream(path).pipe(res);
+  if (headOnly) res.end();
+  else createReadStream(path).pipe(res);
 }
 
 function serveStatic(res: ServerResponse, dir: string, pathname: string): void {

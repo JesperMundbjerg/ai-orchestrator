@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { isDoneComment, type PageComment, type PageCommentThread } from "../../shared/pagecomments.ts";
 import { ago } from "../format.ts";
+import { sendOnEnter } from "../sendKey.ts";
 import { useWritingBox } from "../writingBox.ts";
 import { commentMetaView, imageCaptions } from "../commentMeta.ts";
 import { Images } from "./Attach.tsx";
-import { chosenOption, markerLines } from "../markerThread.ts";
+import { chosenOption, markerLines, markerMoves, markerTurn } from "../markerThread.ts";
 import { MarkerCard, MarkerTurn } from "./MarkerCard.tsx";
 
 const LABEL: Record<PageComment["status"], string> = {
@@ -29,99 +30,17 @@ const post = async (path: string, body: unknown) => {
 };
 
 /**
- * The founder's check of a fix: verified, or still wrong with what is wrong (that sends the same comment back to the team).
- * A decline or an answer he has not seen yet (`awaitsAck`) gets his OK the same way (verified), or goes back: "Still
- * unclear…" for an answer, "Fix it after all…" for a decline. An answer he has seen can still be sent back as unclear.
+ * The comment's conversation and its one field. The lines are fetched when it opens and again whenever it grows: the
+ * founder's on the right, the team's on the left, cards in the office's card look. Under them, whose move it is, then
+ * what the founder can do, all with the same field (markerMoves, the page's thread view offers the same): Enter or the
+ * send button answers an open question in words, else replies; an option takes the words as its note; Looks right or OK,
+ * and Still wrong, Still unclear or Fix it after all, which sends it back with the words as what is wrong. It opens by
+ * itself on the founder's turn.
  */
-function VerifyFix({ comment }: { comment: PageComment }) {
-  const answered = comment.status === "answered";
-  const declined = comment.status === "declined";
-  const ok = comment.status === "fixed" || comment.awaitsAck !== null;
-  const back = answered ? "Still unclear…" : declined ? "Fix it after all…" : "Still wrong…";
-  const what = answered ? "unclear" : declined ? "wrong with leaving it" : "wrong";
-  const [wrong, setWrong] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const verify = async (verdict: "verified" | "still-wrong") => {
-    setBusy(true); setError(null);
-    try { await post(`/api/page-comments/${comment.id}/verify`, { verdict, ...(verdict === "still-wrong" && wrong?.trim() ? { note: wrong } : {}) }); setWrong(null); }
-    catch (err) { setError((err as Error).message); } finally { setBusy(false); }
-  };
-  return (
-    <div className="order-verify" style={{ display: "flex", flexDirection: "column", gap: 6, margin: "6px 0" }}>
-      {wrong === null ? (
-        <div className="order-meta">
-          {ok ? <button type="button" disabled={busy} onClick={() => void verify("verified")}>{comment.status === "fixed" ? "Verified" : "OK"}</button> : null}
-          <button type="button" disabled={busy} onClick={() => setWrong("")}>{back}</button>
-        </div>
-      ) : (
-        <>
-          <textarea aria-label={`What is still ${what} with ${comment.id}`} value={wrong} onChange={(e) => setWrong(e.target.value)} placeholder={answered ? "What is still unclear?" : declined ? "Why should it be fixed after all?" : "What is still wrong?"} rows={2} style={{ width: "100%", font: "inherit" }} />
-          <div className="order-meta">
-            <button type="button" className="primary" disabled={busy} onClick={() => void verify("still-wrong")}>Send back</button>
-            <button type="button" disabled={busy} onClick={() => setWrong(null)}>Cancel</button>
-          </div>
-        </>
-      )}
-      {error ? <span className="delivery failed">{error}</span> : null}
-    </div>
-  );
-}
-
-/** The lead's open question, answered here by the founder just as the page would. */
-function AnswerQuestion({ comment }: { comment: PageComment }) {
-  const [text, setText] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const box = useWritingBox(text, setText);
-  const send = async () => {
-    if (!text.trim()) return;
-    setBusy(true); setError(null);
-    try {
-      await post(`/api/page-comments/${comment.id}/answer`, { text });
-      setText("");
-    } catch (err) { setError((err as Error).message); } finally { setBusy(false); }
-  };
-  return (
-    <div className="order-question" style={{ display: "flex", flexDirection: "column", gap: 6, margin: "6px 0" }}>
-      <div><strong>{comment.by ?? "The lead"} asks:</strong> {comment.question}</div>
-      {comment.choices ? <div className="muted">It offers {comment.choices.options.length} options: choose one in the conversation below, or answer in words.</div> : null}
-      <textarea aria-label={`Answer the question on ${comment.id}`} {...box} placeholder="Answer for the page" rows={2} style={{ width: "100%", font: "inherit" }} />
-      <div className="order-meta">
-        <button type="button" className="primary" disabled={busy || !text.trim()} onClick={() => void send()}>Answer</button>
-        {error ? <span className="delivery failed"> {error}</span> : null}
-      </div>
-    </div>
-  );
-}
-
-/** The founder's free note on a comment's conversation: it reaches the lead as a message on the comment. */
-function ReplyBox({ comment }: { comment: PageComment }) {
-  const [text, setText] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const box = useWritingBox(text, setText);
-  const send = async () => {
-    if (!text.trim()) return;
-    setBusy(true); setError(null);
-    try { await post(`/api/page-comments/${comment.id}/reply`, { text }); setText(""); }
-    catch (err) { setError((err as Error).message); } finally { setBusy(false); }
-  };
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
-      <textarea aria-label={`Reply on ${comment.id}`} {...box} placeholder="Reply to the team on this comment" rows={2} style={{ width: "100%", font: "inherit" }} />
-      <div className="order-meta">
-        <button type="button" disabled={busy || !text.trim()} onClick={() => void send()}>Reply</button>
-        {error ? <span className="delivery failed"> {error}</span> : null}
-      </div>
-    </div>
-  );
-}
-
-/** The comment's whole conversation, fetched when opened and again whenever it grows: the founder's on the right, the team's on the left. */
 function Conversation({ comment }: { comment: PageComment }) {
-  // Open by itself while it offers options to choose (marker cards): the choice is made on its card.
-  const [open, setOpen] = useState(!!comment.choices);
+  const yours = markerTurn(comment).who === "founder";
+  const [open, setOpen] = useState(yours);
+  useEffect(() => { if (yours) setOpen(true); }, [yours]);
   const [thread, setThread] = useState<PageCommentThread | null>(null);
   useEffect(() => {
     if (!open) return;
@@ -129,16 +48,41 @@ function Conversation({ comment }: { comment: PageComment }) {
     void fetch(`/api/page-comments/${comment.id}`).then((r) => (r.ok ? r.json() : null)).then((t: PageCommentThread | null) => { if (alive && t) setThread(t); }).catch(() => {});
     return () => { alive = false; };
   }, [open, comment.id, comment.entryCount]);
-  const canReply = !comment.editable && comment.status !== "withdrawn";
+
+  const moves = markerMoves(comment);
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const box = useWritingBox(text, setText);
+  const words = text.trim();
+  const act = async (verb: string, body: unknown, clear = true) => {
+    if (busy) return;
+    setBusy(true); setError(null);
+    try { await post(`/api/page-comments/${comment.id}/${verb}`, body); if (clear) setText(""); }
+    catch (err) { setError((err as Error).message); } finally { setBusy(false); }
+  };
+  const send = () => {
+    if (!words) return;
+    void act(moves.send, moves.send === "answer" ? { text } : { text, clientId: crypto.randomUUID() });
+  };
+  const choose = (option: string) => void act("answer", { choice: option, ...(comment.choices ? { question: comment.choices.n } : {}), ...(words ? { text } : {}) });
+  const sendBack = () => {
+    if (!moves.back) return;
+    if (!words) { setError(moves.back.needs); box.ref.current?.focus(); return; }
+    void act("verify", { verdict: "still-wrong", note: text });
+  };
+
   return (
     <details className="comment-thread" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
       <summary className="muted">Conversation · {comment.entryCount} · last {comment.lastEntryFrom === "founder" ? "yours" : "the team's"} {ago(comment.lastEntryAt)}</summary>
       {thread ? (
-        <div className="comment-thread-lines" style={{ display: "flex", flexDirection: "column", gap: 6, margin: "6px 0" }}>
+        <div className="comment-thread-lines">
           {markerLines(thread.entries, comment.choices?.n ?? null).map((line) => (
             <div key={line.n} className={`say ${line.side}`}>
               <div className="say-head"><span className="say-from">{line.head}</span>{line.facts.length ? ` · ${line.facts.join(" · ")}` : ""} · {ago(line.at)}</div>
-              {line.card && line.card.type !== "choice" ? <MarkerCard line={line} commentId={comment.id} chosen={chosenOption(thread.entries, line.n)} /> : <>
+              {line.card && line.card.type !== "choice" ? (
+                <MarkerCard line={line} chosen={chosenOption(thread.entries, line.n)} busy={busy} withNote={!!words} onChoose={moves.choose ? choose : undefined} />
+              ) : <>
                 {line.text ? <div className="say-text">{line.text}</div> : null}
                 {line.explain ? <div className="say-text comment-thread-explain">{line.explain}</div> : null}
               </>}
@@ -149,7 +93,17 @@ function Conversation({ comment }: { comment: PageComment }) {
         </div>
       ) : <div className="muted">Loading…</div>}
       <MarkerTurn comment={comment} />
-      {canReply ? <ReplyBox comment={comment} /> : null}
+      {moves.open ? (
+        <div className="comment-composer">
+          <textarea aria-label={`Reply on ${comment.id}`} {...box} placeholder={moves.placeholder} rows={2} onKeyDown={sendOnEnter(send)} />
+          <div className="order-meta comment-moves">
+            {moves.ok ? <button type="button" className="primary" disabled={busy} onClick={() => void act("verify", { verdict: "verified" }, false)}>{moves.ok}</button> : null}
+            {moves.back ? <button type="button" disabled={busy} onClick={sendBack}>{moves.back.label}</button> : null}
+            <button type="button" className={moves.ok ? undefined : "primary"} disabled={busy || !words} onClick={send}>{moves.sendLabel}</button>
+            {error ? <span className="delivery failed" role="alert">{error}</span> : null}
+          </div>
+        </div>
+      ) : null}
     </details>
   );
 }
@@ -180,10 +134,9 @@ function renderComment(c: PageComment) {
       <div className="order-text">{c.text}</div>
       <MetaBlock meta={c.meta} />
       {c.images?.length ? <Images ids={c.images} captions={imageCaptions(c.images, c.meta)} /> : null}
-      {c.status === "asked" && c.question ? <AnswerQuestion comment={c} /> : null}
+      {c.status === "asked" && c.question ? <div className="order-text order-answer"><strong>{c.by ?? "The lead"} asks:</strong> {c.question}</div> : null}
       {c.status === "answered" && c.note ? <div className="order-text order-answer"><strong>{c.by ? `${c.by} answered:` : "Answered:"}</strong> {c.note}</div> : null}
       {c.status === "declined" && c.note && c.awaitsAck ? <div className="order-text order-answer"><strong>{c.by ? `${c.by} declined:` : "Declined:"}</strong> {c.note}</div> : null}
-      {(c.status === "fixed" && !c.verification) || c.status === "answered" || (c.status === "declined" && c.awaitsAck) ? <VerifyFix comment={c} /> : null}
       <Conversation comment={c} />
       <div className="order-meta">
         <span className={`delivery ${DELIVERY_CLASS[c.status]}`} title={c.note ?? undefined}>

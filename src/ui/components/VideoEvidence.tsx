@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import type { Evidence } from "../../shared/types.ts";
 
 /** Native playback stays opt-in and muted, including when enlarged. */
-export function VideoEvidence({ evidence }: { evidence: Evidence }) {
+export function VideoEvidence({ evidence }: { evidence: Pick<Evidence, "href" | "caption"> }) {
   const video = useRef<HTMLVideoElement>(null);
   const [zoomAt, setZoomAt] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
@@ -24,7 +24,7 @@ export function VideoEvidence({ evidence }: { evidence: Evidence }) {
   );
 }
 
-function VideoZoom({ evidence, start, onClose }: { evidence: Evidence; start: number; onClose: () => void }) {
+function VideoZoom({ evidence, start, onClose }: { evidence: Pick<Evidence, "href" | "caption">; start: number; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const el = dialog.current!;
