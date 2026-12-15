@@ -56,6 +56,21 @@ export const EDGE = 0.3;
 const SKI_WINGS = 0.3;
 /** Seconds for the sitting or skiing pose to settle three-quarters of the way in (or out). */
 const EASE = 4;
+/**
+ * Pushing on (steer.ts's minimum push and skating on the flat, the lift line's skate): each stride
+ * the pushing ski slides out PUSH_OUT and back PUSH_BACK, splayed toe-out by up to SPLAY (turned
+ * about a point PIVOT of the way back to its tail, so the tails close but never cross), then lifts
+ * PUSH_LIFT off the snow and comes back in; the legs alternate. Never further than PUSH_REACH of
+ * the leg's length: the body sinks as the leg pushes out, as a skater's does.
+ */
+export const PUSH_OUT = 0.07, PUSH_BACK = 0.08, PUSH_LIFT = 0.05, SPLAY = 0.2;
+const PUSH_REACH = 0.96, PIVOT = 0.5;
+/** Pushing on, the body sinks at most this far (bird units) for a leg to reach its stroke. */
+export const SINK_MOST = 0.07;
+/** Standing still on purpose (an edge's stop, against an obstacle, pointed uphill): every IDLE seconds each foot in turn lifts its ski TAP high for TAP_FOR seconds and sets it down. */
+export const IDLE = 3.4, TAP = 0.035, TAP_FOR = 0.45;
+/** Seated with the skis on: the feet hang toes a little down (HANG), the skis' weight steadying their swing. */
+export const HANG = -0.06;
 
 export interface P3 { x: number; y: number; z: number }
 /** One leg in the bird's root frame (not its body's), hip to ankle, and the foot's turn at the ankle. */
@@ -63,14 +78,20 @@ export interface Leg {
   hip: P3;
   knee: P3;
   ankle: P3;
-  /** The foot (and boot) turns by roll about Z, then pitch about X, then edge about Z (Rz·Rx·Rz). Toes point -Z at zero; positive pitch lifts them. */
+  /**
+   * The foot (and boot) turns by roll about Z, then pitch about X, then edge about Z, then yaw
+   * about its own Y (the ski's normal: toe-out when pushing on) (Rz·Rx·Rz·Ry). Toes point -Z at zero;
+   * positive pitch lifts them, positive yaw turns them to the bird's left.
+   */
   pitch: number;
   roll: number;
+  yaw: number;
   edge: number;
   /** The ski under this foot: the binding's point on the ski's top surface, and its turn (same order). */
   ski: P3;
   skiPitch: number;
   skiRoll: number;
+  skiYaw: number;
   skiEdge: number;
 }
 export interface OwlPose extends FlightPose {
@@ -101,7 +122,7 @@ export interface OwlPose extends FlightPose {
 }
 
 const p3 = (): P3 => ({ x: 0, y: 0, z: 0 });
-const leg = (): Leg => ({ hip: p3(), knee: p3(), ankle: p3(), pitch: 0, roll: 0, edge: 0, ski: p3(), skiPitch: 0, skiRoll: 0, skiEdge: 0 });
+const leg = (): Leg => ({ hip: p3(), knee: p3(), ankle: p3(), pitch: 0, roll: 0, yaw: 0, edge: 0, ski: p3(), skiPitch: 0, skiRoll: 0, skiYaw: 0, skiEdge: 0 });
 export const owlPose = (): OwlPose => ({ bob: 0, flap: 0, fold: 0, lean: 0, roll: 0, nod: 0, look: 0, sweep: 0, twist: 0, tilt: 0, tuck: 0, tail: 0, fan: 0.4, legs: [leg(), leg()], boot: 0, skis: false, shadow: 1, tucked: true });
 
 const unit = (v: number) => Math.max(0, Math.min(1, v));
@@ -111,9 +132,11 @@ export function settle(current: number, on: boolean, seconds: number): number {
   return c + (Number(on) - c) * (1 - Math.exp(-EASE * Math.max(0, seconds)));
 }
 
-/** Rotates v about Z, then X, then Z again (v' = Rz(a)·Rx(b)·Rz(c)·v), in place. */
-function turn(v: P3, a: number, b: number, c: number): P3 {
-  let x = v.x * Math.cos(c) - v.y * Math.sin(c), y = v.x * Math.sin(c) + v.y * Math.cos(c), z = v.z;
+/** Rotates v by Rz(a)·Rx(b)·Rz(c)·Ry(yaw), in place: yaw about the turned thing's own normal, last. */
+function turn(v: P3, a: number, b: number, c: number, yaw = 0): P3 {
+  let x = v.x, y = v.y, z = v.z;
+  if (yaw !== 0) { const x2 = x * Math.cos(yaw) + z * Math.sin(yaw); z = -x * Math.sin(yaw) + z * Math.cos(yaw); x = x2; }
+  const x3 = x * Math.cos(c) - y * Math.sin(c); y = x * Math.sin(c) + y * Math.cos(c); x = x3;
   const y2 = y * Math.cos(b) - z * Math.sin(b); z = y * Math.sin(b) + z * Math.cos(b); y = y2;
   v.x = x * Math.cos(a) - y * Math.sin(a); v.y = x * Math.sin(a) + y * Math.cos(a); v.z = z;
   return v;
@@ -194,8 +217,35 @@ const TUCK_SHIN = [0.2 / Math.hypot(0.2, 1), 1 / Math.hypot(0.2, 1)] as const;
 const J = Array.from({ length: 2 }, () => Array.from({ length: 9 }, p3));
 const v = p3();
 
-/** How the skis lie: the lean into a turn, the nose-down slope and the snow's slope across them (SkiPose). */
-export interface Lie { roll: number; pitch: number; bank: number }
+/**
+ * How the skis lie: the lean into a turn, the nose-down slope and the snow's slope across them
+ * (SkiPose); and how the legs work (each 0 when left out): `push` the effort of pushing on (0 to 1)
+ * and `stride` where in its stride (radians; the right leg pushes over the first half, the left
+ * over the second), `still` how far it stands still on purpose (0 to 1: an idle shuffle), and
+ * `worn` how far the skis are on its feet (0 to 1, eased; seated, they hang from its feet).
+ */
+export interface Lie { roll: number; pitch: number; bank: number; push?: number; stride?: number; still?: number; worn?: number }
+
+const base = p3();
+/**
+ * A pushing leg's ski `out` of the way through its stroke (0 to 1) and lifted `lift`, from where it
+ * stands at `from`: out and back along the snow under it (its plane before the edge), and splayed
+ * about a point towards its tail, as a skater's V opens at the tips, so the tails never cross. Writes
+ * the ski and the ankle above its binding; returns how far the hips must sink for the leg to reach.
+ */
+function stroke(L: Leg, hip: P3, ankle: P3, from: P3, side: number, out: number, lift: number, onto: number): number {
+  v.x = side * (PUSH_OUT * out + PIVOT * SKI_BACK * Math.sin(Math.abs(L.skiYaw))); v.y = lift; v.z = PUSH_BACK * out;
+  turn(v, L.skiRoll, L.skiPitch, onto);
+  L.ski.x = from.x + v.x; L.ski.y = from.y + v.y; L.ski.z = from.z + v.z;
+  v.x = 0; v.y = SKI_THICK; v.z = 0;
+  turn(v, L.skiRoll, L.skiPitch, L.skiEdge, L.skiYaw);
+  L.ski.x += v.x; L.ski.y += v.y; L.ski.z += v.z;
+  v.x = 0; v.y = BOOT_HEIGHT; v.z = 0;
+  turn(v, L.skiRoll, L.skiPitch, L.skiEdge, L.skiYaw);
+  ankle.x = L.ski.x + v.x; ankle.y = L.ski.y + v.y; ankle.z = L.ski.z + v.z;
+  const dx = ankle.x - hip.x, dz = ankle.z - hip.z, r = PUSH_REACH * (THIGH + SHIN);
+  return hip.y - ankle.y - Math.sqrt(Math.max(0, r * r - dx * dx - dz * dz));
+}
 
 /**
  * The bird's pose: flight (as flown), seated on a chair (`sit`) or on skis (`ski`), blended by those
@@ -209,30 +259,35 @@ export function poseOwl(out: OwlPose, flight: FlightPose, sit: number, ski: numb
   let ws = unit(sit), wk = unit(ski);
   if (ws + wk > 1) { const s = ws + wk; ws /= s; wk /= s; }
   const wf = 1 - ws - wk;
+  // Pushing on, or shuffling while it stands; seated with the skis on, they hang from its feet.
+  const pw = wk * unit(lie.push ?? 0), stride = lie.stride ?? 0, idle = wk * unit(lie.still ?? 0) * (1 - pw);
+  const worn = unit(lie.worn ?? 0), hung = ws * worn;
   // The seated eagle sways a little with the chair; on skis it sinks deeper into each turn.
   const sway = Math.sin(seconds * 2.1) * 0.022 + Math.sin(seconds * 0.83 + 1) * 0.012;
   const lean = leanOf(roll), deep = Math.abs(lean);
-  const skiBob = SKI_CROUCH - 0.03 * deep, skiLean = SKI_LEAN - 0.08 * deep;
+  // Pushing on, it leans a little further forward and rocks its weight over the gliding ski.
+  const skiBob = SKI_CROUCH - 0.03 * deep, skiLean = SKI_LEAN - 0.08 * deep - 0.07 * unit(lie.push ?? 0);
   out.bob = wf * flight.bob + wk * skiBob;
   out.lean = wf * flight.lean + ws * SIT_LEAN + wk * skiLean;
-  out.roll = ws * sway;
+  out.roll = ws * sway + pw * 0.06 * Math.sin(stride);
   // The head stays level, as a raptor's does; seated, it looks slowly about; on skis, into the turn
   // (a positive roll turns right, and a positive look is to its left).
   out.nod = -(BODY_PITCH + out.lean) * HEAD_LEVEL;
   out.look = ws * (0.5 * Math.sin(seconds * 0.37) + 0.22 * Math.sin(seconds * 0.13 + 2)) - wk * lean * 0.4;
   // Wings: as flown, folded at the flanks seated, and on skis held a little out for balance.
-  out.flap = wf * flight.flap + wk * SKI_WINGS;
+  // Pushing on, the wings swing out a little with each stride, as a skater's arms do.
+  out.flap = wf * flight.flap + wk * SKI_WINGS + pw * 0.14 * (0.5 - 0.5 * Math.cos(2 * stride));
   out.fold = wf * flight.fold;
   out.sweep = 0;
   out.twist = 0;
-  out.tilt = wk * lean * 0.35;
+  out.tilt = wk * lean * 0.35 - pw * 0.12 * Math.sin(stride);
   out.tuck = ws + wk;
   // The tail: fanned to brake and hover, closed cruising; seated lifted back along the seat; on
   // skis held out level behind for balance.
   const hover = 1 - unit(-flight.lean / 0.28);
   out.tail = wf * 0.12 * hover + ws * (BODY_PITCH + SIT_LEAN + 0.06) + wk * (BODY_PITCH + skiLean - 0.1);
   out.fan = wf * (0.25 + 0.6 * hover) + wk * 0.35;
-  out.boot = wk;
+  out.boot = Math.min(1, wk + hung);
   out.skis = skis;
   out.shadow = 1 - ws;
   out.tucked = ws + wk < 0.001;
@@ -243,40 +298,72 @@ export function poseOwl(out: OwlPose, flight: FlightPose, sit: number, ski: numb
   // tip and tail follow the fall line exactly), and onto its edge.
   const cross = crossOf(bank), across = lean + cross, stand = stance(roll, bank);
   const rollOwl = -lean, slope = -pitch, onto = Math.atan(Math.tan(cross) * Math.cos(pitch));
+  // First the skiing stance's feet, each in its binding on the snow; then, where a pushing leg
+  // reaches out, the body sinks until it reaches (both hips alike); then the knees and the blend.
+  let sink = 0;
   for (let i = 0; i < 2; i++) {
     const side = i ? 1 : -1, j = J[i]!, L = out.legs[i]!;
-    // Flight: drawn up back under the tail, feet closed, as an eagle carries them.
-    body(j[0]!, side * HIP[0], HIP[1], HIP[2], flight.bob, flight.lean);
-    body(j[1]!, side * HIP[0], HIP[1] - THIGH * TUCK_THIGH[0], HIP[2] + THIGH * TUCK_THIGH[1], flight.bob, flight.lean);
-    body(j[2]!, side * (HIP[0] - 0.005), HIP[1] - THIGH * TUCK_THIGH[0] + SHIN * TUCK_SHIN[0], HIP[2] + THIGH * TUCK_THIGH[1] + SHIN * TUCK_SHIN[1], flight.bob, flight.lean);
-    // Seated: thighs along the seat to its edge, shanks hanging over it, feet dangling and swinging.
-    const swing = Math.sin(seconds * 1.7 + side * 1.3) * 0.035;
-    j[3]!.x = side * HIP[0]; j[3]!.y = SEAT_HIP.y; j[3]!.z = SEAT_HIP.z;
-    j[4]!.x = side * (HIP[0] + 0.01); j[4]!.y = SEAT_KNEE_Y; j[4]!.z = -SIT_KNEE;
-    const hang = Math.hypot(1, 0.28 - swing * 4);
-    j[5]!.x = side * (HIP[0] + 0.015); j[5]!.y = SEAT_KNEE_Y - SHIN / hang; j[5]!.z = -SIT_KNEE - SHIN * (0.28 - swing * 4) / hang;
     // Skiing: each foot in its binding on the snow (the inside foot higher), knees bent forward.
     body(j[6]!, side * HIP[0], HIP[1], HIP[2], skiBob, skiLean);
     const sx = side * SKI_GAUGE, edge = rollOwl * EDGE;
     // The ski's sole under the binding sits on the snow, SKI_GAUGE out from the middle along it,
     // lifted by the edge so its lower edge just touches.
     L.ski.x = sx * Math.cos(across); L.ski.y = -stand + sx * Math.sin(across) + SKI_HALF_WIDTH * Math.abs(Math.sin(edge)); L.ski.z = 0;
-    L.skiRoll = lean; L.skiPitch = slope; L.skiEdge = onto + edge;
-    v.x = 0; v.y = SKI_THICK; v.z = 0;
-    turn(v, L.skiRoll, L.skiPitch, L.skiEdge);
-    L.ski.x += v.x; L.ski.y += v.y; L.ski.z += v.z;
-    v.x = 0; v.y = BOOT_HEIGHT; v.z = 0;
-    turn(v, L.skiRoll, L.skiPitch, L.skiEdge);
-    j[8]!.x = L.ski.x + v.x; j[8]!.y = L.ski.y + v.y; j[8]!.z = L.ski.z + v.z;
+    // Pushing on: this leg's ski slides out and back, splayed toe-out, then lifts and comes back
+    // in; the right leg over the stride's first half, the left over its second. Standing still on
+    // purpose, now and then a foot lifts its ski a little and sets it down again.
+    const c = stride + (side > 0 ? 0 : Math.PI), reach = 0.5 - 0.5 * Math.cos(c);
+    const tap = (((seconds + (side > 0 ? IDLE / 2 : 0)) % IDLE) + IDLE) % IDLE;
+    const lift = pw * PUSH_LIFT * Math.max(0, -Math.sin(c)) + idle * TAP * (tap < TAP_FOR ? Math.sin((Math.PI * tap) / TAP_FOR) : 0);
+    L.skiRoll = lean; L.skiPitch = slope; L.skiEdge = onto + edge; L.skiYaw = -side * SPLAY * pw * (0.55 + 0.45 * reach);
+    // Out, back and up, along the snow under it; where the whole stroke would sink the body more
+    // than SINK_MOST (reaching down a cross slope), a shorter one, just short enough.
+    base.x = L.ski.x; base.y = L.ski.y; base.z = L.ski.z;
+    let need = stroke(L, j[6]!, j[8]!, base, side, pw * reach, lift, onto);
+    if (need > SINK_MOST && pw > 0) {
+      let lo = 0, hi = 1;
+      for (let k = 0; k < 12; k++) { const mid = (lo + hi) / 2; if (stroke(L, j[6]!, j[8]!, base, side, pw * reach * mid, lift, onto) > SINK_MOST) hi = mid; else lo = mid; }
+      need = stroke(L, j[6]!, j[8]!, base, side, pw * reach * lo, lift, onto);
+    }
+    if (pw > 0) sink = Math.max(sink, need);
+  }
+  out.bob -= wk * sink;
+  for (let i = 0; i < 2; i++) {
+    const side = i ? 1 : -1, j = J[i]!, L = out.legs[i]!;
+    // Flight: drawn up back under the tail, feet closed, as an eagle carries them.
+    body(j[0]!, side * HIP[0], HIP[1], HIP[2], flight.bob, flight.lean);
+    body(j[1]!, side * HIP[0], HIP[1] - THIGH * TUCK_THIGH[0], HIP[2] + THIGH * TUCK_THIGH[1], flight.bob, flight.lean);
+    body(j[2]!, side * (HIP[0] - 0.005), HIP[1] - THIGH * TUCK_THIGH[0] + SHIN * TUCK_SHIN[0], HIP[2] + THIGH * TUCK_THIGH[1] + SHIN * TUCK_SHIN[1], flight.bob, flight.lean);
+    // Seated: thighs along the seat to its edge, shanks hanging over it, feet dangling and swinging
+    // (less with the skis on: their weight steadies them).
+    const swing = Math.sin(seconds * 1.7 + side * 1.3) * 0.035 * (1 - 0.6 * worn);
+    j[3]!.x = side * HIP[0]; j[3]!.y = SEAT_HIP.y; j[3]!.z = SEAT_HIP.z;
+    j[4]!.x = side * (HIP[0] + 0.01); j[4]!.y = SEAT_KNEE_Y; j[4]!.z = -SIT_KNEE;
+    const hang = Math.hypot(1, 0.28 - swing * 4);
+    j[5]!.x = side * (HIP[0] + 0.015); j[5]!.y = SEAT_KNEE_Y - SHIN / hang; j[5]!.z = -SIT_KNEE - SHIN * (0.28 - swing * 4) / hang;
+    j[6]!.y -= sink;
     knee(j[7]!, j[6]!, j[8]!, THIGH, SHIN);
     for (let k = 0; k < 3; k++) {
       const o = k === 0 ? L.hip : k === 1 ? L.knee : L.ankle, f = j[k]!, s = j[3 + k]!, w = j[6 + k]!;
       o.x = wf * f.x + ws * s.x + wk * w.x; o.y = wf * f.y + ws * s.y + wk * w.y; o.z = wf * f.z + ws * s.z + wk * w.z;
     }
-    // Toes closed back under the tail in flight, dangling down and forward seated, along the ski on skis.
-    L.pitch = wf * -2.6 + ws * (-1.05 + swing * 3) + wk * slope;
+    // Toes closed back under the tail in flight, dangling down and forward seated (only a little
+    // down under the skis' weight with them on), along the ski on skis.
+    const seatPitch = (-1.05 + swing * 3) * (1 - worn) + (HANG + swing * 3) * worn;
+    L.pitch = wf * -2.6 + ws * seatPitch + wk * slope;
     L.roll = wk * L.skiRoll;
+    L.yaw = wk * L.skiYaw;
     L.edge = wk * L.skiEdge;
+    // Seated with the skis on, each hangs from its boot: the binding a boot's height under the
+    // dangling ankle, along the foot. Between the chair and the snow the ski goes from the one
+    // place to the other, as the feet do.
+    if (hung > 0) {
+      const t = hung / (hung + wk), a = j[5]!;
+      v.x = 0; v.y = BOOT_HEIGHT; v.z = 0;
+      turn(v, 0, seatPitch, 0);
+      L.ski.x += (a.x - v.x - L.ski.x) * t; L.ski.y += (a.y - v.y - L.ski.y) * t; L.ski.z += (a.z - v.z - L.ski.z) * t;
+      L.skiRoll *= 1 - t; L.skiYaw *= 1 - t; L.skiEdge *= 1 - t; L.skiPitch += (seatPitch - L.skiPitch) * t;
+    }
   }
   return out;
 }

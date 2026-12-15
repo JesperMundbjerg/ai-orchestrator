@@ -4,7 +4,7 @@ import { POSE, SKIERS, SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
 import { generate, chunkAt } from "../src/ui/world/wilds/land.ts";
 import { BAND, OFF_CLOSE, OFF_IN, OFF_OPEN, OFF_OUT, OFF_WIDE, liftDistance, offPisteWeight, outerAt, pisteWeight } from "../src/ui/world/wilds/mountain.ts";
 import { EAGLE_R, OBSTACLES, touching } from "../src/ui/world/wilds/offPiste.ts";
-import { CRASH_V, EDGE, FALL, H, LIMIT, SHORT, UPHILL, V_MIN, leftAt, rightAt, runPoint, startAt, stepRun, type Run } from "../src/ui/world/wilds/steer.ts";
+import { CRASH_V, EDGE, FALL, H, LIMIT, RESTING, SHORT, UPHILL, V_MIN, leftAt, rightAt, runPoint, startAt, stepRun, type Run } from "../src/ui/world/wilds/steer.ts";
 import { descend, over, runPose, skiing } from "../src/ui/world/wilds/descent.ts";
 import { skiPose } from "../src/ui/world/wilds/liftRide.ts";
 import { clearAhead, dropAlong, pilot } from "./ski-pilot.fixture.ts";
@@ -229,6 +229,8 @@ test("up after a crash: pointed squarely at the obstacle it stands against it; a
       if (frac === 0) {
         const now = plan(r);
         assert.ok(Math.hypot(now.x - up.x, now.z - up.z) < 0.3, `obstacle ${n}: squarely at it, it stands against it`);
+        // Its legs don't push at the obstacle: it stands there on purpose, a shuffle now and then.
+        if (r.v < RESTING) assert.ok(r.push < 0.01 && r.still > 0.9, `obstacle ${n}: standing against it, no push (${r.push.toFixed(3)}), still (${r.still.toFixed(2)})`);
       } else assert.ok(freed < 4, `obstacle ${n}, ${frac} off its middle: slid round and on (or to an edge's stop) after ${freed.toFixed(1)} s`);
       // A or D (whichever turns it off the obstacle): 0.6 s of it, and 2 s on it is going, round the obstacle or clear of it.
       let going = false;

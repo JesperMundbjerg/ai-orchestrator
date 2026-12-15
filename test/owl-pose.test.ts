@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Box3, Euler, Matrix4, Quaternion, Vector3, type BufferGeometry } from "three";
 import { flightPose } from "../src/ui/world/flight.ts";
-import { BODY_PITCH, BOOT_HEIGHT, knee, OWL_SCALE, owlPose, PLATE, poseOwl, seatedAt, settle, SHIN, SIT_HEIGHT, SIT_LEAN, SKI_BACK, SKI_FRONT, SKI_HALF_WIDTH, SKI_LEAN, SKI_THICK, standingAt, TAIL_BASE, THIGH, type Leg, type OwlPose } from "../src/ui/world/owlPose.ts";
+import { BODY_PITCH, BOOT_HEIGHT, knee, OWL_SCALE, owlPose, PLATE, poseOwl, PUSH_LIFT, seatedAt, SINK_MOST, settle, SHIN, SIT_HEIGHT, SIT_LEAN, SKI_BACK, SKI_FRONT, SKI_HALF_WIDTH, SKI_LEAN, SKI_THICK, standingAt, TAIL_BASE, THIGH, type Leg, type OwlPose } from "../src/ui/world/owlPose.ts";
 import { skiBoot, skiWithBinding } from "../src/ui/world/owlShapes.ts";
 import { eagleRig, poseEagle } from "../src/ui/world/eagleRig.ts";
 import { loadEagle, skinned, turned } from "./eagle.fixture.ts";
@@ -19,7 +19,7 @@ import { BOTTOM } from "../src/ui/world/wilds/mountain.ts";
 const office = { minX: -24, maxX: 24, minZ: -22, maxZ: 21 };
 const area = new SkiArea(office);
 const T = 1234.5;
-const X = new Vector3(1, 0, 0), Z = new Vector3(0, 0, 1);
+const X = new Vector3(1, 0, 0), Y = new Vector3(0, 1, 0), Z = new Vector3(0, 0, 1);
 const flying = flightPose(0.4, 1.1, 1);
 const FLAT = { roll: 0, pitch: 0, bank: 0 };
 
@@ -28,13 +28,13 @@ function rootOnSkis(p: SkiPose): Matrix4 {
   const at = standingAt(p, { x: 0, y: 0, z: 0 });
   return new Matrix4().compose(new Vector3(at.x, at.y, at.z), new Quaternion().setFromEuler(new Euler(0, p.yaw + Math.PI, -p.roll, "YXZ")), new Vector3().setScalar(OWL_SCALE));
 }
-/** A foot's or ski's frame in the root: Rz(roll)·Rx(pitch)·Rz(edge) at a point, as Bird draws it. */
-function frame(at: { x: number; y: number; z: number }, roll: number, pitch: number, edge: number): Matrix4 {
-  const q = new Quaternion().setFromAxisAngle(Z, roll).multiply(new Quaternion().setFromAxisAngle(X, pitch)).multiply(new Quaternion().setFromAxisAngle(Z, edge));
+/** A foot's or ski's frame in the root: Rz(roll)·Rx(pitch)·Rz(edge)·Ry(yaw) at a point, as Bird draws it. */
+function frame(at: { x: number; y: number; z: number }, roll: number, pitch: number, edge: number, yaw = 0): Matrix4 {
+  const q = new Quaternion().setFromAxisAngle(Z, roll).multiply(new Quaternion().setFromAxisAngle(X, pitch)).multiply(new Quaternion().setFromAxisAngle(Z, edge)).multiply(new Quaternion().setFromAxisAngle(Y, yaw));
   return new Matrix4().compose(new Vector3(at.x, at.y, at.z), q, new Vector3(1, 1, 1));
 }
-const skiFrame = (l: Leg) => frame(l.ski, l.skiRoll, l.skiPitch, l.skiEdge);
-const footFrame = (l: Leg) => frame(l.ankle, l.roll, l.pitch, l.edge);
+const skiFrame = (l: Leg) => frame(l.ski, l.skiRoll, l.skiPitch, l.skiEdge, l.skiYaw);
+const footFrame = (l: Leg) => frame(l.ankle, l.roll, l.pitch, l.edge, l.yaw);
 const box = (g: BufferGeometry, m: Matrix4) => new Box3().setFromBufferAttribute(g.getAttribute("position") as never).applyMatrix4(m);
 
 /**
@@ -215,10 +215,69 @@ test("on skis: no flapping, a skier's stance with bent knees, each boot standing
   }
 });
 
+test("pushing on: through the stride each boot stays in its binding, the pushing ski splays toe-out and slides out and back, the other comes back lifted, the legs keep their length", () => {
+  const boot = skiBoot();
+  const flat = poseOwl(owlPose(), flying, 0, 1, { roll: 0.2, pitch: 0.1, bank: 0.1 }, 2, true);
+  const resting = poseOwl(owlPose(), flying, 0, 1, { roll: 0.2, pitch: 0.1, bank: 0.1, push: 0, stride: 1.3 }, 2, true);
+  assert.deepEqual(resting, flat, "no push, the stance as before");
+  let outMost = 0, lifted = 0, sunk = 0;
+  for (let k = 0; k < 16; k++) {
+    const stride = (k / 16) * Math.PI * 2;
+    for (const [pitch, bank] of [[0.05, 0], [0.15, 0.2], [0.1, -0.25]] as const) {
+      const p = poseOwl(owlPose(), flying, 0, 1, { roll: 0, pitch, bank, push: 1, stride }, 2, true);
+      const lows: number[] = [];
+      p.legs.forEach((l, i) => {
+        const side = i ? 1 : -1;
+        const sole = new Vector3(0, -(BOOT_HEIGHT - PLATE), 0).applyMatrix4(footFrame(l)), plate = new Vector3(0, PLATE, 0).applyMatrix4(skiFrame(l));
+        assert.ok(sole.distanceTo(plate) < 1e-9, `stride ${stride.toFixed(2)}: boot on the binding`);
+        const b = box(boot, new Matrix4().copy(skiFrame(l)).invert().multiply(footFrame(l)));
+        assert.ok(b.min.z > -SKI_FRONT && b.max.z < SKI_BACK && b.min.y > PLATE - 0.005, "boot over the ski");
+        assert.ok(side * l.skiYaw < -0.08, `toe-out (${l.skiYaw.toFixed(2)})`);
+        assert.ok(Math.abs(Math.hypot(l.knee.x - l.hip.x, l.knee.y - l.hip.y, l.knee.z - l.hip.z) - THIGH) < 1e-6 && Math.abs(Math.hypot(l.ankle.x - l.knee.x, l.ankle.y - l.knee.y, l.ankle.z - l.knee.z) - SHIN) < 1e-6, "the leg keeps its length: the hips sink to reach");
+        outMost = Math.max(outMost, side * l.ski.x - side * flat.legs[i]!.ski.x);
+        lows.push(l.ski.y);
+      });
+      lifted = Math.max(lifted, Math.abs(lows[0]! - lows[1]!));
+      sunk = Math.max(sunk, flat.bob - p.bob);
+      // Never crossed: the right ski's tail stays right of the left ski's, its tip too.
+      const [a, b] = p.legs, ta = new Vector3(0, 0, SKI_BACK).applyMatrix4(skiFrame(a!)), tb = new Vector3(0, 0, SKI_BACK).applyMatrix4(skiFrame(b!));
+      assert.ok(tb.x - ta.x > SKI_HALF_WIDTH * 2, `stride ${stride.toFixed(2)}: the tails never cross (${(tb.x - ta.x).toFixed(3)})`);
+    }
+  }
+  assert.ok(outMost > 0.05, `the pushing ski slides out (${outMost.toFixed(3)})`);
+  assert.ok(lifted > 0.03, `the other comes back lifted (${lifted.toFixed(3)})`);
+  assert.ok(sunk > 0.01 && sunk <= SINK_MOST + 1e-9, `a skater's low stance, never a squat (sinks ${sunk.toFixed(3)} at most, legs ${(THIGH + SHIN).toFixed(3)})`);
+});
+
+test("seated with the skis on: they hang from the boots under the seat's front, clear of the seat and above the footrest, and drawn", () => {
+  const ride = board(area, T, BOTTOM.x, BOTTOM.z)!, seat = seatAt(area, ride, T + 5, seatPose(), placement());
+  const at = seatedAt(seat, { x: 0, y: 0, z: 0 }), fx = Math.sin(seat.yaw), fz = Math.cos(seat.yaw);
+  const ahead = (at.x - seat.x) * fx + (at.z - seat.z) * fz;
+  const above = (v: Vector3) => (at.y - seat.y) + v.y * OWL_SCALE - SEAT_TOP, forward = (v: Vector3) => ahead - v.z * OWL_SCALE;
+  for (let t = 0; t < 8; t += 0.35) {
+    const p = poseOwl(owlPose(), flightPose(t, t * 10, 1), 1, 0, { ...FLAT, worn: 1 }, t, true);
+    assert.equal(p.boot, 1, "boots on");
+    for (const l of p.legs) {
+      const sole = new Vector3(0, -(BOOT_HEIGHT - PLATE), 0).applyMatrix4(footFrame(l)), plate = new Vector3(0, PLATE, 0).applyMatrix4(skiFrame(l));
+      assert.ok(sole.distanceTo(plate) < 1e-9, "the boot in its binding");
+      for (const z of [-SKI_FRONT, SKI_BACK]) for (const y of [0, -SKI_THICK]) {
+        const v = new Vector3(0, y, z).applyMatrix4(skiFrame(l));
+        // The seat is a 7 cm slab from its top back from its front edge; the footrest bar half a metre down.
+        if (forward(v) < SEAT_FRONT + 0.02) assert.ok(above(v) < -0.07 - 0.03, `t ${t.toFixed(2)}: under the seat, clear of it (${above(v).toFixed(3)} m)`);
+        assert.ok(above(v) > -0.45, `above the footrest (${above(v).toFixed(3)} m)`);
+      }
+    }
+  }
+  // Without them (a chair taken on foot) the feet dangle as before.
+  const bare = poseOwl(owlPose(), flightPose(1, 10, 1), 1, 0, FLAT, 1, false);
+  assert.equal(bare.boot, 0);
+});
+
 test("all the way down a descent the skis lie on the snow, never under it, and the boots stay on them", () => {
   // Steered: hands off, then A and D in turn, so the skis lie across the slope both ways too.
+  // Pushing on, the ski coming back forward is lifted (at most PUSH_LIFT), level with the snow.
   const run = skiing(area, descend(area, T)), out = skiPose(), pose = owlPose(), v = new Vector3();
-  let under = 0, above = 0, worst = 0, fallen = 0, lifted = 0;
+  let under = 0, above = 0, worst = 0, fallen = 0, lifted = 0, stroke = 0;
   for (let t = 0; !out.done && t < 200; t += 0.25) {
     run.pose(T + t, out, t > 10 && t < 40 ? (Math.floor(t / 2.5) % 2 ? 1 : -1) : 0);
     poseOwl(pose, flying, 0, 1, out, t, true);
@@ -236,12 +295,14 @@ test("all the way down a descent the skis lie on the snow, never under it, and t
       if (lowest < -0.03) under++;
       // Fallen over after a crash, the skis are on their edges: off the snow but close to it.
       if (run.run()!.fallen > 0) { fallen++; lifted = Math.max(lifted, lowest); }
-      else if (lowest > 0.03) above++;
+      else if (lowest > 0.03 + PUSH_LIFT * OWL_SCALE * out.push) above++;
+      else if (lowest > 0.03) stroke++;
     }
   }
   assert.ok(worst > -0.035, `never more than a few cm into the snow (${worst.toFixed(3)} m)`);
   assert.equal(under, 0, "no ski sunk into the snow");
   assert.equal(above, 0, "no ski floating above the snow");
+  assert.ok(stroke > 0, `pushing off at the start, the ski coming back is lifted (${stroke} samples)`);
   assert.ok(lifted < 0.15, `fallen over, the skis rest on their edges close to the snow (${lifted.toFixed(3)} m at most, ${fallen} samples)`);
 });
 

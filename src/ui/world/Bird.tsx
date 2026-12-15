@@ -10,7 +10,7 @@ import type { Rect } from "./building.ts";
 import { walkingHeight } from "./wilds/land.ts";
 
 const ZERO = new Matrix4().makeScale(0, 0, 0);
-const X = new Vector3(1, 0, 0), Z = new Vector3(0, 0, 1);
+const X = new Vector3(1, 0, 0), Y = new Vector3(0, 1, 0), Z = new Vector3(0, 0, 1);
 const passThrough = () => {};
 
 /**
@@ -116,15 +116,15 @@ export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect 
     const p = pose.current, { rig, eagle, boots, skis, m, q, qa, at, size } = parts;
     if (!rig || !eagle) return;
     poseEagle(rig, p, THIGH, SHIN);
-    const turn = (a: number, b: number, c: number) => q.setFromAxisAngle(Z, a).multiply(qa.setFromAxisAngle(X, b)).multiply(qa.setFromAxisAngle(Z, c));
+    const turn = (a: number, b: number, yaw: number, c: number) => q.setFromAxisAngle(Z, a).multiply(qa.setFromAxisAngle(X, b)).multiply(qa.setFromAxisAngle(Z, c)).multiply(qa.setFromAxisAngle(Y, yaw));
     const shown = !p.tucked, booted = p.boot > 0.01;
     if (shown) for (let i = 0; i < 2; i++) {
       const leg = p.legs[i]!;
-      turn(leg.roll, leg.pitch, leg.edge);
+      turn(leg.roll, leg.pitch, leg.yaw, leg.edge);
       at.set(leg.ankle.x, leg.ankle.y, leg.ankle.z);
       // The boot closes round the foot as the skis go on, and opens away as they come off.
       boots.setMatrixAt(i, booted ? m.compose(at, q, size.setScalar(p.boot)) : ZERO);
-      turn(leg.skiRoll, leg.skiPitch, leg.skiEdge);
+      turn(leg.skiRoll, leg.skiPitch, leg.skiYaw, leg.skiEdge);
       skis.setMatrixAt(i, p.skis ? m.compose(at.set(leg.ski.x, leg.ski.y, leg.ski.z), q, size.setScalar(1)) : ZERO);
     }
     boots.visible = shown && booted; skis.visible = shown && p.skis;

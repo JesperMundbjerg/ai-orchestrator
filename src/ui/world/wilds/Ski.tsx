@@ -8,7 +8,8 @@ import { hazed } from "./haze.ts";
 import { BOTTOM, MASSIF, RUN, TOP } from "./mountain.ts";
 import { CHAIRS, SKIERS, SkiArea, placement, type Placement } from "./ski.ts";
 import { lift as owlLift, skisHere, skisReady } from "./liftRide.ts";
-import { board, riding } from "./ride.ts";
+import { board, riding, type Ride } from "./ride.ts";
+import type { Riding } from "./liftRide.ts";
 import { descend, descendHere, pairAt, skiing, type Descent, type Steered } from "./descent.ts";
 import { skiSpot, spot } from "./anywhere.ts";
 import { runPoint, type Run } from "./steer.ts";
@@ -26,7 +27,7 @@ const SUNK = 0.12, LEAN = 0.1;
 const CLODS = 10, PUFF = 1.1;
 
 /** Read by the opt-in wilds measurement hook only. */
-export const skiStatus = { outside: false, massif: false, lift: false, movers: false, animating: false, riding: false, skiing: false, descent: null as Descent | null, steered: null as Steered | null, frames: 0, seconds: 0, skiers: [] as Placement[] };
+export const skiStatus = { outside: false, massif: false, lift: false, movers: false, animating: false, riding: false, skiing: false, ridingSkis: false, descent: null as Descent | null, steered: null as Steered | null, line: null as { since: number; start: number; top: number; boards: number; chair: number; seat: number } | null, frames: 0, seconds: 0, skiers: [] as Placement[] };
 /** The steered state of the descent last put on (null before its first pose), for the measurement hook. */
 export const steeredRun = (): Run | null => skiStatus.steered?.run() ?? null;
 /**
@@ -111,6 +112,15 @@ export function Ski({ office }: { office: Rect }) {
     root.add(massif, lift, movers);
     const d: Drawing = { root, massif, lift, movers, chairs, skiers, skis, puff, area, requested: false, request: () => {} };
     drawing.current = d;
+    // Laps: skied into the lift line (or a chair clicked on skis), the chair takes the eagle up with
+    // its skis on; at the top it glides off onto the pair's spot (the pair is the one on its feet)
+    // and steers on from there, as from a click on the pair.
+    const skiFrom = (descent: Descent) => {
+      const steered = skiing(area, descent, lap);
+      skiStatus.descent = descent; skiStatus.steered = steered; skiStatus.line = null;
+      return steered;
+    };
+    const lap = (ride: Ride): Riding => riding(area, ride, { off: (seconds) => skiFrom(descend(area, seconds)) });
     // A click (not a drag) on a chair or on the lift's towers and stations puts the owl on a chair
     // going up; on the waiting skis (a generous sphere round them), puts them on and skis down.
     const el = gl.domElement, raycaster = new Raycaster(), ndc = new Vector2(), at = new Vector3();
@@ -127,18 +137,17 @@ export function Ski({ office }: { office: Rect }) {
       const hit = raycaster.intersectObjects(movers.visible ? [chairs, structure] : [structure], false)[0];
       const toSkis = movers.visible && !owlLift.skiing && raycaster.ray.intersectSphere(waiting, at) ? at.distanceTo(raycaster.ray.origin) : Infinity;
       if (toSkis < (hit?.distance ?? Infinity)) {
-        const descent = descend(area, performance.now() / 1000), steered = skiing(area, descent);
-        skiStatus.descent = descent; skiStatus.steered = steered;
-        owlLift.skiing = steered;
+        owlLift.skiing = skiFrom(descend(area, performance.now() / 1000));
         invalidate();
         return;
       }
       if (!hit) return;
       const ride = board(area, performance.now() / 1000, hit.point.x, hit.point.z, hit.object === chairs ? hit.instanceId ?? null : null);
       if (!ride) return;
-      // From the skis straight onto a chair: they come off first.
+      // From the skis straight onto a chair: they stay on, and at the top it skis off.
+      const worn = owlLift.skiing !== null;
       owlLift.skiing = null;
-      owlLift.riding = riding(area, ride);
+      owlLift.riding = worn ? lap(ride) : riding(area, ride);
       invalidate();
     };
     el.addEventListener("pointerdown", press);
@@ -150,9 +159,7 @@ export function Ski({ office }: { office: Rect }) {
       if (!skisHere.ready || owlLift.riding || owlLift.skiing) return false;
       const e = skisHere.eagle, at = skiSpot(area, e.x, e.z, e.yaw, here);
       if (!at) return false;
-      const descent = descendHere(area, performance.now() / 1000, at), steered = skiing(area, descent);
-      skiStatus.descent = descent; skiStatus.steered = steered;
-      owlLift.skiing = steered;
+      owlLift.skiing = skiFrom(descendHere(area, performance.now() / 1000, at));
       skisReady(false);
       invalidate();
       return true;
@@ -173,7 +180,7 @@ export function Ski({ office }: { office: Rect }) {
         return null;
       };
       skiProbe.skis = () => {
-        if (owlLift.skiing || !root.visible || !movers.visible) return null;
+        if (owlLift.skiing || owlLift.riding?.skis || !root.visible || !movers.visible) return null;
         const rect = el.getBoundingClientRect(), v = new Vector3(pair.x, pair.y + 0.45, pair.z).project(camera);
         return Math.abs(v.x) < 0.95 && Math.abs(v.y) < 0.95 && v.z < 1 ? { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((1 - v.y) / 2) * rect.height } : null;
       };
@@ -222,6 +229,9 @@ export function Ski({ office }: { office: Rect }) {
     skiStatus.outside = outside;
     skiStatus.riding = owlLift.riding !== null;
     skiStatus.skiing = owlLift.skiing !== null;
+    skiStatus.ridingSkis = owlLift.riding?.skis === true;
+    const line = owlLift.skiing !== null && owlLift.skiing === skiStatus.steered ? skiStatus.steered.line() : null;
+    if (line && skiStatus.line?.since !== line.since) skiStatus.line = { since: line.since, start: line.start, top: line.top, boards: line.ride.since, chair: line.ride.chair, seat: line.ride.seat };
     if (!outside || document.visibilityState !== "visible") {
       skisReady(false);
       d.root.visible = false;
@@ -264,8 +274,9 @@ export function Ski({ office }: { office: Rect }) {
       for (let k = 0; k < 3; k++) d.skiers[k]!.setMatrixAt(i, k === p.kind ? o.matrix : ZERO);
       if (skiStatus.skiers.length === SKIERS) Object.assign(skiStatus.skiers[i]!, p);
     }
-    // On the owl's feet while it skis, the owl draws them (Bird, in its bindings); back at the top once off.
-    d.skis.visible = owlLift.skiing === null;
+    // On the owl's feet while it skis or rides with them on, the owl draws them (Bird, in its
+    // bindings); back at the top once off.
+    d.skis.visible = owlLift.skiing === null && owlLift.riding?.skis !== true;
     // Just after a crash: clods of snow fly out round the eagle and fall back.
     const run = owlLift.skiing !== null && owlLift.skiing === skiStatus.steered ? skiStatus.steered.run() : null, since = run && run.hit >= 0 ? seconds - run.hitAt : Infinity;
     d.puff.visible = since >= 0 && since < PUFF;

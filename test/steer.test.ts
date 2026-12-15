@@ -163,7 +163,8 @@ test("the minimum push: standing anywhere on the run pointed down it or across i
     assert.ok(moved > 1.5, `from (${u}, ${s.toFixed(1)}) pointed ${a.toFixed(2)} off the way down it got going (${moved.toFixed(2)} m)`);
     assert.ok(slowest >= V_MIN * 0.75, `from (${u}, ${s.toFixed(1)}) pointed ${a.toFixed(2)}: kept going, at ${slowest.toFixed(2)} m/s at least over its last 2 s (ended at ${r.u.toFixed(1)}, ${r.s.toFixed(2)}, a ${r.a.toFixed(2)}, v ${r.v.toFixed(2)}, brake ${r.brake}, done ${r.done})`);
   }
-  assert.ok(tried > 150 && waited < tried / 3, `${tried} tried, ${waited} at an edge's stop`);
+  // (The legs push on to V_LEGS, so from across the hill more of them reach a side within the 4 s.)
+  assert.ok(tried > 150 && waited < tried * 0.4, `${tried} tried, ${waited} at an edge's stop`);
 });
 
 test("at an edge, skis pointing out of the groomed band brake evenly to a stop just inside it, never turned; pointed back in, the eagle goes on", () => {

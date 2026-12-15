@@ -30,6 +30,10 @@ export const SEAT_TOP = -0.005, SEAT_FRONT = 0.43;
 /** A ride in progress; `seat` writes the seat at a time in seconds (performance.now() / 1000) into `out`. */
 export interface Riding {
   seat(seconds: number, out: SeatPose): SeatPose;
+  /** Riding with the skis on (skied into the lift line, or a chair clicked on skis): they hang from its feet. */
+  readonly skis?: boolean;
+  /** With the skis on, at the top station: the descent it skis off on, starting at `seconds`. */
+  skiOff?(seconds: number): Skiing | null;
 }
 
 /** Where the owl is on its skis this instant: the snow under it, and how the skis lie on it (owlPose.ts stands the owl on them). */
@@ -49,11 +53,15 @@ export interface SkiPose {
   rise: number;
   /** The skis' heading smoothed, so a carve doesn't whip the view: the view turns with it. Same convention as yaw. */
   heading: number;
-  /** At the bottom: this pose is where the owl stops, and the skis come off. */
+  /** At the bottom: this pose is where the owl stops, and the skis come off (or, in the lift line, its chair takes it up). */
   done: boolean;
+  /** The legs: pushing on (0 to 1) and where in the stride (radians); standing still on purpose (0 to 1, an idle shuffle). */
+  push: number;
+  stride: number;
+  still: number;
 }
 
-export const skiPose = (): SkiPose => ({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, bank: 0, rise: 0, heading: 0, done: false });
+export const skiPose = (): SkiPose => ({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, bank: 0, rise: 0, heading: 0, done: false, push: 0, stride: 0, still: 0 });
 
 /**
  * A descent in progress; `pose` moves it on to a time in seconds (performance.now() / 1000), the
@@ -64,6 +72,8 @@ export interface Skiing {
   pose(seconds: number, out: SkiPose, steer?: number): SkiPose;
   /** The eagle glides onto its skis from up to this far (metres; left out, the usual distance). */
   readonly glide?: number;
+  /** Skied into the lift line: once a pose is `done` there, the ride its chair takes it up on, skis on. */
+  boarded?(): Riding | null;
 }
 
 /**

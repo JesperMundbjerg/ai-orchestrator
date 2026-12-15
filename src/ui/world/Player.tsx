@@ -113,7 +113,10 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
   // Sitting and skiing: their eased pose weights, the ride or descent the owl is on (a new one starts
   // a glide onto it from where the owl was), what is left of that glide, the owl's turn while on it
   // (kept as it eases back to flight), and the skis' lean and slope for the stance.
-  const held = useRef({ sit: 0, ski: 0, on: null as Riding | Skiing | null, glide: new Vector3(), fresh: false, turn: new Quaternion(), euler: new Euler(), place: { x: 0, y: 0, z: 0 }, lie: { roll: 0, pitch: 0, bank: 0 } });
+  // Going straight from one to the other (the lift line onto a chair, the chair off onto the skis at
+  // the top), the turn it had eases into the new one (`from`, `spin`). `worn`: how far the skis are
+  // on its feet, eased (seated with them on, they hang from its feet).
+  const held = useRef({ sit: 0, ski: 0, worn: 0, on: null as Riding | Skiing | null, glide: new Vector3(), fresh: false, turn: new Quaternion(), from: new Quaternion(), spin: 0, euler: new Euler(), place: { x: 0, y: 0, z: 0 }, lie: { roll: 0, pitch: 0, bank: 0, push: 0, stride: 0, still: 0, worn: 0 } });
   /** The jetpack boost, 0 (away) to 1 (full), anywhere the owl flies. */
   const boost = useRef(0);
   const stepped = useRef({ x: 0, z: 0 });
@@ -281,8 +284,15 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     const hold = held.current;
     hold.sit = settle(hold.sit, riding !== null, step);
     hold.ski = settle(hold.ski, skiing !== null, step);
+    const wearing = skiing !== null || riding?.skis === true;
+    hold.worn = settle(hold.worn, wearing, step);
+    hold.lie.worn = hold.worn;
     const on = riding ?? skiing;
-    if (on !== hold.on) { hold.on = on; hold.fresh = on !== null; }
+    if (on !== hold.on) {
+      if (hold.on && on) { hold.from.copy(hold.turn); hold.spin = 1; }
+      hold.on = on; hold.fresh = on !== null;
+    }
+    hold.spin *= Math.exp(-6 * step);
     // What is left of the glide onto the chair or the skis.
     hold.glide.multiplyScalar(Math.exp(-6 * step));
     // Puts the owl at its place on the chair or the skis (plus what is left of the glide there), and
@@ -377,10 +387,12 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       // Gliding on, its round underside passes over the snow, never through it.
       at.y = Math.max(at.y, walkingHeight(at.x, at.z, bounds) + SIT_HEIGHT * OWL_SCALE);
       hold.turn.setFromEuler(hold.euler.set(0, p.yaw + Math.PI, 0, "YXZ"));
+      if (hold.spin > 0.002) hold.turn.slerp(hold.from, hold.spin);
       v.x = at.x - o.x; v.z = at.z - o.z;
       v.eye = Math.max(at.y - o.y, walkingHeight(v.x, v.z, bounds) + 0.6);
       camera.position.set(v.x, v.eye, v.z);
-      if (p.done) lift.riding = null;
+      // At the top: off it steps, or with the skis on, it glides off onto them and steers on.
+      if (p.done) { lift.riding = null; lift.skiing = riding.skiOff?.(performance.now() / 1000) ?? null; }
     } else if (skiing) {
       // On skis, A or D held steers the descent on to now. The view turns with the skis' smoothed
       // heading (so a drag's offset stays, and a carve doesn't whip it) and, while the owl clicks in,
@@ -395,7 +407,9 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       // SKI_STANCE above their soles; owlPose bends its legs into the bindings on the snow.
       const framing = birdFraming(lens.fov), o = seat.current.offset;
       hold.turn.setFromEuler(hold.euler.set(0, p.yaw + Math.PI, -p.roll, "YXZ"));
+      if (hold.spin > 0.002) hold.turn.slerp(hold.from, hold.spin);
       hold.lie.roll = p.roll; hold.lie.pitch = p.pitch; hold.lie.bank = p.bank;
+      hold.lie.push = p.push; hold.lie.stride = p.stride; hold.lie.still = p.still;
       standingAt(p, hold.place);
       const ux = hold.place.x - p.x, uy = hold.place.y - p.y, uz = hold.place.z - p.z;
       const at = glideOn();
@@ -420,9 +434,10 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       // Where the skis are this frame: the snow under their soles (above it while the owl glides on).
       const w = lift.worn;
       w.x = at.x - ux; w.y = v.eye + o.y - uy; w.z = at.z - uz;
-      w.yaw = p.yaw; w.pitch = p.pitch; w.roll = p.roll; w.bank = p.bank; w.rise = p.rise; w.heading = p.heading; w.done = p.done;
+      w.yaw = p.yaw; w.pitch = p.pitch; w.roll = p.roll; w.bank = p.bank; w.rise = p.rise; w.heading = p.heading; w.done = p.done; w.push = p.push; w.stride = p.stride; w.still = p.still;
       w.scale = 1;
-      if (p.done) lift.skiing = null;
+      // At the bottom the skis come off; in the lift line, its chair has it: up it goes, skis on.
+      if (p.done) { lift.skiing = null; lift.riding = skiing.boarded?.() ?? null; }
     }
     // A slight widening while boosting, for speed; it eases with the boost itself.
     const fov = v.fov + boostFovKick(boost.current);
@@ -444,7 +459,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     b.phase = advanceFlap(b.phase, step, b.motion, k.has("ShiftLeft") || k.has("ShiftRight"));
     b.time += step;
     flightPose(b.time, b.phase, b.motion, flown.current);
-    poseOwl(pose.current, flown.current, hold.sit, hold.ski, hold.lie, b.time, skiing !== null);
+    poseOwl(pose.current, flown.current, hold.sit, hold.ski, hold.lie, b.time, wearing);
     if (bird.current) {
       const framing = birdFraming(lens.fov), attached = Math.max(hold.sit, hold.ski);
       // Camera-local placement is deliberate: even at full overview or a desk jump the

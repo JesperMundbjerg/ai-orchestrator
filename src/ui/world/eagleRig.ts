@@ -183,7 +183,7 @@ export function poseEagle(rig: EagleRig, p: OwlPose, thigh: number, shin: number
     place(side.shin, leg.knee, leg.ankle, shin);
     const foot = side.foot.bone;
     foot.position.set(leg.ankle.x, leg.ankle.y, leg.ankle.z);
-    qa.setFromAxisAngle(Z, leg.roll).multiply(about(qb, X, leg.pitch)).multiply(about(qc, Z, leg.edge));
+    qa.setFromAxisAngle(Z, leg.roll).multiply(about(qb, X, leg.pitch)).multiply(about(qc, Z, leg.edge)).multiply(about(qb, Y, leg.yaw));
     foot.quaternion.copy(qa).multiply(side.foot.world);
     foot.scale.setScalar(Math.max(0.001, 1 - p.boot));
   }

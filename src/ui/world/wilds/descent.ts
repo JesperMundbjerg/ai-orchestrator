@@ -13,7 +13,12 @@
 // Time: steering is stepped on a fixed grid of the skiers' clock (steer.H), so the frame rate never
 // changes the path. A tab hidden mid-run pauses the descent: on its return it goes on from where it
 // was, with the skiers where they are by then.
-import type { SkiPose, Skiing } from "./liftRide.ts";
+//
+// Skiing into the lift line at the bottom (ride.intoLine: its mouth, pointing towards the lift)
+// ends the steering there: the eagle skates up its lane and its chair takes it up with the skis on
+// (ride.lineUp, a pure function of time from that moment, like the ride itself).
+import type { Riding, SkiPose, Skiing } from "./liftRide.ts";
+import { inLine, intoLine, lineAt, lineUp, riding, type LineUp, type Ride } from "./ride.ts";
 import { OWL_SCALE, SKI_BACK, SKI_FRONT, SKI_GAUGE, SKI_HALF_WIDTH } from "../owlPose.ts";
 import { BOTTOM, TOP } from "./mountain.ts";
 import type { SkiArea } from "./ski.ts";
@@ -114,6 +119,9 @@ export function runPose(area: SkiArea, was: Run, now: Run, t: number, out: SkiPo
   out.roll = was.lean + (now.lean - was.lean) * t + now.side * LIE * down;
   out.heading = lerpAngle(was.view, now.view, t);
   out.done = now.done;
+  out.push = was.push + (now.push - was.push) * t;
+  out.stride = lerpAngle(was.stride, now.stride, t);
+  out.still = was.still + (now.still - was.still) * t;
   lie(area, out);
   if (down > 0) out.rise += LIFT * Math.max(0, Math.abs(out.roll) - LEAN_MOST) + CLEAR * down;
   return out;
@@ -122,11 +130,14 @@ export function runPose(area: SkiArea, was: Run, now: Run, t: number, out: SkiPo
 /** Skis put on anywhere: the eagle glides down onto them from up to this far (from the pair, the usual 12 m). */
 export const LAND_FAR = 40;
 
-/** A descent the founder steers: `pose` moves it on to a time with A or D held meanwhile, `run` is the steered state. */
+/** A descent the founder steers: `pose` moves it on to a time with A or D held meanwhile, `run` is the steered state; `line`, once it skied into the lift line, its way up it. */
 export interface Steered extends Skiing {
   readonly descent: Descent;
   run(): Run | null;
+  line(): LineUp | null;
 }
+/** The ride a chair taken from the lift line goes up on, skis on (Ski.tsx adds skiing off at the top); by default, riding with them on and off on foot at the top. */
+export type Lap = (ride: Ride) => Riding;
 
 /**
  * The descent as the eagle reads it: from the pair, pointing straight down the run's first heading
@@ -134,19 +145,36 @@ export interface Steered extends Skiing {
  * whole steps of steer.H up to `seconds` with the steer given (-1 left, 1 right, 0 hands off), and
  * draws between the last two. Nothing is allocated per call.
  */
-export function skiing(area: SkiArea, d: Descent): Steered {
+export function skiing(area: SkiArea, d: Descent, lap: Lap = (ride) => riding(area, ride, { off: () => null })): Steered {
   const pair = pairAt(area), first = runPoint(area, 0, 0).yaw, f = d.from;
   const now = f ? startOn(area, d.since, f.u, f.s, f.yaw, 0, f.yaw) : startAt(area, d.since, pair.x, pair.z, first, 0, first), was = copyRun(now, { ...now });
+  let line: LineUp | null = null, boarded: Riding | null = null;
+  const at = inLine();
   return {
     descent: d,
     glide: f ? LAND_FAR : undefined,
     run: () => now,
+    line: () => line,
+    boarded: () => (line ? (boarded ??= lap(line.ride)) : null),
     pose(seconds, out, steer = 0) {
-      // Hidden, no frames come: the descent waits, and goes on from there.
-      const behind = seconds - now.clock;
-      if (behind > GAP) { now.clock += behind - CATCH_UP; was.clock += behind - CATCH_UP; }
-      while (!now.done && now.clock + H <= seconds) { copyRun(now, was); stepRun(area, was, steer, now); }
-      return runPose(area, was, now, now.done ? 1 : Math.min(1, Math.max(0, (seconds - now.clock) / H)), out);
+      if (!line) {
+        // Hidden, no frames come: the descent waits, and goes on from there.
+        const behind = seconds - now.clock;
+        if (behind > GAP) { now.clock += behind - CATCH_UP; was.clock += behind - CATCH_UP; }
+        while (!now.done && now.clock + H <= seconds) {
+          copyRun(now, was); stepRun(area, was, steer, now);
+          // Into the lift line, pointing towards the lift: it joins it there and then.
+          const p = runPoint(area, now.u, now.s);
+          if (now.fallen <= 0 && intoLine(area, p.x, p.z, now.yaw)) { line = lineUp(area, now.clock, p.x, p.z, now.yaw, now.v, now.view, now.push, now.stride, now.lean); break; }
+        }
+        if (!line) return runPose(area, was, now, now.done ? 1 : Math.min(1, Math.max(0, (seconds - now.clock) / H)), out);
+      }
+      // Up the lift line: a pure function of time from joining it (a hidden tab finds it on its chair).
+      lineAt(line, seconds, now.yaw, at);
+      out.x = at.x; out.z = at.z; out.yaw = at.yaw; out.roll = at.lean; out.heading = at.view;
+      out.push = at.push; out.stride = at.stride; out.still = at.still; out.done = at.done;
+      lie(area, out);
+      return out;
     },
   };
 }
