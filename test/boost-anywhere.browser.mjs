@@ -79,18 +79,18 @@ try {
     return Math.hypot(b.p[0] - a.p[0], b.p[2] - a.p[2]) / ((b.t - a.t) / 1000);
   };
 
-  // 1. Indoors, across the hall eastwards: Shift+W, then the same with B, at the office's pacing.
+  // 1. Indoors, across the hall eastwards: Shift+↑, then the same with B, at the office's pacing.
   await pose({ x: o.minX + 2, z: -2, yaw: Math.PI / 2 });
-  const walk = await hold(["Shift", "w"], 2600, { settle: 600 });
+  const walk = await hold(["Shift", "ArrowUp"], 2600, { settle: 600 });
   await pose({ x: o.minX + 2, z: -2, yaw: Math.PI / 2 });
   let indoorShot = false;
-  const boost = await hold(["Shift", "w", "b"], 2600, { settle: 1300, each: async (r) => {
+  const boost = await hold(["Shift", "ArrowUp", "b"], 2600, { settle: 1300, each: async (r) => {
     if (!indoorShot && r.position[0] > -4) { indoorShot = true; await page.screenshot({ path: join(shots, "01-boost-indoors.png") }); }
   } });
   const indoorSpeed = speedOf(boost.track);
   assert.ok(Math.abs(indoorSpeed - INDOOR_BOOST_SPEED) < 1.5, `indoor boost ${indoorSpeed.toFixed(1)} m/s`);
   assert.ok(boost.track.every((s) => inside(owl(s.p, Math.PI / 2))), "the boost stays in the building");
-  const east = await hold(["w", "b"], 2400);
+  const east = await hold(["ArrowUp", "b"], 2400);
   const last = owl(east.track.at(-1).p, Math.PI / 2);
   assert.ok(east.track.every((s) => inside(owl(s.p, Math.PI / 2))) && last[0] > o.maxX - 1, `owl held at the east wall at x ${last[0].toFixed(2)} (wall ${o.maxX})`);
   await page.screenshot({ path: join(shots, "02-boost-at-east-wall.png") });

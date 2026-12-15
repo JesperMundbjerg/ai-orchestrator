@@ -49,7 +49,7 @@ try {
   await page.getByRole('button', { name: 'Front door ↗' }).click();
   await delay(2200);
   await page.screenshot({ path: join(out, 'front-door.png') });
-  await page.keyboard.down('Shift'); await page.keyboard.down('w');
+  await page.keyboard.down('Shift'); await page.keyboard.down('ArrowUp');
   await page.waitForFunction(() => window.__wilds.read().position[2] >= 60, null, { timeout: 30000 });
   const start = await read(), z0 = start.position[2], firstSeq = start.samples.at(-1).seq;
   const frames = new Map();
@@ -61,7 +61,7 @@ try {
     if (i > 600) throw Error('walk timed out');
     await delay(250);
   }
-  await page.keyboard.up('w'); await page.keyboard.up('Shift');
+  await page.keyboard.up('ArrowUp'); await page.keyboard.up('Shift');
   const samples = [...frames.values()];
   assert.ok(end.position[2] - z0 >= 1000);
   assert.equal(samples.length, samples.at(-1).seq - firstSeq, 'polling must capture every frame');
@@ -107,8 +107,8 @@ try {
       };
       cdp.on('Page.screencastFrame', listener);
       await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 80, maxWidth: 1440, maxHeight: 1000, everyNthFrame: 1 });
-      // Moving the view keeps wildlife updating at the walk rate; still views remain 5 Hz.
-      await page.keyboard.down('a'); await delay(1600); await page.keyboard.up('a'); await delay(400);
+      // Sidestepping (Q) keeps wildlife updating at the walk rate; still views remain 5 Hz.
+      await page.keyboard.down('q'); await delay(1600); await page.keyboard.up('q'); await delay(400);
       await cdp.send('Page.stopScreencast'); cdp.off('Page.screencastFrame', listener); await Promise.all(pending);
       await writeFile(join(out, `${kind}-timing.json`), JSON.stringify(timing));
       clips.push(kind);
