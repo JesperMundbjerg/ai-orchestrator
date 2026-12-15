@@ -85,6 +85,8 @@ try {
   // Page: its own marker from the status events, in its own colours; a click opens the office's card conversation.
   const pin = page.locator(`.pin[data-id="${bug}"]`);
   await pin.waitFor();
+  // The page opens the office from its own controls (data-button="none"): the loader adds no button of its own.
+  assert.equal(await page.locator('body > button[aria-expanded]').count(), 0, "the loader added its Comment button to a page that asked for none");
   await beat();
   await shot(page, "01-page-marker.png");
   await pin.click();
@@ -263,7 +265,10 @@ try {
     const chosen = await thread(phoneQ);
     assert.deepEqual([chosen.entries.at(-1).card?.type, chosen.entries.at(-1).text], ["choice", "Keep the label outside the ring."]);
     await smallView.getByText("You chose Real eccentricity").waitFor();
+    // The lead's new message scrolls the team chat to it; once it has, bring the comment's conversation back for the shot.
     await beat();
+    await row.getByText("You chose Real eccentricity").scrollIntoViewIfNeeded();
+    await beat(300);
     await shot(officeSmall, "13-phone-office-chosen.png");
     await shot(small, "14-phone-page-chosen.png");
   } finally {

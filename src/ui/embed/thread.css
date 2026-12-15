@@ -1,4 +1,4 @@
-/* PROPOSED (marker cards): the thread view. Every colour, the radius and the font come from the theme tokens, so a host
+/* Marker cards: the thread view (thread.html), on base.css. Every colour, the radius and the font come from the theme tokens, so a host
    page that sets them (office-comment:theme) gets its own look; without them it is the office's garden palette. */
 .thread { display: flex; flex-direction: column; gap: 10px; }
 .thread-head { display: flex; flex-direction: column; gap: 4px; padding: 0 30px 8px 0; border-bottom: 1px solid var(--line); }

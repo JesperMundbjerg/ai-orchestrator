@@ -2,6 +2,7 @@
 //   <script src="http://localhost:4870/embed/loader.js" data-default-team="TEAM_ID" async></script>
 // It adds a "Comment" button that opens the office's widget in an iframe and passes the page's
 // context to it with postMessage. No imports: the build emits it as one plain script.
+// data-button="none" leaves the button out, for a page that opens the office from its own controls (open, openThread).
 // `window.officeComment.open({ selector, selectedText, openUrl, meta, ... })` opens it with more context.
 // The widget relays status changes of this page's comments: listen for "office-comment:status" on
 // window (detail: the comment's event: id, status, text, kind, groupId, question, answer, openUrl, note,
@@ -24,6 +25,7 @@ type Extra = { openUrl?: string; meta?: Record<string, unknown>; kind?: string }
   const office = new URL(script.src).origin;
   const defaultTeamId = script.dataset.defaultTeam || undefined;
   const label = script.dataset.label || "Comment";
+  const withButton = script.dataset.button !== "none";
   let frame: HTMLIFrameElement | null = null;
   let extra: Context = {};
   let fields: Extra = {};
@@ -165,7 +167,7 @@ type Extra = { openUrl?: string; meta?: Record<string, unknown>; kind?: string }
   const watch = (ids?: string[]) => { watching = ids?.length ? ids : null; ensureFrame(); send(); };
   const reply = (id: string, text: string) => request("reply", { id, text });
   const choose = (id: string, option: string, note?: string, question?: number) => request("choose", { id, option, ...(note ? { note } : {}), ...(question ? { question } : {}) });
-  const mount = () => { document.body.append(panel, threadPanel, button); ensureFrame(); };
+  const mount = () => { document.body.append(panel, threadPanel, ...(withButton ? [button] : [])); ensureFrame(); };
   if (document.body) mount(); else addEventListener("DOMContentLoaded", mount);
   (window as unknown as { officeComment: unknown }).officeComment = { open, close, watch, edit, withdraw, answer, verify, sendGroup, reply, choose, openThread, closeThread, theme };
 })();

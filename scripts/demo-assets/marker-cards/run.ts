@@ -56,7 +56,7 @@ try {
 
   const line = (args: string[]) => `  (cd ${leadCwd} && INBOX_URL=${url} HOME=${home} ${join(root, "bin/inbox")} ${args.map((a) => (/^[\w./:=-]+$/.test(a) ? a : JSON.stringify(a))).join(" ")})`;
   console.log(`
-Marker cards demo (prototype), isolated scratch office:
+Marker cards demo, isolated scratch office:
   Page (stand-in lesson):  ${pageOrigin}${LESSON_PATH}?office=${encodeURIComponent(url)}
   Office:                  ${url}/#/world  → Cosmology → Page comments
   Marker 1 (${bug}) has the agent's finding with an image and a video.
