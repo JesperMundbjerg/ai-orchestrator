@@ -13,6 +13,7 @@ import { OWL_SCALE, owlPose, poseOwl, seatedAt, settle, SIT_HEIGHT, standingAt }
 import { BOOST_OFF, boostFovKick, boostLevel, boostSpeed, boostStep, boostTop } from "./jetpack.ts";
 import { Jetpack } from "./jetpackMesh.tsx";
 import { travel } from "./areas.ts";
+import { along, bank, easeRates, flyInput, lowestPitch, rates, readKeys, rise, tilt } from "./flyControls.ts";
 
 const EYE = FLIGHT_HEIGHT + 0.55;
 const WALK = 4.2;
@@ -84,9 +85,10 @@ export interface FlyTarget {
 const pitchAt = (lift: number) => LEVEL_PITCH + lift * (OVERVIEW_PITCH - LEVEL_PITCH);
 
 /**
- * You are the bird, just ahead of the viewpoint: WASD/arrows fly, Q/E or left/right turn (on skis A
- * and D steer instead),
- * Shift flies faster, and holding B straps on a jetpack and boosts, indoors (slower, and only out through the front door) or out. Dragging turns, and scrolling (or pinching, or + and -) zooms.
+ * You are the bird, just ahead of the viewpoint, flown by keys alone (flyControls.ts): up and down
+ * arrows fly forward and back the way it points, W/S tilt its nose, A/D or left/right turn it (on skis
+ * they steer instead), Q/E sidestep,
+ * Shift flies faster, and holding B straps on a jetpack and boosts, indoors (slower, and only out through the front door) or out. Dragging still looks around, and scrolling (or pinching, or + and -) zooms.
  * The bird follows the camera, including overview lifts and panel jumps; no separate walker.
  * Zooming out past the widest view lifts you
  * up and tilts the view down, for an overview of the building; zooming in
@@ -124,6 +126,8 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
   /** The jetpack boost, 0 (away) to 1 (full), anywhere the owl flies. */
   const boost = useRef(0);
   const stepped = useRef({ x: 0, z: 0 });
+  // Keyboard flight: the keys read this frame, the eased turn and tilt, the way the keys move it, its height, and the roll for its bank.
+  const keyed = useRef({ input: flyInput(), rate: rates(), dir: { x: 0, y: 0, z: 0 }, height: { alt: 0, grounded: true }, sinking: 0, roll: new Quaternion(), nose: new Vector3(0, 0, 1) });
   const flight = useRef<{ from: { x: number; z: number; yaw: number; lift: number }; to: FlyTarget; t: number } | null>(null);
   // A jump to a far place: covering until `since` + COVER_MS, then there and waiting for the land.
   const jump = useRef<{ to: FlyTarget; since: number; landed: boolean } | null>(null);
@@ -204,14 +208,14 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     };
   }, [gl]);
 
-  // Reproducible screenshot poses, opt-in only; the long-walk benchmark uses real WASD.
+  // Reproducible screenshot poses, opt-in only; the long-walk benchmark uses real keys.
   useEffect(() => {
     if (!new URLSearchParams(location.search).has("wildsMeasure")) return;
     const pose = (event: Event) => {
       const p = (event as CustomEvent<{ x: number; z: number; yaw: number; pitch?: number; lift?: number }>).detail;
       const v = view.current;
       v.x = p.x; v.z = p.z; v.yaw = p.yaw; v.pitch = p.pitch ?? LEVEL_PITCH; v.lift = p.lift ?? 0; v.fov = FOV;
-      flight.current = null;
+      flight.current = null; keyed.current.height.grounded = true;
       stir.current();
     };
     addEventListener("wilds-measure-pose", pose);
@@ -239,15 +243,15 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     const k = keys.current;
     const beforeX = v.x, beforeZ = v.z;
     const step = Math.min(dt, 0.1);
-    const forward = Number(k.has("KeyW") || k.has("ArrowUp")) - Number(k.has("KeyS") || k.has("ArrowDown"));
-    const strafe = Number(k.has("KeyD")) - Number(k.has("KeyA"));
-    const turn = Number(k.has("ArrowRight") || k.has("KeyE")) - Number(k.has("ArrowLeft") || k.has("KeyQ"));
-    const boosting = k.has("KeyB");
+    const ctl = keyed.current, input = readKeys(k, ctl.input);
+    const forward = input.ahead, strafe = input.side, climb = input.climb;
+    const boosting = input.boost;
     boost.current = boostLevel(boost.current, boosting, step);
     const thrust = boost.current > BOOST_OFF;
-    // On skis A and D steer them (left and right as the eagle faces); everywhere else they strafe.
-    const steer = lift.skiing && !lift.riding ? strafe : 0, sideways = steer ? 0 : strafe;
-    if (forward || sideways || turn || boosting) flight.current = null;
+    // On skis A and D (or left and right) steer them, as the eagle faces; everywhere else they turn it.
+    const steer = lift.skiing && !lift.riding ? input.turn : 0, turn = steer ? 0 : input.turn, sideways = strafe;
+    input.turn = turn;
+    if (forward || sideways || turn || climb || boosting) flight.current = null;
     // A jump: once the view is covered, it is there, off the lift or its skis, facing the place's way
     // at the usual zoom; it is shown again once the land there is drawn.
     const j = jump.current;
@@ -263,7 +267,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     }
     // Any other movement control, or a jump to a place, gets the owl off the lift or its skis, right where it is.
     const shift = k.has("ShiftLeft") || k.has("ShiftRight");
-    if ((lift.riding || lift.skiing) && (forward || sideways || turn || shift || k.has("KeyB") || flight.current)) { lift.riding = null; lift.skiing = null; }
+    if ((lift.riding || lift.skiing) && (forward || sideways || turn || climb || shift || k.has("KeyB") || flight.current)) { lift.riding = null; lift.skiing = null; }
     const riding = lift.riding;
     const skiing = riding ? null : lift.skiing;
     const ski = skied.current;
@@ -313,10 +317,18 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       at.x += hold.glide.x; at.y += hold.glide.y; at.z += hold.glide.z;
       return at;
     };
-    const turnSpeed = k.has("ShiftLeft") || k.has("ShiftRight") ? 2.7 : 1.8;
-    v.yaw += turn * turnSpeed * step;
-
+    // A/D turn and W/S tilt the eagle, easing in and out; the view turns and tilts with it. Flying
+    // by keys, its nose flares up near the ground, so the eagle (drawn ahead) never dips into it.
+    easeRates(ctl.rate, input, step);
+    v.yaw += ctl.rate.yaw * step;
     const f = flight.current;
+    if (!f && !riding && !skiing) {
+      const framing = birdFraming((camera as PerspectiveCamera).fov), reach = framing.distance * Math.cos(v.pitch);
+      const below = Math.max(walkingHeight(v.x, v.z, bounds), walkingHeight(v.x + Math.sin(v.yaw) * reach, v.z - Math.cos(v.yaw) * reach, bounds));
+      v.pitch = tilt(v.pitch, ctl.rate.pitch, step, lowestPitch(v.eye - below, framing, ctl.sinking), Boolean(forward || strafe || thrust));
+    }
+    let dy = 0;
+
     if (f) {
       f.t = Math.min(1, f.t + step / 1.1);
       const e = f.t * f.t * (3 - 2 * f.t);
@@ -339,10 +351,10 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       const base = !steered ? 0 : k.has("ShiftLeft") || k.has("ShiftRight") ? RUN : WALK;
       // Indoors the boost tops out lower, rising smoothly to the full boost past the front wall.
       const speed = (thrust ? boostSpeed(base, boost.current, boostTop(away(outline, v.x, v.z))) : base) * step;
-      const len = Math.hypot(ahead, strafe);
-      // Yaw 0 looks north (-z), the camera's default; forward is (sin, -cos), right is (cos, sin).
-      const x = v.x + ((Math.sin(v.yaw) * ahead + Math.cos(v.yaw) * strafe) / len) * speed;
-      const z = v.z + ((-Math.cos(v.yaw) * ahead + Math.sin(v.yaw) * strafe) / len) * speed;
+      // Along the nose, climbing or diving as it points above or below the level view (the overview's tilt is level).
+      const d = along(v.yaw, v.pitch - pitchAt(v.lift), ahead, strafe, ctl.dir);
+      const x = v.x + d.x * speed, z = v.z + d.z * speed;
+      dy = d.y * speed;
       if (thrust && v.eye < WALL_H) {
         // Below the wall tops a boost takes the owl (drawn ahead of the view) in or out of the
         // building only through the front door; the view follows it.
@@ -359,8 +371,15 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     let ground = walkingHeight(v.x, v.z, bounds);
     // Boosting, also read the ground ahead, so the owl climbs before a slope rather than into it.
     if (thrust) ground = Math.max(ground, walkingHeight(v.x + Math.sin(v.yaw) * 8 * boost.current, v.z - Math.cos(v.yaw) * 8 * boost.current, bounds));
-    const eye = ground + EYE + v.lift * (top - EYE);
-    v.eye = landed ? eye : v.eye + (eye - v.eye) * Math.min(1, step * 8);
+    // On the ground the eagle follows it; in the air it holds its height (flyControls.rise). Its own
+    // climb or dive moves the view at once; only the ground and the overview lift are eased.
+    const h = ctl.height, was = h.alt;
+    if (f || riding || skiing || landed) h.grounded = true;
+    rise(h, dy, ground + EYE, ground);
+    const flew = h.grounded ? 0 : h.alt - was;
+    ctl.sinking = step > 0 ? -flew / step : 0;
+    const eye = h.alt + v.lift * (top - EYE);
+    v.eye = landed ? eye : v.eye + flew + (eye - v.eye - flew) * Math.min(1, step * 8);
     // Never trail far below: at boost speed a steep climb outruns the easing and would sink the view
     // into the hillside. Walking and Shift lag this far only on the steepest rock, if at all.
     v.eye = Math.max(v.eye, eye - 1);
@@ -449,7 +468,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     const outside = away(bounds, v.x, v.z) > 4;
     pace?.outside(outside);
     const easing = (hold.sit > 0.002 && hold.sit < 0.998) || (hold.ski > 0.002 && hold.ski < 0.998);
-    if (forward || strafe || turn || f || settling || thrust || riding || skiing || easing) {
+    if (forward || strafe || turn || climb || ctl.rate.yaw || ctl.rate.pitch || f || settling || thrust || riding || skiing || easing) {
       if (outside) pace?.walkedOutside(performance.now());
       else pace?.moved(performance.now());
     }
@@ -459,7 +478,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     }
 
     const b = beats.current;
-    b.motion = flightMotion(b.motion, Math.hypot(v.x - beforeX, v.z - beforeZ) > 0.0001, step);
+    b.motion = flightMotion(b.motion, Math.hypot(v.x - beforeX, v.z - beforeZ, flew) > 0.0001, step);
     b.phase = advanceFlap(b.phase, step, b.motion, k.has("ShiftLeft") || k.has("ShiftRight"));
     b.time += step;
     flightPose(b.time, b.phase, b.motion, flown.current);
@@ -471,7 +490,8 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       bird.current.position.set(0, -framing.drop, -framing.distance).applyQuaternion(camera.quaternion).add(camera.position);
       // On a chair or skis it turns to face the way it goes, upright, and keeps its size whatever the
       // zoom (so zooming in looks closer); it eases back to following the view as it gets off.
-      bird.current.quaternion.copy(camera.quaternion).slerp(hold.turn, attached);
+      // Flying, it rolls into a turn, its inside wing down (a roll about the view's axis).
+      bird.current.quaternion.copy(camera.quaternion).multiply(ctl.roll.setFromAxisAngle(ctl.nose, -bank(ctl.rate.yaw))).slerp(hold.turn, attached);
       bird.current.scale.setScalar(framing.scale + (OWL_SCALE - framing.scale) * attached);
       // Where the eagle is, for "Put on skis" (the ski area works out where they would go on).
       skisHere.eagle.x = bird.current.position.x; skisHere.eagle.z = bird.current.position.z; skisHere.eagle.yaw = facing(v.yaw); // facing() is its own inverse: view yaw to heading.

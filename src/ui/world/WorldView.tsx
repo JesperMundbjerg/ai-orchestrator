@@ -213,7 +213,7 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide }: { state: Inbox
           <button className="ghost small" type="button" aria-expanded={controlsOpen} aria-controls="world-controls-popover" onClick={() => setControlsOpen((open) => !open)}>Controls</button>
           {controlsOpen ? (
             <div className="world-controls-popover" id="world-controls-popover" role="dialog" aria-label="Office controls">
-              <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> fly · <kbd>Q</kbd><kbd>E</kbd> turn · <kbd>Shift</kbd> fly faster · hold <kbd>B</kbd> to boost with a jetpack · release to hover · drag to turn · scroll or <kbd>+</kbd><kbd>−</kbd> to zoom · on the mountain <kbd>K</kbd> puts on skis where you are · on skis <kbd>A</kbd><kbd>D</kbd> steer, any other key takes them off · your bird stays with the view · click someone
+              <kbd>↑</kbd><kbd>↓</kbd> fly forward and back, the way the eagle points · <kbd>W</kbd><kbd>S</kbd> nose up and down (<kbd>W</kbd> then <kbd>↑</kbd> takes off, <kbd>S</kbd> then <kbd>↑</kbd> lands) · <kbd>A</kbd><kbd>D</kbd> or <kbd>←</kbd><kbd>→</kbd> turn · <kbd>Q</kbd><kbd>E</kbd> sidestep · <kbd>Shift</kbd> fly faster · hold <kbd>B</kbd> to boost with a jetpack · release to hover · drag to look around · scroll or <kbd>+</kbd><kbd>−</kbd> to zoom · on the mountain <kbd>K</kbd> puts on skis where you are · on skis <kbd>A</kbd><kbd>D</kbd> steer (or <kbd>←</kbd><kbd>→</kbd>), any other key takes them off · your bird stays with the view · click someone
             </div>
           ) : null}
         </div>

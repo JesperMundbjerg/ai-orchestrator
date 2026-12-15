@@ -1,4 +1,4 @@
-// Build first. Real Shift+W for 1 km; screenshots may use opt-in reproducible poses.
+// Build first. Real Shift+↑ for 1 km; screenshots may use opt-in reproducible poses.
 // Only a free-port scratch office/temp HOME, started through the scratch launcher; always
 // headless, always closed in finally.
 // WILDS_SKI=1 instead measures the office indoors, at the door and at the ski mountain, checks each
@@ -27,7 +27,7 @@
 // second and four through the crash, the steered states, and draw calls at three fixed poses
 // looking over the off-piste; WILDS_SKI=offpiste-baseline measures only those poses (pair it with
 // WILDS_OFFICE_ROOT=<built checkout of the base>).
-// WILDS_SKI=anywhere puts the skis on away from the pair: flies with real Shift+W from high on the
+// WILDS_SKI=anywhere puts the skis on away from the pair: flies with real Shift+↑ from high on the
 // run to mid-mountain, presses K, and skis on (test/ski-pilot.fixture.ts) to the bottom; then hovers
 // high over the lift line beside the run and clicks "Put on skis", which lands it on the run's edge, and
 // takes them off with W; then checks there is no button indoors, at the lift base or on the lift.
@@ -39,6 +39,10 @@
 // skis on, up the lift (close-ups of the skis hanging from its feet), and at the top off onto the
 // pair's spot, steering on with A and D ("lift"). A webm, frames and lift.json.
 // WILDS_AREAS=1 checks the Areas menu beside Front door instead (areasEvidence, at the end).
+// WILDS_FLY=1 flies the eagle by keyboard alone, recorded (flyEvidence, at the end): out of the front
+// door with ↑, W to tilt the nose up, ↑ with B to take off and climb, A or D to turn towards the top
+// station, S to tip the nose down near it, and ↑ until it lands. No mouse at all. A webm, a frame
+// every 1.5 s and at each step, the Controls help, and fly.json with the flown samples.
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -74,8 +78,9 @@ const straight = ski === "straight";
 const offpiste = ski === "offpiste" || ski === "offpiste-baseline";
 const anywhere = ski === "anywhere";
 const skiLift = ski === "lift";
+const flying = process.env.WILDS_FLY === "1";
 // Output stays out of the real ~/.review-inbox: a kept temp dir unless WILDS_OUTPUT names one.
-const out = process.env.WILDS_OUTPUT ?? join(await mkdtemp(join(tmpdir(), "wilds-output-")), offpiste || anywhere || skiLift ? `ski-${ski}` : straight ? "ski-straight" : down ? "ski-down" : ski ? "ski" : "wilds");
+const out = process.env.WILDS_OUTPUT ?? join(await mkdtemp(join(tmpdir(), "wilds-output-")), flying ? "fly-keys" : offpiste || anywhere || skiLift ? `ski-${ski}` : straight ? "ski-straight" : down ? "ski-down" : ski ? "ski" : "wilds");
 await mkdir(out, { recursive: true });
 const root = process.env.WILDS_OFFICE_ROOT ?? process.cwd();
 const { child: office, stop } = await spawnScratchOffice(process.execPath, [join(root, "src/server/main.ts")], {
@@ -113,7 +118,9 @@ try {
     await delay(1800);
   };
   const shot = async (name) => { const path = join(out, `${name}.png`); await page.screenshot({ path }); return path; };
-  if (process.env.WILDS_AREAS === "1") {
+  if (flying) {
+    await flyEvidence({ browser, url, out, errors, failed });
+  } else if (process.env.WILDS_AREAS === "1") {
     await areasEvidence({ browser, url, out, errors, failed });
   } else if (straight) {
     await skiStraightEvidence({ browser, url, out, errors, failed });
@@ -132,7 +139,7 @@ try {
   await page.getByRole("button", { name: "Front door ↗" }).click();
   await delay(2200);
   screenshots.wayOut = await shot("way-out");
-  await page.keyboard.down("Shift"); await page.keyboard.down("w");
+  await page.keyboard.down("Shift"); await page.keyboard.down("ArrowUp");
   await page.waitForFunction(() => window.__wilds.read().position[2] >= 60, null, { timeout: 30000 });
   // The benchmark begins outside the lawn. Never change pose or speed during these 1,000 m.
   const startZ = (await read()).position[2];
@@ -153,7 +160,7 @@ try {
   await measure("middle");
   await page.waitForFunction((target) => window.__wilds.read().position[2] >= target, startZ + 980, { timeout: 120000 });
   await measure("end");
-  await page.keyboard.up("w"); await page.keyboard.up("Shift");
+  await page.keyboard.up("ArrowUp"); await page.keyboard.up("Shift");
   const endZ = (await read()).position[2];
   assert.ok(endZ - startZ >= 995);
   assert.ok(metrics.every((m) => m.chunks <= 81 && m.animals <= 12));
@@ -186,7 +193,7 @@ try {
   await pose({ x: animal.x, z: animal.z + 8, yaw: 0, pitch: -0.08 });
   screenshots.animals = await shot("animals");
   assert.deepEqual(errors, []);
-  const result = { date: new Date().toISOString(), browser: await browser.version(), url, viewport: "1440x1000 DPR 1", renderer: "Chromium headless, ANGLE Metal", method: "Built production UI; empty scratch office, Building layout; real Shift+W at 9 m/s in a straight line. 20 snapshots per location, retained heap via CDP forced GC. Frame intervals include intentional 20fps pacing; frameWork is Wilds callback through after-render (CPU submission, not GPU time). Geometry uploads are lazy: fixed 81 terrain slots and 13 instance batches, first encountered slots upload during the first part of the walk, then plateau.", distanceMetres: endZ - startZ, metrics, stillIntervalMs, screenshots, errors };
+  const result = { date: new Date().toISOString(), browser: await browser.version(), url, viewport: "1440x1000 DPR 1", renderer: "Chromium headless, ANGLE Metal", method: "Built production UI; empty scratch office, Building layout; real Shift+↑ at 9 m/s in a straight line. 20 snapshots per location, retained heap via CDP forced GC. Frame intervals include intentional 20fps pacing; frameWork is Wilds callback through after-render (CPU submission, not GPU time). Geometry uploads are lazy: fixed 81 terrain slots and 13 instance batches, first encountered slots upload during the first part of the walk, then plateau.", distanceMetres: endZ - startZ, metrics, stillIntervalMs, screenshots, errors };
   await writeFile(join(out, "measurements.json"), JSON.stringify(result, null, 2));
   await writeFile(join(out, "README.md"), `# Wilds — headless kilometre walk\n\n${result.method}\n\nDistance: ${result.distanceMetres.toFixed(1)} m. ${result.browser}, ${result.viewport}.\n\n| Location | Calls median / max | Triangles median | Retained JS heap MiB | Frame interval p50 / p95 ms | CPU frame p50 / p95 ms | Chunks / geometries |\n|---|---:|---:|---:|---:|---:|---:|\n${metrics.map((m) => `| ${m.label} (${m.metres.toFixed(0)} m) | ${m.calls.median} / ${m.calls.max} | ${m.triangles.median} | ${(m.heapAfterGCBytes / 1048576).toFixed(2)} | ${m.frameIntervalMs.median.toFixed(2)} / ${m.frameIntervalMs.p95.toFixed(2)} | ${m.frameWorkMs.median.toFixed(2)} / ${m.frameWorkMs.p95.toFixed(2)} | ${m.chunks} / ${m.geometries} |`).join("\n")}\n\nStill frame median: ${stillIntervalMs.median.toFixed(1)} ms. Full raw numbers in measurements.json. Screenshots: ${Object.values(screenshots).map((p) => p.split("/").at(-1)).join(", ")}.\n\nKnown first-version limits: walking crosses lakes at water level; no collision/navigation system added; animal models bob/hop/bank as whole instances, without skeletal animation. Far chunks retain the same 8×8 terrain grid to avoid LOD cracks, but have no vegetation. No reflective water, wind animation or external assets.\n`);
   }
@@ -524,7 +531,7 @@ async function skiAnywhereEvidence({ browser, url, out, errors, failed }) {
   };
   const shot = async (page, dir, frames, label, extra = {}) => { const path = join(dir, `${String(frames.length).padStart(3, "0")}-${label}.png`); await page.screenshot({ path }); frames.push({ label, path, ...extra }); return path; };
 
-  // 1. Mid-mountain: no button indoors; from 30 m down the run, real Shift+W flies on down to about
+  // 1. Mid-mountain: no button indoors; from 30 m down the run, real Shift+↑ flies on down to about
   // 100 m, where the button is; K puts the skis on there, and the pilot skis on to the bottom.
   {
     const { dir, context, page } = await open("mid-mountain"), frames = [], samples = [], log = {};
@@ -534,7 +541,7 @@ async function skiAnywhereEvidence({ browser, url, out, errors, failed }) {
       assert.equal(log.indoorsButton, 0, "no button indoors");
       await posed(page, view(30, 2, 0.1, -0.2));
       await shot(page, dir, frames, "high-on-the-run");
-      await page.keyboard.down("Shift"); await page.keyboard.down("w");
+      await page.keyboard.down("Shift"); await page.keyboard.down("ArrowUp");
       const flown = Date.now();
       for (;;) {
         const s = await state(page), at = frame(s.eagle.x, s.eagle.z);
@@ -542,7 +549,7 @@ async function skiAnywhereEvidence({ browser, url, out, errors, failed }) {
         assert.ok(Date.now() - flown < 20000, "flew to mid-mountain");
         await delay(50);
       }
-      await page.keyboard.up("w"); await page.keyboard.up("Shift");
+      await page.keyboard.up("ArrowUp"); await page.keyboard.up("Shift");
       await page.waitForFunction(() => window.__wilds.skisHere().ready, null, { timeout: 5000 });
       await delay(600);
       const before = await state(page);
@@ -1215,4 +1222,135 @@ async function areasEvidence({ browser, url, out, errors, failed }) {
   const result = { date: new Date().toISOString(), browser: await browser.version(), renderer: "Chromium headless, ANGLE Metal", checks, screenshots };
   await writeFile(join(out, "areas.json"), JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result, null, 2));
+}
+
+/**
+ * Flying by keyboard alone, as the founder asked: ↑/↓ along the eagle's nose, W/S tilt it, A/D
+ * turn. From the front door to the top station and down onto the snow, never touching the mouse.
+ */
+async function flyEvidence({ browser, url, out, errors, failed }) {
+  const bounds = planBuilding([], [], []).bounds, wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  const EYE = 2.8, target = TOP;
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, recordVideo: { dir: out, size: { width: 1280, height: 720 } } });
+  const page = await context.newPage();
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("response", (r) => { if (r.status() >= 400) failed.push(r.url()); });
+  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  const frames = [], samples = [], steps = [], held = new Set();
+  const started = Date.now(), t = () => (Date.now() - started) / 1000;
+  let lastFrame = 0;
+  const shot = async (label) => { const path = join(out, `${String(frames.length).padStart(3, "0")}-${label}.png`); await page.screenshot({ path }); frames.push({ t: t(), label, path }); lastFrame = t(); return path; };
+  const hold = async (...want) => {
+    for (const k of [...held]) if (!want.includes(k)) { await page.keyboard.up(k); held.delete(k); }
+    for (const k of want) if (!held.has(k)) { await page.keyboard.down(k); held.add(k); }
+  };
+  const read = async () => {
+    const s = await page.evaluate(() => { const r = window.__wilds.read(), h = window.__wilds.skisHere(); return { position: r.position, eagle: h.eagle }; });
+    const [x, y, z] = s.position, under = ground(x, z, bounds);
+    const sample = { t: t(), x, y, z, above: y - under, heading: s.eagle.yaw, toTarget: Math.hypot(target.x - x, target.z - z), keys: [...held] };
+    samples.push(sample);
+    if (t() - lastFrame >= 1.5) await shot("flying");
+    return sample;
+  };
+  const step = (name, extra = {}) => { const s = samples.at(-1); steps.push({ name, t: t(), at: s && { x: s.x, z: s.z, above: s.above }, ...extra }); console.log(JSON.stringify(steps.at(-1))); };
+  /** A or D, whichever turns the eagle towards the target (A turns it left: its heading, atan2(dx, dz), grows). */
+  const turnKey = (s) => { const err = wrap(Math.atan2(target.x - s.x, target.z - s.z) - s.heading); return Math.abs(err) < 0.04 ? null : err > 0 ? "a" : "d"; };
+  try {
+    await page.addInitScript(() => localStorage.setItem("review-inbox.office-layout", "building"));
+    await page.goto(`${url}/?wildsMeasure=1#/world`);
+    await page.waitForFunction(() => window.__wilds?.read().chunks === 81, null, { timeout: 30000 });
+    // The help says what the keys do now (opened by keyboard: Tab to the button, Enter).
+    const controls = page.getByRole("button", { name: "Controls" });
+    await controls.focus(); await page.keyboard.press("Enter");
+    const help = await page.getByRole("dialog", { name: "Office controls" }).innerText();
+    assert.match(help, /↑\s*↓\s*fly forward and back, the way the eagle points/);
+    assert.match(help, /W\s*S\s*nose up and down/);
+    assert.match(help, /A\s*D\s*or\s*←\s*→\s*turn/);
+    assert.match(help, /on skis\s*A\s*D\s*steer/);
+    await shot("controls-help");
+    await page.keyboard.press("Escape");
+    await controls.evaluate((el) => el.blur());
+    // Front door by keyboard as well.
+    const door = page.getByRole("button", { name: "Front door ↗" });
+    await door.focus(); await page.keyboard.press("Enter");
+    await door.evaluate((el) => el.blur());
+    await delay(2200);
+    let s = await read();
+    await shot("at-the-door");
+    step("at the door", { heading: s.heading });
+    // 1. Out of the door along the ground with Shift+↑: the nose is level, so it stays on the ground.
+    await hold("Shift", "ArrowUp");
+    const doorZ = s.z;
+    while ((s = await read()).z < doorZ + 18) { assert.ok(t() < 60, "walked out"); await delay(50); }
+    assert.ok(samples.filter((x) => x.z > doorZ + 4).every((x) => Math.abs(x.above - EYE) < 0.6), "a level nose keeps the eagle on the ground");
+    await hold();
+    step("outside, on the ground");
+    // 2. W tilts the nose up, then ↑ with B takes off and climbs.
+    await hold("w"); await delay(700); await hold();
+    await read(); await shot("nose-up");
+    step("nose up with W");
+    await hold("ArrowUp", "b");
+    const lifted = t();
+    while ((s = await read()).above < EYE + 6) { assert.ok(t() - lifted < 10, "took off"); await delay(50); }
+    await shot("took-off");
+    step("took off with ↑ and B");
+    // 3. A turns it away left for a moment (it banks into the turn), then A or D turn it towards the
+    // top station; 4. ↑ flies on there, W and S keeping it about 28 m over the land as it rises.
+    await hold("ArrowUp", "b", "a"); await delay(800);
+    await read(); await shot("banking-left-with-a");
+    await delay(500);
+    step("turned left with A");
+    const turns = new Set(["a"]);
+    for (;;) {
+      s = await read();
+      const dist = s.toTarget;
+      // Start down once a glide at about 0.5 rad would meet the ground short of the target.
+      if (dist < Math.max(90, (s.above - EYE) / Math.tan(0.5) * 0.9)) break;
+      const key = turnKey(s);
+      if (key) turns.add(key);
+      // The climb angle flown over the last ~0.4 s, against the one that heads for 28 m up.
+      const back = samples.findLast((x) => x.t < s.t - 0.4) ?? samples[0];
+      const climb = Math.atan2(s.y - back.y, Math.hypot(s.x - back.x, s.z - back.z) || 1e-6);
+      const want = Math.max(-0.35, Math.min(0.45, (28 - s.above) * 0.04));
+      const pitchKey = climb < want - 0.08 ? "w" : climb > want + 0.08 ? "s" : null;
+      await hold("ArrowUp", "b", ...(key ? [key] : []), ...(pitchKey ? [pitchKey] : []));
+      if (key === "d" && !steps.some((x) => x.name === "turning back with D")) { step("turning back with D"); await delay(500); await read(); await shot("banking-right-with-d"); }
+      assert.ok(t() < 120, "reached the mountain");
+      await delay(50);
+    }
+    assert.ok(turns.has("a") && turns.has("d"), "turned with A and D");
+    const high = Math.max(...samples.map((x) => x.above));
+    await shot("over-the-mountain");
+    step("near the top station", { highestAboveGround: high });
+    // 5. S tips the nose down; ↑ dives towards the station, the boost let go low down, and lands.
+    await hold("s", "ArrowUp", "b"); await delay(1300); await hold("ArrowUp", "b");
+    await read(); await shot("nose-down");
+    step("nose down with S");
+    const diving = t();
+    for (;;) {
+      s = await read();
+      if (Math.abs(s.above - EYE) < 0.35 && samples.slice(-4).every((x) => Math.abs(x.above - EYE) < 0.35)) break;
+      const key = turnKey(s);
+      await hold(...(s.above > EYE + 18 ? ["ArrowUp", "b"] : ["Shift", "ArrowUp"]), ...(key && s.toTarget > 25 ? [key] : []));
+      assert.ok(t() - diving < 60, "landed");
+      await delay(50);
+    }
+    await hold();
+    s = await read();
+    step("landed", { toTopStation: s.toTarget });
+    await delay(1500);
+    await read(); await shot("landed");
+    const lowest = Math.min(...samples.filter((x) => x.t > lifted).map((x) => x.above));
+    assert.ok(high > 20, `climbed well clear of the ground (${high.toFixed(1)} m)`);
+    assert.ok(lowest > EYE - 0.6, `never below its height over the ground (${lowest.toFixed(2)} m)`);
+    assert.ok(s.toTarget < 120, `landed near the top station (${s.toTarget.toFixed(0)} m)`);
+    assert.ok(failed.every((u) => new URL(u).pathname === "/api/machine"), failed.join(", "));
+    assert.deepEqual(errors.filter((e) => !(failed.length && e.includes("404"))), []);
+    await writeFile(join(out, "fly.json"), JSON.stringify({ date: new Date().toISOString(), browser: await browser.version(), viewport: "1280x720 DPR 1", renderer: "Chromium headless, ANGLE Metal", method: "Keyboard only (page.keyboard; the mouse is never used): Controls and Front door by focus + Enter, then ↑/W/S/A/D/B/Shift. Samples every ~50 ms from __wilds (camera position, eagle heading) and the land's own ground().", highestAboveGround: high, lowestAboveGroundAfterTakeoff: lowest, landedFromTopStation: s.toTarget, steps, frames, samples }, null, 2));
+  } finally {
+    await page.close();
+    const video = await page.video()?.path();
+    await context.close();
+    if (video) console.log(`Video: ${video}`);
+  }
 }
