@@ -24,7 +24,7 @@ export async function actOn(accepted: CommentAction, host: string | null): Promi
       return [out.comment, ...(out.followUp ? [out.followUp] : [])];
     }
     case "choose":
-      // A choice is the answer to the open question: the option, with the founder's note if he wrote one.
+      // A choice is the answer to the open question: the option, with the founder's note if they wrote one.
       return [await api<PageComment>(at("answer"), { method: "POST", body: { choice: accepted.option, ...(accepted.note ? { text: accepted.note } : {}) } })];
     case "reply":
       return [await api<PageComment>(at("reply"), { method: "POST", body: { text: accepted.text, clientId: crypto.randomUUID() } })];

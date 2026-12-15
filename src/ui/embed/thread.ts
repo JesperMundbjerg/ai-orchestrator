@@ -122,7 +122,7 @@ export async function threadView(root: HTMLElement): Promise<void> {
     const who = markerTurn(t);
     turn.className = `turn ${who.who}`;
     turn.textContent = who.text;
-    // The founder's check of a fix, or his OK on a decline or an answer: the same two moves as in the office.
+    // The founder's check of a fix, or their OK on a decline or an answer: the same two moves as in the office.
     checks.replaceChildren();
     if ((t.status === "fixed" && !t.verification) || t.awaitsAck) {
       const ok = el("button", { type: "button", className: "primary" }, t.status === "fixed" ? "Looks right" : "OK");

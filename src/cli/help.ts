@@ -196,7 +196,7 @@ export const DETAIL: Record<string, string> = {
        [--title "…"] [--plan] [--image FILE] [--video FILE] [--caption "text"]…
                                    2 to 6 options, each "Label: what happens"; the founder chooses one on the page or in
                                    the office, and it reaches you as the answer: "The founder chose: Label (what happens)",
-                                   with his note if he wrote one. --plan makes it a plan to choose
+                                   with their note if they wrote one. --plan makes it a plan to choose
   inbox comment fixed ID --commit SHA --note "…" --title "Fixed: please check" [--image FILE] [--video FILE]
                                    "fixed, please check", with what to look at
 

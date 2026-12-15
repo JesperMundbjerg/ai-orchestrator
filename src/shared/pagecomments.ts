@@ -592,7 +592,7 @@ export type EmbedActionMessage =
   | { type: "office-comment:answer"; version: 1; requestId?: string; id: string; text: string }
   | { type: "office-comment:verify"; version: 1; requestId?: string; id: string; verdict: CommentVerdict; note?: string }
   | { type: "office-comment:send-group"; version: 1; requestId?: string; teamId?: string; clientId?: string; comments: EmbedGroupItem[] }
-  // PROPOSED (marker cards): the founder's free reply, and his choice among an open question's options.
+  // PROPOSED (marker cards): the founder's free reply, and their choice among an open question's options.
   | { type: "office-comment:reply"; version: 1; requestId?: string; id: string; text: string }
   | { type: "office-comment:choose"; version: 1; requestId?: string; id: string; option: string; note?: string };
 
