@@ -8,7 +8,7 @@ import { WALL_H, type Vec2 } from "./spatial.ts";
 import type { Rect } from "./building.ts";
 import { usePace } from "./Pace.tsx";
 import { Bird } from "./Bird.tsx";
-import { advanceFlap, birdFraming, FLIGHT_HEIGHT, flightMotion, flightPose } from "./flight.ts";
+import { advanceFlap, birdFraming, FLIGHT_HEIGHT, flightMotion, flightPose, glideWeight } from "./flight.ts";
 import { OWL_SCALE, owlPose, poseOwl, seatedAt, settle, SIT_HEIGHT, standingAt } from "./owlPose.ts";
 import { BOOST_OFF, boostFovKick, boostLevel, boostSpeed, boostStep, boostTop } from "./jetpack.ts";
 import { Jetpack } from "./jetpackMesh.tsx";
@@ -113,7 +113,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
   const view = useRef({ yaw: start.yaw, pitch: pitchAt(lifted), x: start.pos[0], z: start.pos[1], fov: FOV, lift: lifted, eye: EYE + lifted * (top - EYE) });
   const keys = useRef(new Set<string>());
   const bird = useRef<Group>(null);
-  const beats = useRef({ phase: 0, motion: 0, time: 0 });
+  const beats = useRef({ phase: 0, motion: 0, time: 0, still: 0, glide: 0 });
   const flown = useRef(flightPose(0, 0, 0));
   const pose = useRef(owlPose());
   // Sitting and skiing: their eased pose weights, the ride or descent the owl is on (a new one starts
@@ -468,7 +468,8 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     const outside = away(bounds, v.x, v.z) > 4;
     pace?.outside(outside);
     const easing = (hold.sit > 0.002 && hold.sit < 0.998) || (hold.ski > 0.002 && hold.ski < 0.998);
-    if (forward || strafe || turn || climb || ctl.rate.yaw || ctl.rate.pitch || f || settling || thrust || riding || skiing || easing) {
+    const active = Boolean(forward || strafe || turn || climb || ctl.rate.yaw || ctl.rate.pitch || f || jump.current || settling || thrust || riding || skiing || easing);
+    if (active) {
       if (outside) pace?.walkedOutside(performance.now());
       else pace?.moved(performance.now());
     }
@@ -481,7 +482,10 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     b.motion = flightMotion(b.motion, Math.hypot(v.x - beforeX, v.z - beforeZ, flew) > 0.0001, step);
     b.phase = advanceFlap(b.phase, step, b.motion, k.has("ShiftLeft") || k.has("ShiftRight"));
     b.time += step;
-    flightPose(b.time, b.phase, b.motion, flown.current);
+    // Still, it settles into a calm glide on spread wings (flight.glideWeight), within the motion linger.
+    b.still = active ? 0 : b.still + step;
+    b.glide = glideWeight(b.glide, b.still, step);
+    flightPose(b.time, b.phase, b.motion, flown.current, b.glide);
     poseOwl(pose.current, flown.current, hold.sit, hold.ski, hold.lie, b.time, wearing);
     if (bird.current) {
       const framing = birdFraming(lens.fov), attached = Math.max(hold.sit, hold.ski);
@@ -496,9 +500,8 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       // Where the eagle is, for "Put on skis" (the ski area works out where they would go on).
       skisHere.eagle.x = bird.current.position.x; skisHere.eagle.z = bird.current.position.z; skisHere.eagle.yaw = facing(v.yaw); // facing() is its own inverse: view yaw to heading.
     }
-    // Hover beats need the existing 20 Hz motion tier, not the 5 Hz idle tier. Only
-    // actual outdoor travel above requests 60 Hz; hidden tabs still draw no frames.
-    pace?.moved(performance.now());
+    // No ask for frames here: once still, the glide reads well at the office's 5 fps still rate.
+    // Only actual outdoor travel above requests 60 Hz; hidden tabs still draw no frames.
   }, -1);
 
   return <group ref={bird} name="founder-bird"><Bird pose={pose} bounds={bounds} /><Jetpack pose={pose} level={boost} clock={beats} /></group>;
