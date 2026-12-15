@@ -281,7 +281,7 @@ test("slowly into an obstacle the eagle only stops against it; a glancing touch 
   assert.ok(glanced >= 2, `glanced off ${glanced}`);
 });
 
-test("the off-piste's outer side and the funnel back onto the run stop the eagle as the run's edges do", () => {
+test("the off-piste's outer side stops the eagle as the run's edges do; the funnel back onto the run carries it along", () => {
   // Pointing out across the open off-piste, and straight on down into the funnel, where no obstacle is in the way.
   let tried = 0;
   for (const [from, to, inside, a] of [[OFF_OPEN + 2, OFF_CLOSE - 15, 9, 0.6], [OFF_CLOSE + 8, OFF_OUT - 15, 7, 0]] as const) {
@@ -297,9 +297,11 @@ test("the off-piste's outer side and the funnel back onto the run stop the eagle
     hold(r, 0, 12, (q) => { past = Math.max(past, q.s - rightAt(q.u)); assert.equal(q.yaw, yaw, "the side never turns the skis"); });
     assert.equal(r.crashes, 0);
     assert.ok(past <= 1e-9, `never past the side (${past.toFixed(3)} m)`);
-    // Square to the side (which runs at an angle where it moves in): stopped within EDGE of it.
-    const square = (rightAt(r.u) - r.s) * Math.cos(Math.atan(rightAt(r.u + 0.5) - rightAt(r.u - 0.5)));
-    assert.ok(r.v === 0 && square > SHORT * 0.5 && square < EDGE + 0.3, `stopped just inside it (${square.toFixed(2)} m square to it)`);
+    if (a > 0) {
+      // Square to the side: stopped within EDGE of it.
+      const square = (rightAt(r.u) - r.s) * Math.cos(Math.atan(rightAt(r.u + 0.5) - rightAt(r.u - 0.5)));
+      assert.ok(r.v === 0 && square > SHORT * 0.5 && square < EDGE + 0.3, `stopped just inside it (${square.toFixed(2)} m square to it)`);
+    } else assert.ok(r.u > OFF_OUT, `straight on down, the funnel carried it along and back onto the run (${r.u.toFixed(0)} m down, ${r.v.toFixed(1)} m/s)`);
   }
   assert.equal(tried, 2);
 });

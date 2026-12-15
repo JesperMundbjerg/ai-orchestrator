@@ -114,6 +114,27 @@ test("the legs push harder and more readily: from standing anywhere pointed down
   assert.ok(up.v === 0 && up.push < 0.01, "pointed back up the hill it stands, no push");
 });
 
+test("a side that moves in carries the eagle along: going down the run beside it, it is never stopped, never past it, and the skis keep their heading", () => {
+  // The finish's left side moves right from 175 m to 255 m down; down the run (and between that and the side's line) it carries the eagle.
+  for (const a of [0, 0.1, 0.2]) for (const u0 of [180, 200, 220, 235]) {
+    // (At a moment no skier slides by to nudge it.)
+    const r = at(u0, leftAt(u0) + 0.3, a, 6, null, 222), yaw = r.yaw;
+    let slowest = Infinity, past = -Infinity, carried = 0;
+    hold(r, 0, 6, (x) => {
+      if (x.u < 250) slowest = Math.min(slowest, x.v);
+      past = Math.max(past, leftAt(x.u) - x.s);
+      if (x.s - leftAt(x.u) < 0.01) carried++;
+      assert.equal(x.yaw, yaw, "the side never turns the skis");
+    });
+    assert.ok(slowest > 3, `from ${u0} m, ${a} right of the way down: never slower than ${slowest.toFixed(2)} m/s beside it`);
+    assert.ok(past <= 1e-9, `never past the side (${past.toFixed(3)} m)`);
+    if (a === 0) assert.ok(carried > 100, `pressed along by the side (${carried} steps)`);
+  }
+  // Pointing out of the way down (left of it) beside it is out: it stops there, as at any edge.
+  const out = hold(at(220, leftAt(220) + 2, -0.3, 6, null, 222), 0, 6);
+  assert.ok(out.v === 0 && out.s - leftAt(out.u) > 0.2, `pointing left of the way down, it stopped ${(out.s - leftAt(out.u)).toFixed(2)} m inside the side`);
+});
+
 /** A state `back` metres before touching obstacle `n`, heading at it so its line passes `off` (share of the contact distance) from the middle; null if another obstacle is in the way. */
 function runUp(n: number, back: number, off: number, v: number): Run | null {
   const o = OBSTACLES[n]!, down = runPoint(area, o.u, o.s).yaw, reach = o.r + EAGLE_R, fx = Math.sin(down), fz = Math.cos(down);

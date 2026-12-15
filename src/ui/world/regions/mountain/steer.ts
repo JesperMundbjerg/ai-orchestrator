@@ -134,6 +134,8 @@ const LEAN_IN = 0.12, LEAN_MOST = 0.85, VIEW = 0.8;
 export const CRASH_V = 4;
 /** An edge's stop brakes at no more than this (m/s², a firm hockey stop) where there is room: faster, it starts braking further in, up to half the band. */
 export const EDGE_BRAKE = 6;
+/** Pointed out of the band while already at a side's stop at speed (carried there by a side that moves in), it brakes this hard (m/s²). */
+const PINNED = 12;
 /** Held at an obstacle's side, the legs step it round with at least SLIDE of their push; pointing within SQUARE (the sine, 3°) of its middle, it stands against it. */
 export const SLIDE = 0.5, SQUARE = 0.05;
 /** Seconds a crash keeps the eagle down: falling over, lying in the snow and getting up. */
@@ -262,6 +264,22 @@ const leftSlope = (u: number) => (leftAt(u + 0.5) - leftAt(u - 0.5));
 /** The band's right side at u: LIMIT, or where the off-piste opens, its outer side. */
 export const rightAt = (u: number) => outerAt(u);
 const rightSlope = (u: number) => (rightAt(u + 0.5) - rightAt(u - 0.5));
+/** Where a side moves in, skis pointing up to this far out of the way down (radians; no further than the side moves in) still count as going down the run: the run bends under straight skis by about this much beside them. */
+export const CARRY_SLACK = 0.1;
+/**
+ * The angle off the way down (a, positive right) past which skis at the left side point out of the
+ * band: the side's own line where it moves out or runs straight; where it moves in (it carries
+ * the eagle along), the way down, less CARRY_SLACK.
+ */
+export function outLeft(u: number): number {
+  const line = Math.atan(leftSlope(u));
+  return line > 0 ? -Math.min(CARRY_SLACK, line) : line;
+}
+/** As outLeft, for the right side: skis at it pointing right of this point out. */
+export function outRight(u: number): number {
+  const line = Math.atan(rightSlope(u));
+  return line < 0 ? Math.min(CARRY_SLACK, -line) : line;
+}
 
 export const copyRun = (from: Run, to: Run): Run => Object.assign(to, from);
 
@@ -339,25 +357,34 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
     let accel = snow + skate * kick;
     if (floor > -Infinity) accel = Math.max(accel, floor > 0 ? floor * kick : floor);
     pushing = skate > 0.1 || (floor > -Infinity && v < V_LEGS && snow + skate < PUSH / 2);
-    // Near a side going out of the band (out of the side's own line, where it moves in): gravity
-    // no longer pushes, and it brakes evenly to a stop SHORT inside the side, from EDGE inside it,
-    // or faster, from where a stop at EDGE_BRAKE needs (no further in than half the band). Pointing
-    // back in, it goes again.
+    // Near a side going out of the band: gravity no longer pushes, and it brakes evenly to a stop
+    // SHORT inside the side, from EDGE inside it, or faster, from where a stop at EDGE_BRAKE needs (no
+    // further in than half the band). Pointing back in, it goes again. Out is out of the side's own
+    // line where it moves out (the off-piste opening); where it moves in (the finish's left side, the
+    // off-piste's funnel) it is out of the run's way down (CARRY_SLACK aside): going down the run or
+    // between that and the side's line, the side carries it along (below), as the founder chose
+    // (`ski-real-edges`).
     const zone = clamp(SHORT + (v * v) / (2 * EDGE_BRAKE), EDGE, Math.max(EDGE, (hi - lo) / 2));
-    const out = s > hi - zone ? Math.sin(ta - Math.atan(rightSlope(u))) : s < lo + zone ? Math.sin(Math.atan(leftSlope(u)) - ta) : 0;
-    if (out > 0) {
+    const out = s > hi - zone ? Math.sin(ta - outRight(u)) : s < lo + zone ? Math.sin(outLeft(u) - ta) : 0;
+    if (out > 1e-6) {
+      // (Already at the stop, or pressed against a side that carried it, it stops at once when slow,
+      // else as hard as a skier can, PINNED, held at the side.)
       const room = s > hi - zone ? hi - SHORT - s : s - lo - SHORT;
-      accel = room <= STOPPED ? -Infinity : Math.min(0, accel) - (v * v * out) / (2 * room);
+      accel = room > STOPPED ? Math.min(0, accel) - (v * v * out) / (2 * room) : v < V_MIN ? -Infinity : Math.min(0, accel) - PINNED;
       pushing = false;
     }
     v = Math.max(0, v + accel * H);
   }
-  // Along the run and across it. The band's sides hold it in, and the finish's moving left side
-  // carries it along; once outside that (pushed by a skier) it goes no further out.
-  const along = v * Math.cos(ta) * H, across = v * Math.sin(ta) * H;
-  const k = bend(area, u), held = (to: number, was: number) => clamp(to, Math.min(leftAt(u), was), Math.max(rightAt(u), Math.min(was, hi)));
+  // Along the run and across it. The band's sides hold it in; at a side that moves in, going
+  // between the run's way down and the side's line, it goes along the side's line, carried by it,
+  // at its speed. Once outside the band (pushed by a skier) it goes no further out.
+  const lineL = Math.atan(leftSlope(u)), lineR = Math.atan(rightSlope(u));
+  const go = s <= lo + 1e-6 && lineL > 0 && ta >= outLeft(u) && ta < lineL ? lineL : s >= hi - 1e-6 && lineR < 0 && ta <= outRight(u) && ta > lineR ? lineR : ta;
+  const along = v * Math.cos(go) * H, across = v * Math.sin(go) * H;
+  // (Nudged past the left side by a skier, it moves in with the side by `carry`, never further out.)
+  const k = bend(area, u), held = (to: number, was: number, carry: number) => clamp(to, was >= lo - 1e-6 ? leftAt(u) : Math.min(leftAt(u), was + carry), was <= hi + 1e-6 ? rightAt(u) : Math.max(rightAt(u), hi));
   u = clamp(u + along / Math.max(0.3, 1 + s * k), U_TOP, RUN_LENGTH);
-  s = held(s + across, s);
+  s = held(s + across, s, Math.max(0, leftAt(u) - lo));
   // Out of the skiers' way: slide aside within AVOID (now, or LEAD seconds on), and never closer than GAP.
   const now = r.clock;
   for (let i = 0; i < SKIERS; i++) {
@@ -382,7 +409,7 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
     const sideways = dx * nx + dz * nz, side = sideways > 0.25 ? 1 : sideways < -0.25 ? -1 : middle >= s ? 1 : -1;
     s += side * NUDGE * (1 - d / AVOID) * H;
   }
-  s = held(s, nudged);
+  s = held(s, nudged, 0);
   p = runPoint(area, u, s);
   let tx = Math.sin(p.yaw), tz = Math.cos(p.yaw);
   nx = -tz; nz = tx;

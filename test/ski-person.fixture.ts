@@ -9,7 +9,7 @@ import type { SkiArea } from "../src/ui/world/regions/mountain/ski.ts";
 import { descend, descendHere, skiing } from "../src/ui/world/regions/mountain/descent.ts";
 import { skiPose } from "../src/ui/world/regions/mountain/liftRide.ts";
 import { skiSpot, spot } from "../src/ui/world/regions/mountain/anywhere.ts";
-import { EDGE, LIMIT, U_STOP, UPHILL, leftAt, rightAt, runPoint, type Run } from "../src/ui/world/regions/mountain/steer.ts";
+import { EDGE, LIMIT, U_STOP, UPHILL, leftAt, outLeft, outRight, rightAt, runPoint, type Run } from "../src/ui/world/regions/mountain/steer.ts";
 import { pilot } from "./ski-pilot.fixture.ts";
 
 export const STUCK_V = 0.5, STUCK_FOR = 1;
@@ -36,16 +36,15 @@ export function why(r: Run, since: number): string {
   if (r.fallen > 0 || since < 2.5) return "crash";
   const hi = rightAt(r.u), lo = leftAt(r.u);
   if (Math.abs(r.a) > UPHILL) return "uphill";
-  if (pointingOut(r) > 0) return lo > -LIMIT + 0.5 && r.s < lo + EDGE ? "edge (finish's moving left side)" : r.s > hi - EDGE && hi < rightAt(r.u - 3) - 0.5 ? "edge (off-piste funnel)" : "edge";
+  if (pointingOut(r) > 0) return lo > -LIMIT + 0.5 && r.s < lo + EDGE ? "edge (by the finish's moving left side)" : r.s > hi - EDGE && hi < rightAt(r.u - 3) - 0.5 ? "edge (by the off-piste funnel)" : "edge";
   if (r.u >= U_STOP - 1) return "run-out";
   return "accident";
 }
 
-/** Which way the skis point out of the band at a side, as steer.ts reads it (> 0 pointing out). */
+/** Which way the skis point out of the band at a side, as steer.ts reads it (> 0 pointing out): out of a side's line where it moves out, out of the way down where it moves in (it carries the eagle along). */
 export function pointingOut(r: Run): number {
   const hi = rightAt(r.u), lo = leftAt(r.u);
-  const rs = Math.atan(rightAt(r.u + 0.5) - rightAt(r.u - 0.5)), ls = Math.atan(leftAt(r.u + 0.5) - leftAt(r.u - 0.5));
-  return r.s > hi - EDGE ? Math.sin(r.a - rs) : r.s < lo + EDGE ? Math.sin(ls - r.a) : 0;
+  return r.s > hi - EDGE ? Math.sin(r.a - outRight(r.u)) : r.s < lo + EDGE ? Math.sin(outLeft(r.u) - r.a) : 0;
 }
 
 /**
