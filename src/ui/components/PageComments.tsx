@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isDoneComment, type PageComment, type PageCommentThread } from "../../shared/pagecomments.ts";
 import { ago } from "../format.ts";
 import { sendOnEnter } from "../sendKey.ts";
@@ -29,19 +29,45 @@ const post = async (path: string, body: unknown) => {
   if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `request failed (${res.status})`);
 };
 
+/** Whether an element is wholly inside what its nearest scrolling ancestor (else the window) shows. */
+function wholeInView(el: HTMLElement): boolean {
+  let area = { top: 0, bottom: innerHeight };
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    if (/(auto|scroll)/.test(getComputedStyle(p).overflowY)) { area = p.getBoundingClientRect(); break; }
+  }
+  const box = el.getBoundingClientRect();
+  return box.top >= area.top && box.bottom <= area.bottom;
+}
+
 /**
  * The comment's conversation and its one field. The lines are fetched when it opens and again whenever it grows: the
  * founder's on the right, the team's on the left, cards in the office's card look. Under them, whose move it is, then
  * what the founder can do, all with the same field (markerMoves, the page's thread view offers the same): Enter or the
  * send button answers an open question in words, else replies; an option takes the words as its note; Looks right or OK,
- * and Still wrong, Still unclear or Fix it after all, which sends it back with the words as what is wrong. It opens by
- * itself on the founder's turn.
+ * and Still wrong, Still unclear or Fix it after all, which sends it back with the words as what is wrong. Its section
+ * keeps at most one conversation open (one field), and the field is brought into view when it opens and after each move.
  */
-function Conversation({ comment }: { comment: PageComment }) {
-  const yours = markerTurn(comment).who === "founder";
-  const [open, setOpen] = useState(yours);
-  useEffect(() => { if (yours) setOpen(true); }, [yours]);
+function Conversation({ comment, open, onToggle }: { comment: PageComment; open: boolean; onToggle: (open: boolean) => void }) {
   const [thread, setThread] = useState<PageCommentThread | null>(null);
+  const composer = useRef<HTMLDivElement>(null);
+  // Set when it opens and after the founder's own move; taken once the lines it waits for are drawn.
+  const reveal = useRef(false);
+  useEffect(() => { if (open) reveal.current = true; }, [open]);
+  useEffect(() => {
+    if (!open || !thread || !reveal.current) return;
+    reveal.current = false;
+    // Only when it is not wholly in view, and then at the bottom of what scrolls, so the lines above it stay in view. A few
+    // frames, so a panel that keeps itself at its newest message while the lines lay out does not win.
+    let frames = 3;
+    let raf = 0;
+    const show = () => {
+      const el = composer.current;
+      if (el && !wholeInView(el)) el.scrollIntoView({ block: "end" });
+      if (--frames > 0) raf = requestAnimationFrame(show);
+    };
+    raf = requestAnimationFrame(show);
+    return () => cancelAnimationFrame(raf);
+  }, [open, thread]);
   useEffect(() => {
     if (!open) return;
     let alive = true;
@@ -58,7 +84,7 @@ function Conversation({ comment }: { comment: PageComment }) {
   const act = async (verb: string, body: unknown, clear = true) => {
     if (busy) return;
     setBusy(true); setError(null);
-    try { await post(`/api/page-comments/${comment.id}/${verb}`, body); if (clear) setText(""); }
+    try { await post(`/api/page-comments/${comment.id}/${verb}`, body); if (clear) setText(""); reveal.current = true; }
     catch (err) { setError((err as Error).message); } finally { setBusy(false); }
   };
   const send = () => {
@@ -73,7 +99,7 @@ function Conversation({ comment }: { comment: PageComment }) {
   };
 
   return (
-    <details className="comment-thread" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+    <details className="comment-thread" open={open} onToggle={(e) => onToggle((e.target as HTMLDetailsElement).open)}>
       <summary className="muted">Conversation · {comment.entryCount} · last {comment.lastEntryFrom === "founder" ? "yours" : "the team's"} {ago(comment.lastEntryAt)}</summary>
       {thread ? (
         <div className="comment-thread-lines">
@@ -93,8 +119,8 @@ function Conversation({ comment }: { comment: PageComment }) {
         </div>
       ) : <div className="muted">Loading…</div>}
       <MarkerTurn comment={comment} />
-      {moves.open ? (
-        <div className="comment-composer">
+      {open && moves.open ? (
+        <div className="comment-composer" ref={composer}>
           <textarea aria-label={`Reply on ${comment.id}`} {...box} placeholder={moves.placeholder} rows={2} onKeyDown={sendOnEnter(send)} />
           <div className="order-meta comment-moves">
             {moves.ok ? <button type="button" className="primary" disabled={busy} onClick={() => void act("verify", { verdict: "verified" }, false)}>{moves.ok}</button> : null}
@@ -123,7 +149,7 @@ function MetaBlock({ meta }: { meta: unknown }) {
 }
 
 /** One comment as a list row. */
-function renderComment(c: PageComment) {
+function renderComment(c: PageComment, open: boolean, onToggle: (open: boolean) => void) {
   return (
     <li key={c.id} className="order instruction from-you">
       <div className="order-head">
@@ -137,7 +163,7 @@ function renderComment(c: PageComment) {
       {c.status === "asked" && c.question ? <div className="order-text order-answer"><strong>{c.by ?? "The lead"} asks:</strong> {c.question}</div> : null}
       {c.status === "answered" && c.note ? <div className="order-text order-answer"><strong>{c.by ? `${c.by} answered:` : "Answered:"}</strong> {c.note}</div> : null}
       {c.status === "declined" && c.note && c.awaitsAck ? <div className="order-text order-answer"><strong>{c.by ? `${c.by} declined:` : "Declined:"}</strong> {c.note}</div> : null}
-      <Conversation comment={c} />
+      <Conversation comment={c} open={open} onToggle={onToggle} />
       <div className="order-meta">
         <span className={`delivery ${DELIVERY_CLASS[c.status]}`} title={c.note ?? undefined}>
           {c.landing ? `fixing — waiting for ${c.landing.branch}` : LABEL[c.status]}{c.by ? ` by ${c.by}` : ""}{c.note && c.status !== "answered" && !c.awaitsAck ? `: ${c.note}` : ""}
@@ -153,14 +179,58 @@ function renderComment(c: PageComment) {
   );
 }
 
-/** A team's page comments, newest first: the office's own queue, live from its status stream. */
-export function PageCommentsSection({ teamId }: { teamId: string }) {
+/**
+ * A team's page comments, newest first: the office's own queue, live from its status stream. At most one comment's
+ * conversation is open, so there is one field: `open`/`onOpen` let the panel around it know which (and close it), else
+ * the section keeps it. A conversation opens by itself when its comment turns the founder's (the newest such turn when
+ * several do at once), unless another one is open: it never takes the field from a conversation the founder is in. When
+ * the open one's comment is done (the founder's OK), the next comment waiting on the founder opens, else none does.
+ */
+export function PageCommentsSection({ teamId, open: openProp, onOpen, onField }: {
+  teamId: string;
+  open?: string | null;
+  onOpen?: (id: string | null) => void;
+  /** Told whether the open conversation has a field, which is then the panel's one field. */
+  onField?: (has: boolean) => void;
+}) {
   const [comments, setComments] = useState<PageComment[]>([]);
+  const [own, setOwn] = useState<string | null>(null);
+  const openId = onOpen ? openProp ?? null : own;
+  const setOpen = onOpen ?? setOwn;
+  const current = useRef(openId);
+  current.current = openId;
+  const loaded = useRef(false);
+  // The comments whose turn is the founder's, as last seen: one that joins them is a new turn.
+  const turns = useRef(new Set<string>());
+  const yours = comments.filter((c) => markerMoves(c).open && markerTurn(c).who === "founder")
+    .sort((a, b) => (b.lastEntryAt ?? "").localeCompare(a.lastEntryAt ?? ""));
+  const yoursKey = yours.map((c) => c.id).join(" ");
+  const openComment = comments.find((c) => c.id === openId);
+  const field = !!openComment && markerMoves(openComment).open;
+  const ended = !openComment || isDoneComment(openComment);
+  // The open conversation while its comment is still to do: once it is done (the founder's OK), it goes out of sight
+  // under "done", and the next comment waiting on the founder opens in its place.
+  const openTodo = useRef<string | null>(null);
+  useEffect(() => {
+    if (!loaded.current) return;
+    const fresh = yours.filter((c) => !turns.current.has(c.id));
+    turns.current = new Set(yours.map((c) => c.id));
+    const id = current.current;
+    if (id && openTodo.current === id && ended) setOpen(yours[0]?.id ?? null);
+    else if (!id && fresh.length) setOpen(fresh[0]!.id);
+    else if (id && !openComment) setOpen(null);
+    openTodo.current = ended ? null : id;
+  }, [yoursKey, comments.map((c) => c.id).join(" "), openId, ended]);
+  useEffect(() => { onField?.(field); }, [field]);
+  const toggle = (id: string) => (isOpen: boolean) => {
+    if (isOpen) { if (current.current !== id) setOpen(id); }
+    else if (current.current === id) setOpen(null);
+  };
   useEffect(() => {
     let alive = true;
     const load = () => void fetch(`/api/page-comments?team=${encodeURIComponent(teamId)}&limit=${FETCH}`)
       .then((r) => (r.ok ? r.json() : { comments: [] }))
-      .then((out: { comments: PageComment[] }) => { if (alive) setComments(out.comments); })
+      .then((out: { comments: PageComment[] }) => { if (alive) { loaded.current = true; setComments(out.comments); } })
       .catch(() => {});
     load();
     const source = new EventSource(`/api/page-comments/events?team=${encodeURIComponent(teamId)}&limit=1`);
@@ -177,11 +247,11 @@ export function PageCommentsSection({ teamId }: { teamId: string }) {
   return (
     <div>
       <div className="section-label">Page comments{open ? ` · ${open} open` : ""}{asked ? ` · ${asked} asked` : ""}{check ? ` · ${check} to check` : ""}</div>
-      {todo.length ? <ul className="order-list">{todo.map(renderComment)}</ul> : null}
+      {todo.length ? <ul className="order-list">{todo.map((c) => renderComment(c, openId === c.id, toggle(c.id)))}</ul> : null}
       {done.length ? (
         <details className="muted">
           <summary>{done.length} done</summary>
-          <ul className="order-list">{done.map(renderComment)}</ul>
+          <ul className="order-list">{done.map((c) => renderComment(c, openId === c.id, toggle(c.id)))}</ul>
         </details>
       ) : null}
     </div>

@@ -14,3 +14,7 @@
 .comment-composer { display: flex; flex-direction: column; gap: 6px; }
 .comment-composer textarea { width: 100%; font: inherit; min-width: 0; }
 .comment-moves { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+/* While a page comment's conversation is open in a team panel, its field is the panel's one field: the message box gives
+   way to this line, which brings it back. */
+.comment-talking { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; }

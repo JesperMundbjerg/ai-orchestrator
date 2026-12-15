@@ -109,10 +109,14 @@ try {
       await view.locator(".world-top").waitFor();
       await view.getByText("Orbits").first().click().catch(() => {});
       await view.getByText("Page comments").waitFor();
-      // A conversation opens by itself on the founder's turn (a fix to check); the others open on a click.
+      // A conversation opens by itself on the founder's turn (a fix to check); the others open on a click. One is open
+      // at a time, and its field is the panel's one field: the team's message box gives way while it is open.
       const openConversation = async (r) => { if (!(await r.locator("details.comment-thread[open]").count())) await r.locator("summary", { hasText: "Conversation" }).click(); };
+      const opened = view.locator("details.comment-thread[open]");
+      await opened.first().waitFor();
+      assert.equal(await opened.count(), 1, "one conversation open at a time");
+      assert.equal(await view.getByLabel("Message Orbits").count(), 0, "the team's message box gives way to the comment's field");
       const row = view.locator("li.order", { hasText: "The orbit label overlaps the planet on phones." });
-      await row.locator("details.comment-thread[open]").waitFor();
       await openConversation(row);
       await row.getByText("Moved the orbit label outside the ring on phones").first().waitFor();
       await row.getByText("Below 600 px the label now sits outside").waitFor();
@@ -129,6 +133,8 @@ try {
       const wrong = view.locator("li.order", { hasText: "The focus marker is missing." });
       await openConversation(wrong);
       await wrong.getByText("It is on the wrong focus.").waitFor();
+      assert.equal(await opened.count(), 1, "opening another conversation closes the first");
+      assert.equal(await row.locator("details.comment-thread[open]").count(), 0);
       await wrong.screenshot({ path: join(shots, "thread-still-wrong.png") });
       await view.screenshot({ path: join(shots, "panel.png"), fullPage: true });
       assert.deepEqual(errors, []);

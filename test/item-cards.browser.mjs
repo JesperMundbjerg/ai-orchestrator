@@ -1,10 +1,10 @@
 // npm run build && PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node test/item-cards.browser.mjs
-// Office items in the card look marker cards share (MarkerCard.tsx and ItemCard.tsx): a decision with options, the
+// Office items in the card look marker cards share (the parts in Card.tsx): a decision with options, the
 // recommended one marked, and an image; a try-it with a video; a milestone with what was fixed and a screenshot. Each is
 // a card with a badge, a title, its words, its images and videos inline, the options, and the whose-turn line; every item
 // behaviour stays: an option with your own words as its note, the always-open field, Accept and Needs changes, the card's
-// thread. Checked in the inbox, in the 3D office's answer window and at phone width (390 px), with the page comments' own
-// card in the team panel. Screenshots go to EVIDENCE_DIR (default: a temporary folder); ITEM_CARDS_BEFORE=1 only takes
+// thread. Checked in the inbox, in the 3D office's answer window (its reply bar below the card, covering none of it) and
+// at phone width (390 px). Screenshots go to EVIDENCE_DIR (default: a temporary folder); ITEM_CARDS_BEFORE=1 only takes
 // them (for the look before cards), without the card checks.
 // Scratch office: own free port, temporary HOME/data, no herdr, no integrations, headless only.
 import assert from "node:assert/strict";
@@ -141,7 +141,15 @@ try {
   await dialog.getByRole("heading", { name: /Try the planet's speed/ }).waitFor();
   await delay(600);
   await shot(page, "04-office-answer-try.png");
-  if (!before) await dialog.locator(".item-card .card-badge", { hasText: "Try it" }).waitFor();
+  if (!before) {
+    await dialog.locator(".item-card .card-badge", { hasText: "Try it" }).waitFor();
+    // The reply bar sits below what scrolls: in view from the start, and over none of the card (the video, the context).
+    const [body, foot, video, approve] = await Promise.all([".answer-body", ".answer-foot", ".item-card video", ".answer-foot .respond"].map((s) => dialog.locator(s).first().boundingBox()));
+    assert.ok(body && foot && video && approve, "the dialog has a scrolling body and a footer with the reply bar");
+    assert.ok(body.y + body.height <= foot.y + 1, "the card scrolls above the reply bar, never behind it");
+    assert.ok(video.y + video.height <= foot.y, "the video is not covered by the reply bar");
+    assert.ok(foot.y + foot.height <= 900, "the reply bar is on screen");
+  }
   await dialog.getByRole("button", { name: "Approve" }).click();
   for (let i = 0; ; i++) {
     const d = await (await fetch(`${url}/api/items/${tryIt}`)).json();

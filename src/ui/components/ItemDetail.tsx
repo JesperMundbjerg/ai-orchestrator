@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { DELIVERY_LABEL } from "../../shared/harnesses.ts";
 import type { Evidence, HistoryEvent, ItemDetail } from "../../shared/types.ts";
 import { api } from "../api.ts";
@@ -22,9 +23,12 @@ const onCard = (e: Evidence, revision: number) => e.revision === revision && (e.
  * An item as a card, in the same card parts as a page comment's cards (Card.tsx): its badge, title and request, the
  * current images and videos inline, the options with the recommended one marked (Respond), the conversation with its
  * whose-turn line, and the one field that is always open. Older evidence and documents stay in the Evidence tab.
- * onDone moves on once any response to the item has been accepted; without it, onNext does.
+ * onDone moves on once any response to the item has been accepted; without it, onNext does. replyBar is where a try's
+ * or review's reply bar goes: left out, it stays at the card's foot (sticky, as in the inbox); an office dialog passes
+ * its footer, below what scrolls, so the bar is always in view and covers nothing of the card (null while that footer
+ * is not there yet). A decision's options and field are part of its card and stay in it.
  */
-export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiting }: { detail: ItemDetail; onNext: (() => void) | null; onDone?: () => void; onAnswered?: () => void; othersWaiting?: boolean }) {
+export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiting, replyBar }: { detail: ItemDetail; onNext: (() => void) | null; onDone?: () => void; onAnswered?: () => void; othersWaiting?: boolean; replyBar?: HTMLElement | null }) {
   const { item, task, project, evidence, replies } = detail;
   const media: CardMediaItem[] = evidence.filter((e) => onCard(e, item.revision)).map((e) => ({
     id: e.id, kind: e.kind as "image" | "video", src: e.href, caption: e.caption, note: `captured ${clock(e.capturedAt)}${e.sourceRevision ? ` · ${e.sourceRevision}` : ""}`,
@@ -140,7 +144,10 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
       </div>
 
       <ItemConversation detail={detail}>
-        {(sending) => <Respond key={item.revision} detail={detail} {...sending} onNext={onNext} onDone={onDone ?? onNext ?? undefined} othersWaiting={othersWaiting} onOpenPreview={() => setTab("pages")} />}
+        {(sending) => {
+          const bar = <Respond key={item.revision} detail={detail} {...sending} onNext={onNext} onDone={onDone ?? onNext ?? undefined} othersWaiting={othersWaiting} onOpenPreview={() => setTab("pages")} />;
+          return replyBar === undefined ? bar : replyBar ? createPortal(bar, replyBar) : null;
+        }}
       </ItemConversation>
       <p className="route-note">{DELIVERY_LABEL[task.capabilities.reply]}.</p>
     </article>

@@ -63,16 +63,24 @@ try {
     await page.getByText(/Page comments · 2 to check/).waitFor();
     assert.equal(await page.getByText("waiting for your OK").count(), 2, "both wait for the founder");
     assert.ok(await page.getByText("The sun is drawn to scale.").count(), "the reason is shown");
-    assert.ok(await page.getByRole("button", { name: "Fix it after all", exact: true }).count());
+    // One conversation is open at a time (one field): the newest turn, the answer, with its own moves.
+    const row = (text) => page.locator("li.order", { hasText: text });
+    const ok = page.getByRole("button", { name: "OK", exact: true });
+    await row("Why is the orbit an ellipse?").locator("details.comment-thread[open]").waitFor();
     assert.ok(await page.getByRole("button", { name: "Still unclear", exact: true }).count());
-    assert.equal(await page.getByRole("button", { name: "OK", exact: true }).count(), 2);
+    assert.equal(await ok.count(), 1);
+    assert.equal(await page.getByLabel("Message Dispatch").count(), 0, "the team's message box gives way to the comment's field");
     await page.getByText(/Page comments · 2 to check/).scrollIntoViewIfNeeded();
     await page.screenshot({ path: join(shots, "01-waiting-for-ok.png") });
-    await page.getByRole("button", { name: "OK", exact: true }).first().click();
-    await page.getByRole("button", { name: "OK", exact: true }).first().waitFor({ state: "visible" });
-    await until(async () => (await page.getByRole("button", { name: "OK", exact: true }).count()) === 1, "the first OK did not land");
-    await page.getByRole("button", { name: "OK", exact: true }).click();
+    // The OK closes that comment; the next one waiting on the founder opens with its moves.
+    await ok.click();
+    await row("Make the sun much bigger.").locator("details.comment-thread[open]").waitFor();
+    await page.getByRole("button", { name: "Fix it after all", exact: true }).waitFor();
+    assert.equal(await ok.count(), 1);
+    await ok.click();
     await page.getByText("2 done").waitFor();
+    // Nothing left to answer: the team's message box is back.
+    await page.getByLabel("Message Dispatch").waitFor();
     for (const id of [declined, answered]) {
       const c = await call("GET", `/api/page-comments/${id}`);
       assert.deepEqual([c.state, c.awaitsAck, c.verification], ["done", null, "verified"], id);

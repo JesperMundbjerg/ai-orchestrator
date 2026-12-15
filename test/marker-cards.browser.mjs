@@ -250,8 +250,19 @@ try {
     const row = officeSmall.locator("li.order").filter({ hasText: "On a phone the orbit label" }).first();
     await row.locator("details.comment-thread[open]").waitFor();
     const option = row.getByRole("button", { name: /^Real eccentricity/ });
-    await option.scrollIntoViewIfNeeded();
+    // One field: while the comment's conversation is open the team's message box gives way, and the office itself
+    // brings the comment's field and its Reply fully into the panel's view (the test does not scroll here).
+    const panel = officeSmall.locator(".chat-panel");
+    const shownWhole = async (locator, what) => {
+      const [box, area] = await Promise.all([locator.boundingBox(), panel.locator(".chat-scroll").boundingBox()]);
+      assert.ok(box && area && box.y >= area.y - 1 && box.y + box.height <= area.y + area.height + 1 && box.y + box.height <= 844 && box.x >= 0 && box.x + box.width <= 390,
+        `${what} is wholly in view (${JSON.stringify(box)} in ${JSON.stringify(area)})`);
+    };
     await beat();
+    assert.equal(await panel.locator("textarea").count(), 1, "one field in the team panel while a comment's conversation is open");
+    await panel.getByRole("button", { name: "Write to Cosmology" }).waitFor();
+    await shownWhole(row.getByRole("button", { name: "Reply", exact: true }), "the comment's Reply");
+    await shownWhole(row.getByLabel(`Reply on ${phoneQ}`), "the comment's field");
     await shot(officeSmall, "12-phone-office-marker-card.png");
     assert.ok((await sideways(officeSmall)) <= 0, "no sideways scroll in the office at 390 px");
     await inReach(option, "the recommended option");
@@ -265,12 +276,16 @@ try {
     const chosen = await thread(phoneQ);
     assert.deepEqual([chosen.entries.at(-1).card?.type, chosen.entries.at(-1).text], ["choice", "Keep the label outside the ring."]);
     await smallView.getByText("You chose Real eccentricity").waitFor();
-    // The lead's new message scrolls the team chat to it; once it has, bring the comment's conversation back for the shot.
+    // The choice reaches the lead as a message in the team chat; the panel stays with the comment, its field in view.
     await beat();
-    await row.getByText("You chose Real eccentricity").scrollIntoViewIfNeeded();
-    await beat(300);
+    await shownWhole(row.getByRole("button", { name: "Reply", exact: true }), "the comment's Reply after the choice");
     await shot(officeSmall, "13-phone-office-chosen.png");
     await shot(small, "14-phone-page-chosen.png");
+    // The team's message box comes back when the founder turns to the team: the comment's conversation closes.
+    await panel.getByRole("button", { name: "Write to Cosmology" }).click();
+    await panel.getByLabel("Message Cosmology").waitFor();
+    assert.equal(await row.locator("details.comment-thread[open]").count(), 0, "the comment's conversation closed");
+    assert.equal(await panel.locator("textarea").count(), 1, "one field: the team's again");
   } finally {
     await phone.close();
     await officePhone.close();

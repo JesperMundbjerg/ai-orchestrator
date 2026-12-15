@@ -9,6 +9,7 @@
 import { useState } from "react";
 import type { WorldAgent, WorldTeam } from "../../shared/types.ts";
 import { api } from "../api.ts";
+import { CardBadge } from "../components/Card.tsx";
 import { ItemDetailView } from "../components/ItemDetail.tsx";
 import { useItemDetail } from "../hooks.ts";
 import { TYPE_LABEL } from "../format.ts";
@@ -38,28 +39,33 @@ export function CallerCard({ call, team, agents, waiting, tick, onOpen, onDismis
   const detail = useItemDetail(shown, tick);
   const atPrompt = stuck.filter((a) => !waiting.has(a.id));
   const others = asking.flatMap((a) => waiting.get(a.id)!.itemIds.map((id) => ({ agent: a, id }))).filter((x) => x.id !== shown);
+  // A try's or review's reply bar sits below what scrolls, so it never covers the card (ItemDetailView replyBar).
+  const [foot, setFoot] = useState<HTMLDivElement | null>(null);
 
   return (
-    <aside className="world-caller" role="dialog" aria-label={`${lead.name} came over`}>
+    <aside className="world-caller answer-card" role="dialog" aria-label={`${lead.name} came over`}>
       <div className="panel-head">
         <strong>{lead.name} came over from {team.name}</strong>
         <button className="ghost small" onClick={onDismiss} title={`${lead.name} goes back to their desk`}>Not now <kbd>Esc</kbd></button>
       </div>
-      <p className="caller-says">“{said(lead, stuck, waiting)}”</p>
+      <div className="answer-body">
+        <p className="caller-says">“{said(lead, stuck, waiting)}”</p>
 
-      {atPrompt.map((a) => <AtPrompt key={a.id} agent={a} lead={lead} onOpen={onOpen} onHandled={onDismiss} />)}
+        {atPrompt.map((a) => <AtPrompt key={a.id} agent={a} lead={lead} onOpen={onOpen} onHandled={onDismiss} />)}
 
-      {others.length ? (
-        <div className="agent-waiting">
-          {others.map(({ agent, id }) => (
-            <button key={id} className="waiting-item" onClick={() => setItemId(id)}>
-              <span className={`type ${waiting.get(agent.id)!.type}`}>{TYPE_LABEL[waiting.get(agent.id)!.type]}</span> Also from {agent.name}
-            </button>
-          ))}
-        </div>
-      ) : null}
+        {others.length ? (
+          <div className="agent-waiting">
+            {others.map(({ agent, id }) => (
+              <button key={id} className="waiting-item" onClick={() => setItemId(id)}>
+                <CardBadge kind={waiting.get(agent.id)!.type}>{TYPE_LABEL[waiting.get(agent.id)!.type]}</CardBadge> Also from {agent.name}
+              </button>
+            ))}
+          </div>
+        ) : null}
 
-      {detail ? <div className="caller-item"><ItemDetailView key={detail.item.id} detail={detail} onNext={null} /></div> : shown ? <div className="muted">Opening the question…</div> : null}
+        {detail ? <div className="caller-item"><ItemDetailView key={detail.item.id} detail={detail} onNext={null} replyBar={foot} /></div> : shown ? <div className="muted">Opening the question…</div> : null}
+      </div>
+      <div className="answer-foot" ref={setFoot} />
     </aside>
   );
 }

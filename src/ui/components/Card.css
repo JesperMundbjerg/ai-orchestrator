@@ -26,3 +26,12 @@
 .options.settled .option { opacity: 0.7; }
 .options.settled .option.chosen { opacity: 1; border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
 .chosen-badge { color: var(--accent); background: var(--accent-soft); border-radius: 4px; padding: 2px 6px; font-size: 11px; font-weight: 550; }
+
+/* An item in an office dialog (the answer chat, a lead who came over): what it shows scrolls, and a try's or review's
+   reply bar sits below that, always in view and over nothing (ItemDetailView replyBar). */
+.world-modal-card.answer-card, .world-caller.answer-card { display: flex; flex-direction: column; overflow: hidden; }
+.answer-card > .answer-body { flex: 0 1 auto; min-height: 0; overflow: auto; }
+.world-caller > .answer-body { display: flex; flex-direction: column; gap: 10px; }
+.answer-card > .answer-foot { flex: none; padding-top: 10px; }
+.answer-card > .answer-foot:empty { display: none; }
+.answer-foot > .respond { position: static; }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { HARNESS_INFO } from "../../shared/harnesses.ts";
 import type { InboxState, ItemDetail, WorldAgent, WorldState, WorldTeam } from "../../shared/types.ts";
 import { api } from "../api.ts";
@@ -179,7 +179,16 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
   const talk = chatOrder(view === "me" ? said.filter(withMe) : said, 30);
   const between = said.filter((m) => !withMe(m)).length;
   const leases = useLeaseLines(team.id, world);
-  const scroll = useStickToBottom(team.id, talk.at(-1));
+  // The page comment whose conversation is open: the chat stops pulling the panel down to its newest message while it is
+  // (the founder's own moves on the comment reach the lead as messages here), and while it has a field that field is the
+  // panel's one field, so the message box gives way.
+  const [talking, setTalking] = useState<{ team: string; id: string } | null>(null);
+  const onComment = talking?.team === team.id ? talking.id : null;
+  const [commentField, setCommentField] = useState(false);
+  const toComment = !!onComment && commentField;
+  const newest = useRef(talk.at(-1));
+  if (!onComment) newest.current = talk.at(-1);
+  const scroll = useStickToBottom(team.id, newest.current);
 
   return (
     <aside className="world-panel agent chat-panel">
@@ -237,7 +246,7 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
         </ul>
       </div>
 
-      <PageCommentsSection teamId={team.id} />
+      <PageCommentsSection key={team.id} teamId={team.id} open={onComment} onOpen={(id) => setTalking(id ? { team: team.id, id } : null)} onField={setCommentField} />
 
       {work.length ? (
         <div>
@@ -263,7 +272,12 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
       </div>
       </div>
 
-      <TellTeam team={team} members={members} autoFocus heading={false} />
+      {toComment ? (
+        <div className="instruct comment-talking">
+          <span className="muted small-note">Your words go to the page comment above.</span>
+          <button type="button" className="ghost small" onClick={() => setTalking(null)}>Write to {team.name}</button>
+        </div>
+      ) : <TellTeam team={team} members={members} autoFocus heading={false} />}
     </aside>
   );
 }
@@ -418,9 +432,11 @@ export function AnswerModal({ detail, agent, agents, inLine = true, position, of
 }) {
   const who = agent ? agents.get(agent) : null;
   const heading = answerHeading({ inLine, asker: who?.name ?? null, item: detail?.item ?? null, owner: detail ? agentName(detail.task) : null, position, of });
+  // The reply bar of a try or review sits below what scrolls, so it never covers the card (ItemDetailView replyBar).
+  const [foot, setFoot] = useState<HTMLDivElement | null>(null);
   return (
     <div className="world-modal" role="dialog" aria-label="Answer" onClick={onClose}>
-      <div className="world-modal-card" onClick={(e) => e.stopPropagation()}>
+      <div className="world-modal-card answer-card" onClick={(e) => e.stopPropagation()}>
         <div className="panel-head">
           <span>
             <strong>{heading.title}</strong>
@@ -428,7 +444,10 @@ export function AnswerModal({ detail, agent, agents, inLine = true, position, of
           </span>
           <button className="ghost small" onClick={onClose} aria-label="Close">✕ <kbd>Esc</kbd></button>
         </div>
-        {detail ? <ItemDetailView key={detail.item.id} detail={detail} onNext={onNext} onDone={onDone} onAnswered={onDone} /> : <p className="muted">Loading question…</p>}
+        <div className="answer-body">
+          {detail ? <ItemDetailView key={detail.item.id} detail={detail} onNext={onNext} onDone={onDone} onAnswered={onDone} replyBar={foot} /> : <p className="muted">Loading question…</p>}
+        </div>
+        <div className="answer-foot" ref={setFoot} />
       </div>
     </div>
   );
