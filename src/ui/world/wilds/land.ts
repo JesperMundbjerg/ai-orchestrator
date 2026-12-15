@@ -1,6 +1,8 @@
-// Fixed-seed, metre-space landscape. No renderer, clock, global cache or random state.
+// Fixed-seed, metre-space landscape: the meadow everywhere, and the regions (regions/index.ts) laid
+// over it. No renderer, clock, global cache or random state.
 import type { Rect } from "../building.ts";
-import { clearOfRuns, mountainColor, onMountain, rise, snowWeight, treeAllowed } from "./mountain.ts";
+import { WORLD } from "../regions/index.ts";
+import type { Candidate, Region } from "../regions/types.ts";
 
 export const SEED = 0x51a7d;
 export const CHUNK = 32;
@@ -28,11 +30,19 @@ export function noise(x: number, z: number): number {
   const ix = Math.floor(x), iz = Math.floor(z), u = smooth(x - ix), v = smooth(z - iz);
   return mix(mix(hash(ix, iz), hash(ix + 1, iz), u), mix(hash(ix, iz + 1), hash(ix + 1, iz + 1), u), v);
 }
-/** Flat under the existing floor/lawn, a broad soft transition beyond its edge. */
-export function height(x: number, z: number, office: Rect): number {
+/** The ground every region stands on: meadow hills, flat under the office's floor/lawn, a broad soft transition beyond its edge. */
+export function meadow(x: number, z: number, office: Rect): number {
   const blend = smooth(Math.min(1, Math.max(0, (away(office, x, z) - 4) / 24)));
   const hills = (noise(x / 105, z / 105) - 0.46) * 15 + (noise(x / 33 + 18, z / 33 - 9) - 0.5) * 2.2;
-  return onMountain(x, z, mix(-0.025, hills, blend));
+  return mix(-0.025, hills, blend);
+}
+/**
+ * The one height of the world: the meadow, with every region whose bounds hold the point laid on
+ * in the registry's order (regions/index.ts). Chunks, walking, planting and far meshes all read it.
+ * `among` narrows the lookup to regions already found (a chunk's, `WORLD.inChunk`).
+ */
+export function height(x: number, z: number, office: Rect, among?: readonly Region[]): number {
+  return WORLD.height(x, z, meadow(x, z, office), office, among);
 }
 /** Same triangle interpolation as the drawn mesh: feet and planting never float over a facet. */
 export function ground(x: number, z: number, office: Rect): number {
@@ -54,20 +64,22 @@ export function generate(cx: number, cz: number, office: Rect): Chunk {
   const positions: number[] = [], colors: number[] = [], places: Place[] = [];
   let wet = false;
   const step = CHUNK / GRID;
+  // Only the regions that overlap this chunk are asked, for every vertex, facet and spot in it.
+  const among = WORLD.inChunk(cx, cz, CHUNK);
   for (let iz = 0; iz < GRID; iz++) for (let ix = 0; ix < GRID; ix++) {
     const x = cx * CHUNK + ix * step, z = cz * CHUNK + iz * step;
     const points = [[x, z], [x + step, z], [x, z + step], [x + step, z + step]];
     for (const tri of [[0, 2, 1], [1, 2, 3]]) {
-      const ys = tri.map((i) => height(points[i]![0]!, points[i]![1]!, office));
+      const ys = tri.map((i) => height(points[i]![0]!, points[i]![1]!, office, among));
       const avg = ys.reduce((a, b) => a + b, 0) / 3;
       wet ||= Math.min(...ys) < WATER;
       const tint = hash(cx * GRID + ix, cz * GRID + iz, tri[0]) * 0.035;
-      // Linear-space colours: moss, dry meadow and a sandy strip meeting the water; snow and rock on the mountain.
+      // Linear-space colours: moss, dry meadow and a sandy strip meeting the water; then each region's own (snow and rock on the mountain).
       const c = avg < WATER + 0.5 ? [0.36, 0.32, 0.19] : [0.22, 0.34, 0.13];
       const p0 = points[tri[0]!]!, p1 = points[tri[1]!]!, p2 = points[tri[2]!]!;
       const ux = p1[0]! - p0[0]!, uz = p1[1]! - p0[1]!, uy = ys[1]! - ys[0]!, vx = p2[0]! - p0[0]!, vz = p2[1]! - p0[1]!, vy = ys[2]! - ys[0]!;
       const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-      mountainColor(c, (p0[0]! + p1[0]! + p2[0]!) / 3, (p0[1]! + p1[1]! + p2[1]!) / 3, avg, Math.hypot(nx, nz) / Math.abs(ny), 0);
+      WORLD.color(c, (p0[0]! + p1[0]! + p2[0]!) / 3, (p0[1]! + p1[1]! + p2[1]!) / 3, avg, Math.hypot(nx, nz) / Math.abs(ny), among);
       tri.forEach((p, i) => { positions.push(points[p]![0]! - cx * CHUNK, ys[i]!, points[p]![1]! - cz * CHUNK); colors.push(...c.map((v) => v + tint)); });
     }
   }
@@ -77,14 +89,14 @@ export function generate(cx: number, cz: number, office: Rect): Chunk {
     const z = cz * CHUNK + (i < 16 ? (Math.floor(i / 4) + 0.2 + hash(cx, cz, i * 5 + 1) * 0.6) * 8 : hash(cx, cz, i * 5 + 1) * CHUNK);
     if (away(office, x, z) < 7) continue;
     const y = ground(x, z, office), s = hash(cx, cz, i * 5 + 2);
-    // On the mountain: pines only, thinning with height; no meadow grass on snow; bigger rocks.
-    const snowy = snowWeight(x, z, y) > 0.5, high = rise(x, z) > 12;
-    const kind: Kind = i < 16 ? (s < 0.55 || high ? "pine" : "oak") : i < 24 ? "rock" : y < WATER + 0.55 ? "shore" : "grass";
+    const kind: Kind = i < 16 ? (s < 0.55 ? "pine" : "oak") : i < 24 ? "rock" : y < WATER + 0.55 ? "shore" : "grass";
     if (y < WATER + (kind === "shore" ? -0.15 : 0.2)) continue;
-    if (i < 16 && !treeAllowed(x, z, y, hash(cx, cz, i * 5 + 4), office.maxZ)) continue;
-    if ((kind === "grass" || kind === "shore") && snowy) continue;
-    if (kind === "rock" && !clearOfRuns(x, z)) continue;
-    places.push({ kind, x, y, z, size: (0.7 + s * 0.8) * (kind === "rock" && high ? 2.2 : 1), yaw: hash(cx, cz, i * 5 + 3) * Math.PI * 2 });
+    // No meadow grass or reeds on snow; then each region's own rules (the mountain: pines only and
+    // bigger rocks high up, trees thinning with height, nothing on the runs, a trail from the door).
+    if ((kind === "grass" || kind === "shore") && WORLD.snow(x, z, y, among) > 0.5) continue;
+    const spot: Candidate = { kind, x, y, z, size: 0.7 + s * 0.8, yaw: hash(cx, cz, i * 5 + 3) * Math.PI * 2, chance: hash(cx, cz, i * 5 + 4) };
+    if (!WORLD.scenery(spot, office, among)) continue;
+    places.push({ kind: spot.kind, x, y, z, size: spot.size, yaw: spot.yaw });
   }
   return { key: chunkKey(cx, cz), x: cx, z: cz, positions: new Float32Array(positions), colors: new Float32Array(colors), places, wet };
 }

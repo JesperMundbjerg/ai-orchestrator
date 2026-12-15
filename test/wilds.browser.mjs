@@ -1,8 +1,9 @@
 // Build first. Real Shift+W for 1 km; screenshots may use opt-in reproducible poses.
 // Only a free-port scratch office/temp HOME, started through the scratch launcher; always
 // headless, always closed in finally.
-// WILDS_SKI=1 instead measures the office indoors, at the door and at the ski mountain, and
-// captures the mountain's screenshots and video; WILDS_SKI=baseline runs only the parts that
+// WILDS_SKI=1 instead measures the office indoors, at the door and at the ski mountain, checks each
+// region's drawing against its declared budget (docs/REGIONS.md), and captures the mountain's
+// screenshots and video; WILDS_SKI=baseline runs only the parts that
 // exist without the mountain (pair it with WILDS_OFFICE_ROOT=<built checkout of the base>).
 // WILDS_SKI=down rides the lift up from the base, clicks the skis at the top station, steers the
 // eagle down with A and D from 1.5 s after the click, just under way from the pair (left,
@@ -247,6 +248,13 @@ async function skiEvidence({ browser, page, url, out, read, pose, shot, summary,
   await pose(look([-70, 300], [-170, 340], -0.12, 0.25));
   screenshots.wide = await shot("ski-area-wide");
   await measure("ski-area-wide");
+  // Each region's drawing, all of it built by now, against the budget it declares (src/ui/world/regions).
+  const regions = await page.evaluate(() => window.__wilds.regions());
+  for (const r of regions) if (r.scene) {
+    assert.ok(r.found, `${r.id}: its scene root ${r.scene} is drawn`);
+    for (const k of ["calls", "triangles", "instances"]) assert.ok(r.cost[k] <= r.budget[k], `${r.id}: ${k} ${r.cost[k]} over its budget of ${r.budget[k]}`);
+  }
+  metrics.push({ label: "region-budgets", regions });
   // 7. Back inside: the office is as it was, nothing of the mountain drawn.
   await page.getByRole("button", { name: "Front door ↗" }).click();
   await delay(2500);

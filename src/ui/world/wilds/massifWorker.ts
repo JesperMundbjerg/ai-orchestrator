@@ -1,8 +1,10 @@
-import { massifMesh } from "./massif.ts";
+import { farMesh } from "./massif.ts";
+import { WORLD } from "../regions/index.ts";
 import type { Rect } from "../building.ts";
 
-// One request, once the founder first goes outside; the main thread never generates the massif.
-self.onmessage = ({ data }: MessageEvent<{ office: Rect }>) => {
-  const mesh = massifMesh(data.office);
+// One request per region, once the founder first goes outside; the main thread never builds a far
+// mesh. Without `region` it is the mountain's (Ski.tsx asks for it that way).
+self.onmessage = ({ data }: MessageEvent<{ office: Rect; region?: string }>) => {
+  const mesh = farMesh(WORLD.byId(data.region ?? "mountain")!, data.office);
   self.postMessage(mesh, { transfer: [mesh.positions.buffer, mesh.colors.buffer] });
 };

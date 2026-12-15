@@ -7,9 +7,9 @@ import { CHUNK, GRID, MAX_CHUNKS, Stream, WATER, type Chunk, type Kind } from ".
 import { animalMaterial, creature, scenery } from "./shapes.tsx";
 import { gaitPose } from "./gait.ts";
 import { hazed } from "./haze.ts";
-import { Ski, skiProbe, skiStatus, steeredRun } from "./Ski.tsx";
-import { placement, SKIERS } from "./ski.ts";
-import { lift, skisHere } from "./liftRide.ts";
+import { WORLD } from "../regions/index.ts";
+import { DRAWINGS } from "../regions/draw.ts";
+import { cost } from "../regions/cost.ts";
 
 const KINDS: Kind[] = ["pine", "oak", "rock", "grass", "shore"];
 const SPECIES: Species[] = ["deer", "rabbit", "duck", "bird"];
@@ -202,10 +202,12 @@ export function Wilds({ office }: { office: Rect }) {
       if (intervals.length > 240) { intervals.shift(); costs.shift(); }
     });
     const api = { read: () => ({ officeVisible: scene.getObjectByName('Office — visibility gate')?.visible, samples: [...samples], position: camera.position.toArray(), calls: gl.info.render.calls, triangles: gl.info.render.triangles, geometries: gl.info.memory.geometries, textures: gl.info.memory.textures, chunks: drawing.current?.stream.chunks.size ?? 0, terrainSlots: drawing.current ? drawing.current.slots.size + drawing.current.free.length : 0, instanceBatches: drawing.current ? drawing.current.plants.size + drawing.current.life.size + 1 : 0, pending: drawing.current?.stream.desired.filter((w) => !drawing.current?.stream.chunks.has(w.key)).length ?? 0, animals: drawing.current?.animals.map((a) => ({ ...a })) ?? [], intervals: [...intervals], costs: [...costs] }) };
-    skiStatus.skiers = Array.from({ length: SKIERS }, placement);
-    Object.assign(api, { ski: () => { const run = steeredRun(); return { ...skiStatus, steered: undefined, descent: skiStatus.descent && { ...skiStatus.descent }, run: run && { ...run }, worn: { ...lift.worn }, skiers: skiStatus.skiers.map((p) => ({ ...p })) }; }, boardable: () => skiProbe.boardable(), skis: () => skiProbe.skis(), skisHere: () => ({ ready: skisHere.ready, moved: skisHere.moved, eagle: { ...skisHere.eagle } }) });
+    // Each region's declared budget beside what its drawing costs at most (regions/cost.ts), and its own hooks.
+    Object.assign(api, { regions: () => WORLD.regions.map((r) => { const root = r.scene && scene.getObjectByName(r.scene.root); return { id: r.id, budget: { ...r.budget }, scene: r.scene?.root ?? null, found: !!root, cost: root ? cost(root) : null }; }) });
+    for (const d of DRAWINGS) if (d.measure) Object.assign(api, d.measure());
     Object.assign(window, { __wilds: api });
     return () => { off(); Reflect.deleteProperty(window, "__wilds"); };
   }, [camera, gl, scene]);
-  return <Ski office={office} />;
+  // Each region draws and animates itself (regions/draw.ts).
+  return <>{DRAWINGS.map(({ id, Draw }) => <Draw key={id} office={office} />)}</>;
 }

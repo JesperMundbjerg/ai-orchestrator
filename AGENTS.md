@@ -8,6 +8,7 @@ Read [README](README.md) for onboarding, [CONTRIBUTING](CONTRIBUTING.md) for che
 - `src/cli/` and `integrations/pi/`: harness-specific behavior and agent delivery.
 - `src/shared/`: types, client and pure contracts shared across service, CLI, integrations and UI.
 - `src/ui/`: React/Vite; `src/ui/world/` is the lazy-loaded 3D office. UI talks only to the service and branches on `Task.capabilities`, not vendors.
+- World work past the office (terrain, an area, a far mesh, Areas entries) goes through a region: read [REGIONS](docs/REGIONS.md).
 
 ## Rules
 
