@@ -672,7 +672,7 @@ export function teamLeavers(db: DatabaseSync): void {
 }
 
 /**
- * Append-only migration 38 (PROPOSED, prototype marker-cards: lands only if the founder picks marker cards):
+ * Append-only migration 38 (marker cards):
  * `page_comment_entries.card`, the card a thread entry is presented as (JSON: type, title, media, options, recommend,
  * choice; pagecomments.ts), NULL for every existing entry, which keeps reading as before.
  */

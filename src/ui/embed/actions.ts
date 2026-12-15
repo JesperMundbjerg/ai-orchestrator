@@ -1,5 +1,5 @@
 // What a host page may do to one of its own comments through an embedded office view: edit, withdraw, answer, verify,
-// and (proposed, marker cards) reply and choose. Shared by the composer (comment.ts) and the thread view (thread.ts), so
+// reply and choose (marker cards). Shared by the composer (comment.ts) and the thread view (thread.ts), so
 // both check the same thing first: the comment was made on the host's origin. The requests are same-origin to the office.
 
 import { THEME_TOKENS, cleanTheme, type AcceptedEmbedMessage, type PageComment, type ThemeToken } from "../../shared/pagecomments.ts";
@@ -25,7 +25,7 @@ export async function actOn(accepted: CommentAction, host: string | null): Promi
     }
     case "choose":
       // A choice is the answer to the open question: the option, with the founder's note if they wrote one.
-      return [await api<PageComment>(at("answer"), { method: "POST", body: { choice: accepted.option, ...(accepted.note ? { text: accepted.note } : {}) } })];
+      return [await api<PageComment>(at("answer"), { method: "POST", body: { choice: accepted.option, ...(accepted.note ? { text: accepted.note } : {}), ...(accepted.question ? { question: accepted.question } : {}) } })];
     case "reply":
       return [await api<PageComment>(at("reply"), { method: "POST", body: { text: accepted.text, clientId: crypto.randomUUID() } })];
     case "edit":

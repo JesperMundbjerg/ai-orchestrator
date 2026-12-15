@@ -17,7 +17,7 @@ import { lengthHints } from "../shared/decision.ts";
 import { modelLabel } from "../shared/models.ts";
 import { parsePage } from "../shared/pages.ts";
 import { projectRoot } from "../shared/project.ts";
-import { AGENT_COMMENT_STATUSES, CARD_MEDIA_MAX, CARD_OPTIONS_MAX, type PageComment, type PageCommentThread, type ThreadEntry } from "../shared/pagecomments.ts";
+import { AGENT_COMMENT_STATUSES, CARD_MEDIA_MAX, CARD_OPTIONS_MAX, isPlanKind, type PageComment, type PageCommentThread, type ThreadEntry } from "../shared/pagecomments.ts";
 import { changedFiles, parseWrites, strayFiles } from "../shared/surface.ts";
 import type { AgentSwitch, StandingLane, EvidenceInput, Item, ItemMessage, ItemType, Message, Page, PendingMessage, PendingReply, SessionInput, SubmitInput, SubmitResult, Team, TeamBrief, UnlandedAnswer, UnlandedWork, Work } from "../shared/types.ts";
 
@@ -115,7 +115,7 @@ const OPTIONS = {
   writes: { type: "string", multiple: true }, commit: { type: "string" },
   image: { type: "string", multiple: true },
   all: { type: "boolean" }, last: { type: "string" },
-  title: { type: "string" }, plan: { type: "boolean" }, caption: { type: "string", multiple: true },
+  title: { type: "string" }, caption: { type: "string", multiple: true },
 } as const;
 
 type Flags = ReturnType<typeof parseArgs<{ allowPositionals: true; options: typeof OPTIONS }>>["values"];
@@ -660,7 +660,7 @@ async function commentCommand(sub: string | undefined, id: string | undefined, q
     const card = await commentCard("reply");
     const images = card ? [] : await uploadImages(files);
     const out = await call<PageComment>(`/api/page-comments/${encodeURIComponent(id)}/reply`, { text: question ?? "", ...(images.length ? { images } : {}), session: s, ...(card ? { card } : {}) });
-    return console.log(`${commentLine(out)}\nYour ${card ? (flags.plan ? "plan" : "finding") : "reply"} is entry ${out.entryCount} of its conversation; the page shows it.`);
+    return console.log(`${commentLine(out)}\nYour ${isPlanKind(out.kind) ? "plan" : card ? "finding" : "reply"} is entry ${out.entryCount} of its conversation; the page shows it.`);
   }
   if (!(AGENT_COMMENT_STATUSES as readonly string[]).includes(sub)) throw new Error(`unknown comment status "${sub}": use working, fixed, declined, answered, ask, reply or show (the rules: inbox comment --help)`);
   if (sub === "declined" && !flags.note?.trim()) throw new Error(`say why it will not be fixed: inbox comment declined ${id} --note "why"`);
@@ -686,32 +686,31 @@ export function fixedText(c: Pick<PageComment, "commit" | "fixedOn">): string {
     : `Fixed at once: the team has no integration branch, so ${commit} was not checked against one.`;
 }
 
-/** PROPOSED (marker cards): what a comment command's card flags ask for, before anything is uploaded. */
-export interface CardPlan {
+/** What a comment command's card flags ask for (marker cards), before anything is uploaded. */
+export interface CardFlags {
   title?: string;
   /** Each --image and --video in the order given, with the --caption that followed it. */
   media: Array<{ kind: "image" | "video"; file: string; caption?: string }>;
   options: string[];
   recommend?: string;
-  plan: boolean;
 }
 type CardCommand = "reply" | "ask" | "fix" | "status";
 
 /**
  * The card the flags describe, or null when they describe none (a plain reply keeps --image as plain images). --title,
- * --video, --caption and --plan make a card; on ask, --option and --image do too. Misplaced flags are refused here, with
- * the command that would take them, before anything is uploaded; the office checks the card again.
+ * --video and --caption make a card; on ask, --option and --image do too. Misplaced flags are refused here, with the
+ * command that would take them, before anything is uploaded; the office checks the card again. Whether a card is a plan
+ * is the comment's kind, not a flag: a reply or ask on a comment of kind "plan" is a plan card.
  */
-export function cardPlan(values: Flags, given: FlagOrder, command: CardCommand): CardPlan | null {
+export function cardFlags(values: Flags, given: FlagOrder, command: CardCommand): CardFlags | null {
   const options = (values.option ?? []).filter((o) => o.trim());
   if (options.length && command !== "ask") throw new Error('options belong on a question: inbox comment ask ID "question" --option "Label: what happens" --option …');
   if (values.recommend !== undefined && !options.length) throw new Error('--recommend names one of the --option given to ask: inbox comment ask ID "question" --option "A: …" --option "B: …" --recommend A');
-  if (values.plan && command !== "reply" && command !== "ask") throw new Error("--plan belongs on reply (a plan to read) or ask (a plan to choose), not on a status");
   if (options.length === 1) throw new Error("one option is not a choice: give 2 or more, or none");
   if (options.length > CARD_OPTIONS_MAX) throw new Error(`give at most ${CARD_OPTIONS_MAX} options, not ${options.length}`);
-  const wanted = values.title !== undefined || !!values.video?.length || !!values.caption?.length || !!values.plan || (command === "ask" && (!!options.length || !!values.image?.length));
+  const wanted = values.title !== undefined || !!values.video?.length || !!values.caption?.length || (command === "ask" && (!!options.length || !!values.image?.length));
   if (!wanted) return null;
-  const media: CardPlan["media"] = [];
+  const media: CardFlags["media"] = [];
   for (const f of given) {
     if ((f.name === "image" || f.name === "video") && f.value) media.push({ kind: f.name, file: f.value });
     else if (f.name === "caption" && f.value !== undefined) {
@@ -721,29 +720,29 @@ export function cardPlan(values: Flags, given: FlagOrder, command: CardCommand):
     }
   }
   if (media.length > CARD_MEDIA_MAX) throw new Error(`a card carries at most ${CARD_MEDIA_MAX} images and videos, not ${media.length}`);
-  return { ...(values.title !== undefined ? { title: values.title } : {}), media, options, ...(values.recommend !== undefined ? { recommend: values.recommend } : {}), plan: !!values.plan };
+  return { ...(values.title !== undefined ? { title: values.title } : {}), media, options, ...(values.recommend !== undefined ? { recommend: values.recommend } : {}) };
 }
 
-/** The card plan of a whole command line, as `inbox comment …` reads it (tests and checks: nothing is sent). */
-export function cardPlanFromArgs(argv: string[]): CardPlan | null {
+/** The card flags of a whole command line, as `inbox comment …` reads them (tests and checks: nothing is sent). */
+export function cardFlagsFromArgs(argv: string[]): CardFlags | null {
   const parsed = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS, tokens: true });
   const [command, sub] = parsed.positionals;
   if (command !== "comment") throw new Error("not an inbox comment command");
-  return cardPlan(parsed.values, flagOrder(parsed.tokens), sub === "ask" ? "ask" : sub === "reply" ? "reply" : sub === "fixed" ? "fix" : "status");
+  return cardFlags(parsed.values, flagOrder(parsed.tokens), sub === "ask" ? "ask" : sub === "reply" ? "reply" : sub === "fixed" ? "fix" : "status");
 }
 
-/** Uploads what the card plan names (images as uploads, videos copied into card media) and returns the card to send. */
+/** Uploads what the card flags name (images and videos alike become uploads) and returns the card to send. */
 async function commentCard(command: CardCommand): Promise<Record<string, unknown> | null> {
-  const plan = cardPlan(flags, order, command);
-  if (!plan) return null;
+  const card = cardFlags(flags, order, command);
+  if (!card) return null;
   const media: Array<{ id: string; caption?: string }> = [];
-  for (const m of plan.media) {
-    const id = m.kind === "image" ? (await uploadImages([m.file]))[0]! : (await call<{ id: string }>("/api/page-comments/media", { path: resolve(m.file) }, 60_000)).id;
+  for (const m of card.media) {
+    const id = m.kind === "image" ? (await uploadImages([m.file]))[0]! : (await call<{ id: string }>("/api/uploads/video", { path: resolve(m.file) }, 60_000)).id;
     media.push({ id, ...(m.caption ? { caption: m.caption } : {}) });
   }
   return {
-    ...(plan.title !== undefined ? { title: plan.title } : {}), ...(media.length ? { media } : {}),
-    ...(plan.options.length ? { options: plan.options } : {}), ...(plan.recommend ? { recommend: plan.recommend } : {}), ...(plan.plan ? { plan: true } : {}),
+    ...(card.title !== undefined ? { title: card.title } : {}), ...(media.length ? { media } : {}),
+    ...(card.options.length ? { options: card.options } : {}), ...(card.recommend ? { recommend: card.recommend } : {}),
   };
 }
 

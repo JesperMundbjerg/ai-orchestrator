@@ -92,7 +92,7 @@ try {
   await view.getByText("Finding: the star is not at a focus").waitFor();
   await view.locator("video").waitFor();
   await view.locator("img").first().waitFor();
-  assert.equal(await view.locator("video").getAttribute("src").then((s) => s.startsWith("/card-media/")), true, "the video is card media served by the office");
+  assert.equal(await view.locator("video").getAttribute("src").then((s) => s.startsWith("/uploads/")), true, "the video is an upload the office serves");
   await beat(1500);
   await shot(page, "02-page-finding-card.png");
 

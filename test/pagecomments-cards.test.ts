@@ -1,8 +1,10 @@
-// PROPOSED (marker cards prototype): a page comment's thread entries may be cards. A team's reply is a finding (or a plan)
-// with images and videos, a question may offer options the founder chooses from (the choice is the answer: the comment
-// goes back to working and the lead hears the option as offered), and a fix may say "fixed, please check" with what to
-// look at. The page's thread view and the office read the same entries; the page passes its own theme tokens, and only
-// safe ones survive. Videos are copied into card media from a local path: no page may name a path.
+// Marker cards (DESIGN "A marker's card is how an entry is presented"): a page comment's thread entries may be cards. A
+// team's reply is a finding with images and videos, a question may offer options the founder chooses from (the choice is
+// the answer: the comment goes back to working and the lead hears the option as offered; a choice sent again is a no-op),
+// and a fix may say "fixed, please check" with what to look at. On a comment of kind "plan" the team's replies and
+// questions are plan cards; a fix is never one. The page's thread view and the office read the same entries; the page
+// passes its own theme tokens, and only safe ones survive. A card's images and videos are uploads the office holds; a
+// video is copied in from a local path, which no page may name.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
@@ -12,7 +14,8 @@ import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { Inbox } from "../src/server/inbox.ts";
-import { PageComments, videoExtension } from "../src/server/pagecomments.ts";
+import { PageComments } from "../src/server/pagecomments.ts";
+import { videoExtension } from "../src/server/uploads.ts";
 import { acceptEmbedMessage, cleanCard, cleanTheme, commentEvent, mediaUrl } from "../src/shared/pagecomments.ts";
 import { markerLines as threadView, markerTurn } from "../src/ui/markerThread.ts";
 import type { Message, WorldAgent, WorldState } from "../src/shared/types.ts";
@@ -20,7 +23,7 @@ import { listenMade, noPresence } from "./helpers.ts";
 
 const IMG = "11111111-2222-3333-4444-555555555555.png";
 
-function setup() {
+function setup(media?: (id: string) => "image" | "video" | null) {
   const dir = mkdtempSync(join(tmpdir(), "inbox-cards-"));
   const state = { teams: [{ id: "t1", name: "Cosmology", path: null, worktrees: [] }], agents: [{ id: "a1", teamId: "t1", role: "lead", cwd: null, name: "Lead", status: "idle" }] } as unknown as WorldState;
   let clock = Date.parse("2026-12-01T10:00:00Z");
@@ -31,6 +34,7 @@ function setup() {
     instruct: (_team, input) => { told.push(input); return { id: `m${told.length}` } as Message; },
     message: (id) => ({ id, deliveries: [{ state: "delivered", agentId: "a1" }] }) as unknown as Message,
     resolve: () => ({ name: "Ada" }) as WorldAgent,
+    ...(media ? { media: (id: string) => media(id) } : {}),
   }, join(dir, "page-comments.json"), () => new Date(clock += 1000), { landingPollMs: 0 });
   const send = (text = "The orbit looks wrong.", extra: Record<string, unknown> = {}) => {
     const id = comments.enqueue("t1", { text, page: { url: "http://localhost:3000/en/orbits/2" }, ...extra }).id;
@@ -48,7 +52,7 @@ test("a team's finding carries images and videos; the page and the office read t
   const { entries } = comments.thread(id);
   const card = entries.at(-1)!.card!;
   assert.deepEqual([card.type, card.title, card.media.map((m) => [m.type, m.caption, mediaUrl(m)])], [
-    "finding", "Finding: the focus is off", [["image", "Now", `/uploads/${IMG}`], ["video", "One orbit", `/card-media/${vid}`]],
+    "finding", "Finding: the focus is off", [["image", "Now", `/uploads/${IMG}`], ["video", "One orbit", `/uploads/${vid}`]],
   ]);
   assert.equal(entries[0]!.card, null, "the founder's comment is no card");
   assert.deepEqual(threadView(entries).map((l) => l.head), ["You commented", "Ada posted a finding"]);
@@ -61,7 +65,7 @@ test("a question with options is chosen: the choice is the answer, the lead hear
   const id = send("Let's plan this chapter.", { kind: "plan" });
   const asked = comments.ask(id, {
     question: "How should the chapter open?", session: lead,
-    card: { title: "Plan: chapter 2", plan: true, options: ["Start with the orbit: the reader sees the ellipse first", "Start with Kepler's law: the formula first, then the picture"], recommend: "Start with the orbit" },
+    card: { title: "Plan: chapter 2", options: ["Start with the orbit: the reader sees the ellipse first", "Start with Kepler's law: the formula first, then the picture"], recommend: "Start with the orbit" },
   });
   assert.equal(asked.state, "asked");
   assert.deepEqual([asked.choices?.title, asked.choices?.options.map((o) => o.id), asked.choices?.recommend], ["Plan: chapter 2", ["a", "b"], "a"]);
@@ -77,7 +81,57 @@ test("a question with options is chosen: the choice is the answer, the lead hear
   const entries = comments.thread(id).entries;
   assert.deepEqual([entries.at(-1)!.kind, entries.at(-1)!.card?.type, entries.at(-1)!.card?.choice?.id, entries.at(-1)!.text], ["answer", "choice", "b", "Formula first suits the older readers."]);
   assert.equal(threadView(entries, null).find((l) => l.card?.type === "plan")!.choosable, false, "an answered question offers nothing more");
-  assert.throws(() => comments.answer(id, { choice: "a" }), /no open question/);
+  assert.throws(() => comments.answer(id, { choice: "a" }), /no open question: question \d+ was answered with Start with Kepler's law/, "another option, once chosen, is refused");
+});
+
+test("a choice sent again is a no-op that returns the comment as it stands, also after a new question", () => {
+  const { comments, send, lead, told } = setup();
+  const id = send();
+  const first = comments.ask(id, { question: "Which focus?", session: lead, card: { options: ["Left", "Right"] } });
+  const n = first.choices!.n;
+  const chose = comments.answer(id, { choice: "a", question: n });
+  const entries = comments.thread(id).entries.length;
+  const toldBefore = told.length;
+  assert.deepEqual(comments.answer(id, { choice: "a", question: n }), chose, "the same choice again: nothing changes");
+  assert.deepEqual(comments.answer(id, { choice: "a" }), chose, "without the question it names the last one chosen on");
+  assert.equal(comments.thread(id).entries.length, entries, "no second answer in the thread");
+  assert.equal(told.length, toldBefore, "the lead hears it once");
+  assert.throws(() => comments.answer(id, { choice: "b", question: n }), (e: Error & { status?: number }) => /no open question/.test(e.message) && (e as { status?: number }).status === 409);
+
+  // The lead asks again; the old choice replayed by its question is still a no-op, a new choice on the old one is refused.
+  const second = comments.ask(id, { question: "Which colour?", session: lead, card: { options: ["Gold", "White"] } });
+  assert.deepEqual(comments.answer(id, { choice: "a", question: n }), second, "the old choice replayed changes nothing while the new question is open");
+  assert.throws(() => comments.answer(id, { choice: "b", question: n }), /question \d+ on .* is no longer open: the open question is \d+/);
+  assert.equal(comments.answer(id, { choice: "b", question: second.choices!.n }).answer, "Chose White");
+});
+
+test("on a comment of kind plan the team's replies and questions are plan cards; a fix is a check, and a plan field is refused", () => {
+  const { comments, send, lead } = setup();
+  const id = send("Let's plan chapter 3.", { kind: "plan" });
+  comments.reply(id, { text: "Open with the orbit, then the law.", session: lead });
+  assert.equal(comments.thread(id).entries.at(-1)!.card?.type, "plan", "a plain reply on a plan is a plan to read");
+  comments.reply(id, { text: "Me: I like it.", });
+  assert.equal(comments.thread(id).entries.at(-1)!.card, null, "the founder's reply is never a card");
+  const asked = comments.ask(id, { question: "Which opening?", session: lead, card: { options: ["Orbit", "Law"] } });
+  assert.equal(comments.thread(id).entries.at(-1)!.card?.type, "plan", "a question with options on a plan is a plan to choose");
+  comments.answer(id, { choice: "a", question: asked.choices!.n });
+  comments.setStatus(id, { status: "fixed", note: "Drafted", commit: "abc1234", session: lead, card: { title: "Fixed: please check" } });
+  assert.equal(comments.thread(id).entries.at(-1)!.card?.type, "check", "a fix on a plan is a check, never a plan");
+
+  const bug = send("The orbit is wrong.", { kind: "bug" });
+  comments.reply(bug, { text: "Looking.", session: lead });
+  assert.equal(comments.thread(bug).entries.at(-1)!.card, null, "a plain reply elsewhere stays plain");
+  assert.throws(() => comments.reply(bug, { text: "x", session: lead, card: { title: "Plan", plan: true } as never }), /a plan card comes from the comment's kind/);
+  assert.throws(() => comments.setStatus(bug, { status: "fixed", note: "x", commit: "abc1234", session: lead, card: { plan: true } as never }), /a fix is a check card, never a plan/);
+});
+
+test("a card's images and videos must be uploads the office holds", () => {
+  const vid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.webm";
+  const { comments, send, lead } = setup((id) => (id === IMG ? "image" : null));
+  const id = send();
+  assert.throws(() => comments.reply(id, { text: "x", session: lead, card: { media: [{ id: vid }] } }), new RegExp(`no uploaded image or video ${vid}`));
+  comments.reply(id, { text: "x", session: lead, card: { media: [{ id: IMG }] } });
+  assert.equal(comments.thread(id).entries.at(-1)!.card?.media[0]?.id, IMG);
 });
 
 test("a plain question still takes words, and a question without options refuses a choice", () => {
@@ -101,7 +155,10 @@ test("fixed, please check: a fix card with what to look at, verified as any fix"
 });
 
 test("a card is checked: options only on a question, at least two, at most 6; a recommendation must be one of them", () => {
-  assert.match(cleanCard({ options: ["a: b", "c"] }, "finding") as string, /only a question offers options/);
+  assert.match(cleanCard({ options: ["a: b", "c"] }, "reply") as string, /only a question offers options/);
+  assert.match(cleanCard({ options: ["a: b", "c"] }, "fix", "plan") as string, /only a question offers options/);
+  assert.equal((cleanCard({}, "fix", "plan") as { type: string }).type, "check");
+  assert.equal((cleanCard({}, "reply", " Plan ") as { type: string }).type, "plan");
   assert.match(cleanCard({ options: ["Only one"] }, "question") as string, /one option is not a choice/);
   assert.match(cleanCard({ options: ["1", "2", "3", "4", "5", "6", "7"] }, "question") as string, /at most 6 options/);
   assert.match(cleanCard({ options: ["Yes", "No"], recommend: "Maybe" }, "question") as string, /recommend/);
@@ -124,9 +181,10 @@ test("a page's theme keeps only known tokens with safe values", () => {
   assert.equal(acceptEmbedMessage("http://localhost:3000", { type: "office-comment:reply", version: 1, id: "pc-abc1234567", text: "  " }, origins), null, "a reply says something");
 });
 
-test("video card media: by its bytes, from a local path, never from a page; served with ranges", async (t) => {
-  const { comments, db, dir, send, lead } = setup();
-  const inbox = new Inbox(db, join(dir, "files"), noPresence);
+test("a card video is an upload: by its bytes, from a local path, never from a page; served with ranges", async (t) => {
+  let inbox: Inbox | null = null;
+  const { comments, db, dir, send, lead } = setup((id) => inbox!.uploads.media(id)?.kind ?? null);
+  inbox = new Inbox(db, join(dir, "files"), noPresence);
   const { server } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, pageComments: comments }));
   t.after(() => { server.closeAllConnections(); server.close(); });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -140,23 +198,29 @@ test("video card media: by its bytes, from a local path, never from a page; serv
   writeFileSync(fake, "plain text, named like a video");
   const link = join(dir, "link.webm");
   symlinkSync(webm, link);
+  const dot = join(dir, ".orbit.webm");
+  writeFileSync(dot, Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(8)]));
 
-  assert.equal((await post("/api/page-comments/media", { path: webm }, { origin: base })).status, 403, "not even the office's own page names a path");
-  assert.equal((await post("/api/page-comments/media", { path: webm }, { origin: "http://localhost:3000" })).status, 403);
-  assert.equal((await post("/api/page-comments/media", { path: fake })).status, 415, "the bytes decide, not the name");
-  assert.equal((await post("/api/page-comments/media", { path: link })).status, 400, "a link is refused");
-  assert.equal((await post("/api/page-comments/media", { path: join(dir, "missing.webm") })).status, 400);
-  const saved = await (await post("/api/page-comments/media", { path: webm })).json() as { id: string; url: string };
+  assert.equal((await post("/api/uploads/video", { path: webm }, { origin: base })).status, 403, "not even the office's own page names a path");
+  assert.equal((await post("/api/uploads/video", { path: webm }, { origin: "http://localhost:3000" })).status, 403);
+  assert.equal((await post("/api/uploads/video", { path: fake })).status, 415, "the bytes decide, not the name");
+  assert.equal((await post("/api/uploads/video", { path: link })).status, 400, "a link is refused");
+  assert.equal((await post("/api/uploads/video", { path: join(dir, "missing.webm") })).status, 400);
+  assert.equal((await post("/api/uploads/video", { path: dot })).status, 400, "a dotfile is refused");
+  const saved = await (await post("/api/uploads/video", { path: webm })).json() as { id: string; url: string };
   assert.match(saved.id, /^[0-9a-f-]{36}\.webm$/);
-  const savedMp4 = await (await post("/api/page-comments/media", { path: mp4 })).json() as { id: string };
+  assert.equal(saved.url, `/uploads/${saved.id}`);
+  const savedMp4 = await (await post("/api/uploads/video", { path: mp4 })).json() as { id: string };
   assert.match(savedMp4.id, /\.mp4$/);
 
   const ranged = await fetch(`${base}${saved.url}`, { headers: { range: "bytes=0-3" } });
   assert.equal(ranged.status, 206);
   assert.equal(ranged.headers.get("content-type"), "video/webm");
   assert.deepEqual([...new Uint8Array(await ranged.arrayBuffer())], [0x1a, 0x45, 0xdf, 0xa3]);
-  assert.equal((await fetch(`${base}/card-media/..%2Fpage-comments.json`)).status, 404);
-  assert.equal((await fetch(`${base}/card-media/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.webm`)).status, 404);
+  assert.equal((await fetch(`${base}${saved.url}`, { method: "HEAD" })).headers.get("accept-ranges"), "bytes");
+  assert.equal((await fetch(`${base}/uploads/..%2Fpage-comments.json`)).status, 404);
+  assert.equal((await fetch(`${base}/uploads/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.webm`)).status, 404);
+  assert.throws(() => inbox!.uploads.check([saved.id]), /no uploaded image/, "a message's images are images: a video id is none");
 
   const id = send();
   const replied = await post(`/api/page-comments/${id}/reply`, { text: "One orbit", session: lead, card: { media: [{ id: saved.id }] } });
@@ -167,6 +231,9 @@ test("video card media: by its bytes, from a local path, never from a page; serv
   const asked = await post(`/api/page-comments/${id}/ask`, { question: "Which?", session: lead, card: { options: ["Left", "Right"] } });
   assert.equal(((await asked.json()) as { choices: { options: unknown[] } }).choices.options.length, 2);
   assert.equal((await post(`/api/page-comments/${id}/answer`, { choice: "b" })).status, 200, "the founder chooses with a choice and no words");
+  assert.equal((await post(`/api/page-comments/${id}/answer`, { choice: "b" })).status, 200, "and the same choice again is a no-op, not a conflict");
+  assert.equal((await post(`/api/page-comments/${id}/status`, { status: "fixed", note: "x", commit: "abc1234", session: lead, card: { plan: true } })).status, 400, "a plan card on a fix is refused over HTTP");
+  assert.equal((await post(`/api/page-comments/${id}/reply`, { text: "x", session: lead, card: { media: [{ id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.webm" }] } })).status, 400, "an upload the office does not hold is refused");
   assert.equal((await post(`/api/page-comments/${id}/answer`, {})).status, 400);
 });
 

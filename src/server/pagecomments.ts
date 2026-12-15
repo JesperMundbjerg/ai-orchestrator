@@ -15,15 +15,15 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import { atomic } from "./store/atomic.ts";
-import { randomBytes, randomUUID } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
-import { object, optional, list, text, nonempty, record, oneOf, refine, fail, sessionSchema, boolean, ValidationError, type Schema } from "../shared/agent-protocol.ts";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { basename, dirname } from "node:path";
+import { object, optional, list, text, nonempty, record, oneOf, refine, fail, sessionSchema, boolean, positiveInteger, ValidationError, type Schema } from "../shared/agent-protocol.ts";
 import { HARNESSES } from "../shared/types.ts";
 import {
   AGENT_COMMENT_STATUSES, CLOSED_COMMENT_STATUSES, COMMENT_VERDICTS, COMMENT_ID, DEFAULT_PAGE_ORIGINS, GROUP_ID, GROUP_MAX, KIND_MAX, META_MAX_BYTES,
-  cleanCard, cleanKind, cleanMeta, cleanPageContext, commentEvent, commentState, isDoneComment, normalizeOriginPattern, pageCommentText, pageContextLines, pagePath, pathUnder, pinProblem, VIDEO_ID,
-  type AgentCommentStatus, type CardInput, type EntryCard, type OpenChoices, type CommentVerificationFilter, type PageComment, type PageCommentAttempt, type CommentVerdict, type PageCommentEdit, type PageCommentEvent, type PageCommentInput, type PageCommentStatus,
+  cleanCard, cleanKind, cleanMeta, cleanPageContext, commentEvent, commentState, isDoneComment, isPlanKind, normalizeOriginPattern, pageCommentText, pageContextLines, pagePath, pathUnder, pinProblem,
+  type AgentCommentStatus, type CardEntry, type CardInput, type EntryCard, type OpenChoices, type CommentVerificationFilter, type PageComment, type PageCommentAttempt, type CommentVerdict, type PageCommentEdit, type PageCommentEvent, type PageCommentInput, type PageCommentStatus,
   type PageCommentThread, type PageTeam, type ThreadEntry, type ThreadEntryKind,
 } from "../shared/pagecomments.ts";
 import { awaitingEntry, awaitingFounder, type AwaitingEntry } from "../shared/awaiting.ts";
@@ -75,17 +75,15 @@ export const commentEditSchema: Schema<PageCommentEdit> = refine(object({
   if (b.text === undefined && b.kind === undefined && b.openUrl === undefined && b.meta === undefined) fail(p, "say what to change: text, kind, openUrl or meta");
 });
 export const commentWithdrawSchema = object({ note: optional(text) });
-/** PROPOSED (marker cards): what makes a team's reply, question or fix a card (shared/pagecomments.ts cleanCard). */
+/** What makes a team's reply, question or fix a card (shared/pagecomments.ts cleanCard; a `plan` field is refused there). */
 const cardSchema: Schema<CardInput> = object({
   title: optional(text), media: optional(list(object({ id: nonempty, caption: optional(text) }))), options: optional(list(text)),
-  recommend: optional(text), plan: optional(boolean),
+  recommend: optional(text),
 });
 export const commentAskSchema = object({ question: nonempty, session: optional(commentSession), card: optional(cardSchema) });
-export const commentAnswerSchema = refine(object({ text: optional(text), images: optional(list(nonempty)), choice: optional(nonempty) }), (b, p) => {
+export const commentAnswerSchema = refine(object({ text: optional(text), images: optional(list(nonempty)), choice: optional(nonempty), question: optional(positiveInteger) }), (b, p) => {
   if (!b.text?.trim() && !b.choice) fail(at(p, "text"), "give the answer, or choose an option");
 });
-/** PROPOSED (marker cards): a local video copied into card media; the path is read on this machine, so no browser may name one. */
-export const cardMediaSchema = object({ path: nonempty });
 export const commentVerifySchema = object({ verdict: oneOf(COMMENT_VERDICTS), note: optional(text), images: optional(list(nonempty)), clientId: optional(nonempty) });
 /** A free note on a comment's conversation: from the founder (his page or the office), or with `session` from the team. */
 export const commentReplySchema = refine(object({ text: optional(text), images: optional(list(nonempty)), clientId: optional(nonempty), session: optional(commentSession), card: optional(cardSchema) }), (b, p) => {
@@ -111,8 +109,6 @@ export const EXPLAIN_MAX = 6000;
 
 /** A delivery that failed because its lead left is given to the team again, at most this many times in all. */
 export const MAX_ATTEMPTS = 3;
-/** PROPOSED (marker cards): the largest video a card may carry, as for item evidence. */
-export const CARD_VIDEO_MAX_BYTES = 200 * 1024 * 1024;
 const FINAL: ReadonlySet<PageCommentStatus> = new Set(CLOSED_COMMENT_STATUSES);
 const TEXT_MAX = 6000;
 /** How often a comment waiting for its fix to reach the integration branch is looked at (gitcache answers it, never a fetch). */
@@ -127,6 +123,8 @@ interface Office {
   instruct(teamId: string, input: { text?: string; images?: string[]; clientId?: string }): Message;
   message(id: string): Message;
   resolve?(session: SessionInput): WorldAgent;
+  /** What an upload id is, image or video, or null when there is no such upload: a card's media must exist (uploads.ts). */
+  media?(id: string): "image" | "video" | null;
 }
 
 type Row = Record<string, unknown>;
@@ -134,7 +132,7 @@ type Row = Record<string, unknown>;
 type EntryInput = {
   kind: ThreadEntryKind; from: "founder" | "team"; by?: string | null; text?: string | null; explain?: string | null; images?: string[];
   commit?: string | null; url?: string | null; verdict?: CommentVerdict | null; ref?: string | null; attempt?: PageCommentAttemptSnapshot | null; clientId?: string | null;
-  /** PROPOSED (marker cards): the card this entry is presented as. */
+  /** The card this entry is presented as (marker cards). */
   card?: EntryCard | null;
   /** The transition's one instant, which also stamps the comment's updatedAt (lastEntryAt equals it); now when omitted. */
   at?: string;
@@ -352,8 +350,9 @@ export class PageComments {
     if (current.editable) throw Object.assign(new InboxError(409, `comment ${id} has not reached the team yet`), { code: "comment_not_delivered" });
     const question = input.question.trim().slice(0, 2000);
     if (current.status === "asked" && current.question === question) return current;
-    // A question may be a card (marker cards): a title, images and videos, and options for the founder to choose.
-    const card = input.card ? PageComments.card(input.card, "question") : null;
+    // A question may be a card (marker cards): a title, images and videos, and options for the founder to choose. On a
+    // comment of kind "plan" every question is a plan card.
+    const card = input.card || isPlanKind(current.kind) ? this.card(input.card ?? {}, "question", current.kind) : null;
     const by = input.session && this.office.resolve ? this.office.resolve(input.session).name : null;
     const at = this.now().toISOString();
     atomic(this.db, () => {
@@ -363,19 +362,32 @@ export class PageComments {
     return this.get(id);
   }
 
-  /** The page (or the founder in the office) answers the question: it reaches the lead as a message on the comment, and work goes on. */
-  answer(id: string, input: { text?: string; images?: string[]; choice?: string }): PageComment {
+  /**
+   * The page (or the founder in the office) answers the question: it reaches the lead as a message on the comment, and work
+   * goes on. With `choice` the founder picks one of the open question's options (marker cards): the option, as it was
+   * offered, is the answer. A choice that already went through is a no-op that returns the comment as it stands: the same
+   * option again on the question it answered (`question`, the n of the question entry, names it; without it, the last
+   * question answered by a choice), so a page that sends twice, or after a reload, changes nothing.
+   */
+  answer(id: string, input: { text?: string; images?: string[]; choice?: string; question?: number }): PageComment {
     const current = this.get(id);
     const note = input.text?.trim().slice(0, TEXT_MAX) ?? "";
-    // The founder's choice among the open question's options (marker cards): the option as it was offered.
-    const option = input.choice ? current.choices?.options.find((o) => o.id === input.choice) ?? null : null;
+    const open = current.status === "asked" ? current.choices : null;
+    if (input.choice && (!open || (input.question !== undefined && input.question !== open.n))) {
+      const past = this.chosen(id, input.question);
+      if (past && past.choice === input.choice) return current;
+      if (current.status !== "asked") throw Object.assign(new InboxError(409, `comment ${id} has no open question${past ? `: question ${past.n} was answered with ${past.label}` : ""}`), { code: "no_question" });
+      if (input.question !== undefined && open && input.question !== open.n) throw Object.assign(new InboxError(409, `question ${input.question} on ${id} is no longer open: the open question is ${open.n}`), { code: "question_moved" });
+    }
+    // The founder's choice among the open question's options: the option as it was offered.
+    const option = input.choice ? open?.options.find((o) => o.id === input.choice) ?? null : null;
     const answer = option ? `Chose ${option.label}${note ? `: ${note}` : ""}` : note;
     if (current.status !== "asked") {
       if (current.answer === answer) return current;
       throw Object.assign(new InboxError(409, `comment ${id} has no open question`), { code: "no_question" });
     }
     if (input.choice && !option) {
-      const offered = current.choices?.options.map((o) => `${o.id} (${o.label})`).join(", ");
+      const offered = open?.options.map((o) => `${o.id} (${o.label})`).join(", ");
       throw Object.assign(new InboxError(400, offered ? `choose one of the options offered: ${offered}` : "the open question offers no options: answer in words"), { code: "unknown_choice" });
     }
     if (!answer) throw new InboxError(400, "give the answer, or choose an option");
@@ -390,6 +402,19 @@ export class PageComments {
       this.update(id, { status: "working", answer }, false, at);
     }, { onCommit: () => this.emit(id) });
     return this.get(id);
+  }
+
+  /** The option chosen on question `n` (or on the last question answered by a choice), read from the thread. */
+  private chosen(id: string, n?: number): { n: number; choice: string; label: string } | null {
+    let question: number | null = null;
+    let found: { n: number; choice: string; label: string } | null = null;
+    for (const e of this.thread(id).entries) {
+      if (e.kind === "question") question = e.n;
+      else if (question !== null && e.kind === "answer" && e.card?.type === "choice" && e.card.choice && (n === undefined || n === question)) {
+        found = { n: question, choice: e.card.choice.id, label: e.card.choice.label };
+      }
+    }
+    return found;
   }
 
   /**
@@ -511,10 +536,11 @@ export class PageComments {
     if (current.editable) throw Object.assign(new InboxError(409, `comment ${id} has not reached the team yet: edit it instead`), { code: "comment_not_delivered" });
     const text = input.text?.trim() ?? "";
     const images = [...new Set(input.images ?? [])];
-    // The team's reply may be a card (marker cards): a finding or a plan, with images and videos.
+    // The team's reply may be a card (marker cards): a finding, with images and videos; on a comment of kind "plan" every
+    // reply of the team's is a plan card.
     const team = !!input.session;
     if (input.card && !team) throw new InboxError(400, "only the team posts cards (with its session)");
-    const card = input.card ? PageComments.card(input.card, "finding") : null;
+    const card = team && (input.card || isPlanKind(current.kind)) ? this.card(input.card ?? {}, "reply", current.kind) : null;
     if (!text && !images.length && !card?.media.length) throw new InboxError(400, "say something, or attach an image");
     if (text.length > TEXT_MAX) throw new InboxError(413, `keep the reply under ${TEXT_MAX} characters`);
     const by = input.session && this.office.resolve ? this.office.resolve(input.session).name : null;
@@ -548,46 +574,15 @@ export class PageComments {
     return this.get(id);
   }
 
-  /** A team's card as stored, or 400 with what is wrong with it. */
-  private static card(input: CardInput, type: "finding" | "question" | "check"): EntryCard {
-    const card = cleanCard(input, type);
+  /** A team's card as stored, or 400 with what is wrong with it; each image and video must be an upload the office holds. */
+  private card(input: CardInput, entry: CardEntry, kind: string | null): EntryCard {
+    const card = cleanCard(input, entry, kind);
     if (typeof card === "string") throw Object.assign(new InboxError(400, card), { code: "invalid_card" });
+    for (const m of card.media) {
+      const held = this.office.media?.(m.id);
+      if (held === null) throw Object.assign(new InboxError(400, `no uploaded image or video ${m.id}`), { code: "invalid_card" });
+    }
     return card;
-  }
-
-  /** Where card media is kept: beside the uploads, in the data directory. */
-  private get mediaDir(): string {
-    return join(dirname(resolve(this.settingsPath)), "card-media");
-  }
-
-  /**
-   * PROPOSED (marker cards): copies a local video (MP4, MOV or WebM by its bytes; a regular file, not a link, not a dotfile;
-   * at most CARD_VIDEO_MAX_BYTES) into card media, as item evidence copies an explicit attachment, and returns its id.
-   * Only a local process (the CLI) may name a path: the route refuses any request with an Origin.
-   */
-  saveMedia(input: { path: string }): { id: string; url: string; size: number } {
-    const path = resolve(input.path);
-    let st;
-    try { st = lstatSync(path); } catch { throw new InboxError(400, `no file ${basename(path)}`); }
-    if (!st.isFile() || st.isSymbolicLink()) throw new InboxError(400, `${basename(path)} is not a regular file`);
-    if (basename(path).startsWith(".")) throw new InboxError(400, "a dotfile cannot be attached");
-    if (st.size > CARD_VIDEO_MAX_BYTES) throw new InboxError(413, "videos are limited to 200 MB");
-    const head = Buffer.alloc(16);
-    const fd = openSync(path, "r");
-    try { readSync(fd, head, 0, 16, 0); } finally { closeSync(fd); }
-    const ext = videoExtension(head);
-    if (!ext) throw new InboxError(415, "only MP4, MOV and WebM videos can be card media (images go through POST /api/uploads)");
-    const id = `${randomUUID()}.${ext}`;
-    mkdirSync(this.mediaDir, { recursive: true });
-    copyFileSync(path, join(this.mediaDir, id));
-    return { id, url: `/card-media/${id}`, size: st.size };
-  }
-
-  /** The stored file of a card video, or null for anything that is not one. */
-  mediaPath(id: string): string | null {
-    if (!VIDEO_ID.test(id)) return null;
-    const path = join(this.mediaDir, id);
-    return existsSync(path) ? path : null;
   }
 
   /** A message to the team's lead about a comment it already has. Throws when the office cannot give it to anyone. */
@@ -687,7 +682,7 @@ export class PageComments {
     if (explain && explain.length > EXPLAIN_MAX) throw Object.assign(new InboxError(400, `--explain is ${explain.length} characters; keep it to ${EXPLAIN_MAX} or fewer`), { code: "explain_too_long" });
     const kind: ThreadEntryKind | null = input.status === "fixed" ? "fix" : input.status === "declined" ? "decline" : input.status === "answered" ? "answer" : note || explain || input.card ? "reply" : null;
     // A fix may be a card (marker cards): "fixed, please check", with what to look at.
-    const card = input.card ? PageComments.card(input.card, kind === "fix" ? "check" : "finding") : null;
+    const card = input.card ? this.card(input.card, kind === "fix" ? "fix" : "reply", current.kind) : null;
     atomic(this.db, () => {
       if (kind) this.append(id, { kind, from: "team", by, text: note, explain, commit: kind === "fix" ? commit : null, url: kind === "fix" ? input.url ?? null : null, card, at });
       // A decline or an answer waits for the founder's OK before it is done (DESIGN "A page comment is a conversation").
@@ -1037,11 +1032,4 @@ const newGroupId = () => `pg-${randomBytes(5).toString("hex")}`;
 function originOf(url: string | undefined): string | null {
   if (!url) return null;
   try { return new URL(url).origin.toLowerCase(); } catch { return null; }
-}
-
-/** The video type the bytes show (ISO base media: MP4, or MOV by its brand; Matroska/EBML: WebM); never the name. */
-export function videoExtension(head: Buffer): "mp4" | "mov" | "webm" | null {
-  if (head.length >= 12 && head.subarray(4, 8).toString("latin1") === "ftyp") return head.subarray(8, 12).toString("latin1") === "qt  " ? "mov" : "mp4";
-  if (head.length >= 4 && head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return "webm";
-  return null;
 }

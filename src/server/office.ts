@@ -353,6 +353,8 @@ export function createOffice(config: OfficeConfig): Office {
     instruct: (teamId, input) => world.messages.instruct(teamId, input),
     message: (id) => world.messages.message(id),
     resolve: (session) => world.resolve({ ...session, cwd: session.cwd ?? undefined }),
+    // A card's images and videos are uploads (uploads.ts): one the office does not hold is refused.
+    media: (id) => inbox.uploads.media(id)?.kind ?? null,
   }, join(dir, "page-comments.json"));
 
   const connection = connect({ inbox, herdr, world, machine, usage, standing, leases, pageComments }, log);

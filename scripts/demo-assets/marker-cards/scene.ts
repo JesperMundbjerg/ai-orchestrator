@@ -77,7 +77,7 @@ export const agent = {
   /** A plan for the chapter the founder wants to plan, offered as a choice. */
   plan: (inbox: Inbox, id: string) => inbox(["comment", "ask", id,
     "What: how chapter 3 (equal areas) should open. Why: you asked to plan it here. Gain: the reader sees the law before the formula. Architecture: one new stage, the orbit drawing reused.",
-    "--plan", "--title", "Plan: chapter 3, equal areas",
+    "--title", "Plan: chapter 3, equal areas",
     "--option", "Show it first: the swept areas shaded live on the orbit, the formula after",
     "--option", "Formula first: state the law, then a still with two equal areas",
     "--option", "A game: the reader drags the planet and races the clock",

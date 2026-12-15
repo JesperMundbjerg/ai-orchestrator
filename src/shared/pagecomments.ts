@@ -118,16 +118,17 @@ export function cleanKind(value: unknown): string | undefined {
 export const THREAD_ENTRY_KINDS = ["comment", "follow-up", "question", "answer", "reply", "fix", "decline", "verdict", "withdraw"] as const;
 export type ThreadEntryKind = (typeof THREAD_ENTRY_KINDS)[number];
 
-// ── Marker cards (PROPOSED, prototype: marker-cards) ─────────────────────────────────────────────────────────────
-// A thread entry may carry a card: what the office's cards carry (a title, images and videos, options to choose), so a
-// marker's conversation can hold the team's findings, a plan, a question with options, and "fixed, please check", and the
-// founder's choice. The entry kind stays what it was (reply, question, fix, answer); the card is how it is presented.
+// ── Marker cards ─────────────────────────────────────────────────────────────────────────────────────────────────
+// A thread entry may carry a card: what the office's item cards carry (a title, images and videos, options to choose), so
+// a marker's conversation holds the team's findings, a plan, a question with options, "fixed, please check", and the
+// founder's choice. The entry kind stays what it was (reply, question, fix, answer); the card is how it is presented, and
+// a card never moves the comment's status (DESIGN "A marker's card is how an entry is presented").
 
-/** finding: the team shows what it found (a reply); plan: the team proposes how (a reply, or a question with options);
+/** finding: the team shows what it found (a reply); plan: a reply or question on a comment of kind "plan";
  * question: the team asks, with options to choose; check: a fix with what to look at; choice: the founder's pick. */
 export const CARD_TYPES = ["finding", "plan", "question", "check", "choice"] as const;
 export type CardType = (typeof CARD_TYPES)[number];
-/** An image (an upload id, served at /uploads/ID) or a video (a card-media id, served at /card-media/ID with ranges). */
+/** An image or a video, by its upload id (served at /uploads/ID; a video with byte ranges). */
 export interface CardMedia { id: string; type: "image" | "video"; caption: string | null }
 export interface CardOption { id: string; label: string; consequence: string | null }
 export interface EntryCard {
@@ -141,7 +142,10 @@ export interface EntryCard {
   /** On the founder's choice: the option chosen (as it was offered). */
   choice: CardOption | null;
 }
-/** What the team sends with a reply, a question or a fix to make it a card. */
+/**
+ * What the team sends with a reply, a question or a fix to make it a card. Whether it is a plan is not the team's to
+ * say: a reply or question on a comment of kind "plan" is a plan card, and a fix is always a check.
+ */
 export interface CardInput {
   title?: string;
   media?: Array<{ id: string; caption?: string }>;
@@ -149,22 +153,24 @@ export interface CardInput {
   options?: string[];
   /** An option's label or id (a, b…). */
   recommend?: string;
-  /** Present it as a plan rather than a finding or a plain question. */
-  plan?: boolean;
 }
+/** Which entry a card presents: the team's reply, its question, or its fix. */
+export type CardEntry = "reply" | "question" | "fix";
+/** A comment of this kind is a planning thread: the team's replies and questions on it are plan cards. */
+export const isPlanKind = (kind: string | null | undefined): boolean => kind?.trim().toLowerCase() === "plan";
 /** The open question's options, on the comment and its event while it is asked, so a pin can offer them without the thread. */
 export interface OpenChoices { n: number; title: string | null; options: CardOption[]; recommend: string | null }
 
 export const CARD_TITLE_MAX = 160;
 export const CARD_MEDIA_MAX = 8;
 export const CARD_OPTIONS_MAX = 6;
-/** An image upload (`POST /api/uploads`) or a video card-media id (`POST /api/page-comments/media`). */
+/** An image upload (`POST /api/uploads`) or a video upload (`POST /api/uploads/video`). */
 export const MEDIA_ID = /^[0-9a-f-]{36}\.(png|jpg|gif|webp|mp4|webm|mov)$/;
 export const VIDEO_ID = /^[0-9a-f-]{36}\.(mp4|webm|mov)$/;
 
-/** Where a card's media is served on the office: images with the uploads, videos with card media (byte ranges). */
-export function mediaUrl(m: Pick<CardMedia, "id" | "type">): string {
-  return m.type === "video" ? `/card-media/${m.id}` : `/uploads/${m.id}`;
+/** Where a card's image or video is served on the office (relative: the views prefix the office's origin when framed). */
+export function mediaUrl(m: Pick<CardMedia, "id">): string {
+  return `/uploads/${m.id}`;
 }
 
 /** "Label: consequence" → an option; ids are a, b, c… in order. */
@@ -178,9 +184,17 @@ export function parseCardOption(raw: string, index: number): CardOption {
 
 /**
  * A card as stored, or an error message: title one line, media checked by id (type from the id), options parsed (none,
- * or 2 to 6), the recommendation matched to an option by id or label. `type` is what the entry is (the caller decides).
+ * or 2 to 6, on a question only), the recommendation matched to an option by id or label. The card's type follows from
+ * the entry and the comment's kind: a fix is a check, a reply a finding and a question a question, except on a comment of
+ * kind "plan", where a reply or a question is a plan. A `plan` field is refused: a fix is never a plan, and a plan is the
+ * comment's kind, not the card's.
  */
-export function cleanCard(input: CardInput, type: Exclude<CardType, "choice">): EntryCard | string {
+export function cleanCard(input: CardInput, entry: CardEntry, kind: string | null = null): EntryCard | string {
+  if ((input as { plan?: unknown }).plan !== undefined) {
+    return entry === "fix" ? "a fix is a check card, never a plan: a plan is the team's reply or question on a comment of kind plan"
+      : "a plan card comes from the comment's kind: reply or ask on a comment of kind plan";
+  }
+  const type: Exclude<CardType, "choice"> = entry === "fix" ? "check" : isPlanKind(kind) ? "plan" : entry === "reply" ? "finding" : "question";
   const title = input.title?.replace(/\s+/g, " ").trim().slice(0, CARD_TITLE_MAX) || null;
   const media: CardMedia[] = [];
   for (const m of input.media ?? []) {
@@ -191,7 +205,7 @@ export function cleanCard(input: CardInput, type: Exclude<CardType, "choice">): 
   const raw = (input.options ?? []).filter((o) => o.trim());
   if (raw.length === 1) return "one option is not a choice: give 2 or more, or none";
   if (raw.length > CARD_OPTIONS_MAX) return `give at most ${CARD_OPTIONS_MAX} options`;
-  if (raw.length && type !== "question") return "only a question offers options";
+  if (raw.length && entry !== "question") return "only a question offers options";
   const options = raw.map(parseCardOption);
   let recommend: string | null = null;
   if (input.recommend?.trim()) {
@@ -200,7 +214,7 @@ export function cleanCard(input: CardInput, type: Exclude<CardType, "choice">): 
     if (!found) return options.length ? `recommend one of the options (${options.map((o) => o.label).join(", ")})` : "a recommendation needs options";
     recommend = found.id;
   }
-  return { type: input.plan ? "plan" : type, title, media, options, recommend, choice: null };
+  return { type, title, media, options, recommend, choice: null };
 }
 
 /** The theme tokens a host page may set on the office's embedded views, each a CSS custom property. */
@@ -246,7 +260,7 @@ export interface ThreadEntry {
   verdict: CommentVerdict | null;
   /** For a follow-up made as its own comment: that comment's id. */
   ref: string | null;
-  /** PROPOSED (marker cards): the card this entry is presented as, or null for a plain entry. */
+  /** The card this entry is presented as (marker cards), or null for a plain entry. */
   card: EntryCard | null;
   at: string;
 }
@@ -399,7 +413,7 @@ export interface PageComment {
   lastEntryFrom: "founder" | "team";
   /** The founder released without it (it left the awaiting list until it turns fixed again); null otherwise. */
   releasedWithout: PageCommentRelease | null;
-  /** PROPOSED (marker cards): while it is asked with options, the options to choose from; null otherwise. */
+  /** While it is asked with options (marker cards), the options to choose from; null otherwise. */
   choices: OpenChoices | null;
   /** The office has not handed it to the lead yet, so an edit or withdraw changes it in place. */
   editable: boolean;
@@ -592,13 +606,15 @@ export type EmbedActionMessage =
   | { type: "office-comment:answer"; version: 1; requestId?: string; id: string; text: string }
   | { type: "office-comment:verify"; version: 1; requestId?: string; id: string; verdict: CommentVerdict; note?: string }
   | { type: "office-comment:send-group"; version: 1; requestId?: string; teamId?: string; clientId?: string; comments: EmbedGroupItem[] }
-  // PROPOSED (marker cards): the founder's free reply, and their choice among an open question's options.
+  // Marker cards: the founder's free reply, and their choice among an open question's options. `question` is the n of
+  // the question entry chosen on (the status event's choices.n): sent again, the same choice is a no-op, and a choice
+  // meant for a question that is no longer open is refused rather than taken for the newer one.
   | { type: "office-comment:reply"; version: 1; requestId?: string; id: string; text: string }
-  | { type: "office-comment:choose"; version: 1; requestId?: string; id: string; option: string; note?: string };
+  | { type: "office-comment:choose"; version: 1; requestId?: string; id: string; option: string; note?: string; question?: number };
 
-/** PROPOSED (marker cards). Host page → widget: its theme tokens (THEME_TOKENS), applied to the widget's own look. */
+/** Host page → the composer or the thread view: its theme tokens (THEME_TOKENS), applied to that view's own look. */
 export interface EmbedThemeMessage { type: "office-comment:theme"; version: 1; tokens: Partial<Record<ThemeToken, string>> }
-/** PROPOSED (marker cards). Host page → the thread view (`/embed/comment?view=thread`): show this comment's conversation. */
+/** Host page → the thread view (`/embed/thread`): show this comment's conversation. */
 export interface EmbedShowMessage { type: "office-comment:show"; version: 1; id: string }
 
 /** Host page → widget: relay status events for this page origin's comments (all of them, or only these ids). */
@@ -616,7 +632,7 @@ export type EmbedOutMessage =
   | { type: "office-comment:resize"; version: 1; height: number }
   | { type: "office-comment:result"; version: 1; requestId: string | null; action: EmbedAction; ok: true; comments: PageCommentEvent[] }
   | { type: "office-comment:result"; version: 1; requestId: string | null; action: EmbedAction; ok: false; error: string }
-  // PROPOSED (marker cards): the thread view says which conversation it shows.
+  // The thread view says which conversation it shows, and in which state.
   | { type: "office-comment:opened"; version: 1; id: string; state: CommentState }
   | { type: "office-comment:error"; version: 1; error: string };
 
@@ -631,7 +647,7 @@ export type AcceptedEmbedMessage =
   | { type: "verify"; requestId: string | null; id: string; verdict: CommentVerdict; note?: string }
   | { type: "send-group"; requestId: string | null; teamId?: string; clientId?: string; comments: Array<{ text: string; kind?: string; page: PageContext; openUrl?: string; meta?: Record<string, unknown> }> }
   | { type: "reply"; requestId: string | null; id: string; text: string }
-  | { type: "choose"; requestId: string | null; id: string; option: string; note?: string }
+  | { type: "choose"; requestId: string | null; id: string; option: string; note?: string; question?: number }
   | { type: "theme"; tokens: Partial<Record<ThemeToken, string>> }
   | { type: "show"; id: string };
 
@@ -701,7 +717,8 @@ export function acceptEmbedMessage(origin: string, data: unknown, allowlist: rea
   if (d.type === "office-comment:choose") {
     const option = typeof d.option === "string" && /^[a-f]$/.test(d.option) ? d.option : null;
     const note = words(d.note);
-    return id && option ? { type: "choose", requestId, id, option, ...(note ? { note } : {}) } : null;
+    const question = typeof d.question === "number" && Number.isSafeInteger(d.question) && d.question > 0 ? d.question : undefined;
+    return id && option ? { type: "choose", requestId, id, option, ...(note ? { note } : {}), ...(question ? { question } : {}) } : null;
   }
   if (d.type === "office-comment:send-group") {
     if (!Array.isArray(d.comments) || !d.comments.length || d.comments.length > GROUP_MAX) return null;

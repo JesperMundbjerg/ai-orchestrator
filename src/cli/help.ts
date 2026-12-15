@@ -184,25 +184,26 @@ export const DETAIL: Record<string, string> = {
   inbox pane --worktree SLUG      make a new worktree for a crew member through herdr (folder <repository>-SLUG beside the main
                                   checkout, branch worktree-SLUG from your checkout's branch), add it to your team, and print
                                   the id of its pane: P=$(inbox pane --worktree cosmo-intro)`,
-  "cards": `  Cards (PROPOSED, marker cards prototype): a reply, a question or a fix on a page comment may be a card that the
-  page and the office both show. Images upload as --image always does; a video (MP4, MOV or WebM, at most 200 MB) is
-  copied by the office from the path you give, which only a local call may name.
+  "cards": `  Cards: a reply, a question or a fix on a page comment may be a card that the page and the office both show.
+  Images upload as --image always does; a video (MP4, MOV or WebM, at most 200 MB) is copied by the office from the
+  path you give, which only a local call may name.
 
   inbox comment reply ID "what you found" --title "Finding: …" [--image FILE] [--video FILE] [--caption "text"]…
                                    a finding; each --caption names the --image or --video just before it
-  inbox comment reply ID "the plan" --plan --title "Plan: …"
-                                   a plan to read
   inbox comment ask ID "What… Why… Gain… Architecture…" --option "Label: what happens" --option "…" [--recommend Label]
-       [--title "…"] [--plan] [--image FILE] [--video FILE] [--caption "text"]…
+       [--title "…"] [--image FILE] [--video FILE] [--caption "text"]…
                                    2 to 6 options, each "Label: what happens"; the founder chooses one on the page or in
                                    the office, and it reaches you as the answer: "The founder chose: Label (what happens)",
-                                   with their note if they wrote one. --plan makes it a plan to choose
+                                   with their note if they wrote one
   inbox comment fixed ID --commit SHA --note "…" --title "Fixed: please check" [--image FILE] [--video FILE]
                                    "fixed, please check", with what to look at
 
-  --title, --video, --caption and --plan make a reply a card; without them --image on a reply stays a plain image.
-  On ask, --option and --image make a card too. A card carries at most 8 images and videos. --option and --recommend
-  belong on ask; --plan on reply or ask.`,
+  Plans: on a comment of kind "plan" (the page's "Plan this" markers) every reply and question of yours is a plan card:
+  a reply is a plan to read, an ask with --option a plan to choose. There is no flag for it; a fix is never a plan.
+
+  --title, --video and --caption make a reply a card; without them --image on a reply stays a plain image. On ask,
+  --option and --image make a card too. A card carries at most 8 images and videos. --option and --recommend belong
+  on ask.`,
   "session": `The session comes from CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID or HERDR_PANE_ID, or --harness/--session.
   --session must be the id the harness registered its session under, or the reply goes to a session nobody listens to:
     claude   the value of CLAUDE_CODE_SESSION_ID
