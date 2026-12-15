@@ -46,3 +46,5 @@
 .checks:empty { display: none; }
 textarea.say { min-height: 56px; border-radius: var(--radius); }
 .thread button { border-radius: var(--radius); }
+/* Thumbnails waiting to be sent take room from the entries, so the field and its buttons stay in the panel's view. */
+.thread:has(.thumbs:not([hidden])) .entries { max-height: calc(62vh - 72px); }

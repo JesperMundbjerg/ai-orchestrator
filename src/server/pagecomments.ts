@@ -31,6 +31,7 @@ import { leftBeforeArrival } from "../shared/delivery.ts";
 import type { Message, SessionInput, WorldAgent, WorldState } from "../shared/types.ts";
 import { requestFingerprint } from "./fingerprint.ts";
 import { InboxError } from "./errors.ts";
+import { MAX_IMAGES } from "./uploads.ts";
 import { Adapters } from "./adapter.ts";
 import { gitNonblocking, rethrowPending, runPass, settle } from "./gitcache.ts";
 import { git, inRequest, isAncestor, publishedBranch, repository } from "./pipelines/candidate.ts";
@@ -391,14 +392,15 @@ export class PageComments {
       throw Object.assign(new InboxError(400, offered ? `choose one of the options offered: ${offered}` : "the open question offers no options: answer in words"), { code: "unknown_choice" });
     }
     if (!answer) throw new InboxError(400, "give the answer, or choose an option");
+    const images = this.entryImages(input.images);
     const said = option
       ? `The founder chose: ${option.label}${option.consequence ? ` (${option.consequence})` : ""}${note ? `\nTheir note: ${note}` : ""}`
       : `The answer: ${answer}`;
-    this.followUp(current, `[Page comment ${id} answered]\nYou asked: ${current.question}\n${said}\n\nIt is back to working. Close it as before: \`inbox comment fixed ${id} --commit SHA --note "how it was fixed, in a few words"\` once the fix is pushed, \`inbox comment declined ${id} --note "why"\`, or, for a question that needs no change, \`inbox comment answered ${id} --note "the answer"\`.`, `answer:${current.updatedAt}`, input.images);
+    this.followUp(current, `[Page comment ${id} answered]\nYou asked: ${current.question}\n${said}\n\nIt is back to working. Close it as before: \`inbox comment fixed ${id} --commit SHA --note "how it was fixed, in a few words"\` once the fix is pushed, \`inbox comment declined ${id} --note "why"\`, or, for a question that needs no change, \`inbox comment answered ${id} --note "the answer"\`.`, `answer:${current.updatedAt}`, images);
     const at = this.now().toISOString();
     atomic(this.db, () => {
       const card: EntryCard | null = option ? { type: "choice", title: null, media: [], options: [], recommend: null, choice: option } : null;
-      this.append(id, { kind: "answer", from: "founder", text: option ? note : answer, images: input.images, card, at });
+      this.append(id, { kind: "answer", from: "founder", text: option ? note : answer, images, card, at });
       this.update(id, { status: "working", answer }, false, at);
     }, { onCommit: () => this.emit(id) });
     return this.get(id);
@@ -455,7 +457,7 @@ export class PageComments {
     }
     if (current.verification === input.verdict) return { comment: current, followUp: null };
     const at = this.now().toISOString();
-    const images = [...new Set(input.images ?? [])];
+    const images = this.entryImages(input.images);
     if (input.verdict === "verified") {
       atomic(this.db, () => {
         this.append(id, { kind: "verdict", from: "founder", verdict: "verified", text: note, images, commit: current.commit, at });
@@ -535,7 +537,7 @@ export class PageComments {
     if (current.status === "withdrawn") throw Object.assign(new InboxError(409, `comment ${id} is withdrawn`), { code: "comment_closed" });
     if (current.editable) throw Object.assign(new InboxError(409, `comment ${id} has not reached the team yet: edit it instead`), { code: "comment_not_delivered" });
     const text = input.text?.trim() ?? "";
-    const images = [...new Set(input.images ?? [])];
+    const images = this.entryImages(input.images);
     // The team's reply may be a card (marker cards): a finding, with images and videos; on a comment of kind "plan" every
     // reply of the team's is a plan card.
     const team = !!input.session;
@@ -572,6 +574,20 @@ export class PageComments {
     this.update(id, { released_at: this.now().toISOString(), release_note: note }, false);
     this.emit(id);
     return this.get(id);
+  }
+
+  /**
+   * The images a reply, an answer or a verdict carries (the founder's pasted images and screenshots, or the team's): at most
+   * MAX_IMAGES, each an image upload the office holds, checked before anyone is told, so an entry never names an image
+   * that is not there. A video is a card's media, never an entry's image.
+   */
+  private entryImages(ids: readonly string[] | undefined): string[] {
+    const images = [...new Set(ids ?? [])];
+    if (images.length > MAX_IMAGES) throw Object.assign(new InboxError(400, `attach at most ${MAX_IMAGES} images`), { code: "too_many_images" });
+    for (const id of images) {
+      if (this.office.media && this.office.media(id) !== "image") throw Object.assign(new InboxError(400, `no uploaded image ${id}`), { code: "unknown_image" });
+    }
+    return images;
   }
 
   /** A team's card as stored, or 400 with what is wrong with it; each image and video must be an upload the office holds. */

@@ -4,10 +4,7 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api.ts";
-
-const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-const MAX_BYTES = 10 * 1024 * 1024;
-const MAX_IMAGES = 8;
+import { pastedFiles, pickImages, readAsDataUrl } from "../embed/images.ts";
 
 interface Attached {
   key: string;
@@ -22,20 +19,13 @@ export interface Attachments {
   ids: string[];
   uploading: boolean;
   error: string | null;
+  /** Attaches files as a paste or a drop does (a 📷 screenshot, say). */
+  add: (files: File[]) => void;
   remove: (key: string) => void;
   clear: () => void;
   onPaste: (e: ClipboardEvent) => void;
   drop: { onDragOver: (e: DragEvent) => void; onDragLeave: () => void; onDrop: (e: DragEvent) => void };
   dragging: boolean;
-}
-
-function readAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error ?? new Error("could not read the image"));
-    reader.readAsDataURL(file);
-  });
 }
 
 export function useAttachments(): Attachments {
@@ -56,16 +46,9 @@ export function useAttachments(): Attachments {
     });
 
   const add = (files: File[]) => {
-    const images = files.filter((f) => IMAGE_TYPES.has(f.type));
-    if (!images.length) return setError("Only PNG, JPEG, GIF and WebP images can be attached.");
-    setError(null);
-    const room = MAX_IMAGES - items.length;
-    if (images.length > room) setError(`At most ${MAX_IMAGES} images at a time.`);
-    for (const file of images.slice(0, Math.max(0, room))) {
-      if (file.size > MAX_BYTES) {
-        setError(`${file.name || "That image"} is over 10 MB.`);
-        continue;
-      }
+    const { take, error } = pickImages(files, items.length);
+    setError(error);
+    for (const file of take) {
       const key = crypto.randomUUID();
       const preview = URL.createObjectURL(file);
       previews.current.add(preview);
@@ -86,6 +69,7 @@ export function useAttachments(): Attachments {
     uploading: items.some((a) => !a.id),
     error,
     dragging,
+    add,
     remove: drop,
     clear: () => {
       for (const a of items) {
@@ -96,10 +80,10 @@ export function useAttachments(): Attachments {
       setError(null);
     },
     onPaste: (e) => {
-      const files = Array.from(e.clipboardData.files);
+      const { files, keepText } = pastedFiles(e.clipboardData);
       if (!files.length) return;
       // A copied image may come with text too (its address, say); then the text is pasted as well.
-      if (!e.clipboardData.getData("text/plain")) e.preventDefault();
+      if (!keepText) e.preventDefault();
       add(files);
     },
     drop: {

@@ -15,6 +15,10 @@
 // restores the office's), and .reply(id, text) / .choose(id, option, note?, question?) act from the page's own UI
 // (question: the event's choices.n, so a choice sent twice is a no-op). The page draws its own markers from the
 // "office-comment:status" events (meta.pin, state, choices) and calls openThread when one is clicked.
+// 📷 in the thread view: .onScreenshot(capture) lets the view ask the page for a screenshot of itself. `capture({panel})`
+// returns (or resolves to) a PNG/JPEG/GIF/WebP data: URL, a Blob or a canvas, or null when the founder cancelled; `panel`
+// is the conversation's panel, for a page that hides it while it shoots. The view attaches the shot to what the founder
+// sends. .onScreenshot(null) withdraws it. Without one, the view's 📷 asks the browser for a screen, window or tab.
 
 type Context = { url?: string; title?: string; selector?: string; anchor?: string; selectedText?: string; viewport?: string };
 type Extra = { openUrl?: string; meta?: Record<string, unknown>; kind?: string };
@@ -38,6 +42,9 @@ type Extra = { openUrl?: string; meta?: Record<string, unknown>; kind?: string }
   let threadReady = false;
   let threadId: string | null = null;
   const pending = new Map<string, { resolve: (comments: unknown[]) => void; reject: (err: Error) => void }>();
+  type Shot = string | Blob | HTMLCanvasElement | null;
+  type Capture = (context: { panel: HTMLElement }) => Shot | Promise<Shot>;
+  let capture: Capture | null = null;
 
   const panel = document.createElement("div");
   panel.style.cssText = "position:fixed;right:16px;bottom:64px;width:min(360px,calc(100vw - 32px));height:420px;max-height:calc(100vh - 96px);z-index:2147483646;border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.25);overflow:hidden;display:none;background:#f8faf2";
@@ -70,9 +77,12 @@ type Extra = { openUrl?: string; meta?: Record<string, unknown>; kind?: string }
   closeThreadButton.setAttribute("aria-label", "Close the conversation");
   closeThreadButton.style.cssText = "position:absolute;top:6px;right:8px;z-index:1;border:0;background:transparent;font:600 20px system-ui,sans-serif;line-height:1;cursor:pointer;color:inherit;padding:4px 6px";
   threadPanel.append(closeThreadButton);
+  /** Tells the thread view whether its 📷 asks this page (onScreenshot) or the browser. */
+  const sendCapture = () => { if (threadReady) threadFrame?.contentWindow?.postMessage({ type: "office-comment:capture", version: 1, available: !!capture }, office); };
   const showThread = () => {
     if (!threadFrame?.contentWindow || !threadReady) return;
     if (tokens) threadFrame.contentWindow.postMessage({ type: "office-comment:theme", version: 1, tokens }, office);
+    sendCapture();
     if (threadId) threadFrame.contentWindow.postMessage({ type: "office-comment:show", version: 1, id: threadId }, office);
   };
   const openThread = (id: string) => {
@@ -81,12 +91,29 @@ type Extra = { openUrl?: string; meta?: Record<string, unknown>; kind?: string }
       threadFrame = document.createElement("iframe");
       threadFrame.src = `${office}/embed/thread`;
       threadFrame.title = "Conversation with the team";
+      // So the view's 📷 can ask the browser for a screen, window or tab when the page takes no screenshots itself.
+      threadFrame.allow = "display-capture";
       threadFrame.style.cssText = "border:0;width:100%;height:100%";
       threadPanel.append(threadFrame);
     }
     showThread();
     threadPanel.style.display = "block";
   };
+  /** The view's 📷: the page's own capture, sent back to the view (only to the office's origin) as a data: URL. */
+  const screenshot = async (requestId: string) => {
+    const answer = (out: { image: string } | { error: string } | { cancelled: true }) => threadFrame?.contentWindow?.postMessage({ type: "office-comment:screenshot", version: 1, requestId, ...out }, office);
+    if (!/^[\w-]{1,100}$/.test(requestId)) return;
+    if (!capture) return answer({ error: "This page takes no screenshots." });
+    try {
+      const shot = await capture({ panel: threadPanel });
+      if (shot === null || shot === undefined) return answer({ cancelled: true });
+      const image = typeof shot === "string" ? shot
+        : shot instanceof HTMLCanvasElement ? shot.toDataURL("image/png")
+        : await new Promise<string>((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result)); r.onerror = () => reject(r.error); r.readAsDataURL(shot); });
+      answer({ image });
+    } catch (err) { answer({ error: `The page's screenshot failed: ${(err as Error)?.message ?? err}` }); }
+  };
+  const onScreenshot = (next: Capture | null) => { capture = typeof next === "function" ? next : null; sendCapture(); };
   const closeThread = () => { threadPanel.style.display = "none"; threadId = null; };
   closeThreadButton.addEventListener("click", closeThread);
   /** The page's own look on the button, the panels and both views; the office drops any token it does not know. */
@@ -132,6 +159,7 @@ type Extra = { openUrl?: string; meta?: Record<string, unknown>; kind?: string }
       // The thread view: ready (then theme and which comment), its size, and what it opened. Its status events are the
       // composer frame's to relay, so the page hears each change once.
       if (data?.type === "office-comment:ready") { threadReady = true; showThread(); }
+      else if (data?.type === "office-comment:screenshot-request") void screenshot(String((data as { requestId?: unknown }).requestId ?? ""));
       else if (data?.type === "office-comment:resize" && typeof data.height === "number") threadPanel.style.height = `${Math.min(Math.max(data.height + 8, 240), Math.round(innerHeight * 0.86))}px`;
       if (data?.type === "office-comment:opened" || data?.type === "office-comment:result") dispatchEvent(new CustomEvent(data.type, { detail: data }));
       return;
@@ -169,5 +197,5 @@ type Extra = { openUrl?: string; meta?: Record<string, unknown>; kind?: string }
   const choose = (id: string, option: string, note?: string, question?: number) => request("choose", { id, option, ...(note ? { note } : {}), ...(question ? { question } : {}) });
   const mount = () => { document.body.append(panel, threadPanel, ...(withButton ? [button] : [])); ensureFrame(); };
   if (document.body) mount(); else addEventListener("DOMContentLoaded", mount);
-  (window as unknown as { officeComment: unknown }).officeComment = { open, close, watch, edit, withdraw, answer, verify, sendGroup, reply, choose, openThread, closeThread, theme };
+  (window as unknown as { officeComment: unknown }).officeComment = { open, close, watch, edit, withdraw, answer, verify, sendGroup, reply, choose, openThread, closeThread, theme, onScreenshot };
 })();

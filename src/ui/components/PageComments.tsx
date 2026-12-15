@@ -4,7 +4,8 @@ import { ago } from "../format.ts";
 import { sendOnEnter } from "../sendKey.ts";
 import { useWritingBox } from "../writingBox.ts";
 import { commentMetaView, imageCaptions } from "../commentMeta.ts";
-import { Images } from "./Attach.tsx";
+import { AttachedImages, Images, useAttachments } from "./Attach.tsx";
+import { canCaptureScreen, captureScreen } from "../embed/images.ts";
 import { chosenOption, markerLines, markerMoves, markerTurn } from "../markerThread.ts";
 import { MarkerCard, MarkerTurn } from "./MarkerCard.tsx";
 
@@ -46,6 +47,9 @@ function wholeInView(el: HTMLElement): boolean {
  * send button answers an open question in words, else replies; an option takes the words as its note; Looks right or OK,
  * and Still wrong, Still unclear or Fix it after all, which sends it back with the words as what is wrong. Its section
  * keeps at most one conversation open (one field), and the field is brought into view when it opens and after each move.
+ * The field takes pasted and dropped images, and 📷 a still of a screen, window or tab the founder picks (the office has no
+ * page of the comment's to shoot, so the browser asks which one: the page being checked, in its own window, say); each
+ * move sends them along with its words.
  */
 function Conversation({ comment, open, onToggle }: { comment: PageComment; open: boolean; onToggle: (open: boolean) => void }) {
   const [thread, setThread] = useState<PageCommentThread | null>(null);
@@ -80,15 +84,27 @@ function Conversation({ comment, open, onToggle }: { comment: PageComment; open:
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const box = useWritingBox(text, setText);
+  const attachments = useAttachments();
+  const [shooting, setShooting] = useState(false);
   const words = text.trim();
-  const act = async (verb: string, body: unknown, clear = true) => {
+  // Words, or for a reply images alone; an answer needs words.
+  const sendable = !attachments.uploading && (!!words || (moves.send === "reply" && attachments.items.length > 0));
+  /** Every move of the founder's sends the field's images with it; the field and the images clear once it went through. */
+  const act = async (verb: string, body: Record<string, unknown>) => {
     if (busy) return;
+    if (attachments.uploading) { setError("Wait for the images to finish uploading."); return; }
     setBusy(true); setError(null);
-    try { await post(`/api/page-comments/${comment.id}/${verb}`, body); if (clear) setText(""); reveal.current = true; }
+    try {
+      await post(`/api/page-comments/${comment.id}/${verb}`, { ...body, ...(attachments.ids.length ? { images: attachments.ids } : {}) });
+      setText(""); attachments.clear(); reveal.current = true;
+    }
     catch (err) { setError((err as Error).message); } finally { setBusy(false); }
   };
   const send = () => {
-    if (!words) return;
+    if (!sendable) {
+      if (!words && attachments.items.length && moves.send === "answer") setError("Say the answer in words too.");
+      return;
+    }
     void act(moves.send, moves.send === "answer" ? { text } : { text, clientId: crypto.randomUUID() });
   };
   const choose = (option: string) => void act("answer", { choice: option, ...(comment.choices ? { question: comment.choices.n } : {}), ...(words ? { text } : {}) });
@@ -96,6 +112,13 @@ function Conversation({ comment, open, onToggle }: { comment: PageComment; open:
     if (!moves.back) return;
     if (!words) { setError(moves.back.needs); box.ref.current?.focus(); return; }
     void act("verify", { verdict: "still-wrong", note: text });
+  };
+  const shoot = () => {
+    setShooting(true); setError(null);
+    captureScreen().then((file) => attachments.add([file]), (err: Error) => {
+      // Cancelling the browser's prompt is no error worth showing.
+      if (err.name !== "NotAllowedError" && err.name !== "AbortError") setError(err.message);
+    }).finally(() => { setShooting(false); box.ref.current?.focus(); });
   };
 
   return (
@@ -120,12 +143,15 @@ function Conversation({ comment, open, onToggle }: { comment: PageComment; open:
       ) : <div className="muted">Loading…</div>}
       <MarkerTurn comment={comment} />
       {open && moves.open ? (
-        <div className="comment-composer" ref={composer}>
-          <textarea aria-label={`Reply on ${comment.id}`} {...box} placeholder={moves.placeholder} rows={2} onKeyDown={sendOnEnter(send)} />
+        <div className={`comment-composer${attachments.dragging ? " dropping" : ""}`} ref={composer} {...attachments.drop}>
+          <textarea aria-label={`Reply on ${comment.id}`} {...box} placeholder={moves.placeholder} rows={2} onKeyDown={sendOnEnter(send)} onPaste={attachments.onPaste} />
+          <AttachedImages attachments={attachments} />
           <div className="order-meta comment-moves">
-            {moves.ok ? <button type="button" className="primary" disabled={busy} onClick={() => void act("verify", { verdict: "verified" }, false)}>{moves.ok}</button> : null}
+            {/* The OK takes the field too: a note, and the images, of what was looked at. */}
+            {moves.ok ? <button type="button" className="primary" disabled={busy} onClick={() => void act("verify", { verdict: "verified", ...(words ? { note: text } : {}) })}>{moves.ok}</button> : null}
             {moves.back ? <button type="button" disabled={busy} onClick={sendBack}>{moves.back.label}</button> : null}
-            <button type="button" className={moves.ok ? undefined : "primary"} disabled={busy || !words} onClick={send}>{moves.sendLabel}</button>
+            {canCaptureScreen() ? <button type="button" className="comment-shoot" disabled={busy || shooting} onClick={shoot} aria-label="Add a screenshot" title="Add a screenshot of a screen, window or tab">📷</button> : null}
+            <button type="button" className={moves.ok ? undefined : "primary"} disabled={busy || !sendable} onClick={send}>{moves.sendLabel}</button>
             {error ? <span className="delivery failed" role="alert">{error}</span> : null}
           </div>
         </div>

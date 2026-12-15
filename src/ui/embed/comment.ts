@@ -9,6 +9,7 @@
 import "./base.css";
 import "./comment.css";
 import { actOn, api, applyTheme } from "./actions.ts";
+import { embedAttachments } from "./attach.ts";
 import {
   acceptEmbedMessage, commentEvent, pageContextLines, CLOSED_COMMENT_STATUSES, EMBED_VERSION, KIND_MAX, SUGGESTED_KINDS,
   type AcceptedEmbedMessage, type EmbedOutMessage, type PageCommentEvent, type PageComment, type PageContext, type PageTeam,
@@ -68,15 +69,6 @@ function teamLabel(t: PageTeam): string {
   return `${t.name} (${lead})`;
 }
 
-function readFile(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result));
-    r.onerror = () => reject(new Error("could not read the image"));
-    r.readAsDataURL(file);
-  });
-}
-
 async function commentForm(): Promise<void> {
   const [{ teams }, origins] = await Promise.all([
     api<{ teams: PageTeam[] }>("/api/page-comments/teams"),
@@ -94,10 +86,13 @@ async function commentForm(): Promise<void> {
   const questions = el("section", { className: "questions", hidden: true });
   const groupRow = el("div", { className: "row group", hidden: true });
   const context = el("div", { className: "context", hidden: true });
-  const thumbs = el("ul", { className: "thumbs" });
   const file = el("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp", multiple: true, className: "attach" });
   file.setAttribute("aria-label", "Attach images");
   const status = el("div", { className: "status", role: "status" });
+  // Images pasted or dropped into the comment, picked with the file input, or sent by the page as screenshots.
+  let clientId = crypto.randomUUID();
+  const attachments = embedAttachments(() => { clientId = crypto.randomUUID(); }, (message) => { status.className = "status error"; status.textContent = message; });
+  const thumbs = attachments.list;
   const send = el("button", { type: "submit", className: "primary" }, "Send");
   const addToGroup = el("button", { type: "button", className: "add-group" }, "Add to group");
   const withdrawLast = el("button", { type: "button", className: "link", hidden: true }, "Withdraw");
@@ -119,7 +114,6 @@ async function commentForm(): Promise<void> {
     select.disabled = true; send.disabled = true; addToGroup.disabled = true;
     note.textContent = "The office has no teams yet.";
   }
-  let images: string[] = [];
   let last: { id: string; teamName: string } | null = null;
   /** The group being collected here: held in the office until it is sent. */
   let group: { id: string; teamId: string; teamName: string; count: number } | null = null;
@@ -190,8 +184,6 @@ async function commentForm(): Promise<void> {
     try { await api(`/api/page-comments/${last.id}/withdraw`, { method: "POST", body: {} }); }
     catch (err) { status.className = "status error"; status.textContent = (err as Error).message; }
   });
-  let clientId = crypto.randomUUID();
-
   const pick = (preferred?: string) => {
     // The last team for this page origin, else the page's default, else the first team with a lead.
     const want = [remembered(host), preferred, teams.find((t) => t.lead)?.id].find((id) => id && teams.some((t) => t.id === id));
@@ -207,30 +199,20 @@ async function commentForm(): Promise<void> {
     context.hidden = !lines.length;
     context.replaceChildren(...lines.flatMap((line, i) => (i ? [el("br"), line] : [line])));
   };
-  const showThumbs = () => {
-    thumbs.replaceChildren(...images.map((id) => el("li", {},
-      el("img", { src: `/uploads/${id}`, alt: "Attached image" }),
-      el("button", { type: "button", onclick: () => { images = images.filter((x) => x !== id); clientId = crypto.randomUUID(); showThumbs(); } }, "×"),
-    )));
-  };
-  const upload = async (dataUrl: string) => {
-    const { id } = await api<{ id: string }>("/api/uploads", { method: "POST", body: { data: dataUrl } });
-    if (!images.includes(id)) images = [...images, id].slice(0, 8);
-    clientId = crypto.randomUUID();
-    showThumbs();
-  };
+  attachments.wire(textarea, root);
 
   select.addEventListener("change", () => { remember(host, select.value); clientId = crypto.randomUUID(); showNote(); });
   textarea.addEventListener("input", () => { clientId = crypto.randomUUID(); });
   kindInput.addEventListener("input", () => { clientId = crypto.randomUUID(); });
   file.addEventListener("change", async () => {
-    try { for (const f of file.files ?? []) await upload(await readFile(f)); status.className = "status"; status.textContent = ""; }
-    catch (err) { status.className = "status error"; status.textContent = (err as Error).message; }
+    const files = Array.from(file.files ?? []);
     file.value = "";
+    await attachments.add(files);
   });
   /** Sends the form's comment now, or (hold) adds it to the group being collected; a held group goes along with Send. */
   const submit = async (hold: boolean) => {
     if (!select.value) return;
+    if (attachments.uploading()) { status.className = "status error"; status.textContent = "Wait for the images to finish uploading."; return; }
     if (group && group.teamId !== select.value) {
       status.className = "status error"; status.textContent = `The group is for ${group.teamName}: send or discard it first.`;
       return;
@@ -242,12 +224,12 @@ async function commentForm(): Promise<void> {
       const kind = kindInput.value.trim();
       const out = await api<PageComment>(`/api/page-comments/teams/${encodeURIComponent(select.value)}/comments`, {
         method: "POST", body: {
-          text: textarea.value, page, images, clientId, ...(openUrl ? { openUrl } : {}), ...(meta ? { meta } : {}), ...(kind ? { kind } : {}),
+          text: textarea.value, page, images: attachments.ids(), clientId, ...(openUrl ? { openUrl } : {}), ...(meta ? { meta } : {}), ...(kind ? { kind } : {}),
           ...(group ? { groupId: group.id } : {}), ...(hold ? { hold: true } : {}),
         },
       });
       remember(host, out.teamId);
-      textarea.value = ""; kindInput.value = presetKind ?? ""; images = []; showThumbs(); clientId = crypto.randomUUID();
+      textarea.value = ""; kindInput.value = presetKind ?? ""; attachments.clear(); clientId = crypto.randomUUID();
       if (hold) {
         group = { id: out.groupId!, teamId: out.teamId, teamName: out.teamName, count: (group?.count ?? 0) + 1 };
         status.className = "status ok"; status.textContent = `Added to the group for ${out.teamName}.`;
@@ -317,8 +299,9 @@ async function commentForm(): Promise<void> {
     showContext();
     pick(accepted.defaultTeamId);
     void (async () => {
-      try { for (const s of hostShots) await upload(s); hostShots = []; }
-      catch (err) { status.className = "status error"; status.textContent = (err as Error).message; }
+      const shots = hostShots;
+      hostShots = [];
+      for (const s of shots) await attachments.addDataUrl(s);
     })();
   });
 

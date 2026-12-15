@@ -4,10 +4,16 @@
 // staying the host, and shows only a comment made on that origin. Its requests are same-origin, so the office's Origin
 // guard is unchanged. It follows the comment on the office's stream and refetches the thread when an entry is added, so the
 // page and the office show the same conversation live. The office renders the same lines its own way (PageComments.tsx).
+// The founder's field takes pasted and dropped images (attach.ts), and 📷 adds a screenshot: of the page itself when the
+// page takes them on request (shots.ts, the loader's onScreenshot), else of a screen, window or tab the browser asks for.
+// They go, as upload ids, with whatever the field sends: a reply, an answer, a choice's note, Looks right / Still wrong.
 
 import "./base.css";
 import "./thread.css";
 import { actOn, api, applyTheme, type CommentAction } from "./actions.ts";
+import { embedAttachments } from "./attach.ts";
+import { canCaptureScreen, captureScreen } from "./images.ts";
+import { acceptShotMessage, shotRequest } from "./shots.ts";
 import { CARD_BADGE, chosenOption, markerLines, markerMoves, markerTurn, showsBadge, type MarkerLine } from "../markerThread.ts";
 import { acceptEmbedMessage, commentEvent, mediaUrl, EMBED_VERSION, type EmbedOutMessage, type PageCommentEvent, type PageCommentThread } from "../../shared/pagecomments.ts";
 
@@ -21,6 +27,13 @@ const STATE_LABEL: Record<PageCommentThread["state"], string> = {
   draft: "draft", open: "open", working: "working", asked: "asks you", fixed: "fixed: check it", declined: "declined",
   answered: "answered", "still-wrong": "sent back", done: "done",
 };
+
+/** Whether the page that frames this view lets it capture the screen (the loader's frame allows display-capture). */
+function allowsCapture(): boolean {
+  const policy = (document as unknown as { permissionsPolicy?: { allowsFeature(f: string): boolean }; featurePolicy?: { allowsFeature(f: string): boolean } });
+  const p = policy.permissionsPolicy ?? policy.featurePolicy;
+  return p ? p.allowsFeature("display-capture") : window.parent === window;
+}
 
 const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -47,15 +60,64 @@ async function threadView(root: HTMLElement): Promise<void> {
   field.setAttribute("aria-label", "Your reply");
   const status = el("span", { className: "status" });
   const send = el("button", { type: "button", className: "primary" }, "Reply");
-  const foot = el("footer", { className: "answer" }, turn, checks, field, el("div", { className: "row" }, status, send));
+  const fail = (message: string) => { status.className = "status error"; status.textContent = message; };
+  const attachments = embedAttachments(() => sendable(), fail);
+  // 📷: the page's own screenshot when it takes them on request, else one the browser captures (it asks what to share).
+  let pageShots = false;
+  const frameShots = canCaptureScreen() && allowsCapture();
+  const shoot = el("button", { type: "button", className: "shoot", title: "Add a screenshot" }, "📷");
+  shoot.setAttribute("aria-label", "Add a screenshot");
+  const foot = el("footer", { className: "answer" }, turn, checks, field, attachments.list, el("div", { className: "row" }, status, el("span", { className: "buttons" }, shoot, send)));
   const card = el("article", { className: "thread", hidden: true }, head, list, foot);
+  attachments.wire(field, foot);
+  const showShoot = () => { shoot.hidden = !(pageShots || frameShots) || field.disabled; };
+
+  /** Whether the field's send has something to send: words, or (for a reply) images alone. */
+  const sendable = () => {
+    if (!thread) return false;
+    const moves = markerMoves(thread);
+    const ok = moves.open && !attachments.uploading() && (!!field.value.trim() || (moves.send === "reply" && attachments.count() > 0));
+    send.disabled = !ok;
+    return ok;
+  };
+  field.addEventListener("input", () => void sendable());
+
+  /** Screenshots the page answers, by request id. */
+  const shots = new Map<string, (out: { image: string } | { error: string } | { cancelled: true }) => void>();
+  /** The page's screenshot, or null when the founder cancelled it there. */
+  const pageShot = () => new Promise<string | null>((resolve, reject) => {
+    const requestId = `s-${crypto.randomUUID()}`;
+    const timer = setTimeout(() => { shots.delete(requestId); reject(new Error("The page did not answer with a screenshot.")); }, 20_000);
+    shots.set(requestId, (out) => {
+      clearTimeout(timer); shots.delete(requestId);
+      if ("image" in out) resolve(out.image); else if ("error" in out) reject(new Error(out.error)); else resolve(null);
+    });
+    if (host) window.parent.postMessage(shotRequest(requestId), host);
+  });
+  shoot.addEventListener("click", async () => {
+    if (attachments.count() >= 8) return fail("At most 8 images at a time.");
+    shoot.disabled = true;
+    status.className = "status"; status.textContent = "Taking a screenshot…";
+    try {
+      if (pageShots) { const image = await pageShot(); if (image) await attachments.addDataUrl(image); }
+      else await attachments.add([await captureScreen()]);
+      if (status.textContent === "Taking a screenshot…") status.textContent = "";
+    } catch (err) {
+      // Cancelling the browser's prompt is no error worth showing.
+      if ((err as Error).name === "NotAllowedError" || (err as Error).name === "AbortError") status.textContent = "";
+      else fail((err as Error).message);
+    } finally { shoot.disabled = false; field.focus(); }
+  });
   const waiting = el("p", { className: "muted" }, framed ? "Waiting for the page to say which marker to open…" : "This view opens inside a page: its markers open it.");
   root.replaceChildren(waiting, card);
 
-  const act = async (action: CommentAction) => {
+  /** The founder's own moves take the images attached in the view; a move the host page asks for carries none. */
+  const act = async (action: CommentAction, own = true) => {
+    if (own && attachments.uploading()) { fail("Wait for the images to finish uploading."); return false; }
     status.className = "status"; status.textContent = "Sending…";
     try {
-      const out = await actOn(action, host);
+      const out = await actOn(action, host, own ? attachments.ids() : []);
+      if (own) attachments.clear();
       post({ type: "office-comment:result", version: EMBED_VERSION, requestId: action.requestId, action: action.type, ok: true, comments: out.map(commentEvent) });
       status.textContent = "";
       await load(action.id);
@@ -69,8 +131,12 @@ async function threadView(root: HTMLElement): Promise<void> {
   /** Enter sends what is written (markerMoves): the answer to an open question without options, else a reply. Shift+Enter is a new line. */
   const sendField = async () => {
     const text = field.value.trim();
-    if (!text || !thread) return;
+    if (!thread) return;
     const answering = markerMoves(thread).send === "answer";
+    if (!text) {
+      if (answering && attachments.count()) fail("Say the answer in words too.");
+      if (answering || !attachments.count()) return;
+    }
     if (await act(answering ? { type: "answer", requestId: null, id: thread.id, text } : { type: "reply", requestId: null, id: thread.id, text })) field.value = "";
     field.focus();
   };
@@ -128,7 +194,8 @@ async function threadView(root: HTMLElement): Promise<void> {
     checks.replaceChildren();
     if (moves.ok) {
       const ok = el("button", { type: "button", className: "primary" }, moves.ok);
-      ok.addEventListener("click", () => void act({ type: "verify", requestId: null, id: t.id, verdict: "verified" }));
+      // The OK takes what the field holds too: a note, and the images, of what was looked at.
+      ok.addEventListener("click", () => void act({ type: "verify", requestId: null, id: t.id, verdict: "verified", ...(field.value.trim() ? { note: field.value.trim() } : {}) }).then((done) => { if (done) field.value = ""; }));
       checks.append(ok);
     }
     if (moves.back) {
@@ -141,8 +208,9 @@ async function threadView(root: HTMLElement): Promise<void> {
       checks.append(back);
     }
     field.disabled = !moves.open;
-    send.disabled = !moves.open;
     send.textContent = moves.sendLabel;
+    sendable();
+    showShoot();
     field.placeholder = moves.placeholder;
     waiting.hidden = true;
     card.hidden = false;
@@ -154,6 +222,8 @@ async function threadView(root: HTMLElement): Promise<void> {
   const load = async (id: string) => {
     const t = await api<PageCommentThread>(`/api/page-comments/${id}`);
     if (!host || t.origin !== host) throw new Error(`comment ${id} was not made on this page's origin`);
+    // Images attached on one comment never go with another.
+    if (shown.id && shown.id !== id) attachments.clear();
     thread = t;
     shown = { id, entries: t.entryCount, updatedAt: t.updatedAt };
     render(t);
@@ -173,6 +243,14 @@ async function threadView(root: HTMLElement): Promise<void> {
 
   window.addEventListener("message", (event) => {
     if (!framed || event.source !== window.parent) return;
+    const shot = acceptShotMessage(event.origin, event.data, origins);
+    if (shot) {
+      // Only from the host this view already has: it learns whether 📷 asks the page, and the page's answers.
+      if (!host || host !== event.origin) return;
+      if (shot.type === "capture") { pageShots = shot.available; showShoot(); }
+      else shots.get(shot.requestId)?.("image" in shot ? { image: shot.image } : "error" in shot ? { error: shot.error } : { cancelled: true });
+      return;
+    }
     const accepted = acceptEmbedMessage(event.origin, event.data, origins);
     if (!accepted) return;
     if (host && host !== event.origin) return;
@@ -185,7 +263,7 @@ async function threadView(root: HTMLElement): Promise<void> {
       });
       return;
     }
-    if (accepted.type === "reply" || accepted.type === "choose" || accepted.type === "verify" || accepted.type === "answer") void act(accepted);
+    if (accepted.type === "reply" || accepted.type === "choose" || accepted.type === "verify" || accepted.type === "answer") void act(accepted, false);
   });
 
   new ResizeObserver(() => post({ type: "office-comment:resize", version: EMBED_VERSION, height: Math.ceil(document.documentElement.scrollHeight) })).observe(document.body);
