@@ -6,15 +6,15 @@ import { BODY_PITCH, BOOT_HEIGHT, knee, OWL_SCALE, owlPose, PLATE, poseOwl, PUSH
 import { skiBoot, skiWithBinding } from "../src/ui/world/owlShapes.ts";
 import { eagleRig, poseEagle } from "../src/ui/world/eagleRig.ts";
 import { loadEagle, skinned, turned } from "./eagle.fixture.ts";
-import { chair } from "../src/ui/world/wilds/skiShapes.ts";
-import { SkiArea, HANGER, placement } from "../src/ui/world/wilds/ski.ts";
-import { board, seatAt } from "../src/ui/world/wilds/ride.ts";
-import { descend, runPose, skiing } from "../src/ui/world/wilds/descent.ts";
-import { FALL, runPoint, startAt } from "../src/ui/world/wilds/steer.ts";
-import { EAGLE_R, OBSTACLES } from "../src/ui/world/wilds/offPiste.ts";
-import { SEAT_FRONT, SEAT_TOP, seatPose, skiPose, type SkiPose } from "../src/ui/world/wilds/liftRide.ts";
+import { chair } from "../src/ui/world/regions/mountain/skiShapes.ts";
+import { SkiArea, HANGER, placement } from "../src/ui/world/regions/mountain/ski.ts";
+import { board, seatAt } from "../src/ui/world/regions/mountain/ride.ts";
+import { descend, runPose, skiing } from "../src/ui/world/regions/mountain/descent.ts";
+import { FALL, runPoint, startAt } from "../src/ui/world/regions/mountain/steer.ts";
+import { EAGLE_R, OBSTACLES } from "../src/ui/world/regions/mountain/offPiste.ts";
+import { SEAT_FRONT, SEAT_TOP, seatPose, skiPose, type SkiPose } from "../src/ui/world/regions/mountain/liftRide.ts";
 import { ground } from "../src/ui/world/wilds/land.ts";
-import { BOTTOM } from "../src/ui/world/wilds/mountain.ts";
+import { BOTTOM } from "../src/ui/world/regions/mountain/mountain.ts";
 
 const office = { minX: -24, maxX: 24, minZ: -22, maxZ: 21 };
 const area = new SkiArea(office);

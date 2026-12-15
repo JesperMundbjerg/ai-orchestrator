@@ -14,7 +14,8 @@ Read [WILDS.md](WILDS.md) for the landscape, its budgets and the mountain itself
 | `regions/draw.ts` | The regions' drawings by id. Only the lazily loaded wilds import it |
 | `regions/cost.ts` | What a drawing costs at most, counted from its scene root |
 | `regions/place.ts` | `look` and `toward`, for Areas entries |
-| `regions/<slug>/region.ts`, `Draw.tsx` | One region: its pure definition, and its drawing |
+| `regions/far.ts`, `farWorker.ts` | A region's far mesh (`Region.far`), and the worker that builds it off-thread |
+| `regions/<slug>/region.ts`, `Draw.tsx` | One region: its pure definition, and its drawing. A large region keeps its other files beside them (the mountain, below) |
 | `regions/_template/` | A small region to copy (not registered), with `test/region-template.test.ts` |
 | `test/regions.test.ts`, `region-contract.fixture.ts` | The registry's tests, and the contract every registered region is checked against |
 | `test/regions.browser.mjs` | Frames at fixed camera spots (before/after), and each region's drawing against its budget |
@@ -42,7 +43,7 @@ All paths under `regions/` are in `src/ui/world/`.
 | `far?` | Its far mesh, if it must be seen beyond the resident chunks. |
 | `areas` | Its Areas entries, in order. It may be empty. |
 | `budget` | The most its drawing may cost: `{ calls, triangles, instances }`. |
-| `scene?` | `{ root, ready? }`: the scene object holding all of its drawing (the budget is measured there), and the objects that must be drawn before a jump into it fades back in. |
+| `scene?` | `{ root, ready? }`: the scene object holding all of its drawing (the budget is measured there), and the objects that must be drawn before a jump anywhere outdoors fades back in (`landReady` in `Player.tsx`; a mesh once it has geometry). Name in `ready` only what is seen from everywhere and built as soon as the founder is outside, such as a far mesh. |
 
 `Terrain`: every hook is optional, pure, and called per vertex or per spot.
 
@@ -55,7 +56,7 @@ All paths under `regions/` are in `src/ui/world/`.
 
 `office` is the building's plan rectangle, which grows with the number of teams. Use it only for rules about the hub, such as the mountain's trail from the front door (`office.maxZ`).
 
-`Far`: `bounds` (the box the mesh spans), `cell` (metres), `drop` (lowered by this so it meets the chunks from below at the hand-over) and `covers(x, z)` (draw a cell with a corner here). `wilds/massif.ts` `farMesh(region, office)` builds it from the world's height and colours. `massifWorker.ts` builds it off-thread, once (`{ office, region }`). The drawing shows it beyond `HAND_OVER` (124 m) with a `hazed(material, "far")` material.
+`Far`: `bounds` (the box the mesh spans), `cell` (metres), `drop` (lowered by this so it meets the chunks from below at the hand-over) and `covers(x, z)` (draw a cell with a corner here). `regions/far.ts` `farMesh(region, office)` builds it from the world's height and colours. The drawing asks `regions/farWorker.ts` for it once, off-thread (`postMessage({ office, region: id })`). The drawing shows it beyond `HAND_OVER` (124 m) with a `hazed(material, "far")` material.
 
 `Budget`: `calls`, `triangles` (each instance counted, at full capacity) and `instances` (the capacity of its instanced meshes), with everything of it in view at once.
 
@@ -143,4 +144,13 @@ The script stands at each spot on Playwright's fake clock, paused and stepped th
 
 ## The mountain's files
 
-The mountain's region is `regions/mountain/region.ts`. It wraps `wilds/mountain.ts` by import and changes none of it. Its drawing, `regions/mountain/Draw.tsx`, re-exports `wilds/Ski.tsx`. The rest of the mountain (`mountain.ts`, `ski.ts`, `ride.ts`, `descent.ts`, `steer.ts`, `offPiste.ts`, `anywhere.ts`, `liftRide.ts`, `skiShapes.ts`, `Ski.tsx`) is still in `wilds/` and will move into `regions/mountain/`.
+Everything of the mountain is in `regions/mountain/`, described in [WILDS.md](WILDS.md):
+
+| File | What |
+|---|---|
+| `region.ts` | The region: bounds, terrain share, far mesh, Areas entries, budget. It wraps `mountain.ts` by import |
+| `mountain.ts` | The terrain: height, colours, snow, tree and rock rules, the run and the stations |
+| `massif.ts` | Its far mesh, the massif (`far.ts` at 8 m cells) |
+| `Draw.tsx`, `Ski.tsx`, `skiShapes.ts` | The drawing: massif, lift, chairs, skiers, the founder's skis, the obstacles, the crash snow. `Draw.tsx` gives `Ski.tsx`'s component as `Draw` and adds the mountain's measurement hooks |
+| `ski.ts`, `ride.ts`, `liftRide.ts` | The lift, its chairs and skiers, riding it. `liftRide.ts` is the small shared handle the office's `Player.tsx` reads |
+| `descent.ts`, `steer.ts`, `offPiste.ts`, `anywhere.ts` | Skiing down: the descent, steering, the off-piste obstacles, putting the skis on anywhere |

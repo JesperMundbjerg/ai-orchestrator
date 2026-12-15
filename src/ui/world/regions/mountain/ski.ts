@@ -1,8 +1,8 @@
 // The ski area's moving parts as pure functions of time: a chairlift loop and skiers who ride
 // it up, carve down the piste in S-turns, queue at the bottom and ride again. No renderer, no
 // stored history; every pose is computed from (skier, seconds) into a caller-owned object.
-import type { Rect } from "../building.ts";
-import { ground } from "./land.ts";
+import type { Rect } from "../../building.ts";
+import { ground } from "../../wilds/land.ts";
 import { BOTTOM, RUN, RUN_LENGTH, RUN_LENGTHS, TOP, between } from "./mountain.ts";
 
 export const CHAIRS = 26;

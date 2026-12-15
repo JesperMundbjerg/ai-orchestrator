@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GAUGE, POSE, QUEUE, SKIERS, SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
-import { descend, pairAt, skiing, type Descent, type Steered } from "../src/ui/world/wilds/descent.ts";
-import { skiPose, type SkiPose } from "../src/ui/world/wilds/liftRide.ts";
-import { BOTTOM, PISTE_HALF_WIDTH, RUN_LENGTH, TOP, runDistance } from "../src/ui/world/wilds/mountain.ts";
-import { EDGE, GAP, H, LIMIT, SHORT, STATION_DOWN, STATION_R, U_STOP, UPHILL, V_MIN, copyRun, leftAt, rightAt, runPoint, startAt, stepRun, type Run } from "../src/ui/world/wilds/steer.ts";
+import { GAUGE, POSE, QUEUE, SKIERS, SkiArea, placement } from "../src/ui/world/regions/mountain/ski.ts";
+import { descend, pairAt, skiing, type Descent, type Steered } from "../src/ui/world/regions/mountain/descent.ts";
+import { skiPose, type SkiPose } from "../src/ui/world/regions/mountain/liftRide.ts";
+import { BOTTOM, PISTE_HALF_WIDTH, RUN_LENGTH, TOP, runDistance } from "../src/ui/world/regions/mountain/mountain.ts";
+import { EDGE, GAP, H, LIMIT, SHORT, STATION_DOWN, STATION_R, U_STOP, UPHILL, V_MIN, copyRun, leftAt, rightAt, runPoint, startAt, stepRun, type Run } from "../src/ui/world/regions/mountain/steer.ts";
 
 const office = { minX: -24, maxX: 24, minZ: -22, maxZ: 21 };
 const area = new SkiArea(office);

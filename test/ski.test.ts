@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CHUNK, WATER, chunkAt, generate, ground, height } from "../src/ui/world/wilds/land.ts";
-import { BOTTOM, MASSIF, PISTE_HALF_WIDTH, RUN, RUN_LENGTH, SUMMIT, TOP, clearOfRuns, liftDistance, rise, runDistance, snowWeight, treeAllowed } from "../src/ui/world/wilds/mountain.ts";
-import { CHAIRS, CLEARANCE, HANGER, LIFT_SPEED, POSE, SEAT, SKIERS, STATION_CABLE, SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
+import { BOTTOM, MASSIF, PISTE_HALF_WIDTH, RUN, RUN_LENGTH, SUMMIT, TOP, clearOfRuns, liftDistance, rise, runDistance, snowWeight, treeAllowed } from "../src/ui/world/regions/mountain/mountain.ts";
+import { CHAIRS, CLEARANCE, HANGER, LIFT_SPEED, POSE, SEAT, SKIERS, STATION_CABLE, SkiArea, placement } from "../src/ui/world/regions/mountain/ski.ts";
 import { HAND_OVER, HAZE_MAX, hazeAmount } from "../src/ui/world/wilds/haze.ts";
-import { MASSIF_CELL, MASSIF_DROP, massifMesh } from "../src/ui/world/wilds/massif.ts";
+import { MASSIF_CELL, MASSIF_DROP, massifMesh } from "../src/ui/world/regions/mountain/massif.ts";
 
 const office = { minX: -24, maxX: 24, minZ: -22, maxZ: 21 };
 const area = new SkiArea(office);

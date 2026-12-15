@@ -3,7 +3,7 @@
 // chair, which seat, where on the loop, when), so a tab hidden for minutes still ends at the top.
 import { seatPose, type SeatPose, type Riding, type Skiing } from "./liftRide.ts";
 import { CHAIRS, GAUGE, HANGER, LIFT_SPEED, POSE, QUEUE, SEAT, SKIERS, type Placement, placement, type SkiArea } from "./ski.ts";
-import { seatedAt } from "../owlPose.ts";
+import { seatedAt } from "../../owlPose.ts";
 
 /** Boarding needs this much line left, so a click near the top does not end the ride at once. */
 export const MIN_RIDE = 15;

@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CHAIRS, HANGER, LIFT_SPEED, SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
-import { board, loopDistance, MIN_RIDE, seatAt, takenSeats } from "../src/ui/world/wilds/ride.ts";
-import { seatPose } from "../src/ui/world/wilds/liftRide.ts";
+import { CHAIRS, HANGER, LIFT_SPEED, SkiArea, placement } from "../src/ui/world/regions/mountain/ski.ts";
+import { board, loopDistance, MIN_RIDE, seatAt, takenSeats } from "../src/ui/world/regions/mountain/ride.ts";
+import { seatPose } from "../src/ui/world/regions/mountain/liftRide.ts";
 import { ground } from "../src/ui/world/wilds/land.ts";
-import { BOTTOM, TOP } from "../src/ui/world/wilds/mountain.ts";
+import { BOTTOM, TOP } from "../src/ui/world/regions/mountain/mountain.ts";
 
 const office = { minX: -24, maxX: 24, minZ: -22, maxZ: 21 };
 const area = new SkiArea(office);

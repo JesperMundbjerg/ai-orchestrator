@@ -19,7 +19,7 @@
 // (ride.lineUp, a pure function of time from that moment, like the ride itself).
 import type { Riding, SkiPose, Skiing } from "./liftRide.ts";
 import { inLine, intoLine, lineAt, lineUp, riding, type LineUp, type Ride } from "./ride.ts";
-import { OWL_SCALE, SKI_BACK, SKI_FRONT, SKI_GAUGE, SKI_HALF_WIDTH } from "../owlPose.ts";
+import { OWL_SCALE, SKI_BACK, SKI_FRONT, SKI_GAUGE, SKI_HALF_WIDTH } from "../../owlPose.ts";
 import { BOTTOM, TOP } from "./mountain.ts";
 import type { SkiArea } from "./ski.ts";
 import { FALL, H, copyRun, runPoint, startAt, startOn, stepRun, type Run } from "./steer.ts";

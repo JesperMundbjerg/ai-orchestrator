@@ -2,9 +2,9 @@
 // (the middle of the groomed band by default), round the off-piste's obstacles, and off one it
 // stands against. Shared by test/offpiste.test.ts and the off-piste browser evidence; it reads only
 // the steered state and the fixed obstacles, as the founder reads the screen.
-import type { SkiArea } from "../src/ui/world/wilds/ski.ts";
-import { EAGLE_R, OBSTACLES } from "../src/ui/world/wilds/offPiste.ts";
-import { LIMIT, leftAt, rightAt, runPoint, type Run } from "../src/ui/world/wilds/steer.ts";
+import type { SkiArea } from "../src/ui/world/regions/mountain/ski.ts";
+import { EAGLE_R, OBSTACLES } from "../src/ui/world/regions/mountain/offPiste.ts";
+import { LIMIT, leftAt, rightAt, runPoint, type Run } from "../src/ui/world/regions/mountain/steer.ts";
 
 /** Looks this far ahead, and wants this much room beside an obstacle (beyond touching it). */
 const AHEAD = 14, ROOM = 0.7;

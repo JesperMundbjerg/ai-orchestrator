@@ -1,10 +1,10 @@
 import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useRef } from "react";
 import { Box3, BufferAttribute, BufferGeometry, Color, Frustum, Group, InstancedMesh, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshStandardMaterial, Object3D, PerspectiveCamera, Raycaster, Sphere, Vector2, Vector3 } from "three";
-import type { Rect } from "../building.ts";
-import { usePace } from "../Pace.tsx";
-import { away } from "./land.ts";
-import { hazed } from "./haze.ts";
+import type { Rect } from "../../building.ts";
+import { usePace } from "../../Pace.tsx";
+import { away } from "../../wilds/land.ts";
+import { hazed } from "../../wilds/haze.ts";
 import { BOTTOM, MASSIF, RUN, TOP } from "./mountain.ts";
 import { CHAIRS, SKIERS, SkiArea, placement, type Placement } from "./ski.ts";
 import { lift as owlLift, skisHere, skisReady } from "./liftRide.ts";
@@ -194,14 +194,14 @@ export function Ski({ office }: { office: Rect }) {
     // Started from the frame loop the first time the founder is outside; never indoors.
     d.request = () => {
       d.requested = true;
-      worker = new Worker(new URL("./massifWorker.ts", import.meta.url), { type: "module" });
+      worker = new Worker(new URL("../farWorker.ts", import.meta.url), { type: "module" });
       worker.onmessage = ({ data }: MessageEvent<{ positions: Float32Array; colors: Float32Array }>) => {
         massif.geometry.setAttribute("position", new BufferAttribute(data.positions, 3));
         massif.geometry.setAttribute("color", new BufferAttribute(data.colors, 3));
         worker?.terminate(); worker = null;
       };
       worker.onerror = (e) => console.error("Ski massif worker failed", e.message);
-      worker.postMessage({ office });
+      worker.postMessage({ office, region: "mountain" });
     };
     return () => {
       el.removeEventListener("pointerdown", press);

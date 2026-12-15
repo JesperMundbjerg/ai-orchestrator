@@ -1,7 +1,7 @@
-// The ski mountain as a region. It wraps the mountain's own pure functions (wilds/mountain.ts) by
-// import and changes none of them: the same terrain, colours, snow, tree rules and far massif as
-// before the registry. Its drawing and animation are wilds/Ski.tsx (regions/mountain/Draw.tsx).
-import { BOTTOM, MASSIF, TOP, clearOfRuns, mountainColor, onMountain, rise, snowWeight, treeAllowed } from "../../wilds/mountain.ts";
+// The ski mountain as a region. It wraps the mountain's own pure functions (mountain.ts) by import
+// and changes none of them: the same terrain, colours, snow, tree rules and far massif as before
+// the registry. Its drawing and animation are Ski.tsx, entered through Draw.tsx.
+import { BOTTOM, MASSIF, TOP, clearOfRuns, mountainColor, onMountain, rise, snowWeight, treeAllowed } from "./mountain.ts";
 import { look } from "../place.ts";
 import type { Region } from "../types.ts";
 
@@ -47,7 +47,7 @@ export const mountain: Region = {
     },
   },
   // One 8 m-cell mesh of the massif (about 14k triangles), built once in a worker the first time
-  // anyone goes outside (wilds/massif.ts, massifWorker.ts), drawn beyond the hand-over (haze.ts).
+  // anyone goes outside (regions/far.ts, farWorker.ts), drawn beyond the hand-over (haze.ts).
   far: { bounds: MASSIF, cell: 8, drop: 0.4, covers: (x, z) => rise(x, z) > 0 },
   // The mountain is the top station, where the founder's skis stand waiting (3.2 m up the line,
   // 2.8 m right of the top station, descent.ts's pair): one click on them and the eagle skis down.

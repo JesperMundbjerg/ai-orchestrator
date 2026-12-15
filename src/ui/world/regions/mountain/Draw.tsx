@@ -1,9 +1,8 @@
-// The mountain's drawing and animation, and its part of the opt-in `?wildsMeasure=1` hook.
-// The drawing itself is wilds/Ski.tsx (the massif, the lift, chairs and skiers, the skis); it
-// moves into this folder with the rest of the mountain's files (docs/REGIONS.md, "Phase 2").
-import { Ski, skiProbe, skiStatus, steeredRun } from "../../wilds/Ski.tsx";
-import { placement, SKIERS } from "../../wilds/ski.ts";
-import { lift, skisHere } from "../../wilds/liftRide.ts";
+// The mountain's drawing and animation, and its part of the opt-in `?wildsMeasure=1` hook. The
+// drawing itself is Ski.tsx: the massif, the lift, chairs and skiers, the founder's skis.
+import { Ski, skiProbe, skiStatus, steeredRun } from "./Ski.tsx";
+import { placement, SKIERS } from "./ski.ts";
+import { lift, skisHere } from "./liftRide.ts";
 
 export { Ski as Draw };
 

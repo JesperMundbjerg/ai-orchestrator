@@ -1,14 +1,10 @@
-// A region's far mesh (Region.far), for distances beyond the resident chunks. Built once, off-thread.
-// The mountain's is the massif, at 8 m cells.
+// A region's far mesh (Region.far), for distances beyond the resident chunks: the world's one height
+// and every region's colour over the far bounds, at the far cell size. Built once, off-thread
+// (farWorker.ts); the mountain's is its massif (mountain/massif.ts).
 import type { Rect } from "../building.ts";
-import { WORLD } from "../regions/index.ts";
-import type { Region } from "../regions/types.ts";
-import { height } from "./land.ts";
-
-const mountain = WORLD.byId("mountain")!;
-export const MASSIF_CELL = mountain.far!.cell;
-/** Lowered a little so it always meets the finer chunks from below at the hand-over, never with a gap. */
-export const MASSIF_DROP = mountain.far!.drop;
+import { WORLD } from "./index.ts";
+import type { Region } from "./types.ts";
+import { height } from "../wilds/land.ts";
 
 /** The far mesh of a region: the world's one height and every region's colour, over its far bounds. */
 export function farMesh(region: Region, office: Rect): { positions: Float32Array; colors: Float32Array } {
@@ -41,6 +37,3 @@ export function farMesh(region: Region, office: Rect): { positions: Float32Array
   }
   return { positions: new Float32Array(positions), colors: new Float32Array(colors) };
 }
-
-/** The mountain's far massif (about 14k triangles). */
-export const massifMesh = (office: Rect) => farMesh(mountain, office);

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CELL, WORLD, createRegistry, inside, type Region } from "../src/ui/world/regions/index.ts";
 import { CHUNK, chunkAt, generate, height, type Chunk } from "../src/ui/world/wilds/land.ts";
-import { massifMesh } from "../src/ui/world/wilds/massif.ts";
+import { massifMesh } from "../src/ui/world/regions/mountain/massif.ts";
 import { AREAS, areaById } from "../src/ui/world/areas.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { generateBefore, heightBefore, massifBefore } from "./land-before.fixture.ts";

@@ -2,7 +2,8 @@ import { useEffect, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Euler, Quaternion, Vector3, type Fog, type Group, type InstancedMesh, type Mesh, type Object3D, type PerspectiveCamera } from "three";
 import { away, CHUNK, chunkAt, walkingHeight } from "./wilds/land.ts";
-import { lift, seatPose, skiPose, skisHere, type Riding, type Skiing } from "./wilds/liftRide.ts";
+import { lift, seatPose, skiPose, skisHere, type Riding, type Skiing } from "./regions/mountain/liftRide.ts";
+import { WORLD } from "./regions/index.ts";
 import { WALL_H, type Vec2 } from "./spatial.ts";
 import type { Rect } from "./building.ts";
 import { usePace } from "./Pace.tsx";
@@ -47,13 +48,16 @@ const COVER_MS = 220;
 const WAIT_MAX_MS = 8000;
 /** Arriving outdoors, the chunks within this Chebyshev radius of the view (all 81 resident ones) are drawn first. */
 const READY_RADIUS = 4;
-/** The wilds' terrain group (Wilds.tsx) and the far massif (Ski.tsx), found by name: the office chunk does not import the lazily loaded wilds. */
-const LAND = "Wilds — bounded landscape", MASSIF = "Ski mountain — far massif";
-/** Whether the view at (x, z) has its land drawn: always indoors; outdoors, the terrain round it and the far massif. */
+/** The wilds' terrain group (Wilds.tsx), found by name: the office chunk does not import the lazily loaded wilds. */
+const LAND = "Wilds — bounded landscape";
+/** What each region needs drawn first (Region.scene.ready), such as the mountain's far massif: found by name, and a mesh with its geometry. */
+const READY = WORLD.regions.flatMap((r) => r.scene?.ready ?? []);
+const drawn = (o: Object3D | undefined) => !!o && (!(o as Mesh).isMesh || (o as Mesh).geometry.getAttribute("position") !== undefined);
+/** Whether the view at (x, z) has its land drawn: always indoors; outdoors, the terrain round it and what each region needs drawn first. */
 function landReady(scene: Object3D, x: number, z: number, bounds: Rect): boolean {
   if (away(bounds, x, z) <= 4) return true;
-  const land = scene.getObjectByName(LAND), massif = scene.getObjectByName(MASSIF) as Mesh | undefined;
-  if (!land || !massif?.geometry.getAttribute("position")) return false;
+  const land = scene.getObjectByName(LAND);
+  if (!land || !READY.every((name) => drawn(scene.getObjectByName(name)))) return false;
   const [cx, cz] = chunkAt(x, z);
   let near = 0;
   for (const m of land.children) {

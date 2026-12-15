@@ -3,10 +3,10 @@ import test from "node:test";
 import { AREAS, areaById, FLY_FAR, fromStation, toward, travel, type Place } from "../src/ui/world/areas.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { CLEARING_VIEW, type Vec2 } from "../src/ui/world/spatial.ts";
-import { GAUGE, SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
-import { pairAt } from "../src/ui/world/wilds/descent.ts";
+import { GAUGE, SkiArea, placement } from "../src/ui/world/regions/mountain/ski.ts";
+import { pairAt } from "../src/ui/world/regions/mountain/descent.ts";
 import { ground, WATER } from "../src/ui/world/wilds/land.ts";
-import { BOTTOM, TOP, liftDistance, runDistance, snowWeight } from "../src/ui/world/wilds/mountain.ts";
+import { BOTTOM, TOP, liftDistance, runDistance, snowWeight } from "../src/ui/world/regions/mountain/mountain.ts";
 
 const office = planBuilding([], [], []);
 const bounds = office.bounds;

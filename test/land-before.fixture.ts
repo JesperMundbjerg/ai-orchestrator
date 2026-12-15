@@ -3,7 +3,7 @@
 // with it, byte for byte, wherever no region but the office and the mountain stands.
 import type { Rect } from "../src/ui/world/building.ts";
 import { CHUNK, GRID, WATER, away, chunkKey, hash, noise, type Chunk, type Kind, type Place } from "../src/ui/world/wilds/land.ts";
-import { MASSIF, clearOfRuns, mountainColor, onMountain, rise, snowWeight, treeAllowed } from "../src/ui/world/wilds/mountain.ts";
+import { MASSIF, clearOfRuns, mountainColor, onMountain, rise, snowWeight, treeAllowed } from "../src/ui/world/regions/mountain/mountain.ts";
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -54,7 +54,7 @@ export function generateBefore(cx: number, cz: number, office: Rect): Chunk {
   return { key: chunkKey(cx, cz), x: cx, z: cz, positions: new Float32Array(positions), colors: new Float32Array(colors), places, wet };
 }
 
-/** wilds/massif.ts's far massif as it was before the registry. */
+/** The far massif as it was before the registry (then wilds/massif.ts). */
 export function massifBefore(office: Rect): { positions: Float32Array; colors: Float32Array } {
   const step = 8, drop = 0.4, M = MASSIF, nx = Math.ceil((M.maxX - M.minX) / step), nz = Math.ceil((M.maxZ - M.minZ) / step);
   const ys = new Float32Array((nx + 1) * (nz + 1)), lifted = new Uint8Array((nx + 1) * (nz + 1));

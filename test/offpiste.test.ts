@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { POSE, SKIERS, SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
+import { POSE, SKIERS, SkiArea, placement } from "../src/ui/world/regions/mountain/ski.ts";
 import { generate, chunkAt } from "../src/ui/world/wilds/land.ts";
-import { BAND, OFF_CLOSE, OFF_IN, OFF_OPEN, OFF_OUT, OFF_WIDE, liftDistance, offPisteWeight, outerAt, pisteWeight } from "../src/ui/world/wilds/mountain.ts";
-import { EAGLE_R, OBSTACLES, touching } from "../src/ui/world/wilds/offPiste.ts";
-import { CRASH_V, EDGE, FALL, H, LIMIT, RESTING, SHORT, UPHILL, V_MIN, leftAt, rightAt, runPoint, startAt, stepRun, type Run } from "../src/ui/world/wilds/steer.ts";
-import { descend, over, runPose, skiing } from "../src/ui/world/wilds/descent.ts";
-import { skiPose } from "../src/ui/world/wilds/liftRide.ts";
+import { BAND, OFF_CLOSE, OFF_IN, OFF_OPEN, OFF_OUT, OFF_WIDE, liftDistance, offPisteWeight, outerAt, pisteWeight } from "../src/ui/world/regions/mountain/mountain.ts";
+import { EAGLE_R, OBSTACLES, touching } from "../src/ui/world/regions/mountain/offPiste.ts";
+import { CRASH_V, EDGE, FALL, H, LIMIT, RESTING, SHORT, UPHILL, V_MIN, leftAt, rightAt, runPoint, startAt, stepRun, type Run } from "../src/ui/world/regions/mountain/steer.ts";
+import { descend, over, runPose, skiing } from "../src/ui/world/regions/mountain/descent.ts";
+import { skiPose } from "../src/ui/world/regions/mountain/liftRide.ts";
 import { clearAhead, dropAlong, pilot } from "./ski-pilot.fixture.ts";
 
 const office = { minX: -24, maxX: 24, minZ: -22, maxZ: 21 };

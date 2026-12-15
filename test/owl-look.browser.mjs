@@ -18,8 +18,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { planBuilding } from "../src/ui/world/building.ts";
-import { SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
-import { BOTTOM, TOP } from "../src/ui/world/wilds/mountain.ts";
+import { SkiArea, placement } from "../src/ui/world/regions/mountain/ski.ts";
+import { BOTTOM, TOP } from "../src/ui/world/regions/mountain/mountain.ts";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");

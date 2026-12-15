@@ -5,7 +5,7 @@
 // origin at its middle); radians throughout. Bird.tsx draws what this says, through eagleRig.ts. The
 // module keeps its old name: the wilds import the ski measures from here.
 import { birdFraming, type FlightPose } from "./flight.ts";
-import { SEAT_FRONT, SEAT_TOP, type SeatPose, type SkiPose } from "./wilds/liftRide.ts";
+import { SEAT_FRONT, SEAT_TOP, type SeatPose, type SkiPose } from "./regions/mountain/liftRide.ts";
 
 /** The bird's drawn scale at the usual zoom. On a chair or on skis it keeps this size, whatever the zoom. */
 export const OWL_SCALE = birdFraming(62).scale;

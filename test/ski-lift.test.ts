@@ -2,11 +2,11 @@
 // skis on (docs/WILDS.md, "The legs push" and "Skiing onto the lift").
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GAUGE, LIFT_SPEED, POSE, QUEUE, SKIERS, SkiArea, placement } from "../src/ui/world/wilds/ski.ts";
-import { descend, pairAt, skiing, type Steered } from "../src/ui/world/wilds/descent.ts";
-import { seatPose, skiPose, type SkiPose } from "../src/ui/world/wilds/liftRide.ts";
-import { CLEAR, MOUTH_BACK, MOUTH_IN, MOUTH_OUT, SLIDE, TOWARD, inLine, intoLine, liftFrame, lineAt, riding, seatAt, takenSeats, type Ride } from "../src/ui/world/wilds/ride.ts";
-import { H, LIMIT, RESTING, STRIDE, U_STOP, UPHILL, V_LEGS, V_MIN, leftAt, runPoint, startAt, stepRun, type Run } from "../src/ui/world/wilds/steer.ts";
+import { GAUGE, LIFT_SPEED, POSE, QUEUE, SKIERS, SkiArea, placement } from "../src/ui/world/regions/mountain/ski.ts";
+import { descend, pairAt, skiing, type Steered } from "../src/ui/world/regions/mountain/descent.ts";
+import { seatPose, skiPose, type SkiPose } from "../src/ui/world/regions/mountain/liftRide.ts";
+import { CLEAR, MOUTH_BACK, MOUTH_IN, MOUTH_OUT, SLIDE, TOWARD, inLine, intoLine, liftFrame, lineAt, riding, seatAt, takenSeats, type Ride } from "../src/ui/world/regions/mountain/ride.ts";
+import { H, LIMIT, RESTING, STRIDE, U_STOP, UPHILL, V_LEGS, V_MIN, leftAt, runPoint, startAt, stepRun, type Run } from "../src/ui/world/regions/mountain/steer.ts";
 import { seatedAt } from "../src/ui/world/owlPose.ts";
 import { pilot } from "./ski-pilot.fixture.ts";
 

@@ -36,7 +36,7 @@ import { Outdoors } from "./Outdoors.tsx";
 import { OfficeEdge } from "./wilds/OfficeEdge.tsx";
 import { AreasMenu } from "./AreasMenu.tsx";
 import { areaById, type Area } from "./areas.ts";
-import { skisHere, skisSnapshot, subscribeSkis } from "./wilds/liftRide.ts";
+import { skisHere, skisSnapshot, subscribeSkis } from "./regions/mountain/liftRide.ts";
 import { calls, GRACE_MS, plan as planTalk, walkMs, type Bubble, type Call, type Visit } from "./visits.ts";
 
 export interface Waiting {
@@ -478,7 +478,7 @@ function tagColor(teamId: string): string {
  * "Put on skis": while the eagle is on the mountain (over the ski area, not on its skis or the lift),
  * on screen just under it, so the action sits where the eye already is and the toolbar never shifts.
  * K does the same. The skis go on right below the eagle, or on the nearest skiable snow (the ski
- * area works that out, wilds/anywhere.ts). Only this button re-renders as the eagle moves about.
+ * area works that out, regions/mountain/anywhere.ts). Only this button re-renders as the eagle moves about.
  */
 function SkisHere({ hidden }: { hidden: boolean }) {
   const moved = useSyncExternalStore(subscribeSkis, skisSnapshot);

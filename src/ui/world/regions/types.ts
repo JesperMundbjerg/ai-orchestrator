@@ -50,7 +50,7 @@ export interface Terrain {
 
 /**
  * A coarse mesh of the region for beyond the resident chunks (haze.ts HAND_OVER, 124 m), built
- * once off-thread from the same `height()` and colours (wilds/massif.ts `farMesh`).
+ * once off-thread from the same `height()` and colours (regions/far.ts `farMesh`).
  */
 export interface Far {
   /** The box the mesh spans. */
@@ -116,7 +116,9 @@ export interface Region {
   budget: Budget;
   /**
    * Scene object names of its drawing (regions/draw.ts): `root` holds all of it and is what the
-   * budget is measured on; `ready` are drawn once the region can be shown after a jump into it.
+   * budget is measured on. `ready` must be drawn before a jump anywhere outdoors fades back in
+   * (Player.tsx `landReady`; a mesh once it has geometry), such as a far mesh seen from everywhere:
+   * name only what the region builds as soon as the founder is outside.
    */
   scene?: { root: string; ready?: readonly string[] };
 }
