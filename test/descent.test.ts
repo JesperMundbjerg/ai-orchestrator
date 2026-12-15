@@ -88,7 +88,8 @@ test("on the way down the skis are on the snow, never under it, and nothing jump
     assert.ok(Math.abs(out.y - ground(out.x, out.z, office)) < 1e-9, `on the snow at ${t.toFixed(2)} s`);
     if (last) {
       const step = Math.hypot(out.x - last.x, out.z - last.z);
-      assert.ok(step < 0.05 * 12, `no jump at ${t.toFixed(2)} s (${(step / 0.05).toFixed(1)} m/s)`);
+      // (Faster than the air lets it go, about 16 m/s down the steepest snow, is a jump.)
+      assert.ok(step < 0.05 * 17, `no jump at ${t.toFixed(2)} s (${(step / 0.05).toFixed(1)} m/s)`);
       assert.ok(Math.abs(Math.atan2(Math.sin(out.yaw - last.yaw), Math.cos(out.yaw - last.yaw))) < 0.05 * 2.5, `the skis turn, never snap, at ${t.toFixed(2)} s`);
       assert.ok(Math.abs(Math.atan2(Math.sin(out.heading - last.heading), Math.cos(out.heading - last.heading))) < 0.05, `the view's heading turns smoothly at ${t.toFixed(2)} s`);
     }

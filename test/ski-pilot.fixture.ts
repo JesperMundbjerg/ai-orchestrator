@@ -39,10 +39,11 @@ export function pilot(area: SkiArea, r: Run | null, target?: (u: number) => numb
   const most = r.v < 0.5 ? 0.35 : 0.8, lo = leftAt(r.u), slope = Math.atan(leftAt(r.u + 0.5) - leftAt(r.u - 0.5));
   const aim = target ? target(r.u + 8) : (leftAt(r.u + 8) + LIMIT) / 2;
   let want = Math.max(-most, Math.min(most, Math.atan2(aim - r.s, 8)));
-  if (r.s < lo + 4) want = Math.max(want, slope + 0.2);
-  // Inside the right side where it closes in (the off-piste's funnel back onto the run), along it.
+  // Near a side, only headings back into the band (inside the right side where it closes in, the
+  // off-piste's funnel back onto the run, along it).
   const hi = rightAt(r.u), closing = Math.atan(rightAt(r.u + 0.5) - rightAt(r.u - 0.5));
-  if (r.s > hi - 4) want = Math.min(want, closing - 0.2);
+  const least = r.s < lo + 4 ? slope + 0.2 : -Infinity, most2 = r.s > hi - 4 ? closing - 0.2 : Infinity;
+  want = Math.min(most2, Math.max(least, want));
   const p = runPoint(area, r.u, r.s), x = p.x, z = p.z, down = p.yaw;
   // The nearest clear heading to the one wanted, either way, up to 1.3 rad off the way down;
   // slow, only one the snow falls along enough to get going.
@@ -50,7 +51,7 @@ export function pilot(area: SkiArea, r: Run | null, target?: (u: number) => numb
   let best = want;
   for (let k = 0; k <= 12; k++) {
     const tries = k === 0 ? [want] : [want + k * 0.12, want - k * 0.12];
-    const found = tries.find((a) => Math.abs(a) <= 1.3 && (careless || clearAhead(x, z, wrap(down - a))) && dropAlong(area, x, z, wrap(down - a)) > steep);
+    const found = tries.find((a) => Math.abs(a) <= 1.3 && a >= least && a <= most2 && (careless || clearAhead(x, z, wrap(down - a))) && dropAlong(area, x, z, wrap(down - a)) > steep);
     if (found !== undefined) { best = found; break; }
   }
   return Math.abs(r.a - best) < 0.08 ? 0 : r.a > best ? -1 : 1;

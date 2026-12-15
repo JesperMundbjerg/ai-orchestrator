@@ -59,9 +59,11 @@ export interface SkiPose {
   push: number;
   stride: number;
   still: number;
+  /** How far the skis are turned right of the way it goes (radians): 0 carving, up to π/2 skidding square across (steer.ts). */
+  skid: number;
 }
 
-export const skiPose = (): SkiPose => ({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, bank: 0, rise: 0, heading: 0, done: false, push: 0, stride: 0, still: 0 });
+export const skiPose = (): SkiPose => ({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, bank: 0, rise: 0, heading: 0, done: false, push: 0, stride: 0, still: 0, skid: 0 });
 
 /**
  * A descent in progress; `pose` moves it on to a time in seconds (performance.now() / 1000), the

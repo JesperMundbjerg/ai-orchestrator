@@ -122,6 +122,7 @@ export function runPose(area: SkiArea, was: Run, now: Run, t: number, out: SkiPo
   out.push = was.push + (now.push - was.push) * t;
   out.stride = lerpAngle(was.stride, now.stride, t);
   out.still = was.still + (now.still - was.still) * t;
+  out.skid = was.skid + (now.skid - was.skid) * t;
   lie(area, out);
   if (down > 0) out.rise += LIFT * Math.max(0, Math.abs(out.roll) - LEAN_MOST) + CLEAR * down;
   return out;
@@ -172,7 +173,7 @@ export function skiing(area: SkiArea, d: Descent, lap: Lap = (ride) => riding(ar
       // Up the lift line: a pure function of time from joining it (a hidden tab finds it on its chair).
       lineAt(line, seconds, now.yaw, at);
       out.x = at.x; out.z = at.z; out.yaw = at.yaw; out.roll = at.lean; out.heading = at.view;
-      out.push = at.push; out.stride = at.stride; out.still = at.still; out.done = at.done;
+      out.push = at.push; out.stride = at.stride; out.still = at.still; out.done = at.done; out.skid = 0;
       lie(area, out);
       return out;
     },

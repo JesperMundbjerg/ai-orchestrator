@@ -12,11 +12,13 @@
 //
 // They point the way the eagle faces when the snow falls that way (FALLS), so the founder chooses the
 // line by looking down it. Facing up or across the hill, where it would stand or only creep along at the minimum push, they point
-// down the fall line instead, and on the flat down the run.
+// down the fall line instead, and on the flat down the run. Near a side they never point out of the
+// band (where the side moves in, as the finish's left side and the off-piste's funnel do, down the
+// run would): there they point just back in, along the side.
 import type { SkiArea } from "./ski.ts";
 import { BAND, OFF_WIDE, RUN } from "./mountain.ts";
 import { EAGLE_R, OBSTACLES, touching } from "./offPiste.ts";
-import { STILL, U_STOP, U_TOP, leftAt, rightAt, runFrom, runPoint, station } from "./steer.ts";
+import { EDGE, STILL, U_STOP, U_TOP, leftAt, rightAt, runFrom, runPoint, station } from "./steer.ts";
 
 /** Within this many plan metres of skiable snow the eagle is on the mountain, and the skis can go on. */
 export const REACH = 25;
@@ -32,6 +34,9 @@ const LEVEL = 0.02;
 const SPAN = 2;
 /** Pushed out of an obstacle to this much beyond touching it. */
 const CLEAR = 0.05;
+/** Near a side, the skis point at least this far (radians) back in from its line. */
+const ALONG = 0.15;
+const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 /** Where the skis go on: in the run's frame and the plan, which way they point (lift convention, atan2(dx, dz)), and how far that is from where the eagle was. */
 export interface Spot { u: number; s: number; x: number; z: number; yaw: number; moved: number }
@@ -102,5 +107,12 @@ export function skiSpot(area: SkiArea, x: number, z: number, facing: number, out
   const gz = (area.groundAt(p.x, p.z + SPAN) - area.groundAt(p.x, p.z - SPAN)) / (2 * SPAN);
   const drop = -(gx * Math.sin(facing) + gz * Math.cos(facing));
   out.yaw = drop >= FALLS ? Math.atan2(Math.sin(facing), Math.cos(facing)) : Math.hypot(gx, gz) >= LEVEL ? Math.atan2(-gx, -gz) : down;
+  // Within EDGE of a side, never pointing out of the band (where a side moves in, down the run
+  // would): turned just back in, along the side's own line, so the edge's stop doesn't hold the
+  // skis from the start.
+  const a = wrap(down - out.yaw), lo = leftAt(u), hi = rightAt(u);
+  const least = s < lo + EDGE ? Math.atan(leftAt(u + 0.5) - leftAt(u - 0.5)) + ALONG : -Infinity;
+  const most = s > hi - EDGE ? Math.atan(rightAt(u + 0.5) - rightAt(u - 0.5)) - ALONG : Infinity;
+  if (a < least || a > most) out.yaw = wrap(down - Math.min(most, Math.max(least, a)));
   return out;
 }

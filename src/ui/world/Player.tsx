@@ -122,7 +122,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
   // Going straight from one to the other (the lift line onto a chair, the chair off onto the skis at
   // the top), the turn it had eases into the new one (`from`, `spin`). `worn`: how far the skis are
   // on its feet, eased (seated with them on, they hang from its feet).
-  const held = useRef({ sit: 0, ski: 0, worn: 0, on: null as Riding | Skiing | null, glide: new Vector3(), fresh: false, turn: new Quaternion(), from: new Quaternion(), spin: 0, euler: new Euler(), place: { x: 0, y: 0, z: 0 }, lie: { roll: 0, pitch: 0, bank: 0, push: 0, stride: 0, still: 0, worn: 0 } });
+  const held = useRef({ sit: 0, ski: 0, worn: 0, on: null as Riding | Skiing | null, glide: new Vector3(), fresh: false, turn: new Quaternion(), from: new Quaternion(), spin: 0, euler: new Euler(), place: { x: 0, y: 0, z: 0 }, lie: { roll: 0, pitch: 0, bank: 0, push: 0, stride: 0, still: 0, worn: 0, skid: 0 } });
   /** The jetpack boost, 0 (away) to 1 (full), anywhere the owl flies. */
   const boost = useRef(0);
   const stepped = useRef({ x: 0, z: 0 });
@@ -432,7 +432,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       hold.turn.setFromEuler(hold.euler.set(0, p.yaw + Math.PI, -p.roll, "YXZ"));
       if (hold.spin > 0.002) hold.turn.slerp(hold.from, hold.spin);
       hold.lie.roll = p.roll; hold.lie.pitch = p.pitch; hold.lie.bank = p.bank;
-      hold.lie.push = p.push; hold.lie.stride = p.stride; hold.lie.still = p.still;
+      hold.lie.push = p.push; hold.lie.stride = p.stride; hold.lie.still = p.still; hold.lie.skid = p.skid;
       standingAt(p, hold.place);
       const ux = hold.place.x - p.x, uy = hold.place.y - p.y, uz = hold.place.z - p.z;
       const at = glideOn();

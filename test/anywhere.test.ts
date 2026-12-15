@@ -6,7 +6,7 @@ import { descend, descendHere, pairAt, skiing, LAND_FAR } from "../src/ui/world/
 import { skiPose } from "../src/ui/world/regions/mountain/liftRide.ts";
 import { BOTTOM, OFF_CLOSE, OFF_OPEN, RUN_LENGTH, TOP, outerAt } from "../src/ui/world/regions/mountain/mountain.ts";
 import { EAGLE_R, OBSTACLES, touching } from "../src/ui/world/regions/mountain/offPiste.ts";
-import { LIMIT, U_TOP, leftAt, rightAt, runFrom, runPoint, station, type Run } from "../src/ui/world/regions/mountain/steer.ts";
+import { EDGE, LIMIT, U_TOP, leftAt, rightAt, runFrom, runPoint, station, type Run } from "../src/ui/world/regions/mountain/steer.ts";
 import { AREAS } from "../src/ui/world/areas.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { dropAlong, pilot } from "./ski-pilot.fixture.ts";
@@ -107,17 +107,24 @@ test("the skis point the way the eagle faces when the snow falls that way, else 
   const out = spot();
   for (let u = 20; u < START_LAST; u += 23) for (const s of [-10, 0, 10]) {
     const p = at(u, s), down = runPoint(area, u, s).yaw;
-    // Facing down the run, a little to either side: kept exactly.
+    // Facing down the run, a little to either side: kept exactly, unless that points out of the
+    // band within EDGE of a side: then turned just back in, along the side's line.
     for (const off of [-0.4, 0, 0.4]) {
       const facing = wrap(down + off);
       const r = skiSpot(area, p.x, p.z, facing, out)!;
       if (dropAlong(area, r.x, r.z, facing) < FALLS) continue;
-      assert.equal(r.yaw, facing);
+      const a = wrap(runPoint(area, r.u, r.s).yaw - facing);
+      const outLeft = r.s < leftAt(r.u) + EDGE && a < Math.atan(leftAt(r.u + 0.5) - leftAt(r.u - 0.5)) + 0.15;
+      const outRight = r.s > rightAt(r.u) - EDGE && a > Math.atan(rightAt(r.u + 0.5) - rightAt(r.u - 0.5)) - 0.15;
+      if (outLeft || outRight) assert.ok(Math.abs(wrap(r.yaw - facing)) < 1.2 && Math.abs(wrap(r.yaw - facing)) > 0, `turned back in at (${u}, ${s})`);
+      else assert.equal(r.yaw, facing);
     }
     // Facing back up the hill: down the fall line, the steepest way down.
     const r = skiSpot(area, p.x, p.z, wrap(down + Math.PI), out)!;
     const steepest = dropAlong(area, r.x, r.z, r.yaw);
     assert.ok(steepest > FALLS, `falls ${steepest} along it at (${u}, ${s})`);
+    // (Within EDGE of a side, the steepest way that doesn't point out of the band.)
+    if (r.s < leftAt(r.u) + EDGE || r.s > rightAt(r.u) - EDGE) continue;
     for (let k = 0; k < 24; k++) assert.ok(dropAlong(area, r.x, r.z, (k * Math.PI) / 12) <= steepest + 1e-9);
   }
 });

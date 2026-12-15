@@ -26,6 +26,10 @@ const ZERO = new Matrix4().makeScale(0, 0, 0);
 const SUNK = 0.12, LEAN = 0.1;
 /** A crash throws up CLODS clods of snow that fly out and fall back over PUFF seconds. */
 const CLODS = 10, PUFF = 1.1;
+/** Skidding, the clods spray from the skis, each flying SPRAY_FOR seconds: from SPRAY_FROM m/s and a skid of sine SPRAY_SKID, fully at twice those. */
+const SPRAY_FOR = 0.45, SPRAY_FROM = 3, SPRAY_SKID = 0.2;
+/** How much snow a skid sprays (0 none, 1 most): faster and more square across, more. */
+const sprayOf = (v: number, skid: number) => Math.min(1, Math.max(0, v / SPRAY_FROM - 1)) * Math.min(1, Math.max(0, Math.abs(Math.sin(skid)) / SPRAY_SKID - 1));
 /**
  * Everything is built round the region's own corner and the root placed there (docs/REGIONS.md,
  * rule 2), so a floating origin only has to move the root. The rules (ski.ts and the rest) and the
@@ -287,15 +291,27 @@ export function Ski({ office }: { office: Rect }) {
     // On the owl's feet while it skis or rides with them on, the owl draws them (Bird, in its
     // bindings); back at the top once off.
     d.skis.visible = owlLift.skiing === null && owlLift.riding?.skis !== true;
-    // Just after a crash: clods of snow fly out round the eagle and fall back.
+    // Just after a crash: clods of snow fly out round the eagle and fall back. Skidding at speed, the
+    // same clods spray from its skis the way it goes, as many and as far as it skids.
     const run = owlLift.skiing !== null && owlLift.skiing === skiStatus.steered ? skiStatus.steered.run() : null, since = run && run.hit >= 0 ? seconds - run.hitAt : Infinity;
-    d.puff.visible = since >= 0 && since < PUFF;
+    const crashed = since >= 0 && since < PUFF, spray = run && !crashed && run.fallen <= 0 ? sprayOf(run.v, run.skid) : 0;
+    d.puff.visible = crashed || spray > 0;
     if (d.puff.visible && run) {
-      const at = runPoint(d.area, run.u, run.s), ground = d.area.groundAt(at.x, at.z), t = since / PUFF;
+      const at = runPoint(d.area, run.u, run.s), ground = d.area.groundAt(at.x, at.z);
+      const travel = run.yaw + run.skid, fx = Math.sin(travel), fz = Math.cos(travel);
       for (let i = 0; i < CLODS; i++) {
-        const angle = i * 2.39996 + run.crashes, out = (0.6 + 0.25 * (i % 3)) * (0.4 + 2.2 * t), up = (0.8 + 0.3 * (i % 4)) * t - 1.4 * t * t;
-        o.position.set(at.x - OX + Math.sin(angle) * out, ground + 0.25 + Math.max(0, up * 1.8), at.z - OZ + Math.cos(angle) * out);
-        o.rotation.set(angle, angle * 2, 0); o.scale.setScalar(0.45 * (1 - t) * (0.7 + 0.15 * (i % 3))); o.updateMatrix();
+        if (crashed) {
+          const t = since / PUFF, angle = i * 2.39996 + run.crashes, out = (0.6 + 0.25 * (i % 3)) * (0.4 + 2.2 * t), up = (0.8 + 0.3 * (i % 4)) * t - 1.4 * t * t;
+          o.position.set(at.x - OX + Math.sin(angle) * out, ground + 0.25 + Math.max(0, up * 1.8), at.z - OZ + Math.cos(angle) * out);
+          o.rotation.set(angle, angle * 2, 0); o.scale.setScalar(0.45 * (1 - t) * (0.7 + 0.15 * (i % 3)));
+        } else {
+          // Each clod's own short flight, staggered round the loop: out ahead and a little to either side, up off the snow under it and back down.
+          const t = (seconds / SPRAY_FOR + i / CLODS) % 1, across = ((i % 5) - 2) * 0.22, out = (0.4 + 1.4 * t) * spray, up = (1.2 * t - 1.3 * t * t) * spray;
+          const x = at.x + (fx + fz * across) * out, z = at.z + (fz - fx * across) * out;
+          o.position.set(x - OX, d.area.groundAt(x, z) + 0.06 + Math.max(0, up), z - OZ);
+          o.rotation.set(i + t * 3, i * 2, 0); o.scale.setScalar(0.22 * spray * (1 - 0.7 * t) * (0.7 + 0.15 * (i % 3)));
+        }
+        o.updateMatrix();
         d.puff.setMatrixAt(i, o.matrix);
       }
       o.scale.setScalar(1);

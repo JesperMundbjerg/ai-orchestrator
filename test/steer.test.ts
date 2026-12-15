@@ -109,11 +109,11 @@ test("speed builds down the fall line, drops turning across it, and pointing bac
   let stopped = Infinity;
   hold(at(60, 0, 0, 7, c), 1, 5, (r) => { stopped = Math.min(stopped, r.v); });
   assert.equal(stopped, 0, "held round to point back up, it stops");
-  // The top speed stays near the skiers' pace, a little more held straight down.
+  // Hands off from the pair it runs fast, the air setting its top speed (test/ski-real.test.ts has the numbers).
   for (const key of [0, -1, 1]) {
     let top = 0;
     descent(T, (t, r) => (t < 20 ? key : homeward(r)), 60, (_, __, run) => { const r = run.run(); if (r) top = Math.max(top, r.v); });
-    assert.ok(top > 6 && top < 10.5, `top speed ${top.toFixed(1)} m/s with steer ${key} for 20 s, then steered down the run`);
+    assert.ok(top > (key === 0 ? 12 : 5) && top < 17, `top speed ${top.toFixed(1)} m/s with steer ${key} for 20 s, then steered down the run`);
   }
 });
 
@@ -197,9 +197,9 @@ test("held hard left or hard right for a minute, the eagle stays on the groomed 
     const { out: end } = descent(T, (t, r) => (t < 60 ? key : homeward(r)), 60, (_, pose, run) => {
       const r = run.run();
       if (r) {
-        // Within the groomed band; towards the bottom its left side moves right, and the eagle is carried in with it.
-        assert.ok(r.s >= -LIMIT - 1e-9 && r.s <= LIMIT + 1e-9 && r.s >= leftAt(r.u) - 2.5, `within the band (${r.s.toFixed(2)} m at u ${r.u.toFixed(1)}, its left side at ${leftAt(r.u).toFixed(1)})`);
-        out = Math.max(out, runDistance(pose.x, pose.z));
+        // Within the groomed band (or the off-piste, where it opens off the right side); towards the bottom its left side moves right, and the eagle is carried in with it.
+        assert.ok(r.s >= -LIMIT - 1e-9 && r.s <= rightAt(r.u) + 1e-9 && r.s >= leftAt(r.u) - 2.5, `within the band (${r.s.toFixed(2)} m at u ${r.u.toFixed(1)}, its left side at ${leftAt(r.u).toFixed(1)})`);
+        if (rightAt(r.u) <= LIMIT + 1e-9) out = Math.max(out, runDistance(pose.x, pose.z));
         if (last !== null) yawStep = Math.max(yawStep, Math.abs(wrap(pose.yaw - last)));
         last = pose.yaw;
       }

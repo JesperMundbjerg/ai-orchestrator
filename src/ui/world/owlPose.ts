@@ -54,6 +54,13 @@ export const SKI_FRONT = 0.745, SKI_BACK = 0.645;
 export const EDGE = 0.3;
 /** On skis the folded wings are held this far out from the flanks (radians), for balance. */
 const SKI_WINGS = 0.3;
+/**
+ * Skidding (steer.ts: the skis turned across the way it goes), by the sine of the skid: the skis
+ * set harder on their edges (SKID_EDGE more of the lean), the eagle sinks SKID_SINK deeper and sits
+ * back SKID_BACK, its head turned to look the way it goes (up to SKID_LOOK of the skid), its wings
+ * held out (SKID_WINGS) and its tail fanned (SKID_FAN) as air brakes, as an eagle brakes to land.
+ */
+export const SKID_EDGE = 0.5, SKID_SINK = 0.04, SKID_BACK = 0.08, SKID_LOOK = 0.7, SKID_WINGS = 0.45, SKID_FAN = 0.55;
 /** Seconds for the sitting or skiing pose to settle three-quarters of the way in (or out). */
 const EASE = 4;
 /**
@@ -224,7 +231,7 @@ const v = p3();
  * over the second), `still` how far it stands still on purpose (0 to 1: an idle shuffle), and
  * `worn` how far the skis are on its feet (0 to 1, eased; seated, they hang from its feet).
  */
-export interface Lie { roll: number; pitch: number; bank: number; push?: number; stride?: number; still?: number; worn?: number }
+export interface Lie { roll: number; pitch: number; bank: number; push?: number; stride?: number; still?: number; worn?: number; skid?: number }
 
 const base = p3();
 /**
@@ -264,19 +271,20 @@ export function poseOwl(out: OwlPose, flight: FlightPose, sit: number, ski: numb
   const worn = unit(lie.worn ?? 0), hung = ws * worn;
   // The seated eagle sways a little with the chair; on skis it sinks deeper into each turn.
   const sway = Math.sin(seconds * 2.1) * 0.022 + Math.sin(seconds * 0.83 + 1) * 0.012;
-  const lean = leanOf(roll), deep = Math.abs(lean);
-  // Pushing on, it leans a little further forward and rocks its weight over the gliding ski.
-  const skiBob = SKI_CROUCH - 0.03 * deep, skiLean = SKI_LEAN - 0.08 * deep - 0.07 * unit(lie.push ?? 0);
+  const lean = leanOf(roll), deep = Math.abs(lean), skid = Math.max(-1.2, Math.min(1.2, lie.skid ?? 0)), sk = wk * Math.abs(Math.sin(skid));
+  // Pushing on, it leans a little further forward and rocks its weight over the gliding ski;
+  // skidding, it sinks deeper and sits back against the skis' brake.
+  const skiBob = SKI_CROUCH - 0.03 * deep - SKID_SINK * sk, skiLean = SKI_LEAN - 0.08 * deep - 0.07 * unit(lie.push ?? 0) + SKID_BACK * sk;
   out.bob = wf * flight.bob + wk * skiBob;
   out.lean = wf * flight.lean + ws * SIT_LEAN + wk * skiLean;
   out.roll = ws * sway + pw * 0.06 * Math.sin(stride);
   // The head stays level, as a raptor's does; seated, it looks slowly about; on skis, into the turn
   // (a positive roll turns right, and a positive look is to its left).
   out.nod = -(BODY_PITCH + out.lean) * HEAD_LEVEL;
-  out.look = ws * (0.5 * Math.sin(seconds * 0.37) + 0.22 * Math.sin(seconds * 0.13 + 2)) - wk * lean * 0.4;
+  out.look = ws * (0.5 * Math.sin(seconds * 0.37) + 0.22 * Math.sin(seconds * 0.13 + 2)) - wk * lean * 0.4 + wk * SKID_LOOK * skid;
   // Wings: as flown, folded at the flanks seated, and on skis held a little out for balance.
   // Pushing on, the wings swing out a little with each stride, as a skater's arms do.
-  out.flap = wf * flight.flap + wk * SKI_WINGS + pw * 0.14 * (0.5 - 0.5 * Math.cos(2 * stride));
+  out.flap = wf * flight.flap + wk * SKI_WINGS + pw * 0.14 * (0.5 - 0.5 * Math.cos(2 * stride)) + SKID_WINGS * sk;
   out.fold = wf * flight.fold;
   out.sweep = 0;
   out.twist = 0;
@@ -286,7 +294,7 @@ export function poseOwl(out: OwlPose, flight: FlightPose, sit: number, ski: numb
   // skis held out level behind for balance.
   const hover = 1 - unit(-flight.lean / 0.28);
   out.tail = wf * 0.12 * hover + ws * (BODY_PITCH + SIT_LEAN + 0.06) + wk * (BODY_PITCH + skiLean - 0.1);
-  out.fan = wf * (0.25 + 0.6 * hover) + wk * 0.35;
+  out.fan = wf * (0.25 + 0.6 * hover) + wk * 0.35 + SKID_FAN * sk;
   out.boot = Math.min(1, wk + hung);
   out.skis = skis;
   out.shadow = 1 - ws;
@@ -305,7 +313,7 @@ export function poseOwl(out: OwlPose, flight: FlightPose, sit: number, ski: numb
     const side = i ? 1 : -1, j = J[i]!, L = out.legs[i]!;
     // Skiing: each foot in its binding on the snow (the inside foot higher), knees bent forward.
     body(j[6]!, side * HIP[0], HIP[1], HIP[2], skiBob, skiLean);
-    const sx = side * SKI_GAUGE, edge = rollOwl * EDGE;
+    const sx = side * SKI_GAUGE, edge = rollOwl * (EDGE + SKID_EDGE * sk);
     // The ski's sole under the binding sits on the snow, SKI_GAUGE out from the middle along it,
     // lifted by the edge so its lower edge just touches.
     L.ski.x = sx * Math.cos(across); L.ski.y = -stand + sx * Math.sin(across) + SKI_HALF_WIDTH * Math.abs(Math.sin(edge)); L.ski.z = 0;
