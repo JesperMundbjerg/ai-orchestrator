@@ -3,6 +3,8 @@
 // It adds a "Comment" button that opens the office's widget in an iframe and passes the page's
 // context to it with postMessage. No imports: the build emits it as one plain script.
 // data-button="none" leaves the button out, for a page that opens the office from its own controls (open, openThread).
+// data-offset-top="96" (and data-offset-right) moves the conversation's panel clear of the page's own toolbar: a number
+// of px or a length (px, rem, em, vh); openThread(id, {top, right}) does the same for one open. Default 16px each.
 // `window.officeComment.open({ selector, selectedText, openUrl, meta, ... })` opens it with more context.
 // The widget relays status changes of this page's comments: listen for "office-comment:status" on
 // window (detail: the comment's event: id, status, text, kind, groupId, question, answer, openUrl, note,
@@ -11,7 +13,8 @@
 //   officeComment.edit(id, {text, kind, openUrl, meta}), .withdraw(id, note?), .answer(id, text),
 //   .verify(id, "verified" | "still-wrong", note?), .sendGroup([{text, kind, page, openUrl, meta}], {teamId, clientId})
 // Marker cards: .openThread(id) opens one comment's conversation as cards in a second panel (the office's /embed/thread),
-// .closeThread(), .theme({bg, text, accent, …}) restyles both views and the button with the page's own tokens (theme({})
+// .closeThread() (the panel's ✕ does the same; either dispatches "office-comment:closed" {id, by: "button" | "page"} once,
+// and the hidden view stops following its comment: "office-comment:opened" comes once per real open), .theme({bg, text, accent, …}) restyles both views and the button with the page's own tokens (theme({})
 // restores the office's), and .reply(id, text) / .choose(id, option, note?, question?) act from the page's own UI
 // (question: the event's choices.n, so a choice sent twice is a no-op). The page draws its own markers from the
 // "office-comment:status" events (meta.pin, state, choices) and calls openThread when one is clicked.
@@ -30,6 +33,15 @@ type Extra = { openUrl?: string; meta?: Record<string, unknown>; kind?: string }
   const defaultTeamId = script.dataset.defaultTeam || undefined;
   const label = script.dataset.label || "Comment";
   const withButton = script.dataset.button !== "none";
+  /** A panel offset: px as a number, or a px/rem/em/vh length; anything else is no offset (the default stays). */
+  const length = (v: unknown): string | null => {
+    if (typeof v === "number") return Number.isFinite(v) && v >= 0 && v < 10000 ? `${v}px` : null;
+    const t = typeof v === "string" ? v.trim() : "";
+    const m = /^(\d{1,4}(?:\.\d+)?)(px|rem|em|vh)?$/.exec(t);
+    return m ? `${m[1]}${m[2] ?? "px"}` : null;
+  };
+  const offsetTop = length(script.dataset.offsetTop) ?? "16px";
+  const offsetRight = length(script.dataset.offsetRight) ?? "16px";
   let frame: HTMLIFrameElement | null = null;
   let extra: Context = {};
   let fields: Extra = {};
@@ -85,8 +97,16 @@ type Extra = { openUrl?: string; meta?: Record<string, unknown>; kind?: string }
     sendCapture();
     if (threadId) threadFrame.contentWindow.postMessage({ type: "office-comment:show", version: 1, id: threadId }, office);
   };
-  const openThread = (id: string) => {
+  /** Where the conversation's panel sits: below the page's own toolbar when it says so, never past the window's bottom. */
+  const place = (top: string, right: string) => {
+    threadPanel.style.top = top;
+    threadPanel.style.right = right;
+    threadPanel.style.maxHeight = `calc(100vh - ${top} - 16px)`;
+    threadPanel.style.width = `min(420px, calc(100vw - ${right} - 16px))`;
+  };
+  const openThread = (id: string, where: { top?: unknown; right?: unknown } = {}) => {
     threadId = id;
+    place(length(where?.top) ?? offsetTop, length(where?.right) ?? offsetRight);
     if (!threadFrame) {
       threadFrame = document.createElement("iframe");
       threadFrame.src = `${office}/embed/thread`;
@@ -114,8 +134,20 @@ type Extra = { openUrl?: string; meta?: Record<string, unknown>; kind?: string }
     } catch (err) { answer({ error: `The page's screenshot failed: ${(err as Error)?.message ?? err}` }); }
   };
   const onScreenshot = (next: Capture | null) => { capture = typeof next === "function" ? next : null; sendCapture(); };
-  const closeThread = () => { threadPanel.style.display = "none"; threadId = null; };
-  closeThreadButton.addEventListener("click", closeThread);
+  /**
+   * Closes the conversation's panel, once: the view is told to hide (it stops following its comment and posts nothing until
+   * it is shown again), and the page hears "office-comment:closed" with the comment and who closed it.
+   */
+  const close_ = (by: "button" | "page") => {
+    if (threadPanel.style.display !== "block") return;
+    const id = threadId;
+    threadPanel.style.display = "none";
+    threadId = null;
+    threadFrame?.contentWindow?.postMessage({ type: "office-comment:hide", version: 1 }, office);
+    dispatchEvent(new CustomEvent("office-comment:closed", { detail: { type: "office-comment:closed", version: 1, id, by } }));
+  };
+  const closeThread = () => close_("page");
+  closeThreadButton.addEventListener("click", () => close_("button"));
   /** The page's own look on the button, the panels and both views; the office drops any token it does not know. */
   const theme = (next: Record<string, string> = {}) => {
     // An empty theme is the office's own look again, so it is sent too.

@@ -3,9 +3,10 @@
 // may pass theme tokens with `office-comment:theme`; the view accepts both only from an allowed page origin, the first one
 // staying the host, and shows only a comment made on that origin. Its requests are same-origin, so the office's Origin
 // guard is unchanged. It follows the comment on the office's stream and refetches the thread when an entry is added, so the
-// page and the office show the same conversation live. The office renders the same lines its own way (PageComments.tsx).
+// page and the office show the same conversation live, while it is shown: `office-comment:hide` (the panel closed) stops
+// that until the next show, and `office-comment:opened` is said once per real open, not per redraw. The office renders the same lines its own way (PageComments.tsx).
 // The founder's field takes pasted and dropped images (attach.ts), and 📷 adds a screenshot: of the page itself when the
-// page takes them on request (shots.ts, the loader's onScreenshot), else of a screen, window or tab the browser asks for.
+// page takes them on request (bridge.ts, the loader's onScreenshot), else of a screen, window or tab the browser asks for.
 // They go, as upload ids, with whatever the field sends: a reply, an answer, a choice's note, Looks right / Still wrong.
 
 import "./base.css";
@@ -13,7 +14,7 @@ import "./thread.css";
 import { actOn, api, applyTheme, type CommentAction } from "./actions.ts";
 import { embedAttachments } from "./attach.ts";
 import { canCaptureScreen, captureScreen } from "./images.ts";
-import { acceptShotMessage, shotRequest } from "./shots.ts";
+import { acceptBridgeMessage, shotRequest } from "./bridge.ts";
 import { CARD_BADGE, chosenOption, markerLines, markerMoves, markerTurn, showsBadge, type MarkerLine } from "../markerThread.ts";
 import { acceptEmbedMessage, commentEvent, mediaUrl, EMBED_VERSION, type EmbedOutMessage, type PageCommentEvent, type PageCommentThread } from "../../shared/pagecomments.ts";
 
@@ -44,6 +45,9 @@ async function threadView(root: HTMLElement): Promise<void> {
   let thread: PageCommentThread | null = null;
   let source: EventSource | null = null;
   let shown = { id: "", entries: 0, updatedAt: "" };
+  // Shown in the page's panel (between show and hide), and the comment `opened` was last said for: once per real open.
+  let visible = false;
+  let announced: string | null = null;
 
   const post = (message: EmbedOutMessage) => {
     if (!framed) return;
@@ -215,7 +219,8 @@ async function threadView(root: HTMLElement): Promise<void> {
     waiting.hidden = true;
     card.hidden = false;
     card.dataset.state = t.state;
-    post({ type: "office-comment:opened", version: EMBED_VERSION, id: t.id, state: t.state });
+    // Once per real open: not on the redraws a new entry or the founder's own move causes, and never while hidden.
+    if (visible && announced !== t.id) { announced = t.id; post({ type: "office-comment:opened", version: EMBED_VERSION, id: t.id, state: t.state }); }
     requestAnimationFrame(() => { list.lastElementChild?.scrollIntoView({ block: "nearest" }); });
   };
 
@@ -243,10 +248,16 @@ async function threadView(root: HTMLElement): Promise<void> {
 
   window.addEventListener("message", (event) => {
     if (!framed || event.source !== window.parent) return;
-    const shot = acceptShotMessage(event.origin, event.data, origins);
+    const shot = acceptBridgeMessage(event.origin, event.data, origins);
     if (shot) {
-      // Only from the host this view already has: it learns whether 📷 asks the page, and the page's answers.
+      // Only from the host this view already has: whether 📷 asks the page, the page's answers, and its closing the panel.
       if (!host || host !== event.origin) return;
+      if (shot.type === "hide") {
+        // Hidden, it follows nothing: no refetches, no events. Shown again, it loads the comment afresh and says opened.
+        visible = false; announced = null;
+        source?.close(); source = null;
+        return;
+      }
       if (shot.type === "capture") { pageShots = shot.available; showShoot(); }
       else shots.get(shot.requestId)?.("image" in shot ? { image: shot.image } : "error" in shot ? { error: shot.error } : { cancelled: true });
       return;
@@ -257,6 +268,10 @@ async function threadView(root: HTMLElement): Promise<void> {
     host = event.origin;
     if (accepted.type === "theme") return applyTheme(accepted.tokens);
     if (accepted.type === "show") {
+      // The page sends show again with its theme while the panel stays open: the same comment, still shown, is no new open.
+      if (visible && shown.id === accepted.id && source) return;
+      visible = true;
+      announced = null;
       void load(accepted.id).then(() => follow(accepted.id), (err: Error) => {
         card.hidden = true; waiting.hidden = false;
         waiting.className = "status error"; waiting.textContent = err.message;

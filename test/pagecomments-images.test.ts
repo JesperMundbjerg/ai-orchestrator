@@ -15,7 +15,7 @@ import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { PageComments } from "../src/server/pagecomments.ts";
-import { acceptShotMessage, shotRequest, SHOT_URL_MAX } from "../src/ui/embed/shots.ts";
+import { acceptBridgeMessage as acceptShotMessage, shotRequest, SHOT_URL_MAX } from "../src/ui/embed/bridge.ts";
 import { pickImages, MAX_IMAGES } from "../src/ui/embed/images.ts";
 import type { Message, WorldAgent, WorldState } from "../src/shared/types.ts";
 import { listenMade, noPresence } from "./helpers.ts";
@@ -157,6 +157,8 @@ test("the thread view takes a page's 📷 answers only from an allowed origin, a
   assert.deepEqual(failed, { type: "screenshot", requestId: "s-3", error: "canvas tainted" });
   assert.equal(acceptShotMessage(page, { type: "office-comment:show", version: 1, id: "pc-1" }, allow), null, "other embed messages are not the bridge's");
   assert.deepEqual(acceptShotMessage(page, { type: "office-comment:screenshot", version: 1, requestId: "s-4", cancelled: true }, allow), { type: "screenshot", requestId: "s-4", cancelled: true }, "a shot the founder cancelled on the page");
+  assert.deepEqual(acceptShotMessage(page, { type: "office-comment:hide", version: 1 }, allow), { type: "hide" }, "the page closed the panel");
+  assert.equal(acceptShotMessage("https://elsewhere.example", { type: "office-comment:hide", version: 1 }, allow), null, "hide only from an allowed page");
 });
 
 test("both views attach what the office would store: image types only, at most eight, at most 10 MB each", () => {
