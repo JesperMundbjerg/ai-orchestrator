@@ -597,7 +597,7 @@ async function skiAnywhereEvidence({ browser, url, out, errors, failed }) {
       assert.ok(end.u > RUN_LENGTH - 45, `reached the bottom (${end.u.toFixed(1)})`);
       await writeFile(join(dir, "steering.json"), JSON.stringify(samples));
     } finally {
-      for (const k of [held, "w", "Shift"]) if (k) await page.keyboard.up(k).catch(() => {});
+      for (const k of [held, "ArrowUp", "Shift"]) if (k) await page.keyboard.up(k).catch(() => {});
       await page.close();
       log.video = await page.video().path();
       await context.close();
