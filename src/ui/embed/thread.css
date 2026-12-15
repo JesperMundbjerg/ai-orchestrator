@@ -1,0 +1,48 @@
+/* PROPOSED (marker cards): the thread view. Every colour, the radius and the font come from the theme tokens, so a host
+   page that sets them (office-comment:theme) gets its own look; without them it is the office's garden palette. */
+.thread { display: flex; flex-direction: column; gap: 10px; }
+.thread-head { display: flex; flex-direction: column; gap: 4px; padding: 0 30px 8px 0; border-bottom: 1px solid var(--line); }
+.chips { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.chip { font-size: 11.5px; font-weight: 600; letter-spacing: .02em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--control-line); color: var(--text); background: var(--soft); text-transform: lowercase; }
+.chip.state-asked, .chip.state-fixed, .chip.state-declined, .chip.state-answered { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.chip.state-still-wrong { border-color: var(--warn); color: var(--warn); }
+.chip.state-done { opacity: .7; }
+.team { font-size: 12px; color: var(--muted); margin-left: auto; }
+.where { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.entries { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 62vh; overflow-y: auto; }
+.entry { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; max-width: 92%; }
+.entry.from-team { background: var(--team); align-self: flex-start; }
+.entry.from-founder { background: var(--founder); align-self: flex-end; }
+.entry.card { max-width: 100%; align-self: stretch; border-color: var(--control-line); }
+.entry.card-check { border-left: 4px solid var(--ok); }
+.entry.card-question, .entry.card-plan { border-left: 4px solid var(--accent); }
+.entry-head { font-size: 11.5px; color: var(--muted); }
+.entry-head .who { color: var(--text); font-weight: 600; }
+.badge { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); }
+.card-check .badge { color: var(--ok); }
+.card-title { font-size: 15px; margin: 0; line-height: 1.3; }
+.entry-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.entry-text.explain { color: var(--muted); font-size: 12.5px; }
+.media { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.media.one { grid-template-columns: 1fr; }
+.media figure { margin: 0; display: flex; flex-direction: column; gap: 2px; }
+.media img, .media video { width: 100%; border-radius: calc(var(--radius) - 2px); border: 1px solid var(--line); display: block; background: #000; }
+.media figcaption { font-size: 11.5px; color: var(--muted); }
+.options { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.options button.option, .options li.option { width: 100%; text-align: left; border-radius: var(--radius); padding: 7px 10px; border: 1px solid var(--control-line); background: var(--bg); color: var(--text); }
+.options button.option:hover { border-color: var(--accent); }
+.options button.option.recommended { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.options li.option { opacity: .6; }
+.options li.option.chosen { opacity: 1; border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.option-body { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
+.option-body .rec { font-size: 11px; color: var(--accent); font-weight: 600; }
+.option-body .consequence { flex-basis: 100%; font-size: 12.5px; color: var(--muted); }
+.open { font-size: 12.5px; color: var(--accent); }
+.answer { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 8px; }
+.turn { font-size: 12.5px; font-weight: 600; }
+.turn.founder { color: var(--accent); }
+.turn.team, .turn.nobody { color: var(--muted); }
+.checks { display: flex; gap: 8px; }
+.checks:empty { display: none; }
+textarea.say { min-height: 56px; border-radius: var(--radius); }
+.thread button { border-radius: var(--radius); }

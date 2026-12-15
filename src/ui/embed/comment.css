@@ -2,13 +2,15 @@
 :root {
   --bg: #f8faf2; --line: #c5d0b8; --control-line: #7b8d71; --text: #243322; --muted: #4b5b43;
   --accent: #32613d; --on-accent: #fff; --warn: #a03629; --ok: #28613c; --soft: #e5ecdb;
+  /* Marker cards (proposed): the rest of the tokens a host page may set (THEME_TOKENS). */
+  --team: #ffffff; --founder: #e5ecdb; --radius: 8px; --font: system-ui, -apple-system, "Segoe UI", sans-serif; --font-size: 14px;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #1e2a20; --line: #3a4a37; --control-line: #7f9374; --text: #e4ecdc; --muted: #b3c2a8; --accent: #8cc79a; --on-accent: #10200f; --warn: #ff9b8a; --ok: #8cc79a; --soft: #2b3829; color-scheme: dark; }
+  :root { --bg: #1e2a20; --line: #3a4a37; --control-line: #7f9374; --text: #e4ecdc; --muted: #b3c2a8; --accent: #8cc79a; --on-accent: #10200f; --warn: #ff9b8a; --ok: #8cc79a; --soft: #2b3829; --team: #26332a; --founder: #2b3829; color-scheme: dark; }
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: var(--font-size)/1.4 var(--font); }
 main { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 h1 { font-size: 15px; margin: 0; }
 label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--muted); }

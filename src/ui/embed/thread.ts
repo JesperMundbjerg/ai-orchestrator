@@ -1,0 +1,187 @@
+// PROPOSED (marker cards): one page comment's conversation as cards, served at /embed/comment?view=thread on the office's
+// own origin. A host page frames it (the loader's openThread does), says which comment with `office-comment:show`, and
+// may pass theme tokens with `office-comment:theme`; the view accepts both only from an allowed page origin, the first one
+// staying the host, and shows only a comment made on that origin. Its requests are same-origin, so the office's Origin
+// guard is unchanged. It follows the comment on the office's stream and refetches the thread when an entry is added, so the
+// page and the office show the same conversation live. The office renders the same lines its own way (PageComments.tsx).
+
+import "./thread.css";
+import { actOn, api, applyTheme, type CommentAction } from "./actions.ts";
+import { CARD_BADGE, chosenOption, markerLines, markerTurn, type MarkerLine } from "../markerThread.ts";
+import { acceptEmbedMessage, commentEvent, mediaUrl, EMBED_VERSION, type EmbedOutMessage, type PageCommentEvent, type PageCommentThread } from "../../shared/pagecomments.ts";
+
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> & { className?: string } = {}, ...children: Array<Node | string | null>): HTMLElementTagNameMap[K] => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c): c is Node | string => c !== null));
+  return node;
+};
+
+const STATE_LABEL: Record<PageCommentThread["state"], string> = {
+  draft: "draft", open: "open", working: "working", asked: "asks you", fixed: "fixed: check it", declined: "declined",
+  answered: "answered", "still-wrong": "sent back", done: "done",
+};
+
+const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+export async function threadView(root: HTMLElement): Promise<void> {
+  const framed = window.parent !== window;
+  const { origins } = await api<{ origins: string[] }>("/api/page-comments/origins");
+  let host: string | null = null;
+  let thread: PageCommentThread | null = null;
+  let source: EventSource | null = null;
+  let shown = { id: "", entries: 0, updatedAt: "" };
+
+  const post = (message: EmbedOutMessage) => {
+    if (!framed) return;
+    if (message.type === "office-comment:ready") window.parent.postMessage(message, "*");
+    else if (host) window.parent.postMessage(message, host);
+  };
+
+  // The parts that stay while the thread re-renders, so a half-written reply and its focus survive new entries.
+  const head = el("header", { className: "thread-head" });
+  const list = el("ol", { className: "entries" });
+  const turn = el("div", { className: "turn", role: "status" });
+  const checks = el("div", { className: "checks" });
+  const field = el("textarea", { className: "say", rows: 2, placeholder: "Write…" });
+  field.setAttribute("aria-label", "Your reply");
+  const status = el("span", { className: "status" });
+  const send = el("button", { type: "button", className: "primary" }, "Send");
+  const foot = el("footer", { className: "answer" }, turn, checks, field, el("div", { className: "row" }, status, send));
+  const card = el("article", { className: "thread", hidden: true }, head, list, foot);
+  const waiting = el("p", { className: "muted" }, framed ? "Waiting for the page to say which marker to open…" : "This view opens inside a page: its markers open it.");
+  root.replaceChildren(waiting, card);
+
+  const act = async (action: CommentAction) => {
+    status.className = "status"; status.textContent = "Sending…";
+    try {
+      const out = await actOn(action, host);
+      post({ type: "office-comment:result", version: EMBED_VERSION, requestId: action.requestId, action: action.type, ok: true, comments: out.map(commentEvent) });
+      status.textContent = "";
+      await load(action.id);
+      return true;
+    } catch (err) {
+      status.className = "status error"; status.textContent = (err as Error).message;
+      return false;
+    }
+  };
+
+  /** Enter sends what is written: the answer to an open question without options, else a reply. Shift+Enter is a new line. */
+  const sendField = async () => {
+    const text = field.value.trim();
+    if (!text || !thread) return;
+    const answering = thread.status === "asked" && !thread.choices;
+    if (await act(answering ? { type: "answer", requestId: null, id: thread.id, text } : { type: "reply", requestId: null, id: thread.id, text })) field.value = "";
+    field.focus();
+  };
+  field.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); void sendField(); } });
+  send.addEventListener("click", () => void sendField());
+
+  const media = (line: MarkerLine) => {
+    const items = [
+      ...(line.card?.media ?? []).map((m) => m.type === "video"
+        ? el("figure", {}, el("video", { src: mediaUrl(m), controls: true, muted: true, playsInline: true, preload: "metadata", loop: true }), m.caption ? el("figcaption", {}, m.caption) : null)
+        : el("figure", {}, el("a", { href: mediaUrl(m), target: "_blank", rel: "noreferrer" }, el("img", { src: mediaUrl(m), alt: m.caption ?? "Attached image" })), m.caption ? el("figcaption", {}, m.caption) : null)),
+      ...line.images.map((id) => el("figure", {}, el("a", { href: `/uploads/${id}`, target: "_blank", rel: "noreferrer" }, el("img", { src: `/uploads/${id}`, alt: "Attached image" })))),
+    ];
+    return items.length ? el("div", { className: `media${items.length === 1 ? " one" : ""}` }, ...items) : null;
+  };
+
+  const options = (line: MarkerLine, chosen: string | null) => {
+    const c = line.card;
+    if (!c?.options.length) return null;
+    return el("ol", { className: "options" }, ...c.options.map((o) => {
+      const rec = c.recommend === o.id;
+      const body = el("span", { className: "option-body" }, el("b", {}, o.label), rec ? el("span", { className: "rec" }, "recommended") : null, o.consequence ? el("span", { className: "consequence" }, o.consequence) : null);
+      if (!line.choosable) return el("li", { className: `option${chosen === o.id ? " chosen" : ""}` }, body);
+      const pick = el("button", { type: "button", className: `option${rec ? " recommended" : ""}` }, body);
+      pick.setAttribute("aria-label", `Choose ${o.label}`);
+      pick.addEventListener("click", () => { void act({ type: "choose", requestId: null, id: thread!.id, option: o.id, ...(field.value.trim() ? { note: field.value.trim() } : {}) }).then((ok) => { if (ok) field.value = ""; }); });
+      return el("li", {}, pick);
+    }));
+  };
+
+  const render = (t: PageCommentThread) => {
+    const lines = markerLines(t.entries, t.choices?.n ?? null);
+    // Where on the page, briefly: its title and the element (the full context is in the office).
+    const where = [t.page.title ? `On "${t.page.title}"` : null, t.page.selector ? `at ${t.page.selector}` : null].filter((l): l is string => !!l);
+    head.replaceChildren(el("div", { className: "chips" }, el("span", { className: `chip state-${t.state}` }, STATE_LABEL[t.state]), t.kind ? el("span", { className: "chip kind" }, t.kind) : null, el("span", { className: "team" }, t.teamName)));
+    if (where.length) head.append(el("div", { className: "where" }, where.join(" · ")));
+    list.replaceChildren(...lines.map((line) => {
+      const c = line.card;
+      return el("li", { className: `entry ${line.side === "you" ? "from-founder" : "from-team"}${c ? ` card card-${c.type}` : ""}` },
+        el("div", { className: "entry-head" }, el("span", { className: "who" }, line.head), line.facts.length ? ` · ${line.facts.join(" · ")}` : "", " · ", el("time", { dateTime: line.at }, clock(line.at))),
+        c && c.type !== "choice" && !(c.type === "question" && !c.options.length && !c.title) ? el("div", { className: "badge" }, CARD_BADGE[c.type]) : null,
+        c?.title ? el("h2", { className: "card-title" }, c.title) : null,
+        line.text ? el("p", { className: "entry-text" }, line.text) : null,
+        line.explain ? el("p", { className: "entry-text explain" }, line.explain) : null,
+        media(line),
+        options(line, chosenOption(t.entries, line.n)),
+        line.url ? el("a", { className: "open", href: line.url, target: "_top" }, "Open the fix") : null,
+      );
+    }));
+    const who = markerTurn(t);
+    turn.className = `turn ${who.who}`;
+    turn.textContent = who.text;
+    // The founder's check of a fix, or his OK on a decline or an answer: the same two moves as in the office.
+    checks.replaceChildren();
+    if ((t.status === "fixed" && !t.verification) || t.awaitsAck) {
+      const ok = el("button", { type: "button", className: "primary" }, t.status === "fixed" ? "Looks right" : "OK");
+      const back = el("button", { type: "button" }, t.status === "answered" ? "Still unclear" : t.status === "declined" ? "Fix it after all" : "Still wrong");
+      ok.addEventListener("click", () => void act({ type: "verify", requestId: null, id: t.id, verdict: "verified" }));
+      back.addEventListener("click", () => {
+        if (!field.value.trim()) { status.className = "status error"; status.textContent = "Say what is still wrong in the field first."; field.focus(); return; }
+        void act({ type: "verify", requestId: null, id: t.id, verdict: "still-wrong", note: field.value.trim() }).then((done) => { if (done) field.value = ""; });
+      });
+      checks.append(ok, back);
+    }
+    const closed = t.status === "withdrawn" || t.editable;
+    field.disabled = closed;
+    send.disabled = closed;
+    field.placeholder = closed ? (t.editable ? "Not with the team yet" : "Withdrawn") : t.status === "asked" && !t.choices ? `Answer ${t.by ?? t.teamName}…` : t.choices ? "A note with your choice, or a reply (Enter)…" : `Reply to ${t.by ?? t.teamName}…`;
+    waiting.hidden = true;
+    card.hidden = false;
+    card.dataset.state = t.state;
+    post({ type: "office-comment:opened", version: EMBED_VERSION, id: t.id, state: t.state });
+    requestAnimationFrame(() => { list.lastElementChild?.scrollIntoView({ block: "nearest" }); });
+  };
+
+  const load = async (id: string) => {
+    const t = await api<PageCommentThread>(`/api/page-comments/${id}`);
+    if (!host || t.origin !== host) throw new Error(`comment ${id} was not made on this page's origin`);
+    thread = t;
+    shown = { id, entries: t.entryCount, updatedAt: t.updatedAt };
+    render(t);
+  };
+
+  /** Follows the shown comment on the office's stream (filtered to the host's origin); a new entry or change refetches it. */
+  const follow = (id: string) => {
+    source?.close();
+    const q = new URLSearchParams({ origin: host!, ids: id });
+    source = new EventSource(`/api/page-comments/events?${q}`);
+    source.addEventListener("comment", (e) => {
+      const ev = JSON.parse((e as MessageEvent<string>).data) as PageCommentEvent;
+      if (ev.id !== shown.id || (ev.entryCount === shown.entries && ev.updatedAt === shown.updatedAt)) return;
+      void load(ev.id).catch(() => {});
+    });
+  };
+
+  window.addEventListener("message", (event) => {
+    if (!framed || event.source !== window.parent) return;
+    const accepted = acceptEmbedMessage(event.origin, event.data, origins);
+    if (!accepted) return;
+    if (host && host !== event.origin) return;
+    host = event.origin;
+    if (accepted.type === "theme") return applyTheme(accepted.tokens);
+    if (accepted.type === "show") {
+      void load(accepted.id).then(() => follow(accepted.id), (err: Error) => {
+        card.hidden = true; waiting.hidden = false;
+        waiting.className = "status error"; waiting.textContent = err.message;
+      });
+      return;
+    }
+    if (accepted.type === "reply" || accepted.type === "choose" || accepted.type === "verify" || accepted.type === "answer") void act(accepted);
+  });
+
+  new ResizeObserver(() => post({ type: "office-comment:resize", version: EMBED_VERSION, height: Math.ceil(document.documentElement.scrollHeight) })).observe(document.body);
+  post({ type: "office-comment:ready", version: EMBED_VERSION });
+}

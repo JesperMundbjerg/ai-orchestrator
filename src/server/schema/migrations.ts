@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers];
+}, itemMessages, teamLeavers, markerCards];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -669,4 +669,13 @@ export function teamLeavers(db: DatabaseSync): void {
     const [, cwd] = splitIdentity(String(r.identity));
     if (cwd && drawn.has(String(r.identity)) && !existsSync(cwd)) mark.run(at, String(r.id));
   }
+}
+
+/**
+ * Append-only migration 38 (PROPOSED, prototype marker-cards: lands only if the founder picks marker cards):
+ * `page_comment_entries.card`, the card a thread entry is presented as (JSON: type, title, media, options, recommend,
+ * choice; pagecomments.ts), NULL for every existing entry, which keeps reading as before.
+ */
+export function markerCards(db: DatabaseSync): void {
+  addColumn(db, "page_comment_entries", "card", "TEXT");
 }

@@ -99,7 +99,7 @@ export function isDoneComment(c: { status: PageCommentStatus; verification: Comm
 }
 export const KIND_MAX = 40;
 /** The suggestions the widget offers; any short word is accepted. */
-export const SUGGESTED_KINDS: readonly string[] = ["bug", "copy", "idea", "unsure"];
+export const SUGGESTED_KINDS: readonly string[] = ["bug", "copy", "idea", "plan", "unsure"];
 
 /** A triage kind as stored: one short line, or undefined. */
 export function cleanKind(value: unknown): string | undefined {
@@ -117,6 +117,112 @@ export function cleanKind(value: unknown): string | undefined {
  */
 export const THREAD_ENTRY_KINDS = ["comment", "follow-up", "question", "answer", "reply", "fix", "decline", "verdict", "withdraw"] as const;
 export type ThreadEntryKind = (typeof THREAD_ENTRY_KINDS)[number];
+
+// ── Marker cards (PROPOSED, prototype: marker-cards) ─────────────────────────────────────────────────────────────
+// A thread entry may carry a card: what the office's cards carry (a title, images and videos, options to choose), so a
+// marker's conversation can hold the team's findings, a plan, a question with options, and "fixed, please check", and the
+// founder's choice. The entry kind stays what it was (reply, question, fix, answer); the card is how it is presented.
+
+/** finding: the team shows what it found (a reply); plan: the team proposes how (a reply, or a question with options);
+ * question: the team asks, with options to choose; check: a fix with what to look at; choice: the founder's pick. */
+export const CARD_TYPES = ["finding", "plan", "question", "check", "choice"] as const;
+export type CardType = (typeof CARD_TYPES)[number];
+/** An image (an upload id, served at /uploads/ID) or a video (a card-media id, served at /card-media/ID with ranges). */
+export interface CardMedia { id: string; type: "image" | "video"; caption: string | null }
+export interface CardOption { id: string; label: string; consequence: string | null }
+export interface EntryCard {
+  type: CardType;
+  title: string | null;
+  media: CardMedia[];
+  /** A question's options, ids a, b, c…; empty otherwise. */
+  options: CardOption[];
+  /** The option id the team recommends, if any. */
+  recommend: string | null;
+  /** On the founder's choice: the option chosen (as it was offered). */
+  choice: CardOption | null;
+}
+/** What the team sends with a reply, a question or a fix to make it a card. */
+export interface CardInput {
+  title?: string;
+  media?: Array<{ id: string; caption?: string }>;
+  /** "Label" or "Label: consequence", as `inbox decide --option` takes them; 2 to 6. */
+  options?: string[];
+  /** An option's label or id (a, b…). */
+  recommend?: string;
+  /** Present it as a plan rather than a finding or a plain question. */
+  plan?: boolean;
+}
+/** The open question's options, on the comment and its event while it is asked, so a pin can offer them without the thread. */
+export interface OpenChoices { n: number; title: string | null; options: CardOption[]; recommend: string | null }
+
+export const CARD_TITLE_MAX = 160;
+export const CARD_MEDIA_MAX = 8;
+export const CARD_OPTIONS_MAX = 6;
+/** An image upload (`POST /api/uploads`) or a video card-media id (`POST /api/page-comments/media`). */
+export const MEDIA_ID = /^[0-9a-f-]{36}\.(png|jpg|gif|webp|mp4|webm|mov)$/;
+export const VIDEO_ID = /^[0-9a-f-]{36}\.(mp4|webm|mov)$/;
+
+/** Where a card's media is served on the office: images with the uploads, videos with card media (byte ranges). */
+export function mediaUrl(m: Pick<CardMedia, "id" | "type">): string {
+  return m.type === "video" ? `/card-media/${m.id}` : `/uploads/${m.id}`;
+}
+
+/** "Label: consequence" → an option; ids are a, b, c… in order. */
+export function parseCardOption(raw: string, index: number): CardOption {
+  const s = raw.replace(/\s+/g, " ").trim();
+  const at = s.indexOf(": ");
+  const label = (at > 0 ? s.slice(0, at) : s).slice(0, 120);
+  const consequence = at > 0 ? s.slice(at + 2).slice(0, 400) || null : null;
+  return { id: String.fromCharCode(97 + index), label, consequence };
+}
+
+/**
+ * A card as stored, or an error message: title one line, media checked by id (type from the id), options parsed (none,
+ * or 2 to 6), the recommendation matched to an option by id or label. `type` is what the entry is (the caller decides).
+ */
+export function cleanCard(input: CardInput, type: Exclude<CardType, "choice">): EntryCard | string {
+  const title = input.title?.replace(/\s+/g, " ").trim().slice(0, CARD_TITLE_MAX) || null;
+  const media: CardMedia[] = [];
+  for (const m of input.media ?? []) {
+    if (!MEDIA_ID.test(m.id)) return `media ${String(m.id).slice(0, 60)} is not an uploaded image or card video`;
+    if (!media.some((x) => x.id === m.id)) media.push({ id: m.id, type: VIDEO_ID.test(m.id) ? "video" : "image", caption: m.caption?.replace(/\s+/g, " ").trim().slice(0, 200) || null });
+  }
+  if (media.length > CARD_MEDIA_MAX) return `attach at most ${CARD_MEDIA_MAX} images and videos`;
+  const raw = (input.options ?? []).filter((o) => o.trim());
+  if (raw.length === 1) return "one option is not a choice: give 2 or more, or none";
+  if (raw.length > CARD_OPTIONS_MAX) return `give at most ${CARD_OPTIONS_MAX} options`;
+  if (raw.length && type !== "question") return "only a question offers options";
+  const options = raw.map(parseCardOption);
+  let recommend: string | null = null;
+  if (input.recommend?.trim()) {
+    const want = input.recommend.trim().toLowerCase();
+    const found = options.find((o) => o.id === want || o.label.toLowerCase() === want || want.startsWith(o.label.toLowerCase()));
+    if (!found) return options.length ? `recommend one of the options (${options.map((o) => o.label).join(", ")})` : "a recommendation needs options";
+    recommend = found.id;
+  }
+  return { type: input.plan ? "plan" : type, title, media, options, recommend, choice: null };
+}
+
+/** The theme tokens a host page may set on the office's embedded views, each a CSS custom property. */
+export const THEME_TOKENS = {
+  bg: "--bg", surface: "--soft", text: "--text", muted: "--muted", line: "--line", controlLine: "--control-line",
+  accent: "--accent", onAccent: "--on-accent", ok: "--ok", warn: "--warn", team: "--team", founder: "--founder",
+  radius: "--radius", font: "--font", fontSize: "--font-size",
+} as const;
+export type ThemeToken = keyof typeof THEME_TOKENS;
+/** A colour (#hex, rgb(), hsl(), or a named colour), a length (px/rem/em) or a font list: nothing that loads or escapes. */
+const TOKEN_VALUE = /^(#[0-9a-f]{3,8}|(rgb|rgba|hsl|hsla)\([\d\s.,%/-]+\)|[a-z]{3,20}|\d{1,3}(\.\d+)?(px|rem|em)|[\w\s"',-]{1,120})$/i;
+/** Only known tokens with safe values; anything else is dropped. */
+export function cleanTheme(input: unknown): Partial<Record<ThemeToken, string>> {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return {};
+  const out: Partial<Record<ThemeToken, string>> = {};
+  for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+    if (!(k in THEME_TOKENS) || typeof v !== "string") continue;
+    const value = v.trim();
+    if (value && TOKEN_VALUE.test(value) && !/url|expression|[;{}<>\\]/i.test(value)) out[k as ThemeToken] = value;
+  }
+  return out;
+}
 
 /** One entry of a comment's conversation, oldest first; entries are only ever appended (DESIGN "A page comment is a conversation"). */
 export interface ThreadEntry {
@@ -140,6 +246,8 @@ export interface ThreadEntry {
   verdict: CommentVerdict | null;
   /** For a follow-up made as its own comment: that comment's id. */
   ref: string | null;
+  /** PROPOSED (marker cards): the card this entry is presented as, or null for a plain entry. */
+  card: EntryCard | null;
   at: string;
 }
 
@@ -291,6 +399,8 @@ export interface PageComment {
   lastEntryFrom: "founder" | "team";
   /** The founder released without it (it left the awaiting list until it turns fixed again); null otherwise. */
   releasedWithout: PageCommentRelease | null;
+  /** PROPOSED (marker cards): while it is asked with options, the options to choose from; null otherwise. */
+  choices: OpenChoices | null;
   /** The office has not handed it to the lead yet, so an edit or withdraw changes it in place. */
   editable: boolean;
   /** The office message that carried it to the lead (the latest one when it was sent again). */
@@ -340,6 +450,8 @@ export interface PageCommentEvent {
   awaitsAck: string | null;
   history: PageCommentAttempt[];
   releasedWithout: PageCommentRelease | null;
+  /** See PageComment.choices. */
+  choices: OpenChoices | null;
   meta: Record<string, unknown> | null;
   state: CommentState;
   entryCount: number;
@@ -354,7 +466,7 @@ export const commentEvent = (c: PageComment): PageCommentEvent => ({
   id: c.id, teamId: c.teamId, teamName: c.teamName, groupId: c.groupId, status: c.status, text: c.text, kind: c.kind,
   openUrl: c.openUrl, note: c.note, commit: c.commit, question: c.question, answer: c.answer, by: c.by,
   revision: c.revision, editable: c.editable, followsUp: c.followsUp, followUps: c.followUps,
-  verification: c.verification, verifiedAt: c.verifiedAt, awaitsAck: c.awaitsAck, history: c.history, releasedWithout: c.releasedWithout, meta: c.meta,
+  verification: c.verification, verifiedAt: c.verifiedAt, awaitsAck: c.awaitsAck, history: c.history, releasedWithout: c.releasedWithout, choices: c.choices, meta: c.meta,
   state: c.state, entryCount: c.entryCount, lastEntryAt: c.lastEntryAt, lastEntryFrom: c.lastEntryFrom, fixedAt: c.fixedAt, updatedAt: c.updatedAt,
 });
 
@@ -479,7 +591,15 @@ export type EmbedActionMessage =
   | { type: "office-comment:withdraw"; version: 1; requestId?: string; id: string; note?: string }
   | { type: "office-comment:answer"; version: 1; requestId?: string; id: string; text: string }
   | { type: "office-comment:verify"; version: 1; requestId?: string; id: string; verdict: CommentVerdict; note?: string }
-  | { type: "office-comment:send-group"; version: 1; requestId?: string; teamId?: string; clientId?: string; comments: EmbedGroupItem[] };
+  | { type: "office-comment:send-group"; version: 1; requestId?: string; teamId?: string; clientId?: string; comments: EmbedGroupItem[] }
+  // PROPOSED (marker cards): the founder's free reply, and his choice among an open question's options.
+  | { type: "office-comment:reply"; version: 1; requestId?: string; id: string; text: string }
+  | { type: "office-comment:choose"; version: 1; requestId?: string; id: string; option: string; note?: string };
+
+/** PROPOSED (marker cards). Host page → widget: its theme tokens (THEME_TOKENS), applied to the widget's own look. */
+export interface EmbedThemeMessage { type: "office-comment:theme"; version: 1; tokens: Partial<Record<ThemeToken, string>> }
+/** PROPOSED (marker cards). Host page → the thread view (`/embed/comment?view=thread`): show this comment's conversation. */
+export interface EmbedShowMessage { type: "office-comment:show"; version: 1; id: string }
 
 /** Host page → widget: relay status events for this page origin's comments (all of them, or only these ids). */
 export interface EmbedWatchMessage {
@@ -494,9 +614,13 @@ export type EmbedOutMessage =
   | { type: "office-comment:sent"; version: 1; id: string; teamId: string; teamName: string; status: PageCommentStatus }
   | ({ type: "office-comment:status"; version: 1 } & PageCommentEvent)
   | { type: "office-comment:resize"; version: 1; height: number }
-  | { type: "office-comment:result"; version: 1; requestId: string | null; action: "edit" | "withdraw" | "answer" | "verify" | "send-group"; ok: true; comments: PageCommentEvent[] }
-  | { type: "office-comment:result"; version: 1; requestId: string | null; action: "edit" | "withdraw" | "answer" | "verify" | "send-group"; ok: false; error: string }
+  | { type: "office-comment:result"; version: 1; requestId: string | null; action: EmbedAction; ok: true; comments: PageCommentEvent[] }
+  | { type: "office-comment:result"; version: 1; requestId: string | null; action: EmbedAction; ok: false; error: string }
+  // PROPOSED (marker cards): the thread view says which conversation it shows.
+  | { type: "office-comment:opened"; version: 1; id: string; state: CommentState }
   | { type: "office-comment:error"; version: 1; error: string };
+
+export type EmbedAction = "edit" | "withdraw" | "answer" | "verify" | "send-group" | "reply" | "choose";
 
 export type AcceptedEmbedMessage =
   | { type: "context"; page: PageContext; openUrl?: string; meta?: Record<string, unknown>; kind?: string; defaultTeamId?: string; screenshots: string[] }
@@ -505,7 +629,11 @@ export type AcceptedEmbedMessage =
   | { type: "withdraw"; requestId: string | null; id: string; note?: string }
   | { type: "answer"; requestId: string | null; id: string; text: string }
   | { type: "verify"; requestId: string | null; id: string; verdict: CommentVerdict; note?: string }
-  | { type: "send-group"; requestId: string | null; teamId?: string; clientId?: string; comments: Array<{ text: string; kind?: string; page: PageContext; openUrl?: string; meta?: Record<string, unknown> }> };
+  | { type: "send-group"; requestId: string | null; teamId?: string; clientId?: string; comments: Array<{ text: string; kind?: string; page: PageContext; openUrl?: string; meta?: Record<string, unknown> }> }
+  | { type: "reply"; requestId: string | null; id: string; text: string }
+  | { type: "choose"; requestId: string | null; id: string; option: string; note?: string }
+  | { type: "theme"; tokens: Partial<Record<ThemeToken, string>> }
+  | { type: "show"; id: string };
 
 const sameOrigin = (url: string, origin: string): boolean => {
   try { return new URL(url).origin.toLowerCase() === origin.toLowerCase(); } catch { return false; }
@@ -525,6 +653,8 @@ export function acceptEmbedMessage(origin: string, data: unknown, allowlist: rea
   if (!data || typeof data !== "object") return null;
   const d = data as Record<string, unknown>;
   if (d.version !== EMBED_VERSION) return null;
+  if (d.type === "office-comment:theme") return { type: "theme", tokens: cleanTheme(d.tokens) };
+  if (d.type === "office-comment:show") return typeof d.id === "string" && COMMENT_ID.test(d.id) ? { type: "show", id: d.id } : null;
   if (d.type === "office-comment:watch") {
     const ids = Array.isArray(d.ids) ? d.ids.filter((id): id is string => typeof id === "string" && COMMENT_ID.test(id)).slice(0, 200) : null;
     return { type: "watch", ids };
@@ -563,6 +693,15 @@ export function acceptEmbedMessage(origin: string, data: unknown, allowlist: rea
     const verdict = (COMMENT_VERDICTS as readonly unknown[]).includes(d.verdict) ? d.verdict as CommentVerdict : null;
     const note = words(d.note);
     return id && verdict ? { type: "verify", requestId, id, verdict, ...(note ? { note } : {}) } : null;
+  }
+  if (d.type === "office-comment:reply") {
+    const text = words(d.text);
+    return id && text ? { type: "reply", requestId, id, text } : null;
+  }
+  if (d.type === "office-comment:choose") {
+    const option = typeof d.option === "string" && /^[a-f]$/.test(d.option) ? d.option : null;
+    const note = words(d.note);
+    return id && option ? { type: "choose", requestId, id, option, ...(note ? { note } : {}) } : null;
   }
   if (d.type === "office-comment:send-group") {
     if (!Array.isArray(d.comments) || !d.comments.length || d.comments.length > GROUP_MAX) return null;

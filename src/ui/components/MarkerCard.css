@@ -1,0 +1,21 @@
+/* PROPOSED (marker cards): a card entry in the office's own look (the garden palette of styles.css). The page's thread view
+   (embed/thread.css) draws the same card from the same entry with the page's theme tokens instead. */
+.marker-card { display: flex; flex-direction: column; gap: 6px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--note-radius); box-shadow: var(--paper-shadow); padding: 8px 10px; }
+.say.you .marker-card { background: var(--paper-you); }
+.marker-card-badge { font-size: 10.5px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--accent); }
+.marker-card.card-check .marker-card-badge { color: var(--ok); }
+.marker-card.card-question .marker-card-badge, .marker-card.card-plan .marker-card-badge { color: var(--decide); }
+.marker-card-title { font-size: 14.5px; font-weight: 650; margin: 0; }
+.marker-card-media { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px; }
+.marker-card-media figure { margin: 0; display: flex; flex-direction: column; gap: 2px; }
+.marker-card-media img, .marker-card-media video { width: 100%; border-radius: 6px; border: 1px solid var(--line); background: #000; display: block; }
+.marker-card-media figcaption { font-size: 11.5px; color: var(--muted); }
+.marker-card-options { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.marker-card-option { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: var(--panel); }
+.marker-card-option.recommended { border-color: var(--decide); box-shadow: inset 3px 0 0 var(--decide); }
+.marker-card-option.chosen { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.marker-card-option .consequence { display: block; font-size: 12px; color: var(--muted); }
+.marker-card-option .rec { font-size: 11px; color: var(--decide); font-weight: 600; margin-left: 6px; }
+.marker-turn { font-size: 12.5px; font-weight: 600; }
+.marker-turn.founder { color: var(--accent); }
+.marker-turn.team, .marker-turn.nobody { color: var(--muted); }

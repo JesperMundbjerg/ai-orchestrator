@@ -30,7 +30,7 @@ import { LEASE_RESOURCES } from "../shared/leases.ts";
 import type { Usage } from "./usage.ts";
 import type { World } from "./world.ts";
 import { InputLog, inputLogBatchSchema } from "./inputlog.ts";
-import { commentAnswerSchema, commentAskSchema, commentEditSchema, commentMatches, commentReleaseSchema, commentReplySchema, commentStatusSchema, commentVerifySchema, commentWithdrawSchema, pageCommentGroupSchema, pageCommentSchema, pageOriginsSchema, type PageComments } from "./pagecomments.ts";
+import { cardMediaSchema, commentAnswerSchema, commentAskSchema, commentEditSchema, commentMatches, commentReleaseSchema, commentReplySchema, commentStatusSchema, commentVerifySchema, commentWithdrawSchema, pageCommentGroupSchema, pageCommentSchema, pageOriginsSchema, type PageComments } from "./pagecomments.ts";
 import { COMMENT_ID, commentEvent, parsePathFilter, parseVerificationFilter } from "../shared/pagecomments.ts";
 import { pipelineSchemas, waiverSchemas, overrideSchema, layoutSchema, deliveryHandoffSchema, deliveryReviewSchema, pipelineSubmitSchema, telemetryQuery, telemetryReportSchema } from "./pipelines/protocol.ts";
 import { connect, type ChangeBus } from "./office.ts";
@@ -182,6 +182,12 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("GET", /^\/api\/page-comments\/awaiting$/, emptySchema, (r) => needPageComments().awaiting(awaitingFilter(r))),
     route("GET", /^\/api\/page-comments\/origins$/, emptySchema, () => needPageComments().origins()),
     route("PUT", /^\/api\/page-comments\/origins$/, pageOriginsSchema, (_r, b) => needPageComments().setOrigins(b)),
+    // PROPOSED (marker cards): a local video copied into card media, for a team's card. It names a path on this machine,
+    // so a request with any Origin (a browser, even the office's own) is refused: only the CLI may post it.
+    route("POST", /^\/api\/page-comments\/media$/, cardMediaSchema, (r, b) => {
+      if (r.headers.origin) throw new InboxError(403, "card media is attached from the command line, not from a page");
+      return needPageComments().saveMedia(b);
+    }),
     // Agent protocol
     route("POST", /^\/api\/agent\/items$/, pipelineSubmitSchema, (r, b) => submitWithWarnings(r, b)),
     route("POST", /^\/api\/agent\/activity$/, protocol.activity.request, (_r, b) => inbox.activity(b)),
@@ -299,6 +305,7 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
       if (/^\/api\/pipeline\/evidence\/([\w-]+)$/.test(url.pathname)) { allowed.add("GET"); allowed.add("HEAD"); }
       if (/^\/files\/([\w-]+)$/.test(url.pathname)) { allowed.add("GET"); allowed.add("HEAD"); }
       if (/^\/uploads\/([\w.-]+)$/.test(url.pathname)) allowed.add("GET");
+      if (/^\/card-media\/([\w.-]+)$/.test(url.pathname)) { allowed.add("GET"); allowed.add("HEAD"); }
       if (!allowed.size && opts.staticDir && !url.pathname.startsWith("/api/")) allowed.add("GET");
       if (allowed.size && !allowed.has(method)) {
         res.setHeader("allow", [...allowed].join(", "));
@@ -360,6 +367,14 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
         const path = inbox.uploads.path(upload[1]!);
         if (!path) throw new InboxError(404, "no such image");
         return sendFile(res, path, { "content-disposition": "inline", "x-content-type-options": "nosniff", "content-security-policy": "sandbox", "cache-control": "private, max-age=31536000, immutable" });
+      }
+
+      // PROPOSED (marker cards): a card's video, with ranges so it seeks; only ids the office made (VIDEO_ID).
+      const cardMedia = url.pathname.match(/^\/card-media\/([\w.-]+)$/);
+      if (cardMedia && (method === "GET" || method === "HEAD")) {
+        const path = needPageComments().mediaPath(cardMedia[1]!);
+        if (!path) throw new InboxError(404, "no such card media");
+        return sendEvidence(req, res, path, TYPES[extname(path).toLowerCase()] ?? "application/octet-stream");
       }
 
       // The page-comment widget, framable only by the page origins the founder allowed.

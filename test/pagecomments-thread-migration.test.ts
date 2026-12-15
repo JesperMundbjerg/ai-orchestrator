@@ -90,6 +90,8 @@ function oldView(db: DatabaseSync, id: string): Omit<PageComment, "state" | "ent
       commit: o(a.commit_sha), note: o(a.note), url: o(a.url), fixedAt: o(a.fixed_at), by: o(a.by_name), verdict: "still-wrong" as const, verdictNote: o(a.verdict_note), judgedAt: String(a.judged_at),
     })),
     releasedWithout: r.released_at ? { at: String(r.released_at), note: o(r.release_note) } : null,
+    // Marker cards (proposed): a comment from before cards never offers options.
+    choices: null,
     editable: s === "held" || (s === "queued" && !r.message_id), messageId: o(r.message_id), attempts: Number(r.attempts),
     landing: s === "working" && r.landing_commit ? { commit: String(r.landing_commit), branch: String(r.landing_branch) } : null,
     fixedAt: s === "fixed" ? o(r.fixed_at) : null, createdAt: String(r.created_at), updatedAt: String(r.updated_at),

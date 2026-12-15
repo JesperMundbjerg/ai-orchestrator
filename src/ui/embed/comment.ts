@@ -7,6 +7,8 @@
 // the widget checks that each comment was made on the host's origin before it asks the office.
 
 import "./comment.css";
+import { actOn, api, applyTheme } from "./actions.ts";
+import { threadView } from "./thread.ts";
 import {
   acceptEmbedMessage, commentEvent, pageContextLines, CLOSED_COMMENT_STATUSES, EMBED_VERSION, KIND_MAX, SUGGESTED_KINDS,
   type AcceptedEmbedMessage, type EmbedOutMessage, type PageCommentEvent, type PageComment, type PageContext, type PageTeam,
@@ -20,13 +22,6 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
   node.append(...children);
   return node;
 };
-
-async function api<T>(path: string, init?: { method: string; body: unknown }): Promise<T> {
-  const res = await fetch(path, init ? { method: init.method, headers: { "content-type": "application/json" }, body: JSON.stringify(init.body) } : undefined);
-  const out = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((out as { error?: string }).error ?? `request failed (${res.status})`);
-  return out as T;
-}
 
 /** The host page this widget talks to, once one of its messages was accepted. */
 let host: string | null = null;
@@ -276,7 +271,7 @@ async function commentForm(): Promise<void> {
   addToGroup.addEventListener("click", () => void submit(true));
 
   /** A host page acting on one of its own comments: only one made on the host's origin. */
-  const act = async (accepted: Exclude<AcceptedEmbedMessage, { type: "context" } | { type: "watch" }>) => {
+  const act = async (accepted: Exclude<AcceptedEmbedMessage, { type: "context" } | { type: "watch" } | { type: "theme" } | { type: "show" }>) => {
     const reply = (out: { ok: true; comments: PageCommentEvent[] } | { ok: false; error: string }) =>
       post({ type: "office-comment:result", version: EMBED_VERSION, requestId: accepted.requestId, action: accepted.type, ...out });
     try {
@@ -289,18 +284,10 @@ async function commentForm(): Promise<void> {
         if (host && (!stream || stream.ids)) watch([...(stream?.ids ?? []), ...out.comments.map((c) => c.id)]);
         return reply({ ok: true, comments: out.comments.map(commentEvent) });
       }
-      const current = await api<PageComment>(`/api/page-comments/${accepted.id}`);
-      if (current.origin !== host) throw new Error(`comment ${accepted.id} was not made on this page's origin`);
-      const path = `/api/page-comments/${accepted.id}/${accepted.type}`;
-      if (accepted.type === "verify") {
-        // Still wrong opens a follow-up: the host hears both, the checked comment first.
-        const out = await api<{ comment: PageComment; followUp: PageComment | null }>(path, { method: "POST", body: { verdict: accepted.verdict, ...(accepted.note ? { note: accepted.note } : {}) } });
-        if (out.followUp && host && stream?.ids) watch([...stream.ids, out.followUp.id]);
-        return reply({ ok: true, comments: [out.comment, ...(out.followUp ? [out.followUp] : [])].map(commentEvent) });
-      }
-      const body = accepted.type === "edit" ? accepted.edit : accepted.type === "answer" ? { text: accepted.text } : (accepted.note ? { note: accepted.note } : {});
-      const out = await api<PageComment>(path, { method: "POST", body });
-      reply({ ok: true, comments: [commentEvent(out)] });
+      // Still wrong on an old comment returns its follow-up too: the host hears both, the checked comment first.
+      const out = await actOn(accepted, host);
+      if (out.length > 1 && host && stream?.ids) watch([...stream.ids, ...out.slice(1).map((c) => c.id)]);
+      reply({ ok: true, comments: out.map(commentEvent) });
     } catch (err) { reply({ ok: false, error: (err as Error).message }); }
   };
 
@@ -317,6 +304,8 @@ async function commentForm(): Promise<void> {
     // The first accepted origin is the host for the widget's life: another origin cannot take it over.
     if (host && host !== event.origin) return;
     host = event.origin;
+    if (accepted.type === "theme") return applyTheme(accepted.tokens);
+    if (accepted.type === "show") return;
     if (accepted.type === "watch") return watch(accepted.ids);
     if (accepted.type !== "context") return void act(accepted);
     page = accepted.page;
@@ -359,8 +348,11 @@ async function originsForm(): Promise<void> {
   ));
 }
 
+// `?view=thread` is the thread view (marker cards, proposed): one comment's conversation as cards, themed by the host.
+const view = new URLSearchParams(location.search).get("view");
 void (async () => {
   try {
+    if (view === "thread") return await threadView(root);
     await commentForm();
     if (!framed) await originsForm();
   } catch (err) {

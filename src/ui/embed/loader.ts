@@ -9,9 +9,13 @@
 // The page acts on its own comments with promises that settle on the widget's answer:
 //   officeComment.edit(id, {text, kind, openUrl, meta}), .withdraw(id, note?), .answer(id, text),
 //   .verify(id, "verified" | "still-wrong", note?), .sendGroup([{text, kind, page, openUrl, meta}], {teamId, clientId})
+// PROPOSED (marker cards): .openThread(id) opens one comment's conversation as cards in a second panel (the office's
+// /embed/comment?view=thread), .closeThread(), .theme({bg, text, accent, …}) restyles both views and the button with the
+// page's own tokens, and .reply(id, text) / .choose(id, option, note?) act from the page's own UI. The page draws its own
+// markers from the "office-comment:status" events (meta.pin, state, choices) and calls openThread when one is clicked.
 
 type Context = { url?: string; title?: string; selector?: string; anchor?: string; selectedText?: string; viewport?: string };
-type Extra = { openUrl?: string; meta?: Record<string, unknown> };
+type Extra = { openUrl?: string; meta?: Record<string, unknown>; kind?: string };
 
 (() => {
   const script = document.currentScript as HTMLScriptElement | null;
@@ -26,6 +30,10 @@ type Extra = { openUrl?: string; meta?: Record<string, unknown> };
   let screenshots: string[] = [];
   let ready = false;
   const waiting: Array<() => void> = [];
+  let tokens: Record<string, string> | null = null;
+  let threadFrame: HTMLIFrameElement | null = null;
+  let threadReady = false;
+  let threadId: string | null = null;
   const pending = new Map<string, { resolve: (comments: unknown[]) => void; reject: (err: Error) => void }>();
 
   const panel = document.createElement("div");
@@ -45,8 +53,51 @@ type Extra = { openUrl?: string; meta?: Record<string, unknown> };
     ...extra,
   });
   const send = () => {
+    if (tokens) frame?.contentWindow?.postMessage({ type: "office-comment:theme", version: 1, tokens }, office);
     frame?.contentWindow?.postMessage({ type: "office-comment:context", version: 1, page: context(), defaultTeamId, screenshots, ...fields }, office);
     frame?.contentWindow?.postMessage({ type: "office-comment:watch", version: 1, ...(watching ? { ids: watching } : {}) }, office);
+  };
+
+  // The thread panel: one comment's conversation as cards, opened on a marker the page draws.
+  const threadPanel = document.createElement("div");
+  threadPanel.style.cssText = "position:fixed;right:16px;top:16px;width:min(420px,calc(100vw - 32px));height:520px;max-height:calc(100vh - 96px);z-index:2147483646;border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.3);overflow:hidden;display:none;background:#f8faf2";
+  const closeThreadButton = document.createElement("button");
+  closeThreadButton.type = "button";
+  closeThreadButton.textContent = "×";
+  closeThreadButton.setAttribute("aria-label", "Close the conversation");
+  closeThreadButton.style.cssText = "position:absolute;top:6px;right:8px;z-index:1;border:0;background:transparent;font:600 20px system-ui,sans-serif;line-height:1;cursor:pointer;color:inherit;padding:4px 6px";
+  threadPanel.append(closeThreadButton);
+  const showThread = () => {
+    if (!threadFrame?.contentWindow || !threadReady) return;
+    if (tokens) threadFrame.contentWindow.postMessage({ type: "office-comment:theme", version: 1, tokens }, office);
+    if (threadId) threadFrame.contentWindow.postMessage({ type: "office-comment:show", version: 1, id: threadId }, office);
+  };
+  const openThread = (id: string) => {
+    threadId = id;
+    if (!threadFrame) {
+      threadFrame = document.createElement("iframe");
+      threadFrame.src = `${office}/embed/comment?view=thread`;
+      threadFrame.title = "Conversation with the team";
+      threadFrame.style.cssText = "border:0;width:100%;height:100%";
+      threadPanel.append(threadFrame);
+    }
+    showThread();
+    threadPanel.style.display = "block";
+  };
+  const closeThread = () => { threadPanel.style.display = "none"; threadId = null; };
+  closeThreadButton.addEventListener("click", closeThread);
+  /** The page's own look on the button, the panels and both views; the office drops any token it does not know. */
+  const theme = (next: Record<string, string> = {}) => {
+    // An empty theme is the office's own look again, so it is sent too.
+    const t = tokens = { ...next };
+    panel.style.background = threadPanel.style.background = t.bg ?? "#f8faf2";
+    closeThreadButton.style.color = t.text ?? "#243322";
+    button.style.background = t.accent ?? "#32613d";
+    button.style.color = t.onAccent ?? "#fff";
+    button.style.fontFamily = t.font ?? "system-ui, sans-serif";
+    panel.style.borderRadius = threadPanel.style.borderRadius = t.radius ?? "12px";
+    if (ready) send();
+    showThread();
   };
   // The widget loads with the page (hidden), so status events reach it before anyone opens the panel.
   const ensureFrame = () => {
@@ -59,9 +110,10 @@ type Extra = { openUrl?: string; meta?: Record<string, unknown> };
   };
 
   const open = (more: Context & Extra & { screenshots?: string[] } = {}) => {
-    const { screenshots: shots, openUrl, meta, ...rest } = more;
+    const { screenshots: shots, openUrl, meta, kind, ...rest } = more;
     extra = rest;
-    fields = { ...(openUrl ? { openUrl } : {}), ...(meta ? { meta } : {}) };
+    // A preset kind (such as "plan" for a planning conversation) fills the widget's kind field.
+    fields = { ...(openUrl ? { openUrl } : {}), ...(meta ? { meta } : {}), ...(kind ? { kind } : {}) };
     screenshots = shots ?? [];
     ensureFrame();
     send();
@@ -71,8 +123,17 @@ type Extra = { openUrl?: string; meta?: Record<string, unknown> };
   const close = () => { panel.style.display = "none"; button.setAttribute("aria-expanded", "false"); };
 
   addEventListener("message", (event) => {
-    if (event.origin !== office || !frame || event.source !== frame.contentWindow) return;
+    if (event.origin !== office) return;
     const data = event.data as { type?: string; height?: number } | null;
+    if (threadFrame && event.source === threadFrame.contentWindow) {
+      // The thread view: ready (then theme and which comment), its size, and what it opened. Its status events are the
+      // composer frame's to relay, so the page hears each change once.
+      if (data?.type === "office-comment:ready") { threadReady = true; showThread(); }
+      else if (data?.type === "office-comment:resize" && typeof data.height === "number") threadPanel.style.height = `${Math.min(Math.max(data.height + 8, 240), Math.round(innerHeight * 0.86))}px`;
+      if (data?.type === "office-comment:opened" || data?.type === "office-comment:result") dispatchEvent(new CustomEvent(data.type, { detail: data }));
+      return;
+    }
+    if (!frame || event.source !== frame.contentWindow) return;
     if (data?.type === "office-comment:ready") { ready = true; send(); waiting.splice(0).forEach((go) => go()); }
     else if (data?.type === "office-comment:result") {
       const r = data as unknown as { requestId?: string; ok: boolean; comments?: unknown[]; error?: string };
@@ -101,7 +162,9 @@ type Extra = { openUrl?: string; meta?: Record<string, unknown> };
   const verify = (id: string, verdict: "verified" | "still-wrong", note?: string) => request("verify", { id, verdict, ...(note ? { note } : {}) });
   const sendGroup = (comments: unknown[], opts: { teamId?: string; clientId?: string } = {}) => request("send-group", { comments, ...opts });
   const watch = (ids?: string[]) => { watching = ids?.length ? ids : null; ensureFrame(); send(); };
-  const mount = () => { document.body.append(panel, button); ensureFrame(); };
+  const reply = (id: string, text: string) => request("reply", { id, text });
+  const choose = (id: string, option: string, note?: string) => request("choose", { id, option, ...(note ? { note } : {}) });
+  const mount = () => { document.body.append(panel, threadPanel, button); ensureFrame(); };
   if (document.body) mount(); else addEventListener("DOMContentLoaded", mount);
-  (window as unknown as { officeComment: unknown }).officeComment = { open, close, watch, edit, withdraw, answer, verify, sendGroup };
+  (window as unknown as { officeComment: unknown }).officeComment = { open, close, watch, edit, withdraw, answer, verify, sendGroup, reply, choose, openThread, closeThread, theme };
 })();

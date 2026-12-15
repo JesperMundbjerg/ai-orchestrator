@@ -4,7 +4,8 @@ import { ago } from "../format.ts";
 import { useWritingBox } from "../writingBox.ts";
 import { commentMetaView, imageCaptions } from "../commentMeta.ts";
 import { Images } from "./Attach.tsx";
-import { threadView } from "../commentThread.ts";
+import { chosenOption, markerLines } from "../markerThread.ts";
+import { MarkerCard, MarkerTurn } from "./MarkerCard.tsx";
 
 const LABEL: Record<PageComment["status"], string> = {
   held: "held in a group", queued: "queued", delivered: "delivered", working: "working", asked: "asked",
@@ -84,6 +85,7 @@ function AnswerQuestion({ comment }: { comment: PageComment }) {
   return (
     <div className="order-question" style={{ display: "flex", flexDirection: "column", gap: 6, margin: "6px 0" }}>
       <div><strong>{comment.by ?? "The lead"} asks:</strong> {comment.question}</div>
+      {comment.choices ? <div className="muted">It offers {comment.choices.options.length} options: choose one in the conversation below, or answer in words.</div> : null}
       <textarea aria-label={`Answer the question on ${comment.id}`} {...box} placeholder="Answer for the page" rows={2} style={{ width: "100%", font: "inherit" }} />
       <div className="order-meta">
         <button type="button" className="primary" disabled={busy || !text.trim()} onClick={() => void send()}>Answer</button>
@@ -118,7 +120,8 @@ function ReplyBox({ comment }: { comment: PageComment }) {
 
 /** The comment's whole conversation, fetched when opened and again whenever it grows: the founder's on the right, the team's on the left. */
 function Conversation({ comment }: { comment: PageComment }) {
-  const [open, setOpen] = useState(false);
+  // Open by itself while it offers options to choose (marker cards): the choice is made on its card.
+  const [open, setOpen] = useState(!!comment.choices);
   const [thread, setThread] = useState<PageCommentThread | null>(null);
   useEffect(() => {
     if (!open) return;
@@ -132,17 +135,20 @@ function Conversation({ comment }: { comment: PageComment }) {
       <summary className="muted">Conversation · {comment.entryCount} · last {comment.lastEntryFrom === "founder" ? "yours" : "the team's"} {ago(comment.lastEntryAt)}</summary>
       {thread ? (
         <div className="comment-thread-lines" style={{ display: "flex", flexDirection: "column", gap: 6, margin: "6px 0" }}>
-          {threadView(thread.entries).map((line) => (
+          {markerLines(thread.entries, comment.choices?.n ?? null).map((line) => (
             <div key={line.n} className={`say ${line.side}`}>
               <div className="say-head"><span className="say-from">{line.head}</span>{line.facts.length ? ` · ${line.facts.join(" · ")}` : ""} · {ago(line.at)}</div>
-              {line.text ? <div className="say-text">{line.text}</div> : null}
-              {line.explain ? <div className="say-text comment-thread-explain">{line.explain}</div> : null}
+              {line.card && line.card.type !== "choice" ? <MarkerCard line={line} commentId={comment.id} chosen={chosenOption(thread.entries, line.n)} /> : <>
+                {line.text ? <div className="say-text">{line.text}</div> : null}
+                {line.explain ? <div className="say-text comment-thread-explain">{line.explain}</div> : null}
+              </>}
               {line.images.length ? <Images ids={line.images} /> : null}
               {line.url ? <a className="muted" href={line.url} target="_blank" rel="noreferrer">open</a> : null}
             </div>
           ))}
         </div>
       ) : <div className="muted">Loading…</div>}
+      <MarkerTurn comment={comment} />
       {canReply ? <ReplyBox comment={comment} /> : null}
     </details>
   );
