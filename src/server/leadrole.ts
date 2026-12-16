@@ -9,6 +9,9 @@
 // start the office causes or sees: a new lead, a takeover after a switch, someone made lead, `inbox team --brief`) and
 // `officePart` (`inbox team protocol`); nothing else words it. The setting lives in its own table, created here, so it
 // needs no numbered migration.
+//
+// A lead on talk protocol v2 gets lead-protocol-v2.md instead (agent-talk §3.5): the judgment no tool schema can carry,
+// with no command, no path and no tag rules, since its tools carry every command and the rules come with them once.
 
 import type { DatabaseSync } from "node:sqlite";
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
@@ -41,23 +44,50 @@ export interface LeadProtocol {
   problem: string | null;
 }
 
-/** Reads the office's lead protocol now. Its maintainers' comment (`<!-- … -->`) and title are not delivered; a paragraph's wrapped lines become one. */
-export function readLeadProtocol(file = LEAD_PROTOCOL_FILE): LeadProtocol {
+/** The lead protocol of a lead on talk v2 (agent-talk §3.5), beside this one, read each time such a brief is made. */
+export const LEAD_PROTOCOL_V2_FILE = fileURLToPath(new URL("./lead-protocol-v2.md", import.meta.url));
+
+/** Its parts: every v2 lead gets the first three, and a standing team's lead the last as well. */
+export const LEAD_PROTOCOL_V2_PARTS = { crew: "Crew", founder: "The founder", comments: "Page comments", standing: "A standing team" } as const;
+
+/**
+ * Reads a protocol file's parts now, by their headings: each its heading, then each paragraph on one line. Its
+ * maintainers' comment (`<!-- … -->`) and title are not delivered. A file that cannot be read, or lacks a part, is said.
+ */
+function readParts<K extends string>(file: string, headings: Readonly<Record<K, string>>): { parts: Record<K, string>; problem: string | null } {
+  const none = Object.fromEntries(Object.keys(headings).map((k) => [k, ""])) as Record<K, string>;
   let text: string;
   try {
     text = readFileSync(file, "utf8");
   } catch (err) {
-    return { comments: "", standing: "", problem: `${file} could not be read (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})` };
+    return { parts: none, problem: `${file} could not be read (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})` };
   }
-  const parts = new Map<string, string>();
+  const found = new Map<string, string>();
   for (const block of text.replace(/<!--[\s\S]*?-->/g, "").split(/^## /m).slice(1)) {
     const [heading = "", ...body] = block.split("\n");
     const paragraphs = body.join("\n").split(/\n\s*\n/).map((p) => p.replace(/\s*\n\s*/g, " ").trim()).filter(Boolean);
-    parts.set(heading.trim(), [`## ${heading.trim()}`, ...paragraphs].join("\n"));
+    found.set(heading.trim(), [`## ${heading.trim()}`, ...paragraphs].join("\n"));
   }
-  const missing = Object.values(LEAD_PROTOCOL_PARTS).filter((h) => !parts.get(h)?.includes("\n"));
-  if (missing.length) return { comments: "", standing: "", problem: `${file} has no ${missing.map((h) => `"## ${h}"`).join(" or ")} part` };
-  return { comments: parts.get(LEAD_PROTOCOL_PARTS.comments)!, standing: parts.get(LEAD_PROTOCOL_PARTS.standing)!, problem: null };
+  const missing = Object.values<string>(headings).filter((h) => !found.get(h)?.includes("\n"));
+  if (missing.length) return { parts: none, problem: `${file} has no ${missing.map((h) => `"## ${h}"`).join(" or ")} part` };
+  return { parts: Object.fromEntries(Object.entries<string>(headings).map(([k, h]) => [k, found.get(h)!])) as Record<K, string>, problem: null };
+}
+
+/** Reads the office's lead protocol now. Its maintainers' comment (`<!-- … -->`) and title are not delivered; a paragraph's wrapped lines become one. */
+export function readLeadProtocol(file = LEAD_PROTOCOL_FILE): LeadProtocol {
+  const { parts, problem } = readParts(file, LEAD_PROTOCOL_PARTS);
+  return { ...parts, problem };
+}
+
+/**
+ * What a lead on talk v2 is told before its team's own part: the delegation rule, word for word, then the v2 protocol
+ * (crew, the founder, page comments, and for a standing team's lead its standing part). No tag rules: its tools serve
+ * the rules once. A protocol the office cannot read is said, never skipped silently.
+ */
+export function officePartV2(standing: boolean, file = LEAD_PROTOCOL_V2_FILE): string[] {
+  const { parts, problem } = readParts(file, LEAD_PROTOCOL_V2_PARTS);
+  if (problem) return [DELEGATION_RULE, `The office could not give you its own lead protocol: ${problem}. Work from the rest of this brief, and say so to the founder.`];
+  return [DELEGATION_RULE, `The office's lead protocol${standing ? ", for every lead and then for a standing team's lead" : ""}:`, parts.crew, parts.founder, parts.comments, ...(standing ? [parts.standing] : [])];
 }
 
 /**
@@ -186,8 +216,8 @@ export function roleFileProblem(setting: LeadRoleSetting, roots: readonly string
  * the lead, never skipped silently. The same words go in a new lead's system prompt, a takeover brief, a made-lead notice
  * and `inbox team --brief`.
  */
-export function leadBrief(teamName: string, standing: boolean, setting: LeadRoleSetting, roots: readonly string[]): string {
-  const lines = officePart(standing);
+export function leadBrief(teamName: string, standing: boolean, setting: LeadRoleSetting, roots: readonly string[], talk: 1 | 2 = 1): string {
+  const lines = talk === 2 ? officePartV2(standing) : officePart(standing);
   if (setting.text || setting.path) lines.push(`${teamName}'s own part follows. It adds to the office's protocol above; where it says more for its own repository (its lanes, how it lands, when to go to the founder), follow it.`);
   if (setting.text) lines.push(`${teamName}'s lead role, set by the founder: ${setting.text}`);
   if (setting.path) {
@@ -195,7 +225,7 @@ export function leadBrief(teamName: string, standing: boolean, setting: LeadRole
     if (file.content) {
       lines.push(`${teamName}'s lead role file ${setting.path}, read just now from ${file.resolved}${file.problem ? ` (${file.problem})` : ""}:`, "--- begin lead role ---", file.content, "--- end lead role ---");
     } else {
-      lines.push(`The office could not give you ${teamName}'s lead role file ${setting.path}: ${file.problem}. Work from the rest of this brief, and say so to the founder in your next \`inbox say founder\`.`);
+      lines.push(`The office could not give you ${teamName}'s lead role file ${setting.path}: ${file.problem}. Work from the rest of this brief, and say so to the founder${talk === 2 ? "" : " in your next \`inbox say founder\`"}.`);
     }
   }
   return lines.join("\n");

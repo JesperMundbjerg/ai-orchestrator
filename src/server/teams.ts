@@ -223,20 +223,21 @@ export class Teams {
     for (const workspace of alsoOpened) this.recordWorkspace(workspace, team.id, repository.root);
     this.onChange("world");
     const next = handsTo ? this.store.team(handsTo).name : null;
+    // What it runs on is the crew tree's lead choice under the founder's switch, and its brief is worded for the talk protocol that choice starts on.
+    const lead = this.crew?.lead() ?? FIRST_MATE_CHOICE;
+    const harness = lead.harness as Harness;
+    const talk = talkOf(lead);
     const brief = [
       `You run the project "${name}", working in this worktree (branch ${place.branch}, from ${base ?? "the main checkout"}).`,
       purpose ? `The project: ${purpose}` : "",
-      firstMate(this.briefs.leadStart(team)),
+      firstMate(this.briefs.leadStart(team, [], talk), talk),
       this.pipelines.brief(team.id),
-      withInboxPath('`inbox team` shows your office name, your crew and what waits for you, and `inbox team --brief` this brief again; `inbox say NAME "text"` reaches anyone in the office.'),
-      next ? withInboxPath(`When the work is done, hand it to ${next} for review: inbox handoff "title" --summary "what was done, where, how to check it".`) : "",
+      ...this.leadTail(next, talk),
     ].filter(Boolean).join(" ");
     // The lead starts with only its brief, so herdr sees it ready for input; its first task follows as a prompt.
-    // What it runs on is the crew tree's lead choice under the founder's switch; both harnesses take the brief as an appended system prompt.
-    const lead = this.crew?.lead() ?? FIRST_MATE_CHOICE;
-    const harness = lead.harness as Harness;
+    // Both harnesses take the brief as an appended system prompt.
     try {
-      await this.source.startAgent(paneId, `lead-${place.slug}`.slice(0, 32).replace(/-+$/, ""), harness, [...startFlags(lead), ...briefFlags(harness, place.path, brief, talkOf(lead))]);
+      await this.source.startAgent(paneId, `lead-${place.slug}`.slice(0, 32).replace(/-+$/, ""), harness, [...startFlags(lead), ...briefFlags(harness, place.path, brief, talk)]);
     } catch (err) {
       // herdr gave up waiting for it to look ready, but it may be running all the same: then the project is started.
       await this.source.refresh?.().catch(() => {});
@@ -246,6 +247,18 @@ export class Teams {
     }
     if (purpose) await this.kickoff(team, paneId, `Start on the project: ${purpose}`);
     return team;
+  }
+
+  /**
+   * The end of a new lead's start brief: on v1, where `inbox team` and `inbox say` are and how finished work goes to the
+   * team it hands to; on v2 its tools say the first, so only the handoff is left, by its tool.
+   */
+  private leadTail(next: string | null, talk: 1 | 2): string[] {
+    if (talk === 2) return next ? [`When the work is done, hand it to ${next} for review (handoff).`] : [];
+    return [
+      withInboxPath('`inbox team` shows your office name, your crew and what waits for you, and `inbox team --brief` this brief again; `inbox say NAME "text"` reaches anyone in the office.'),
+      next ? withInboxPath(`When the work is done, hand it to ${next} for review: inbox handoff "title" --summary "what was done, where, how to check it".`) : "",
+    ];
   }
 
   /**
@@ -291,18 +304,18 @@ export class Teams {
     const started = this.store.team(team.id);
     this.onChange("world");
     const next = handsTo ? this.store.team(handsTo).name : null;
+    const lead = this.crew?.lead() ?? FIRST_MATE_CHOICE;
+    const harness = lead.harness as Harness;
+    const talk = talkOf(lead);
     const brief = [
       `You lead the standing team "${name}" from the repository's main checkout ${repository.root} (branch ${base ?? "unknown"}), which you only read.`,
       purpose ? `The team: ${purpose}` : "",
-      standingLead(this.briefs.leadStart(started, [{ cwd: repository.root, role: "lead" }])),
+      standingLead(this.briefs.leadStart(started, [{ cwd: repository.root, role: "lead" }], talk), talk),
       this.pipelines.brief(team.id),
-      withInboxPath('`inbox team` shows your office name, your crew and what waits for you, and `inbox team --brief` this brief again; `inbox say NAME "text"` reaches anyone in the office.'),
-      next ? withInboxPath(`When the work is done, hand it to ${next} for review: inbox handoff "title" --summary "what was done, where, how to check it".`) : "",
+      ...this.leadTail(next, talk),
     ].filter(Boolean).join(" ");
-    const lead = this.crew?.lead() ?? FIRST_MATE_CHOICE;
-    const harness = lead.harness as Harness;
     try {
-      await this.source.startAgent(paneId, `lead-${projectSlug(name) || "team"}`.slice(0, 32).replace(/-+$/, ""), harness, [...startFlags(lead), ...briefFlags(harness, repository.root, brief, talkOf(lead))]);
+      await this.source.startAgent(paneId, `lead-${projectSlug(name) || "team"}`.slice(0, 32).replace(/-+$/, ""), harness, [...startFlags(lead), ...briefFlags(harness, repository.root, brief, talk)]);
     } catch (err) {
       await this.source.refresh?.().catch(() => {});
       if (!this.source.live().some((a) => a.paneId === paneId && a.harness === harness)) {
@@ -1181,12 +1194,13 @@ export class Teams {
 
     const where: RevivedPlace = { path, branch: place.branch, landing, startSha, keptBranch };
     const lead = p.sessions.find((s) => s.agentId === p.leadAgentId) ?? null;
-    const brief = [
+    // A resumed Claude conversation starts as today's (v1); a fresh lead on the crew tree's lead choice, in its talk protocol.
+    const brief = (talk: 1 | 2) => [
       `You run the project "${name}", working in this worktree (branch ${place.branch}, from ${landing}). It is a finished project revived.`,
       p.purpose ? `The project: ${p.purpose}` : "",
-      firstMate(this.briefs.leadStart(team)),
+      firstMate(this.briefs.leadStart(team, [], talk), talk),
       this.pipelines.brief(team.id),
-      withInboxPath('`inbox team` shows your office name, your crew and what waits for you, and `inbox team --brief` this brief again; `inbox say NAME "text"` reaches anyone in the office.'),
+      ...this.leadTail(null, talk),
     ].filter(Boolean).join(" ");
 
     // The lead's own conversation, when Claude can be given it in the new worktree.
@@ -1209,12 +1223,12 @@ export class Teams {
     try {
       if (resumed) {
         const flags = lead!.model && lead!.effort ? ["--model", lead!.model, "--effort", lead!.effort] : startFlags(this.crew?.lead() ?? FIRST_MATE_CHOICE);
-        await this.source!.startAgent(paneId, slug, "claude", ["--resume", lead!.resumeToken!, ...flags, ...briefFlags("claude", path, brief)]);
+        await this.source!.startAgent(paneId, slug, "claude", ["--resume", lead!.resumeToken!, ...flags, ...briefFlags("claude", path, brief(1))]);
         note = revivedNote(p, where, landed, now);
       } else {
         const choice = this.crew?.lead() ?? FIRST_MATE_CHOICE;
         const harness = choice.harness as Harness;
-        await this.source!.startAgent(paneId, slug, harness, [...startFlags(choice), ...briefFlags(harness, path, brief, talkOf(choice))]);
+        await this.source!.startAgent(paneId, slug, harness, [...startFlags(choice), ...briefFlags(harness, path, brief(talkOf(choice)), talkOf(choice))]);
         const names = new Map(this.state().agents.map((a) => [a.id, a.name]));
         for (const s of p.sessions) names.set(s.agentId, s.name);
         const said = this.messages.list().filter((m) => p.leadAgentId && (m.fromAgentId === p.leadAgentId || m.deliveries.some((d) => d.agentId === p.leadAgentId)));

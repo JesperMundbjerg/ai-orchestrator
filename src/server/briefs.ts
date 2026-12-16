@@ -13,7 +13,7 @@ import type { CrewTreeStore } from "./crewtree.ts";
 import { INBOX_BIN, inboxCommand } from "../shared/pipeline-cli.ts";
 import { withInboxPath } from "./inboxtext.ts";
 import { talkFlags } from "./talkflags.ts";
-import { OFFICE_TAG_RULES, leadBrief, officePart, ownPartSources, roleFileProblem } from "./leadrole.ts";
+import { OFFICE_TAG_RULES, leadBrief, officePart, officePartV2, ownPartSources, roleFileProblem } from "./leadrole.ts";
 import { mergeBrief, mergeFileProblem } from "./unlanded-merge.ts";
 import type { AgentSource } from "./agent-source.ts";
 import type { LeadWatch } from "./leadwatch.ts";
@@ -43,6 +43,7 @@ export function briefArgument(text: string): string {
  * Mission Control's lead is different: it dispatches a queue of comments to standing lanes.
  */
 const FIRST_MATE_INTRO = "You are the project's first mate: the founder's one contact for it.";
+const STANDING_LEAD_INTRO = "You are the team's lead: the founder's one contact for it.";
 /**
  * How a lead starts crew: each in a worktree of its own, off the branch the team's work lands on, so a finished fix lands
  * without waiting behind another member's commits (the founder's decision).
@@ -82,10 +83,15 @@ const crewBody = (start: string, files: string) => [
 ].join(" ");
 const FIRST_MATE_BODY = crewBody(PROJECT_CREW_START, CREW_FILES);
 const STANDING_LEAD_BODY = crewBody(STANDING_CREW_START, CREW_FILES);
-/** A project's first mate brief: who it is, the founder's rule and its team's role (`lead`, from leadrole.ts), then how it runs a crew. */
-export const firstMate = (lead: string) => withInboxPath(`${FIRST_MATE_INTRO} ${lead}\n${FIRST_MATE_BODY}`);
+/**
+ * A project's first mate brief: who it is, the founder's rule and its team's role (`lead`, from leadrole.ts), then how it
+ * runs a crew. On talk v2 `lead` already says how (lead-protocol-v2.md) and its tools carry the commands, so nothing follows.
+ */
+export const firstMate = (lead: string, talk: 1 | 2 = 1) => talk === 2 ? `${FIRST_MATE_INTRO} ${lead}` : withInboxPath(`${FIRST_MATE_INTRO} ${lead}\n${FIRST_MATE_BODY}`);
 /** A standing team's lead started by the office: the same, with each worker in a worktree of its own. */
-export const standingLead = (lead: string) => withInboxPath(`You are the team's lead: the founder's one contact for it. ${lead}\n${STANDING_LEAD_BODY}`);
+export const standingLead = (lead: string, talk: 1 | 2 = 1) => talk === 2
+  ? `${STANDING_LEAD_INTRO} ${lead}`
+  : withInboxPath(`${STANDING_LEAD_INTRO} ${lead}\n${STANDING_LEAD_BODY}`);
 
 /** How a crew member handles browsers: said to a member the office starts, as the lead's brief tells it to say to the others. */
 const MEMBER_BROWSERS = [
@@ -227,9 +233,9 @@ export class Briefs {
    * a new lead's system prompt, a takeover brief (switch.ts), `inbox team` and the notice sent to someone made lead
    * all take it from here.
    */
-  leadStart(team: Team, members: ReadonlyArray<Pick<WorldAgent, "cwd" | "role">> = []): string {
+  leadStart(team: Team, members: ReadonlyArray<Pick<WorldAgent, "cwd" | "role">> = [], talk: 1 | 2 = 1): string {
     const own = { text: team.leadRole ?? "", path: team.leadRolePath ?? "" };
-    return [leadBrief(team.name, team.standing, own, this.roleRoots(team, members)), this.mergeStart(team, members, true)].filter(Boolean).join("\n");
+    return [leadBrief(team.name, team.standing, own, this.roleRoots(team, members), talk), this.mergeStart(team, members, true)].filter(Boolean).join("\n");
   }
 
   /**
@@ -237,22 +243,24 @@ export class Briefs {
    * with its standing part), and where the team's own part comes from, named rather than printed, so a team's own
    * command can run it and then follow its own file without reading that file twice. On no team, all of it.
    */
-  protocol(me: Pick<WorldAgent, "role">, team: Team | null, leadName: string | null): string {
-    if (!team) return withInboxPath(["You are on no team. A project's lead is given the first part of this protocol; a standing team's lead both.", ...officePart(true)].join("\n"));
+  protocol(me: Pick<WorldAgent, "role">, team: Team | null, leadName: string | null, talk: 1 | 2 = 1): string {
+    const office = (standing: boolean) => (talk === 2 ? officePartV2(standing) : officePart(standing));
+    if (!team) return withInboxPath([talk === 2 ? "You are on no team. A project's lead is given every part of this protocol but the last; a standing team's lead all of it." : "You are on no team. A project's lead is given the first part of this protocol; a standing team's lead both.", ...office(true)].join("\n"));
     const own = { text: team.leadRole ?? "", path: team.leadRolePath ?? "" };
     const whose = me.role === "lead" ? [] : [`You do not lead ${team.name}${leadName ? ` (${leadName} does)` : ""}: this is what its lead is told.`];
-    return withInboxPath([...whose, ...officePart(team.standing), ownPartSources(team.name, own)].join("\n"));
+    return withInboxPath([...whose, ...office(team.standing), ownPartSources(team.name, own)].join("\n"));
   }
 
   /**
    * The same for an agent the office knows, or null when it does not lead a team. `cwd` is where its
    * new session runs when that is known better than the record (a takeover for a lead whose pane is gone).
+   * It is worded for the talk protocol the agent reads now.
    */
   leadStartFor(agentId: string, cwd?: string | null): string | null {
     const state = this.snapshot();
     const agent = state.agents.find((a) => a.id === agentId);
     const team = agent?.role === "lead" && agent.teamId ? state.teams.find((t) => t.id === agent.teamId) : null;
-    return team ? this.leadStart(team, [...(cwd ? [{ cwd, role: "lead" as const }] : []), ...state.agents.filter((a) => a.teamId === team.id)]) : null;
+    return team ? this.leadStart(team, [...(cwd ? [{ cwd, role: "lead" as const }] : []), ...state.agents.filter((a) => a.teamId === team.id)], this.messages.talkOf(agentId)) : null;
   }
 
   /** Tells someone just made lead what a lead is told (the office is not there to brief a session that is already running). */
@@ -265,7 +273,9 @@ export class Briefs {
     if (!set?.text && !set?.path && !merge?.text && !merge?.path) return;
     const text = this.leadStartFor(agentId);
     if (!text) return;
-    this.messages.notice(agentId, withInboxPath(`You are now the lead of your team. ${text}\nRun \`inbox team\` for your crew and what waits for you.`));
+    this.messages.notice(agentId, this.messages.talkOf(agentId) === 2
+      ? `You are now the lead of your team. ${text}`
+      : withInboxPath(`You are now the lead of your team. ${text}\nRun \`inbox team\` for your crew and what waits for you.`));
   }
 
   /**
@@ -273,7 +283,7 @@ export class Briefs {
    * start it); for the lead, each of them with who works there and its port, and how to finish one. Null when there is none
    * to say, so a team without crew worktrees reads as before.
    */
-  private crewWorktreesLine(team: Team, me: WorldAgent, agents: readonly WorldAgent[]): string | null {
+  private crewWorktreesLine(team: Team, me: WorldAgent, agents: readonly WorldAgent[], talk: 1 | 2 = 1): string | null {
     const crew = team.crewWorktrees ?? [];
     if (!crew.length) return null;
     const inside = (cwd: string | null | undefined, top: string) => !!cwd && (cwd === top || cwd.startsWith(`${top}/`));
@@ -290,7 +300,7 @@ export class Briefs {
     if (me.role !== "lead") return null;
     const who = (c: CrewWorktree) => agents.filter((a) => a.teamId === team.id && inside(a.cwd, c.path)).map((a) => a.name).join(", ");
     const each = crew.map((c) => `${basename(c.path)} (${c.path}${who(c) ? `, ${who(c)}` : ", nobody there"}${server(c)})`);
-    return `Crew worktrees: ${each.join("; ")}. Once one's work has landed: inbox pane finish <slug>.`;
+    return `Crew worktrees: ${each.join("; ")}. Once one's work has landed: ${talk === 2 ? "crew_finish" : "inbox pane finish <slug>"}.`;
   }
 
   /**
@@ -305,6 +315,9 @@ export class Briefs {
     const agents = new Map(state.agents.map((a) => [a.id, a]));
     const teams = new Map(state.teams.map((t) => [t.id, t]));
     const team = me.teamId ? teams.get(me.teamId) ?? null : null;
+    // A session on talk v2 reads this through its team tool: tools, never commands.
+    const talk = this.messages.talkOf(me.id);
+    const v2 = talk === 2;
     // The name herdr knows each running agent by, which `herdr agent prompt` and `inbox say` also take.
     const herdrNames = new Map((this.source?.live() ?? []).flatMap((l) => (l.name ? [[l.paneId, l.name] as const] : [])));
     const status = (a: WorldAgent) => {
@@ -333,32 +346,36 @@ export class Briefs {
     } else {
       const lead = state.agents.find((a) => a.teamId === team.id && a.role === "lead");
       put(current, team.standing ? `Team: ${team.name}, a standing team.` : `Project: ${team.name}, in the worktree ${team.path} (branch ${team.branch ?? "unknown"}).`);
-      const part = team.standing
+      const members = state.agents.filter((a) => a.teamId === team.id);
+      const part = v2
+        ? me.role === "lead" ? team.standing ? this.leadStart(team, members, 2) : `Your office name is ${me.name}. ${firstMate(this.leadStart(team, members, 2), 2)}`
+          : `${lead ? lead.name : team.standing ? "Its lead" : "Its first mate"} leads it: take your work from them and report back to them (report), not to the founder.`
+        : team.standing
         ? me.role === "lead" ? `${this.leadStart(team, state.agents.filter((a) => a.teamId === team.id))}\n${STANDING_CREW_START} Choose each member's harness and model by the founder's crew guide: \`inbox crew\`.\nDivide the work among your crew and keep them moving, and while the founder has not answered, continue with what does not depend on it and only prepare a recommendation, since only their answer is approval.` : `${lead ? lead.name : "Its lead"} leads it and divides the work; take yours from them.`
         : me.role === "lead" ? `Your office name is ${me.name}. ${firstMate(this.leadStart(team, state.agents.filter((a) => a.teamId === team.id)))}` : `${lead ? lead.name : "Its first mate"} is its first mate: take your work from them and report back with \`inbox say ${lead?.name ?? "NAME"} "…"\`, not to the founder.`;
-      put(rest, withInboxPath(part));
+      put(rest, v2 ? part : withInboxPath(part));
       // Its first line is the pipeline itself; the run and its steps follow, and `inbox pipeline status` shows them.
       const pipeline = this.pipelines.brief(team.id, me.id);
       const [pipelineLine = "", ...pipelineRest] = pipeline.split("\n");
       lines.push(pipeline);
-      current.push(pipelineRest.length ? `${pipelineLine} Run and steps: ${inboxCommand("pipeline status")}` : pipelineLine);
+      current.push(pipelineRest.length ? `${pipelineLine} Run and steps: ${v2 ? "pipeline_status" : inboxCommand("pipeline status")}` : pipelineLine);
       if (pipelineRest.length) rest.push(pipelineRest.join("\n"));
       // A lead has it in its role brief above; the crew is given it here.
       if (me.role !== "lead") {
         const merge = this.mergeStart(team, state.agents.filter((a) => a.teamId === team.id), false);
         if (merge) put(rest, withInboxPath(merge));
       }
-      if (me.role === "lead" && !team.standing && this.crew) put(rest, this.crew.text());
+      if (me.role === "lead" && !team.standing && this.crew) put(rest, this.crew.text({ tools: v2 }));
       if (team.purpose) put(rest, `Purpose: ${team.purpose}`);
       put(current, `On it: ${state.agents.filter((a) => a.teamId === team.id && a.id !== me.id).map(status).join("; ") || "just you"}.`);
-      const crewLine = this.crewWorktreesLine(team, me, state.agents);
-      if (crewLine) put(current, withInboxPath(crewLine));
+      const crewLine = this.crewWorktreesLine(team, me, state.agents, talk);
+      if (crewLine) put(current, v2 ? crewLine : withInboxPath(crewLine));
       const next = team.handsTo ? teams.get(team.handsTo) : null;
-      put(rest, next ? withInboxPath(`Finished work goes to ${next.name}: inbox handoff "title" --summary "what was done, where, how to check it"`) : "Finished work is not handed to another team.");
+      put(rest, !next ? "Finished work is not handed to another team." : v2 ? `Finished work goes to ${next.name} (handoff).` : withInboxPath(`Finished work goes to ${next.name}: inbox handoff "title" --summary "what was done, where, how to check it"`));
     }
     const toReview = state.work.filter((w) => w.state === "in_review" && w.toTeamId === me.teamId);
     for (const w of toReview) {
-      put(current, `To review: work ${w.id} "${w.title}" from ${agents.get(w.fromAgentId)?.name ?? "someone"}. Verdict: ${withInboxPath(`inbox review ${w.id} accept|changes --notes "…"`)}`);
+      put(current, `To review: work ${w.id} "${w.title}" from ${agents.get(w.fromAgentId)?.name ?? "someone"}. Verdict: ${v2 ? "review" : withInboxPath(`inbox review ${w.id} accept|changes --notes "…"`)}`);
     }
     for (const w of state.work.filter((x) => x.fromAgentId === me.id)) {
       const where = teams.get(w.toTeamId)?.name ?? "a disbanded team";
@@ -366,10 +383,12 @@ export class Briefs {
     }
     const others = state.teams.filter((t) => t.id !== team?.id);
     if (others.length) put(current, `Other projects and teams: ${others.map((t) => `${t.name}${t.purpose ? ` (${t.purpose})` : ""}`).join("; ")}.`);
-    put(rest, withInboxPath('Talk to anyone, agent or team, by name: inbox say NAME "text". Messages arrive in their terminal when they are free. Answer the founder with inbox say founder "text".'));
-    current.push(withInboxPath("your brief: inbox team --brief · crew guide: inbox crew"));
+    if (!v2) {
+      put(rest, withInboxPath('Talk to anyone, agent or team, by name: inbox say NAME "text". Messages arrive in their terminal when they are free. Answer the founder with inbox say founder "text".'));
+      current.push(withInboxPath("your brief: inbox team --brief · crew guide: inbox crew"));
+    }
     const leadName = team ? state.agents.find((a) => a.teamId === team.id && a.role === "lead")?.name ?? null : null;
-    return { agentId: me.id, text: lines.join("\n"), state: current.join("\n"), brief: rest.join("\n"), protocol: this.protocol(me, team, leadName), talk: this.seat(me, team, state) };
+    return { agentId: me.id, text: lines.join("\n"), state: current.join("\n"), brief: rest.join("\n"), protocol: this.protocol(me, team, leadName, talk), talk: this.seat(me, team, state) };
   }
 
   /** Which office tools the agent gets (talk protocol v2): its role, and what its team has that some tools need. */
