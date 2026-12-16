@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { InboxState, ItemDetail } from "../shared/types.ts";
+import type { InboxState, ItemDetail, PermissionItem } from "../shared/types.ts";
 import { api } from "./api.ts";
 import { advance, Coalescer, reasonOf, type Ticks } from "./changes.ts";
 import { sharedStream } from "./embed/sharedStream.ts";
@@ -11,7 +11,7 @@ import { sharedStream } from "./embed/sharedStream.ts";
  * open tabs never leave the office's own reads waiting behind their streams; one tab alone holds its own, as before.
  */
 export function useChangeSignal(): Ticks {
-  const [ticks, setTicks] = useState<Ticks>({ inbox: 0, world: 0, machine: 0 });
+  const [ticks, setTicks] = useState<Ticks>({ inbox: 0, world: 0, machine: 0, conversation: 0 });
   useEffect(() => {
     const coalescer = new Coalescer((reasons) => setTicks((t) => advance(t, reasons)));
     const stop = sharedStream("/api/events", {
@@ -54,18 +54,39 @@ export function useItemDetail(itemId: string | null, tick: number): ItemDetail |
   return detail?.item.id === itemId ? detail : null;
 }
 
-export type View = "needs" | "working" | "parked" | "teams" | "crew" | "world" | "settings";
+/**
+ * What the office's own sessions ask before a tool call (Needs you), read with the inbox. A service that runs no such
+ * sessions answers none.
+ */
+export function usePermissions(tick: number): PermissionItem[] {
+  const [permissions, setPermissions] = useState<PermissionItem[]>([]);
+  useEffect(() => {
+    let live = true;
+    api.permissions().then((p) => live && setPermissions(p), () => live && setPermissions([]));
+    return () => {
+      live = false;
+    };
+  }, [tick]);
+  return permissions;
+}
+
+const VIEWS = ["needs", "working", "parked", "teams", "crew", "world", "settings", "conversation"] as const;
+export type View = (typeof VIEWS)[number];
 export interface Route {
   view: View;
   itemId: string | null;
   projectId: string | null;
+  /** A permission request open in Needs you, instead of an item. */
+  permissionId: string | null;
+  /** The agent whose conversation is open (view "conversation"). */
+  agentId: string | null;
 }
 
 function parse(hash: string): Route {
   const [path = "", query = ""] = hash.replace(/^#\/?/, "").split("?");
   const params = new URLSearchParams(query);
-  const view = (["needs", "working", "parked", "teams", "crew", "world", "settings"] as const).find((v) => v === path) ?? "needs";
-  return { view, itemId: params.get("item"), projectId: params.get("project") };
+  const view = VIEWS.find((v) => v === path) ?? "needs";
+  return { view, itemId: params.get("item"), projectId: params.get("project"), permissionId: params.get("permission"), agentId: params.get("agent") };
 }
 
 /** The address bar holds the view, the open item and the project filter, so a reload lands in place. */
@@ -78,9 +99,14 @@ export function useRoute(): [Route, (next: Partial<Route>) => void] {
   }, []);
   const navigate = useCallback((next: Partial<Route>) => {
     const r = { ...parse(location.hash), ...next };
+    // One thing is open at a time: opening an item closes a permission request, and the other way round.
+    if (next.itemId !== undefined && next.permissionId === undefined) r.permissionId = null;
+    if (next.permissionId && next.itemId === undefined) r.itemId = null;
     const params = new URLSearchParams();
     if (r.itemId) params.set("item", r.itemId);
+    if (r.permissionId) params.set("permission", r.permissionId);
     if (r.projectId) params.set("project", r.projectId);
+    if (r.view === "conversation" && r.agentId) params.set("agent", r.agentId);
     const q = params.toString();
     location.hash = `/${r.view}${q ? `?${q}` : ""}`;
   }, []);

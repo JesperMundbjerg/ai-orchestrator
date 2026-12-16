@@ -273,6 +273,38 @@ export interface ItemSummary extends Item {
   thread: ItemThread;
 }
 
+/** What the office can do with an agent's session from its own pages. */
+export interface AgentCapabilities extends Pick<Capabilities, "changeEffort" | "effortUnavailable"> {
+  /** Its running turn is stopped from the office (Stop). */
+  interrupt?: boolean;
+  /** Its conversation is read and written in the office's own view: no terminal holds it. */
+  conversation?: boolean;
+}
+
+/** One line of an agent's conversation in the office's conversation view, rendered from its harness's own record. */
+export interface ConversationEntry {
+  /** Stable from one read to the next. */
+  key: string;
+  at: string | null;
+  /** prompt: what reached the agent; say: its own words; tool: a call it made; result: what the call gave back. */
+  kind: "prompt" | "say" | "tool" | "result";
+  text: string;
+  /** The tool of a call or of its result. */
+  tool: string | null;
+  /** A result that was an error. */
+  error: boolean;
+  /** Who a prompt is from, as the office's tag on it says: `founder`, `office`, or an agent's name; null when untagged. */
+  from: string | null;
+}
+
+export interface AgentConversation {
+  agentId: string;
+  /** Oldest first. */
+  entries: ConversationEntry[];
+  /** The session said more before these: only its most recent part is served. */
+  earlier: boolean;
+}
+
 /**
  * What an SDK session asks before a tool call that would have prompted in its terminal, as the founder sees it in Needs you
  * (src/server/sdk/permission-items.ts). Answered only by the founder's own answer: approve-all never answers one.
@@ -529,7 +561,7 @@ export interface WorldAgent {
   reviewExcerpt?: ReviewExcerpt | null;
   /** The model its harness last reported for this session; null when it has not said. */
   model: AgentModel | null;
-  capabilities?: Pick<Capabilities, "changeEffort" | "effortUnavailable">;
+  capabilities?: AgentCapabilities;
   effort?: AgentEffort;
   /** The name its session goes by in its own harness (Pi's session name, shown in its title), as the harness reported it; null when it has not said. */
   sessionName: string | null;

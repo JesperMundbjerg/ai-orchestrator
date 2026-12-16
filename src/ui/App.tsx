@@ -10,7 +10,10 @@ import { Sidebar } from "./components/Sidebar.tsx";
 import { TaskBoard } from "./components/TaskBoard.tsx";
 import { TeamBoard } from "./components/TeamBoard.tsx";
 import { Settings } from "./components/Settings.tsx";
-import { useChangeSignal, useInboxState, useItemDetail, useRoute } from "./hooks.ts";
+import { ConversationView } from "./components/ConversationView.tsx";
+import { PermissionCard } from "./components/PermissionCard.tsx";
+import { useChangeSignal, useInboxState, useItemDetail, usePermissions, useRoute } from "./hooks.ts";
+import { waitingPermissions } from "./permissions.ts";
 import { forgetCaughtUp, needsYou, nextAfterResponse, nextNeeding, notePutAway, type Filter, type PutAway } from "./queue.ts";
 
 // The 3D office is loaded only when opened, so the inbox stays light.
@@ -24,17 +27,28 @@ export function App() {
   const [route, navigate] = useRoute();
   const [filter, setFilter] = useState<Filter>("all");
   const detail = useItemDetail(route.itemId, tick);
+  // What the office's own sessions ask before a tool call: first in Needs you, for an agent waits on each.
+  const permissions = usePermissions(tick);
+  const asking = waitingPermissions(permissions);
+  const openPermission = route.permissionId ? permissions.find((p) => p.id === route.permissionId) ?? null : null;
   const queue = useMemo(() => (state ? needsYou(state, filter, route.projectId) : []), [state, filter, route.projectId]);
   // What you just answered, snoozed or sent back: "next" passes it by until the state shows the change (queue.ts).
   const putAway = useRef<PutAway>(new Map()).current;
   if (state) forgetCaughtUp(putAway, state);
 
   const selectedItem = state?.items.find((item) => item.id === route.itemId);
-  const decisionSheet = route.view === "needs" && (selectedItem?.type === "decide" || (!route.itemId && (filter === "all" || filter === "decide")));
+  const decisionSheet = route.view === "needs" && !route.permissionId && (selectedItem?.type === "decide" || (!route.itemId && (filter === "all" || filter === "decide")));
 
   const openNext = () => {
     const id = nextNeeding(queue, route.itemId, putAway);
     if (id) navigate({ view: "needs", itemId: id });
+  };
+
+  // After answering a permission request: the next one waiting, else the items.
+  const afterPermission = (answered: string) => {
+    const next = asking.find((p) => p.id !== answered);
+    if (next) navigate({ view: "needs", permissionId: next.id });
+    else navigate({ view: "needs", itemId: nextNeeding(queue, null, putAway) });
   };
 
   // After any response to the open item: on to the next one needing you, or the empty state.
@@ -45,7 +59,7 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (route.view === "world" || route.view === "teams" || route.view === "crew" || route.view === "settings" || e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest("input, textarea, select, [contenteditable]")) return;
+      if (route.view === "world" || route.view === "conversation" || route.view === "teams" || route.view === "crew" || route.view === "settings" || e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest("input, textarea, select, [contenteditable]")) return;
       const currentId = (e.target as HTMLElement).closest<HTMLElement>("[data-decision-id]")?.dataset.decisionId ?? route.itemId;
       if (e.key === "n") {
         const id = nextNeeding(queue, currentId, putAway);
@@ -75,7 +89,7 @@ export function App() {
   if (route.view === "world") {
     return (
       <Suspense fallback={<div className="empty-page">Opening the office…</div>}>
-        <WorldView state={state} ticks={ticks} onLeave={() => navigate({ view: "needs", itemId: null })} onCrewGuide={() => navigate({ view: "crew", itemId: null })} />
+        <WorldView state={state} ticks={ticks} onLeave={() => navigate({ view: "needs", itemId: null })} onCrewGuide={() => navigate({ view: "crew", itemId: null })} onConversation={(agentId) => navigate({ view: "conversation", agentId })} />
         {/* Under the office's top bar, drawn here so the office itself need not know about the machine. */}
         <MachineWarning tick={ticks.machine} floating />
       </Suspense>
@@ -85,24 +99,31 @@ export function App() {
   return (
     <div className="inbox-shell">
       <header className="inbox-top"><strong>Review Inbox</strong><AutoApproveToggle tick={tick} /></header>
-    <div className={`app${decisionSheet ? " decisions-app" : ""}`}>
-      <Sidebar state={state} route={route} navigate={navigate} />
-      {decisionSheet ? (
-        <DecisionSheet key={route.projectId ?? "all"} state={state} tick={tick} projectId={route.projectId} selectedId={route.itemId} onOpen={(itemId) => navigate({ itemId })} />
+    <div className={`app${decisionSheet || route.view === "conversation" ? " decisions-app" : ""}`}>
+      <Sidebar state={state} asking={asking.length} route={route} navigate={navigate} />
+      {route.view === "conversation" && route.agentId ? (
+        <ConversationView key={route.agentId} agentId={route.agentId} ticks={ticks} permissions={permissions} onBack={() => (history.length > 1 ? history.back() : navigate({ view: "needs", itemId: null }))} />
+      ) : decisionSheet ? (
+        <DecisionSheet key={route.projectId ?? "all"} state={state} tick={tick} projectId={route.projectId} selectedId={route.itemId} asking={asking} onOpen={(itemId) => navigate({ itemId })} />
       ) : route.view === "needs" ? (
         <>
           <Queue
             state={state}
             entries={queue}
+            asking={asking}
             filter={filter}
             onFilter={setFilter}
-            selectedId={route.itemId}
+            selectedId={route.permissionId ?? route.itemId}
             projectId={route.projectId}
             onSelect={(itemId) => navigate({ itemId })}
+            onSelectPermission={(permissionId) => navigate({ permissionId })}
             onNext={openNext}
           />
           <main className="detail">
-            {detail ? (
+            {route.permissionId ? (
+              openPermission ? <PermissionCard key={openPermission.id} item={openPermission} onAnswered={(p) => afterPermission(p.id)} />
+                : <div className="empty-detail"><p className="muted">This request is no longer waiting.</p></div>
+            ) : detail ? (
               <ItemDetailView key={detail.item.id} detail={detail} onNext={queue.length > 1 ? openNext : null} onDone={afterResponse} />
             ) : (
               <div className="empty-detail">

@@ -169,6 +169,9 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("PATCH", /^\/api\/world\/agents\/([\w-]+)$/, validation.agentPatchSchema, (_r, b, [id]) => needWorld().updateAgent(id!, b)),
     route("DELETE", /^\/api\/world\/agents\/([\w-]+)$/, emptySchema, (_r, _b, [id]) => (needWorld().removeAgent(id!), { removed: id })),
     route("POST", /^\/api\/world\/agents\/([\w-]+)\/messages$/, validation.messageSchema, (_r, b, [id]) => needWorld().messages.tell(id!, b)),
+    // A session the office runs itself (an SDK session): its conversation, read from its own record, and Stop.
+    route("GET", /^\/api\/world\/agents\/([\w-]+)\/conversation$/, emptySchema, (_r, _b, [id]) => needWorld().conversation(id!)),
+    route("POST", /^\/api\/world\/agents\/([\w-]+)\/interrupt$/, emptySchema, (_r, _b, [id]) => needWorld().interrupt(id!)),
     // The founder's crew tree: which harness and model a lead picks for each crew member.
     route("GET", /^\/api\/world\/crew-tree$/, emptySchema, () => needWorld().crewTree().state()),
     route("PUT", /^\/api\/world\/crew-tree$/, validation.crewTreeSchema, (_r, b) => needWorld().crewTree().save(b)),

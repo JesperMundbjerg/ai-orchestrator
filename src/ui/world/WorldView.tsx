@@ -5,7 +5,8 @@ import type { InboxState, ItemType, UsageMeter, WorldAgent, WorldState, WorldTea
 import type { Ticks } from "../changes.ts";
 import { api } from "../api.ts";
 import { AutoApproveToggle } from "../components/AutoApproveToggle.tsx";
-import { useItemDetail } from "../hooks.ts";
+import { useItemDetail, usePermissions } from "../hooks.ts";
+import { waitingFor } from "../permissions.ts";
 import { needsYou } from "../queue.ts";
 import { Avatar } from "./Avatar.tsx";
 import { followingQuestions } from "./chat.ts";
@@ -58,7 +59,8 @@ const FACE_CALLER_YAW = Math.atan2(CALLER[0] - FACE_CALLER[0], FACE_CALLER[1] - 
  * The office: every agent as a person you can walk up to. Each project (and standing team) has
  * its own bay; idle agents relax in the garden or lounge, and anyone waiting for you gathers at the clearing.
  */
-export function WorldView({ state, ticks, onLeave, onCrewGuide }: { state: InboxState; ticks: Ticks; onLeave: () => void; onCrewGuide: () => void }) {
+/** `onConversation`: opens the office's conversation view of an agent whose session the office runs. */
+export function WorldView({ state, ticks, onLeave, onCrewGuide, onConversation }: { state: InboxState; ticks: Ticks; onLeave: () => void; onCrewGuide: () => void; onConversation: (agentId: string) => void }) {
   const [world, setWorld] = useState<WorldState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -77,6 +79,7 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide }: { state: Inbox
   // Questions and the toggle are inbox data; the office has its own channel, which a usage meter also moves.
   const tick = ticks.inbox;
   const detail = useItemDetail(answering, tick);
+  const permissions = usePermissions(tick);
 
   useEffect(() => {
     let live = true;
@@ -260,6 +263,8 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide }: { state: Inbox
           world={world}
           state={state}
           waiting={waiting.get(selectedAgent.id) ?? null}
+          asking={waitingFor(permissions, selectedAgent.id)}
+          onConversation={selectedAgent.capabilities?.conversation ? () => onConversation(selectedAgent.id) : null}
           onAnswer={setAnswering}
           onGo={() => {
             const spot = plan.spots.get(selectedAgent.id);

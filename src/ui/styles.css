@@ -844,3 +844,63 @@ h2 .unread-pill { font-size: 12px; }
 @media (forced-colors: active) {
   .turn-dot, .unread-pill { forced-color-adjust: none; }
 }
+
+/* A permission request: what a session the office runs asks before a tool call (PermissionCard.tsx). */
+.type.permission { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.permission-line { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.permission-card { background: var(--panel); border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); border-radius: var(--radius); padding: 18px 20px; margin: 0 0 18px; box-shadow: var(--shadow); min-width: 0; }
+.detail > .permission-card { margin: 24px; }
+.permission-head { display: flex; align-items: baseline; gap: 10px; }
+.permission-head h2 { font-size: 18px; margin: 0; line-height: 1.3; overflow-wrap: anywhere; }
+.permission-who { margin: 6px 0 10px; }
+.permission-action { margin: 10px 0; min-width: 0; }
+.permission-action .section-label { padding: 0 0 4px; text-transform: none; letter-spacing: 0; font-size: 12.5px; }
+.permission-card :not(pre) > code { overflow-wrap: anywhere; }
+.permission-command, .permission-diff { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--line); overflow: auto; max-height: 420px; font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; }
+.permission-command { white-space: pre-wrap; overflow-wrap: anywhere; }
+.permission-card.compact { padding: 12px 14px; margin: 6px 0 10px; box-shadow: none; }
+.permission-card.compact h2 { font-size: 15px; }
+.permission-card.compact .permission-command, .permission-card.compact .permission-diff { max-height: 220px; }
+.diff-file { color: var(--muted); }
+.diff-hunk { color: var(--muted); font-style: italic; }
+/* A row a line: as wide as the longest, so a changed line's colour runs the whole width when the diff scrolls sideways. */
+.permission-diff > span { display: block; width: max-content; min-width: 100%; }
+.diff-add { background: color-mix(in srgb, var(--ok) 16%, transparent); }
+.diff-remove { background: color-mix(in srgb, var(--warn) 16%, transparent); }
+.permission-answer { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.permission-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.permission-buttons .danger { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); }
+.permission-note { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.permission-note textarea { padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; resize: vertical; }
+.permission-settled { font-weight: 600; margin: 12px 0 0; }
+.permission-settled.withdrawn { color: var(--muted); font-weight: 500; }
+.permission-sheet { margin-bottom: 8px; }
+
+/* The office's conversation view of a session it runs (ConversationView.tsx): no terminal to look into. */
+.conversation-page { grid-column: 2 / 4; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
+.decisions-app .conversation-page { grid-column: 2; }
+.conversation-head { display: flex; align-items: center; gap: 14px; padding: 14px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.conversation-who { flex: 1; min-width: 0; }
+.conversation-who h1 { font-size: 18px; margin: 0; }
+.conversation-scroll { flex: 1; overflow-y: auto; padding: 18px 24px; min-height: 0; }
+.conversation-rows { list-style: none; margin: 0 auto; padding: 0; max-width: 860px; display: flex; flex-direction: column; gap: 10px; }
+.conversation-scroll > .permission-card, .conversation-scroll > .agent-doing, .conversation-earlier { max-width: 860px; margin-left: auto; margin-right: auto; }
+.conversation-prompt, .conversation-say { border-radius: var(--note-radius); padding: 8px 12px; box-shadow: var(--paper-shadow); max-width: 88%; }
+.conversation-prompt { background: var(--paper-you); margin-left: auto; }
+.conversation-say { background: var(--paper); }
+.conversation-meta { font-size: 11.5px; color: var(--muted); margin-bottom: 2px; }
+.conversation-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.conversation-call { font-size: 12.5px; padding: 2px 12px; border-left: 2px solid var(--line); }
+.conversation-call.failed { border-left-color: var(--warn); }
+.conversation-call-line { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.conversation-call-line code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.conversation-tool { font-weight: 650; color: var(--muted); flex: none; }
+.conversation-call details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.conversation-call pre { margin: 4px 0; padding: 8px 10px; background: var(--panel-2); border-radius: 6px; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.conversation-page > .instruct { padding: 12px 24px 18px; border-top: 1px solid var(--line); background: var(--panel); }
+.conversation-page > .warn { margin: 0 24px 8px; }
+@media (max-width: 900px) {
+  .conversation-page, .decisions-app .conversation-page { grid-column: 1; height: auto; }
+  .conversation-scroll { overflow: visible; }
+  .conversation-head, .conversation-scroll, .conversation-page > .instruct { padding-left: 14px; padding-right: 14px; }
+}

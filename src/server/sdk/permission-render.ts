@@ -2,8 +2,8 @@
 // as a diff the office computes from the tool's input against the file as it is on disk now, an MCP call's server, tool and
 // arguments, or else the input itself. Pure apart from reading the one file an edit names; never written to, never run.
 
-import { readFileSync, statSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { PermissionAction } from "../../shared/types.ts";
 
 /** Past this the card says the file is too large to diff, rather than the office reading it. */
@@ -40,7 +40,8 @@ interface Replacement {
 function editAction(toolName: string, input: Record<string, unknown>, cwd: string): PermissionAction {
   const path = resolve(cwd, String(input.file_path));
   // Inside the session's folder, the path from there; anywhere else, in full, so it is never mistaken for one inside.
-  const inside = relative(cwd, path);
+  // Compared as the disk resolves both (claude may name /private/var/… for a folder the office knows as /var/…).
+  const inside = relative(real(cwd), real(path));
   const label = inside && !inside.startsWith("..") && !isAbsolute(inside) ? inside : path;
   const read = readText(path);
   if (read !== null && typeof read === "object") return { kind: "edit", path: label, diff: "", truncated: false, note: read.note };
@@ -64,6 +65,19 @@ function editAction(toolName: string, input: Record<string, unknown>, cwd: strin
     after = next;
   }
   return { kind: "edit", path: label, ...unifiedDiff(label, before ?? "", after), note: before === null ? "a new file" : null };
+}
+
+/** `path` with its symlinks resolved: the deepest existing folder's real path, and the rest as given. */
+function real(path: string): string {
+  const rest: string[] = [];
+  for (let at = path; ; at = dirname(at)) {
+    try {
+      return join(realpathSync(at), ...rest.reverse());
+    } catch {
+      if (dirname(at) === at) return path;
+      rest.push(basename(at));
+    }
+  }
 }
 
 /** The file's text; null when there is no such file; a note when it cannot be shown. */
@@ -109,7 +123,9 @@ export function unifiedDiff(label: string, before: string, after: string): { dif
   const middle = myers(middleA, middleB) ?? [...middleA.map((l): Op => ["-", l]), ...middleB.map((l): Op => ["+", l])];
   const ops: Op[] = [...a.slice(0, start).map((l): Op => [" ", l]), ...middle, ...a.slice(endA).map((l): Op => [" ", l])];
 
-  const out: string[] = [`--- a/${label}`, `+++ b/${label}`];
+  // git's a/ and b/ go before a path from the session's folder; a full path stands as it is.
+  const [from, to] = isAbsolute(label) ? [label, label] : [`a/${label}`, `b/${label}`];
+  const out: string[] = [`--- ${from}`, `+++ ${to}`];
   let i = 0;
   let oldLine = 1;
   let newLine = 1;

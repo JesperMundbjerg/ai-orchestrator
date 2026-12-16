@@ -6,7 +6,7 @@
 // is not answering it cannot, for herdr's agents: nothing may be failed as gone or let go then, whatever the SDK sessions do.
 
 import type { Said } from "../shared/envelope.ts";
-import type { Harness } from "../shared/types.ts";
+import type { ConversationEntry, Harness } from "../shared/types.ts";
 import type { AgentSource, LiveAgent } from "./agent-source.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
 
@@ -18,6 +18,9 @@ export interface SessionSource {
   startAgent(handle: string, name: string, harness: Harness, args: string[]): Promise<void>;
   closePane(handle: string): Promise<void>;
   rename(handle: string, name: string): Promise<void>;
+  inOffice(handle: string): boolean;
+  conversation(handle: string): { entries: ConversationEntry[]; earlier: boolean };
+  interrupt(handle: string): Promise<void>;
 }
 
 const isSession = (handle: string): boolean => handle.startsWith("sdk:");
@@ -62,6 +65,23 @@ export class AgentSources implements AgentSource {
 
   prompt(handle: string, text: string, said?: Said): Promise<void> {
     return isSession(handle) ? this.sessions.prompt(handle, text, said) : this.herdr.prompt(handle, text, said);
+  }
+
+  // An SDK session is held by the office; herdr's agents are held by their panes, unless herdr says otherwise.
+  inOffice(handle: string): boolean {
+    return isSession(handle) ? this.sessions.inOffice(handle) : (this.herdr.inOffice?.(handle) ?? false);
+  }
+
+  conversation(handle: string): { entries: ConversationEntry[]; earlier: boolean } {
+    if (isSession(handle)) return this.sessions.conversation(handle);
+    if (!this.herdr.conversation) throw new Error("this agent's conversation is in its terminal");
+    return this.herdr.conversation(handle);
+  }
+
+  async interrupt(handle: string): Promise<void> {
+    if (isSession(handle)) return this.sessions.interrupt(handle);
+    if (!this.herdr.interrupt) throw new Error("this agent is stopped in its terminal");
+    await this.herdr.interrupt(handle);
   }
 
   notify(title: string, body: string): Promise<void> {

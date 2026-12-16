@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import type { EffortLevel, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import type { Said } from "../../shared/envelope.ts";
-import type { Harness, PermissionAnswerGiven, PermissionItem, Presence } from "../../shared/types.ts";
+import type { ConversationEntry, Harness, PermissionAnswerGiven, PermissionItem, Presence } from "../../shared/types.ts";
 import type { LiveAgent } from "../agent-source.ts";
 import { AgentStartingError } from "../agent-starting.ts";
 import { InboxError } from "../errors.ts";
@@ -17,6 +17,7 @@ import { type AnswerStore, ClaudeDriver, type DriverEvent, type QueryFn } from "
 import { claudeEnv, resolveClaude } from "./claude-env.ts";
 import type { ClaudeSessionSpec } from "./claude-options.ts";
 import { type PermissionRules, personRules, settingsFiles } from "./claude-permissions.ts";
+import { readConversation } from "./claude-conversation.ts";
 import { locateTranscript, recordedUuids } from "./claude-transcript.ts";
 import { KeeperLink, launchKeeper, readKeeperRecord } from "./keeper-client.ts";
 import type { PermissionItems } from "./permission-items.ts";
@@ -145,6 +146,8 @@ export interface SdkSourceOptions {
 export class SdkSource {
   /** Called when a session starts, changes state or ends: the office redraws presence. */
   onChange: () => void = () => {};
+  /** Called when a session's conversation moved (claude said or did something): an open conversation view reads it again. */
+  onConversation: () => void = () => {};
   private readonly sessions: SdkSessions;
   private readonly runtime: SdkRuntime;
   private readonly options: SdkSourceOptions;
@@ -246,6 +249,26 @@ export class SdkSource {
     this.sessions.rename(entry.record.id, name);
     entry.record = { ...entry.record, name };
     this.onChange();
+  }
+
+  /** Every session that runs is the office's own: read and stopped here. */
+  inOffice(handle: string): boolean {
+    return this.entries.has(recordId(handle));
+  }
+
+  /** The most recent part of the session's conversation, from claude's own transcript. */
+  conversation(handle: string): { entries: ConversationEntry[]; earlier: boolean } {
+    const entry = this.entries.get(recordId(handle));
+    if (!entry) throw new InboxError(409, `${handle} is not running`);
+    const sessionId = entry.record.sessionId;
+    return readConversation(sessionId ? locateTranscript(entry.person.home, entry.record.cwd, sessionId) : null);
+  }
+
+  /** Stops the running turn (Stop), and withdraws what it asked; the session stays, idle. */
+  async interrupt(handle: string): Promise<void> {
+    const entry = this.entries.get(recordId(handle));
+    if (!entry) throw new InboxError(409, `${handle} is not running`);
+    await entry.driver.interrupt();
   }
 
   /** On office start: reattach every session whose keeper still runs; the others are cut or ended by their records. */
@@ -355,6 +378,10 @@ export class SdkSource {
     if (event.type === "withdrawn") return this.options.permissions?.withdrawn(entry.record.id, event.requestId, "No longer needed: the turn was stopped");
     if (event.type === "note") return this.log(`sdk: session ${entry.record.id}: ${event.text}`);
     if (event.type === "gap") return this.log(`sdk: session ${entry.record.id}: lines through ${event.through} were dropped while no office read them`);
+    if (event.type === "message") {
+      if (event.message.type === "assistant" || event.message.type === "user" || event.message.type === "result") this.onConversation();
+      return;
+    }
     if (event.type !== "state") return;
     if (event.state === "cut" || event.state === "ended") {
       entry.markGone();

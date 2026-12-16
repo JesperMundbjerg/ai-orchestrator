@@ -5,9 +5,9 @@
 // is handed back rather than asked twice. Claude is the scripted stand-in; no process, no model.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
 import { openDatabase } from "../src/server/db.ts";
@@ -171,6 +171,16 @@ test("an edit's item shows the diff against the file as it is on disk; a write, 
   assert.match((missing as { diff: string }).diff, /^-not there\n\+here$/m);
   const outside = renderAction("Edit", { file_path: "/nonexistent/elsewhere.txt", old_string: "a", new_string: "b" }, root);
   assert.equal((outside as { path: string }).path, "/nonexistent/elsewhere.txt", "outside the session's folder: the full path");
+  assert.match((outside as { diff: string }).diff, /^--- \/nonexistent\/elsewhere\.txt\n\+\+\+ \/nonexistent\/elsewhere\.txt\n/, "a full path without git's a/ and b/");
+  // The same folder by another name (a symlink, as macOS's /var is /private/var): still inside.
+  const alias = join(root, "..", `${basename(root)}-alias`);
+  symlinkSync(root, alias);
+  try {
+    const viaAlias = renderAction("Edit", { file_path: join(alias, "src", "app.ts"), old_string: "a + b;", new_string: "a + b + 1;" }, root);
+    assert.equal((viaAlias as { path: string }).path, "src/app.ts", "named through a symlink to the folder: from the folder");
+  } finally {
+    rmSync(alias);
+  }
 
   writeFileSync(join(root, "blob.bin"), Buffer.from([1, 0, 2]));
   assert.deepEqual(renderAction("Write", { file_path: join(root, "blob.bin"), content: "x" }, root), { kind: "edit", path: "blob.bin", diff: "", truncated: false, note: "a binary file: no diff shown" });

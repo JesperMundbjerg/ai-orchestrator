@@ -4,16 +4,18 @@ import { api } from "../api.ts";
 import type { Route, View } from "../hooks.ts";
 import { isParked, needsYou } from "../queue.ts";
 
-const VIEWS: Array<{ view: Exclude<View, "world" | "teams" | "crew" | "settings">; label: string }> = [
+type ListView = Extract<View, "needs" | "working" | "parked">;
+const VIEWS: Array<{ view: ListView; label: string }> = [
   { view: "needs", label: "Needs you" },
   { view: "working", label: "Working" },
   { view: "parked", label: "Parked" },
 ];
 
-export function Sidebar({ state, route, navigate }: { state: InboxState; route: Route; navigate: (r: Partial<Route>) => void }) {
+/** `asking`: the permission requests waiting on you, which Needs you shows above the items. */
+export function Sidebar({ state, asking, route, navigate }: { state: InboxState; asking: number; route: Route; navigate: (r: Partial<Route>) => void }) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const counts: Record<Exclude<View, "world" | "teams" | "crew" | "settings">, number> = {
-    needs: needsYou(state, "all", route.projectId).length,
+  const counts: Record<ListView, number> = {
+    needs: asking + needsYou(state, "all", route.projectId).length,
     working: state.tasks.filter((t) => !isParked(state, t) && (!route.projectId || t.projectId === route.projectId)).length,
     parked: state.tasks.filter((t) => isParked(state, t) && (!route.projectId || t.projectId === route.projectId)).length,
   };

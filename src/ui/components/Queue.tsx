@@ -1,9 +1,10 @@
 import { firstSentence } from "../../shared/decision.ts";
-import type { InboxState } from "../../shared/types.ts";
+import type { InboxState, PermissionItem } from "../../shared/types.ts";
 import { CardBadge } from "./Card.tsx";
 import { ago, TYPE_LABEL } from "../format.ts";
 import { filterCounts, SORT_EXPLANATION, type Entry, type Filter } from "../queue.ts";
 import { Owner } from "./Owner.tsx";
+import { PermissionQueueCard } from "./PermissionCard.tsx";
 import { agentName } from "../turn.ts";
 
 const FILTERS: Array<{ id: Filter; label: string }> = [
@@ -16,16 +17,21 @@ const FILTERS: Array<{ id: Filter; label: string }> = [
 interface Props {
   state: InboxState;
   entries: Entry[];
+  /** Permission requests waiting on you: under All, before the items, and in its count. */
+  asking: readonly PermissionItem[];
   filter: Filter;
   onFilter: (f: Filter) => void;
   selectedId: string | null;
   projectId: string | null;
   onSelect: (itemId: string) => void;
+  onSelectPermission: (permissionId: string) => void;
   onNext: () => void;
 }
 
-export function Queue({ state, entries, filter, onFilter, selectedId, projectId, onSelect, onNext }: Props) {
-  const counts = filterCounts(state, projectId);
+export function Queue({ state, entries, asking, filter, onFilter, selectedId, projectId, onSelect, onSelectPermission, onNext }: Props) {
+  const items = filterCounts(state, projectId);
+  const counts = { ...items, all: items.all + asking.length };
+  const listed = filter === "all" ? asking : [];
   return (
     <section className="queue">
       <header className="queue-head">
@@ -43,13 +49,18 @@ export function Queue({ state, entries, filter, onFilter, selectedId, projectId,
       </div>
       <p className="sort-note">{SORT_EXPLANATION}</p>
       <ol className="cards">
+        {listed.map((p) => (
+          <li key={p.id}>
+            <PermissionQueueCard item={p} selected={p.id === selectedId} onSelect={() => onSelectPermission(p.id)} />
+          </li>
+        ))}
         {entries.map((e) => (
           <li key={e.item.id}>
             <ItemCard entry={e} selected={e.item.id === selectedId} onSelect={() => onSelect(e.item.id)} />
           </li>
         ))}
       </ol>
-      {!entries.length ? <p className="muted pad">Nothing here{filter !== "all" ? " for this filter" : ""}.</p> : null}
+      {!entries.length && !listed.length ? <p className="muted pad">Nothing here{filter !== "all" ? " for this filter" : ""}.</p> : null}
     </section>
   );
 }

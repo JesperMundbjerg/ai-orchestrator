@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import type { InboxState } from "../../shared/types.ts";
+import type { InboxState, PermissionItem } from "../../shared/types.ts";
 import { useItemDetail } from "../hooks.ts";
 import { needsYou } from "../queue.ts";
 import { ItemDetailView } from "./ItemDetail.tsx";
+import { PermissionCard } from "./PermissionCard.tsx";
 import { decisionAnswer } from "./decision.ts";
 
-/** Keep this visit's receipts in place as the live queue loses answered items. */
-export function DecisionSheet({ state, tick, projectId, selectedId, onOpen }: {
-  state: InboxState; tick: number; projectId: string | null; selectedId: string | null; onOpen: (id: string) => void;
+/**
+ * Keep this visit's receipts in place as the live queue loses answered items. `asking`: the permission requests waiting on
+ * you, shown first: an agent is stopped on each.
+ */
+export function DecisionSheet({ state, tick, projectId, selectedId, asking = [], onOpen }: {
+  state: InboxState; tick: number; projectId: string | null; selectedId: string | null; asking?: readonly PermissionItem[]; onOpen: (id: string) => void;
 }) {
   const waiting = needsYou(state, "decide", projectId);
   const [seen, setSeen] = useState(() => waiting.map(({ item }) => item.id));
@@ -45,8 +49,9 @@ export function DecisionSheet({ state, tick, projectId, selectedId, onOpen }: {
       <div className="decision-sheet-inner">
         <header className="decision-sheet-head">
           <h1>Questions for you</h1>
-          <p ref={completion} tabIndex={-1} role="status">{waiting.length ? `${waiting.length} remaining` : "All caught up"}</p>
+          <p ref={completion} tabIndex={-1} role="status">{waiting.length + asking.length ? `${waiting.length + asking.length} remaining` : "All caught up"}</p>
         </header>
+        {asking.length ? <section className="permission-sheet" aria-label="Asking before a tool call">{asking.map((p) => <PermissionCard key={p.id} item={p} />)}</section> : null}
         {visible.map((id) => <SheetCard key={id} id={id} tick={tick} selected={id === selectedId} onReady={() => focus(id)} onNext={() => advance(id)} othersWaiting={waiting.length + other.length > 1} />)}
         {other.length ? <section className="decision-other"><h2>Also waiting for you</h2>{other.map(({ item }) => (
           <button className="ghost" key={item.id} onClick={() => onOpen(item.id)}><span className={`type ${item.type}`}>{item.type === "try" ? "Try it" : "Milestone"}</span>{item.title}</button>

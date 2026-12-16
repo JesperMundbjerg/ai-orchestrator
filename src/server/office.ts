@@ -35,6 +35,7 @@ export type ChangeReason =
   | "world" | "activity" // the office (activity: only what is drawn)
   | "presence" // herdr, and the office's own SDK sessions
   | "permission" // an SDK session's permission requests (Needs you)
+  | "conversation" // an SDK session said or did something (its conversation view)
   | "usage" | "machine" | "lanes" | "lease" | "page-comments";
 
 /**
@@ -42,7 +43,7 @@ export type ChangeReason =
  * blocks no agent. The Pi pause it can bring is applied by the sweep's "lane routing" job, and the founder's usage
  * notice (the sweep's "usage" job) is followed by that same sweep's "office" job, which reacts.
  */
-const DRAWN_ONLY: ReadonlySet<ChangeReason> = new Set(["activity", "usage", "machine", "lanes", "lease", "page-comments"]);
+const DRAWN_ONLY: ReadonlySet<ChangeReason> = new Set(["activity", "usage", "machine", "lanes", "lease", "page-comments", "conversation"]);
 
 /** Many subscribers to every change. A subscriber that throws is logged; the others are still told. */
 export class ChangeBus {
@@ -403,6 +404,7 @@ export function createOffice(config: OfficeConfig): Office {
   const bus = connection.bus;
   sdk.onChange = () => bus.publish("presence");
   permissions.onChange = () => bus.publish("permission");
+  sdk.onConversation = () => bus.publish("conversation");
 
   const syncLaneRouting = () => laneRouting.sync(world.snapshot(), piPaused(crew.state().tree.mode, usage.crewPause()));
   // Work bound to a run that landed is accepted with its landing; this catches runs that closed before that, or whose acceptance failed.

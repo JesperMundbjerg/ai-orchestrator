@@ -18,7 +18,7 @@ import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import type {
-  ActivityEvent, AgentModel, AgentRole, EffortReport, Repository, SessionInput, SwitchesView, TeamStatus, WorldAgent, WorldState, PendingMessage, MessageAck,
+  ActivityEvent, AgentConversation, AgentModel, AgentRole, EffortReport, Harness, Repository, SessionInput, SwitchesView, TeamStatus, WorldAgent, WorldState, PendingMessage, MessageAck,
 } from "../shared/types.ts";
 import { Activity } from "./activity.ts";
 import { ReviewFallback } from "./review-fallback.ts";
@@ -345,7 +345,7 @@ export class World {
         // What the harness reported wins; its own session file is the fallback, read lazily.
         model: this.activity.modelOf(str(row.id), sessionId) ?? this.files.modelOf(a.harness, sessionId, this.now().getTime(), a.cwd),
         sessionName: this.activity.sessionNameOf(str(row.id), sessionId),
-        ...this.efforts.view(a.harness, sessionId, this.now().getTime()),
+        ...this.controls(a.harness, sessionId, a.paneId),
         ran: Boolean(row.ran_at),
       };
     }).sort((a, b) => a.name.localeCompare(b.name));
@@ -426,6 +426,34 @@ export class World {
     setTimeout(() => this.onChange("activity"), EFFORT_TIMEOUT_MS).unref();
     this.onChange("activity");
     return result;
+  }
+
+  /** Effort control, and for a session the office runs itself, its conversation view and Stop. */
+  private controls(harness: Harness, sessionId: string | null, paneId: string | null): Pick<WorldAgent, "capabilities" | "effort"> {
+    const view = this.efforts.view(harness, sessionId, this.now().getTime());
+    if (!paneId || !this.source?.inOffice?.(paneId)) return view;
+    return { ...view, capabilities: { ...view.capabilities, interrupt: true, conversation: true } };
+  }
+
+  /** The most recent part of the agent's conversation, for the office's conversation view. */
+  conversation(agentId: string): AgentConversation {
+    const handle = this.heldHandle(agentId, "conversation");
+    return { agentId, ...this.source!.conversation!(handle) };
+  }
+
+  /** Stops the agent's running turn (Stop); it stays, idle, and what it asked is withdrawn. */
+  async interrupt(agentId: string): Promise<{ ok: true }> {
+    await this.source!.interrupt!(this.heldHandle(agentId, "interrupt"));
+    return { ok: true };
+  }
+
+  private heldHandle(agentId: string, what: "conversation" | "interrupt"): string {
+    const agent = this.snapshot().agents.find((a) => a.id === agentId);
+    if (!agent) throw new InboxError(404, "no such agent");
+    if (!agent.paneId || !agent.capabilities?.[what] || !this.source?.[what]) {
+      throw new InboxError(409, what === "conversation" ? "this agent's conversation is in its terminal, not the office" : "this agent is stopped in its terminal, not from the office");
+    }
+    return agent.paneId;
   }
 
   /** The integration reports actual state and fetches only its own pending request. */

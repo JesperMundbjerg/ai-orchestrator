@@ -4,7 +4,7 @@
 // Types only; world.ts re-exports them, so the modules that name an agent source import it from here without importing the world.
 
 import type { Said } from "../shared/envelope.ts";
-import type { Harness, Presence } from "../shared/types.ts";
+import type { ConversationEntry, Harness, Presence } from "../shared/types.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
 
 /** An agent a backend reports as running. */
@@ -34,6 +34,15 @@ export interface AgentSource {
   notify(title: string, body: string): Promise<void>;
   /** Brings the agent's conversation to the front: herdr focuses its pane. */
   openConversation?(paneId: string): Promise<void>;
+  /**
+   * The session runs in the office, with no terminal: its conversation is read here and its turn stopped from here. Left out
+   * (herdr), a person does both in the agent's pane.
+   */
+  inOffice?(paneId: string): boolean;
+  /** The session's conversation, its most recent part, for the office's conversation view. */
+  conversation?(paneId: string): { entries: ConversationEntry[]; earlier: boolean };
+  /** Stops the running turn; the session stays, idle. */
+  interrupt?(paneId: string): Promise<void>;
   /** Gives a running agent the name it is addressed by: herdr's agent name. */
   rename?(paneId: string, name: string): Promise<void>;
   /** Makes a worktree with a workspace of its own and resolves with the pane a lead can start in. */

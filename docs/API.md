@@ -172,7 +172,7 @@ These routes use `src/server/request-validation.ts` and domain DTOs in `src/shar
 | `POST /api/tasks/:id/open` | `{}`; the backend's `openConversation` (herdr: focus its pane) |
 | `POST /api/projects/:id/pin` | `{pinned: boolean}`; inbox repository grouping |
 | `POST /api/uploads` | `{data: base64-image-data-URL}` → `{id,url,size}` |
-| `GET /api/world` | Office projection (includes reconciliation; not a pure read) |
+| `GET /api/world` | Office projection (includes reconciliation; not a pure read). Each agent's `capabilities` (`AgentCapabilities`) says what the office can do for it: `changeEffort`/`effortUnavailable`, and `interrupt` and `conversation` where the office itself holds its session (an SDK session; never a terminal's) |
 | `GET /api/p/:project/queue` | Adapter lane projection; [ORCHESTRATION.md](ORCHESTRATION.md) |
 | `GET /api/lanes` | Every adapter lane that declares `attach`, as `StandingLane`: `state` (`checking`, `connected`, `disconnected`, `busy`, `unknown`), `reason`, the registered session and its office agent, recovery `candidates`, and the last `recovery`. Reading runs the lane's status command when its last check is over 30 s old |
 | `POST /api/p/:project/lanes/:lane/check` | `{}`; runs the lane's status command now and returns the `StandingLane` |
@@ -192,6 +192,8 @@ These routes use `src/server/request-validation.ts` and domain DTOs in `src/shar
 | `POST /api/world/messages/:message/deliveries/:agent/retry` | `{}`; explicit live-recipient retry |
 | `PATCH /api/world/agents/:id`; `DELETE /api/world/agents/:id` | Optional `name`, nullable `teamId`, `role: lead \| member`, `takeName`; remove offline agent (it comes back when it runs again, or when its desktop or inbox session calls the office) |
 | `POST /api/world/agents/:id/effort` | `{level}`; live session-only control |
+| `GET /api/world/agents/:id/conversation` | An agent's conversation as the office shows it (`AgentConversation`): `agentId`, `entries` (`ConversationEntry[]`, oldest first: `key`, `at`, `kind` `prompt` \| `say` \| `tool` \| `result`, `text`, `tool` (the tool's name for a call or its result), `error` (a failed result), `from` (who the office marked a prompt from: `founder`, `office`, a sender, or null)) and `earlier` (older entries are not shown). Read from the tail of claude's own transcript (at most 400 entries); side chains, meta entries and thinking are left out, a result is cut at 4000 characters. Only for an agent whose session the office holds (`capabilities.conversation`): 409 for one in a terminal, 404 for no such agent. Never the transcript's path or the session's raw id |
+| `POST /api/world/agents/:id/interrupt` | `{}`; Stop: ends the agent's running turn (claude's own interrupt, bounded); the agent stays, idle, and what that turn asked is withdrawn. Only where `capabilities.interrupt`: 409 otherwise, 404 for no such agent |
 | `GET /api/world/crew-tree`; `PUT /api/world/crew-tree` | Read/replace validated version-1 `CrewTree` (`src/shared/crewtree.ts`) |
 | `GET /api/world/switches`; `GET /api/world/switches/:id` | Durable switch progress; creation operations listed above |
 | `GET /api/machine/stalls` | Blocks of the office's own event loop over 1 s (newest first), each with when, how long and the busiest stacks, plus recent windows' loop delay; the window's CPU profile is kept in `<data>/stalls/` (10 at most). 404 with `INBOX_STALL_WATCH=0` |

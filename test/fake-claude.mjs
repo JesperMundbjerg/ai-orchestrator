@@ -8,10 +8,13 @@
 //   burst <n> <bytes> n assistant lines of about that size
 //   askburst <n> <bytes>  after 300 ms ask for Bash, then n such lines while the ask waits (a subagent's output would)
 //   crash <code>      exit at once with that code
+//   run <command>     ask for Bash with that command; allowed, record the call and its result, as claude does
+//   edit              ask for an Edit of notes.md in its folder; allowed, make it and record the call
 //   anything else     echoed back
+// A message the office delivered starts with its header (`[office · …]` or `<office …>`): the verb is the first word after it.
 // It logs what it reads and writes to $FAKE_CLAUDE_LOG (JSON lines), when set.
 
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -59,10 +62,10 @@ function finish(subtype = "success") {
   if (next) begin(next);
 }
 
-function ask(toolName) {
+function ask(toolName, input = { command: "make" }) {
   const request_id = randomUUID();
   const tool_use_id = `toolu_${request_id.slice(0, 8)}`;
-  const request = { subtype: "can_use_tool", tool_name: toolName, input: { command: "make" }, tool_use_id, title: `Claude wants to use ${toolName}` };
+  const request = { subtype: "can_use_tool", tool_name: toolName, input, tool_use_id, title: `Claude wants to use ${toolName}` };
   return new Promise((resolve) => {
     pendingAsks.set(request_id, { request, resolve });
     out({ type: "control_request", request_id, request });
@@ -73,7 +76,8 @@ async function begin(message) {
   if (replays) out({ ...message, isReplay: true, session_id: sessionId });
   record({ type: "user", uuid: message.uuid, message: message.message });
   state("running");
-  const text = typeof message.message.content === "string" ? message.message.content : (message.message.content.find((b) => b.type === "text")?.text ?? "");
+  const content = typeof message.message.content === "string" ? message.message.content : (message.message.content.find((b) => b.type === "text")?.text ?? "");
+  const text = content.replace(/^(?:<office [^\n]*>|\[office[^\n]*\])\n/, "").trim();
   const [verb, a, b] = text.split(" ");
   let cut = false;
   turn = { end: () => (cut = true) };
@@ -82,6 +86,26 @@ async function begin(message) {
     const answer = await ask(a ?? "Bash");
     if (cut) return;
     assistant(`answer: ${answer.behavior}${answer.message ? ` (${answer.message})` : ""}`);
+    return finish();
+  }
+  if (verb === "run" || verb === "edit") {
+    const tool = verb === "run" ? "Bash" : "Edit";
+    const notes = join(process.cwd(), "notes.md");
+    const input = verb === "run"
+      ? { command: text.slice(4), description: "Run the project's tests" }
+      : { file_path: notes, old_string: "Search is slow.", new_string: "Search is fast: results are cached for a minute." };
+    const answer = await ask(tool, input);
+    if (cut) return;
+    if (answer.behavior !== "allow") {
+      assistant(`I will not ${verb === "run" ? "run it" : "change the file"}${answer.message ? `: ${answer.message}` : "."}`);
+      return finish();
+    }
+    const id = `toolu_${randomUUID().slice(0, 8)}`;
+    record({ type: "assistant", uuid: randomUUID(), message: { role: "assistant", content: [{ type: "tool_use", id, name: tool, input }] } });
+    if (verb === "edit") writeFileSync(notes, readFileSync(notes, "utf8").replace(input.old_string, input.new_string));
+    const output = verb === "run" ? "2 tests passing" : "The file has been updated.";
+    record({ type: "user", uuid: randomUUID(), message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: output, is_error: false }] } });
+    assistant(verb === "run" ? "The tests pass." : "Search is fast now: notes.md says so.");
     return finish();
   }
   if (verb === "slow") {

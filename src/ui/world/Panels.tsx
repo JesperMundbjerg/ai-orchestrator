@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { HARNESS_INFO } from "../../shared/harnesses.ts";
-import type { InboxState, ItemDetail, WorldAgent, WorldState, WorldTeam } from "../../shared/types.ts";
+import type { InboxState, ItemDetail, PermissionItem, WorldAgent, WorldState, WorldTeam } from "../../shared/types.ts";
 import { api } from "../api.ts";
 import { Effort } from "../components/Effort.tsx";
 import { SwitchHarness } from "../components/SwitchHarness.tsx";
@@ -9,6 +9,7 @@ import { ItemDetailView } from "../components/ItemDetail.tsx";
 import { finishAnyway, finishTeam, FinishRefused, leadRoleWarning, leadTitle, mergeInstructionWarning, TeamForm } from "../components/TeamForm.tsx";
 import { UnlandedList } from "../components/UnlandedList.tsx";
 import { CardBadge } from "../components/Card.tsx";
+import { PermissionCard } from "../components/PermissionCard.tsx";
 import { ago, TYPE_LABEL } from "../format.ts";
 import { usageLine } from "../usageLine.ts";
 import type { BuildingPlan } from "./building.ts";
@@ -283,11 +284,15 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
 }
 
 /** One agent up close: who they are, what they are doing, a box to message them, and their seat. */
-export function AgentPanel({ agent, world, state, waiting, onAnswer, onGo, onClose, onTeam }: {
+export function AgentPanel({ agent, world, state, waiting, asking, onConversation, onAnswer, onGo, onClose, onTeam }: {
   agent: WorldAgent;
   world: WorldState;
   state: InboxState;
   waiting: Waiting | null;
+  /** What its session asks before a tool call, waiting on you: answered right here. */
+  asking: readonly PermissionItem[];
+  /** Opens its conversation in the office's own view, when the office runs its session. */
+  onConversation: (() => void) | null;
   onAnswer: (itemId: string) => void;
   onGo: () => void;
   onClose: () => void;
@@ -342,9 +347,10 @@ export function AgentPanel({ agent, world, state, waiting, onAnswer, onGo, onClo
         </span>
       </div>
 
-      {items.length ? (
+      {items.length || asking.length ? (
         <div className="agent-waiting">
           <div className="section-label">Waiting for you</div>
+          {asking.map((p) => <PermissionCard key={p.id} item={p} compact />)}
           {items.map((i) => (
             <button key={i.id} className="waiting-item" onClick={() => onAnswer(i.id)}>
               <CardBadge kind={i.type}>{TYPE_LABEL[i.type]}</CardBadge> {i.title}
@@ -400,6 +406,7 @@ export function AgentPanel({ agent, world, state, waiting, onAnswer, onGo, onClo
 
       <div className="row">
         <button className="ghost small" onClick={onGo}>Walk over</button>
+        {onConversation ? <button className="ghost small" onClick={onConversation}>Open conversation</button> : null}
         {removable(agent) ? <button className="ghost small danger" onClick={() => confirmRemove(agent) && void run(api.removeAgent(agent.id).then(onClose))}>Remove from the office</button> : null}
       </div>
       {error ? <div className="warn warn-dismiss">{error}<button className="ghost small" onClick={() => setError(null)}>OK</button></div> : null}
