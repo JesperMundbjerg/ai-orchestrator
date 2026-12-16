@@ -520,6 +520,29 @@ test("HTTP and CLI abandon validate reasons, refuse crew and replay with client-
   assert.notEqual(refused.status, 0); assert.match(refused.stderr, /already abandoned/);
 });
 
+test("HTTP and CLI reopen validate notes, refuse crew, replay by client id and refuse a step that is not completed", async t => {
+  const f = fixture(t, graph("dev")); const h = await httpFixture(t, f); const run = f.done(f.start());
+  const input = { session: h.session(), runId: run.id, clientId: "http-reopen", expectedRevision: f.p.get(run.id).revision, nodeId: "checks" };
+  for (const notes of [undefined, "", " ", 12]) assert.equal((await h.request("POST", "/api/agent/pipeline/reopen", { ...input, notes })).status, 400);
+  for (const missing of ["runId", "clientId", "expectedRevision", "nodeId"]) {
+    const { [missing as keyof typeof input]: _dropped, ...rest } = input;
+    assert.equal((await h.request("POST", "/api/agent/pipeline/reopen", { ...rest, notes: "why" })).status, 400, missing);
+  }
+  const crew = await h.request("POST", "/api/agent/pipeline/reopen", { ...input, session: h.session(f.crew.id), notes: "mine" });
+  assert.equal(crew.status, 403); assert.equal(crew.body.code, "pipeline_lead_required");
+  assert.equal((await h.request("GET", "/api/agent/pipeline/reopen")).status, 405);
+  const args = ["pipeline", "reopen", run.id, "checks", "--notes", "Checks ran on the old commit", "--client-id", "cli-reopen", "--harness", "manual", "--session", f.lead.id];
+  const first = await h.cli(args); assert.equal(first.status, 0, first.stderr);
+  const reopened = JSON.parse(first.stdout) as PipelineRun; const step = reopened.steps.find(s => s.nodeId === "checks")!;
+  assert.equal(step.completedBy, null);
+  assert.deepEqual({ by: step.reopened?.byAgentId, was: step.reopened?.completedBy, notes: step.reopened?.notes }, { by: f.lead.id, was: f.lead.id, notes: "Checks ran on the old commit" });
+  // The retry replays the receipt (its revision would now be stale); a new request has nothing left to reopen.
+  const second = await h.cli([...args, "--revision", String(run.revision)]); assert.equal(second.status, 0, second.stderr);
+  assert.deepEqual(JSON.parse(second.stdout), reopened);
+  const again = await h.request("POST", "/api/agent/pipeline/reopen", { ...input, clientId: "reopen-twice", expectedRevision: reopened.revision, notes: "again" });
+  assert.equal(again.status, 409); assert.equal(again.body.code, "pipeline_not_done");
+});
+
 test("declared branches cannot bypass path guards or skip an activated required step", t => {
   const g = graph(); g.fields = [{ id: "kind", label: "Kind", type: "enum", options: ["code", "docs"] }];
   g.nodes.splice(1, 0, { id: "kind", label: "Kind", kind: "condition", field: "kind" }, { id: "code", label: "Code review", kind: "step", source: "builtin:check", evidence: ["check"] });
