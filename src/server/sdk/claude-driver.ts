@@ -1,0 +1,522 @@
+// One Claude SDK session as the office drives it: the Agent SDK's `query()` over the person's own `claude`. It opens the
+// session, writes deliveries into it (each claude replays with the office's uuid: the receipt), keeps the session's state
+// from claude's own state events, turns permission requests into requests the office answers, interrupts a turn within a
+// bound, changes effort and model live, and ends safely. `query` is injected: tests drive a scripted fake, and nothing
+// here calls a model. Not wired in yet: the session source (a later step) opens drivers from session records.
+// The interrupt bound, the settle rule and the safe stop are adapted from infinitary
+// src/core/claude/claudeRollingSession.ts and src/core/claude/claudeSafeStop.ts: see THIRD_PARTY_NOTICES.md.
+
+import type {
+  CanUseTool,
+  EffortLevel,
+  HookCallback,
+  Options,
+  PermissionResult,
+  PermissionUpdate,
+  Query,
+  SDKMessage,
+  SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk";
+import { AgentStartingError } from "../agent-starting.ts";
+import { MessageQueue, type UserInput, userMessage } from "./claude-input.ts";
+import { type ClaudeSessionSpec, claudeOptions } from "./claude-options.ts";
+import type { SdkState } from "./sessions.ts";
+
+export type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => Query;
+
+/** The SDK's own `query`, loaded only when a session opens without one given: nothing loads it while SDK sessions are off. */
+async function sdkQuery(): Promise<QueryFn> {
+  return (await import("@anthropic-ai/claude-agent-sdk")).query;
+}
+
+/** What a permission request shows the person. */
+export interface PermissionRequest {
+  requestId: string;
+  toolUseId: string;
+  toolName: string;
+  input: Record<string, unknown>;
+  /** Claude's own sentence for the ask ("Claude wants to read foo.txt"), when it gave one. */
+  title: string | null;
+  displayName: string | null;
+  description: string | null;
+  decisionReason: string | null;
+  blockedPath: string | null;
+  /** An MCP tool's server. Its name is untrusted text unless its source is `sdk` (one of the office's own). */
+  mcpServer: { name: string; source: string } | null;
+  /** A subagent's request names it. */
+  subagent: string | null;
+  /** "Allow for this session" is offered only when claude suggested the rules for it. */
+  forSession: boolean;
+}
+
+export type PermissionAnswer = { allow: true; forSession?: boolean } | { allow: false; note?: string };
+
+export type DriverEvent =
+  | { type: "state"; state: SdkState; reason: string | null }
+  | { type: "init"; model: string; permissionMode: string }
+  | { type: "receipt"; uuid: string }
+  | { type: "permission"; request: PermissionRequest }
+  | { type: "withdrawn"; requestId: string }
+  | { type: "message"; message: SDKMessage }
+  | { type: "note"; text: string };
+
+export interface DriverOptions {
+  query?: QueryFn;
+  /** How long an interrupt may take before the client is closed hard (infinitary's wedge rule). */
+  wedgeMs?: number;
+  /** How long `end()` lets tool calls that already run finish before it interrupts them. */
+  settleMs?: number;
+  /** How long `end()` waits for claude to exit once its input is closed. */
+  graceMs?: number;
+}
+
+/** What claude reports that only the person can fix: the session is blocked on it, not cut. */
+const ACCOUNT_ERRORS = new Set([
+  "authentication_failed",
+  "oauth_org_not_allowed",
+  "account_on_hold",
+  "verification_required",
+  "billing_error",
+  "rate_limit",
+  "cloud_credential_error",
+]);
+
+export const ENDING_TEXT = "This session is ending: no new tool calls.";
+export const DENIED_TEXT = "The person denied this.";
+const WITHDRAWN_TEXT = "No longer needed.";
+
+interface Pending {
+  request: PermissionRequest;
+  suggestions: PermissionUpdate[];
+  waiters: ((result: PermissionResult) => void)[];
+}
+
+interface Stopping {
+  done: Promise<void>;
+  resolve: () => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+export class ClaudeDriver {
+  private query: Query | null = null;
+  private readonly input = new MessageQueue();
+  private phase: "starting" | "open" | "cut" | "ended" = "starting";
+  /** A turn runs (claude's state events; without them, from a write until its result). */
+  private running = false;
+  /** A prompt was written and its turn has not begun. */
+  private awaiting = false;
+  private statesSeen = false;
+  private stopping: Stopping | null = null;
+  private ending = false;
+  private accountError: string | null = null;
+  private reason: string | null = null;
+  private closeReason: string | null = null;
+  private readonly pending = new Map<string, Pending>();
+  /** Answers given, by request id: a request asked again (a reattach redelivers it) gets the same answer, never a new item. */
+  private readonly answered = new Map<string, PermissionResult>();
+  private readonly receipts = new Set<string>();
+  /** Tool calls the turn began and has no result for yet; a subagent's run inside its call. */
+  private readonly executing = new Set<string>();
+  private settleWaiters: (() => void)[] = [];
+  private last: SdkState = "starting";
+  private stderrTail = "";
+  private readonly exited: Promise<void>;
+  private markExited!: () => void;
+  private readonly wedgeMs: number;
+  private readonly settleMs: number;
+  private readonly graceMs: number;
+  private readonly spec: ClaudeSessionSpec;
+  private readonly onEvent: (event: DriverEvent) => void;
+  private readonly options: DriverOptions;
+
+  constructor(spec: ClaudeSessionSpec, onEvent: (event: DriverEvent) => void, options: DriverOptions = {}) {
+    this.spec = spec;
+    this.onEvent = onEvent;
+    this.options = options;
+    this.wedgeMs = options.wedgeMs ?? 20_000;
+    this.settleMs = options.settleMs ?? 30_000;
+    this.graceMs = options.graceMs ?? 5_000;
+    this.exited = new Promise((resolve) => (this.markExited = resolve));
+  }
+
+  get state(): SdkState {
+    if (this.phase !== "open") return this.phase;
+    if (this.ending || this.stopping) return "stopping";
+    if (this.pending.size > 0) return "needs-you";
+    if (this.running || this.awaiting) return "working";
+    return this.accountError ? "error" : "idle";
+  }
+
+  /** Why the session is cut, ended or in error. */
+  get why(): string | null {
+    return this.state === "error" ? this.accountError : this.reason;
+  }
+
+  /** Free for the next queued delivery: open, no turn running or about to, nothing being stopped or asked. */
+  get free(): boolean {
+    const state = this.state;
+    return state === "idle" || state === "error";
+  }
+
+  /** The last of claude's error output, for diagnostics. */
+  get stderr(): string {
+    return this.stderrTail;
+  }
+
+  /**
+   * Starts claude and resolves once it has answered the SDK's initialize request (claude's own init message comes only
+   * with the first turn). A failure before that is an AgentStartingError, so a delivery that waited on it stays queued.
+   */
+  async open(): Promise<void> {
+    if (this.query || this.phase !== "starting") throw new Error("this session was already opened");
+    const create = this.options.query ?? (await sdkQuery());
+    const options = claudeOptions(this.spec, { canUseTool: this.canUseTool, gate: this.gate, stderr: (data) => this.keepStderr(data) });
+    let query: Query;
+    try {
+      query = create({ prompt: this.input, options });
+    } catch (err) {
+      this.streamEnded(errorText(err));
+      throw new AgentStartingError(`Claude did not start: ${this.reason}`);
+    }
+    this.query = query;
+    void this.pump(query);
+    const started = await Promise.race([
+      query.initializationResult().then(
+        () => null,
+        (err: unknown) => errorText(err),
+      ),
+      this.exited.then(() => this.reason ?? "claude exited"),
+    ]);
+    if (started === null && this.phase === "starting") {
+      this.phase = "open";
+      this.emitState();
+      return;
+    }
+    this.closeReason = started ?? "claude exited";
+    this.input.close();
+    this.closeQuery();
+    this.streamEnded(null);
+    throw new AgentStartingError(`Claude did not start: ${this.reason}`);
+  }
+
+  /**
+   * Writes one delivery into the session. A message that waits for the turn's end is written only when the session is
+   * free, so the office's own queue keeps the order; the founder's steer goes into a running turn. False: not written,
+   * still the office's to deliver.
+   */
+  deliver(input: UserInput): boolean {
+    if (this.phase !== "open" || this.ending || this.stopping) return false;
+    const message = userMessage(input);
+    const steer = message.priority === "next" || message.priority === "now";
+    if (!this.free && !(steer && (this.running || this.awaiting))) return false;
+    if (!this.input.push(message)) return false;
+    this.accountError = null;
+    if (input.shouldQuery !== false && !this.running) this.awaiting = true;
+    this.emitState();
+    return true;
+  }
+
+  /** Stops the running turn. Claude has `wedgeMs` to reach idle; after that it is closed hard and the session is cut. */
+  async interrupt(): Promise<void> {
+    const query = this.query;
+    if (!query || this.phase !== "open") return;
+    if (this.stopping) return this.stopping.done;
+    if (!this.running && !this.awaiting && this.pending.size === 0) return;
+    let resolve!: () => void;
+    const done = new Promise<void>((r) => (resolve = r));
+    const timer = setTimeout(() => this.wedged(), this.wedgeMs);
+    this.stopping = { done, resolve, timer };
+    this.emitState();
+    // Not awaited: a wedged client may never answer the request itself, and the bound must still hold.
+    query.interrupt().catch((err: unknown) => this.note(`interrupt failed: ${errorText(err)}`));
+    return done;
+  }
+
+  /** From the next model request on. False when claude refused it: the session keeps the effort it had. */
+  async setEffort(level: EffortLevel): Promise<boolean> {
+    if (!this.query || this.phase !== "open") return false;
+    try {
+      await this.query.applyFlagSettings({ effortLevel: level });
+      return true;
+    } catch (err) {
+      this.note(`effort ${level} was not applied: ${errorText(err)}`);
+      return false;
+    }
+  }
+
+  async setModel(model: string): Promise<boolean> {
+    if (!this.query || this.phase !== "open") return false;
+    try {
+      await this.query.setModel(model);
+      return true;
+    } catch (err) {
+      this.note(`model ${model} was not applied: ${errorText(err)}`);
+      return false;
+    }
+  }
+
+  /**
+   * The person's answer to a permission request. `unknown`: no such request waits (answered already, withdrawn), and a
+   * second answer changes nothing. `refused`: "for this session" when claude suggested no rules for it.
+   */
+  answer(requestId: string, answer: PermissionAnswer): "answered" | "unknown" | "refused" {
+    const pending = this.pending.get(requestId);
+    if (!pending) return "unknown";
+    let result: PermissionResult;
+    if (answer.allow && answer.forSession) {
+      if (pending.suggestions.length === 0) return "refused";
+      result = { behavior: "allow", updatedPermissions: pending.suggestions };
+    } else if (answer.allow) result = { behavior: "allow" };
+    else result = { behavior: "deny", message: answer.note?.trim() || DENIED_TEXT };
+    this.settle(requestId, result);
+    return "answered";
+  }
+
+  /**
+   * Ends the session safely: no new tool call starts, the calls already running get `settleMs` to finish, then the turn
+   * is interrupted, claude's input ends and it exits on its own (writing the last of its transcript), closed hard after
+   * `graceMs`. Pending permission requests are refused: their calls never ran.
+   */
+  async end(): Promise<void> {
+    const query = this.query;
+    if (!query || this.phase !== "open") {
+      this.input.close();
+      if (this.phase === "starting" && !query) this.streamEnded(null, "ended before it opened");
+      return;
+    }
+    if (this.ending) return this.exited;
+    this.ending = true;
+    this.emitState();
+    for (const requestId of [...this.pending.keys()]) this.settle(requestId, { behavior: "deny", message: ENDING_TEXT }, true);
+    if (this.running || this.awaiting) {
+      await this.settled();
+      if (this.phase === "open" && (this.running || this.awaiting)) await this.interrupt();
+    }
+    this.input.close();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const exited = await Promise.race([this.exited.then(() => true), new Promise<boolean>((r) => (timer = setTimeout(() => r(false), this.graceMs)))]);
+    clearTimeout(timer);
+    if (!exited) {
+      this.closeReason = `claude did not exit within ${this.graceMs} ms of its input ending`;
+      this.closeQuery();
+      this.streamEnded(null);
+    }
+  }
+
+  private readonly canUseTool: CanUseTool = (toolName, input, options) => {
+    const { requestId, signal } = options;
+    const given = this.answered.get(requestId);
+    if (given) return Promise.resolve(given);
+    if (this.ending) return Promise.resolve({ behavior: "deny", message: ENDING_TEXT });
+    return new Promise<PermissionResult>((resolve) => {
+      const waiting = this.pending.get(requestId);
+      if (waiting) {
+        waiting.waiters.push(resolve);
+      } else {
+        const request: PermissionRequest = {
+          requestId,
+          toolUseId: options.toolUseID,
+          toolName,
+          input,
+          title: options.title ?? null,
+          displayName: options.displayName ?? null,
+          description: options.description ?? null,
+          decisionReason: options.decisionReason ?? null,
+          blockedPath: options.blockedPath ?? null,
+          mcpServer: options.mcpServer ? { name: options.mcpServer.name, source: options.mcpServer.source } : null,
+          subagent: options.agentID ?? null,
+          forSession: (options.suggestions ?? []).length > 0,
+        };
+        this.pending.set(requestId, { request, suggestions: options.suggestions ?? [], waiters: [resolve] });
+        this.emit({ type: "permission", request });
+        this.emitState();
+      }
+      signal.addEventListener("abort", () => this.settle(requestId, { behavior: "deny", message: WITHDRAWN_TEXT }, true), { once: true });
+    });
+  };
+
+  /** The safe stop's gate: while the session ends, claude may start no new tool call. */
+  private readonly gate: HookCallback = async () =>
+    this.ending
+      ? { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: ENDING_TEXT } }
+      : {};
+
+  private settle(requestId: string, result: PermissionResult, withdrawn = false): void {
+    const pending = this.pending.get(requestId);
+    if (!pending) return;
+    this.pending.delete(requestId);
+    if (!withdrawn) this.answered.set(requestId, result);
+    for (const resolve of pending.waiters) resolve(result);
+    if (withdrawn) this.emit({ type: "withdrawn", requestId });
+    this.emitState();
+  }
+
+  private async pump(query: Query): Promise<void> {
+    let failure: string | null = null;
+    try {
+      for await (const message of query) this.take(message);
+    } catch (err) {
+      failure = errorText(err);
+    }
+    this.streamEnded(failure);
+  }
+
+  private take(message: SDKMessage): void {
+    if (this.phase === "cut" || this.phase === "ended") return;
+    this.emit({ type: "message", message });
+    if (message.type === "system" && message.subtype === "init") {
+      this.emit({ type: "init", model: message.model, permissionMode: message.permissionMode });
+      const asked = this.spec.shape.seat === "lead" ? "dontAsk" : (this.spec.rules.defaultMode ?? "default");
+      if (message.permissionMode !== asked) this.note(`claude runs in permission mode ${message.permissionMode}; it was asked for ${asked}`);
+      return;
+    }
+    if (message.type === "system" && message.subtype === "session_state_changed") {
+      this.statesSeen = true;
+      if (message.state === "running") {
+        this.running = true;
+        this.awaiting = false;
+        this.emitState();
+      } else if (message.state === "idle") this.turnOver();
+      return;
+    }
+    if (message.type === "user" && "isReplay" in message && message.isReplay === true) {
+      const uuid = message.uuid;
+      if (uuid && !this.receipts.has(uuid)) {
+        this.receipts.add(uuid);
+        this.emit({ type: "receipt", uuid });
+      }
+      if (!this.statesSeen && this.awaiting) {
+        this.running = true;
+        this.awaiting = false;
+        this.emitState();
+      }
+      return;
+    }
+    if (message.type === "assistant") {
+      if (message.error && ACCOUNT_ERRORS.has(message.error)) {
+        this.accountError = message.error;
+        this.note(`claude reports ${message.error}`);
+      }
+      if (message.parent_tool_use_id) return;
+      for (const block of contentOf(message.message.content)) if (block.type === "tool_use" && typeof block.id === "string") this.executing.add(block.id);
+      return;
+    }
+    if (message.type === "user") {
+      let ended = false;
+      for (const block of contentOf(message.message.content)) {
+        if (block.type === "tool_result" && typeof block.tool_use_id === "string") ended = this.executing.delete(block.tool_use_id) || ended;
+      }
+      if (ended && this.executing.size === 0) this.wakeSettled();
+      return;
+    }
+    if (message.type === "result" && !this.statesSeen) this.turnOver();
+  }
+
+  /** The turn is over: nothing it began still runs, nothing it asked still waits, an interrupt of it has landed. */
+  private turnOver(): void {
+    this.running = false;
+    this.awaiting = false;
+    this.executing.clear();
+    this.wakeSettled();
+    for (const requestId of [...this.pending.keys()]) this.settle(requestId, { behavior: "deny", message: WITHDRAWN_TEXT }, true);
+    this.stopped();
+    this.emitState();
+  }
+
+  private stopped(): void {
+    const stopping = this.stopping;
+    if (!stopping) return;
+    this.stopping = null;
+    clearTimeout(stopping.timer);
+    stopping.resolve();
+  }
+
+  /** The interrupt never landed within its bound: claude is wedged. It is closed, and the session is cut. */
+  private wedged(): void {
+    if (!this.stopping) return;
+    this.closeReason = `the turn did not stop within ${this.wedgeMs} ms of an interrupt`;
+    this.closeQuery();
+    this.streamEnded(null);
+  }
+
+  private closeQuery(): void {
+    try {
+      this.query?.close();
+    } catch (err) {
+      this.note(`close failed: ${errorText(err)}`);
+    }
+  }
+
+  /** The calls already running have finished, or `settleMs` has passed. */
+  private settled(): Promise<void> {
+    if (this.executing.size === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      const timer = setTimeout(done, this.settleMs);
+      function done(): void {
+        clearTimeout(timer);
+        resolve();
+      }
+      this.settleWaiters.push(done);
+    });
+  }
+
+  private wakeSettled(): void {
+    const waiters = this.settleWaiters;
+    this.settleWaiters = [];
+    for (const wake of waiters) wake();
+  }
+
+  /** Claude's stream is over: the session ended if it was ending, never started if it had not, and is cut otherwise. */
+  private streamEnded(failure: string | null, why?: string): void {
+    if (this.phase === "cut" || this.phase === "ended") return;
+    const reason = why ?? this.closeReason ?? failure ?? (this.phase === "starting" ? "claude exited before it started" : "claude exited");
+    this.phase = this.ending || this.phase === "starting" ? "ended" : "cut";
+    this.reason = this.ending && !this.closeReason && !failure ? null : reason;
+    this.running = false;
+    this.awaiting = false;
+    this.executing.clear();
+    this.wakeSettled();
+    for (const requestId of [...this.pending.keys()]) this.settle(requestId, { behavior: "deny", message: WITHDRAWN_TEXT }, true);
+    this.stopped();
+    this.input.close();
+    this.emitState();
+    this.markExited();
+  }
+
+  private keepStderr(data: string): void {
+    this.stderrTail = (this.stderrTail + data).slice(-4096);
+  }
+
+  private note(text: string): void {
+    this.emit({ type: "note", text });
+  }
+
+  private emitState(): void {
+    const state = this.state;
+    if (state === this.last) return;
+    this.last = state;
+    this.emit({ type: "state", state, reason: this.why });
+  }
+
+  private emit(event: DriverEvent): void {
+    try {
+      this.onEvent(event);
+    } catch {
+      // A listener's failure is its own; the session goes on.
+    }
+  }
+}
+
+interface Block {
+  type?: unknown;
+  id?: unknown;
+  tool_use_id?: unknown;
+}
+
+function contentOf(content: unknown): Block[] {
+  return Array.isArray(content) ? (content as Block[]).filter((b) => b !== null && typeof b === "object") : [];
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}

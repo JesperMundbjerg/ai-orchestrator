@@ -1,0 +1,127 @@
+// How a session's shape reaches `claude`: the SDK options the driver opens a session with. The shape (crew or lead: its
+// prompt, tools, agents and policy) comes from the talk lane's catalogue of shapes; the host adds what is the machine's
+// and the person's: their `claude`, an allowlisted environment, their permission rules passed inline, the project's
+// instructions, and the restart safety of hooks. Nothing of the person's own Claude configuration loads, and nothing of a
+// project's settings file: it would bring its hooks, permission rules and environment.
+// Adapted from infinitary src/core/claude/claudeSessionOptions.ts (the rolling session's options, the hook layout and its
+// timeouts): see THIRD_PARTY_NOTICES.md.
+
+import type { AgentDefinition, CanUseTool, EffortLevel, HookCallback, McpServerConfig, Options } from "@anthropic-ai/claude-agent-sdk";
+import type { PermissionRules } from "./claude-permissions.ts";
+import { type ProjectInstructions, projectInstructionsText } from "./project-instructions.ts";
+
+/** What a session is: from the talk lane's catalogue of shapes. */
+export interface SessionShape {
+  /** `crew` runs by the person's rules; `lead` asks for nothing (`dontAsk`), runs only `allowedTools`, and takes only the person's deny rules. */
+  seat: "crew" | "lead";
+  /** Crew: claude's own coding prompt with this appended. Lead: these parts in order (static prompt, the SDK's dynamic boundary, the team part). */
+  systemPrompt: { preset: "claude_code"; append: string } | { parts: readonly string[] };
+  /** Built-in tools to offer; absent is claude's own set. */
+  tools?: readonly string[];
+  agents?: Readonly<Record<string, AgentDefinition>>;
+  allowedTools?: readonly string[];
+  disallowedTools?: readonly string[];
+  /** A PreToolUse policy that keeps the seat narrow. Registered to fail closed (`onFailure: 'block'`). */
+  policy?: HookCallback;
+}
+
+export interface ClaudeSessionSpec {
+  shape: SessionShape;
+  cwd: string;
+  /** The person's own `claude` (`resolveClaude`). */
+  executable: string;
+  /** The session's whole environment (`claudeEnv`). */
+  env: Record<string, string>;
+  /** The person's rules (`personRules`), read when the session opens. */
+  rules: PermissionRules;
+  instructions: ProjectInstructions | null;
+  /** A new conversation under the office-minted id, or the one to resume. */
+  session: { id: string } | { resume: string };
+  model?: string;
+  effort?: EffortLevel;
+  /** The office's own tool servers, by name; every tool of theirs is allowed, so none reaches `canUseTool`. */
+  mcpServers?: Readonly<Record<string, McpServerConfig>>;
+  /** How the client process is started: the keeper's, once sessions outlive the office. */
+  spawn?: Options["spawnClaudeCodeProcess"];
+}
+
+/** The driver's own callbacks. */
+export interface SessionCallbacks {
+  canUseTool: CanUseTool;
+  /** The safe stop's gate: refuses every tool call while the session ends. */
+  gate: HookCallback;
+  stderr?: (data: string) => void;
+}
+
+/**
+ * How long claude waits on the policy hook, in seconds. A hook that times out counts as a failure, which this hook's
+ * `onFailure: 'block'` turns into a refused call (to be confirmed live before relied on); short, so an office restart
+ * that cuts the callback costs a retry, not a wait.
+ */
+export const POLICY_HOOK_TIMEOUT_SECONDS = 30;
+
+/**
+ * The safe stop's gate answers at once. Short, so a callback lost to an office restart costs the call a moment, not a
+ * wait; a gate that fails lets the call run (it only matters while the session ends, and `end()` interrupts after).
+ */
+const GATE_HOOK_TIMEOUT_SECONDS = 30;
+
+const toolServerRule = (name: string): string => `mcp__${name}`;
+
+function systemPrompt(spec: ClaudeSessionSpec): Options["systemPrompt"] {
+  const project = spec.instructions ? [projectInstructionsText(spec.instructions)] : [];
+  const prompt = spec.shape.systemPrompt;
+  if ("preset" in prompt) return { type: "preset", preset: "claude_code", append: [prompt.append, ...project].filter(Boolean).join("\n\n") };
+  return [...prompt.parts, ...project];
+}
+
+function permissions(spec: ClaudeSessionSpec): Pick<Options, "permissionMode" | "settings" | "allowedTools"> {
+  const servers = Object.keys(spec.mcpServers ?? {}).map(toolServerRule);
+  if (spec.shape.seat === "lead") {
+    return {
+      permissionMode: "dontAsk",
+      settings: { permissions: { deny: [...spec.rules.deny] } },
+      allowedTools: [...(spec.shape.allowedTools ?? []), ...servers],
+    };
+  }
+  const { allow, ask, deny, defaultMode } = spec.rules;
+  return {
+    ...(defaultMode ? { permissionMode: defaultMode } : {}),
+    settings: { permissions: { allow: [...allow], ask: [...ask], deny: [...deny] } },
+    ...(servers.length > 0 || spec.shape.allowedTools ? { allowedTools: [...(spec.shape.allowedTools ?? []), ...servers] } : {}),
+  };
+}
+
+export function claudeOptions(spec: ClaudeSessionSpec, callbacks: SessionCallbacks): Options {
+  const { shape } = spec;
+  return {
+    cwd: spec.cwd,
+    pathToClaudeCodeExecutable: spec.executable,
+    env: { ...spec.env },
+    // None of the person's settings, hooks, plugins, servers or memory: the shape and the rules above are the session's.
+    settingSources: [],
+    strictMcpConfig: true,
+    systemPrompt: systemPrompt(spec),
+    ...(shape.tools ? { tools: [...shape.tools] } : {}),
+    ...(shape.agents ? { agents: { ...shape.agents } } : {}),
+    ...(shape.disallowedTools ? { disallowedTools: [...shape.disallowedTools] } : {}),
+    ...permissions(spec),
+    ...(spec.mcpServers ? { mcpServers: { ...spec.mcpServers } } : {}),
+    canUseTool: callbacks.canUseTool,
+    hooks: {
+      PreToolUse: [
+        // No matcher: every call. A failed or cut callback refuses the call, so nothing runs unchecked.
+        ...(shape.policy ? [{ hooks: [shape.policy], timeout: POLICY_HOOK_TIMEOUT_SECONDS, onFailure: "block" as const }] : []),
+        { hooks: [callbacks.gate], timeout: GATE_HOOK_TIMEOUT_SECONDS },
+      ],
+    },
+    ...(spec.model ? { model: spec.model } : {}),
+    ...(spec.effort ? { effort: spec.effort } : {}),
+    ...("resume" in spec.session ? { resume: spec.session.resume } : { sessionId: spec.session.id }),
+    // Claude replays each user message with its uuid once a turn takes it in: the delivery's receipt.
+    extraArgs: { "replay-user-messages": null },
+    includePartialMessages: false,
+    ...(callbacks.stderr ? { stderr: callbacks.stderr } : {}),
+    ...(spec.spawn ? { spawnClaudeCodeProcess: spec.spawn } : {}),
+  };
+}
