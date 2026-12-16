@@ -56,14 +56,22 @@ export type CopyOutcome =
   /** The client has no file for the session (yet, or any more); the copy is untouched. */
   | { kind: "no-source" }
   /** The client's file no longer extends the copy; the copy is left as it was. */
-  | { kind: "diverged"; bytes: number };
+  | { kind: "diverged"; bytes: number }
+  /**
+   * The client's file no longer extended the copy (rewritten, or shorter): that copy is kept as it was, and a new one,
+   * `generation`, was started from the file as it is now and holds `bytes` of it.
+   */
+  | { kind: "rewritten"; bytes: number; generation: number; previous: number };
 
 /** One line of a copy's `<id>.served.jsonl`. */
 export type SidecarRecord =
   /** Where the copy is taken from: written when the office first finds the client's file, and when it moves. */
   | { kind: "source"; at: string; harness: CopiedHarness; cwd: string | null; source: string }
-  /** The client's file stopped extending the copy at `bytes` (it had `available`); nothing after that was copied. */
-  | { kind: "diverged"; at: string; bytes: number; available: number }
+  /**
+   * The client's file stopped extending the copy at `bytes` (it had `available`); nothing after that was copied into it.
+   * `generation` is the new copy started from the file as it is now, when one was (`TranscriptCopy.generation`).
+   */
+  | { kind: "diverged"; at: string; bytes: number; available: number; generation?: number }
   /** What an office-driven session was served, by digest (SDK sessions). */
   | { kind: "served"; at: string; prompt_sha?: string; instructions_sha?: string; tools_sha?: string; brief_sha?: string };
 
@@ -86,6 +94,8 @@ export interface TranscriptCopy {
   path: string;
   bytes: number;
   state: "pending" | "copied" | "no-source" | "diverged" | "purged";
+  /** Which copy is current: 1 at first, one more each time the client's file was rewritten. Earlier ones are kept. */
+  generation: number;
   firstSeenAt: string;
   copiedAt: string | null;
 }
@@ -128,14 +138,19 @@ export class Transcripts {
     this.log = deps.log ?? ((line) => console.error(line));
   }
 
-  /** Where a session's copy is (or will be). */
-  copyPath(harness: CopiedHarness, sessionId: string): string {
+  /**
+   * Where a session's copy is (or will be): `<id>.jsonl`, or `<id>.<generation>.jsonl` for a copy started after the
+   * client's file was rewritten. Without `generation`, the current one.
+   */
+  copyPath(harness: CopiedHarness, sessionId: string, generation?: number): string {
     if (!isSessionId(sessionId)) throw new Error("not a session id");
-    return join(this.dir, harness, `${sessionId}.jsonl`);
+    const n = generation ?? Number(this.row(harness, sessionId)?.generation ?? 1);
+    return join(this.dir, harness, n > 1 ? `${sessionId}.${n}.jsonl` : `${sessionId}.jsonl`);
   }
 
+  /** One per session, whatever the generation. */
   sidecarPath(harness: CopiedHarness, sessionId: string): string {
-    return this.copyPath(harness, sessionId).replace(/\.jsonl$/, ".served.jsonl");
+    return this.copyPath(harness, sessionId, 1).replace(/\.jsonl$/, ".served.jsonl");
   }
 
   /**
@@ -260,7 +275,7 @@ export class Transcripts {
     const row = this.row(harness, sessionId);
     if (!row) return false;
     await this.passes.get(`${harness}\0${sessionId}`)?.catch(() => null);
-    await rm(this.copyPath(harness, sessionId), { force: true });
+    for (let n = Number(row.generation ?? 1); n >= 1; n--) await rm(this.copyPath(harness, sessionId, n), { force: true });
     await rm(this.sidecarPath(harness, sessionId), { force: true });
     this.db.prepare("UPDATE transcript_copies SET state = 'purged', bytes = 0 WHERE harness = ? AND session_id = ?").run(harness, sessionId);
     return true;
@@ -314,7 +329,15 @@ export class Transcripts {
         this.db.prepare("UPDATE transcript_copies SET source = ? WHERE harness = ? AND session_id = ?").run(found, harness, sessionId);
       }
     }
-    const outcome = source ? await this.mirror(harness, sessionId, source) : ({ kind: "no-source" } as const);
+    let outcome: CopyOutcome = source ? await this.mirror(harness, sessionId, source) : { kind: "no-source" };
+    if (outcome.kind === "diverged" && source) {
+      // Never spliced and never truncated: the copy stays as it was, and the file as it is now starts the next one.
+      const generation = Number(row.generation ?? 1) + 1;
+      await rm(this.copyPath(harness, sessionId, generation), { force: true }); // a part left by a pass that stopped
+      this.db.prepare("UPDATE transcript_copies SET generation = ?, bytes = 0 WHERE harness = ? AND session_id = ?").run(generation, harness, sessionId);
+      const next = await this.mirror(harness, sessionId, source);
+      outcome = next.kind === "copied" ? { kind: "rewritten", bytes: next.bytes, generation, previous: outcome.bytes } : next;
+    }
     this.record(harness, sessionId, outcome, source, str(row?.cwd), row);
     return outcome;
   }
@@ -358,7 +381,12 @@ export class Transcripts {
   private record(harness: CopiedHarness, sessionId: string, outcome: CopyOutcome, source: string | null, cwd: string | null, before: Row | undefined): void {
     const at = this.now().toISOString();
     const was = str(before?.state);
-    if (outcome.kind === "copied") {
+    if (outcome.kind === "rewritten") {
+      this.db.prepare("UPDATE transcript_copies SET bytes = ?, state = 'copied', copied_at = ? WHERE harness = ? AND session_id = ?").run(outcome.bytes, at, harness, sessionId);
+      void sizeOf(source ?? "").then((available) => this.stamp(harness, sessionId, { kind: "diverged", at, bytes: outcome.previous, available, generation: outcome.generation }))
+        .catch((err: Error) => this.log(`transcripts: sidecar: ${err.message}`));
+      this.log(`transcripts: a ${harness} session's file no longer extends the office's copy; that copy is kept, and copy ${outcome.generation} is started from the file as it is now`);
+    } else if (outcome.kind === "copied") {
       this.db.prepare("UPDATE transcript_copies SET bytes = ?, state = 'copied', copied_at = ? WHERE harness = ? AND session_id = ?").run(outcome.bytes, at, harness, sessionId);
       if (source && source !== str(before?.stamped_source)) {
         void this.stamp(harness, sessionId, { kind: "source", at, harness, cwd, source }).catch((err: Error) => this.log(`transcripts: sidecar: ${err.message}`));
@@ -414,7 +442,7 @@ export class Transcripts {
     const harness = String(r.harness) as CopiedHarness;
     const sessionId = String(r.session_id);
     return {
-      harness, sessionId, cwd: str(r.cwd), source: str(r.source), path: this.copyPath(harness, sessionId),
+      harness, sessionId, cwd: str(r.cwd), source: str(r.source), path: this.copyPath(harness, sessionId, Number(r.generation ?? 1)), generation: Number(r.generation ?? 1),
       bytes: Number(r.bytes ?? 0), state: String(r.state) as TranscriptCopy["state"],
       firstSeenAt: String(r.first_seen_at), copiedAt: str(r.copied_at),
     };

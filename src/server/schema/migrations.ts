@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -783,4 +783,13 @@ export function finishedRecords(db: DatabaseSync): void {
 export function revivedProjects(db: DatabaseSync): void {
   addColumn(db, "finished_projects", "revived_team_id", "TEXT");
   addColumn(db, "finished_projects", "revived_at", "TEXT");
+}
+
+/**
+ * Append-only migration 44: `transcript_copies.generation`, which copy of a session is current (records/transcripts.ts).
+ * A client file that no longer extends the copy (rewritten, or shorter) leaves that copy as it was and starts the next
+ * generation, `<id>.<n>.jsonl`, from the file as it is now. 1 for every copy so far.
+ */
+export function transcriptGenerations(db: DatabaseSync): void {
+  addColumn(db, "transcript_copies", "generation", "INTEGER NOT NULL DEFAULT 1");
 }

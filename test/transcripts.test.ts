@@ -52,22 +52,43 @@ test("a copy is the client's file byte for byte, and grows only by what the clie
   assert.deepEqual(sidecar.map((r) => r.kind), ["source"], "the sidecar says where the copy is taken from, once");
 });
 
-test("a client file that no longer extends the copy is never spliced in; the copy is kept as it was", async (t) => {
+test("a client file that no longer extends the copy is never spliced in or truncated: that copy is kept and a new one started", async (t) => {
   const { store, cwd, source, logged } = setup(t);
   writeFileSync(source(), line(1) + line(2));
   store.seen({ harness: "claude", sessionId: ID, cwd, source: source() });
   await store.copy("claude", ID);
-  const before = readFileSync(store.copyPath("claude", ID));
+  const first = store.copyPath("claude", ID);
+  const before = readFileSync(first);
 
   writeFileSync(source(), line(7) + line(8) + line(9)); // rewritten, longer
-  assert.equal((await store.copy("claude", ID)).kind, "diverged");
+  const rewritten = await store.copy("claude", ID);
+  assert.deepEqual(rewritten, { kind: "rewritten", bytes: bytes(line(7) + line(8) + line(9)), generation: 2, previous: before.length });
+  assert.deepEqual(readFileSync(first), before, "the first copy is kept as it was");
+  const second = store.copyPath("claude", ID);
+  assert.notEqual(second, first);
+  assert.deepEqual(readFileSync(second), readFileSync(source()), "the new copy is the file as it is now");
+  assert.equal(statSync(second).mode & 0o777, 0o600);
+  assert.deepEqual([store.get("claude", ID)?.state, store.get("claude", ID)?.generation, store.get("claude", ID)?.path], ["copied", 2, second]);
+
+  appendFileSync(source(), line(10));
+  assert.equal((await store.copy("claude", ID)).kind, "copied", "the new copy grows by appends as before");
+  assert.deepEqual(readFileSync(second), readFileSync(source()));
+
   writeFileSync(source(), line(1)); // shorter than the copy
-  assert.equal((await store.copy("claude", ID)).kind, "diverged");
-  assert.deepEqual(readFileSync(store.copyPath("claude", ID)), before);
-  assert.equal(store.get("claude", ID)?.state, "diverged");
+  assert.equal((await store.copy("claude", ID)).kind, "rewritten");
+  assert.deepEqual(readFileSync(first), before);
+  assert.deepEqual(readFileSync(second), Buffer.from(line(7) + line(8) + line(9) + line(10)), "the second is kept whole too");
+  assert.deepEqual(readFileSync(store.copyPath("claude", ID, 3)), Buffer.from(line(1)));
+  assert.equal((await store.copy("claude", ID)).kind, "copied", "nothing new: no further copy");
+  assert.equal(store.get("claude", ID)?.generation, 3);
+
+  await store.flushed();
   const diverged = (await store.sidecar("claude", ID)).filter((r) => r.kind === "diverged");
-  assert.equal(diverged.length, 1, "said once, not at every pass");
-  assert.equal(logged.length, 1);
+  assert.deepEqual(diverged.map((r) => r.kind === "diverged" && [r.bytes, r.generation]), [[before.length, 2], [bytes(line(7) + line(8) + line(9) + line(10)), 3]], "said once per rewrite");
+  assert.equal(logged.length, 2);
+
+  await store.purge("claude", ID);
+  for (const n of [1, 2, 3]) assert.ok(!existsSync(store.copyPath("claude", ID, n)), "purge takes every copy");
 });
 
 test("nothing but an explicit purge deletes a copy, and a purged session is not copied again", async (t) => {
