@@ -22,6 +22,8 @@ import { startIntegrations, type StartupConfig } from "./startup-config.ts";
 import { Switches, switchWiring } from "./switch.ts";
 import { Usage, USAGE_ROOTS, type UsageRoots } from "./usage.ts";
 import { World } from "./world.ts";
+import { Desktops } from "./desktop.ts";
+import { Transcripts, type KnownSession } from "./records/transcripts.ts";
 
 /** Why something changed, as the services say it and the board's event stream carries it. */
 export type ChangeReason =
@@ -242,6 +244,8 @@ export interface OfficeConfig {
   usageRoots?: UsageRoots;
   /** Blocks of the event loop over a second, with a CPU profile of each; off unless asked. */
   stallWatch?: boolean;
+  /** Claude Code's projects folder, whose transcripts the office copies; defaults to the founder's (records/transcripts.ts). */
+  claudeProjects?: string;
   log?: (line: string) => void;
 }
 
@@ -260,6 +264,8 @@ export interface Office {
   leases: Leases;
   machine: Machine | undefined;
   pageComments: PageComments;
+  /** The office's own byte copies of session transcripts (records/transcripts.ts). */
+  transcripts: Transcripts;
   /** The reminders' ledger (nudges.ts), the one instance every reminder uses. */
   nudges: Nudges;
   stalls: StallWatch | undefined;
@@ -357,6 +363,24 @@ export function createOffice(config: OfficeConfig): Office {
     media: (id) => inbox.uploads.media(id)?.kind ?? null,
   }, join(dir, "page-comments.json"));
 
+  // The office's own copy of every Claude transcript it knows of, kept until an explicit purge (founder decision 8).
+  const transcripts = new Transcripts({ db, dir: join(dir, "transcripts"), claudeProjects: config.claudeProjects, log });
+  const desktops = new Desktops(db, () => new Date());
+  let backfilled = false;
+  // Who to copy: Claude sessions live in herdr (one that leaves is copied at once), desktop sessions, and, at the first
+  // sweep, every Claude task the office was ever given (so old sessions are copied before Claude's clean-up takes them).
+  const knownSessions = () => {
+    const live: KnownSession[] = herdr.available() ? herdr.live().flatMap((a) => (a.sessionId ? [{ harness: a.harness, sessionId: a.sessionId, cwd: a.cwd }] : [])) : [];
+    const others: KnownSession[] = desktops.list().map((d) => ({ harness: d.harness, sessionId: d.sessionId, cwd: d.cwd }));
+    if (!backfilled) {
+      backfilled = true;
+      for (const t of db.prepare("SELECT harness, session_id, cwd FROM tasks WHERE harness = 'claude' ORDER BY created_at").all()) {
+        others.push({ harness: "claude", sessionId: String(t.session_id), cwd: t.cwd == null ? null : String(t.cwd) });
+      }
+    }
+    return { live, others };
+  };
+
   const connection = connect({ inbox, herdr, world, machine, usage, standing, leases, pageComments }, log);
   const bus = connection.bus;
 
@@ -375,6 +399,8 @@ export function createOffice(config: OfficeConfig): Office {
     { name: "waivers", run: () => world.waivers.sync() },
     // Reminder episodes long over are forgotten; open ones and recent ones (a recurrence reads them) are kept.
     { name: "nudges", run: () => nudges.prune(Date.now()) },
+    // Not awaited: a first copy of a long session is tens of megabytes. One transcript sweep runs at a time.
+    { name: "transcripts", run: () => { void transcripts.sweep(knownSessions).catch((err: Error) => log(`transcripts: ${err.message}`)); } },
     // Not awaited: a reaction delivers (a prompt can take 20 s), and the sweep waits on no delivery. One reaction
     // runs at a time (World.react), so a slow one is not stacked either.
     { name: "office", run: () => { void world.react().catch((err: Error) => log(`office: ${err.message}`)); } },
@@ -382,7 +408,7 @@ export function createOffice(config: OfficeConfig): Office {
 
   const guarded = (name: string, fn: () => void) => { try { fn(); } catch (err) { log(`${name}: ${(err as Error).message}`); } };
   return {
-    dir, db, herdr, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, nudges, stalls, bus, sweeps,
+    dir, db, herdr, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, transcripts, nudges, stalls, bus, sweeps,
     start() {
       connection.begin();
       void stalls?.start().catch((err: Error) => log(`stall watch: ${err.message}`));

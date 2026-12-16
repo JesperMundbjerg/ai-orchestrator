@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -702,4 +702,28 @@ export function messageThreads(db: DatabaseSync): void {
   addColumn(db, "messages", "thread_id", "TEXT");
   db.exec("UPDATE messages SET thread_id = 't' || replace(id, '-', '') WHERE thread_id IS NULL");
   db.exec("CREATE INDEX IF NOT EXISTS messages_thread ON messages (thread_id)");
+}
+
+/**
+ * Append-only migration 41: the office's own copies of session transcripts (records/transcripts.ts; founder decision 8,
+ * "the office keeps its own byte copy of every session's transcript, until you purge it"). One row per harness session
+ * the office has learned of: its client file (`source`, Claude's `<config>/projects/<folder>/<id>.jsonl`), the working
+ * folder, how many bytes the copy holds and its state (`pending` until a first pass, `copied`, `no-source` when the
+ * client has no file, `diverged` when its file stopped extending the copy, `purged` after an explicit purge).
+ * `stamped_source` is the source the sidecar last recorded. The raw session id is kept here, beside no agent id
+ * (db.ts sessionKey), and no route serves this table. Never deleted; purge empties the copy and keeps the row.
+ */
+export function transcriptCopies(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS transcript_copies (
+    harness TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    cwd TEXT,
+    source TEXT,
+    stamped_source TEXT,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'copied', 'no-source', 'diverged', 'purged')),
+    first_seen_at TEXT NOT NULL,
+    copied_at TEXT,
+    PRIMARY KEY (harness, session_id)
+  )`);
 }

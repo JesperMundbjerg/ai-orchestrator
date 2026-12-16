@@ -31,6 +31,7 @@ import type { Usage } from "./usage.ts";
 import type { World } from "./world.ts";
 import { InputLog, inputLogBatchSchema } from "./inputlog.ts";
 import { commentAnswerSchema, commentAskSchema, commentEditSchema, commentMatches, commentReleaseSchema, commentReplySchema, commentStatusSchema, commentVerifySchema, commentWithdrawSchema, pageCommentGroupSchema, pageCommentSchema, pageOriginsSchema, type PageComments } from "./pagecomments.ts";
+import type { Transcripts } from "./records/transcripts.ts";
 import { COMMENT_ID, commentEvent, parsePathFilter, parseVerificationFilter } from "../shared/pagecomments.ts";
 import { pipelineSchemas, waiverSchemas, overrideSchema, layoutSchema, deliveryHandoffSchema, deliveryReviewSchema, pipelineSubmitSchema, telemetryQuery, telemetryReportSchema } from "./pipelines/protocol.ts";
 import { connect, type ChangeBus } from "./office.ts";
@@ -48,7 +49,7 @@ function route<T>(method: string, pattern: RegExp, schema: Schema<T>, handler: (
   return [method, pattern, (req, body, params) => handler(req, schema.parse(body), params)];
 }
 
-export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; inputLog?: InputLog; bus?: ChangeBus }): Server {
+export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; transcripts?: Transcripts; inputLog?: InputLog; bus?: ChangeBus }): Server {
   const inputLog = opts.inputLog ?? new InputLog();
   const clients = new Set<ServerResponse>();
   // The office's announcements, wired by its composition root (office.ts); a server made without one wires its own.
@@ -221,6 +222,11 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
         // A turn's end, or a session the office has no model for yet, is when the transcript is read.
         const modelFor = !helperId ? (known: AgentModel | null) => (!known || b.hook_event_name === "Stop" || typeof b.model === "string" ? claudeModel(b) : null) : undefined;
         world.report({ harness: "claude", sessionId: b.session_id, cwd: typeof b.cwd === "string" ? b.cwd : undefined }, events, helperId, modelFor);
+      }
+      // The office's own transcript copy (records/transcripts.ts): learned here, brought up to date at a turn's or session's end.
+      if (opts.transcripts && typeof b.session_id === "string") {
+        opts.transcripts.seen({ harness: "claude", sessionId: b.session_id, cwd: typeof b.cwd === "string" ? b.cwd : null, source: typeof b.transcript_path === "string" ? b.transcript_path : null });
+        if (b.hook_event_name === "Stop" || b.hook_event_name === "SessionEnd") void opts.transcripts.copy("claude", b.session_id).catch(() => {});
       }
       return {};
     }),

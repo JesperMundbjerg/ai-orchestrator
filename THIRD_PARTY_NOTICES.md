@@ -6,6 +6,8 @@ Parts of this software are adapted from **infinitary**, commit `97945c37b100fcf1
 |---|---|---|
 | `src/shared/envelope.ts` (`neutralizeTags`) | `src/shared/servedFrame.ts` (`neutralizeFrameMarks`) | The rule that a body can never carry the frame's own boundary, and the count of what was neutralized; our boundary is a visible `<office` tag with its look-alikes, theirs an invisible mark |
 | `src/shared/office-tools.ts` (`OfficeTool`, `runTool`) | `src/core/session/tools.ts` (`BoundTool`, `boundTool`, `ToolOutput`) | The shape of a tool bound to what it runs on (name, description, TypeBox parameters typing its run, a text result) and turning a validation failure into a result the model reads; our tools call the office's agent API and are picked by role and team feature |
+| `src/server/records/transcripts.ts` (`Transcripts`: `mirror`, `stamp`, `sidecar`, the `<id>.served.jsonl` sidecar) | `src/core/storage/sessionRecordStore.ts` (`SessionRecordStore`) | The byte copy that only ever appends what the client added after checking the copy is still a prefix of the client's file (a 4 KB tail check), never splicing in a file that diverged; the sidecar beside each copy and its ordered appends; nothing deleting a copy. Ours copies asynchronously in chunks and keeps its state in the office database |
+| `src/server/records/transcripts.ts` (`encodeClaudeProjectDir`, `locate`) | `src/core/claude/claudeTranscript.ts` (`encodeClaudeProjectDir`, `locateClaudeTranscript`) | Claude Code's folder name for a working folder, and finding a session's file by that folder first, then in every project folder |
 
 ## MIT License (infinitary)
 

@@ -1,0 +1,402 @@
+// The office's own byte copy of every Claude session transcript it knows about (founder decision 8, 2026-12-16: "the
+// office keeps its own byte copy of every session's transcript, until you purge it").
+//
+// Claude Code deletes its transcripts after `cleanupPeriodDays` (30 by default), so a finished project could never be
+// resumed once that passed. This store copies the client's file into the data directory at every boundary the office
+// sees: a turn's end and a session's end (Claude's hooks), a herdr pane's session leaving presence, and a 10-minute tick.
+// The copy is the client's file, byte for byte: each pass appends only what the client added since, after checking the
+// copy is still a prefix of the client's file. A file that no longer extends the copy (rewritten, or another session
+// under the same id) is never spliced in: the pass says so in the sidecar and leaves the copy as it was.
+//
+// Beside each copy sits `<id>.served.jsonl`, the sidecar for what the transcript cannot carry: where the copy came
+// from and when it stopped following its source. An SDK session adds what it was served (prompt, instructions, tools).
+//
+// Nothing here deletes a copy but `purge`, which only an explicit request reaches. The raw session id and both paths
+// are the office's own: they live in `transcript_copies` (which names no agent) and on disk, and no route serves them.
+//
+// Adapted from infinitary's SessionRecordStore (src/core/storage/sessionRecordStore.ts, `mirror`, `stamp`, sidecar)
+// and its transcript lookup (src/core/claude/claudeTranscript.ts, `encodeClaudeProjectDir`, `locateClaudeTranscript`),
+// commit 97945c37, MIT © 2026 Infinitary Labs, Inc. (THIRD_PARTY_NOTICES.md). The copy is asynchronous here: a first
+// copy of a long session is tens of megabytes, and no office timer or request waits on a disk read that size.
+
+import type { DatabaseSync } from "node:sqlite";
+import { chmod, mkdir, open, readdir, rm, stat, appendFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import type { Harness } from "../../shared/types.ts";
+
+/** Where Claude Code keeps its sessions: `<config>/projects/<encoded cwd>/<id>.jsonl`. */
+export function claudeProjectsDir(): string {
+  return join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects");
+}
+
+/** Claude Code's folder name for a working folder: every character but letters, digits and `-` becomes `-`. */
+export function encodeClaudeProjectDir(cwd: string): string {
+  return cwd.replace(/[^A-Za-z0-9-]/g, "-");
+}
+
+/** A session id is a file name here, so only the client's own id shape is accepted. */
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
+export const isSessionId = (id: string): boolean => SESSION_ID.test(id) && id.length <= 128;
+
+/** The harnesses whose transcripts are copied. Codex rollouts and Pi session files follow with their drivers. */
+export type CopiedHarness = Extract<Harness, "claude">;
+const COPIED: ReadonlySet<string> = new Set<CopiedHarness>(["claude"]);
+
+/** How much of the copy's tail a pass compares before it extends it. */
+const PREFIX_CHECK_BYTES = 4096;
+/** A pass appends at most this much at a time, so a first copy never holds a whole transcript in memory. */
+const CHUNK_BYTES = 4 * 1024 * 1024;
+/** How often every known session is copied again, whatever the hooks said. */
+export const TICK_MS = 10 * 60 * 1000;
+
+export type CopyOutcome =
+  /** The copy now holds the client's file up to this many bytes. */
+  | { kind: "copied"; bytes: number }
+  /** The client has no file for the session (yet, or any more); the copy is untouched. */
+  | { kind: "no-source" }
+  /** The client's file no longer extends the copy; the copy is left as it was. */
+  | { kind: "diverged"; bytes: number };
+
+/** One line of a copy's `<id>.served.jsonl`. */
+export type SidecarRecord =
+  /** Where the copy is taken from: written when the office first finds the client's file, and when it moves. */
+  | { kind: "source"; at: string; harness: CopiedHarness; cwd: string | null; source: string }
+  /** The client's file stopped extending the copy at `bytes` (it had `available`); nothing after that was copied. */
+  | { kind: "diverged"; at: string; bytes: number; available: number }
+  /** What an office-driven session was served, by digest (SDK sessions). */
+  | { kind: "served"; at: string; prompt_sha?: string; instructions_sha?: string; tools_sha?: string; brief_sha?: string };
+
+/** A session the office knows, as a caller names it. */
+export interface KnownSession {
+  harness: Harness;
+  sessionId: string;
+  cwd?: string | null;
+  /** The client's file, when the caller was told it (Claude's hook input `transcript_path`). */
+  source?: string | null;
+}
+
+/** One copy as the office keeps it: never served (the raw id and paths stay in the office). */
+export interface TranscriptCopy {
+  harness: CopiedHarness;
+  sessionId: string;
+  cwd: string | null;
+  source: string | null;
+  /** Where the copy is, whether or not anything has been copied yet. */
+  path: string;
+  bytes: number;
+  state: "pending" | "copied" | "no-source" | "diverged" | "purged";
+  firstSeenAt: string;
+  copiedAt: string | null;
+}
+
+export interface TranscriptsDeps {
+  db: DatabaseSync;
+  /** `<data>/transcripts`; each harness has its folder in it. */
+  dir: string;
+  /** Claude Code's projects folder (claudeProjectsDir); tests give a fake one in a temp HOME. */
+  claudeProjects?: string;
+  now?: () => Date;
+  log?: (line: string) => void;
+}
+
+type Row = Record<string, unknown>;
+const str = (v: unknown): string | null => (v == null ? null : String(v));
+
+export class Transcripts {
+  readonly dir: string;
+  readonly claudeProjects: string;
+  private db: DatabaseSync;
+  private now: () => Date;
+  private log: (line: string) => void;
+  /** Each session's pass in progress, so two passes never append the same bytes. */
+  private passes = new Map<string, Promise<CopyOutcome>>();
+  /** Each sidecar's pending append, so records land in call order. */
+  private tails = new Map<string, Promise<void>>();
+  /** What `seen` last wrote per session, so a hook that says nothing new writes nothing. */
+  private known = new Map<string, string>();
+  /** Claude sessions live in herdr at the last sweep: one that leaves is copied (its exit). */
+  private live = new Set<string>();
+  private lastTick = -Infinity;
+  private sweeping: Promise<void> | null = null;
+
+  constructor(deps: TranscriptsDeps) {
+    this.db = deps.db;
+    this.dir = deps.dir;
+    this.claudeProjects = deps.claudeProjects ?? claudeProjectsDir();
+    this.now = deps.now ?? (() => new Date());
+    this.log = deps.log ?? ((line) => console.error(line));
+  }
+
+  /** Where a session's copy is (or will be). */
+  copyPath(harness: CopiedHarness, sessionId: string): string {
+    if (!isSessionId(sessionId)) throw new Error("not a session id");
+    return join(this.dir, harness, `${sessionId}.jsonl`);
+  }
+
+  sidecarPath(harness: CopiedHarness, sessionId: string): string {
+    return this.copyPath(harness, sessionId).replace(/\.jsonl$/, ".served.jsonl");
+  }
+
+  /**
+   * The office learned of a session: a hook, a herdr pane, a desktop hello, a task. Records it once (and its client file
+   * when told one), so the tick copies it from now on. Cheap, and a no-op when nothing new is said.
+   */
+  seen(session: KnownSession): void {
+    if (!COPIED.has(session.harness) || !isSessionId(session.sessionId)) return;
+    const harness = session.harness as CopiedHarness;
+    const source = session.source && this.acceptsSource(session.sessionId, session.source) ? session.source : null;
+    const cwd = session.cwd ?? null;
+    const key = `${harness}\0${session.sessionId}`;
+    const said = `${cwd}\0${source}`;
+    if (this.known.get(key) === said) return;
+    this.known.set(key, said);
+    const row = this.row(harness, session.sessionId);
+    if (!row) {
+      this.db.prepare(`INSERT INTO transcript_copies (harness, session_id, cwd, source, bytes, state, first_seen_at)
+        VALUES (?, ?, ?, ?, 0, 'pending', ?)`).run(harness, session.sessionId, cwd, source, this.now().toISOString());
+      return;
+    }
+    if (row.state === "purged") return;
+    if ((cwd && cwd !== row.cwd) || (source && source !== row.source)) {
+      this.db.prepare("UPDATE transcript_copies SET cwd = COALESCE(?, cwd), source = COALESCE(?, source) WHERE harness = ? AND session_id = ?")
+        .run(cwd, source, harness, session.sessionId);
+    }
+  }
+
+  /**
+   * Brings a session's copy up to the client's file. One pass per session at a time; a call while one runs waits for it
+   * and then runs its own, so what the client wrote meanwhile is copied too.
+   */
+  copy(harness: Harness, sessionId: string): Promise<CopyOutcome> {
+    if (!COPIED.has(harness) || !isSessionId(sessionId)) return Promise.resolve({ kind: "no-source" });
+    const key = `${harness}\0${sessionId}`;
+    const before = this.passes.get(key) ?? Promise.resolve<CopyOutcome>({ kind: "no-source" });
+    const pass = before.catch(() => null).then(() => this.pass(harness as CopiedHarness, sessionId));
+    this.passes.set(key, pass);
+    void pass.finally(() => { if (this.passes.get(key) === pass) this.passes.delete(key); }).catch(() => {});
+    return pass;
+  }
+
+  /**
+   * The sweep's part (every 30 s, not awaited by the sweep): sessions herdr shows are recorded, one that left since the
+   * last sweep is copied (its exit), and every TICK_MS every known session is copied. One sweep runs at a time.
+   */
+  sweep(known: () => { live: KnownSession[]; others: KnownSession[] }): Promise<void> {
+    if (this.sweeping) return this.sweeping;
+    this.sweeping = this.runSweep(known).finally(() => { this.sweeping = null; });
+    return this.sweeping;
+  }
+
+  private async runSweep(known: () => { live: KnownSession[]; others: KnownSession[] }): Promise<void> {
+    const { live, others } = known();
+    for (const s of [...live, ...others]) this.seen(s);
+    const now = new Set(live.filter((s) => COPIED.has(s.harness) && isSessionId(s.sessionId)).map((s) => `${s.harness}\0${s.sessionId}`));
+    const left = [...this.live].filter((k) => !now.has(k));
+    this.live = now;
+    for (const key of left) {
+      const [harness, id] = key.split("\0") as [CopiedHarness, string];
+      await this.copy(harness, id);
+    }
+    if (this.now().getTime() - this.lastTick < TICK_MS) return;
+    this.lastTick = this.now().getTime();
+    await this.copyAll();
+  }
+
+  /** Copies every known session that is not purged. Sessions whose client file is unknown are looked for once per call. */
+  async copyAll(): Promise<void> {
+    const rows = this.db.prepare("SELECT harness, session_id FROM transcript_copies WHERE state != 'purged' ORDER BY first_seen_at").all() as Row[];
+    for (const r of rows) await this.copy(String(r.harness) as CopiedHarness, String(r.session_id));
+  }
+
+  /** Every copy the office keeps (for finish records and revive; never served). */
+  list(): TranscriptCopy[] {
+    return (this.db.prepare("SELECT * FROM transcript_copies ORDER BY first_seen_at").all() as Row[]).map((r) => this.toCopy(r));
+  }
+
+  get(harness: Harness, sessionId: string): TranscriptCopy | null {
+    if (!COPIED.has(harness) || !isSessionId(sessionId)) return null;
+    const row = this.row(harness as CopiedHarness, sessionId);
+    return row ? this.toCopy(row) : null;
+  }
+
+  /** The sidecar's records, oldest first; a torn line (a crash mid-append) is skipped. */
+  async sidecar(harness: CopiedHarness, sessionId: string): Promise<SidecarRecord[]> {
+    await this.flushed();
+    let text = "";
+    try {
+      const file = await open(this.sidecarPath(harness, sessionId), "r");
+      try { text = await file.readFile("utf8"); } finally { await file.close(); }
+    } catch { return []; }
+    return text.split("\n").flatMap((line) => {
+      if (!line.trim()) return [];
+      try { return [JSON.parse(line) as SidecarRecord]; } catch { return []; }
+    });
+  }
+
+  /** Appends one record to a session's sidecar. */
+  stamp(harness: CopiedHarness, sessionId: string, record: SidecarRecord): Promise<void> {
+    const path = this.sidecarPath(harness, sessionId);
+    const previous = this.tails.get(path) ?? Promise.resolve();
+    const next = previous.then(async () => {
+      await this.folder(harness);
+      await appendFile(path, `${JSON.stringify(record)}\n`, { encoding: "utf8", mode: 0o600 });
+    });
+    // A failed write fails its own caller; the next one still runs.
+    this.tails.set(path, next.catch(() => {}));
+    return next;
+  }
+
+  async flushed(): Promise<void> {
+    await Promise.all([...this.passes.values()].map((p) => p.catch(() => null)));
+    await Promise.all([...this.tails.values()]);
+  }
+
+  /**
+   * Deletes a session's copy and sidecar, and keeps it from being copied again. The only code that deletes a copy: it is
+   * reached by an explicit request, never by a sweep, a finish or a revive.
+   */
+  async purge(harness: CopiedHarness, sessionId: string): Promise<boolean> {
+    const row = this.row(harness, sessionId);
+    if (!row) return false;
+    await this.passes.get(`${harness}\0${sessionId}`)?.catch(() => null);
+    await rm(this.copyPath(harness, sessionId), { force: true });
+    await rm(this.sidecarPath(harness, sessionId), { force: true });
+    this.db.prepare("UPDATE transcript_copies SET state = 'purged', bytes = 0 WHERE harness = ? AND session_id = ?").run(harness, sessionId);
+    return true;
+  }
+
+  // ── one pass ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  private async pass(harness: CopiedHarness, sessionId: string): Promise<CopyOutcome> {
+    if (!this.row(harness, sessionId)) this.seen({ harness, sessionId });
+    const row = this.row(harness, sessionId);
+    if (!row || row.state === "purged") return { kind: "no-source" };
+    let source = str(row?.source);
+    if (!source || !(await exists(source))) {
+      const found = await this.locate(sessionId, str(row?.cwd));
+      if (found && found !== source) {
+        source = found;
+        this.db.prepare("UPDATE transcript_copies SET source = ? WHERE harness = ? AND session_id = ?").run(found, harness, sessionId);
+      }
+    }
+    const outcome = source ? await this.mirror(harness, sessionId, source) : ({ kind: "no-source" } as const);
+    this.record(harness, sessionId, outcome, source, str(row?.cwd), row);
+    return outcome;
+  }
+
+  /** infinitary's mirror: append what the client added since the last pass, after checking the copy is its prefix. */
+  private async mirror(harness: CopiedHarness, sessionId: string, source: string): Promise<CopyOutcome> {
+    const target = this.copyPath(harness, sessionId);
+    let available: number;
+    try { available = (await stat(source)).size; } catch { return { kind: "no-source" }; }
+    const copied = await sizeOf(target);
+    if (available < copied) return { kind: "diverged", bytes: copied };
+    const from = await open(source, "r");
+    try {
+      if (copied > 0) {
+        const span = Math.min(copied, PREFIX_CHECK_BYTES);
+        const theirs = await readAt(from, copied - span, span);
+        const to = await open(target, "r");
+        let ours: Buffer;
+        try { ours = await readAt(to, copied - span, span); } finally { await to.close(); }
+        if (!theirs.equals(ours)) return { kind: "diverged", bytes: copied };
+      }
+      if (available === copied) return { kind: "copied", bytes: copied };
+      await this.folder(harness);
+      const out = await open(target, "a", 0o600);
+      try {
+        for (let at = copied; at < available; ) {
+          const chunk = await readAt(from, at, Math.min(CHUNK_BYTES, available - at));
+          if (!chunk.length) break;
+          await out.write(chunk);
+          at += chunk.length;
+        }
+      } finally {
+        await out.close();
+      }
+      return { kind: "copied", bytes: await sizeOf(target) };
+    } finally {
+      await from.close();
+    }
+  }
+
+  private record(harness: CopiedHarness, sessionId: string, outcome: CopyOutcome, source: string | null, cwd: string | null, before: Row | undefined): void {
+    const at = this.now().toISOString();
+    const was = str(before?.state);
+    if (outcome.kind === "copied") {
+      this.db.prepare("UPDATE transcript_copies SET bytes = ?, state = 'copied', copied_at = ? WHERE harness = ? AND session_id = ?").run(outcome.bytes, at, harness, sessionId);
+      if (source && source !== str(before?.stamped_source)) {
+        void this.stamp(harness, sessionId, { kind: "source", at, harness, cwd, source }).catch((err: Error) => this.log(`transcripts: sidecar: ${err.message}`));
+        this.db.prepare("UPDATE transcript_copies SET stamped_source = ? WHERE harness = ? AND session_id = ?").run(source, harness, sessionId);
+      }
+    } else if (outcome.kind === "diverged") {
+      if (was === "diverged") return;
+      this.db.prepare("UPDATE transcript_copies SET state = 'diverged' WHERE harness = ? AND session_id = ?").run(harness, sessionId);
+      void sizeOf(source ?? "").then((available) => this.stamp(harness, sessionId, { kind: "diverged", at, bytes: outcome.bytes, available }))
+        .catch((err: Error) => this.log(`transcripts: sidecar: ${err.message}`));
+      this.log(`transcripts: a ${harness} session's file no longer extends the office's copy; the copy is kept as it was`);
+    } else if (was === "pending") {
+      this.db.prepare("UPDATE transcript_copies SET state = 'no-source' WHERE harness = ? AND session_id = ?").run(harness, sessionId);
+    }
+  }
+
+  // ── where the client's file is ──────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Claude's own path for a hook's `transcript_path`: `<…>/projects/<folder>/<id>.jsonl`, nothing else. The hook input
+   * comes from a local process; this keeps the office from copying any other file it is pointed at.
+   */
+  private acceptsSource(sessionId: string, source: string): boolean {
+    return basename(source) === `${sessionId}.jsonl` && basename(dirname(dirname(source))) === "projects" && !source.includes("\0");
+  }
+
+  /** infinitary's locateClaudeTranscript: the cwd's own folder first, then every project folder. */
+  private async locate(sessionId: string, cwd: string | null): Promise<string | null> {
+    const file = `${sessionId}.jsonl`;
+    if (cwd) {
+      const direct = join(this.claudeProjects, encodeClaudeProjectDir(cwd), file);
+      if (await exists(direct)) return direct;
+    }
+    let dirs: string[];
+    try { dirs = await readdir(this.claudeProjects); } catch { return null; }
+    for (const dir of dirs) {
+      const candidate = join(this.claudeProjects, dir, file);
+      if (await exists(candidate)) return candidate;
+    }
+    return null;
+  }
+
+  private async folder(harness: CopiedHarness): Promise<void> {
+    await mkdir(join(this.dir, harness), { recursive: true, mode: 0o700 });
+    await chmod(this.dir, 0o700).catch(() => {});
+  }
+
+  private row(harness: CopiedHarness, sessionId: string): Row | undefined {
+    return this.db.prepare("SELECT * FROM transcript_copies WHERE harness = ? AND session_id = ?").get(harness, sessionId) as Row | undefined;
+  }
+
+  private toCopy(r: Row): TranscriptCopy {
+    const harness = String(r.harness) as CopiedHarness;
+    const sessionId = String(r.session_id);
+    return {
+      harness, sessionId, cwd: str(r.cwd), source: str(r.source), path: this.copyPath(harness, sessionId),
+      bytes: Number(r.bytes ?? 0), state: String(r.state) as TranscriptCopy["state"],
+      firstSeenAt: String(r.first_seen_at), copiedAt: str(r.copied_at),
+    };
+  }
+}
+
+async function exists(path: string): Promise<boolean> {
+  try { return (await stat(path)).isFile(); } catch { return false; }
+}
+
+async function sizeOf(path: string): Promise<number> {
+  try { return (await stat(path)).size; } catch { return 0; }
+}
+
+async function readAt(file: import("node:fs/promises").FileHandle, position: number, length: number): Promise<Buffer> {
+  const buffer = Buffer.alloc(length);
+  const { bytesRead } = await file.read(buffer, 0, length, position);
+  return buffer.subarray(0, bytesRead);
+}
