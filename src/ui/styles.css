@@ -539,6 +539,9 @@ span.lead-toggle { border-radius: 6px; justify-self: start; }
 .finished-projects { margin-top: 20px; }
 .finished-projects .order-list { margin-top: 8px; }
 .finished-project { align-items: flex-start; gap: 12px; }
+.settings-section { max-width: 860px; margin-top: 16px; }
+.settings-section > .row { margin: 12px 0 8px; }
+.transcript-copy { align-items: flex-start; gap: 12px; }
 .team-activity h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 10px; }
 @media (max-width: 900px) { .team-activity { grid-template-columns: 1fr; } }
 .world-caller {

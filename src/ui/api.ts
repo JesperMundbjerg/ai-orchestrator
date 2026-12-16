@@ -1,5 +1,5 @@
 import type { CrewTreeUpdate, CrewTreeState } from "../shared/crewtree.ts";
-import type { AgentSwitch, AllLeadsResult, FinishedProjectView, InboxState, Item, ItemDetail, MachineState, PageCheck, Project, Reply, ReplyAction, ReviveResult, StandingLane, Task, Message, Team, WorldAgent, WorldState } from "../shared/types.ts";
+import type { AgentSwitch, AllLeadsResult, FinishedProjectView, InboxState, Item, ItemDetail, MachineState, PageCheck, Project, Reply, ReplyAction, ReviveResult, StandingLane, TranscriptHoldings, TranscriptPurgeResult, Task, Message, Team, WorldAgent, WorldState } from "../shared/types.ts";
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
@@ -37,6 +37,8 @@ export const api = {
   deleteTeam: (teamId: string, force = false) => request<{ ok: true; note: string }>("DELETE", `/api/world/teams/${teamId}`, force ? { force } : {}),
   finished: () => request<FinishedProjectView[]>("GET", "/api/finished"),
   revive: (teamId: string) => request<ReviveResult>("POST", `/api/finished/${teamId}/revive`, {}),
+  transcripts: () => request<TranscriptHoldings>("GET", "/api/transcripts"),
+  purgeTranscripts: (target: ({ keys: string[] } | { all: true }) & { forgo: string[] }) => request<TranscriptPurgeResult>("POST", "/api/transcripts/purge", target),
   teamWorktrees: (teamId: string) => request<{ worktrees: string[]; available: string[] }>("GET", `/api/world/teams/${teamId}/worktrees`),
   addWorktree: (teamId: string, path: string) => request<Team>("POST", `/api/world/teams/${teamId}/worktrees`, { path }),
   removeWorktree: (teamId: string, path: string) => request<Team>("POST", `/api/world/teams/${teamId}/worktrees/remove`, { path }),

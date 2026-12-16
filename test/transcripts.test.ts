@@ -176,3 +176,25 @@ test("passes on one session never append the same bytes twice", async (t) => {
   await Promise.all([store.copy("claude", ID), store.copy("claude", ID), store.copy("claude", ID)]);
   assert.deepEqual(readFileSync(store.copyPath("claude", ID)), readFileSync(source()));
 });
+
+test("the office's holdings count every generation and the sidecar, name no raw id, and a purge of all takes every copy", async (t) => {
+  const { store, cwd, source } = setup(t);
+  writeFileSync(source(), line(1) + line(2));
+  store.seen({ harness: "claude", sessionId: ID, cwd, source: source() });
+  await store.copy("claude", ID);
+  writeFileSync(source(), line(3)); // rewritten: a second generation
+  await store.copy("claude", ID);
+  await store.flushed();
+  const onDisk = [1, 2].reduce((n, g) => n + statSync(store.copyPath("claude", ID, g)).size, statSync(store.sidecarPath("claude", ID)).size);
+
+  const held = await store.holdings();
+  assert.equal(held.count, 1);
+  assert.deepEqual([held.sessions[0]!.generations, held.sessions[0]!.bytes, held.bytes], [2, onDisk, onDisk]);
+  assert.ok(!JSON.stringify(held).includes(ID), "named by its hash only");
+
+  assert.deepEqual(await store.purgeHoldings({ all: true }), { purged: 1, bytes: onDisk });
+  for (const g of [1, 2]) assert.ok(!existsSync(store.copyPath("claude", ID, g)));
+  assert.ok(!existsSync(store.sidecarPath("claude", ID)));
+  assert.deepEqual(await store.holdings(), { count: 0, bytes: 0, sessions: [] });
+  assert.deepEqual(await store.purgeHoldings({ all: true }), { purged: 0, bytes: 0 }, "nothing left: all purges nothing, without an error");
+});

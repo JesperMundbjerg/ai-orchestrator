@@ -9,6 +9,7 @@ import { AutoApproveToggle } from "./components/AutoApproveToggle.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { TaskBoard } from "./components/TaskBoard.tsx";
 import { TeamBoard } from "./components/TeamBoard.tsx";
+import { Settings } from "./components/Settings.tsx";
 import { useChangeSignal, useInboxState, useItemDetail, useRoute } from "./hooks.ts";
 import { forgetCaughtUp, needsYou, nextAfterResponse, nextNeeding, notePutAway, type Filter, type PutAway } from "./queue.ts";
 
@@ -44,7 +45,7 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (route.view === "world" || route.view === "teams" || route.view === "crew" || e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest("input, textarea, select, [contenteditable]")) return;
+      if (route.view === "world" || route.view === "teams" || route.view === "crew" || route.view === "settings" || e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest("input, textarea, select, [contenteditable]")) return;
       const currentId = (e.target as HTMLElement).closest<HTMLElement>("[data-decision-id]")?.dataset.decisionId ?? route.itemId;
       if (e.key === "n") {
         const id = nextNeeding(queue, currentId, putAway);
@@ -114,6 +115,8 @@ export function App() {
             )}
           </main>
         </>
+      ) : route.view === "settings" ? (
+        <Settings tick={tick} />
       ) : route.view === "crew" ? (
         <CrewGuide tick={tick} onBack={() => navigate({ view: "teams", itemId: null })} />
       ) : route.view === "teams" ? (

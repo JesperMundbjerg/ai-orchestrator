@@ -1,10 +1,12 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInboxServer } from "../src/server/http.ts";
 import { createOffice, type OfficeConfig } from "../src/server/office.ts";
 import { encodeClaudeProjectDir } from "../src/server/records/transcripts.ts";
+import { sessionKey } from "../src/server/db.ts";
+import type { TranscriptHoldings } from "../src/shared/types.ts";
 import { closeServer, listenMade, tempDir, waitFor } from "./helpers.ts";
 
 // The office's records keep raw session ids and the paths of transcripts and their copies (DESIGN "Only the owner reads
@@ -83,4 +85,28 @@ test("no route serves a session's raw id, its transcript's path or the office's 
   // The world, read as the UI reads it, with the agent on the floor.
   const world = await (await fetch(`http://127.0.0.1:${port}/api/world`)).json() as { agents: unknown[] };
   assert.ok(world.agents.length >= 1, "the session is in the office, so the walk saw it");
+
+  // What the founder's Settings shows of the copies, and the purge: by hashed key only.
+  const holdings = await (await fetch(`http://127.0.0.1:${port}/api/transcripts`)).json() as TranscriptHoldings;
+  assert.equal(holdings.count, 1);
+  const [held] = holdings.sessions;
+  assert.equal(held!.key, sessionKey("claude", ID));
+  assert.deepEqual([held!.folder, held!.projects, held!.generations], ["repo", [{ teamId: "t-finished", name: "Atoms" }], 1]);
+  assert.ok(held!.agent, "named by its agent");
+  assert.ok(held!.bytes >= copy.bytes, "its size on disk, sidecar included");
+  assert.equal((await post("/api/transcripts/purge", {})).status, 400, "nothing named");
+  assert.equal((await post("/api/transcripts/purge", { keys: ["nope"] })).status, 404);
+  // A finished project points at it: purged only when the request says that project gives up its conversation.
+  for (const body of [{ keys: [held!.key] }, { all: true }, { keys: [held!.key], forgo: ["another"] }]) {
+    const refused = await post("/api/transcripts/purge", body);
+    assert.equal(refused.status, 409);
+    assert.match(((await refused.json()) as { error: string }).error, /nothing purged: Atoms would no longer be able to resume its conversation/);
+    assert.ok(existsSync(copy.path), "nothing purged");
+  }
+  const purged = await post("/api/transcripts/purge", { keys: [held!.key], forgo: ["t-finished"] });
+  assert.equal(purged.status, 200);
+  assert.deepEqual(await purged.json(), { purged: 1, bytes: held!.bytes });
+  assert.ok(!existsSync(copy.path), "the copy is gone");
+  assert.ok(existsSync(source), "Claude's own file is never touched");
+  assert.equal(((await (await fetch(`http://127.0.0.1:${port}/api/transcripts`)).json()) as TranscriptHoldings).count, 0);
 });

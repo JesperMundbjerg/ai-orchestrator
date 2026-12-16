@@ -31,7 +31,7 @@ import type { Usage } from "./usage.ts";
 import type { World } from "./world.ts";
 import { InputLog, inputLogBatchSchema } from "./inputlog.ts";
 import { commentAnswerSchema, commentAskSchema, commentEditSchema, commentMatches, commentReleaseSchema, commentReplySchema, commentStatusSchema, commentVerifySchema, commentWithdrawSchema, pageCommentGroupSchema, pageCommentSchema, pageOriginsSchema, type PageComments } from "./pagecomments.ts";
-import type { Transcripts } from "./records/transcripts.ts";
+import { purgeSchema, type Transcripts } from "./records/transcripts.ts";
 import { COMMENT_ID, commentEvent, parsePathFilter, parseVerificationFilter } from "../shared/pagecomments.ts";
 import { pipelineSchemas, waiverSchemas, overrideSchema, layoutSchema, deliveryHandoffSchema, deliveryReviewSchema, pipelineSubmitSchema, telemetryQuery, telemetryReportSchema } from "./pipelines/protocol.ts";
 import { connect, type ChangeBus } from "./office.ts";
@@ -117,6 +117,9 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     // Finished projects (records/finished.ts): shown without tokens or transcript paths, and revived (founder decision 10).
     route("GET", /^\/api\/finished$/, emptySchema, () => needWorld().finishedProjects()),
     route("POST", /^\/api\/finished\/([\w-]+)\/revive$/, emptySchema, (_r, _b, [id]) => needWorld().revive(id!)),
+    // The office's transcript copies (records/transcripts.ts): sizes by hashed session, and the founder's purge.
+    route("GET", /^\/api\/transcripts$/, emptySchema, () => needTranscripts().holdings()),
+    route("POST", /^\/api\/transcripts\/purge$/, purgeSchema, (_r, b) => needTranscripts().purgeHoldings(b)),
     // A team's other worktrees (lanes), and folding a project into another; neither touches anything on disk.
     route("GET", /^\/api\/world\/teams\/([\w-]+)\/worktrees$/, emptySchema, (_r, _b, [id]) => needWorld().worktrees(id!)),
     route("POST", /^\/api\/world\/teams\/([\w-]+)\/worktrees$/, validation.worktreeSchema, (_r, b, [id]) => needWorld().addWorktree(id!, b.path)),
@@ -270,6 +273,11 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
   function needWorld(): World {
     if (!world) throw new InboxError(404, "this service runs without the office world");
     return world;
+  }
+
+  function needTranscripts(): Transcripts {
+    if (!opts.transcripts) throw new InboxError(404, "this service keeps no transcript copies");
+    return opts.transcripts;
   }
 
   function needSwitches(): Switches {

@@ -4,7 +4,7 @@ import { api } from "../api.ts";
 import type { Route, View } from "../hooks.ts";
 import { isParked, needsYou } from "../queue.ts";
 
-const VIEWS: Array<{ view: Exclude<View, "world" | "teams" | "crew">; label: string }> = [
+const VIEWS: Array<{ view: Exclude<View, "world" | "teams" | "crew" | "settings">; label: string }> = [
   { view: "needs", label: "Needs you" },
   { view: "working", label: "Working" },
   { view: "parked", label: "Parked" },
@@ -12,7 +12,7 @@ const VIEWS: Array<{ view: Exclude<View, "world" | "teams" | "crew">; label: str
 
 export function Sidebar({ state, route, navigate }: { state: InboxState; route: Route; navigate: (r: Partial<Route>) => void }) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const counts: Record<Exclude<View, "world" | "teams" | "crew">, number> = {
+  const counts: Record<Exclude<View, "world" | "teams" | "crew" | "settings">, number> = {
     needs: needsYou(state, "all", route.projectId).length,
     working: state.tasks.filter((t) => !isParked(state, t) && (!route.projectId || t.projectId === route.projectId)).length,
     parked: state.tasks.filter((t) => isParked(state, t) && (!route.projectId || t.projectId === route.projectId)).length,
@@ -37,6 +37,11 @@ export function Sidebar({ state, route, navigate }: { state: InboxState; route: 
         <li>
           <button className={route.view === "teams" || route.view === "crew" ? "active" : ""} onClick={() => navigate({ view: "teams", itemId: null })}>
             <span>Projects</span>
+          </button>
+        </li>
+        <li>
+          <button className={route.view === "settings" ? "active" : ""} onClick={() => navigate({ view: "settings", itemId: null })}>
+            <span>Settings</span>
           </button>
         </li>
       </ul>

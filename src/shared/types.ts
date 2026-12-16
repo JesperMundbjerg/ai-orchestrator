@@ -955,6 +955,43 @@ export interface FinishedProjectView {
   capabilities: { revive: boolean; reviveUnavailable?: string };
 }
 
+/**
+ * One session transcript the office holds a copy of (GET /api/transcripts), as anyone may see it: named by `key`, the
+ * hash the office keys sessions by, never by its raw id or a path.
+ */
+export interface TranscriptHolding {
+  key: string;
+  harness: Harness;
+  /** The agent it was, when the office knows. */
+  agent: string | null;
+  /** The last part of the folder it ran in. */
+  folder: string | null;
+  /**
+   * Finished projects whose record points at this copy to resume their lead's conversation. A purge must name them in
+   * `forgo`, after saying they can then no longer resume it.
+   */
+  projects: Array<{ teamId: string; name: string }>;
+  /** On disk: every generation of the copy and its sidecar. */
+  bytes: number;
+  /** How many copies there are: one more each time the client's file was rewritten. */
+  generations: number;
+  firstSeenAt: string;
+  copiedAt: string | null;
+}
+
+export interface TranscriptHoldings {
+  count: number;
+  bytes: number;
+  /** Biggest first. */
+  sessions: TranscriptHolding[];
+}
+
+/** What a purge deleted (POST /api/transcripts/purge). */
+export interface TranscriptPurgeResult {
+  purged: number;
+  bytes: number;
+}
+
 /** What reviving a finished project did (POST /api/finished/:id/revive). */
 export interface ReviveResult {
   ok: true;

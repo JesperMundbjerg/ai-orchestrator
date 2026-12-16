@@ -6,13 +6,16 @@
 // sees: a turn's end and a session's end (Claude's hooks), a herdr pane's session leaving presence, and a 10-minute tick.
 // The copy is the client's file, byte for byte: each pass appends only what the client added since, after checking the
 // copy is still a prefix of the client's file. A file that no longer extends the copy (rewritten, or another session
-// under the same id) is never spliced in: the pass says so in the sidecar and leaves the copy as it was.
+// under the same id) is never spliced in and never truncates it: the pass says so in the sidecar, leaves that copy as it
+// was and starts the next generation, `<id>.<n>.jsonl`, from the file as it is now.
 //
 // Beside each copy sits `<id>.served.jsonl`, the sidecar for what the transcript cannot carry: where the copy came
 // from and when it stopped following its source. An SDK session adds what it was served (prompt, instructions, tools).
 //
-// Nothing here deletes a copy but `purge`, which only an explicit request reaches. The raw session id and both paths
-// are the office's own: they live in `transcript_copies` (which names no agent) and on disk, and no route serves them.
+// Nothing here deletes a copy but `purge`, which only an explicit request reaches (`POST /api/transcripts/purge`, the
+// founder's Purge in Settings). The raw session id and both paths are the office's own: they live in `transcript_copies`
+// (which names no agent) and on disk, and no route serves them. What the office shows of its copies (`holdings`) names
+// each session by its `sessionKey` hash, with its agent's name, its folder's last part and its size on disk.
 //
 // Adapted from infinitary's SessionRecordStore (src/core/storage/sessionRecordStore.ts, `mirror`, `stamp`, sidecar)
 // and its transcript lookup (src/core/claude/claudeTranscript.ts, `encodeClaudeProjectDir`, `locateClaudeTranscript`),
@@ -23,7 +26,16 @@ import type { DatabaseSync } from "node:sqlite";
 import { chmod, copyFile, mkdir, open, readdir, rename, rm, stat, appendFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import type { Harness } from "../../shared/types.ts";
+import type { Harness, TranscriptHolding, TranscriptHoldings, TranscriptPurgeResult } from "../../shared/types.ts";
+import { sessionKey } from "../db.ts";
+import { InboxError } from "../errors.ts";
+import { boolean, list, nonempty, object, optional } from "../../shared/agent-protocol.ts";
+
+/**
+ * `POST /api/transcripts/purge`: the sessions to purge by `TranscriptHolding.key`, or `all`; and `forgo`, the finished
+ * projects (by team id) the founder was told can then no longer resume their conversation.
+ */
+export const purgeSchema = object({ keys: optional(list(nonempty)), all: optional(boolean), forgo: optional(list(nonempty)) });
 
 /** Where Claude Code keeps its sessions: `<config>/projects/<encoded cwd>/<id>.jsonl`. */
 export function claudeProjectsDir(): string {
@@ -233,6 +245,70 @@ export class Transcripts {
     if (!COPIED.has(harness) || !isSessionId(sessionId)) return null;
     const row = this.row(harness as CopiedHarness, sessionId);
     return row ? this.toCopy(row) : null;
+  }
+
+  /**
+   * `GET /api/transcripts`: every copy the office holds (not purged), biggest first, as anyone may see it: the session by
+   * its `sessionKey` hash, the agent it was (by the office's session record, else a finished project's), the last part
+   * of its folder, the finished projects that would resume from it, and its size on disk with every generation and its
+   * sidecar. Only stat calls; never a raw id or a path.
+   */
+  async holdings(): Promise<TranscriptHoldings> {
+    const rows = this.db.prepare("SELECT * FROM transcript_copies WHERE state != 'purged'").all() as Row[];
+    const agents = new Map((this.db.prepare("SELECT s.session_key AS k, a.name AS name FROM world_agent_sessions s JOIN world_agents a ON a.id = s.agent_id").all() as Row[]).map((r) => [String(r.k), String(r.name)]));
+    const finished = this.db.prepare("SELECT f.name AS name, p.name AS project, p.team_id AS team_id FROM finished_sessions f JOIN finished_projects p ON p.team_id = f.team_id WHERE f.harness = ? AND f.resume_token = ? ORDER BY p.finished_at DESC");
+    const sessions: TranscriptHolding[] = [];
+    for (const r of rows) {
+      const copy = this.toCopy(r);
+      const key = sessionKey(copy.harness, copy.sessionId);
+      const kept = finished.all(copy.harness, copy.sessionId) as Row[];
+      sessions.push({
+        key, harness: copy.harness,
+        agent: agents.get(key) ?? (kept[0] ? String(kept[0].name) : null),
+        folder: copy.cwd ? basename(copy.cwd) : null,
+        projects: [...new Map(kept.map((k) => [String(k.team_id), { teamId: String(k.team_id), name: String(k.project) }])).values()],
+        bytes: await this.onDisk(copy), generations: copy.generation,
+        firstSeenAt: copy.firstSeenAt, copiedAt: copy.copiedAt,
+      });
+    }
+    sessions.sort((a, b) => b.bytes - a.bytes || a.firstSeenAt.localeCompare(b.firstSeenAt));
+    return { count: sessions.length, bytes: sessions.reduce((n, h) => n + h.bytes, 0), sessions };
+  }
+
+  /**
+   * `POST /api/transcripts/purge`: purges the copies named by `TranscriptHolding.key`, or every one. Each is deleted with
+   * its earlier generations and sidecar and never copied again. A copy a finished project's record points at is purged
+   * only when the request names that project in `forgo`, which the founder's confirm said can then no longer resume
+   * its conversation; otherwise nothing is purged (409 `purge_strands_finished`, naming them). 404 when no key names a
+   * copy the office holds.
+   */
+  async purgeHoldings(request: { keys?: string[]; all?: boolean; forgo?: string[] }): Promise<TranscriptPurgeResult> {
+    if (!request.all && !request.keys?.length) throw new InboxError(400, "name the copies to purge, or all", "purge_nothing_named");
+    const wanted = new Set(request.keys ?? []);
+    const rows = (this.db.prepare("SELECT * FROM transcript_copies WHERE state != 'purged'").all() as Row[]).map((r) => this.toCopy(r))
+      .filter((c) => request.all || wanted.has(sessionKey(c.harness, c.sessionId)));
+    if (!rows.length && !request.all) throw new InboxError(404, "the office holds no copy by that name (purged already?)", "purge_not_found");
+    const forgo = new Set(request.forgo ?? []);
+    const pointing = this.db.prepare("SELECT DISTINCT p.team_id AS team_id, p.name AS name FROM finished_sessions f JOIN finished_projects p ON p.team_id = f.team_id WHERE f.harness = ? AND f.resume_token = ?");
+    const stranded = new Map<string, string>();
+    for (const c of rows) for (const r of pointing.all(c.harness, c.sessionId) as Row[]) if (!forgo.has(String(r.team_id))) stranded.set(String(r.team_id), String(r.name));
+    if (stranded.size) {
+      throw new InboxError(409, `nothing purged: ${[...stranded.values()].join(", ")} would no longer be able to resume ${stranded.size === 1 ? "its" : "their"} conversation; purge again saying so`, "purge_strands_finished");
+    }
+    let bytes = 0;
+    for (const c of rows) {
+      bytes += await this.onDisk(c);
+      await this.purge(c.harness, c.sessionId);
+    }
+    if (rows.length) this.log(`transcripts: purged ${rows.length} ${rows.length === 1 ? "copy" : "copies"} (${bytes} bytes) on request`);
+    return { purged: rows.length, bytes };
+  }
+
+  /** A copy's size on disk: every generation and the sidecar. */
+  private async onDisk(copy: TranscriptCopy): Promise<number> {
+    let n = await sizeOf(this.sidecarPath(copy.harness, copy.sessionId));
+    for (let g = 1; g <= copy.generation; g++) n += await sizeOf(this.copyPath(copy.harness, copy.sessionId, g));
+    return n;
   }
 
   /** The sidecar's records, oldest first; a torn line (a crash mid-append) is skipped. */
