@@ -4,7 +4,8 @@
 // so nothing can stay there), and the workspaces that go with them: one left empty, or the one
 // herdr opened for the repository's main checkout when the office made the worktree. Anything
 // else is left and said so. It never guesses: a plain shell in a shared main checkout that no
-// record gives the team is the founder's. Never `herdr server stop`, never `workspace close --group`.
+// record gives the team is the founder's. A crew worktree going has a workspace of its own, made for it with every pane in it:
+// all of it closes before its folder is removed (`closeOwnWorkspaces`). Never `herdr server stop`, never `workspace close --group`.
 
 import type { AgentSource } from "./agent-source.ts";
 
@@ -85,6 +86,16 @@ export class FinishCleanup {
     return !!top && !!cwd && (cwd === top || cwd.startsWith(`${top}/`));
   }
 
+  /**
+   * The crew worktrees going: the one `inbox pane finish` finishes, or those going with their team. Each has a herdr workspace
+   * of its own, made for it with every pane in it (`inbox pane`), which is closed before its folder is removed
+   * (`closeOwnWorkspaces`): herdr closes a workspace when its last pane closes, and `herdr worktree remove` would open a
+   * new one (with a fresh shell in the folder) to remove it through.
+   */
+  private crewFolders(): string[] {
+    return this.scope.worktreeOnly ? (this.scope.top ? [this.scope.top] : []) : this.scope.alsoRemoved ?? [];
+  }
+
   /** Whether `cwd` is in a folder finishing removes: the team's own worktree or one of the crew worktrees going with it. */
   private removing(cwd: string | null | undefined): boolean {
     return this.inside(cwd) || (this.scope.alsoRemoved ?? []).some((p) => this.inside(cwd, p));
@@ -126,6 +137,9 @@ export class FinishCleanup {
     // What runs in the folders going away.
     for (const l of live) if (this.removing(l.cwd)) consider(l.paneId, `${agentName(l.paneId)} working in the worktree`, true, agentName(l.paneId));
     for (const p of this.panes ?? []) if (this.removing(p.cwd) || this.removing(p.foregroundCwd)) consider(p.paneId, `a shell in the worktree`, true, `a shell`);
+    // Whatever is open in a crew worktree's own workspace goes with it, wherever it has wandered.
+    const own = await this.ownWorkspaces();
+    for (const p of this.panes ?? []) if (own.some((w) => w.workspaceId === p.workspaceId)) consider(p.paneId, `a pane in the worktree's own workspace`, true, `a pane in its workspace`);
     // What the office knows is the team's, wherever it is; not when only one crew worktree goes.
     for (const a of scope.worktreeOnly ? [] : scope.agents) {
       if (!a.paneId || a.teamId !== scope.team.id) continue;
@@ -138,6 +152,35 @@ export class FinishCleanup {
     if (strangers.length) this.refusal = `${strangers.join(" and ")} and works in ${[scope.top, ...(scope.alsoRemoved ?? [])].filter(Boolean).join(" or ")}, which ${scope.alsoRemoved?.length ? "are" : "is"} being removed`;
     else for (const paneId of this.candidates.keys()) this.touched.add(this.workspaceOf(paneId) ?? "");
     this.touched.delete("");
+  }
+
+  /** The workspaces herdr has open on a crew worktree going (`crewFolders`); none when herdr cannot list them. */
+  private async ownWorkspaces(): Promise<WorkspaceInfo[]> {
+    const folders = this.crewFolders();
+    if (!folders.length || !this.source.workspaces) return [];
+    try {
+      return (await this.source.workspaces()).filter((w) => !!w.checkoutPath && folders.includes(w.checkoutPath));
+    } catch (err) {
+      this.left.push(`herdr's workspace list could not be read (${message(err)}), so the crew worktree's own workspace was not looked for`);
+      return [];
+    }
+  }
+
+  /**
+   * After `closePanes`, before a crew worktree's folder is removed: closes the workspace still open on it (one herdr kept,
+   * or one opened on it since, such as by an earlier finish's `herdr worktree remove`). It was made for the worktree, so
+   * nothing in it stays; a pane in it that is another team's or the office's own refused the finish in `plan`. Throws when
+   * one cannot be closed, so the folder is not removed under it.
+   */
+  async closeOwnWorkspaces(): Promise<void> {
+    if (!this.crewFolders().length || !this.source.workspaces || !this.source.closeWorkspace) return;
+    const folders = this.crewFolders();
+    const open = (await this.source.workspaces()).filter((w) => !!w.checkoutPath && folders.includes(w.checkoutPath));
+    for (const w of open) {
+      await this.source.closeWorkspace(w.workspaceId);
+      this.closed.push(`workspace ${w.label ? `"${w.label}" ` : ""}(${w.workspaceId}), the crew worktree's own`);
+      this.closedInWorktree++;
+    }
   }
 
   private workspaceOf(paneId: string): string | null {

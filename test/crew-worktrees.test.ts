@@ -3,14 +3,15 @@
 // repository declares one, and `inbox pane finish` / finishing the team takes worktree, branch and port back.
 // `--shared` keeps the old shared pane. herdr is a fake here (and a stand-in script for the CLI's own split):
 // no real pane or agent starts. Its `createWorktree` makes the worktree with git, as herdr does, and its
-// `removeWorktree` removes one without --force, as herdr may.
+// `removeWorktree` removes one without --force, as herdr may. `herdr091` is a fake that behaves as herdr 0.9.1's own log
+// shows it did when crew-1 and crew-2 were left half removed.
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo, type Server } from "node:net";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
@@ -54,8 +55,8 @@ function repository(t: TestContext, adapter: object | null = null) {
   return { dir, root };
 }
 
-/** An office with a fake herdr that is up unless `herdr` is false; it records the panes opened, with their environment. */
-function office(t: TestContext, herdr = true) {
+/** An office with a fake herdr that is up unless `herdr` is false; it records the panes opened, with their environment. `herdr091` replaces it. */
+function office(t: TestContext, herdr = true, custom: AgentSource | null = null) {
   const db = openDatabase(":memory:");
   const files = tempDir(t, "crew-worktrees-files-");
   const inbox = new Inbox(db, join(files, "files"), noPresence);
@@ -89,7 +90,7 @@ function office(t: TestContext, herdr = true) {
     closeWorkspace: async () => {},
     removeWorktree: async (repoRoot, path) => void git(repoRoot, "worktree", "remove", path),
   };
-  const world = new World(db, source, () => inbox.state(), undefined, undefined, { decisions: inbox });
+  const world = new World(db, custom ?? source, () => inbox.state(), undefined, undefined, { decisions: inbox });
   t.after(() => db.close());
   return {
     db, inbox, world, created, opened, closed,
@@ -104,12 +105,12 @@ const claude = (paneId: string, cwd: string, status: LiveAgent["status"] = "idle
   ({ paneId, harness: "claude", sessionId: `s-${paneId}`, cwd, status, title: null, name: null });
 const branchExists = (root: string, branch: string) => { try { git(root, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`); return true; } catch { return false; } };
 const crewOf = (o: ReturnType<typeof office>, teamId: string) => o.world.state().teams.find((x) => x.id === teamId)?.crewWorktrees ?? [];
-const commit = (cwd: string, file: string) => { writeFileSync(join(cwd, file), `${file}\n`); git(cwd, "add", "."); git(cwd, "commit", "-qm", file); };
+const commit = (cwd: string, file: string) => { mkdirSync(dirname(join(cwd, file)), { recursive: true }); writeFileSync(join(cwd, file), `${file}\n`); git(cwd, "add", "."); git(cwd, "commit", "-qm", file); };
 
 /** A project led by a desktop session in the main checkout, with a member working in the project's own worktree on a commit of its own. */
-async function project(t: TestContext, adapter: object | null = null, herdr = true) {
+async function project(t: TestContext, adapter: object | null = null, herdr = true, custom: AgentSource | null = null) {
   const { dir, root } = repository(t, adapter);
-  const o = office(t, herdr);
+  const o = office(t, herdr, custom);
   const { team } = await o.world.createDesktopTeam(desktop(root), { name: "Atlas" });
   commit(team.path, "project.txt");
   const mate = desktop(team.path, "mate");
@@ -355,7 +356,8 @@ test("finishing a crew worktree never stops what still runs in it, such as its d
   assert.deepEqual(crewOf(o, team.id), [{ path: made.path, devPort: range[0] }]);
 
   o.herdr(false);
-  await assert.rejects(o.world.finishWorktree(mate, "server"), /herdr is not running, so the panes in .* cannot be closed, and .* still runs there: nothing was removed/);
+  await assert.rejects(o.world.finishWorktree(mate, "server"), (e: { code: string; message: string }) => e.code === "finish_running"
+    && new RegExp(`herdr is not running, so the panes in .* cannot be closed, and node \\(pid ${server.pid}\\) still runs there: nothing was removed`).test(e.message));
 
   // Once the crew stops it, it finishes (here with git, herdr being off).
   server.kill("SIGTERM");
@@ -432,4 +434,214 @@ test("orchestrator.json's devServer: a port range and a variable name (PORT by d
 test("freePort hands out the lowest port that is neither taken nor in use, and none when all are", async () => {
   assert.equal(await freePort([3000, 3003], (p) => p === 3000, async (p) => p === 3001), 3002);
   assert.equal(await freePort([3000, 3001], (p) => p === 3000, async () => true), null);
+});
+
+/**
+ * herdr 0.9.1 as its own server log shows it finishing crew-1 and crew-2 (finish-fix): closing a workspace's last pane
+ * closes the workspace in the same request, and `worktree remove` removes a worktree only through a workspace open on it,
+ * so with none open it first runs `worktree open`, which makes one with a fresh shell in the folder. Its removal is git's
+ * without --force, and a failed one leaves that workspace open. `log` says what happened, in order, and whether the folder
+ * was still there when a workspace closed.
+ */
+function herdr091(lastPaneClosesWorkspace = true) {
+  let workspaceNo = 0;
+  let paneNo = 0;
+  const workspaces = new Map<string, { label: string; checkoutPath: string; repoRoot: string }>();
+  const panes: Array<{ paneId: string; workspaceId: string; cwd: string }> = [];
+  const log: string[] = [];
+  const open = (checkoutPath: string, repoRoot: string, label: string) => {
+    const workspaceId = `w${++workspaceNo}`;
+    workspaces.set(workspaceId, { label, checkoutPath, repoRoot });
+    const pane = { paneId: `${workspaceId}:p${++paneNo}`, workspaceId, cwd: checkoutPath };
+    panes.push(pane);
+    return pane;
+  };
+  const close = (workspaceId: string, why: string) => {
+    const w = workspaces.get(workspaceId);
+    if (!w) throw new Error(`no workspace ${workspaceId}`);
+    workspaces.delete(workspaceId);
+    for (let i = panes.length - 1; i >= 0; i--) if (panes[i]!.workspaceId === workspaceId) panes.splice(i, 1);
+    log.push(`workspace ${workspaceId} closed (${why}), its folder ${existsSync(w.checkoutPath) ? "still there" : "gone"}`);
+  };
+  const source: AgentSource = {
+    available: () => true,
+    live: () => [],
+    prompt: async () => {},
+    notify: async () => {},
+    createWorktree: async (repoRoot, place) => {
+      git(repoRoot, "worktree", "add", "-q", "-b", place.branch, place.path, ...(place.base ? [place.base] : []));
+      const pane = open(place.path, repoRoot, place.label);
+      log.push(`worktree create ${pane.workspaceId}`);
+      return { paneId: pane.paneId };
+    },
+    openPane: async (cwd, beside) => {
+      const workspaceId = beside!.split(":")[0]!;
+      const pane = { paneId: `${workspaceId}:p${++paneNo}`, workspaceId, cwd };
+      panes.push(pane);
+      return pane.paneId;
+    },
+    startAgent: async () => {},
+    closePane: async (paneId) => {
+      const at = panes.findIndex((p) => p.paneId === paneId);
+      if (at < 0) throw new Error(`no pane ${paneId}`);
+      const [pane] = panes.splice(at, 1);
+      log.push(`pane ${paneId} closed`);
+      if (lastPaneClosesWorkspace && !panes.some((p) => p.workspaceId === pane!.workspaceId)) close(pane!.workspaceId, "its last pane closed");
+    },
+    panes: async () => panes.map((p) => ({ paneId: p.paneId, workspaceId: p.workspaceId, tabId: null, cwd: p.cwd, foregroundCwd: null })),
+    workspaces: async () => [...workspaces].map(([workspaceId, w]) => ({ workspaceId, label: w.label, paneCount: panes.filter((p) => p.workspaceId === workspaceId).length, checkoutPath: w.checkoutPath, repoRoot: w.repoRoot, linked: w.checkoutPath !== w.repoRoot })),
+    closeWorkspace: async (workspaceId) => close(workspaceId, "workspace close"),
+    removeWorktree: async (repoRoot, path) => {
+      let workspaceId = [...workspaces].find(([, w]) => w.checkoutPath === path)?.[0];
+      if (!workspaceId) {
+        workspaceId = open(path, repoRoot, basename(path)).workspaceId;
+        log.push(`worktree open ${workspaceId}, a fresh shell in the folder`);
+      }
+      log.push(`worktree remove ${workspaceId}`);
+      git(repoRoot, "worktree", "remove", path);
+      close(workspaceId, "worktree remove");
+    },
+  };
+  return { source, log, workspaces, panes };
+}
+
+const listed = (root: string, path: string) => git(root, "worktree", "list", "--porcelain").split("\n").includes(`worktree ${path}`);
+
+test("finishing a crew worktree closes its own workspace before its folder goes and removes it with git, never reopening it in herdr, Finder's .DS_Store and all", async (t) => {
+  const range = await freeRange(2);
+  const herdr = herdr091();
+  const { root, o, team, mate } = await project(t, { devServer: { ports: range, env: "SIM_DEV_PORT" } }, true, herdr.source);
+  const made = await o.world.openWorktree(mate, undefined);
+  // The dev server port's pane was split from herdr's first one, which was closed: the crew's workspace holds the crew's pane.
+  const own = made.paneId!.split(":")[0]!;
+  assert.deepEqual(herdr.panes.filter((p) => p.workspaceId === own).map((p) => p.paneId), [made.paneId]);
+  // A shell in that workspace that has wandered out of the folder, and Finder's metadata where it has shown folders.
+  const wandered = await herdr.source.openPane!(root, made.paneId, "x");
+  mkdirSync(join(made.path, "docs"));
+  writeFileSync(join(made.path, ".DS_Store"), "finder\n");
+  writeFileSync(join(made.path, "docs", ".DS_Store"), "finder\n");
+
+  const done = await o.world.finishWorktree(mate, "crew-1");
+  assert.match(done.note, /crew-1 is finished: .*repo-crew-1 is removed, and its dev server port \d+ is free\. Branch worktree-crew-1 is deleted/);
+  assert.deepEqual(herdr.log.filter((l) => /worktree (open|remove)/.test(l)), [], "herdr was never asked to open or remove it");
+  assert.deepEqual(herdr.log.filter((l) => l.startsWith(`workspace ${own} `)), [`workspace ${own} closed (its last pane closed), its folder still there`]);
+  assert.ok(herdr.log.includes(`pane ${wandered} closed`), "every pane in the worktree's own workspace goes with it");
+  assert.ok(!existsSync(made.path), ".DS_Store files went with the folder");
+  assert.equal(listed(root, made.path), false);
+  assert.equal(branchExists(root, "worktree-crew-1"), false);
+  assert.deepEqual(crewOf(o, team.id), []);
+  assert.deepEqual([...herdr.workspaces.values()].filter((w) => w.checkoutPath === made.path), []);
+
+  // A herdr that keeps a workspace once its last pane is closed: it is closed by the office, still before the folder goes.
+  const keeps = herdr091(false);
+  const second = await project(t, null, true, keeps.source);
+  const kept = await second.o.world.openWorktree(second.mate, "kept");
+  const keptOwn = kept.paneId!.split(":")[0]!;
+  await second.o.world.finishWorktree(second.mate, "kept");
+  assert.deepEqual(keeps.log.filter((l) => l.startsWith(`workspace ${keptOwn} `)), [`workspace ${keptOwn} closed (workspace close), its folder still there`]);
+  assert.ok(!existsSync(kept.path));
+});
+
+test("the crew-2 incident: a finish that herdr's worktree remove left half removed, with a fresh shell's workspace on it and its record, is completed by finishing again", async (t) => {
+  const range = await freeRange(2);
+  const herdr = herdr091();
+  const { root, o, team, mate } = await project(t, { devServer: { ports: range } }, true, herdr.source);
+  const made = await o.world.openWorktree(mate, undefined);
+  commit(made.path, "space-app/page.txt");
+  git(root, "merge", "-q", "--ff-only", "worktree-crew-1");
+  mkdirSync(join(made.path, "node_modules", "lib"), { recursive: true });
+  writeFileSync(join(made.path, "node_modules", "lib", "index.js"), "ignored\n");
+
+  // The old order: the crew pane closed (and with it, in herdr, its workspace), then herdr's worktree remove, which opened the
+  // worktree again with a fresh shell and stopped part way. A folder git cannot empty stands in for the .DS_Store Finder wrote.
+  await herdr.source.closePane(made.paneId!);
+  chmodSync(join(made.path, "space-app"), 0o555);
+  t.after(() => { if (existsSync(join(made.path, "space-app"))) chmodSync(join(made.path, "space-app"), 0o755); });
+  await assert.rejects(herdr.source.removeWorktree(root, made.path), /failed to delete/);
+  assert.match(herdr.log.join("\n"), /worktree open (w\d+), a fresh shell in the folder\nworktree remove \1$/);
+  assert.ok(existsSync(join(made.path, "space-app", "page.txt")), "half removed");
+  assert.equal(listed(root, made.path), false, "and git no longer lists it");
+  assert.equal(crewOf(o, team.id).length, 1, "its record is kept");
+  const shell = herdr.panes.find((p) => p.cwd === made.path)!;
+  assert.ok(shell, "the fresh shell's workspace is still open on it");
+  chmodSync(join(made.path, "space-app"), 0o755);
+  writeFileSync(join(made.path, ".DS_Store"), "finder\n");
+  writeFileSync(join(made.path, "space-app", ".DS_Store"), "finder\n");
+
+  const done = await o.world.finishWorktree(mate, "crew-1");
+  assert.match(done.note, /repo-crew-1, which an earlier finish left half removed, is removed, and its dev server port \d+ is free\. Branch worktree-crew-1 is deleted: its commits are on main\./);
+  assert.ok(done.closed.some((c) => c.includes(shell.paneId)), "the fresh shell was closed");
+  assert.ok(!existsSync(made.path));
+  assert.equal(branchExists(root, "worktree-crew-1"), false);
+  assert.deepEqual(crewOf(o, team.id), []);
+  assert.deepEqual(herdr.panes.filter((p) => p.cwd.startsWith(made.path)), []);
+  assert.deepEqual([...herdr.workspaces.values()].filter((w) => w.checkoutPath === made.path), []);
+});
+
+test("a removal that stops part way says what is left and keeps record, port and branch; a file left that is not on the branch is never deleted; finishing again completes it", async (t) => {
+  const range = await freeRange(2);
+  const herdr = herdr091();
+  const { root, o, team, mate } = await project(t, { devServer: { ports: range } }, true, herdr.source);
+  const made = await o.world.openWorktree(mate, "stuck");
+  commit(made.path, "locked/inner.txt");
+  git(root, "merge", "-q", "--ff-only", "worktree-stuck");
+  const locked = join(made.path, "locked");
+  chmodSync(locked, 0o555);
+  t.after(() => { if (existsSync(locked)) chmodSync(locked, 0o755); });
+
+  await assert.rejects(o.world.finishWorktree(mate, "stuck"), (e: { status: number; code: string; message: string }) => e.status === 502 && e.code === "finish_incomplete"
+    && /repo-stuck is not removed: git stopped part way \(.*failed to delete.*\) and no longer lists it, and the rest could not be deleted .*: \d+ files? (is|are) left \(.*locked\/inner\.txt/.test(e.message)
+    && /Its record, its dev server port \d+ and its branch are kept: inbox pane finish repo-stuck again finishes it once that is dealt with\./.test(e.message));
+  assert.deepEqual(crewOf(o, team.id), [{ path: made.path, devPort: range[0] }]);
+  assert.ok(branchExists(root, "worktree-stuck"));
+  assert.equal(listed(root, made.path), false);
+
+  // Something written into the half-removed folder since is not the branch's: it refuses, and deletes nothing.
+  writeFileSync(join(made.path, "notes.txt"), "mine\n");
+  await assert.rejects(o.world.finishWorktree(mate, "stuck"), (e: { code: string; message: string }) => e.code === "finish_incomplete"
+    && /1 file in it is not on refs\/heads\/worktree-stuck as it is \(notes\.txt\), so nothing more was removed/.test(e.message));
+  assert.equal(readFileSync(join(made.path, "notes.txt"), "utf8"), "mine\n");
+
+  rmSync(join(made.path, "notes.txt"));
+  chmodSync(locked, 0o755);
+  const done = await o.world.finishWorktree(mate, "stuck");
+  assert.match(done.note, /repo-stuck, which an earlier finish left half removed, is removed, and its dev server port \d+ is free\. Branch worktree-stuck is deleted/);
+  assert.ok(!existsSync(made.path));
+  assert.deepEqual(crewOf(o, team.id), []);
+});
+
+test("a half-removed crew folder whose record is gone too (crew-1) is finished by its name; another repository's folder or a healthy worktree nobody recorded is not", async (t) => {
+  const { dir, root, o, team, mate } = await project(t, null, false);
+  const made = await o.world.openWorktree(mate, "crew-1", { pane: false });
+  commit(made.path, "space-app/page.txt");
+  // Half removed by git, then its record let go, as a second finish under the old code did.
+  chmodSync(join(made.path, "space-app"), 0o555);
+  t.after(() => { if (existsSync(join(made.path, "space-app"))) chmodSync(join(made.path, "space-app"), 0o755); });
+  assert.throws(() => git(root, "worktree", "remove", "--force", made.path), /failed to delete/);
+  chmodSync(join(made.path, "space-app"), 0o755);
+  o.db.prepare("DELETE FROM team_worktrees WHERE path = ?").run(made.path);
+  writeFileSync(join(made.path, ".DS_Store"), "finder\n");
+
+  // A folder of the same shape whose .git names another repository, and a worktree git still lists, are not leftovers.
+  const other = join(dir, "repo-other");
+  mkdirSync(other);
+  writeFileSync(join(other, ".git"), `gitdir: ${join(dir, "elsewhere", ".git", "worktrees", "repo-other")}\n`);
+  await assert.rejects(o.world.finishWorktree(mate, "other"), (e: { status: number }) => e.status === 404);
+  git(root, "worktree", "add", "-q", "-b", "worktree-healthy", join(dir, "repo-healthy"));
+  await assert.rejects(o.world.finishWorktree(mate, "healthy"), (e: { status: number }) => e.status === 404);
+  assert.ok(existsSync(other) && existsSync(join(dir, "repo-healthy")));
+
+  // A file left there that someone changed since is not the branch's: nothing is deleted.
+  writeFileSync(join(made.path, "space-app", "page.txt"), "edited\n");
+  await assert.rejects(o.world.finishWorktree(mate, "crew-1"), (e: { code: string; message: string }) => e.code === "finish_incomplete"
+    && /1 file in it is not on refs\/heads\/worktree-crew-1 as it is \(space-app\/page\.txt\)/.test(e.message) && /Its branch is kept/.test(e.message));
+  assert.equal(readFileSync(join(made.path, "space-app", "page.txt"), "utf8"), "edited\n");
+  writeFileSync(join(made.path, "space-app", "page.txt"), "space-app/page.txt\n");
+
+  // Its commit has not landed: the folder goes (every file left is on its branch), and the branch is kept with the commit.
+  const done = await o.world.finishWorktree(mate, "crew-1");
+  assert.match(done.note, /crew-1 is finished: .*repo-crew-1, which an earlier finish left half removed, is removed\. Branch worktree-crew-1 is kept: 1 commit is not on main yet\./);
+  assert.ok(!existsSync(made.path));
+  assert.ok(branchExists(root, "worktree-crew-1"));
+  assert.deepEqual(crewOf(o, team.id), []);
 });

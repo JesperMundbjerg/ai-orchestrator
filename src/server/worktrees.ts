@@ -3,10 +3,10 @@
 
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { createServer } from "node:net";
-import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { projectSlug } from "../shared/slug.ts";
 import { gitOutput, rethrowPending } from "./gitcache.ts";
 
@@ -262,6 +262,146 @@ export function unlinkDependencyLinks(top: string): void {
   const out = gitOutput({ cwd: top, args, timeout: 5000, maxBuffer: 20_000_000 }, () => execFileSync("git", args, { cwd: top, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000, maxBuffer: 20_000_000 }));
   for (const token of out.split("\0").filter(Boolean)) {
     if (dependencyLink(top, token)) unlinkSync(join(top, token.slice(3)));
+  }
+}
+
+/**
+ * The repository a folder's `.git` file names (`gitdir: <repository>/.git/worktrees/<name>`), whether or not git still has
+ * that entry: a worktree folder whose removal stopped part way keeps its `.git` file after git has let the worktree go.
+ */
+export function gitfileRepo(folder: string): string | null {
+  try {
+    if (!lstatSync(join(folder, ".git")).isFile()) return null;
+    const named = readFileSync(join(folder, ".git"), "utf8").match(/^gitdir: (.+)$/m)?.[1]?.trim();
+    if (!named) return null;
+    const gitDir = resolve(folder, named);
+    if (basename(dirname(gitDir)) !== "worktrees") return null;
+    const common = dirname(dirname(gitDir));
+    return basename(common) === ".git" ? dirname(common) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether git lists `path` as one of the repository's linked worktrees, one whose folder is gone included. */
+export function listsWorktree(repoRoot: string, path: string): boolean {
+  const listed = linkedWorktrees(repoRoot);
+  let real = path;
+  try { real = realpathSync(path); } catch { /* gone: compared as given */ }
+  return listed.includes(path) || listed.includes(real);
+}
+
+/** What is in a folder, for saying what is left of it: how many files (links included), and the first few by path. */
+export function whatIsIn(folder: string, shown = 5): { files: number; sample: string[] } {
+  const out = { files: 0, sample: [] as string[] };
+  const walk = (dir: string) => {
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      const path = join(dir, e.name);
+      if (e.isDirectory()) walk(path);
+      else if (++out.files <= shown) out.sample.push(relative(folder, path));
+    }
+  };
+  walk(folder);
+  return out;
+}
+
+/**
+ * The files left in a worktree folder git no longer lists (a removal that stopped part way) that `ref` does not hold as they
+ * are: changed, or untracked and not ignored by the folder's own ignore rules. Finder's `.DS_Store` and an untracked
+ * `node_modules` link are never counted (`dirtyState`). Read through a throwaway index, so neither the repository's index
+ * nor any worktree is touched; nothing is written but that index.
+ */
+export async function leftoverNotOn(repoRoot: string, folder: string, ref: string): Promise<string[]> {
+  const common = git(repoRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  const scratch = mkdtempSync(join(tmpdir(), "inbox-leftover-"));
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_INDEX_FILE: join(scratch, "index"), GIT_OPTIONAL_LOCKS: "0" };
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  const base = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "--git-dir", common, "--work-tree", folder];
+  const run = (args: string[]) => new Promise<string>((done, fail) => {
+    execFile("git", [...base, ...args], { cwd: folder, env, encoding: "utf8", timeout: 60_000, maxBuffer: 50_000_000 }, (err, out, stderr) => {
+      if (err) fail(new Error(String(stderr ?? "").trim() || err.message)); else done(String(out ?? ""));
+    });
+  });
+  try {
+    await run(["read-tree", ref]);
+    const tokens = (await run(["status", "--porcelain=v1", "-z", "--untracked-files=all"])).split("\0").filter(Boolean);
+    const unsaved: string[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i]!;
+      const path = token.slice(3);
+      // A rename or copy is followed by the path it came from.
+      if (token[0] === "R" || token[0] === "C" || token[1] === "R" || token[1] === "C") i++;
+      // The first column compares that index with the repository's HEAD, which says nothing here; the second compares the
+      // folder with `ref`: blank is the same, D is what the removal already deleted.
+      if (token.startsWith("?? ")) {
+        if (basename(path) === ".DS_Store" || dependencyLink(folder, token)) continue;
+      } else if (token[1] === " " || token[1] === "D") continue;
+      unsaved.push(path);
+    }
+    return unsaved;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Removes a crew worktree's folder with git, whose panes and workspace are already closed: `git worktree remove --force`
+ * (the caller refused anything uncommitted, so `--force` only takes ignored files and Finder's `.DS_Store`s with it). git
+ * stops at the first entry it cannot delete, often a `.DS_Store` Finder writes into a folder it shows while that folder is
+ * emptied, yet still forgets the worktree; so a folder git no longer lists is finished here, once every file left in it is
+ * on `head` (the commit it had checked out) as it is, ignored, or a `.DS_Store`. Throws, saying what is left, when that
+ * cannot be done: nothing that is not on `head` is ever deleted.
+ */
+export async function removeCrewFolder(repoRoot: string, folder: string, head: string): Promise<void> {
+  let gitSaid: string | null = null;
+  if (listsWorktree(repoRoot, folder)) {
+    try { await gitAsync(repoRoot, ["worktree", "remove", "--force", folder]); } catch (err) { gitSaid = (err as Error).message; }
+    if (!existsSync(folder)) return;
+    if (listsWorktree(repoRoot, folder)) throw new Error(`git could not remove it (${gitSaid ?? "it gave no reason"}) and still lists it as a worktree, so nothing in it is lost`);
+  }
+  const stopped = gitSaid ? `git stopped part way (${gitSaid}) and no longer lists it` : "git no longer lists it";
+  let unsaved: string[];
+  try {
+    unsaved = await leftoverNotOn(repoRoot, folder, head);
+  } catch (err) {
+    const left = whatIsIn(folder);
+    throw new Error(`${stopped}; what is left in it could not be compared with ${head} (${(err as Error).message}), so it was left: ${leftSentence(left)}`);
+  }
+  if (unsaved.length) {
+    throw new Error(`${stopped}, and ${unsaved.length} ${unsaved.length === 1 ? "file in it is" : "files in it are"} not on ${head} as ${unsaved.length === 1 ? "it is" : "they are"} (${unsaved.slice(0, 5).join(", ")}${unsaved.length > 5 ? ", …" : ""}), so nothing more was removed`);
+  }
+  let rmSaid: string | null = null;
+  // Retried: a .DS_Store written while a folder is emptied makes its removal fail once (ENOTEMPTY).
+  try { rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (err) { rmSaid = (err as Error).message; }
+  if (existsSync(folder)) throw new Error(`${stopped}, and the rest could not be deleted${rmSaid ? ` (${rmSaid})` : ""}: ${leftSentence(whatIsIn(folder))}`);
+}
+
+function leftSentence(left: { files: number; sample: string[] }): string {
+  if (!left.files) return "only empty folders are left";
+  return `${left.files} ${left.files === 1 ? "file is" : "files are"} left (${left.sample.join(", ")}${left.files > left.sample.length ? ", …" : ""})`;
+}
+
+/** Commits on `branch` that `ref` lacks, read in the repository: for a branch whose worktree is gone. */
+export function branchNotLanded(repoRoot: string, branch: string, ref: string): number {
+  try {
+    return Number(git(repoRoot, ["rev-list", "--count", `${ref}^{commit}..refs/heads/${branch}`]));
+  } catch (err) {
+    rethrowPending(err);
+    return 0;
+  }
+}
+
+/** Whether a local branch exists. */
+export function branchExists(repoRoot: string, branch: string): boolean {
+  try {
+    git(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
+    return true;
+  } catch (err) {
+    rethrowPending(err);
+    return false;
   }
 }
 

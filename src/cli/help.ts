@@ -190,11 +190,13 @@ export const DETAIL: Record<string, string> = {
   inbox pane --shared [--cwd DIR] open a pane in your own checkout (or DIR), shared with you, instead, in your herdr tab (a grid:
                                   2x2 first, then it grows): P=$(inbox pane --shared)
   inbox pane finish SLUG [--force]
-                                  once a crew worktree's work has landed: close its panes, remove it and its branch, and free
-                                  its port. Refused while someone works there, while anything still runs there once its panes
-                                  are closed (stop its dev server first: the office stops nothing it did not start), or while
-                                  anything is uncommitted; commits not on the integration branch refuse too, unless --force,
-                                  which keeps the branch`,
+                                  once a crew worktree's work has landed: close its panes and its own workspace, remove it and
+                                  its branch, and free its port. Refused while someone works there, while anything still runs
+                                  there once its panes are closed (stop its dev server first: the office stops nothing it did
+                                  not start), or while anything is uncommitted; commits not on the integration branch refuse
+                                  too, unless --force, which keeps the branch. A removal that stops part way says what is left
+                                  and keeps the record: run it again to finish it, also for a half-removed folder whose record
+                                  is gone (by its name)`,
   "cards": `  Cards: a reply, a question or a fix on a page comment may be a card that the page and the office both show.
   Images upload as --image always does; a video (MP4, MOV or WebM, at most 200 MB) is copied by the office from the
   path you give, which only a local call may name.
