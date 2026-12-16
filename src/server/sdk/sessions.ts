@@ -21,9 +21,15 @@ export type SdkHarness = (typeof SDK_HARNESSES)[number];
 export const SDK_STATES = ["starting", "idle", "working", "needs-you", "stopping", "cut", "error", "ended"] as const;
 export type SdkState = (typeof SDK_STATES)[number];
 
+export const SDK_SEATS = ["crew", "lead"] as const;
+export type SdkSeat = (typeof SDK_SEATS)[number];
+
 export interface SdkSessionRecord {
   id: string;
   harness: SdkHarness;
+  /** The name it was started with (migration 46): part of its identity in the office, so it outlives a restart. */
+  name: string | null;
+  seat: SdkSeat;
   /** The harness's own session id, for resume. Never put in a response, a run, the world or a log line. */
   sessionId: string | null;
   agentId: string | null;
@@ -46,6 +52,8 @@ export interface SdkSessionRecord {
 
 export interface OpenInput {
   harness: SdkHarness;
+  name?: string | null;
+  seat?: SdkSeat;
   sessionId: string | null;
   agentId?: string | null;
   teamId?: string | null;
@@ -120,9 +128,9 @@ export class SdkSessions {
   open(input: OpenInput): SdkSessionRecord {
     const id = randomBytes(8).toString("hex");
     const at = this.now().toISOString();
-    this.db.prepare(`INSERT INTO sdk_sessions (id, harness, session_id, agent_id, team_id, cwd, worktree, model, effort, state, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?)`).run(id, input.harness, input.sessionId, input.agentId ?? null, input.teamId ?? null,
-      input.cwd, input.worktree ?? null, input.model ?? null, input.effort ?? null, at, at);
+    this.db.prepare(`INSERT INTO sdk_sessions (id, harness, name, seat, session_id, agent_id, team_id, cwd, worktree, model, effort, state, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?)`).run(id, input.harness, input.name ?? null, input.seat ?? "crew", input.sessionId, input.agentId ?? null,
+      input.teamId ?? null, input.cwd, input.worktree ?? null, input.model ?? null, input.effort ?? null, at, at);
     const folder = this.folder(id);
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     chmodSync(folder, 0o700);
@@ -133,6 +141,16 @@ export class SdkSessions {
   keeperStarted(id: string, k: Pick<KeeperRecord, "pid" | "start" | "harness">): void {
     this.db.prepare(`UPDATE sdk_sessions SET keeper_pid = ?, keeper_start = ?, harness_pid = ?, harness_pgid = ?, harness_start = ?, updated_at = ?
       WHERE id = ? AND state <> 'ended'`).run(k.pid, k.start, k.harness?.pid ?? null, k.harness?.pgid ?? null, k.harness?.start ?? null, this.now().toISOString(), id);
+  }
+
+  /** What a session was started as: its name, model and effort. */
+  started(id: string, start: { name: string | null; model: string | null; effort: string | null }): void {
+    this.db.prepare("UPDATE sdk_sessions SET name = ?, model = ?, effort = ?, updated_at = ? WHERE id = ? AND state <> 'ended'")
+      .run(start.name, start.model, start.effort, this.now().toISOString(), id);
+  }
+
+  rename(id: string, name: string): void {
+    this.db.prepare("UPDATE sdk_sessions SET name = ?, updated_at = ? WHERE id = ? AND state <> 'ended'").run(name, this.now().toISOString(), id);
   }
 
   setState(id: string, state: Exclude<SdkState, "ended">, error: string | null = null): void {
@@ -249,7 +267,7 @@ function toRecord(row: Record<string, unknown>): SdkSessionRecord {
   const str = (v: unknown) => (v === null || v === undefined ? null : String(v));
   const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
   return {
-    id: String(row.id), harness: String(row.harness) as SdkHarness, sessionId: str(row.session_id), agentId: str(row.agent_id), teamId: str(row.team_id),
+    id: String(row.id), harness: String(row.harness) as SdkHarness, name: str(row.name), seat: row.seat === "lead" ? "lead" : "crew", sessionId: str(row.session_id), agentId: str(row.agent_id), teamId: str(row.team_id),
     cwd: String(row.cwd), worktree: str(row.worktree), model: str(row.model), effort: str(row.effort),
     keeperPid: num(row.keeper_pid), keeperStart: str(row.keeper_start), harnessPid: num(row.harness_pid), harnessPgid: num(row.harness_pgid), harnessStart: str(row.harness_start),
     state: String(row.state) as SdkState, error: str(row.error), createdAt: String(row.created_at), updatedAt: String(row.updated_at), endedAt: str(row.ended_at),

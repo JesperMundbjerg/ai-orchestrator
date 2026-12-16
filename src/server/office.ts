@@ -5,6 +5,7 @@
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { MIXED } from "../shared/crewtree.ts";
+import { AgentSources } from "./agent-sources.ts";
 import { AutoApprove } from "./autoapprove.ts";
 import { CrewTreeStore } from "./crewtree.ts";
 import { openDatabase } from "./db.ts";
@@ -24,6 +25,8 @@ import { Usage, USAGE_ROOTS, type UsageRoots } from "./usage.ts";
 import { World } from "./world.ts";
 import { Desktops } from "./desktop.ts";
 import { Transcripts, type KnownSession } from "./records/transcripts.ts";
+import { SdkSource } from "./sdk/sdk-source.ts";
+import { SdkSessions } from "./sdk/sessions.ts";
 
 /** Why something changed, as the services say it and the board's event stream carries it. */
 export type ChangeReason =
@@ -254,6 +257,8 @@ export interface Office {
   dir: string;
   db: DatabaseSync;
   herdr: Herdr;
+  /** The office's own SDK sessions (sdk/sdk-source.ts): none until a start chooses that backend. */
+  sdk: SdkSource;
   inbox: Inbox;
   autoApprove: AutoApprove;
   world: World;
@@ -319,7 +324,9 @@ export function createOffice(config: OfficeConfig): Office {
   const standing = new StandingLanes(() => world.snapshot(), herdr);
   // The office's own copy of every Claude transcript it knows of, kept until an explicit purge (founder decision 8).
   const transcripts = new Transcripts({ db, dir: join(dir, "transcripts"), claudeProjects: config.claudeProjects, log });
-  world = new World(db, herdr, () => inbox.officeInputs(), undefined, undefined, {
+  // The office's own SDK sessions, each behind a keeper in <data>/sessions; the world sees them beside herdr's agents.
+  const sdk = new SdkSource(new SdkSessions(db, join(dir, "sessions")), { log });
+  world = new World(db, new AgentSources(herdr, sdk), () => inbox.officeInputs(), undefined, undefined, {
     crew,
     usage,
     replies: inbox,
@@ -384,6 +391,7 @@ export function createOffice(config: OfficeConfig): Office {
 
   const connection = connect({ inbox, herdr, world, machine, usage, standing, leases, pageComments }, log);
   const bus = connection.bus;
+  sdk.onChange = () => bus.publish("presence");
 
   const syncLaneRouting = () => laneRouting.sync(world.snapshot(), piPaused(crew.state().tree.mode, usage.crewPause()));
   // Work bound to a run that landed is accepted with its landing; this catches runs that closed before that, or whose acceptance failed.
@@ -409,11 +417,13 @@ export function createOffice(config: OfficeConfig): Office {
 
   const guarded = (name: string, fn: () => void) => { try { fn(); } catch (err) { log(`${name}: ${(err as Error).message}`); } };
   return {
-    dir, db, herdr, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, transcripts, nudges, stalls, bus, sweeps,
+    dir, db, herdr, sdk, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, transcripts, nudges, stalls, bus, sweeps,
     start() {
       connection.begin();
       void stalls?.start().catch((err: Error) => log(`stall watch: ${err.message}`));
       startIntegrations(config.startup, { herdr, machine, usage });
+      // Every session whose keeper still runs is reattached; one that lost its keeper is cut, to resume by id.
+      void sdk.start().catch((err: Error) => log(`sdk: ${err.message}`));
       void switches.resume();
       guarded("lane routing", syncLaneRouting);
       guarded("landed work", reconcileLanded);
@@ -423,6 +433,8 @@ export function createOffice(config: OfficeConfig): Office {
       sweeps.stop();
       usage.stop();
       herdr.stop();
+      // The sessions stay with their keepers, for the next office.
+      sdk.stop();
       machine?.stop();
       stalls?.stop();
       db.close();

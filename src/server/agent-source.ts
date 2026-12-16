@@ -3,6 +3,7 @@
 // workspaces and labels are herdr's alone: a backend without panes leaves them out, and its callers already do without.
 // Types only; world.ts re-exports them, so the modules that name an agent source import it from here without importing the world.
 
+import type { Said } from "../shared/envelope.ts";
 import type { Harness, Presence } from "../shared/types.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
 
@@ -24,8 +25,11 @@ export interface AgentSource {
   live(): LiveAgent[];
   /** Reconciles fresh status before claiming a delivery; false leaves it queued. */
   canPrompt?(paneId: string): Promise<boolean>;
-  /** Types a prompt into the agent and resolves once it has started on it. */
-  prompt(paneId: string, text: string): Promise<void>;
+  /**
+   * Types a prompt into the agent and resolves once it has started on it. `said`: who it is from, which an SDK session passes
+   * on to the harness (the founder's words as the human's, an agent's as a peer's); herdr types text and has no use for it.
+   */
+  prompt(paneId: string, text: string, said?: Said): Promise<void>;
   /** Tells you something, wherever you are working. */
   notify(title: string, body: string): Promise<void>;
   /** Brings the agent's conversation to the front: herdr focuses its pane. */

@@ -1,0 +1,358 @@
+// The office's own SDK sessions as a source of agents (agent-source.ts): each one a Claude driver (claude-driver.ts) over
+// the person's own `claude`, held by a keeper so it outlives the office. It reports the sessions that run as live agents
+// under their handle `sdk:<record id>` (never the raw session id), takes a prompt as one delivery that resolves on claude's
+// receipt, starts a session from the same start flags a herdr agent gets, and ends one safely. On office start it
+// reattaches every session whose keeper still runs. Nothing here starts a session by itself: until a start path chooses
+// this backend (the crew-tree rule, a later step), it has none, and the office is as it was.
+
+import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
+import type { EffortLevel, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
+import type { Said } from "../../shared/envelope.ts";
+import type { Harness, Presence } from "../../shared/types.ts";
+import type { LiveAgent } from "../agent-source.ts";
+import { AgentStartingError } from "../agent-starting.ts";
+import { type AnswerStore, ClaudeDriver, type DriverEvent, type QueryFn } from "./claude-driver.ts";
+import { claudeEnv, resolveClaude } from "./claude-env.ts";
+import type { ClaudeSessionSpec } from "./claude-options.ts";
+import { type PermissionRules, personRules, settingsFiles } from "./claude-permissions.ts";
+import { locateTranscript, recordedUuids } from "./claude-transcript.ts";
+import { KeeperLink, launchKeeper, readKeeperRecord } from "./keeper-client.ts";
+import { projectInstructions } from "./project-instructions.ts";
+import type { SdkSessionRecord, SdkSessions, SdkState } from "./sessions.ts";
+
+export const SDK_HANDLE = "sdk:";
+export const isSdkHandle = (handle: string): boolean => handle.startsWith(SDK_HANDLE);
+const recordId = (handle: string): string => handle.slice(SDK_HANDLE.length);
+
+/** The person's own `claude` and what it runs with: read when a session opens, never from the office's own settings. */
+export interface Person {
+  executable: string;
+  env: Record<string, string>;
+  home: string;
+  rules: PermissionRules;
+}
+
+/** One session's way to its claude: through its keeper in the office, straight to the scripted client in tests. */
+export interface Connection {
+  spawn?: ClaudeSessionSpec["spawn"];
+  /** Every line through the message with this uuid is handled. */
+  handled?(uuid: string): void;
+  /** The keeper wrote down claude's pids: copy them to the record. */
+  started?(): void;
+  /** The office goes and claude stays. */
+  detach(): void;
+}
+
+export interface SdkRuntime {
+  person(cwd: string): Promise<Person>;
+  connect(record: SdkSessionRecord, how: "start" | "attach", gap: (through: number) => void): Promise<Connection>;
+  query?: QueryFn;
+}
+
+/** What a session runs on in the office: the person's claude (or `person`'s, in a test), each session behind a keeper of its own. */
+export function keeperRuntime(sessions: SdkSessions, person?: SdkRuntime["person"]): SdkRuntime {
+  return {
+    person: person ?? (async (cwd) => {
+      const executable = await resolveClaude(process.env);
+      if (!executable) throw new AgentStartingError("no claude is installed for this person: install Claude Code and sign in, then start the session again");
+      const env = claudeEnv(process.env);
+      const home = env.HOME ?? homedir();
+      return { executable, env, home, rules: personRules(settingsFiles(home, cwd)) };
+    }),
+    async connect(record, how, gap) {
+      const folder = sessions.folder(record.id);
+      const keeper = how === "start" ? await launchKeeper(folder) : sessions.keeperRecord(record.id);
+      if (!keeper) throw new AgentStartingError("its keeper left no record");
+      if (how === "start") sessions.keeperStarted(record.id, keeper);
+      const link = new KeeperLink(keeper, how, { gap });
+      return {
+        spawn: link.spawn,
+        handled: (uuid) => link.ackFor(uuid),
+        started: () => {
+          const now = readKeeperRecord(folder);
+          if (now) sessions.keeperStarted(record.id, now);
+        },
+        detach: () => link.detach(),
+      };
+    },
+  };
+}
+
+/** What a herdr start's flags say, for an SDK session: the model, the effort and the appended system prompt. */
+export interface SdkStart {
+  model: string | null;
+  effort: EffortLevel | null;
+  append: string | null;
+}
+
+const EFFORTS: ReadonlySet<string> = new Set(["low", "medium", "high", "xhigh", "max"]);
+
+/**
+ * Reads the start flags the office gives a herdr agent (crewtree.ts startFlags, briefs.ts briefFlags). `--settings` carries
+ * the hooks and status line that report a herdr session to the office; an SDK session reports through its driver, so it is
+ * left out. Any other flag is refused rather than dropped, so nothing a start asks for is silently lost.
+ */
+export function sdkStart(args: readonly string[]): SdkStart {
+  const start: SdkStart = { model: null, effort: null, append: null };
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i]!;
+    const value = args[i + 1];
+    if (value === undefined) throw new Error(`${flag} needs a value`);
+    if (flag === "--model") start.model = value;
+    else if (flag === "--effort") {
+      if (!EFFORTS.has(value)) throw new Error(`an SDK session cannot run at effort ${value}`);
+      start.effort = value as EffortLevel;
+    } else if (flag === "--append-system-prompt") start.append = value;
+    else if (flag !== "--settings") throw new Error(`an SDK session does not take ${flag}`);
+    i++;
+  }
+  return start;
+}
+
+/** The office's status for an SDK session's state; a session that is cut or ended is not live. */
+export function statusOf(state: SdkState): Presence["status"] | null {
+  if (state === "idle") return "idle";
+  if (state === "needs-you" || state === "error") return "blocked";
+  if (state === "cut" || state === "ended") return null;
+  return "working";
+}
+
+interface Entry {
+  record: SdkSessionRecord;
+  driver: ClaudeDriver;
+  connection: Connection;
+  person: Person;
+  /** Deliveries written and not yet taken in, by uuid. */
+  receipts: Map<string, () => void>;
+  /** Resolves once the session is cut, ended or let go of: no receipt comes after that. */
+  gone: Promise<void>;
+  markGone: () => void;
+}
+
+export interface SdkSourceOptions {
+  runtime?: SdkRuntime;
+  /** Answers by request id, per session: where they outlive a restart (permission items, a later step). */
+  answers?: (recordId: string) => AnswerStore;
+  /** How long a delivery may wait for claude's receipt. */
+  receiptMs?: number;
+  driver?: { wedgeMs?: number; settleMs?: number; graceMs?: number };
+  log?: (line: string) => void;
+}
+
+export class SdkSource {
+  /** Called when a session starts, changes state or ends: the office redraws presence. */
+  onChange: () => void = () => {};
+  private readonly sessions: SdkSessions;
+  private readonly runtime: SdkRuntime;
+  private readonly options: SdkSourceOptions;
+  private readonly entries = new Map<string, Entry>();
+  private readonly memory = new Map<string, Map<string, PermissionResult>>();
+
+  constructor(sessions: SdkSessions, options: SdkSourceOptions = {}) {
+    this.sessions = sessions;
+    this.runtime = options.runtime ?? keeperRuntime(sessions);
+    this.options = options;
+  }
+
+  /** The office itself runs these sessions: there is nothing to reach that could be down. */
+  available(): boolean {
+    return true;
+  }
+
+  live(): LiveAgent[] {
+    const out: LiveAgent[] = [];
+    for (const { record, driver } of this.entries.values()) {
+      const status = statusOf(driver.state);
+      if (!status) continue;
+      out.push({ paneId: `${SDK_HANDLE}${record.id}`, harness: record.harness, sessionId: null, cwd: record.cwd, status, title: null, name: record.name });
+    }
+    return out;
+  }
+
+  /** Free for a delivery now: open, no turn running, nothing asked of the person. */
+  async canPrompt(handle: string): Promise<boolean> {
+    return this.entries.get(recordId(handle))?.driver.free ?? false;
+  }
+
+  /**
+   * One delivery, resolved once claude has taken it in (its replay of the uuid). A delivery not written (the session is busy
+   * or gone) is an AgentStartingError, so the office keeps it queued. When the session goes before the receipt, claude's
+   * transcript says whether it arrived.
+   */
+  async prompt(handle: string, text: string, said: Said = { by: "office", about: "delivery" }): Promise<void> {
+    const entry = this.entries.get(recordId(handle));
+    if (!entry) throw new AgentStartingError(`${handle} is not running`);
+    const uuid = randomUUID();
+    let taken!: () => void;
+    const receipt = new Promise<void>((resolve) => (taken = resolve));
+    entry.receipts.set(uuid, taken);
+    if (!entry.driver.deliver({ uuid, text, said })) {
+      entry.receipts.delete(uuid);
+      throw new AgentStartingError(`${entry.record.name ?? handle} is busy`);
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bound = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), this.options.receiptMs ?? 60_000)));
+    const outcome = await Promise.race([receipt.then(() => "taken" as const), bound, entry.gone.then(() => "gone" as const)]);
+    clearTimeout(timer);
+    entry.receipts.delete(uuid);
+    if (outcome === "taken" || this.arrived(entry, uuid)) return;
+    if (outcome === "gone") throw new AgentStartingError(`${entry.record.name ?? handle} stopped before taking the message in`);
+    throw new Error(`${entry.record.name ?? handle} did not take the message in within ${Math.round((this.options.receiptMs ?? 60_000) / 1000)} s`);
+  }
+
+  /** A session's record, made before anything runs; `startAgent` starts it. Its handle stands in for a pane. */
+  open(cwd: string, place: { agentId?: string | null; teamId?: string | null; worktree?: string | null } = {}): string {
+    const record = this.sessions.open({ harness: "claude", sessionId: randomUUID(), cwd, seat: "crew", agentId: place.agentId, teamId: place.teamId, worktree: place.worktree });
+    return `${SDK_HANDLE}${record.id}`;
+  }
+
+  /** Starts the session `open` made. Anything that fails before claude has answered its initialize is an AgentStartingError. */
+  async startAgent(handle: string, name: string, harness: Harness, args: string[]): Promise<void> {
+    const id = recordId(handle);
+    const record = this.sessions.get(id);
+    if (!record || record.state !== "starting" || this.entries.has(id)) throw new Error(`${handle} is not a session waiting to start`);
+    if (harness !== "claude") throw new Error(`an SDK session runs claude only, for now (not ${harness})`);
+    let start: SdkStart;
+    try {
+      start = sdkStart(args);
+      this.sessions.started(id, { name, model: start.model, effort: start.effort });
+    } catch (err) {
+      this.sessions.ended(id, errorText(err));
+      throw err;
+    }
+    await this.run(this.sessions.get(id)!, "start", start.append);
+  }
+
+  /** Ends the session safely (its running calls finish, then claude exits) and closes its record. */
+  async closePane(handle: string): Promise<void> {
+    const id = recordId(handle);
+    const entry = this.entries.get(id);
+    if (!entry) {
+      if (this.sessions.get(id)?.state === "starting") this.sessions.ended(id, "closed before it started");
+      return;
+    }
+    await entry.driver.end();
+    this.sessions.ended(id);
+    this.entries.delete(id);
+    this.onChange();
+  }
+
+  async rename(handle: string, name: string): Promise<void> {
+    const entry = this.entries.get(recordId(handle));
+    if (!entry) throw new Error(`${handle} is not running`);
+    this.sessions.rename(entry.record.id, name);
+    entry.record = { ...entry.record, name };
+    this.onChange();
+  }
+
+  /** On office start: reattach every session whose keeper still runs; the others are cut or ended by their records. */
+  async start(): Promise<void> {
+    const found = this.sessions.recover();
+    for (const line of [...found.signalled, ...found.refused]) this.log(`sdk: ${line}`);
+    for (const record of found.running) {
+      await this.run(record, "attach", null).catch((err: unknown) => {
+        this.sessions.setState(record.id, "cut", `could not reattach: ${errorText(err)}`);
+        this.log(`sdk: session ${record.id} could not be reattached: ${errorText(err)}`);
+      });
+    }
+  }
+
+  /** The office goes: every session stays with its keeper, for the next office to reattach. */
+  stop(): void {
+    for (const entry of this.entries.values()) {
+      entry.connection.detach();
+      entry.markGone();
+    }
+    this.entries.clear();
+  }
+
+  private async run(record: SdkSessionRecord, how: "start" | "attach", append: string | null): Promise<void> {
+    let connection: Connection | null = null;
+    let driver: ClaudeDriver | null = null;
+    try {
+      // A lead's seat (its own tools, prompt parts and policy) comes with the crew tree; never run one as crew, which is wider.
+      if (record.seat !== "crew") throw new AgentStartingError(`an SDK session for a ${record.seat} is not supported yet`);
+      const person = await this.runtime.person(record.cwd);
+      connection = await this.runtime.connect(record, how, (through) => driver?.gap(through));
+      const spec: ClaudeSessionSpec = {
+        shape: { seat: "crew", systemPrompt: { preset: "claude_code", append: append ?? "" } },
+        cwd: record.cwd,
+        executable: person.executable,
+        env: person.env,
+        rules: person.rules,
+        instructions: projectInstructions(record.cwd),
+        session: { id: record.sessionId ?? randomUUID() },
+        ...(record.model ? { model: record.model } : {}),
+        ...(record.effort && EFFORTS.has(record.effort) ? { effort: record.effort as EffortLevel } : {}),
+        ...(connection.spawn ? { spawn: connection.spawn } : {}),
+      };
+      let markGone!: () => void;
+      const gone = new Promise<void>((resolve) => (markGone = resolve));
+      const entry: Entry = { record, driver: null as unknown as ClaudeDriver, connection, person, receipts: new Map(), gone, markGone };
+      driver = new ClaudeDriver(spec, (event) => this.take(entry, event), {
+        query: this.runtime.query,
+        reattach: how === "attach",
+        answers: this.answers(record.id),
+        handled: connection.handled ? (uuid) => connection!.handled!(uuid) : undefined,
+        ...this.options.driver,
+      });
+      entry.driver = driver;
+      await driver.open();
+      connection.started?.();
+      this.entries.set(record.id, entry);
+      this.sessions.setState(record.id, toRecordState(driver.state), driver.why);
+      this.onChange();
+    } catch (err) {
+      connection?.detach();
+      const why = errorText(err);
+      if (how === "start") this.sessions.ended(record.id, why);
+      throw err instanceof AgentStartingError ? err : new AgentStartingError(why);
+    }
+  }
+
+  private take(entry: Entry, event: DriverEvent): void {
+    if (event.type === "receipt") {
+      entry.receipts.get(event.uuid)?.();
+      return;
+    }
+    if (event.type === "note") return this.log(`sdk: session ${entry.record.id}: ${event.text}`);
+    if (event.type === "gap") return this.log(`sdk: session ${entry.record.id}: lines through ${event.through} were dropped while no office read them`);
+    if (event.type !== "state") return;
+    if (event.state === "cut" || event.state === "ended") entry.markGone();
+    if (!this.entries.has(entry.record.id)) return;
+    if (event.state === "ended") {
+      this.sessions.ended(entry.record.id, event.reason);
+      this.entries.delete(entry.record.id);
+    } else this.sessions.setState(entry.record.id, toRecordState(event.state), event.reason);
+    if (event.state === "cut") this.entries.delete(entry.record.id);
+    this.onChange();
+  }
+
+  /** Whether claude recorded the message under its uuid: a receipt lost with a cut does not make a delivery fail. */
+  private arrived(entry: Entry, uuid: string): boolean {
+    const sessionId = entry.record.sessionId;
+    if (!sessionId) return false;
+    return recordedUuids(locateTranscript(entry.person.home, entry.record.cwd, sessionId), [uuid]).has(uuid);
+  }
+
+  private answers(id: string): AnswerStore {
+    const given = this.options.answers?.(id);
+    if (given) return given;
+    let kept = this.memory.get(id);
+    if (!kept) this.memory.set(id, (kept = new Map()));
+    return kept;
+  }
+
+  private log(line: string): void {
+    this.options.log?.(line);
+  }
+}
+
+function toRecordState(state: SdkState): Exclude<SdkState, "ended"> {
+  return state === "ended" ? "cut" : state;
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}

@@ -1,0 +1,103 @@
+// The office's agent sources as one (agent-source.ts): herdr's panes and the office's own SDK sessions. A handle says
+// whose it is (`sdk:<record id>` is an SDK session's, anything else a herdr pane), so each call goes to the backend that
+// holds the agent; `live` is both. What only herdr has (panes, workspaces, worktrees, notifications) stays herdr's.
+//
+// `available` stays herdr's. It answers "can the office tell an agent that is gone from one it cannot see", and while herdr
+// is not answering it cannot, for herdr's agents: nothing may be failed as gone or let go then, whatever the SDK sessions do.
+
+import type { Said } from "../shared/envelope.ts";
+import type { Harness } from "../shared/types.ts";
+import type { AgentSource, LiveAgent } from "./agent-source.ts";
+import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
+
+/** What the composite needs of the SDK backend (sdk/sdk-source.ts SdkSource). */
+export interface SessionSource {
+  live(): LiveAgent[];
+  canPrompt(handle: string): Promise<boolean>;
+  prompt(handle: string, text: string, said?: Said): Promise<void>;
+  startAgent(handle: string, name: string, harness: Harness, args: string[]): Promise<void>;
+  closePane(handle: string): Promise<void>;
+  rename(handle: string, name: string): Promise<void>;
+}
+
+const isSession = (handle: string): boolean => handle.startsWith("sdk:");
+
+export class AgentSources implements AgentSource {
+  private readonly herdr: AgentSource;
+  private readonly sessions: SessionSource;
+
+  constructor(herdr: AgentSource, sessions: SessionSource) {
+    this.herdr = herdr;
+    this.sessions = sessions;
+    // herdr's optional pane methods exist here exactly when herdr has them, so callers that test for one behave as with herdr.
+    if (herdr.openPane) this.openPane = (cwd, beside, label, env) => herdr.openPane!(cwd, beside, label, env);
+    if (herdr.refresh) this.refresh = () => herdr.refresh!();
+    if (herdr.panes) this.panes = () => herdr.panes!();
+    if (herdr.workspaces) this.workspaces = () => herdr.workspaces!();
+    if (herdr.closeWorkspace) this.closeWorkspace = (id) => herdr.closeWorkspace!(id);
+    if (herdr.openConversation) this.openConversation = (handle) => this.open(handle);
+    if (herdr.renamePane) this.renamePane = (handle, label) => this.label(handle, label);
+  }
+
+  openPane?: (cwd: string, beside: string | null, label: string, env?: Record<string, string>) => Promise<string>;
+  refresh?: () => Promise<void>;
+  panes?: () => Promise<PaneInfo[]>;
+  workspaces?: () => Promise<WorkspaceInfo[]>;
+  closeWorkspace?: (workspaceId: string) => Promise<void>;
+  openConversation?: (handle: string) => Promise<void>;
+  renamePane?: (handle: string, label: string) => Promise<void>;
+
+  available(): boolean {
+    return this.herdr.available();
+  }
+
+  live(): LiveAgent[] {
+    return [...this.herdr.live(), ...this.sessions.live()];
+  }
+
+  async canPrompt(handle: string): Promise<boolean> {
+    if (isSession(handle)) return this.sessions.canPrompt(handle);
+    return this.herdr.canPrompt ? this.herdr.canPrompt(handle) : true;
+  }
+
+  prompt(handle: string, text: string, said?: Said): Promise<void> {
+    return isSession(handle) ? this.sessions.prompt(handle, text, said) : this.herdr.prompt(handle, text, said);
+  }
+
+  notify(title: string, body: string): Promise<void> {
+    return this.herdr.notify(title, body);
+  }
+
+  private async open(handle: string): Promise<void> {
+    // An SDK session has no terminal to bring forward; the office's own view shows its conversation.
+    if (isSession(handle)) throw new Error("an SDK session has no pane to open: its conversation is in the office");
+    await this.herdr.openConversation!(handle);
+  }
+
+  async rename(handle: string, name: string): Promise<void> {
+    if (isSession(handle)) return this.sessions.rename(handle, name);
+    await this.herdr.rename?.(handle, name);
+  }
+
+  createWorktree(repoRoot: string, place: { path: string; branch: string; base: string | null; label: string }): Promise<{ paneId: string; alsoOpened?: string[] }> {
+    return this.herdr.createWorktree(repoRoot, place);
+  }
+
+  startAgent(handle: string, name: string, harness: Harness, args: string[]): Promise<void> {
+    return isSession(handle) ? this.sessions.startAgent(handle, name, harness, args) : this.herdr.startAgent(handle, name, harness, args);
+  }
+
+  closePane(handle: string): Promise<void> {
+    return isSession(handle) ? this.sessions.closePane(handle) : this.herdr.closePane(handle);
+  }
+
+  private async label(handle: string, label: string): Promise<void> {
+    // A pane label is herdr's; an SDK session is known by its name, which rename keeps.
+    if (isSession(handle)) return;
+    await this.herdr.renamePane!(handle, label);
+  }
+
+  removeWorktree(repoRoot: string, path: string): Promise<void> {
+    return this.herdr.removeWorktree(repoRoot, path);
+  }
+}

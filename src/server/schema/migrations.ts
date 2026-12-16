@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -826,4 +826,14 @@ export function sdkSessions(db: DatabaseSync): void {
   );
   CREATE INDEX IF NOT EXISTS sdk_sessions_live ON sdk_sessions (state) WHERE state <> 'ended';
   CREATE UNIQUE INDEX IF NOT EXISTS sdk_sessions_one_live ON sdk_sessions (harness, session_id) WHERE session_id IS NOT NULL AND state <> 'ended';`);
+}
+
+/**
+ * Append-only migration 46: an SDK session's name and seat (sdk/sessions.ts, sdk/sdk-source.ts). The name is the one it was
+ * started with and part of its identity in the office (identity.ts liveIdentity), so a session reattached after a restart is
+ * the same agent; the seat (`crew` or `lead`) chooses its permission shape again when it is reattached or resumed.
+ */
+export function sdkSessionNames(db: DatabaseSync): void {
+  addColumn(db, "sdk_sessions", "name", "TEXT");
+  addColumn(db, "sdk_sessions", "seat", "TEXT");
 }

@@ -24,6 +24,7 @@ import { OfficeNotices } from "./notices.ts";
 import { Undelivered, type GoneDeliveries } from "./undelivered.ts";
 import { leftBeforeArrival } from "../shared/delivery.ts";
 import type { AgentSource } from "./agent-source.ts";
+import type { Said as EnvelopeSaid } from "../shared/envelope.ts";
 import { AgentStartingError } from "./agent-starting.ts";
 import { requestFingerprint } from "./fingerprint.ts";
 import { withInboxPath } from "./inboxtext.ts";
@@ -628,7 +629,7 @@ export class Messages {
     this.typingTo.add(agent.id);
     let error: string | undefined;
     try {
-      await this.source.prompt(agent.paneId!, formatReply(reply));
+      await this.source.prompt(agent.paneId!, formatReply(reply), { by: "founder" });
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     } finally {
@@ -656,7 +657,7 @@ export class Messages {
     let error: string | null = null;
     let starting = false;
     try {
-      await this.source.prompt(agent.paneId!, this.combined(messages, agent, state));
+      await this.source.prompt(agent.paneId!, this.combined(messages, agent, state), saidBy(messages));
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
       starting = err instanceof AgentStartingError;
@@ -936,6 +937,15 @@ function describe(message: Said, agent: WorldAgent, state: WorldState, work: Wor
         body: withInboxPath(`Work ${work?.id ?? ""}: "${work?.title ?? ""}"\n\n${message.text}${next}`) };
     }
   }
+}
+
+/** Who one prompt is from: the founder or one agent when every message in it is theirs, else the office, which combined them. */
+export function saidBy(messages: readonly Pick<Message, "fromAgentId" | "fromOffice">[]): EnvelopeSaid {
+  const agents = new Set(messages.map((m) => m.fromAgentId));
+  const [only] = agents;
+  if (agents.size === 1 && only) return { by: "agent", agentId: only };
+  if (agents.size === 1 && messages.every((m) => !m.fromOffice)) return { by: "founder" };
+  return { by: "office", about: "messages" };
 }
 
 /** A stored message as it is typed or handed out: page comments are told apart by the client id pagecomments.ts gives them. */
