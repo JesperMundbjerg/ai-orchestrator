@@ -1,0 +1,281 @@
+// The office's tools as data (agent-talk DESIGN §3.2): each one's name, who gets it, the team feature it needs, the
+// words and TypeBox schema the model reads, and a handler that calls the agent HTTP API the CLI calls today. The office
+// stays the authority: a handler checks what the model can fix (limits, URLs, key format) and turns the office's own
+// refusal into a result, so a bad argument is a refused result the model can correct, never a crash. Whoever serves the
+// tools binds the session's identity; nothing here reads a harness. The shape of a tool bound to what it runs on follows
+// infinitary's src/core/session/tools.ts (commit 97945c37, MIT © 2026 Infinitary Labs, Inc.; THIRD_PARTY_NOTICES.md).
+import { Type, type Static, type TObject } from "typebox";
+import Value from "typebox/value";
+import { AgentClientError, type AgentClient, type AgentRequest } from "./agent-client.ts";
+import { SOFT_CAPS } from "./decision.ts";
+import type { PageComment, PageCommentThread } from "./pagecomments.ts";
+import { pageUrlProblem, parsePage } from "./pages.ts";
+import type { PipelineRun, PipelineStatus } from "./pipeline.ts";
+import type { EvidenceInput, SessionInput, SubmitInput, SubmitResult } from "./types.ts";
+
+/** Who a tool is for: a team's lead, or anyone else in the office (crew, and a session on no team). */
+export type ToolRole = "lead" | "crew";
+/**
+ * What a team has that some tools need, so a session never reads a tool it cannot use:
+ * `pages` its work has pages the founder can try; `reviews` it hands work to a team or reviews another's;
+ * `comments` page comments reach it; `pipeline` it has a pipeline.
+ */
+export const TEAM_FEATURES = ["pages", "reviews", "comments", "pipeline"] as const;
+export type TeamFeature = typeof TEAM_FEATURES[number];
+
+/** What a handler runs on: the session's client, the rest of its API by path, and the call's own id. */
+export interface ToolContext {
+  client: AgentClient;
+  request: AgentRequest;
+  session: SessionInput;
+  /** The session's project, sent with an item as the CLI sends it. */
+  project?: SubmitInput["project"];
+  /** The harness's id for this call (Claude's tool_use id): a side effect is keyed on it, so a replayed call is the same one. */
+  callId?: string;
+}
+/** A tool's result: a receipt the model reads, or (`isError`) what went wrong. */
+export interface ToolOutput { text: string; isError?: boolean }
+
+export interface OfficeTool<T extends TObject = TObject> {
+  name: string;
+  roles: readonly ToolRole[];
+  /** Served only to a team that has it. */
+  feature?: TeamFeature;
+  /** Loaded up front for these roles; for the rest only its name is listed until the model searches for it. */
+  core: readonly ToolRole[];
+  readOnly?: boolean;
+  description: string;
+  parameters: T;
+  run(args: Static<T>, context: ToolContext): Promise<ToolOutput>;
+}
+
+/** Thrown by a handler for an argument the model can fix; `runTool` answers it as `{refused}`. */
+export class Refused extends Error {}
+const refuse = (why: string): never => { throw new Refused(why); };
+const receipt = (value: Record<string, unknown>): ToolOutput => ({ text: JSON.stringify(value, (_k, v: unknown) => v ?? undefined) });
+const said = (text: string): ToolOutput => ({ text });
+
+/** An item key: lower-case letters, digits and dashes, as a slug; the same key revises the item. */
+export const ITEM_KEY = /^[a-z0-9][a-z0-9-]{1,63}$/;
+const COMMIT = /^[0-9a-f]{7,40}$/;
+
+const str = (description?: string) => Type.String(description ? { description } : {});
+const opt = (description?: string) => Type.Optional(str(description));
+const paths = (description = "absolute paths") => Type.Optional(Type.Array(Type.String(), { description }));
+
+function title(text: string): void {
+  if (!text.trim()) refuse("title is empty");
+  if (text.length > SOFT_CAPS.title) refuse(`title is ${text.length} characters; keep it under ${SOFT_CAPS.title}, the rest goes in context`);
+}
+function key(value: string | undefined): void {
+  if (value !== undefined && !ITEM_KEY.test(value)) refuse(`key "${value}" must be 2 to 64 of a-z, 0-9 and -, starting with a letter or digit`);
+}
+function absolute(field: string, values: readonly string[] | undefined): void {
+  for (const v of values ?? []) if (!v.startsWith("/")) refuse(`${field}: "${v}" is not an absolute path`);
+}
+function url(field: string, value: string | undefined): void {
+  const problem = value === undefined ? null : pageUrlProblem(value);
+  if (problem) refuse(`${field}: ${problem}`);
+}
+const clientId = (context: ToolContext) => context.callId ?? globalThis.crypto.randomUUID();
+
+async function submit(context: ToolContext, item: SubmitInput["item"]): Promise<ToolOutput> {
+  const r = await context.client.submit({ ...(context.project ? { project: context.project } : {}), item });
+  return receipt({ item: r.itemId, revision: r.revision, state: r.changed ? "open" : "unchanged", warnings: r.warnings?.length ? r.warnings : undefined });
+}
+
+function tool<const T extends TObject>(spec: OfficeTool<T>): OfficeTool { return spec as unknown as OfficeTool; }
+
+export const OFFICE_TOOLS: readonly OfficeTool[] = [
+  tool({
+    name: "say", roles: ["crew", "lead"], core: ["crew", "lead"],
+    description: "Send an office message: to a name, a team or founder (a new thread), or on a thread (only those you talked with there get it). Returns a receipt; an answer comes later on its thread.",
+    parameters: Type.Object({ to: opt("a name, a team or founder"), thread: opt("the thread= of the turn you answer"), text: Type.String() }),
+    async run({ to, thread, text }, context) {
+      if (to !== undefined && thread !== undefined) refuse("say to a name or on a thread, not both");
+      if (to === undefined && thread === undefined) refuse("say needs to (a name, a team or founder) or thread (the turn you answer)");
+      if (!text.trim()) refuse("text is empty");
+      const m = await context.client.say({ ...(to !== undefined ? { to } : { thread }), text, clientId: clientId(context) });
+      return receipt({ message: m.id, thread: m.thread, founder: m.toFounder || undefined, reached: m.deliveries.length });
+    },
+  }),
+  tool({
+    name: "team", roles: ["crew", "lead"], core: [], readOnly: true,
+    description: "You, your team and what waits for you: members, status, worktrees, dev ports, reviews, handoffs, pipeline.",
+    parameters: Type.Object({}),
+    async run(_args, context) {
+      const brief = await context.client.team();
+      return said(brief.state ?? brief.text);
+    },
+  }),
+  tool({
+    name: "decide", roles: ["lead"], core: ["lead"],
+    description: "Ask the founder a material product or scope question. Never blocks: the answer comes later as an authority=founder turn; keep working on what does not depend on it.",
+    parameters: Type.Object({
+      key: str("stable id (a-z, 0-9, -); the same key revises it"), question: str(`the question itself, under ${SOFT_CAPS.title} characters`),
+      what: str("the change"), why: str(), gain: str("expected, against a baseline"), architecture: str("simpler or not; new risks"),
+      options: Type.Optional(Type.Array(Type.Object({ label: Type.String(), consequence: Type.String() }), { description: "two or three, or none for an open question" })),
+      recommend: opt("label: why"),
+    }),
+    async run(a, context) {
+      key(a.key);
+      title(a.question);
+      if (a.options?.length === 1) refuse("options: give two or three, or none for an open question answered in words");
+      if (a.recommend && !a.options?.length) refuse("recommend needs options to recommend one of");
+      return submit(context, {
+        type: "decide", key: a.key, title: a.question, blocking: false,
+        context: `What: ${a.what}\nWhy: ${a.why}\nGain: ${a.gain}\nArchitecture: ${a.architecture}`,
+        ...(a.options?.length ? { options: a.options.map((o) => ({ label: o.label, consequence: o.consequence })) } : {}),
+        ...(a.recommend ? { recommendation: a.recommend } : {}),
+      });
+    },
+  }),
+  tool({
+    name: "milestone", roles: ["lead"], core: ["lead"],
+    description: "Show the founder a finished, checked visible step, as soon as it is done. context (why) and fixed (what changed): a sentence or two each.",
+    parameters: Type.Object({
+      title: str(), context: str(), fixed: str(), screenshots: paths(), pages: Type.Optional(Type.Array(Type.String(), { description: "Label=URL" })),
+      video: opt("absolute path"), key: opt("revises an earlier one"),
+    }),
+    async run(a, context) {
+      title(a.title);
+      key(a.key);
+      absolute("screenshots", a.screenshots);
+      absolute("video", a.video === undefined ? undefined : [a.video]);
+      const pages = (a.pages ?? []).map(parsePage);
+      for (const page of pages) url("pages", page.url ?? "");
+      const evidence: EvidenceInput[] = [...(a.screenshots ?? []).map((path) => ({ path })), ...(a.video ? [{ path: a.video, kind: "video" as const }] : [])];
+      return submit(context, {
+        type: "milestone", title: a.title, context: a.context, fixed: a.fixed, ...(a.key ? { key: a.key } : {}),
+        ...(pages.length ? { pages: pages.map((p) => ({ url: p.url!, ...(p.label ? { label: p.label } : {}) })) } : {}),
+        ...(evidence.length ? { evidence } : {}),
+      });
+    },
+  }),
+  tool({
+    name: "try", roles: ["lead"], feature: "pages", core: [],
+    description: "Ask the founder to try a page and approve it or ask for changes.",
+    parameters: Type.Object({ title: str(), preview: str("http(s) URL of the page"), check: opt("what to do there and what should happen") }),
+    async run(a, context) {
+      title(a.title);
+      url("preview", a.preview);
+      return submit(context, { type: "try", title: a.title, preview: a.preview, ...(a.check ? { check: a.check } : {}) });
+    },
+  }),
+  tool({
+    name: "handoff", roles: ["crew", "lead"], feature: "reviews", core: [],
+    description: "Hand finished work to the team that reviews it, or hand a reviewed work item back after changes.",
+    parameters: Type.Object({ title: str(), summary: str("what was done, where, how to check it"), to_team: opt(), work: opt("the work id, handing it back") }),
+    async run(a, context) {
+      title(a.title);
+      const { work } = await context.client.handoff({ title: a.title, summary: a.summary, to: a.to_team, work: a.work, clientId: clientId(context) });
+      return receipt({ work: work.id, round: work.round, state: work.state });
+    },
+  }),
+  tool({
+    name: "review", roles: ["crew", "lead"], feature: "reviews", core: [],
+    description: "Give the verdict on work handed to your team.",
+    parameters: Type.Object({ work: str(), verdict: Type.Enum(["accept", "changes"]), notes: str() }),
+    async run(a, context) {
+      if (!a.notes.trim()) refuse("notes are empty: say what you checked, or what to change");
+      const { work } = await context.client.review({ work: a.work, verdict: a.verdict, notes: a.notes, clientId: clientId(context) });
+      return receipt({ work: work.id, state: work.state });
+    },
+  }),
+  tool({
+    name: "comment", roles: ["crew", "lead"], feature: "comments", core: [],
+    description: "A page comment: show it with its conversation, or mark it. fixed only once the commit is pushed to the integration branch; answered is for a question that needs no change; ask goes to the founder on the comment.",
+    parameters: Type.Object({
+      id: str(), action: Type.Enum(["show", "working", "fixed", "answered", "declined", "ask"]),
+      note: opt("how it was fixed, the answer, why not, or the question"), commit: opt(), url: opt("where to open the fix"),
+    }),
+    async run(a, context) {
+      const path = `/api/page-comments/${encodeURIComponent(a.id)}`;
+      if (a.action === "show") return said(JSON.stringify(shown(await context.request<PageCommentThread>("GET", path))));
+      if (a.action !== "working" && !a.note?.trim()) refuse(`note: ${a.action} needs one (${a.action === "ask" ? "the question" : a.action === "fixed" ? "how it was fixed, in a few words" : a.action === "answered" ? "the answer" : "why it will not be fixed"})`);
+      if (a.commit !== undefined && !COMMIT.test(a.commit)) refuse(`commit "${a.commit}" is not a commit hash`);
+      if (a.action === "answered" && a.commit) refuse("an answer has no commit");
+      url("url", a.url);
+      if (a.action === "ask") {
+        const out = await context.request<PageComment>("POST", `${path}/ask`, { question: a.note, session: context.session });
+        return receipt({ comment: out.id, status: out.status, asked: true });
+      }
+      const out = await context.request<PageComment>("POST", `${path}/status`, { status: a.action, note: a.note, url: a.url, commit: a.commit, session: context.session });
+      return receipt({ comment: out.id, status: out.status, waiting_for: out.landing ? out.landing.branch : undefined });
+    },
+  }),
+  tool({
+    name: "crew_guide", roles: ["lead"], core: [], readOnly: true,
+    description: "The founder's crew guide: harness, model and effort per kind of task. Read it before each start; it changes.",
+    parameters: Type.Object({}),
+    async run(_args, context) { return said((await context.client.crew()).text); },
+  }),
+  tool({
+    name: "crew_finish", roles: ["lead"], core: [],
+    description: "Once a member's work has landed: end its session, remove its worktree and branch, free its port. Refused while anything there is unlanded or running.",
+    parameters: Type.Object({ slug: str("its crew worktree") }),
+    async run(a, context) {
+      const done = await context.client.worktreeFinish({ worktree: a.slug }, { timeoutMs: 120_000 });
+      return receipt({ ok: done.ok, note: done.note });
+    },
+  }),
+  tool({
+    name: "pipeline_status", roles: ["crew", "lead"], feature: "pipeline", core: [], readOnly: true,
+    description: "Your team's pipeline run and each step's state and needs.",
+    parameters: Type.Object({ run: opt() }),
+    async run(a, context) {
+      return said((await context.request<PipelineStatus>("POST", "/api/agent/pipeline/status", { session: context.session, runId: a.run })).text);
+    },
+  }),
+  tool({
+    name: "pipeline_step", roles: ["crew", "lead"], feature: "pipeline", core: [],
+    description: "Report your step (report), or complete it (done) with the same evidence rules.",
+    parameters: Type.Object({ run: str(), node: str(), action: Type.Enum(["report", "done"]), notes: str(), report_file: opt("absolute path") }),
+    async run(a, context) {
+      if (!a.notes.trim()) refuse("notes are empty");
+      absolute("report_file", a.report_file === undefined ? undefined : [a.report_file]);
+      const status = await context.request<PipelineStatus>("POST", "/api/agent/pipeline/status", { session: context.session, runId: a.run });
+      if (!status.run) refuse(`no pipeline run ${a.run}: pipeline_status lists yours`);
+      const run = await context.request<PipelineRun>("POST", `/api/agent/pipeline/${a.action}`, {
+        session: context.session, runId: a.run, clientId: clientId(context), expectedRevision: status.run!.revision, nodeId: a.node, notes: a.notes,
+        evidence: a.report_file ? [{ kind: "report", summary: a.notes, path: a.report_file }] : [],
+      });
+      return receipt({ run: run.id, revision: run.revision, step: run.steps.find((s) => s.nodeId === a.node)?.state });
+    },
+  }),
+];
+
+/** A comment as `show` returns it: its state and its conversation, one entry each. */
+function shown(c: PageCommentThread) {
+  return {
+    id: c.id, status: c.status, page: c.page.url ?? c.page.title, note: c.note, question: c.question, answer: c.answer, open: c.openUrl, commit: c.commit,
+    entries: c.entries.map((e) => ({ n: e.n, at: e.at, by: e.from === "founder" ? "founder" : e.by ?? "team", kind: e.kind, text: e.text })),
+  };
+}
+
+/** The tools a session of this role gets on a team with these features, in catalogue order. */
+export function toolsFor(role: ToolRole, features: readonly TeamFeature[]): OfficeTool[] {
+  return OFFICE_TOOLS.filter((t) => t.roles.includes(role) && (!t.feature || features.includes(t.feature)));
+}
+
+/**
+ * Runs one call: arguments that do not fit the schema, and anything the handler or the office refuses (a 4xx), come back
+ * as `{refused}` with what to fix; an office that cannot be reached is `{error}`. Both are results, never a throw.
+ */
+export async function runTool(tool: OfficeTool, args: unknown, context: ToolContext): Promise<ToolOutput> {
+  const given = args ?? {};
+  if (!Value.Check(tool.parameters, given)) {
+    const first = [...Value.Errors(tool.parameters, given)][0];
+    if (!first) return refused("arguments do not fit");
+    const at = first.instancePath.slice(1).replaceAll("/", ".");
+    const missing = first.keyword === "required" ? (first.params as { requiredProperties?: string[] }).requiredProperties ?? [] : [];
+    return refused(missing.length ? missing.map((m) => `${at ? `${at}.` : ""}${m}: is required`).join("; ") : `${at || "arguments"}: ${first.message}`);
+  }
+  try { return await tool.run(given as Static<typeof tool.parameters>, context); }
+  catch (err) {
+    if (err instanceof Refused) return refused(err.message);
+    if (err instanceof AgentClientError && (err.kind === "validation" || (err.kind === "http" && err.status !== undefined && err.status < 500))) return refused(err.message);
+    return { text: JSON.stringify({ error: err instanceof Error ? err.message : String(err) }), isError: true };
+  }
+}
+const refused = (why: string): ToolOutput => ({ text: JSON.stringify({ refused: why }), isError: true });

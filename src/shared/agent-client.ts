@@ -180,6 +180,13 @@ function legacyResponse(method: string, path: string): Schema<unknown> | undefin
   return undefined;
 }
 /** Compatibility escape hatches for existing CLI/extensions. Prefer the named client. */
+/** The agent API by path, for routes with no named operation (page comments, pipeline): the same transport, retries and errors. */
+export type AgentRequest = <T>(method: "GET" | "POST", path: string, body?: unknown, request?: RequestOptions) => Promise<T>;
+export function createAgentRequest(options: AgentClientOptions = {}): AgentRequest {
+  const send = transport(options);
+  return async <T>(method: "GET" | "POST", path: string, body?: unknown, request?: RequestOptions) =>
+    await send(method, path, body, request, legacyResponse(method, path)) as T;
+}
 export async function call<T>(path: string, body: unknown, timeoutMs = 5000): Promise<T> {
   return await transport({ timeoutMs })("POST", path, body, {}, legacyResponse("POST", path)) as T;
 }

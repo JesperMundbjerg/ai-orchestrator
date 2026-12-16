@@ -5,6 +5,7 @@ Parts of this software are adapted from **infinitary**, commit `97945c37b100fcf1
 | Our file | Source (infinitary @ 97945c37) | Adapted |
 |---|---|---|
 | `src/shared/envelope.ts` (`neutralizeTags`) | `src/shared/servedFrame.ts` (`neutralizeFrameMarks`) | The rule that a body can never carry the frame's own boundary, and the count of what was neutralized; our boundary is a visible `<office` tag with its look-alikes, theirs an invisible mark |
+| `src/shared/office-tools.ts` (`OfficeTool`, `runTool`) | `src/core/session/tools.ts` (`BoundTool`, `boundTool`, `ToolOutput`) | The shape of a tool bound to what it runs on (name, description, TypeBox parameters typing its run, a text result) and turning a validation failure into a result the model reads; our tools call the office's agent API and are picked by role and team feature |
 
 ## MIT License (infinitary)
 

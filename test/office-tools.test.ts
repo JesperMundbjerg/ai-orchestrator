@@ -1,0 +1,192 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openDatabase } from "../src/server/db.ts";
+import { createInboxServer } from "../src/server/http.ts";
+import { Inbox } from "../src/server/inbox.ts";
+import { World, type LiveAgent } from "../src/server/world.ts";
+import { createAgentClient, createAgentRequest } from "../src/shared/agent-client.ts";
+import { OFFICE_TOOLS, TEAM_FEATURES, runTool, toolsFor, type ToolContext } from "../src/shared/office-tools.ts";
+import type { SessionInput } from "../src/shared/types.ts";
+import { listenMade, noPresence } from "./helpers.ts";
+
+// The office's tools (agent-talk DESIGN §3.2): who gets which, what is refused as a result, and that each handler reaches
+// the endpoint the CLI calls today.
+
+const names = (role: "lead" | "crew", features: readonly (typeof TEAM_FEATURES)[number][] = []) => toolsFor(role, features).map((t) => t.name);
+const tool = (name: string) => OFFICE_TOOLS.find((t) => t.name === name)!;
+const parsed = (out: { text: string }) => JSON.parse(out.text) as Record<string, unknown>;
+
+test("crew get say and team; leads add founder items and crew tools; the rest only on a team that has the feature", () => {
+  assert.deepEqual(names("crew"), ["say", "team"]);
+  assert.deepEqual(names("lead"), ["say", "team", "decide", "milestone", "crew_guide", "crew_finish"]);
+  assert.ok(!names("crew", TEAM_FEATURES).includes("milestone"));
+  assert.ok(!names("crew", TEAM_FEATURES).includes("decide"));
+  assert.ok(!names("crew", TEAM_FEATURES).includes("try"), "only a lead asks the founder to try a page");
+  assert.ok(!names("lead", ["pages", "reviews", "pipeline"]).includes("comment"), "no comment tool without page comments");
+  assert.ok(names("crew", ["comments"]).includes("comment"));
+  assert.deepEqual(names("lead", ["pages"]).filter((n) => n === "try"), ["try"]);
+  assert.deepEqual(names("crew", ["reviews"]).slice(2), ["handoff", "review"]);
+  assert.deepEqual(names("crew", ["pipeline"]).slice(2), ["pipeline_status", "pipeline_step"]);
+  for (const t of OFFICE_TOOLS) assert.ok(t.core.every((r) => t.roles.includes(r)), `${t.name} is core only for a role that has it`);
+  assert.deepEqual(OFFICE_TOOLS.filter((t) => t.core.includes("crew")).map((t) => t.name), ["say"]);
+});
+
+/** Records each request and answers from `answers` by path; the office is never reached. */
+function recorded(answers: Record<string, unknown> = {}) {
+  const calls: Array<{ method: string; path: string; body: Record<string, unknown> | undefined }> = [];
+  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    calls.push({ method: init?.method ?? "GET", path, body: init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined });
+    const answer = Object.entries(answers).find(([p]) => path === p)?.[1];
+    if (answer instanceof Error) return new Response(JSON.stringify({ error: answer.message }), { status: 400 });
+    return new Response(JSON.stringify(answer ?? {}), { status: 200 });
+  }) as typeof globalThis.fetch;
+  const session: SessionInput = { harness: "pi", sessionId: "ida", cwd: "/repo/ida" };
+  const options = { baseUrl: "http://office.test", fetch, session, gitPendingBudgetMs: 0 };
+  const context: ToolContext = { client: createAgentClient(options), request: createAgentRequest(options), session, callId: "toolu_01" };
+  return { calls, context, session };
+}
+
+test("arguments the model can fix are refused as results, before anything reaches the office", async () => {
+  const { calls, context } = recorded();
+  const cases: Array<[string, Record<string, unknown>, RegExp]> = [
+    ["milestone", { title: "x".repeat(101), context: "why", fixed: "what" }, /title is 101 characters/],
+    ["milestone", { title: "Map", context: "why", fixed: "what", pages: ["Map=javascript:alert(1)"] }, /pages: must be http\(s\)/],
+    ["milestone", { title: "Map", context: "why", fixed: "what", screenshots: ["shot.png"] }, /screenshots: "shot.png" is not an absolute path/],
+    ["try", { title: "Map", preview: "not a url" }, /preview: not a URL/],
+    ["decide", { key: "Map Choice!", question: "Which map?", what: "a", why: "b", gain: "c", architecture: "d" }, /key "Map Choice!"/],
+    ["decide", { key: "map", question: "Which map?", what: "a", why: "b", gain: "c", architecture: "d", options: [{ label: "A", consequence: "a" }] }, /two or three/],
+    ["say", { to: "Alma", thread: "t12345678", text: "hi" }, /not both/],
+    ["say", { text: "hi" }, /needs to .* or thread/],
+    ["say", { to: "Alma" }, /^text: is required$/],
+    ["decide", { key: "map", question: "Which?", what: "a", why: "b", gain: "c", architecture: "d", options: [{ label: "A" }, { label: "B" }] }, /^options\.0\.consequence: is required/],
+    ["review", { work: "w1", verdict: "maybe", notes: "n" }, /^verdict: /],
+    ["comment", { id: "c1", action: "fixed", note: "done", commit: "not-a-sha" }, /commit "not-a-sha" is not a commit hash/],
+    ["comment", { id: "c1", action: "declined" }, /note: declined needs one/],
+  ];
+  for (const [name, args, why] of cases) {
+    const out = await runTool(tool(name), args, context);
+    assert.equal(out.isError, true, name);
+    assert.match(String(parsed(out).refused), why, `${name} ${JSON.stringify(args)}`);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("the office's own refusal is a refused result, and an office out of reach an error, never a throw", async () => {
+  const { context } = recorded({ "/api/agent/pipeline/status": new Error("no pipeline for this team") });
+  const out = await runTool(tool("pipeline_status"), {}, context);
+  assert.deepEqual([out.isError, parsed(out).refused], [true, "no pipeline for this team"]);
+  const gone = { ...context, client: createAgentClient({ baseUrl: "http://127.0.0.1:9", session: context.session, timeoutMs: 2000, gitPendingBudgetMs: 0 }) };
+  const lost = await runTool(tool("say"), { to: "Alma", text: "hi" }, gone);
+  assert.equal(lost.isError, true);
+  assert.equal(parsed(lost).error, "could not reach inbox");
+});
+
+test("comments and pipeline steps go to the endpoints the CLI uses, keyed on the call id", async () => {
+  const { calls, context, session } = recorded({
+    "/api/page-comments/c%201": { id: "c 1", status: "working", page: { url: "http://localhost:3000/map", title: null }, note: null, question: null, answer: null,
+      openUrl: null, commit: null, entries: [{ n: 1, at: "2026-12-16T10:00:00Z", from: "founder", by: null, kind: "comment", text: "The pin is off." }] },
+    "/api/page-comments/c%201/status": { id: "c 1", status: "working", landing: { branch: "dev", commit: "abc1234" } },
+    "/api/page-comments/c%201/ask": { id: "c 1", status: "working" },
+    "/api/agent/pipeline/status": { text: "Run r1: build ready", run: { id: "r1", revision: 7, steps: [] } },
+    "/api/agent/pipeline/done": { id: "r1", revision: 8, steps: [{ nodeId: "build", state: "done" }] },
+  });
+  const shown = parsed(await runTool(tool("comment"), { id: "c 1", action: "show" }, context));
+  assert.deepEqual(shown.entries, [{ n: 1, at: "2026-12-16T10:00:00Z", by: "founder", kind: "comment", text: "The pin is off." }]);
+  const fixed = parsed(await runTool(tool("comment"), { id: "c 1", action: "fixed", note: "Pin moved.", commit: "abc1234", url: "http://localhost:3001/map" }, context));
+  assert.deepEqual(fixed, { comment: "c 1", status: "working", waiting_for: "dev" });
+  await runTool(tool("comment"), { id: "c 1", action: "ask", note: "Keep the old pin too?" }, context);
+  assert.equal((await runTool(tool("pipeline_status"), { run: "r1" }, context)).text, "Run r1: build ready");
+  const step = parsed(await runTool(tool("pipeline_step"), { run: "r1", node: "build", action: "done", notes: "All green.", report_file: "/tmp/r.md" }, context));
+  assert.deepEqual(step, { run: "r1", revision: 8, step: "done" });
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), [
+    "GET /api/page-comments/c%201", "POST /api/page-comments/c%201/status", "POST /api/page-comments/c%201/ask",
+    "POST /api/agent/pipeline/status", "POST /api/agent/pipeline/status", "POST /api/agent/pipeline/done",
+  ]);
+  assert.deepEqual(calls[1]!.body, { status: "fixed", note: "Pin moved.", url: "http://localhost:3001/map", commit: "abc1234", session });
+  assert.deepEqual(calls[2]!.body, { question: "Keep the old pin too?", session });
+  assert.deepEqual(calls[5]!.body, {
+    session, runId: "r1", clientId: "toolu_01", expectedRevision: 7, nodeId: "build", notes: "All green.",
+    evidence: [{ kind: "report", summary: "All green.", path: "/tmp/r.md" }],
+  });
+});
+
+/** A real office over HTTP: a QA team, and a Build team (lead and crew) that hands its work to QA. */
+async function office(t: { after: (fn: () => void | Promise<void>) => void }) {
+  const dir = mkdtempSync(join(tmpdir(), "office-tools-"));
+  const db = openDatabase(":memory:");
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
+  const pane = (name: string): LiveAgent => ({ paneId: name, cwd: join(dir, name), harness: "pi", sessionId: name, status: "working", title: null, name });
+  const live = ["build-lead", "build-crew", "qa-lead"].map(pane);
+  const none = async () => { throw new Error("unused"); };
+  const world = new World(db, {
+    available: () => true, live: () => live, prompt: async () => {}, notify: async () => {},
+    createWorktree: none, startAgent: none, closePane: none, removeWorktree: none,
+  }, () => inbox.state(), undefined, undefined, { uploads: inbox.uploads });
+  const agent = (name: string) => world.state().agents.find((a) => a.paneId === name)!;
+  const qa = await world.createTeam({ name: "QA", standing: true });
+  const build = await world.createTeam({ name: "Build", standing: true, handsTo: qa.id });
+  world.updateAgent(agent("build-lead").id, { teamId: build.id, role: "lead" });
+  world.updateAgent(agent("build-crew").id, { teamId: build.id, role: "member" });
+  world.updateAgent(agent("qa-lead").id, { teamId: qa.id, role: "lead" });
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
+  t.after(async () => {
+    await new Promise<void>((done) => server.close(() => done()));
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  let calls = 0;
+  const as = (name: string): ToolContext => {
+    const session: SessionInput = { harness: "pi", sessionId: name, cwd: join(dir, name) };
+    const options = { baseUrl: `http://127.0.0.1:${port}`, session };
+    return { client: createAgentClient(options), request: createAgentRequest(options), session, callId: `toolu_${++calls}` };
+  };
+  return { inbox, world, agent, as };
+}
+
+test("against a real office: say starts and answers threads, items reach the founder, work is handed over and reviewed", async (t) => {
+  const { inbox, world, agent, as } = await office(t);
+  const asked = parsed(await runTool(tool("say"), { to: "build-lead", text: "Is the parser done?" }, as("build-crew")));
+  assert.match(String(asked.thread), /^t[0-9a-z]{8}$/);
+  assert.equal(asked.reached, 1);
+  const answered = parsed(await runTool(tool("say"), { thread: asked.thread, text: "Not yet." }, as("build-lead")));
+  assert.equal(answered.thread, asked.thread);
+  const last = world.state().messages.find((m) => m.id === answered.message)!;
+  assert.deepEqual(last.deliveries.map((d) => d.agentId), [agent("build-crew").id]);
+  const nobody = await runTool(tool("say"), { to: "nobody-here", text: "Hello?" }, as("build-crew"));
+  assert.equal(nobody.isError, true);
+  assert.ok(parsed(nobody).refused, "an unknown name is the office's refusal, as a result");
+
+  const decided = parsed(await runTool(tool("decide"), {
+    key: "map-source", question: "Which map source?", what: "Swap the tiles", why: "The old ones lag", gain: "2x faster pan", architecture: "Same; one dependency",
+    options: [{ label: "OSM", consequence: "free, slower" }, { label: "Mapbox", consequence: "paid, faster" }], recommend: "OSM: free is enough",
+  }, as("build-lead")));
+  assert.equal(decided.state, "open");
+  const item = inbox.item(String(decided.item));
+  assert.equal(item.type, "decide");
+  assert.equal(item.title, "Which map source?");
+  assert.match(item.context ?? "", /^What: Swap the tiles\nWhy: The old ones lag\nGain: 2x faster pan\nArchitecture: Same; one dependency$/);
+  const again = parsed(await runTool(tool("decide"), {
+    key: "map-source", question: "Which map source?", what: "Swap the tiles", why: "The old ones lag", gain: "2x faster pan", architecture: "Same; one dependency",
+    options: [{ label: "OSM", consequence: "free, slower" }, { label: "Mapbox", consequence: "paid, faster" }], recommend: "OSM: free is enough",
+  }, as("build-lead")));
+  assert.deepEqual([again.item, again.state], [decided.item, "unchanged"]);
+  const shown = parsed(await runTool(tool("milestone"), { title: "Map pans smoothly", context: "It lagged.", fixed: "Tiles are cached.", pages: ["Map=http://localhost:3000/map"] }, as("build-lead")));
+  assert.equal(inbox.item(String(shown.item)).type, "milestone");
+  assert.equal(inbox.item(String(shown.item)).pages[0]?.url, "http://localhost:3000/map");
+
+  const handed = parsed(await runTool(tool("handoff"), { title: "Parser", summary: "Parses dates; npm test passes." }, as("build-lead")));
+  assert.equal(handed.round, 1);
+  assert.equal(world.state().work.find((w) => w.id === handed.work)?.toTeamId, world.state().teams.find((x) => x.name === "QA")!.id);
+  const reviewed = parsed(await runTool(tool("review"), { work: handed.work, verdict: "accept", notes: "Read it; tests pass." }, as("qa-lead")));
+  assert.deepEqual(reviewed, { work: handed.work, state: "accepted" });
+
+  assert.match((await runTool(tool("team"), {}, as("build-crew"))).text, /Build/);
+  assert.ok((await runTool(tool("crew_guide"), {}, as("build-lead"))).text.length > 0);
+  const finish = await runTool(tool("crew_finish"), { slug: "no-such-worktree" }, as("build-lead"));
+  assert.equal(finish.isError, true);
+  assert.ok(parsed(finish).refused);
+});
