@@ -92,6 +92,23 @@ test("a full ring drops the oldest unacknowledged lines and says so", async (t) 
   assert.equal((await c.find((f) => f.hello, "hello")).hello.evicted, false);
 });
 
+test("lines dropped while an office read them are no gap once it acknowledges past them", async (t) => {
+  const k = await startKeeper(t, ["--max-bytes", "2000"]);
+  const a = await Conn.open(k.socket, { v: 1, token: k.token, start: k.spec });
+  await a.find((f) => f.hello, "hello");
+  a.send(inLine({ burst: 100, size: 40 }));
+  await a.find((f) => f.seq === 100, "every line, read as it came");
+  a.send({ ack: 100 });
+  await delay(50);
+  a.close();
+
+  // The office that comes next asks from the start, as one does that knows nothing; it has lost nothing.
+  const b = await Conn.open(k.socket, { v: 1, token: k.token, attach: { from: 1 } });
+  const hello = (await b.find((f) => f.hello, "hello")).hello;
+  assert.equal(hello.evicted, false);
+  assert.equal(hello.from, 101);
+});
+
 test("a wrong token, a wrong version, garbage or a second start is refused and changes nothing", async (t) => {
   const k = await startKeeper(t);
   const a = await Conn.open(k.socket, { v: 1, token: k.token, start: k.spec });

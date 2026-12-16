@@ -84,6 +84,7 @@ test("a lead seat asks for nothing: dontAsk with its own allowed tools, only the
   assert.equal(options.permissionMode, "dontAsk");
   assert.deepEqual(options.allowedTools, ["Read", "Task", "mcp__office"]);
   assert.deepEqual(options.settings, { permissions: { deny: ["Bash(git push:*)"] } });
+  assert.equal(options.settingsDelivery, "argv", "rules only, on the command line as the live proof ran them");
   assert.deepEqual(options.tools, ["Read", "Task"]);
   const [first, second] = options.hooks?.PreToolUse ?? [];
   assert.deepEqual(first, { hooks: [policy], timeout: POLICY_HOOK_TIMEOUT_SECONDS, onFailure: "block" });

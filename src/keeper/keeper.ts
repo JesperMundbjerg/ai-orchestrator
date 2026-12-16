@@ -77,6 +77,8 @@ let head = 0;
 let ringBytes = 0;
 let nextSeq = 1;
 let evictedThrough = 0;
+/** The office has handled every line through this seq: a gap before it is no loss. */
+let ackedThrough = 0;
 let outFd = openSync(paths.out, "w", 0o600);
 /** Bytes in out.jsonl, and those of them still in the ring (the rest is acknowledged or evicted, dropped at the next compaction). */
 let fileBytes = 0;
@@ -126,6 +128,7 @@ function keep(text: string): void {
 
 function ack(seq: number): void {
   const through = Math.min(seq, nextSeq - 1);
+  ackedThrough = Math.max(ackedThrough, through);
   while (ring.length > head && ring[head]!.seq <= through) dropOldest();
   compact();
 }
@@ -172,7 +175,7 @@ function take(sock: Socket, from: number): void {
   const asked = Math.max(1, Math.floor(from));
   const start = Math.min(Math.max(asked, firstSeq()), nextSeq);
   client = { sock, sent: start - 1, blocked: false };
-  const evicted = evictedThrough >= asked;
+  const evicted = evictedThrough >= Math.max(asked, ackedThrough + 1);
   log("keeper.attached", { from: start, evicted, next: nextSeq });
   send(sock, { hello: { keeper: KEEPER_VERSION, pid: process.pid, harnessPid: harness?.pid ?? null, from: start, evicted, evictedThrough, next: nextSeq } });
   deliver();

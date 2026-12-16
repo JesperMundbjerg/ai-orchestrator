@@ -106,6 +106,10 @@ export function claudeOptions(spec: ClaudeSessionSpec, callbacks: SessionCallbac
     ...(shape.agents ? { agents: { ...shape.agents } } : {}),
     ...(shape.disallowedTools ? { disallowedTools: [...shape.disallowedTools] } : {}),
     ...permissions(spec),
+    // The inline settings are permission rules only (never env or credentials), so the command line, which other users
+    // of the machine can read, shows nothing secret. Kept on argv, as the live proof ran it: over stdin (`initialize`)
+    // they would be sent again by every reattach's initialize, which is not yet proven against a running claude.
+    settingsDelivery: "argv",
     ...(spec.mcpServers ? { mcpServers: { ...spec.mcpServers } } : {}),
     canUseTool: callbacks.canUseTool,
     hooks: {

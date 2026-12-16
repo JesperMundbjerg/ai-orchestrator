@@ -3,6 +3,8 @@
 // from claude's own state events, turns permission requests into requests the office answers, interrupts a turn within a
 // bound, changes effort and model live, and ends safely. `query` is injected: tests drive a scripted fake, and nothing
 // here calls a model. Not wired in yet: the session source (a later step) opens drivers from session records.
+// Through a keeper (keeper-client.ts) a driver can also join a claude that is already running: `reattach` opens with
+// `reinitialize()`, so claude re-registers this office's hooks and hands back the permission requests it still waits on.
 // The interrupt bound, the settle rule and the safe stop are adapted from infinitary
 // src/core/claude/claudeRollingSession.ts and src/core/claude/claudeSafeStop.ts: see THIRD_PARTY_NOTICES.md.
 
@@ -58,7 +60,15 @@ export type DriverEvent =
   | { type: "permission"; request: PermissionRequest }
   | { type: "withdrawn"; requestId: string }
   | { type: "message"; message: SDKMessage }
-  | { type: "note"; text: string };
+  | { type: "note"; text: string }
+  /** Lines claude wrote while no office read them were dropped (the keeper's ring was full): read them from its transcript. */
+  | { type: "gap"; through: number };
+
+/** The person's answers by request id, kept where a later office finds them: a request claude asks again gets the same one. */
+export interface AnswerStore {
+  get(requestId: string): PermissionResult | undefined;
+  set(requestId: string, result: PermissionResult): void;
+}
 
 export interface DriverOptions {
   query?: QueryFn;
@@ -68,6 +78,12 @@ export interface DriverOptions {
   settleMs?: number;
   /** How long `end()` waits for claude to exit once its input is closed. */
   graceMs?: number;
+  /** Join a claude that already runs (through its keeper): open with `reinitialize()` rather than a first initialize. */
+  reattach?: boolean;
+  /** Where answers are kept (default: this driver's memory). */
+  answers?: AnswerStore;
+  /** A turn is over: every line through the message with this uuid is handled, and its keeper may drop them. */
+  handled?: (uuid: string) => void;
 }
 
 /** What claude reports that only the person can fix: the session is blocked on it, not cut. */
@@ -113,7 +129,7 @@ export class ClaudeDriver {
   private closeReason: string | null = null;
   private readonly pending = new Map<string, Pending>();
   /** Answers given, by request id: a request asked again (a reattach redelivers it) gets the same answer, never a new item. */
-  private readonly answered = new Map<string, PermissionResult>();
+  private readonly answered: AnswerStore;
   private readonly receipts = new Set<string>();
   /** Tool calls the turn began and has no result for yet; a subagent's run inside its call. */
   private readonly executing = new Set<string>();
@@ -136,6 +152,7 @@ export class ClaudeDriver {
     this.wedgeMs = options.wedgeMs ?? 20_000;
     this.settleMs = options.settleMs ?? 30_000;
     this.graceMs = options.graceMs ?? 5_000;
+    this.answered = options.answers ?? new Map<string, PermissionResult>();
     this.exited = new Promise((resolve) => (this.markExited = resolve));
   }
 
@@ -166,6 +183,8 @@ export class ClaudeDriver {
   /**
    * Starts claude and resolves once it has answered the SDK's initialize request (claude's own init message comes only
    * with the first turn). A failure before that is an AgentStartingError, so a delivery that waited on it stays queued.
+   * On a reattach it resolves once the running claude has answered `reinitialize()`; what it replays meanwhile (the lines
+   * no office handled) is taken as it comes, so a turn still running shows as working.
    */
   async open(): Promise<void> {
     if (this.query || this.phase !== "starting") throw new Error("this session was already opened");
@@ -180,8 +199,9 @@ export class ClaudeDriver {
     }
     this.query = query;
     void this.pump(query);
+    if (this.options.reattach) query.initializationResult().catch((err: unknown) => this.note(`claude did not answer the attach's initialize: ${errorText(err)}`));
     const started = await Promise.race([
-      query.initializationResult().then(
+      (this.options.reattach ? query.reinitialize() : query.initializationResult()).then(
         () => null,
         (err: unknown) => errorText(err),
       ),
@@ -214,6 +234,17 @@ export class ClaudeDriver {
     if (input.shouldQuery !== false && !this.running) this.awaiting = true;
     this.emitState();
     return true;
+  }
+
+  /**
+   * The keeper dropped lines nobody read. A turn may have begun in them: the session counts as working until claude says
+   * it is idle (a turn that ended did so in the newest lines, which the keeper always keeps and replays).
+   */
+  gap(through: number): void {
+    if (this.phase === "cut" || this.phase === "ended") return;
+    this.running = true;
+    this.emit({ type: "gap", through });
+    this.emitState();
   }
 
   /** Stops the running turn. Claude has `wedgeMs` to reach idle; after that it is closed hard and the session is cut. */
@@ -376,7 +407,10 @@ export class ClaudeDriver {
         this.running = true;
         this.awaiting = false;
         this.emitState();
-      } else if (message.state === "idle") this.turnOver();
+      } else if (message.state === "idle") {
+        this.turnOver();
+        this.handledThrough(message.uuid);
+      }
       return;
     }
     if (message.type === "user" && "isReplay" in message && message.isReplay === true) {
@@ -409,7 +443,19 @@ export class ClaudeDriver {
       if (ended && this.executing.size === 0) this.wakeSettled();
       return;
     }
-    if (message.type === "result" && !this.statesSeen) this.turnOver();
+    if (message.type === "result" && !this.statesSeen) {
+      this.turnOver();
+      this.handledThrough(message.uuid);
+    }
+  }
+
+  private handledThrough(uuid: string | undefined): void {
+    if (!uuid) return;
+    try {
+      this.options.handled?.(uuid);
+    } catch (err) {
+      this.note(`could not acknowledge claude's output: ${errorText(err)}`);
+    }
   }
 
   /** The turn is over: nothing it began still runs, nothing it asked still waits, an interrupt of it has landed. */

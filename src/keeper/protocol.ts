@@ -37,7 +37,10 @@ export interface Hello {
   harnessPid: number | null;
   /** The first seq this connection is sent. */
   from: number;
-  /** Lines in [asked from, evictedThrough] were dropped unacknowledged because the ring was full. */
+  /**
+   * Lines this connection asked for were dropped because the ring was full: some in [asked from, evictedThrough] that no
+   * office acknowledged. Lines an office read and then acknowledged are no gap, even if the ring dropped them first.
+   */
   evicted: boolean;
   evictedThrough: number;
   /** The seq the next new line gets. */
