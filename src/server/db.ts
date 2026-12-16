@@ -42,7 +42,8 @@ export function openDatabase(file: string): DatabaseSync {
 /**
  * One harness session, as the office may store and show it: a hash of harness plus session id. The raw
  * session id routes an owner's replies (DESIGN "Only the owner reads its replies"), so it is never stored
- * beside an agent id or put in a run; equal keys mean the same harness and the same session id.
+ * beside an agent id or put in a run (one exception: a finished project's records, records/finished.ts, which no route serves);
+ * equal keys mean the same harness and the same session id.
  */
 export function sessionKey(harness: string, sessionId: string): string {
   return createHash("sha256").update(`${harness}\0${sessionId}`).digest("hex");

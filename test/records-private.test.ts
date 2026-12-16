@@ -43,7 +43,7 @@ function getRoutes(fill: (pattern: string) => string): string[] {
   return paths;
 }
 
-test("no route serves a session's raw id, its transcript's path or the office's copy of it", async (t) => {
+test("no route serves a session's raw id, its transcript's path or the office's copy of it, nor a finished project's resume token", async (t) => {
   const { o, home } = office(t);
   const cwd = join(home, "work/repo");
   mkdirSync(cwd, { recursive: true });
@@ -62,6 +62,15 @@ test("no route serves a session's raw id, its transcript's path or the office's 
   await waitFor(() => o.transcripts.get("claude", ID)?.state === "copied", { what: "the copy" });
   const copy = o.transcripts.get("claude", ID)!;
   assert.equal(readFileSync(copy.path, "utf8"), readFileSync(source, "utf8"));
+
+  // A finished project whose lead ran that session: its record keeps the raw token and the copy's path beside the agent.
+  o.world.finished.write({
+    teamId: "t-finished", name: "Atoms", purpose: "", repoRoot: null, path: cwd, branch: "worktree-atoms", base: null, tipSha: null,
+    landing: "main", landingSha: null, leadAgentId: "a-lead", ref: null, finishedAt: new Date().toISOString(),
+    sessions: [{ agentId: "a-lead", name: "Ada", role: "lead", harness: "claude", backend: "herdr", resumeToken: ID, model: null, effort: null, cwd,
+      branch: "worktree-atoms", briefSha: null, copyPath: copy.path, copyBytes: copy.bytes, copySha256: null, copiedAt: copy.copiedAt }],
+  });
+  assert.equal(o.world.finished.project("t-finished")?.sessions[0]?.resumeToken, ID);
 
   const secrets = [ID, source, copy.path, o.transcripts.dir];
   const paths = getRoutes((group) => (group.includes("pc-") ? "pc-0a1b2c3d" : group.includes("\\d") ? "0" : "x1"));

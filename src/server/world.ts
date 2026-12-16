@@ -46,6 +46,8 @@ import { withOffline } from "../shared/waiting.ts";
 import type { AgentSource } from "./agent-source.ts";
 import { Briefs } from "./briefs.ts";
 import { Desktops } from "./desktop.ts";
+import { FinishedRecords } from "./records/finished.ts";
+import type { Transcripts } from "./records/transcripts.ts";
 import { Repositories } from "./repositories.ts";
 import { NONE, PANE_RECORD_LIFE_MS, Roster } from "./roster.ts";
 import { Teams } from "./teams.ts";
@@ -85,6 +87,8 @@ export interface WorldWiring {
   switches?: () => { view(agents: WorldAgent[]): SwitchesView } | null;
   /** The office's reminder ledger (nudges.ts), one instance for every reminder the floor runs; one over `db` without it. */
   nudges?: Nudges;
+  /** The office's transcript copies (records/transcripts.ts): finishing a project brings its agents' copies up to date. */
+  transcripts?: Transcripts;
 }
 
 type Row = Record<string, unknown>;
@@ -166,6 +170,8 @@ export class World {
   readonly usage: Usage | null;
   /** What the office has reminded whom of (WorldWiring). */
   readonly nudges: Nudges;
+  /** What finishing a project keeps so it can be revived (records/finished.ts). */
+  readonly finished: FinishedRecords;
 
   constructor(db: DatabaseSync, source: AgentSource | null, inbox: Inbox, now: () => Date = () => new Date(), files = new SessionFiles(), wiring: WorldWiring = {}) {
     this.db = db;
@@ -185,6 +191,7 @@ export class World {
     this.files = files;
     this.repos = new Repositories(now);
     this.desktops = new Desktops(db, now);
+    this.finished = new FinishedRecords(db, wiring.transcripts ?? null, now);
     this.teamStore = new TeamStore(db, now, { pipelines: () => this.pipelines, onChange: (reason) => this.onChange(reason) });
     // Sending names its recipients: who they are must be reconciled first.
     this.messages = new Messages(db, source, () => this.state(), now, (redrawOnly) => this.onChange(redrawOnly ? "activity" : "world"), {
@@ -233,6 +240,7 @@ export class World {
     this.lifecycle = new Teams(db, {
       source, now, repos: this.repos, teams: this.teamStore, roster: this.roster, briefs: this.briefs, pipelines: this.pipelines, messages: this.messages,
       crew: this.crew, state: () => this.state(), snapshot: () => this.snapshot(), onChange: (reason) => this.onChange(reason),
+      finished: this.finished, desktops: () => this.desktops.list(),
     });
   }
 

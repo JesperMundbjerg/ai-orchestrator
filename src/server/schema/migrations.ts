@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -726,4 +726,51 @@ export function transcriptCopies(db: DatabaseSync): void {
     copied_at TEXT,
     PRIMARY KEY (harness, session_id)
   )`);
+}
+
+/**
+ * Append-only migration 42: what finishing a project keeps so it can be revived (records/finished.ts; founder decision 10).
+ * `finished_projects`, one per finished project, by the team id it had: name, purpose, repository, worktree, branch, the
+ * merge base with its landing branch, the branch tip and the landing branch's head at finish, its lead, the git ref the tip
+ * is kept under (`refs/office/finished/<team id>`) and when. `finished_sessions`, one per agent on it: harness, backend
+ * (herdr, desktop, sdk), the raw resume token, model, effort, working folder, branch, the lead brief's digest and its
+ * transcript copy (path, bytes, sha256, when). The raw token and the paths sit beside an agent id here on purpose (DESIGN
+ * "A finished project keeps…"), and no route serves them. Never deleted.
+ */
+export function finishedRecords(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS finished_projects (
+    team_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    purpose TEXT NOT NULL DEFAULT '',
+    repo_root TEXT,
+    path TEXT,
+    branch TEXT,
+    base TEXT,
+    tip_sha TEXT,
+    landing TEXT,
+    landing_sha TEXT,
+    lead_agent_id TEXT,
+    ref TEXT,
+    finished_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS finished_sessions (
+    team_id TEXT NOT NULL REFERENCES finished_projects(team_id),
+    agent_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('lead', 'member')),
+    harness TEXT NOT NULL,
+    backend TEXT NOT NULL CHECK (backend IN ('herdr', 'desktop', 'sdk')),
+    resume_token TEXT,
+    model TEXT,
+    effort TEXT,
+    cwd TEXT,
+    branch TEXT,
+    brief_sha TEXT,
+    copy_path TEXT,
+    copy_bytes INTEGER,
+    copy_sha256 TEXT,
+    copied_at TEXT,
+    PRIMARY KEY (team_id, agent_id)
+  );
+  CREATE INDEX IF NOT EXISTS finished_projects_at ON finished_projects (finished_at);`);
 }

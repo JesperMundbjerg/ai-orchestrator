@@ -317,6 +317,8 @@ export function createOffice(config: OfficeConfig): Office {
   crew.seed();
   // Standing lanes whose project declares an attach command: checked when read, recovered only when you ask.
   const standing = new StandingLanes(() => world.snapshot(), herdr);
+  // The office's own copy of every Claude transcript it knows of, kept until an explicit purge (founder decision 8).
+  const transcripts = new Transcripts({ db, dir: join(dir, "transcripts"), claudeProjects: config.claudeProjects, log });
   world = new World(db, herdr, () => inbox.officeInputs(), undefined, undefined, {
     crew,
     usage,
@@ -327,6 +329,7 @@ export function createOffice(config: OfficeConfig): Office {
     decisions: inbox,
     // One reminder ledger for the office: the floor's reminders and the machine's share this instance.
     nudges,
+    transcripts,
     laneRegistration: standing.registered,
     standingHolds: standing.holding,
     // Built below: what is being switched is read from them once they exist.
@@ -363,8 +366,6 @@ export function createOffice(config: OfficeConfig): Office {
     media: (id) => inbox.uploads.media(id)?.kind ?? null,
   }, join(dir, "page-comments.json"));
 
-  // The office's own copy of every Claude transcript it knows of, kept until an explicit purge (founder decision 8).
-  const transcripts = new Transcripts({ db, dir: join(dir, "transcripts"), claudeProjects: config.claudeProjects, log });
   const desktops = new Desktops(db, () => new Date());
   let backfilled = false;
   // Who to copy: Claude sessions live in herdr (one that leaves is copied at once), desktop sessions, and, at the first

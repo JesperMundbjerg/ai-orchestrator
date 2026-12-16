@@ -23,7 +23,9 @@ import type { Pipelines } from "./pipelines/store.ts";
 import type { Repositories } from "./repositories.ts";
 import type { Roster } from "./roster.ts";
 import { MISSING_GRACE_MS, type TeamStore } from "./teamstore.ts";
-import type { WorldState } from "../shared/types.ts";
+import type { WorldAgent, WorldState } from "../shared/types.ts";
+import type { DesktopSession } from "./desktop.ts";
+import type { FinishedProject, FinishedRecords } from "./records/finished.ts";
 
 type Row = Record<string, unknown>;
 const str = (v: unknown): string => (v == null ? "" : String(v));
@@ -83,6 +85,10 @@ export interface TeamsDeps {
   snapshot: () => WorldState;
   /** Whatever changed in the office. */
   onChange: (reason: string) => void;
+  /** What finishing a project keeps so it can be revived (records/finished.ts); none in a test that does not need it. */
+  finished?: FinishedRecords;
+  /** Sessions outside herdr that said hello, for the finish records. */
+  desktops?: () => DesktopSession[];
 }
 
 export class Teams {
@@ -99,6 +105,8 @@ export class Teams {
   private state: () => WorldState;
   private snapshot: () => WorldState;
   private onChange: (reason: string) => void;
+  private finished: FinishedRecords | null;
+  private desktops: () => DesktopSession[];
 
   constructor(db: DatabaseSync, deps: TeamsDeps) {
     this.db = db;
@@ -114,6 +122,8 @@ export class Teams {
     this.state = deps.state;
     this.snapshot = deps.snapshot;
     this.onChange = deps.onChange;
+    this.finished = deps.finished ?? null;
+    this.desktops = deps.desktops ?? (() => []);
   }
 
   /**
@@ -789,6 +799,8 @@ export class Teams {
     }
     const checkout = team.path ? checkoutOf(team.path) : null;
     if (!checkout) {
+      // What a revive needs, read while the team's panes are still open (records/finished.ts); a standing team is not a project.
+      const record = team.standing ? null : this.gatherFinished(team, this.repos.repoOf(team), null, () => false);
       // Its crew worktrees whose work has landed go first, so their panes are closed by folder and not listed as staying.
       const crew = await this.removeLandedCrew(team);
       // Its worktree is gone, but the panes and workspace it had may not be.
@@ -804,7 +816,8 @@ export class Teams {
       const done = cleanup ?? nothing;
       const result = { closed: [...crew.closed, ...done.closed], left: [...crew.left, ...done.left] };
       const detail = cleanup ? cleanup.summary() : done.left.length ? ` Left in herdr: ${done.left.join("; ")}.` : "";
-      this.store.forget(team, { reason: "deleted" });
+      await this.keepFinished(record);
+      atomic(this.db, () => { if (record) this.finished!.write(record); this.store.forget(team, { reason: "deleted" }); });
       // Nothing else on disk is touched: not the folder if it comes back, nor its branch, whose commits git still has.
       const gone = team.missing?.some((m) => m.path === team.path) ? `its folder ${team.path} is missing, and nothing on disk was touched (its branch${team.branch ? ` ${team.branch}` : ""} is kept)` : "its worktree was already gone";
       const note = `${team.standing ? `${team.name} is disbanded.` : `${team.name} is finished; ${gone}.`}${crew.said.map((x) => ` ${x}`).join("")}${detail}`;
@@ -835,6 +848,8 @@ export class Teams {
       const why = this.roster.standingGuard(a);
       if (why) throw new InboxError(409, `${team.name} cannot be finished: ${why}`);
     }
+    // What a revive needs, read while the panes are still open (records/finished.ts).
+    const record = this.gatherFinished(team, checkout.repoRoot, landing, (cwd) => inside(cwd) || inCrew(cwd));
     let stopped: string[] = [];
     try {
       await cleanup.closePanes();
@@ -857,9 +872,11 @@ export class Teams {
     }
     await this.closeWorkspaces(team, cleanup);
     const branch = team.branch ?? checkout.branch;
+    // Its sessions have ended: their transcripts are copied a last time, and the tip is kept under a ref before its branch may go.
+    await this.keepFinished(record);
     // A branch with commits not on the integration branch stays, even when the main checkout has them.
     const deleted = top && branch && !ahead ? deleteMergedBranch(checkout.repoRoot, branch) : false;
-    this.store.forget(team, { reason: "deleted" });
+    atomic(this.db, () => { if (record) this.finished!.write(record); this.store.forget(team, { reason: "deleted" }); });
     const about = !branch || !top ? "" : deleted ? ` Branch ${branch} was merged and is deleted.`
       : ahead ? ` Branch ${branch} is kept: ${count(ahead, "commit is", "commits are")} not on ${landing.name} yet.` : ` Branch ${branch} is kept; its commits are on ${landing.name}.`;
     const also = stopped.length ? ` Stopped what was still running there: ${stopped.join(", ")}.` : "";
@@ -895,6 +912,29 @@ export class Teams {
       }
     }
     return out;
+  }
+
+  /**
+   * A finishing project's record (records/finished.ts): everyone on the team and anyone working in its folders, with how
+   * to resume each, read before anything closes. Null without the records (a test), or when reading them fails: a finish
+   * never fails for its record.
+   */
+  private gatherFinished(team: Team, repoRoot: string | null, landing: { ref: string; name: string } | null, inFolders: (cwd: string | null) => boolean): FinishedProject | null {
+    if (!this.finished) return null;
+    try {
+      const agents: WorldAgent[] = this.state().agents.filter((a) => a.teamId === team.id || inFolders(a.cwd));
+      const live = this.source?.available() ? this.source.live() : [];
+      return this.finished.gather({ team, agents, live, desktops: this.desktops(), repoRoot, landing, briefOf: (id) => this.briefs.leadStartFor(id) });
+    } catch {
+      return null;
+    }
+  }
+
+  /** Brings the record's transcript copies up to date and keeps its tip under `refs/office/finished/<team>`. */
+  private async keepFinished(record: FinishedProject | null): Promise<void> {
+    if (!record || !this.finished) return;
+    await this.finished.copy(record).catch(() => {});
+    this.finished.pin(record);
   }
 
   /** The records finishing `team` goes by: what the office knows is its own in herdr. */
