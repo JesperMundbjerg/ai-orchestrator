@@ -141,7 +141,7 @@ export const worktreePaneSchema = object({ session: sessionSchema, slug: optiona
 /** `inbox pane finish SLUG [--force]`: `worktree` is the slug, folder name or path of one of the caller's team's crew worktrees. */
 export const worktreeFinishSchema = object({ session: sessionSchema, worktree: nonempty, force: optional(boolean) });
 export const desktopTeamSchema = object({ session: sessionSchema, name: nonempty, purpose: optional(text) });
-export const saySchema = object({ session: sessionSchema, to: nonempty, text: nonempty, clientId: optional(nonempty) });
+export const saySchema = object({ session: sessionSchema, to: optional(nonempty), thread: optional(nonempty), text: nonempty, clientId: optional(nonempty) });
 export const handoffSchema = object({ session: sessionSchema, title: maybeText, summary: nonempty, to: maybeText, work: maybeText, clientId: optional(nonempty) });
 export const reviewSchema = object({ session: sessionSchema, work: nonempty, verdict: oneOf(["accept", "changes"]), notes: maybeText,
   clientId: optional(nonempty), round: optional(positiveInteger) });
@@ -211,7 +211,7 @@ export const taskResponse: Schema<Task> = object({
 export const messageResponse: Schema<Message> = object({
   id: text, kind: oneOf(MESSAGE_KINDS), fromAgentId: nullText, teamId: nullText, text, images: strings,
   workId: nullText, createdAt: text, deliveries: list(object({ agentId: text, state: oneOf(DELIVERY_STATES), error: nullText, updatedAt: text })),
-  toFounder: boolean, fromOffice: optional(boolean), aboutAgentIds: optional(strings), allLeads: optional(boolean),
+  toFounder: boolean, fromOffice: optional(boolean), aboutAgentIds: optional(strings), allLeads: optional(boolean), thread: optional(text),
 });
 const pendingMessageResponse: Schema<PendingMessage> = object({
   deliveryId: text, messageId: text, kind: oneOf(MESSAGE_KINDS), fromAgentId: nullText, fromName: text, teamId: nullText,

@@ -75,7 +75,7 @@ Every row is checked by `test/api-reference.test.ts` against `agentOperations`. 
 | `createTeam` | `POST` | `/api/agent/team/create` | `session`, `name`, optional `purpose` (`inbox team create NAME [--purpose "…"]`) | `{team: {id, name, path, branch}}` |
 | `teamCheckout` | `POST` | `/api/agent/team/checkout` | `session`, `slug?` (`inbox team checkout [SLUG]`) | `{path, branch, base, devServer}` |
 | `crew` | `POST` | `/api/agent/crew` | `{}` (no session required) | `{text}` |
-| `say` | `POST` | `/api/agent/say` | `session`, `to`, `text`, `clientId?` | `Message` |
+| `say` | `POST` | `/api/agent/say` | `session`, `to` or `thread` (not both), `text`, `clientId?` | `Message` (with its `thread`) |
 | `events` | `POST` | `/api/agent/events` | `session`, `events?` | `{ok}` |
 | `usage` | `POST` | `/api/agent/usage` | `provider: claude \| codex`, `limits` (no session) | `{changed}` |
 | `effort` | `POST` | `/api/agent/effort` | `session`, `report` | `{request: {id, level} \| null}` |

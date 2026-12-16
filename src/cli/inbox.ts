@@ -106,6 +106,7 @@ const OPTIONS = {
   settles: { type: "boolean" },
   brief: { type: "boolean" },
   verbose: { type: "boolean" },
+  thread: { type: "string" },
   harness: { type: "string" },
   model: { type: "string" },
   effort: { type: "string" },
@@ -155,6 +156,7 @@ export function teamText(brief: TeamBrief, wantBrief: boolean): string {
 
 /** The answer to `inbox say`: one short line, with the long explanation of a queued message only under --verbose. */
 export function sayAnswer(message: Pick<Message, "toFounder" | "deliveries">, to: string, verbose: boolean): string {
+  if (message.toFounder && message.deliveries.length) return `Sent on ${to}, and shown to the founder.`;
   if (message.toFounder) return verbose ? "Shown to the founder: it shows in your panel in the office." : "Shown to the founder.";
   const offline = [...new Set(message.deliveries.flatMap((d) => d.offline ?? []))];
   if (offline.length) {
@@ -579,6 +581,13 @@ async function main(argv: string[]): Promise<void> {
     case "crew":
       return console.log((await call<{ text: string }>("/api/agent/crew", { session: session() })).text);
     case "say": {
+      if (flags.thread) {
+        const [, text] = parsed.positionals;
+        if (!text || parsed.positionals.length > 2) throw new Error('inbox say --thread needs the thread and only the text: inbox say --thread T "text"');
+        const message = await call<Message>("/api/agent/say", { session: session(), thread: flags.thread, text, clientId: randomUUID() });
+        console.log(sayAnswer(message, `thread ${flags.thread}`, flags.verbose === true));
+        return;
+      }
       const [, to, text] = parsed.positionals;
       if (!to || !text) throw new Error('inbox say needs a name and the text: inbox say NAME "text"');
       const message = await call<Message>("/api/agent/say", { session: session(), to, text, clientId: randomUUID() });

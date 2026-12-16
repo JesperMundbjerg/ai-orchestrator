@@ -780,6 +780,11 @@ export interface Message {
   aboutAgentIds?: string[];
   /** One founder instruction shared with the selected project and standing-team leads. */
   allLeads?: boolean;
+  /**
+   * The thread it belongs to: minted for a new message, inherited by an answer on it (`say` with `thread`). Opaque;
+   * always set by the office, absent only on messages built elsewhere.
+   */
+  thread?: string;
 }
 
 export interface AllLeadsResult {

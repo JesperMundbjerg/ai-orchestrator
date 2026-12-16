@@ -133,7 +133,8 @@ export const DETAIL: Record<string, string> = {
                                   (your own worktree, or any worktree of the team you lead)`,
   "crew": `  inbox crew                      the active crew preset and guide: which harness and model to start, under the founder's switch`,
   "say": `  inbox say NAME "text"           message an agent, project, team or a project's lane by name; it arrives when they are free
-  inbox say founder "text"        answer the founder in a sentence or two; shown beside you in the office`,
+  inbox say founder "text"        answer the founder in a sentence or two; shown beside you in the office
+  inbox say --thread T "text"     answer on a thread: only those you talked with on it get it`,
   "handoff": `  inbox handoff "Title" --summary "what was done, where, how to check it" [--to TEAM]
   inbox handoff --work ID --summary "what changed"      hand it over again after changes
   inbox review ID accept|changes --notes "…"            your team's verdict on work handed to it

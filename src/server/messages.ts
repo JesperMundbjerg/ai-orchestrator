@@ -9,7 +9,7 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import { afterCommit, atomic } from "./store/atomic.ts";
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { AllLeadsResult, Delivery, DeliveryState, Message, MessageAck, MessageKind, PendingMessage, PendingReply, Team, Work, WorkState, WorldAgent, WorldState } from "../shared/types.ts";
 import { formatReply, imageLines } from "../shared/agent-client.ts";
@@ -295,13 +295,19 @@ export class Messages {
     return this.uploads.check(ids);
   }
 
-  /** One agent to another agent or a team, named as the office shows it, or its answer to you. */
-  say(from: WorldAgent, input: { to?: string; text?: string; clientId?: string }): Message {
+  /**
+   * One agent to another agent or a team, named as the office shows it, or its answer to you; or, with `thread`, an
+   * answer on a thread, which goes only to those the sender has talked with on it.
+   */
+  say(from: WorldAgent, input: { to?: string; thread?: string; text?: string; clientId?: string }): Message {
     const name = input.to?.trim().toLowerCase();
-    const replay = replayRequest("say", from.id, name ?? null, { text: input.text?.trim() ?? "" }, input.clientId);
+    const thread = input.thread?.trim();
+    const replay = replayRequest("say", from.id, thread ? `thread:${thread}` : name ?? null, { text: input.text?.trim() ?? "" }, input.clientId);
     const repeat = this.byClientId(replay);
     if (repeat) return repeat;
     const body = text(input.text);
+    if (thread && name) throw new InboxError(400, "say it to a name or on a thread, not both");
+    if (thread) return this.onThread(from, thread, body, replay);
     if (!name) throw new InboxError(400, "say who the message is for: an agent's name or a team's");
     // Shown to you in the office; it is not a question for the inbox and nobody's terminal gets it.
     if (name === FOUNDER) return this.store("message", from.id, null, body, null, [], replay, true);
@@ -324,6 +330,54 @@ export class Messages {
     if (!to) throw new InboxError(404, `nobody called ${input.to} in the office: see who is there with \`inbox team\``);
     if (to.id === from.id) throw new InboxError(400, "that is you");
     return told(this.store("message", from.id, null, body, null, [to.id], replay));
+  }
+
+  /**
+   * An answer on a thread reaches only those the sender has talked with on it: whoever sent it a message there, and
+   * whoever it addressed there (the founder included). So answers on a broadcast go back to its sender, never to the
+   * others it reached. The answer's standing is still the sender's own, from membership, whatever the thread holds.
+   */
+  private onThread(from: WorldAgent, thread: string, body: string, replay: Replay): Message {
+    const rows = this.db.prepare("SELECT id, from_agent_id, to_founder, from_office FROM messages WHERE thread_id = ?").all(thread) as Row[];
+    if (!rows.length) throw new InboxError(404, `no thread ${thread}: answer on the thread of a message you received, or say to a name`);
+    const ids = rows.map((r) => str(r.id));
+    const addressees = new Map<string, Set<string>>();
+    for (const d of this.db.prepare(`SELECT message_id, agent_id FROM message_deliveries WHERE message_id IN (${ids.map(() => "?").join(",")})`).all(...ids) as Row[]) {
+      const set = addressees.get(str(d.message_id)) ?? new Set<string>();
+      set.add(str(d.agent_id));
+      addressees.set(str(d.message_id), set);
+    }
+    const FOUNDER_SIDE = "\u0000founder";
+    const others = new Set<string>();
+    let onIt = false;
+    for (const r of rows) {
+      const sender = r.from_agent_id ? str(r.from_agent_id) : Number(r.from_office) === 1 ? null : FOUNDER_SIDE;
+      const to = addressees.get(str(r.id)) ?? new Set<string>();
+      if (sender === from.id) {
+        onIt = true;
+        for (const a of to) others.add(a);
+        if (Number(r.to_founder) === 1) others.add(FOUNDER_SIDE);
+      } else if (to.has(from.id)) {
+        onIt = true;
+        if (sender) others.add(sender);
+      }
+    }
+    if (!onIt) throw new InboxError(403, `you are not on thread ${thread}: answer only threads you were part of, or say to a name`);
+    const state = this.world();
+    const agents = [...others].filter((id) => id !== from.id && state.agents.some((a) => a.id === id));
+    const founder = others.has(FOUNDER_SIDE);
+    if (!agents.length && !founder) throw new InboxError(409, `nobody you talked with on thread ${thread} is in the office now: say to a name`);
+    const message = this.store("message", from.id, null, body, null, agents, replay, founder, [], false, false, thread);
+    return this.blind() || !agents.length ? message : withOffline([message], state.agents, state.teams)[0]!;
+  }
+
+  /** A new thread's id: `t` and eight base-36 characters, never one already used. */
+  private mintThread(): string {
+    for (;;) {
+      let id = "t";
+      for (let i = 0; i < 8; i++) id += "0123456789abcdefghijklmnopqrstuvwxyz"[randomInt(36)];
+      if (!this.db.prepare("SELECT 1 FROM messages WHERE thread_id = ? LIMIT 1").get(id)) return id;
+    }
   }
 
   /** The office agent running in the one pane herdr names `name`; null when none or several have it. */
@@ -660,10 +714,10 @@ export class Messages {
     return `${tag}\n${parts.reverse().join("\n\n")}`;
   }
 
-  private store(kind: MessageKind, fromAgentId: string | null, teamId: string | null, body: string, workId: string | null, to: string[], replay?: Replay, toFounder = false, images: string[] = [], fromOffice = false, allLeads = false): Message {
+  private store(kind: MessageKind, fromAgentId: string | null, teamId: string | null, body: string, workId: string | null, to: string[], replay?: Replay, toFounder = false, images: string[] = [], fromOffice = false, allLeads = false, thread?: string): Message {
     const at = this.now().toISOString();
     const deliveries = (ids: string[]): Delivery[] => ids.map((agentId) => ({ agentId, state: "queued", error: null, updatedAt: at }));
-    const message: Message = { id: randomUUID(), kind, fromAgentId, teamId, text: body, images, workId, createdAt: at, deliveries: deliveries(to), toFounder, fromOffice, allLeads };
+    const message: Message = { id: randomUUID(), kind, fromAgentId, teamId, text: body, images, workId, createdAt: at, deliveries: deliveries(to), toFounder, fromOffice, allLeads, thread: thread ?? this.mintThread() };
     return this.atomic(() => {
       this.insert(message, replay);
       try {
@@ -673,7 +727,7 @@ export class Messages {
             // Advisory only, through ordinary guarded deliveries. The notice and episode
             // latch commit together; never suppress or change the triggering message.
             this.insert({ ...message, id: randomUUID(), kind: "message", fromAgentId: null, teamId: null, text: loop.text, images: [], workId: null,
-              deliveries: deliveries(loop.agentIds), toFounder: false, fromOffice: true, allLeads: false });
+              deliveries: deliveries(loop.agentIds), toFounder: false, fromOffice: true, allLeads: false, thread: this.mintThread() });
             if (loop.escalate) {
               const state = this.world();
               const names = loop.agentIds.map((id) => state.agents.find((a) => a.id === id)?.name ?? id).join(" and ");
@@ -697,9 +751,9 @@ export class Messages {
 
   /** Inserts inside the use-case transaction, including replay identity and the work-round result. */
   private insert(m: Message, replay?: Replay): void {
-    this.db.prepare("INSERT INTO messages (id, kind, from_agent_id, team_id, text, work_id, client_id, created_at, to_founder, images, from_office, all_leads, replay_scope, replay_fingerprint, replay_work) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    this.db.prepare("INSERT INTO messages (id, kind, from_agent_id, team_id, text, work_id, client_id, created_at, to_founder, images, from_office, all_leads, replay_scope, replay_fingerprint, replay_work, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(m.id, m.kind, m.fromAgentId, m.teamId, m.text, m.workId, replay?.clientId ?? null, m.createdAt, m.toFounder ? 1 : 0, m.images.length ? JSON.stringify(m.images) : null, m.fromOffice ? 1 : 0, m.allLeads ? 1 : 0,
-        replay?.scope ?? null, replay?.fingerprint ?? null, m.workId ? JSON.stringify(this.workById(m.workId)) : null);
+        replay?.scope ?? null, replay?.fingerprint ?? null, m.workId ? JSON.stringify(this.workById(m.workId)) : null, m.thread ?? this.mintThread());
     for (const d of m.deliveries) {
       this.db.prepare("INSERT INTO message_deliveries (message_id, agent_id, state, updated_at) VALUES (?, ?, 'queued', ?)").run(m.id, d.agentId, d.updatedAt);
     }
@@ -903,6 +957,7 @@ function toMessage(r: Row, deliveries: Delivery[]): Message {
     toFounder: Number(r.to_founder) === 1,
     fromOffice: Number(r.from_office) === 1,
     allLeads: Number(r.all_leads) === 1,
+    ...(r.thread_id ? { thread: str(r.thread_id) } : {}),
   };
 }
 

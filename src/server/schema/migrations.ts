@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -691,4 +691,15 @@ export function crewWorktrees(db: DatabaseSync): void {
   addColumn(db, "team_worktrees", "crew", "INTEGER NOT NULL DEFAULT 0 CHECK (crew IN (0, 1))");
   addColumn(db, "team_worktrees", "dev_port", "INTEGER");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS team_worktrees_dev_port ON team_worktrees (dev_port) WHERE dev_port IS NOT NULL");
+}
+
+/**
+ * Append-only migration 40 (talk threads): `messages.thread_id`, the thread a message belongs to (messages.ts). A new
+ * message mints one (`t` and eight base-36 characters); an answer on a thread inherits it. Every existing message
+ * becomes its own thread, `t` and its id without dashes, so no two old messages share one and no minted id equals one.
+ */
+export function messageThreads(db: DatabaseSync): void {
+  addColumn(db, "messages", "thread_id", "TEXT");
+  db.exec("UPDATE messages SET thread_id = 't' || replace(id, '-', '') WHERE thread_id IS NULL");
+  db.exec("CREATE INDEX IF NOT EXISTS messages_thread ON messages (thread_id)");
 }
