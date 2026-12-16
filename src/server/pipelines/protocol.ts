@@ -1,6 +1,6 @@
 // Pipeline HTTP decoders stay beside the domain. Additions to existing requests remain optional.
 import { object, optional, text, boolean, nonempty, positiveInteger, number, list, record, refine, oneOf, sessionSchema, fail, handoffSchema, reviewSchema, submitSchema, type Schema, type SessionInput } from "../../shared/agent-protocol.ts";
-import type { PipelineAbandonInput, PipelineAgentRequest, PipelineAssignInput, PipelineBranchInput, PipelineDoneInput, PipelineEvidenceInput, PipelineGateInput, PipelineLayoutInput, PipelineOverrideInput, PipelineReportInput, PipelineStartInput, PipelineTelemetryQuery, PipelineTelemetryReport, PipelineStatusInput } from "../../shared/pipeline.ts";
+import type { PipelineAbandonInput, PipelineAgentRequest, PipelineAssignInput, PipelineBranchInput, PipelineDoneInput, PipelineEvidenceInput, PipelineGateInput, PipelineLayoutInput, PipelineOverrideInput, PipelineReopenInput, PipelineReportInput, PipelineStartInput, PipelineTelemetryQuery, PipelineTelemetryReport, PipelineStatusInput } from "../../shared/pipeline.ts";
 import { CHECK_OUTPUT_TAIL_MAX } from "../../shared/pipeline.ts";
 import type { WaiverGateInput, WaiverRequestInput } from "../../shared/waiver.ts";
 import { validateGraph, validateLayout } from "./model.ts";
@@ -27,6 +27,7 @@ export const pipelineSchemas = {
   abandon: object({ session: sessionSchema, runId: nonempty, clientId: nonempty, notes: nonempty }) as Schema<PipelineAgentRequest<PipelineAbandonInput>>,
   assign: object({ ...edit, nodeId: nonempty, agentId: nonempty }) as Schema<PipelineAgentRequest<PipelineAssignInput>>,
   report: object({ ...edit, nodeId: nonempty, evidence: list(evidence), notes: nonempty }) as Schema<PipelineAgentRequest<PipelineReportInput>>,
+  reopen: object({ ...edit, nodeId: nonempty, notes: nonempty }) as Schema<PipelineAgentRequest<PipelineReopenInput>>,
   done: object({ ...edit, nodeId: nonempty, evidence: list(evidence), notes: nonempty, evidenceIds: optional(list(nonempty)) }) as Schema<PipelineAgentRequest<PipelineDoneInput>>,
   status: object({ session: sessionSchema, runId: optional(nonempty) }) as Schema<PipelineAgentRequest<PipelineStatusInput>>,
   gate: object({ session: sessionSchema, runId: nonempty, delivery: oneOf(["handoff", "review", "dev"]), round: positiveInteger, candidate: nonempty, workId: optional(nonempty), workRound: optional(positiveInteger), nodeId: optional(nonempty), ...deliveryOptions }) as Schema<PipelineAgentRequest<PipelineGateInput>>,

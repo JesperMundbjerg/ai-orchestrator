@@ -77,6 +77,19 @@ export function stepState(step?: PipelineStep, run?: Pick<PipelineRun, "state" |
   return step?.state === "stale" ? "stale" : "waiting";
 }
 
+/** Who may complete a run's steps, as the run ledger says it (graph `closedBy`; the founder's decision, 2026-12-16). */
+export function closingRule(graph: Pick<PipelineRun["graph"], "closedBy">): string {
+  return graph.closedBy === "lead" ? "This workflow keeps completing steps to the current first mate."
+    : "A crew member completes the step assigned to it; the first mate completes the plan and approvals, may complete or reopen any step, and alone delivers.";
+}
+/** Who completed a step, or who reopened it and why while it is open again; null when neither applies. */
+export function closureText(step: PipelineStep | undefined, run: Pick<PipelineRun, "leadId">): string | null {
+  const who = (id: string) => `${id}${id === run.leadId ? " (first mate)" : ""}`;
+  if (step?.completedBy) return `Completed by ${who(step.completedBy)}`;
+  if (step?.reopened) return `Reopened by ${who(step.reopened.byAgentId)}: ${step.reopened.notes} (completed by ${who(step.reopened.completedBy)} before; its crew closes it again only with new evidence)`;
+  return null;
+}
+
 /** Links are evidence, never executable protocols or arbitrary local paths. */
 export function safeEvidenceUrl(value?: string): string | null {
   if (!value) return null;
@@ -130,7 +143,7 @@ export function carriedText(c: PipelineCarriedFrom): { label: string; title: str
   const commits = (n: number) => `${n} commit${n === 1 ? "" : "s"}`;
   const original = `Original record ${c.evidenceId}.`;
   if (c.mode === "added-commits" && c.added) return c.added.commits
-    ? { label: `commits added ${range}`, title: `Carried by the office over a re-pin that only added ${commits(c.added.commits)} (${range}); the earlier commits are unchanged. The first mate completes the step again. ${original}` }
+    ? { label: `commits added ${range}`, title: `Carried by the office over a re-pin that only added ${commits(c.added.commits)} (${range}); the earlier commits are unchanged. Its assignee or the first mate completes the step again. ${original}` }
     : { label: "same commits, rebased", title: `Carried by the office over a re-base of the same commits; no commit was added. ${original}` };
   if (c.mode === "delta-review" && c.added) return c.added.commits
     ? { label: `delta review ${range}`, title: `The review carried by the office over added commits; only ${range} (${commits(c.added.commits)}) still needs review, with a delta report filed this round. ${original}` }

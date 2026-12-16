@@ -129,6 +129,12 @@ export interface PipelineGraph {
   /** Every node must be reachable from this start, and reach a delivery. */
   entry: string;
   pathRules?: PipelinePathRule[];
+  /**
+   * Who may complete (`done`) a step. Omitted or `assignee` (the founder's decision, 2026-12-16): the crew member a step
+   * is assigned to closes it with its evidence, except the plan (a run-bound step) and approvals, which stay the first
+   * mate's; the first mate may complete or reopen any step. `lead`: only the first mate completes steps (the rule before).
+   */
+  closedBy?: "assignee" | "lead";
   /** Optional repo-default positions. Team layout remains a separate revision. */
   positions?: PipelineLayout;
 }
@@ -284,7 +290,13 @@ export interface PipelineStep {
    * A resumed session under a new agent id reports the step only when its live session has exactly this key.
    */
   assignedSession?: string | null;
+  /** Who completed the step: the first mate, the crew member it is assigned to, or the office for a pin step. */
   completedBy: string | null;
+  /**
+   * The first mate's latest reopening of this step (`pipeline reopen`): who, when, why, and the evidence it held then.
+   * While the step is open again, a crew member's `done` must bring evidence filed after it; the first mate's need not.
+   */
+  reopened?: { byAgentId: string; at: string; notes: string; completedBy: string; evidenceIds: string[] };
   evidence: PipelineEvidence[];
   notes: string;
   /** Why current evidence does not count, from the same evaluator the delivery gate uses. */
@@ -409,6 +421,10 @@ export interface PipelineAssignInput {
 export interface PipelineReportInput {
   runId: string; clientId: string; expectedRevision: number; nodeId: string;
   evidence: PipelineEvidenceInput[]; notes: string;
+}
+/** POST /api/agent/pipeline/reopen: the first mate undoes a step's completion; its evidence stays, as history. */
+export interface PipelineReopenInput {
+  runId: string; clientId: string; expectedRevision: number; nodeId: string; notes: string;
 }
 export interface PipelineDoneInput extends PipelineReportInput {
   /** Existing crew reports to endorse; supplied evidence is added atomically. */

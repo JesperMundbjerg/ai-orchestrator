@@ -172,7 +172,7 @@ When the re-base moves the run to a new round and its change is identical (the s
 { "id": "architecture", "label": "Architecture review of the diff", "kind": "step", "source": "agent:.claude/agents/architecture-reviewer.md", "evidence": ["report"], "carry": "same-patch" }
 ```
 
-Only a step whose evidence is reports alone may declare it. Checks (with or without `command`), builds, visual captures and anything else that describes the merged tree are always done again, since that tree differs even when the patch is the same. A step whose reports alone completed it stays done; a report that was only reported stays reported, for the first mate to endorse. Each copy is a new record marked "Carried from round N · <old sha> · same change" in Runs, and the re-base history and briefing say "reports carried over from round N …" or "reports asked again: the change differs …". A run keeps the graph it started with, so the declaration applies to runs started after the graph has it.
+Only a step whose evidence is reports alone may declare it. Checks (with or without `command`), builds, visual captures and anything else that describes the merged tree are always done again, since that tree differs even when the patch is the same. A step whose reports alone completed it stays done; a report that was only reported stays reported, for its assignee or the first mate to complete. Each copy is a new record marked "Carried from round N · <old sha> · same change" in Runs, and the re-base history and briefing say "reports carried over from round N …" or "reports asked again: the change differs …". A run keeps the graph it started with, so the declaration applies to runs started after the graph has it.
 
 ### A build or repair log carries over added commits
 
@@ -182,7 +182,7 @@ Most new rounds are a repair commit added on top of commits that did not change.
 { "id": "build", "label": "Crew builds", "kind": "step", "source": "builtin:work", "evidence": ["report"], "by": "crew", "carry": "added-commits" }
 ```
 
-Mind the trade-off: on a crew step, the carried log lets the first mate complete the step over the added commits without the crew reporting on them. That suits a build or repair log; it does not suit a review, so declare `delta-review` on review steps instead.
+Mind the trade-off: on a crew step, the carried log lets the step be completed (by its assignee or the first mate) over the added commits without anyone reporting on them. That suits a build or repair log; it does not suit a review, so declare `delta-review` on review steps instead.
 
 On a re-pin (`inbox pipeline branch RUN --candidate HEAD`) or re-base that starts a new round with the same selections, the office lists both ranges' commits, oldest first. If every commit of the old `base..head` has the same patch identity as the commit at its place at the start of the new `base..head` (the base may have moved, as in a clean rebase), and both pins hold only committed bytes, the step's counted reports are copied to the new round, marked with the round and the added range. The step is then **reported**: complete it with `inbox pipeline done RUN build --notes "…"`; nothing is re-filed. When no commit was added (a clean rebase of the same commits), a step its reports completed stays **done**. Status and the briefing say "reports carried from round N (only commits were added: X..Y, k)". A rewritten, dropped or reordered commit, a merge, an empty commit, uncommitted bytes, a run pinned before its work (no commits to have reported on), or a comparison Git cannot make carries nothing, and the event `pipeline.evidence.rewritten` says why. Only a candidate-bound step whose evidence is reports alone may declare it; checks, artifacts, visual captures, reviews and approvals never carry this way.
 
@@ -204,7 +204,7 @@ A graph step may set `"binding": "run"` for a planning report or scope/assignmen
 { "id": "plan", "label": "First mate plans bounded wave", "kind": "step", "source": "builtin:work", "evidence": ["report"], "binding": "run" }
 ```
 
-Run-bound reports may be recorded/endorsed while implementation bytes are changing, without a candidate re-pin. They are tied to the run id and its monotonic selection scope, not to the round, so byte-only changes do not stale the plan, and neither does a re-pin or re-base to new bytes: the new round clears every candidate-bound completion, and a done plan stays done, the same record. A changed scope does stale it: a changed selection, or a re-pin whose changed paths make a path rule set a different value. Old planning evidence cannot be reused even if selections later toggle back. Assignments, evidence files, lead-only endorsement, dependencies and replay rules are unchanged.
+Run-bound reports may be recorded/endorsed while implementation bytes are changing, without a candidate re-pin. They are tied to the run id and its monotonic selection scope, not to the round, so byte-only changes do not stale the plan, and neither does a re-pin or re-base to new bytes: the new round clears every candidate-bound completion, and a done plan stays done, the same record. A changed scope does stale it: a changed selection, or a re-pin whose changed paths make a path rule set a different value. Old planning evidence cannot be reused even if selections later toggle back. Assignments, evidence files, dependencies and replay rules are unchanged, and only the first mate completes the plan (see [Who completes a step](#who-completes-a-step)).
 
 Checks, review verdicts, founder approvals and delivery remain candidate-bound; the gate still requires a fresh final candidate and every activated candidate-bound step's current evidence. Run binding is not permission to publish unfinished implementation. Runs and briefings show each step's binding. Graph and source-definition changes apply to new runs, not frozen existing snapshots. Editing or removing a skill cannot invalidate an active run; starting a new run requires its referenced sources to exist. Configure the planning step before starting the replacement wave.
 
@@ -241,7 +241,7 @@ A check step normally takes any check evidence that carries a command and an exi
 
 ```bash
 /path/to/review-inbox/bin/inbox pipeline check RUN typecheck --notes "typecheck on the candidate"            # records a report
-/path/to/review-inbox/bin/inbox pipeline check RUN typecheck --complete --notes "typecheck passes"        # first mate: also completes the step if every command exits 0
+/path/to/review-inbox/bin/inbox pipeline check RUN typecheck --complete --notes "typecheck passes"        # its assignee or the first mate: also completes the step if every command exits 0
 ```
 
 `inbox pipeline check` runs each declared command through the shell in the run's candidate checkout (which must be at the pinned commit; it stops after 30 minutes), echoes the output to stderr, and submits command, exit code, duration, the last 4000 characters of output and the candidate SHA. A failing run is still recorded, but does not count and is never completed by `--complete`; the command exits nonzero. Free-form `--check "cmd" --exit-code 0` evidence is refused for such a step, with a message naming the command and the exact `inbox pipeline check` line. Re-pinning to another commit (even with identical bytes) makes the recorded run stale, so rerun it. “Fails as on base” does not apply to a step that names its command. Status, the briefing and gate refusals name the required command. Nodes without `command` are unchanged.
@@ -299,14 +299,45 @@ A rule with `set` (the founder's decision "All four") derives a field's value fr
 - `status` and the briefing say `Set by the changed paths: danish=true (<message>).`
 - Validation: `set` names a declared field and a legal value (an enum option, or a boolean); a rule that sets a field has no `require` or `only` and does not read the field it sets in `when`. The field must still be read by a condition or guard. `otherwise` is a legal value for the field, appears only on the field's last `set` rule (so no rule can fire after the default was taken), and only for a field no `require` or `only` rule names (in `require` or `when`): a field only `set` rules decide.
 
+## Who completes a step
+
+The founder's decision (2026-12-16), on Mission Control's suggestion “The crew could close its own steps and leave me only the land”: “apply the other changes as suggested”. A FysikLab class 3 run had cost about 15 round trips with the lead, one per step. Now **the crew member a step is assigned to completes it**, with its evidence:
+
+```bash
+/path/to/review-inbox/bin/inbox pipeline assign RUN build CREW-MEMBER                    # first mate
+/path/to/review-inbox/bin/inbox pipeline done RUN build --report FILE --notes "result"    # the crew member: files and completes
+/path/to/review-inbox/bin/inbox pipeline check RUN typecheck --complete                   # a check step, the same way
+```
+
+- **Whose step.** Only the assignee (or its resumed session, exactly as for `report`); another member's step or an unassigned one is refused with who holds it and the `assign` line the first mate runs. The rule is the assignment rather than `by: "crew"`: assigning is how the first mate delegates a step, and `report` already required it. `by: "crew"` still says only whose evidence counts (never the first mate's own), so a crew step needs an assignee either way.
+- **What stays the first mate's.** The plan (a run-bound step), approvals (the founder's acceptance, endorsed by the first mate), starting a run, selecting branches and conditions, re-pins and re-bases, assigning, reopening, abandoning and delivery, and every waiver. A refused `done` names the first mate and the `report` line, so the crew member reports instead.
+- **The evidence is as strict as before.** The same evaluator judges a crew member's `done` and the first mate's: intended bytes and round, the candidate binding, required artifacts and commands, fresh checks, delta reviews, provenance. Only who may close changed.
+- **Recorded.** `completedBy` names who completed each step; `inbox pipeline status` says `completed by NAME (ID)` (with `first mate` for the lead) and Runs says “Completed by …”.
+- **The first mate can still complete any step**, and can reopen one:
+
+```bash
+/path/to/review-inbox/bin/inbox pipeline reopen RUN build --notes "misses the empty-list case"   # first mate
+```
+
+  Reopening clears the completion and keeps the evidence as history; status and Runs show who reopened it, why, and who had completed it. The crew member then closes it again only with evidence filed since (a new `report`, or evidence attached to `done`); the first mate may complete it as it stands. A pin step is redone by re-pinning, not reopened. Steps after a reopened step keep their own completions: the gate still refuses delivery until every active step is done.
+
+**Keeping the old rule.** A repository can keep completion with the first mate for its whole workflow:
+
+```json
+{ "version": 1, "id": "wave", "label": "Bounded delivery", "closedBy": "lead", "entry": "plan", "fields": [], "nodes": [], "edges": [] }
+```
+
+`closedBy` is `"assignee"` (the default when omitted) or `"lead"`. It is part of the policy, so a run keeps the rule it started with, and the editor keeps the field when it saves the graph.
+
 ## Crew-only steps
 
 A step with `"by": "crew"` takes evidence only from an agent other than the team's first mate, who delegates and never builds or repairs. The first mate's own report, or evidence attached to its `done`, is refused with a message to assign a crew member:
 
 ```bash
 /path/to/review-inbox/bin/inbox pipeline assign RUN build CREW-MEMBER     # first mate
-/path/to/review-inbox/bin/inbox pipeline report RUN build --report FILE --notes "result"   # the crew member
-/path/to/review-inbox/bin/inbox pipeline done RUN build --notes "disposition"              # first mate: endorses their report
+/path/to/review-inbox/bin/inbox pipeline done RUN build --report FILE --notes "result"     # the crew member: files and completes
+/path/to/review-inbox/bin/inbox pipeline report RUN build --report FILE --notes "result"   # or only files it (with "closedBy": "lead", always) …
+/path/to/review-inbox/bin/inbox pipeline done RUN build --notes "disposition"              # … and the first mate endorses their report
 ```
 
 Graphs without `by` keep working as before. The pipeline editor offers “Evidence comes from: Crew only” on steps and defaults new Assigned-work steps to it.

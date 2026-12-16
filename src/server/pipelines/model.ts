@@ -131,7 +131,9 @@ export function validateGraph(input: unknown, options: { allowUnreferencedFields
     const f = fieldMap.get(n.field!)!;
     for (const port of f.type === "boolean" ? ["true", "false"] : f.options!) if (!edges.some(e => e.from === n.id && e.port === port && !e.when)) bad(`condition ${n.id} has no unconditional ${port} branch`);
   }
+  if (g.closedBy !== undefined && g.closedBy !== "assignee" && g.closedBy !== "lead") bad('"closedBy" is "assignee" (the crew member a step is assigned to completes it) or "lead" (only the first mate does)');
   const graph: PipelineGraph = { version: 1, id: id(g.id), label: text(g.label), fields, nodes, edges, entry,
+    ...(g.closedBy !== undefined ? { closedBy: g.closedBy as "assignee" | "lead" } : {}),
     ...(g.positions !== undefined ? { positions: validateLayout(g.positions) } : {}) };
   if (graph.positions && Object.keys(graph.positions).some(k => !nodeMap.has(k))) bad("layout references a missing node");
   if (g.pathRules !== undefined) graph.pathRules = arr(g.pathRules).map(v => {

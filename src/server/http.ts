@@ -128,6 +128,7 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("POST", /^\/api\/agent\/pipeline\/assign$/, pipelineSchemas.assign, (_r, b) => needWorld().pipelines.assign(needWorld().resolve(b.session), b)),
     route("POST", /^\/api\/agent\/pipeline\/report$/, pipelineSchemas.report, (_r, b) => needWorld().pipelines.report(needWorld().resolve(b.session), b)),
     route("POST", /^\/api\/agent\/pipeline\/done$/, pipelineSchemas.done, (_r, b) => needWorld().pipelines.done(needWorld().resolve(b.session), b)),
+    route("POST", /^\/api\/agent\/pipeline\/reopen$/, pipelineSchemas.reopen, (_r, b) => needWorld().pipelines.reopen(needWorld().resolve(b.session), b)),
     route("POST", /^\/api\/agent\/pipeline\/status$/, pipelineSchemas.status, (_r, b) => needWorld().pipelines.status(needWorld().resolve(b.session), b.runId)),
     // Read-only delivery telemetry (gate results, integration, publication, decision waits); never authorizes.
     route("GET", /^\/api\/pipeline\/telemetry$/, emptySchema, (r) => needWorld().pipelines.telemetry.read(telemetryQuery(new URL(r.url ?? "/", "http://localhost").searchParams))),

@@ -145,11 +145,15 @@ export const DETAIL: Record<string, string> = {
   inbox pipeline abandon RUN --notes "why" [--client-id ID]
   inbox pipeline assign RUN NODE AGENT
   inbox pipeline report RUN NODE --report FILE --notes "result"
-  inbox pipeline done RUN NODE [--report FILE --check "command" --exit-code 0] --notes "disposition"
+  inbox pipeline done RUN NODE [--report FILE --check "command" --exit-code 0] --notes "result"
+      crew: complete the step assigned to you, with its evidence (the same rules as the first mate's). The plan (run-bound),
+      approvals, another member's step, and every step in a workflow with "closedBy": "lead" stay the first mate's.
+      first mate: complete any step, or endorse a crew report; start, branch, assign, reopen, abandon and delivery are yours
+  inbox pipeline reopen RUN NODE --notes "why"            first mate: undo a completion; its crew must bring new evidence to close it again
   inbox pipeline check RUN NODE [--complete] [--notes "result"]
       for a step that names its required command(s): runs each in the run's candidate checkout (this process, never the office),
       records command, exit code, duration, the output's end and the candidate SHA, and submits it as a report (--complete: as
-      the first mate's done, only if every command exits 0). Free-form --check evidence is refused for such a step.
+      done, by its assignee or the first mate, only if every command exits 0). Free-form --check evidence is refused for such a step.
       a failing check counts only as "fails as on base": first record the same command on the run's base
       with report|done ... --check "command" --exit-code N --on-base, then the candidate's run with the same N
   inbox pipeline status [RUN]
@@ -239,7 +243,7 @@ export const HELP = `inbox — review items and the office, from any shell. Deta
   ask the founder  decide "Q?" --request … --option …   try "Title" --preview URL   milestone "Title" --context … --fixed … --screenshot FILE
   answers          replies [--ack]  ack ID  reply KEY "text"  messages  withdraw KEY  resolve KEY  activity "doing now"
   the office       team [--brief]  crew  hello  say NAME|founder "text"  handoff  review  unlanded  switch  lane  comment  cards  pane
-  pipeline         pipeline start|branch|abandon|assign|report|done|check|status|gate|telemetry|waiver  lease  surface-check
+  pipeline         pipeline start|branch|abandon|assign|report|done|reopen|check|status|gate|telemetry|waiver  lease  surface-check
   hooks            hook claude|codex  statusline
 
 Session: CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID or HERDR_PANE_ID, or --harness H --session ID (inbox help session). Service: INBOX_URL.`;

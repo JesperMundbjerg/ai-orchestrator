@@ -23,7 +23,7 @@ const integer = (v: unknown, name: string): number | undefined => {
 };
 export async function pipelineCommand(args: string[], flags: Flags, session: SessionInput): Promise<void> {
   let [operation, positionalRun, node, agent] = args;
-  if (!["start", "branch", "abandon", "assign", "done", "report", "check", "status", "gate", "waiver", "telemetry"].includes(operation ?? "")) throw new Error(`${inboxCommand("pipeline")} start|branch|abandon|assign|done|report|check|status|gate|waiver|telemetry; --json FILE accepts a full operation payload`);
+  if (!["start", "branch", "abandon", "assign", "done", "reopen", "report", "check", "status", "gate", "waiver", "telemetry"].includes(operation ?? "")) throw new Error(`${inboxCommand("pipeline")} start|branch|abandon|assign|done|reopen|report|check|status|gate|waiver|telemetry; --json FILE accepts a full operation payload`);
   if (operation === "telemetry") {
     // Read-only, for any agent: it names no session and changes nothing.
     const query = new URLSearchParams();

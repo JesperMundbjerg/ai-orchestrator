@@ -1,6 +1,6 @@
 import type { PipelineEvidence, PipelineRun } from "../../shared/pipeline.ts";
 import { archivedText, nodeBinding, requiredCommands } from "../../shared/pipeline.ts";
-import { carriedText, runSummary, safeEvidenceUrl, stepState } from "./model.ts";
+import { carriedText, closingRule, closureText, runSummary, safeEvidenceUrl, stepState } from "./model.ts";
 
 function Evidence({ evidence, failsAsOnBase }: { evidence: PipelineEvidence; failsAsOnBase: boolean }) {
   const fileUrl = "fileUrl" in evidence && typeof evidence.fileUrl === "string" ? evidence.fileUrl : undefined;
@@ -27,7 +27,7 @@ export function RunView({ runs, selectedId, onSelect, refresh, busy }: {
   const run = ordered.find((r) => r.id === selectedId) ?? ordered[0];
   return <div className="pipeline-runs">
     <div className="row"><h3>Run ledger</h3><button className="ghost small" disabled={busy} onClick={refresh}>Refresh evidence</button></div>
-    <p className="pipeline-help">Each run keeps its own graph and candidate. Editing the team default does not rewrite this evidence. Only the current first mate may complete steps.</p>
+    <p className="pipeline-help">Each run keeps its own graph and candidate. Editing the team default does not rewrite this evidence. {run ? closingRule(run.graph) : closingRule({})}</p>
     {!run ? <p>No runs yet. The first mate starts a delivery wave with <code>inbox pipeline start</code>.</p> : <>
       <nav className="pipeline-run-ledger" aria-label="Runs">{ordered.map((r) => <button key={r.id} className={`ghost pipeline-run-entry${r.state === "abandoned" || r.archived ? " pipeline-abandoned" : ""}`} aria-pressed={r.id === run.id} onClick={() => onSelect(r.id)}>
         <span>{r.id} · {r.state} · {runSummary(r)}</span>
@@ -53,8 +53,10 @@ export function RunView({ runs, selectedId, onSelect, refresh, busy }: {
           <small className="muted">{nodeBinding(node) === "run" ? "Run-bound · this round and selected scope" : "Candidate-bound · final intended bytes"}</small>
           {node.by === "crew" && <small className="muted pipeline-crew"> · Crew work · never the first mate's own evidence</small>}
           {requiredCommands(node).length > 0 && <p className="pipeline-help">Requires <code>{requiredCommands(node).join("</code> and <code>")}</code> to exit 0 at the current candidate, recorded by <code>inbox pipeline check</code>.</p>}
-          <p className="pipeline-help">{step?.state === "inactive" ? "Not on the selected branch" : status === "abandoned" ? "Never done: the run was abandoned" : status === "archived" ? "Never done: the run was archived with its team" : step?.state === "blocked" ? "Waiting for prerequisites" : step?.state === "reported" ? "Report received; waiting for the first mate" : step?.state === "ready" ? "Ready for evidence" : status === "stale" ? (step?.problems?.length ? `Not counted (the delivery gate refuses it too): ${step.problems.join("; ")}` : "Candidate or run changed; evidence must be revalidated") : status === "done" ? "Completion recorded by the first mate" : "Waiting for the first mate"}{step?.assignedTo ? ` · assigned to ${step.assignedTo}` : ""}</p>
+          <p className="pipeline-help">{step?.state === "inactive" ? "Not on the selected branch" : status === "abandoned" ? "Never done: the run was abandoned" : status === "archived" ? "Never done: the run was archived with its team" : step?.state === "blocked" ? "Waiting for prerequisites" : step?.state === "reported" ? (run.graph.closedBy === "lead" ? "Report received; waiting for the first mate" : "Report received; its assignee or the first mate completes it") : step?.state === "ready" ? "Ready for evidence" : status === "stale" ? (step?.problems?.length ? `Not counted (the delivery gate refuses it too): ${step.problems.join("; ")}` : "Candidate or run changed; evidence must be revalidated") : status === "done" ? (closureText(step, run) ?? "Done") : "Waiting for the first mate"}{step?.assignedTo ? ` · assigned to ${step.assignedTo}` : ""}</p>
           {step?.notes && <p>{step.notes}</p>}
+          {status !== "done" && step?.completedBy && <p className="pipeline-help">{closureText(step, run)}</p>}
+          {status !== "done" && !step?.completedBy && step?.reopened && <p className="pipeline-notice">{closureText(step, run)}</p>}
           {step?.evidence.length ? <ul>{step.evidence.map((evidence) => <Evidence key={evidence.id} evidence={evidence} failsAsOnBase={Boolean(step.baselineFailures?.some(f => f.startsWith(`\`${evidence.command?.trim()}\` exit ${evidence.exitCode} `)))} />)}</ul> : <span className="muted">No evidence recorded.</span>}
         </li>;
       })}</ol>

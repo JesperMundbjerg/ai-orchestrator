@@ -3,7 +3,7 @@ import { atomic } from "../store/atomic.ts";
 import { randomUUID, createHash } from "node:crypto";
 import { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { basename, extname, join } from "node:path";
-import type { PipelineAbandonInput, PipelineArchive, PipelineAssignInput, PipelineBranchInput, PipelineDoneInput, PipelineEvidence, PipelineEvidenceInput, PipelineGateInput, PipelineGateReason, PipelineGateResult, PipelineGraph, PipelineLayoutInput, PipelineOverrideInput, PipelineNode, PipelinePalette, PipelineProvenance, PipelineRebase, PipelineReportInput, PipelineRun, PipelineStartInput, PipelineStartResult, PipelineStatus, PipelineStep, PipelineTeamView, PipelineTelemetryReport, PipelineValue } from "../../shared/pipeline.ts";
+import type { PipelineAbandonInput, PipelineArchive, PipelineAssignInput, PipelineBranchInput, PipelineDoneInput, PipelineReopenInput, PipelineEvidence, PipelineEvidenceInput, PipelineGateInput, PipelineGateReason, PipelineGateResult, PipelineGraph, PipelineLayoutInput, PipelineOverrideInput, PipelineNode, PipelinePalette, PipelineProvenance, PipelineRebase, PipelineReportInput, PipelineRun, PipelineStartInput, PipelineStartResult, PipelineStatus, PipelineStep, PipelineTeamView, PipelineTelemetryReport, PipelineValue } from "../../shared/pipeline.ts";
 import { archivedText, CHECK_OUTPUT_TAIL_MAX, nodeBinding, requiredCommands } from "../../shared/pipeline.ts";
 import { inboxCommand } from "../../shared/pipeline-cli.ts";
 import type { Team, WorldAgent, WorldState } from "../../shared/types.ts";
@@ -82,7 +82,7 @@ export class Pipelines {
     return { team, state, lead: state.agents.find(a => a.teamId === teamId && a.role === "lead") ?? null };
   }
   private lead(actor: WorldAgent, teamId: string): void {
-    if (this.context(teamId).lead?.id !== actor.id) throw new InboxError(403, "Only the current first mate can select branches, complete steps, abandon runs or deliver; report to your lead.", "pipeline_lead_required");
+    if (this.context(teamId).lead?.id !== actor.id) throw new InboxError(403, "Only the current first mate can start a run, select branches or re-pin, assign or reopen steps, abandon a run or deliver; a crew member reports and completes only the step assigned to it. Ask your lead.", "pipeline_lead_required");
   }
   private config(teamId: string): Config {
     this.db.prepare("INSERT OR IGNORE INTO team_pipelines (team_id) VALUES (?)").run(teamId);
@@ -368,7 +368,7 @@ export class Pipelines {
     if (this.landing(this.raw(runId))) this.get(runId);
     const run = this.unarchived(this.raw(runId));
     if (lead) this.lead(actor, run.teamId);
-    else if (actor.teamId !== run.teamId) throw new InboxError(403, "only this team's crew may report pipeline evidence");
+    else if (actor.teamId !== run.teamId) throw new InboxError(403, "only this team's crew may report or complete its pipeline steps");
     if (run.state !== "open") throw new InboxError(409, `pipeline run is already ${run.state}`);
     if (expectedRevision !== undefined && run.revision !== expectedRevision) throw new InboxError(409, `run changed; refresh status before editing: ${inboxCommand("pipeline status")}`, "pipeline_revision_conflict");
     return run;
@@ -634,6 +634,41 @@ export class Pipelines {
       step.assignedTo = input.agentId; step.assignedSession = this.sessionOf(input.agentId); return this.persist(run);
     }));
   }
+  /**
+   * The first mate undoes a step's completion (one a crew member closed, or its own): the step is open again with its
+   * evidence kept as history, and `reopened` says who, when, why and what it held. Its crew must bring new evidence to
+   * close it again (record); the first mate may complete it as it stands.
+   */
+  reopen(actor: WorldAgent, input: PipelineReopenInput): PipelineRun {
+    return this.decide(["reopen", actor.id, input], () => this.replay(actor, "reopen", input, () => {
+      const run = this.editable(actor, input.runId, input.expectedRevision);
+      const step = run.steps.find(s => s.nodeId === input.nodeId); const node = run.graph.nodes.find(n => n.id === input.nodeId);
+      if (!step || !node) throw new InboxError(404, "no such pipeline step");
+      if (!["step", "approval"].includes(node.kind)) throw new InboxError(409, "conditions are selected again with branch; delivery is not a step to reopen");
+      if (this.pinStep(run, node.id)) throw new InboxError(409, `${node.label} (${node.id}) is done by the pin itself; re-pin to do it again: ${repin(run.id)}`);
+      if (!step.completedBy) throw new InboxError(409, `${node.label} (${node.id}) is not completed; there is nothing to reopen`, "pipeline_not_done");
+      if (!input.notes?.trim()) throw new InboxError(400, "record why the step is reopened");
+      step.reopened = { byAgentId: actor.id, at: this.now().toISOString(), notes: input.notes.trim(), completedBy: step.completedBy, evidenceIds: step.evidence.map(e => e.id) };
+      step.completedBy = null; return this.persist(run);
+    }));
+  }
+  /**
+   * Whether a crew member may complete this step at all (the founder's decision, 2026-12-16: "the crew could close its
+   * own steps and leave me only the land"). Refused, with the first mate named: a workflow that keeps the old rule
+   * (`closedBy: "lead"`), a pin step, an approval (the founder's, endorsed by the first mate) and the plan (run-bound).
+   * Whose step it is (the assignee, or its resumed session) is judged after, as for a report.
+   */
+  private crewMayClose(run: PipelineRun, node: PipelineNode, leadId: string | null): void {
+    const name = `${node.label} (${node.id})`;
+    const why = run.graph.closedBy === "lead" ? `this workflow (${run.graph.label}) keeps completing steps to the first mate ("closedBy": "lead")`
+      : node.evidence?.includes("pin") ? `${name} is done by the pin itself, never by a filing`
+      : node.kind === "approval" || node.evidence?.includes("approval") ? `${name} endorses a founder approval, which only the first mate completes`
+      : nodeBinding(node) === "run" ? `${name} is the run's plan (run-bound), which only the first mate completes`
+      : null;
+    if (!why) return;
+    const lead = leadId ? this.whoIs(leadId) : null;
+    throw new InboxError(403, `${why}. Report your evidence with ${inboxCommand(`pipeline report ${run.id} ${node.id} --report FILE --notes "result"`)} and ${lead ? `your first mate ${lead.name} (${lead.id})` : "this team's first mate"} completes it.`, "pipeline_lead_required");
+  }
   report(actor: WorldAgent, input: PipelineReportInput): PipelineRun { return this.decide(["report", actor.id, input], () => this.record(actor, input, false)); }
   done(actor: WorldAgent, input: PipelineDoneInput): PipelineRun { return this.decide(["done", actor.id, input], () => this.record(actor, input, true)); }
   private record(actor: WorldAgent, input: PipelineDoneInput, done: boolean): PipelineRun {
@@ -643,11 +678,14 @@ export class Pipelines {
     // A background rerun (gitcache.ts) keeps nothing: not its rows, which roll back, nor the files it copied.
     const discard = () => { for (const file of created) try { unlinkSync(file); } catch { /* already gone */ } };
     try { const recorded = this.replay(actor, done ? "done" : "report", input, () => {
-      const run = this.editable(actor, input.runId, input.expectedRevision, done);
+      // Crew close their own steps (the founder's decision, 2026-12-16): who may complete is decided below, per step.
+      const run = this.editable(actor, input.runId, input.expectedRevision, false);
       const live = this.get(run.id); const step = run.steps.find(s => s.nodeId === input.nodeId); const status = live.steps.find(s => s.nodeId === input.nodeId);
       const node = run.graph.nodes.find(n => n.id === input.nodeId);
       if (!step || !node || !status) throw new InboxError(404, "no such pipeline step");
       if (!["step", "approval"].includes(node.kind)) throw new InboxError(409, "conditions are selected with branch; delivery completes only at its boundary");
+      const lead = actor.id === live.leadId;
+      if (done && !lead) this.crewMayClose(run, node, live.leadId);
       const { edges } = activation(run.graph, this.values(run));
       const blocked = run.graph.edges.some(e => e.to === node.id && edges.has(e.id) && live.steps.find(s => s.nodeId === e.from)?.state !== "done");
       // Each refusal names the condition that failed: one generic line sent a lead hunting through the office code.
@@ -656,16 +694,16 @@ export class Pipelines {
       if (blocked) throw refuse(`${node.label} (${node.id}) waits on an active step before it that is not done`);
       const drift = nodeBinding(node) === "candidate" ? candidateDrift(run.candidate) : null;
       if (drift) throw refuse(`${drift}; check the candidate out there again, or refresh the pin: ${repin(run.id)}`);
-      if (!done && actor.id !== live.leadId && step.assignedTo !== actor.id) {
+      if (!lead && step.assignedTo !== actor.id) {
         // The same harness session under a new agent id (a resumed session, a new herdr name) is still the assignee:
         // only on an exact harness + session id match, never on name or checkout. The step moves to the new id.
         const held = step.assignedSession ?? (step.assignedTo ? this.sessionOf(step.assignedTo) : null);
-        if (!step.assignedTo || !sameSession(held, this.liveSessionOf(actor))) throw notAssignee(run.id, node, actor, step.assignedTo ? this.whoIs(step.assignedTo) : null, live.leadId ? this.whoIs(live.leadId) : null);
+        if (!step.assignedTo || !sameSession(held, this.liveSessionOf(actor))) throw notAssignee(run.id, node, actor, step.assignedTo ? this.whoIs(step.assignedTo) : null, live.leadId ? this.whoIs(live.leadId) : null, done ? "complete" : "report");
         carried = { nodeId: node.id, from: step.assignedTo, to: actor.id, recordedAt: step.assignedSession ? "assignment" : "agent" };
         step.assignedTo = actor.id; step.assignedSession = held;
       }
       if (!input.notes?.trim()) throw new InboxError(400, "record the result or lead disposition");
-      if (node.by === "crew" && actor.id === live.leadId && (input.evidence ?? []).length) throw new InboxError(403, `${node.label} (${node.id}) is crew work: the first mate delegates and does not build or repair, so evidence you submit for it is refused. Hand it to a crew member (${inboxCommand(`pipeline assign ${run.id} ${node.id} AGENT`)}); they report with ${inboxCommand(`pipeline report ${run.id} ${node.id} --report FILE --notes "result"`)}, and you then complete it with done, endorsing their report.`, "pipeline_crew_work");
+      if (node.by === "crew" && actor.id === live.leadId && (input.evidence ?? []).length) throw new InboxError(403, `${node.label} (${node.id}) is crew work: the first mate delegates and does not build or repair, so evidence you submit for it is refused. Hand it to a crew member (${inboxCommand(`pipeline assign ${run.id} ${node.id} AGENT`)}); they report with ${inboxCommand(`pipeline report ${run.id} ${node.id} --report FILE --notes "result"`)}${run.graph.closedBy === "lead" ? ", and you then complete it with done, endorsing their report" : " and complete it with done; you may also complete it by endorsing their report"}.`, "pipeline_crew_work");
       const additions = (input.evidence ?? []).map(e => this.evidence(actor, run, e, created, node));
       if (done) {
         const offered = [...step.evidence, ...additions];
@@ -683,6 +721,10 @@ export class Pipelines {
           throw new InboxError(409, `${node.label} (${node.id}) is a delta review: done needs the review carried from round ${delta.fromRound} and a report filed in this round on ${short(delta.from)}..${short(delta.to)} (${delta.commits} added commit${delta.commits === 1 ? "" : "s"}); ${this.deltaAsk(run, node.id, delta)}`, "pipeline_delta_review");
         // A base record only explains a candidate failure; the candidate itself must be checked.
         if ((node.evidence ?? []).some(kind => !endorsed.some(e => e.kind === kind && !e.onBase))) throw new InboxError(409, "required evidence is missing or stale", "pipeline_evidence_required");
+        // A step the first mate reopened is not closed again by its crew on the evidence it was reopened over.
+        const reopened = step.reopened;
+        if (!lead && reopened && !endorsed.some(e => !reopened.evidenceIds.includes(e.id)))
+          throw new InboxError(409, `${node.label} (${node.id}) was reopened by ${this.whoIs(reopened.byAgentId).name} (${reopened.byAgentId}): ${reopened.notes}. Complete it with evidence filed since (${inboxCommand(`pipeline report ${run.id} ${node.id} --report FILE --notes "result"`)} first, or attach it to done); only the first mate completes it as it stands.`, "pipeline_reopened");
         step.evidence = endorsed; step.completedBy = actor.id;
       } else step.evidence.push(...additions);
       step.notes = input.notes; return this.persist(run);
@@ -1056,11 +1098,16 @@ export class Pipelines {
     const view = this.teamView(teamId);
     if (!view.protected) return "Pipeline: no default or team override yet.";
     const run = given === undefined ? view.runs.find(r => r.state === "open" && !r.archived) ?? null : given;
-    const role = actorId === undefined || this.context(teamId).lead?.id === actorId ? "You own this pipeline: select branches, assign/start crew, collect evidence and mark steps done. Only you may deliver." : `Do your assigned step and use ${inboxCommand("pipeline report RUN NODE --report FILE --notes \"result\"")}; only your first mate may complete steps or deliver.`;
+    const leadCloses = (run ?? null)?.graph.closedBy === "lead" || (!run && view.graph?.closedBy === "lead");
+    const role = actorId === undefined || this.context(teamId).lead?.id === actorId
+      ? (leadCloses ? "You own this pipeline: select branches, assign/start crew, collect evidence and mark steps done. Only you may deliver."
+        : `You own this pipeline: plan, select branches, assign/start crew and deliver. Crew complete the steps assigned to them; you complete the plan and approvals, may complete any step, and reopen one with ${inboxCommand("pipeline reopen RUN NODE --notes \"why\"")}. Only you may deliver.`)
+      : leadCloses ? `Do your assigned step and use ${inboxCommand("pipeline report RUN NODE --report FILE --notes \"result\"")}; only your first mate may complete steps or deliver.`
+      : `Do your assigned step, then complete it with its evidence: ${inboxCommand("pipeline done RUN NODE --report FILE --notes \"result\"")} (or ${inboxCommand("pipeline check RUN NODE --complete")} for a check). The plan, approvals, branches, re-pins and delivery are your first mate's.`;
     return [`Pipeline: ${view.graph?.label ?? "unavailable"} (${view.source}, policy ${view.policyHash?.slice(0, 12) ?? "missing"}). ${role}`,
       ...view.problems, ...(run && view.policyHash !== run.policyHash ? [`Run ${run.id} decides by the workflow it started with: ${run.graph.label}, policy ${run.policyHash.slice(0, 12)}.`] : []),
-      ...(run ? [`Run ${run.id} (${run.state}${run.abandonment ? `: ${run.abandonment.notes}` : ""}${run.landed ? `: on ${run.landed.ref.replace(/^refs\/(remotes|heads)\//, "")} at ${short(run.landed.tip)}` : ""}${run.archived ? `; archived: ${archivedText(run.archived)}, never delivered from here` : ""}), revision ${run.revision}, round ${run.round}, base ${run.candidate.base}, candidate ${run.candidate.head}. Branches: ${JSON.stringify(run.selections)}.${this.derivedText(run)}`, ...(run.rebases ?? []).map((r: Rebase) => `Re-base ${r.oldBase} → ${r.newBase}: ${r.notes} (by ${r.byAgentId}, ${r.at}).${r.approval ? ` ${r.approval.text[0]!.toUpperCase()}${r.approval.text.slice(1)}.` : ""}${r.evidence ? ` ${r.evidence.text[0]!.toUpperCase()}${r.evidence.text.slice(1)}.` : ""}`), ...run.steps.filter(s => s.state !== "inactive").map(s => `${s.nodeId}: ${s.state} [${nodeBinding(run.graph.nodes.find(n => n.id === s.nodeId)!)}-bound]${s.assignedTo ? ` (${s.assignedTo})` : ""}; evidence: ${run.graph.nodes.find(n => n.id === s.nodeId)?.evidence?.join(", ") ?? "branch/boundary"}${s.state === "done" ? this.named(run, s.nodeId) : this.needs(run, s.nodeId, s.state)}${s.baselineFailures?.length ? `; fails as on base, not a pass: ${s.baselineFailures.join("; ")}` : ""}`)] : [`Start a bounded wave: ${inboxCommand("pipeline start --base BASE --candidate HEAD")}`]),
-      `Commands: ${inboxCommand("pipeline start|branch|abandon|assign|done|report|check|status|gate")}. No model is called; a gate allow is preflight, never a publication receipt.`].join("\n");
+      ...(run ? [`Run ${run.id} (${run.state}${run.abandonment ? `: ${run.abandonment.notes}` : ""}${run.landed ? `: on ${run.landed.ref.replace(/^refs\/(remotes|heads)\//, "")} at ${short(run.landed.tip)}` : ""}${run.archived ? `; archived: ${archivedText(run.archived)}, never delivered from here` : ""}), revision ${run.revision}, round ${run.round}, base ${run.candidate.base}, candidate ${run.candidate.head}. Branches: ${JSON.stringify(run.selections)}.${this.derivedText(run)}`, ...(run.rebases ?? []).map((r: Rebase) => `Re-base ${r.oldBase} → ${r.newBase}: ${r.notes} (by ${r.byAgentId}, ${r.at}).${r.approval ? ` ${r.approval.text[0]!.toUpperCase()}${r.approval.text.slice(1)}.` : ""}${r.evidence ? ` ${r.evidence.text[0]!.toUpperCase()}${r.evidence.text.slice(1)}.` : ""}`), ...run.steps.filter(s => s.state !== "inactive").map(s => `${s.nodeId}: ${s.state} [${nodeBinding(run.graph.nodes.find(n => n.id === s.nodeId)!)}-bound]${s.assignedTo ? ` (${s.assignedTo})` : ""}; evidence: ${run.graph.nodes.find(n => n.id === s.nodeId)?.evidence?.join(", ") ?? "branch/boundary"}${s.state === "done" ? this.named(run, s.nodeId) : this.needs(run, s.nodeId, s.state)}${this.closure(run, s)}${s.baselineFailures?.length ? `; fails as on base, not a pass: ${s.baselineFailures.join("; ")}` : ""}`)] : [`Start a bounded wave: ${inboxCommand("pipeline start --base BASE --candidate HEAD")}`]),
+      `Commands: ${inboxCommand("pipeline start|branch|abandon|assign|done|reopen|report|check|status|gate")}. No model is called; a gate allow is preflight, never a publication receipt.`].join("\n");
   }
   /** Values the run's changed paths set (path rules with `set`) and why, for the briefing; empty when none. */
   private derivedText(run: PipelineRun): string {
@@ -1075,7 +1122,7 @@ export class Pipelines {
     const node = run.graph.nodes.find(n => n.id === nodeId); const commands = node ? requiredCommands(node) : [];
     // A pin step has no crew, carry or command (graph validation): the pin is all it needs.
     if (node?.evidence?.includes("pin")) return state === "blocked" ? "" : `; done by the pin itself: ${repin(run.id)}`;
-    const crew = node?.by === "crew" && state !== "reported" ? `; crew work: the first mate does not build or repair it, so assign a crew member (${inboxCommand(`pipeline assign ${run.id} ${nodeId} AGENT`)}) who reports it` : "";
+    const crew = node?.by === "crew" && state !== "reported" ? `; crew work: the first mate does not build or repair it, so assign a crew member (${inboxCommand(`pipeline assign ${run.id} ${nodeId} AGENT`)}) who ${run.graph.closedBy === "lead" ? "reports it" : "reports and completes it"}` : "";
     const carried = run.steps.find(s => s.nodeId === nodeId)?.evidence.find(e => e.round === run.round && e.carriedFrom?.mode === "added-commits")?.carriedFrom;
     const added = carried?.added && state === "reported" ? `; reports carried from round ${carried.round} (only commits were added: ${short(carried.added.from)}..${short(carried.added.to)}, ${carried.added.commits}): complete it with ${inboxCommand(`pipeline done ${run.id} ${nodeId} --notes "…"`)}` : "";
     const step = run.steps.find(s => s.nodeId === nodeId);
@@ -1085,6 +1132,12 @@ export class Pipelines {
   /** What a delta review asks of its reviewer: only the added range, with the report command. */
   private deltaAsk(run: PipelineRun, nodeId: string, delta: NonNullable<PipelineStep["delta"]>): string {
     return `review only ${short(delta.from)}..${short(delta.to)} (${delta.commits} added commit${delta.commits === 1 ? "" : "s"}: \`git log -p ${delta.from}..${delta.to}\`), on top of the review carried from round ${delta.fromRound}, and report it with ${inboxCommand(`pipeline report ${run.id} ${nodeId} --report FILE --notes "delta ${short(delta.from)}..${short(delta.to)}"`)}`;
+  }
+  /** Who completed a step, or who reopened it and why while it is open again; for the briefing. */
+  private closure(run: PipelineRun, step: PipelineStep): string {
+    const who = (id: string) => `${this.whoIs(id).name} (${id}${id === run.leadId ? ", first mate" : ""})`;
+    if (step.completedBy) return `; completed by ${who(step.completedBy)}`;
+    return step.reopened ? `; reopened by ${who(step.reopened.byAgentId)} (completed by ${who(step.reopened.completedBy)} before): ${step.reopened.notes}` : "";
   }
   private named(run: PipelineRun, nodeId: string): string {
     const node = run.graph.nodes.find(n => n.id === nodeId); const commands = node ? requiredCommands(node) : [];
