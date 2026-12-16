@@ -91,7 +91,7 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("POST", /^\/api\/tasks\/([\w-]+)\/open$/, emptySchema, async (_r, _b, [id]) => {
       const task = inbox.task(id!);
       if (!herdr || !task.presence) throw new InboxError(409, "this session is not open in herdr, so it cannot be brought to the front");
-      await herdr.focus(task.presence.paneId);
+      await herdr.openConversation(task.presence.paneId);
       return { ok: true };
     }),
     route("POST", /^\/api\/projects\/([\w-]+)\/pin$/, validation.pinSchema, (_r, b, [id]) => inbox.setPinned(id!, b.pinned)),

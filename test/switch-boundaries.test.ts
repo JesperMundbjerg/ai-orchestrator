@@ -33,7 +33,7 @@ function provider() {
       live = [...live, { paneId, harness, sessionId: `session-${paneId}`, cwd: "/scratch/switch-checkout", status: "idle", title: null, name }];
     },
     closePane: async (pane) => { events.push({ effect: "closing", pane }); live = live.filter((l) => l.paneId !== pane); },
-    renameAgent: async (pane, name) => { live = live.map((l) => l.paneId === pane ? { ...l, name } : l); },
+    rename: async (pane, name) => { live = live.map((l) => l.paneId === pane ? { ...l, name } : l); },
   };
   return { source, events, status: (pane: string, status: LiveAgent["status"]) => { live = live.map((l) => l.paneId === pane ? { ...l, status } : l); } };
 }

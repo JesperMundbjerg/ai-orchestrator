@@ -1,18 +1,21 @@
-// What the office needs of a terminal multiplexer (herdr): the agents it reports running and the ways to start, prompt and close them.
+// What the office needs of a backend that runs agents: the agents it reports running and the ways to start, prompt and close
+// them. herdr (a terminal multiplexer) is one; the office's own SDK sessions are the other. The optional methods about panes,
+// workspaces and labels are herdr's alone: a backend without panes leaves them out, and its callers already do without.
 // Types only; world.ts re-exports them, so the modules that name an agent source import it from here without importing the world.
 
 import type { Harness, Presence } from "../shared/types.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
 
-/** An agent a terminal multiplexer reports as running. */
+/** An agent a backend reports as running. */
 export interface LiveAgent {
+  /** The backend's handle for it: a herdr pane id, or `sdk:<session id>` for an SDK session. */
   paneId: string;
   harness: Harness;
   sessionId: string | null;
   cwd: string | null;
   status: Presence["status"];
   title: string | null;
-  /** The name herdr knows it by, when it was started with one. */
+  /** The name its backend knows it by, when it was started with one. */
   name: string | null;
 }
 
@@ -25,6 +28,10 @@ export interface AgentSource {
   prompt(paneId: string, text: string): Promise<void>;
   /** Tells you something, wherever you are working. */
   notify(title: string, body: string): Promise<void>;
+  /** Brings the agent's conversation to the front: herdr focuses its pane. */
+  openConversation?(paneId: string): Promise<void>;
+  /** Gives a running agent the name it is addressed by: herdr's agent name. */
+  rename?(paneId: string, name: string): Promise<void>;
   /** Makes a worktree with a workspace of its own and resolves with the pane a lead can start in. */
   createWorktree(repoRoot: string, place: { path: string; branch: string; base: string | null; label: string }): Promise<{ paneId: string; alsoOpened?: string[] }>;
   /**
@@ -37,6 +44,8 @@ export interface AgentSource {
   /** Reads the agent list again now, rather than waiting for the next change or poll. */
   refresh?(): Promise<void>;
   closePane(paneId: string): Promise<void>;
+  // herdr's own, which a backend without panes leaves out: finishing a worktree then has no shells or workspaces to close
+  // (finish-cleanup.ts), and there is no pane label to set (panenames.ts).
   /** Every pane herdr has, plain shells included (`live` has only the agents); finishing a project looks for shells with it. */
   panes?(): Promise<PaneInfo[]>;
   workspaces?(): Promise<WorkspaceInfo[]>;

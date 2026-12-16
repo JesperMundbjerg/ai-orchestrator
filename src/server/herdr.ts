@@ -246,7 +246,7 @@ export class Herdr implements PresenceSource, AgentSource {
   }
 
   /** Brings the pane to the front in herdr. */
-  async focus(paneId: string): Promise<void> {
+  async openConversation(paneId: string): Promise<void> {
     await run(this.bin, ["agent", "focus", paneId], { timeout: 2500 });
   }
 
@@ -345,7 +345,8 @@ export class Herdr implements PresenceSource, AgentSource {
     await this.call(["pane", "rename", paneId, label]);
   }
 
-  async renameAgent(paneId: string, name: string): Promise<void> {
+  /** The agent's name in herdr, which leads and crew address it by. */
+  async rename(paneId: string, name: string): Promise<void> {
     await this.call(["agent", "rename", paneId, name]);
   }
 

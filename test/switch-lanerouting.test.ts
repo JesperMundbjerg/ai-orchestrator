@@ -42,7 +42,7 @@ test("the founder switching a standing lane's agent routes the lane to the new h
     removeWorktree: async () => {},
     refresh: async () => {},
     openPane: async () => "new1",
-    renameAgent: async (pane, name) => void (live = live.map((a) => (a.paneId === pane ? { ...a, name } : a))),
+    rename: async (pane, name) => void (live = live.map((a) => (a.paneId === pane ? { ...a, name } : a))),
   };
   const dir = mkdtempSync(join(tmpdir(), "switch-lanerouting-data-"));
   const db = openDatabase(":memory:");

@@ -34,8 +34,8 @@ import { factualHandoff, isFactual, markFactual, transcriptPath, writeHandoff } 
 export interface SwitchSource extends AgentSource {
   /** A shell pane in `cwd`: beside `beside` in its tab, or in a workspace of its own when there is none. */
   openPane(cwd: string, beside: string | null, label: string): Promise<string>;
-  /** Gives a running agent the name herdr knows it by. */
-  renameAgent(paneId: string, name: string): Promise<void>;
+  /** Gives a running agent the name it is addressed by (herdr's agent name). */
+  rename(paneId: string, name: string): Promise<void>;
 }
 
 export interface SwitchTiming {
@@ -459,7 +459,7 @@ export class Switches {
         const oldName = opt(s.old_name);
         if (live && oldName && live.name !== oldName) {
           // The old name is free now its pane is closed; the new session goes by it, so a lead's `herdr agent prompt <name>` still reaches it.
-          await source.renameAgent(pane, oldName).catch(() => {});
+          await source.rename(pane, oldName).catch(() => {});
         }
         await source.refresh?.().catch(() => {});
         live = source.live().find((l) => l.paneId === pane) ?? live;

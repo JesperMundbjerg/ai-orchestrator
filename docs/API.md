@@ -169,7 +169,7 @@ These routes use `src/server/request-validation.ts` and domain DTOs in `src/shar
 | `GET /api/items/:id/preview-check`; `GET /api/items/:id/pages/:index/check` | Reachability/framing check of item's own URL, zero-based index |
 | `POST /api/replies/:id/retry` | `{}`; explicit delivery retry |
 | `PATCH /api/tasks/:id` | Optional `title`, `objective`, `activity`, `nextMilestone`, `lastDecision`, `lastAcceptedMilestone`, `parked` |
-| `POST /api/tasks/:id/open` | `{}`; herdr focus |
+| `POST /api/tasks/:id/open` | `{}`; the backend's `openConversation` (herdr: focus its pane) |
 | `POST /api/projects/:id/pin` | `{pinned: boolean}`; inbox repository grouping |
 | `POST /api/uploads` | `{data: base64-image-data-URL}` → `{id,url,size}` |
 | `GET /api/world` | Office projection (includes reconciliation; not a pure read) |

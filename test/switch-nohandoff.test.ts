@@ -49,7 +49,7 @@ function fakeHerdr() {
       events.push(`open ${pane} beside ${beside}`);
       return pane;
     },
-    renameAgent: async (pane, name) => {
+    rename: async (pane, name) => {
       events.push(`rename ${pane} ${name}`);
       live = live.map((a) => (a.paneId === pane ? { ...a, name } : a));
     },

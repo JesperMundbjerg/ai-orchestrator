@@ -3,7 +3,7 @@
 // older services ignore additions, but every known field is validated without coercion.
 import {
   HARNESSES, ITEM_TYPES, ITEM_STATES, REPLY_ACTIONS, REPLY_STATES, MESSAGE_KINDS,
-  DELIVERY_STATES, WORK_STATES,
+  DELIVERY_STATES, WORK_STATES, AGENT_BACKENDS, PERMISSION_ROUTES,
   type SessionInput, type SubmitInput, type ActivityInput, type ActivityEvent,
   type EffortReport, type SubmitResult, type PendingReply, type Task, type Item,
   type Reply, type Message, type Work, type TeamBrief, type AgentSwitch, type PendingMessage, type MessageAck, type ItemMessage,
@@ -48,6 +48,8 @@ export const positiveInteger = schema<number>((v, p) => {
 export const oneOf = <const T extends readonly (string | number)[]>(values: T): Schema<T[number]> => schema((v, p) =>
   values.some((x) => x === v) ? v as T[number] : fail(p, `must be one of ${values.join(", ")}`));
 export const optional = <T>(s: Schema<T>): Schema<T | undefined> => schema((v, p) => v === undefined ? undefined : s.parse(v, p));
+/** A field added to a response: absent from an older service, it reads as what that service meant by leaving it out. */
+export const since = <T>(s: Schema<T>, before: T): Schema<T> => schema((v, p) => v === undefined ? before : s.parse(v, p));
 export const nullable = <T>(s: Schema<T>): Schema<T | null> => schema((v, p) => v === null ? null : s.parse(v, p));
 export const list = <T>(s: Schema<T>): Schema<T[]> => schema((v, p) => {
   if (!Array.isArray(v)) return fail(p, "must be a list");
@@ -204,8 +206,9 @@ export const taskResponse: Schema<Task> = object({
   lastDecision: text, lastAcceptedMilestone: text, parked: boolean,
   binding: object({ harness: oneOf(HARNESSES), sessionId: text, cwd: nullText }),
   capabilities: object({ submit: boolean, reply: oneOf(["live", "boundary", "pull", "none"]), ack: boolean,
-    openConversation: boolean, openPreview: boolean, changeEffort: optional(object({ levels: strings })), effortUnavailable: maybeText }),
-  presence: nullable(object({ source: oneOf(["herdr"]), paneId: text, status: oneOf(["idle", "working", "blocked", "done", "unknown"]),
+    openConversation: boolean, openPreview: boolean, interrupt: since(boolean, false), permissions: since(oneOf(PERMISSION_ROUTES), "terminal"),
+    changeEffort: optional(object({ levels: strings })), effortUnavailable: maybeText }),
+  presence: nullable(object({ source: oneOf(AGENT_BACKENDS), paneId: text, status: oneOf(["idle", "working", "blocked", "done", "unknown"]),
     name: nullText, title: nullText, seenAt: text })), createdAt: text, updatedAt: text,
 });
 export const messageResponse: Schema<Message> = object({

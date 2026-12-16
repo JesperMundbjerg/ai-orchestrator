@@ -46,7 +46,7 @@ function fakeHerdr() {
       cwds.set(pane, cwd);
       return pane;
     },
-    renameAgent: async (pane, name) => void (live = live.map((a) => (a.paneId === pane ? { ...a, name } : a))),
+    rename: async (pane, name) => void (live = live.map((a) => (a.paneId === pane ? { ...a, name } : a))),
   };
   return { source, prompts, setLive: (next: LiveAgent[]) => void (live = next) };
 }

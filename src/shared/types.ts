@@ -29,6 +29,17 @@ export type ReplyDelivery =
   | "pull" // the agent must ask for it (`inbox replies`)
   | "none";
 
+/**
+ * What runs a session the office can see: a herdr pane (a terminal), or the office's own SDK session. The service derives
+ * capabilities from it; the UI never reads it.
+ */
+export const AGENT_BACKENDS = ["herdr", "sdk"] as const;
+export type AgentBackend = (typeof AGENT_BACKENDS)[number];
+
+/** Where a session's permission prompts are answered: in its terminal, or as Needs-you items in the office. */
+export const PERMISSION_ROUTES = ["terminal", "inbox"] as const;
+export type PermissionRoute = (typeof PERMISSION_ROUTES)[number];
+
 export interface Capabilities {
   submit: boolean;
   reply: ReplyDelivery;
@@ -37,14 +48,19 @@ export interface Capabilities {
   /** Bring the owning conversation to the front (via herdr when the session runs in a pane). */
   openConversation: boolean;
   openPreview: boolean;
+  /** The office can stop the session's running turn (Stop), rather than a person pressing Esc in its terminal. */
+  interrupt: boolean;
+  /** Where the session's permission prompts are answered. */
+  permissions: PermissionRoute;
   /** Session-only control, advertised by a live integration, with its accepted levels. */
   changeEffort?: { levels: string[] };
   effortUnavailable?: string;
 }
 
-/** Live facts about a session from the terminal multiplexer, when it runs in one. */
+/** Live facts about a session from the backend that runs it, when one does. */
 export interface Presence {
-  source: "herdr";
+  source: AgentBackend;
+  /** The backend's handle for the session: a herdr pane id, or `sdk:<session id>` for an SDK session. */
   paneId: string;
   status: "idle" | "working" | "blocked" | "done" | "unknown";
   name: string | null;

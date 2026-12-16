@@ -91,7 +91,7 @@ function setup(t: TestContext) {
   return { db, world, seed, pane, hide: (...panes: string[]) => { hidden = new Set(panes); }, setLive: (...ids: string[]) => { live = ids.map(pane); }, holdTask: (sessionId: string) => { tasks = [{
     id: "task", projectId: "project", title: "Task", objective: "", activity: "", nextMilestone: "", lastDecision: "", lastAcceptedMilestone: "",
     parked: false, binding: { harness: "pi", sessionId, cwd: null }, presence: null,
-    capabilities: { submit: true, reply: "pull", ack: false, openConversation: false, openPreview: false }, createdAt: fresh, updatedAt: fresh,
+    capabilities: { submit: true, reply: "pull", ack: false, openConversation: false, openPreview: false, interrupt: false, permissions: "terminal" }, createdAt: fresh, updatedAt: fresh,
   }]; } };
 }
 

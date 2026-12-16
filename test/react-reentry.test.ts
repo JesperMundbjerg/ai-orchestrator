@@ -29,7 +29,7 @@ async function office(t: TestContext) {
     removeWorktree: async () => {},
     refresh: async () => {},
     openPane: async () => "unused",
-    renameAgent: async () => {},
+    rename: async () => {},
   };
   const db = openDatabase(":memory:");
   const presence: PresenceSource = { available: () => true, forSession: () => null, resolvePane: () => null };

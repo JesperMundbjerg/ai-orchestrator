@@ -22,7 +22,7 @@ import { requestFingerprint } from "./fingerprint.ts";
 import { founderDecision, presentedBy } from "./pipelines/approval.ts";
 import { threadOf } from "../shared/thread.ts";
 
-/** Live session facts from a terminal multiplexer (herdr); absent sessions simply have none. */
+/** Live session facts from the backend that runs a session (herdr, or the office's SDK sessions); absent sessions simply have none. */
 export interface PresenceSource {
   available(): boolean;
   forSession(harness: Harness, sessionId: string): Presence | null;
@@ -826,10 +826,15 @@ export class Inbox {
   }
 }
 
-/** The reply route in use is learned from how the session has collected replies. */
+/**
+ * The reply route in use is learned from how the session has collected replies. Stop and permissions follow the backend
+ * that runs the session: in a herdr pane (or none the office sees) a person stops it and answers its prompts in the
+ * terminal; an SDK session is stopped from the office, and its prompts become Needs-you items.
+ */
 export function capabilities(binding: Binding, listenerSeenAt: string | null, boundarySeenAt: string | null, presence: Presence | null, now: Date): Capabilities {
   const reply = isFresh(listenerSeenAt, now) ? "live" : boundarySeenAt ? "boundary" : "pull";
-  return { submit: true, reply, ack: true, openConversation: presence !== null, openPreview: true };
+  const sdk = presence?.source === "sdk";
+  return { submit: true, reply, ack: true, openConversation: presence !== null, openPreview: true, interrupt: sdk, permissions: sdk ? "inbox" : "terminal" };
 }
 
 function isFresh(at: string | null, now: Date): boolean {
