@@ -525,7 +525,8 @@ export class Switches {
   /**
    * The new session becomes the agent: its record takes the new session's identity, so its id,
    * name, team, role, messages and queued deliveries are simply still its own. The old identity is
-   * kept as removed, so the old session's inbox tasks do not bring back a stranger under it.
+   * kept as removed, so the old session's inbox tasks do not bring back a stranger under it. The new session starts
+   * without the office's tools, so the agent reads talk protocol v1 again (`world_agents.talk`) until a session says v2.
    */
   private takeOver(s: Row, live: LiveAgent): void {
     const id = str(s.agent_id);
@@ -538,7 +539,7 @@ export class Switches {
       if (before !== identity) {
         const stale = this.db.prepare("SELECT id FROM world_agents WHERE identity = ? AND id != ?").get(identity, id) as Row | undefined;
         if (stale) this.fold(str(stale.id), id);
-        this.db.prepare("UPDATE world_agents SET identity = ?, ran_at = coalesce(ran_at, ?), removed = 0 WHERE id = ?").run(identity, at, id);
+        this.db.prepare("UPDATE world_agents SET identity = ?, talk = NULL, ran_at = coalesce(ran_at, ?), removed = 0 WHERE id = ?").run(identity, at, id);
         this.db.prepare("INSERT OR IGNORE INTO world_agents (id, identity, name, role, first_seen_at, ran_at, removed) VALUES (?, ?, ?, 'member', ?, ?, 1)")
           .run(agentId(`${before}|switched|${str(s.id)}`), before, `${str(s.agent_name)} (${label(str(s.from_harness) as Harness)})`, at, at);
       }

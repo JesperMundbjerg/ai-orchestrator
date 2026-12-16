@@ -158,6 +158,22 @@ test("a running agent writes its handoff, the new harness takes over its name, t
   assert.deepEqual(again.state().agents.map((a) => [a.name, a.harness, a.role]).sort(), world.state().agents.map((a) => [a.name, a.harness, a.role]).sort());
 });
 
+test("a switched agent reads talk protocol v1 again: its new session starts without the office's tools", async () => {
+  const h = fakeHerdr();
+  const { world, switches } = office(undefined, h);
+  h.setLive([agent("lead1", "/repo", "claude", "clara"), agent("old1", "/repo", "claude", "kestrel")]);
+  const { member } = await team(world, "lead1", "old1");
+  world.messages.setTalk(world.agent(member.id), 2);
+  world.messages.tell(member.id, { text: "please also fix the footer" });
+  writesHandoff(h);
+  const done = await switches.settled(switches.start(member.name).id);
+  assert.equal(done.step, "done", done.says);
+  assert.equal(world.messages.talkOf(member.id), 1);
+  await world.react();
+  const footer = h.prompts.find((p) => p.pane === "new1" && /fix the footer/.test(p.text));
+  assert.match(footer?.text ?? "", /^\[office/, "typed as v1, which the new session reads");
+});
+
 test("an offline agent skips the handoff and starts beside its lead", async () => {
   const h = fakeHerdr();
   const { world, switches } = office(undefined, h);
