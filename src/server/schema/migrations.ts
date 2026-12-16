@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -792,4 +792,38 @@ export function revivedProjects(db: DatabaseSync): void {
  */
 export function transcriptGenerations(db: DatabaseSync): void {
   addColumn(db, "transcript_copies", "generation", "INTEGER NOT NULL DEFAULT 1");
+}
+
+/**
+ * Append-only migration 45 (the SDK backend's session records, sdk/sessions.ts): one row per session the office runs itself,
+ * written before anything is spawned (`starting`), so a crash leaves a record to clean up by. `id` is the office's own id
+ * (the session folder `<data>/sessions/<id>` and the handle `sdk:<id>`). `session_id` is the harness's raw session id, which
+ * resume needs: it is kept only here, never served (DESIGN "The raw session id of an SDK session is never served"). The pids
+ * and OS start times are the keeper's and the harness's, so clean-up signals only a process that is verifiably the one
+ * recorded. One live record per harness session: two processes on one conversation would corrupt its transcript.
+ */
+export function sdkSessions(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS sdk_sessions (
+    id TEXT PRIMARY KEY,
+    harness TEXT NOT NULL CHECK (harness IN ('claude', 'codex', 'pi')),
+    session_id TEXT,
+    agent_id TEXT,
+    team_id TEXT,
+    cwd TEXT NOT NULL,
+    worktree TEXT,
+    model TEXT,
+    effort TEXT,
+    keeper_pid INTEGER,
+    keeper_start TEXT,
+    harness_pid INTEGER,
+    harness_pgid INTEGER,
+    harness_start TEXT,
+    state TEXT NOT NULL CHECK (state IN ('starting', 'idle', 'working', 'needs-you', 'stopping', 'cut', 'error', 'ended')),
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    ended_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS sdk_sessions_live ON sdk_sessions (state) WHERE state <> 'ended';
+  CREATE UNIQUE INDEX IF NOT EXISTS sdk_sessions_one_live ON sdk_sessions (harness, session_id) WHERE session_id IS NOT NULL AND state <> 'ended';`);
 }

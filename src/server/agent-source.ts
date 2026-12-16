@@ -8,7 +8,7 @@ import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
 
 /** An agent a backend reports as running. */
 export interface LiveAgent {
-  /** The backend's handle for it: a herdr pane id, or `sdk:<session id>` for an SDK session. */
+  /** The backend's handle for it: a herdr pane id, or `sdk:<record id>` for an SDK session (never its raw session id). */
   paneId: string;
   harness: Harness;
   sessionId: string | null;

@@ -60,7 +60,7 @@ export interface Capabilities {
 /** Live facts about a session from the backend that runs it, when one does. */
 export interface Presence {
   source: AgentBackend;
-  /** The backend's handle for the session: a herdr pane id, or `sdk:<session id>` for an SDK session. */
+  /** The backend's handle for the session: a herdr pane id, or `sdk:<record id>` for an SDK session (never its raw session id). */
   paneId: string;
   status: "idle" | "working" | "blocked" | "done" | "unknown";
   name: string | null;
