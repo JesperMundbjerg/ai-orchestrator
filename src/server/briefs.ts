@@ -87,6 +87,31 @@ export const firstMate = (lead: string) => withInboxPath(`${FIRST_MATE_INTRO} ${
 /** A standing team's lead started by the office: the same, with each worker in a worktree of its own. */
 export const standingLead = (lead: string) => withInboxPath(`You are the team's lead: the founder's one contact for it. ${lead}\n${STANDING_LEAD_BODY}`);
 
+/** How a crew member handles browsers: said to a member the office starts, as the lead's brief tells it to say to the others. */
+const MEMBER_BROWSERS = [
+  "Close every browser you open: its pages, `browser.close()` in a `finally`, one shared browser per task, and never leave a dev server's probe browser running.",
+  "Never open a visible browser window, which makes the founder's screen jump to it: use headless browsers (Playwright headless, which can still use the GPU with `--use-angle=metal`), and give a page the founder should see to your lead as its URL; if a real window is unavoidable, `open -g URL` (macOS: in the background, without taking focus).",
+].join(" ");
+
+/**
+ * What a crew member the office starts for its lead (`crew_start`) is told, as its appended system prompt: whose crew
+ * it is on, that its task comes with the files that are its own, how it reports, and how it handles browsers. On talk
+ * v2 it reports with the report tool, whose fields are the six parts, and the rules for office turns come with its
+ * tools; on v1 it is told today's `inbox say` and the six parts, with the office-tag rules a lead would otherwise paste
+ * into its task.
+ */
+export function crewMemberBrief(team: string, lead: string, talk: 1 | 2): string {
+  const own = `You are a member of ${team}'s crew, led by ${lead}. Your task comes next, with a Writes line naming the files that are yours: change only those.`;
+  if (talk === 2) return [own, `When you are done or stuck, report to ${lead} (report), never to the founder; name there what you need changed outside your files.`, MEMBER_BROWSERS].join(" ");
+  return withInboxPath([
+    own,
+    `When you are done or stuck, report to ${lead} with \`inbox say ${lead} "…"\`, never to the founder, in six parts: Changed (files) / Why / Verified (commands with their result) / Left undone / Needs outside my surface / Questions.`,
+    "Do not answer acknowledgments or thanks; continue the work instead.",
+    MEMBER_BROWSERS,
+    OFFICE_TAG_RULES,
+  ].join(" "));
+}
+
 /**
  * Claude Code settings, for this session only, that run the inbox hook in a lead the office
  * starts, so the founder's answers reach it at its turn boundaries, and the inbox statusline, which

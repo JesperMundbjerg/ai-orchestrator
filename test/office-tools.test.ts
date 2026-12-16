@@ -21,7 +21,7 @@ const parsed = (out: { text: string }) => JSON.parse(out.text) as Record<string,
 
 test("crew get say, team and report; leads add founder items and crew tools; the rest only on a team that has the feature", () => {
   assert.deepEqual(names("crew"), ["say", "team", "report"]);
-  assert.deepEqual(names("lead"), ["say", "team", "decide", "milestone", "crew_guide", "crew_finish"]);
+  assert.deepEqual(names("lead"), ["say", "team", "decide", "milestone", "crew_guide", "crew_start", "crew_finish"]);
   assert.ok(!names("crew", TEAM_FEATURES).includes("milestone"));
   assert.ok(!names("crew", TEAM_FEATURES).includes("decide"));
   assert.ok(!names("crew", TEAM_FEATURES).includes("try"), "only a lead asks the founder to try a page");
@@ -238,5 +238,5 @@ test("the office gives each session its seat: role, and the features its team ha
   assert.deepEqual(await seat("build-crew"), { role: "crew", features: ["reviews"] });
   assert.deepEqual(await seat("qa-lead"), { role: "lead", features: ["reviews"] }, "a team that reviews another's work has reviews");
   assert.deepEqual(await seat("solo"), { role: "lead", features: [] }, "a session on no team answers to the founder");
-  assert.deepEqual(toolsFor("lead", ["reviews"]).map((x) => x.name), ["say", "team", "decide", "milestone", "handoff", "review", "crew_guide", "crew_finish"]);
+  assert.deepEqual(toolsFor("lead", ["reviews"]).map((x) => x.name), ["say", "team", "decide", "milestone", "handoff", "review", "crew_guide", "crew_start", "crew_finish"]);
 });

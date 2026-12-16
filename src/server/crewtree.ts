@@ -240,10 +240,39 @@ export class CrewTreeStore {
     return effectiveLead({ ...tree, mode: pausedMode(tree, catalog, this.pause()) });
   }
 
-  /** What a lead reads: the tree, compact, each choice with the command that starts it. */
-  text(): string {
+  /**
+   * What a crew member started on a rule of the guide runs on (`crew_start`): the rule numbered as the guide prints it
+   * ("2", "2.1"), or "otherwise" for the everyday choice, under the founder's switch as it is now, so its backup when the
+   * switch or a pause has turned its harness off. A number the guide does not print, or a rule that only asks further,
+   * is refused with what can be picked.
+   */
+  choice(rule: string): CrewChoice {
+    const { tree, catalog } = this.state();
+    const mode = pausedMode(tree, catalog, this.pause());
+    const plain = (c: CrewChoice): CrewChoice => ({ harness: c.harness, model: c.model, effort: c.effort, ...(c.talk === 2 ? { talk: 2 as const } : {}) });
+    const wanted = rule.trim().replace(/\.$/, "");
+    if (wanted === "otherwise") return plain(effectiveChoice(mode, tree.fallback, tree.fallback.backup));
+    const picks: string[] = [];
+    const walk = (rules: CrewRule[], prefix: string): CrewRule | null => {
+      let found: CrewRule | null = null;
+      rules.forEach((r, i) => {
+        const n = `${prefix}${i + 1}`;
+        if (r.use) picks.push(n);
+        if (n === wanted) found = r;
+        found = walk(r.children ?? [], `${n}.`) ?? found;
+      });
+      return found;
+    };
+    const found: CrewRule | null = walk(tree.rules, "");
+    if (!found) throw new InboxError(400, `the crew guide has no rule ${wanted || "named"}: pick one it numbers (${[...picks, "otherwise"].join(", ")}); read it with crew_guide`);
+    if (!found.use) throw new InboxError(400, `rule ${wanted} only asks further: pick the one of its sub-rules that fits (${picks.filter((p) => p.startsWith(`${wanted}.`)).join(", ")})`);
+    return plain(effectiveChoice(mode, found.use, found.backup));
+  }
+
+  /** What a lead reads: the tree, compact, each choice with the command that starts it, or with `tools` its number for `crew_start`. */
+  text(opts: { tools?: boolean } = {}): string {
     const { tree, catalog, problem, activePreset, presets } = this.state();
-    return `${crewText(tree, catalog, problem, this.pause())}\nActive preset: ${presets.find((p) => p.id === activePreset)!.name}`;
+    return `${crewText(tree, catalog, problem, this.pause(), opts)}\nActive preset: ${presets.find((p) => p.id === activePreset)!.name}`;
   }
 }
 
@@ -258,7 +287,7 @@ const startArgs = (c: CrewChoice): string => [...startFlags(c), ...talkFlags(c.h
 
 export const startCommand = (c: CrewChoice): string => `herdr agent start <name> --kind ${c.harness} --pane "$P" -- ${startArgs(c)}`;
 
-export function crewText(tree: CrewTree, catalog: CrewCatalog, problem: string | null = null, pause: CrewPause | null = null): string {
+export function crewText(tree: CrewTree, catalog: CrewCatalog, problem: string | null = null, pause: CrewPause | null = null, opts: { tools?: boolean } = {}): string {
   const label = (id: string) => catalog.harnesses.find((x) => x.id === id)?.label ?? id;
   const describe = (c: CrewChoice) => {
     const h = catalog.harnesses.find((x) => x.id === c.harness);
@@ -278,7 +307,9 @@ export function crewText(tree: CrewTree, catalog: CrewCatalog, problem: string |
         : pause?.onCredits
           ? `The founder's switch: mixed. Each rule's own choice applies: ${label(pause.harness)} stays available although its limit is near or reached, since ${pause.why}.`
           : "The founder's switch: mixed. Each rule's own choice applies.",
-    "Crew guide (the founder's decision tree; they edit it, so read it again before each crew member): take the first rule whose \"when\" fits the task. A rule with sub-rules is a question that narrows further; its own choice applies when none of its sub-rules fits. Start the member with the command shown, with `P=$(inbox pane)` (a worktree of its own from the branch work lands on, with its own dev server port; `inbox pane --shared` only to share your checkout) and a unique lowercase <name>. Never any other harness or model.",
+    `Crew guide (the founder's decision tree; they edit it, so read it again before each crew member): take the first rule whose "when" fits the task. A rule with sub-rules is a question that narrows further; its own choice applies when none of its sub-rules fits. ${opts.tools
+      ? "Start the member with crew_start, naming the rule by its number here, or otherwise; the office starts what the rule says now."
+      : "Start the member with the command shown, with `P=$(inbox pane)` (a worktree of its own from the branch work lands on, with its own dev server port; `inbox pane --shared` only to share your checkout) and a unique lowercase <name>."} Never any other harness or model.`,
   ];
   if (problem) lines.push(`Note: ${problem}`);
   const walk = (rules: CrewRule[], prefix: string, indent: string) =>
@@ -288,7 +319,7 @@ export function crewText(tree: CrewTree, catalog: CrewCatalog, problem: string |
       if (r.use) {
         const c = pick(r.use, r.backup);
         lines.push(`${indent}   Use: ${describe(c)}${r.why ? `. ${one(r.why)}` : ""}`);
-        lines.push(`${indent}   Start: ${startCommand(c)}`);
+        if (!opts.tools) lines.push(`${indent}   Start: ${startCommand(c)}`);
       }
       if (r.children?.length) {
         lines.push(`${indent}   ${r.use ? "Sub-rules, checked first; the choice above applies when none fits:" : "Sub-rules, to narrow further:"}`);
@@ -297,6 +328,7 @@ export function crewText(tree: CrewTree, catalog: CrewCatalog, problem: string |
     });
   walk(tree.rules, "", "");
   const fb = pick(tree.fallback, tree.fallback.backup);
-  lines.push(`Otherwise: ${describe(fb)}${tree.fallback.why ? `. ${one(tree.fallback.why)}` : ""}`, `   Start: ${startCommand(fb)}`);
+  lines.push(`Otherwise: ${describe(fb)}${tree.fallback.why ? `. ${one(tree.fallback.why)}` : ""}`);
+  if (!opts.tools) lines.push(`   Start: ${startCommand(fb)}`);
   return lines.join("\n");
 }

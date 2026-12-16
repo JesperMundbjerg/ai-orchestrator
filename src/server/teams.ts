@@ -7,7 +7,8 @@ import { atomic } from "./store/atomic.ts";
 import { execFile } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
-import type { CrewWorktree, CrewWorktreeMade, FinishedProjectView, Harness, ReviveResult, SessionInput, Team } from "../shared/types.ts";
+import type { CrewStarted, CrewWorktree, CrewWorktreeMade, FinishedProjectView, Harness, ReviveResult, SessionInput, Team } from "../shared/types.ts";
+import { parseWrites } from "../shared/surface.ts";
 import { startFlags, type CrewTreeStore } from "./crewtree.ts";
 import { talkOf } from "./talkflags.ts";
 import { withInboxPath } from "./inboxtext.ts";
@@ -18,7 +19,7 @@ import { ROLE_PATH_MAX_CHARS, ROLE_TEXT_MAX_CHARS } from "./leadrole.ts";
 import { FinishCleanup, type FinishScope } from "./finish-cleanup.ts";
 import { branchExists, branchNotLanded, checkoutOf, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePort, git, gitfileRepo, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, processesIn, refName, removeCrewFolder, removeWorktreeWithGit, stopProcesses, uncommitted, unlinkDependencyLinks, unlockStaleClaude, untrack, WorktreeLocked, type Checkout } from "./worktrees.ts";
 import type { AgentSource } from "./agent-source.ts";
-import { FIRST_MATE_CHOICE, briefFlags, firstMate, standingLead, type Briefs } from "./briefs.ts";
+import { FIRST_MATE_CHOICE, briefFlags, crewMemberBrief, firstMate, standingLead, type Briefs } from "./briefs.ts";
 import type { Messages } from "./messages.ts";
 import type { Pipelines } from "./pipelines/store.ts";
 import type { Repositories } from "./repositories.ts";
@@ -437,6 +438,84 @@ export class Teams {
     } finally {
       this.making.delete(place.path);
       if (port !== null) this.handing.delete(port);
+    }
+  }
+
+  /**
+   * A crew member a lead starts in one call (`crew_start`): in a crew worktree of its own (`openWorktree`, named `slug` or
+   * crew-N), or with `shared` in a pane beside the lead's in the lead's own checkout (never a standing team's, whose main
+   * checkout takes no edits). It runs on what the crew guide's rule numbered `rule` says now, under the founder's switch
+   * (`CrewTreeStore.choice`), started with its brief (`crewMemberBrief`) and, for a choice on talk v2, the office's tools;
+   * then it is typed its task with the Writes line of its own files, or sent it as a message when it cannot take it yet.
+   * Only a team's lead starts its crew this way, since the member reports to the lead.
+   */
+  async startCrew(session: SessionInput, input: { task: string; rule: string; writes: string[]; slug?: string; shared?: boolean }): Promise<CrewStarted> {
+    const me = this.roster.resolve(session);
+    if (!me.teamId) throw new InboxError(409, "you are on no team, so a crew member would be nobody's: ask the founder to put you on one");
+    const team = this.store.team(me.teamId);
+    if (me.role !== "lead") throw new InboxError(403, `only ${team.name}'s lead starts its crew: ask your lead for a member`);
+    if (!this.crew) throw new InboxError(404, "this service has no crew guide, so it cannot say what to start");
+    if (!this.source) throw new InboxError(409, "crew are started through herdr, and herdr is not running: nothing was started");
+    const task = input.task.trim();
+    if (!task) throw new InboxError(400, "give the member its task");
+    const writes = parseWrites(input.writes);
+    if (!writes.length) throw new InboxError(400, "name the files that are this member's own, as globs (writes: [\"src/server/leases*.ts\", \"test/lease*\"]), so its work lands beside the others'");
+    if (input.shared && input.slug) throw new InboxError(400, "slug names a worktree of its own, and shared starts the member in your checkout: pick one");
+    if (input.shared && team.standing) throw new InboxError(400, "a standing team's main checkout takes no edits: start the member in a worktree of its own (leave shared out)");
+    const choice = this.crew.choice(input.rule);
+    const harness = choice.harness as Harness;
+    const talk = talkOf(choice);
+    let worktree: CrewWorktreeMade | null = null;
+    let paneId: string;
+    let cwd: string;
+    let name: string;
+    if (input.shared) {
+      if (!this.source.openPane || !me.cwd) throw new InboxError(409, "this herdr cannot open a pane in your checkout: start the member in a worktree of its own (leave shared out)");
+      name = this.freeAgentName("crew");
+      cwd = me.cwd;
+      paneId = await this.source.openPane(cwd, me.paneId, name).catch((err: Error) => { throw new InboxError(502, `herdr could not open a pane in ${cwd}: ${err.message}`); });
+      this.roster.paneOpened(session, paneId);
+    } else {
+      worktree = await this.openWorktree(session, input.slug);
+      paneId = worktree.paneId!;
+      cwd = worktree.path;
+      name = this.freeAgentName(worktree.branch.replace(/^worktree-/, ""));
+    }
+    try {
+      await this.source.startAgent(paneId, name, harness, [...startFlags(choice), ...briefFlags(harness, cwd, crewMemberBrief(team.name, me.name, talk), talk)]);
+    } catch (err) {
+      // herdr gave up waiting for it to look ready, but it may be running all the same.
+      await this.source.refresh?.().catch(() => {});
+      if (!this.source.live().some((a) => a.paneId === paneId && a.harness === harness)) {
+        const left = worktree ? `the worktree ${worktree.path} is made, but no member is running in it: crew_finish ${name} removes it` : `its pane ${paneId} is open, but no member is running in it`;
+        throw new InboxError(502, `${left} (herdr: ${(err as Error).message})`);
+      }
+    }
+    const typed = await this.giveTask(paneId, `${task}\n\nWrites: ${writes.join(", ")}`);
+    return { name, paneId, harness, model: choice.model, effort: choice.effort, talk, worktree, typed };
+  }
+
+  /** A herdr agent name nobody in the office or herdr has: `base` itself, else `base-2`, `base-3`… (32 characters at most). */
+  private freeAgentName(base: string): string {
+    const taken = new Set([...this.state().agents.map((a) => a.name.toLowerCase()), ...this.source!.live().flatMap((a) => (a.name ? [a.name.toLowerCase()] : []))]);
+    const stem = base.toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 28).replace(/^-+|-+$/g, "") || "crew";
+    for (let n = 1; ; n++) {
+      const name = n === 1 ? stem : `${stem}-${n}`;
+      if (!taken.has(name)) return name;
+    }
+  }
+
+  /** A crew member's task, typed once herdr sees it ready; one that cannot take it now gets it as the office's message, typed once it is free. */
+  private async giveTask(paneId: string, text: string): Promise<boolean> {
+    try {
+      await this.source!.prompt(paneId, text);
+      return true;
+    } catch (err) {
+      await this.source!.refresh?.().catch(() => {});
+      const member = this.state().agents.find((a) => a.paneId === paneId);
+      if (!member) throw new InboxError(502, `the member in pane ${paneId} is starting but could not be given its task (herdr: ${(err as Error).message}): say it to them once they are in the office`);
+      this.messages.tell(member.id, { text });
+      return false;
     }
   }
 

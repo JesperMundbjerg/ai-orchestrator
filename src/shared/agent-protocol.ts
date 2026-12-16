@@ -158,6 +158,12 @@ export const saySchema = object({
 });
 /** A session says which talk protocol it reads (`inbox mcp` says 2 once it serves the office's tools). */
 export const talkSchema = object({ session: sessionSchema, version: oneOf([1, 2]) });
+/** `crew_start`: a member for one task on the crew guide's rule numbered `rule` (or otherwise), owning the files `writes` names. */
+export const crewStartSchema = object({
+  session: sessionSchema, task: nonempty, rule: nonempty, writes: list(nonempty), slug: optional(nonempty), shared: optional(boolean),
+});
+/** The crew guide; `tools` prints it for a lead with the office's tools: each rule's number for crew_start, no commands. */
+export const crewGuideSchema = object({ tools: optional(boolean) });
 /** A crew member's report to its lead, in the six parts as fields. */
 export const reportSchema = object({
   session: sessionSchema, status: oneOf(REPORT_STATUSES), changed: strings, why: nonempty, verified: strings,
@@ -275,7 +281,11 @@ export const agentOperations = {
   hello: post("/api/agent/hello", sessionRequestSchema, object({ agentId: text, name: text, team: nullable(object({ id: text, name: text, path: nullText, branch: nullText })) })),
   createTeam: post("/api/agent/team/create", desktopTeamSchema, object({ team: object({ id: text, name: text, path: text, branch: text }) })),
   teamCheckout: post("/api/agent/team/checkout", worktreePaneSchema, object({ path: text, branch: text, base: nullText, devServer: optional(nullable(devServerResponse)) })),
-  crew: post("/api/agent/crew", emptySchema, object({ text })),
+  crew: post("/api/agent/crew", crewGuideSchema, object({ text })),
+  crewStart: post("/api/agent/crew/start", crewStartSchema, object({
+    name: text, paneId: text, harness: oneOf(HARNESSES), model: text, effort: text, talk: oneOf([1, 2]), typed: boolean,
+    worktree: nullable(object({ paneId: nullText, path: text, branch: text, base: nullText, devServer: optional(nullable(devServerResponse)) })),
+  })),
   say: post("/api/agent/say", saySchema, either(messageResponse, itemMessageResponse)),
   talk: post("/api/agent/talk", talkSchema, object({ agentId: text, talk: oneOf([1, 2]) })),
   report: post("/api/agent/report", reportSchema, messageResponse),

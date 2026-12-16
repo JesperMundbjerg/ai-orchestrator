@@ -223,7 +223,8 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
       const { path, branch, base, devServer } = await needWorld().openWorktree(b.session, b.slug, { pane: false });
       return { path, branch, base, devServer };
     }),
-    route("POST", /^\/api\/agent\/crew$/, protocol.crew.request, () => ({ text: needWorld().crewTree().text() })),
+    route("POST", /^\/api\/agent\/crew$/, protocol.crew.request, (_r, b) => ({ text: needWorld().crewTree().text({ tools: b.tools === true }) })),
+    route("POST", /^\/api\/agent\/crew\/start$/, protocol.crewStart.request, (_r, b) => needWorld().startCrew(b.session, b)),
     route("POST", /^\/api\/agent\/say$/, protocol.say.request, (_r, b) => {
       // On a founder item's thread, saying is answering on the item, as `inbox reply` does.
       if (b.thread && inbox.isItemThread(b.thread)) {

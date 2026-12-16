@@ -769,6 +769,22 @@ export interface CrewWorktreeMade {
   devServer: { port: number; env: string; url: string; command: string | null } | null;
 }
 
+/** A crew member a lead started in one call (`crew_start`): where it runs, on what, and the name it is reached by. */
+export interface CrewStarted {
+  /** herdr's name for it, which `say` reaches. */
+  name: string;
+  paneId: string;
+  harness: Harness;
+  model: string;
+  effort: string;
+  /** The talk protocol it reads: 2 when the rule's choice gives it the office's tools. */
+  talk: 1 | 2;
+  /** Its own crew worktree; null for one started in the lead's checkout (`shared`). */
+  worktree: CrewWorktreeMade | null;
+  /** False when it started but could not be typed its task: the office has sent the task to it as a message instead. */
+  typed: boolean;
+}
+
 export interface AdapterLane {
   name: string;
   /** Absolute path of the checkout it works in (given relative to the main checkout). */

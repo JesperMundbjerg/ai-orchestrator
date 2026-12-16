@@ -626,6 +626,7 @@ export class World {
   createDesktopTeam(...args: Parameters<Teams["createDesktopTeam"]>) { return this.lifecycle.createDesktopTeam(...args); }
   openWorktree(...args: Parameters<Teams["openWorktree"]>) { return this.lifecycle.openWorktree(...args); }
   finishWorktree(...args: Parameters<Teams["finishWorktree"]>) { return this.lifecycle.finishWorktree(...args); }
+  startCrew(...args: Parameters<Teams["startCrew"]>) { return this.lifecycle.startCrew(...args); }
   updateTeam(...args: Parameters<Teams["updateTeam"]>) { return this.lifecycle.updateTeam(...args); }
   worktrees(...args: Parameters<Teams["worktrees"]>) { return this.lifecycle.worktrees(...args); }
   addWorktree(...args: Parameters<Teams["addWorktree"]>) { return this.lifecycle.addWorktree(...args); }

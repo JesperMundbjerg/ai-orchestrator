@@ -246,7 +246,22 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
     name: "crew_guide", roles: ["lead"], core: [], readOnly: true,
     description: "The founder's crew guide: harness, model and effort per kind of task. Read it before each start; it changes.",
     parameters: Type.Object({}),
-    async run(_args, context) { return said((await context.client.crew()).text); },
+    async run(_args, context) { return said((await context.client.crew({ tools: true })).text); },
+  }),
+  tool({
+    name: "crew_start", roles: ["lead"], core: [],
+    description: "Start a crew member on the crew guide's rule for its task, in a worktree of its own, and give it the task with its Writes line.",
+    parameters: Type.Object({
+      task: str(),
+      rule: str("the guide's rule number, or otherwise"),
+      writes: Type.Array(str(), { description: "globs of its own files" }),
+      slug: opt("its worktree's name"),
+      shared: Type.Optional(Type.Boolean({ description: "in your checkout instead, to work there with you" })),
+    }),
+    async run(a, context) {
+      const s = await context.client.crewStart({ task: a.task, rule: a.rule, writes: a.writes, ...(a.slug ? { slug: a.slug } : {}), ...(a.shared ? { shared: true } : {}) }, { timeoutMs: 120_000 });
+      return receipt({ name: s.name, runs: `${s.model}, ${s.effort} effort, in ${s.harness}`, talk: s.talk, worktree: s.worktree?.path ?? "your checkout", ...(s.worktree?.devServer ? { url: s.worktree.devServer.url } : {}), task: s.typed ? "typed" : "sent as a message, typed once it is free" });
+    },
   }),
   tool({
     name: "crew_finish", roles: ["lead"], core: [],

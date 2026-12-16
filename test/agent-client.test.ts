@@ -143,7 +143,7 @@ test("invalid timeouts and non-JSON bodies are typed validation failures before 
   let calls = 0;
   const client = createAgentClient({ session, fetch: fake(() => { calls++; return json([]); }) });
   assert.equal((await failure(() => client.replies({}, { timeoutMs: -1 }))).kind, "validation");
-  assert.equal((await failure(() => client.crew({ extra: 1n }))).kind, "validation");
+  assert.equal((await failure(() => client.crew({ extra: 1n } as never))).kind, "validation");
   assert.equal(calls, 0);
 });
 
