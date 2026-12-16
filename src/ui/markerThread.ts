@@ -3,7 +3,7 @@
 // (embed/thread.ts) alike, so both say the same thing about the same entry, each in its own look. Pure, so it is tested
 // without a browser. It builds on the office's plain thread lines (commentThread.ts).
 
-import type { CardType, EntryCard, PageComment, ThreadEntry } from "../shared/pagecomments.ts";
+import type { CardType, CommentState, EntryCard, PageComment, ThreadEntry } from "../shared/pagecomments.ts";
 import { threadView, type ThreadLine } from "./commentThread.ts";
 
 export interface MarkerLine extends ThreadLine {
@@ -114,4 +114,15 @@ export function markerMoves(c: Pick<PageComment, "status" | "editable" | "choice
     ok: open && checks && (fix || !!c.awaitsAck) ? (fix ? "Looks right" : "OK") : null,
     back: back ? { label: back.label, needs: back.needs } : null,
   };
+}
+
+/**
+ * Whether the founder's verdict took a comment out of his hands, from the state it had to the one it has now: done (his
+ * OK, Looks right, or withdrawn), or sent back to the team from a fix, decline or answer he was to check (Still wrong,
+ * Still unclear, Fix it after all). Wherever he gave it, the page or the office, the conversation that waited on him
+ * there is over for now: the office's team panel moves on to the next comment that waits on him. His answer or reply on a
+ * comment the team reworks is no verdict: it stays.
+ */
+export function verdictTaken(before: CommentState | null, now: CommentState): boolean {
+  return now === "done" || (now === "still-wrong" && (before === "fixed" || before === "declined" || before === "answered"));
 }

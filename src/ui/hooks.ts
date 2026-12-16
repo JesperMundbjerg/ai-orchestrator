@@ -2,20 +2,25 @@ import { useCallback, useEffect, useState } from "react";
 import type { InboxState, ItemDetail } from "../shared/types.ts";
 import { api } from "./api.ts";
 import { advance, Coalescer, reasonOf, type Ticks } from "./changes.ts";
+import { sharedStream } from "./embed/sharedStream.ts";
 
 /**
  * Counters that bump when the service reports a change, one per channel, so each view refetches
  * only for reasons that touch what it shows. A burst is gathered into one bump per 100 ms.
+ * The office's tabs share one /api/events connection (embed/sharedStream.ts, DESIGN "One stream per browser"), so a few
+ * open tabs never leave the office's own reads waiting behind their streams; one tab alone holds its own, as before.
  */
 export function useChangeSignal(): Ticks {
   const [ticks, setTicks] = useState<Ticks>({ inbox: 0, world: 0, machine: 0 });
   useEffect(() => {
     const coalescer = new Coalescer((reasons) => setTicks((t) => advance(t, reasons)));
-    const source = new EventSource("/api/events");
-    source.addEventListener("changed", (e) => coalescer.add(reasonOf((e as MessageEvent).data)));
-    // Catch up after a reconnect: everything, at once.
-    source.onopen = () => (coalescer.add(null), coalescer.now());
-    return () => (source.close(), coalescer.stop());
+    const stop = sharedStream("/api/events", {
+      type: "changed",
+      event: (data) => coalescer.add(reasonOf(data)),
+      // Catch up after a reconnect, or a hand-over between tabs: everything, at once.
+      open: () => (coalescer.add(null), coalescer.now()),
+    });
+    return () => (stop(), coalescer.stop());
   }, []);
   return ticks;
 }

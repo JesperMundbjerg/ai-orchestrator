@@ -10,6 +10,7 @@ import "./base.css";
 import "./comment.css";
 import { actOn, api, applyTheme } from "./actions.ts";
 import { embedAttachments } from "./attach.ts";
+import { originStreamUrl, sharedStream } from "./sharedStream.ts";
 import {
   acceptEmbedMessage, commentEvent, pageContextLines, CLOSED_COMMENT_STATUSES, EMBED_VERSION, KIND_MAX, SUGGESTED_KINDS,
   type AcceptedEmbedMessage, type EmbedOutMessage, type PageCommentEvent, type PageComment, type PageContext, type PageTeam,
@@ -32,25 +33,26 @@ let meta: Record<string, unknown> | undefined;
 let presetKind: string | undefined;
 let hostShots: string[] = [];
 /** The status stream relayed to the host: every comment from its origin (ids null), or only these. */
-let stream: { source: EventSource; ids: string[] | null } | null = null;
+let stream: { stop: () => void; ids: string[] | null } | null = null;
 let onStatus: (event: PageCommentEvent) => void = () => {};
 /** Comments on the host's origin this widget has heard of, by id: questions are answered from here. */
 const known = new Map<string, PageCommentEvent>();
 
-/** Relays status changes of the host origin's comments to the host; the office filters by that origin, so ids cannot reach another page's comments. */
+/**
+ * Relays status changes of the host origin's comments to the host; the office filters by that origin, so ids cannot
+ * reach another page's comments. The stream is shared with the page's thread view and the same page's other tabs
+ * (sharedStream.ts), so a page holds one connection to the office however many tabs and frames follow it.
+ */
 function watch(ids: string[] | null): void {
   if (!host) return;
-  stream?.source.close();
-  const q = new URLSearchParams({ origin: host });
-  if (ids) q.set("ids", ids.join(","));
-  const source = new EventSource(`/api/page-comments/events?${q}`);
-  source.addEventListener("comment", (e) => {
-    const event = JSON.parse((e as MessageEvent<string>).data) as PageCommentEvent;
+  stream?.stop();
+  const stop = sharedStream(originStreamUrl(host, ids), { event: (data) => {
+    const event = JSON.parse(data) as PageCommentEvent;
     known.set(event.id, event);
     onStatus(event);
     post({ type: "office-comment:status", version: EMBED_VERSION, ...event });
-  });
-  stream = { source, ids };
+  } });
+  stream = { stop, ids };
 }
 let allowlist: string[] = [];
 

@@ -2,7 +2,7 @@
 // its own (thread.html: base.css and thread.css, nothing of the composer's). A host page frames it (the loader's openThread does), says which comment with `office-comment:show`, and
 // may pass theme tokens with `office-comment:theme`; the view accepts both only from an allowed page origin, the first one
 // staying the host, and shows only a comment made on that origin. Its requests are same-origin, so the office's Origin
-// guard is unchanged. It follows the comment on the office's stream and refetches the thread when an entry is added, so the
+// guard is unchanged. It follows the comment on the office's stream (shared with the page's widget and other tabs: sharedStream.ts) and refetches the thread when an entry is added, so the
 // page and the office show the same conversation live, while it is shown: `office-comment:hide` (the panel closed) stops
 // that until the next show, and `office-comment:opened` is said once per real open, not per redraw. The office renders the same lines its own way (PageComments.tsx).
 // The founder's field takes pasted and dropped images (attach.ts), and 📷 adds a screenshot: of the page itself when the
@@ -15,6 +15,7 @@ import { actOn, api, applyTheme, type CommentAction } from "./actions.ts";
 import { embedAttachments } from "./attach.ts";
 import { canCaptureScreen, captureScreen } from "./images.ts";
 import { acceptBridgeMessage, shotRequest } from "./bridge.ts";
+import { originStreamUrl, sharedStream } from "./sharedStream.ts";
 import { CARD_BADGE, chosenOption, markerLines, markerMoves, markerTurn, showsBadge, type MarkerLine } from "../markerThread.ts";
 import { acceptEmbedMessage, commentEvent, mediaUrl, EMBED_VERSION, type EmbedOutMessage, type PageCommentEvent, type PageCommentThread } from "../../shared/pagecomments.ts";
 
@@ -43,7 +44,7 @@ async function threadView(root: HTMLElement): Promise<void> {
   const { origins } = await api<{ origins: string[] }>("/api/page-comments/origins");
   let host: string | null = null;
   let thread: PageCommentThread | null = null;
-  let source: EventSource | null = null;
+  let stopFollowing: (() => void) | null = null;
   let shown = { id: "", entries: 0, updatedAt: "" };
   // Shown in the page's panel (between show and hide), and the comment `opened` was last said for: once per real open.
   let visible = false;
@@ -234,15 +235,20 @@ async function threadView(root: HTMLElement): Promise<void> {
     render(t);
   };
 
-  /** Follows the shown comment on the office's stream (filtered to the host's origin); a new entry or change refetches it. */
+  /**
+   * Follows the shown comment on the host origin's stream, the one the page's widget relays (sharedStream.ts: one
+   * connection for the page's frames and tabs); a new entry or change refetches it, and so does a stream that (re)opened,
+   * which may have missed one.
+   */
   const follow = (id: string) => {
-    source?.close();
-    const q = new URLSearchParams({ origin: host!, ids: id });
-    source = new EventSource(`/api/page-comments/events?${q}`);
-    source.addEventListener("comment", (e) => {
-      const ev = JSON.parse((e as MessageEvent<string>).data) as PageCommentEvent;
-      if (ev.id !== shown.id || (ev.entryCount === shown.entries && ev.updatedAt === shown.updatedAt)) return;
-      void load(ev.id).catch(() => {});
+    stopFollowing?.();
+    stopFollowing = sharedStream(originStreamUrl(host!), {
+      event: (data) => {
+        const ev = JSON.parse(data) as PageCommentEvent;
+        if (ev.id !== shown.id || (ev.entryCount === shown.entries && ev.updatedAt === shown.updatedAt)) return;
+        void load(ev.id).catch(() => {});
+      },
+      open: () => { if (shown.id === id) void load(id).catch(() => {}); },
     });
   };
 
@@ -255,7 +261,7 @@ async function threadView(root: HTMLElement): Promise<void> {
       if (shot.type === "hide") {
         // Hidden, it follows nothing: no refetches, no events. Shown again, it loads the comment afresh and says opened.
         visible = false; announced = null;
-        source?.close(); source = null;
+        stopFollowing?.(); stopFollowing = null;
         return;
       }
       if (shot.type === "capture") { pageShots = shot.available; showShoot(); }
@@ -269,7 +275,7 @@ async function threadView(root: HTMLElement): Promise<void> {
     if (accepted.type === "theme") return applyTheme(accepted.tokens);
     if (accepted.type === "show") {
       // The page sends show again with its theme while the panel stays open: the same comment, still shown, is no new open.
-      if (visible && shown.id === accepted.id && source) return;
+      if (visible && shown.id === accepted.id && stopFollowing) return;
       visible = true;
       announced = null;
       void load(accepted.id).then(() => follow(accepted.id), (err: Error) => {

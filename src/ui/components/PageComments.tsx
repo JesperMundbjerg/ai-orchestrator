@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { isDoneComment, type PageComment, type PageCommentThread } from "../../shared/pagecomments.ts";
+import { isDoneComment, type CommentState, type PageComment, type PageCommentThread } from "../../shared/pagecomments.ts";
 import { ago } from "../format.ts";
 import { sendOnEnter } from "../sendKey.ts";
 import { useWritingBox } from "../writingBox.ts";
 import { commentMetaView, imageCaptions } from "../commentMeta.ts";
 import { AttachedImages, Images, useAttachments } from "./Attach.tsx";
 import { canCaptureScreen, captureScreen } from "../embed/images.ts";
-import { chosenOption, markerLines, markerMoves, markerTurn } from "../markerThread.ts";
+import { chosenOption, markerLines, markerMoves, markerTurn, verdictTaken } from "../markerThread.ts";
+import { sharedStream } from "../embed/sharedStream.ts";
 import { MarkerCard, MarkerTurn } from "./MarkerCard.tsx";
 
 const LABEL: Record<PageComment["status"], string> = {
@@ -210,7 +211,9 @@ function renderComment(c: PageComment, open: boolean, onToggle: (open: boolean) 
  * conversation is open, so there is one field: `open`/`onOpen` let the panel around it know which (and close it), else
  * the section keeps it. A conversation opens by itself when its comment turns the founder's (the newest such turn when
  * several do at once), unless another one is open: it never takes the field from a conversation the founder is in. When
- * the open one's comment is done (the founder's OK), the next comment waiting on the founder opens, else none does.
+ * the founder's verdict takes the open one out of his hands (verdictTaken: done, or sent back to the team), given here or
+ * on the page, the next comment waiting on the founder opens, else none does. It follows the team's comments on a stream
+ * shared with the office's other tabs (sharedStream.ts) and reads the list again on each change, one read at a time.
  */
 export function PageCommentsSection({ teamId, open: openProp, onOpen, onField }: {
   teamId: string;
@@ -233,9 +236,12 @@ export function PageCommentsSection({ teamId, open: openProp, onOpen, onField }:
   const yoursKey = yours.map((c) => c.id).join(" ");
   const openComment = comments.find((c) => c.id === openId);
   const field = !!openComment && markerMoves(openComment).open;
-  const ended = !openComment || isDoneComment(openComment);
-  // The open conversation while its comment is still to do: once it is done (the founder's OK), it goes out of sight
-  // under "done", and the next comment waiting on the founder opens in its place.
+  // The open comment's state as last seen, so a verdict (a change of state) is told from a comment opened as it was.
+  const seen = useRef<{ id: string; state: CommentState } | null>(null);
+  const before = openComment && seen.current?.id === openComment.id ? seen.current.state : null;
+  const ended = !openComment || isDoneComment(openComment) || verdictTaken(before, openComment.state);
+  // The open conversation while its comment is still to do: once the founder's verdict takes it out of his hands, the
+  // next comment waiting on the founder opens in its place (a done one goes out of sight under "done").
   const openTodo = useRef<string | null>(null);
   useEffect(() => {
     if (!loaded.current) return;
@@ -247,6 +253,7 @@ export function PageCommentsSection({ teamId, open: openProp, onOpen, onField }:
     else if (id && !openComment) setOpen(null);
     openTodo.current = ended ? null : id;
   }, [yoursKey, comments.map((c) => c.id).join(" "), openId, ended]);
+  useEffect(() => { seen.current = openComment ? { id: openComment.id, state: openComment.state } : null; });
   useEffect(() => { onField?.(field); }, [field]);
   const toggle = (id: string) => (isOpen: boolean) => {
     if (isOpen) { if (current.current !== id) setOpen(id); }
@@ -254,14 +261,21 @@ export function PageCommentsSection({ teamId, open: openProp, onOpen, onField }:
   };
   useEffect(() => {
     let alive = true;
-    const load = () => void fetch(`/api/page-comments?team=${encodeURIComponent(teamId)}&limit=${FETCH}`)
-      .then((r) => (r.ok ? r.json() : { comments: [] }))
-      .then((out: { comments: PageComment[] }) => { if (alive) { loaded.current = true; setComments(out.comments); } })
-      .catch(() => {});
+    // One read at a time; changes heard during one read the list once more after it.
+    let reading = false;
+    let again = false;
+    const load = () => {
+      if (reading) { again = true; return; }
+      reading = true;
+      void fetch(`/api/page-comments?team=${encodeURIComponent(teamId)}&limit=${FETCH}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((out: { comments: PageComment[] } | null) => { if (alive && out) { loaded.current = true; setComments(out.comments); } })
+        .catch(() => {})
+        .finally(() => { reading = false; if (alive && again) { again = false; load(); } });
+    };
     load();
-    const source = new EventSource(`/api/page-comments/events?team=${encodeURIComponent(teamId)}&limit=1`);
-    source.addEventListener("comment", load);
-    return () => { alive = false; source.close(); };
+    const stop = sharedStream(`/api/page-comments/events?team=${encodeURIComponent(teamId)}&limit=1`, { event: load, open: load });
+    return () => { alive = false; stop(); };
   }, [teamId]);
   if (!comments.length) return null;
   const done = comments.filter(isDoneComment);
