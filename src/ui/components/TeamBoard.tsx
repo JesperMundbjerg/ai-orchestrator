@@ -11,6 +11,7 @@ import { StalledNote, StalledTeams } from "./StalledTeams.tsx";
 import { heldLanes, StandingLanes } from "./StandingLanes.tsx";
 import { finishTeam, leadRoleWarning, leadTitle, TeamForm } from "./TeamForm.tsx";
 
+import { FinishedProjects } from "./FinishedProjects.tsx";
 import { PipelineButton } from "../pipelines/PipelineButton.tsx";
 import { clock } from "../format.ts";
 
@@ -124,6 +125,8 @@ export function TeamBoard({ state, tick, machineTick, onOffice, onCrewGuide }: {
           </ul>
         </section>
       </div>
+
+      <FinishedProjects tick={tick} run={run} onNote={setNote} />
 
       <div className="team-activity">
         <section>

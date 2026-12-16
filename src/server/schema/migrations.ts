@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -773,4 +773,14 @@ export function finishedRecords(db: DatabaseSync): void {
     PRIMARY KEY (team_id, agent_id)
   );
   CREATE INDEX IF NOT EXISTS finished_projects_at ON finished_projects (finished_at);`);
+}
+
+/**
+ * Append-only migration 43: a finished project revived (teams.ts revive; founder decision 10). `revived_team_id` is the
+ * team it came back as and `revived_at` when; NULL for every project not revived. A project whose revived team is gone
+ * (finished again, with its own record) may be revived again.
+ */
+export function revivedProjects(db: DatabaseSync): void {
+  addColumn(db, "finished_projects", "revived_team_id", "TEXT");
+  addColumn(db, "finished_projects", "revived_at", "TEXT");
 }

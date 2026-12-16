@@ -9,6 +9,7 @@ Parts of this software are adapted from **infinitary**, commit `97945c37b100fcf1
 | `src/server/records/transcripts.ts` (`Transcripts`: `mirror`, `stamp`, `sidecar`, the `<id>.served.jsonl` sidecar) | `src/core/storage/sessionRecordStore.ts` (`SessionRecordStore`) | The byte copy that only ever appends what the client added after checking the copy is still a prefix of the client's file (a 4 KB tail check), never splicing in a file that diverged; the sidecar beside each copy and its ordered appends; nothing deleting a copy. Ours copies asynchronously in chunks and keeps its state in the office database |
 | `src/server/records/transcripts.ts` (`encodeClaudeProjectDir`, `locate`) | `src/core/claude/claudeTranscript.ts` (`encodeClaudeProjectDir`, `locateClaudeTranscript`) | Claude Code's folder name for a working folder, and finding a session's file by that folder first, then in every project folder |
 | `src/server/records/finished.ts` (`FinishedSession.resumeToken`, `gather`) | `src/core/orchestrator/crewSession.ts` (`crewmateResume`, `crewmateResumeToken`, lines 167-196) | A resume token per harness kept with the agent it resumes, taken only from what the harness reported, never guessed |
+| `src/server/records/revive.ts` (`revivedNote`, `handoffNote`) | `src/core/orchestrator/crewSessions.ts` (`carryRestart`, `recordRestart`, lines 353-420) | Saying to a restarted agent what happened, carrying what its earlier conversation knew when that conversation cannot be reopened; the wording is ours |
 
 ## MIT License (infinitary)
 

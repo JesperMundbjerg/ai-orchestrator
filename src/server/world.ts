@@ -240,7 +240,7 @@ export class World {
     this.lifecycle = new Teams(db, {
       source, now, repos: this.repos, teams: this.teamStore, roster: this.roster, briefs: this.briefs, pipelines: this.pipelines, messages: this.messages,
       crew: this.crew, state: () => this.state(), snapshot: () => this.snapshot(), onChange: (reason) => this.onChange(reason),
-      finished: this.finished, desktops: () => this.desktops.list(),
+      finished: this.finished, desktops: () => this.desktops.list(), transcripts: wiring.transcripts ?? null,
     });
   }
 
@@ -587,6 +587,8 @@ export class World {
   removeWorktree(...args: Parameters<Teams["removeWorktree"]>) { return this.lifecycle.removeWorktree(...args); }
   mergeTeam(...args: Parameters<Teams["mergeTeam"]>) { return this.lifecycle.mergeTeam(...args); }
   deleteTeam(...args: Parameters<Teams["deleteTeam"]>) { return this.lifecycle.deleteTeam(...args); }
+  finishedProjects() { return this.lifecycle.finishedProjects(); }
+  revive(...args: Parameters<Teams["revive"]>) { return this.lifecycle.revive(...args); }
 }
 
 /** Where a team stands: stuck when its lead is, or when someone is and nobody is still working. */

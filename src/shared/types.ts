@@ -933,6 +933,37 @@ export interface UsageView {
 }
 
 /** What an agent learns about itself and its team from `inbox team`. */
+/**
+ * A finished project as the office shows it (GET /api/finished): what it was, who ran it and whether each one's
+ * conversation can come back. Never a resume token or a transcript's path (records/finished.ts keeps those).
+ */
+export interface FinishedProjectView {
+  teamId: string;
+  name: string;
+  purpose: string;
+  path: string | null;
+  branch: string | null;
+  /** The branch its work landed on. */
+  landing: string | null;
+  finishedAt: string;
+  /** `conversation`: its exact conversation can be resumed (the harness has it, or the office's copy does). */
+  lead: { name: string; harness: Harness; conversation: boolean } | null;
+  crew: Array<{ name: string; harness: Harness; conversation: boolean }>;
+  /** The team it was revived as, while that team exists. */
+  revivedAs: { teamId: string; name: string } | null;
+  /** What the office can do with it now; the UI offers Revive only when `revive` is true, and says `reviveUnavailable` otherwise. */
+  capabilities: { revive: boolean; reviveUnavailable?: string };
+}
+
+/** What reviving a finished project did (POST /api/finished/:id/revive). */
+export interface ReviveResult {
+  ok: true;
+  team: Team;
+  /** The lead's own conversation was resumed; false when it started fresh with a handoff built from the records. */
+  resumed: boolean;
+  note: string;
+}
+
 export interface TeamBrief {
   agentId: string;
   /** Everything, in reading order. */

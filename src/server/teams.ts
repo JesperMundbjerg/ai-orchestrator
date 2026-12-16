@@ -5,9 +5,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import { atomic } from "./store/atomic.ts";
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
-import type { CrewWorktree, CrewWorktreeMade, Harness, SessionInput, Team } from "../shared/types.ts";
+import type { CrewWorktree, CrewWorktreeMade, FinishedProjectView, Harness, ReviveResult, SessionInput, Team } from "../shared/types.ts";
 import { startFlags, type CrewTreeStore } from "./crewtree.ts";
 import { withInboxPath } from "./inboxtext.ts";
 import { InboxError } from "./errors.ts";
@@ -25,7 +25,9 @@ import type { Roster } from "./roster.ts";
 import { MISSING_GRACE_MS, type TeamStore } from "./teamstore.ts";
 import type { WorldAgent, WorldState } from "../shared/types.ts";
 import type { DesktopSession } from "./desktop.ts";
-import type { FinishedProject, FinishedRecords } from "./records/finished.ts";
+import type { FinishedProject, FinishedRecords, FinishedSession } from "./records/finished.ts";
+import type { Transcripts } from "./records/transcripts.ts";
+import { handoffNote, landedSince, projectCommits, revivedNote, type RevivedPlace } from "./records/revive.ts";
 
 type Row = Record<string, unknown>;
 const str = (v: unknown): string => (v == null ? "" : String(v));
@@ -89,6 +91,8 @@ export interface TeamsDeps {
   finished?: FinishedRecords;
   /** Sessions outside herdr that said hello, for the finish records. */
   desktops?: () => DesktopSession[];
+  /** The office's transcript copies, which a revive restores a lead's conversation from (records/transcripts.ts). */
+  transcripts?: Transcripts | null;
 }
 
 export class Teams {
@@ -107,6 +111,7 @@ export class Teams {
   private onChange: (reason: string) => void;
   private finished: FinishedRecords | null;
   private desktops: () => DesktopSession[];
+  private transcripts: Transcripts | null;
 
   constructor(db: DatabaseSync, deps: TeamsDeps) {
     this.db = db;
@@ -124,6 +129,7 @@ export class Teams {
     this.onChange = deps.onChange;
     this.finished = deps.finished ?? null;
     this.desktops = deps.desktops ?? (() => []);
+    this.transcripts = deps.transcripts ?? null;
   }
 
   /**
@@ -960,6 +966,152 @@ export class Teams {
     for (const { workspaceId, repoRoot } of handOn) {
       for (const other of this.store.teams()) if (other.id !== team.id && !other.standing && this.repos.repoOf(other) === repoRoot) this.recordWorkspace(workspaceId, other.id, repoRoot);
     }
+  }
+
+  /**
+   * `GET /api/finished`: finished projects, newest first, as anyone may see them: who ran each and whether their
+   * conversations can come back, never a resume token or a transcript's path; and whether it can be revived now.
+   */
+  async finishedProjects(): Promise<FinishedProjectView[]> {
+    if (!this.finished) return [];
+    const teams = new Map(this.store.teams().map((t) => [t.id, t]));
+    const out: FinishedProjectView[] = [];
+    for (const id of this.finished.ids()) {
+      const p = this.finished.project(id);
+      if (!p) continue;
+      const one = async (s: FinishedSession) => ({ name: s.name, harness: s.harness, conversation: await this.conversation(s) });
+      const lead = p.sessions.find((s) => s.agentId === p.leadAgentId) ?? null;
+      const revived = p.revivedTeamId ? teams.get(p.revivedTeamId) ?? null : null;
+      const unavailable = this.reviveRefusal(p, revived);
+      out.push({
+        teamId: p.teamId, name: p.name, purpose: p.purpose, path: p.path, branch: p.branch, landing: p.landing, finishedAt: p.finishedAt,
+        lead: lead ? await one(lead) : null,
+        crew: await Promise.all(p.sessions.filter((s) => s.agentId !== p.leadAgentId).map(one)),
+        revivedAs: revived ? { teamId: revived.id, name: revived.name } : null,
+        capabilities: unavailable ? { revive: false, reviveUnavailable: unavailable.text } : { revive: true },
+      });
+    }
+    return out;
+  }
+
+  /** Whether a finished session's own conversation can be resumed: a Claude session the harness or the office's copy still has. */
+  private async conversation(s: FinishedSession): Promise<boolean> {
+    if (s.harness !== "claude" || !s.resumeToken || !this.transcripts) return false;
+    return this.transcripts.restorable(s.resumeToken).catch(() => false);
+  }
+
+  /** Why a finished project cannot be revived now, or null when it can. */
+  private reviveRefusal(p: FinishedProject, revived: Team | null): { status: number; text: string; code: string } | null {
+    if (revived) return { status: 409, text: `${p.name} is already revived as ${revived.name}`, code: "already_revived" };
+    if (!p.repoRoot || !existsSync(p.repoRoot) || !checkoutOf(p.repoRoot)) return { status: 409, text: `its repository ${p.repoRoot ?? "(unknown)"} is gone`, code: "repository_gone" };
+    if (!this.source?.available()) return { status: 409, text: "a revived project gets its worktree and lead through herdr, and herdr is not running", code: "herdr_unavailable" };
+    return null;
+  }
+
+  /**
+   * `POST /api/finished/:id/revive` (founder decision 10: "lead's conversation resumed; worktree from the landing
+   * branch's head; crew on the lead's choice"). A new project with the finished one's name (numbered when taken) and
+   * purpose, in a new worktree on a new branch from the landing branch's head, through herdr. Its lead is the finished
+   * lead's own Claude conversation when the harness or the office's copy still has it: the transcript is put where
+   * Claude looks from the new worktree (route B, `Transcripts.restore`) and `claude --resume <id>` runs in the pane, with
+   * the current brief, and a note saying what happened since. Otherwise a fresh lead on the crew tree's lead choice gets
+   * its brief and a handoff built from the records (records/revive.ts). The crew are not started: the note names them,
+   * and the lead starts the ones it wants. The record is kept, marked with the team it came back as.
+   */
+  async revive(teamId: string): Promise<ReviveResult> {
+    const p = this.finished?.project(teamId);
+    if (!p) throw new InboxError(404, "no finished project with that id", "not_found");
+    const live = p.revivedTeamId ? this.store.teams().find((t) => t.id === p.revivedTeamId) ?? null : null;
+    const refusal = this.reviveRefusal(p, live);
+    if (refusal) throw new InboxError(refusal.status, `${p.name} cannot be revived: ${refusal.text}`, refusal.code);
+    const repoRoot = p.repoRoot!;
+    const landing = p.landing ?? checkoutOf(repoRoot)?.branch ?? null;
+    if (!landing) throw new InboxError(409, `${p.name} cannot be revived: its landing branch is not known and the main checkout is on no branch`, "landing_unknown");
+    let startSha: string | null = null;
+    try { startSha = git(repoRoot, ["rev-parse", "--verify", "--quiet", `${landing}^{commit}`]).trim() || null; } catch { /* not there */ }
+    if (!startSha) throw new InboxError(409, `${p.name} cannot be revived: its landing branch ${landing} is gone`, "landing_gone");
+
+    // Its name again, or numbered; a place whose folder and branch are both free.
+    const taken = (n: string) => this.store.teams().some((t) => t.name.toLowerCase() === n.toLowerCase());
+    let name = p.name;
+    for (let n = 2; taken(name); n++) name = `${p.name} ${n}`;
+    let place = placeFor(repoRoot, name);
+    if (!place) throw new InboxError(400, `${p.name} cannot be revived: its name has no letter to name a folder by`);
+    const free = (q: { path: string; branch: string }) => !existsSync(q.path) && !branchExists(repoRoot, q.branch);
+    for (let n = 2; !free(place) && n < 100; n++) place = { ...placeFor(repoRoot, `${name} ${n}`)!, slug: place.slug };
+    if (!free(place)) throw new InboxError(409, `${p.name} cannot be revived: no free folder and branch beside ${repoRoot}`, "place_taken");
+    this.refuseHeld(place.path);
+    const keptBranch = p.branch && p.branch !== place.branch && branchExists(repoRoot, p.branch) ? p.branch : null;
+
+    let paneId: string;
+    let alsoOpened: string[] = [];
+    try {
+      ({ paneId, alsoOpened = [] } = await this.source!.createWorktree(repoRoot, { path: place.path, branch: place.branch, base: landing, label: name }));
+    } catch (err) {
+      throw new InboxError(502, `herdr could not make the worktree: ${(err as Error).message}`);
+    }
+    const path = checkoutOf(place.path)?.top ?? place.path;
+    const team = this.store.insert({ name, purpose: p.purpose, handsTo: null, path, branch: place.branch, standing: false });
+    atomic(this.db, () => {
+      this.db.prepare("UPDATE teams SET lead_pane = ? WHERE id = ?").run(paneId, team.id);
+      this.finished!.markRevived(p.teamId, team.id);
+    });
+    for (const workspace of alsoOpened) this.recordWorkspace(workspace, team.id, repoRoot);
+    const merge = this.repositoryMerge(repoRoot);
+    if (merge) this.store.mergeInstructions.set(team.id, merge);
+    this.onChange("world");
+
+    const where: RevivedPlace = { path, branch: place.branch, landing, startSha, keptBranch };
+    const lead = p.sessions.find((s) => s.agentId === p.leadAgentId) ?? null;
+    const brief = [
+      `You run the project "${name}", working in this worktree (branch ${place.branch}, from ${landing}). It is a finished project revived.`,
+      p.purpose ? `The project: ${p.purpose}` : "",
+      firstMate(this.briefs.leadStart(team)),
+      this.pipelines.brief(team.id),
+      withInboxPath('`inbox team` shows your office name, your crew and what waits for you, and `inbox team --brief` this brief again; `inbox say NAME "text"` reaches anyone in the office.'),
+    ].filter(Boolean).join(" ");
+
+    // The lead's own conversation, when Claude can be given it in the new worktree.
+    let why = "";
+    let resumed = false;
+    if (!lead) why = "no lead was recorded";
+    else if (lead.harness !== "claude") why = `its lead ran on ${lead.harness}, which the office cannot resume yet`;
+    else if (!lead.resumeToken) why = "the office never learned its session";
+    else if (!this.transcripts) why = "the office keeps no transcripts here";
+    else {
+      const cwd = (() => { try { return realpathSync(path); } catch { return path; } })();
+      const restored = await this.transcripts.restore(lead.resumeToken, cwd).catch((err: Error) => (why = `its transcript could not be put back: ${err.message}`, "missing" as const));
+      if (restored === "missing") why ||= "its transcript is gone, and the office has no copy of it";
+      else resumed = true;
+    }
+    const now = this.now();
+    const landed = landedSince(repoRoot, p.tipSha ?? p.base, startSha);
+    const slug = `lead-${place.slug}`.slice(0, 32).replace(/-+$/, "");
+    let note: string;
+    try {
+      if (resumed) {
+        const flags = lead!.model && lead!.effort ? ["--model", lead!.model, "--effort", lead!.effort] : startFlags(this.crew?.lead() ?? FIRST_MATE_CHOICE);
+        await this.source!.startAgent(paneId, slug, "claude", ["--resume", lead!.resumeToken!, ...flags, ...briefFlags("claude", path, brief)]);
+        note = revivedNote(p, where, landed, now);
+      } else {
+        const choice = this.crew?.lead() ?? FIRST_MATE_CHOICE;
+        const harness = choice.harness as Harness;
+        await this.source!.startAgent(paneId, slug, harness, [...startFlags(choice), ...briefFlags(harness, path, brief)]);
+        const names = new Map(this.state().agents.map((a) => [a.id, a.name]));
+        for (const s of p.sessions) names.set(s.agentId, s.name);
+        const said = this.messages.list().filter((m) => p.leadAgentId && (m.fromAgentId === p.leadAgentId || m.deliveries.some((d) => d.agentId === p.leadAgentId)));
+        note = handoffNote(p, where, why, { landed, own: projectCommits(repoRoot, p.base, p.tipSha), messages: said, names: (id) => (id ? names.get(id) ?? "someone" : "the founder") }, now);
+      }
+    } catch (err) {
+      await this.source!.refresh?.().catch(() => {});
+      if (!this.source!.live().some((a) => a.paneId === paneId)) {
+        throw new InboxError(502, `${name}'s worktree ${path} is made, but no lead is running in it (herdr: ${(err as Error).message}). Start one there in herdr, or finish the project.`);
+      }
+      note = resumed ? revivedNote(p, where, landed, now) : `This project, ${p.name}, is revived; its lead's conversation could not come back (${why}).`;
+    }
+    await this.kickoff(team, paneId, note);
+    const how = resumed ? `its lead's conversation is resumed` : `its lead starts fresh with a handoff (${why})`;
+    return { ok: true, team: this.store.team(team.id), resumed, note: `${p.name} is revived as ${name} in ${path} on ${place.branch}, from ${landing}; ${how}.` };
   }
 
   private recordWorkspace(workspaceId: string, teamId: string, repoRoot: string): void {

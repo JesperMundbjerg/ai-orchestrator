@@ -119,10 +119,11 @@ test("finishing a project records every agent's resume token and transcript copy
   }
 
   // What anyone may see of it: names and whether each can be resumed, never a token or a path.
-  const view = JSON.stringify(world.finished.list());
+  const views = await world.finishedProjects();
+  const view = JSON.stringify(views);
   assert.match(view, new RegExp(team.name));
   for (const secret of [LEAD, CREW, l.copyPath!, transcript(LEAD)]) assert.ok(!view.includes(secret));
-  assert.deepEqual(world.finished.list()[0]!.lead, { name: lead.name, harness: "claude", resumable: true });
+  assert.deepEqual(views[0]!.lead, { name: lead.name, harness: "claude", conversation: true });
 });
 
 test("an agent whose pane closed before the finish is resumed by the session the office last saw it run, when its transcript is copied", async (t) => {
@@ -162,5 +163,5 @@ test("an agent the office never saw run is recorded without a resume token", asy
   const l = world.finished.project(team.id)!.sessions[0]!;
   assert.equal(l.resumeToken, null);
   assert.equal(l.copyPath, null);
-  assert.equal(world.finished.list()[0]!.lead?.resumable, false);
+  assert.equal((await world.finishedProjects())[0]!.lead?.conversation, false);
 });

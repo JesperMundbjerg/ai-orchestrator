@@ -20,7 +20,7 @@
 // copy of a long session is tens of megabytes, and no office timer or request waits on a disk read that size.
 
 import type { DatabaseSync } from "node:sqlite";
-import { chmod, mkdir, open, readdir, rm, stat, appendFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, open, readdir, rename, rm, stat, appendFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Harness } from "../../shared/types.ts";
@@ -264,6 +264,40 @@ export class Transcripts {
     await rm(this.sidecarPath(harness, sessionId), { force: true });
     this.db.prepare("UPDATE transcript_copies SET state = 'purged', bytes = 0 WHERE harness = ? AND session_id = ?").run(harness, sessionId);
     return true;
+  }
+
+  /**
+   * Puts a session's transcript where Claude looks for it from `cwd` (`<projects>/<encoded cwd>/<id>.jsonl`), so `claude
+   * --resume <id>` there brings the exact conversation back (sdk-host DESIGN §12.4, route B, proven live). Claude's own
+   * file, wherever it is, is used first, else the office's copy, which is only ever read: Claude appends to the file it
+   * resumes, so the copy itself is never handed to it. Written whole under a temporary name and renamed, mode 0600.
+   */
+  async restore(sessionId: string, cwd: string): Promise<"present" | "restored" | "missing"> {
+    if (!isSessionId(sessionId)) return "missing";
+    const folder = join(this.claudeProjects, encodeClaudeProjectDir(cwd));
+    const target = join(folder, `${sessionId}.jsonl`);
+    if (await exists(target)) return "present";
+    const theirs = await this.locate(sessionId, null);
+    const ours = this.get("claude", sessionId);
+    const from = theirs ?? (ours && ours.bytes > 0 && ours.state !== "purged" && (await exists(ours.path)) ? ours.path : null);
+    if (!from) return "missing";
+    await mkdir(folder, { recursive: true, mode: 0o700 });
+    const temporary = `${target}.restoring-${process.pid}`;
+    await copyFile(from, temporary);
+    await chmod(temporary, 0o600);
+    await rename(temporary, target);
+    this.seen({ harness: "claude", sessionId, cwd, source: target });
+    return "restored";
+  }
+
+  /** Whether `restore` could bring the session back now: Claude still has it, or the office has a copy. */
+  async restorable(sessionId: string): Promise<boolean> {
+    if (!isSessionId(sessionId)) return false;
+    // The cheap answers first: the office's copy, then where Claude's file was last seen; walking every project folder last.
+    const ours = this.get("claude", sessionId);
+    if (ours && ours.bytes > 0 && ours.state !== "purged" && (await exists(ours.path))) return true;
+    if (ours?.source && (await exists(ours.source))) return true;
+    return (await this.locate(sessionId, ours?.cwd ?? null)) !== null;
   }
 
   // ── one pass ────────────────────────────────────────────────────────────────────────────────────────────────────

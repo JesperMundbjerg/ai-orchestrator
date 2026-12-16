@@ -114,6 +114,9 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("POST", /^\/api\/world\/teams$/, validation.teamCreateSchema, (_r, b) => needWorld().createTeam(b)),
     route("PATCH", /^\/api\/world\/teams\/([\w-]+)$/, validation.teamPatchSchema, (_r, b, [id]) => needWorld().updateTeam(id!, b)),
     route("DELETE", /^\/api\/world\/teams\/([\w-]+)$/, validation.teamDeleteSchema, (_r, b, [id]) => needWorld().deleteTeam(id!, b)),
+    // Finished projects (records/finished.ts): shown without tokens or transcript paths, and revived (founder decision 10).
+    route("GET", /^\/api\/finished$/, emptySchema, () => needWorld().finishedProjects()),
+    route("POST", /^\/api\/finished\/([\w-]+)\/revive$/, emptySchema, (_r, _b, [id]) => needWorld().revive(id!)),
     // A team's other worktrees (lanes), and folding a project into another; neither touches anything on disk.
     route("GET", /^\/api\/world\/teams\/([\w-]+)\/worktrees$/, emptySchema, (_r, _b, [id]) => needWorld().worktrees(id!)),
     route("POST", /^\/api\/world\/teams\/([\w-]+)\/worktrees$/, validation.worktreeSchema, (_r, b, [id]) => needWorld().addWorktree(id!, b.path)),

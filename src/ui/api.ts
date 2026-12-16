@@ -1,5 +1,5 @@
 import type { CrewTreeUpdate, CrewTreeState } from "../shared/crewtree.ts";
-import type { AgentSwitch, AllLeadsResult, InboxState, Item, ItemDetail, MachineState, PageCheck, Project, Reply, ReplyAction, StandingLane, Task, Message, Team, WorldAgent, WorldState } from "../shared/types.ts";
+import type { AgentSwitch, AllLeadsResult, FinishedProjectView, InboxState, Item, ItemDetail, MachineState, PageCheck, Project, Reply, ReplyAction, ReviveResult, StandingLane, Task, Message, Team, WorldAgent, WorldState } from "../shared/types.ts";
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
@@ -35,6 +35,8 @@ export const api = {
   updateTeam: (teamId: string, patch: { name?: string; purpose?: string; handsTo?: string | null; leadRole?: string; leadRolePath?: string; mergeInstruction?: string; mergeInstructionPath?: string }) => request<Team>("PATCH", `/api/world/teams/${teamId}`, patch),
   /** `force` finishes past commits not on the integration branch (the branch is kept); uncommitted changes always refuse. */
   deleteTeam: (teamId: string, force = false) => request<{ ok: true; note: string }>("DELETE", `/api/world/teams/${teamId}`, force ? { force } : {}),
+  finished: () => request<FinishedProjectView[]>("GET", "/api/finished"),
+  revive: (teamId: string) => request<ReviveResult>("POST", `/api/finished/${teamId}/revive`, {}),
   teamWorktrees: (teamId: string) => request<{ worktrees: string[]; available: string[] }>("GET", `/api/world/teams/${teamId}/worktrees`),
   addWorktree: (teamId: string, path: string) => request<Team>("POST", `/api/world/teams/${teamId}/worktrees`, { path }),
   removeWorktree: (teamId: string, path: string) => request<Team>("POST", `/api/world/teams/${teamId}/worktrees/remove`, { path }),

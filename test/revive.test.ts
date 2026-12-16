@@ -1,0 +1,202 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { openDatabase } from "../src/server/db.ts";
+import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
+import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
+import type { PaneInfo, WorkspaceInfo } from "../src/server/finish-cleanup.ts";
+import { encodeClaudeProjectDir, Transcripts } from "../src/server/records/transcripts.ts";
+import { InboxError } from "../src/server/errors.ts";
+import { git, tempDir } from "./helpers.ts";
+
+// Reviving a finished project (founder decision 10): a worktree from the landing branch's head, the lead's own
+// conversation resumed when Claude or the office's copy still has it (the transcript put where Claude looks from the new
+// worktree, `claude --resume <id>`), else a fresh lead with a handoff built from the records; the crew left to the lead.
+// herdr is a fake; every transcript is a fake file in a temporary HOME.
+
+const LEAD = "aa11bb22-cc33-4d44-8e55-ff6677889900";
+const CREW = "bb22cc33-dd44-4e55-9f66-007788990011";
+
+function setup(t: TestContext) {
+  const dir = tempDir(t, "revive");
+  const root = join(dir, "repo");
+  execFileSync("git", ["init", "-q", "-b", "main", root]);
+  writeFileSync(join(root, "a.txt"), "a\n");
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "init");
+  const atoms = join(dir, "repo-atoms");
+  git(root, "worktree", "add", "-q", "-b", "worktree-atoms", atoms);
+  writeFileSync(join(atoms, "b.txt"), "b\n");
+  git(atoms, "add", ".");
+  git(atoms, "commit", "-qm", "atoms work");
+  git(root, "merge", "-q", "--ff-only", "worktree-atoms");
+
+  const projects = join(dir, "home/.claude/projects");
+  const transcript = (cwd: string, id: string) => join(projects, encodeClaudeProjectDir(cwd), `${id}.jsonl`);
+  mkdirSync(join(projects, encodeClaudeProjectDir(atoms)), { recursive: true });
+  writeFileSync(transcript(atoms, LEAD), `${JSON.stringify({ type: "user", uuid: "l1", message: { content: "plan the atoms ✓" } })}\n`);
+  writeFileSync(transcript(atoms, CREW), `${JSON.stringify({ type: "user", uuid: "c1", message: { content: "build" } })}\n`);
+
+  type Pane = { id: string; workspace: string; cwd: string; session?: string };
+  const f = {
+    available: true,
+    panes: [] as Pane[],
+    workspaces: [{ id: "wA", label: "Atoms", checkoutPath: atoms, linked: true }],
+    started: [] as Array<{ paneId: string; harness: string; args: string[] }>,
+    prompts: [] as Array<{ paneId: string; text: string }>,
+    made: 0,
+  };
+  const source: AgentSource = {
+    available: () => f.available,
+    live: () => f.panes.filter((p) => p.session).map((p): LiveAgent => ({ paneId: p.id, harness: "claude", sessionId: p.session!, cwd: p.cwd, status: "idle", title: null, name: null })),
+    prompt: async (paneId, text) => { f.prompts.push({ paneId, text }); },
+    notify: async () => {},
+    createWorktree: async (repoRoot, place) => {
+      git(repoRoot, "worktree", "add", "-q", "-b", place.branch, place.path, ...(place.base ? [place.base] : []));
+      const id = `wR${++f.made}`;
+      f.workspaces.push({ id, label: place.label, checkoutPath: place.path, linked: true });
+      f.panes.push({ id: `${id}:p1`, workspace: id, cwd: place.path });
+      return { paneId: `${id}:p1`, alsoOpened: [] };
+    },
+    startAgent: async (paneId, _name, harness, args) => {
+      f.started.push({ paneId, harness, args });
+      const pane = f.panes.find((p) => p.id === paneId)!;
+      const resume = args.indexOf("--resume");
+      pane.session = resume >= 0 ? args[resume + 1] : "cc000000-0000-4000-8000-000000000001";
+    },
+    closePane: async (paneId) => {
+      const pane = f.panes.find((p) => p.id === paneId);
+      if (pane?.session) appendFileSync(transcript(atoms, pane.session), `${JSON.stringify({ type: "system", uuid: `end-${pane.session}` })}\n`);
+      f.panes = f.panes.filter((p) => p.id !== paneId);
+    },
+    removeWorktree: async (repoRoot, path) => {
+      git(repoRoot, "worktree", "remove", "--force", path);
+      f.workspaces = f.workspaces.filter((w) => w.checkoutPath !== path);
+    },
+    panes: async () => f.panes.map((p): PaneInfo => ({ paneId: p.id, workspaceId: p.workspace, tabId: `${p.workspace}:t1`, cwd: p.cwd, foregroundCwd: p.cwd })),
+    workspaces: async () => f.workspaces.map((w): WorkspaceInfo => ({ workspaceId: w.id, label: w.label, paneCount: f.panes.filter((p) => p.workspace === w.id).length, checkoutPath: w.checkoutPath, repoRoot: root, linked: w.linked })),
+    closeWorkspace: async (id) => { f.workspaces = f.workspaces.filter((w) => w.id !== id); },
+  };
+
+  const db = openDatabase(":memory:");
+  t.after(() => db.close());
+  const presence: PresenceSource = { available: () => true, forSession: () => null, resolvePane: () => null };
+  const inbox = new Inbox(db, join(dir, "files"), presence);
+  const transcripts = new Transcripts({ db, dir: join(dir, "data/transcripts"), claudeProjects: projects, log: () => {} });
+  const world = new World(db, source, () => inbox.state(), undefined, undefined, { transcripts });
+  return { dir, root, atoms, f, world, transcripts, transcript };
+}
+
+/** A project with a lead and a crew member in herdr, finished. */
+async function finished(s: ReturnType<typeof setup>) {
+  const { atoms, f, world } = s;
+  f.panes.push({ id: "wA:p1", workspace: "wA", cwd: atoms, session: LEAD }, { id: "wA:p2", workspace: "wA", cwd: atoms, session: CREW });
+  const team = world.state().teams.find((x) => x.path === atoms)!;
+  const lead = world.state().agents.find((a) => a.paneId === "wA:p1")!;
+  const crew = world.state().agents.find((a) => a.paneId === "wA:p2")!;
+  world.updateAgent(lead.id, { teamId: team.id, role: "lead" });
+  world.updateAgent(crew.id, { teamId: team.id, role: "member" });
+  await world.deleteTeam(team.id);
+  assert.ok(!existsSync(atoms));
+  return { team, lead, crew };
+}
+
+const refused = async (p: Promise<unknown>, status: number, code: string) => {
+  await assert.rejects(p, (err: unknown) => err instanceof InboxError && err.status === status && err.code === code);
+};
+
+test("reviving resumes the lead's own conversation from the office's copy, in a worktree from the landing branch's head", async (t) => {
+  const s = setup(t);
+  const { root, atoms, f, world, transcript, transcripts } = s;
+  const { team } = await finished(s);
+  const copy = transcripts.get("claude", LEAD)!;
+  // Claude cleaned its folder since: only the office's copy is left.
+  rmSync(join(transcript(atoms, LEAD), ".."), { recursive: true, force: true });
+  // Work landed on main after the finish.
+  writeFileSync(join(root, "c.txt"), "c\n");
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "landed later");
+
+  const [view] = await world.finishedProjects();
+  assert.deepEqual(view!.capabilities, { revive: true });
+  assert.equal(view!.lead?.conversation, true, "the office's copy can bring it back");
+
+  const result = await world.revive(team.id);
+  assert.equal(result.resumed, true);
+  const revived = result.team;
+  assert.equal(revived.name, team.name, "its name again, free since it finished");
+  assert.equal(revived.branch, "worktree-atoms");
+  assert.equal(git(revived.path!, "rev-parse", "HEAD"), git(root, "rev-parse", "main"), "from the landing branch's head");
+
+  // Route B: the copy is put where Claude looks from the new worktree, private, byte for byte.
+  const restored = transcript(revived.path!, LEAD);
+  assert.deepEqual(readFileSync(restored), readFileSync(copy.path));
+  assert.equal(statSync(restored).mode & 0o777, 0o600);
+  assert.ok(readFileSync(copy.path, "utf8").includes(`end-${LEAD}`), "with the lines written as its pane closed");
+
+  const [start] = f.started;
+  assert.equal(start!.harness, "claude");
+  assert.deepEqual(start!.args.slice(0, 2), ["--resume", LEAD], "its own conversation");
+  assert.ok(start!.args.includes("--append-system-prompt"), "with the brief as it is now");
+  assert.equal(f.started.length, 1, "the crew are the lead's to start");
+
+  const note = f.prompts.find((p) => p.paneId === start!.paneId)!.text;
+  assert.match(note, /was finished on \d{4}-\d{2}-\d{2} and is revived now/);
+  assert.match(note, /landed later/, "what landed since");
+  assert.match(note, /Your crew then: .*\(claude/);
+  assert.match(note, /inbox team --brief/);
+
+  const [after] = await world.finishedProjects();
+  assert.deepEqual(after!.revivedAs, { teamId: revived.id, name: revived.name });
+  assert.equal(after!.capabilities.revive, false);
+  await refused(world.revive(team.id), 409, "already_revived");
+  for (const secret of [LEAD, CREW, copy.path]) assert.ok(!JSON.stringify(after).includes(secret), "the view keeps tokens and paths to itself");
+});
+
+test("a lead whose transcript is gone starts fresh, with a handoff built from the records", async (t) => {
+  const s = setup(t);
+  const { atoms, f, world, transcript, transcripts } = s;
+  const { team } = await finished(s);
+  rmSync(join(transcript(atoms, LEAD), ".."), { recursive: true, force: true });
+  await transcripts.purge("claude", LEAD);
+
+  const [view] = await world.finishedProjects();
+  assert.equal(view!.lead?.conversation, false);
+  assert.equal(view!.capabilities.revive, true, "still revivable, without its conversation");
+
+  const result = await world.revive(team.id);
+  assert.equal(result.resumed, false);
+  assert.match(result.note, /starts fresh/);
+  const [start] = f.started;
+  assert.ok(!start!.args.includes("--resume"));
+  assert.ok(!existsSync(transcript(result.team.path!, LEAD)), "nothing is put back");
+  const note = f.prompts.find((p) => p.paneId === start!.paneId)!.text;
+  assert.match(note, /could not come back \(its transcript is gone, and the office has no copy of it\)/);
+  assert.match(note, /atoms work/, "what the project did");
+  assert.match(note, /Nothing landed on main since/);
+});
+
+test("a revive keeps an unlanded old branch and takes a free place beside it", async (t) => {
+  const s = setup(t);
+  const { root, world } = s;
+  const { team } = await finished(s);
+  git(root, "branch", "worktree-atoms", "HEAD~1"); // the branch is back, with other work
+  const result = await world.revive(team.id);
+  assert.notEqual(result.team.branch, "worktree-atoms");
+  assert.equal(git(root, "rev-parse", "worktree-atoms"), git(root, "rev-parse", "main~1"), "untouched");
+  const note = s.f.prompts[0]!.text;
+  assert.match(note, /Your old branch worktree-atoms is kept as it was/);
+});
+
+test("without herdr a finished project says why it cannot be revived, and a revive is refused", async (t) => {
+  const s = setup(t);
+  const { team } = await finished(s);
+  s.f.available = false;
+  const [view] = await s.world.finishedProjects();
+  assert.equal(view!.capabilities.revive, false);
+  assert.match(view!.capabilities.reviveUnavailable ?? "", /herdr is not running/);
+  await refused(s.world.revive(team.id), 409, "herdr_unavailable");
+  await refused(s.world.revive("nope"), 404, "not_found");
+});

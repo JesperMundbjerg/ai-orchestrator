@@ -11,7 +11,7 @@
 //
 // The raw resume token and the copy's path sit beside an agent id here, and only here and in `transcript_copies`: a
 // deliberate change to db.ts's rule that a raw session id is never stored beside an agent id (DESIGN "A finished project
-// keeps…"), because a revive needs it. No route, run, world payload or log line serializes them; `list()` drops them.
+// keeps…"), because a revive needs it. No route, run, world payload or log line serializes them; the view the office shows of them (teams.ts `finishedProjects`) drops them.
 //
 // The resume pointer per agent adapts infinitary's crewmateResume/crewmateResumeToken (src/core/orchestrator/crewSession.ts
 // 167-196), commit 97945c37, MIT © 2026 Infinitary Labs, Inc. (THIRD_PARTY_NOTICES.md): a token per harness, kept with the
@@ -72,20 +72,9 @@ export interface FinishedProject {
   ref: string | null;
   finishedAt: string;
   sessions: FinishedSession[];
-}
-
-/** A finished project as anyone may see it: no resume token, no paths of transcripts or copies. */
-export interface FinishedProjectView {
-  teamId: string;
-  name: string;
-  purpose: string;
-  path: string | null;
-  branch: string | null;
-  landing: string | null;
-  tipSha: string | null;
-  finishedAt: string;
-  lead: { name: string; harness: Harness; resumable: boolean } | null;
-  crew: Array<{ agentId: string; name: string; harness: Harness; resumable: boolean }>;
+  /** The team it was revived as (teams.ts revive), and when; null until then. */
+  revivedTeamId?: string | null;
+  revivedAt?: string | null;
 }
 
 /** What a record needs of an agent; one the office no longer draws (its pane closed) has only its stored record. */
@@ -223,24 +212,18 @@ export class FinishedRecords {
     return {
       teamId: String(r.team_id), name: String(r.name), purpose: String(r.purpose ?? ""), repoRoot: str(r.repo_root), path: str(r.path), branch: str(r.branch),
       base: str(r.base), tipSha: str(r.tip_sha), landing: str(r.landing), landingSha: str(r.landing_sha), leadAgentId: str(r.lead_agent_id),
-      ref: str(r.ref), finishedAt: String(r.finished_at), sessions,
+      ref: str(r.ref), finishedAt: String(r.finished_at), sessions, revivedTeamId: str(r.revived_team_id), revivedAt: str(r.revived_at),
     };
   }
 
-  /** Every finished project as anyone may see it, newest first. */
-  list(): FinishedProjectView[] {
-    const ids = (this.db.prepare("SELECT team_id FROM finished_projects ORDER BY finished_at DESC").all() as Row[]).map((r) => String(r.team_id));
-    return ids.flatMap((id) => {
-      const p = this.project(id);
-      if (!p) return [];
-      const resumable = (s: FinishedSession) => !!s.resumeToken;
-      const lead = p.sessions.find((s) => s.agentId === p.leadAgentId) ?? null;
-      return [{
-        teamId: p.teamId, name: p.name, purpose: p.purpose, path: p.path, branch: p.branch, landing: p.landing, tipSha: p.tipSha, finishedAt: p.finishedAt,
-        lead: lead ? { name: lead.name, harness: lead.harness, resumable: resumable(lead) } : null,
-        crew: p.sessions.filter((s) => s !== lead).map((s) => ({ agentId: s.agentId, name: s.name, harness: s.harness, resumable: resumable(s) })),
-      }];
-    });
+  /** Every finished project's team id, newest first. */
+  ids(): string[] {
+    return (this.db.prepare("SELECT team_id FROM finished_projects ORDER BY finished_at DESC").all() as Row[]).map((r) => String(r.team_id));
+  }
+
+  /** Records that the project came back as `teamId`. */
+  markRevived(id: string, teamId: string): void {
+    this.db.prepare("UPDATE finished_projects SET revived_team_id = ?, revived_at = ? WHERE team_id = ?").run(teamId, this.now().toISOString(), id);
   }
 
   /** The session the office last saw `agent` run in a pane, when its transcript is one the office copies. */
