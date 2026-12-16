@@ -3,11 +3,14 @@
 // and tells the office which tool the agent is using, which helpers it has running, which model it runs
 // and the session's name (Pi's /name, the one in its terminal title), which a project's lane can name it by.
 // Install: add this file's absolute path to `extensions` in ~/.pi/agent/settings.json.
+// Started with `--inbox-talk 2` (a crew-tree choice on talk v2), a session also gets the office's tools, the same
+// catalogue `inbox mcp` serves Claude, for its seat, and the office's rules once in its system prompt.
 
 import { Type, type TSchema } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Deliveries, type ReceiptMessage } from "./delivery.ts";
-import { acknowledge, call, fetchReplies, formatReply } from "../../src/shared/agent-client.ts";
+import { acknowledge, call, createAgentClient, createAgentRequest, fetchReplies, formatReply } from "../../src/shared/agent-client.ts";
+import { OFFICE_RULES, OFFICE_TOOLS, runTool, toolsFor, type OfficeTool } from "../../src/shared/office-tools.ts";
 import { lengthHints, SOFT_CAPS } from "../../src/shared/decision.ts";
 import { modelLabel } from "../../src/shared/models.ts";
 import { projectRoot } from "../../src/shared/project.ts";
@@ -51,6 +54,12 @@ interface PiApi {
   appendEntry?(customType: string, data?: unknown): void;
   on(event: "message_end", handler: (event: { message: ReceiptMessage }, ctx: PiContext) => void): void;
   getSessionName(): string | undefined;
+  // Talk v2 only; a Pi without them keeps today's protocol.
+  registerFlag?(name: string, options: { description?: string; type: "string"; default?: string }): void;
+  getFlag?(name: string): boolean | string | undefined;
+  getActiveTools?(): string[];
+  setActiveTools?(names: string[]): void;
+  on(event: "before_agent_start", handler: (event: { systemPromptOptions: { sections: Record<string, string> } }, ctx: PiContext) => void): void;
   getThinkingLevel(): ThinkingLevel;
   setThinkingLevel(level: ThinkingLevel): void;
   on(event: "thinking_level_select", handler: (event: { level: ThinkingLevel }, ctx: PiContext) => void): void;
@@ -85,6 +94,32 @@ function nameEvent(name: string | undefined): ActivityEvent[] {
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: {} });
 
+/** The flag a crew-tree choice on talk v2 starts Pi with (the office's `talkFlags`). */
+export const TALK_FLAG = "inbox-talk";
+/** The prompt section the office's rules go in, once per session. */
+export const RULES_SECTION = "office-talk";
+
+/** The session as the office knows it, with herdr's pane id, which finds it however herdr names it. */
+const officeSession = (session: SessionInput) => ({ ...session, paneId: process.env.HERDR_PANE_ID });
+
+/** One office tool as a Pi tool: the catalogue's name, words and schema; what the office refuses is thrown, as Pi expects. */
+function piTool(tool: OfficeTool) {
+  return {
+    name: tool.name,
+    label: `Office ${tool.name}`,
+    description: tool.description,
+    parameters: tool.parameters,
+    async execute(id: string, params: any, _signal: AbortSignal | undefined, _onUpdate: unknown, ctx: PiContext) {
+      const own = sessionOf(ctx);
+      if (!own) throw new Error("This session is not saved to disk, so the office cannot tell who is calling.");
+      const session = officeSession(own);
+      const out = await runTool(tool, params, { client: createAgentClient({ session }), request: createAgentRequest({}), session, project: projectRoot(ctx.cwd), callId: id });
+      if (out.isError) throw new Error(out.text);
+      return text(out.text);
+    },
+  };
+}
+
 export default function reviewInbox(pi: PiApi): void {
   let timer: NodeJS.Timeout | null = null;
   let generation = 0;
@@ -92,6 +127,25 @@ export default function reviewInbox(pi: PiApi): void {
   const effortReport = (ctx: PiContext): EffortReport => ({ current: pi.getThinkingLevel(), levels: thinkingLevels(ctx.model), result: effortResult });
   let deliveries: Deliveries | null = null;
   let deliverySession: string | null = null;
+  // Talk v2: the session the office's tools are seated for, and the tools registered so far (registered once each).
+  pi.registerFlag?.(TALK_FLAG, { description: "2: talk to the Review Inbox office through its tools (talk protocol v2)", type: "string" });
+  const talks = () => pi.getFlag?.(TALK_FLAG) === "2";
+  let seated: string | null = null;
+  const registered = new Set<string>();
+  /** Says the session reads v2, asks its seat, and makes exactly that seat's office tools active. */
+  const seat = async (session: SessionInput & { sessionId: string }) => {
+    const client = createAgentClient({ session: officeSession(session) });
+    await client.talk({ version: 2 });
+    const { role, features } = (await client.team()).talk ?? { role: "crew" as const, features: [] };
+    const tools = toolsFor(role, features);
+    for (const tool of tools) if (!registered.has(tool.name)) { pi.registerTool(piTool(tool)); registered.add(tool.name); }
+    const office = new Set(OFFICE_TOOLS.map((t) => t.name));
+    pi.setActiveTools?.([...(pi.getActiveTools?.() ?? []).filter((name) => !office.has(name)), ...tools.map((t) => t.name)]);
+    seated = session.sessionId;
+  };
+  pi.on("before_agent_start", (event, ctx) => {
+    if (talks() && sessionOf(ctx)) event.systemPromptOptions.sections[RULES_SECTION] = OFFICE_RULES;
+  });
 
   pi.registerTool({
     name: "review_submit",
@@ -198,6 +252,9 @@ export default function reviewInbox(pi: PiApi): void {
     const poll = async () => {
       let wait = POLL_MS;
       try {
+        // First, and again after the office was out of reach: a v2 session's tools before anything it is sent.
+        if (talks() && seated !== session.sessionId) await seat(session);
+        if (run !== generation) return;
         const control = await call<{ request: { id: string; level: string } | null }>("/api/agent/effort", {
           session: { ...session, paneId: process.env.HERDR_PANE_ID }, report: effortReport(ctx),
         }, 1500).catch(() => ({ request: null })); // Older offices still deliver replies without effort control.
@@ -273,6 +330,7 @@ export default function reviewInbox(pi: PiApi): void {
 
   pi.on("session_shutdown", () => {
     generation++;
+    seated = null;
     deliveries = null;
     deliverySession = null;
     if (timer) clearTimeout(timer);

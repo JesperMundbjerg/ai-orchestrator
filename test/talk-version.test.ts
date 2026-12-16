@@ -106,13 +106,14 @@ test("a session goes back to v1 when it says so, and a stored message is typed i
   assert.match(typedTo("ida")[1]!, /^\[office · /);
 });
 
-test("a v2 Claude start gets inbox mcp with every office tool pre-allowed and no v1 tag rules; v1 and Pi starts are as before", () => {
+test("a v2 start gets the office's tools and no v1 tag rules: Claude inbox mcp with every tool pre-allowed, Pi --inbox-talk 2; v1 starts are as before", () => {
   const brief = `You lead it.\n${withInboxPath(OFFICE_TAG_RULES)}\nThe office's lead protocol: …`;
   const cwd = mkdtempSync(join(tmpdir(), "talk-flags-"));
   try {
     assert.deepEqual(briefFlags("claude", cwd, brief), hookSettings(cwd, briefArgument(brief)));
     assert.deepEqual(briefFlags("claude", cwd, brief, 1), briefFlags("claude", cwd, brief));
-    assert.deepEqual(briefFlags("pi", cwd, brief, 2), ["--append-system-prompt", briefArgument(brief)]);
+    assert.deepEqual(briefFlags("pi", cwd, brief), ["--append-system-prompt", briefArgument(brief)]);
+    assert.deepEqual(briefFlags("pi", cwd, brief, 2), ["--append-system-prompt", "You lead it. The office's lead protocol: …", "--inbox-talk", "2"]);
     const v2 = briefFlags("claude", cwd, brief, 2);
     const prompt = v2[v2.indexOf("--append-system-prompt") + 1]!;
     assert.equal(prompt, "You lead it. The office's lead protocol: …");

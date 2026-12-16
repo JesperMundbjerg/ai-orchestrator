@@ -294,6 +294,7 @@ function Picker({ title, off, value, avoid, catalog, errors, onChange }: { title
       harness: id,
       model: h.models[0]?.id ?? "",
       effort: h.efforts.includes(value.effort) ? value.effort : h.efforts.find((e) => e === "medium") ?? h.efforts[0] ?? "",
+      ...(value.talk ? { talk: value.talk } : {}),
     });
   };
   return (

@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { modelLabel } from "../shared/models.ts";
 import { BUILTIN_PRESETS, MIXED, effectiveChoice, effectiveLead, upgradeCrewGuide, validateCrewGuide, validateCrewTree, type CrewGuideDocument, type CrewCatalog, type CrewChoice, type CrewRule, type CrewTree, type CrewTreeState, type CrewTreeUpdate } from "../shared/crewtree.ts";
 import { InboxError } from "./errors.ts";
+import { talkFlags, talkOf } from "./talkflags.ts";
 
 const DEFAULT_FILE = fileURLToPath(new URL("./crewtree.default.json", import.meta.url));
 export const PI_MODELS_STORE = join(homedir(), ".pi/agent/models-store.json");
@@ -52,7 +53,7 @@ export function crewCatalog(piStore = PI_MODELS_STORE): CrewCatalog {
 
 /** Only the known fields, trimmed, so a saved file holds nothing a hand edit left stray. */
 function clean(tree: CrewTree): CrewTree {
-  const choice = (c: CrewChoice): CrewChoice => ({ harness: c.harness, model: c.model, effort: c.effort });
+  const choice = (c: CrewChoice): CrewChoice => ({ harness: c.harness, model: c.model, effort: c.effort, ...(c.talk === 2 ? { talk: 2 as const } : {}) });
   const rule = (r: CrewRule): CrewRule => ({
     id: r.id,
     when: r.when.trim(),
@@ -250,7 +251,10 @@ export class CrewTreeStore {
 export function startFlags(c: CrewChoice): string[] {
   return c.harness === "pi" ? ["--model", `${c.model}:${c.effort}`] : ["--model", c.model, "--effort", c.effort];
 }
-const startArgs = (c: CrewChoice): string => startFlags(c).join(" ");
+/** A word as a shell reads it: as written when it needs no quoting, so today's commands are unchanged. */
+const shellWord = (s: string) => /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`;
+/** A choice on talk v2 also carries what gives its session the office's tools (`talkFlags`). */
+const startArgs = (c: CrewChoice): string => [...startFlags(c), ...talkFlags(c.harness, talkOf(c))].map(shellWord).join(" ");
 
 export const startCommand = (c: CrewChoice): string => `herdr agent start <name> --kind ${c.harness} --pane "$P" -- ${startArgs(c)}`;
 
@@ -259,7 +263,7 @@ export function crewText(tree: CrewTree, catalog: CrewCatalog, problem: string |
   const describe = (c: CrewChoice) => {
     const h = catalog.harnesses.find((x) => x.id === c.harness);
     const name = h?.models.find((m) => m.id === c.model)?.label ?? modelLabel(c.model);
-    return `${name}, ${c.effort} effort, in ${h?.label ?? c.harness}`;
+    return `${name}, ${c.effort} effort, in ${h?.label ?? c.harness}${talkOf(c) === 2 ? ", with the office's tools" : ""}`;
   };
   const one = (s: string) => s.replace(/\s+/g, " ").trim();
   // Only the choice the switch allows is printed, so a lead cannot pick the harness that is switched off.

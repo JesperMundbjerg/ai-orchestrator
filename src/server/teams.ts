@@ -9,6 +9,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import type { CrewWorktree, CrewWorktreeMade, FinishedProjectView, Harness, ReviveResult, SessionInput, Team } from "../shared/types.ts";
 import { startFlags, type CrewTreeStore } from "./crewtree.ts";
+import { talkOf } from "./talkflags.ts";
 import { withInboxPath } from "./inboxtext.ts";
 import { InboxError } from "./errors.ts";
 import { projectSlug } from "../shared/slug.ts";
@@ -234,7 +235,7 @@ export class Teams {
     const lead = this.crew?.lead() ?? FIRST_MATE_CHOICE;
     const harness = lead.harness as Harness;
     try {
-      await this.source.startAgent(paneId, `lead-${place.slug}`.slice(0, 32).replace(/-+$/, ""), harness, [...startFlags(lead), ...briefFlags(harness, place.path, brief)]);
+      await this.source.startAgent(paneId, `lead-${place.slug}`.slice(0, 32).replace(/-+$/, ""), harness, [...startFlags(lead), ...briefFlags(harness, place.path, brief, talkOf(lead))]);
     } catch (err) {
       // herdr gave up waiting for it to look ready, but it may be running all the same: then the project is started.
       await this.source.refresh?.().catch(() => {});
@@ -300,7 +301,7 @@ export class Teams {
     const lead = this.crew?.lead() ?? FIRST_MATE_CHOICE;
     const harness = lead.harness as Harness;
     try {
-      await this.source.startAgent(paneId, `lead-${projectSlug(name) || "team"}`.slice(0, 32).replace(/-+$/, ""), harness, [...startFlags(lead), ...briefFlags(harness, repository.root, brief)]);
+      await this.source.startAgent(paneId, `lead-${projectSlug(name) || "team"}`.slice(0, 32).replace(/-+$/, ""), harness, [...startFlags(lead), ...briefFlags(harness, repository.root, brief, talkOf(lead))]);
     } catch (err) {
       await this.source.refresh?.().catch(() => {});
       if (!this.source.live().some((a) => a.paneId === paneId && a.harness === harness)) {
@@ -1134,7 +1135,7 @@ export class Teams {
       } else {
         const choice = this.crew?.lead() ?? FIRST_MATE_CHOICE;
         const harness = choice.harness as Harness;
-        await this.source!.startAgent(paneId, slug, harness, [...startFlags(choice), ...briefFlags(harness, path, brief)]);
+        await this.source!.startAgent(paneId, slug, harness, [...startFlags(choice), ...briefFlags(harness, path, brief, talkOf(choice))]);
         const names = new Map(this.state().agents.map((a) => [a.id, a.name]));
         for (const s of p.sessions) names.set(s.agentId, s.name);
         const said = this.messages.list().filter((m) => p.leadAgentId && (m.fromAgentId === p.leadAgentId || m.deliveries.some((d) => d.agentId === p.leadAgentId)));

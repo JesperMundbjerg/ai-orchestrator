@@ -1,0 +1,176 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import type { Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import reviewInbox, { RULES_SECTION, TALK_FLAG } from "../integrations/pi/review-inbox.ts";
+import { validateCrewTree, type CrewChoice } from "../src/shared/crewtree.ts";
+import { OFFICE_RULES } from "../src/shared/office-tools.ts";
+import { CrewTreeStore } from "../src/server/crewtree.ts";
+import { openDatabase } from "../src/server/db.ts";
+import { createInboxServer } from "../src/server/http.ts";
+import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
+import { OFFICE_TAG_RULES } from "../src/server/leadrole.ts";
+import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
+import { git, listenMade, noPresence } from "./helpers.ts";
+
+// Starting on talk v2 (agent-talk DESIGN §4, §7 step 6): a crew-tree choice says `talk: 2`, off by default; its start
+// gives the session the office's tools (Claude: inbox mcp; Pi: --inbox-talk 2, read by the office's Pi extension).
+
+const CLAUDE: CrewChoice = { harness: "claude", model: "opus", effort: "high" };
+const PI: CrewChoice = { harness: "pi", model: "openai-codex/gpt-6-astra", effort: "high" };
+
+function crewStore(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "talk-start-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return new CrewTreeStore(dir, { piStore: join(dir, "none.json") });
+}
+
+/** The words a shell makes of a printed start command's arguments, one per line (printf only, nothing started). */
+const shellWords = (args: string) => execFileSync("sh", ["-c", `printf '%s\\n' ${args}`], { encoding: "utf8" }).trimEnd().split("\n");
+
+test("talk: 2 on a crew-tree choice is kept, checked, and its start command gives the office's tools; without it the command is today's", (t) => {
+  const crew = crewStore(t);
+  const tree = structuredClone(crew.state().tree);
+  assert.ok(JSON.stringify(tree).indexOf('"talk"') < 0, "off by default");
+  tree.rules = [
+    { id: "ui", when: "UI work", use: { ...CLAUDE, talk: 2 }, backup: PI },
+    { id: "second", when: "A second view", use: { ...PI, talk: 2 }, backup: CLAUDE },
+    { id: "plain", when: "Anything else", use: CLAUDE, backup: PI },
+  ];
+  assert.deepEqual(validateCrewTree({ ...tree, rules: [{ ...tree.rules[0]!, use: { ...CLAUDE, talk: 3 } }] }, crew.catalog()).map((p) => p.path), ["rules.0.use.talk"]);
+  const saved = crew.save(tree).tree;
+  assert.deepEqual(saved.rules.map((r) => r.use?.talk), [2, 2, undefined]);
+  const text = crew.text();
+  const starts = text.split("\n").filter((l) => l.includes("Start: ")).map((l) => l.trim().slice("Start: ".length));
+  const prefix = (harness: string) => `herdr agent start <name> --kind ${harness} --pane "$P" -- `;
+  assert.match(text, /Use: Opus 5\.5, high effort, in Claude Code, with the office's tools/);
+  assert.equal(starts[2], `${prefix("claude")}--model opus --effort high`, "a choice without talk starts as today");
+  assert.equal(starts[1], `${prefix("pi")}--model openai-codex/gpt-6-astra:high --inbox-talk 2`);
+  const claude = shellWords(starts[0]!.slice(prefix("claude").length));
+  assert.deepEqual(claude.slice(0, 4), ["--model", "opus", "--effort", "high"]);
+  const config = JSON.parse(claude[claude.indexOf("--mcp-config") + 1]!) as { mcpServers: { office: { command: string; args: string[] } } };
+  assert.match(config.mcpServers.office.command, /bin\/inbox$/);
+  assert.deepEqual(config.mcpServers.office.args, ["mcp"]);
+  assert.ok(claude[claude.indexOf("--allowedTools") + 1]!.split(",").includes("mcp__office__say"));
+});
+
+/** A standing team's lead started through a fake herdr in a real repository, on the crew tree's lead choice. */
+async function leadStart(t: TestContext, use: CrewChoice, backup: CrewChoice): Promise<string[]> {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "talk-lead-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const root = join(dir, "shuttle");
+  execFileSync("git", ["init", "-q", "-b", "dev", root]);
+  writeFileSync(join(root, "a.txt"), "a\n");
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "init");
+  const crew = new CrewTreeStore(dir, { piStore: join(dir, "none.json") });
+  const tree = structuredClone(crew.state().tree);
+  crew.save({ ...tree, lead: { use, backup } });
+  const started: string[][] = [];
+  const none = async () => { throw new Error("unused"); };
+  const source: AgentSource = {
+    available: () => true, live: () => [], prompt: async () => {}, notify: async () => {},
+    createWorktree: none, closePane: async () => {}, removeWorktree: async () => {},
+    openPane: async () => "w1:p9",
+    startAgent: async (_pane, _name, _harness, args) => void started.push(args),
+  };
+  const db = openDatabase(":memory:");
+  t.after(() => db.close());
+  const presence: PresenceSource = { available: () => true, forSession: () => null, resolvePane: () => null };
+  const inbox = new Inbox(db, join(dir, "files"), presence);
+  const world = new World(db, source, () => inbox.state(), undefined, undefined, { crew });
+  await world.createTeam({ name: "Cosmology", standing: true, repository: root });
+  assert.equal(started.length, 1);
+  return started[0]!;
+}
+
+const prompt = (args: string[]) => args[args.indexOf("--append-system-prompt") + 1] ?? "";
+const TAG_RULE = OFFICE_TAG_RULES.split(";")[0]!;
+
+test("a lead whose crew-tree choice is on talk v2 starts with the office's tools and without the v1 tag rules", async (t) => {
+  const v1 = await leadStart(t, CLAUDE, PI);
+  assert.ok(!v1.includes("--mcp-config") && !v1.includes(`--${TALK_FLAG}`));
+  assert.ok(prompt(v1).includes(TAG_RULE), "today's lead keeps the tag rules");
+  const claude = await leadStart(t, { ...CLAUDE, talk: 2 }, PI);
+  assert.ok(claude.includes("--mcp-config") && claude.includes("--allowedTools"));
+  assert.ok(!prompt(claude).includes(TAG_RULE));
+  assert.match(prompt(claude), /You lead the standing team "Cosmology"/, "the rest of its brief is there");
+  const pi = await leadStart(t, { ...PI, talk: 2 }, CLAUDE);
+  assert.deepEqual(pi.slice(pi.indexOf(`--${TALK_FLAG}`), pi.indexOf(`--${TALK_FLAG}`) + 2), [`--${TALK_FLAG}`, "2"]);
+  assert.ok(!pi.includes("--mcp-config"));
+  assert.ok(!prompt(pi).includes(TAG_RULE));
+});
+
+/** A real office over HTTP with a team Build (lead and crew) as Pi sessions, and Pi's extension API faked around the extension. */
+async function piOffice(t: TestContext, flag: string | undefined) {
+  const dir = mkdtempSync(join(tmpdir(), "talk-pi-"));
+  const db = openDatabase(":memory:");
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
+  const pane = (name: string): LiveAgent => ({ paneId: name, cwd: join(dir, name), harness: "pi", sessionId: name, status: "idle", title: null, name });
+  const none = async () => { throw new Error("unused"); };
+  const world = new World(db, {
+    available: () => true, live: () => [pane("build-lead"), pane("build-crew")], prompt: async () => {}, notify: async () => {},
+    createWorktree: none, startAgent: none, closePane: none, removeWorktree: none,
+  }, () => inbox.state(), undefined, undefined, { uploads: inbox.uploads });
+  const agent = (name: string) => world.state().agents.find((a) => a.paneId === name)!;
+  const build = await world.createTeam({ name: "Build", standing: true });
+  world.updateAgent(agent("build-lead").id, { teamId: build.id, role: "lead" });
+  world.updateAgent(agent("build-crew").id, { teamId: build.id, role: "member" });
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world })) as { server: Server; port: number };
+  // This office, and no herdr pane of whoever runs the tests: the extension names its pane when herdr runs it.
+  const before = { url: process.env.INBOX_URL, pane: process.env.HERDR_PANE_ID };
+  process.env.INBOX_URL = `http://127.0.0.1:${port}`;
+  delete process.env.HERDR_PANE_ID;
+
+  const handlers = new Map<string, (...args: any[]) => any>();
+  const tools = new Map<string, { execute: (...args: any[]) => Promise<{ content: Array<{ text: string }> }> }>();
+  let active = ["read", "bash", "review_submit", "review_activity"];
+  const ctx = { cwd: join(dir, "build-crew"), sessionManager: { getSessionFile: () => "build-crew", getEntries: () => [] }, isIdle: () => true };
+  const api = {
+    on: (name: string, handler: (...args: any[]) => any) => void handlers.set(name, handler),
+    registerTool: (tool: { name: string; execute: (...args: any[]) => Promise<any> }) => void tools.set(tool.name, tool),
+    registerFlag: () => {}, getFlag: (name: string) => (name === TALK_FLAG ? flag : undefined),
+    getActiveTools: () => active, setActiveTools: (names: string[]) => void (active = names),
+    getThinkingLevel: () => "high", setThinkingLevel: () => {}, getSessionName: () => "build-crew",
+    appendEntry: () => {}, sendUserMessage: () => {},
+  };
+  reviewInbox(api as unknown as Parameters<typeof reviewInbox>[0]);
+  handlers.get("session_start")!({}, ctx);
+  t.after(async () => {
+    handlers.get("session_shutdown")!({}, ctx);
+    if (before.url === undefined) delete process.env.INBOX_URL; else process.env.INBOX_URL = before.url;
+    if (before.pane !== undefined) process.env.HERDR_PANE_ID = before.pane;
+    await new Promise<void>((done) => server.close(() => done()));
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const settled = async () => { for (let i = 0; i < 100 && (flag === "2" ? !tools.has("say") : i < 5); i++) await new Promise((r) => setTimeout(r, 20)); };
+  const run = async (name: string, id: string, args: Record<string, unknown>) => (await tools.get(name)!.execute(id, args, undefined, undefined, ctx)).content[0]!.text;
+  const sections = () => { const options = { sections: {} as Record<string, string> }; handlers.get("before_agent_start")!({ systemPromptOptions: options }, ctx); return options.sections; };
+  return { world, agent, tools, active: () => active, settled, run, sections };
+}
+
+test("Pi started with --inbox-talk 2 says v2, gets its seat's office tools and the rules once; their calls reach the office", async (t) => {
+  const o = await piOffice(t, "2");
+  await o.settled();
+  assert.equal(o.world.messages.talkOf(o.agent("build-crew").id), 2);
+  assert.deepEqual([...o.tools.keys()].filter((n) => !n.startsWith("review_")), ["say", "team"], "a crew member's seat");
+  assert.deepEqual(o.active(), ["read", "bash", "review_submit", "review_activity", "say", "team"]);
+  assert.deepEqual(o.sections(), { [RULES_SECTION]: OFFICE_RULES });
+  const said = JSON.parse(await o.run("say", "pi_call_1", { to: "build-lead", text: "Parser done?" })) as { message: string; thread: string };
+  assert.equal(JSON.parse(await o.run("say", "pi_call_1", { to: "build-lead", text: "Parser done?" })).message, said.message, "the call id keys it");
+  const message = o.world.state().messages.find((m) => m.id === said.message)!;
+  assert.deepEqual([message.fromAgentId, message.deliveries.map((d) => d.agentId)], [o.agent("build-crew").id, [o.agent("build-lead").id]]);
+  await assert.rejects(o.run("say", "pi_call_2", { to: "nobody-here", text: "Hello?" }), /refused/, "what the office refuses is thrown, as Pi expects");
+});
+
+test("Pi without the flag stays on today's protocol: no office tools, no rules section, no talk version said", async (t) => {
+  const o = await piOffice(t, undefined);
+  await o.settled();
+  assert.deepEqual([...o.tools.keys()], ["review_submit", "review_activity"]);
+  assert.deepEqual(o.sections(), {});
+  assert.equal(o.world.messages.talkOf(o.agent("build-crew").id), 1);
+});

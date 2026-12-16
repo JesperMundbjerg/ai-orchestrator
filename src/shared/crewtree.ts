@@ -9,6 +9,8 @@ export interface CrewChoice {
   harness: string;
   model: string;
   effort: string;
+  /** 2: the session talks through the office's tools and reads typed office turns (talk protocol v2). Absent is today's. */
+  talk?: 2;
 }
 
 export interface CrewRule {
@@ -227,6 +229,7 @@ export function validateCrewTree(input: unknown, catalog: CrewCatalog): CrewProb
     if (!harness) return add(`${path}.harness`, `harness must be one of ${catalog.harnesses.map((h) => h.id).join(", ")}`);
     if (typeof x.model !== "string" || !MODEL.test(x.model)) add(`${path}.model`, "pick a model (letters, digits, . _ / - only)");
     if (typeof x.effort !== "string" || !harness.efforts.includes(x.effort)) add(`${path}.effort`, `effort for ${harness.label} must be one of ${harness.efforts.join(", ")}`);
+    if (x.talk !== undefined && x.talk !== 2) add(`${path}.talk`, "talk is 2 (the office's tools) or left out");
   };
   // A choice and the backup the switch turns to: each valid, and on different harnesses, so either switch position has one.
   const pair = (path: string, use: unknown, backupPath: string, backup: unknown) => {
