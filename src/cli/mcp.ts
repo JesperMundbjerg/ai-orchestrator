@@ -7,7 +7,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createAgentClient, createAgentRequest } from "../shared/agent-client.ts";
-import { OFFICE_RULES, runTool, toolsFor, type OfficeTool, type ToolRole } from "../shared/office-tools.ts";
+import { OFFICE_RULES, runTool, servedTool, toolsFor } from "../shared/office-tools.ts";
 import { projectRoot } from "../shared/project.ts";
 import type { SessionInput, TalkSeat } from "../shared/types.ts";
 
@@ -15,15 +15,6 @@ import type { SessionInput, TalkSeat } from "../shared/types.ts";
 const TOOL_USE_ID = "claudecode/toolUseId";
 /** A seat the office did not give (an office that predates seats, or out of reach at start): only what every agent has. */
 const FALLBACK_SEAT: TalkSeat = { role: "crew", features: [] };
-
-/** One tool as the model reads it: a core tool of this role is loaded up front, the rest wait behind tool search. */
-export function listed(tool: OfficeTool, role: ToolRole) {
-  return {
-    name: tool.name, description: tool.description, inputSchema: tool.parameters,
-    ...(tool.readOnly ? { annotations: { readOnlyHint: true } } : {}),
-    ...(tool.core.includes(role) ? { _meta: { "anthropic/alwaysLoad": true } } : {}),
-  };
-}
 
 export interface McpOptions { baseUrl?: string; input?: Readable; output?: Writable }
 
@@ -52,7 +43,7 @@ export async function serveMcp(session: SessionInput, options: McpOptions = {}):
   const server = new Server({ name: "office", version: "1.0.0" }, { capabilities: { tools: {} }, instructions: OFFICE_RULES });
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     const { role, list } = await tools();
-    return { tools: list.map((t) => listed(t, role)) };
+    return { tools: list.map((t) => servedTool(t, role)) };
   });
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const tool = (await tools()).list.find((t) => t.name === req.params.name);
