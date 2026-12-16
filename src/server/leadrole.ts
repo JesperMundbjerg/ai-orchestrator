@@ -15,8 +15,11 @@ import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } f
 import { isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** The founder's rule for every lead, office project or standing team. One sentence, worded once. */
-export const DELEGATION_RULE = "You lead: plan, split and hand every change, however small, to your crew or lanes; never edit, fix or build yourself.";
+/**
+ * The founder's rule for every lead, office project or standing team, with its two exceptions (founder, 2026-12-16), worded
+ * once here: a project's lead gets no "A standing team" part, so only this reaches every lead.
+ */
+export const DELEGATION_RULE = "You lead: plan, split and hand every change to your crew or lanes; never edit, fix or build yourself, with two exceptions. Your harness's own subagents may do read-only research for you (read code, docs, logs or a downloaded repository; check facts or policies), never editing files, committing or running anything that changes state. You may make a tiny mechanical change yourself (a few lines, no new behaviour, nothing a reviewer would need to judge: a test threshold, a one-line doc fix, a rebase of finished work); it passes the same checks as any change (typecheck, tests and build, or the repository's own) and lands the way your team lands work. Neither covers landing a crew member's unfinished work or skipping a check; anything larger is delegated.";
 
 /**
  * How to read what the office types, said once (in the system prompt of a Claude session the office starts, and in

@@ -216,7 +216,7 @@ test("starting a project makes its worktree beside the repository and starts a f
   assert.deepEqual(lead!.args.slice(0, 4), ["--model", "opus", "--effort", "medium"]);
   const brief = lead!.args[lead!.args.indexOf("--append-system-prompt") + 1]!;
   assert.match(brief, /first mate/);
-  assert.match(brief, /You lead: plan, split and hand every change, however small, to your crew or lanes; never edit, fix or build yourself\./);
+  assert.match(brief, /You lead: plan, split and hand every change to your crew or lanes; never edit, fix or build yourself, with two exceptions\./);
   assert.match(brief, /herdr agent start <name> --kind <kind> --pane "\$P" -- <model>/);
   assert.match(brief, /`P=\$\('[^']*bin\/inbox' pane\)` makes a new worktree beside the main checkout .* from the branch your team's work lands on .* opens a pane there \(never split panes yourself\)/);
   assert.match(brief, /`P=\$\('[^']*bin\/inbox' pane --shared\)` opens its pane in this worktree instead/, "sharing the first mate's checkout is the explicit opt-out");

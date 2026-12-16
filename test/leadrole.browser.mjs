@@ -22,7 +22,7 @@ const url = `http://localhost:${port}`;
 const shots = process.env.SCREENSHOT_DIR ?? join(home, "screenshots");
 await mkdir(shots, { recursive: true });
 
-const RULE = "You lead: plan, split and hand every change, however small, to your crew or lanes; never edit, fix or build yourself.";
+const RULE = "You lead: plan, split and hand every change to your crew or lanes; never edit, fix or build yourself, with two exceptions.";
 const repo = join(home, "repo");
 await mkdir(join(repo, ".claude/commands"), { recursive: true });
 await writeFile(join(repo, ".claude/commands/mission-control.md"), "Own getting queued comments into working lanes. Do not implement.\n");

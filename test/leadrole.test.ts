@@ -159,6 +159,7 @@ test("a project's lead gets the protocol's page-comment part but not its standin
   // leadStart is the raw text; each brief that carries it gives its commands the CLI's path.
   assert.ok(o.world.leadStart(project).includes(PROTOCOL.comments));
   assert.ok(!o.world.leadStart(project).includes(PROTOCOL.standing.split("\n")[0]!), "no standing part");
+  assert.ok(o.world.leadStart(project).includes(DELEGATION_RULE), "the rule and its exceptions reach a project's lead too");
   const own = o.world.updateTeam(project.id, { leadRole: "Ship the atoms chapter." });
   const brief = o.world.leadStart(own);
   const role = brief.indexOf("Atoms's lead role, set by the founder: Ship the atoms chapter.");
@@ -175,9 +176,22 @@ test("the office's lead protocol ships with the office and carries the generic r
     ["idle first, follow-ups to the holder", /idle.*follow-up on an id goes to whoever has it/s], ["no owner or lease", /no owner or lease/],
     ["re-briefing a stalled comment", /stalls.*re-brief/s], ["a material fork to the founder", /inbox comment ask ID.*What \(the change\), Why, Gain.*Architecture/s],
     ["declining", /inbox comment declined ID --note/], ["lanes and workers", /lanes.*inbox pane --worktree/s],
-    ["keeping lanes reachable", /herdr agent list.*ListAgents.*inbox lane recover PROJECT LANE --to NAME/s], ["read only", /never commit, review diffs or run tests, builds or the repository's checks/],
+    ["keeping lanes reachable", /herdr agent list.*ListAgents.*inbox lane recover PROJECT LANE --to NAME/s], ["read only, but for the rule's two exceptions", /beyond the rule's two exceptions .*never commit, review diffs or run tests, builds or the repository's checks/],
   ] as const) assert.match(all, must, rule);
   assert.ok(PROTOCOL.comments.split("\n").every((line) => line.length > 0), "each paragraph on one line");
+});
+
+// Founder, 2026-12-16 ("add the suggestions you gave me"): the lead still only orchestrates, with two exceptions.
+// Changed deliberately: the rule used to say "hand every change, however small … never edit, fix or build yourself".
+test("the delegation rule keeps the lead orchestrating and names its two exceptions with their limits", () => {
+  for (const [what, must] of [
+    ["the rule", /^You lead: plan, split and hand every change to your crew or lanes; never edit, fix or build yourself, with two exceptions\./],
+    ["read-only research by the harness's own subagents", /harness's own subagents may do read-only research .*never editing files, committing or running anything that changes state/],
+    ["a tiny mechanical change, with concrete limits", /tiny mechanical change yourself \(a few lines, no new behaviour, nothing a reviewer would need to judge/],
+    ["the same checks, landed as the team lands work", /passes the same checks as any change .* lands the way your team lands work/],
+    ["never unfinished crew work or a skipped check", /Neither covers landing a crew member's unfinished work or skipping a check; anything larger is delegated\./],
+  ] as const) assert.match(DELEGATION_RULE, must, what);
+  assert.doesNotMatch(DELEGATION_RULE, /however small/);
 });
 
 test("a protocol the office cannot read, or one missing a part, is said to the lead; an edit reaches the next read", (t) => {

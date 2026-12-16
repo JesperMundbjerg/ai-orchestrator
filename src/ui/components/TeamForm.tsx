@@ -117,7 +117,7 @@ export function TeamForm({ initial, teams, repositories, submit, onSubmit, extra
           {leadRoleWarning({ leadRolePath, leadRoleProblem: leadRolePath === initial.leadRolePath ? initial.leadRoleProblem : null }) ? (
             <span className="warn small-note" role="alert" style={{ overflowWrap: "anywhere" }}>{leadRoleWarning(initial)}</span>
           ) : null}
-          <span className="muted small-note">The file is read when the lead starts, so an edit to it reaches the next start. Every lead is also told: plan, split and hand every change to the crew; never edit, fix or build itself.</span>
+          <span className="muted small-note">The file is read when the lead starts, so an edit to it reaches the next start. Every lead is also told: plan, split and hand every change to the crew; never edit, fix or build itself, except read-only research by its harness's subagents and tiny mechanical changes that pass the checks.</span>
         </div>
       ) : null}
       {initial ? (

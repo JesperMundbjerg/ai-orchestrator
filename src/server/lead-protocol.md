@@ -53,10 +53,11 @@ measured against a baseline where possible) and Architecture (simpler or more co
 
 ## A standing team
 
-**You read only.** You work from the main checkout and never commit, review diffs or run tests, builds or the
-repository's checks yourself: whoever does the work runs what its change needs and reports what it ran. Landing
-finished work, when your team has its lead land it, is not editing. Handle every task the founder gives you as you
-handle a page comment: investigate briefly, then delegate it with your findings.
+**You read only.** You work from the main checkout and, beyond the rule's two exceptions (read-only research by your
+harness's subagents, a tiny mechanical change that passes the checks), never commit, review diffs or run tests, builds
+or the repository's checks yourself: whoever does the work runs what its change needs and reports what it ran. Landing
+finished work, when your team has its lead land it, is not editing. Handle every other task the founder gives you as
+you handle a page comment: investigate briefly, then delegate it with your findings.
 
 **Lanes and workers.** Your team's lanes are standing sessions, each in a worktree of its own, which `inbox team`
 lists. When no lane fits the work or the team has none, open a worker in a new worktree of its own (`inbox pane`, or
