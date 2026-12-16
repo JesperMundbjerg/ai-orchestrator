@@ -7,6 +7,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { createInboxServer } from "../src/server/http.ts";
 import { World } from "../src/server/world.ts";
 import { SdkSessions } from "../src/server/sdk/sessions.ts";
+import { PermissionItems } from "../src/server/sdk/permission-items.ts";
+import { SdkSource } from "../src/server/sdk/sdk-source.ts";
 import { agentOperations } from "../src/shared/agent-protocol.ts";
 import { tempOffice } from "./helpers.ts";
 
@@ -19,7 +21,10 @@ const RAW = "raw-7f3a9c41-never-served";
 function office(t: TestContext) {
   const { dir, db, inbox } = tempOffice(t, { prefix: "sdk-raw-id" });
   const world = new World(db, null, () => inbox.state());
-  const server = createInboxServer(inbox, null, { port: 49998, staticDir: null, world });
+  const sessions = new SdkSessions(db, join(dir, "sessions"));
+  const permissions = new PermissionItems(db);
+  const sdk = new SdkSource(sessions, { permissions });
+  const server = createInboxServer(inbox, null, { port: 49998, staticDir: null, world, sdk, permissions });
   t.after(() => { server.close(); });
   const request = async (method: string, path: string, body: unknown = {}) => {
     const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {
@@ -41,7 +46,7 @@ function office(t: TestContext) {
     req.emit("close");
     return { status, text: parts.join("") };
   };
-  return { dir, db, inbox, request };
+  return { dir, db, inbox, request, sessions, permissions };
 }
 
 /** Every `route("GET", /^…$/` in http.ts, as a path with a sample for each parameter. */
@@ -63,10 +68,15 @@ function getRoutes(ids: { item: string; task: string; team: string }): string[] 
 
 test("an SDK session's raw session id is served by no route, stream or agent operation", async (t) => {
   const o = office(t);
-  const sessions = new SdkSessions(o.db, join(o.dir, "sessions"));
+  const sessions = o.sessions;
   const r = sessions.open({ harness: "claude", sessionId: RAW, agentId: "a-sdk", teamId: "t-sdk", cwd: o.dir, worktree: o.dir, model: "claude-haiku-5-5" });
   sessions.keeperStarted(r.id, { pid: 4242, start: "Wed Dec 16 15:00:00 2026", harness: { pid: 4243, pgid: 4243, start: "Wed Dec 16 15:00:00 2026", command: "claude" } });
   sessions.setState(r.id, "working");
+  // And a permission request it asked, waiting in Needs you.
+  o.permissions.asked(r.id, o.dir, {
+    requestId: "req-raw", toolUseId: "toolu_raw", toolName: "Bash", input: { command: "npm test" }, title: null, displayName: null, description: null,
+    decisionReason: null, blockedPath: null, mcpServer: null, subagent: null, forSession: false,
+  });
   // Something else in the office, so the routes have content to serve.
   const submitted = o.inbox.submit({ session: { harness: "manual", sessionId: "someone-else" }, item: { type: "milestone", fixed: "Fixed.", title: "Unrelated" } });
 
@@ -84,4 +94,5 @@ test("an SDK session's raw session id is served by no route, stream or agent ope
   }
   assert.ok(seen.some((s) => s.startsWith("200 GET /api/world")), seen.join("\n"));
   assert.ok(seen.some((s) => s.startsWith("200 GET /api/state")), seen.join("\n"));
+  assert.ok(seen.includes("200 GET /api/permissions"), "the session's permission item was served, without the raw id");
 });

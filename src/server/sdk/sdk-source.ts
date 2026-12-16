@@ -9,15 +9,17 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import type { EffortLevel, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import type { Said } from "../../shared/envelope.ts";
-import type { Harness, Presence } from "../../shared/types.ts";
+import type { Harness, PermissionAnswerGiven, PermissionItem, Presence } from "../../shared/types.ts";
 import type { LiveAgent } from "../agent-source.ts";
 import { AgentStartingError } from "../agent-starting.ts";
+import { InboxError } from "../errors.ts";
 import { type AnswerStore, ClaudeDriver, type DriverEvent, type QueryFn } from "./claude-driver.ts";
 import { claudeEnv, resolveClaude } from "./claude-env.ts";
 import type { ClaudeSessionSpec } from "./claude-options.ts";
 import { type PermissionRules, personRules, settingsFiles } from "./claude-permissions.ts";
 import { locateTranscript, recordedUuids } from "./claude-transcript.ts";
 import { KeeperLink, launchKeeper, readKeeperRecord } from "./keeper-client.ts";
+import type { PermissionItems } from "./permission-items.ts";
 import { projectInstructions } from "./project-instructions.ts";
 import type { SdkSessionRecord, SdkSessions, SdkState } from "./sessions.ts";
 
@@ -132,8 +134,8 @@ interface Entry {
 
 export interface SdkSourceOptions {
   runtime?: SdkRuntime;
-  /** Answers by request id, per session: where they outlive a restart (permission items, a later step). */
-  answers?: (recordId: string) => AnswerStore;
+  /** The founder's Needs-you items for what the sessions ask, and their answers, which outlive a restart. */
+  permissions?: PermissionItems;
   /** How long a delivery may wait for claude's receipt. */
   receiptMs?: number;
   driver?: { wedgeMs?: number; settleMs?: number; graceMs?: number };
@@ -250,9 +252,11 @@ export class SdkSource {
   async start(): Promise<void> {
     const found = this.sessions.recover();
     for (const line of [...found.signalled, ...found.refused]) this.log(`sdk: ${line}`);
+    for (const record of [...found.cut, ...found.ended]) this.options.permissions?.sessionGone(record.id, "the session stopped while the office was away");
     for (const record of found.running) {
       await this.run(record, "attach", null).catch((err: unknown) => {
         this.sessions.setState(record.id, "cut", `could not reattach: ${errorText(err)}`);
+        this.options.permissions?.sessionGone(record.id, "the session could not be reattached");
         this.log(`sdk: session ${record.id} could not be reattached: ${errorText(err)}`);
       });
     }
@@ -311,15 +315,51 @@ export class SdkSource {
     }
   }
 
+  /**
+   * The founder's answer to a permission item, handed to the session that asked. Refused when it no longer waits: answered
+   * already, withdrawn, or its session gone (then it is withdrawn, so it leaves Needs you).
+   */
+  answerPermission(id: string, input: { answer: PermissionAnswerGiven["answer"]; note?: string | null }): PermissionItem {
+    const permissions = this.options.permissions;
+    const found = permissions?.find(id);
+    if (!permissions || !found) throw new InboxError(404, "no such permission request");
+    const { item, session, requestId } = found;
+    if (item.state !== "waiting") throw new InboxError(409, `this permission request was already ${item.state}`, "permission_settled");
+    if (input.answer === "allow-session" && !item.forSession) throw new InboxError(400, "Allow for this session is not offered for this request: claude suggested no rule for it");
+    const note = input.answer === "deny" ? input.note?.trim() || null : null;
+    const entry = this.entries.get(session);
+    if (!entry) {
+      permissions.withdrawn(session, requestId, "the session is not running");
+      throw new InboxError(409, "the session that asked is not running, so nothing waits on this any more", "permission_moot");
+    }
+    const taken = entry.driver.answer(requestId, input.answer === "deny" ? { allow: false, note: note ?? undefined } : { allow: true, forSession: input.answer === "allow-session" });
+    if (taken === "refused") throw new InboxError(400, "Allow for this session is not offered for this request");
+    if (taken === "unknown") {
+      permissions.withdrawn(session, requestId, "claude no longer asks this");
+      throw new InboxError(409, "claude no longer asks this", "permission_moot");
+    }
+    permissions.answered(id, { answer: input.answer, note });
+    return permissions.get(id)!;
+  }
+
   private take(entry: Entry, event: DriverEvent): void {
     if (event.type === "receipt") {
       entry.receipts.get(event.uuid)?.();
       return;
     }
+    // Asks come before the session is registered too: a reattach's redelivered requests arrive while it opens.
+    if (event.type === "permission") {
+      this.options.permissions?.asked(entry.record.id, entry.record.cwd, event.request);
+      return;
+    }
+    if (event.type === "withdrawn") return this.options.permissions?.withdrawn(entry.record.id, event.requestId, "No longer needed: the turn was stopped");
     if (event.type === "note") return this.log(`sdk: session ${entry.record.id}: ${event.text}`);
     if (event.type === "gap") return this.log(`sdk: session ${entry.record.id}: lines through ${event.through} were dropped while no office read them`);
     if (event.type !== "state") return;
-    if (event.state === "cut" || event.state === "ended") entry.markGone();
+    if (event.state === "cut" || event.state === "ended") {
+      entry.markGone();
+      this.options.permissions?.sessionGone(entry.record.id, event.state === "cut" ? "the session was cut" : "the session ended");
+    }
     if (!this.entries.has(entry.record.id)) return;
     if (event.state === "ended") {
       this.sessions.ended(entry.record.id, event.reason);
@@ -337,8 +377,12 @@ export class SdkSource {
   }
 
   private answers(id: string): AnswerStore {
-    const given = this.options.answers?.(id);
-    if (given) return given;
+    const kept = this.options.permissions?.answers(id);
+    if (kept) return kept;
+    return this.inMemory(id);
+  }
+
+  private inMemory(id: string): AnswerStore {
     let kept = this.memory.get(id);
     if (!kept) this.memory.set(id, (kept = new Map()));
     return kept;

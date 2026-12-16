@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -836,4 +836,27 @@ export function sdkSessions(db: DatabaseSync): void {
 export function sdkSessionNames(db: DatabaseSync): void {
   addColumn(db, "sdk_sessions", "name", "TEXT");
   addColumn(db, "sdk_sessions", "seat", "TEXT");
+}
+
+/**
+ * Append-only migration 47: an SDK session's permission requests, one row per (session, request id), as the founder's
+ * Needs-you items (sdk/permission-items.ts). The answer given is kept as claude takes it (`result`), so a request claude asks
+ * again after an office restart is answered the same, never asked twice. `detail` is the item as shown (JSON).
+ */
+export function sdkPermissions(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS sdk_permissions (
+    id TEXT PRIMARY KEY,
+    session TEXT NOT NULL REFERENCES sdk_sessions(id),
+    request_id TEXT NOT NULL,
+    tool_use_id TEXT,
+    detail TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('waiting', 'answered', 'withdrawn')),
+    answer TEXT,
+    result TEXT,
+    withdrawn_why TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (session, request_id)
+  );
+  CREATE INDEX IF NOT EXISTS sdk_permissions_waiting ON sdk_permissions (state) WHERE state = 'waiting';`);
 }

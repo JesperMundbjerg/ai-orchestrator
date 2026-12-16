@@ -162,6 +162,11 @@ export function scriptedClaude(script: ClaudeScript = {}): { query: QueryFn; att
         if (!(await initialized)) throw new Error("Claude Code process exited before initialize");
         return {};
       },
+      // A reattach's initialize: answered as the first one is.
+      reinitialize: async () => {
+        if (!(await initialized)) throw new Error("Claude Code process exited before initialize");
+        return {};
+      },
       interrupt: () => {
         interrupts += 1;
         script.onInterrupt?.(at);

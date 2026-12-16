@@ -32,6 +32,8 @@ import type { World } from "./world.ts";
 import { InputLog, inputLogBatchSchema } from "./inputlog.ts";
 import { commentAnswerSchema, commentAskSchema, commentEditSchema, commentMatches, commentReleaseSchema, commentReplySchema, commentStatusSchema, commentVerifySchema, commentWithdrawSchema, pageCommentGroupSchema, pageCommentSchema, pageOriginsSchema, type PageComments } from "./pagecomments.ts";
 import { purgeSchema, type Transcripts } from "./records/transcripts.ts";
+import { permissionAnswerSchema, type PermissionItems } from "./sdk/permission-items.ts";
+import type { SdkSource } from "./sdk/sdk-source.ts";
 import { COMMENT_ID, commentEvent, parsePathFilter, parseVerificationFilter } from "../shared/pagecomments.ts";
 import { pipelineSchemas, waiverSchemas, overrideSchema, layoutSchema, deliveryHandoffSchema, deliveryReviewSchema, pipelineSubmitSchema, telemetryQuery, telemetryReportSchema } from "./pipelines/protocol.ts";
 import { connect, type ChangeBus } from "./office.ts";
@@ -49,7 +51,7 @@ function route<T>(method: string, pattern: RegExp, schema: Schema<T>, handler: (
   return [method, pattern, (req, body, params) => handler(req, schema.parse(body), params)];
 }
 
-export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; transcripts?: Transcripts; inputLog?: InputLog; bus?: ChangeBus }): Server {
+export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; transcripts?: Transcripts; inputLog?: InputLog; bus?: ChangeBus; sdk?: SdkSource; permissions?: PermissionItems }): Server {
   const inputLog = opts.inputLog ?? new InputLog();
   const clients = new Set<ServerResponse>();
   // The office's announcements, wired by its composition root (office.ts); a server made without one wires its own.
@@ -120,6 +122,9 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     // The office's transcript copies (records/transcripts.ts): sizes by hashed session, and the founder's purge.
     route("GET", /^\/api\/transcripts$/, emptySchema, () => needTranscripts().holdings()),
     route("POST", /^\/api\/transcripts\/purge$/, purgeSchema, (_r, b) => needTranscripts().purgeHoldings(b)),
+    // An SDK session's permission requests (Needs you); answered only by the founder, never by approve-all.
+    route("GET", /^\/api\/permissions$/, emptySchema, () => needSdk().permissions.list()),
+    route("POST", /^\/api\/permissions\/(perm-[0-9a-f-]+)\/answer$/, permissionAnswerSchema, (_r, b, [id]) => needSdk().source.answerPermission(id!, b)),
     // A team's other worktrees (lanes), and folding a project into another; neither touches anything on disk.
     route("GET", /^\/api\/world\/teams\/([\w-]+)\/worktrees$/, emptySchema, (_r, _b, [id]) => needWorld().worktrees(id!)),
     route("POST", /^\/api\/world\/teams\/([\w-]+)\/worktrees$/, validation.worktreeSchema, (_r, b, [id]) => needWorld().addWorktree(id!, b.path)),
@@ -273,6 +278,11 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
   function needWorld(): World {
     if (!world) throw new InboxError(404, "this service runs without the office world");
     return world;
+  }
+
+  function needSdk(): { source: SdkSource; permissions: PermissionItems } {
+    if (!opts.sdk || !opts.permissions) throw new InboxError(404, "this service runs no SDK sessions");
+    return { source: opts.sdk, permissions: opts.permissions };
   }
 
   function needTranscripts(): Transcripts {

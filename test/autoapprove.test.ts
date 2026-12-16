@@ -10,6 +10,8 @@ import { createInboxServer } from "../src/server/http.ts";
 import { formatReply } from "../src/shared/agent-client.ts";
 import type { SubmitInput } from "../src/shared/types.ts";
 import { listenMade, noPresence } from "./helpers.ts";
+import { PermissionItems } from "../src/server/sdk/permission-items.ts";
+import { SdkSessions } from "../src/server/sdk/sessions.ts";
 
 const session = { harness: "manual" as const, sessionId: "approve-all-owner" };
 function setup(t: TestContext) {
@@ -276,4 +278,20 @@ test("setting HTTP writes use normal JSON/origin guards and reject invalid enabl
   ] as const) assert.equal((await fetch(url, { method: "POST", headers, body })).status, status);
   const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: '{"enabled":true}' });
   assert.deepEqual(await response.json(), { enabled: true, count: 0 });
+});
+
+test("Approve all never answers an SDK session's permission request: only the founder's own answer does", (t) => {
+  const { db, inbox, auto, submit, dir } = setup(t);
+  const record = new SdkSessions(db, join(dir, "sessions")).open({ harness: "claude", sessionId: null, cwd: dir });
+  const permissions = new PermissionItems(db);
+  const asked = permissions.asked(record.id, dir, {
+    requestId: "req-1", toolUseId: "toolu_1", toolName: "Bash", input: { command: "rm -rf dist" }, title: null, displayName: null, description: null,
+    decisionReason: null, blockedPath: null, mcpServer: null, subagent: null, forSession: true,
+  });
+  auto.setEnabled(true);
+  const milestone = submit({ type: "milestone", fixed: "Fixed.", title: "Ready" });
+  assert.equal(inbox.detail(milestone.itemId).replies.length, 1, "approve-all is on and answers inbox items");
+  auto.sweep();
+  assert.equal(permissions.get(asked.id)!.state, "waiting", "the permission still waits for the founder");
+  assert.equal(permissions.answers(record.id).get("req-1"), undefined, "and nothing was handed to claude");
 });

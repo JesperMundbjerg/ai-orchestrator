@@ -273,6 +273,48 @@ export interface ItemSummary extends Item {
   thread: ItemThread;
 }
 
+/**
+ * What an SDK session asks before a tool call that would have prompted in its terminal, as the founder sees it in Needs you
+ * (src/server/sdk/permission-items.ts). Answered only by the founder's own answer: approve-all never answers one.
+ */
+export interface PermissionItem {
+  id: string;
+  /** The session's handle (`sdk:<record id>`), and its agent in the office when it is seated. */
+  handle: string;
+  agent: { id: string; name: string } | null;
+  toolName: string;
+  /** Claude's own words for the ask, as it gave them. */
+  title: string | null;
+  displayName: string | null;
+  description: string | null;
+  decisionReason: string | null;
+  blockedPath: string | null;
+  /** A subagent's ask names it. */
+  subagent: string | null;
+  action: PermissionAction;
+  /** "Allow for this session" is offered: claude suggested the rules for it. */
+  forSession: boolean;
+  state: PermissionState;
+  answer: PermissionAnswerGiven | null;
+  /** Why it was withdrawn: the turn was stopped, the session ended, or claude no longer asks. */
+  withdrawnWhy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const PERMISSION_STATES = ["waiting", "answered", "withdrawn"] as const;
+export type PermissionState = (typeof PERMISSION_STATES)[number];
+
+export const PERMISSION_ANSWERS = ["allow", "allow-session", "deny"] as const;
+export type PermissionAnswerGiven = { answer: (typeof PERMISSION_ANSWERS)[number]; note: string | null; at: string };
+
+/** The action itself, for the card: a command, a diff the office computed against the file on disk, an MCP call, or the input. */
+export type PermissionAction =
+  | { kind: "command"; command: string; description: string | null; cwd: string | null }
+  | { kind: "edit"; path: string; diff: string; truncated: boolean; note: string | null }
+  | { kind: "mcp"; server: string; tool: string; input: string }
+  | { kind: "input"; input: string };
+
 export interface InboxState {
   projects: Project[];
   tasks: Task[];

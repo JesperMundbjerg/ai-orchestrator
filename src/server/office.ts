@@ -25,6 +25,7 @@ import { Usage, USAGE_ROOTS, type UsageRoots } from "./usage.ts";
 import { World } from "./world.ts";
 import { Desktops } from "./desktop.ts";
 import { Transcripts, type KnownSession } from "./records/transcripts.ts";
+import { PermissionItems } from "./sdk/permission-items.ts";
 import { SdkSource } from "./sdk/sdk-source.ts";
 import { SdkSessions } from "./sdk/sessions.ts";
 
@@ -32,7 +33,8 @@ import { SdkSessions } from "./sdk/sessions.ts";
 export type ChangeReason =
   | "item" | "reply" | "task" | "project" | "auto-approve" // the inbox
   | "world" | "activity" // the office (activity: only what is drawn)
-  | "presence" // herdr
+  | "presence" // herdr, and the office's own SDK sessions
+  | "permission" // an SDK session's permission requests (Needs you)
   | "usage" | "machine" | "lanes" | "lease" | "page-comments";
 
 /**
@@ -259,6 +261,8 @@ export interface Office {
   herdr: Herdr;
   /** The office's own SDK sessions (sdk/sdk-source.ts): none until a start chooses that backend. */
   sdk: SdkSource;
+  /** What those sessions ask before a tool call, as Needs-you items (sdk/permission-items.ts). */
+  permissions: PermissionItems;
   inbox: Inbox;
   autoApprove: AutoApprove;
   world: World;
@@ -325,7 +329,13 @@ export function createOffice(config: OfficeConfig): Office {
   // The office's own copy of every Claude transcript it knows of, kept until an explicit purge (founder decision 8).
   const transcripts = new Transcripts({ db, dir: join(dir, "transcripts"), claudeProjects: config.claudeProjects, log });
   // The office's own SDK sessions, each behind a keeper in <data>/sessions; the world sees them beside herdr's agents.
-  const sdk = new SdkSource(new SdkSessions(db, join(dir, "sessions")), { log });
+  const permissions = new PermissionItems(db, {
+    agentOf: (handle) => {
+      const agent = world.snapshot().agents.find((a) => a.paneId === handle);
+      return agent ? { id: agent.id, name: agent.name } : null;
+    },
+  });
+  const sdk = new SdkSource(new SdkSessions(db, join(dir, "sessions")), { log, permissions });
   world = new World(db, new AgentSources(herdr, sdk), () => inbox.officeInputs(), undefined, undefined, {
     crew,
     usage,
@@ -392,6 +402,7 @@ export function createOffice(config: OfficeConfig): Office {
   const connection = connect({ inbox, herdr, world, machine, usage, standing, leases, pageComments }, log);
   const bus = connection.bus;
   sdk.onChange = () => bus.publish("presence");
+  permissions.onChange = () => bus.publish("permission");
 
   const syncLaneRouting = () => laneRouting.sync(world.snapshot(), piPaused(crew.state().tree.mode, usage.crewPause()));
   // Work bound to a run that landed is accepted with its landing; this catches runs that closed before that, or whose acceptance failed.
@@ -417,7 +428,7 @@ export function createOffice(config: OfficeConfig): Office {
 
   const guarded = (name: string, fn: () => void) => { try { fn(); } catch (err) { log(`${name}: ${(err as Error).message}`); } };
   return {
-    dir, db, herdr, sdk, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, transcripts, nudges, stalls, bus, sweeps,
+    dir, db, herdr, sdk, permissions, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, transcripts, nudges, stalls, bus, sweeps,
     start() {
       connection.begin();
       void stalls?.start().catch((err: Error) => log(`stall watch: ${err.message}`));
