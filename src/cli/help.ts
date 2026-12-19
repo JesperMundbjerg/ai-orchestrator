@@ -241,7 +241,13 @@ The service is INBOX_URL (default http://127.0.0.1:4870).`,
                                   counted, never summed as 0), landings (first-parent commits on its landing branch) and
                                   reverts, the founder's still-wrong returns and change requests, and the registry's metrics
                                   (land-min, land-tokens, check-share, … @project or @all); then all projects, and the office
-                                  runs filed under no team. --json prints GET /api/metrics as it is`,
+                                  runs filed under no team. --json prints GET /api/metrics as it is
+  inbox metrics --measure-trailers [--project SLUG|all] [--json]
+                                  every Measure: trailer on each project's landing branch (Measure: <id>, baseline N
+                                  (<window>), with Expect:/Revert-if: <id> <op> N), re-measured: the registry's value over
+                                  the baseline window and as long again after the commit, its conditions, and one word
+                                  (helped, worse, no change, too few, not due, unmeasured, unparsed). @all in a project's
+                                  trailer is that project; FysikLab's own ids are measured there`,
 };
 
 /** The commands that share another command's detail. */

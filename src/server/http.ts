@@ -128,6 +128,7 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     // The office's transcript copies (records/transcripts.ts): sizes by hashed session, and the founder's purge.
     route("GET", /^\/api\/transcripts$/, emptySchema, () => needTranscripts().holdings()),
     route("GET", /^\/api\/metrics$/, emptySchema, (r) => needMetrics().report(metricsQuery(new URL(r.url ?? "/", "http://localhost").searchParams))),
+    route("GET", /^\/api\/metrics\/trailers$/, emptySchema, (r) => needMetrics().trailers({ project: metricsQuery(new URL(r.url ?? "/", "http://localhost").searchParams).project })),
     route("POST", /^\/api\/transcripts\/purge$/, purgeSchema, (_r, b) => needTranscripts().purgeHoldings(b)),
     // An SDK session's permission requests (Needs you); answered only by the founder, never by approve-all.
     route("GET", /^\/api\/permissions$/, emptySchema, () => needSdk().permissions.list()),

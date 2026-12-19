@@ -1323,3 +1323,46 @@ export interface MetricsReport {
   /** Office runs in the window filed under no team (and, of those, under no project either): a gap, shown. */
   unattributed: { sessions: number; runs: number; withoutProject: number };
 }
+
+/** An `Expect:` or `Revert-if:` condition on a trailer's metric, checked against its value after the commit; null when unmeasured. */
+export interface TrailerCondition {
+  op: string;
+  number: number;
+  met: boolean | null;
+}
+
+/** One `Measure:` trailer from a project's landing branch, re-measured by the registry (server/metrics/trailers.ts). */
+export interface TrailerMeasure {
+  project: string;
+  sha: string;
+  /** The commit's subject line, at most 120 characters. */
+  subject: string;
+  committedAt: string;
+  /** The id as the trailer wrote it, and the office metric it was measured as when that differs (`@all` is the project). */
+  id: string;
+  measuredAs?: string;
+  metric: string | null;
+  unit?: string;
+  /** The trailer's own baseline, as written. */
+  baseline: string;
+  /** The trailer's baseline window in local days, both included; null when it gave none. */
+  window?: { from: string; to: string } | null;
+  /** The registry's value over the baseline window, and over as long again after the commit (capped at now). */
+  before: { value: number | null; n: number } | null;
+  after: { value: number | null; n: number } | null;
+  /** Whether the after window has fully elapsed. */
+  due: boolean;
+  expect: TrailerCondition[];
+  revertIf: TrailerCondition[];
+  verdict: "helped" | "worse" | "no change" | "too few" | "not due" | "unmeasured" | "unparsed";
+  note?: string;
+}
+
+/** `GET /api/metrics/trailers`: every office project's Measure: trailers, re-measured; projects whose repository could not be read listed apart. */
+export interface MetricsTrailers {
+  generatedAt: string;
+  /** Each project read, with how many of its commits carry a Measure: trailer. */
+  projects: { project: string; landingBranch: string; commits: number }[];
+  unread: string[];
+  trailers: TrailerMeasure[];
+}

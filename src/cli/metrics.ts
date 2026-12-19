@@ -3,10 +3,17 @@
 
 import { parseArgs } from "node:util";
 import { get } from "../shared/agent-client.ts";
-import type { MetricsReport, MetricsScope, MetricValue } from "../shared/types.ts";
+import type { MetricsReport, MetricsScope, MetricsTrailers, MetricValue, TrailerMeasure } from "../shared/types.ts";
 
 export async function metricsCommand(argv: string[]): Promise<void> {
-  const { values } = parseArgs({ args: argv, options: { project: { type: "string" }, from: { type: "string" }, to: { type: "string" }, json: { type: "boolean" } }, strict: true });
+  const { values } = parseArgs({ args: argv, options: { project: { type: "string" }, from: { type: "string" }, to: { type: "string" }, json: { type: "boolean" },
+    "measure-trailers": { type: "boolean" } }, strict: true });
+  if (values["measure-trailers"]) {
+    if (values.from || values.to) throw new Error("--measure-trailers measures each trailer over its own window: --from and --to do not apply");
+    const trailers = await get<MetricsTrailers>(`/api/metrics/trailers${values.project ? `?${new URLSearchParams({ project: values.project })}` : ""}`);
+    console.log(values.json ? JSON.stringify(trailers, null, 2) : trailersText(trailers));
+    return;
+  }
   const query = new URLSearchParams();
   for (const key of ["project", "from", "to"] as const) if (values[key]) query.set(key, values[key]!);
   const report = await get<MetricsReport>(`/api/metrics${query.size ? `?${query}` : ""}`);
@@ -47,5 +54,26 @@ export function metricsText(r: MetricsReport): string {
   for (const p of r.projects) lines.push("", ...scopeLines(p, `${p.project}${p.repo && p.repo !== p.project ? ` (${p.repo})` : ""}`));
   const u = r.unattributed;
   lines.push("", u.runs ? `unattributed: ${u.runs} office runs in ${u.sessions} sessions filed under no team${u.withoutProject ? ` (${u.withoutProject} under no project either, so in no total above)` : ""}` : "unattributed: none: every office run in the window is filed under a team");
+  return lines.join("\n");
+}
+
+const measured = (v: TrailerMeasure["before"] | undefined) => (v == null ? "no window" : `${v.value == null ? "none" : +v.value.toFixed(v.value < 1 ? 4 : 2)} (n ${v.n})`);
+
+/** One trailer as FysikLab's --measure-trailers prints it: commit, metric, the trailer's baseline against the registry's, conditions, verdict. */
+export function trailerLine(t: TrailerMeasure): string {
+  const conditions = [...t.expect.map((c) => `Expect ${c.op} ${c.number}: ${c.met == null ? "?" : c.met ? "met" : "missed"}`),
+    ...t.revertIf.map((c) => `Revert-if ${c.op} ${c.number}: ${c.met == null ? "?" : c.met ? "REVERT" : "no"}`)];
+  return `${t.sha.slice(0, 10)} ${t.subject.slice(0, 90)}\n  ${t.id}${t.measuredAs ? ` (as ${t.measuredAs})` : ""}${t.unit ? ` [${t.unit}]` : ""} · trailer baseline ${t.baseline}`
+    + (t.metric ? ` · registry before ${measured(t.before)} · after ${measured(t.after)}${t.due ? " · due" : ""}` : "")
+    + `${conditions.length ? ` · ${conditions.join(" · ")}` : ""} · ${t.verdict}${t.note ? ` (${t.note})` : ""}`;
+}
+
+export function trailersText(r: MetricsTrailers): string {
+  const lines = [`Measure: trailers re-measured from the office's records (${r.trailers.length} in ${r.projects.reduce((n, p) => n + p.commits, 0)} commits)`];
+  for (const p of r.projects) {
+    const mine = r.trailers.filter((t) => t.project === p.project);
+    lines.push("", `${p.project} (${p.landingBranch || "landing branch"}): ${mine.length ? `${mine.length} trailers` : "no Measure: trailers"}`, ...mine.map(trailerLine));
+  }
+  if (r.unread.length) lines.push("", `repository not read: ${r.unread.join(", ")}`);
   return lines.join("\n");
 }

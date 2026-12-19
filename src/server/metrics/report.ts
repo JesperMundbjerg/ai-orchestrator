@@ -12,11 +12,12 @@ import { sessionKey } from "../db.ts";
 import { Adapters } from "../adapter.ts";
 import { landingRef } from "../worktrees.ts";
 import { fail } from "../../shared/agent-protocol.ts";
-import type { MetricsReport, MetricsScope, MetricValue } from "../../shared/types.ts";
+import type { MetricsReport, MetricsScope, MetricsTrailers, MetricValue } from "../../shared/types.ts";
 import { gitFiling, type Filing } from "./runs.ts";
 import { branchLandings, pipelineLandings, type Landing } from "./landings.ts";
 import { metric, reportIds, scriptOf, type MetricInput, type MetricRun } from "./registry.ts";
 import { PHASES, type Phase } from "./phases.ts";
+import { measureTrailer, parseMeasureTrailers, trailerCommits } from "./trailers.ts";
 
 const DAY = 86_400_000;
 type Row = Record<string, unknown>;
@@ -78,6 +79,7 @@ export interface MetricsReportsDeps {
   /** The branch a repository's landings are read on (default worktrees.ts landingRef). */
   landingRef?: (root: string, integrationBranch: string | null) => { ref: string; name: string };
   landings?: typeof branchLandings;
+  trailerCommits?: typeof trailerCommits;
   now?: () => Date;
 }
 
@@ -100,9 +102,11 @@ export class MetricsReports {
     this.filing = deps.filing ?? gitFiling(this.adapters);
   }
 
-  async report(query: MetricsQuery = {}): Promise<MetricsReport> {
-    const now = (this.deps.now ?? (() => new Date()))();
-    const { from, to, fromDay, toDay } = metricsWindow(query, now);
+  /**
+   * Everything a metric reads over [from, to): the office's projects and their landing branches, runs filed under them,
+   * landings, the founder's returns on comments and items. Both the report and the trailers' re-measurement read it.
+   */
+  private async gather(from: number, to: number) {
     const filings = new Map<string, Filing | null>();
     const fileOf = (folder: string | null) => {
       if (!folder) return null;
@@ -140,12 +144,11 @@ export class MetricsReports {
     });
     for (const r of metricRuns) if (r.project && !projects.has(r.project)) projects.set(r.project, { project: r.project, root: null, repo: null });
 
-    const wanted = query.project ? [projects.get(query.project) ?? { project: query.project, root: null, repo: null }] : [...projects.values()];
-
     // Landings: what reached each project's landing branch (all of them, for the total), and pipeline landings published elsewhere.
     const landed = new Set<string>();
     const landings: Landing[] = [];
     const branches = new Map<string, string>();
+    const refs = new Map<string, { root: string; ref: string }>();
     for (const p of projects.values()) {
       if (!p.root || !p.repo) continue;
       const adapter = this.adapters.read(p.root, p.repo).adapter;
@@ -159,6 +162,7 @@ export class MetricsReports {
       if (!found) continue;
       landed.add(p.project);
       branches.set(p.project, ref.name);
+      refs.set(p.project, { root: p.root, ref: ref.ref });
       landings.push(...found);
     }
     const shas = new Set(landings.map((l) => l.sha));
@@ -184,6 +188,43 @@ export class MetricsReports {
       });
 
     const input: MetricInput = { runs: metricRuns, landings, comments, items, landed, from, to };
+    return { input, projects, branches, refs, metricRuns, landings, landed, comments, items };
+  }
+
+  /**
+   * Every Measure: trailer on each office project's landing branch (or one project's), re-measured over the office's
+   * records from the earliest baseline window to now. A repository that cannot be read is listed in `unread`.
+   */
+  async trailers(query: Pick<MetricsQuery, "project"> = {}): Promise<MetricsTrailers> {
+    const now = (this.deps.now ?? (() => new Date()))();
+    const end = now.getTime() + 1;
+    const first = await this.gather(end - DAY, end);
+    const wanted = query.project ? [query.project] : [...first.projects.keys()];
+    const commits = new Map<string, NonNullable<Awaited<ReturnType<typeof trailerCommits>>>>();
+    const unread: string[] = [];
+    for (const project of wanted) {
+      const at = first.refs.get(project);
+      const found = at ? await (this.deps.trailerCommits ?? trailerCommits)(at.root, at.ref) : null;
+      if (found) commits.set(project, found); else unread.push(project);
+    }
+    const parsed = [...commits].flatMap(([project, list]) => list.flatMap((c) => parseMeasureTrailers(c.body).map((trailer) => ({ project, c, trailer }))));
+    // One read of the records over everything the trailers look at: their windows, and from each commit to now.
+    const from = Math.min(end - DAY, ...parsed.map(({ c, trailer }) => Math.min(c.at, trailer.window?.from ?? c.at)));
+    const data = from < end - DAY ? await this.gather(from, end) : first;
+    const known = new Set(data.projects.keys());
+    return {
+      generatedAt: now.toISOString(),
+      projects: [...commits].map(([project, list]) => ({ project, landingBranch: data.branches.get(project) ?? first.branches.get(project) ?? "", commits: list.length })),
+      unread,
+      trailers: parsed.map(({ project, c, trailer }) => measureTrailer(trailer, { project, sha: c.sha, subject: c.subject, at: c.at }, now.getTime(), data.input, known)),
+    };
+  }
+
+  async report(query: MetricsQuery = {}): Promise<MetricsReport> {
+    const now = (this.deps.now ?? (() => new Date()))();
+    const { from, to, fromDay, toDay } = metricsWindow(query, now);
+    const { input, projects, branches, metricRuns, landings, landed, comments, items } = await this.gather(from, to);
+    const wanted = query.project ? [projects.get(query.project) ?? { project: query.project, root: null, repo: null }] : [...projects.values()];
     const scope = (project: string, p: Project | null): MetricsScope => {
       const mine = metricRuns.filter((r) => r.project !== null && (project === "all" || r.project === project));
       const lands = landings.filter((l) => project === "all" || l.project === project);
