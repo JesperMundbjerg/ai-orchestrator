@@ -7,7 +7,8 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { Server } from "node:http";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { Inbox } from "../src/server/inbox.ts";
@@ -17,7 +18,7 @@ import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts"
 import { createAgentClient, createAgentRequest } from "../src/shared/agent-client.ts";
 import type { CrewTree } from "../src/shared/crewtree.ts";
 import { OFFICE_TOOLS, runTool } from "../src/shared/office-tools.ts";
-import type { SessionInput } from "../src/shared/types.ts";
+import type { CrewReport, SessionInput, WorldAgent } from "../src/shared/types.ts";
 import { git, listenMade, noPresence, tempDir } from "./helpers.ts";
 
 const desktop = (cwd: string, sessionId: string): SessionInput => ({ harness: "claude", sessionId, cwd });
@@ -170,6 +171,83 @@ test("shared starts the member in a pane in the lead's checkout, on the lead's t
   const sent = o.db.prepare("SELECT text, thread_id FROM messages WHERE text LIKE '%Writes: src/grind.ts'").all() as Array<{ text: string; thread_id: string }>;
   assert.deepEqual(sent.map((m) => [m.text, m.thread_id]), [["Pair on the grinder.\n\nWrites: src/grind.ts", s.thread]]);
   assert.deepEqual(o.sent(s.thread), [{ from: o.leadId, office: 0 }], "the lead's message, not the founder's");
+});
+
+/** Writes each file (path to its text) in a checkout and commits them all; the new commit's sha. */
+function commit(cwd: string, files: Record<string, string>, message: string): string {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), text);
+  }
+  git(cwd, "add", "-A");
+  git(cwd, "commit", "-q", "-m", message);
+  return git(cwd, "rev-parse", "HEAD");
+}
+
+const done = (commit: string | undefined, changed: string[] = ["src/lens.ts"]): CrewReport => ({ status: "done", changed, why: "The edges no longer chip.", verified: ["npm test: 12 pass"], ...(commit ? { commit } : {}) });
+
+test("a done report's commit is checked against the member's writes: its first line says how many files are outside them, and the next names each", async (t) => {
+  const o = await office(t);
+  const s = await o.world.startCrew(o.lead, { task: "Make the lens grind evenly.", rule: "1", writes: ["src/lens*.ts", "test/lens*"] });
+  const member = o.world.state().agents.find((a) => a.paneId === s.paneId)!;
+  const tree = s.worktree!.path;
+  const base = git(tree, "rev-parse", "HEAD");
+  const report = (r: CrewReport, who: WorldAgent = member) => o.world.messages.report(who, r);
+
+  const stray = commit(tree, { "src/lens.ts": "grind\n", "test/lens.test.ts": "ok\n", "docs/notes.md": "mine?\n" }, "lens");
+  const first = report(done(stray, ["src/lens.ts", "test/lens.test.ts"]));
+  const lines = first.text.split("\n");
+  assert.equal(lines[0], `Report: done · commit ${stray} · office check: 1 of 3 changed files outside its writes`);
+  assert.equal(lines[1], `Outside its writes (src/lens*.ts, test/lens*) in ${base.slice(0, 7)}..${stray.slice(0, 7)}: docs/notes.md (added). Send each back, or to its owner.`);
+  assert.equal(lines[2], "Changed: src/lens.ts, test/lens.test.ts", "the files the member says it changed stay its own words");
+  const range = `${base.slice(0, 7)}..${stray.slice(0, 7)}`;
+  assert.deepEqual(first.report?.check, { writes: ["src/lens*.ts", "test/lens*"], range, changed: 3, stray: ["docs/notes.md (added)"] });
+  assert.deepEqual(o.world.messages.list().find((m) => m.id === first.id)?.report?.check, first.report?.check, "stored with the report");
+
+  // Its fix takes the stray file out again: from where it started, its work now changes only its own files.
+  git(tree, "rm", "-q", "docs/notes.md");
+  git(tree, "commit", "-q", "-m", "drop the notes");
+  const clean = git(tree, "rev-parse", "HEAD");
+  const second = report(done(clean));
+  assert.equal(second.text.split("\n")[0], `Report: done · commit ${clean} · office check: 2 changed files, all inside its writes`);
+  assert.ok(!second.text.includes("Outside its writes"));
+
+  // The check is the office's: a member cannot hand one in, and only a done report is checked.
+  const forged = report({ ...done(stray), check: { writes: ["**"], stray: [], changed: 3, range: "x" } });
+  assert.deepEqual(forged.report?.check?.stray, ["docs/notes.md (added)"]);
+  assert.equal(report({ ...done(stray), status: "progress", verified: [] }).report?.check, undefined);
+  assert.equal(report({ ...done(undefined), status: "blocked", verified: [] }).report?.check, undefined);
+
+  // What it cannot check it says, on the same first line.
+  assert.equal(report(done(undefined)).text.split("\n")[0], "Report: done · office check not run: the report names no commit");
+  assert.equal(report(done(undefined, [])).report?.check, undefined, "a done report with nothing changed and no commit has nothing to check");
+  assert.equal(report(done("abcdef1")).text.split("\n")[0], "Report: done · commit abcdef1 · office check not run: its checkout has no commit abcdef1");
+});
+
+test("a member rebased onto its lead's newer work is checked from where it meets the lead's checkout; one started another way is not checked", async (t) => {
+  const o = await office(t);
+  const s = await o.world.startCrew(o.lead, { task: "Lens.", rule: "1", writes: ["src/lens*.ts"] });
+  const member = o.world.state().agents.find((a) => a.paneId === s.paneId)!;
+  const tree = s.worktree!.path;
+  commit(tree, { "src/lens.ts": "grind\n" }, "lens");
+  // Meanwhile the lead lands someone else's work, and the member rebases onto it.
+  const landed = commit(o.root, { "docs/other.md": "theirs\n" }, "someone else's");
+  git(tree, "rebase", "-q", "main");
+  const rebased = git(tree, "rev-parse", "HEAD");
+  const r = o.world.messages.report(member, done(rebased));
+  assert.equal(r.text.split("\n")[0], `Report: done · commit ${rebased} · office check: 1 changed file, all inside its writes`, "the file the lead landed is not counted as the member's");
+  assert.equal(r.report?.check?.range, `${landed.slice(0, 7)}..${rebased.slice(0, 7)}`);
+  // A commit that does not hold where it started cannot be measured from there.
+  const elsewhere = git(o.root, "commit-tree", "-m", "orphan", git(o.root, "rev-parse", "HEAD^{tree}"));
+  assert.match(o.world.messages.report(member, done(elsewhere)).text.split("\n")[0]!, new RegExp(`office check not run: ${elsewhere.slice(0, 7)} does not contain \\w{7}, the commit it started from$`));
+
+  // A member started in a shared pane is checked from the lead's commit when it started; one crew_start did not start, never.
+  const shared = await o.world.startCrew(o.lead, { task: "Pair.", rule: "3", writes: ["src/grind.ts"], shared: true });
+  const pair = o.world.state().agents.find((a) => a.paneId === shared.paneId)!;
+  const sha = commit(o.root, { "src/grind.ts": "pair\n", "src/lens.ts": "theirs\n" }, "pair");
+  assert.deepEqual(o.world.messages.report(pair, done(sha)).report?.check?.stray, ["src/lens.ts (added)"]);
+  o.db.prepare("DELETE FROM crew_writes WHERE agent_id = ?").run(pair.id);
+  assert.equal(o.world.messages.report(pair, done(sha)).report?.check, undefined);
 });
 
 test("a lead reads the guide for crew_start, and starts a member with the tool over HTTP; a refusal is one it can fix", async (t) => {

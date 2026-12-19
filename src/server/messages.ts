@@ -21,6 +21,7 @@ import { WaitingMessages } from "./waiting.ts";
 import { offlineRecipient, withOffline } from "../shared/waiting.ts";
 import { MessageLoops } from "./loops.ts";
 import { OfficeNotices } from "./notices.ts";
+import { CrewWrites, checkSummary } from "./crewwrites.ts";
 import { Undelivered, type GoneDeliveries } from "./undelivered.ts";
 import { leftBeforeArrival } from "../shared/delivery.ts";
 import type { AgentSource } from "./agent-source.ts";
@@ -100,6 +101,7 @@ export class Messages {
   private waiting = new WaitingMessages();
   private loops: MessageLoops;
   readonly founderNotices: OfficeNotices;
+  private crewWrites: CrewWrites;
   private undelivered: Undelivered;
   /** One announcement per transaction, however many of this module's calls nest in it. */
   private readonly announce = () => this.changed();
@@ -192,6 +194,7 @@ export class Messages {
     const nudges = wiring.nudges ?? new Nudges(db);
     this.loops = new MessageLoops(db, nudges);
     this.founderNotices = new OfficeNotices(db);
+    this.crewWrites = new CrewWrites(db, now);
     this.undelivered = new Undelivered(db, FREE, nudges);
     // This service owns all sends. On startup, a persisted claim has no sender left to
     // settle it and must not reserve its agent forever. It may already have been typed:
@@ -359,7 +362,10 @@ export class Messages {
     const shared = this.db.prepare(`SELECT m.thread_id FROM messages m JOIN message_deliveries d ON d.message_id = m.id
       WHERE m.thread_id IS NOT NULL AND ((m.from_agent_id = ? AND d.agent_id = ?) OR (m.from_agent_id = ? AND d.agent_id = ?))
       ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`).get(from.id, lead.id, lead.id, from.id) as Row | undefined;
-    const message = this.store("message", from.id, null, reportText(report), null, [lead.id], replay, false, [], false, false, shared ? str(shared.thread_id) : undefined, report);
+    // The office's own check of a done report's commit against the member's files (crewwrites.ts), stored with it.
+    const check = this.crewWrites.check(from, lead, report);
+    const stored: CrewReport = check ? { ...report, check } : report;
+    const message = this.store("message", from.id, null, reportText(stored), null, [lead.id], replay, false, [], false, false, shared ? str(shared.thread_id) : undefined, stored);
     return this.blind() ? message : withOffline([message], state.agents, state.teams)[0]!;
   }
 
@@ -1103,7 +1109,8 @@ function toMessage(r: Row, deliveries: Delivery[]): Message {
 /** A report as its lead reads it: the six parts leads ask for, one per line, the empty ones left out. */
 export function reportText(r: CrewReport): string {
   return [
-    `Report: ${r.status}${r.commit ? ` · commit ${r.commit}` : ""}`,
+    `Report: ${r.status}${r.commit ? ` · commit ${r.commit}` : ""}${r.check ? ` · ${checkSummary(r.check)}` : ""}`,
+    ...(r.check?.stray.length ? [`Outside its writes (${r.check.writes.join(", ")}) in ${r.check.range}: ${r.check.stray.join(", ")}. Send each back, or to its owner.`] : []),
     `Changed: ${r.changed.length ? r.changed.join(", ") : "nothing"}`,
     `Why: ${r.why}`,
     ...(r.verified.length ? [`Verified: ${r.verified.join("; ")}`] : []),

@@ -949,6 +949,21 @@ export interface CrewReport {
   needsOutside?: string;
   questions?: string;
   commit?: string;
+  /** The office's check of a done report's commit against the files crew_start gave its member: set by the office, never by the member. */
+  check?: ReportCheck;
+}
+
+/** What the office found comparing a member's done report's commit with its writes (crew_start's globs). */
+export interface ReportCheck {
+  writes: string[];
+  /** The commits compared, `<from>..<commit>` (short): from where the member's work starts. Absent when it was not checked. */
+  range?: string;
+  /** How many files that range changes. */
+  changed?: number;
+  /** The changed files no glob of writes covers, each `path (added|modified|deleted|type changed)`, in diff order. */
+  stray: string[];
+  /** Why it was not checked, when it was not. */
+  unchecked?: string;
 }
 
 export interface AllLeadsResult {

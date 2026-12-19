@@ -174,7 +174,7 @@ const LEDGER: Entry[] = [
   { v1: "The crew guide also carries the founder's switch", office: "crew_start applies the founder's switch and pauses itself, and crew_guide says them" },
   { v1: "gives it its task", home: "tool:crew_start", says: "give it the task with its Writes line" },
   { v1: "give each one files of its own", home: "brief", says: "Give each member files of its own (writes)" },
-  { v1: "surface-check", gap: "no v2 check of a member's commit against its files yet: Clara's call (the office checks a done report's commit, or the lead compares changed with writes)" },
+  { v1: "surface-check", office: "the office checks a done report's commit against the member's writes; the report's first line says how many files are outside them, the next names each (crewwrites.ts)" },
   { v1: "Tell each crew member to report to you", home: "member", says: "report to Lead (report), never to the founder" },
   { v1: "Put the office-messages paragraph of your brief in each crew task once", office: "a member on v2 is served the rules with its tools; on v1 crew_start gives it the tag rules in its brief" },
   { v1: "Ask for each report in six parts", home: "tool:report", says: "\"left_undone\"" },
@@ -238,5 +238,5 @@ test("every sentence of today's lead brief has its one home on v2, said there on
     if (entry.home === "brief") assert.equal(text.split(entry.says).length - 1, 1, `the brief says "${entry.says}" once`);
   }
   // The gaps still open, listed so none is lost: each is a decision for the lead of this work, not a silent drop.
-  assert.deepEqual(LEDGER.flatMap((e) => ("gap" in e ? [e.v1] : [])), ["surface-check"]);
+  assert.deepEqual(LEDGER.flatMap((e) => ("gap" in e ? [e.v1] : [])), []);
 });

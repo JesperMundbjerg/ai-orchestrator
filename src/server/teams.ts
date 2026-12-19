@@ -9,6 +9,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import type { CrewStarted, CrewWorktree, CrewWorktreeMade, FinishedProjectView, Harness, ReviveResult, SessionInput, Team } from "../shared/types.ts";
 import { parseWrites } from "../shared/surface.ts";
+import { CrewWrites } from "./crewwrites.ts";
 import { startFlags, type CrewTreeStore } from "./crewtree.ts";
 import { talkOf } from "./talkflags.ts";
 import { withInboxPath } from "./inboxtext.ts";
@@ -114,6 +115,7 @@ export class Teams {
   private finished: FinishedRecords | null;
   private desktops: () => DesktopSession[];
   private transcripts: Transcripts | null;
+  private crewWrites: CrewWrites;
 
   constructor(db: DatabaseSync, deps: TeamsDeps) {
     this.db = db;
@@ -132,6 +134,7 @@ export class Teams {
     this.finished = deps.finished ?? null;
     this.desktops = deps.desktops ?? (() => []);
     this.transcripts = deps.transcripts ?? null;
+    this.crewWrites = new CrewWrites(db, deps.now);
   }
 
   /**
@@ -504,7 +507,10 @@ export class Teams {
         throw new InboxError(502, `${left} (herdr: ${(err as Error).message})`);
       }
     }
-    const thread = await this.giveTask(me, paneId, `${task}\n\nWrites: ${writes.join(", ")}`);
+    const member = await this.memberIn(paneId);
+    // Kept with the commit its checkout is at now, so its done report's commit is checked against them (crewwrites.ts).
+    this.crewWrites.record(member.id, writes, cwd);
+    const thread = this.giveTask(me, member, `${task}\n\nWrites: ${writes.join(", ")}`);
     return { name, paneId, harness, model: choice.model, effort: choice.effort, talk, worktree, thread };
   }
 
@@ -547,17 +553,22 @@ export class Teams {
     }
   }
 
-  /**
-   * A crew member's task, as its lead's own message: tagged with who sent it (never the founder's, never untagged), on a
-   * thread the member's reports share, and typed by the office once the member is ready, in the talk version it reads.
-   */
-  private async giveTask(lead: WorldAgent, paneId: string, text: string): Promise<string> {
+  /** The member herdr started in `paneId`, once the office sees it (asking herdr again once). */
+  private async memberIn(paneId: string): Promise<WorldAgent> {
     let member = this.state().agents.find((a) => a.paneId === paneId);
     if (!member) {
       await this.source!.refresh?.().catch(() => {});
       member = this.state().agents.find((a) => a.paneId === paneId);
     }
     if (!member) throw new InboxError(502, `the member in pane ${paneId} is starting but the office does not see it yet: say its task to it (say) once it is in the office`);
+    return member;
+  }
+
+  /**
+   * A crew member's task, as its lead's own message: tagged with who sent it (never the founder's, never untagged), on a
+   * thread the member's reports share, and typed by the office once the member is ready, in the talk version it reads.
+   */
+  private giveTask(lead: WorldAgent, member: WorldAgent, text: string): string {
     return this.messages.say(lead, { to: member.name, text }).thread!;
   }
 

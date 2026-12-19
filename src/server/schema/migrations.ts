@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -904,5 +904,19 @@ export function officeSettings(db: DatabaseSync): void {
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL
+  )`);
+}
+
+/**
+ * Append-only migration 53: the files a lead gave a crew member it started with crew_start (`writes`, its globs as JSON) and
+ * the commit its checkout was at then (`base`, NULL in a repository without one), so the office checks a done report's
+ * commit against them (crewwrites.ts). One row per member; a later start of the same agent replaces it.
+ */
+export function crewWrites(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS crew_writes (
+    agent_id TEXT PRIMARY KEY,
+    writes TEXT NOT NULL,
+    base TEXT,
+    created_at TEXT NOT NULL
   )`);
 }
