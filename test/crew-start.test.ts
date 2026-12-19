@@ -7,7 +7,8 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { Server } from "node:http";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
@@ -35,18 +36,21 @@ async function office(t: TestContext) {
   const db = openDatabase(":memory:");
   t.after(() => db.close());
   const inbox = new Inbox(db, join(dir, "files"), noPresence);
-  const crew = new CrewTreeStore(dir, { piStore: join(dir, "none.json") });
+  let inOffice = false;
+  const crew = new CrewTreeStore(dir, { piStore: join(dir, "none.json"), office: () => inOffice });
   let live: LiveAgent[] = [];
   let promptFails = false;
+  let up = true;
   let roots = 0;
   let panes = 0;
   const started: Array<{ paneId: string; name: string; harness: string; args: string[] }> = [];
   const typed: Array<{ paneId: string; text: string }> = [];
   const opened: Array<{ cwd: string; beside: string | null }> = [];
   const closed: string[] = [];
+  const creates: Array<{ repoRoot: string; path: string; branch: string; base: string | null | undefined }> = [];
   const cwdOf = new Map<string, string>();
   const source: AgentSource = {
-    available: () => true,
+    available: () => up,
     live: () => live,
     prompt: async (paneId, text) => {
       if (promptFails) throw new Error("the agent is stopped at a question");
@@ -54,6 +58,7 @@ async function office(t: TestContext) {
     },
     notify: async () => {},
     createWorktree: async (repoRoot, place) => {
+      creates.push({ repoRoot, path: place.path, branch: place.branch, base: place.base });
       git(repoRoot, "worktree", "add", "-q", "-b", place.branch, place.path, ...(place.base ? [place.base] : []));
       const paneId = `w9:p${++roots}`;
       cwdOf.set(paneId, place.path);
@@ -75,6 +80,12 @@ async function office(t: TestContext) {
       live = live.filter((a) => a.paneId !== paneId);
     },
     removeWorktree: async () => {},
+    // A session the office runs itself (sessions in the office on): a handle for a pane, no herdr.
+    openSession: (cwd) => {
+      const paneId = `sdk:${String(++panes).padStart(16, "0")}`;
+      cwdOf.set(paneId, cwd);
+      return paneId;
+    },
   };
   const world = new World(db, source, () => inbox.state(), undefined, undefined, { decisions: inbox, crew });
   const lead = desktop(root, "lead");
@@ -83,7 +94,7 @@ async function office(t: TestContext) {
   const leadName = leadAgent.name;
   const sent = (thread: string) => db.prepare("SELECT from_agent_id AS \"from\", from_office AS office FROM messages WHERE thread_id = ?").all(thread).map((r) => ({ ...r }));
   const save = (change: (tree: CrewTree) => CrewTree) => crew.save(change(structuredClone(crew.state().tree)));
-  return { dir, root, db, inbox, world, crew, team, lead, leadName, leadId: leadAgent.id, sent, started, closed,
+  return { dir, root, db, inbox, world, crew, team, lead, leadName, leadId: leadAgent.id, sent, started, closed, creates, herdr: (on: boolean) => void (up = on), office: (on: boolean) => void (inOffice = on),
     status: (paneId: string, status: LiveAgent["status"]) => { live = live.map((a) => (a.paneId === paneId ? { ...a, status } : a)); }, typed, opened, save, failPrompt: (on: boolean) => void (promptFails = on) };
 }
 
@@ -312,6 +323,44 @@ test("crew_finish closes the pane of a member working in the lead's checkout, ne
   o.status(own.paneId, "working");
   await assert.rejects(o.world.finishCrew(o.lead, own.name), (err: Error & { status?: number }) => err.status === 409 && /grind is not finished/.test(err.message), "finishWorktree's refusal, not a pane closed");
   assert.deepEqual(o.closed, [s.paneId]);
+});
+
+test("crew_start makes its worktree as inbox pane --worktree does, through herdr's create; crew_finish never stops what its member left running; without herdr nothing starts", async (t) => {
+  const o = await office(t);
+  // The same place and base as `inbox pane --worktree` (POST /api/agent/worktree), made by herdr, never by the office's own git.
+  const pane = await o.world.openWorktree(o.lead, "by-hand");
+  const s = await o.world.startCrew(o.lead, { task: "Grind.", rule: "1", writes: ["src/grind.ts"], slug: "grind" });
+  assert.deepEqual(o.creates.slice(-2), [
+    { repoRoot: o.root, path: join(o.dir, "repo-by-hand"), branch: "worktree-by-hand", base: pane.base },
+    { repoRoot: o.root, path: join(o.dir, "repo-grind"), branch: "worktree-grind", base: pane.base },
+  ]);
+  assert.equal(s.worktree?.base, pane.base);
+  assert.equal(git(o.root, "worktree", "list").split("\n").length, o.creates.length + 1, "every worktree but the main checkout came from herdr's create");
+
+  // A dev server its member left running outlives the finish: the office closes the member's pane and stops nothing else.
+  const server = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { cwd: s.worktree!.path, stdio: "ignore" });
+  t.after(() => { server.kill(); });
+  await new Promise((r) => setTimeout(r, 300));
+  await assert.rejects(o.world.finishCrew(o.lead, s.name), (err: Error & { status?: number; code?: string }) =>
+    err.status === 409 && err.code === "finish_running" && new RegExp(`node \\(pid ${server.pid}\\) still runs in .*which the office did not start and does not stop`).test(err.message));
+  assert.doesNotThrow(() => process.kill(server.pid!, 0), "still running");
+  assert.ok(existsSync(s.worktree!.path), "the worktree stays");
+
+  // herdr not running: refused before anything, in a worktree of its own or shared.
+  o.herdr(false);
+  const before = { creates: o.creates.length, started: o.started.length };
+  for (const shared of [false, true]) {
+    await assert.rejects(o.world.startCrew(o.lead, { task: "Think.", rule: "1", writes: ["src/*"], ...(shared ? { shared } : {}) }),
+      (err: Error & { status?: number }) => err.status === 409 && err.message === "crew are started through herdr, and herdr is not running: nothing was started");
+  }
+  assert.deepEqual({ creates: o.creates.length, started: o.started.length }, before);
+
+  // A member the office runs itself needs no herdr: with herdr down, its rule's backend still starts it.
+  o.office(true);
+  o.save((tree) => ({ ...tree, rules: tree.rules.map((r, i) => (i === 0 ? { ...r, use: { ...r.use!, backend: "sdk" as const } } : r)) }));
+  const inOffice = await o.world.startCrew(o.lead, { task: "Think.", rule: "1", writes: ["src/*"], shared: true });
+  assert.match(inOffice.paneId, /^sdk:/);
+  assert.equal(o.creates.length, before.creates, "herdr made nothing");
 });
 
 test("crew_finish over HTTP takes a member, and a standing team's lead gets lane tools over the lane routes", async (t) => {

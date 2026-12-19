@@ -511,6 +511,8 @@ export class Teams {
     // on): its worktree is made with no pane, and its handle stands in for one.
     const openSession = choice.backend === "sdk" ? this.source.openSession?.bind(this.source) : undefined;
     if (choice.backend === "sdk" && !openSession) throw new InboxError(409, "the guide's rule starts this member as a session in the office, and this service runs none: nothing was started");
+    // A member herdr starts needs herdr running, checked before anything is made; one the office runs does not.
+    if (!openSession && !this.source.available()) throw new InboxError(409, "crew are started through herdr, and herdr is not running: nothing was started");
     let worktree: CrewWorktreeMade | null = null;
     let paneId: string;
     let cwd: string;
