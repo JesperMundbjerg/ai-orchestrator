@@ -146,10 +146,14 @@ export class CommentHolds {
     this.now = now;
   }
 
-  /** The session a delivery goes to. Only a Claude session the office can name can hold a comment. */
-  session(harness: Harness, sessionId: string | null | undefined): CommentSession | null {
+  /**
+   * The session a delivery goes to. Only a Claude session the office can name can hold a comment. Its transcript is where
+   * the office's own Claude keeps it, unless the caller knows better (a session the office runs keeps it under its own
+   * projects folder). Keyed by the conversation, so a session moved between its terminal and the office holds the same.
+   */
+  session(harness: Harness, sessionId: string | null | undefined, transcript?: string | null): CommentSession | null {
     if (harness !== "claude" || !sessionId) return null;
-    return { key: sessionKey(harness, sessionId), transcript: this.transcript(sessionId) };
+    return { key: sessionKey(harness, sessionId), transcript: transcript !== undefined ? transcript : this.transcript(sessionId) };
   }
 
   /**

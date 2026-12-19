@@ -42,8 +42,10 @@ function office(t: { after(fn: () => void): void }, talk: 1 | 2 = 2, harness: "c
   const typed: string[] = [];
   let refuse = false;
   const unused = async () => { throw new Error("not used"); };
+  /** Sessions the office runs, by handle: the conversation each holds, as the office reads it inside (sdk-source.ts). */
+  const inOffice = new Map<string, { sessionId: string; transcript: string | null }>();
   const source: AgentSource = {
-    available: () => true, live: () => live, notify: async () => {},
+    available: () => true, live: () => live, notify: async () => {}, harnessSession: (pane) => inOffice.get(pane) ?? null,
     prompt: async (_pane, text) => { if (refuse) throw new Error("the pane is gone"); typed.push(text); },
     createWorktree: unused, startAgent: unused, closePane: async () => {}, removeWorktree: unused,
   };
@@ -74,7 +76,7 @@ function office(t: { after(fn: () => void): void }, talk: 1 | 2 = 2, harness: "c
     return typed.at(-1)!;
   };
   const enqueue = (text = "The orbit label overlaps the planet.") => comments.enqueue(lead.teamId!, { text, page: PAGE, openUrl: OPEN, kind: "bug" }).id;
-  return { world, comments, lead, live, deliver, enqueue, transcript, stored: (head: string) => world.messages.list().find((m) => m.text.startsWith(head))! };
+  return { world, comments, lead, live, inOffice, deliver, enqueue, transcript, stored: (head: string) => world.messages.list().find((m) => m.text.startsWith(head))! };
 }
 
 /** One v2 turn: its tag line's fields, and its body. */
@@ -243,4 +245,32 @@ test("a compaction is read from the transcript after the mark, across reads; a s
   assert.equal(compactedSince(file, after), false, "a compaction before the mark is not one since");
   assert.equal(compactedSince(file, mark * 10), true, "a transcript shorter than the mark was rewritten");
   assert.equal(compactedSince(join(dir, "gone.jsonl"), 0), true);
+});
+
+test("a session the office runs holds a comment as one in a terminal does, by the conversation it holds, and a move keeps what it holds", async (t) => {
+  const o = office(t);
+  const id = o.enqueue();
+  o.comments.sync();
+  assert.match(turn(await o.deliver()).body, /The orbit label overlaps the planet\./, "typed into its terminal");
+
+  // Moved into the office: the same agent, its conversation (s1) held by a session the office runs, read inside the office.
+  o.live[0] = { ...o.live[0]!, paneId: "sdk:00000000000000aa", sessionId: null };
+  o.inOffice.set("sdk:00000000000000aa", { sessionId: "s1", transcript: o.transcript("s1") });
+  o.world.invalidate();
+  assert.equal(o.world.state().agents.find((a) => a.paneId === "sdk:00000000000000aa")?.id, o.lead.id);
+  o.comments.reply(id, { text: "Make it smaller on phones." });
+  assert.equal(turn(await o.deliver()).body, "Make it smaller on phones.", "the conversation took the comment in before the move");
+
+  appendFileSync(o.transcript("s1"), COMPACTION);
+  o.comments.reply(id, { text: "And on tablets." });
+  assert.match(turn(await o.deliver()).body, /^And on tablets\.\n\nThe comment:\n\[Page comment · bug\]/, "a compaction in its own transcript: given again");
+  o.comments.reply(id, { text: "Thanks." });
+  assert.equal(turn(await o.deliver()).body, "Thanks.", "and then held");
+
+  // A conversation whose transcript is not written yet holds nothing.
+  o.inOffice.set("sdk:00000000000000aa", { sessionId: "s3", transcript: null });
+  o.comments.reply(id, { text: "One more." });
+  assert.match(turn(await o.deliver()).body, /^One more\.\n\nThe comment:/);
+  o.comments.reply(id, { text: "Last." });
+  assert.match(turn(await o.deliver()).body, /^Last\.\n\nThe comment:/);
 });

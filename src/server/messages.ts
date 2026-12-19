@@ -788,12 +788,22 @@ export class Messages {
    */
   private typedV2(messages: Said[], agent: WorldAgent, state: WorldState, at: number, collecting?: string | null): string {
     const comments = messages.some((m) => m.comments?.length);
-    const sessionId = collecting !== undefined ? collecting : agent.paneId ? this.source?.live().find((l) => l.paneId === agent.paneId)?.sessionId : null;
-    const session = comments ? this.commentHolds.session(agent.harness, sessionId) : null;
+    const session = comments ? this.commentSession(agent, collecting) : null;
     const prepared = messages.map((m): Said => m.comments?.length ? { ...m, held: m.comments.map((f) => this.commentHolds.held(agent.id, session, f)) } : m);
     const { text, given } = combinedV2(prepared.map((message) => ({ ...this.entry(message), message })), agent, state, at);
     for (const g of given) this.commentHolds.record(g.messageId, agent.id, session, g.given);
     return text;
+  }
+
+  /**
+   * The session a page comment's turn goes to: the one collecting its deliveries; for a session the office runs, the
+   * conversation it holds, read inside the office (its id and transcript, never served); else the one herdr reports in its pane.
+   */
+  private commentSession(agent: WorldAgent, collecting?: string | null) {
+    if (collecting !== undefined) return this.commentHolds.session(agent.harness, collecting);
+    const office = agent.paneId ? this.source?.harnessSession?.(agent.paneId) ?? null : null;
+    if (office) return this.commentHolds.session(agent.harness, office.sessionId, office.transcript);
+    return this.commentHolds.session(agent.harness, agent.paneId ? this.source?.live().find((l) => l.paneId === agent.paneId)?.sessionId : null);
   }
 
   private store(kind: MessageKind, fromAgentId: string | null, teamId: string | null, body: string, workId: string | null, to: string[], replay?: Replay, toFounder = false, images: string[] = [], fromOffice = false, allLeads = false, thread?: string, report?: CrewReport, notice?: OfficeNotice, comments?: CommentFacts[]): Message {
