@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -942,4 +942,67 @@ export function commentTurns(db: DatabaseSync): void {
     PRIMARY KEY (message_id, agent_id, comment_id)
   )`);
   db.exec("CREATE INDEX IF NOT EXISTS comment_holds_session ON comment_holds (comment_id, agent_id, session_key)");
+}
+
+/**
+ * Append-only migration 55: office-wide run metrics, measured from the sessions' own records (metrics/runs.ts; founder
+ * decision on run metrics). `run_sessions`, one per harness session by its sessionKey (never the raw id): whom it is filed
+ * under (agent, team, project, role, backend, and how that was known), the repository its folder was in (a fallback, kept
+ * apart), its model, its first and last moments, and where the reading has got to (the source's kind, generation and
+ * bytes, and the reader's open run as JSON: tool and message ids, phases and counts, never text, a path or a raw id).
+ * `runs`, one per run, a prompt to its Stop, by session and start (epoch ms): its local day, time and phases, calls,
+ * checks by script name, errors, and tokens (each NULL when unknown; cache reads apart). A run still taking events is
+ * written again on each pass (`open`). Never deleted.
+ */
+export function runRecords(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS run_sessions (
+    session_key TEXT PRIMARY KEY,
+    harness TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('claude-copy', 'claude', 'pi', 'codex')),
+    agent_id TEXT,
+    agent_name TEXT,
+    team_id TEXT,
+    team_name TEXT,
+    project TEXT,
+    role TEXT,
+    backend TEXT,
+    attributed_by TEXT CHECK (attributed_by IN ('seen', 'sdk', 'finished', 'session', 'cwd')),
+    repo TEXT,
+    model TEXT,
+    first_at INTEGER,
+    last_at INTEGER,
+    generation INTEGER NOT NULL DEFAULT 1,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    state TEXT,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS runs (
+    session_key TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    open INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    model TEXT,
+    ended_at INTEGER NOT NULL,
+    elapsed_ms INTEGER NOT NULL,
+    active_ms INTEGER NOT NULL,
+    phases TEXT NOT NULL,
+    turns INTEGER NOT NULL,
+    tool_calls INTEGER NOT NULL,
+    check_calls INTEGER NOT NULL,
+    errors INTEGER NOT NULL,
+    messages INTEGER NOT NULL,
+    input INTEGER,
+    output INTEGER,
+    cache_write INTEGER,
+    cache_read INTEGER,
+    tokens INTEGER,
+    children_total INTEGER NOT NULL,
+    children_known INTEGER NOT NULL,
+    children_tokens INTEGER,
+    checks TEXT NOT NULL,
+    PRIMARY KEY (session_key, started_at)
+  );
+  CREATE INDEX IF NOT EXISTS runs_day ON runs (day);`);
 }

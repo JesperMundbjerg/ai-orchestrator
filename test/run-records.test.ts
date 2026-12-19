@@ -1,0 +1,278 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { openDatabase, sessionKey } from "../src/server/db.ts";
+import { encodeClaudeProjectDir, Transcripts } from "../src/server/records/transcripts.ts";
+import { localDay, RunRecords, TICK_MS, type Filing } from "../src/server/metrics/runs.ts";
+import { tempDir } from "./helpers.ts";
+
+// Office-wide run records (metrics/runs.ts). Every session here is a fake file in a temporary folder; no test reads a
+// real transcript, Pi session or Codex rollout.
+
+const ID = "0b9c2f4e-6d1a-4c3b-9e8f-7a6b5c4d3e2f";
+const THREAD = "019a0000-1111-7222-8333-444455556666";
+const T0 = Date.parse("2026-12-16T12:00:00Z");
+const at = (s: number) => new Date(T0 + s * 1000).toISOString();
+const jl = (...rows: object[]) => rows.map((r) => `${JSON.stringify(r)}\n`).join("");
+
+/** Folders by name: …shuttle is FysikLab's repository, …lab the office's, anything else the person's own. */
+const byName = (folder: string): Filing => folder.endsWith("lab") ? { root: "/repos/lab", repo: "lab", project: "lab", rules: { checks: [], scripts: [] } }
+  : folder.endsWith("shuttle") ? { root: "/repos/shuttle", repo: "shuttle", project: "fysiklab", rules: { checks: [], scripts: ["test", "check"] } }
+  : { root: "/repos/mine", repo: "mine", project: "mine", rules: { checks: [], scripts: [] } };
+
+function setup(t: TestContext, filing: (folder: string) => Filing | null = byName) {
+  const dir = tempDir(t, "runs");
+  const projects = join(dir, "home/.claude/projects");
+  const cwd = join(dir, "work/shuttle");
+  const pi = join(dir, "home/.pi/agent/sessions");
+  const codex = join(dir, "home/.codex/sessions");
+  mkdirSync(join(projects, encodeClaudeProjectDir(cwd)), { recursive: true });
+  const db = openDatabase(":memory:");
+  t.after(() => db.close());
+  const clock = { ms: T0 + 86400_000 };
+  const transcripts = new Transcripts({ db, dir: join(dir, "data/transcripts"), claudeProjects: projects, now: () => new Date(clock.ms), log: () => {} });
+  const officePi = join(dir, "data/sessions/pi");
+  const runs = new RunRecords({ db, copyPath: (id, g) => transcripts.copyPath("claude", id, g), claudeProjects: projects, piRoots: [pi], officePi, codexRoot: codex, filing,
+    now: () => new Date(clock.ms), log: () => {} });
+  const source = join(projects, encodeClaudeProjectDir(cwd), `${ID}.jsonl`);
+  const copy = async () => {
+    transcripts.seen({ harness: "claude", sessionId: ID, cwd, source });
+    await transcripts.copy("claude", ID);
+  };
+  const rows = () => db.prepare("SELECT * FROM runs ORDER BY started_at").all() as Record<string, unknown>[];
+  const register = (id: string, name: string, path: string) => db.prepare("INSERT INTO teams (id, name, path, created_at) VALUES (?, ?, ?, ?)").run(id, name, path, new Date(T0).toISOString());
+  return { dir, db, cwd, projects, pi, officePi, codex, source, copy, runs, rows, clock, transcripts, register };
+}
+
+/** A Claude turn: a typed prompt, a message that runs `command`, its result, the closing message and the Stop hook. */
+function claudeTurn(start: number, cwd: string, n: number, command = "npm test", usage = { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 30, cache_read_input_tokens: 1000 }) {
+  return jl(
+    { type: "user", promptSource: "typed", timestamp: at(start), cwd, message: { role: "user", content: "go" } },
+    { type: "assistant", timestamp: at(start + 1), message: { id: `m${n}a`, model: "claude-opus-5-5", usage, content: [{ type: "tool_use", id: `t${n}`, name: "Bash", input: { command } }] } },
+    { type: "user", timestamp: at(start + 31), message: { role: "user", content: [{ type: "tool_result", tool_use_id: `t${n}`, content: "ok" }] } },
+    { type: "assistant", timestamp: at(start + 40), message: { id: `m${n}b`, model: "claude-opus-5-5", usage, content: [{ type: "text", text: "done" }] } },
+    { type: "system", subtype: "stop_hook_summary", timestamp: at(start + 41) },
+  );
+}
+
+test("a Claude copy's runs: time by phase, checks by script, tokens without cache reads, a session key and no raw id", async (t) => {
+  const { db, cwd, source, copy, runs, rows } = setup(t);
+  writeFileSync(source, claudeTurn(0, cwd, 1) + claudeTurn(100, cwd, 2, "git commit -m 'private words'"));
+  await copy();
+  await runs.sweep();
+  const [first, second] = rows();
+  assert.equal(rows().length, 2);
+  assert.equal(first!.session_key, sessionKey("claude", ID));
+  assert.equal(first!.active_ms, 41_000);
+  assert.deepEqual(JSON.parse(String(first!.phases)), { applyMs: 0, gatesMs: 30_000, reviewMs: 0, commitMs: 0, waitMs: 0, setupMs: 0, otherMs: 11_000 });
+  assert.equal(first!.check_calls, 1);
+  assert.deepEqual(JSON.parse(String(first!.checks)), { "npm test": { calls: 1, ms: 30_000 } });
+  assert.equal(JSON.parse(String(second!.phases)).commitMs, 30_000);
+  // Two messages: input, output and cache writes are tokens; cache reads are kept apart.
+  assert.deepEqual([first!.input, first!.output, first!.cache_write, first!.cache_read, first!.tokens], [20, 40, 60, 2000, 120]);
+  assert.equal(first!.day, localDay(T0));
+  const session = db.prepare("SELECT * FROM run_sessions").get() as Record<string, unknown>;
+  assert.equal(session.repo, "shuttle");
+  assert.equal(session.project, "fysiklab");
+  assert.equal(session.attributed_by, "cwd");
+  assert.equal(session.team_id, null);
+  const stored = JSON.stringify([db.prepare("SELECT * FROM run_sessions").all(), rows()]);
+  assert.ok(!stored.includes(ID) && !stored.includes(cwd) && !stored.includes("private words"), "no raw id, path or command in the run tables");
+});
+
+test("a line still being written waits for the next pass, and a second pass adds only what is new", async (t) => {
+  const { cwd, source, copy, runs, rows, clock } = setup(t);
+  const turn = claudeTurn(0, cwd, 1);
+  const cut = turn.indexOf("stop_hook_summary");
+  writeFileSync(source, turn.slice(0, cut));
+  await copy();
+  await runs.sweep();
+  assert.equal(rows().length, 1);
+  assert.equal(rows()[0]!.open, 1);
+  // A message moves no clock (FysikLab's noteUsage): the run has worked to its last call's end, and the Stop is unread.
+  assert.equal(rows()[0]!.active_ms, 31_000, "the Stop line half written is not read");
+  assert.equal(rows()[0]!.tokens, 120);
+
+  appendFileSync(source, turn.slice(cut) + claudeTurn(100, cwd, 2));
+  await copy();
+  await runs.sweep();
+  assert.equal(rows().length, 1, "within the tick nothing is read");
+  clock.ms += TICK_MS;
+  await runs.sweep();
+  const [first, second] = rows();
+  assert.equal(rows().length, 2);
+  assert.equal(first!.open, 0);
+  assert.equal(first!.active_ms, 41_000);
+  assert.equal(first!.tokens, 120, "the first run's messages are counted once over two passes");
+  assert.equal(second!.tokens, 120);
+});
+
+test("a copy's new generation is read again from its start without counting a run twice", async (t) => {
+  const { db, cwd, source, copy, runs, rows, clock, transcripts } = setup(t);
+  writeFileSync(source, claudeTurn(0, cwd, 1));
+  await copy();
+  await runs.sweep();
+  // The client rewrote its file: the office keeps the old copy and starts a second generation holding the whole of it.
+  db.prepare("UPDATE transcript_copies SET generation = 2").run();
+  writeFileSync(transcripts.copyPath("claude", ID, 2), claudeTurn(0, cwd, 1) + claudeTurn(100, cwd, 2));
+  clock.ms += TICK_MS;
+  await runs.sweep();
+  assert.equal(rows().length, 2);
+  assert.deepEqual(rows().map((r) => r.tokens), [120, 120]);
+});
+
+test("an unread usage stays unknown, a child Claude has swept is counted with unknown tokens, and a background command ends at its notification", async (t) => {
+  const { cwd, source, copy, runs, rows, projects } = setup(t);
+  writeFileSync(source, jl(
+    { type: "user", promptSource: "typed", timestamp: at(0), cwd, message: { role: "user", content: "go" } },
+    { type: "assistant", timestamp: at(1), message: { id: "m1", content: [
+      { type: "tool_use", id: "bg", name: "Bash", input: { command: "npm run check", run_in_background: true } },
+    ] } },
+    { type: "user", timestamp: at(2), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "bg", content: "started" }] } },
+    { type: "assistant", timestamp: at(3), message: { id: "m2", content: [{ type: "tool_use", id: "ag", name: "Agent", input: {} }, { type: "tool_use", id: "ag2", name: "Agent", input: {} }] } },
+    { type: "user", timestamp: at(20), toolUseResult: { agentId: "aaa" }, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "ag", content: "x" }] } },
+    { type: "user", timestamp: at(21), toolUseResult: { agentId: "bbb" }, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "ag2", content: "x" }] } },
+    { type: "queue-operation", operation: "enqueue", timestamp: at(50), content: "<task-notification><tool-use-id>bg</tool-use-id></task-notification>" },
+    { type: "system", subtype: "stop_hook_summary", timestamp: at(60) },
+  ));
+  const children = join(projects, encodeClaudeProjectDir(cwd), ID, "subagents");
+  mkdirSync(children, { recursive: true });
+  writeFileSync(join(children, "agent-aaa.jsonl"), jl({ type: "assistant", timestamp: at(5), message: { id: "c1", model: "claude-haiku-5-5", usage: { input_tokens: 1, output_tokens: 2, cache_creation_input_tokens: 3, cache_read_input_tokens: 4 }, content: [] } }));
+  writeFileSync(join(children, "agent-aaa.meta.json"), JSON.stringify({ agentType: "reviewer" }));
+  await copy();
+  await runs.sweep();
+  const [run] = rows();
+  assert.deepEqual([run!.input, run!.output, run!.cache_write, run!.cache_read, run!.tokens], [null, null, null, null, null], "no usage written is unknown, not zero");
+  assert.deepEqual([run!.children_total, run!.children_known, run!.children_tokens], [2, 1, null]);
+  assert.deepEqual(JSON.parse(String(run!.checks)), { "npm run check": { calls: 1, ms: 49_000 } });
+});
+
+test("Pi's session file and Codex's rollout: tool calls, usage once per response, a repeated token count once", async (t) => {
+  const { pi, codex, runs, rows, db, register } = setup(t);
+  register("t3", "FysikLab", "/work/shuttle");
+  mkdirSync(join(pi, "--work--"), { recursive: true });
+  const piFile = join(pi, "--work--", "2026-12-16T12-00-00-000Z_019b.jsonl");
+  writeFileSync(piFile, jl(
+    { type: "session", id: "019b", cwd: "/work/shuttle", timestamp: at(0) },
+    { type: "message", timestamp: at(0), message: { role: "user", content: "go" } },
+    { type: "message", timestamp: at(2), message: { role: "assistant", provider: "anthropic", model: "claude-opus-5-5", responseId: "r1", usage: { input: 5, output: 6, cacheWrite: 7, cacheRead: 8 }, stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "p1", name: "bash", arguments: { command: "npm test" } }] } },
+    { type: "message", timestamp: at(12), message: { role: "toolResult", toolCallId: "p1", content: [{ type: "text", text: "ok" }] } },
+    { type: "message", timestamp: at(15), message: { role: "assistant", provider: "anthropic", model: "claude-opus-5-5", responseId: "r2", usage: { input: 1, output: 1, cacheWrite: 0, cacheRead: 0 }, stopReason: "stop", content: [] } },
+  ));
+  mkdirSync(join(codex, "2026/12/16"), { recursive: true });
+  writeFileSync(join(codex, "2026/12/16", `rollout-2026-12-16T12-00-00-${THREAD}.jsonl`), jl(
+    { type: "session_meta", timestamp: at(0), payload: { id: THREAD, cwd: "/work/shuttle" } },
+    { type: "event_msg", timestamp: at(1), payload: { type: "task_started" } },
+    { type: "response_item", timestamp: at(2), payload: { type: "function_call", call_id: "c1", name: "shell", arguments: JSON.stringify({ command: ["npm", "test"] }) } },
+    { type: "event_msg", timestamp: at(3), payload: { type: "token_count", info: { total_token_usage: { total_tokens: 150 }, last_token_usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 50 } } } },
+    { type: "event_msg", timestamp: at(4), payload: { type: "token_count", info: { total_token_usage: { total_tokens: 150 }, last_token_usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 50 } } } },
+    { type: "response_item", timestamp: at(9), payload: { type: "function_call_output", call_id: "c1", output: "ok" } },
+    { type: "event_msg", timestamp: at(11), payload: { type: "task_complete" } },
+  ));
+  await runs.sweep();
+  const byHarness = Object.fromEntries(rows().map((r) => [r.harness, r]));
+  assert.equal(byHarness.pi!.session_key, sessionKey("pi", piFile), "Pi's session is its file, as the office knows it");
+  assert.deepEqual([byHarness.pi!.tokens, byHarness.pi!.cache_read, byHarness.pi!.check_calls, byHarness.pi!.active_ms], [20, 8, 1, 15_000]);
+  assert.equal(JSON.parse(String(byHarness.pi!.phases)).gatesMs, 10_000);
+  assert.equal(byHarness.codex!.session_key, sessionKey("codex", THREAD));
+  assert.deepEqual([byHarness.codex!.input, byHarness.codex!.cache_read, byHarness.codex!.output, byHarness.codex!.tokens], [60, 40, 50, 110]);
+  assert.equal(JSON.parse(String(byHarness.codex!.phases)).gatesMs, 7_000);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM run_sessions WHERE project = 'fysiklab'").get() as { n: number }).n, 2);
+});
+
+test("a session is filed under the agent first seen running it, before the SDK's, a finished project's or the folder's", async (t) => {
+  const { db, cwd, source, copy, runs, clock } = setup(t);
+  const now = new Date(T0).toISOString();
+  db.prepare("INSERT INTO teams (id, name, path, created_at) VALUES ('t1', 'Agent office', '/work/lab', ?), ('t2', 'Physics', '/work/physics/shuttle', ?)").run(now, now);
+  db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES ('a1', 'i1', 'Samba', 't1', 'member', ?), ('a2', 'i2', 'Tess', 't2', 'lead', ?)").run(now, now);
+  writeFileSync(source, claudeTurn(0, cwd, 1));
+  await copy();
+  await runs.sweep();
+  assert.deepEqual(runs.unattributed(), { sessions: 1, runs: 1 }, "a session filed by its folder alone has no team");
+
+  // The office's session record names Tess (her latest session); first sight names Samba, which wins and stays.
+  db.prepare("INSERT INTO world_agent_sessions (agent_id, session_key, seen_at) VALUES ('a2', ?, ?)").run(sessionKey("claude", ID), now);
+  clock.ms += TICK_MS;
+  await runs.sweep();
+  let session = db.prepare("SELECT agent_name, team_name, project, repo, attributed_by FROM run_sessions").get() as Record<string, unknown>;
+  assert.deepEqual({ ...session }, { agent_name: "Tess", team_name: "Physics", project: "fysiklab", repo: "shuttle", attributed_by: "session" });
+  runs.seen("claude", ID, { agentId: "a1", agentName: "Samba", teamId: "t1", role: "member", backend: "herdr" });
+  clock.ms += TICK_MS;
+  await runs.sweep();
+  session = db.prepare("SELECT agent_name, team_name, project, repo, attributed_by, backend FROM run_sessions").get() as Record<string, unknown>;
+  assert.deepEqual({ ...session }, { agent_name: "Samba", team_name: "Agent office", project: "lab", repo: "shuttle", attributed_by: "seen", backend: "herdr" },
+    "filed under the team's project though it worked in another repository, which is kept as its own field");
+  assert.deepEqual(runs.unattributed(), { sessions: 0, runs: 0 });
+});
+
+test("a run is filed under the local day it started", () => {
+  const late = new Date(2026, 11, 16, 23, 59, 30).getTime();
+  assert.equal(localDay(late), "2026-12-16");
+  assert.equal(localDay(late + 60_000), "2026-12-17");
+});
+
+test("an office-run Claude session is filed by its SDK record, and a finished project's session by that project's record", async (t) => {
+  const { db, cwd, projects, runs, transcripts } = setup(t);
+  const now = new Date(T0).toISOString();
+  const OWN = "2d7e4f6a-8b3c-4e5d-9f0a-1b2c3d4e5f6a";
+  const GONE = "3e8f5a7b-9c4d-4f6e-8a1b-2c3d4e5f6a7b";
+  db.prepare("INSERT INTO teams (id, name, path, created_at) VALUES ('t1', 'Agent office', '/work/lab', ?)").run(now);
+  db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES ('a1', 'i1', 'Samba', 't1', 'member', ?)").run(now);
+  db.prepare("INSERT INTO sdk_sessions (id, harness, session_id, agent_id, team_id, cwd, state, created_at, updated_at) VALUES ('s1', 'claude', ?, 'a1', 't1', ?, 'idle', ?, ?)").run(OWN, cwd, now, now);
+  // A project finished since: its team is gone from `teams`, and its record still names it.
+  db.prepare("INSERT INTO finished_projects (team_id, name, repo_root, finished_at) VALUES ('t9', 'Old physics', '/work/lab', ?)").run(now);
+  db.prepare("INSERT INTO finished_sessions (team_id, agent_id, name, role, harness, backend, resume_token) VALUES ('t9', 'a9', 'Tess', 'lead', 'claude', 'herdr', ?)").run(GONE);
+  const folder = join(projects, encodeClaudeProjectDir(cwd));
+  writeFileSync(join(folder, `${OWN}.jsonl`), claudeTurn(0, cwd, 1));
+  writeFileSync(join(folder, `${GONE}.jsonl`), claudeTurn(0, cwd, 2));
+  // The finished session is read through the office's copy; the office ran OWN itself, so it is read where claude wrote it.
+  transcripts.seen({ harness: "claude", sessionId: GONE, cwd, source: join(folder, `${GONE}.jsonl`) });
+  await transcripts.copy("claude", GONE);
+  await runs.sweep();
+  const filed = Object.fromEntries((db.prepare("SELECT session_key, source, agent_name, team_name, project, repo, backend, attributed_by FROM run_sessions").all() as Record<string, unknown>[])
+    .map(({ session_key, ...rest }) => [session_key, { ...rest }]));
+  assert.deepEqual(filed[sessionKey("claude", OWN)], { source: "claude", agent_name: "Samba", team_name: "Agent office", project: "lab", repo: "shuttle", backend: "sdk", attributed_by: "sdk" });
+  assert.deepEqual(filed[sessionKey("claude", GONE)], { source: "claude-copy", agent_name: "Tess", team_name: "Old physics", project: "lab", repo: "shuttle", backend: "herdr", attributed_by: "finished" });
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM runs").get() as { n: number }).n, 2);
+});
+
+test("only runs through the office are kept: the person's own Pi and Codex use elsewhere is never stored", async (t) => {
+  const { db, pi, officePi, codex, runs, rows, clock, register } = setup(t);
+  register("t1", "Agent office", "/work/lab");
+  const piSession = (folder: string) => jl(
+    { type: "session", id: "x", cwd: folder, timestamp: at(0) },
+    { type: "message", timestamp: at(0), message: { role: "user", content: "go" } },
+    { type: "message", timestamp: at(5), message: { role: "assistant", provider: "anthropic", model: "m", responseId: `r-${folder}`, usage: { input: 1, output: 1, cacheWrite: 0, cacheRead: 0 }, stopReason: "stop", content: [] } },
+  );
+  mkdirSync(join(pi, "--mine--"), { recursive: true });
+  mkdirSync(join(pi, "--lab--"), { recursive: true });
+  mkdirSync(join(officePi, "--x--"), { recursive: true });
+  const mine = join(pi, "--mine--", "a.jsonl"), later = join(pi, "--mine--", "b.jsonl"), inProject = join(pi, "--lab--", "c.jsonl"), office = join(officePi, "--x--", "d.jsonl");
+  writeFileSync(mine, piSession("/home/me/notes"));
+  writeFileSync(later, piSession("/home/me/other"));
+  writeFileSync(inProject, piSession("/work/lab-worktree/lab"));
+  writeFileSync(office, piSession("/home/me/scratch"));
+  mkdirSync(join(codex, "2026/12/16"), { recursive: true });
+  writeFileSync(join(codex, "2026/12/16", `rollout-2026-12-16T12-00-00-${THREAD}.jsonl`), jl(
+    { type: "session_meta", timestamp: at(0), payload: { id: THREAD, cwd: "/home/me/notes" } },
+    { type: "event_msg", timestamp: at(1), payload: { type: "task_started" } },
+    { type: "event_msg", timestamp: at(11), payload: { type: "task_complete" } },
+  ));
+  await runs.sweep();
+  const kept = () => new Set((db.prepare("SELECT session_key FROM run_sessions").all() as { session_key: string }[]).map((r) => r.session_key));
+  assert.deepEqual(kept(), new Set([sessionKey("pi", inProject), sessionKey("pi", office)]),
+    "a file in an office project's repository and one the office ran are kept; the person's own use elsewhere is not, even as unattributed");
+  assert.equal(rows().length, 2);
+  assert.deepEqual(runs.unattributed(), { sessions: 2, runs: 2 }, "unattributed means office sessions with no team, not the person's own use");
+
+  // The office comes to know one of them (its agent seen running it): from then it is the office's, from its start.
+  runs.seen("pi", later, { agentId: null, agentName: null, teamId: null, role: null, backend: null });
+  db.prepare("INSERT INTO world_agent_sessions (agent_id, session_key, seen_at) VALUES ('a5', ?, ?)").run(sessionKey("pi", later), new Date(T0).toISOString());
+  clock.ms += TICK_MS;
+  await runs.sweep();
+  assert.ok(kept().has(sessionKey("pi", later)));
+  assert.ok(!kept().has(sessionKey("pi", mine)) && !kept().has(sessionKey("codex", THREAD)));
+  assert.equal(rows().length, 3);
+});

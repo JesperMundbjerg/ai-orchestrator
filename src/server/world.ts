@@ -49,6 +49,7 @@ import { Briefs } from "./briefs.ts";
 import { Desktops } from "./desktop.ts";
 import { FinishedRecords } from "./records/finished.ts";
 import type { Transcripts } from "./records/transcripts.ts";
+import type { RunRecords } from "./metrics/runs.ts";
 import { Repositories } from "./repositories.ts";
 import { NONE, PANE_RECORD_LIFE_MS, Roster } from "./roster.ts";
 import { Teams } from "./teams.ts";
@@ -90,6 +91,8 @@ export interface WorldWiring {
   nudges?: Nudges;
   /** The office's transcript copies (records/transcripts.ts): finishing a project brings its agents' copies up to date. */
   transcripts?: Transcripts;
+  /** The office's run records (metrics/runs.ts): a session is filed under the agent and team it is first seen running as. */
+  runs?: Pick<RunRecords, "seen">;
   /** Where the founder can move an agent's session, its terminal or the office (sdk/move.ts; built after World, so read when drawn). */
   moves?: () => { offer(agent: Pick<WorldAgent, "harness" | "role" | "paneId" | "id">): "office" | "terminal" | null } | null;
 }
@@ -176,6 +179,7 @@ export class World {
   readonly nudges: Nudges;
   /** What finishing a project keeps so it can be revived (records/finished.ts). */
   readonly finished: FinishedRecords;
+  private runs: Pick<RunRecords, "seen"> | null;
 
   constructor(db: DatabaseSync, source: AgentSource | null, inbox: Inbox, now: () => Date = () => new Date(), files = new SessionFiles(), wiring: WorldWiring = {}) {
     this.db = db;
@@ -197,6 +201,7 @@ export class World {
     this.repos = new Repositories(now);
     this.desktops = new Desktops(db, now);
     this.finished = new FinishedRecords(db, wiring.transcripts ?? null, now);
+    this.runs = wiring.runs ?? null;
     this.teamStore = new TeamStore(db, now, { pipelines: () => this.pipelines, onChange: (reason) => this.onChange(reason) });
     // Sending names its recipients: who they are must be reconciled first.
     this.messages = new Messages(db, source, () => this.state(), now, (redrawOnly) => this.onChange(redrawOnly ? "activity" : "world"), {
@@ -338,7 +343,10 @@ export class World {
     const world = agents.map(({ sessionId, ...a }): WorldAgent => {
       const row = rows.get(a.identity)!;
       sessions.set(str(row.id), sessionId);
-      if (write && a.paneId && sessionId) this.roster.recordSession(str(row.id), sessionKey(a.harness, sessionId));
+      if (write && a.paneId && sessionId) {
+        this.roster.recordSession(str(row.id), sessionKey(a.harness, sessionId));
+        if (a.harness !== "manual") this.runs?.seen(a.harness, sessionId, { agentId: str(row.id), agentName: str(row.name), teamId: row.team_id ? str(row.team_id) : null, role: str(row.role), backend: a.paneId.startsWith("sdk:") ? "sdk" : "herdr" });
+      }
       return {
         ...a,
         id: str(row.id),

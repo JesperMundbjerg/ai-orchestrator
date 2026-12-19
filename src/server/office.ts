@@ -25,6 +25,7 @@ import { Usage, USAGE_ROOTS, type UsageRoots } from "./usage.ts";
 import { World } from "./world.ts";
 import { Desktops } from "./desktop.ts";
 import { Transcripts, type KnownSession } from "./records/transcripts.ts";
+import { RunRecords } from "./metrics/runs.ts";
 import { PermissionItems } from "./sdk/permission-items.ts";
 import { SdkSource } from "./sdk/sdk-source.ts";
 import { SdkSessions } from "./sdk/sessions.ts";
@@ -337,6 +338,10 @@ export function createOffice(config: OfficeConfig): Office {
   const standing = new StandingLanes(() => world.snapshot(), herdr);
   // The office's own copy of every Claude transcript it knows of, kept until an explicit purge (founder decision 8).
   const transcripts = new Transcripts({ db, dir: join(dir, "transcripts"), claudeProjects: config.claudeProjects, log });
+  // Every session's runs, measured from its own record and filed under its agent's team (founder decision on run metrics).
+  const roots = config.usageRoots ?? USAGE_ROOTS;
+  const runs = new RunRecords({ db, copyPath: (id, generation) => transcripts.copyPath("claude", id, generation), claudeProjects: transcripts.claudeProjects,
+    piRoots: [roots.pi], officePi: join(dir, "sessions", "pi"), codexRoot: roots.codex, log });
   // The office's own SDK sessions, each behind a keeper in <data>/sessions; the world sees them beside herdr's agents.
   const permissions = new PermissionItems(db, {
     agentOf: (handle) => {
@@ -359,6 +364,7 @@ export function createOffice(config: OfficeConfig): Office {
     // One reminder ledger for the office: the floor's reminders and the machine's share this instance.
     nudges,
     transcripts,
+    runs,
     laneRegistration: standing.registered,
     standingHolds: standing.holding,
     // Built below: what is being switched is read from them once they exist.
@@ -437,7 +443,8 @@ export function createOffice(config: OfficeConfig): Office {
     // Reminder episodes long over are forgotten; open ones and recent ones (a recurrence reads them) are kept.
     { name: "nudges", run: () => nudges.prune(Date.now()) },
     // Not awaited: a first copy of a long session is tens of megabytes. One transcript sweep runs at a time.
-    { name: "transcripts", run: () => { void transcripts.sweep(knownSessions).catch((err: Error) => log(`transcripts: ${err.message}`)); } },
+    // Run records read on after the copies are up to date, every ten minutes (the first pass at start is the backfill).
+    { name: "transcripts", run: () => { void transcripts.sweep(knownSessions).catch((err: Error) => log(`transcripts: ${err.message}`)).then(() => runs.sweep()).catch((err: Error) => log(`run records: ${err.message}`)); } },
     // Not awaited: a reaction delivers (a prompt can take 20 s), and the sweep waits on no delivery. One reaction
     // runs at a time (World.react), so a slow one is not stacked either.
     { name: "office", run: () => { void world.react().catch((err: Error) => log(`office: ${err.message}`)); } },
