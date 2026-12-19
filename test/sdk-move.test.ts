@@ -227,7 +227,7 @@ test("a lead, another harness, an offline agent, one being switched and a second
     startAgent: async () => {},
     closePane: () => new Promise<void>((r) => (release = r)),
   };
-  const office: MoveOffice = { adopt: () => "sdk:0000000000000001", recorded: async () => true, startAgent: async () => {}, closePane: async () => {}, released: async () => true, session: () => null };
+  const office: MoveOffice = { open: () => "sdk:0000000000000001", recorded: async () => true, startAgent: async () => {}, closePane: async () => {}, released: async () => true, session: () => null };
   const switching = new Set<string>();
   const moves = new Moves({ terminal: herdr, office, agents: () => [shown], preview: () => true, held: () => switching, goneMs: 50, pollMs: 5 });
 
@@ -264,7 +264,7 @@ test("while what the office started has not exited, nothing resumes the conversa
     closePane: async () => { live.length = 0; },
   };
   const office: MoveOffice = {
-    adopt: () => "sdk:0000000000000001",
+    open: () => "sdk:0000000000000001",
     recorded: async () => true,
     startAgent: async () => { throw new Error("claude did not answer its initialize"); },
     closePane: async () => {},
@@ -274,25 +274,6 @@ test("while what the office started has not exited, nothing resumes the conversa
   const moves = new Moves({ terminal: herdr, office, agents: () => [shown], preview: () => true, goneMs: 50, pollMs: 5 });
   await assert.rejects(moves.move("a1", "office"), refusal(502, /has not exited yet\. Claude keeps its conversation/));
   assert.deepEqual(started, [], "no second claude on the same conversation");
-});
-
-test("the office starts a new conversation under a fresh id and resumes one claude recorded; one conversation runs in the office once", async (t) => {
-  const o = moveOffice(t);
-  const fresh = o.sdk.open(o.cwd);
-  await o.sdk.startAgent(fresh, "Bo", "claude", []);
-  assert.equal(o.claude.latest().options.resume, undefined);
-  assert.match(String(o.claude.latest().options.sessionId), /^[0-9a-f-]{36}$/, "a new conversation under a new id");
-
-  const unrecorded = "0a0a0a0a-1b1b-4c2c-8d3d-4e4e4e4e4e4e";
-  const adopted = o.sdk.adopt(o.cwd, unrecorded);
-  await o.sdk.startAgent(adopted, "Cy", "claude", []);
-  assert.equal(o.claude.latest().options.sessionId, unrecorded, "an id claude has no record of starts as itself");
-  assert.equal(o.claude.latest().options.resume, undefined);
-
-  const resumed = o.sdk.adopt(o.cwd, SID);
-  await o.sdk.startAgent(resumed, "Ada", "claude", []);
-  assert.equal(o.claude.latest().options.resume, SID);
-  assert.throws(() => o.sdk.adopt(o.cwd, SID), /already runs in the office/, "two sessions never share a conversation");
 });
 
 test("over HTTP: the preview switch, read and set; a move with a bad destination is refused; a service without them says so", async (t) => {

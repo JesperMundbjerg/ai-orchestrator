@@ -7,7 +7,7 @@
 
 import type { Said } from "../shared/envelope.ts";
 import type { ConversationEntry, Harness } from "../shared/types.ts";
-import type { AgentSource, LiveAgent } from "./agent-source.ts";
+import type { AgentSource, LiveAgent, SessionPlace } from "./agent-source.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
 
 /** What the composite needs of the SDK backend (sdk/sdk-source.ts SdkSource). */
@@ -21,6 +21,8 @@ export interface SessionSource {
   inOffice(handle: string): boolean;
   conversation(handle: string): { entries: ConversationEntry[]; earlier: boolean };
   interrupt(handle: string): Promise<void>;
+  open(cwd: string, place?: SessionPlace): string;
+  claudeProjects(cwd: string): Promise<string>;
 }
 
 const isSession = (handle: string): boolean => handle.startsWith("sdk:");
@@ -82,6 +84,14 @@ export class AgentSources implements AgentSource {
     if (isSession(handle)) return this.sessions.interrupt(handle);
     if (!this.herdr.interrupt) throw new Error("this agent is stopped in its terminal");
     await this.herdr.interrupt(handle);
+  }
+
+  openSession(cwd: string, place?: SessionPlace): string {
+    return this.sessions.open(cwd, place);
+  }
+
+  claudeProjects(cwd: string): Promise<string> {
+    return this.sessions.claudeProjects(cwd);
   }
 
   notify(title: string, body: string): Promise<void> {

@@ -7,10 +7,11 @@
 
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import type { EffortLevel, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import type { Said } from "../../shared/envelope.ts";
 import type { ConversationEntry, Harness, PermissionAnswerGiven, PermissionItem, Presence } from "../../shared/types.ts";
-import type { LiveAgent } from "../agent-source.ts";
+import type { LiveAgent, SessionPlace } from "../agent-source.ts";
 import { AgentStartingError } from "../agent-starting.ts";
 import { InboxError } from "../errors.ts";
 import { type AnswerStore, ClaudeDriver, type DriverEvent, type QueryFn } from "./claude-driver.ts";
@@ -22,11 +23,19 @@ import { canResume, locateTranscript, recordedUuids } from "./claude-transcript.
 import { KeeperLink, launchKeeper, readKeeperRecord } from "./keeper-client.ts";
 import type { PermissionItems } from "./permission-items.ts";
 import { projectInstructions } from "./project-instructions.ts";
+import { isSessionId } from "../records/transcripts.ts";
 import type { SdkSessionRecord, SdkSessions, SdkState } from "./sessions.ts";
 
 export const SDK_HANDLE = "sdk:";
 export const isSdkHandle = (handle: string): boolean => handle.startsWith(SDK_HANDLE);
 const recordId = (handle: string): string => handle.slice(SDK_HANDLE.length);
+
+/** A seat the office cannot run a session in yet (a lead's): refused before anything is spawned, with no live record left. */
+export class SeatUnsupportedError extends InboxError {
+  constructor(seat: string) {
+    super(409, `an SDK session for a ${seat} is not supported yet`, "seat_unsupported");
+  }
+}
 
 /** The person's own `claude` and what it runs with: read when a session opens, never from the office's own settings. */
 export interface Person {
@@ -154,6 +163,8 @@ export class SdkSource {
   private readonly runtime: SdkRuntime;
   private readonly options: SdkSourceOptions;
   private readonly entries = new Map<string, Entry>();
+  /** Records opened to resume a given conversation: their start is refused when claude has no record of it. */
+  private readonly resumeOnly = new Set<string>();
   private readonly memory = new Map<string, Map<string, PermissionResult>>();
 
   constructor(sessions: SdkSessions, options: SdkSourceOptions = {}) {
@@ -208,24 +219,39 @@ export class SdkSource {
     throw new Error(`${entry.record.name ?? handle} did not take the message in within ${Math.round((this.options.receiptMs ?? 60_000) / 1000)} s`);
   }
 
-  /** A session's record, made before anything runs; `startAgent` starts it. Its handle stands in for a pane. */
-  open(cwd: string, place: { agentId?: string | null; teamId?: string | null; worktree?: string | null } = {}): string {
-    const record = this.sessions.open({ harness: "claude", sessionId: randomUUID(), cwd, seat: "crew", agentId: place.agentId, teamId: place.teamId, worktree: place.worktree });
+  /**
+   * A session's record, made before anything runs; `startAgent` starts it. Its handle stands in for a pane. With `sessionId`,
+   * a conversation claude already has (one moved here from a terminal, or a finished project's revived): `startAgent`
+   * resumes it, and refuses when claude has no record of it, so nothing starts fresh in its place. A lead's seat is refused
+   * (SeatUnsupportedError) and leaves no record. Two sessions never hold one conversation: an id a session the office runs
+   * holds is refused (409 `session_running`); one only a record holds, whose keeper and claude are gone (a cut session), has
+   * that record closed first.
+   */
+  open(cwd: string, place: SessionPlace = {}): string {
+    const seat = place.seat ?? "crew";
+    if (seat !== "crew") throw new SeatUnsupportedError(seat);
+    if (place.sessionId !== undefined) {
+      if (!isSessionId(place.sessionId)) throw new InboxError(400, "not a claude session id");
+      this.free(place.sessionId);
+    }
+    const record = this.sessions.open({ harness: "claude", sessionId: place.sessionId ?? randomUUID(), cwd, seat, agentId: place.agentId, teamId: place.teamId, worktree: place.worktree });
+    if (place.sessionId !== undefined) this.resumeOnly.add(record.id);
     return `${SDK_HANDLE}${record.id}`;
   }
 
-  /**
-   * A session for a conversation claude already has (one moved here from a terminal): `startAgent` resumes it, since claude
-   * has its transcript. Refused while another session the office runs has that id: two processes never share one.
-   */
-  adopt(cwd: string, sessionId: string, place: { agentId?: string | null; teamId?: string | null; worktree?: string | null } = {}): string {
-    try {
-      const record = this.sessions.open({ harness: "claude", sessionId, cwd, seat: "crew", agentId: place.agentId, teamId: place.teamId, worktree: place.worktree });
-      return `${SDK_HANDLE}${record.id}`;
-    } catch (err) {
-      if (/UNIQUE/.test((err as Error).message)) throw new Error("this conversation already runs in the office");
-      throw err;
+  /** Makes way for a session on `sessionId`: refused while one runs on it; a record nothing runs behind is closed. */
+  private free(sessionId: string): void {
+    const holder = this.sessions.live().find((r) => r.harness === "claude" && r.sessionId === sessionId);
+    if (!holder) return;
+    if (this.entries.has(holder.id) || holder.state === "starting" || !this.sessions.quiet(holder.id)) {
+      throw new InboxError(409, "this conversation already runs in the office", "session_running");
     }
+    this.sessions.ended(holder.id, "a new session took over its conversation");
+  }
+
+  /** The projects folder the sessions' claude reads (`<its HOME>/.claude/projects`): its environment carries no CLAUDE_CONFIG_DIR. */
+  async claudeProjects(cwd: string): Promise<string> {
+    return join((await this.runtime.person(cwd)).home, ".claude", "projects");
   }
 
   /** Whether claude has recorded the conversation `sessionId` in `cwd`, so a session can resume it. */
@@ -278,10 +304,14 @@ export class SdkSource {
     await this.run(this.sessions.get(id)!, "start", start.append);
   }
 
-  /** Ends the session safely (its running calls finish, then claude exits) and closes its record. */
+  /**
+   * Ends the session safely (its running calls finish, then claude exits) and closes its record. Resolves once its keeper
+   * and claude are gone (`released`), so a folder can be removed after it, or its conversation resumed elsewhere.
+   */
   async closePane(handle: string): Promise<void> {
     const id = recordId(handle);
     const entry = this.entries.get(id);
+    this.resumeOnly.delete(id);
     if (!entry) {
       if (this.sessions.get(id)?.state === "starting") this.sessions.ended(id, "closed before it started");
       return;
@@ -290,6 +320,7 @@ export class SdkSource {
     this.sessions.ended(id);
     this.entries.delete(id);
     this.onChange();
+    if (!(await this.released(handle))) this.log(`sdk: session ${id} was ended, and its keeper or claude still runs`);
   }
 
   async rename(handle: string, name: string): Promise<void> {
@@ -348,8 +379,15 @@ export class SdkSource {
     let driver: ClaudeDriver | null = null;
     try {
       // A lead's seat (its own tools, prompt parts and policy) comes with the crew tree; never run one as crew, which is wider.
-      if (record.seat !== "crew") throw new AgentStartingError(`an SDK session for a ${record.seat} is not supported yet`);
+      if (record.seat !== "crew") throw new SeatUnsupportedError(record.seat);
       const person = await this.runtime.person(record.cwd);
+      // Claude resumes only what it has recorded: a conversation it has goes on; a new id starts a new one; an id the session
+      // was opened to resume that claude has no record of is refused, before anything is spawned. A reattach joins the
+      // claude that runs.
+      const resume = how === "start" && !!record.sessionId && canResume(person.home, record.cwd, record.sessionId);
+      if (how === "start" && !resume && this.resumeOnly.has(record.id)) {
+        throw new AgentStartingError(`claude has no record of the conversation to resume in ${record.cwd}, so nothing was started`);
+      }
       connection = await this.runtime.connect(record, how, (through) => driver?.gap(through));
       const spec: ClaudeSessionSpec = {
         shape: { seat: "crew", systemPrompt: { preset: "claude_code", append: append ?? "" } },
@@ -358,9 +396,7 @@ export class SdkSource {
         env: person.env,
         rules: person.rules,
         instructions: projectInstructions(record.cwd),
-        // Claude resumes only what it has recorded: a conversation it has (one moved here, or a start after a cut) goes on;
-        // a new id starts a new one. A reattach joins the claude that runs.
-        session: how === "start" && record.sessionId && canResume(person.home, record.cwd, record.sessionId) ? { resume: record.sessionId } : { id: record.sessionId ?? randomUUID() },
+        session: resume ? { resume: record.sessionId! } : { id: record.sessionId ?? randomUUID() },
         ...(record.model ? { model: record.model } : {}),
         ...(record.effort && EFFORTS.has(record.effort) ? { effort: record.effort as EffortLevel } : {}),
         ...(connection.spawn ? { spawn: connection.spawn } : {}),
@@ -377,6 +413,7 @@ export class SdkSource {
       });
       entry.driver = driver;
       await driver.open();
+      this.resumeOnly.delete(record.id);
       connection.started?.();
       this.entries.set(record.id, entry);
       this.sessions.setState(record.id, toRecordState(driver.state), driver.why);
@@ -384,6 +421,11 @@ export class SdkSource {
     } catch (err) {
       connection?.detach();
       const why = errorText(err);
+      this.resumeOnly.delete(record.id);
+      if (err instanceof SeatUnsupportedError) {
+        if (how === "start") this.sessions.ended(record.id, why);
+        throw err;
+      }
       if (how === "start") {
         this.sessions.ended(record.id, why);
         // Nothing of a failed start stays: its keeper was told to end claude; one that lingers is ended by its record.

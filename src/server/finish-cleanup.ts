@@ -184,6 +184,8 @@ export class FinishCleanup {
   }
 
   private workspaceOf(paneId: string): string | null {
+    // A session the office runs itself (`sdk:<id>`) is in no herdr workspace.
+    if (paneId.startsWith("sdk:")) return null;
     return this.panes?.find((p) => p.paneId === paneId)?.workspaceId ?? paneId.split(":")[0] ?? null;
   }
 

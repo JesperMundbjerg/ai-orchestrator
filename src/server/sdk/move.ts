@@ -6,7 +6,7 @@
 // with the preview on (sdk/preview.ts) and only for crew: a lead's seat waits for lead seats in the office.
 
 import type { AgentMoved, Harness, WorldAgent } from "../../shared/types.ts";
-import type { LiveAgent } from "../agent-source.ts";
+import type { LiveAgent, SessionPlace } from "../agent-source.ts";
 import { hookSettings } from "../briefs.ts";
 import { InboxError } from "../errors.ts";
 
@@ -25,7 +25,7 @@ export interface MoveTerminal {
 
 /** What a move needs of the office's SDK sessions (sdk-source.ts). */
 export interface MoveOffice {
-  adopt(cwd: string, sessionId: string, place: { agentId?: string | null; teamId?: string | null }): string;
+  open(cwd: string, place: SessionPlace): string;
   recorded(cwd: string, sessionId: string): Promise<boolean>;
   startAgent(handle: string, name: string, harness: Harness, args: string[]): Promise<void>;
   closePane(handle: string): Promise<void>;
@@ -113,7 +113,7 @@ export class Moves {
     if (!(await this.o.office.recorded(at.cwd, at.sessionId))) throw new InboxError(409, `claude has no record of ${agent.name}'s conversation yet, so the office cannot resume it`);
 
     // The office's record of the conversation is written before its terminal lets it go.
-    const handle = this.o.office.adopt(at.cwd, at.sessionId, { agentId: agent.id, teamId: agent.teamId });
+    const handle = this.o.office.open(at.cwd, { sessionId: at.sessionId, agentId: agent.id, teamId: agent.teamId });
     try {
       await this.closeTerminal(pane, agent.name);
     } catch (err) {
@@ -185,7 +185,7 @@ export class Moves {
   }
 
   private async startOffice(at: Place): Promise<void> {
-    const handle = this.o.office.adopt(at.cwd, at.sessionId, { agentId: at.agent.id, teamId: at.agent.teamId });
+    const handle = this.o.office.open(at.cwd, { sessionId: at.sessionId, agentId: at.agent.id, teamId: at.agent.teamId });
     await this.o.office.startAgent(handle, at.name, "claude", this.args(at));
   }
 

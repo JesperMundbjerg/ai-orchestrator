@@ -618,6 +618,8 @@ export class Teams {
     const cleanup = this.source?.available() ? await FinishCleanup.plan(this.source, { ...this.finishScope(team, plan.path, plan.repoRoot), worktreeOnly: true }) : null;
     if (cleanup?.refusal) throw new InboxError(409, `${name} cannot be finished: ${cleanup.refusal}`);
     if (!cleanup && plan.top) {
+      const office = this.officeSessionsIn(plan.top);
+      if (office.length) throw new InboxError(409, `herdr is not running, so nothing in ${plan.top} is closed, and ${office.join(" and ")} ${office.length === 1 ? "works" : "work"} there in the office: nothing was removed`, "finish_running");
       const running = await processesIn(plan.top);
       if (running.length) throw new InboxError(409, `herdr is not running, so the panes in ${plan.top} cannot be closed, and ${describeProcesses(running)} still ${running.length === 1 ? "runs" : "run"} there: nothing was removed`, "finish_running");
     }
@@ -1068,7 +1070,7 @@ export class Teams {
       try {
         const cleanup = this.source?.available() ? await FinishCleanup.plan(this.source, { ...this.finishScope(team, plan.path, plan.repoRoot), worktreeOnly: true }) : null;
         if (cleanup?.refusal) { keep(`${cleanup.refusal}.`); continue; }
-        if (!cleanup && plan.top && (await processesIn(plan.top)).length) { keep("herdr is not running, and something still runs in it."); continue; }
+        if (!cleanup && plan.top && (this.officeSessionsIn(plan.top).length || (await processesIn(plan.top)).length)) { keep("herdr is not running, and something still runs in it."); continue; }
         await cleanup?.closePanes();
         await cleanup?.closeOwnWorkspaces();
         out.said.push(`Crew worktree ${name}: ${await this.removeCrew(plan)}`);
@@ -1078,6 +1080,19 @@ export class Teams {
       }
     }
     return out;
+  }
+
+  /**
+   * The office's own sessions (SDK sessions) working in `folder`, by name. With herdr up, finishing closes them with the panes
+   * (finish-cleanup.ts reads them from the sources' `live`); with herdr down nothing is closed, so they refuse the removal.
+   */
+  private officeSessionsIn(folder: string): string[] {
+    const source = this.source;
+    if (!source?.inOffice) return [];
+    const agents = this.state().agents;
+    return source.live()
+      .filter((l) => source.inOffice!(l.paneId) && !!l.cwd && (l.cwd === folder || l.cwd.startsWith(`${folder}/`)))
+      .map((l) => agents.find((a) => a.paneId === l.paneId)?.name ?? l.name ?? "a session");
   }
 
   /**

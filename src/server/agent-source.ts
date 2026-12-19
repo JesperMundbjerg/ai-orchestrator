@@ -7,6 +7,18 @@ import type { Said } from "../shared/envelope.ts";
 import type { ConversationEntry, Harness, Presence } from "../shared/types.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
 
+/**
+ * Where a session the office runs itself is opened (`openSession`): its agent, team and worktree, its seat, and the harness's
+ * session id of a conversation to resume. A given id is resumed when claude has recorded it, and refused when it has not.
+ */
+export interface SessionPlace {
+  agentId?: string | null;
+  teamId?: string | null;
+  worktree?: string | null;
+  seat?: "crew" | "lead";
+  sessionId?: string;
+}
+
 /** An agent a backend reports as running. */
 export interface LiveAgent {
   /** The backend's handle for it: a herdr pane id, or `sdk:<record id>` for an SDK session (never its raw session id). */
@@ -43,6 +55,13 @@ export interface AgentSource {
   conversation?(paneId: string): { entries: ConversationEntry[]; earlier: boolean };
   /** Stops the running turn; the session stays, idle. */
   interrupt?(paneId: string): Promise<void>;
+  /**
+   * A session the office runs itself, opened and not started: its `sdk:` handle, which `startAgent` starts. The office's own
+   * sessions only; herdr has none.
+   */
+  openSession?(cwd: string, place?: SessionPlace): string;
+  /** The projects folder the office's sessions' claude reads its transcripts from, for a session in `cwd`. */
+  claudeProjects?(cwd: string): Promise<string>;
   /** Gives a running agent the name it is addressed by: herdr's agent name. */
   rename?(paneId: string, name: string): Promise<void>;
   /** Makes a worktree with a workspace of its own and resolves with the pane a lead can start in. */
