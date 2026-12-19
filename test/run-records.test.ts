@@ -304,3 +304,39 @@ test("a standing team's sessions are filed under the project of their own checko
   await runs.sweep();
   assert.deepEqual(filed(), [{ team_name: "Mission Control", project: "fysiklab" }, { team_name: "Mission Control", project: "fysiklab" }]);
 });
+
+test("an agent whose team has ended is filed under its last team, a known team is never lost, and a teamless session keeps its checkout's project", async (t) => {
+  const { db, pi, runs, clock, register } = setup(t);
+  const now = new Date(T0).toISOString();
+  const piSession = (folder: string, response: string) => jl(
+    { type: "session", id: "x", cwd: folder, timestamp: at(0) },
+    { type: "message", timestamp: at(0), message: { role: "user", content: "go" } },
+    { type: "message", timestamp: at(5), message: { role: "assistant", provider: "anthropic", model: "m", responseId: response, usage: { input: 1, output: 1, cacheWrite: 0, cacheRead: 0 }, stopReason: "stop", content: [] } },
+  );
+  mkdirSync(join(pi, "--x--"), { recursive: true });
+  const crew = join(pi, "--x--", "crew.jsonl"), member = join(pi, "--x--", "member.jsonl"), standing = join(pi, "--x--", "standing.jsonl");
+  writeFileSync(crew, piSession("/work/lab-worktree/lab", "r1"));
+  writeFileSync(member, piSession("/work/lab", "r2"));
+  writeFileSync(standing, piSession("/work/space-shuttle", "r3"));
+  // Crew on Atoms, finished before this session was read: the office let it go with no team; Atoms' record keeps it.
+  db.prepare("INSERT INTO finished_projects (team_id, name, repo_root, finished_at) VALUES ('t-atoms', 'Atoms', '/work/lab', ?)").run(now);
+  db.prepare("INSERT INTO finished_sessions (team_id, agent_id, name, role, harness, backend, resume_token) VALUES ('t-atoms', 'a1', 'Ada', 'member', 'pi', 'herdr', 'another-session')").run();
+  register("t1", "Optics", "/work/lab");
+  db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES ('a1', 'i1', 'Ada', NULL, 'member', ?), ('a2', 'i2', 'Bo', 't1', 'member', ?), ('a3', 'i3', 'Cy', NULL, 'member', ?)").run(now, now, now);
+  db.prepare("INSERT INTO world_agent_sessions (agent_id, session_key, seen_at) VALUES ('a2', ?, ?)").run(sessionKey("pi", member), now);
+  runs.seen("pi", crew, { agentId: "a1", agentName: "Ada", teamId: null, role: "member", backend: "herdr" });
+  runs.seen("pi", standing, { agentId: "a3", agentName: "Cy", teamId: null, role: "member", backend: "herdr" });
+  await runs.sweep();
+  const filed = (file: string) => ({ ...(db.prepare("SELECT team_id, team_name, project FROM run_sessions WHERE session_key = ?").get(sessionKey("pi", file)) as object) });
+  assert.deepEqual(filed(crew), { team_id: "t-atoms", team_name: "Atoms", project: "lab" }, "filed under the finished team its agent was last on");
+  assert.deepEqual(filed(member), { team_id: "t1", team_name: "Optics", project: "lab" });
+  assert.deepEqual(filed(standing), { team_id: null, team_name: null, project: "fysiklab" }, "no team anywhere: unattributed, with its checkout's project");
+  assert.deepEqual(runs.unattributed(), { sessions: 1, runs: 1 });
+
+  // Optics ends: the office lets Bo go with no team. Bo's session, read on, keeps the team it ran under.
+  db.exec("UPDATE world_agents SET team_id = NULL WHERE id = 'a2'; DELETE FROM teams WHERE id = 't1'");
+  appendFileSync(member, jl({ type: "message", timestamp: at(60), message: { role: "user", content: "more" } }));
+  clock.ms += TICK_MS;
+  await runs.sweep();
+  assert.deepEqual(filed(member), { team_id: "t1", team_name: "Optics", project: "lab" });
+});

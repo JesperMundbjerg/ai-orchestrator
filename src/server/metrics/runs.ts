@@ -247,7 +247,7 @@ export class RunRecords {
     if (size === bytes && row?.state) {
       // Nothing new to read; a record the office wrote since (a finished project's, an SDK session's) may still file it.
       const had = str(row.attributed_by) as FiledBy | null;
-      if (!had || STRENGTH[had] < STRENGTH.sdk || row.project == null) this.attribute(f, await this.folderFiling(f));
+      if (!had || STRENGTH[had] < STRENGTH.sdk || row.project == null || row.team_id == null) this.attribute(f, await this.folderFiling(f));
       return false;
     }
 
@@ -386,13 +386,29 @@ export class RunRecords {
   }
 
   /**
-   * Files a session under the strongest record the office holds of it; a weaker one never replaces a stronger one. A team
-   * whose record names no checkout (a standing team) gets its project from the session's own checkout's orchestrator.json,
-   * as a project team gets it from its path.
+   * Files a session under the strongest record the office holds of it; a weaker one never replaces a stronger one. Then
+   * what is still missing: an agent whose team has ended since (the office lets its agents go with no team) is filed under
+   * the team its finished record names, the agent's last; and a session with no project takes its own checkout's, from
+   * orchestrator.json (a standing team's record names no checkout; a project team's path gives the same repository).
    */
   private attribute(f: Found, filing: Filing | null): void {
     this.attributeTo(f, filing);
-    if (filing?.project) this.db.prepare("UPDATE run_sessions SET project = ? WHERE session_key = ? AND project IS NULL AND team_id IS NOT NULL").run(filing.project, f.key);
+    const row = this.db.prepare("SELECT agent_id, team_id FROM run_sessions WHERE session_key = ?").get(f.key) as Row | undefined;
+    if (row && row.team_id == null && row.agent_id != null) {
+      const last = this.lastTeam(String(row.agent_id));
+      if (last) this.db.prepare("UPDATE run_sessions SET team_id = ?, team_name = ?, project = COALESCE(project, ?) WHERE session_key = ? AND team_id IS NULL")
+        .run(last.teamId, last.name, last.project, f.key);
+    }
+    if (filing?.project) this.db.prepare("UPDATE run_sessions SET project = ? WHERE session_key = ? AND project IS NULL").run(filing.project, f.key);
+  }
+
+  /** The team an agent was last on that has finished, from the finished records (finished.ts keeps everyone on it). */
+  private lastTeam(agentId: string): { teamId: string; name: string | null; project: string | null } | null {
+    const r = this.db.prepare(`SELECT s.team_id, p.name, p.repo_root FROM finished_sessions s JOIN finished_projects p ON p.team_id = s.team_id
+      WHERE s.agent_id = ? ORDER BY p.finished_at DESC LIMIT 1`).get(agentId) as Row | undefined;
+    if (!r) return null;
+    const root = str(r.repo_root);
+    return { teamId: String(r.team_id), name: str(r.name), project: root ? this.filingOf(root)?.project ?? null : null };
   }
 
   private attributeTo(f: Found, filing: Filing | null): void {
@@ -436,8 +452,9 @@ export class RunRecords {
     const project = (str(team?.path) ? this.filingOf(String(team!.path))?.project ?? null : null) ?? gone?.project ?? null;
     this.db.prepare(`INSERT INTO run_sessions (session_key, harness, source, agent_id, agent_name, team_id, team_name, project, role, backend, attributed_by, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (session_key) DO UPDATE SET agent_id = excluded.agent_id, agent_name = excluded.agent_name, team_id = excluded.team_id,
-        team_name = excluded.team_name, project = COALESCE(excluded.project, run_sessions.project), role = excluded.role,
+      ON CONFLICT (session_key) DO UPDATE SET agent_id = excluded.agent_id, agent_name = excluded.agent_name,
+        team_id = COALESCE(excluded.team_id, run_sessions.team_id), team_name = CASE WHEN excluded.team_id IS NULL THEN run_sessions.team_name ELSE excluded.team_name END,
+        project = COALESCE(excluded.project, run_sessions.project), role = excluded.role,
         backend = COALESCE(excluded.backend, run_sessions.backend), attributed_by = excluded.attributed_by, updated_at = excluded.updated_at`)
       .run(key, harness, source, who.agentId, who.agentName, who.teamId, teamName, project, who.role, who.backend, by, this.now().toISOString());
   }
