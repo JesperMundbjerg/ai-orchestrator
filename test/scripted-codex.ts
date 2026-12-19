@@ -1,12 +1,12 @@
 // A scripted stand-in for `codex app-server`, for the Codex driver's contract suite: JSON-RPC lines in the shapes Codex's
 // generated schema gives (codex-cli 0.156.1), no "jsonrpc" field, no process and no model. The server outlives a
 // connection, as the real one does behind its keeper: a later office attaches to it, and the lines no office handled are
-// replayed to it first. Everything the driver writes is kept, in order.
+// replayed to it first. Everything the driver writes is kept, in order. FakeProcess serves scripted-pi.ts too.
 
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
-import type { HarnessProcess, HarnessSpawn } from "../src/server/sdk/codex-driver.ts";
+import type { HarnessProcess, HarnessSpawn } from "../src/server/sdk/driver.ts";
 import { LineSplitter } from "../src/keeper/protocol.ts";
 
 export interface CodexScript {
@@ -32,7 +32,7 @@ export interface Sent {
   error?: { code: number; message: string };
 }
 
-class FakeProcess extends EventEmitter implements HarnessProcess {
+export class FakeProcess extends EventEmitter implements HarnessProcess {
   readonly stdout = new PassThrough();
   readonly stdin: Writable;
   killed: string | null = null;

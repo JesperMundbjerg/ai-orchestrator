@@ -9,9 +9,7 @@
 // `thread/resume`; the lines no office handled are replayed by the keeper and taken as they come, so a turn still running
 // shows as working and an approval still waiting is asked again (an answer already given is given again, never re-asked).
 
-import { spawn as spawnChild } from "node:child_process";
 import { isAbsolute, relative } from "node:path";
-import type { Readable, Writable } from "node:stream";
 import type { PermissionAction } from "../../shared/types.ts";
 import { AgentStartingError } from "../agent-starting.ts";
 import { priorityOf, type UserInput } from "./claude-input.ts";
@@ -29,20 +27,8 @@ import {
   type CodexUserInput,
 } from "./codex-protocol.ts";
 import { NOT_TAKEN, type RequestId, RpcPeer } from "./codex-rpc.ts";
-import type { AnswerStore, DriverEvent, PermissionAnswer, PermissionRequest, SessionDriver } from "./driver.ts";
+import { type AnswerStore, type DriverEvent, type HarnessProcess, type HarnessSpawn, type PermissionAnswer, type PermissionRequest, type SessionDriver, spawnDirect } from "./driver.ts";
 import type { SdkState } from "./sessions.ts";
-
-/** The harness process as the driver needs it: a child process, or the keeper link's stand-in for one. */
-export interface HarnessProcess {
-  stdin: Writable;
-  stdout: Readable;
-  stderr?: Readable | null;
-  kill(signal: NodeJS.Signals): boolean;
-  on(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): void;
-  on(event: "error", listener: (error: Error) => void): void;
-}
-
-export type HarnessSpawn = (options: { command: string; args: string[]; cwd?: string; env: Record<string, string | undefined>; signal: AbortSignal }) => HarnessProcess;
 
 export interface CodexSessionSpec {
   cwd: string;
@@ -646,8 +632,6 @@ export class CodexDriver implements SessionDriver {
     }
   }
 }
-
-const spawnDirect: HarnessSpawn = ({ command, args, cwd, env, signal }) => spawnChild(command, args, { cwd, env, signal, stdio: ["pipe", "pipe", "pipe"] });
 
 function text(value: string): CodexUserInput {
   return { type: "text", text: value, text_elements: [] };

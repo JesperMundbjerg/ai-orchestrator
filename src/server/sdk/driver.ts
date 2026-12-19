@@ -1,9 +1,11 @@
 // What the session source (sdk-source.ts) needs of one harness's driver, whichever harness it drives: Claude through the
-// Agent SDK (claude-driver.ts), Codex through its app-server (codex-driver.ts). A driver opens its session, writes the
+// Agent SDK (claude-driver.ts), Codex through its app-server (codex-driver.ts), Pi through its RPC mode (pi-driver.ts). A driver opens its session, writes the
 // office's deliveries into it (each acknowledged by the harness under the delivery's uuid: the receipt), keeps the
 // session's state, turns what the harness asks into permission requests the founder answers, interrupts a turn within a
 // bound, and ends safely. Nothing here calls a model.
 
+import { spawn as spawnChild } from "node:child_process";
+import type { Readable, Writable } from "node:stream";
 import type { PermissionResult, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { PermissionAction } from "../../shared/types.ts";
 import type { UserInput } from "./claude-input.ts";
@@ -37,6 +39,8 @@ export type DriverEvent =
   | { type: "state"; state: SdkState; reason: string | null }
   | { type: "init"; model: string; permissionMode: string }
   | { type: "receipt"; uuid: string }
+  /** A delivery the harness did not take in, and will not: no receipt comes. `later`: it may once the session is free (the office keeps it). */
+  | { type: "refused"; uuid: string; why: string; later: boolean }
   | { type: "permission"; request: PermissionRequest }
   | { type: "withdrawn"; requestId: string }
   | { type: "message"; message: SDKMessage }
@@ -69,3 +73,18 @@ export interface SessionDriver {
   answer(requestId: string, answer: PermissionAnswer): "answered" | "unknown" | "refused";
   end(): Promise<void>;
 }
+
+/** The harness process as a driver needs it: a child process, or the keeper link's stand-in for one. */
+export interface HarnessProcess {
+  stdin: Writable;
+  stdout: Readable;
+  stderr?: Readable | null;
+  kill(signal: NodeJS.Signals): boolean;
+  on(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): void;
+  on(event: "error", listener: (error: Error) => void): void;
+}
+
+export type HarnessSpawn = (options: { command: string; args: string[]; cwd?: string; env: Record<string, string | undefined>; signal: AbortSignal }) => HarnessProcess;
+
+/** The harness as the office's own child, outside a keeper (tests, and a driver given no keeper's spawn). */
+export const spawnDirect: HarnessSpawn = ({ command, args, cwd, env, signal }) => spawnChild(command, args, { cwd, env, signal, stdio: ["pipe", "pipe", "pipe"] });
