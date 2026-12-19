@@ -55,7 +55,7 @@ export function leadShape(input: SeatInput, commands: readonly string[] = comman
     tools: LEAD_TOOLS,
     agents: { research: RESEARCH_AGENT },
     allowedTools: leadAllowedTools(input.officeTools, commands),
-    policy: leadHook(commands),
+    policy: leadHook(input.cwd, commands),
   };
 }
 

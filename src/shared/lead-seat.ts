@@ -2,13 +2,19 @@
 // a PreToolUse hook, never by the model. Its tools are exactly the founder's lead rule (DELEGATION_RULE): it delegates
 // everything, with three exceptions:
 //   - read-only research by a subagent: only the office's `research` agent, whose own tools are Read, Grep and Glob;
-//   - a tiny mechanical change: Edit (no Write), at most TINY_LINES lines a side, no replace_all;
+//   - a tiny mechanical change: Edit (no Write), at most TINY_LINES lines a side, no replace_all, of a file in its own
+//     checkout (links followed) and never its git metadata, whose config and hooks name commands git runs;
 //   - landing and the checks: Bash runs one listed command only (git for landing, the checks, and the team's own check
-//     and land commands from its orchestrator.json), with no chaining, pipes, redirection or substitution.
+//     and land commands from its orchestrator.json), read as one program's words with quotes respected: no chaining,
+//     pipes, redirection, substitution or expansion outside quotes.
+// It is a role fence, not a sandbox: what a listed command runs is the repository's own (its package scripts, its hooks).
 // The office's tools run as they are: their side effects are keyed on Claude's tool_use id, which `inbox mcp` reads
 // from each call's `_meta` (src/cli/mcp.ts), so no input is rewritten here. `dontAsk` with `allowedTools` (the host,
 // sdk/claude-options.ts) stays the outer wall; this hook also runs inside subagents.
-// Ported from my own prototype (agent-talk proto/lead-seat.ts), not from infinitary.
+// Ported from my own prototype (agent-talk proto/lead-seat.ts); the command reading and the edit check are adapted from
+// infinitary (THIRD_PARTY_NOTICES.md).
+import { realpathSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { AgentDefinition, HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import type { ProjectAdapter } from "./types.ts";
 
@@ -32,8 +38,76 @@ export const LEAD_COMMANDS: readonly string[] = [
 /** A lead's built-in tools: reads, the research subagent, a tiny Edit and the landing shell. No Write. */
 export const LEAD_TOOLS: readonly string[] = ["Read", "Grep", "Glob", "Agent", "Edit", "Bash"];
 
-/** What a shell command may not contain: a second command, a pipe, a redirection or a substitution. */
-const CHAINED = /[;&|`<>\n\r]|\$\(/;
+/** Outside quotes, what could run a second program, redirect, substitute or expand: a command holding one is refused. */
+const SHELL_OPERATORS = ";&|<>()$`\\\n\r";
+
+/**
+ * The words of a command line that runs one program, or undefined when it would do more: a shell operator, an expansion
+ * or a second line outside quotes. Single quotes keep everything; double quotes keep all but `$`, a backtick and a
+ * backslash, which end the read. Globs, `~` and braces stay: as a git ref or a path they are only arguments.
+ * Adapted from infinitary's `singleCommandWords` (src/core/policy/actionKinds.ts), whose task commands needed none of those.
+ */
+export function singleCommandWords(line: string): string[] | undefined {
+  const words: string[] = [];
+  let word = "";
+  let started = false;
+  let quote: "'" | '"' | undefined;
+  for (const char of line) {
+    if (quote === "'") {
+      if (char === "'") quote = undefined;
+      else word += char;
+      continue;
+    }
+    if (quote === '"') {
+      if (char === '"') quote = undefined;
+      else if (char === "$" || char === "`" || char === "\\") return undefined;
+      else word += char;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      started = true;
+      continue;
+    }
+    if (char === " " || char === "\t") {
+      if (started) words.push(word);
+      word = "";
+      started = false;
+      continue;
+    }
+    if (SHELL_OPERATORS.includes(char)) return undefined;
+    word += char;
+    started = true;
+  }
+  if (quote) return undefined;
+  if (started) words.push(word);
+  return words.length > 0 ? words : undefined;
+}
+
+/** The real path of `path`, or of its nearest existing ancestor joined with the rest, so a new name under a link out is out. */
+function realOf(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : resolve(realOf(parent), relative(parent, path));
+  }
+}
+
+/**
+ * Whether an edit of `path` (absolute, or relative to `cwd`) stays inside the checkout at `cwd`, links followed, and
+ * outside its git metadata. A `~` path is refused whole: the tool expands it its own way. A linked worktree's metadata
+ * lives in the main checkout's `.git`, outside it. Adapted from infinitary's `editsInside` and `outsideWorkingCopy`
+ * (src/core/policy/actionKinds.ts, src/core/session/fencedReads.ts).
+ */
+export function editsInside(cwd: string, path: string): boolean {
+  if (path === "~" || path.startsWith("~/") || path.startsWith(`~${sep}`)) return false;
+  const root = realOf(resolve(cwd));
+  const target = realOf(isAbsolute(path) ? path : resolve(cwd, path));
+  const rel = relative(root, target);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
+  return !rel.split(sep).includes(".git");
+}
 
 /**
  * The team's own commands, from its orchestrator.json: each check (by tier) and the land command's `publish` and
@@ -44,7 +118,7 @@ export function teamCommands(adapter: Pick<ProjectAdapter, "checks" | "land"> | 
   if (!adapter) return [];
   const declared = [...Object.values(adapter.checks ?? {}), adapter.land?.publish, adapter.land?.setup];
   const out = declared.flatMap((c) => (typeof c === "string" ? c.split("&&") : [])).map((c) => c.trim().replace(/\s+/g, " "));
-  return [...new Set(out.filter((c) => c && !CHAINED.test(c) && !LEAD_COMMANDS.includes(c)))];
+  return [...new Set(out.filter((c) => c && singleCommandWords(c) && !LEAD_COMMANDS.includes(c)))];
 }
 
 /** The same commands as permission rules, for `allowedTools` under `dontAsk` (anything else is refused there too). */
@@ -58,8 +132,17 @@ export type LeadVerdict = { allow: true } | { allow: false; reason: string };
 
 const lines = (s: unknown) => (typeof s === "string" && s.length ? s.split("\n").length : 0);
 
-/** The policy, as a pure function: a tool's name and input in, a verdict out. `extra` is the team's own commands. */
-export function leadPolicy(tool: string, input: Record<string, unknown>, extra: readonly string[] = []): LeadVerdict {
+/** Whether `words` run `command` (a listed command's own words), with any arguments after. */
+const runs = (words: readonly string[], command: string) => {
+  const own = singleCommandWords(command) ?? [];
+  return own.length > 0 && own.every((w, i) => words[i] === w);
+};
+
+/**
+ * The policy, as a pure function: a tool's name and input in, a verdict out. `cwd` is the lead's checkout, `extra` the
+ * team's own commands.
+ */
+export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: string, extra: readonly string[] = []): LeadVerdict {
   if (tool === "Agent" || tool === "Task") {
     return input.subagent_type === "research" ? { allow: true }
       : { allow: false, reason: "Only the research subagent (read-only) works for a lead; delegate anything else to crew." };
@@ -69,13 +152,16 @@ export function leadPolicy(tool: string, input: Record<string, unknown>, extra: 
     if (Math.max(lines(input.old_string), lines(input.new_string)) > TINY_LINES) {
       return { allow: false, reason: `A lead's change is tiny (at most ${TINY_LINES} lines a side). Delegate it.` };
     }
+    if (typeof input.file_path !== "string" || !editsInside(cwd, input.file_path)) {
+      return { allow: false, reason: "A lead edits only files in its own checkout, never its git metadata. Delegate it." };
+    }
     return { allow: true };
   }
   if (tool === "Write" || tool === "MultiEdit" || tool === "NotebookEdit") return { allow: false, reason: "A lead writes no new files. Delegate it." };
   if (tool === "Bash") {
-    const cmd = String(input.command ?? "").trim();
-    if (CHAINED.test(cmd)) return { allow: false, reason: "One command at a time, with no chaining, pipes, redirection or substitution." };
-    const ok = [...LEAD_COMMANDS, ...extra].some((p) => cmd === p || cmd.startsWith(`${p} `));
+    const words = singleCommandWords(String(input.command ?? "").trim());
+    if (!words) return { allow: false, reason: "One command at a time, with no chaining, pipes, redirection, substitution or expansion outside quotes." };
+    const ok = [...LEAD_COMMANDS, ...extra].some((c) => runs(words, c));
     return ok ? { allow: true } : { allow: false, reason: "A lead runs only the checks and git for landing; delegate anything else." };
   }
   return { allow: true };
@@ -85,10 +171,10 @@ export function leadPolicy(tool: string, input: Record<string, unknown>, extra: 
  * The policy as a PreToolUse hook: a refusal denies the call with its reason; anything else gives no decision, so the
  * seat's own rules (`dontAsk`, `allowedTools`) still decide. Registered with no matcher and to fail closed (the host).
  */
-export function leadHook(extra: readonly string[] = []): HookCallback {
+export function leadHook(cwd: string, extra: readonly string[] = []): HookCallback {
   return async (hookInput) => {
     if (hookInput.hook_event_name !== "PreToolUse") return {};
-    const v = leadPolicy(hookInput.tool_name, (hookInput.tool_input ?? {}) as Record<string, unknown>, extra);
+    const v = leadPolicy(hookInput.tool_name, (hookInput.tool_input ?? {}) as Record<string, unknown>, cwd, extra);
     if (v.allow) return {};
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: v.reason } };
   };

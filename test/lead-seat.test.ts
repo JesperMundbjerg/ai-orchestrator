@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -19,14 +19,22 @@ import { keeperRuntime, type Person, SdkSource, SeatUnsupportedError } from "../
 import { SdkSessions } from "../src/server/sdk/sessions.ts";
 import { DYNAMIC_BOUNDARY, leadPrompt } from "../src/server/seats.ts";
 import { officeToolsFlags } from "../src/server/talkflags.ts";
-import { LEAD_TOOLS, RESEARCH_AGENT, TINY_LINES, leadHook, leadPolicy, teamCommands } from "../src/shared/lead-seat.ts";
+import { LEAD_TOOLS, RESEARCH_AGENT, TINY_LINES, editsInside, leadHook, leadPolicy, teamCommands } from "../src/shared/lead-seat.ts";
 import { OFFICE_TOOLS } from "../src/shared/office-tools.ts";
 import { git } from "./helpers.ts";
 import { alive, until } from "./keeper-helpers.ts";
 import { FAKE_CLAUDE } from "./sdk-hold.ts";
 import { answering, scriptedClaude } from "./scripted-claude.ts";
 
-const allowed = (tool: string, input: Record<string, unknown>, extra?: string[]) => leadPolicy(tool, input, extra).allow;
+/** A lead's checkout for the pure policy: a real folder, since an edit's path is checked with links followed. */
+const CHECKOUT = realpathSync(mkdtempSync(join(tmpdir(), "lead-co-")));
+mkdirSync(join(CHECKOUT, ".git"));
+writeFileSync(join(CHECKOUT, ".git", "config"), "[core]\n");
+writeFileSync(join(CHECKOUT, "a.ts"), "a\n");
+symlinkSync(tmpdir(), join(CHECKOUT, "out"));
+process.on("exit", () => rmSync(CHECKOUT, { recursive: true, force: true }));
+const inside = join(CHECKOUT, "a.ts");
+const allowed = (tool: string, input: Record<string, unknown>, extra?: string[]) => leadPolicy(tool, input, CHECKOUT, extra).allow;
 
 test("a lead's subagent is only the read-only research agent, its own edit is tiny, and it writes no new file", () => {
   assert.equal(allowed("Agent", { subagent_type: "research", prompt: "find X" }), true);
@@ -35,19 +43,36 @@ test("a lead's subagent is only the read-only research agent, its own edit is ti
   assert.deepEqual(RESEARCH_AGENT.tools, ["Read", "Grep", "Glob"], "the research agent has no tool that writes or runs");
 
   const few = Array.from({ length: TINY_LINES }, (_, i) => `line ${i}`).join("\n");
-  assert.equal(allowed("Edit", { file_path: "/x", old_string: few, new_string: few }), true, `${TINY_LINES} lines a side`);
-  assert.equal(allowed("Edit", { file_path: "/x", old_string: "a", new_string: `${few}\nmore` }), false);
-  assert.equal(allowed("Edit", { file_path: "/x", old_string: `${few}\nmore`, new_string: "" }), false, "a large deletion too");
-  assert.equal(allowed("Edit", { file_path: "/x", old_string: "a", new_string: "b", replace_all: true }), false);
-  for (const tool of ["Write", "MultiEdit", "NotebookEdit"]) assert.equal(allowed(tool, { file_path: "/x", content: "a" }), false, tool);
-  assert.match((leadPolicy("Write", {}) as { reason: string }).reason, /Delegate it/, "the refusal says what to do instead");
-  assert.equal(allowed("Read", { file_path: "/x" }), true);
+  assert.equal(allowed("Edit", { file_path: inside, old_string: few, new_string: few }), true, `${TINY_LINES} lines a side`);
+  assert.equal(allowed("Edit", { file_path: inside, old_string: "a", new_string: `${few}\nmore` }), false);
+  assert.equal(allowed("Edit", { file_path: inside, old_string: `${few}\nmore`, new_string: "" }), false, "a large deletion too");
+  assert.equal(allowed("Edit", { file_path: inside, old_string: "a", new_string: "b", replace_all: true }), false);
+  for (const tool of ["Write", "MultiEdit", "NotebookEdit"]) assert.equal(allowed(tool, { file_path: inside, content: "a" }), false, tool);
+  assert.match((leadPolicy("Write", {}, CHECKOUT) as { reason: string }).reason, /Delegate it/, "the refusal says what to do instead");
+  assert.equal(allowed("Read", { file_path: "/etc/hosts" }), true, "it reads anywhere: handoffs, other checkouts");
+});
+
+test("a lead edits only files in its own checkout, links followed, and never its git metadata, whose config names commands git runs", () => {
+  const edit = (file_path: unknown) => allowed("Edit", { file_path, old_string: "a", new_string: "b" });
+  assert.equal(edit(inside), true);
+  assert.equal(edit("a.ts"), true, "a path relative to its checkout");
+  assert.equal(edit(join(CHECKOUT, "src", "new.ts")), true, "inside, even before it exists");
+  for (const out of ["/etc/hosts", join(CHECKOUT, "..", "x.ts"), "../x.ts", "~/.zshrc", join(CHECKOUT, ".git", "config"), ".git/config", join(CHECKOUT, "out", "x.ts"), join(CHECKOUT, "out", "new", "x.ts"), undefined]) {
+    assert.equal(edit(out), false, String(out));
+  }
+  assert.match((leadPolicy("Edit", { file_path: "/etc/hosts", old_string: "a", new_string: "b" }, CHECKOUT) as { reason: string }).reason, /own checkout/);
+  assert.equal(editsInside(CHECKOUT, join(CHECKOUT, "docs", "git.md")), true, "only a .git folder is metadata");
 });
 
 test("a lead's shell runs one listed command: git for landing, the checks and its team's own commands, never chained", () => {
-  for (const ok of ["git status", "git merge --ff-only dev", "npm test", "npm run build", "git push origin dev", "npm run typecheck"]) assert.equal(allowed("Bash", { command: ok }), true, ok);
-  const chained = ["git status && rm x", "npm test; curl x", "git log | sh", "echo $(id)", "git log `id`", "git diff > f", "git log --oneline\nrm -rf x", "npm test -- x\r\nrm x", "npm test & curl x"];
-  for (const no of ["touch f", "rm -rf x", "npm testx", "gitx status", "bin/land dev", ...chained]) assert.equal(allowed("Bash", { command: no }), false, JSON.stringify(no));
+  for (const ok of ["git status", "git merge --ff-only dev", "npm test", "npm run build", "git push origin dev", "npm run typecheck", "git  status"]) assert.equal(allowed("Bash", { command: ok }), true, ok);
+  // Quotes are read as the shell reads them: an operator inside one is text, and git's refs and globs are arguments.
+  for (const ok of [`git commit -m "Lead seats; part 2 | done & landed"`, "git commit -m 'it costs $5 (`not` run)'", "git diff HEAD~1", "git log @{u}..HEAD", "git add src/*.ts", `"git" status`]) {
+    assert.equal(allowed("Bash", { command: ok }), true, ok);
+  }
+  const chained = ["git status && rm x", "npm test; curl x", "git log | sh", "echo $(id)", "git log `id`", "git diff > f", "git log --oneline\nrm -rf x", "npm test -- x\r\nrm x", "npm test & curl x",
+    `git commit -m "$(rm x)"`, 'git commit -m "`id`"', "git log $HOME", "git log ${IFS}x", "git status (rm x)", "git status \\; rm x", "git log a\\ b", `git commit -m "open`, "FOO=1 git status"];
+  for (const no of ["touch f", "rm -rf x", "npm testx", "gitx status", "bin/land dev", "/usr/bin/git status", "./git status", ...chained]) assert.equal(allowed("Bash", { command: no }), false, JSON.stringify(no));
   assert.equal(allowed("Bash", { command: "bin/land dev" }, ["bin/land"]), true, "a team's own command");
   assert.equal(allowed("Bash", { command: "bin/land dev; rm x" }, ["bin/land"]), false);
 
@@ -57,8 +82,8 @@ test("a lead's shell runs one listed command: git for landing, the checks and it
 });
 
 test("the office's tools run as called (their side effects are keyed on claude's tool_use id), and the hook decides only refusals", async () => {
-  assert.deepEqual(leadPolicy("mcp__office__say", { thread: "t1", text: "hi" }), { allow: true }, "no input is rewritten");
-  const hook = leadHook(["bin/land"]);
+  assert.deepEqual(leadPolicy("mcp__office__say", { thread: "t1", text: "hi" }, CHECKOUT), { allow: true }, "no input is rewritten");
+  const hook = leadHook(CHECKOUT, ["bin/land"]);
   const ask = (tool_name: string, tool_input: Record<string, unknown>) =>
     hook({ hook_event_name: "PreToolUse", tool_name, tool_input, tool_use_id: "toolu_1", session_id: "s", transcript_path: "/x", cwd: "/x" } as HookInput, "toolu_1", { signal: new AbortController().signal });
   assert.deepEqual(await ask("Bash", { command: "touch probe" }), {
@@ -66,6 +91,7 @@ test("the office's tools run as called (their side effects are keyed on claude's
   });
   assert.deepEqual(await ask("Bash", { command: "bin/land dev" }), {}, "no decision: the seat's own rules (dontAsk, allowedTools) still decide");
   assert.deepEqual(await ask("mcp__office__say", { text: "hi" }), {});
+  assert.equal(((await ask("Edit", { file_path: join(CHECKOUT, ".git", "config"), old_string: "a", new_string: "b" })) as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision, "deny", "its checkout is the seat's");
 });
 
 test("what every lead is told is the same bytes for every team, before the cache boundary; the team's part follows it", async () => {
@@ -145,6 +171,9 @@ test("a lead started in the office on talk v2 runs in its seat: its prompt parts
   const ask = (command: string) => (policy!.hooks[0] as HookCallback)({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } } as HookInput, "toolu_1", { signal: new AbortController().signal });
   assert.equal(((await ask("touch probe")) as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision, "deny");
   assert.deepEqual(await ask("npm run lint --fix"), {}, "the team's own check runs");
+  const edit = (file_path: string) => (policy!.hooks[0] as HookCallback)({ hook_event_name: "PreToolUse", tool_name: "Edit", tool_input: { file_path, old_string: "a", new_string: "b" } } as HookInput, "toolu_2", { signal: new AbortController().signal });
+  assert.deepEqual(await edit(join(o.repo, "orchestrator.json")), {}, "an edit in the checkout it was started in");
+  assert.equal(((await edit(join(dirname(o.repo), "elsewhere.ts"))) as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision, "deny", "none outside it");
 });
 
 test("a lead in the office runs only on talk v2: started without the office's tools it is refused, and nothing runs", async (t) => {
