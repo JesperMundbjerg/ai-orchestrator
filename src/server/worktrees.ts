@@ -172,7 +172,7 @@ export function dirtyState(top: string, opts: { dependencyLinks?: boolean } = {}
     const token = tokens[i]!;
     // Finder writes a .DS_Store into any folder it shows: untracked, never work to land, and rewritten on every view.
     if (finderMetadataOnly(top, token)) continue;
-    // Finishing a crew worktree also passes over a linked node_modules (`dependencyLink`).
+    // Finishing a crew worktree, and the unlanded watch, also pass over a linked node_modules (`dependencyLink`).
     if (opts.dependencyLinks && dependencyLink(top, token)) continue;
     entries.push(token);
     paths.push(token.slice(3));

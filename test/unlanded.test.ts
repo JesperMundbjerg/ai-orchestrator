@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -109,6 +109,35 @@ test("an idle agent with uncommitted changes is told once, after five minutes", 
   await s.at(8);
   await s.at(12);
   assert.equal(s.said().length, 1, "never again for the same state");
+});
+
+test("a linked node_modules and Finder's .DS_Store are not unlanded work: the watch passes over them as finishing does, and over nothing else", async () => {
+  const s = await scene();
+  // The repository ignores neither, as one whose rule is node_modules/ (a folder) does not ignore a link.
+  const deps = join(s.root, "..", "deps");
+  mkdirSync(deps);
+  writeFileSync(join(deps, "x.js"), "x\n");
+  symlinkSync(deps, join(s.lane, "node_modules"));
+  writeFileSync(join(s.lane, ".DS_Store"), "finder\n");
+  assert.match(git(s.lane, "status", "--porcelain"), /^\?\? node_modules$/m, "git lists the link");
+  await s.at(0);
+  await s.at(30);
+  assert.equal(s.said().length, 0, "never told about the link or Finder's file");
+  assert.deepEqual(s.world.state().unlanded, [], "nor listed on the team panel");
+
+  writeFileSync(join(s.lane, "b.txt"), "b\n");
+  await s.at(31);
+  await s.at(36);
+  const [nudge] = s.said();
+  assert.ok(nudge, "real work beside them is told");
+  assert.match(nudge!.text, /1 uncommitted file/, "and counted without them");
+
+  const folder = await scene();
+  mkdirSync(join(folder.lane, "node_modules"));
+  writeFileSync(join(folder.lane, "node_modules", "x.js"), "x\n");
+  await folder.at(0);
+  await folder.at(5);
+  assert.match(folder.said()[0]?.text ?? "", /1 uncommitted file/, "a node_modules folder that is not a link is not passed over");
 });
 
 test("an idle agent with commits not on the landing branch is told, even when the main checkout has them", async () => {

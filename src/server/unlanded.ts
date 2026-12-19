@@ -202,7 +202,8 @@ export class Unlanded {
 
   private measure(checkout: Checkout): Sample {
     const head = git(checkout.top, ["rev-parse", "HEAD"]);
-    const dirty = dirtyState(checkout.top);
+    // A linked node_modules is how a worktree shares the main checkout's dependencies, never work to land (as finishing it).
+    const dirty = dirtyState(checkout.top, { dependencyLinks: true });
     const landing = this.deps.landing(checkout);
     const ahead = notLanded(checkout.repoRoot, checkout.top, landing.ref);
     return { key: `${head}:${dirty.fingerprint}`, head, branch: currentBranch(checkout), uncommitted: dirty.count, ahead, landing: landing.name };
