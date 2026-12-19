@@ -26,6 +26,7 @@ import { World } from "./world.ts";
 import { Desktops } from "./desktop.ts";
 import { Transcripts, type KnownSession } from "./records/transcripts.ts";
 import { RunRecords } from "./metrics/runs.ts";
+import { MetricsReports } from "./metrics/report.ts";
 import { PermissionItems } from "./sdk/permission-items.ts";
 import { SdkSource } from "./sdk/sdk-source.ts";
 import { SdkSessions } from "./sdk/sessions.ts";
@@ -283,6 +284,8 @@ export interface Office {
   pageComments: PageComments;
   /** The office's own byte copies of session transcripts (records/transcripts.ts). */
   transcripts: Transcripts;
+  /** The run metrics report over the run records (metrics/report.ts), for GET /api/metrics. */
+  metrics: MetricsReports;
   /** The reminders' ledger (nudges.ts), the one instance every reminder uses. */
   nudges: Nudges;
   stalls: StallWatch | undefined;
@@ -342,6 +345,7 @@ export function createOffice(config: OfficeConfig): Office {
   const roots = config.usageRoots ?? USAGE_ROOTS;
   const runs = new RunRecords({ db, copyPath: (id, generation) => transcripts.copyPath("claude", id, generation), claudeProjects: transcripts.claudeProjects,
     piRoots: [roots.pi], officePi: join(dir, "sessions", "pi"), codexRoot: roots.codex, log });
+  const metrics = new MetricsReports(db);
   // The office's own SDK sessions, each behind a keeper in <data>/sessions; the world sees them beside herdr's agents.
   const permissions = new PermissionItems(db, {
     agentOf: (handle) => {
@@ -452,7 +456,7 @@ export function createOffice(config: OfficeConfig): Office {
 
   const guarded = (name: string, fn: () => void) => { try { fn(); } catch (err) { log(`${name}: ${(err as Error).message}`); } };
   return {
-    dir, db, herdr, sdk, permissions, sdkPreview, moves, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, transcripts, nudges, stalls, bus, sweeps,
+    dir, db, herdr, sdk, permissions, sdkPreview, moves, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, transcripts, metrics, nudges, stalls, bus, sweeps,
     start() {
       connection.begin();
       void stalls?.start().catch((err: Error) => log(`stall watch: ${err.message}`));

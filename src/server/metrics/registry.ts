@@ -1,0 +1,174 @@
+// Named, recomputable metrics over the office's run records, landings and the founder's returns, each id ending in its
+// scope: `@all` or `@<project>`. Ported from FysikLab's registry (space-app/lib/dev/metrics/registry.mjs, space-shuttle
+// 2026-12-15): an entry is {id, unit, better, describe, compute(input) → {value | null, n}}, matched by family pattern;
+// a value nothing measures is null, never 0. FysikLab's own ids (its gate, land and review families) are FysikLab's to
+// measure until Mission Control switches: they resolve, so a trailer citing one is named, but measure nothing here.
+
+import { PHASES, type Phase } from "./phases.ts";
+
+/** One run as a metric reads it: where it is filed, and what it measured. */
+export interface MetricRun {
+  project: string | null;
+  teamId: string | null;
+  startedAt: number;
+  activeMs: number;
+  phases: Record<Phase, number>;
+  checks: Record<string, { calls: number; ms: number }>;
+  errors: number;
+  /** Fresh tokens (input + output + cache writes) and cache reads of the run's own messages (children apart); null when its record does not say. */
+  tokens: number | null;
+  cacheRead: number | null;
+}
+
+export interface MetricInput {
+  runs: MetricRun[];
+  /** Each landing on a project's landing branch; null for a project whose repository could not be read. */
+  landings: { project: string; at: number; revert: boolean }[] | null;
+  /** Each page comment the founder wrote to a project's team, with how many times it was sent back as still wrong. */
+  comments: { project: string; at: number; returns: number }[] | null;
+  /** Each item an agent of a project put to the founder, with how many times the founder asked for changes. */
+  items: { project: string; at: number; changes: number }[] | null;
+  /** The projects whose landings were read; a land metric over any other is unmeasured. */
+  landed: ReadonlySet<string>;
+  from: number;
+  to: number;
+}
+
+export interface MeasuredValue {
+  value: number | null;
+  n: number;
+  /** Runs in scope whose tokens are unknown: left out of a token sum, and counted so the sum is never taken for the whole. */
+  unknown?: number;
+}
+
+export interface Metric {
+  id: string;
+  unit: string;
+  better: "lower" | "higher";
+  describe: string;
+  /** Set for another tool's metric that the office names but does not measure. */
+  foreign?: "fysiklab";
+  compute(input: MetricInput): MeasuredValue;
+}
+
+const inScope = (scope: string) => (project: string | null) => project !== null && (scope === "all" || project === scope);
+const inWindow = <T extends { at: number }>(rows: readonly T[], from: number, to: number) => rows.filter((r) => r.at >= from && r.at < to);
+const runsIn = ({ runs, from, to }: MetricInput, scope: string) => runs.filter((r) => inScope(scope)(r.project) && r.startedAt >= from && r.startedAt < to);
+const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+/** The landings in scope, or null when one of its projects' repositories was not read. */
+function landingsIn(input: MetricInput, scope: string): { project: string; at: number; revert: boolean }[] | null {
+  if (!input.landings || (scope !== "all" && !input.landed.has(scope))) return null;
+  return inWindow(input.landings.filter((l) => inScope(scope)(l.project)), input.from, input.to);
+}
+/** A stored check key for a script name: `npm run x`, the `npm x` shorthand, or the key itself (pytest, a project's own command). */
+const checkKeys = (script: string) => [`npm run ${script}`, `npm ${script}`, script];
+
+/** Per landing, a sum over the scope's runs; the runs it cannot sum are counted. */
+function perLanding(input: MetricInput, scope: string, of: (run: MetricRun) => number | null): MeasuredValue {
+  const lands = landingsIn(input, scope);
+  if (!lands) return { value: null, n: 0 };
+  // Over every project, only the runs of projects whose landings were read: another's runs have nothing to divide by.
+  const runs = runsIn(input, scope).filter((r) => r.project !== null && input.landed.has(r.project));
+  const known = runs.map(of).filter((v): v is number => v !== null);
+  return { value: lands.length ? sum(known) / lands.length : null, n: lands.length, unknown: runs.length - known.length };
+}
+
+interface Family {
+  pattern: RegExp;
+  make(match: RegExpExecArray): Omit<Metric, "id">;
+}
+
+const SCOPE = "@([a-z][a-z0-9-]*|all)$";
+const OFFICE: Family[] = [
+  { pattern: new RegExp(`^land-min${SCOPE}`),
+    make: ([, scope]) => ({ unit: "min/landing", better: "lower", describe: `active minutes of ${scope} runs per landing`,
+      compute: (input) => perLanding(input, scope!, (run) => run.activeMs / 60_000) }) },
+  { pattern: new RegExp(`^land-tokens${SCOPE}`),
+    make: ([, scope]) => ({ unit: "tokens/landing", better: "lower", describe: `fresh tokens (input, output, cache writes) of ${scope} runs' own messages per landing`,
+      compute: (input) => perLanding(input, scope!, (run) => run.tokens) }) },
+  { pattern: new RegExp(`^land-cache-read${SCOPE}`),
+    make: ([, scope]) => ({ unit: "tokens/landing", better: "lower", describe: `cache-read tokens of ${scope} runs' own messages per landing, apart from fresh tokens`,
+      compute: (input) => perLanding(input, scope!, (run) => run.cacheRead) }) },
+  { pattern: new RegExp(`^check-share${SCOPE}`),
+    make: ([, scope]) => ({ unit: "%", better: "lower", describe: `share of ${scope} runs' active time spent in checks`,
+      compute(input) {
+        // FysikLab's gate-share: check time against the active time of the same runs, so a heavier mix of work cancels out.
+        const runs = runsIn(input, scope!).filter((r) => r.activeMs > 0);
+        const active = sum(runs.map((r) => r.activeMs));
+        return { value: active ? (100 * sum(runs.map((r) => r.phases.gatesMs))) / active : null, n: runs.length };
+      } }) },
+  { pattern: new RegExp(`^check-min-per-call:([\\w:.-]+)${SCOPE}`),
+    make: ([, script, scope]) => ({ unit: "min/call", better: "lower", describe: `minutes per call of the ${script} check in ${scope} runs`,
+      compute(input) {
+        // FysikLab's gate-min-per-call: a call's length does not move with how much work came in; a sum over runs does.
+        const rows = runsIn(input, scope!).flatMap((r) => checkKeys(script!).map((k) => r.checks[k]).filter((g): g is { calls: number; ms: number } => !!g));
+        const calls = sum(rows.map((g) => g.calls));
+        return { value: calls ? sum(rows.map((g) => g.ms)) / 60_000 / calls : null, n: calls };
+      } }) },
+  { pattern: new RegExp(`^model-share${SCOPE}`),
+    make: ([, scope]) => ({ unit: "%", better: "higher", describe: `share of ${scope} runs' active time with no tool call open (the model working)`,
+      compute(input) {
+        const runs = runsIn(input, scope!).filter((r) => r.activeMs > 0);
+        const active = sum(runs.map((r) => r.activeMs));
+        return { value: active ? (100 * sum(runs.map((r) => r.phases.otherMs))) / active : null, n: runs.length };
+      } }) },
+  { pattern: new RegExp(`^errors-per-run${SCOPE}`),
+    make: ([, scope]) => ({ unit: "errors/run", better: "lower", describe: `failed tool calls and API errors per ${scope} run`,
+      compute(input) {
+        const runs = runsIn(input, scope!);
+        return { value: runs.length ? sum(runs.map((r) => r.errors)) / runs.length : null, n: runs.length };
+      } }) },
+  { pattern: new RegExp(`^reverts${SCOPE}`),
+    make: ([, scope]) => ({ unit: "reverts/landing", better: "lower", describe: `reverts per landing on ${scope === "all" ? "each project's" : `${scope}'s`} landing branch`,
+      compute(input) {
+        const lands = landingsIn(input, scope!);
+        if (!lands) return { value: null, n: 0 };
+        return { value: lands.length ? lands.filter((l) => l.revert).length / lands.length : null, n: lands.length };
+      } }) },
+  { pattern: new RegExp(`^still-wrong-per-comment${SCOPE}`),
+    make: ([, scope]) => ({ unit: "returns/comment", better: "lower", describe: `times the founder sent a page comment to ${scope} back as still wrong, per comment`,
+      compute(input) {
+        // FysikLab's rule: per comment, counting every return, not per run that touched it.
+        if (!input.comments) return { value: null, n: 0 };
+        const mine = inWindow(input.comments.filter((c) => inScope(scope!)(c.project)), input.from, input.to);
+        return { value: mine.length ? sum(mine.map((c) => c.returns)) / mine.length : null, n: mine.length };
+      } }) },
+  { pattern: new RegExp(`^changes-requested-per-item${SCOPE}`),
+    make: ([, scope]) => ({ unit: "requests/item", better: "lower", describe: `times the founder asked for changes on an item from ${scope}, per item`,
+      compute(input) {
+        if (!input.items) return { value: null, n: 0 };
+        const mine = inWindow(input.items.filter((i) => inScope(scope!)(i.project)), input.from, input.to);
+        return { value: mine.length ? sum(mine.map((i) => i.changes)) / mine.length : null, n: mine.length };
+      } }) },
+];
+
+/** FysikLab's families and the prose names its older trailers used (registry.mjs FAMILIES): FysikLab measures these. */
+const FYSIKLAB = [/^gate-min:/, /^gate-min-per-call:/, /^gate-wait-s-per-call:/, /^gate-share@/, /^gate-min-per-comment@/, /^named-gate-share@/,
+  /^land-typecheck-s$/, /^land-deferrals:/, /^commit-to-dev-min@/, /^unreviewed-product-lands$/, /^review-verdict-share:/, /^(steps-reset|round-bumps)-per-run$/];
+const FYSIKLAB_ALIASES = ["cosmology lint gate minutes", "cosmology motion-check gate minutes", "share of gate minutes attributable to a named npm script", "seconds added per landing"];
+
+/** The office metric an id stands for, a FysikLab metric the office names without measuring, or null when none does. */
+export function metric(id: string): Metric | null {
+  for (const family of OFFICE) {
+    const match = family.pattern.exec(id);
+    if (match) return { id, ...family.make(match) };
+  }
+  if (FYSIKLAB.some((p) => p.test(id)) || FYSIKLAB_ALIASES.includes(id)) {
+    return { id, unit: "", better: "lower", foreign: "fysiklab", describe: "FysikLab's own metric: measure it there (npm run session-metrics)", compute: () => ({ value: null, n: 0 }) };
+  }
+  return null;
+}
+
+/** The ids a report shows for a scope, every office family once (each check script its own id). */
+export function reportIds(scope: string, scripts: readonly string[]): string[] {
+  return [`land-min@${scope}`, `land-tokens@${scope}`, `land-cache-read@${scope}`, `check-share@${scope}`, ...scripts.map((s) => `check-min-per-call:${s}@${scope}`),
+    `model-share@${scope}`, `errors-per-run@${scope}`, `reverts@${scope}`, `still-wrong-per-comment@${scope}`, `changes-requested-per-item@${scope}`];
+}
+
+/** A check key as an id's script part: `npm run x` and `npm x` are x; another key is kept when an id can carry it. */
+export function scriptOf(key: string): string | null {
+  const name = /^npm (?:run )?([\w:.-]+)$/.exec(key)?.[1] ?? key;
+  return /^[\w:.-]+$/.test(name) ? name : null;
+}
+
+export { PHASES };

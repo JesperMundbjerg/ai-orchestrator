@@ -12,6 +12,7 @@ import { pipelineCommand, deliveryBinding, telemetryLogCommand } from "./pipelin
 import { installHooksCommand } from "./pipeline-hooks.ts";
 import { detailFor, HELP, topicNames } from "./help.ts";
 import { leaseArgs, leaseCommand } from "./lease.ts";
+import { metricsCommand } from "./metrics.ts";
 import { acknowledge, call, createAgentClient, fetchReplies, formatReply, get, serviceUrl } from "../shared/agent-client.ts";
 import { lengthHints } from "../shared/decision.ts";
 import { modelLabel } from "../shared/models.ts";
@@ -503,6 +504,8 @@ async function main(argv: string[]): Promise<void> {
   if (argv[0] === "pipeline" && argv[1] === "install-hooks") return installHooksCommand(argv.slice(2));
   // Fire-and-forget: parsed on its own so no flag, session or office problem ever fails the caller.
   if (argv[0] === "pipeline" && argv[1] === "telemetry" && argv[2] === "log") return telemetryLogCommand(argv.slice(3), (harness, sessionId) => { flags = { harness, session: sessionId } as Flags; return session(); });
+  // Its flags are its own (--json is a switch here, a file elsewhere), and it needs no session.
+  if (argv[0] === "metrics" && !argv.includes("--help") && !argv.includes("-h")) return metricsCommand(argv.slice(1));
   const lease = leaseArgs(argv);
   if (lease) return leaseCommand(lease, (harness, sessionId) => { flags = { harness, session: sessionId } as Flags; return session(); });
   const parsed = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS, tokens: true });

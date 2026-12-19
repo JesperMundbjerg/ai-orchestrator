@@ -1272,3 +1272,54 @@ export interface UnlandedAnswer {
   held: UnlandedHold | null;
   items: UnlandedWork[];
 }
+
+/** One registry metric over a report's window (server/metrics/registry.ts): null when nothing measures it. */
+export interface MetricValue {
+  id: string;
+  unit: string;
+  better: "lower" | "higher";
+  describe: string;
+  value: number | null;
+  /** The samples it is over: landings, runs, calls, comments or items, as its unit says. */
+  n: number;
+  /** Runs left out of a token sum because their records do not say. */
+  unknown?: number;
+}
+
+/** What the office measured of one project, or of every project together (`project: "all"`), in a report's window. */
+export interface MetricsScope {
+  project: string;
+  /** The repository's folder name, and the branch its landings were read on; null when no repository is known. */
+  repo: string | null;
+  landingBranch: string | null;
+  /** First-parent commits on the landing branch (plus pipeline landings published elsewhere), and reverts among them; null when the repository could not be read. */
+  landings: number | null;
+  reverts: number | null;
+  runs: number;
+  activeMs: number;
+  phases: Record<"applyMs" | "gatesMs" | "reviewMs" | "commitMs" | "waitMs" | "setupMs" | "otherMs", number>;
+  /** Token sums over the runs whose records say them; `runsWithoutTokens` were left out. */
+  tokens: { input: number; output: number; cacheWrite: number; cacheRead: number; fresh: number; runsWithoutTokens: number };
+  /** Check calls and time by npm script name or the project's own check command. */
+  checks: Record<string, { calls: number; ms: number }>;
+  errors: number;
+  byTeam: { team: string | null; runs: number; activeMs: number }[];
+  byHarness: Record<string, { runs: number; activeMs: number }>;
+  comments: number;
+  stillWrongReturns: number;
+  items: number;
+  changesRequested: number;
+  metrics: MetricValue[];
+}
+
+/** `GET /api/metrics`: run metrics from the office's own records, per project and together. No session id, path or text. */
+export interface MetricsReport {
+  /** Local days, both included. */
+  from: string;
+  to: string;
+  generatedAt: string;
+  projects: MetricsScope[];
+  all: MetricsScope;
+  /** Office runs in the window filed under no team (and, of those, under no project either): a gap, shown. */
+  unattributed: { sessions: number; runs: number; withoutProject: number };
+}

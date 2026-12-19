@@ -234,6 +234,14 @@ export const DETAIL: Record<string, string> = {
   A daemon submitting for a Pi agent:  inbox --harness pi --session /Users/me/.pi/agent/sessions/--repo--/2026-09-30T10-00-00_ab12.jsonl decide "Title" --option "A" --option "B"
 The service is INBOX_URL (default http://127.0.0.1:4870).`,
   lease: LEASE_HELP.trim(),
+  "metrics": `  inbox metrics [--project SLUG|all] [--from DAY --to DAY] [--json]
+                                  run metrics from the office's own records, for local days (default: the last 7 through
+                                  today): each project's runs (filed under the team of the agent that ran them), active time
+                                  by phase, checks, tokens (fresh apart from cache reads; runs whose records say none are
+                                  counted, never summed as 0), landings (first-parent commits on its landing branch) and
+                                  reverts, the founder's still-wrong returns and change requests, and the registry's metrics
+                                  (land-min, land-tokens, check-share, … @project or @all); then all projects, and the office
+                                  runs filed under no team. --json prints GET /api/metrics as it is`,
 };
 
 /** The commands that share another command's detail. */
@@ -247,7 +255,7 @@ export const HELP = `inbox — review items and the office, from any shell. Deta
 
   ask the founder  decide "Q?" --request … --option …   try "Title" --preview URL   milestone "Title" --context … --fixed … --screenshot FILE
   answers          replies [--ack]  ack ID  reply KEY "text"  messages  withdraw KEY  resolve KEY  activity "doing now"
-  the office       team [--brief]  crew  hello  say NAME|founder "text"  handoff  review  unlanded  switch  lane  comment  cards  pane
+  the office       team [--brief]  crew  hello  say NAME|founder "text"  handoff  review  unlanded  switch  lane  comment  cards  pane  metrics
   pipeline         pipeline start|branch|abandon|assign|report|done|reopen|check|status|gate|telemetry|waiver  lease  surface-check
   hooks            hook claude|codex  statusline
 

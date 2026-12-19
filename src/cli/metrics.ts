@@ -1,0 +1,51 @@
+// `inbox metrics`: the office's run metrics report (GET /api/metrics), readable or as JSON. It needs no session: anyone on
+// the machine may read it, and it holds no session id, path or text.
+
+import { parseArgs } from "node:util";
+import { get } from "../shared/agent-client.ts";
+import type { MetricsReport, MetricsScope, MetricValue } from "../shared/types.ts";
+
+export async function metricsCommand(argv: string[]): Promise<void> {
+  const { values } = parseArgs({ args: argv, options: { project: { type: "string" }, from: { type: "string" }, to: { type: "string" }, json: { type: "boolean" } }, strict: true });
+  const query = new URLSearchParams();
+  for (const key of ["project", "from", "to"] as const) if (values[key]) query.set(key, values[key]!);
+  const report = await get<MetricsReport>(`/api/metrics${query.size ? `?${query}` : ""}`);
+  console.log(values.json ? JSON.stringify(report, null, 2) : metricsText(report));
+}
+
+const hours = (ms: number) => `${(ms / 3_600_000).toFixed(1)} h`;
+const share = (part: number, whole: number) => (whole ? `${Math.round((100 * part) / whole)}%` : "–");
+const count = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)}G` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : String(Math.round(n)));
+
+/** One metric: its value in its unit and what it is over, or why there is none. */
+export function metricLine(m: MetricValue): string {
+  // Two significant digits below 1 (one revert in 205 landings is 0.0049, not 0.00).
+  const shown = (v: number) => (m.unit === "%" ? v.toFixed(1) : v >= 100 ? count(v) : v >= 1 || v === 0 ? v.toFixed(2) : v.toPrecision(2));
+  const value = m.value === null ? "unmeasured" : `${shown(m.value)} ${m.unit}`;
+  return `${m.id.padEnd(40)} ${value} (n ${m.n}${m.unknown ? `, ${m.unknown} runs without tokens left out` : ""})`;
+}
+
+function scopeLines(s: MetricsScope, title: string): string[] {
+  const landings = s.landings === null ? "landings unread" : `${s.landings} landing${s.landings === 1 ? "" : "s"}${s.reverts ? ` (${s.reverts} revert${s.reverts === 1 ? "" : "s"})` : ""}${s.landingBranch ? ` on ${s.landingBranch}` : ""}`;
+  const lines = [`${title}: ${s.runs} runs, ${hours(s.activeMs)} active, ${landings}`];
+  if (s.runs) {
+    lines.push(`  time: checks ${share(s.phases.gatesMs, s.activeMs)} · apply ${share(s.phases.applyMs, s.activeMs)} · review ${share(s.phases.reviewMs, s.activeMs)} · commit ${share(s.phases.commitMs, s.activeMs)} · model ${share(s.phases.otherMs, s.activeMs)}`);
+    lines.push(`  tokens: ${count(s.tokens.fresh)} fresh (input ${count(s.tokens.input)}, output ${count(s.tokens.output)}, cache writes ${count(s.tokens.cacheWrite)}), cache reads ${count(s.tokens.cacheRead)}${s.tokens.runsWithoutTokens ? `; ${s.tokens.runsWithoutTokens} runs say none` : ""}`);
+    lines.push(`  by team: ${s.byTeam.map((t) => `${t.team ?? "no team"} ${t.runs} runs ${hours(t.activeMs)}`).join(", ")}`);
+    lines.push(`  by harness: ${Object.entries(s.byHarness).map(([h, v]) => `${h} ${v.runs} runs ${hours(v.activeMs)}`).join(", ")}`);
+    const checks = Object.entries(s.checks).sort((a, b) => b[1].ms - a[1].ms).slice(0, 5);
+    if (checks.length) lines.push(`  checks: ${checks.map(([k, g]) => `${k} ${g.calls} calls ${(g.ms / 60_000 / g.calls).toFixed(1)} min/call`).join(", ")}`);
+  }
+  if (s.comments || s.items) lines.push(`  founder: ${s.comments} page comments, ${s.stillWrongReturns} sent back still wrong; ${s.items} items, ${s.changesRequested} changes asked`);
+  lines.push(...s.metrics.map((m) => `  ${metricLine(m)}`));
+  return lines;
+}
+
+/** The report as text: every project together, each project, then the runs filed under no team. */
+export function metricsText(r: MetricsReport): string {
+  const lines = [`Run metrics ${r.from}..${r.to} (local days, from the office's own records)`, "", ...scopeLines(r.all, "all projects")];
+  for (const p of r.projects) lines.push("", ...scopeLines(p, `${p.project}${p.repo && p.repo !== p.project ? ` (${p.repo})` : ""}`));
+  const u = r.unattributed;
+  lines.push("", u.runs ? `unattributed: ${u.runs} office runs in ${u.sessions} sessions filed under no team${u.withoutProject ? ` (${u.withoutProject} under no project either, so in no total above)` : ""}` : "unattributed: none: every office run in the window is filed under a team");
+  return lines.join("\n");
+}
