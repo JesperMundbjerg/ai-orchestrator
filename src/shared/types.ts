@@ -299,6 +299,35 @@ export interface AgentCapabilities extends Pick<Capabilities, "changeEffort" | "
 /** Claude sessions in the office (Settings, a preview, off by default): only while it is on can a session move into the office. */
 export interface SdkPreviewState {
   enabled: boolean;
+  /** The project hooks each session in the office runs, one entry per live session that has a set. */
+  hookSets?: SessionHookSet[];
+}
+
+/**
+ * Why a hook committed in the project's `.claude/settings.json` is not run in a session in the office: another event than
+ * PreToolUse or PostToolUse, a hook type other than `command`, no command, the installer's pipeline entry (the office runs
+ * that guard itself), a command over 8,192 characters, a matcher that is no regular expression, a time limit not between
+ * 1 s and 10 min, more than 64 hooks, a file over 1 MiB, a project file the commit does not hold (it would run the working
+ * copy's), an import the commit does not hold or outside the project, or a package import its kept copy cannot reach.
+ */
+export type HookNotRunWhy = "event" | "type" | "no-command" | "office-guard" | "long-command" | "matcher" | "timeout" | "too-many" | "large-file" | "working-copy" | "import" | "package";
+
+/** The project hooks a session in the office runs: read from its main checkout's commit, each file kept at its fingerprint. */
+export interface SessionHookSet {
+  agent: string;
+  harness: string;
+  project: string;
+  commit: string;
+  /** The first 16 hex characters of the set's fingerprint. */
+  fingerprint: string;
+  /** Whether the office runs the project's pipeline guard in it (`inbox pipeline install-hooks`). */
+  pipelineGuard: boolean;
+  /** Why its kept set cannot run, when it cannot: every call it makes is refused. */
+  error: string | null;
+  runs: { event: string; matcher: string; command: string; timeout: number }[];
+  /** Each kept file, with the first 16 hex characters of its SHA-256. */
+  files: { path: string; sha256: string }[];
+  notRun: { event: string; matcher: string; command: string; why: HookNotRunWhy; detail?: string }[];
 }
 
 /** A move that went ahead: the agent's session runs at `runs` now, in the same conversation. */

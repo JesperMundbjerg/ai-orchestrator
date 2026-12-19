@@ -48,6 +48,15 @@ export interface SdkSessionRecord {
   createdAt: string;
   updatedAt: string;
   endedAt: string | null;
+  /** The project hooks it runs (migration 56, sdk/project-hooks.ts), or null when its project commits none. */
+  hooks: HookSetRef | null;
+}
+
+/** The set of project hooks a session runs: its fingerprint, kept from `commit` of the main checkout `project`. */
+export interface HookSetRef {
+  fingerprint: string;
+  project: string;
+  commit: string;
 }
 
 export interface OpenInput {
@@ -132,6 +141,14 @@ export class SdkSessions {
     return folder;
   }
 
+  /** Where the project hooks the sessions run are kept (`<data>/sessions/hooks`, 0700), one folder per set's fingerprint. */
+  hooksFolder(): string {
+    const folder = join(this.dir, "hooks");
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    chmodSync(folder, 0o700);
+    return folder;
+  }
+
   /** Writes the record (`starting`) and makes its folder (0700), before anything is spawned. */
   open(input: OpenInput): SdkSessionRecord {
     const id = randomBytes(8).toString("hex");
@@ -155,6 +172,11 @@ export class SdkSessions {
   started(id: string, start: { name: string | null; model: string | null; effort: string | null }): void {
     this.db.prepare("UPDATE sdk_sessions SET name = ?, model = ?, effort = ?, updated_at = ? WHERE id = ? AND state <> 'ended'")
       .run(start.name, start.model, start.effort, this.now().toISOString(), id);
+  }
+
+  /** The project hooks a session runs from now on: a start reads them again, a reattach keeps them. */
+  hooksRun(id: string, hooks: HookSetRef | null): void {
+    this.db.prepare("UPDATE sdk_sessions SET hooks = ?, updated_at = ? WHERE id = ? AND state <> 'ended'").run(hooks ? JSON.stringify(hooks) : null, this.now().toISOString(), id);
   }
 
   rename(id: string, name: string): void {
@@ -295,5 +317,15 @@ function toRecord(row: Record<string, unknown>): SdkSessionRecord {
     cwd: String(row.cwd), worktree: str(row.worktree), model: str(row.model), effort: str(row.effort),
     keeperPid: num(row.keeper_pid), keeperStart: str(row.keeper_start), harnessPid: num(row.harness_pid), harnessPgid: num(row.harness_pgid), harnessStart: str(row.harness_start),
     state: String(row.state) as SdkState, error: str(row.error), createdAt: String(row.created_at), updatedAt: String(row.updated_at), endedAt: str(row.ended_at),
+    hooks: hookRef(row.hooks),
   };
+}
+
+function hookRef(value: unknown): HookSetRef | null {
+  if (typeof value !== "string") return null;
+  try {
+    const ref = JSON.parse(value) as Partial<HookSetRef>;
+    return typeof ref.fingerprint === "string" && /^[0-9a-f]{64}$/.test(ref.fingerprint) && typeof ref.project === "string" && typeof ref.commit === "string"
+      ? { fingerprint: ref.fingerprint, project: ref.project, commit: ref.commit } : null;
+  } catch { return null; }
 }

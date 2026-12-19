@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { SdkPreviewState } from "../../shared/types.ts";
+import type { HookNotRunWhy, SdkPreviewState, SessionHookSet } from "../../shared/types.ts";
 import { api } from "../api.ts";
 
 /**
@@ -38,6 +38,60 @@ export function SdkPreviewSetting({ tick }: { tick: number }) {
         </button>
       </div>
       {error ? <p className="warn">{error}</p> : null}
+      {state?.hookSets?.length ? <HookSets sets={state.hookSets} /> : null}
     </section>
+  );
+}
+
+const NOT_RUN: Record<HookNotRunWhy, string> = {
+  event: "another event than before or after a call",
+  type: "not a command hook",
+  "no-command": "no command",
+  "office-guard": "the pipeline guard's entry: the office runs that guard itself",
+  "long-command": "a command over 8,192 characters",
+  matcher: "its matcher is not a regular expression",
+  timeout: "its time limit is not between 1 second and 10 minutes",
+  "too-many": "more than 64 hooks",
+  "large-file": "it names a file over 1 MiB",
+  "working-copy": "it names a project file the commit does not hold, so it would run the worktree's",
+  import: "it imports a file the commit does not hold, or one outside the project",
+  package: "it imports a package its kept copy cannot reach",
+};
+
+/** Which project hooks each session in the office runs: the commit they were kept from, each hook, each kept file. */
+function HookSets({ sets }: { sets: SessionHookSet[] }) {
+  return (
+    <div className="sdk-hook-sets">
+      <h3>Project hooks in these sessions</h3>
+      <p className="muted small-note">
+        A session here runs the before- and after-call hooks committed in its project’s .claude/settings.json at the main
+        checkout’s commit, as a terminal there would, from a copy kept when it started: an edit in its worktree changes none.
+      </p>
+      {sets.map((set, i) => (
+        <details key={`${set.agent}-${set.fingerprint}-${i}`}>
+          <summary>
+            {set.agent} · {set.project} at {set.commit.slice(0, 8)}: {set.runs.length} {set.runs.length === 1 ? "hook runs" : "hooks run"}
+            {set.notRun.length ? `, ${set.notRun.length} not run` : ""}{set.pipelineGuard ? " · pipeline guard" : ""}
+          </summary>
+          {set.error ? <p className="warn">Every call it makes is refused: {set.error}.</p> : null}
+          <ul className="sdk-hook-list">
+            {set.runs.map((hook, n) => (
+              <li key={`run-${n}`}>
+                <span className="muted">{hook.event === "PreToolUse" ? "Before" : "After"} {hook.matcher ? hook.matcher : "every call"}, {hook.timeout} s:</span> <code>{hook.command}</code>
+              </li>
+            ))}
+            {set.files.map((file) => (
+              <li key={`file-${file.path}`} className="muted">Kept: <code>{file.path}</code> {file.sha256}</li>
+            ))}
+            {set.notRun.map((hook, n) => (
+              <li key={`not-${n}`} className="muted">
+                Not run ({NOT_RUN[hook.why] ?? hook.why}{hook.detail ? `: ${hook.detail}` : ""}): {hook.event} <code>{hook.command}</code>
+              </li>
+            ))}
+          </ul>
+          <p className="muted small-note">Fingerprint {set.fingerprint}</p>
+        </details>
+      ))}
+    </div>
   );
 }

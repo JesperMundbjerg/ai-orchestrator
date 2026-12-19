@@ -3,7 +3,7 @@
 // nothing that runs, and an agent can always be moved back to its terminal.
 
 import type { DatabaseSync } from "node:sqlite";
-import type { SdkPreviewState } from "../../shared/types.ts";
+import type { SdkPreviewState, SessionHookSet } from "../../shared/types.ts";
 
 const KEY = "sdk.preview";
 
@@ -12,6 +12,8 @@ export class SdkPreview {
   private now: () => Date;
   /** Called when the founder turns it on or off. */
   onChange: () => void = () => {};
+  /** The project hooks each live session in the office runs (sdk-source.ts `hookSets`), shown beside the switch. */
+  hookSets: () => SessionHookSet[] = () => [];
 
   constructor(db: DatabaseSync, opts: { now?: () => Date } = {}) {
     this.db = db;
@@ -24,7 +26,8 @@ export class SdkPreview {
   }
 
   state(): SdkPreviewState {
-    return { enabled: this.enabled() };
+    const hookSets = this.hookSets();
+    return { enabled: this.enabled(), ...(hookSets.length ? { hookSets } : {}) };
   }
 
   set(enabled: boolean): SdkPreviewState {

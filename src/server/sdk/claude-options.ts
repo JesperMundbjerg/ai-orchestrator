@@ -1,8 +1,8 @@
 // How a session's shape reaches `claude`: the SDK options the driver opens a session with. The shape (crew or lead: its
 // prompt, tools, agents and policy) comes from the talk lane's catalogue of shapes; the host adds what is the machine's
 // and the person's: their `claude`, an allowlisted environment, their permission rules passed inline, the project's
-// instructions, the project's pipeline guard, and the restart safety of hooks. Nothing of the person's own Claude
-// configuration loads, and nothing of a project's settings file: it would bring its hooks, permission rules and environment.
+// instructions, its pipeline guard and its own committed hooks, and the restart safety of hooks. Nothing of the person's own
+// Claude configuration loads, and no project settings file: it would bring the working copy's hooks, rules and environment.
 // Adapted from infinitary src/core/claude/claudeSessionOptions.ts (the rolling session's options, the hook layout and its
 // timeouts): see THIRD_PARTY_NOTICES.md.
 
@@ -46,6 +46,11 @@ export interface ClaudeSessionSpec {
   spawn?: Options["spawnClaudeCodeProcess"];
   /** The project's own pipeline guard (`pipeline-guard.ts`), as a terminal there runs it: before every call, failing closed. */
   guard?: HookCallback;
+  /**
+   * The project's own hooks (`project-hooks.ts`): before and after each call, each waited for as long as its longest hook
+   * may run, a failed or cut callback refusing the call.
+   */
+  projectHooks?: { pre: HookCallback; post: HookCallback; preTimeout: number; postTimeout: number };
 }
 
 /** The driver's own callbacks. */
@@ -122,9 +127,11 @@ export function claudeOptions(spec: ClaudeSessionSpec, callbacks: SessionCallbac
       PreToolUse: [
         // No matcher: every call. A failed or cut callback refuses the call, so nothing runs unchecked.
         ...(spec.guard ? [{ hooks: [spec.guard], timeout: GUARD_HOOK_TIMEOUT_SECONDS, onFailure: "block" as const }] : []),
+        ...(spec.projectHooks ? [{ hooks: [spec.projectHooks.pre], timeout: spec.projectHooks.preTimeout, onFailure: "block" as const }] : []),
         ...(shape.policy ? [{ hooks: [shape.policy], timeout: POLICY_HOOK_TIMEOUT_SECONDS, onFailure: "block" as const }] : []),
         { hooks: [callbacks.gate], timeout: GATE_HOOK_TIMEOUT_SECONDS },
       ],
+      ...(spec.projectHooks ? { PostToolUse: [{ hooks: [spec.projectHooks.post], timeout: spec.projectHooks.postTimeout }] } : {}),
     },
     ...(spec.model ? { model: spec.model } : {}),
     ...(spec.effort ? { effort: spec.effort } : {}),

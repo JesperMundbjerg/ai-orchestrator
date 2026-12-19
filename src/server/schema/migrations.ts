@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1005,4 +1005,13 @@ export function runRecords(db: DatabaseSync): void {
     PRIMARY KEY (session_key, started_at)
   );
   CREATE INDEX IF NOT EXISTS runs_day ON runs (day);`);
+}
+
+/**
+ * Append-only migration 56: the project hooks an SDK session runs (sdk/project-hooks.ts), as JSON: the fingerprint of the set
+ * kept from its main checkout's commit, that checkout and the commit. A reattached session runs the set it started with;
+ * Settings shows which set each session in the office runs.
+ */
+export function sdkSessionHooks(db: DatabaseSync): void {
+  addColumn(db, "sdk_sessions", "hooks", "TEXT");
 }

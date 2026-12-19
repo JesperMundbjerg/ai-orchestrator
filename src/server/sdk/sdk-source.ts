@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { EffortLevel, McpStdioServerConfig, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import type { Said } from "../../shared/envelope.ts";
-import type { ConversationEntry, Harness, PermissionAnswerGiven, PermissionItem, Presence } from "../../shared/types.ts";
+import type { ConversationEntry, Harness, PermissionAnswerGiven, PermissionItem, Presence, SessionHookSet } from "../../shared/types.ts";
 import type { LiveAgent, SessionPlace } from "../agent-source.ts";
 import { AgentStartingError } from "../agent-starting.ts";
 import { InboxError } from "../errors.ts";
@@ -26,6 +26,8 @@ import { PiDriver, type PiSessionSpec } from "./pi-driver.ts";
 import { piEnv, resolvePi } from "./pi-env.ts";
 import { piOfficeArgs, type PiStart, piStart } from "./pi-start.ts";
 import { claudeGuard, pipelineGuard } from "./pipeline-guard.ts";
+import { claudeProjectHooks, keepHookSet, keptHookSet, readHookSet, runsAny, shownSet } from "./project-hooks.ts";
+import { PI_HOOK_SET_ENV } from "./hook-steps.ts";
 import type { ClaudeSessionSpec } from "./claude-options.ts";
 import { crewShape, leadShape } from "../seats.ts";
 import { type PermissionRules, personRules, settingsFiles } from "./claude-permissions.ts";
@@ -35,7 +37,7 @@ import { KeeperLink, launchKeeper, readKeeperRecord } from "./keeper-client.ts";
 import type { PermissionItems } from "./permission-items.ts";
 import { projectInstructions } from "./project-instructions.ts";
 import { isSessionId } from "../records/transcripts.ts";
-import type { SdkHarness, SdkSessionRecord, SdkSessions, SdkState } from "./sessions.ts";
+import type { HookSetRef, SdkHarness, SdkSessionRecord, SdkSessions, SdkState } from "./sessions.ts";
 
 export const SDK_HANDLE = "sdk:";
 export const isSdkHandle = (handle: string): boolean => handle.startsWith(SDK_HANDLE);
@@ -198,6 +200,8 @@ interface Entry {
   driver: SessionDriver;
   connection: Connection;
   person: Person;
+  /** The project hooks it runs, as kept (project-hooks.ts), or null when its project commits none. */
+  hooks: Hooks | null;
   /** Deliveries written and not yet taken in, by uuid. */
   receipts: Map<string, Receipt>;
   /** Resolves once the session is cut, ended or let go of: no receipt comes after that. */
@@ -509,11 +513,14 @@ export class SdkSource {
       if (how === "start" && !resume && this.resumeOnly.has(record.id)) {
         throw new AgentStartingError(`${record.harness} has no record of the conversation to resume in ${record.cwd}, so nothing was started`);
       }
+      // Before anything is spawned: a start reads its project's committed hooks again and keeps them; a reattach runs the set
+      // it started with.
+      const hooks = this.hooks(record, how);
       connection = await this.runtime.connect(record, how, (through) => driver?.gap(through));
       let markGone!: () => void;
       const gone = new Promise<void>((resolve) => (markGone = resolve));
-      const entry: Entry = { record, driver: null as unknown as SessionDriver, connection, person, receipts: new Map(), gone, markGone };
-      const made = { record, how, person, connection, resume, onEvent: (event: DriverEvent) => this.take(entry, event) };
+      const entry: Entry = { record, driver: null as unknown as SessionDriver, connection, person, hooks, receipts: new Map(), gone, markGone };
+      const made = { record, how, person, connection, resume, hooks, onEvent: (event: DriverEvent) => this.take(entry, event) };
       driver = record.harness === "pi" ? this.piDriver(made, start as PiStart | null) : this.claudeDriver(made, start as SdkStart | null);
       entry.driver = driver;
       await driver.open();
@@ -537,6 +544,35 @@ export class SdkSource {
       }
       throw err instanceof AgentStartingError ? err : new AgentStartingError(why);
     }
+  }
+
+  /**
+   * The project hooks a session runs (project-hooks.ts): on a start, those committed at its main checkout's HEAD, kept and
+   * recorded; on a reattach, the set recorded, read back from its kept copy (or why it cannot run, which refuses every call).
+   * A start whose project's hooks cannot be read is refused, before anything is spawned.
+   */
+  private hooks(record: SdkSessionRecord, how: "start" | "attach"): Hooks | null {
+    const root = this.sessions.hooksFolder();
+    if (how === "start") {
+      let read: ReturnType<typeof readHookSet>;
+      try { read = readHookSet(record.cwd); } catch (err) { throw new AgentStartingError(`the project's hooks could not be read, so nothing was started: ${errorText(err)}`); }
+      record.hooks = read ? keepHookSet(root, read) : null;
+      this.sessions.hooksRun(record.id, record.hooks);
+    }
+    if (!record.hooks) return null;
+    const loaded = keptHookSet(root, record.hooks);
+    return { ref: record.hooks, loaded, folder: join(root, record.hooks.fingerprint), runs: "error" in loaded || runsAny(loaded.set) };
+  }
+
+  /** What Settings shows of the project hooks each live session runs. */
+  hookSets(): SessionHookSet[] {
+    const out: SessionHookSet[] = [];
+    for (const { record, hooks } of this.entries.values()) {
+      if (!hooks) continue;
+      const guard = pipelineGuard(record.cwd);
+      out.push({ agent: record.name ?? record.agentId ?? record.id, harness: record.harness, ...shownSet(hooks.ref, hooks.loaded, !!(record.harness === "pi" ? guard.pi : guard.claude)) });
+    }
+    return out;
   }
 
   /** A Claude session's driver: its seat's shape, the person's rules and the project's instructions, the office's tools on v2. */
@@ -563,6 +599,8 @@ export class SdkSource {
       ...(connection.spawn ? { spawn: connection.spawn } : {}),
       // Registered again on a reattach, as the lead's policy is: claude asks the office that serves it now.
       ...(guard ? { guard: claudeGuard(guard, env) } : {}),
+      // The project's own hooks, from the set the session runs: registered again on a reattach, as the guard is.
+      ...(made.hooks?.runs ? { projectHooks: claudeProjectHooks("error" in made.hooks.loaded ? made.hooks.loaded : made.hooks.loaded.runs, env, record.cwd) } : {}),
     };
     return new ClaudeDriver(spec, made.onEvent, {
       query: this.runtime.query,
@@ -580,12 +618,13 @@ export class SdkSource {
    */
   private piDriver(made: Made, start: PiStart | null): PiDriver {
     const { record, how, person, connection, resume } = made;
+    const hooks = made.hooks?.runs ? made.hooks.folder : null;
     const spec: PiSessionSpec = {
       cwd: record.cwd,
       executable: person.executable,
-      env: { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env, INBOX_URL: serviceUrl() },
+      env: { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env, INBOX_URL: serviceUrl(), ...(hooks ? { [PI_HOOK_SET_ENV]: hooks } : {}) },
       session: resume ? record.sessionId : null,
-      args: [...piOfficeArgs(this.sessions.piFolder(), pipelineGuard(record.cwd).pi), ...(start?.args ?? [])],
+      args: [...piOfficeArgs(this.sessions.piFolder(), pipelineGuard(record.cwd).pi, !!hooks), ...(start?.args ?? [])],
       ...(connection.spawn ? { spawn: connection.spawn } : {}),
     };
     return new PiDriver(spec, made.onEvent, {
@@ -707,7 +746,17 @@ interface Made {
   person: Person;
   connection: Connection;
   resume: boolean;
+  hooks: Hooks | null;
   onEvent: (event: DriverEvent) => void;
+}
+
+/** The project hooks a session runs: the set recorded, as read back from its kept copy, and whether anything runs. */
+interface Hooks {
+  ref: HookSetRef;
+  loaded: ReturnType<typeof keptHookSet>;
+  folder: string;
+  /** Some hook runs, or the kept set cannot run (which refuses every call). */
+  runs: boolean;
 }
 
 /** Pi's session file as the office keeps it: an absolute path to its JSON lines. */
