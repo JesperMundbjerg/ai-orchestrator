@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { HookCallback, HookInput } from "@anthropic-ai/claude-agent-sdk";
-import { firstMate, standingLead } from "../src/server/briefs.ts";
+import { briefFlags, firstMate, standingLead } from "../src/server/briefs.ts";
 import { openDatabase } from "../src/server/db.ts";
 import { leadBrief, leadPrefixV2 } from "../src/server/leadrole.ts";
 import { readKeeperRecord } from "../src/server/sdk/keeper-client.ts";
@@ -123,10 +123,12 @@ const BRIEF = `You run the project "Orbit". ${firstMate(leadBrief("Orbit", false
 test("a lead started in the office on talk v2 runs in its seat: its prompt parts, tools, research agent, dontAsk rules and policy hook", async (t) => {
   const o = office(t);
   const handle = o.sdk.open(o.repo, { seat: "lead" });
-  await o.sdk.startAgent(handle, "lead-orbit", "claude", ["--model", "opus", "--append-system-prompt", BRIEF, ...officeToolsFlags()]);
+  // As a lead's start gives it: the brief on one line, beside the office's tools.
+  await o.sdk.startAgent(handle, "lead-orbit", "claude", ["--model", "opus", ...briefFlags("claude", o.repo, BRIEF, 2)]);
   const options = o.claude.latest().options;
-  assert.deepEqual(options.systemPrompt, leadPrompt(BRIEF), "no coding preset: the lead's parts");
-  assert.equal((options.systemPrompt as string[])[1], DYNAMIC_BOUNDARY);
+  const parts = options.systemPrompt as string[];
+  assert.deepEqual([parts.length, parts[0], parts[1]], [3, leadPrefixV2(), DYNAMIC_BOUNDARY], "no coding preset: the shared prefix, with its own lines, then the boundary");
+  assert.match(parts[2]!, /^You run the project "Orbit"\. You are the project's first mate/, "then the team's part");
   assert.deepEqual(options.tools, LEAD_TOOLS);
   assert.deepEqual(Object.keys(options.agents ?? {}), ["research"]);
   assert.equal(options.permissionMode, "dontAsk", "it is asked nothing: what is not allowed is refused");

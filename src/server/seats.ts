@@ -6,6 +6,7 @@
 //     every team's lead shares one cacheable prefix. It runs only on talk v2: its office tools are its only way to talk,
 //     since its shell runs no `inbox` command.
 import { Adapters } from "./adapter.ts";
+import { briefArgument } from "./briefs.ts";
 import { leadPrefixV2 } from "./leadrole.ts";
 import type { SessionShape } from "./sdk/claude-options.ts";
 import { checkoutOf } from "./worktrees.ts";
@@ -26,14 +27,16 @@ export interface SeatInput {
 }
 
 /**
- * A lead's prompt parts: what every lead is told, the boundary, then the rest of its brief. A brief that does not hold
- * that prefix as the office writes it now (its protocol changed between the brief and the start, or could not be read)
- * goes whole, in one part, with no boundary: right, only not shared.
+ * A lead's prompt parts: what every lead is told, the boundary, then the rest of its brief. A start's brief reaches the
+ * host on one line (`briefArgument`), so the prefix is found as written or on one line, and kept with its own lines. A
+ * brief that holds neither (its protocol changed between the brief and the start, or could not be read) goes whole, in
+ * one part, with no boundary: right, only not shared.
  */
 export function leadPrompt(append: string, prefix: string | null = leadPrefixV2()): string[] {
-  const at = prefix ? append.indexOf(prefix) : -1;
-  if (!prefix || at < 0) return [append];
-  const rest = [append.slice(0, at).trimEnd(), append.slice(at + prefix.length).trim()].filter(Boolean).join(" ");
+  const found = prefix ? [prefix, briefArgument(prefix)].find((p) => append.includes(p)) : undefined;
+  if (!prefix || !found) return [append];
+  const at = append.indexOf(found);
+  const rest = [append.slice(0, at).trimEnd(), append.slice(at + found.length).trim()].filter(Boolean).join(" ");
   return rest ? [prefix, DYNAMIC_BOUNDARY, rest] : [prefix];
 }
 
