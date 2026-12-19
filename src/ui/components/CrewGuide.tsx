@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MIXED, modelOptions, newRuleId, validateCrewTree, type CrewCatalog, type CrewChoice, type CrewRule, type CrewTree, type CrewTreeState } from "../../shared/crewtree.ts";
 import { api } from "../api.ts";
+import { TALK_LABEL, talkSwitch, withTalk } from "../crewChoice.ts";
 import "./CrewGuide.css";
 
 type Path = number[];
@@ -310,6 +311,7 @@ function Picker({ title, off, value, avoid, catalog, office, lead, errors, onCha
   const offerOffice = office !== undefined && (inOffice || (office !== null && !!(lead ? harness?.officeLead : harness?.office)));
   // A lead runs in the office in its seat, which talks only through the office's tools (talk 2).
   const toolsFirst = !!lead && value.talk !== 2 && !inOffice;
+  const talk = talkSwitch(value, !!lead);
   return (
     <div className={`crew-pick${off ? " crew-off" : ""}`}>
       <span className="crew-pick-title">{title}{off ? <em> · switched off</em> : null}</span>
@@ -350,6 +352,11 @@ function Picker({ title, off, value, avoid, catalog, office, lead, errors, onCha
         </label>
       ) : null}
       {errors("backend") ? <em className="crew-error">{errors("backend")}</em> : null}
+      <label className="crew-office crew-talk" title={talk.title}>
+        <input type="checkbox" checked={talk.checked} disabled={talk.locked} onChange={(e) => onChange(withTalk(value, e.target.checked))} />
+        <span>{TALK_LABEL}</span>
+      </label>
+      {errors("talk") ? <em className="crew-error">{errors("talk")}</em> : null}
     </div>
   );
 }
