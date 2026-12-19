@@ -102,7 +102,9 @@ export const DETAIL: Record<string, string> = {
   "hook": `  inbox hook claude|codex         Claude Code or Codex command hook (SessionStart / UserPromptSubmit / Stop): answers, and outside
                                   herdr office messages, at the session's turn boundaries; the same hook command for all three events.
                                   Codex also tells the office its model. Silent, exit 0, when the office is not running
-  inbox statusline                Claude Code statusline: tells the office the plan's 5-hour and weekly use, prints them`,
+  inbox statusline                Claude Code statusline: tells the office the plan's 5-hour and weekly use, prints them
+  inbox mcp                       the office's tools for this session as an MCP server on stdio (talk protocol v2): the harness starts
+                                  it; the tools are your seat's (role and team features), each a call to the office`,
   "team": `  inbox team                      who you are, your project, your part in it, what waits for you
   inbox hello                     outside herdr (a Claude Code desktop session): make this session known to the office, no task needed.
                                   Said in a team's worktree (its own or one of its checkouts), it puts you on that team as a member

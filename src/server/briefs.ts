@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import type { CrewWorktree, Harness, SessionInput, Team, TeamBrief, WorldAgent, WorldState } from "../shared/types.ts";
+import type { CrewWorktree, Harness, SessionInput, TalkSeat, Team, TeamBrief, TeamFeature, WorldAgent, WorldState } from "../shared/types.ts";
 import { serviceUrl } from "../shared/agent-client.ts";
 import { DEFAULT_LEAD, type CrewChoice } from "../shared/crewtree.ts";
 import type { CrewTreeStore } from "./crewtree.ts";
@@ -331,6 +331,17 @@ export class Briefs {
     put(rest, withInboxPath('Talk to anyone, agent or team, by name: inbox say NAME "text". Messages arrive in their terminal when they are free. Answer the founder with inbox say founder "text".'));
     current.push(withInboxPath("your brief: inbox team --brief · crew guide: inbox crew"));
     const leadName = team ? state.agents.find((a) => a.teamId === team.id && a.role === "lead")?.name ?? null : null;
-    return { agentId: me.id, text: lines.join("\n"), state: current.join("\n"), brief: rest.join("\n"), protocol: this.protocol(me, team, leadName) };
+    return { agentId: me.id, text: lines.join("\n"), state: current.join("\n"), brief: rest.join("\n"), protocol: this.protocol(me, team, leadName), talk: this.seat(me, team, state) };
+  }
+
+  /** Which office tools the agent gets (talk protocol v2): its role, and what its team has that some tools need. */
+  private seat(me: WorldAgent, team: Team | null, state: WorldState): TalkSeat {
+    if (!team) return { role: "lead", features: [] };
+    const features: TeamFeature[] = [];
+    const places = [team.path, ...team.worktrees, me.cwd].flatMap((p) => (p ? [this.repos.checkout(p) ?? []].flat() : []));
+    if (places.some((c) => this.repos.devServer(c))) features.push("pages", "comments");
+    if (team.handsTo || state.teams.some((t) => t.handsTo === team.id)) features.push("reviews");
+    if (this.pipelines.teamView(team.id).protected) features.push("pipeline");
+    return { role: me.role === "lead" ? "lead" : "crew", features };
   }
 }

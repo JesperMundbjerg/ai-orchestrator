@@ -120,7 +120,7 @@ async function office(t: { after: (fn: () => void | Promise<void>) => void }) {
   const db = openDatabase(":memory:");
   const inbox = new Inbox(db, join(dir, "files"), noPresence);
   const pane = (name: string): LiveAgent => ({ paneId: name, cwd: join(dir, name), harness: "pi", sessionId: name, status: "working", title: null, name });
-  const live = ["build-lead", "build-crew", "qa-lead"].map(pane);
+  const live = ["build-lead", "build-crew", "qa-lead", "solo"].map(pane);
   const none = async () => { throw new Error("unused"); };
   const world = new World(db, {
     available: () => true, live: () => live, prompt: async () => {}, notify: async () => {},
@@ -189,4 +189,14 @@ test("against a real office: say starts and answers threads, items reach the fou
   const finish = await runTool(tool("crew_finish"), { slug: "no-such-worktree" }, as("build-lead"));
   assert.equal(finish.isError, true);
   assert.ok(parsed(finish).refused);
+});
+
+test("the office gives each session its seat: role, and the features its team has", async (t) => {
+  const { as } = await office(t);
+  const seat = async (name: string) => (await as(name).client.team()).talk;
+  assert.deepEqual(await seat("build-lead"), { role: "lead", features: ["reviews"] });
+  assert.deepEqual(await seat("build-crew"), { role: "crew", features: ["reviews"] });
+  assert.deepEqual(await seat("qa-lead"), { role: "lead", features: ["reviews"] }, "a team that reviews another's work has reviews");
+  assert.deepEqual(await seat("solo"), { role: "lead", features: [] }, "a session on no team answers to the founder");
+  assert.deepEqual(toolsFor("lead", ["reviews"]).map((x) => x.name), ["say", "team", "decide", "milestone", "handoff", "review", "crew_guide", "crew_finish"]);
 });

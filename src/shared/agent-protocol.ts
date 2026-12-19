@@ -3,7 +3,7 @@
 // older services ignore additions, but every known field is validated without coercion.
 import {
   HARNESSES, ITEM_TYPES, ITEM_STATES, REPLY_ACTIONS, REPLY_STATES, MESSAGE_KINDS,
-  DELIVERY_STATES, WORK_STATES, AGENT_BACKENDS, PERMISSION_ROUTES,
+  DELIVERY_STATES, WORK_STATES, AGENT_BACKENDS, PERMISSION_ROUTES, TEAM_FEATURES,
   type SessionInput, type SubmitInput, type ActivityInput, type ActivityEvent,
   type EffortReport, type SubmitResult, type PendingReply, type Task, type Item,
   type Reply, type Message, type Work, type TeamBrief, type AgentSwitch, type PendingMessage, type MessageAck, type ItemMessage,
@@ -244,7 +244,7 @@ export const agentOperations = {
   acknowledge: post("/api/agent/ack", ackSchema, replyResponse),
   messages: post("/api/agent/messages", messagesSchema, list(pendingMessageResponse)),
   acknowledgeMessage: post("/api/agent/messages/ack", messageAckSchema, messageAckResponse),
-  team: post("/api/agent/team", sessionRequestSchema, object({ agentId: text, text, state: maybeText, brief: maybeText }) satisfies Schema<TeamBrief>),
+  team: post("/api/agent/team", sessionRequestSchema, object({ agentId: text, text, state: maybeText, brief: maybeText, talk: optional(object({ role: oneOf(["lead", "crew"]), features: list(oneOf(TEAM_FEATURES)) })) }) satisfies Schema<TeamBrief>),
   pane: post("/api/agent/pane", paneSchema, object({ recorded: boolean })),
   worktree: post("/api/agent/worktree", worktreePaneSchema, object({ paneId: text, path: text, branch: text, base: nullText, devServer: optional(nullable(devServerResponse)) })),
   worktreeFinish: post("/api/agent/worktree/finish", worktreeFinishSchema, object({ ok: boolean, note: text, closed: strings, left: strings })),

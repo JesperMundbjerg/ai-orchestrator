@@ -2,6 +2,15 @@
 // `*Input` types; everything else is what the service returns.
 
 export const ITEM_TYPES = ["decide", "try", "milestone"] as const;
+/**
+ * What a team has that some office tools need (talk protocol v2), so a session never reads a tool it cannot use:
+ * `pages` its repository serves pages (a dev server or preview); `comments` page comments can reach it (the same pages);
+ * `reviews` it hands work to a team or reviews another's; `pipeline` it has a pipeline.
+ */
+export const TEAM_FEATURES = ["pages", "comments", "reviews", "pipeline"] as const;
+export type TeamFeature = typeof TEAM_FEATURES[number];
+/** Which office tools a session gets: `lead` answers to the founder (a team's lead, or a session on no team), `crew` to a lead. */
+export interface TalkSeat { role: "lead" | "crew"; features: TeamFeature[] }
 export type ItemType = (typeof ITEM_TYPES)[number];
 
 /** Human attention, not task progress: an agent can keep working while an item waits. */
@@ -1085,6 +1094,8 @@ export interface TeamBrief {
   brief?: string;
   /** What `inbox team protocol` prints: the office's part of a lead's brief for this team, and where the team's own part comes from. */
   protocol?: string;
+  /** The session's seat for the office's tools; absent from an office that predates them. */
+  talk?: TalkSeat;
 }
 
 

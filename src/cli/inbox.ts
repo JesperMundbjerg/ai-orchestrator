@@ -614,6 +614,9 @@ async function main(argv: string[]): Promise<void> {
       return commentCommand(arg, parsed.positionals[2], parsed.positionals[3]);
     case "surface-check":
       return surfaceCheck();
+    case "mcp":
+      // Loaded only here: the MCP SDK is not needed by any other command.
+      return (await import("./mcp.ts")).serveMcp(session());
     case "pane": {
       if (arg === "finish") {
         const which = parsed.positionals[2];
