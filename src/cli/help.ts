@@ -1,7 +1,11 @@
 // `inbox help COMMAND` and `inbox COMMAND --help`: the detail behind the short command list in `inbox --help`.
 
+import { fileURLToPath } from "node:url";
 import { LEASE_HELP } from "./lease.ts";
 import { SOFT_CAPS } from "../shared/decision.ts";
+
+/** The improvement review's procedure, in this office's own checkout, so a lead in any repository can open it. */
+export const REVIEW_DOC = fileURLToPath(new URL("../../docs/improvement-review.md", import.meta.url));
 
 export const DETAIL: Record<string, string> = {
   "decide": `  inbox decide  "The question?" --request "…" --option "Label: consequence" --option "…" --recommend "…"
@@ -247,7 +251,13 @@ The service is INBOX_URL (default http://127.0.0.1:4870).`,
                                   (<window>), with Expect:/Revert-if: <id> <op> N), re-measured: the registry's value over
                                   the baseline window and as long again after the commit, its conditions, and one word
                                   (helped, worse, no change, too few, not due, unmeasured, unparsed). @all in a project's
-                                  trailer is that project; FysikLab's own ids are measured there`,
+                                  trailer is that project; FysikLab's own ids are measured there
+  The improvement review that reads these runs only when the founder asks: inbox help improvement-review`,
+  "improvement-review": `  The improvement review: how a lead investigates the office's efficiency and quality from its own records
+  (inbox metrics, --measure-trailers, the landing branch) and presents at most three findings to the founder as one item.
+  A lead runs it only when the founder asks for one in their own words: never on a schedule or as a step of anything
+  else, and nothing in the office starts it. Read it in full before you start:
+    ${REVIEW_DOC}`,
 };
 
 /** The commands that share another command's detail. */
