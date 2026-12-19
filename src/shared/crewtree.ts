@@ -61,6 +61,8 @@ export interface CrewCatalog {
     efforts: string[];
     /** It can run as a session the office runs itself (a choice's `backend`). */
     office?: boolean;
+    /** A lead can run on it there too, in its lead seat (`seats.ts`); a crew member's choice needs only `office`. */
+    officeLead?: boolean;
   }>;
 }
 
@@ -243,6 +245,7 @@ export function validateCrewTree(input: unknown, catalog: CrewCatalog): CrewProb
     if (x.backend !== "sdk") add(`${path}.backend`, "backend is sdk (a session the office runs) or left out (a terminal)");
     else if (lead && x.talk !== 2) add(`${path}.backend`, "a lead runs in the office only with the office's tools: set talk 2, or leave backend out");
     else if (!harness.office) add(`${path}.backend`, `${harness.label} runs only in a terminal so far: leave backend out`);
+    else if (lead && !harness.officeLead) add(`${path}.backend`, `a lead on ${harness.label} runs only in a terminal so far: leave backend out`);
   };
   // A choice and the backup the switch turns to: each valid, and on different harnesses, so either switch position has one.
   const pair = (path: string, use: unknown, backupPath: string, backup: unknown, lead = false) => {

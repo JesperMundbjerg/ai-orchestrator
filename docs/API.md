@@ -48,7 +48,7 @@ File range responses have their own status policy (below).
 
 A `session` is `{harness, sessionId, cwd?}` or `{paneId, cwd?}` resolved through herdr. Harness is `pi | claude | codex | manual`. Prefer explicit harness and non-empty session id; pane resolution needs available provider observations.
 
-- Pi: **absolute `.jsonl` session-file path**, not the UUID in the file header.
+- Pi: **absolute `.jsonl` session-file path**, not the UUID in the file header; `PI_SESSION_FILE` in Pi's bash tool, which `inbox` reads when there is no herdr pane (a Pi the office runs).
 - Claude Code: `CLAUDE_CODE_SESSION_ID`.
 - Codex: its thread id, `CODEX_THREAD_ID` in Codex's tool shells; its hooks get the same id as `session_id`.
 - Manual: a caller-chosen stable id.

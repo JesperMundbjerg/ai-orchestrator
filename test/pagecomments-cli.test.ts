@@ -54,7 +54,7 @@ async function office(fn: (o: { base: string; comments: PageComments; teamId: st
 /** Runs bin/inbox against the office with only the environment given (no session of the test runner leaks in). */
 const cli = (base: string, args: string[], extra: Record<string, string> = {}) => new Promise<{ code: number; out: string }>((resolve) => {
   const env: NodeJS.ProcessEnv = { ...process.env, INBOX_URL: base, ...extra };
-  for (const k of ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "HERDR_PANE_ID"]) if (!(k in extra)) delete env[k];
+  for (const k of ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "HERDR_PANE_ID", "PI_SESSION_FILE"]) if (!(k in extra)) delete env[k];
   execFile(process.execPath, ["bin/inbox", ...args], { env }, (err, stdout, stderr) => resolve({ code: err ? Number((err as { code?: number }).code ?? 1) : 0, out: stdout + stderr }));
 });
 
@@ -128,6 +128,19 @@ test("each team entry names the agent whose session made it: crew as well as the
     const team = comments.thread(id).entries.filter((e) => e.from === "team").map((e) => [e.kind, e.by]);
     assert.deepEqual(team, [["reply", lead], ["reply", crew], ["reply", crew], ["question", crew]]);
     assert.equal(comments.get(id).by, crew, "the comment's own `by` is the crew member's too");
+  });
+});
+
+test("a Pi session with no pane (one the office runs) is found by the session file Pi's bash tool gives its commands; in a herdr pane, the pane still decides", async () => {
+  await office(async ({ base, comments, teamId, lead, crew }) => {
+    const id = comments.enqueue(teamId, { text: "The label overlaps." }).id;
+    comments.sync();
+    const own = await cli(base, ["comment", "reply", id, "By my file"], { PI_SESSION_FILE: "s2" });
+    assert.equal(own.code, 0, own.out);
+    const paned = await cli(base, ["comment", "reply", id, "By my pane"], { PI_SESSION_FILE: "s2", HERDR_PANE_ID: "p1" });
+    assert.equal(paned.code, 0, paned.out);
+    assert.deepEqual(comments.thread(id).entries.filter((e) => e.from === "team").map((e) => [e.text, e.by]), [["By my file", crew], ["By my pane", lead]]);
+    assert.notEqual((await cli(base, ["comment", "reply", id, "Nobody"])).code, 0, "with neither, no session speaks");
   });
 });
 

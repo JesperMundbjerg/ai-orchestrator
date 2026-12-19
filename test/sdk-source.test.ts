@@ -112,7 +112,7 @@ test("start flags an SDK session cannot honour are refused, and the record ends:
   assert.equal(o.claude.attachments.length, 0, "nothing was started");
 
   const pi = o.source.open(o.root);
-  await assert.rejects(o.source.startAgent(pi, "Bo", "pi", []), /claude only/);
+  await assert.rejects(o.source.startAgent(pi, "Bo", "pi", []), /opened for claude, not pi/, "a session runs the harness it was opened for");
   await assert.rejects(o.source.startAgent("sdk:0000000000000000", "Cy", "claude", []), /not a session waiting to start/);
 });
 

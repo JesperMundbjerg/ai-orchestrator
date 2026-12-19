@@ -1,22 +1,30 @@
-// The office's own SDK sessions as a source of agents (agent-source.ts): each one a Claude driver (claude-driver.ts) over
-// the person's own `claude`, held by a keeper so it outlives the office. It reports the sessions that run as live agents
+// The office's own SDK sessions as a source of agents (agent-source.ts): each one a driver over the person's own harness, a
+// Claude driver (claude-driver.ts) over their `claude` or a Pi driver (pi-driver.ts) over their `pi --mode rpc`, held by a
+// keeper so it outlives the office. It reports the sessions that run as live agents
 // under their handle `sdk:<record id>` (never the raw session id), takes a prompt as one delivery that resolves on claude's
 // receipt, starts a session from the same start flags a herdr agent gets, and ends one safely. On office start it
 // reattaches every session whose keeper still runs. Nothing here starts a session by itself: until a start path chooses
 // this backend (the crew-tree rule, a later step), it has none, and the office is as it was.
 
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { EffortLevel, McpStdioServerConfig, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import type { Said } from "../../shared/envelope.ts";
 import type { ConversationEntry, Harness, PermissionAnswerGiven, PermissionItem, Presence } from "../../shared/types.ts";
 import type { LiveAgent, SessionPlace } from "../agent-source.ts";
 import { AgentStartingError } from "../agent-starting.ts";
 import { InboxError } from "../errors.ts";
+import { serviceUrl } from "../../shared/agent-client.ts";
 import { INBOX_BIN } from "../../shared/pipeline-cli.ts";
 import { type AnswerStore, ClaudeDriver, type DriverEvent, type QueryFn } from "./claude-driver.ts";
 import { claudeEnv, resolveClaude } from "./claude-env.ts";
+import type { SessionDriver } from "./driver.ts";
+import { piRecorded, readPiConversation } from "./pi-conversation.ts";
+import { PiDriver, type PiSessionSpec } from "./pi-driver.ts";
+import { piEnv, resolvePi } from "./pi-env.ts";
+import { piOfficeArgs, type PiStart, piStart } from "./pi-start.ts";
 import type { ClaudeSessionSpec } from "./claude-options.ts";
 import { crewShape, leadShape } from "../seats.ts";
 import { type PermissionRules, personRules, settingsFiles } from "./claude-permissions.ts";
@@ -26,7 +34,7 @@ import { KeeperLink, launchKeeper, readKeeperRecord } from "./keeper-client.ts";
 import type { PermissionItems } from "./permission-items.ts";
 import { projectInstructions } from "./project-instructions.ts";
 import { isSessionId } from "../records/transcripts.ts";
-import type { SdkSessionRecord, SdkSessions, SdkState } from "./sessions.ts";
+import type { SdkHarness, SdkSessionRecord, SdkSessions, SdkState } from "./sessions.ts";
 
 export const SDK_HANDLE = "sdk:";
 export const isSdkHandle = (handle: string): boolean => handle.startsWith(SDK_HANDLE);
@@ -39,7 +47,7 @@ export class SeatUnsupportedError extends InboxError {
   }
 }
 
-/** The person's own `claude` and what it runs with: read when a session opens, never from the office's own settings. */
+/** The person's own harness (`claude` or `pi`) and what it runs with: read when a session opens, never from the office's own settings. */
 export interface Person {
   executable: string;
   env: Record<string, string>;
@@ -59,15 +67,24 @@ export interface Connection {
 }
 
 export interface SdkRuntime {
-  person(cwd: string): Promise<Person>;
+  person(cwd: string, harness?: SdkHarness): Promise<Person>;
   connect(record: SdkSessionRecord, how: "start" | "attach", gap: (through: number) => void): Promise<Connection>;
   query?: QueryFn;
 }
 
-/** What a session runs on in the office: the person's claude (or `person`'s, in a test), each session behind a keeper of its own. */
+/** Pi takes no permission rules from the person's Claude settings: its own questions are the founder's (pi-driver.ts). */
+const NO_RULES: PermissionRules = { defaultMode: null, allow: [], ask: [], deny: [], notes: [] };
+
+/** What a session runs on in the office: the person's claude or pi (or `person`'s, in a test), each session behind a keeper of its own. */
 export function keeperRuntime(sessions: SdkSessions, person?: SdkRuntime["person"]): SdkRuntime {
   return {
-    person: person ?? (async (cwd) => {
+    person: person ?? (async (cwd, harness = "claude") => {
+      if (harness === "pi") {
+        const executable = await resolvePi(process.env);
+        if (!executable) throw new AgentStartingError("no pi is installed for this person: install Pi and sign in, then start the session again");
+        const env = piEnv(process.env);
+        return { executable, env, home: env.HOME ?? homedir(), rules: NO_RULES };
+      }
       const executable = await resolveClaude(process.env);
       if (!executable) throw new AgentStartingError("no claude is installed for this person: install Claude Code and sign in, then start the session again");
       const env = claudeEnv(process.env);
@@ -177,11 +194,11 @@ export function statusOf(state: SdkState): Presence["status"] | null {
 
 interface Entry {
   record: SdkSessionRecord;
-  driver: ClaudeDriver;
+  driver: SessionDriver;
   connection: Connection;
   person: Person;
   /** Deliveries written and not yet taken in, by uuid. */
-  receipts: Map<string, () => void>;
+  receipts: Map<string, Receipt>;
   /** Resolves once the session is cut, ended or let go of: no receipt comes after that. */
   gone: Promise<void>;
   markGone: () => void;
@@ -246,24 +263,31 @@ export class SdkSource {
   /**
    * One delivery, resolved once claude has taken it in (its replay of the uuid). A delivery not written (the session is busy
    * or gone) is an AgentStartingError, so the office keeps it queued. When the session goes before the receipt, claude's
-   * transcript says whether it arrived.
+   * transcript says whether it arrived. One the harness refused (Pi's own check of the sign-in, say) fails at once with its
+   * words, or, when it may take it once free (Pi compacting, a run stopped before it took it in), is kept queued.
    */
   async prompt(handle: string, text: string, said: Said = { by: "office", about: "delivery" }): Promise<void> {
     const entry = this.entries.get(recordId(handle));
     if (!entry) throw new AgentStartingError(`${handle} is not running`);
     const uuid = randomUUID();
     let taken!: () => void;
+    let refused!: (refusal: Refusal) => void;
     const receipt = new Promise<void>((resolve) => (taken = resolve));
-    entry.receipts.set(uuid, taken);
+    const refusal = new Promise<Refusal>((resolve) => (refused = resolve));
+    entry.receipts.set(uuid, { taken, refused });
     if (!entry.driver.deliver({ uuid, text, said })) {
       entry.receipts.delete(uuid);
       throw new AgentStartingError(`${entry.record.name ?? handle} is busy`);
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const bound = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), this.options.receiptMs ?? 60_000)));
-    const outcome = await Promise.race([receipt.then(() => "taken" as const), bound, entry.gone.then(() => "gone" as const)]);
+    const outcome = await Promise.race([receipt.then(() => "taken" as const), refusal, bound, entry.gone.then(() => "gone" as const)]);
     clearTimeout(timer);
     entry.receipts.delete(uuid);
+    if (typeof outcome === "object") {
+      const why = `${entry.record.name ?? handle} did not take the message in: ${outcome.why}`;
+      throw outcome.later ? new AgentStartingError(why) : new Error(why);
+    }
     if (outcome === "taken" || this.arrived(entry, uuid)) return;
     if (outcome === "gone") throw new AgentStartingError(`${entry.record.name ?? handle} stopped before taking the message in`);
     throw new Error(`${entry.record.name ?? handle} did not take the message in within ${Math.round((this.options.receiptMs ?? 60_000) / 1000)} s`);
@@ -279,18 +303,25 @@ export class SdkSource {
    */
   open(cwd: string, place: SessionPlace = {}): string {
     const seat = place.seat ?? "crew";
+    const harness = place.harness ?? "claude";
+    if (harness !== "claude" && harness !== "pi") throw new InboxError(400, `the office runs claude and pi sessions, not ${harness}`);
+    // A lead's seat is decided by claude's policy hook (seats.ts), which Pi has no counterpart of.
+    if (harness === "pi" && seat === "lead") throw new SeatUnsupportedError("lead", "a lead runs in the office on claude only");
     if (place.sessionId !== undefined) {
-      if (!isSessionId(place.sessionId)) throw new InboxError(400, "not a claude session id");
-      this.free(place.sessionId);
+      if (harness === "claude" && !isSessionId(place.sessionId)) throw new InboxError(400, "not a claude session id");
+      if (harness === "pi" && !isPiSessionFile(place.sessionId)) throw new InboxError(400, "not a pi session file");
+      this.free(harness, place.sessionId);
     }
-    const record = this.sessions.open({ harness: "claude", sessionId: place.sessionId ?? randomUUID(), cwd, seat, agentId: place.agentId, teamId: place.teamId, worktree: place.worktree });
+    // A new Pi session is named by Pi (its session file, `named`) once it runs.
+    const sessionId = place.sessionId ?? (harness === "claude" ? randomUUID() : null);
+    const record = this.sessions.open({ harness, sessionId, cwd, seat, agentId: place.agentId, teamId: place.teamId, worktree: place.worktree });
     if (place.sessionId !== undefined) this.resumeOnly.add(record.id);
     return `${SDK_HANDLE}${record.id}`;
   }
 
   /** Makes way for a session on `sessionId`: refused while one runs on it; a record nothing runs behind is closed. */
-  private free(sessionId: string): void {
-    const holder = this.sessions.live().find((r) => r.harness === "claude" && r.sessionId === sessionId);
+  private free(harness: SdkHarness, sessionId: string): void {
+    const holder = this.sessions.live().find((r) => r.harness === harness && r.sessionId === sessionId);
     if (!holder) return;
     if (this.entries.has(holder.id) || holder.state === "starting" || !this.sessions.quiet(holder.id)) {
       throw new InboxError(409, "this conversation already runs in the office", "session_running");
@@ -337,6 +368,8 @@ export class SdkSource {
     if (!entry) return null;
     const r = this.sessions.get(entry.record.id) ?? entry.record;
     if (!r.sessionId) return null;
+    // Pi's file is not claude's transcript: a comment is given again.
+    if (r.harness === "pi") return { sessionId: r.sessionId, transcript: null };
     return { sessionId: r.sessionId, transcript: locateTranscript(entry.person.home, r.cwd, r.sessionId) };
   }
 
@@ -369,15 +402,15 @@ export class SdkSource {
     return wait();
   }
 
-  /** Starts the session `open` made. Anything that fails before claude has answered its initialize is an AgentStartingError. */
+  /** Starts the session `open` made. Anything that fails before the harness has answered (claude's initialize, Pi's state) is an AgentStartingError. */
   async startAgent(handle: string, name: string, harness: Harness, args: string[]): Promise<void> {
     const id = recordId(handle);
     const record = this.sessions.get(id);
     if (!record || record.state !== "starting" || this.entries.has(id)) throw new Error(`${handle} is not a session waiting to start`);
-    if (harness !== "claude") throw new Error(`an SDK session runs claude only, for now (not ${harness})`);
-    let start: SdkStart;
+    if (harness !== record.harness) throw new Error(`${handle} was opened for ${record.harness}, not ${harness}`);
+    let start: SdkStart | PiStart;
     try {
-      start = sdkStart(args);
+      start = record.harness === "pi" ? piStart(args) : sdkStart(args);
       this.sessions.started(id, { name, model: start.model, effort: start.effort });
     } catch (err) {
       this.sessions.ended(id, errorText(err));
@@ -418,11 +451,12 @@ export class SdkSource {
     return this.entries.has(recordId(handle));
   }
 
-  /** The most recent part of the session's conversation, from claude's own transcript. */
+  /** The most recent part of the session's conversation, from claude's own transcript or Pi's session file. */
   conversation(handle: string): { entries: ConversationEntry[]; earlier: boolean } {
     const entry = this.entries.get(recordId(handle));
     if (!entry) throw new InboxError(409, `${handle} is not running`);
     const sessionId = entry.record.sessionId;
+    if (entry.record.harness === "pi") return readPiConversation(sessionId);
     return readConversation(sessionId ? locateTranscript(entry.person.home, entry.record.cwd, sessionId) : null);
   }
 
@@ -456,52 +490,30 @@ export class SdkSource {
     this.entries.clear();
   }
 
-  private async run(record: SdkSessionRecord, how: "start" | "attach", start: SdkStart | null): Promise<void> {
+  private async run(record: SdkSessionRecord, how: "start" | "attach", start: SdkStart | PiStart | null): Promise<void> {
     let connection: Connection | null = null;
-    let driver: ClaudeDriver | null = null;
+    let driver: SessionDriver | null = null;
     try {
       // A lead runs in its seat (seats.ts: its prompt parts, tools and policy), never as crew, which is wider; only on
       // talk v2, since its office tools are its only way to talk (its shell runs no inbox command). A reattach joins the
       // claude that runs, which a start on v2 made.
-      if (how === "start" && record.seat === "lead" && !start?.tools) {
+      if (how === "start" && record.seat === "lead" && !(record.harness === "claude" && (start as SdkStart | null)?.tools)) {
         throw new SeatUnsupportedError("lead", "a lead runs in the office only on talk v2, with the office's tools");
       }
-      const person = await this.runtime.person(record.cwd);
-      // Claude resumes only what it has recorded: a conversation it has goes on; a new id starts a new one; an id the session
-      // was opened to resume that claude has no record of is refused, before anything is spawned. A reattach joins the
-      // claude that runs.
-      const resume = how === "start" && !!record.sessionId && canResume(person.home, record.cwd, record.sessionId);
+      const person = await this.runtime.person(record.cwd, record.harness);
+      // A harness resumes only what it has recorded: a conversation it has goes on; a new one starts; one the session was
+      // opened to resume that it has no record of is refused, before anything is spawned. A reattach joins the one that runs.
+      const resume = how === "start" && !!record.sessionId
+        && (record.harness === "pi" ? existsSync(record.sessionId) : canResume(person.home, record.cwd, record.sessionId));
       if (how === "start" && !resume && this.resumeOnly.has(record.id)) {
-        throw new AgentStartingError(`claude has no record of the conversation to resume in ${record.cwd}, so nothing was started`);
+        throw new AgentStartingError(`${record.harness} has no record of the conversation to resume in ${record.cwd}, so nothing was started`);
       }
       connection = await this.runtime.connect(record, how, (through) => driver?.gap(through));
-      // A reattach joins the claude that runs, with the tool server it started with; a start gives its own.
-      const tools = start?.tools ?? null;
-      const seat = { cwd: record.cwd, append: start?.append ?? "", officeTools: tools?.allowed ?? [] };
-      const spec: ClaudeSessionSpec = {
-        // On a reattach a lead's shape is made again, so claude registers its policy hook with this office.
-        shape: record.seat === "lead" ? leadShape(seat) : crewShape(seat),
-        cwd: record.cwd,
-        executable: person.executable,
-        env: { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env },
-        rules: person.rules,
-        instructions: projectInstructions(record.cwd),
-        session: resume ? { resume: record.sessionId! } : { id: record.sessionId ?? randomUUID() },
-        ...(record.model ? { model: record.model } : {}),
-        ...(record.effort && EFFORTS.has(record.effort) ? { effort: record.effort as EffortLevel } : {}),
-        ...(tools ? { mcpServers: { [OFFICE_SERVER]: boundServer(tools.server, `${SDK_HANDLE}${record.id}`) } } : {}),
-        ...(connection.spawn ? { spawn: connection.spawn } : {}),
-      };
       let markGone!: () => void;
       const gone = new Promise<void>((resolve) => (markGone = resolve));
-      const entry: Entry = { record, driver: null as unknown as ClaudeDriver, connection, person, receipts: new Map(), gone, markGone };
-      driver = new ClaudeDriver(spec, (event) => this.take(entry, event), {
-        query: this.runtime.query,
-        reattach: how === "attach",
-        answers: this.answers<PermissionResult>(record.id),
-        handled: connection.handled ? (uuid) => connection!.handled!(uuid) : undefined,
-        ...this.options.driver,
-      });
+      const entry: Entry = { record, driver: null as unknown as SessionDriver, connection, person, receipts: new Map(), gone, markGone };
+      const made = { record, how, person, connection, resume, onEvent: (event: DriverEvent) => this.take(entry, event) };
+      driver = record.harness === "pi" ? this.piDriver(made, start as PiStart | null) : this.claudeDriver(made, start as SdkStart | null);
       entry.driver = driver;
       await driver.open();
       this.resumeOnly.delete(record.id);
@@ -519,11 +531,62 @@ export class SdkSource {
       }
       if (how === "start") {
         this.sessions.ended(record.id, why);
-        // Nothing of a failed start stays: its keeper was told to end claude; one that lingers is ended by its record.
-        void this.released(`${SDK_HANDLE}${record.id}`).then((gone) => gone || this.log(`sdk: session ${record.id} did not start, and its keeper or claude still runs`));
+        // Nothing of a failed start stays: its keeper was told to end the harness; one that lingers is ended by its record.
+        void this.released(`${SDK_HANDLE}${record.id}`).then((gone) => gone || this.log(`sdk: session ${record.id} did not start, and its keeper or harness still runs`));
       }
       throw err instanceof AgentStartingError ? err : new AgentStartingError(why);
     }
+  }
+
+  /** A Claude session's driver: its seat's shape, the person's rules and the project's instructions, the office's tools on v2. */
+  private claudeDriver(made: Made, start: SdkStart | null): ClaudeDriver {
+    const { record, how, person, connection, resume } = made;
+    // A reattach joins the claude that runs, with the tool server it started with; a start gives its own.
+    const tools = start?.tools ?? null;
+    const seat = { cwd: record.cwd, append: start?.append ?? "", officeTools: tools?.allowed ?? [] };
+    const spec: ClaudeSessionSpec = {
+      // On a reattach a lead's shape is made again, so claude registers its policy hook with this office.
+      shape: record.seat === "lead" ? leadShape(seat) : crewShape(seat),
+      cwd: record.cwd,
+      executable: person.executable,
+      env: { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env },
+      rules: person.rules,
+      instructions: projectInstructions(record.cwd),
+      session: resume ? { resume: record.sessionId! } : { id: record.sessionId ?? randomUUID() },
+      ...(record.model ? { model: record.model } : {}),
+      ...(record.effort && EFFORTS.has(record.effort) ? { effort: record.effort as EffortLevel } : {}),
+      ...(tools ? { mcpServers: { [OFFICE_SERVER]: boundServer(tools.server, `${SDK_HANDLE}${record.id}`) } } : {}),
+      ...(connection.spawn ? { spawn: connection.spawn } : {}),
+    };
+    return new ClaudeDriver(spec, made.onEvent, {
+      query: this.runtime.query,
+      reattach: how === "attach",
+      answers: this.answers<PermissionResult>(record.id),
+      handled: connection.handled ? (uuid) => connection.handled!(uuid) : undefined,
+      ...this.options.driver,
+    });
+  }
+
+  /**
+   * A Pi session's driver (pi-start.ts): only the office's extension, its session file in the office's data folder, the
+   * start's checked flags, and this office's address, so the extension reaches the office that runs it.
+   */
+  private piDriver(made: Made, start: PiStart | null): PiDriver {
+    const { record, how, person, connection, resume } = made;
+    const spec: PiSessionSpec = {
+      cwd: record.cwd,
+      executable: person.executable,
+      env: { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env, INBOX_URL: serviceUrl() },
+      session: resume ? record.sessionId : null,
+      args: [...piOfficeArgs(this.sessions.piFolder()), ...(start?.args ?? [])],
+      ...(connection.spawn ? { spawn: connection.spawn } : {}),
+    };
+    return new PiDriver(spec, made.onEvent, {
+      reattach: how === "attach",
+      answers: this.answers<boolean>(record.id),
+      handled: connection.handled ? (key) => connection.handled!(key) : undefined,
+      ...this.options.driver,
+    });
   }
 
   /**
@@ -546,8 +609,8 @@ export class SdkSource {
     const taken = entry.driver.answer(requestId, input.answer === "deny" ? { allow: false, note: note ?? undefined } : { allow: true, forSession: input.answer === "allow-session" });
     if (taken === "refused") throw new InboxError(400, "Allow for this session is not offered for this request");
     if (taken === "unknown") {
-      permissions.withdrawn(session, requestId, "claude no longer asks this");
-      throw new InboxError(409, "claude no longer asks this", "permission_moot");
+      permissions.withdrawn(session, requestId, `${entry.record.harness} no longer asks this`);
+      throw new InboxError(409, `${entry.record.harness} no longer asks this`, "permission_moot");
     }
     permissions.answered(id, { answer: input.answer, note });
     return permissions.get(id)!;
@@ -555,7 +618,11 @@ export class SdkSource {
 
   private take(entry: Entry, event: DriverEvent): void {
     if (event.type === "receipt") {
-      entry.receipts.get(event.uuid)?.();
+      entry.receipts.get(event.uuid)?.taken();
+      return;
+    }
+    if (event.type === "refused") {
+      entry.receipts.get(event.uuid)?.refused({ why: event.why, later: event.later });
       return;
     }
     // Asks come before the session is registered too: a reattach's redelivered requests arrive while it opens.
@@ -568,6 +635,16 @@ export class SdkSource {
     if (event.type === "gap") return this.log(`sdk: session ${entry.record.id}: lines through ${event.through} were dropped while no office read them`);
     if (event.type === "message") {
       if (event.message.type === "assistant" || event.message.type === "user" || event.message.type === "result") this.onConversation();
+      return;
+    }
+    if (event.type === "conversation") return this.onConversation();
+    // Pi names its session file as it opens: the record keeps it, so the session's own calls (by that file) find it, and a
+    // later start resumes it.
+    if (event.type === "thread") {
+      if (entry.record.harness === "pi" && event.path && event.path !== entry.record.sessionId) {
+        this.sessions.named(entry.record.id, event.path);
+        entry.record = { ...entry.record, sessionId: event.path };
+      }
       return;
     }
     if (event.type !== "state") return;
@@ -584,10 +661,11 @@ export class SdkSource {
     this.onChange();
   }
 
-  /** Whether claude recorded the message under its uuid: a receipt lost with a cut does not make a delivery fail. */
+  /** Whether the harness recorded the message (claude under its uuid, Pi with its mark): a receipt lost with a cut does not make a delivery fail. */
   private arrived(entry: Entry, uuid: string): boolean {
     const sessionId = entry.record.sessionId;
     if (!sessionId) return false;
+    if (entry.record.harness === "pi") return piRecorded(sessionId, uuid);
     return recordedUuids(locateTranscript(entry.person.home, entry.record.cwd, sessionId), [uuid]).has(uuid);
   }
 
@@ -602,6 +680,32 @@ export class SdkSource {
   private log(line: string): void {
     this.options.log?.(line);
   }
+}
+
+/** What a driver is made from. */
+/** What a delivery waits on: the harness taking it in, or refusing it. */
+interface Receipt {
+  taken: () => void;
+  refused: (refusal: Refusal) => void;
+}
+
+interface Refusal {
+  why: string;
+  later: boolean;
+}
+
+interface Made {
+  record: SdkSessionRecord;
+  how: "start" | "attach";
+  person: Person;
+  connection: Connection;
+  resume: boolean;
+  onEvent: (event: DriverEvent) => void;
+}
+
+/** Pi's session file as the office keeps it: an absolute path to its JSON lines. */
+function isPiSessionFile(path: string): boolean {
+  return isAbsolute(path) && path.endsWith(".jsonl") && !path.includes("\0");
 }
 
 function toRecordState(state: SdkState): Exclude<SdkState, "ended"> {

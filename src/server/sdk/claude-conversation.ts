@@ -41,7 +41,8 @@ export function readConversation(path: string | null, options: ConversationOptio
   return { entries: entries.slice(-max), earlier: tail.cut || entries.length > max };
 }
 
-function readTail(path: string | null, bytes: number): { text: string; cut: boolean } | null {
+/** The end of a file, from a whole line: `cut` when the file holds more before it. */
+export function readTail(path: string | null, bytes: number): { text: string; cut: boolean } | null {
   if (!path) return null;
   let fd: number | null = null;
   try {

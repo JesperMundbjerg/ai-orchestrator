@@ -136,7 +136,9 @@ function session(): SessionInput {
   if (process.env.CLAUDE_CODE_SESSION_ID) return { harness: "claude", sessionId: process.env.CLAUDE_CODE_SESSION_ID, cwd };
   if (process.env.CODEX_THREAD_ID) return { harness: "codex", sessionId: process.env.CODEX_THREAD_ID, cwd };
   if (process.env.HERDR_PANE_ID) return { paneId: process.env.HERDR_PANE_ID, cwd };
-  throw new Error("cannot tell which agent session this is: run inside Claude Code, Codex or a herdr pane, or pass --harness and --session");
+  // Pi's bash tool gives its commands the session's file: a Pi the office runs itself has no pane to go by.
+  if (process.env.PI_SESSION_FILE) return { harness: "pi", sessionId: process.env.PI_SESSION_FILE, cwd };
+  throw new Error("cannot tell which agent session this is: run inside Claude Code, Codex, Pi or a herdr pane, or pass --harness and --session");
 }
 
 /**

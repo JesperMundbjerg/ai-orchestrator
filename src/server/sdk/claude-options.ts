@@ -55,7 +55,7 @@ export interface SessionCallbacks {
 
 /**
  * How long claude waits on the policy hook, in seconds. A hook that times out counts as a failure, which this hook's
- * `onFailure: 'block'` turns into a refused call (to be confirmed live before relied on); short, so an office restart
+ * `onFailure: 'block'` turns into a refused call (seen live: a timed-out hook blocked the call); short, so an office restart
  * that cuts the callback costs a retry, not a wait.
  */
 export const POLICY_HOOK_TIMEOUT_SECONDS = 30;

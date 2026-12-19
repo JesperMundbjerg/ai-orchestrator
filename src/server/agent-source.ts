@@ -16,6 +16,8 @@ export interface SessionPlace {
   teamId?: string | null;
   worktree?: string | null;
   seat?: "crew" | "lead";
+  /** The harness it runs (claude when left out); `startAgent` must name the same. */
+  harness?: Harness;
   sessionId?: string;
 }
 

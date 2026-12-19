@@ -575,14 +575,14 @@ export class Teams {
       if (!me.cwd || (!openSession && !this.source.openPane)) throw new InboxError(409, "this herdr cannot open a pane in your checkout: start the member in a worktree of its own (leave shared out)");
       name = this.freeAgentName("crew");
       cwd = me.cwd;
-      paneId = openSession ? openSession(cwd, { teamId: team.id })
+      paneId = openSession ? openSession(cwd, { teamId: team.id, harness })
         : await this.source.openPane!(cwd, me.paneId, name).catch((err: Error) => { throw new InboxError(502, `herdr could not open a pane in ${cwd}: ${err.message}`); });
       this.roster.paneOpened(session, paneId);
     } else {
       worktree = await this.openWorktree(session, input.slug, { pane: !openSession });
       cwd = worktree.path;
       if (openSession) {
-        paneId = openSession(cwd, { teamId: team.id, worktree: cwd });
+        paneId = openSession(cwd, { teamId: team.id, worktree: cwd, harness });
         this.roster.paneOpened(session, paneId);
       } else paneId = worktree.paneId!;
       name = this.freeAgentName(worktree.branch.replace(/^worktree-/, ""));

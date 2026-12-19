@@ -13,6 +13,7 @@ import { PassThrough, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 import { type ExitReport, frame, type Hello, KEEPER_FILES, KEEPER_PROTOCOL, type KeeperFrame, type KeeperRecord, LineSplitter, type StartSpec } from "../../keeper/protocol.ts";
+import { PI_SETTLED } from "./pi-driver.ts";
 
 export const KEEPER_SCRIPT = fileURLToPath(new URL("../../keeper/keeper.ts", import.meta.url));
 
@@ -77,6 +78,8 @@ export class KeeperLink {
   private readonly graceMs: number;
   /** The seq of each line that can end a turn (a state change, a result), by its uuid, until it is acknowledged. */
   private readonly seqOf = new Map<string, number>();
+  /** Pi's `agent_settled` lines not yet handled, oldest first: they carry no id, and the driver reads them in this order. */
+  private readonly settled: number[] = [];
   private lastSeq = 0;
   private acked = 0;
   private detached = false;
@@ -118,9 +121,9 @@ export class KeeperLink {
     return process_;
   };
 
-  /** Every line through the one that carried this message is handled: the keeper may drop them. */
+  /** Every line through the one that carried this message is handled: the keeper may drop them. Pi's settled runs, in order. */
   ackFor(uuid: string): void {
-    const seq = this.seqOf.get(uuid);
+    const seq = uuid === PI_SETTLED ? this.settled.shift() : this.seqOf.get(uuid);
     if (seq !== undefined) this.ack(seq);
   }
 
@@ -172,7 +175,8 @@ export class KeeperLink {
     if ("seq" in value) {
       this.lastSeq = value.seq;
       const uuid = turnEnd(value.out);
-      if (uuid) this.seqOf.set(uuid, value.seq);
+      if (uuid === PI_SETTLED) this.settled.push(value.seq);
+      else if (uuid) this.seqOf.set(uuid, value.seq);
       process_.out(value.out);
     } else if ("hello" in value) {
       this.hello = value.hello;
@@ -191,8 +195,18 @@ export class KeeperLink {
   }
 }
 
-/** The uuid of a line that can end a turn: a session state change, or a result (claude without state events). */
+/**
+ * The key of a line that can end a turn: claude's session state change or result, by its uuid; Pi's settled run, which has
+ * no id (`PI_SETTLED`, taken in order).
+ */
 function turnEnd(line: string): string | null {
+  if (line.includes('"agent_settled"')) {
+    try {
+      return (JSON.parse(line) as { type?: unknown }).type === "agent_settled" ? PI_SETTLED : null;
+    } catch {
+      return null;
+    }
+  }
   if (!line.includes('"session_state_changed"') && !line.includes('"result"')) return null;
   try {
     const message = JSON.parse(line) as { type?: unknown; subtype?: unknown; uuid?: unknown };

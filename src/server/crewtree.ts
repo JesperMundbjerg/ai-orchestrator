@@ -45,8 +45,8 @@ export function piModels(store = PI_MODELS_STORE): Array<{ id: string; label: st
 export function crewCatalog(piStore = PI_MODELS_STORE): CrewCatalog {
   return {
     harnesses: [
-      { id: "claude", label: "Claude Code", models: CLAUDE_MODELS, efforts: CLAUDE_EFFORTS, office: true },
-      { id: "pi", label: "Pi", models: piModels(piStore), efforts: PI_EFFORTS },
+      { id: "claude", label: "Claude Code", models: CLAUDE_MODELS, efforts: CLAUDE_EFFORTS, office: true, officeLead: true },
+      { id: "pi", label: "Pi", models: piModels(piStore), efforts: PI_EFFORTS, office: true },
     ],
   };
 }
@@ -246,7 +246,7 @@ export class CrewTreeStore {
   /** What a new lead runs on: its choice under the founder's switch as it is now, in the office only while that is followed (`startedChoice`). */
   lead(): CrewChoice {
     const { tree, catalog } = this.state();
-    return startedChoice(effectiveLead({ ...tree, mode: pausedMode(tree, catalog, this.pause()) }), catalog, this.office());
+    return startedChoice(effectiveLead({ ...tree, mode: pausedMode(tree, catalog, this.pause()) }), catalog, this.office(), true);
   }
 
   /**
@@ -287,13 +287,14 @@ export class CrewTreeStore {
 
 /**
  * What a crew member or a new lead started on `c` runs as: its own fields, with `backend: "sdk"` kept only while it is
- * followed: sessions in the office are on (`office`) and its harness can run there. On talk v2 it gets the office's tools
+ * followed: sessions in the office are on (`office`) and its harness can run there (a lead's, with `lead`: run a lead there). On talk v2 it gets the office's tools
  * there as in a terminal (sdk-source.ts sdkStart); a lead runs there in its seat (seats.ts). Otherwise it starts in a
  * terminal, as without it.
  */
-export function startedChoice(c: CrewChoice, catalog: CrewCatalog, office: boolean): CrewChoice {
+export function startedChoice(c: CrewChoice, catalog: CrewCatalog, office: boolean, lead = false): CrewChoice {
   const { backend, ...rest } = plainChoice(c);
-  const inOffice = backend === "sdk" && office && !!catalog.harnesses.find((h) => h.id === c.harness)?.office;
+  const harness = catalog.harnesses.find((h) => h.id === c.harness);
+  const inOffice = backend === "sdk" && office && !!(lead ? harness?.officeLead : harness?.office);
   return inOffice ? { ...rest, backend } : rest;
 }
 

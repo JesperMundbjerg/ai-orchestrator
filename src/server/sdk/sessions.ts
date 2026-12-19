@@ -124,6 +124,14 @@ export class SdkSessions {
     return join(this.dir, id);
   }
 
+  /** Where Pi keeps the session files of the sessions the office runs (`<data>/sessions/pi`, 0700): each is its resume token. */
+  piFolder(): string {
+    const folder = join(this.dir, "pi");
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    chmodSync(folder, 0o700);
+    return folder;
+  }
+
   /** Writes the record (`starting`) and makes its folder (0700), before anything is spawned. */
   open(input: OpenInput): SdkSessionRecord {
     const id = randomBytes(8).toString("hex");
@@ -151,6 +159,11 @@ export class SdkSessions {
 
   rename(id: string, name: string): void {
     this.db.prepare("UPDATE sdk_sessions SET name = ?, updated_at = ? WHERE id = ? AND state <> 'ended'").run(name, this.now().toISOString(), id);
+  }
+
+  /** The conversation the session holds, once its harness names it (Pi's session file): kept, so a restart resumes it. */
+  named(id: string, sessionId: string): void {
+    this.db.prepare("UPDATE sdk_sessions SET session_id = ?, updated_at = ? WHERE id = ? AND state <> 'ended'").run(sessionId, this.now().toISOString(), id);
   }
 
   setState(id: string, state: Exclude<SdkState, "ended">, error: string | null = null): void {

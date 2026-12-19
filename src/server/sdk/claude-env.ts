@@ -80,9 +80,14 @@ function executable(path: string): boolean {
 
 /** The person's `claude`: the known homes, then PATH. Null when neither has one. */
 export function findClaude(env: NodeJS.ProcessEnv = process.env, homes: readonly string[] = knownClaudeHomes(env)): string | null {
+  return findInstalled("claude", env, homes);
+}
+
+/** The person's installed `name` (a harness's command): the known homes, then PATH. Null when neither has one. */
+export function findInstalled(name: string, env: NodeJS.ProcessEnv = process.env, homes: readonly string[] = knownClaudeHomes(env)): string | null {
   for (const dir of [...homes, ...(env.PATH ?? "").split(delimiter)]) {
     if (!dir) continue;
-    const path = join(dir, "claude");
+    const path = join(dir, name);
     if (executable(path)) return path;
   }
   return null;
@@ -90,9 +95,15 @@ export function findClaude(env: NodeJS.ProcessEnv = process.env, homes: readonly
 
 /** Asks the person's login shell where `claude` is, for an install neither the known homes nor PATH name. */
 export function claudeFromLoginShell(env: NodeJS.ProcessEnv = process.env, timeoutMs = 5000): Promise<string | null> {
+  return fromLoginShell("claude", env, timeoutMs);
+}
+
+/** Asks the person's login shell where the command `name` is. */
+export function fromLoginShell(name: string, env: NodeJS.ProcessEnv = process.env, timeoutMs = 5000): Promise<string | null> {
+  if (!/^[a-z][a-z0-9-]*$/.test(name)) return Promise.resolve(null);
   const shell = env.SHELL?.trim() || "/bin/zsh";
   return new Promise((resolve) => {
-    execFile(shell, ["-lc", "command -v claude"], { timeout: timeoutMs, env: { ...env } }, (error, stdout) => {
+    execFile(shell, ["-lc", `command -v ${name}`], { timeout: timeoutMs, env: { ...env } }, (error, stdout) => {
       if (error) return resolve(null);
       const line = String(stdout).trim().split("\n").pop()?.trim();
       resolve(line?.startsWith("/") && executable(line) ? line : null);

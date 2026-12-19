@@ -302,12 +302,12 @@ function Picker({ title, off, value, avoid, catalog, office, lead, errors, onCha
       model: h.models[0]?.id ?? "",
       effort: h.efforts.includes(value.effort) ? value.effort : h.efforts.find((e) => e === "medium") ?? h.efforts[0] ?? "",
       ...(value.talk ? { talk: value.talk } : {}),
-      ...(value.backend && h.office ? { backend: value.backend } : {}),
+      ...(value.backend && (lead ? h.officeLead : h.office) ? { backend: value.backend } : {}),
     });
   };
   const inOffice = value.backend === "sdk";
   // Offered where the service runs sessions in the office and this harness can run there; kept visible while set, so it can be cleared.
-  const offerOffice = office !== undefined && (inOffice || (office !== null && !!harness?.office));
+  const offerOffice = office !== undefined && (inOffice || (office !== null && !!(lead ? harness?.officeLead : harness?.office)));
   // A lead runs in the office in its seat, which talks only through the office's tools (talk 2).
   const toolsFirst = !!lead && value.talk !== 2 && !inOffice;
   return (

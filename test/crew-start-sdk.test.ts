@@ -9,16 +9,18 @@ import assert from "node:assert/strict";
 import { existsSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AgentSources } from "../src/server/agent-sources.ts";
-import { CrewTreeStore, crewCatalog } from "../src/server/crewtree.ts";
+import { CrewTreeStore, crewCatalog, startedChoice } from "../src/server/crewtree.ts";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
-import { type Person, SdkSource } from "../src/server/sdk/sdk-source.ts";
+import { type Connection, type Person, SdkSource } from "../src/server/sdk/sdk-source.ts";
 import { SdkSessions } from "../src/server/sdk/sessions.ts";
 import { portBusy } from "../src/server/worktrees.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 import { validateCrewTree, type CrewChoice, type CrewTree } from "../src/shared/crewtree.ts";
 import { git, noPresence, tempDir } from "./helpers.ts";
 import { answering, scriptedClaude, type ClaudeScript } from "./scripted-claude.ts";
+import { until } from "./keeper-helpers.ts";
+import { ScriptedPi } from "./scripted-pi.ts";
 
 const RULES = { defaultMode: null, allow: [], ask: [], deny: [], notes: [] };
 
@@ -68,13 +70,15 @@ async function office(t: TestContext, script: ClaudeScript = answering(), adapte
   };
 
   const claude = scriptedClaude(script);
+  const pi = new ScriptedPi();
   const db = openDatabase(":memory:");
   t.after(() => db.close());
   const sessions = new SdkSessions(db, join(dir, "s"));
   const person: Person = { executable: "/nonexistent/claude", env: { HOME: dir, PATH: "/usr/bin:/bin" }, home: dir, rules: RULES };
   let world!: World;
   const sdk = new SdkSource(sessions, {
-    runtime: { person: async () => person, connect: async () => ({ detach: () => {} }), query: claude.query },
+    // A Pi session runs the scripted Pi (the part of the keeper link's spawn a Pi driver uses); a Claude one the scripted query.
+    runtime: { person: async () => person, connect: async (r) => ({ ...(r.harness === "pi" ? { spawn: pi.spawn as unknown as Connection["spawn"] } : {}), detach: () => {} }), query: claude.query },
     receiptMs: 2000,
     driver: { wedgeMs: 500, settleMs: 50, graceMs: 500 },
     release: { releaseMs: 20, pollMs: 5 },
@@ -91,7 +95,7 @@ async function office(t: TestContext, script: ClaudeScript = answering(), adapte
   /** Rule 1 of the default guide (Opus, medium effort) run in the office. */
   const inOffice = (change: (c: CrewChoice) => CrewChoice = (c) => ({ ...c, backend: "sdk" })) =>
     crew.save(((tree: CrewTree) => ({ ...tree, rules: tree.rules.map((r, i) => (i === 0 ? { ...r, use: change(r.use!) } : r)) }))(structuredClone(crew.state().tree)));
-  return { dir, root, world, sdk, sessions, claude, crew, team, lead, preview, herdrCalls, inOffice };
+  return { dir, root, world, sdk, sessions, claude, pi, crew, team, lead, preview, herdrCalls, inOffice };
 }
 
 test("with sessions in the office off, a rule's backend changes nothing: the member starts in herdr, and the guide says nothing of the office", async (t) => {
@@ -204,6 +208,28 @@ test("the founder's switch to the other harness starts the rule's backup, which 
   assert.equal(o.claude.attachments.length, 0);
 });
 
+test("on, a Pi rule's member runs in the office on the person's pi, from the flags herdr would give it, and gets the lead's task", async (t) => {
+  const o = await office(t);
+  const tree = structuredClone(o.crew.state().tree);
+  o.crew.save({ ...tree, rules: tree.rules.map((r, i) => (i === 0 ? { ...r, use: { harness: "pi", model: "openai-codex/gpt-6-luna", effort: "high", backend: "sdk" }, backup: r.use! } : r)) });
+  o.preview.on = true;
+  const s = await o.world.startCrew(o.lead, { task: "Think it through.", rule: "1", writes: ["src/*"] });
+  assert.equal(s.harness, "pi");
+  assert.match(s.paneId, /^sdk:[0-9a-f]{16}$/);
+  assert.ok(!o.herdrCalls.some((c) => c.startsWith("startAgent")), "nothing started in herdr");
+  assert.equal(o.claude.attachments.length, 0, "not on claude");
+  const args = o.pi.spawns[0]!.args;
+  assert.equal(o.pi.spawns[0]!.cwd, join(o.dir, "repo-crew-1"));
+  assert.deepEqual(args.slice(args.indexOf("--model"), args.indexOf("--model") + 2), ["--model", "openai-codex/gpt-6-luna:high"]);
+  assert.match(args[args.indexOf("--append-system-prompt") + 1]!, /Atlas/, "the member's brief");
+  assert.deepEqual(o.sdk.live().map((l) => [l.paneId, l.harness, l.status]), [[s.paneId, "pi", "idle"]]);
+  const member = o.world.state().agents.find((a) => a.paneId === s.paneId)!;
+  assert.deepEqual([member.teamId, member.role, member.capabilities?.conversation], [o.team.id, "member", true]);
+  await o.world.react();
+  await until(() => o.pi.commands("prompt").some((p) => /Think it through\.\n\nWrites: src\/\*/.test(String(p.message))), "the lead's task to reach Pi");
+  assert.equal(o.sdk.handleOf("pi", o.pi.sessionFile), s.paneId, "the session's own calls, by its file, are this member");
+});
+
 test("the guide refuses a backend on a lead's choice without the office's tools, on a harness the office cannot run, or one it does not know; with the office's tools it is a choice", () => {
   const catalog = crewCatalog("/nonexistent/models.json");
   const tree = structuredClone(new CrewTreeStore("/nonexistent").state().tree) as CrewTree;
@@ -211,7 +237,16 @@ test("the guide refuses a backend on a lead's choice without the office's tools,
   const problems = (change: (t: CrewTree) => CrewTree) => validateCrewTree(change(structuredClone(tree)), catalog).map((p) => `${p.path}: ${p.message}`);
   assert.deepEqual(problems((x) => ({ ...x, lead: { ...x.lead, use: { ...x.lead.use, backend: "sdk" } } })), ["lead.use.backend: a lead runs in the office only with the office's tools: set talk 2, or leave backend out"]);
   assert.deepEqual(problems((x) => ({ ...x, lead: { ...x.lead, use: { ...x.lead.use, talk: 2, backend: "sdk" } } })), [], "a lead's Claude choice on talk v2 may run in the office, in its seat");
-  assert.deepEqual(problems((x) => ({ ...x, fallback: { ...x.fallback, backup: { ...x.fallback.backup, backend: "sdk" } } })), ["fallback.backup.backend: Pi runs only in a terminal so far: leave backend out"]);
+  assert.deepEqual(problems((x) => ({ ...x, fallback: { ...x.fallback, backup: { ...x.fallback.backup, backend: "sdk" } } })), [], "a Pi choice may run in the office too");
+  // A lead runs in the office only on a harness that seats a lead there: Pi runs crew members in the office, not leads.
+  assert.deepEqual(problems((x) => ({ ...x, lead: { ...x.lead, backup: { ...x.lead.backup, talk: 2, backend: "sdk" } } })), ["lead.backup.backend: a lead on Pi runs only in a terminal so far: leave backend out"]);
+  const piLead: CrewChoice = { harness: "pi", model: "openai-codex/gpt-6-luna", effort: "high", talk: 2, backend: "sdk" };
+  assert.equal(startedChoice(piLead, catalog, true).backend, "sdk", "a crew member on it runs in the office");
+  assert.equal(startedChoice(piLead, catalog, true, true).backend, undefined, "a lead on it starts in a terminal, whatever a hand-edited file says");
+  assert.equal(startedChoice({ ...piLead, harness: "claude", model: "opus" }, catalog, true, true).backend, "sdk");
+  const terminalOnly = { harnesses: catalog.harnesses.map((h) => (h.id === "pi" ? { ...h, office: false } : h)) };
+  assert.deepEqual(validateCrewTree({ ...tree, fallback: { ...tree.fallback, backup: { ...tree.fallback.backup, backend: "sdk" } } }, terminalOnly).map((p) => `${p.path}: ${p.message}`),
+    ["fallback.backup.backend: Pi runs only in a terminal so far: leave backend out"], "a harness the office cannot run");
   assert.deepEqual(problems((x) => ({ ...x, fallback: { ...x.fallback, talk: 2, backend: "sdk" } })), [], "on talk v2 too: the office gives the session its tools there");
   assert.deepEqual(problems((x) => ({ ...x, fallback: { ...x.fallback, backend: "cloud" as "sdk" } })), ["fallback.backend: backend is sdk (a session the office runs) or left out (a terminal)"]);
 });
