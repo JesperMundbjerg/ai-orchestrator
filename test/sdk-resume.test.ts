@@ -116,3 +116,25 @@ test("the projects folder the sessions' claude reads is under the session's HOME
   assert.equal(await o.sources.claudeProjects(o.cwd), join(o.home, ".claude", "projects"));
   assert.notEqual(await o.sdk.claudeProjects(o.cwd), join(process.env.HOME ?? "", ".claude", "projects"));
 });
+
+test("the conversation a running session holds is read inside the office by its handle: the session id and its transcript, never for a pane or a session not running", async (t) => {
+  const o = setup(t);
+  const handle = o.sources.openSession(o.cwd, { sessionId: SID });
+  assert.equal(o.sources.harnessSession(handle), null, "not before it runs");
+  await o.sources.startAgent(handle, "Ada", "claude", []);
+  const transcript = join(o.home, ".claude", "projects", encodeClaudeProjectDir(o.cwd), `${SID}.jsonl`);
+  assert.deepEqual(o.sources.harnessSession(handle), { sessionId: SID, transcript }, "under the session's own HOME");
+  assert.equal(o.sources.live().find((l) => l.paneId === handle)?.sessionId, null, "and still never on its LiveAgent");
+  assert.equal(o.sources.harnessSession("w1:p1"), null, "a herdr pane's is on its LiveAgent");
+  assert.equal(o.sources.harnessSession("sdk:00000000000000ff"), null);
+
+  // A new conversation has no transcript until claude writes one.
+  const fresh = o.sources.openSession(o.cwd);
+  await o.sources.startAgent(fresh, "Bo", "claude", []);
+  const held = o.sources.harnessSession(fresh)!;
+  assert.equal(held.sessionId, record(o, fresh).sessionId);
+  assert.equal(held.transcript, null);
+
+  await o.sources.closePane(handle);
+  assert.equal(o.sources.harnessSession(handle), null, "not once it has ended");
+});

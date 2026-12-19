@@ -283,6 +283,20 @@ export class SdkSource {
   }
 
   /**
+   * The conversation a running session holds, for the office's own use and never served: claude's session id (holds are
+   * keyed by it, so a conversation moved between a terminal and the office keeps them) and its transcript under the
+   * session's own HOME, null until claude has written one. Synchronous, for a delivery being rendered. Null for a session
+   * the office does not run.
+   */
+  harnessSession(handle: string): { sessionId: string; transcript: string | null } | null {
+    const entry = this.entries.get(recordId(handle));
+    if (!entry) return null;
+    const r = this.sessions.get(entry.record.id) ?? entry.record;
+    if (!r.sessionId) return null;
+    return { sessionId: r.sessionId, transcript: locateTranscript(entry.person.home, r.cwd, r.sessionId) };
+  }
+
+  /**
    * Whether nothing of a session the office no longer runs is left: its keeper and its claude have exited. Waits for them a
    * while, then ends them by their record (never a pid it cannot verify). False: something still runs.
    */

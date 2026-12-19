@@ -62,6 +62,12 @@ export interface AgentSource {
   openSession?(cwd: string, place?: SessionPlace): string;
   /** The projects folder the office's sessions' claude reads its transcripts from, for a session in `cwd`. */
   claudeProjects?(cwd: string): Promise<string>;
+  /**
+   * The conversation a session the office runs holds: the harness's own session id and its transcript file (null until
+   * written). Read inside the office only: never served, never on `LiveAgent` or an envelope. Null for a herdr pane, whose
+   * `LiveAgent.sessionId` already says it, and for a handle nothing runs behind.
+   */
+  harnessSession?(paneId: string): { sessionId: string; transcript: string | null } | null;
   /** Gives a running agent the name it is addressed by: herdr's agent name. */
   rename?(paneId: string, name: string): Promise<void>;
   /** Makes a worktree with a workspace of its own and resolves with the pane a lead can start in. */
