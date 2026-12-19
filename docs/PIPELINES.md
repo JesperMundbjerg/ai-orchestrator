@@ -346,6 +346,8 @@ Graphs without `by` keep working as before. The pipeline editor offers “Eviden
 
 A session on talk protocol v2 runs the pipeline through the office's tools, which carry the same calls as `inbox pipeline` to the same routes: `pipeline_status`; `pipeline_step` report, done or check (check runs the step's named commands where the session's tools are served, as `inbox pipeline check` does); and for the first mate `pipeline_run` start, branch, assign, reopen or abandon. The gate stays with the hooks: it runs by itself before a push or a landing.
 
+Anyone starts on v2 on a team with a pipeline: its lead (in herdr or as a session the office runs), the members `crew_start` starts, and a session started by hand. A session's tools follow its seat, so one appointed first mate gets `pipeline_run`, and a team that gains a pipeline gives its sessions the pipeline tools.
+
 What the office says about a run speaks its reader's protocol (`src/server/pipelines/voice.ts`): to a session on v2 its briefing, `pipeline_status` and every refusal name the tool call to make (`pipeline_step check {run: R, node: test}`, `pipeline_run assign {run: R, node: build, agent}`), never a command, and list only its seat's tools; to everyone else, the founder's own views included, they read exactly as before. A refusal that asks the first mate to act (“ask your first mate to reassign it to you: …”) is in the first mate's words, whoever reads it.
 
 ## Starting a run twice

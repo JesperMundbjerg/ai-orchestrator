@@ -7,7 +7,7 @@ import { atomic } from "./store/atomic.ts";
 import { execFile } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
-import type { CrewStarted, CrewWorktree, CrewWorktreeMade, FinishedProjectView, Harness, Repository, ReviveResult, SessionInput, Team } from "../shared/types.ts";
+import type { CrewStarted, CrewWorktree, CrewWorktreeMade, FinishedProjectView, Harness, ReviveResult, SessionInput, Team } from "../shared/types.ts";
 import { parseWrites } from "../shared/surface.ts";
 import type { CrewChoice } from "../shared/crewtree.ts";
 import { CrewWrites } from "./crewwrites.ts";
@@ -220,7 +220,6 @@ export class Teams {
     const repositories = this.snapshot().repositories;
     const repository = repositories.find((r) => r.root === input.repository) ?? (repositories.length === 1 && !input.repository ? repositories[0] : undefined) ?? this.repos.mainCheckout(input.repository);
     if (!repository) throw new InboxError(400, "pick the repository the project works in");
-    this.refuseLeadTalk(repository);
     // What it runs on is the crew tree's lead choice under the founder's switch, and its brief is worded for the talk protocol that choice starts on.
     const lead = this.crew?.lead() ?? FIRST_MATE_CHOICE;
     const harness = lead.harness as Harness;
@@ -347,7 +346,6 @@ export class Teams {
   private async startStanding(name: string, purpose: string, handsTo: string | null, root: string): Promise<Team> {
     const repository = this.snapshot().repositories.find((r) => r.root === root) ?? this.repos.mainCheckout(root);
     if (!repository) throw new InboxError(400, "pick the repository the team's lead works in: a repository's main checkout");
-    this.refuseLeadTalk(repository);
     const lead = this.crew?.lead() ?? FIRST_MATE_CHOICE;
     const harness = lead.harness as Harness;
     const talk = talkOf(lead);
@@ -525,16 +523,6 @@ export class Teams {
   }
 
   /**
-   * Talk v2 has no pipeline part yet: a lead started on it in a repository that declares a pipeline would read a v2 brief
-   * with today's pipeline commands in it. So a new team's lead (a project's, a standing team's or a revived one's) is not
-   * started there while the crew guide's lead choice is on talk v2: refused before anything is made.
-   */
-  private refuseLeadTalk(repository: Pick<Repository, "name" | "adapter">): void {
-    if (!repository.adapter?.pipeline || talkOf(this.crew?.lead() ?? FIRST_MATE_CHOICE) !== 2) return;
-    throw new InboxError(409, `the crew guide's lead choice starts its lead on talk v2 (the office's tools), which has no pipeline part yet, and ${repository.name}'s orchestrator.json declares a pipeline, so nothing was made: leave talk out of the lead choice to start it on today's talk`, "talk_pipeline");
-  }
-
-  /**
    * A crew member a lead starts in one call (`crew_start`): in a crew worktree of its own (`openWorktree`, named `slug` or
    * crew-N), or with `shared` in a pane beside the lead's in the lead's own checkout (never a standing team's, whose main
    * checkout takes no edits). It runs on what the crew guide's rule numbered `rule` says now, under the founder's switch
@@ -558,9 +546,6 @@ export class Teams {
     const choice = this.crew.choice(input.rule);
     const harness = choice.harness as Harness;
     const talk = talkOf(choice);
-    if (talk === 2 && this.pipelines.teamView(team.id).protected) {
-      throw new InboxError(409, `rule ${input.rule} starts its member on talk v2 (the office's tools), which has no pipeline part yet, and ${team.name} has a pipeline, so nothing was started: the founder's crew guide needs that rule on today's talk (talk left out) before a member of ${team.name} runs it`, "talk_pipeline");
-    }
     // The rule's choice runs as a session the office runs itself (its backend, followed while sessions in the office are
     // on): its worktree is made with no pane, and its handle stands in for one.
     const openSession = choice.backend === "sdk" ? this.source.openSession?.bind(this.source) : undefined;
@@ -1322,8 +1307,6 @@ export class Teams {
     const refusal = this.reviveRefusal(p, live);
     if (refusal) throw new InboxError(refusal.status, `${p.name} cannot be revived: ${refusal.text}`, refusal.code);
     const repoRoot = p.repoRoot!;
-    const repository = this.snapshot().repositories.find((r) => r.root === repoRoot) ?? this.repos.mainCheckout(repoRoot);
-    if (repository) this.refuseLeadTalk(repository);
     const landing = p.landing ?? checkoutOf(repoRoot)?.branch ?? null;
     if (!landing) throw new InboxError(409, `${p.name} cannot be revived: its landing branch is not known and the main checkout is on no branch`, "landing_unknown");
     let startSha: string | null = null;

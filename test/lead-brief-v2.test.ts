@@ -26,8 +26,11 @@ const CLAUDE: CrewChoice = { harness: "claude", model: "opus", effort: "high" };
 const PI: CrewChoice = { harness: "pi", model: "openai-codex/gpt-6-astra", effort: "high" };
 const prompt = (args: string[]) => args[args.indexOf("--append-system-prompt") + 1] ?? "";
 
-/** An office with a fake herdr over a real repository, on a crew tree whose lead choice is `use`; nobody started yet. */
-function office(t: TestContext, use: CrewChoice) {
+/**
+ * An office with a fake herdr over a real repository, on a crew tree whose lead choice is `use`; nobody started yet. With
+ * `inOffice`, sessions in the office are on and the source opens one (a fake handle, started through the same startAgent).
+ */
+function office(t: TestContext, use: CrewChoice, inOffice = false) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "lead-brief-v2-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const root = join(dir, "shuttle");
@@ -35,9 +38,10 @@ function office(t: TestContext, use: CrewChoice) {
   writeFileSync(join(root, "a.txt"), "a\n");
   git(root, "add", ".");
   git(root, "commit", "-qm", "init");
-  const crew = new CrewTreeStore(dir, { piStore: join(dir, "none.json") });
+  const crew = new CrewTreeStore(dir, { piStore: join(dir, "none.json"), ...(inOffice ? { office: () => true } : {}) });
   crew.save({ ...structuredClone(crew.state().tree), lead: { use, backup: use.harness === "pi" ? CLAUDE : PI } });
   const starts: string[][] = [];
+  const panes: string[] = []; // where each start went
   const source: AgentSource = {
     available: () => true, live: () => [], prompt: async () => {}, notify: async () => {},
     createWorktree: async (repoRoot, place) => {
@@ -46,14 +50,15 @@ function office(t: TestContext, use: CrewChoice) {
     },
     closePane: async () => {}, removeWorktree: async () => {},
     openPane: async () => "w1:p9",
-    startAgent: async (_pane, _name, _harness, args) => void starts.push(args),
+    startAgent: async (pane, _name, _harness, args) => { panes.push(pane); starts.push(args); },
+    ...(inOffice ? { openSession: () => "sdk:00000000000000a1" } : {}),
   };
   const db = openDatabase(":memory:");
   t.after(() => db.close());
   const presence: PresenceSource = { available: () => true, forSession: () => null, resolvePane: () => null };
   const inbox = new Inbox(db, join(dir, "files"), presence);
   const world = new World(db, source, () => inbox.state(), undefined, undefined, { crew });
-  return { world, root, starts, crew };
+  return { world, root, starts, panes, crew };
 }
 
 /** A lead started by the office through a fake herdr, on a crew tree whose lead choice is `use`: a project's, or a standing team's. */
@@ -104,28 +109,61 @@ test("a lead on talk v2 is briefed with the v2 protocol: no inbox command, no pa
   assert.ok(v1.includes(OFFICE_TAG_RULES.split(";")[0]!));
 });
 
-test("a lead choice on talk v2 starts no lead in a repository whose adapter declares a pipeline: refused, with nothing made; today's talk starts it", async (t) => {
-  const refusal = (err: unknown) => err instanceof InboxError && err.status === 409 && err.code === "talk_pipeline"
-    && /lead choice starts its lead on talk v2 .*which has no pipeline part yet, and shuttle's orchestrator\.json declares a pipeline, so nothing was made: leave talk out of the lead choice/.test(err.message);
-  for (const standing of [false, true]) {
-    const o = office(t, { ...CLAUDE, talk: 2 });
+test("a lead choice on talk v2 starts its lead in a repository whose adapter declares a pipeline, in herdr or in the office; a revived one too: its pipeline part names the office's tools, never a command", async (t) => {
+  /** A project lead's start brief on v2 with the pipeline in it: its tools, no command. */
+  const inTools = (brief: string) => {
+    assert.match(brief, /Pipeline: Checked delivery/);
+    assert.match(brief, /Tools: pipeline_status, pipeline_step \(report, done, check\), pipeline_run \(start, branch, assign, reopen, abandon\)/);
+    assert.doesNotMatch(brief, /\binbox\s+[a-z]/, "no inbox command");
+    assert.ok(!brief.includes(INBOX_BIN), "no path to the CLI");
+  };
+  for (const [standing, inOffice] of [[false, false], [true, false], [false, true]] as const) {
+    const o = office(t, { ...CLAUDE, talk: 2, ...(inOffice ? { backend: "sdk" as const } : {}) }, inOffice);
     declarePipeline(o.root);
-    await assert.rejects(o.world.createTeam({ name: "Cosmology", repository: o.root, ...(standing ? { standing: true } : {}) }), refusal);
-    assert.deepEqual([o.starts.length, o.world.state().teams.length, git(o.root, "worktree", "list").split("\n").length], [0, 0, 1], "no lead, no team, no worktree");
-    // Without talk 2 the same team starts. A project's lead is briefed with today's pipeline part at once; a standing
-    // team is bound to the repository through its lead's checkout, so it has the pipeline once its lead is seen.
-    o.crew.save({ ...structuredClone(o.crew.state().tree), lead: { use: CLAUDE, backup: PI } });
     await o.world.createTeam({ name: "Cosmology", repository: o.root, ...(standing ? { standing: true } : {}) });
-    assert.equal(o.starts.length, 1);
-    if (!standing) assert.match(prompt(o.starts[0]!), /Pipeline: Checked delivery/);
+    assert.equal(o.starts.length, 1, `${standing ? "a standing team's" : "a project's"} lead${inOffice ? " in the office" : ""} starts`);
+    // A standing team is bound to the repository through its lead's checkout, so it has the pipeline once its lead is seen.
+    if (!standing) inTools(prompt(o.starts[0]!));
+    assert.equal(o.panes[0]!.startsWith("sdk:"), inOffice, inOffice ? "a session the office runs" : "herdr's pane");
   }
-  // A finished project is not revived on v2 once its repository declares a pipeline either.
+  // A finished project whose repository has since declared a pipeline is revived on v2 the same way.
   const o = await started(t, { ...CLAUDE, talk: 2 }, false);
   const team = o.world.state().teams[0]!;
   await o.world.deleteTeam(team.id);
   declarePipeline(o.root);
-  await assert.rejects(o.world.revive(team.id), refusal);
-  assert.equal(o.starts.length, 1, "no second lead");
+  await o.world.revive(team.id);
+  assert.equal(o.starts.length, 2, "its lead starts again");
+  inTools(prompt(o.starts[1]!));
+});
+
+test("on a team with a pipeline, a v2 session reads it in tools by its seat: crew (started by hand) are told their first mate starts a run, one appointed lead gets the lead's part", async (t) => {
+  const o = office(t, CLAUDE);
+  declarePipeline(o.root);
+  const team = await o.world.createTeam({ name: "Cosmology", repository: o.root });
+  assert.match(prompt(o.starts[0]!), /inbox\S* pipeline start/, "today's lead reads today's commands");
+  // The fake herdr runs nobody, so a desktop session in the project's worktree stands in for its lead; beside it, a member
+  // started by hand there, which said v2 when its tools were first listed.
+  const first = o.world.hello({ harness: "claude", sessionId: "desk-lead", cwd: team.path! });
+  o.world.updateAgent(first.agentId, { role: "lead", teamId: team.id });
+  const session = { harness: "pi" as const, sessionId: "desk-crew", cwd: team.path! };
+  const me = o.world.hello(session);
+  o.world.updateAgent(me.agentId, { role: "member", teamId: team.id });
+  o.world.messages.setTalk(o.world.agent(me.agentId), 2);
+  const crew = o.world.brief(session);
+  assert.deepEqual(crew.talk, { role: "crew", features: ["pipeline"] });
+  assert.match(crew.brief ?? "", /No run is open: your first mate starts one\./);
+  assert.match(crew.brief ?? "", /Tools: pipeline_status, pipeline_step \(report, done, check\); the gate runs by itself/);
+  assert.doesNotMatch(crew.brief ?? "", /pipeline_run/);
+  assert.doesNotMatch(`${crew.state ?? ""}\n${crew.brief ?? ""}`, /\binbox\s+[a-z]/, "no inbox command anywhere in its view");
+  o.world.updateAgent(first.agentId, { role: "member" });
+  o.world.updateAgent(me.agentId, { role: "lead" });
+  const lead = o.world.brief(session);
+  assert.deepEqual(lead.talk, { role: "lead", features: ["pipeline"] });
+  const view = `${lead.state ?? ""}\n${lead.brief ?? ""}`;
+  assert.match(view, /You own this pipeline: .*reopen one with pipeline_run reopen/);
+  assert.match(view, /Start a bounded wave: pipeline_run start \{base, candidate: HEAD\}/);
+  assert.match(view, /pipeline_run \(start, branch, assign, reopen, abandon\)/);
+  assert.doesNotMatch(view, /\binbox\s+[a-z]/, "no inbox command anywhere in its view");
 });
 
 test("a v2 lead reads its team view and protocol with tools, never commands", async (t) => {

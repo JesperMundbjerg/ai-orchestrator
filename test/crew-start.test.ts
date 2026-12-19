@@ -171,20 +171,28 @@ test("crew_start refuses, with nothing made, a rule the guide does not number, a
   assert.equal((await o.world.startCrew(o.lead, { task: "x", rule: "1.1", writes: ["a"] })).model, "opus", "a sub-rule by its number");
 });
 
-test("on a team with a pipeline crew_start starts no member on talk v2: refused with nothing made; a rule on today's talk starts", async (t) => {
+test("on a team with a pipeline crew_start starts a member on talk v2 as on any team: with the office's tools and no command, in a worktree of its own or shared; it reads the pipeline in tools", async (t) => {
   const o = await office(t);
   const pipeline = { version: 1, id: "wave", label: "Checked delivery", entry: "checks", fields: [],
     nodes: [{ id: "checks", label: "Verify candidate", kind: "step", source: "builtin:check", evidence: ["check"] }, { id: "deliver", label: "Deliver", kind: "delivery", delivery: "dev" }],
     edges: [{ id: "finish", from: "checks", to: "deliver" }] };
   writeFileSync(join(o.root, "orchestrator.json"), JSON.stringify({ project: "atlas", integrationBranch: "main", pipeline }));
   o.save((tree) => ({ ...tree, rules: tree.rules.map((r) => r.id === "most-tasks" ? { ...r, use: { ...r.use!, talk: 2 } } : r) }));
-  const before = { started: o.started.length, worktrees: git(o.root, "worktree", "list") };
-  await assert.rejects(o.world.startCrew(o.lead, { task: "Build.", rule: "3", writes: ["src/*"] }), (err: Error & { status?: number; code?: string }) =>
-    err.status === 409 && err.code === "talk_pipeline" && err.message === "rule 3 starts its member on talk v2 (the office's tools), which has no pipeline part yet, and Atlas has a pipeline, so nothing was started: the founder's crew guide needs that rule on today's talk (talk left out) before a member of Atlas runs it");
-  await assert.rejects(o.world.startCrew(o.lead, { task: "Pair.", rule: "3", writes: ["src/*"], shared: true }), /talk_pipeline|has a pipeline/);
-  assert.deepEqual({ started: o.started.length, worktrees: git(o.root, "worktree", "list") }, before, "no worktree, pane or member");
+  for (const shared of [false, true]) {
+    const s = await o.world.startCrew(o.lead, { task: shared ? "Pair." : "Build.", rule: "3", writes: ["src/*"], ...(shared ? { shared: true } : {}) });
+    assert.equal(s.talk, 2);
+    const args = o.started.at(-1)!.args;
+    assert.ok(args.includes("--mcp-config"), "the office's tools");
+    assert.doesNotMatch(prompt(args), /\binbox\b/, "no inbox command in its brief");
+    const member = o.world.state().agents.find((a) => a.paneId === s.paneId)!;
+    assert.equal(o.world.messages.talkOf(member.id), 2);
+    const read = o.world.pipelines.brief(o.team.id, member.id);
+    assert.match(read, /No run is open: your first mate starts one\.\nTools: pipeline_status, pipeline_step \(report, done, check\); the gate runs/);
+    assert.doesNotMatch(read, /\binbox\b|pipeline_run/);
+  }
   const v1 = await o.world.startCrew(o.lead, { task: "Think.", rule: "1", writes: ["src/*"] });
   assert.equal(v1.talk, 1);
+  assert.match(o.world.pipelines.brief(o.team.id, o.world.state().agents.find((a) => a.paneId === v1.paneId)!.id), /Commands: \S*inbox\S* pipeline/, "today's member reads today's commands");
 });
 
 test("shared starts the member in a pane in the lead's checkout, on the lead's team; its task is the lead's message, never the founder's", async (t) => {
