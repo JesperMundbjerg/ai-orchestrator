@@ -9,6 +9,9 @@ import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts"
 import type { PaneInfo, WorkspaceInfo } from "../src/server/finish-cleanup.ts";
 import { encodeClaudeProjectDir, Transcripts } from "../src/server/records/transcripts.ts";
 import { InboxError } from "../src/server/errors.ts";
+import { AgentStartingError } from "../src/server/agent-starting.ts";
+import { SeatUnsupportedError } from "../src/server/sdk/sdk-source.ts";
+import { SdkPreview } from "../src/server/sdk/preview.ts";
 import { git, tempDir } from "./helpers.ts";
 
 // Reviving a finished project (founder decision 10): a worktree from the landing branch's head, the lead's own
@@ -47,10 +50,22 @@ function setup(t: TestContext) {
     started: [] as Array<{ paneId: string; harness: string; args: string[] }>,
     prompts: [] as Array<{ paneId: string; text: string }>,
     made: 0,
+    // The office's own sessions (SdkSource): how an open goes, what opened, and what runs.
+    office: "ok" as "ok" | "unsupported" | "fails",
+    opened: [] as Array<{ cwd: string; seat?: string; sessionId?: string }>,
+    sessions: [] as LiveAgent[],
+    ended: [] as string[],
   };
+  const officeProjects = join(dir, "office-home/.claude/projects");
   const source: AgentSource = {
     available: () => f.available,
-    live: () => f.panes.filter((p) => p.session).map((p): LiveAgent => ({ paneId: p.id, harness: "claude", sessionId: p.session!, cwd: p.cwd, status: "idle", title: null, name: null })),
+    live: () => [...f.panes.filter((p) => p.session).map((p): LiveAgent => ({ paneId: p.id, harness: "claude", sessionId: p.session!, cwd: p.cwd, status: "idle", title: null, name: null })), ...f.sessions],
+    openSession: (cwd, place = {}) => {
+      f.opened.push({ cwd, seat: place.seat, sessionId: place.sessionId });
+      if (f.office === "unsupported" && place.seat === "lead") throw new SeatUnsupportedError("lead");
+      return `sdk:${String(f.opened.length).padStart(16, "0")}`;
+    },
+    claudeProjects: async () => officeProjects,
     prompt: async (paneId, text) => { f.prompts.push({ paneId, text }); },
     notify: async () => {},
     createWorktree: async (repoRoot, place) => {
@@ -60,13 +75,21 @@ function setup(t: TestContext) {
       f.panes.push({ id: `${id}:p1`, workspace: id, cwd: place.path });
       return { paneId: `${id}:p1`, alsoOpened: [] };
     },
-    startAgent: async (paneId, _name, harness, args) => {
+    startAgent: async (paneId, name, harness, args) => {
       f.started.push({ paneId, harness, args });
+      if (paneId.startsWith("sdk:")) {
+        const opened = f.opened[Number(paneId.slice(4)) - 1]!;
+        // As SdkSource: claude resumes only what it has a transcript for, under the session's own HOME.
+        if (f.office === "fails" || !existsSync(join(officeProjects, encodeClaudeProjectDir(opened.cwd), `${opened.sessionId}.jsonl`))) throw new AgentStartingError("claude has no transcript of that conversation");
+        f.sessions.push({ paneId, harness: "claude", sessionId: null, cwd: opened.cwd, status: "idle", title: null, name });
+        return;
+      }
       const pane = f.panes.find((p) => p.id === paneId)!;
       const resume = args.indexOf("--resume");
       pane.session = resume >= 0 ? args[resume + 1] : "cc000000-0000-4000-8000-000000000001";
     },
     closePane: async (paneId) => {
+      if (paneId.startsWith("sdk:")) { f.ended.push(paneId); f.sessions = f.sessions.filter((x) => x.paneId !== paneId); return; }
       const pane = f.panes.find((p) => p.id === paneId);
       if (pane?.session) appendFileSync(transcript(atoms, pane.session), `${JSON.stringify({ type: "system", uuid: `end-${pane.session}` })}\n`);
       f.panes = f.panes.filter((p) => p.id !== paneId);
@@ -86,7 +109,7 @@ function setup(t: TestContext) {
   const inbox = new Inbox(db, join(dir, "files"), presence);
   const transcripts = new Transcripts({ db, dir: join(dir, "data/transcripts"), claudeProjects: projects, log: () => {} });
   const world = new World(db, source, () => inbox.state(), undefined, undefined, { transcripts });
-  return { dir, root, atoms, f, world, transcripts, transcript };
+  return { dir, db, root, atoms, f, world, transcripts, transcript, officeProjects };
 }
 
 /** A project with a lead and a crew member in herdr, finished. */
@@ -199,4 +222,64 @@ test("without herdr a finished project says why it cannot be revived, and a revi
   assert.match(view!.capabilities.reviveUnavailable ?? "", /herdr is not running/);
   await refused(s.world.revive(team.id), 409, "herdr_unavailable");
   await refused(s.world.revive("nope"), 404, "not_found");
+});
+
+/** The finished lead ran as the office's own session; `preview` is the founder's switch for Claude sessions in the office. */
+async function finishedInOffice(s: ReturnType<typeof setup>, preview: boolean) {
+  const done = await finished(s);
+  s.db.prepare("UPDATE finished_sessions SET backend = 'sdk' WHERE agent_id = ?").run(done.lead.id);
+  new SdkPreview(s.db).set(preview);
+  return done;
+}
+
+test("a lead that ran in the office is resumed as the office's own session, its transcript put where that session's claude reads", async (t) => {
+  const s = setup(t);
+  const { f, world, officeProjects, transcripts } = s;
+  const { team } = await finishedInOffice(s, true);
+  const result = await world.revive(team.id);
+  assert.equal(result.resumed, true);
+  assert.match(result.note, /conversation is resumed in the office/);
+  const path = result.team.path!;
+  assert.deepEqual(f.opened, [{ cwd: path, seat: "lead", sessionId: LEAD }], "opened on its own conversation, as a lead");
+  assert.deepEqual(readFileSync(join(officeProjects, encodeClaudeProjectDir(path), `${LEAD}.jsonl`)), readFileSync(transcripts.get("claude", LEAD)!.path), "route B into the session's own projects folder");
+  const [start] = f.started;
+  assert.ok(start!.paneId.startsWith("sdk:"));
+  assert.ok(!start!.args.includes("--resume") && !start!.args.includes("--settings"), "the session resumes by its record, and reports through its driver");
+  assert.ok(start!.args.includes("--append-system-prompt"), "with the brief as it is now");
+  assert.ok(!f.panes.some((p) => p.cwd === path), "the pane herdr opened with the worktree is closed");
+  assert.match(f.prompts.find((p) => p.paneId === start!.paneId)!.text, /is revived now/, "its note goes to the session");
+});
+
+test("while the office runs no lead seat, a lead that ran in the office comes back in a terminal, and says why", async (t) => {
+  const s = setup(t);
+  const { f, world } = s;
+  f.office = "unsupported";
+  const { team } = await finishedInOffice(s, true);
+  const result = await world.revive(team.id);
+  assert.equal(result.resumed, true);
+  assert.match(result.note, /comes back in a terminal: an SDK session for a lead is not supported yet/);
+  assert.deepEqual(f.started.map((x) => x.args.slice(0, 2)), [["--resume", LEAD]], "claude --resume in herdr's pane");
+  assert.deepEqual(f.sessions, []);
+});
+
+test("a session the office cannot start leaves nothing running, and the lead comes back in a terminal", async (t) => {
+  const s = setup(t);
+  const { f, world } = s;
+  f.office = "fails";
+  const { team } = await finishedInOffice(s, true);
+  const result = await world.revive(team.id);
+  assert.equal(result.resumed, true);
+  assert.equal(f.ended.length, 1, "the session it opened is closed");
+  assert.deepEqual(f.sessions, []);
+  assert.deepEqual(f.started.at(-1)!.args.slice(0, 2), ["--resume", LEAD]);
+});
+
+test("with Claude sessions in the office switched off, a lead that ran there comes back in a terminal", async (t) => {
+  const s = setup(t);
+  const { f, world } = s;
+  const { team } = await finishedInOffice(s, false);
+  const result = await world.revive(team.id);
+  assert.equal(result.resumed, true);
+  assert.deepEqual(f.opened, [], "no session is opened");
+  assert.deepEqual(f.started.map((x) => x.args.slice(0, 2)), [["--resume", LEAD]]);
 });

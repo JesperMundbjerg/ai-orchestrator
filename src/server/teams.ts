@@ -20,7 +20,8 @@ import { ROLE_PATH_MAX_CHARS, ROLE_TEXT_MAX_CHARS } from "./leadrole.ts";
 import { FinishCleanup, type FinishScope } from "./finish-cleanup.ts";
 import { branchExists, branchNotLanded, checkoutOf, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePort, git, gitfileRepo, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, processesIn, refName, removeCrewFolder, removeWorktreeWithGit, stopProcesses, uncommitted, unlinkDependencyLinks, unlockStaleClaude, untrack, WorktreeLocked, type Checkout } from "./worktrees.ts";
 import type { AgentSource } from "./agent-source.ts";
-import { FIRST_MATE_CHOICE, briefFlags, crewMemberBrief, firstMate, standingLead, type Briefs } from "./briefs.ts";
+import { SdkPreview } from "./sdk/preview.ts";
+import { FIRST_MATE_CHOICE, briefArgument, briefFlags, crewMemberBrief, firstMate, standingLead, type Briefs } from "./briefs.ts";
 import type { Messages } from "./messages.ts";
 import type { Pipelines } from "./pipelines/store.ts";
 import type { Repositories } from "./repositories.ts";
@@ -1305,23 +1306,38 @@ export class Teams {
     // The lead's own conversation, when Claude can be given it in the new worktree.
     let why = "";
     let resumed = false;
+    const cwd = (() => { try { return realpathSync(path); } catch { return path; } })();
+    const slug = `lead-${place.slug}`.slice(0, 32).replace(/-+$/, "");
+    const flags = lead?.model && lead.effort ? ["--model", lead.model, "--effort", lead.effort] : startFlags(this.crew?.lead() ?? FIRST_MATE_CHOICE);
+    let leadHandle = paneId;
+    let office = "";
     if (!lead) why = "no lead was recorded";
     else if (lead.harness !== "claude") why = `its lead ran on ${lead.harness}, which the office cannot resume yet`;
     else if (!lead.resumeToken) why = "the office never learned its session";
     else if (!this.transcripts) why = "the office keeps no transcripts here";
     else {
-      const cwd = (() => { try { return realpathSync(path); } catch { return path; } })();
-      const restored = await this.transcripts.restore(lead.resumeToken, cwd).catch((err: Error) => (why = `its transcript could not be put back: ${err.message}`, "missing" as const));
-      if (restored === "missing") why ||= "its transcript is gone, and the office has no copy of it";
-      else resumed = true;
+      // A lead that ran as the office's own session comes back as one, while the office runs Claude sessions (the preview).
+      const back = lead.backend === "sdk" && this.source!.openSession && this.source!.claudeProjects && this.sessionsInOffice()
+        ? await this.resumeInOffice(lead.resumeToken, cwd, { teamId: team.id, worktree: path, seat: "lead" }, slug, flags, brief(1)) : null;
+      if (back?.handle) {
+        resumed = true;
+        leadHandle = back.handle;
+        // The pane herdr opened with the worktree is not needed: the lead runs in the office.
+        await this.source!.closePane(paneId).catch(() => {});
+        this.db.prepare("UPDATE teams SET lead_pane = ? WHERE id = ?").run(leadHandle, team.id);
+      } else {
+        if (back?.why) office = ` It ran in the office and comes back in a terminal: ${back.why}.`;
+        const restored = await this.transcripts.restore(lead.resumeToken, cwd).catch((err: Error) => (why = `its transcript could not be put back: ${err.message}`, "missing" as const));
+        if (restored === "missing") why ||= "its transcript is gone, and the office has no copy of it";
+        else resumed = true;
+      }
     }
     const now = this.now();
     const landed = landedSince(repoRoot, p.tipSha ?? p.base, startSha);
-    const slug = `lead-${place.slug}`.slice(0, 32).replace(/-+$/, "");
     let note: string;
     try {
-      if (resumed) {
-        const flags = lead!.model && lead!.effort ? ["--model", lead!.model, "--effort", lead!.effort] : startFlags(this.crew?.lead() ?? FIRST_MATE_CHOICE);
+      if (resumed && leadHandle !== paneId) note = revivedNote(p, where, landed, now);
+      else if (resumed) {
         await this.source!.startAgent(paneId, slug, "claude", ["--resume", lead!.resumeToken!, ...flags, ...briefFlags("claude", path, brief(1))]);
         note = revivedNote(p, where, landed, now);
       } else {
@@ -1340,9 +1356,38 @@ export class Teams {
       }
       note = resumed ? revivedNote(p, where, landed, now) : `This project, ${p.name}, is revived; its lead's conversation could not come back (${why}).`;
     }
-    await this.kickoff(team, paneId, note);
-    const how = resumed ? `its lead's conversation is resumed` : `its lead starts fresh with a handoff (${why})`;
-    return { ok: true, team: this.store.team(team.id), resumed, note: `${p.name} is revived as ${name} in ${path} on ${place.branch}, from ${landing}; ${how}.` };
+    await this.kickoff(team, leadHandle, note);
+    const how = resumed ? `its lead's conversation is resumed${leadHandle !== paneId ? " in the office" : ""}` : `its lead starts fresh with a handoff (${why})`;
+    return { ok: true, team: this.store.team(team.id), resumed, note: `${p.name} is revived as ${name} in ${path} on ${place.branch}, from ${landing}; ${how}.${office}` };
+  }
+
+  /** Whether the office runs Claude sessions itself: the founder's preview switch (sdk/preview.ts), off by default. */
+  private sessionsInOffice(): boolean {
+    return new SdkPreview(this.db).enabled();
+  }
+
+  /**
+   * A finished session resumed as the office's own (sdk/sdk-source.ts): opened on its conversation, its transcript put where
+   * that session's claude reads (its HOME's projects folder, route B), then started with its brief appended. Gives the
+   * handle, or why it cannot run there, leaving nothing running: a seat the office does not run yet (a lead's, until the
+   * crew tree brings it), a conversation a session already holds, a transcript that is gone, or a start that fails.
+   */
+  private async resumeInOffice(sessionId: string, cwd: string, place: { teamId: string; worktree: string | null; seat: "lead" | "crew" }, name: string, flags: string[], brief: string): Promise<{ handle: string | null; why: string | null }> {
+    let handle: string;
+    try {
+      handle = this.source!.openSession!(cwd, { ...place, sessionId });
+    } catch (err) {
+      return { handle: null, why: (err as Error).message };
+    }
+    try {
+      const restored = await this.transcripts!.restore(sessionId, cwd, await this.source!.claudeProjects!(cwd));
+      if (restored === "missing") throw new Error("its transcript is gone, and the office has no copy of it");
+      await this.source!.startAgent(handle, name, "claude", [...flags, "--append-system-prompt", briefArgument(brief)]);
+      return { handle, why: null };
+    } catch (err) {
+      await this.source!.closePane(handle).catch(() => {});
+      return { handle: null, why: (err as Error).message };
+    }
   }
 
   private recordWorkspace(workspaceId: string, teamId: string, repoRoot: string): void {

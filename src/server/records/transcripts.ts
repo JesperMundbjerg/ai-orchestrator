@@ -362,10 +362,11 @@ export class Transcripts {
    * --resume <id>` there brings the exact conversation back (sdk-host DESIGN §12.4, route B, proven live). Claude's own
    * file, wherever it is, is used first, else the office's copy, which is only ever read: Claude appends to the file it
    * resumes, so the copy itself is never handed to it. Written whole under a temporary name and renamed, mode 0600.
+   * `projects` is the folder the resuming claude reads: an SDK session's (its own HOME) may not be the office's.
    */
-  async restore(sessionId: string, cwd: string): Promise<"present" | "restored" | "missing"> {
+  async restore(sessionId: string, cwd: string, projects: string = this.claudeProjects): Promise<"present" | "restored" | "missing"> {
     if (!isSessionId(sessionId)) return "missing";
-    const folder = join(this.claudeProjects, encodeClaudeProjectDir(cwd));
+    const folder = join(projects, encodeClaudeProjectDir(cwd));
     const target = join(folder, `${sessionId}.jsonl`);
     if (await exists(target)) return "present";
     const theirs = await this.locate(sessionId, null);
