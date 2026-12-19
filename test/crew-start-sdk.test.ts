@@ -204,12 +204,13 @@ test("the founder's switch to the other harness starts the rule's backup, which 
   assert.equal(o.claude.attachments.length, 0);
 });
 
-test("the guide refuses a backend on a lead's choice, on a harness the office cannot run, or one it does not know; with the office's tools it is a choice", () => {
+test("the guide refuses a backend on a lead's choice without the office's tools, on a harness the office cannot run, or one it does not know; with the office's tools it is a choice", () => {
   const catalog = crewCatalog("/nonexistent/models.json");
   const tree = structuredClone(new CrewTreeStore("/nonexistent").state().tree) as CrewTree;
   assert.deepEqual(validateCrewTree({ ...tree, rules: tree.rules.map((r, i) => (i === 0 ? { ...r, use: { ...r.use!, backend: "sdk" } } : r)) }, catalog), [], "a crew member's Claude choice may run in the office");
   const problems = (change: (t: CrewTree) => CrewTree) => validateCrewTree(change(structuredClone(tree)), catalog).map((p) => `${p.path}: ${p.message}`);
-  assert.deepEqual(problems((x) => ({ ...x, lead: { ...x.lead, use: { ...x.lead.use, backend: "sdk" } } })), ["lead.use.backend: a project's lead runs in a terminal: leave backend out"]);
+  assert.deepEqual(problems((x) => ({ ...x, lead: { ...x.lead, use: { ...x.lead.use, backend: "sdk" } } })), ["lead.use.backend: a lead runs in the office only with the office's tools: set talk 2, or leave backend out"]);
+  assert.deepEqual(problems((x) => ({ ...x, lead: { ...x.lead, use: { ...x.lead.use, talk: 2, backend: "sdk" } } })), [], "a lead's Claude choice on talk v2 may run in the office, in its seat");
   assert.deepEqual(problems((x) => ({ ...x, fallback: { ...x.fallback, backup: { ...x.fallback.backup, backend: "sdk" } } })), ["fallback.backup.backend: Pi runs only in a terminal so far: leave backend out"]);
   assert.deepEqual(problems((x) => ({ ...x, fallback: { ...x.fallback, talk: 2, backend: "sdk" } })), [], "on talk v2 too: the office gives the session its tools there");
   assert.deepEqual(problems((x) => ({ ...x, fallback: { ...x.fallback, backend: "cloud" as "sdk" } })), ["fallback.backend: backend is sdk (a session the office runs) or left out (a terminal)"]);

@@ -1,7 +1,7 @@
 // Moving an agent's Claude session between its terminal (a herdr pane) and the office (src/server/sdk/move.ts): the same
 // conversation goes on, resumed by claude under its session id, in the same checkout, under the same name, so the office
 // knows it as the same agent. The old process ends before the new one starts; a new one that does not start is resumed where
-// it was (`claude --resume` in a pane, or the office again). Only with the preview on (Settings), for crew, while free.
+// it was (`claude --resume` in a pane, or the office again). Only with the preview on (Settings), for crew or a v2 lead (in its seat, with its brief), while free.
 // Claude is the scripted stand-in, herdr a fake that keeps what it was asked; no process, no model.
 
 import assert from "node:assert/strict";
@@ -15,11 +15,16 @@ import { AgentSources } from "../src/server/agent-sources.ts";
 import { InboxError } from "../src/server/errors.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { encodeClaudeProjectDir } from "../src/server/records/transcripts.ts";
-import { Moves, type MoveOffice } from "../src/server/sdk/move.ts";
+import { briefFlags, firstMate } from "../src/server/briefs.ts";
+import { leadBrief, leadPrefixV2 } from "../src/server/leadrole.ts";
+import { Moves, type MoveOffice, type MoveOptions } from "../src/server/sdk/move.ts";
 import { SdkPreview } from "../src/server/sdk/preview.ts";
 import { type Person, SdkSource } from "../src/server/sdk/sdk-source.ts";
 import { SdkSessions } from "../src/server/sdk/sessions.ts";
+import { DYNAMIC_BOUNDARY } from "../src/server/seats.ts";
+import { officeToolsFlags } from "../src/server/talkflags.ts";
 import { World } from "../src/server/world.ts";
+import { LEAD_TOOLS } from "../src/shared/lead-seat.ts";
 import { moveButton } from "../src/ui/move.ts";
 import { listenMade, tempOffice } from "./helpers.ts";
 import { type ClaudeScript, scriptedClaude } from "./scripted-claude.ts";
@@ -72,7 +77,7 @@ function terminal(live: LiveAgent[]) {
   return { source, calls, started, behaviour };
 }
 
-function moveOffice(t: TestContext, script: ClaudeScript = {}) {
+function moveOffice(t: TestContext, script: ClaudeScript = {}, extra: Partial<MoveOptions> = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "mv-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const cwd = join(root, "repo");
@@ -93,7 +98,7 @@ function moveOffice(t: TestContext, script: ClaudeScript = {}) {
   const preview = new SdkPreview(db);
   let moves!: Moves;
   const world = new World(db, new AgentSources(herdr.source, sdk), () => inbox.state(), undefined, undefined, { moves: () => moves });
-  moves = new Moves({ terminal: herdr.source, office: sdk, agents: () => world.state().agents, preview: () => preview.enabled(), goneMs: 200, pollMs: 5 });
+  moves = new Moves({ terminal: herdr.source, office: sdk, agents: () => world.state().agents, preview: () => preview.enabled(), goneMs: 200, pollMs: 5, ...extra });
   const ada = () => world.state().agents.find((a) => a.name === adaName)!;
   const adaName = world.state().agents.find((a) => a.paneId === "p-ada")!.name;
   return { root, cwd, db, live, herdr, claude, sessions, sdk, preview, world, moves, ada };
@@ -216,7 +221,7 @@ test("a move is refused while the agent works, for a session herdr did not start
   assert.equal(o.claude.attachments.length, 0);
 });
 
-test("a lead, another harness, an offline agent, one being switched and a second move at once are refused; the capability says the same", async () => {
+test("a lead on v1, another harness, an offline agent, one being switched and a second move at once are refused; the capability says the same", async () => {
   const agent = (over: Partial<WorldAgent>): WorldAgent => ({ id: "a1", name: "Ada", harness: "claude", role: "member", status: "idle", paneId: "p-ada", teamId: null, model: null, ...over }) as WorldAgent;
   let shown: WorldAgent = agent({});
   let release!: () => void;
@@ -235,7 +240,7 @@ test("a lead, another harness, an offline agent, one being switched and a second
   await assert.rejects(moves.move("a1", "office"), refusal(409, /being switched to another harness/));
   switching.clear();
   for (const [over, text] of [
-    [{ role: "lead" }, /a lead stays in its terminal/],
+    [{ role: "lead" }, /a lead on today's talk; a lead moves only on talk v2/],
     [{ harness: "codex" }, /only a Claude session moves/],
     [{ paneId: null, status: "offline" }, /is not running/],
     [{ status: "blocked" }, /waiting on you/],
@@ -250,6 +255,42 @@ test("a lead, another harness, an offline agent, one being switched and a second
   await assert.rejects(moves.move("a1", "office"), refusal(409, /being moved already/));
   release();
   await first.catch(() => {});
+});
+
+const LEAD_BRIEF = `You run the project "Orbit". ${firstMate(leadBrief("Orbit", false, { text: "", path: "" }, [], 2), 2)}`;
+
+test("a lead on talk v2 moves with its brief: in the office it sits in its seat, and back in its terminal it has its brief and the office's tools", async (t) => {
+  let brief: string | null = LEAD_BRIEF;
+  const asked: string[] = [];
+  const o = moveOffice(t, {}, { talk: () => 2, brief: (id, cwd) => (asked.push(`${id} ${cwd}`), brief) });
+  o.preview.set(true);
+  o.db.prepare("UPDATE world_agents SET role = 'lead' WHERE id = ?").run(o.ada().id);
+  o.world.invalidate();
+  const id = o.ada().id;
+  assert.equal(o.ada().capabilities?.move, "office", "offered on v2");
+
+  // One whose brief the office cannot compose stays where it is.
+  brief = null;
+  await assert.rejects(o.moves.move(id, "office"), refusal(409, /cannot compose .*lead brief/));
+  assert.deepEqual(o.herdr.calls, [], "its terminal untouched");
+
+  brief = LEAD_BRIEF;
+  await o.moves.move(id, "office");
+  assert.ok(asked.every((a) => a === `${id} ${o.cwd}`), "its brief composed for its checkout");
+  const options = o.claude.latest().options;
+  assert.equal(options.resume, SID, "the same conversation");
+  const parts = options.systemPrompt as string[];
+  assert.deepEqual([parts[0], parts[1]], [leadPrefixV2(), DYNAMIC_BOUNDARY], "its seat's prompt, from its brief");
+  assert.match(parts[2]!, /^You run the project "Orbit"/);
+  assert.deepEqual([options.tools, options.permissionMode], [LEAD_TOOLS, "dontAsk"], "the lead rule, not a coding session's tools");
+  assert.match(o.ada().paneId ?? "", /^sdk:/);
+  assert.equal(o.ada().capabilities?.move, "terminal");
+
+  await o.moves.move(id, "terminal");
+  const start = o.herdr.started.at(-1)!;
+  const flags = briefFlags("claude", o.cwd, LEAD_BRIEF, 2);
+  assert.deepEqual(start.args.slice(-flags.length - 2), [...flags, "--resume", SID], "as a lead's start gives it: its brief and the office's tools");
+  assert.ok(officeToolsFlags().every((f) => start.args.includes(f)));
 });
 
 test("while what the office started has not exited, nothing resumes the conversation in a terminal", async () => {

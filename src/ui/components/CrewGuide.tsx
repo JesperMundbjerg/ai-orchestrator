@@ -255,7 +255,7 @@ export function CrewGuide({ tick, onBack }: { tick: number; onBack: () => void }
       <section className="crew-rule crew-lead">
         <h2>Project lead</h2>
         <p className="muted small-note">What a new project's first mate runs on.</p>
-        <Pair value={draft.lead} catalog={catalog} mode={draft.mode} errors={(f) => errorAt(`lead.${f}`)} onChange={(p) => edit((t) => void (t.lead = { ...t.lead, ...p }))} />
+        <Pair value={draft.lead} catalog={catalog} mode={draft.mode} office={office} lead errors={(f) => errorAt(`lead.${f}`)} onChange={(p) => edit((t) => void (t.lead = { ...t.lead, ...p }))} />
         <label className="field">
           <span>Why</span>
           <input value={draft.lead.why ?? ""} placeholder="One line" onChange={(e) => edit((t) => void (t.lead.why = e.target.value))} />
@@ -279,21 +279,21 @@ export function CrewGuide({ tick, onBack }: { tick: number; onBack: () => void }
 
 /**
  * A main choice and its backup, the backup limited to the other harnesses; the one the founder's switch has turned off is
- * dimmed. `office` (a crew member's choice, never the lead's): whether sessions in the office are on, null when the
- * service runs none.
+ * dimmed. `office`: whether sessions in the office are on, null when the service runs none. `lead`: the lead's choice,
+ * which runs in the office only on talk 2 (its seat talks only through the office's tools).
  */
-function Pair({ value, catalog, mode, office, errors, onChange }: { value: { use: CrewChoice; backup: CrewChoice }; catalog: CrewCatalog; mode: string; office?: boolean | null; errors: (path: string) => string | undefined; onChange: (p: { use: CrewChoice; backup: CrewChoice }) => void }) {
+function Pair({ value, catalog, mode, office, lead, errors, onChange }: { value: { use: CrewChoice; backup: CrewChoice }; catalog: CrewCatalog; mode: string; office?: boolean | null; lead?: boolean; errors: (path: string) => string | undefined; onChange: (p: { use: CrewChoice; backup: CrewChoice }) => void }) {
   const off = (c: CrewChoice) => mode !== MIXED && c.harness !== mode;
   return (
     <div className="crew-pair">
-      <Picker title="Main" off={off(value.use)} value={value.use} catalog={catalog} office={office} errors={(f) => errors(`use.${f}`)} onChange={(use) => onChange(withUse(catalog, use, value.backup))} />
-      <Picker title="Backup" off={off(value.backup)} value={value.backup} avoid={value.use.harness} catalog={catalog} office={office} errors={(f) => errors(`backup.${f}`)} onChange={(backup) => onChange({ use: value.use, backup })} />
+      <Picker title="Main" off={off(value.use)} value={value.use} catalog={catalog} office={office} lead={lead} errors={(f) => errors(`use.${f}`)} onChange={(use) => onChange(withUse(catalog, use, value.backup))} />
+      <Picker title="Backup" off={off(value.backup)} value={value.backup} avoid={value.use.harness} catalog={catalog} office={office} lead={lead} errors={(f) => errors(`backup.${f}`)} onChange={(backup) => onChange({ use: value.use, backup })} />
     </div>
   );
 }
 
 /** Harness, model and effort, each from the catalog the service supplies; `avoid` leaves one harness out of the choices. */
-function Picker({ title, off, value, avoid, catalog, office, errors, onChange }: { title: string; off: boolean; value: CrewChoice; avoid?: string; catalog: CrewCatalog; office?: boolean | null; errors: (field: string) => string | undefined; onChange: (c: CrewChoice) => void }) {
+function Picker({ title, off, value, avoid, catalog, office, lead, errors, onChange }: { title: string; off: boolean; value: CrewChoice; avoid?: string; catalog: CrewCatalog; office?: boolean | null; lead?: boolean; errors: (field: string) => string | undefined; onChange: (c: CrewChoice) => void }) {
   const harness = catalog.harnesses.find((h) => h.id === value.harness);
   const setHarness = (id: string) => {
     const h = catalog.harnesses.find((x) => x.id === id)!;
@@ -308,7 +308,8 @@ function Picker({ title, off, value, avoid, catalog, office, errors, onChange }:
   const inOffice = value.backend === "sdk";
   // Offered where the service runs sessions in the office and this harness can run there; kept visible while set, so it can be cleared.
   const offerOffice = office !== undefined && (inOffice || (office !== null && !!harness?.office));
-  const toolsFirst = value.talk === 2 && !inOffice;
+  // A lead runs in the office in its seat, which talks only through the office's tools (talk 2).
+  const toolsFirst = !!lead && value.talk !== 2 && !inOffice;
   return (
     <div className={`crew-pick${off ? " crew-off" : ""}`}>
       <span className="crew-pick-title">{title}{off ? <em> · switched off</em> : null}</span>
@@ -343,7 +344,7 @@ function Picker({ title, off, value, avoid, catalog, office, errors, onChange }:
       </label>
       </div>
       {offerOffice ? (
-        <label className="crew-office" title={toolsFirst ? "A choice with the office's tools runs in a terminal until sessions in the office have them" : "A crew member started on this runs as a session the office runs itself: its conversation is here, and there is no terminal"}>
+        <label className="crew-office" title={toolsFirst ? "A lead runs in the office only with the office's tools (talk 2)" : `${lead ? "A new lead started on this" : "A crew member started on this"} runs as a session the office runs itself: its conversation is here, and there is no terminal`}>
           <input type="checkbox" checked={inOffice} disabled={toolsFirst} onChange={(e) => { const { backend: _, ...rest } = value; onChange(e.target.checked ? { ...rest, backend: "sdk" } : rest); }} />
           <span>Runs in the office{inOffice && !office ? <em> · sessions in the office are off in Settings, so it starts in a terminal</em> : null}</span>
         </label>

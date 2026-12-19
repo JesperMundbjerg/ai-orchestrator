@@ -91,7 +91,7 @@ export interface WorldWiring {
   /** The office's transcript copies (records/transcripts.ts): finishing a project brings its agents' copies up to date. */
   transcripts?: Transcripts;
   /** Where the founder can move an agent's session, its terminal or the office (sdk/move.ts; built after World, so read when drawn). */
-  moves?: () => { offer(agent: Pick<WorldAgent, "harness" | "role" | "paneId">): "office" | "terminal" | null } | null;
+  moves?: () => { offer(agent: Pick<WorldAgent, "harness" | "role" | "paneId" | "id">): "office" | "terminal" | null } | null;
 }
 
 type Row = Record<string, unknown>;
@@ -352,7 +352,7 @@ export class World {
         // What the harness reported wins; its own session file is the fallback, read lazily.
         model: this.activity.modelOf(str(row.id), sessionId) ?? this.files.modelOf(a.harness, sessionId, this.now().getTime(), a.cwd),
         sessionName: this.activity.sessionNameOf(str(row.id), sessionId),
-        ...this.controls(a.harness, sessionId, a.paneId, str(row.role) as AgentRole),
+        ...this.controls(a.harness, sessionId, a.paneId, str(row.role) as AgentRole, str(row.id)),
         ran: Boolean(row.ran_at),
       };
     }).sort((a, b) => a.name.localeCompare(b.name));
@@ -436,9 +436,9 @@ export class World {
   }
 
   /** Effort control, and for a session the office runs itself, its conversation view and Stop. */
-  private controls(harness: Harness, sessionId: string | null, paneId: string | null, role: AgentRole): Pick<WorldAgent, "capabilities" | "effort"> {
+  private controls(harness: Harness, sessionId: string | null, paneId: string | null, role: AgentRole, id: string): Pick<WorldAgent, "capabilities" | "effort"> {
     const view = this.efforts.view(harness, sessionId, this.now().getTime());
-    const move = this.moves()?.offer({ harness, role, paneId }) ?? null;
+    const move = this.moves()?.offer({ harness, role, paneId, id }) ?? null;
     const capabilities = { ...view.capabilities, ...(move ? { move } : {}) };
     if (!paneId || !this.source?.inOffice?.(paneId)) return { ...view, capabilities };
     return { ...view, capabilities: { ...capabilities, interrupt: true, conversation: true } };

@@ -3,11 +3,12 @@
 // agent (identity.ts) and nothing is handed over. Two processes must never share a session id, so the old one ends first.
 // If the new one does not start, the session is resumed where it was (`claude --resume` in a pane, or the office again), so a
 // failed move leaves the agent running as it was. A move goes ahead only while the agent is free, and into the office only
-// with the preview on (sdk/preview.ts) and only for crew: a lead's seat waits for lead seats in the office.
+// with the preview on (sdk/preview.ts). A lead moves only on talk v2: in the office it runs in its seat (seats.ts), which
+// talks only through the office's tools and takes its prompt from the lead's brief, so its brief goes with it both ways.
 
 import type { AgentMoved, Harness, WorldAgent } from "../../shared/types.ts";
 import type { LiveAgent, SessionPlace } from "../agent-source.ts";
-import { hookSettings } from "../briefs.ts";
+import { briefFlags, hookSettings } from "../briefs.ts";
 import { InboxError } from "../errors.ts";
 import { talkFlags } from "../talkflags.ts";
 
@@ -47,6 +48,8 @@ export interface MoveOptions {
   changed?: () => void;
   /** The talk protocol the agent reads (messages.ts talkOf): a session on v2 keeps the office's tools wherever it moves. */
   talk?: (agentId: string) => 1 | 2;
+  /** A lead's brief as the office composes it now for its checkout (briefs.ts leadStartFor), or null when it leads no team. */
+  brief?: (agentId: string, cwd: string) => string | null;
   /** How long a closed pane may take to be gone from herdr. */
   goneMs?: number;
   pollMs?: number;
@@ -70,12 +73,13 @@ export class Moves {
   private moving = new Set<string>();
 
   constructor(options: MoveOptions) {
-    this.o = { changed: () => {}, held: () => new Set(), talk: () => 1, goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
+    this.o = { changed: () => {}, held: () => new Set(), talk: () => 1, brief: () => null, goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
   }
 
   /** Where the founder can move `agent` (its capability): what can be read without the disk. Whether it is free is the move's check. */
-  offer(agent: Pick<WorldAgent, "harness" | "role" | "paneId">): "office" | "terminal" | null {
-    if (agent.harness !== "claude" || agent.role === "lead" || !agent.paneId || !this.o.terminal?.available()) return null;
+  offer(agent: Pick<WorldAgent, "harness" | "role" | "paneId"> & { id?: string }): "office" | "terminal" | null {
+    if (agent.harness !== "claude" || !agent.paneId || !this.o.terminal?.available()) return null;
+    if (agent.role === "lead" && (!agent.id || this.o.talk(agent.id) !== 2)) return null;
     if (agent.paneId.startsWith(SDK)) return this.o.office.session(agent.paneId)?.sessionId ? "terminal" : null;
     if (!this.o.preview()) return null;
     const live = this.o.terminal.live().find((l) => l.paneId === agent.paneId);
@@ -97,7 +101,7 @@ export class Moves {
 
   private refuseCommon(agent: WorldAgent): void {
     if (agent.harness !== "claude") throw new InboxError(409, `${agent.name} runs ${agent.harness}; only a Claude session moves between its terminal and the office, for now`);
-    if (agent.role === "lead") throw new InboxError(409, `${agent.name} is a lead; a lead stays in its terminal until lead seats come to the office`);
+    if (agent.role === "lead" && this.o.talk(agent.id) !== 2) throw new InboxError(409, `${agent.name} is a lead on today's talk; a lead moves only on talk v2, since in the office it talks only through the office's tools`);
     if (!agent.paneId) throw new InboxError(409, `${agent.name} is not running`);
     if (this.o.held().has(agent.id)) throw new InboxError(409, `${agent.name} is being switched to another harness; move it once that is done`);
     if (!FREE.has(agent.status)) throw new InboxError(409, `${agent.name} is ${agent.status === "blocked" ? "waiting on you" : "working"}; move it once it is idle`);
@@ -114,9 +118,10 @@ export class Moves {
     if (!live?.name || !live.sessionId || !live.cwd) throw new InboxError(409, `${agent.name} was not started by name in herdr, so the office cannot carry its session over`);
     const at: Place = { agent, name: live.name, cwd: live.cwd, sessionId: live.sessionId, model: agent.model?.id ?? null, effort: agent.effort?.current ?? null };
     if (!(await this.o.office.recorded(at.cwd, at.sessionId))) throw new InboxError(409, `claude has no record of ${agent.name}'s conversation yet, so the office cannot resume it`);
+    const args = this.args(at);
 
     // The office's record of the conversation is written before its terminal lets it go.
-    const handle = this.o.office.open(at.cwd, { sessionId: at.sessionId, agentId: agent.id, teamId: agent.teamId });
+    const handle = this.o.office.open(at.cwd, this.placeOf(at));
     try {
       await this.closeTerminal(pane, agent.name);
     } catch (err) {
@@ -124,7 +129,7 @@ export class Moves {
       throw err;
     }
     try {
-      await this.o.office.startAgent(handle, at.name, "claude", this.args(at));
+      await this.o.office.startAgent(handle, at.name, "claude", args);
       return { agentId: agent.id, runs: "office" };
     } catch (err) {
       const why = (err as Error).message;
@@ -144,6 +149,7 @@ export class Moves {
     const held = this.o.office.session(handle);
     if (!held?.sessionId || !held.name) throw new InboxError(409, `the office has no conversation of ${agent.name}'s to carry over`);
     const at: Place = { agent, name: held.name, cwd: held.cwd, sessionId: held.sessionId, model: held.model, effort: held.effort };
+    this.args(at); // a lead whose brief cannot be composed is refused here, before its session ends
     // Its running calls finish and its claude exits; only then may a terminal resume the conversation.
     await this.o.office.closePane(handle);
     if (!(await this.o.office.released(handle))) throw this.stranded(agent, "was ended in the office, but its claude there has not exited yet");
@@ -187,8 +193,13 @@ export class Moves {
     await terminal.startAgent(pane, at.name, "claude", [...this.args(at), "--resume", at.sessionId]);
   }
 
+  /** Where the office's session of it opens: on its conversation, as its agent, in its seat. */
+  private placeOf(at: Place): SessionPlace {
+    return { sessionId: at.sessionId, agentId: at.agent.id, teamId: at.agent.teamId, ...(at.agent.role === "lead" ? { seat: "lead" as const } : {}) };
+  }
+
   private async startOffice(at: Place): Promise<void> {
-    const handle = this.o.office.open(at.cwd, { sessionId: at.sessionId, agentId: at.agent.id, teamId: at.agent.teamId });
+    const handle = this.o.office.open(at.cwd, this.placeOf(at));
     await this.o.office.startAgent(handle, at.name, "claude", this.args(at));
   }
 
@@ -196,15 +207,18 @@ export class Moves {
    * Model and effort as it last ran, then the settings a session started without a brief gets (briefs.ts hookSettings: the
    * office's hook and status line, and the office-tag rules as its appended prompt). The office takes the prompt and leaves
    * the settings, which only a terminal's claude reads. A session on talk v2 gets the office's tools instead of the tag
-   * rules (talkflags.ts), whose instructions say v2's rules, in the office and in a terminal alike.
+   * rules (talkflags.ts), whose instructions say v2's rules, in the office and in a terminal alike. A lead (only on v2) gets
+   * its brief as composed now, as a lead's start does (briefFlags): its seat's prompt in the office, its rule in a terminal.
+   * A lead whose brief the office cannot compose is not moved.
    */
   private args(at: Place): string[] {
     const talk = this.o.talk(at.agent.id);
-    return [
-      ...(at.model ? ["--model", at.model] : []),
-      ...(at.effort && EFFORTS.has(at.effort) ? ["--effort", at.effort] : []),
-      ...hookSettings(at.cwd, talk === 2 ? "" : undefined),
-      ...talkFlags("claude", talk),
-    ];
+    const model = [...(at.model ? ["--model", at.model] : []), ...(at.effort && EFFORTS.has(at.effort) ? ["--effort", at.effort] : [])];
+    if (at.agent.role === "lead") {
+      const brief = this.o.brief(at.agent.id, at.cwd);
+      if (!brief) throw new InboxError(409, `the office cannot compose ${at.agent.name}'s lead brief (it leads no team it knows), so it was not moved`);
+      return [...model, ...briefFlags("claude", at.cwd, brief, 2)];
+    }
+    return [...model, ...hookSettings(at.cwd, talk === 2 ? "" : undefined), ...talkFlags("claude", talk)];
   }
 }

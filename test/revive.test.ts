@@ -12,6 +12,9 @@ import { InboxError } from "../src/server/errors.ts";
 import { AgentStartingError } from "../src/server/agent-starting.ts";
 import { SeatUnsupportedError } from "../src/server/sdk/sdk-source.ts";
 import { SdkPreview } from "../src/server/sdk/preview.ts";
+import { officeToolsFlags } from "../src/server/talkflags.ts";
+import { briefArgument } from "../src/server/briefs.ts";
+import { leadPrefixV2 } from "../src/server/leadrole.ts";
 import { git, tempDir } from "./helpers.ts";
 
 // Reviving a finished project (founder decision 10): a worktree from the landing branch's head, the lead's own
@@ -238,7 +241,7 @@ async function finishedInOffice(s: ReturnType<typeof setup>, preview: boolean) {
   return done;
 }
 
-test("a lead that ran in the office is resumed as the office's own session, its transcript put where that session's claude reads", async (t) => {
+test("a lead that ran in the office is resumed as the office's own session, in its seat on v2, its transcript put where that session's claude reads", async (t) => {
   const s = setup(t);
   const { f, world, officeProjects, transcripts } = s;
   const { team } = await finishedInOffice(s, true);
@@ -252,6 +255,10 @@ test("a lead that ran in the office is resumed as the office's own session, its 
   assert.ok(start!.paneId.startsWith("sdk:"));
   assert.ok(!start!.args.includes("--resume") && !start!.args.includes("--settings"), "the session resumes by its record, and reports through its driver");
   assert.ok(start!.args.includes("--append-system-prompt"), "with the brief as it is now");
+  assert.ok(officeToolsFlags().every((x) => start!.args.includes(x)), "and the office's tools: its seat talks only through them");
+  const lead = world.state().agents.find((a) => a.paneId === start!.paneId)!;
+  assert.equal(world.messages.talkOf(lead.id), 2, "it reads v2");
+  assert.ok(start!.args[start!.args.indexOf("--append-system-prompt") + 1]!.includes(briefArgument(leadPrefixV2()!)), "its brief worded for v2: what every v2 lead is told");
   assert.ok(!f.panes.some((p) => p.cwd === path), "the pane herdr opened with the worktree is closed");
   assert.match(f.prompts.find((p) => p.paneId === start!.paneId)!.text, /is revived now/, "its note goes to the session");
 });

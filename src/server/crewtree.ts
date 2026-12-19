@@ -243,10 +243,10 @@ export class CrewTreeStore {
     return this.state();
   }
 
-  /** What a new project's lead runs on: its choice under the founder's switch as it is now. */
+  /** What a new lead runs on: its choice under the founder's switch as it is now, in the office only while that is followed (`startedChoice`). */
   lead(): CrewChoice {
     const { tree, catalog } = this.state();
-    return effectiveLead({ ...tree, mode: pausedMode(tree, catalog, this.pause()) });
+    return startedChoice(effectiveLead({ ...tree, mode: pausedMode(tree, catalog, this.pause()) }), catalog, this.office());
   }
 
   /**
@@ -286,9 +286,10 @@ export class CrewTreeStore {
 }
 
 /**
- * What a crew member started on `c` runs as: its own fields, with `backend: "sdk"` kept only while it is followed: sessions
- * in the office are on (`office`) and its harness can run there. On talk v2 it gets the office's tools there as in a
- * terminal (sdk-source.ts sdkStart). Otherwise it starts in a terminal, as without it.
+ * What a crew member or a new lead started on `c` runs as: its own fields, with `backend: "sdk"` kept only while it is
+ * followed: sessions in the office are on (`office`) and its harness can run there. On talk v2 it gets the office's tools
+ * there as in a terminal (sdk-source.ts sdkStart); a lead runs there in its seat (seats.ts). Otherwise it starts in a
+ * terminal, as without it.
  */
 export function startedChoice(c: CrewChoice, catalog: CrewCatalog, office: boolean): CrewChoice {
   const { backend, ...rest } = plainChoice(c);

@@ -9,9 +9,10 @@ import { existsSync, realpathSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import type { CrewStarted, CrewWorktree, CrewWorktreeMade, FinishedProjectView, Harness, Repository, ReviveResult, SessionInput, Team } from "../shared/types.ts";
 import { parseWrites } from "../shared/surface.ts";
+import type { CrewChoice } from "../shared/crewtree.ts";
 import { CrewWrites } from "./crewwrites.ts";
 import { startFlags, type CrewTreeStore } from "./crewtree.ts";
-import { talkOf } from "./talkflags.ts";
+import { talkFlags, talkOf } from "./talkflags.ts";
 import { withInboxPath } from "./inboxtext.ts";
 import { InboxError } from "./errors.ts";
 import { projectSlug } from "../shared/slug.ts";
@@ -220,28 +221,40 @@ export class Teams {
     const repository = repositories.find((r) => r.root === input.repository) ?? (repositories.length === 1 && !input.repository ? repositories[0] : undefined) ?? this.repos.mainCheckout(input.repository);
     if (!repository) throw new InboxError(400, "pick the repository the project works in");
     this.refuseLeadTalk(repository);
-    if (!this.source?.available()) throw new InboxError(409, "a project gets its worktree and lead through herdr, and herdr is not running");
+    // What it runs on is the crew tree's lead choice under the founder's switch, and its brief is worded for the talk protocol that choice starts on.
+    const lead = this.crew?.lead() ?? FIRST_MATE_CHOICE;
+    const harness = lead.harness as Harness;
+    const talk = talkOf(lead);
+    const openSession = this.leadInOffice(lead);
+    const source = this.source;
+    if (!source || (!openSession && !source.available())) throw new InboxError(409, "a project gets its worktree and lead through herdr, and herdr is not running");
     const place = placeFor(repository.root, name);
     if (!place) throw new InboxError(400, "start the project's name with a letter");
     if (existsSync(place.path)) throw new InboxError(409, `${place.path} already exists`);
     this.refuseHeld(place.path);
     const base = checkoutOf(repository.root)?.branch ?? null;
-    let paneId: string;
+    let paneId = "";
     let alsoOpened: string[] = [];
-    try {
-      ({ paneId, alsoOpened = [] } = await this.source.createWorktree(repository.root, { path: place.path, branch: place.branch, base, label: name }));
-    } catch (err) {
-      throw new InboxError(502, `herdr could not make the worktree: ${(err as Error).message}`);
+    if (openSession) {
+      // Its lead runs in the office, so the worktree is made with no pane.
+      try {
+        await gitWorktreeAdd(repository.root, place.path, place.branch, base);
+      } catch (err) {
+        throw new InboxError(502, `git could not make the worktree: ${(err as Error).message}`);
+      }
+    } else {
+      try {
+        ({ paneId, alsoOpened = [] } = await source.createWorktree(repository.root, { path: place.path, branch: place.branch, base, label: name }));
+      } catch (err) {
+        throw new InboxError(502, `herdr could not make the worktree: ${(err as Error).message}`);
+      }
     }
     const team = this.store.insert({ name, purpose, handsTo, path: checkoutOf(place.path)?.top ?? place.path, branch: place.branch, standing: false });
+    if (openSession) paneId = openSession(place.path, { seat: "lead", teamId: team.id, worktree: place.path });
     this.db.prepare("UPDATE teams SET lead_pane = ? WHERE id = ?").run(paneId, team.id);
     for (const workspace of alsoOpened) this.recordWorkspace(workspace, team.id, repository.root);
     this.onChange("world");
     const next = handsTo ? this.store.team(handsTo).name : null;
-    // What it runs on is the crew tree's lead choice under the founder's switch, and its brief is worded for the talk protocol that choice starts on.
-    const lead = this.crew?.lead() ?? FIRST_MATE_CHOICE;
-    const harness = lead.harness as Harness;
-    const talk = talkOf(lead);
     const brief = [
       `You run the project "${name}", working in this worktree (branch ${place.branch}, from ${base ?? "the main checkout"}).`,
       purpose ? `The project: ${purpose}` : "",
@@ -252,16 +265,47 @@ export class Teams {
     // The lead starts with only its brief, so herdr sees it ready for input; its first task follows as a prompt.
     // Both harnesses take the brief as an appended system prompt.
     try {
-      await this.source.startAgent(paneId, `lead-${place.slug}`.slice(0, 32).replace(/-+$/, ""), harness, [...startFlags(lead), ...briefFlags(harness, place.path, brief, talk)]);
+      await source.startAgent(paneId, `lead-${place.slug}`.slice(0, 32).replace(/-+$/, ""), harness, [...startFlags(lead), ...briefFlags(harness, place.path, brief, talk)]);
     } catch (err) {
+      if (openSession) {
+        // The office's own start says definitely whether it runs: one that failed has closed its record and left nothing running.
+        await source.closePane(paneId).catch(() => {});
+        throw new InboxError(502, `The worktree ${team.path} is made, but no first mate is running in it (the office could not start its session: ${(err as Error).message}). Start one there in herdr, or finish the project.`);
+      }
       // herdr gave up waiting for it to look ready, but it may be running all the same: then the project is started.
-      await this.source.refresh?.().catch(() => {});
-      if (!this.source.live().some((a) => a.paneId === paneId && a.harness === harness)) {
+      await source.refresh?.().catch(() => {});
+      if (!source.live().some((a) => a.paneId === paneId && a.harness === harness)) {
         throw new InboxError(502, `The worktree ${team.path} is made, but no first mate is running in it (herdr: ${(err as Error).message}). Start one there in herdr, or finish the project.`);
       }
     }
+    if (talk === 2) await this.readsV2(paneId);
     if (purpose) await this.kickoff(team, paneId, `Start on the project: ${purpose}`);
     return team;
+  }
+
+  /**
+   * Where a new lead on `lead` runs: as a session the office runs itself, in its lead seat (seats.ts), when the crew guide's
+   * lead choice says so on talk v2 (`backend`, followed while sessions in the office are on: CrewTreeStore.lead); gives
+   * the office's own opener then. Otherwise undefined: herdr's pane, as without it.
+   */
+  private leadInOffice(lead: CrewChoice): AgentSource["openSession"] {
+    if (lead.backend !== "sdk" || talkOf(lead) !== 2) return undefined;
+    const open = this.source?.openSession?.bind(this.source);
+    if (!open) throw new InboxError(409, "the guide's lead choice starts the lead as a session in the office, and this service runs none: nothing was made");
+    return open;
+  }
+
+  /**
+   * A lead started on talk v2 reads v2 from its start, as a crew member does, so nothing is typed to it in v1 before its
+   * tools first say v2. One the office does not see yet, even after asking herdr again, reads v2 when its tools first say so.
+   */
+  private async readsV2(paneId: string): Promise<void> {
+    let lead = this.state().agents.find((a) => a.paneId === paneId);
+    if (!lead) {
+      await this.source?.refresh?.().catch(() => {});
+      lead = this.state().agents.find((a) => a.paneId === paneId);
+    }
+    if (lead) this.messages.setTalk(lead, 2);
   }
 
   /**
@@ -304,25 +348,33 @@ export class Teams {
     const repository = this.snapshot().repositories.find((r) => r.root === root) ?? this.repos.mainCheckout(root);
     if (!repository) throw new InboxError(400, "pick the repository the team's lead works in: a repository's main checkout");
     this.refuseLeadTalk(repository);
-    if (!this.source?.available()) throw new InboxError(409, "a standing team's lead starts through herdr, and herdr is not running");
-    if (!this.source.openPane) throw new InboxError(409, "this herdr cannot open a pane for the team's lead");
+    const lead = this.crew?.lead() ?? FIRST_MATE_CHOICE;
+    const harness = lead.harness as Harness;
+    const talk = talkOf(lead);
+    const openSession = this.leadInOffice(lead);
+    const source = this.source;
+    if (!openSession) {
+      if (!source?.available()) throw new InboxError(409, "a standing team's lead starts through herdr, and herdr is not running");
+      if (!source.openPane) throw new InboxError(409, "this herdr cannot open a pane for the team's lead");
+    }
     const base = checkoutOf(repository.root)?.branch ?? null;
-    let paneId: string;
-    try {
-      paneId = await this.paneInCheckout(repository.root, `${name} lead`);
-    } catch (err) {
-      throw new InboxError(502, `herdr could not open a pane for the team's lead: ${(err as Error).message}`);
+    let paneId = "";
+    if (!openSession) {
+      try {
+        paneId = await this.paneInCheckout(repository.root, `${name} lead`);
+      } catch (err) {
+        throw new InboxError(502, `herdr could not open a pane for the team's lead: ${(err as Error).message}`);
+      }
     }
     const merge = this.repositoryMerge(repository.root);
     const team = this.store.insert({ name, purpose, handsTo, path: null, branch: null, standing: true });
+    // Its lead runs in the office, in the main checkout it only reads, with no pane.
+    if (openSession) paneId = openSession(repository.root, { seat: "lead", teamId: team.id });
     this.db.prepare("UPDATE teams SET lead_pane = ? WHERE id = ?").run(paneId, team.id);
     if (merge) this.store.mergeInstructions.set(team.id, merge);
     const started = this.store.team(team.id);
     this.onChange("world");
     const next = handsTo ? this.store.team(handsTo).name : null;
-    const lead = this.crew?.lead() ?? FIRST_MATE_CHOICE;
-    const harness = lead.harness as Harness;
-    const talk = talkOf(lead);
     const brief = [
       `You lead the standing team "${name}" from the repository's main checkout ${repository.root} (branch ${base ?? "unknown"}), which you only read.`,
       purpose ? `The team: ${purpose}` : "",
@@ -331,15 +383,17 @@ export class Teams {
       ...this.leadTail(next, talk),
     ].filter(Boolean).join(" ");
     try {
-      await this.source.startAgent(paneId, `lead-${projectSlug(name) || "team"}`.slice(0, 32).replace(/-+$/, ""), harness, [...startFlags(lead), ...briefFlags(harness, repository.root, brief, talk)]);
+      await source!.startAgent(paneId, `lead-${projectSlug(name) || "team"}`.slice(0, 32).replace(/-+$/, ""), harness, [...startFlags(lead), ...briefFlags(harness, repository.root, brief, talk)]);
     } catch (err) {
-      await this.source.refresh?.().catch(() => {});
-      if (!this.source.live().some((a) => a.paneId === paneId && a.harness === harness)) {
+      // The office's own start says definitely whether it runs; herdr may have given up waiting on one that runs all the same.
+      if (!openSession) await source!.refresh?.().catch(() => {});
+      if (openSession || !source!.live().some((a) => a.paneId === paneId && a.harness === harness)) {
         this.store.forget(started, { reason: "deleted" });
-        await this.source.closePane(paneId).catch(() => {});
-        throw new InboxError(502, `${name} was not made: no lead started in ${repository.root} (herdr: ${(err as Error).message}).`);
+        await source!.closePane(paneId).catch(() => {});
+        throw new InboxError(502, `${name} was not made: no lead started in ${repository.root} (${openSession ? "the office could not start its session" : "herdr"}: ${(err as Error).message}).`);
       }
     }
+    if (talk === 2) await this.readsV2(paneId);
     if (purpose) await this.kickoff(started, paneId, `Start on the team's work: ${purpose}`);
     return this.store.team(team.id);
   }
@@ -1330,15 +1384,17 @@ export class Teams {
     else if (!lead.resumeToken) why = "the office never learned its session";
     else if (!this.transcripts) why = "the office keeps no transcripts here";
     else {
-      // A lead that ran as the office's own session comes back as one, while the office runs Claude sessions (the preview).
+      // A lead that ran as the office's own session comes back as one, while the office runs Claude sessions (the preview):
+      // in its seat, which ran it on talk v2 (its only way to talk), so it is resumed on v2 with the office's tools.
       const back = lead.backend === "sdk" && this.source!.openSession && this.source!.claudeProjects && this.sessionsInOffice()
-        ? await this.resumeInOffice(lead.resumeToken, cwd, { teamId: team.id, worktree: path, seat: "lead" }, slug, flags, brief(1)) : null;
+        ? await this.resumeInOffice(lead.resumeToken, cwd, { teamId: team.id, worktree: path, seat: "lead" }, slug, [...flags, ...talkFlags("claude", 2)], brief(2)) : null;
       if (back?.handle) {
         resumed = true;
         leadHandle = back.handle;
         // The pane herdr opened with the worktree is not needed: the lead runs in the office.
         await this.source!.closePane(paneId).catch(() => {});
         this.db.prepare("UPDATE teams SET lead_pane = ? WHERE id = ?").run(leadHandle, team.id);
+        await this.readsV2(leadHandle);
       } else if (back?.held) why = `its conversation is running in the office already (${back.why})`;
       else {
         if (back?.why) office = ` It ran in the office and comes back in a terminal: ${back.why}.`;
@@ -1477,8 +1533,8 @@ export class Teams {
   /**
    * A finished session resumed as the office's own (sdk/sdk-source.ts): opened on its conversation, its transcript put where
    * that session's claude reads (its HOME's projects folder, route B), then started with its brief appended. Gives the
-   * handle, or why it cannot run there, leaving nothing running: a seat the office does not run yet (a lead's, until the
-   * crew tree brings it), a conversation a session already holds, a transcript that is gone, or a start that fails.
+   * handle, or why it cannot run there, leaving nothing running: a seat the office does not run so (a lead's not on talk
+   * v2), a conversation a session already holds, a transcript that is gone, or a start that fails.
    */
   private async resumeInOffice(sessionId: string, cwd: string, place: { teamId: string; worktree: string | null; seat: "lead" | "crew" }, name: string, flags: string[], brief: string): Promise<{ handle: string | null; why: string | null; held?: boolean }> {
     let handle: string;

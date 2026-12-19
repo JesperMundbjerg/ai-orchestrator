@@ -12,9 +12,10 @@ export interface CrewChoice {
   /** 2: the session talks through the office's tools and reads typed office turns (talk protocol v2). Absent is today's. */
   talk?: 2;
   /**
-   * "sdk": a crew member started on it (`crew_start`) runs as a session the office runs itself, with no terminal, while
-   * sessions in the office are turned on in Settings; else it runs in a terminal as without it. Only on a harness the
-   * catalog marks `office`, never a lead's choice. Absent is a terminal (herdr's pane).
+   * "sdk": a crew member started on it (`crew_start`), or a new lead on the lead's choice, runs as a session the office
+   * runs itself, with no terminal, while sessions in the office are turned on in Settings; else it runs in a terminal as
+   * without it. Only on a harness the catalog marks `office`, and a lead's only with `talk: 2` (its seat talks only
+   * through the office's tools). Absent is a terminal (herdr's pane).
    */
   backend?: "sdk";
 }
@@ -240,7 +241,7 @@ export function validateCrewTree(input: unknown, catalog: CrewCatalog): CrewProb
     if (x.talk !== undefined && x.talk !== 2) add(`${path}.talk`, "talk is 2 (the office's tools) or left out");
     if (x.backend === undefined) return;
     if (x.backend !== "sdk") add(`${path}.backend`, "backend is sdk (a session the office runs) or left out (a terminal)");
-    else if (lead) add(`${path}.backend`, "a project's lead runs in a terminal: leave backend out");
+    else if (lead && x.talk !== 2) add(`${path}.backend`, "a lead runs in the office only with the office's tools: set talk 2, or leave backend out");
     else if (!harness.office) add(`${path}.backend`, `${harness.label} runs only in a terminal so far: leave backend out`);
   };
   // A choice and the backup the switch turns to: each valid, and on different harnesses, so either switch position has one.
