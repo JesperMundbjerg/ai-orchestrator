@@ -25,6 +25,7 @@ import { piRecorded, readPiConversation } from "./pi-conversation.ts";
 import { PiDriver, type PiSessionSpec } from "./pi-driver.ts";
 import { piEnv, resolvePi } from "./pi-env.ts";
 import { piOfficeArgs, type PiStart, piStart } from "./pi-start.ts";
+import { claudeGuard, pipelineGuard } from "./pipeline-guard.ts";
 import type { ClaudeSessionSpec } from "./claude-options.ts";
 import { crewShape, leadShape } from "../seats.ts";
 import { type PermissionRules, personRules, settingsFiles } from "./claude-permissions.ts";
@@ -544,12 +545,15 @@ export class SdkSource {
     // A reattach joins the claude that runs, with the tool server it started with; a start gives its own.
     const tools = start?.tools ?? null;
     const seat = { cwd: record.cwd, append: start?.append ?? "", officeTools: tools?.allowed ?? [] };
+    // This office's address, so its own commands in the session (and the guard's gate) reach the office that runs it.
+    const env = { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env, INBOX_URL: serviceUrl() };
+    const guard = pipelineGuard(record.cwd).claude;
     const spec: ClaudeSessionSpec = {
       // On a reattach a lead's shape is made again, so claude registers its policy hook with this office.
       shape: record.seat === "lead" ? leadShape(seat) : crewShape(seat),
       cwd: record.cwd,
       executable: person.executable,
-      env: { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env },
+      env,
       rules: person.rules,
       instructions: projectInstructions(record.cwd),
       session: resume ? { resume: record.sessionId! } : { id: record.sessionId ?? randomUUID() },
@@ -557,6 +561,8 @@ export class SdkSource {
       ...(record.effort && EFFORTS.has(record.effort) ? { effort: record.effort as EffortLevel } : {}),
       ...(tools ? { mcpServers: { [OFFICE_SERVER]: boundServer(tools.server, `${SDK_HANDLE}${record.id}`) } } : {}),
       ...(connection.spawn ? { spawn: connection.spawn } : {}),
+      // Registered again on a reattach, as the lead's policy is: claude asks the office that serves it now.
+      ...(guard ? { guard: claudeGuard(guard, env) } : {}),
     };
     return new ClaudeDriver(spec, made.onEvent, {
       query: this.runtime.query,
@@ -568,8 +574,9 @@ export class SdkSource {
   }
 
   /**
-   * A Pi session's driver (pi-start.ts): only the office's extension, its session file in the office's data folder, the
-   * start's checked flags, and this office's address, so the extension reaches the office that runs it.
+   * A Pi session's driver (pi-start.ts): only the office's extension and the project's pipeline guard, its session file in
+   * the office's data folder, the start's checked flags, and this office's address, so the extension reaches the office
+   * that runs it.
    */
   private piDriver(made: Made, start: PiStart | null): PiDriver {
     const { record, how, person, connection, resume } = made;
@@ -578,7 +585,7 @@ export class SdkSource {
       executable: person.executable,
       env: { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env, INBOX_URL: serviceUrl() },
       session: resume ? record.sessionId : null,
-      args: [...piOfficeArgs(this.sessions.piFolder()), ...(start?.args ?? [])],
+      args: [...piOfficeArgs(this.sessions.piFolder(), pipelineGuard(record.cwd).pi), ...(start?.args ?? [])],
       ...(connection.spawn ? { spawn: connection.spawn } : {}),
     };
     return new PiDriver(spec, made.onEvent, {

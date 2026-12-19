@@ -1,13 +1,14 @@
 // How a session's shape reaches `claude`: the SDK options the driver opens a session with. The shape (crew or lead: its
 // prompt, tools, agents and policy) comes from the talk lane's catalogue of shapes; the host adds what is the machine's
 // and the person's: their `claude`, an allowlisted environment, their permission rules passed inline, the project's
-// instructions, and the restart safety of hooks. Nothing of the person's own Claude configuration loads, and nothing of a
-// project's settings file: it would bring its hooks, permission rules and environment.
+// instructions, the project's pipeline guard, and the restart safety of hooks. Nothing of the person's own Claude
+// configuration loads, and nothing of a project's settings file: it would bring its hooks, permission rules and environment.
 // Adapted from infinitary src/core/claude/claudeSessionOptions.ts (the rolling session's options, the hook layout and its
 // timeouts): see THIRD_PARTY_NOTICES.md.
 
 import type { AgentDefinition, CanUseTool, EffortLevel, HookCallback, McpServerConfig, Options } from "@anthropic-ai/claude-agent-sdk";
 import type { PermissionRules } from "./claude-permissions.ts";
+import { GUARD_TIMEOUT_MS } from "./pipeline-guard.ts";
 import { type ProjectInstructions, projectInstructionsText } from "./project-instructions.ts";
 
 /** What a session is: from the talk lane's catalogue of shapes. */
@@ -43,6 +44,8 @@ export interface ClaudeSessionSpec {
   mcpServers?: Readonly<Record<string, McpServerConfig>>;
   /** How the client process is started: the keeper's, once sessions outlive the office. */
   spawn?: Options["spawnClaudeCodeProcess"];
+  /** The project's own pipeline guard (`pipeline-guard.ts`), as a terminal there runs it: before every call, failing closed. */
+  guard?: HookCallback;
 }
 
 /** The driver's own callbacks. */
@@ -59,6 +62,9 @@ export interface SessionCallbacks {
  * that cuts the callback costs a retry, not a wait.
  */
 export const POLICY_HOOK_TIMEOUT_SECONDS = 30;
+
+/** The pipeline guard may ask the office's gate (`GUARD_TIMEOUT_MS`); claude waits a little longer, then refuses the call. */
+export const GUARD_HOOK_TIMEOUT_SECONDS = GUARD_TIMEOUT_MS / 1000 + 5;
 
 /**
  * The safe stop's gate answers at once. Short, so a callback lost to an office restart costs the call a moment, not a
@@ -115,6 +121,7 @@ export function claudeOptions(spec: ClaudeSessionSpec, callbacks: SessionCallbac
     hooks: {
       PreToolUse: [
         // No matcher: every call. A failed or cut callback refuses the call, so nothing runs unchecked.
+        ...(spec.guard ? [{ hooks: [spec.guard], timeout: GUARD_HOOK_TIMEOUT_SECONDS, onFailure: "block" as const }] : []),
         ...(shape.policy ? [{ hooks: [shape.policy], timeout: POLICY_HOOK_TIMEOUT_SECONDS, onFailure: "block" as const }] : []),
         { hooks: [callbacks.gate], timeout: GATE_HOOK_TIMEOUT_SECONDS },
       ],

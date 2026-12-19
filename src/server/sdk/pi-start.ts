@@ -1,8 +1,8 @@
 // What a Pi session in the office starts with: the start flags a herdr start gives `pi` (crewtree.ts startFlags, briefs.ts
 // briefFlags, talkflags.ts talkFlags), checked, and the office's own. It loads none of the person's own extensions, as a
 // Claude session loads none of their settings: only the office's Pi extension, which gives a session on talk v2 the office's
-// tools and hands the founder's replies to its items over as in a terminal. Its session file is kept in the office's data
-// folder, where it is the session's resume token.
+// tools and hands the founder's replies to its items over as in a terminal, and the project's pipeline guard. Its session
+// file is kept in the office's data folder, where it is the session's resume token.
 
 import { fileURLToPath } from "node:url";
 
@@ -47,7 +47,11 @@ export function piStart(args: readonly string[]): PiStart {
   return start;
 }
 
-/** The office's own flags before a start's: only its extension, and its session file in `sessionDir`. */
-export function piOfficeArgs(sessionDir: string): string[] {
-  return ["--no-extensions", "-e", OFFICE_PI_EXTENSION, "--session-dir", sessionDir];
+/**
+ * The office's own flags before a start's: only its extension, the project's pipeline guard when it has one (the
+ * installer's generated extension, which a terminal's Pi finds for itself; `pipeline-guard.ts`), and its session file in
+ * `sessionDir`.
+ */
+export function piOfficeArgs(sessionDir: string, guard: string | null = null): string[] {
+  return ["--no-extensions", "-e", OFFICE_PI_EXTENSION, ...(guard ? ["-e", guard] : []), "--session-dir", sessionDir];
 }
