@@ -24,6 +24,7 @@ export interface SessionSource {
   open(cwd: string, place?: SessionPlace): string;
   claudeProjects(cwd: string): Promise<string>;
   harnessSession(handle: string): { sessionId: string; transcript: string | null } | null;
+  handleOf(harness: string, sessionId: string): string | null;
 }
 
 const isSession = (handle: string): boolean => handle.startsWith("sdk:");
@@ -98,6 +99,10 @@ export class AgentSources implements AgentSource {
   // A herdr pane's session id is on its LiveAgent already; only the office's own sessions keep theirs off it.
   harnessSession(handle: string): { sessionId: string; transcript: string | null } | null {
     return isSession(handle) ? this.sessions.harnessSession(handle) : null;
+  }
+
+  handleOf(harness: string, sessionId: string): string | null {
+    return this.sessions.handleOf(harness, sessionId);
   }
 
   notify(title: string, body: string): Promise<void> {

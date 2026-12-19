@@ -68,6 +68,12 @@ export interface AgentSource {
    * `LiveAgent.sessionId` already says it, and for a handle nothing runs behind.
    */
   harnessSession?(paneId: string): { sessionId: string; transcript: string | null } | null;
+  /**
+   * The handle of a running session the office runs, by its harness's own session id: how a call from inside it (the CLI
+   * sends `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`) finds its agent, whose `LiveAgent.sessionId` is null. Inside the
+   * office only. Null when no session the office runs holds it (a herdr pane's is on its `LiveAgent`).
+   */
+  handleOf?(harness: string, sessionId: string): string | null;
   /** Gives a running agent the name it is addressed by: herdr's agent name. */
   rename?(paneId: string, name: string): Promise<void>;
   /** Makes a worktree with a workspace of its own and resolves with the pane a lead can start in. */

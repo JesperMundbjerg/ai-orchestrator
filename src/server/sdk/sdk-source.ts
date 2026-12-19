@@ -296,6 +296,15 @@ export class SdkSource {
     return { sessionId: r.sessionId, transcript: locateTranscript(entry.person.home, r.cwd, r.sessionId) };
   }
 
+  /** The handle of the running session on the harness's conversation `sessionId`, for a call from inside it; never served. */
+  handleOf(harness: string, sessionId: string): string | null {
+    for (const { record } of this.entries.values()) {
+      const r = this.sessions.get(record.id) ?? record;
+      if (r.harness === harness && r.sessionId === sessionId) return `${SDK_HANDLE}${r.id}`;
+    }
+    return null;
+  }
+
   /**
    * Whether nothing of a session the office no longer runs is left: its keeper and its claude have exited. Waits for them a
    * while, then ends them by their record (never a pid it cannot verify). False: something still runs.

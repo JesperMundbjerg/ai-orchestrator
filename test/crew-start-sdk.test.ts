@@ -151,6 +151,24 @@ test("on, a shared member runs in the office in the lead's checkout with no pane
   assert.equal(o.world.state().agents.find((a) => a.paneId === s.paneId)?.teamId, o.team.id);
 });
 
+test("a call from inside a member in the office (the CLI sends claude's session id) is that member, in a worktree or in the lead's checkout; once it ends, it is not", async (t) => {
+  const o = await office(t);
+  o.inOffice();
+  o.preview.on = true;
+  const apart = await o.world.startCrew(o.lead, { task: "Grind the lens.", rule: "1", writes: ["src/lens*"] });
+  const beside = await o.world.startCrew(o.lead, { task: "Pair with me.", rule: "1", writes: ["docs/*"], shared: true });
+  const raw = (handle: string) => o.sdk.session(handle)!.sessionId!;
+  for (const [s, cwd] of [[apart, join(o.dir, "repo-crew-1")], [beside, o.root]] as const) {
+    const member = o.world.state().agents.find((a) => a.paneId === s.paneId)!;
+    assert.equal(o.world.resolve({ harness: "claude", sessionId: raw(s.paneId), cwd }).id, member.id, `${s.name} (${cwd})`);
+  }
+  assert.throws(() => o.world.resolve({ harness: "codex", sessionId: raw(apart.paneId), cwd: join(o.dir, "repo-crew-1") }), /does not know this session/, "another harness's id is not it");
+
+  const gone = raw(apart.paneId);
+  await o.world.finishCrew(o.lead, apart.name);
+  assert.throws(() => o.world.resolve({ harness: "claude", sessionId: gone, cwd: join(o.dir, "repo-crew-1") }), /does not know this session/);
+});
+
 test("a member in the office gets its crew worktree's dev server port, as herdr's pane does; one in the lead's checkout gets none", async (t) => {
   const range = await freeRange();
   const o = await office(t, answering(), { devServer: { ports: range, env: "SIM_DEV_PORT", command: "npm run dev" } });

@@ -387,13 +387,24 @@ export class Roster {
     }
   }
 
+  /**
+   * The pane (or handle) a calling session runs in: the one it names, or the one whose session it reports. A session the
+   * office runs itself keeps its harness's id off its LiveAgent, so its source says whose it is.
+   */
+  private paneOf(session: SessionInput, live: readonly { paneId: string | null; harness: string; sessionId: string | null }[]): string | undefined {
+    if (session.paneId) return session.paneId;
+    const running = live.find((a) => a.harness === session.harness && a.sessionId === session.sessionId)?.paneId;
+    if (running) return running;
+    return session.harness && session.sessionId ? this.source?.handleOf?.(session.harness, session.sessionId) ?? undefined : undefined;
+  }
+
   /** Activity and two-second effort polls need only the caller, not a drawing of the
    * whole office. Follow current presence (including duplicate identities and hidden
    * panes) and the persisted id: a harness switch can keep an id under a new identity.
    * First sightings and task-only callers still take the normal registration path. */
   activityAgent(session: SessionInput): Pick<WorldAgent, "id" | "cwd"> {
     const live = this.join([]);
-    const pane = session.paneId ?? live.find((a) => a.harness === session.harness && a.sessionId === session.sessionId)?.paneId;
+    const pane = this.paneOf(session, live);
     const agent = pane ? live.find((a) => a.paneId === pane) : undefined;
     if (agent) {
       const row = this.db.prepare("SELECT id FROM world_agents WHERE identity = ? AND removed = 0 AND ran_at IS NOT NULL")
@@ -410,7 +421,7 @@ export class Roster {
   resolve(session: SessionInput): WorldAgent {
     const state = this.state();
     const live = this.source?.live() ?? [];
-    const pane = session.paneId ?? live.find((a) => a.harness === session.harness && a.sessionId === session.sessionId)?.paneId;
+    const pane = this.paneOf(session, live);
     const task = this.inbox().tasks.find((t) => t.binding.harness === session.harness && t.binding.sessionId === session.sessionId);
     const seated = pane ? state.agents.find((a) => a.paneId === pane) : undefined;
     // A pane a live agent holds is that agent's, even when the office does not seat it right now (a switch hides it):
