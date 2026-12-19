@@ -79,11 +79,18 @@ const GATE_HOOK_TIMEOUT_SECONDS = 30;
 
 const toolServerRule = (name: string): string => `mcp__${name}`;
 
+/**
+ * The seat's prompt with the project's instructions. A resumed conversation is sent the prompt composed now: claude records
+ * a conversation's prompt on its first request and, by default, sends that record on every resume even when the new launch
+ * passes another (`snapshot`), so a session revived or moved into the office would keep the seat and brief it first ran with.
+ */
 function systemPrompt(spec: ClaudeSessionSpec): Options["systemPrompt"] {
   const project = spec.instructions ? [projectInstructionsText(spec.instructions)] : [];
   const prompt = spec.shape.systemPrompt;
-  if ("preset" in prompt) return { type: "preset", preset: "claude_code", append: [prompt.append, ...project].filter(Boolean).join("\n\n") };
-  return [...prompt.parts, ...project];
+  const fresh = "resume" in spec.session ? { snapshot: false } : {};
+  if ("preset" in prompt) return { type: "preset", preset: "claude_code", append: [prompt.append, ...project].filter(Boolean).join("\n\n"), ...fresh };
+  const parts = [...prompt.parts, ...project];
+  return "resume" in spec.session ? { type: "custom", prompt: parts, snapshot: false } : parts;
 }
 
 function permissions(spec: ClaudeSessionSpec): Pick<Options, "permissionMode" | "settings" | "allowedTools"> {

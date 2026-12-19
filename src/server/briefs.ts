@@ -142,6 +142,16 @@ export function hookSettings(cwd: string, systemPrompt = withInboxPath(OFFICE_TA
 }
 
 /**
+ * Claude's flags to resume conversation `id` under the brief this launch passes. Claude records a conversation's system
+ * prompt on its first request and sends that record on every later request and resume, even when a later launch passes a
+ * different appended prompt (`--system-prompt-snapshot`, on by default): resumed without `off`, a revived or moved session
+ * would run on the brief it first started with and never read this one.
+ */
+export function resumeFlags(id: string): string[] {
+  return ["--resume", id, "--system-prompt-snapshot", "off"];
+}
+
+/**
  * Start flags that carry a lead's brief: Claude takes it with its settings (hookSettings), Pi as its own appended system
  * prompt, Codex as its developer instructions (a config override: it has no appended prompt). A session started on talk
  * protocol v2 also gets the office's tools (`talkFlags`), and its brief drops today's tag rules: the tools say v2's once,

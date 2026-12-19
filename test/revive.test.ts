@@ -170,7 +170,7 @@ test("reviving resumes the lead's own conversation from the office's copy, in a 
 
   const [start] = f.started;
   assert.equal(start!.harness, "claude");
-  assert.deepEqual(start!.args.slice(0, 2), ["--resume", LEAD], "its own conversation");
+  assert.deepEqual(start!.args.slice(0, 4), ["--resume", LEAD, "--system-prompt-snapshot", "off"], "its own conversation, on the prompt passed now, not the one claude recorded first");
   assert.ok(start!.args.includes("--append-system-prompt"), "with the brief as it is now");
   assert.equal(f.started.length, 1, "the crew are the lead's to start");
 
@@ -319,7 +319,7 @@ test("the lead of a revived project brings back a crew member that worked beside
   assert.equal(back.inOffice, false);
   assert.equal(back.branch, null, "it works in the lead's checkout, as it did");
   const [start] = f.started;
-  assert.deepEqual(start!.args.slice(0, 2), ["--resume", CREW], "its own conversation");
+  assert.deepEqual(start!.args.slice(0, 4), ["--resume", CREW, "--system-prompt-snapshot", "off"], "its own conversation, on the brief passed now");
   assert.equal(f.panes.find((p) => p.id === start!.paneId)!.cwd, revived.path);
   assert.ok(existsSync(transcript(revived.path!, CREW)));
   const note = f.prompts.find((p) => p.paneId === start!.paneId)!.text;

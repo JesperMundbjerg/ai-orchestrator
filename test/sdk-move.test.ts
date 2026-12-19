@@ -149,7 +149,7 @@ test("a session that does not start in the office is resumed in its terminal: cl
   assert.deepEqual(o.herdr.calls, ["close p-ada", `open ${o.cwd} as ${o.ada().name}`, "start p-new-1 Ada"]);
   const [start] = o.herdr.started;
   assert.equal(start!.harness, "claude");
-  assert.deepEqual(start!.args.slice(-2), ["--resume", SID], "the same conversation");
+  assert.deepEqual(start!.args.slice(-4), ["--resume", SID, "--system-prompt-snapshot", "off"], "the same conversation, on the prompt passed now");
   assert.ok(start!.args.includes("--append-system-prompt"), "with the office's tag rules, as any start without a brief");
   assert.equal(o.sessions.live().length, 0, "the office's record of it is closed");
   const back = o.ada();
@@ -181,7 +181,7 @@ test("moving back to its terminal ends the office's session first, then resumes 
   assert.ok(second.closed(), "the office's claude ended before herdr resumed the conversation");
   const start = o.herdr.started.at(-1)!;
   assert.equal(start.name, "Ada");
-  assert.deepEqual(start.args.slice(-2), ["--resume", SID]);
+  assert.deepEqual(start.args.slice(-4), ["--resume", SID, "--system-prompt-snapshot", "off"]);
   assert.equal(o.sessions.live().length, 0);
   const after = o.ada();
   assert.equal(after.id, id, "the same agent, in its terminal again");
@@ -279,7 +279,9 @@ test("a lead on talk v2 moves with its brief: in the office it sits in its seat,
   assert.ok(asked.every((a) => a === `${id} ${o.cwd}`), "its brief composed for its checkout");
   const options = o.claude.latest().options;
   assert.equal(options.resume, SID, "the same conversation");
-  const parts = options.systemPrompt as string[];
+  const prompt = options.systemPrompt as { type: "custom"; prompt: string[]; snapshot: boolean };
+  assert.equal(prompt.snapshot, false, "sent as composed now, not the prompt its conversation first ran with");
+  const parts = prompt.prompt;
   assert.deepEqual([parts[0], parts[1]], [leadPrefixV2(), DYNAMIC_BOUNDARY], "its seat's prompt, from its brief");
   assert.match(parts[2]!, /^You run the project "Orbit"/);
   assert.deepEqual([options.tools, options.permissionMode], [LEAD_TOOLS, "dontAsk"], "the lead rule, not a coding session's tools");
@@ -289,7 +291,7 @@ test("a lead on talk v2 moves with its brief: in the office it sits in its seat,
   await o.moves.move(id, "terminal");
   const start = o.herdr.started.at(-1)!;
   const flags = briefFlags("claude", o.cwd, LEAD_BRIEF, 2);
-  assert.deepEqual(start.args.slice(-flags.length - 2), [...flags, "--resume", SID], "as a lead's start gives it: its brief and the office's tools");
+  assert.deepEqual(start.args.slice(-flags.length - 4), [...flags, "--resume", SID, "--system-prompt-snapshot", "off"], "as a lead's start gives it: its brief and the office's tools, not the prompt claude recorded");
   assert.ok(officeToolsFlags().every((f) => start.args.includes(f)));
 });
 

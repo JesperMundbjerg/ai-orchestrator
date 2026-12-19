@@ -8,7 +8,7 @@
 
 import type { AgentMoved, Harness, WorldAgent } from "../../shared/types.ts";
 import type { LiveAgent, SessionPlace } from "../agent-source.ts";
-import { briefFlags, hookSettings } from "../briefs.ts";
+import { briefFlags, hookSettings, resumeFlags } from "../briefs.ts";
 import { InboxError } from "../errors.ts";
 import { talkFlags } from "../talkflags.ts";
 
@@ -186,11 +186,14 @@ export class Moves {
     }
   }
 
-  /** `claude --resume <id>` in a pane of its own in the checkout, under its name: herdr knows it as the same agent again. */
+  /**
+   * `claude --resume <id>` in a pane of its own in the checkout, under its name: herdr knows it as the same agent again. Its
+   * prompt is the one composed now (`resumeFlags`: claude would otherwise replay the one the conversation first ran with).
+   */
   private async startTerminal(at: Place): Promise<void> {
     const terminal = this.o.terminal!;
     const pane = await terminal.openPane(at.cwd, null, at.agent.name);
-    await terminal.startAgent(pane, at.name, "claude", [...this.args(at), "--resume", at.sessionId]);
+    await terminal.startAgent(pane, at.name, "claude", [...this.args(at), ...resumeFlags(at.sessionId)]);
   }
 
   /** Where the office's session of it opens: on its conversation, as its agent, in its seat. */

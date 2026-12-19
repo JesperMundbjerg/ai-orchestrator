@@ -102,8 +102,19 @@ test("crew get the office's tool servers allowed, resume by id when asked, and t
   assert.equal(options.resume, "s-0");
   assert.equal(options.sessionId, undefined);
   assert.deepEqual([options.model, options.effort], ["claude-haiku-5-5", "low"]);
-  assert.deepEqual(options.systemPrompt, { type: "preset", preset: "claude_code", append: `Crew part.\n\n${projectInstructionsText({ path: "/w/AGENTS.md", content: "Rules." })}` });
+  assert.deepEqual(options.systemPrompt, { type: "preset", preset: "claude_code", append: `Crew part.\n\n${projectInstructionsText({ path: "/w/AGENTS.md", content: "Rules." })}`, snapshot: false }, "the prompt passed now, not the one claude recorded first");
   assert.equal(options.permissionMode, undefined, "no mode of the person's: claude's own default");
+});
+
+test("a resumed conversation is sent its prompt as composed now; a new one lets claude record it", () => {
+  // Claude records a conversation's prompt on its first request and, unless told not to, sends that record on every
+  // resume, so a session revived or moved into the office with a new seat or brief would run on its first one.
+  const lead = { seat: "lead" as const, systemPrompt: { parts: ["Lead prompt.", "__BOUNDARY__", "Team part."] } };
+  assert.deepEqual(claudeOptions(spec({ shape: lead, session: { resume: "s-0" } }), callbacks).systemPrompt,
+    { type: "custom", prompt: ["Lead prompt.", "__BOUNDARY__", "Team part."], snapshot: false });
+  assert.deepEqual(claudeOptions(spec({ shape: lead }), callbacks).systemPrompt, ["Lead prompt.", "__BOUNDARY__", "Team part."]);
+  const crew = claudeOptions(spec(), callbacks).systemPrompt;
+  assert.deepEqual(crew, { type: "preset", preset: "claude_code", append: "Crew part." }, "a new conversation: claude's default, recorded");
 });
 
 test("project instructions: AGENTS.md before CLAUDE.md, from the root only, without a byte-order mark", (t) => {

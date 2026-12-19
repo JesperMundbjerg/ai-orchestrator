@@ -193,7 +193,7 @@ test("a session on v2 keeps the office's tools when it moves into the office and
 
   await o.moves.move(ada().id, "terminal");
   const args = o.started.at(-1)!.args;
-  assert.deepEqual(args.slice(-2), ["--resume", SID]);
+  assert.deepEqual(args.slice(-4), ["--resume", SID, "--system-prompt-snapshot", "off"]);
   const flags = officeToolsFlags();
   assert.deepEqual(args.slice(args.indexOf("--mcp-config"), args.indexOf("--mcp-config") + 4), flags, "its tools in its terminal too");
   assert.equal(args[args.indexOf("--append-system-prompt") + 1], "", "and no v1 tag rules");

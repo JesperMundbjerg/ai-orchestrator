@@ -22,7 +22,7 @@ import { FinishCleanup, type FinishScope } from "./finish-cleanup.ts";
 import { branchExists, branchNotLanded, checkoutOf, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePort, git, gitfileRepo, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, processesIn, refName, removeCrewFolder, removeWorktreeWithGit, stopProcesses, uncommitted, unlinkDependencyLinks, unlockStaleClaude, untrack, WorktreeLocked, type Checkout } from "./worktrees.ts";
 import type { AgentSource } from "./agent-source.ts";
 import { SdkPreview } from "./sdk/preview.ts";
-import { FIRST_MATE_CHOICE, briefArgument, briefFlags, crewMemberBrief, firstMate, standingLead, type Briefs } from "./briefs.ts";
+import { FIRST_MATE_CHOICE, briefArgument, briefFlags, crewMemberBrief, firstMate, resumeFlags, standingLead, type Briefs } from "./briefs.ts";
 import type { Messages } from "./messages.ts";
 import type { Pipelines } from "./pipelines/store.ts";
 import type { Repositories } from "./repositories.ts";
@@ -1392,7 +1392,7 @@ export class Teams {
     try {
       if (resumed && leadHandle !== paneId) note = revivedNote(p, where, landed, now);
       else if (resumed) {
-        await this.source!.startAgent(paneId, slug, "claude", ["--resume", lead!.resumeToken!, ...flags, ...briefFlags("claude", path, brief(1))]);
+        await this.source!.startAgent(paneId, slug, "claude", [...resumeFlags(lead!.resumeToken!), ...flags, ...briefFlags("claude", path, brief(1))]);
         note = revivedNote(p, where, landed, now);
       } else {
         const choice = this.crew?.lead() ?? FIRST_MATE_CHOICE;
@@ -1481,7 +1481,7 @@ export class Teams {
       const restored = await this.transcripts.restore(s.resumeToken, cwd).catch(() => "missing" as const);
       if (restored === "missing") { await this.source.closePane(pane!).catch(() => {}); await undo("its transcript could not be put back"); }
       try {
-        await this.source.startAgent(pane!, name, "claude", ["--resume", s.resumeToken, ...flags, ...briefFlags("claude", cwd, brief)]);
+        await this.source.startAgent(pane!, name, "claude", [...resumeFlags(s.resumeToken), ...flags, ...briefFlags("claude", cwd, brief)]);
       } catch (err) {
         await this.source.refresh?.().catch(() => {});
         if (!this.source.live().some((a) => a.paneId === pane)) {
