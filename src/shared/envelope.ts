@@ -50,6 +50,11 @@ export interface Envelope {
   choice?: string;
   /** An office notice: what it is about (team-idle, unpresented, …). */
   about?: string;
+  /** A page-comment turn: the comment, what happened to it, its status after, and (still wrong) the commit that did not fix it. */
+  comment?: string;
+  event?: string;
+  status?: string;
+  attempt?: string;
   /** A queued turn in a batch: minutes since it was said. */
   ageMin?: number;
 }
@@ -119,6 +124,7 @@ function value(v: string): string {
  * The one line the office writes before a turn, in the short form: `kind` is left out for a message.
  *   `<office thread=t4k2 from=Clara role=lead authority=agent>`
  *   `<office kind=answer thread=t4k6 from=founder authority=founder item=agent-talk-envelope rev=1 choice="Typed envelope">`
+ *   `<office kind=comment thread=t4k8 from=founder authority=founder comment=pc-3f9a1c0b2e event=still-wrong status=working attempt=a1b2c3d4e5f6>`
  */
 export function tagLine(e: Envelope): string {
   const parts = [
@@ -127,6 +133,10 @@ export function tagLine(e: Envelope): string {
     `from=${value(e.from)}`,
     ...(e.role ? [`role=${value(e.role)}`] : []),
     `authority=${e.authority}`,
+    ...(e.comment !== undefined ? [`comment=${value(e.comment)}`] : []),
+    ...(e.event !== undefined ? [`event=${value(e.event)}`] : []),
+    ...(e.status !== undefined ? [`status=${value(e.status)}`] : []),
+    ...(e.attempt !== undefined ? [`attempt=${value(e.attempt)}`] : []),
     ...(e.item !== undefined ? [`item=${value(e.item)}`] : []),
     ...(e.rev !== undefined ? [`rev=${Math.trunc(e.rev)}`] : []),
     ...(e.choice !== undefined ? [`choice=${value(e.choice)}`] : []),

@@ -31,6 +31,7 @@ import { leftBeforeArrival } from "../shared/delivery.ts";
 import type { Message, SessionInput, WorldAgent, WorldState } from "../shared/types.ts";
 import { requestFingerprint } from "./fingerprint.ts";
 import { InboxError } from "./errors.ts";
+import type { CommentFacts } from "./commentturns.ts";
 import { MAX_IMAGES } from "./uploads.ts";
 import { Adapters } from "./adapter.ts";
 import { gitNonblocking, rethrowPending, runPass, settle } from "./gitcache.ts";
@@ -121,7 +122,8 @@ type Integration = { repo: string; branch: string };
 interface Office {
   /** The office as it stands (World.snapshot): a pure, shared, frozen read. */
   state(): WorldState;
-  instruct(teamId: string, input: { text?: string; images?: string[]; clientId?: string }): Message;
+  /** `comments`: the facts of each comment the message carries, which a session on talk v2 is typed from (commentturns.ts). */
+  instruct(teamId: string, input: { text?: string; images?: string[]; clientId?: string; comments?: CommentFacts[] }): Message;
   message(id: string): Message;
   resolve?(session: SessionInput): WorldAgent;
   /** What an upload id is, image or video, or null when there is no such upload: a card's media must exist (uploads.ts). */
@@ -313,7 +315,8 @@ export class PageComments {
     if (!current.editable) {
       const next = { ...current, text: text ?? current.text, kind: kind === undefined ? current.kind : kind, openUrl: opt(row.fixed_url) ?? input.openUrl ?? current.openUrl };
       const changed = [fields.text !== undefined ? "text" : null, fields.kind !== undefined ? "kind" : null, fields.open_url !== undefined ? "open URL" : null, fields.meta !== undefined ? "page fields" : null].filter(Boolean).join(", ");
-      this.followUp(current, `[Page comment ${id} edited]\nThe page changed this comment's ${changed} (revision ${fields.revision}); this replaces what you have:\n\n${pageCommentText(next.text, current.page, next.kind)}${next.openUrl ? `\n\nOpen to check: ${next.openUrl}` : ""}`, `edit:${fields.revision}`);
+      this.followUp(current, `[Page comment ${id} edited]\nThe page changed this comment's ${changed} (revision ${fields.revision}); this replaces what you have:\n\n${pageCommentText(next.text, current.page, next.kind)}${next.openUrl ? `\n\nOpen to check: ${next.openUrl}` : ""}`, `edit:${fields.revision}`,
+        this.facts(next, { revision: Number(fields.revision), event: "edited", open: next.openUrl }));
     }
     const at = this.now().toISOString();
     atomic(this.db, () => {
@@ -333,7 +336,8 @@ export class PageComments {
     const note = input.note?.trim() ? input.note.trim().slice(0, 2000) : null;
     if (!current.editable) {
       // Withdrawing never depends on reaching the lead: when nobody can be told, it still closes.
-      try { this.followUp(current, `[Page comment ${id} withdrawn]\nThe page withdrew this comment${note ? `: ${note}` : ""}. Stop any work on it; it is closed and needs no status from you.`, "withdraw"); }
+      try { this.followUp(current, `[Page comment ${id} withdrawn]\nThe page withdrew this comment${note ? `: ${note}` : ""}. Stop any work on it; it is closed and needs no status from you.`, "withdraw",
+        this.facts(current, { event: "withdrawn", status: "withdrawn", open: null, ...(note ? { words: note } : {}) })); }
       catch { /* told in the comment's note below */ }
     }
     const at = this.now().toISOString();
@@ -396,7 +400,10 @@ export class PageComments {
     const said = option
       ? `The founder chose: ${option.label}${option.consequence ? ` (${option.consequence})` : ""}${note ? `\nTheir note: ${note}` : ""}`
       : `The answer: ${answer}`;
-    this.followUp(current, `[Page comment ${id} answered]\nYou asked: ${current.question}\n${said}\n\nIt is back to working. Close it as before: \`inbox comment fixed ${id} --commit SHA --note "how it was fixed, in a few words"\` once the fix is pushed, \`inbox comment declined ${id} --note "why"\`, or, for a question that needs no change, \`inbox comment answered ${id} --note "the answer"\`.`, `answer:${current.updatedAt}`, images);
+    this.followUp(current, `[Page comment ${id} answered]\nYou asked: ${current.question}\n${said}\n\nIt is back to working. Close it as before: \`inbox comment fixed ${id} --commit SHA --note "how it was fixed, in a few words"\` once the fix is pushed, \`inbox comment declined ${id} --note "why"\`, or, for a question that needs no change, \`inbox comment answered ${id} --note "the answer"\`.`, `answer:${current.updatedAt}`, this.facts(current, {
+      event: "answered", status: "working", open: current.openUrl, words: option ? note : answer, ...(current.question ? { asked: current.question } : {}),
+      ...(option ? { choice: { label: option.label, ...(option.consequence ? { consequence: option.consequence } : {}) } } : {}),
+    }), images);
     const at = this.now().toISOString();
     atomic(this.db, () => {
       const card: EntryCard | null = option ? { type: "choice", title: null, media: [], options: [], recommend: null, choice: option } : null;
@@ -478,7 +485,11 @@ export class PageComments {
       : closedBy === "declined"
       ? `[Page comment ${id} decline not accepted]\nThe founder read why you declined it${current.note ? ` (“${current.note}”)` : ""} and wants it done after all:\n\n${note ?? "Please fix it after all."}`
       : `[Page comment ${id} still wrong]\nThe founder checked the fix${fix ? ` (${fix})` : ""} and it is still wrong:\n\n${said}`;
-    this.followUp(current, `${opening}\n\nThat is the new instruction on the same comment, which is back to working. The comment was:\n\n${pageCommentText(current.text, current.page, current.kind)}${opt(row.open_url) ? `\n\nOpen to check: ${opt(row.open_url)}` : ""}\n\n${closing}`, `still-wrong:${n}`, images);
+    this.followUp(current, `${opening}\n\nThat is the new instruction on the same comment, which is back to working. The comment was:\n\n${pageCommentText(current.text, current.page, current.kind)}${opt(row.open_url) ? `\n\nOpen to check: ${opt(row.open_url)}` : ""}\n\n${closing}`, `still-wrong:${n}`, this.facts(current, {
+      event: answered ? "still-unclear" : closedBy === "declined" ? "decline-not-accepted" : "still-wrong", status: "working", open: opt(row.open_url),
+      words: answered ? note ?? "Still unclear after the answer." : closedBy === "declined" ? note ?? "Please fix it after all." : said,
+      ...(!closedBy && current.commit ? { attempt: current.commit.slice(0, 12) } : {}),
+    }), images);
     atomic(this.db, () => {
       this.append(id, {
         kind: "verdict", from: "founder", verdict: "still-wrong", text: note, images, commit: current.commit,
@@ -548,7 +559,8 @@ export class PageComments {
     const by = input.session && this.office.resolve ? this.office.resolve(input.session).name : null;
     if (!team) {
       const n = current.entryCount + 1;
-      this.followUp(current, `[Page comment ${id} reply]\nThe founder wrote on this comment (${current.status}${current.note ? `: “${current.note}”` : ""}):\n\n${text || "(images attached)"}\n\nThe comment was:\n\n${pageCommentText(current.text, current.page, current.kind)}\n\n${PageComments.closing(id)} Reply on it: inbox comment reply ${id} "text".`, `reply:${input.clientId ?? n}`, images);
+      this.followUp(current, `[Page comment ${id} reply]\nThe founder wrote on this comment (${current.status}${current.note ? `: “${current.note}”` : ""}):\n\n${text || "(images attached)"}\n\nThe comment was:\n\n${pageCommentText(current.text, current.page, current.kind)}\n\n${PageComments.closing(id)} Reply on it: inbox comment reply ${id} "text".`, `reply:${input.clientId ?? n}`,
+        this.facts(current, { event: "reply", open: current.openUrl, words: text || "(images attached)" }), images);
     }
     const at = this.now().toISOString();
     atomic(this.db, () => {
@@ -602,8 +614,16 @@ export class PageComments {
   }
 
   /** A message to the team's lead about a comment it already has. Throws when the office cannot give it to anyone. */
-  private followUp(c: PageComment, text: string, key: string, images?: string[]): void {
-    this.office.instruct(c.teamId, { text, ...(images?.length ? { images } : {}), clientId: `page-comment:${c.id}:${key}` });
+  private followUp(c: PageComment, text: string, key: string, facts: CommentFacts, images?: string[]): void {
+    this.office.instruct(c.teamId, { text, ...(images?.length ? { images } : {}), clientId: `page-comment:${c.id}:${key}`, comments: [facts] });
+  }
+
+  /**
+   * A comment as its message carries it for a session on talk v2: its id, revision, status and text as the lead first
+   * reads it; `more` says what happened and where to open it. The v1 text beside it is unchanged.
+   */
+  private facts(c: PageComment, more: Omit<CommentFacts, "comment" | "revision" | "status" | "original"> & Partial<CommentFacts>): CommentFacts {
+    return { comment: c.id, revision: c.revision, status: c.status, original: pageCommentText(c.text, c.page, c.kind), ...more };
   }
 
   /** One comment with its whole conversation, oldest entry first. */
@@ -873,6 +893,10 @@ export class PageComments {
         text: comments.length === 1 ? this.leadText(comments[0]!) : this.groupText(comments),
         images: [...new Set(comments.flatMap((c) => c.images))],
         clientId: `page-comment:${key}:${attempt}`,
+        comments: comments.map((c) => {
+          const follows = this.followsUpText(c).trim();
+          return this.facts(c, { open: c.openUrl, ...(follows ? { follows } : {}) });
+        }),
       });
       for (const r of live) this.update(str(r.id), { message_id: message.id, attempts: Number(r.attempts) + 1, note: null });
     } catch (err) {

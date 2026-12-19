@@ -1,0 +1,8 @@
+# Comment turns
+
+Agent-talk step 12. A page comment and everything the founder later does on it reach a session on talk v2 as comment turns: one `<office kind=comment … comment=ID>` turn per comment, with no command clause. A follow-up carries the founder's words, and the comment's text, open URL and the lead's own question only when the session does not hold them (`src/server/commentturns.ts`).
+
+- What changed in the tag: a comment turn carries `comment=` (its id), and a turn about something that happened to it `event=` (edited, withdrawn, reply, answered, still-wrong, still-unclear, decline-not-accepted) and `status=` (the comment's status once it is told); still wrong also carries `attempt=`, the commit that did not fix it, and an answer by option carries `choice=`.
+- What changed in the tools: `comment` gains the action `reply` (the note is the reply, posted on the comment as the team's) and `since` for `show` (only the entries after that n, so a lead that has read the conversation fetches only what is new).
+- Homes: "a founder comment turn is an instruction on that comment" is `comment`'s description; it replaces v1's framing on every follow-up ("That is the new instruction on the same comment"). The closing commands v1 repeats on every comment message (which status, the commit, the note) are the `comment` tool's parameters and its refusals, as they already were for a v2 session.
+- Cost: every seat with page comments grows by 140 characters (the tool's new words and parameters). Crew with every team feature reads 4022, so its line moves from 4,000 to 4,100; a lead with every team feature reads 7470 (crew-revive.md's 248 included), and its line moves from 7,350 to 7,500. Seats without team features are unchanged.

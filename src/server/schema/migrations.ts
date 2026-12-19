@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -919,4 +919,27 @@ export function crewWrites(db: DatabaseSync): void {
     base TEXT,
     created_at TEXT NOT NULL
   )`);
+}
+
+/**
+ * Append-only migration 54: a page-comment message keeps the facts of each comment it carries (`messages.comment`, JSON),
+ * typed per session at delivery, and `comment_holds` keeps what each talk-v2 delivery gave of a comment to which harness
+ * session (a sessionKey, never the raw id): its text at a revision, its open URL, and how long the session's transcript
+ * was then (`mark`), past which a compaction means the session no longer holds it (commentturns.ts).
+ */
+export function commentTurns(db: DatabaseSync): void {
+  addColumn(db, "messages", "comment", "TEXT");
+  db.exec(`CREATE TABLE IF NOT EXISTS comment_holds (
+    message_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    comment_id TEXT NOT NULL,
+    session_key TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    original INTEGER NOT NULL,
+    open TEXT,
+    mark INTEGER,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (message_id, agent_id, comment_id)
+  )`);
+  db.exec("CREATE INDEX IF NOT EXISTS comment_holds_session ON comment_holds (comment_id, agent_id, session_key)");
 }

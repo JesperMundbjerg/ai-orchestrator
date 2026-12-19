@@ -115,6 +115,27 @@ test("comments and pipeline steps go to the endpoints the CLI uses, keyed on the
   });
 });
 
+test("comment show since n returns only the later entries, and reply posts the note on the comment as the team's, keyed on the call id", async () => {
+  const entries = [1, 2, 3].map((n) => ({ n, at: `2026-12-19T10:0${n}:00Z`, from: n === 2 ? "team" : "founder", by: n === 2 ? "Ada" : null, kind: n === 1 ? "comment" : "reply", text: `entry ${n}` }));
+  const { calls, context, session } = recorded({
+    "/api/page-comments/pc-1": { id: "pc-1", status: "working", page: { url: "http://localhost:3000/map", title: null }, note: null, question: null, answer: null, openUrl: null, commit: null, entries },
+    "/api/page-comments/pc-1/reply": { id: "pc-1", status: "working" },
+  });
+  const later = parsed(await runTool(tool("comment"), { id: "pc-1", action: "show", since: 1 }, context));
+  assert.deepEqual((later.entries as Array<{ n: number; by: string }>).map((e) => [e.n, e.by]), [[2, "Ada"], [3, "founder"]]);
+  assert.equal((parsed(await runTool(tool("comment"), { id: "pc-1", action: "show" }, context)).entries as unknown[]).length, 3);
+  const replied = parsed(await runTool(tool("comment"), { id: "pc-1", action: "reply", note: "Moved it; check on a phone." }, context));
+  assert.deepEqual(replied, { comment: "pc-1", status: "working", replied: true });
+  assert.deepEqual(calls.at(-1), { method: "POST", path: "/api/page-comments/pc-1/reply", body: { text: "Moved it; check on a phone.", session, clientId: "toolu_01" } });
+  const sent = calls.length;
+  for (const [args, why] of [
+    [{ id: "pc-1", action: "reply" }, /note: reply needs one \(the reply\)/],
+    [{ id: "pc-1", action: "reply", note: "Done.", commit: "abc1234" }, /a reply has no commit or url/],
+    [{ id: "pc-1", action: "fixed", note: "Done.", since: 2 }, /since: only show takes it/],
+  ] as const) assert.match(String(parsed(await runTool(tool("comment"), args, context)).refused), why);
+  assert.equal(calls.length, sent, "a refused call reaches nothing");
+});
+
 /** A real office over HTTP: a QA team, and a Build team (lead and crew) that hands its work to QA. */
 async function office(t: { after: (fn: () => void | Promise<void>) => void }) {
   const dir = mkdtempSync(join(tmpdir(), "office-tools-"));

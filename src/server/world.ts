@@ -207,6 +207,7 @@ export class World {
       goneAfterMs: PANE_RECORD_LIFE_MS,
       held: wiring.held,
       nudges: this.nudges,
+      transcript: (sessionId) => this.files.transcript("claude", sessionId),
     });
     this.roster = new Roster(db, {
       source, inbox, now, repos: this.repos, desktops: this.desktops, teams: this.teamStore, messages: this.messages,
@@ -492,7 +493,7 @@ export class World {
       if (!desktop.listening) this.onChange("world");
     }
     const state = this.snapshot();
-    return this.messages.pending(state.agents.find((a) => a.id === agent.id) ?? agent, state);
+    return this.messages.pending(state.agents.find((a) => a.id === agent.id) ?? agent, state, session.sessionId ?? null);
   }
 
   /**

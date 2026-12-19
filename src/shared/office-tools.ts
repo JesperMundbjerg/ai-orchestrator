@@ -230,18 +230,24 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
   tool({
     name: "comment", roles: ["crew", "lead"], feature: "comments", core: [],
-    description: "A page comment: show it with its conversation, or mark it. fixed only once the commit is pushed to the integration branch; answered is for a question that needs no change; ask goes to the founder on the comment.",
+    description: "A page comment: show it with its conversation (since: after entry n), reply on it, or mark it. A founder comment turn is an instruction on that comment. fixed only once the commit is pushed to the integration branch; answered is for a question that needs no change; ask goes to the founder on the comment.",
     parameters: Type.Object({
-      id: str(), action: Type.Enum(["show", "working", "fixed", "answered", "declined", "ask"]),
-      note: opt("how it was fixed, the answer, why not, or the question"), commit: opt(), url: opt("where to open the fix"),
+      id: str(), action: Type.Enum(["show", "reply", "working", "fixed", "answered", "declined", "ask"]), since: Type.Optional(Type.Integer()),
+      note: opt("the reply, how it was fixed, the answer, why not, or the question"), commit: opt(), url: opt("where to open the fix"),
     }),
     async run(a, context) {
       const path = `/api/page-comments/${encodeURIComponent(a.id)}`;
-      if (a.action === "show") return said(JSON.stringify(shown(await context.request<PageCommentThread>("GET", path))));
-      if (a.action !== "working" && !a.note?.trim()) refuse(`note: ${a.action} needs one (${a.action === "ask" ? "the question" : a.action === "fixed" ? "how it was fixed, in a few words" : a.action === "answered" ? "the answer" : "why it will not be fixed"})`);
+      if (a.since !== undefined && a.action !== "show") refuse("since: only show takes it");
+      if (a.action === "show") return said(JSON.stringify(shown(await context.request<PageCommentThread>("GET", path), a.since)));
+      if (a.action !== "working" && !a.note?.trim()) refuse(`note: ${a.action} needs one (${a.action === "ask" ? "the question" : a.action === "fixed" ? "how it was fixed, in a few words" : a.action === "answered" ? "the answer" : a.action === "reply" ? "the reply" : "why it will not be fixed"})`);
       if (a.commit !== undefined && !COMMIT.test(a.commit)) refuse(`commit "${a.commit}" is not a commit hash`);
       if (a.action === "answered" && a.commit) refuse("an answer has no commit");
       url("url", a.url);
+      if (a.action === "reply") {
+        if (a.commit || a.url) refuse("a reply has no commit or url: say them in the note");
+        const out = await context.request<PageComment>("POST", `${path}/reply`, { text: a.note, session: context.session, clientId: clientId(context) });
+        return receipt({ comment: out.id, status: out.status, replied: true });
+      }
       if (a.action === "ask") {
         const out = await context.request<PageComment>("POST", `${path}/ask`, { question: a.note, session: context.session });
         return receipt({ comment: out.id, status: out.status, asked: true });
@@ -336,11 +342,11 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
 ];
 
-/** A comment as `show` returns it: its state and its conversation, one entry each. */
-function shown(c: PageCommentThread) {
+/** A comment as `show` returns it: its state and its conversation, one entry each; with `since`, only the entries after n. */
+function shown(c: PageCommentThread, since?: number) {
   return {
     id: c.id, status: c.status, page: c.page.url ?? c.page.title, note: c.note, question: c.question, answer: c.answer, open: c.openUrl, commit: c.commit,
-    entries: c.entries.map((e) => ({ n: e.n, at: e.at, by: e.from === "founder" ? "founder" : e.by ?? "team", kind: e.kind, text: e.text })),
+    entries: c.entries.filter((e) => since === undefined || e.n > since).map((e) => ({ n: e.n, at: e.at, by: e.from === "founder" ? "founder" : e.by ?? "team", kind: e.kind, text: e.text })),
   };
 }
 

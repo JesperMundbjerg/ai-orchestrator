@@ -22,6 +22,7 @@ import { offlineRecipient, withOffline } from "../shared/waiting.ts";
 import { MessageLoops } from "./loops.ts";
 import { OfficeNotices } from "./notices.ts";
 import { CrewWrites, checkSummary } from "./crewwrites.ts";
+import { CommentHolds, commentTurn, storedFacts, type CommentFacts, type Given, type Held } from "./commentturns.ts";
 import { Undelivered, type GoneDeliveries } from "./undelivered.ts";
 import { leftBeforeArrival } from "../shared/delivery.ts";
 import type { AgentSource } from "./agent-source.ts";
@@ -75,6 +76,8 @@ export interface MessagesWiring {
   goneAfterMs?: number | null;
   /** Agents being switched (switch.ts): what waits for them is held. */
   held?: () => ReadonlySet<string>;
+  /** Where a Claude session's transcript is (models.ts), so a page comment's follow-up knows of a compaction; none without it. */
+  transcript?: (sessionId: string) => string | null;
 }
 
 export class Messages {
@@ -102,6 +105,7 @@ export class Messages {
   private loops: MessageLoops;
   readonly founderNotices: OfficeNotices;
   private crewWrites: CrewWrites;
+  private commentHolds: CommentHolds;
   private undelivered: Undelivered;
   /** One announcement per transaction, however many of this module's calls nest in it. */
   private readonly announce = () => this.changed();
@@ -195,6 +199,7 @@ export class Messages {
     this.loops = new MessageLoops(db, nudges);
     this.founderNotices = new OfficeNotices(db);
     this.crewWrites = new CrewWrites(db, now);
+    this.commentHolds = new CommentHolds(db, wiring.transcript ?? (() => null), now);
     this.undelivered = new Undelivered(db, FREE, nudges);
     // This service owns all sends. On startup, a persisted claim has no sender left to
     // settle it and must not reserve its agent forever. It may already have been typed:
@@ -226,14 +231,16 @@ export class Messages {
   }
 
   /** Your instruction to a team, heard by its lead. Retrying with the same client id returns the first message. */
-  instruct(teamId: string, input: { text?: string; images?: string[]; clientId?: string }): Message {
+  instruct(teamId: string, input: { text?: string; images?: string[]; clientId?: string; comments?: CommentFacts[] }): Message {
     const replay = replayRequest("instruct", null, teamId, { text: input.text?.trim() ?? "", images: normalizedImages(input.images) }, input.clientId);
     const repeat = this.byClientId(replay);
     if (repeat) return repeat;
     const state = this.world();
     const team = teamOf(state, teamId);
     const images = this.images(input.images);
-    return this.store("instruction", null, team.id, text(input.text, images.length > 0), null, recipients(state, team, null), replay, false, images);
+    // A page comment's facts ride with its message: a session on v2 is typed from them (commentturns.ts), v1 the text.
+    return this.store("instruction", null, team.id, text(input.text, images.length > 0), null, recipients(state, team, null), replay, false, images,
+      false, false, undefined, undefined, undefined, input.comments?.length ? input.comments : undefined);
   }
 
   /** One founder instruction, atomically queued for the selected leads through the usual delivery path. */
@@ -570,7 +577,7 @@ export class Messages {
    * delivery stays queued and is handed out again on every poll until the session acknowledges it (dedupe by
    * deliveryId); the typist never types it. An agent herdr runs gets nothing here: its pane is typed into, never both.
    */
-  pending(agent: WorldAgent, state: WorldState): PendingMessage[] {
+  pending(agent: WorldAgent, state: WorldState, sessionId: string | null = null): PendingMessage[] {
     if (agent.paneId || this.held().has(agent.id)) return [];
     const rows = this.db.prepare(`SELECT d.agent_id, m.* FROM message_deliveries d JOIN messages m ON m.id = d.message_id
       WHERE d.agent_id = ? AND d.state = 'queued' AND (d.claim_transport IS NULL OR d.claim_transport = 'integration') ORDER BY m.rowid`).all(agent.id) as Row[];
@@ -588,7 +595,7 @@ export class Messages {
       return {
         deliveryId: `${message.id}:${agent.id}`, messageId: message.id, kind: message.kind, fromAgentId: message.fromAgentId, fromName,
         teamId: message.teamId, text: message.text, images, createdAt: message.createdAt,
-        prompt: talk === 2 ? promptV2(message, agent, state, work, images, this.now().getTime()) : prompt(message, agent, state, work, images),
+        prompt: talk === 2 ? this.typedV2([message], agent, state, this.now().getTime(), sessionId) : prompt(message, agent, state, work, images),
       };
     });
   }
@@ -734,7 +741,7 @@ export class Messages {
    */
   private combined(messages: Message[], agent: WorldAgent, state: WorldState): string {
     const at = this.now().getTime();
-    if (this.talkOf(agent.id) === 2) return combinedV2(messages.map((message) => this.entry(message)), agent, state, at);
+    if (this.talkOf(agent.id) === 2) return this.typedV2(messages, agent, state, at);
     const entries = messages.map((message) => {
       const images = message.images.map((id) => join(this.uploads?.dir ?? "", id));
       const work = message.workId ? this.workById(message.workId) : null;
@@ -774,12 +781,27 @@ export class Messages {
     return { message, images: message.images.map((id) => join(this.uploads?.dir ?? "", id)), work: message.workId ? this.workById(message.workId) : null };
   }
 
-  private store(kind: MessageKind, fromAgentId: string | null, teamId: string | null, body: string, workId: string | null, to: string[], replay?: Replay, toFounder = false, images: string[] = [], fromOffice = false, allLeads = false, thread?: string, report?: CrewReport, notice?: OfficeNotice): Message {
+  /**
+   * Messages typed for a v2 session as one turn. A page comment's follow-up gives its comment again only where this
+   * session does not hold it, and what the delivery gave is recorded for the session (commentturns.ts). The session is
+   * the one herdr reports in the agent's pane, or, for a session that collects its deliveries, the one collecting.
+   */
+  private typedV2(messages: Said[], agent: WorldAgent, state: WorldState, at: number, collecting?: string | null): string {
+    const comments = messages.some((m) => m.comments?.length);
+    const sessionId = collecting !== undefined ? collecting : agent.paneId ? this.source?.live().find((l) => l.paneId === agent.paneId)?.sessionId : null;
+    const session = comments ? this.commentHolds.session(agent.harness, sessionId) : null;
+    const prepared = messages.map((m): Said => m.comments?.length ? { ...m, held: m.comments.map((f) => this.commentHolds.held(agent.id, session, f)) } : m);
+    const { text, given } = combinedV2(prepared.map((message) => ({ ...this.entry(message), message })), agent, state, at);
+    for (const g of given) this.commentHolds.record(g.messageId, agent.id, session, g.given);
+    return text;
+  }
+
+  private store(kind: MessageKind, fromAgentId: string | null, teamId: string | null, body: string, workId: string | null, to: string[], replay?: Replay, toFounder = false, images: string[] = [], fromOffice = false, allLeads = false, thread?: string, report?: CrewReport, notice?: OfficeNotice, comments?: CommentFacts[]): Message {
     const at = this.now().toISOString();
     const deliveries = (ids: string[]): Delivery[] => ids.map((agentId) => ({ agentId, state: "queued", error: null, updatedAt: at }));
     const message: Message = { id: randomUUID(), kind, fromAgentId, teamId, text: body, images, workId, createdAt: at, deliveries: deliveries(to), toFounder, fromOffice, allLeads, thread: thread ?? this.mintThread(), ...(report ? { report } : {}), ...(notice ? { notice } : {}) };
     return this.atomic(() => {
-      this.insert(message, replay);
+      this.insert(message, replay, comments);
       try {
         atomic(this.db, () => {
           const loop = this.loops.observe(message);
@@ -811,10 +833,11 @@ export class Messages {
   }
 
   /** Inserts inside the use-case transaction, including replay identity and the work-round result. */
-  private insert(m: Message, replay?: Replay): void {
-    this.db.prepare("INSERT INTO messages (id, kind, from_agent_id, team_id, text, work_id, client_id, created_at, to_founder, images, from_office, all_leads, replay_scope, replay_fingerprint, replay_work, thread_id, report, notice) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+  private insert(m: Message, replay?: Replay, comments?: CommentFacts[]): void {
+    this.db.prepare("INSERT INTO messages (id, kind, from_agent_id, team_id, text, work_id, client_id, created_at, to_founder, images, from_office, all_leads, replay_scope, replay_fingerprint, replay_work, thread_id, report, notice, comment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(m.id, m.kind, m.fromAgentId, m.teamId, m.text, m.workId, replay?.clientId ?? null, m.createdAt, m.toFounder ? 1 : 0, m.images.length ? JSON.stringify(m.images) : null, m.fromOffice ? 1 : 0, m.allLeads ? 1 : 0,
-        replay?.scope ?? null, replay?.fingerprint ?? null, m.workId ? JSON.stringify(this.workById(m.workId)) : null, m.thread ?? this.mintThread(), m.report ? JSON.stringify(m.report) : null, m.notice ? JSON.stringify(m.notice) : null);
+        replay?.scope ?? null, replay?.fingerprint ?? null, m.workId ? JSON.stringify(this.workById(m.workId)) : null, m.thread ?? this.mintThread(), m.report ? JSON.stringify(m.report) : null, m.notice ? JSON.stringify(m.notice) : null,
+        comments ? JSON.stringify(comments) : null);
     for (const d of m.deliveries) {
       this.db.prepare("INSERT INTO message_deliveries (message_id, agent_id, state, updated_at) VALUES (?, ?, 'queued', ?)").run(m.id, d.agentId, d.updatedAt);
     }
@@ -944,33 +967,57 @@ function turnV2(message: Said, agent: WorldAgent, state: WorldState, work: Work 
   }
 }
 
-/** One message typed for a v2 session: its tag line, then its body. */
+/** One turn of a v2 delivery, and for a page comment what it gave of it. */
+type TurnV2 = { envelope: Envelope; body: string; given?: Given };
+
+/**
+ * A stored message's v2 turns: one, or for a message with page comments' facts one per comment (commentturns.ts), with
+ * its images listed under the last. A message whose facts are missing is typed from its text, as before.
+ */
+function turnsV2(message: Said, agent: WorldAgent, state: WorldState, work: Work | null, images: string[], ageMin: number): TurnV2[] {
+  if (!message.comments?.length) return [turnV2(message, agent, state, work, images, ageMin)];
+  const thread = message.thread ?? `t${message.id.replaceAll("-", "")}`;
+  const turns: TurnV2[] = message.comments.map((f, i) => commentTurn(f, message.held?.[i] ?? null, thread, ageMin));
+  const last = turns.at(-1)!;
+  last.body = [last.body, imageLines(images)].filter(Boolean).join("\n\n");
+  return turns;
+}
+
+/** One message typed for a v2 session: its tag line, then its body (a message with several page comments: one turn each). */
 export function promptV2(message: Message, agent: WorldAgent, state: WorldState, work: Work | null, images: string[] = [], now = Date.parse(message.createdAt)): string {
-  const { envelope, body } = turnV2(message, agent, state, work, images, (now - Date.parse(message.createdAt)) / 60_000);
-  return render(envelope, body);
+  return turnsV2(message, agent, state, work, images, (now - Date.parse(message.createdAt)) / 60_000).map((t) => render(t.envelope, t.body)).join("\n\n");
 }
 
 /**
  * Several queued messages for a v2 session as one turn: each with its own tag line and age, oldest first. The newest are
  * kept whole while there is room; older ones shrink to their tag and a line, as today's batch does.
  */
-function combinedV2(entries: Array<{ message: Message; images: string[]; work: Work | null }>, agent: WorldAgent, state: WorldState, now: number): string {
-  if (entries.length === 1) return promptV2(entries[0]!.message, agent, state, entries[0]!.work, entries[0]!.images, now);
+function combinedV2(entries: Array<{ message: Said; images: string[]; work: Work | null }>, agent: WorldAgent, state: WorldState, now: number): { text: string; given: Array<{ messageId: string; given: Given[] }> } {
+  const turns = entries.map(({ message, images, work }) => ({ message, turns: turnsV2(message, agent, state, work, images, (now - Date.parse(message.createdAt)) / 60_000) }));
+  // One message is typed whole, however long; so is every turn kept in full below. Only a whole turn gave its comment.
+  const gave = (whole: Array<{ messageId: string; turn: TurnV2 }>) => entries.map(({ message }) => ({
+    messageId: message.id, given: whole.filter((w) => w.messageId === message.id && w.turn.given).map((w) => w.turn.given!),
+  })).filter((g) => g.given.length);
+  if (turns.length === 1) {
+    const only = turns[0]!;
+    return { text: only.turns.map((t) => render(t.envelope, t.body)).join("\n\n"), given: gave(only.turns.map((turn) => ({ messageId: only.message.id, turn }))) };
+  }
   let room = BATCH_FULL_CHARS;
   const parts: string[] = [];
-  for (const { message, images, work } of [...entries].reverse()) {
-    const { envelope, body } = turnV2(message, agent, state, work, images, (now - Date.parse(message.createdAt)) / 60_000);
-    const full = render(envelope, body);
+  const whole: Array<{ messageId: string; turn: TurnV2 }> = [];
+  for (const { messageId, turn } of turns.flatMap(({ message, turns }) => turns.map((turn) => ({ messageId: message.id, turn }))).reverse()) {
+    const full = render(turn.envelope, turn.body);
     if (!parts.length || full.length <= room) {
       parts.push(full);
+      whole.push({ messageId, turn });
       room -= full.length;
       continue;
     }
     room = 0;
-    const said = cleanBody(body).replace(/\s+/g, " ").trim();
-    parts.push(`${tagLine(envelope)}\n${said.length > BATCH_LINE_CHARS ? `${said.slice(0, BATCH_LINE_CHARS).trimEnd()}…` : said}`);
+    const said = cleanBody(turn.body).replace(/\s+/g, " ").trim();
+    parts.push(`${tagLine(turn.envelope)}\n${said.length > BATCH_LINE_CHARS ? `${said.slice(0, BATCH_LINE_CHARS).trimEnd()}…` : said}`);
   }
-  return parts.reverse().join("\n\n");
+  return { text: parts.reverse().join("\n\n"), given: gave(whole) };
 }
 
 /** How long ago, in the words an agent reads: "just now", "42 min ago", "3 h ago", "2 days ago". */
@@ -1022,8 +1069,12 @@ interface Described {
   body: string;
 }
 
-/** A message read as a page comment is founder text from a page, answered with `inbox comment`, not `inbox say founder`. */
-type Said = Message & { pageComment?: boolean };
+/**
+ * A message read as a page comment is founder text from a page, answered with `inbox comment`, not `inbox say founder`.
+ * `comments`: the facts of each comment it carries, which a v2 session is typed from; `held`, beside them, what the
+ * session it goes to already holds of each.
+ */
+type Said = Message & { pageComment?: boolean; comments?: CommentFacts[]; held?: Held[] };
 
 function describe(message: Said, agent: WorldAgent, state: WorldState, work: Work | null, images: string[]): Described {
   const agents = new Map(state.agents.map((a) => [a.id, a]));
@@ -1083,7 +1134,9 @@ export function saidBy(messages: readonly Pick<Message, "fromAgentId" | "fromOff
 
 /** A stored message as it is typed or handed out: page comments are told apart by the client id pagecomments.ts gives them. */
 function toSaid(r: Row): Said {
-  return { ...toMessage(r, []), pageComment: typeof r.client_id === "string" && r.client_id.startsWith("page-comment:") };
+  const pageComment = typeof r.client_id === "string" && r.client_id.startsWith("page-comment:");
+  const comments = pageComment ? storedFacts(r.comment) : undefined;
+  return { ...toMessage(r, []), pageComment, ...(comments ? { comments } : {}) };
 }
 
 function toMessage(r: Row, deliveries: Delivery[]): Message {

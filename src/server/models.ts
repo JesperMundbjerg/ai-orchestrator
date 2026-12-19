@@ -111,6 +111,11 @@ export class SessionFiles {
     return found;
   }
 
+  /** Where a Claude Code session keeps its transcript, or null when it has none (yet); other harnesses are not read here. */
+  transcript(harness: Harness, sessionId: string): string | null {
+    return harness === "claude" ? this.find(harness, sessionId) : null;
+  }
+
   private read(harness: Harness, path: string): AgentModel | null {
     return harness === "pi" ? piSessionModel(path) : harness === "codex" ? codexRolloutModel(path) : claudeTranscriptModel(path);
   }
