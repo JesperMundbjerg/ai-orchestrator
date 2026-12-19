@@ -18,6 +18,7 @@ import { INBOX_BIN } from "../../shared/pipeline-cli.ts";
 import { type AnswerStore, ClaudeDriver, type DriverEvent, type QueryFn } from "./claude-driver.ts";
 import { claudeEnv, resolveClaude } from "./claude-env.ts";
 import type { ClaudeSessionSpec } from "./claude-options.ts";
+import { crewShape, leadShape } from "../seats.ts";
 import { type PermissionRules, personRules, settingsFiles } from "./claude-permissions.ts";
 import { readConversation } from "./claude-conversation.ts";
 import { canResume, locateTranscript, recordedUuids } from "./claude-transcript.ts";
@@ -31,10 +32,10 @@ export const SDK_HANDLE = "sdk:";
 export const isSdkHandle = (handle: string): boolean => handle.startsWith(SDK_HANDLE);
 const recordId = (handle: string): string => handle.slice(SDK_HANDLE.length);
 
-/** A seat the office cannot run a session in yet (a lead's): refused before anything is spawned, with no live record left. */
+/** A seat the office cannot run this session in (a lead's not on talk v2): refused before anything is spawned, with no live record left. */
 export class SeatUnsupportedError extends InboxError {
-  constructor(seat: string) {
-    super(409, `an SDK session for a ${seat} is not supported yet`, "seat_unsupported");
+  constructor(seat: string, why = `an SDK session for a ${seat} is not supported yet`) {
+    super(409, why, "seat_unsupported");
   }
 }
 
@@ -271,14 +272,13 @@ export class SdkSource {
   /**
    * A session's record, made before anything runs; `startAgent` starts it. Its handle stands in for a pane. With `sessionId`,
    * a conversation claude already has (one moved here from a terminal, or a finished project's revived): `startAgent`
-   * resumes it, and refuses when claude has no record of it, so nothing starts fresh in its place. A lead's seat is refused
-   * (SeatUnsupportedError) and leaves no record. Two sessions never hold one conversation: an id a session the office runs
+   * resumes it, and refuses when claude has no record of it, so nothing starts fresh in its place. A lead's seat is
+   * started only on talk v2 (`run`). Two sessions never hold one conversation: an id a session the office runs
    * holds is refused (409 `session_running`); one only a record holds, whose keeper and claude are gone (a cut session), has
    * that record closed first.
    */
   open(cwd: string, place: SessionPlace = {}): string {
     const seat = place.seat ?? "crew";
-    if (seat !== "crew") throw new SeatUnsupportedError(seat);
     if (place.sessionId !== undefined) {
       if (!isSessionId(place.sessionId)) throw new InboxError(400, "not a claude session id");
       this.free(place.sessionId);
@@ -460,8 +460,12 @@ export class SdkSource {
     let connection: Connection | null = null;
     let driver: ClaudeDriver | null = null;
     try {
-      // A lead's seat (its own tools, prompt parts and policy) comes with the crew tree; never run one as crew, which is wider.
-      if (record.seat !== "crew") throw new SeatUnsupportedError(record.seat);
+      // A lead runs in its seat (seats.ts: its prompt parts, tools and policy), never as crew, which is wider; only on
+      // talk v2, since its office tools are its only way to talk (its shell runs no inbox command). A reattach joins the
+      // claude that runs, which a start on v2 made.
+      if (how === "start" && record.seat === "lead" && !start?.tools) {
+        throw new SeatUnsupportedError("lead", "a lead runs in the office only on talk v2, with the office's tools");
+      }
       const person = await this.runtime.person(record.cwd);
       // Claude resumes only what it has recorded: a conversation it has goes on; a new id starts a new one; an id the session
       // was opened to resume that claude has no record of is refused, before anything is spawned. A reattach joins the
@@ -473,8 +477,10 @@ export class SdkSource {
       connection = await this.runtime.connect(record, how, (through) => driver?.gap(through));
       // A reattach joins the claude that runs, with the tool server it started with; a start gives its own.
       const tools = start?.tools ?? null;
+      const seat = { cwd: record.cwd, append: start?.append ?? "", officeTools: tools?.allowed ?? [] };
       const spec: ClaudeSessionSpec = {
-        shape: { seat: "crew", systemPrompt: { preset: "claude_code", append: start?.append ?? "" }, ...(tools?.allowed.length ? { allowedTools: tools.allowed } : {}) },
+        // On a reattach a lead's shape is made again, so claude registers its policy hook with this office.
+        shape: record.seat === "lead" ? leadShape(seat) : crewShape(seat),
         cwd: record.cwd,
         executable: person.executable,
         env: { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env },

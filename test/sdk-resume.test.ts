@@ -79,18 +79,15 @@ test("an id claude has no record of is refused at the start, before anything run
   assert.equal(o.claude.latest().options.sessionId, record(o, fresh).sessionId);
 });
 
-test("a lead's seat is refused with an error of its own and leaves no live record; a malformed id is refused", async (t) => {
+test("a lead's seat starts only on talk v2: a start without the office's tools is refused with an error of its own and closed; a malformed id is refused", async (t) => {
   const o = setup(t);
-  assert.throws(() => o.sources.openSession(o.cwd, { seat: "lead", sessionId: SID }), (err: unknown) => err instanceof SeatUnsupportedError && err instanceof InboxError && err.code === "seat_unsupported" && err.status === 409);
-  assert.deepEqual(o.sessions.live(), [], "no record at all");
-  assert.throws(() => o.sdk.open(o.cwd, { sessionId: "../../etc" }), (err: unknown) => err instanceof InboxError && err.status === 400);
-
-  // A lead record from elsewhere (an older office, a hand edit) is refused at its start the same way, and closed.
-  const handle = o.sdk.open(o.cwd);
-  o.db.prepare("UPDATE sdk_sessions SET seat = 'lead' WHERE id = ?").run(handle.slice(4));
-  await assert.rejects(o.sdk.startAgent(handle, "Ada", "claude", []), (err: unknown) => err instanceof SeatUnsupportedError && err.code === "seat_unsupported");
+  // Its seat (test/lead-seat.test.ts) needs the office's tools, its only way to talk; a v1 start has none.
+  const handle = o.sources.openSession(o.cwd, { seat: "lead", sessionId: SID });
+  await assert.rejects(o.sdk.startAgent(handle, "Ada", "claude", []), (err: unknown) => err instanceof SeatUnsupportedError && err instanceof InboxError && err.code === "seat_unsupported" && err.status === 409);
   assert.equal(record(o, handle).state, "ended");
-  assert.equal(o.claude.attachments.length, 0);
+  assert.deepEqual(o.sessions.live(), [], "no live record");
+  assert.equal(o.claude.attachments.length, 0, "nothing was spawned");
+  assert.throws(() => o.sdk.open(o.cwd, { sessionId: "../../etc" }), (err: unknown) => err instanceof InboxError && err.status === 400);
 });
 
 test("two sessions never hold one conversation: a running or starting one refuses another; a cut record makes way", async (t) => {

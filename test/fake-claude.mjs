@@ -152,13 +152,14 @@ process.stdin.on("end", () => {
 function handle(message) {
   if (message.type === "control_request") {
     const { subtype } = message.request;
-    note({ request: subtype });
+    // An initialize also logs how many hooks of each event it registers (a reattach registers them again).
+    note({ request: subtype, ...(subtype === "initialize" ? { hooks: Object.fromEntries(Object.entries(message.request.hooks ?? {}).map(([event, matchers]) => [event, matchers.length])) } : {}) });
     if (subtype === "initialize") {
       const pending = [...pendingAsks].map(([request_id, { request }]) => ({ type: "control_request", request_id, request }));
       // What the loop still waits on rides beside the response (the SDK reads it there), on every initialize after the first.
       out({
         type: "control_response",
-        response: { subtype: "success", request_id: message.request_id, response: { commands: [], agents: [], models: [], account: {} }, ...(inited && pending.length > 0 ? { pending_permission_requests: pending } : {}) },
+        response: { subtype: "success", request_id: message.request_id, response: { commands: [], agents: [], models: [], account: {}, hook_on_failure_supported: true, mcp_servers_applied: true }, ...(inited && pending.length > 0 ? { pending_permission_requests: pending } : {}) },
       });
       inited = true;
       return;

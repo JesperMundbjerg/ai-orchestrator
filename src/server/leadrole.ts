@@ -82,12 +82,23 @@ export function readLeadProtocol(file = LEAD_PROTOCOL_FILE): LeadProtocol {
 /**
  * What a lead on talk v2 is told before its team's own part: the delegation rule, word for word, then the v2 protocol
  * (crew, the founder, page comments, and for a standing team's lead its standing part). No tag rules: its tools serve
- * the rules once. A protocol the office cannot read is said, never skipped silently.
+ * the rules once. A protocol the office cannot read is said, never skipped silently. Everything before the standing
+ * part is the same for every lead (`leadPrefixV2`).
  */
 export function officePartV2(standing: boolean, file = LEAD_PROTOCOL_V2_FILE): string[] {
   const { parts, problem } = readParts(file, LEAD_PROTOCOL_V2_PARTS);
   if (problem) return [DELEGATION_RULE, `The office could not give you its own lead protocol: ${problem}. Work from the rest of this brief, and say so to the founder.`];
-  return [DELEGATION_RULE, `The office's lead protocol${standing ? ", for every lead and then for a standing team's lead" : ""}:`, parts.crew, parts.founder, parts.comments, ...(standing ? [parts.standing] : [])];
+  return [DELEGATION_RULE, "The office's lead protocol:", parts.crew, parts.founder, parts.comments, ...(standing ? [parts.standing] : [])];
+}
+
+/**
+ * What every lead on talk v2 is told first, the same bytes for every team, project or standing: the delegation rule
+ * and the protocol for every lead, as `officePartV2` begins. A lead's seat in the office puts it before the SDK's cache
+ * boundary (seats.ts), so every team's lead shares that prefix. Null when the protocol cannot be read.
+ */
+export function leadPrefixV2(file = LEAD_PROTOCOL_V2_FILE): string | null {
+  const { problem } = readParts(file, LEAD_PROTOCOL_V2_PARTS);
+  return problem ? null : officePartV2(false, file).join("\n");
 }
 
 /**
