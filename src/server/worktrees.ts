@@ -60,6 +60,71 @@ export function linkedWorktrees(repoRoot: string): string[] {
   }
 }
 
+/** Why git keeps a linked worktree locked (`git worktree lock`), from `worktree list --porcelain`; null when it is not locked. */
+export function worktreeLock(repoRoot: string, path: string): string | null {
+  let real = path;
+  try { real = realpathSync(path); } catch { /* gone: compared as given */ }
+  let out: string;
+  try { out = git(repoRoot, ["worktree", "list", "--porcelain"]); } catch (err) { rethrowPending(err); return null; }
+  for (const block of out.split("\n\n")) {
+    const lines = block.split("\n");
+    const top = lines.find((l) => l.startsWith("worktree "))?.slice(9);
+    if (top !== path && top !== real) continue;
+    const locked = lines.find((l) => l === "locked" || l.startsWith("locked "));
+    return locked === undefined ? null : locked.slice(7).trim();
+  }
+  return null;
+}
+
+/**
+ * The Claude Code session a lock reason names: Claude Code locks the worktrees it makes under `.claude/worktrees` with
+ * `claude session <name> (pid <pid> start <ps lstart>)`. Null for any other reason.
+ */
+export function claudeLock(reason: string): { session: string; pid: number; start: string } | null {
+  const m = reason.match(/claude session (.+?) \(pid (\d+) start ([^)]+)\)/);
+  return m ? { session: m[1]!, pid: Number(m[2]), start: m[3]!.trim() } : null;
+}
+
+/** When a process started, as `ps -o lstart=` says it in the C locale; null when no such process runs. */
+export function processStart(pid: number): Promise<string | null> {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return Promise.resolve(null);
+  return new Promise((done) => {
+    execFile("ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8", timeout: 5000, env: { ...process.env, LC_ALL: "C" } }, (err, out) => {
+      const start = String(out ?? "").trim();
+      done(err || !start ? null : start);
+    });
+  });
+}
+
+/** A linked worktree git keeps locked, which no finish may remove: who holds it, said to the founder. */
+export class WorktreeLocked extends Error {
+  readonly session: string | null;
+  constructor(message: string, session: string | null) {
+    super(message);
+    this.session = session;
+  }
+}
+
+/**
+ * Lets a removal through a git lock only when the lock is stale: a Claude Code session's lock (`claudeLock`) whose process
+ * is gone, meaning no process runs with that pid and that exact start time (a reused pid started later). Then the lock is
+ * taken off (`git worktree unlock`). Throws `WorktreeLocked` for a session that still runs, naming it, and for a lock with
+ * any other reason, which the office cannot judge. Nothing is unlocked on a guess.
+ */
+export async function unlockStaleClaude(repoRoot: string, path: string): Promise<"unlocked" | "not-locked"> {
+  const reason = worktreeLock(repoRoot, path);
+  if (reason === null) return "not-locked";
+  const claude = claudeLock(reason);
+  if (!claude) throw new WorktreeLocked(`git keeps ${path} locked${reason ? ` (${reason})` : ""}, and not by a Claude Code session the office can check: unlock it with git worktree unlock if nothing uses it, then finish again`, null);
+  const running = await processStart(claude.pid);
+  const same = (a: string, b: string) => a.replace(/\s+/g, " ") === b.replace(/\s+/g, " ");
+  if (running !== null && same(running, claude.start)) {
+    throw new WorktreeLocked(`Claude Code session ${claude.session} (pid ${claude.pid}) still holds ${path}: end that session, then finish again`, claude.session);
+  }
+  await gitAsync(repoRoot, ["worktree", "unlock", path]);
+  return "unlocked";
+}
+
 /** Changed and untracked files, which removing the worktree would throw away. */
 export function uncommitted(path: string, opts: { dependencyLinks?: boolean } = {}): number {
   return dirtyState(path, opts).count;

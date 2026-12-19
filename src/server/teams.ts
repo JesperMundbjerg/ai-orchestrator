@@ -15,7 +15,7 @@ import { projectSlug } from "../shared/slug.ts";
 import { MERGE_PATH_MAX_CHARS, MERGE_TEXT_MAX_CHARS } from "./unlanded-merge.ts";
 import { ROLE_PATH_MAX_CHARS, ROLE_TEXT_MAX_CHARS } from "./leadrole.ts";
 import { FinishCleanup, type FinishScope } from "./finish-cleanup.ts";
-import { branchExists, branchNotLanded, checkoutOf, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePort, git, gitfileRepo, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, processesIn, refName, removeCrewFolder, removeWorktreeWithGit, stopProcesses, uncommitted, unlinkDependencyLinks, untrack, type Checkout } from "./worktrees.ts";
+import { branchExists, branchNotLanded, checkoutOf, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePort, git, gitfileRepo, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, processesIn, refName, removeCrewFolder, removeWorktreeWithGit, stopProcesses, uncommitted, unlinkDependencyLinks, unlockStaleClaude, untrack, WorktreeLocked, type Checkout } from "./worktrees.ts";
 import type { AgentSource } from "./agent-source.ts";
 import { FIRST_MATE_CHOICE, briefFlags, firstMate, standingLead, type Briefs } from "./briefs.ts";
 import type { Messages } from "./messages.ts";
@@ -854,9 +854,21 @@ export class Teams {
       const why = this.roster.standingGuard(a);
       if (why) throw new InboxError(409, `${team.name} cannot be finished: ${why}`);
     }
+    // A worktree git keeps locked (Claude Code locks the ones it makes under .claude/worktrees) is refused before anything
+    // closes while the session holding it runs; a lock whose session is gone is taken off.
+    let unlocked = false;
+    if (top) {
+      try {
+        unlocked = (await unlockStaleClaude(checkout.repoRoot, checkout.top)) === "unlocked";
+      } catch (err) {
+        if (err instanceof WorktreeLocked) throw new InboxError(409, `${team.name} cannot be finished: ${err.message}. Nothing was closed or removed.`, "finish_locked");
+        throw new InboxError(502, `${team.name} cannot be finished: git could not take the lock off ${checkout.top} (${(err as Error).message}). Nothing was closed or removed.`);
+      }
+    }
     // What a revive needs, read while the panes are still open (records/finished.ts).
     const record = this.gatherFinished(team, checkout.repoRoot, landing, (cwd) => inside(cwd) || inCrew(cwd));
     let stopped: string[] = [];
+    let halfway: string | null = null;
     try {
       await cleanup.closePanes();
       // The crew worktrees' own workspaces go before their folders (removeCrew); one that stays is said, and its folder is still tried.
@@ -866,7 +878,7 @@ export class Teams {
         const left = await processesIn(checkout.top);
         await stopProcesses(left);
         stopped = [...new Set(left.map((p) => p.command))];
-        await this.source.removeWorktree(checkout.repoRoot, checkout.top);
+        halfway = await this.removeOwnWorktree(checkout);
       }
     } catch (err) {
       throw new InboxError(502, `herdr could not remove ${checkout.top}: ${(err as Error).message}`);
@@ -885,11 +897,37 @@ export class Teams {
     atomic(this.db, () => { if (record) this.finished!.write(record); this.store.forget(team, { reason: "deleted" }); });
     const about = !branch || !top ? "" : deleted ? ` Branch ${branch} was merged and is deleted.`
       : ahead ? ` Branch ${branch} is kept: ${count(ahead, "commit is", "commits are")} not on ${landing.name} yet.` : ` Branch ${branch} is kept; its commits are on ${landing.name}.`;
-    const also = stopped.length ? ` Stopped what was still running there: ${stopped.join(", ")}.` : "";
+    const also = `${unlocked ? " Its stale lock from a Claude Code session that has ended was taken off." : ""}${halfway ? ` ${halfway}` : ""}${stopped.length ? ` Stopped what was still running there: ${stopped.join(", ")}.` : ""}`;
     const note = `${team.name} is finished and ${checkout.top} ${top ? "removed" : "kept (it is the repository's main checkout)"}.${also}${about}${crewSaid.map((x) => ` ${x}`).join("")}${cleanup.summary()}`;
     const crewShort = crew.length ? `, ${count(crew.length, "crew worktree")} removed` : "";
     this.tellFounder(team, cleanup.onlyWorktree() ? `${team.name} is finished: ${top ? "its worktree removed" : "its folder kept"}${crewShort}${cleanup.closed.length ? `, ${count(cleanup.closed.length, "pane")} closed` : ""}.` : note);
     return { ok: true, note, closed: cleanup.closed, left: cleanup.left };
+  }
+
+  /**
+   * Removes a project's own worktree through herdr. git stops at the first entry it cannot delete (often a `.DS_Store`
+   * Finder writes into a folder it shows while that folder is emptied: "Directory not empty") yet forgets the worktree;
+   * such a folder is finished as a crew worktree's is (`removeCrewFolder`): everything left in it must be on the commit
+   * it had checked out as it is, ignored, or a `.DS_Store`, else nothing more is removed and the error says what is left.
+   * Returns what to say when it was finished that way, else null; throws herdr's error while git still lists it.
+   */
+  private async removeOwnWorktree(checkout: Checkout): Promise<string | null> {
+    let head: string | null = null;
+    try { head = git(checkout.top, ["rev-parse", "HEAD"]); } catch { /* an unborn HEAD: nothing to compare a leftover with */ }
+    try {
+      await this.source!.removeWorktree(checkout.repoRoot, checkout.top);
+      return null;
+    } catch (err) {
+      if (!existsSync(checkout.top)) return null;
+      if (listsWorktree(checkout.repoRoot, checkout.top) || !head) throw err;
+      const said = (err as Error).message;
+      try {
+        await removeCrewFolder(checkout.repoRoot, checkout.top, head);
+      } catch (left) {
+        throw new Error(`it stopped part way (${said}); ${(left as Error).message}`);
+      }
+      return `git stopped part way through removing it (${said}); what was left was all on ${head.slice(0, 7)}, so the rest was removed.`;
+    }
   }
 
   /**
