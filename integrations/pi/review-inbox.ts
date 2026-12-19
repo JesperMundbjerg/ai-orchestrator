@@ -10,7 +10,7 @@ import { Type, type TSchema } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Deliveries, type ReceiptMessage } from "./delivery.ts";
 import { acknowledge, call, createAgentClient, createAgentRequest, fetchReplies, formatReply } from "../../src/shared/agent-client.ts";
-import { OFFICE_RULES, OFFICE_TOOLS, runTool, toolsFor, type OfficeTool } from "../../src/shared/office-tools.ts";
+import { OFFICE_RULES, OFFICE_TOOLS, runTool, SEAT_REFRESH_MS, seatKey, toolsFor, type OfficeTool } from "../../src/shared/office-tools.ts";
 import { lengthHints, SOFT_CAPS } from "../../src/shared/decision.ts";
 import { modelLabel } from "../../src/shared/models.ts";
 import { projectRoot } from "../../src/shared/project.ts";
@@ -60,7 +60,7 @@ interface PiApi {
   getFlag?(name: string): boolean | string | undefined;
   getActiveTools?(): string[];
   setActiveTools?(names: string[]): void;
-  on(event: "before_agent_start", handler: (event: { systemPromptOptions: { sections: Record<string, string> } }, ctx: PiContext) => void): void;
+  on(event: "before_agent_start", handler: (event: { systemPromptOptions: { sections: Record<string, string> } }, ctx: PiContext) => void | Promise<void>): void;
   getThinkingLevel(): ThinkingLevel;
   setThinkingLevel(level: ThinkingLevel): void;
   on(event: "thinking_level_select", handler: (event: { level: ThinkingLevel }, ctx: PiContext) => void): void;
@@ -68,6 +68,8 @@ interface PiApi {
 
 const POLL_MS = 2000;
 const BACKOFF_MS = 10_000;
+/** The longest a run waits for its seat to be asked again before it starts (talk v2). */
+const SEAT_WAIT_MS = 1_500;
 
 /** The session id is the session FILE'S PATH, not the id in the file's header: replies are addressed to it, so anyone submitting for this agent must use the path too. */
 function sessionOf(ctx: PiContext): (SessionInput & { sessionId: string }) | null {
@@ -132,20 +134,39 @@ export default function reviewInbox(pi: PiApi): void {
   pi.registerFlag?.(TALK_FLAG, { description: "2: talk to the Review Inbox office through its tools (talk protocol v2)", type: "string" });
   const talks = () => pi.getFlag?.(TALK_FLAG) === "2";
   let seated: string | null = null;
+  // The seat its office tools are for (seatKey), and when it was last asked (SEAT_REFRESH_MS).
+  let seatedAs = "";
+  let seatedAt = 0;
   const registered = new Set<string>();
-  /** Says the session reads v2, asks its seat, and makes exactly that seat's office tools active. */
-  const seat = async (session: SessionInput & { sessionId: string }) => {
+  /**
+   * Says the session reads v2 (the first time), asks its seat, and when the seat changed (or is new) makes exactly that
+   * seat's office tools active: an agent appointed lead, or on a team that gained a pipeline, gets their tools. An answer
+   * that comes `late` (a run has started without it) changes nothing: the next idle poll asks again.
+   */
+  const seat = async (session: SessionInput & { sessionId: string }, late = () => false) => {
     const client = createAgentClient({ session: officeSession(session) });
-    await client.talk({ version: 2 });
-    const { role, features } = (await client.team()).talk ?? { role: "crew" as const, features: [] };
-    const tools = toolsFor(role, features);
+    if (seated !== session.sessionId) await client.talk({ version: 2 });
+    const now = (await client.team()).talk ?? { role: "crew" as const, features: [] };
+    if (late()) return;
+    seated = session.sessionId; seatedAt = Date.now();
+    if (seatKey(now) === seatedAs) return;
+    seatedAs = seatKey(now);
+    const tools = toolsFor(now.role, now.features);
     for (const tool of tools) if (!registered.has(tool.name)) { pi.registerTool(piTool(tool)); registered.add(tool.name); }
     const office = new Set(OFFICE_TOOLS.map((t) => t.name));
     pi.setActiveTools?.([...(pi.getActiveTools?.() ?? []).filter((name) => !office.has(name)), ...tools.map((t) => t.name)]);
-    seated = session.sessionId;
   };
-  pi.on("before_agent_start", (event, ctx) => {
-    if (talks() && sessionOf(ctx)) event.systemPromptOptions.sections[RULES_SECTION] = OFFICE_RULES;
+  // Each run starts with its seat's tools as they are now (Pi 0.86.0 awaits this handler and takes setActiveTools
+  // called in it): whatever it is about to act on, an office message, a founder's reply or the person's own words, it
+  // acts with them. An office out of reach holds the run back at most SEAT_WAIT_MS, its tools as they were.
+  pi.on("before_agent_start", async (event, ctx) => {
+    const session = sessionOf(ctx);
+    if (!talks() || !session) return;
+    event.systemPromptOptions.sections[RULES_SECTION] = OFFICE_RULES;
+    if (seated !== session.sessionId) return; // the poll seats it first
+    let started = false;
+    await Promise.race([seat(session, () => started).catch(() => {}), new Promise((done) => setTimeout(done, SEAT_WAIT_MS).unref?.())]);
+    started = true;
   });
 
   pi.registerTool({
@@ -253,8 +274,11 @@ export default function reviewInbox(pi: PiApi): void {
     const poll = async () => {
       let wait = POLL_MS;
       try {
-        // First, and again after the office was out of reach: a v2 session's tools before anything it is sent.
+        // First, and again after the office was out of reach: a v2 session's tools before anything it is sent; then its
+        // seat again now and then while it is idle. Never mid-run: a change waits for the next run's start (adapted
+        // from infinitary's PiSession.serveInstructions).
         if (talks() && seated !== session.sessionId) await seat(session);
+        else if (talks() && ctx.isIdle() && Date.now() - seatedAt >= SEAT_REFRESH_MS) await seat(session, () => !ctx.isIdle());
         if (run !== generation) return;
         const control = await call<{ request: { id: string; level: string } | null }>("/api/agent/effort", {
           session: { ...session, paneId: process.env.HERDR_PANE_ID }, report: effortReport(ctx),
@@ -332,6 +356,7 @@ export default function reviewInbox(pi: PiApi): void {
   pi.on("session_shutdown", () => {
     generation++;
     seated = null;
+    seatedAs = "";
     deliveries = null;
     deliverySession = null;
     if (timer) clearTimeout(timer);

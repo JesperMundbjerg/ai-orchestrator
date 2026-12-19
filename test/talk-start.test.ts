@@ -132,12 +132,13 @@ async function piOffice(t: TestContext, flag: string | undefined) {
   const handlers = new Map<string, (...args: any[]) => any>();
   const tools = new Map<string, { execute: (...args: any[]) => Promise<{ content: Array<{ text: string }> }> }>();
   let active = ["read", "bash", "review_submit", "review_activity"];
+  let loadouts = 0; // setActiveTools calls
   const ctx = { cwd: join(dir, "build-crew"), sessionManager: { getSessionFile: () => "build-crew", getEntries: () => [] }, isIdle: () => true };
   const api = {
     on: (name: string, handler: (...args: any[]) => any) => void handlers.set(name, handler),
     registerTool: (tool: { name: string; execute: (...args: any[]) => Promise<any> }) => void tools.set(tool.name, tool),
     registerFlag: () => {}, getFlag: (name: string) => (name === TALK_FLAG ? flag : undefined),
-    getActiveTools: () => active, setActiveTools: (names: string[]) => void (active = names),
+    getActiveTools: () => active, setActiveTools: (names: string[]) => { loadouts++; active = names; },
     getThinkingLevel: () => "high", setThinkingLevel: () => {}, getSessionName: () => "build-crew",
     appendEntry: () => {}, sendUserMessage: () => {},
   };
@@ -154,7 +155,9 @@ async function piOffice(t: TestContext, flag: string | undefined) {
   const settled = async () => { for (let i = 0; i < 100 && (flag === "2" ? !tools.has("say") : i < 5); i++) await new Promise((r) => setTimeout(r, 20)); };
   const run = async (name: string, id: string, args: Record<string, unknown>) => (await tools.get(name)!.execute(id, args, undefined, undefined, ctx)).content[0]!.text;
   const sections = () => { const options = { sections: {} as Record<string, string> }; handlers.get("before_agent_start")!({ systemPromptOptions: options }, ctx); return options.sections; };
-  return { world, agent, tools, active: () => active, settled, run, sections };
+  /** A run starting, as Pi starts one: it waits for the handler. */
+  const start = async () => { const options = { sections: {} as Record<string, string> }; await handlers.get("before_agent_start")!({ systemPromptOptions: options }, ctx); return options.sections; };
+  return { world, agent, tools, active: () => active, loadouts: () => loadouts, settled, run, sections, start };
 }
 
 test("a Codex start carries its brief as developer instructions; on talk v2 it also gets inbox mcp through Codex's own config overrides, its tools pre-approved, its pane passed through, and the rules in its brief", () => {
@@ -240,6 +243,43 @@ test("Pi on a pipeline team runs a check step's commands itself, with the CLI's 
   const [e] = posted[0]!.body.evidence as Array<{ command: string; exitCode: number; candidate: string; outputTail: string }>;
   assert.deepEqual([e!.command, e!.exitCode, e!.candidate], ["cat value.txt && echo checked", 0, head]);
   assert.match(e!.outputTail, /twochecked/, "run in the run's checkout, by the extension, never by the office");
+});
+
+test("Pi asks its seat again as each run starts: a crew member appointed lead runs with a lead's tools, Pi's own as they were", async (t) => {
+  const o = await piOffice(t, "2");
+  assert.deepEqual(await o.start(), { [RULES_SECTION]: OFFICE_RULES }, "a run before its first seat still has the rules");
+  await o.settled();
+  const seated = o.loadouts();
+  await o.start();
+  assert.deepEqual([o.active(), o.loadouts()], [["read", "bash", "review_submit", "review_activity", "say", "team", "report"], seated], "the same seat: its loadout is left alone");
+  o.world.updateAgent(o.agent("build-lead").id, { role: "member" });
+  o.world.updateAgent(o.agent("build-crew").id, { role: "lead" });
+  const sections = await o.start();
+  assert.deepEqual(o.active(), ["read", "bash", "review_submit", "review_activity", "say", "team", "decide", "milestone", "crew_guide", "crew_start", "crew_finish", "crew_revive", "lane_status", "lane_recover"], "a standing team's lead, before the run's first request");
+  assert.deepEqual(sections, { [RULES_SECTION]: OFFICE_RULES });
+});
+
+test("Pi never changes its tools mid-run: a seat that answers only after its run started changes nothing until an idle poll asks again", async (t) => {
+  const o = await piOffice(t, "2");
+  await o.settled();
+  const seated = o.loadouts();
+  o.world.updateAgent(o.agent("build-lead").id, { role: "member" });
+  o.world.updateAgent(o.agent("build-crew").id, { role: "lead" });
+  const real = globalThis.fetch;
+  let release = () => {};
+  const slow = new Promise<void>((done) => { release = done; });
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (String(input instanceof Request ? input.url : input).includes("/api/agent/team")) await slow;
+    return real(input, init);
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = real; });
+  await o.start(); // the office is slow: the run starts without its seat
+  release();
+  globalThis.fetch = real;
+  await new Promise((done) => setTimeout(done, 200));
+  assert.deepEqual([o.active().includes("crew_guide"), o.loadouts()], [false, seated], "the run keeps the tools it started with");
+  await o.start();
+  assert.ok(o.active().includes("crew_guide"), "the next run starts with a lead's tools");
 });
 
 test("Pi without the flag stays on today's protocol: no office tools, no rules section, no talk version said", async (t) => {

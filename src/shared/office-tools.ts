@@ -427,6 +427,16 @@ function shown(c: PageCommentThread, since?: number) {
   };
 }
 
+/**
+ * How often whoever serves a session's office tools (`inbox mcp`, the Pi extension) asks its seat again: an agent appointed
+ * lead, or on a team that gains a pipeline after it started, has that seat's tools within this, and at once when it calls
+ * a tool it was not served (inbox mcp) or starts a run (Pi).
+ */
+export const SEAT_REFRESH_MS = 15_000;
+
+/** A seat as two servers compare it: its role and its features, in any order. */
+export const seatKey = (seat: TalkSeat): string => `${seat.role}:${[...seat.features].sort().join(",")}`;
+
 /** The tools a session of this role gets on a team with these features, in catalogue order. */
 export function toolsFor(role: ToolRole, features: readonly TeamFeature[]): OfficeTool[] {
   return OFFICE_TOOLS.filter((t) => t.roles.includes(role) && (!t.feature || features.includes(t.feature)));
