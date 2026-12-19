@@ -148,7 +148,7 @@ function machine(ps: () => string, world: Pick<WorldState, "teams" | "agents">, 
   let now = start;
   const lookedUp: number[][] = [];
   const killed: Array<[number, string]> = [];
-  const told: Array<[string, string]> = [];
+  const told: Array<[string, string, string]> = [];
   const m = new Machine(() => world, {
     ps: async () => ps(),
     cwds: async (pids) => {
@@ -162,7 +162,7 @@ function machine(ps: () => string, world: Pick<WorldState, "teams" | "agents">, 
     now: () => now,
     sleep: async () => {},
     capture,
-    tellLead: (teamId, text) => (told.push([teamId, text]), true),
+    tellLead: (teamId, text, about) => (told.push([teamId, text, about]), true),
     nudges,
   });
   return { m, lookedUp, killed, told, advance: (ms: number) => (now += ms) };
@@ -207,6 +207,7 @@ test("a flagged browser's lead is told once, a project at most every 15 minutes,
   assert.equal(told[0]![0], "t1");
   assert.match(told[0]![1], /process 76099: 3 pages, 249% CPU/);
   assert.match(told[0]![1], /browser\.close\(\)/);
+  assert.equal(told[0]![2], "browser", "on talk v2 it is typed about=browser");
   assert.equal(lookedUp.length, 1, "known processes are not looked up again");
   advance(60 * 60_000);
   await m.read();
@@ -262,6 +263,7 @@ test("a browser whose starter is gone closes after a minute, keeping its project
   assert.equal(told.length, 1);
   assert.equal(told[0]![0], "t1");
   assert.match(told[0]![1], /^Closed a headless browser left running by Note search: 3 pages, the process that started it had exited; close browsers in a finally/);
+  assert.equal(told[0]![2], "browser");
   await m.settled();
   // Nothing but that one browser's main process was signalled, and no more on later readings.
   advance(15_000);

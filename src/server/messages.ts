@@ -11,7 +11,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { afterCommit, atomic } from "./store/atomic.ts";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { AllLeadsResult, CrewReport, Delivery, DeliveryState, Message, MessageAck, MessageKind, PendingMessage, PendingReply, Team, Work, WorkState, WorldAgent, WorldState } from "../shared/types.ts";
+import type { AllLeadsResult, CrewReport, Delivery, DeliveryState, Message, MessageAck, MessageKind, OfficeNotice, PendingMessage, PendingReply, Team, Work, WorkState, WorldAgent, WorldState } from "../shared/types.ts";
 import { formatReply, imageLines, replyTurn } from "../shared/agent-client.ts";
 import { ACK_GRACE_MS, imageIds, type Inbox } from "./inbox.ts";
 import { InboxError } from "./errors.ts";
@@ -147,7 +147,7 @@ export class Messages {
     for (const [sender, lines] of told) {
       const body = lines.join("\n");
       if (sender === null) this.founderNotices.record("Messages not delivered", body, gone.map((g) => g.agentId), at.getTime());
-      else if (state.agents.some((a) => a.id === sender && !gone.some((g) => g.agentId === a.id))) this.notice(sender, body);
+      else if (state.agents.some((a) => a.id === sender && !gone.some((g) => g.agentId === a.id))) this.notice(sender, body, { about: "undelivered", text: lines.join(" ") });
     }
   }
 
@@ -287,8 +287,8 @@ export class Messages {
   }
 
   /** The office itself telling an agent what it saw, such as a browser left running: typed like any message, never shown as yours. */
-  notice(agentId: string, body: string): Message {
-    return this.store("message", null, null, text(body), null, [agentId], undefined, false, [], true);
+  notice(agentId: string, body: string, v2?: OfficeNotice): Message {
+    return this.store("message", null, null, text(body), null, [agentId], undefined, false, [], true, false, undefined, undefined, v2);
   }
 
   /** The images you attached, each a stored upload. */
@@ -768,10 +768,10 @@ export class Messages {
     return { message, images: message.images.map((id) => join(this.uploads?.dir ?? "", id)), work: message.workId ? this.workById(message.workId) : null };
   }
 
-  private store(kind: MessageKind, fromAgentId: string | null, teamId: string | null, body: string, workId: string | null, to: string[], replay?: Replay, toFounder = false, images: string[] = [], fromOffice = false, allLeads = false, thread?: string, report?: CrewReport): Message {
+  private store(kind: MessageKind, fromAgentId: string | null, teamId: string | null, body: string, workId: string | null, to: string[], replay?: Replay, toFounder = false, images: string[] = [], fromOffice = false, allLeads = false, thread?: string, report?: CrewReport, notice?: OfficeNotice): Message {
     const at = this.now().toISOString();
     const deliveries = (ids: string[]): Delivery[] => ids.map((agentId) => ({ agentId, state: "queued", error: null, updatedAt: at }));
-    const message: Message = { id: randomUUID(), kind, fromAgentId, teamId, text: body, images, workId, createdAt: at, deliveries: deliveries(to), toFounder, fromOffice, allLeads, thread: thread ?? this.mintThread(), ...(report ? { report } : {}) };
+    const message: Message = { id: randomUUID(), kind, fromAgentId, teamId, text: body, images, workId, createdAt: at, deliveries: deliveries(to), toFounder, fromOffice, allLeads, thread: thread ?? this.mintThread(), ...(report ? { report } : {}), ...(notice ? { notice } : {}) };
     return this.atomic(() => {
       this.insert(message, replay);
       try {
@@ -780,8 +780,9 @@ export class Messages {
           if (loop) {
             // Advisory only, through ordinary guarded deliveries. The notice and episode
             // latch commit together; never suppress or change the triggering message.
-            this.insert({ ...message, id: randomUUID(), kind: "message", fromAgentId: null, teamId: null, text: loop.text, images: [], workId: null,
-              deliveries: deliveries(loop.agentIds), toFounder: false, fromOffice: true, allLeads: false, thread: this.mintThread() });
+            // Its own fields only: nothing of the message that tripped it (a report's fields, say) is carried over.
+            this.insert({ id: randomUUID(), kind: "message", fromAgentId: null, teamId: null, text: loop.text, images: [], workId: null, createdAt: message.createdAt,
+              deliveries: deliveries(loop.agentIds), toFounder: false, fromOffice: true, allLeads: false, thread: this.mintThread(), notice: { about: "ack-loop" } });
             if (loop.escalate) {
               const state = this.world();
               const names = loop.agentIds.map((id) => state.agents.find((a) => a.id === id)?.name ?? id).join(" and ");
@@ -805,9 +806,9 @@ export class Messages {
 
   /** Inserts inside the use-case transaction, including replay identity and the work-round result. */
   private insert(m: Message, replay?: Replay): void {
-    this.db.prepare("INSERT INTO messages (id, kind, from_agent_id, team_id, text, work_id, client_id, created_at, to_founder, images, from_office, all_leads, replay_scope, replay_fingerprint, replay_work, thread_id, report) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    this.db.prepare("INSERT INTO messages (id, kind, from_agent_id, team_id, text, work_id, client_id, created_at, to_founder, images, from_office, all_leads, replay_scope, replay_fingerprint, replay_work, thread_id, report, notice) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(m.id, m.kind, m.fromAgentId, m.teamId, m.text, m.workId, replay?.clientId ?? null, m.createdAt, m.toFounder ? 1 : 0, m.images.length ? JSON.stringify(m.images) : null, m.fromOffice ? 1 : 0, m.allLeads ? 1 : 0,
-        replay?.scope ?? null, replay?.fingerprint ?? null, m.workId ? JSON.stringify(this.workById(m.workId)) : null, m.thread ?? this.mintThread(), m.report ? JSON.stringify(m.report) : null);
+        replay?.scope ?? null, replay?.fingerprint ?? null, m.workId ? JSON.stringify(this.workById(m.workId)) : null, m.thread ?? this.mintThread(), m.report ? JSON.stringify(m.report) : null, m.notice ? JSON.stringify(m.notice) : null);
     for (const d of m.deliveries) {
       this.db.prepare("INSERT INTO message_deliveries (message_id, agent_id, state, updated_at) VALUES (?, ?, 'queued', ?)").run(m.id, d.agentId, d.updatedAt);
     }
@@ -918,7 +919,9 @@ function turnV2(message: Said, agent: WorldAgent, state: WorldState, work: Work 
     case "instruction":
       return said({ by: "founder" }, message.pageComment ? "comment" : "instruction", text);
     case "message":
-      return said(saidOf(message), message.fromOffice ? "notice" : "message", text);
+      // An office notice is typed about what it is, as its v2 line where it has one; today's text where it has none.
+      if (message.fromOffice) return said(saidOf(message, message.notice?.about), "notice", message.notice?.text ?? text);
+      return said(saidOf(message), "message", text);
     case "handoff": {
       const round = work && work.round > 1 ? ` (round ${work.round}, after changes)` : "";
       const others = state.agents.filter((a) => a.teamId === message.teamId && a.id !== agent.id).map((a) => a.name);
@@ -1093,6 +1096,7 @@ function toMessage(r: Row, deliveries: Delivery[]): Message {
     allLeads: Number(r.all_leads) === 1,
     ...(r.thread_id ? { thread: str(r.thread_id) } : {}),
     ...(r.report ? { report: JSON.parse(str(r.report)) as CrewReport } : {}),
+    ...(r.notice ? { notice: JSON.parse(str(r.notice)) as OfficeNotice } : {}),
   };
 }
 

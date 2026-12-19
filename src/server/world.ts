@@ -221,7 +221,8 @@ export class World {
       merge: (team, top) => team ? mergeInstructionBody(team.name, { text: team.mergeInstruction ?? "", path: team.mergeInstructionPath ?? "" }, [top, ...this.briefs.roleRoots(team, this.snapshot().agents.filter((a) => a.teamId === team.id))]) : null,
       runs: (teamId, top) => this.openRuns(teamId, top),
       switching: (state) => new Set((state.switches?.recent ?? []).filter((x) => x.step !== "done" && x.step !== "failed").map((x) => x.agentId)),
-      tell: (agentId, text) => void this.messages.notice(agentId, text),
+      // No tool holds the reminders yet (inbox unlanded hold), so a session on talk v2 is typed today's text.
+      tell: (agentId, text) => void this.messages.notice(agentId, text, { about: "unlanded" }),
       tellFounder: (text, agentIds, at) => this.messages.founderNotices.record("Unlanded work", text, agentIds, at),
       changed: ticked,
     }, {}, this.nudges);
@@ -511,12 +512,12 @@ export class World {
 
   /**
    * The office telling a project's lead something it saw, such as a headless browser left running.
-   * False when the project has no lead to tell.
+   * False when the project has no lead to tell. `about` is what a session on talk v2 sees it is about.
    */
-  tellLead(teamId: string, text: string): boolean {
+  tellLead(teamId: string, text: string, about = "notice"): boolean {
     const lead = this.snapshot().agents.find((a) => a.teamId === teamId && a.role === "lead");
     if (!lead) return false;
-    this.messages.notice(lead.id, text);
+    this.messages.notice(lead.id, text, { about });
     return true;
   }
 
@@ -564,7 +565,7 @@ export class World {
     // Leads the office made itself are told now; each is latched before its notice, so a reaction that notice sets off repeats nothing.
     this.roster.announceOwed();
     this.paneNames.sync(state);
-    const changed = this.unpresented.tick(state, this.now().getTime(), (lead, text) => { this.messages.notice(lead, text); });
+    const changed = this.unpresented.tick(state, this.now().getTime(), (lead, text, v2) => { this.messages.notice(lead, text, v2); });
     const stalled = this.leadWatch.tick(state);
     // A desktop session that stopped collecting live goes offline without any call: redraw when that set changes.
     const liveDesktops = this.desktops.listeningKey();

@@ -365,14 +365,15 @@ export function createOffice(config: OfficeConfig): Office {
   // The capture lease: one headless checker per repository, passed on FIFO and told through ordinary office notices.
   const leases = new Leases(db, {
     state: () => world.snapshot(),
-    notify: (agentId, text) => void world.messages.notice(agentId, text),
+    // No tool takes a lease yet, so a session on talk v2 is typed today's text, which names the inbox commands.
+    notify: (agentId, text) => void world.messages.notice(agentId, text, { about: "lease" }),
     presence: () => herdr.available(),
     telemetry: world.pipelines.telemetry,
   });
   const stalls = config.stallWatch ? new StallWatch({ dir: join(dir, "stalls") }) : undefined;
   // When disabled there is no process watcher or process-control HTTP surface at all.
   const machine = config.startup.browserCleanup
-    ? new Machine(() => world.snapshot(), { capture: () => leases.participants(), tellLead: (teamId, text) => world.tellLead(teamId, text), nudges })
+    ? new Machine(() => world.snapshot(), { capture: () => leases.participants(), tellLead: (teamId, text, about) => world.tellLead(teamId, text, about), nudges })
     : undefined;
   // Comments from web pages go to a team by id as ordinary founder messages; hosting pages are the founder's setting.
   const pageComments = new PageComments(db, {

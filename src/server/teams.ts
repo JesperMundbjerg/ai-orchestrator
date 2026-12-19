@@ -1274,11 +1274,12 @@ export class Teams {
       ahead ? `${count(ahead, "commit")} not on ${landing}` : "",
       ...crew.map((c) => [c.changes ? `${count(c.changes, "uncommitted change")} in ${c.top}` : "", c.ahead ? `${count(c.ahead, "commit")} in ${c.top} not on ${landing}` : ""].filter(Boolean).join(" and ")),
     ].filter(Boolean).join(" and ");
-    const notice = withInboxPath(`The founder wants to finish ${team.name}, but its work has not landed: ${unlanded}. `
-      + `Commit and land ${them} on ${landing} the usual way (through the project's pipeline), then tell the founder it is ready to finish with \`inbox say founder\`.`);
+    const asked = `The founder wants to finish ${team.name}, but its work has not landed: ${unlanded}. `
+      + `Commit and land ${them} on ${landing} the usual way (through the project's pipeline), then tell the founder it is ready to finish`;
+    const notice = withInboxPath(`${asked} with \`inbox say founder\`.`);
     const pending = this.db.prepare(`SELECT 1 FROM messages m JOIN message_deliveries d ON d.message_id = m.id
       WHERE m.from_office = 1 AND m.text = ? AND d.agent_id = ? AND d.state IN ('queued', 'sending')`);
-    for (const a of told) if (!pending.get(notice, a.id)) this.messages.notice(a.id, notice);
+    for (const a of told) if (!pending.get(notice, a.id)) this.messages.notice(a.id, notice, { about: "finish", text: `${asked} (say).` });
     const away = told.filter((a) => !a.paneId).length;
     const who = !told.length ? " No agent is there to tell."
       : ` ${told.map((a) => a.name).join(" and ")} ${told.length === 1 ? "was" : "were"} told to land ${them} on ${landing}${away === told.length ? " (offline: it waits for them)" : away ? " (it waits for whoever is offline)" : ""}.`;

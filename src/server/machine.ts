@@ -326,7 +326,7 @@ export function leadNote(b: HeadlessBrowser, flaggedMinutes: number): string {
 
 export interface MachineDeps {
   /** Tells a project's lead something; true when it was sent. */
-  tellLead?: (teamId: string, text: string) => boolean;
+  tellLead?: (teamId: string, text: string, about: string) => boolean;
   /** The process list, as `ps` prints it. */
   ps?: () => Promise<string>;
   /** The working folder of each process asked about (null when it cannot be read). */
@@ -370,7 +370,7 @@ export class Machine {
   /** Called when what the office shows changes. */
   onChange: () => void = () => {};
   /** Tells a project's lead something: the office's messages (MachineDeps.tellLead). */
-  private readonly tellLead: (teamId: string, text: string) => boolean;
+  private readonly tellLead: (teamId: string, text: string, about: string) => boolean;
 
   constructor(world: () => Pick<WorldState, "teams" | "agents">, deps: MachineDeps = {}) {
     this.world = world;
@@ -449,7 +449,7 @@ export class Machine {
       const s = this.seen.get(b.pid);
       if (!b.teamId || !s || s.told || s.flaggedSince === null || now - s.flaggedSince < TELL_AFTER_MS) continue;
       if (!this.nudges?.due(`browser:${b.teamId}`, now)) continue;
-      if (this.tellLead(b.teamId, leadNote(b, Math.round((now - s.flaggedSince) / 60_000)))) {
+      if (this.tellLead(b.teamId, leadNote(b, Math.round((now - s.flaggedSince) / 60_000)), "browser")) {
         s.told = true;
         this.nudges.say(`browser:${b.teamId}`, { target: b.teamId, stage: 1, at: now, cooldownMs: TELL_EVERY_MS });
       }
@@ -491,7 +491,7 @@ export class Machine {
       .finally(() => void this.escalations.delete(escalation));
     this.escalations.add(escalation);
     const teamId = f.owner?.teamId;
-    if (teamId && this.nudges?.due(`browser-closed:${teamId}`, now) && this.tellLead(teamId, closedNote(f))) {
+    if (teamId && this.nudges?.due(`browser-closed:${teamId}`, now) && this.tellLead(teamId, closedNote(f), "browser")) {
       this.nudges.say(`browser-closed:${teamId}`, { target: teamId, stage: 1, at: now, cooldownMs: TELL_EVERY_MS });
     }
   }

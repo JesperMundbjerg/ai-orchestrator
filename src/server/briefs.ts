@@ -256,11 +256,11 @@ export class Briefs {
    * new session runs when that is known better than the record (a takeover for a lead whose pane is gone).
    * It is worded for the talk protocol the agent reads now.
    */
-  leadStartFor(agentId: string, cwd?: string | null): string | null {
+  leadStartFor(agentId: string, cwd?: string | null, talk = this.messages.talkOf(agentId)): string | null {
     const state = this.snapshot();
     const agent = state.agents.find((a) => a.id === agentId);
     const team = agent?.role === "lead" && agent.teamId ? state.teams.find((t) => t.id === agent.teamId) : null;
-    return team ? this.leadStart(team, [...(cwd ? [{ cwd, role: "lead" as const }] : []), ...state.agents.filter((a) => a.teamId === team.id)], this.messages.talkOf(agentId)) : null;
+    return team ? this.leadStart(team, [...(cwd ? [{ cwd, role: "lead" as const }] : []), ...state.agents.filter((a) => a.teamId === team.id)], talk) : null;
   }
 
   /** Tells someone just made lead what a lead is told (the office is not there to brief a session that is already running). */
@@ -271,11 +271,12 @@ export class Briefs {
     const set = team ? this.store.leadRoles.get(team) : null;
     const merge = team ? this.store.mergeInstructions.get(team) : null;
     if (!set?.text && !set?.path && !merge?.text && !merge?.path) return;
-    const text = this.leadStartFor(agentId);
-    if (!text) return;
-    this.messages.notice(agentId, this.messages.talkOf(agentId) === 2
-      ? `You are now the lead of your team. ${text}`
-      : withInboxPath(`You are now the lead of your team. ${text}\nRun \`inbox team\` for your crew and what waits for you.`));
+    const text = this.leadStartFor(agentId, null, 1);
+    const v2 = this.leadStartFor(agentId, null, 2);
+    if (!text || !v2) return;
+    // Both briefs: it is typed in the talk version the agent reads when it is delivered, which may change before then.
+    this.messages.notice(agentId, withInboxPath(`You are now the lead of your team. ${text}\nRun \`inbox team\` for your crew and what waits for you.`),
+      { about: "lead", text: `You are now the lead of your team. ${v2}` });
   }
 
   /**

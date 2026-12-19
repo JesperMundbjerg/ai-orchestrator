@@ -906,6 +906,17 @@ export interface Message {
   thread?: string;
   /** A crew member's report to its lead (`report`), as its fields; `text` is the same report as the lead reads it. */
   report?: CrewReport;
+  /** An office notice: what it is about, and, where it has one, its line for a session on talk v2 (`text` is today's). */
+  notice?: OfficeNotice;
+}
+
+/**
+ * What an office notice is about (`team-idle`, `unpresented`, `ack-loop`, …), typed on talk v2 as `about=`, and its one
+ * line there, naming the office's tools. Without `text`, a session on v2 is typed today's text.
+ */
+export interface OfficeNotice {
+  about: string;
+  text?: string;
 }
 
 export const REPORT_STATUSES = ["done", "blocked", "progress"] as const;

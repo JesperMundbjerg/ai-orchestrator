@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -884,4 +884,13 @@ export function itemThreads(db: DatabaseSync): void {
   addColumn(db, "items", "thread_id", "TEXT");
   db.exec("UPDATE items SET thread_id = 't' || replace(id, '-', '') WHERE thread_id IS NULL");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS items_thread ON items (thread_id)");
+}
+
+/**
+ * Append-only migration 51: what an office notice is about and its line for a session on talk v2 (`messages.notice`,
+ * agent-talk DESIGN §7 step 11), as JSON beside today's text, which a v1 session is still typed. Older notices have none
+ * and read as before.
+ */
+export function officeNotices(db: DatabaseSync): void {
+  addColumn(db, "messages", "notice", "TEXT");
 }

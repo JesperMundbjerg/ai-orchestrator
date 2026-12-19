@@ -94,6 +94,17 @@ test("finishing refuses while anything is uncommitted, and tells the lead to lan
   assert.ok(existsSync(p.atoms), "nothing is removed");
 });
 
+test("a lead on talk v2 is told the same in one line, about=finish, naming say instead of the inbox command", async () => {
+  const p = project();
+  p.world.messages.setTalk(p.lead, 2);
+  writeFileSync(join(p.atoms, "b.txt"), "b\n");
+  await assert.rejects(p.world.deleteTeam(p.team.id, { force: true }), /Atoms is not finished/);
+  const [notice] = p.fromOffice();
+  assert.match(notice!.text, /tell the founder it is ready to finish with `\S*inbox say founder`\.$/, "today's text is stored, for a session on v1");
+  assert.equal(notice!.notice?.about, "finish");
+  assert.match(notice!.notice!.text!, /^The founder wants to finish Atoms, but its work has not landed: 1 uncommitted change in \S+\. Commit and land it on dev the usual way \(through the project's pipeline\), then tell the founder it is ready to finish \(say\)\.$/);
+});
+
 test("commits not on the published integration branch refuse finishing and tell the lead, even once the main checkout has them", async () => {
   const p = project();
   writeFileSync(join(p.atoms, "b.txt"), "b\n");

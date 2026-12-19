@@ -3,7 +3,7 @@
 // nudge ledger (`presentation:<path>`, the shared 30-minute cooldown; `team-idle:<path>`, the whole-team latch),
 // what an explanation is measured against stays here (reminded head, lead and message; the idle episode's cutoff).
 import type { DatabaseSync } from "node:sqlite";
-import type { WorldAgent, WorldState, WorldTeam } from "../shared/types.ts";
+import type { OfficeNotice, WorldAgent, WorldState, WorldTeam } from "../shared/types.ts";
 import { Nudges } from "./nudges.ts";
 import { checkoutOf, git } from "./worktrees.ts";
 import { withInboxPath } from "./inboxtext.ts";
@@ -33,6 +33,8 @@ type TeamIdleHistory = { members: string | null; message_after: number | null; h
 const MINUTE = 60_000;
 /** Both reminders of one project share this cooldown. */
 const COOLDOWN_MS = 30 * MINUTE;
+/** The same on talk v2: one line naming the tools; what to do then is in the lead's brief. */
+const WHOLE_TEAM_IDLE_V2 = "Your whole team has been idle for 5 minutes: present finished work (milestone), ask for what you need (decide), or tell the founder what happens next (say).";
 const WHOLE_TEAM_IDLE = "Your whole team has been idle for 5 minutes. Present the work (inbox milestone, short --context and --fixed), or ask the founder for what you wait on (inbox decide, with options or an open question; until it answers keep working on whatever does not depend on it), or say what happens next (inbox say founder).";
 
 export class Unpresented {
@@ -144,13 +146,13 @@ export class Unpresented {
   }
 
   /** Called by office reactions and the existing 30-second poll. Returns whether counts changed. */
-  tick(state: WorldState, now: number, notice: (leadId: string, text: string) => void): boolean {
+  tick(state: WorldState, now: number, notice: (leadId: string, text: string, v2: OfficeNotice) => void): boolean {
     const changed = this.observe(state, now, notice);
     if (changed) this.changed();
     return changed;
   }
 
-  private observe(state: WorldState, now: number, notice: (leadId: string, text: string) => void): boolean {
+  private observe(state: WorldState, now: number, notice: (leadId: string, text: string, v2: OfficeNotice) => void): boolean {
     let changed = false;
     const active = new Set<string>();
     for (const team of state.teams) {
@@ -172,6 +174,7 @@ export class Unpresented {
       const history = this.history(team.path);
       if (!this.nudges.due(`presentation:${team.path}`, now)) continue;
       const reasons: string[] = [];
+      const v2: string[] = [];
       if (sample?.count || wholeTeam) {
         // Revalidate before sending: a decision or new commit may have appeared inside the
         // polling window. A whole-team reminder must include newly unpresented work too.
@@ -181,7 +184,7 @@ export class Unpresented {
         // Consume a HEAD change found by revalidation before latching this reminder;
         // otherwise the next cached poll would mistake it for work done after the reminder.
         wholeTeam = this.wholeTeamReady(team, team.path, members, now, sample?.head ?? null);
-        if (wholeTeam) reasons.push(WHOLE_TEAM_IDLE);
+        if (wholeTeam) { reasons.push(WHOLE_TEAM_IDLE); v2.push(WHOLE_TEAM_IDLE_V2); }
         const openAtHead = sample && this.db.prepare(`SELECT 1 FROM items WHERE presented_path = ? AND presented_head = ?
           AND state IN ('needs_attention', 'snoozed') LIMIT 1`).get(team.path, sample.head);
         const explained = history?.reminded_head === sample?.head && history?.reminded_message != null
@@ -192,13 +195,15 @@ export class Unpresented {
             reminded_lead = excluded.reminded_lead, reminded_message = excluded.reminded_message`)
             .run(team.path, sample.head, lead.id, this.lastMessage());
           reasons.push(`Unpresented work: ${sample.count} ${sample.count === 1 ? "commit" : "commits"} since you last showed the founder (${sample.latest}). Show it now with inbox milestone (short --context and --fixed, then --screenshot, --page or --video), or say with inbox say founder why it is not ready.`);
+          const commits = `${sample.count} ${sample.count === 1 ? "commit" : "commits"}`;
+          v2.push(`${commits} since you last showed the founder (${sample.latest}): show ${sample.count === 1 ? "it" : "them"} (milestone), or tell the founder why ${sample.count === 1 ? "it is" : "they are"} not ready (say).`);
         }
       }
       // Set both guards before enqueueing: its broadcast may re-enter office reactions.
       if (wholeTeam) this.nudges.say(`team-idle:${team.path}`, { target: lead.id, stage: 1, at: now, cooldownMs: null });
       if (!reasons.length) continue;
       this.nudges.say(`presentation:${team.path}`, { target: lead.id, stage: 1, at: now, cooldownMs: COOLDOWN_MS });
-      notice(lead.id, withInboxPath(reasons.join("\n\n")));
+      notice(lead.id, withInboxPath(reasons.join("\n\n")), { about: wholeTeam ? "team-idle" : "unpresented", text: v2.join(" ") });
     }
     for (const path of this.idle.keys()) if (!active.has(path)) this.idle.delete(path);
     for (const path of this.samples.keys()) if (!active.has(path)) this.samples.delete(path);
