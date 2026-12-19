@@ -209,7 +209,7 @@ INBOX_BROWSER_CLEANUP=0
 
 The current environment overrides `office.env`. Ordinary `npm start` does not load that file. Verify the chosen port, data directory and socket before restarting any existing office.
 
-The script also sets `INBOX_LAUNCHAGENT=1`, which only offers Settings' **Start the office at login** (macOS). Once the founder installs it there (one file, `~/Library/LaunchAgents/local.review-inbox.office.plist`), launchd runs the office: at login, again after a failure, and when this script restarts it (the job is let go and loaded again, and its settings are the agent's file's, then `office.env`). Removing it in Settings deletes the file; the next restart lets launchd's job go and starts the office as above.
+The script also sets `INBOX_LAUNCHAGENT=1`, which only offers Settings' **Start the office at login** (macOS). Once the founder installs it there (one file, `~/Library/LaunchAgents/local.review-inbox.office.plist`), launchd runs the office: at login, again after a failure, and when this script restarts it (the job is let go and loaded again, and its settings are the agent's file's, then `office.env`). Removing it in Settings deletes the file; the next restart lets launchd's job go and starts the office as above. An office launchd starts also starts again, in the office, the sessions a reboot or a logout cut, each on its conversation; one cut during its turn is told once to check what that turn finished and carry on, and an office notice says what was started again and what was not, and why.
 
 ### Backup, update and deletion
 

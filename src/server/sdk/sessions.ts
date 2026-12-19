@@ -50,6 +50,16 @@ export interface SdkSessionRecord {
   endedAt: string | null;
   /** The project hooks it runs (migration 56, sdk/project-hooks.ts), or null when its project commits none. */
   hooks: HookSetRef | null;
+  /** Times in a row the office told it to carry on a turn a restart cut, no turn of its ending since (migration 57). */
+  carryOns: number;
+}
+
+/** A live record recovery found cut: what it was doing, and whether its harness ended on its own rather than by a signal. */
+export interface CutAway {
+  record: SdkSessionRecord;
+  was: SdkState;
+  /** Its harness exited by itself (a code, no signal): not what a reboot or a logout leaves. */
+  ownEnd: boolean;
 }
 
 /** The set of project hooks a session runs: its fingerprint, kept from `commit` of the main checkout `project`. */
@@ -103,6 +113,8 @@ export interface Recovered {
   running: SdkSessionRecord[];
   /** Live records whose keeper is gone: now `cut` (resumable), or `ended` when nothing ever ran. */
   cut: SdkSessionRecord[];
+  /** The cut ones again, with what each was doing and how its harness ended. */
+  away: CutAway[];
   ended: SdkSessionRecord[];
   /** Folders with a keeper.json and no live record, by folder id. */
   orphans: string[];
@@ -189,7 +201,14 @@ export class SdkSessions {
   }
 
   setState(id: string, state: Exclude<SdkState, "ended">, error: string | null = null): void {
-    this.db.prepare("UPDATE sdk_sessions SET state = ?, error = ?, updated_at = ? WHERE id = ? AND state <> 'ended'").run(state, error, this.now().toISOString(), id);
+    // A turn that ends (busy to idle) clears the carry-on count; a start's first idle does not.
+    this.db.prepare(`UPDATE sdk_sessions SET carry_ons = CASE WHEN ? = 'idle' AND state IN ('working', 'needs-you') THEN 0 ELSE carry_ons END,
+      state = ?, error = ?, updated_at = ? WHERE id = ? AND state <> 'ended'`).run(state, state, error, this.now().toISOString(), id);
+  }
+
+  /** The office told it to carry on a turn a restart cut, `count` times in a row. */
+  carriedOn(id: string, count: number): void {
+    this.db.prepare("UPDATE sdk_sessions SET carry_ons = ?, updated_at = ? WHERE id = ?").run(count, this.now().toISOString(), id);
   }
 
   /** Final: the record stays (for resume and revive), as ended. */
@@ -261,7 +280,7 @@ export class SdkSessions {
 
   /** On office start: what each live record's keeper is doing, and every keeper folder no live record owns. */
   recover(): Recovered {
-    const found: Recovered = { running: [], cut: [], ended: [], orphans: [], signalled: [], refused: [] };
+    const found: Recovered = { running: [], cut: [], away: [], ended: [], orphans: [], signalled: [], refused: [] };
     const live = new Set<string>();
     for (const r of this.live()) {
       live.add(r.id);
@@ -274,7 +293,9 @@ export class SdkSessions {
       this.endByRecord(r.id, k, found);
       if (k?.harness || r.harnessPid) {
         this.setState(r.id, "cut", k?.exit ? `ended while the office was away (${describeExit(k.exit)})` : "its keeper went while the office was away");
-        found.cut.push(this.get(r.id)!);
+        const record = this.get(r.id)!;
+        found.cut.push(record);
+        found.away.push({ record, was: r.state, ownEnd: !!k?.exit && k.exit.signal === null && k.exit.reason !== "signal" });
       } else {
         this.ended(r.id, "never started");
         found.ended.push(this.get(r.id)!);
@@ -317,7 +338,7 @@ function toRecord(row: Record<string, unknown>): SdkSessionRecord {
     cwd: String(row.cwd), worktree: str(row.worktree), model: str(row.model), effort: str(row.effort),
     keeperPid: num(row.keeper_pid), keeperStart: str(row.keeper_start), harnessPid: num(row.harness_pid), harnessPgid: num(row.harness_pgid), harnessStart: str(row.harness_start),
     state: String(row.state) as SdkState, error: str(row.error), createdAt: String(row.created_at), updatedAt: String(row.updated_at), endedAt: str(row.ended_at),
-    hooks: hookRef(row.hooks),
+    hooks: hookRef(row.hooks), carryOns: Number(row.carry_ons ?? 0),
   };
 }
 

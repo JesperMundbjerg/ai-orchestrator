@@ -37,7 +37,7 @@ import { KeeperLink, launchKeeper, readKeeperRecord } from "./keeper-client.ts";
 import type { PermissionItems } from "./permission-items.ts";
 import { projectInstructions } from "./project-instructions.ts";
 import { isSessionId } from "../records/transcripts.ts";
-import type { HookSetRef, SdkHarness, SdkSessionRecord, SdkSessions, SdkState } from "./sessions.ts";
+import type { CutAway, HookSetRef, SdkHarness, SdkSessionRecord, SdkSessions, SdkState } from "./sessions.ts";
 
 export const SDK_HANDLE = "sdk:";
 export const isSdkHandle = (handle: string): boolean => handle.startsWith(SDK_HANDLE);
@@ -472,8 +472,11 @@ export class SdkSource {
     await entry.driver.interrupt();
   }
 
-  /** On office start: reattach every session whose keeper still runs; the others are cut or ended by their records. */
-  async start(): Promise<void> {
+  /**
+   * On office start: reattach every session whose keeper still runs; the others are cut or ended by their records. Returns
+   * the ones found cut, with what each was doing, for an office started at login to resume (login-resume.ts).
+   */
+  async start(): Promise<CutAway[]> {
     const found = this.sessions.recover();
     for (const line of [...found.signalled, ...found.refused]) this.log(`sdk: ${line}`);
     for (const record of [...found.cut, ...found.ended]) this.options.permissions?.sessionGone(record.id, "the session stopped while the office was away");
@@ -484,6 +487,7 @@ export class SdkSource {
         this.log(`sdk: session ${record.id} could not be reattached: ${errorText(err)}`);
       });
     }
+    return found.away;
   }
 
   /** The office goes: every session stays with its keeper, for the next office to reattach. */

@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1014,4 +1014,13 @@ export function runRecords(db: DatabaseSync): void {
  */
 export function sdkSessionHooks(db: DatabaseSync): void {
   addColumn(db, "sdk_sessions", "hooks", "TEXT");
+}
+
+/**
+ * Append-only migration 57: how many times in a row the office told a session a restart cut to carry on its turn, with no
+ * turn of its ending since (sdk/login-resume.ts). Cleared when a turn ends; at one, a session cut mid-turn again is resumed
+ * without being told again, so a turn that takes the Mac down never runs at every login.
+ */
+export function sdkSessionCarryOns(db: DatabaseSync): void {
+  addColumn(db, "sdk_sessions", "carry_ons", "INTEGER NOT NULL DEFAULT 0");
 }

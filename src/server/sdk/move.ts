@@ -5,12 +5,14 @@
 // failed move leaves the agent running as it was. A move goes ahead only while the agent is free, and into the office only
 // with the preview on (sdk/preview.ts). A lead moves only on talk v2: in the office it runs in its seat (seats.ts), which
 // talks only through the office's tools and takes its prompt from the lead's brief, so its brief goes with it both ways.
+// The same composition starts again in the office a session a reboot cut (`resumeCut`, for login-resume.ts).
 
 import type { AgentMoved, Harness, WorldAgent } from "../../shared/types.ts";
 import type { LiveAgent, SessionPlace } from "../agent-source.ts";
 import { briefFlags, hookSettings, resumeFlags } from "../briefs.ts";
 import { InboxError } from "../errors.ts";
 import { talkFlags } from "../talkflags.ts";
+import type { SdkSessionRecord } from "./sessions.ts";
 
 const FREE: ReadonlySet<string> = new Set(["idle", "done"]);
 const EFFORTS: ReadonlySet<string> = new Set(["low", "medium", "high", "xhigh", "max"]);
@@ -161,6 +163,43 @@ export class Moves {
       const back = await this.startOffice(at).then(() => null, (e: Error) => e.message);
       if (back === null) throw new InboxError(502, `${agent.name} did not start in a terminal (${why}), so it runs in the office again, in the same conversation`);
       throw this.stranded(agent, `did not start in a terminal (${why}), nor again in the office (${back})`);
+    }
+  }
+
+  /**
+   * A session a reboot or a logout cut, started again in the office on its conversation, as it ran: the same agent, name,
+   * checkout, seat, model and effort, its start composed now as a move's is (a Claude lead's brief, a Claude crew member's
+   * talk; Pi's model and level with its talk). Refused, saying why, when the office no longer knows its agent, its agent
+   * runs somewhere already or is being switched, or its harness has no record of the conversation; a start that fails
+   * closes the record it opened. Returns the new session's handle.
+   */
+  async resumeCut(record: SdkSessionRecord): Promise<string> {
+    const agent = record.agentId ? this.o.agents().find((a) => a.id === record.agentId) : undefined;
+    const name = record.name ?? agent?.name ?? "it";
+    if (!agent) throw new InboxError(409, `the office no longer knows ${name} as an agent`);
+    if (!record.sessionId || !record.name) throw new InboxError(409, `the office kept no conversation of ${agent.name}'s to start again`);
+    if (record.harness !== "claude" && record.harness !== "pi") throw new InboxError(409, `${agent.name} runs ${record.harness}, which the office does not run`);
+    if (this.moving.has(agent.id)) throw new InboxError(409, `${agent.name} is being moved`);
+    if (this.o.held().has(agent.id)) throw new InboxError(409, `${agent.name} is being switched to another harness`);
+    if (agent.paneId) throw new InboxError(409, `${agent.name} runs already (${agent.paneId.startsWith(SDK) ? "in the office" : "in a terminal"})`);
+    if (record.harness === "claude" && !(await this.o.office.recorded(record.cwd, record.sessionId))) throw new InboxError(409, `claude has no record of ${agent.name}'s conversation`);
+    const at: Place = { agent, name: record.name, cwd: record.cwd, sessionId: record.sessionId, model: record.model, effort: record.effort };
+    const args = record.harness === "pi"
+      ? [...(at.model ? ["--model", at.effort ? `${at.model}:${at.effort}` : at.model] : []), ...talkFlags("pi", this.o.talk(agent.id))]
+      : this.args(at);
+    this.moving.add(agent.id);
+    try {
+      const handle = this.o.office.open(at.cwd, { ...this.placeOf(at), ...(record.harness === "pi" ? { harness: "pi" as const } : {}) });
+      try {
+        await this.o.office.startAgent(handle, at.name, record.harness, args);
+      } catch (err) {
+        await this.o.office.closePane(handle).catch(() => {});
+        throw err;
+      }
+      return handle;
+    } finally {
+      this.moving.delete(agent.id);
+      this.o.changed();
     }
   }
 

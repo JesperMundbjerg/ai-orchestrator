@@ -31,6 +31,7 @@ import { PermissionItems } from "./sdk/permission-items.ts";
 import { SdkSource } from "./sdk/sdk-source.ts";
 import { SdkSessions } from "./sdk/sessions.ts";
 import { Moves } from "./sdk/move.ts";
+import { CARRY_ON_ABOUT, resumeAtLogin } from "./sdk/login-resume.ts";
 import { SdkPreview } from "./sdk/preview.ts";
 import { Awake, LaunchAgent } from "./launchagent.ts";
 
@@ -364,7 +365,8 @@ export function createOffice(config: OfficeConfig): Office {
     },
   });
   // A session in a crew worktree gets its dev server port, as herdr's pane does.
-  const sdk = new SdkSource(new SdkSessions(db, join(dir, "sessions")), { log, permissions, sessionEnv: (cwd) => world.devEnv(cwd) });
+  const sdkSessions = new SdkSessions(db, join(dir, "sessions"));
+  const sdk = new SdkSource(sdkSessions, { log, permissions, sessionEnv: (cwd) => world.devEnv(cwd) });
   // Settings shows which project hooks each session in the office runs.
   sdkPreview.hookSets = () => sdk.hookSets();
   // Built below, once the world it reads agents from exists.
@@ -475,8 +477,15 @@ export function createOffice(config: OfficeConfig): Office {
       connection.begin();
       void stalls?.start().catch((err: Error) => log(`stall watch: ${err.message}`));
       startIntegrations(config.startup, { herdr, machine, usage });
-      // Every session whose keeper still runs is reattached; one that lost its keeper is cut, to resume by id.
-      void sdk.start().catch((err: Error) => log(`sdk: ${err.message}`));
+      // Every session whose keeper still runs is reattached; one that lost its keeper is cut, to resume by id. An office
+      // its LaunchAgent started starts again in the office the ones a reboot or a logout cut (founder decision 9).
+      void sdk.start().then((away) => config.launchAgent?.startedByAgent ? resumeAtLogin(away, {
+        resume: (record) => moves.resumeCut(record),
+        carriedOn: (id, count) => sdkSessions.carriedOn(id, count),
+        tell: (agentId, text) => void world.messages.notice(agentId, text, { about: CARRY_ON_ABOUT }),
+        founder: (title, body, agentIds) => { world.messages.founderNotices.record(title, body, agentIds, Date.now()); world.onChange("world"); },
+        log,
+      }) : null).catch((err: Error) => log(`sdk: ${err.message}`));
       void switches.resume();
       awake?.update(working());
       guarded("lane routing", syncLaneRouting);

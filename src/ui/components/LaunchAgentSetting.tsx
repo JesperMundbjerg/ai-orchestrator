@@ -37,7 +37,9 @@ export function LaunchAgentSetting({ tick }: { tick: number }) {
       <p className="muted">
         launchd starts the office when you log in and again if it stops on a failure, and while it runs the office the Mac does
         not go to sleep on its own while an agent works (closing the lid still sleeps it). Sessions in the office keep running
-        through a restart of the office either way; a logout or a reboot ends them.
+        through a restart of the office either way. A logout or a reboot cuts them; the office launchd starts at login starts
+        them again, each on its conversation, tells one cut during its turn to check what it finished and carry on, and tells
+        you what it did.
       </p>
       <p className="muted">
         Installing writes one file, <code>{state.file}</code>, and starts nothing now. macOS then says “Background Items Added”
