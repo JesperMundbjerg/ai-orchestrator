@@ -146,7 +146,8 @@ export function hookSettings(cwd: string, systemPrompt = withInboxPath(OFFICE_TA
  * prompt, Codex as its developer instructions (a config override: it has no appended prompt). A session started on talk
  * protocol v2 also gets the office's tools (`talkFlags`), and its brief drops today's tag rules: the tools say v2's once,
  * and its deliveries carry the `<office …>` tag. Codex shows no sign of giving its model a server's instructions
- * (codex-cli 0.156.1), so its v2 brief carries the office's rules itself.
+ * (codex-cli 0.156.1), so its v2 brief carries the office's rules itself. Codex's brief replaces any developer_instructions
+ * in the person's own config.toml (DESIGN, Talk versions: known behaviour, kept).
  */
 export function briefFlags(harness: Harness, cwd: string, brief: string, talk: 1 | 2 = 1): string[] {
   const v2 = withoutTagRules(briefArgument(brief));
