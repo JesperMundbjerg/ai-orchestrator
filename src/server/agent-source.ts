@@ -76,6 +76,16 @@ export interface AgentSource {
    * office only. Null when no session the office runs holds it (a herdr pane's is on its `LiveAgent`).
    */
   handleOf?(harness: string, sessionId: string): string | null;
+  /**
+   * The effort a session the office runs is at and the levels it can change to, when the office itself is the one to say:
+   * a Claude session, which no integration reports for. Null for a herdr pane, for a session not running, and for one whose
+   * own integration reports it (Pi's office extension, as in a terminal). Inside the office only.
+   */
+  effort?(paneId: string): { current: string | null; levels: string[] } | null;
+  /** Changes that session's effort from its next model request on, and keeps it for its next start; rejects with why not. */
+  setEffort?(paneId: string, level: string): Promise<void>;
+  /** The effort a session the office runs reported for itself (its own integration): kept for its next start. */
+  keepEffort?(paneId: string, level: string): void;
   /** Gives a running agent the name it is addressed by: herdr's agent name. */
   rename?(paneId: string, name: string): Promise<void>;
   /** Makes a worktree with a workspace of its own and resolves with the pane a lead can start in. */

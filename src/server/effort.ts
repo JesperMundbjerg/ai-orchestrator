@@ -34,6 +34,31 @@ export class Efforts {
     return changedLevels || before !== JSON.stringify(entry.value);
   }
 
+  /**
+   * A session the office runs itself, whose effort the office holds (a Claude session in the office: no integration reports
+   * for it): said again each time the office looks, so it is fresh while the session runs. A change to it is applied by the
+   * office and settled at once by `settle`, never fetched by `pending`.
+   */
+  held(harness: Harness, session: string, current: string | null, levels: string[], now: number): void {
+    if (!levels.length || !levels.every(level) || (current !== null && !level(current))) return;
+    const key = this.key(harness, session);
+    const entry = this.sessions.get(key) ?? { value: { current: null, request: null }, levels: [], seen: now, requested: 0 };
+    this.expire(entry, now);
+    entry.value.current = current;
+    entry.levels = [...new Set(levels)];
+    entry.seen = now;
+    this.sessions.set(key, entry);
+  }
+
+  /** The office's answer to a held session's request: the session took the level, or `error` says why not. Its level is the office's to say again (`held`). */
+  settle(harness: Harness, session: string, id: string, error: string | null): void {
+    const entry = this.sessions.get(this.key(harness, session));
+    const request = entry?.value.request;
+    if (!entry || request?.state !== "pending" || request.id !== id) return;
+    request.state = error ? "failed" : "confirmed";
+    if (error) request.error = error.slice(0, 2000);
+  }
+
   view(harness: Harness, session: string | null, now: number): { capabilities: Pick<Capabilities, "changeEffort" | "effortUnavailable">; effort?: AgentEffort } {
     const entry = session ? this.sessions.get(this.key(harness, session)) : undefined;
     if (!entry) return { capabilities: harness === "claude" ? { effortUnavailable: "Effort control unavailable: the installed command also changes your defaults, not just this session." } : {} };

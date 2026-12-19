@@ -419,7 +419,11 @@ export class World {
     const named = events.findLast((e) => e.kind === "session_name");
     if (named) changed = this.activity.setSessionName(agent.id, sessionId, typeof named.sessionName === "string" ? named.sessionName : null) || changed;
     if (sessionId && session.harness) for (const e of events) {
-      if (e.kind === "effort" && e.effort) changed = this.efforts.report(session.harness, sessionId, e.effort, now) || changed;
+      if (e.kind !== "effort" || !e.effort) continue;
+      changed = this.efforts.report(session.harness, sessionId, e.effort, now) || changed;
+      // A session the office runs (Pi's office extension reports its own) starts again at the level it last said.
+      const held = this.source?.handleOf?.(session.harness, sessionId);
+      if (held && typeof e.effort.current === "string") this.source!.keepEffort?.(held, e.effort.current);
     }
     // Seen at once by the next read; tool calls come several a second, and the office redraws at most a few times a second.
     if (changed) this.revision++;
@@ -435,21 +439,49 @@ export class World {
 
   setEffort(agentId: string, level: unknown) {
     const agent = this.snapshot().agents.find((a) => a.id === agentId);
-    const session = agent && this.roster.join(this.inbox().tasks).find((a) => a.identity === agent.identity);
-    if (!agent?.paneId || !session?.sessionId || !agent.capabilities?.changeEffort) throw new InboxError(409, "this agent has no session-only effort control");
-    const result = this.efforts.request(agent.harness, session.sessionId, level, this.now().getTime());
+    const now = this.now().getTime();
+    const office = !!agent?.paneId && !!this.source?.inOffice?.(agent.paneId);
+    const sessionId = !agent ? null : office ? this.officeEffort(agent.harness, agent.paneId!, now) : (this.roster.join(this.inbox().tasks).find((a) => a.identity === agent.identity)?.sessionId ?? null);
+    if (!agent?.paneId || !sessionId || !agent.capabilities?.changeEffort) throw new InboxError(409, "this agent has no session-only effort control");
+    const result = this.efforts.request(agent.harness, sessionId, level, now);
+    // The office holds this session's effort: it changes it itself, and the session's answer settles the request.
+    if (office && this.source?.effort?.(agent.paneId) && this.source.setEffort) {
+      const { id, level: wanted } = result.request!;
+      this.source.setEffort(agent.paneId, wanted).then(() => null, (err: unknown) => (err instanceof Error ? err.message : String(err))).then((error) => {
+        this.efforts.settle(agent.harness, sessionId, id, error);
+        this.invalidate();
+        this.onChange("activity");
+      });
+    }
     // Even if the integration disappears, a quiet office must redraw the unconfirmed failure.
     setTimeout(() => this.onChange("activity"), EFFORT_TIMEOUT_MS).unref();
+    this.invalidate();
     this.onChange("activity");
     return result;
   }
 
+  /**
+   * What an agent the office runs keeps its effort under: its harness's own conversation, which its `LiveAgent` leaves off
+   * and its own integration reports under (Pi's office extension). When the office holds the session's effort itself (a
+   * Claude session in the office), it is said again now, so it is fresh while the session runs.
+   */
+  private officeEffort(harness: Harness, paneId: string, now: number): string | null {
+    const session = this.source?.harnessSession?.(paneId)?.sessionId ?? null;
+    const held = session ? (this.source?.effort?.(paneId) ?? null) : null;
+    if (session && held) this.efforts.held(harness, session, held.current, held.levels, now);
+    return session;
+  }
+
   /** Effort control, and for a session the office runs itself, its conversation view and Stop. */
   private controls(harness: Harness, sessionId: string | null, paneId: string | null, role: AgentRole, id: string): Pick<WorldAgent, "capabilities" | "effort"> {
-    const view = this.efforts.view(harness, sessionId, this.now().getTime());
+    const now = this.now().getTime();
+    const office = !!paneId && !!this.source?.inOffice?.(paneId);
+    const found = this.efforts.view(harness, office ? this.officeEffort(harness, paneId!, now) : sessionId, now);
+    // An office session with nothing to say yet (still starting) has no control, not a terminal command's reason for none.
+    const view = office && !found.effort ? { capabilities: {} } : found;
     const move = this.moves()?.offer({ harness, role, paneId, id }) ?? null;
     const capabilities = { ...view.capabilities, ...(move ? { move } : {}) };
-    if (!paneId || !this.source?.inOffice?.(paneId)) return { ...view, capabilities };
+    if (!office) return { ...view, capabilities };
     return { ...view, capabilities: { ...capabilities, interrupt: true, conversation: true } };
   }
 

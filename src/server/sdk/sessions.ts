@@ -186,6 +186,11 @@ export class SdkSessions {
       .run(start.name, start.model, start.effort, this.now().toISOString(), id);
   }
 
+  /** The effort a running session was changed to: its resume, a move and a restart at login start it at this one. */
+  setEffort(id: string, effort: string): void {
+    this.db.prepare("UPDATE sdk_sessions SET effort = ?, updated_at = ? WHERE id = ? AND state <> 'ended'").run(effort, this.now().toISOString(), id);
+  }
+
   /** The project hooks a session runs from now on: a start reads them again, a reattach keeps them. */
   hooksRun(id: string, hooks: HookSetRef | null): void {
     this.db.prepare("UPDATE sdk_sessions SET hooks = ?, updated_at = ? WHERE id = ? AND state <> 'ended'").run(hooks ? JSON.stringify(hooks) : null, this.now().toISOString(), id);

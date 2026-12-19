@@ -14,7 +14,7 @@
 // A message the office delivered starts with its header (`[office · …]` or `<office …>`): the verb is the first word after it.
 // It logs what it reads and writes to $FAKE_CLAUDE_LOG (JSON lines), when set.
 
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -155,7 +155,7 @@ function handle(message) {
     // An initialize also logs how many hooks of each event it registers (a reattach registers them again) and the system
     // prompt it carries: a custom prompt, a preset's append, and whether claude may record it for the conversation.
     const r = message.request;
-    note({ request: subtype, ...(subtype === "initialize" ? { hooks: Object.fromEntries(Object.entries(r.hooks ?? {}).map(([event, matchers]) => [event, matchers.length])), prompt: { system: r.systemPrompt, append: r.appendSystemPrompt, snapshot: r.systemPromptSnapshot } } : {}) });
+    note({ request: subtype, ...(subtype === "initialize" ? { hooks: Object.fromEntries(Object.entries(r.hooks ?? {}).map(([event, matchers]) => [event, matchers.length])), prompt: { system: r.systemPrompt, append: r.appendSystemPrompt, snapshot: r.systemPromptSnapshot } } : {}), ...(subtype === "apply_flag_settings" ? { settings: r.settings } : {}) });
     if (subtype === "initialize") {
       const pending = [...pendingAsks].map(([request_id, { request }]) => ({ type: "control_request", request_id, request }));
       // What the loop still waits on rides beside the response (the SDK reads it there), on every initialize after the first.
@@ -175,6 +175,10 @@ function handle(message) {
         finish("error_during_execution");
       }
       return;
+    }
+    // A settings change is refused while the file $FAKE_CLAUDE_REFUSE names is there, as a claude that will not take it.
+    if (subtype === "apply_flag_settings" && process.env.FAKE_CLAUDE_REFUSE && existsSync(process.env.FAKE_CLAUDE_REFUSE)) {
+      return out({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: "fake: settings refused" } });
     }
     if (subtype === "apply_flag_settings" || subtype === "set_model") return respond(message.request_id, {});
     return out({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: `fake: ${subtype}` } });

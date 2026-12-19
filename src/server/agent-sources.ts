@@ -25,6 +25,9 @@ export interface SessionSource {
   claudeProjects(cwd: string): Promise<string>;
   harnessSession(handle: string): { sessionId: string; transcript: string | null } | null;
   handleOf(harness: string, sessionId: string): string | null;
+  effort?(handle: string): { current: string | null; levels: string[] } | null;
+  setEffort?(handle: string, level: string): Promise<void>;
+  keepEffort?(handle: string, level: string): void;
 }
 
 const isSession = (handle: string): boolean => handle.startsWith("sdk:");
@@ -103,6 +106,20 @@ export class AgentSources implements AgentSource {
 
   handleOf(harness: string, sessionId: string): string | null {
     return this.sessions.handleOf(harness, sessionId);
+  }
+
+  // A herdr pane's effort is its integration's to report and change (effort.ts), never the source's.
+  effort(handle: string): { current: string | null; levels: string[] } | null {
+    return isSession(handle) ? (this.sessions.effort?.(handle) ?? null) : null;
+  }
+
+  async setEffort(handle: string, level: string): Promise<void> {
+    if (!isSession(handle) || !this.sessions.setEffort) throw new Error("its effort is changed by its own integration, not the office");
+    await this.sessions.setEffort(handle, level);
+  }
+
+  keepEffort(handle: string, level: string): void {
+    if (isSession(handle)) this.sessions.keepEffort?.(handle, level);
   }
 
   notify(title: string, body: string): Promise<void> {

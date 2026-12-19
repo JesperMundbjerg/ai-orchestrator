@@ -14,7 +14,7 @@ export const OFFICE_PI_EXTENSION = fileURLToPath(new URL("../../../integrations/
 export const PI_PROJECT_HOOKS = fileURLToPath(new URL("./pi-project-hooks.ts", import.meta.url));
 
 /** Pi's thinking levels (its `--model <provider/id>:<level>`). */
-const LEVELS: ReadonlySet<string> = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+export const PI_LEVELS: ReadonlySet<string> = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 export interface PiStart {
   /** As Pi names it: `provider/id`. */
@@ -37,7 +37,7 @@ export function piStart(args: readonly string[]): PiStart {
     if (flag === "--model") {
       const at = value.lastIndexOf(":");
       const level = at > 0 ? value.slice(at + 1) : "";
-      if (LEVELS.has(level)) {
+      if (PI_LEVELS.has(level)) {
         start.model = value.slice(0, at);
         start.effort = level;
       } else start.model = value;

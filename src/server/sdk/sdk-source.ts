@@ -24,7 +24,7 @@ import type { SessionDriver } from "./driver.ts";
 import { piRecorded, readPiConversation } from "./pi-conversation.ts";
 import { PiDriver, type PiSessionSpec } from "./pi-driver.ts";
 import { piEnv, resolvePi } from "./pi-env.ts";
-import { piOfficeArgs, type PiStart, piStart } from "./pi-start.ts";
+import { PI_LEVELS, piOfficeArgs, type PiStart, piStart } from "./pi-start.ts";
 import { claudeGuard, pipelineGuard } from "./pipeline-guard.ts";
 import { claudeProjectHooks, keepHookSet, keptHookSet, readHookSet, runsAny, shownSet } from "./project-hooks.ts";
 import { PI_HOOK_SET_ENV } from "./hook-steps.ts";
@@ -463,6 +463,36 @@ export class SdkSource {
     const sessionId = entry.record.sessionId;
     if (entry.record.harness === "pi") return readPiConversation(sessionId);
     return readConversation(sessionId ? locateTranscript(entry.person.home, entry.record.cwd, sessionId) : null);
+  }
+
+  /**
+   * A Claude session's effort as the office holds it, while it runs: the record's level (the start's `--effort`, then each
+   * change) and the levels the crew guide offers. A Pi session's is its office extension's to report, as in a terminal.
+   */
+  effort(handle: string): { current: string | null; levels: string[] } | null {
+    const entry = this.entries.get(recordId(handle));
+    if (!entry || !(entry.driver instanceof ClaudeDriver) || !statusOf(entry.driver.state)) return null;
+    const effort = this.sessions.get(entry.record.id)?.effort ?? null;
+    return { current: effort && EFFORTS.has(effort) ? effort : null, levels: [...EFFORTS] };
+  }
+
+  /**
+   * From claude's next model request on (its flag settings: this session only, none of the person's own defaults), and
+   * kept on the record, so its resume and a restart at login start at it. Rejects, changing nothing, when claude refuses.
+   */
+  async setEffort(handle: string, level: string): Promise<void> {
+    const entry = this.entries.get(recordId(handle));
+    if (!entry || !(entry.driver instanceof ClaudeDriver)) throw new InboxError(409, `${handle} has no effort the office changes`);
+    if (!EFFORTS.has(level)) throw new InboxError(400, `a Claude session cannot run at effort ${level}`);
+    if (!(await entry.driver.setEffort(level as EffortLevel))) throw new Error(`Claude did not take effort ${level}`);
+    this.sessions.setEffort(entry.record.id, level);
+  }
+
+  /** What a session's own integration reported its effort to be (Pi's office extension): kept for its next start. */
+  keepEffort(handle: string, level: string): void {
+    const entry = this.entries.get(recordId(handle));
+    const r = entry ? this.sessions.get(entry.record.id) : null;
+    if (r && r.effort !== level && (r.harness === "pi" ? PI_LEVELS : EFFORTS).has(level)) this.sessions.setEffort(r.id, level);
   }
 
   /** Stops the running turn (Stop), and withdraws what it asked; the session stays, idle. */
