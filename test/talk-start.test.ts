@@ -13,6 +13,10 @@ import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
 import { OFFICE_TAG_RULES } from "../src/server/leadrole.ts";
+import { briefArgument, briefFlags } from "../src/server/briefs.ts";
+import { codexOfficeServer, talkFlags, tomlString } from "../src/server/talkflags.ts";
+import { serviceUrl } from "../src/shared/agent-client.ts";
+import { INBOX_BIN } from "../src/shared/pipeline-cli.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 import { git, listenMade, noPresence } from "./helpers.ts";
 
@@ -152,6 +156,47 @@ async function piOffice(t: TestContext, flag: string | undefined) {
   const sections = () => { const options = { sections: {} as Record<string, string> }; handlers.get("before_agent_start")!({ systemPromptOptions: options }, ctx); return options.sections; };
   return { world, agent, tools, active: () => active, settled, run, sections };
 }
+
+test("a Codex start carries its brief as developer instructions; on talk v2 it also gets inbox mcp through Codex's own config overrides, its tools pre-approved, its pane passed through, and the rules in its brief", () => {
+  const brief = `You are a member of Atlas's crew. ${OFFICE_TAG_RULES}`;
+  const instructions = (flags: string[]) => {
+    assert.equal(flags[0], "-c", "Codex has no appended prompt: its brief is a config override");
+    assert.ok(flags[1]!.startsWith("developer_instructions="));
+    return JSON.parse(flags[1]!.slice("developer_instructions=".length)) as string;
+  };
+  assert.deepEqual(talkFlags("codex", 1), []);
+  const v1 = briefFlags("codex", "/w", brief, 1);
+  assert.equal(v1.length, 2, "no office tools on v1");
+  assert.equal(instructions(v1), briefArgument(brief), "v1 is the brief as every harness gets it");
+
+  const flags = talkFlags("codex", 2);
+  assert.ok(flags.every((f, i) => (i % 2 === 0 ? f === "-c" : f.startsWith("mcp_servers.office."))), "only the office server's keys, each a -c override");
+  const set = Object.fromEntries(flags.filter((_, i) => i % 2).map((f) => [f.slice("mcp_servers.office.".length, f.indexOf("=")), JSON.parse(f.slice(f.indexOf("=") + 1))]));
+  assert.deepEqual(set, {
+    command: INBOX_BIN,
+    args: ["mcp"],
+    "env.INBOX_URL": serviceUrl(), // it reaches this office
+    env_vars: ["HERDR_PANE_ID"], // inbox mcp tells its session by the pane, which Codex would not pass
+    default_tools_approval_mode: "approve", // never a question for an office tool
+  }, "every value reads back as JSON");
+  assert.deepEqual(codexOfficeServer(), { command: INBOX_BIN, args: ["mcp"], env: { INBOX_URL: serviceUrl() }, env_vars: ["HERDR_PANE_ID"], default_tools_approval_mode: "approve" }, "the same server in Codex's config shape");
+
+  const started = briefFlags("codex", "/w", brief, 2);
+  assert.deepEqual(started.slice(2), flags);
+  const v2 = instructions(started);
+  assert.ok(!v2.includes(briefArgument(OFFICE_TAG_RULES)), "no v1 tag rules");
+  assert.ok(v2.startsWith("You are a member of Atlas's crew.") && v2.endsWith(briefArgument(OFFICE_RULES)), "the rules in its brief: Codex shows no sign of giving a server's instructions to its model");
+  assert.ok(!briefFlags("claude", "/w", brief, 2).join(" ").includes(briefArgument(OFFICE_RULES)), "Claude reads them from the server, once");
+});
+
+test("a Codex override's string is TOML: JSON's escapes, and a DEL or a lone surrogate as TOML allows", () => {
+  for (const text of ['plain', 'quote " and \\ back', "line\nbreak\ttab", "ctl\u0001\u001f", "emoji 🙂 é", "$(y) `z` ${x}"]) {
+    assert.equal(JSON.parse(tomlString(text)), text, text);
+  }
+  assert.equal(tomlString("a\u007Fb"), '"a\\u007Fb"', "TOML refuses a raw DEL in a basic string");
+  assert.equal(tomlString("a\uD800b"), '"a\uFFFDb"', "TOML has no escape for a lone surrogate");
+  assert.equal(tomlString("🙂"), '"🙂"', "a pair is one character, kept");
+});
 
 test("Pi started with --inbox-talk 2 says v2, gets its seat's office tools and the rules once; their calls reach the office", async (t) => {
   const o = await piOffice(t, "2");

@@ -12,7 +12,8 @@ import { DEFAULT_LEAD, type CrewChoice } from "../shared/crewtree.ts";
 import type { CrewTreeStore } from "./crewtree.ts";
 import { INBOX_BIN, inboxCommand } from "../shared/pipeline-cli.ts";
 import { withInboxPath } from "./inboxtext.ts";
-import { talkFlags } from "./talkflags.ts";
+import { talkFlags, tomlString } from "./talkflags.ts";
+import { OFFICE_RULES } from "../shared/office-tools.ts";
 import { OFFICE_TAG_RULES, leadBrief, officePart, officePartV2, ownPartSources, roleFileProblem } from "./leadrole.ts";
 import { mergeBrief, mergeFileProblem } from "./unlanded-merge.ts";
 import type { AgentSource } from "./agent-source.ts";
@@ -142,12 +143,17 @@ export function hookSettings(cwd: string, systemPrompt = withInboxPath(OFFICE_TA
 
 /**
  * Start flags that carry a lead's brief: Claude takes it with its settings (hookSettings), Pi as its own appended system
- * prompt. A session started on talk protocol v2 also gets the office's tools (`talkFlags`), and its brief drops today's
- * tag rules: the tools say v2's once, and its deliveries carry the `<office …>` tag.
+ * prompt, Codex as its developer instructions (a config override: it has no appended prompt). A session started on talk
+ * protocol v2 also gets the office's tools (`talkFlags`), and its brief drops today's tag rules: the tools say v2's once,
+ * and its deliveries carry the `<office …>` tag. Codex shows no sign of giving its model a server's instructions
+ * (codex-cli 0.156.1), so its v2 brief carries the office's rules itself.
  */
 export function briefFlags(harness: Harness, cwd: string, brief: string, talk: 1 | 2 = 1): string[] {
-  const argument = talk === 2 ? withoutTagRules(briefArgument(brief)) : briefArgument(brief);
-  return [...(harness === "claude" ? hookSettings(cwd, argument) : ["--append-system-prompt", argument]), ...talkFlags(harness, talk)];
+  const v2 = withoutTagRules(briefArgument(brief));
+  const argument = talk === 2 ? (harness === "codex" ? `${v2} ${briefArgument(OFFICE_RULES)}` : v2) : briefArgument(brief);
+  const carried = harness === "claude" ? hookSettings(cwd, argument)
+    : harness === "codex" ? ["-c", `developer_instructions=${tomlString(argument)}`] : ["--append-system-prompt", argument];
+  return [...carried, ...talkFlags(harness, talk)];
 }
 
 /** A brief argument without today's tag rules, as written or with the inbox path. */
