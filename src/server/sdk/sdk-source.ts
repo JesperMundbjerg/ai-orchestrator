@@ -214,7 +214,7 @@ export class SdkSource {
   private readonly entries = new Map<string, Entry>();
   /** Records opened to resume a given conversation: their start is refused when claude has no record of it. */
   private readonly resumeOnly = new Set<string>();
-  private readonly memory = new Map<string, Map<string, PermissionResult>>();
+  private readonly memory = new Map<string, Map<string, unknown>>();
 
   constructor(sessions: SdkSessions, options: SdkSourceOptions = {}) {
     this.sessions = sessions;
@@ -492,7 +492,7 @@ export class SdkSource {
       driver = new ClaudeDriver(spec, (event) => this.take(entry, event), {
         query: this.runtime.query,
         reattach: how === "attach",
-        answers: this.answers(record.id),
+        answers: this.answers<PermissionResult>(record.id),
         handled: connection.handled ? (uuid) => connection!.handled!(uuid) : undefined,
         ...this.options.driver,
       });
@@ -585,16 +585,12 @@ export class SdkSource {
     return recordedUuids(locateTranscript(entry.person.home, entry.record.cwd, sessionId), [uuid]).has(uuid);
   }
 
-  private answers(id: string): AnswerStore {
-    const kept = this.options.permissions?.answers(id);
+  private answers<T>(id: string): AnswerStore<T> {
+    const kept = this.options.permissions?.answers<T>(id);
     if (kept) return kept;
-    return this.inMemory(id);
-  }
-
-  private inMemory(id: string): AnswerStore {
-    let kept = this.memory.get(id);
-    if (!kept) this.memory.set(id, (kept = new Map()));
-    return kept;
+    let memory = this.memory.get(id);
+    if (!memory) this.memory.set(id, (memory = new Map()));
+    return memory as Map<string, T>;
   }
 
   private log(line: string): void {

@@ -22,6 +22,7 @@ import type {
 import { AgentStartingError } from "../agent-starting.ts";
 import { MessageQueue, type UserInput, userMessage } from "./claude-input.ts";
 import { type ClaudeSessionSpec, claudeOptions } from "./claude-options.ts";
+import type { AnswerStore, DriverEvent, PermissionAnswer, PermissionRequest, SessionDriver } from "./driver.ts";
 import type { SdkState } from "./sessions.ts";
 
 export type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => Query;
@@ -31,44 +32,7 @@ async function sdkQuery(): Promise<QueryFn> {
   return (await import("@anthropic-ai/claude-agent-sdk")).query;
 }
 
-/** What a permission request shows the person. */
-export interface PermissionRequest {
-  requestId: string;
-  toolUseId: string;
-  toolName: string;
-  input: Record<string, unknown>;
-  /** Claude's own sentence for the ask ("Claude wants to read foo.txt"), when it gave one. */
-  title: string | null;
-  displayName: string | null;
-  description: string | null;
-  decisionReason: string | null;
-  blockedPath: string | null;
-  /** An MCP tool's server. Its name is untrusted text unless its source is `sdk` (one of the office's own). */
-  mcpServer: { name: string; source: string } | null;
-  /** A subagent's request names it. */
-  subagent: string | null;
-  /** "Allow for this session" is offered only when claude suggested the rules for it. */
-  forSession: boolean;
-}
-
-export type PermissionAnswer = { allow: true; forSession?: boolean } | { allow: false; note?: string };
-
-export type DriverEvent =
-  | { type: "state"; state: SdkState; reason: string | null }
-  | { type: "init"; model: string; permissionMode: string }
-  | { type: "receipt"; uuid: string }
-  | { type: "permission"; request: PermissionRequest }
-  | { type: "withdrawn"; requestId: string }
-  | { type: "message"; message: SDKMessage }
-  | { type: "note"; text: string }
-  /** Lines claude wrote while no office read them were dropped (the keeper's ring was full): read them from its transcript. */
-  | { type: "gap"; through: number };
-
-/** The person's answers by request id, kept where a later office finds them: a request claude asks again gets the same one. */
-export interface AnswerStore {
-  get(requestId: string): PermissionResult | undefined;
-  set(requestId: string, result: PermissionResult): void;
-}
+export type { AnswerStore, DriverEvent, PermissionAnswer, PermissionRequest } from "./driver.ts";
 
 export interface DriverOptions {
   query?: QueryFn;
@@ -113,7 +77,7 @@ interface Stopping {
   timer: ReturnType<typeof setTimeout>;
 }
 
-export class ClaudeDriver {
+export class ClaudeDriver implements SessionDriver {
   private query: Query | null = null;
   private readonly input = new MessageQueue();
   private phase: "starting" | "open" | "cut" | "ended" = "starting";

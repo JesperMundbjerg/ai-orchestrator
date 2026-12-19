@@ -1,0 +1,71 @@
+// What the session source (sdk-source.ts) needs of one harness's driver, whichever harness it drives: Claude through the
+// Agent SDK (claude-driver.ts), Codex through its app-server (codex-driver.ts). A driver opens its session, writes the
+// office's deliveries into it (each acknowledged by the harness under the delivery's uuid: the receipt), keeps the
+// session's state, turns what the harness asks into permission requests the founder answers, interrupts a turn within a
+// bound, and ends safely. Nothing here calls a model.
+
+import type { PermissionResult, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { PermissionAction } from "../../shared/types.ts";
+import type { UserInput } from "./claude-input.ts";
+import type { SdkState } from "./sessions.ts";
+
+/** What a permission request shows the person. */
+export interface PermissionRequest {
+  requestId: string;
+  toolUseId: string;
+  toolName: string;
+  input: Record<string, unknown>;
+  /** Claude's own sentence for the ask ("Claude wants to read foo.txt"), when it gave one. */
+  title: string | null;
+  displayName: string | null;
+  description: string | null;
+  decisionReason: string | null;
+  blockedPath: string | null;
+  /** An MCP tool's server. Its name is untrusted text unless its source is `sdk` (one of the office's own). */
+  mcpServer: { name: string; source: string } | null;
+  /** A subagent's request names it. */
+  subagent: string | null;
+  /** "Allow for this session" is offered: claude suggested the rules for it, or the harness always offers it (Codex). */
+  forSession: boolean;
+  /** What the card shows, when the driver has it already (Codex sends the command or the change); else it is rendered from `toolName` and `input`. */
+  action?: PermissionAction;
+}
+
+export type PermissionAnswer = { allow: true; forSession?: boolean } | { allow: false; note?: string };
+
+export type DriverEvent =
+  | { type: "state"; state: SdkState; reason: string | null }
+  | { type: "init"; model: string; permissionMode: string }
+  | { type: "receipt"; uuid: string }
+  | { type: "permission"; request: PermissionRequest }
+  | { type: "withdrawn"; requestId: string }
+  | { type: "message"; message: SDKMessage }
+  /** The session said or did something (a harness with no SDK messages): an open conversation view reads it again. */
+  | { type: "conversation" }
+  /** The conversation the session holds, once the harness names it (Codex's thread id and its rollout file). */
+  | { type: "thread"; id: string; path: string | null }
+  | { type: "note"; text: string }
+  /** Lines the harness wrote while no office read them were dropped (the keeper's ring was full). */
+  | { type: "gap"; through: number };
+
+/** The person's answers by request id, kept where a later office finds them: a request asked again gets the same one. */
+export interface AnswerStore<T = PermissionResult> {
+  get(requestId: string): T | undefined;
+  set(requestId: string, result: T): void;
+}
+
+/** One harness session as the session source drives it. */
+export interface SessionDriver {
+  readonly state: SdkState;
+  /** Why the session is cut, ended or in error. */
+  readonly why: string | null;
+  /** Free for the next queued delivery. */
+  readonly free: boolean;
+  open(): Promise<void>;
+  /** False: not written, still the office's to deliver. */
+  deliver(input: UserInput): boolean;
+  gap(through: number): void;
+  interrupt(): Promise<void>;
+  answer(requestId: string, answer: PermissionAnswer): "answered" | "unknown" | "refused";
+  end(): Promise<void>;
+}

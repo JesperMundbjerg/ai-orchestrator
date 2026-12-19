@@ -7,10 +7,9 @@
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { nullable, object, oneOf, optional, text } from "../../shared/agent-protocol.ts";
 import { PERMISSION_ANSWERS, type PermissionAction, type PermissionAnswerGiven, type PermissionItem, type PermissionState } from "../../shared/types.ts";
-import type { AnswerStore, PermissionRequest } from "./claude-driver.ts";
+import type { AnswerStore, PermissionRequest } from "./driver.ts";
 import { renderAction } from "./permission-render.ts";
 
 /** What is kept of an ask, as shown. */
@@ -53,7 +52,7 @@ export class PermissionItems {
     const detail: Detail = {
       toolName: request.toolName, title: request.title, displayName: request.displayName, description: request.description,
       decisionReason: request.decisionReason, blockedPath: request.blockedPath, subagent: request.subagent,
-      action: renderAction(request.toolName, request.input, cwd, request.mcpServer), forSession: request.forSession,
+      action: request.action ?? renderAction(request.toolName, request.input, cwd, request.mcpServer), forSession: request.forSession,
     };
     const at = this.at();
     const prior = this.db.prepare("SELECT id, state FROM sdk_permissions WHERE session = ? AND request_id = ?").get(session, request.requestId) as { id: string; state: string } | undefined;
@@ -71,12 +70,12 @@ export class PermissionItems {
     return this.get(id)!;
   }
 
-  /** Where the person's answers to one session are kept for claude, by request id: they outlive the office. */
-  answers(session: string): AnswerStore {
+  /** Where the person's answers to one session are kept for its harness, by request id, as it takes them: they outlive the office. */
+  answers<T>(session: string): AnswerStore<T> {
     return {
       get: (requestId) => {
         const row = this.db.prepare("SELECT result FROM sdk_permissions WHERE session = ? AND request_id = ? AND result IS NOT NULL").get(session, requestId) as { result: string } | undefined;
-        return row ? (JSON.parse(row.result) as PermissionResult) : undefined;
+        return row ? (JSON.parse(row.result) as T) : undefined;
       },
       set: (requestId, result) => {
         this.db.prepare("UPDATE sdk_permissions SET result = ?, updated_at = ? WHERE session = ? AND request_id = ?").run(JSON.stringify(result), this.at(), session, requestId);

@@ -188,6 +188,23 @@ test("an edit's item shows the diff against the file as it is on disk; a write, 
   assert.equal(unifiedDiff("same", "a\n", "a\n").diff, "");
 });
 
+test("a card a driver brings (Codex sends the command or its own diff) is shown as given, and an answer of its own shape is kept for it", (t) => {
+  const db = openDatabase(":memory:");
+  const items = new PermissionItems(db);
+  const rec1 = new SdkSessions(db, folder(t)).open({ harness: "codex", sessionId: null, cwd: "/w" }).id;
+  const action = { kind: "edit" as const, path: "src/lens.ts", diff: "src/lens.ts\n@@ -1 +1 @@\n-a\n+b\n", truncated: false, note: null };
+  const item = items.asked(rec1, "/w", {
+    requestId: "turn-1/patch-1", toolUseId: "patch-1", toolName: "file change", input: { paths: ["/w/src/lens.ts"] }, title: null, displayName: null,
+    description: null, decisionReason: null, blockedPath: null, mcpServer: null, subagent: null, forSession: true, action,
+  });
+  assert.deepEqual(item.action, action, "not rendered again from a tool name Claude would use");
+  assert.equal(item.forSession, true);
+  const kept = items.answers<"accept" | "decline">(rec1);
+  kept.set("turn-1/patch-1", "accept");
+  assert.equal(items.answers<string>(rec1).get("turn-1/patch-1"), "accept");
+  db.close();
+});
+
 test("over HTTP: GET lists the items, POST answers one; bad answers are refused; a service with no SDK sessions says so", async (t) => {
   const o = office(t);
   await started(o);
