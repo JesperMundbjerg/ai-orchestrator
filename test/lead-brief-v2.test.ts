@@ -11,6 +11,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
+import { InboxError } from "../src/server/errors.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
 import { CrewTreeStore } from "../src/server/crewtree.ts";
 import { crewMemberBrief, firstMate } from "../src/server/briefs.ts";
@@ -25,8 +26,8 @@ const CLAUDE: CrewChoice = { harness: "claude", model: "opus", effort: "high" };
 const PI: CrewChoice = { harness: "pi", model: "openai-codex/gpt-6-astra", effort: "high" };
 const prompt = (args: string[]) => args[args.indexOf("--append-system-prompt") + 1] ?? "";
 
-/** A lead started by the office through a fake herdr, on a crew tree whose lead choice is `use`: a project's, or a standing team's. */
-async function started(t: TestContext, use: CrewChoice, standing: boolean) {
+/** An office with a fake herdr over a real repository, on a crew tree whose lead choice is `use`; nobody started yet. */
+function office(t: TestContext, use: CrewChoice) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "lead-brief-v2-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const root = join(dir, "shuttle");
@@ -52,9 +53,23 @@ async function started(t: TestContext, use: CrewChoice, standing: boolean) {
   const presence: PresenceSource = { available: () => true, forSession: () => null, resolvePane: () => null };
   const inbox = new Inbox(db, join(dir, "files"), presence);
   const world = new World(db, source, () => inbox.state(), undefined, undefined, { crew });
-  await world.createTeam({ name: "Cosmology", purpose: "Map the sky", repository: root, ...(standing ? { standing: true } : {}) });
-  assert.equal(starts.length, 1);
-  return { world, brief: prompt(starts[0]!) };
+  return { world, root, starts, crew };
+}
+
+/** A lead started by the office through a fake herdr, on a crew tree whose lead choice is `use`: a project's, or a standing team's. */
+async function started(t: TestContext, use: CrewChoice, standing: boolean) {
+  const o = office(t, use);
+  await o.world.createTeam({ name: "Cosmology", purpose: "Map the sky", repository: o.root, ...(standing ? { standing: true } : {}) });
+  assert.equal(o.starts.length, 1);
+  return { ...o, brief: prompt(o.starts[0]!) };
+}
+
+/** A repository's adapter declaring a one-step pipeline, which a new team in it has from the start. */
+function declarePipeline(root: string): void {
+  const pipeline = { version: 1, id: "wave", label: "Checked delivery", entry: "checks", fields: [],
+    nodes: [{ id: "checks", label: "Verify candidate", kind: "step", source: "builtin:check", evidence: ["check"] }, { id: "deliver", label: "Deliver", kind: "delivery", delivery: "dev" }],
+    edges: [{ id: "finish", from: "checks", to: "deliver" }] };
+  writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "shuttle", integrationBranch: "dev", pipeline }));
 }
 
 /** Judgment a v2 lead keeps, said in its brief (asserted by phrase). */
@@ -87,6 +102,30 @@ test("a lead on talk v2 is briefed with the v2 protocol: no inbox command, no pa
   const v1 = (await started(t, CLAUDE, false)).brief;
   assert.match(v1, /inbox\S* pane/);
   assert.ok(v1.includes(OFFICE_TAG_RULES.split(";")[0]!));
+});
+
+test("a lead choice on talk v2 starts no lead in a repository whose adapter declares a pipeline: refused, with nothing made; today's talk starts it", async (t) => {
+  const refusal = (err: unknown) => err instanceof InboxError && err.status === 409 && err.code === "talk_pipeline"
+    && /lead choice starts its lead on talk v2 .*which has no pipeline part yet, and shuttle's orchestrator\.json declares a pipeline, so nothing was made: leave talk out of the lead choice/.test(err.message);
+  for (const standing of [false, true]) {
+    const o = office(t, { ...CLAUDE, talk: 2 });
+    declarePipeline(o.root);
+    await assert.rejects(o.world.createTeam({ name: "Cosmology", repository: o.root, ...(standing ? { standing: true } : {}) }), refusal);
+    assert.deepEqual([o.starts.length, o.world.state().teams.length, git(o.root, "worktree", "list").split("\n").length], [0, 0, 1], "no lead, no team, no worktree");
+    // Without talk 2 the same team starts. A project's lead is briefed with today's pipeline part at once; a standing
+    // team is bound to the repository through its lead's checkout, so it has the pipeline once its lead is seen.
+    o.crew.save({ ...structuredClone(o.crew.state().tree), lead: { use: CLAUDE, backup: PI } });
+    await o.world.createTeam({ name: "Cosmology", repository: o.root, ...(standing ? { standing: true } : {}) });
+    assert.equal(o.starts.length, 1);
+    if (!standing) assert.match(prompt(o.starts[0]!), /Pipeline: Checked delivery/);
+  }
+  // A finished project is not revived on v2 once its repository declares a pipeline either.
+  const o = await started(t, { ...CLAUDE, talk: 2 }, false);
+  const team = o.world.state().teams[0]!;
+  await o.world.deleteTeam(team.id);
+  declarePipeline(o.root);
+  await assert.rejects(o.world.revive(team.id), refusal);
+  assert.equal(o.starts.length, 1, "no second lead");
 });
 
 test("a v2 lead reads its team view and protocol with tools, never commands", async (t) => {

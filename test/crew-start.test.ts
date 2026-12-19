@@ -160,6 +160,22 @@ test("crew_start refuses, with nothing made, a rule the guide does not number, a
   assert.equal((await o.world.startCrew(o.lead, { task: "x", rule: "1.1", writes: ["a"] })).model, "opus", "a sub-rule by its number");
 });
 
+test("on a team with a pipeline crew_start starts no member on talk v2: refused with nothing made; a rule on today's talk starts", async (t) => {
+  const o = await office(t);
+  const pipeline = { version: 1, id: "wave", label: "Checked delivery", entry: "checks", fields: [],
+    nodes: [{ id: "checks", label: "Verify candidate", kind: "step", source: "builtin:check", evidence: ["check"] }, { id: "deliver", label: "Deliver", kind: "delivery", delivery: "dev" }],
+    edges: [{ id: "finish", from: "checks", to: "deliver" }] };
+  writeFileSync(join(o.root, "orchestrator.json"), JSON.stringify({ project: "atlas", integrationBranch: "main", pipeline }));
+  o.save((tree) => ({ ...tree, rules: tree.rules.map((r) => r.id === "most-tasks" ? { ...r, use: { ...r.use!, talk: 2 } } : r) }));
+  const before = { started: o.started.length, worktrees: git(o.root, "worktree", "list") };
+  await assert.rejects(o.world.startCrew(o.lead, { task: "Build.", rule: "3", writes: ["src/*"] }), (err: Error & { status?: number; code?: string }) =>
+    err.status === 409 && err.code === "talk_pipeline" && err.message === "rule 3 starts its member on talk v2 (the office's tools), which has no pipeline part yet, and Atlas has a pipeline, so nothing was started: the founder's crew guide needs that rule on today's talk (talk left out) before a member of Atlas runs it");
+  await assert.rejects(o.world.startCrew(o.lead, { task: "Pair.", rule: "3", writes: ["src/*"], shared: true }), /talk_pipeline|has a pipeline/);
+  assert.deepEqual({ started: o.started.length, worktrees: git(o.root, "worktree", "list") }, before, "no worktree, pane or member");
+  const v1 = await o.world.startCrew(o.lead, { task: "Think.", rule: "1", writes: ["src/*"] });
+  assert.equal(v1.talk, 1);
+});
+
 test("shared starts the member in a pane in the lead's checkout, on the lead's team; its task is the lead's message, never the founder's", async (t) => {
   const o = await office(t);
   o.failPrompt(true);
