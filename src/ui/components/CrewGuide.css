@@ -8,3 +8,7 @@
 .crew-draft-note { margin: 0; font-size: 13px; }
 .crew-editor { border: 0; padding: 0; margin: 0; min-width: 0; }
 @media (max-width: 540px) { .crew-preset-grid { grid-template-columns: 1fr; } }
+.crew-office { display: flex; gap: 6px; align-items: flex-start; font-size: 13px; cursor: pointer; }
+.crew-office input { padding: 0; margin: 2px 0 0; }
+.crew-office em { font-style: normal; color: var(--muted); }
+.crew-office:has(input:disabled) { cursor: default; color: var(--muted); }

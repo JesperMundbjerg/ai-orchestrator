@@ -45,15 +45,18 @@ export function piModels(store = PI_MODELS_STORE): Array<{ id: string; label: st
 export function crewCatalog(piStore = PI_MODELS_STORE): CrewCatalog {
   return {
     harnesses: [
-      { id: "claude", label: "Claude Code", models: CLAUDE_MODELS, efforts: CLAUDE_EFFORTS },
+      { id: "claude", label: "Claude Code", models: CLAUDE_MODELS, efforts: CLAUDE_EFFORTS, office: true },
       { id: "pi", label: "Pi", models: piModels(piStore), efforts: PI_EFFORTS },
     ],
   };
 }
 
+/** A choice's own fields and nothing else. */
+const plainChoice = (c: CrewChoice): CrewChoice => ({ harness: c.harness, model: c.model, effort: c.effort, ...(c.talk === 2 ? { talk: 2 as const } : {}), ...(c.backend === "sdk" ? { backend: "sdk" as const } : {}) });
+
 /** Only the known fields, trimmed, so a saved file holds nothing a hand edit left stray. */
 function clean(tree: CrewTree): CrewTree {
-  const choice = (c: CrewChoice): CrewChoice => ({ harness: c.harness, model: c.model, effort: c.effort, ...(c.talk === 2 ? { talk: 2 as const } : {}) });
+  const choice = plainChoice;
   const rule = (r: CrewRule): CrewRule => ({
     id: r.id,
     when: r.when.trim(),
@@ -132,11 +135,17 @@ export class CrewTreeStore {
   private piStore: string;
   /** A harness the office pauses for now (from the usage meters, office.ts). */
   readonly pause: () => CrewPause | null;
+  private readonly office: () => boolean;
 
-  constructor(dir: string, opts: { piStore?: string; pause?: () => CrewPause | null } = {}) {
+  /**
+   * `office`: whether a choice's `backend: "sdk"` is followed now (sessions in the office are turned on in Settings);
+   * without it, or while it says no, every member starts in a terminal as before.
+   */
+  constructor(dir: string, opts: { piStore?: string; pause?: () => CrewPause | null; office?: () => boolean } = {}) {
     this.file = join(dir, "crew-tree.json");
     this.piStore = opts.piStore ?? PI_MODELS_STORE;
     this.pause = opts.pause ?? (() => null);
+    this.office = opts.office ?? (() => false);
   }
 
   catalog(): CrewCatalog {
@@ -249,7 +258,7 @@ export class CrewTreeStore {
   choice(rule: string): CrewChoice {
     const { tree, catalog } = this.state();
     const mode = pausedMode(tree, catalog, this.pause());
-    const plain = (c: CrewChoice): CrewChoice => ({ harness: c.harness, model: c.model, effort: c.effort, ...(c.talk === 2 ? { talk: 2 as const } : {}) });
+    const plain = (c: CrewChoice): CrewChoice => startedChoice(c, catalog, this.office());
     const wanted = rule.trim().replace(/\.$/, "");
     if (wanted === "otherwise") return plain(effectiveChoice(mode, tree.fallback, tree.fallback.backup));
     const picks: string[] = [];
@@ -272,8 +281,19 @@ export class CrewTreeStore {
   /** What a lead reads: the tree, compact, each choice with the command that starts it, or with `tools` its number for `crew_start`. */
   text(opts: { tools?: boolean } = {}): string {
     const { tree, catalog, problem, activePreset, presets } = this.state();
-    return `${crewText(tree, catalog, problem, this.pause(), opts)}\nActive preset: ${presets.find((p) => p.id === activePreset)!.name}`;
+    return `${crewText(tree, catalog, problem, this.pause(), { ...opts, office: this.office() })}\nActive preset: ${presets.find((p) => p.id === activePreset)!.name}`;
   }
+}
+
+/**
+ * What a crew member started on `c` runs as: its own fields, with `backend: "sdk"` kept only while it is followed: sessions
+ * in the office are on (`office`), its harness can run there, and it is not on talk v2 (whose tools a session in the
+ * office does not have yet). Otherwise it starts in a terminal, as without it.
+ */
+export function startedChoice(c: CrewChoice, catalog: CrewCatalog, office: boolean): CrewChoice {
+  const { backend, ...rest } = plainChoice(c);
+  const inOffice = backend === "sdk" && office && talkOf(c) === 1 && !!catalog.harnesses.find((h) => h.id === c.harness)?.office;
+  return inOffice ? { ...rest, backend } : rest;
 }
 
 /** The words after `--` on `herdr agent start`: the harness's own flags for this model and effort. */
@@ -287,12 +307,14 @@ const startArgs = (c: CrewChoice): string => [...startFlags(c), ...talkFlags(c.h
 
 export const startCommand = (c: CrewChoice): string => `herdr agent start <name> --kind ${c.harness} --pane "$P" -- ${startArgs(c)}`;
 
-export function crewText(tree: CrewTree, catalog: CrewCatalog, problem: string | null = null, pause: CrewPause | null = null, opts: { tools?: boolean } = {}): string {
+export function crewText(tree: CrewTree, catalog: CrewCatalog, problem: string | null = null, pause: CrewPause | null = null, opts: { tools?: boolean; office?: boolean } = {}): string {
   const label = (id: string) => catalog.harnesses.find((x) => x.id === id)?.label ?? id;
   const describe = (c: CrewChoice) => {
     const h = catalog.harnesses.find((x) => x.id === c.harness);
     const name = h?.models.find((m) => m.id === c.model)?.label ?? modelLabel(c.model);
-    return `${name}, ${c.effort} effort, in ${h?.label ?? c.harness}${talkOf(c) === 2 ? ", with the office's tools" : ""}`;
+    // crew_start follows a choice's backend; a command the lead runs itself starts it in herdr whatever it says.
+    const office = opts.tools && startedChoice(c, catalog, !!opts.office).backend === "sdk";
+    return `${name}, ${c.effort} effort, in ${h?.label ?? c.harness}${talkOf(c) === 2 ? ", with the office's tools" : ""}${office ? ", as a session in the office (no terminal)" : ""}`;
   };
   const one = (s: string) => s.replace(/\s+/g, " ").trim();
   // Only the choice the switch allows is printed, so a lead cannot pick the harness that is switched off.

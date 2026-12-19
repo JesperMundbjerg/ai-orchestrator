@@ -329,7 +329,9 @@ export function createOffice(config: OfficeConfig): Office {
   const autoApprove: AutoApprove = new AutoApprove(db, inbox);
   // The plan's limits and each agent's use; near Claude's 5-hour limit the crew guide gives Pi under Mix, and near Codex's limits Claude.
   const usage = new Usage(db, undefined, config.usageRoots ?? USAGE_ROOTS);
-  const crew = new CrewTreeStore(dir, { piStore: config.piStore, pause: () => usage.crewPause() });
+  // Claude sessions in the office, a preview in Settings: off by default, and while off no start path runs one.
+  const sdkPreview = new SdkPreview(db);
+  const crew = new CrewTreeStore(dir, { piStore: config.piStore, pause: () => usage.crewPause(), office: () => sdkPreview.enabled() });
   crew.seed();
   // Standing lanes whose project declares an attach command: checked when read, recovered only when you ask.
   const standing = new StandingLanes(() => world.snapshot(), herdr);
@@ -343,7 +345,6 @@ export function createOffice(config: OfficeConfig): Office {
     },
   });
   const sdk = new SdkSource(new SdkSessions(db, join(dir, "sessions")), { log, permissions });
-  const sdkPreview = new SdkPreview(db);
   // Built below, once the world it reads agents from exists.
   let moves!: Moves;
   world = new World(db, new AgentSources(herdr, sdk), () => inbox.officeInputs(), undefined, undefined, {

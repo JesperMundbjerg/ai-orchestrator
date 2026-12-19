@@ -27,8 +27,9 @@ export function SdkPreviewSetting({ tick }: { tick: number }) {
       <p className="muted">
         A crew member’s Claude session can move from its terminal into the office: the same conversation goes on, read and
         answered here, with what it asks before a tool call in Needs you and Stop beside it. Moving is offered on the agent,
-        while it is idle; leads stay in their terminals. Turning this off moves nothing: a session in the office stays, and
-        can be moved back to its terminal.
+        while it is idle, and a crew guide choice marked “Runs in the office” starts its members here; leads stay in their
+        terminals. Turning this off moves nothing: a session in the office stays, and can be moved back to its terminal, and
+        new members start in terminals again.
       </p>
       <div className="row">
         <button type="button" className={`auto-approve-toggle small${state?.enabled ? " is-on" : ""}`} role="switch" aria-checked={state?.enabled ?? false}

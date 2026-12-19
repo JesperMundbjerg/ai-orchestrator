@@ -11,6 +11,12 @@ export interface CrewChoice {
   effort: string;
   /** 2: the session talks through the office's tools and reads typed office turns (talk protocol v2). Absent is today's. */
   talk?: 2;
+  /**
+   * "sdk": a crew member started on it (`crew_start`) runs as a session the office runs itself, with no terminal, while
+   * sessions in the office are turned on in Settings; else it runs in a terminal as without it. Only on a harness the
+   * catalog marks `office`, never a lead's choice. Absent is a terminal (herdr's pane).
+   */
+  backend?: "sdk";
 }
 
 export interface CrewRule {
@@ -52,6 +58,8 @@ export interface CrewCatalog {
     label: string;
     models: Array<{ id: string; label: string }>;
     efforts: string[];
+    /** It can run as a session the office runs itself (a choice's `backend`). */
+    office?: boolean;
   }>;
 }
 
@@ -222,7 +230,7 @@ export function validateCrewTree(input: unknown, catalog: CrewCatalog): CrewProb
   if (tree.version !== 1) add("version", "version must be 1");
   const modes = [MIXED, ...catalog.harnesses.map((h) => h.id)];
   if (!modes.includes(tree.mode as string)) add("mode", `mode must be one of ${modes.join(", ")}`);
-  const choice = (path: string, c: unknown) => {
+  const choice = (path: string, c: unknown, lead: boolean) => {
     const x = c as Partial<CrewChoice> | null;
     if (!x || typeof x !== "object") return add(path, "choose a harness, model and effort");
     const harness = catalog.harnesses.find((h) => h.id === x.harness);
@@ -230,12 +238,17 @@ export function validateCrewTree(input: unknown, catalog: CrewCatalog): CrewProb
     if (typeof x.model !== "string" || !MODEL.test(x.model)) add(`${path}.model`, "pick a model (letters, digits, . _ / - only)");
     if (typeof x.effort !== "string" || !harness.efforts.includes(x.effort)) add(`${path}.effort`, `effort for ${harness.label} must be one of ${harness.efforts.join(", ")}`);
     if (x.talk !== undefined && x.talk !== 2) add(`${path}.talk`, "talk is 2 (the office's tools) or left out");
+    if (x.backend === undefined) return;
+    if (x.backend !== "sdk") add(`${path}.backend`, "backend is sdk (a session the office runs) or left out (a terminal)");
+    else if (lead) add(`${path}.backend`, "a project's lead runs in a terminal: leave backend out");
+    else if (!harness.office) add(`${path}.backend`, `${harness.label} runs only in a terminal so far: leave backend out`);
+    else if (x.talk === 2) add(`${path}.backend`, "a session in the office does not have the office's tools yet: leave talk out, or run it in a terminal");
   };
   // A choice and the backup the switch turns to: each valid, and on different harnesses, so either switch position has one.
-  const pair = (path: string, use: unknown, backupPath: string, backup: unknown) => {
-    choice(path, use);
+  const pair = (path: string, use: unknown, backupPath: string, backup: unknown, lead = false) => {
+    choice(path, use, lead);
     if (backup === undefined || backup === null) return add(backupPath, "choose a backup on the other harness");
-    choice(backupPath, backup);
+    choice(backupPath, backup, lead);
     const a = (use as Partial<CrewChoice> | null)?.harness;
     const b = (backup as Partial<CrewChoice> | null)?.harness;
     if (typeof a === "string" && a === b) add(`${backupPath}.harness`, "the backup must be on the other harness");
@@ -268,7 +281,7 @@ export function validateCrewTree(input: unknown, catalog: CrewCatalog): CrewProb
   const lead = tree.lead as Partial<CrewLead> | undefined;
   if (!lead || typeof lead !== "object") add("lead", "choose what the project lead runs on");
   else {
-    pair("lead.use", lead.use, "lead.backup", lead.backup);
+    pair("lead.use", lead.use, "lead.backup", lead.backup, true);
     if (lead.why !== undefined && (typeof lead.why !== "string" || lead.why.length > 600)) add("lead.why", "keep it under 600 characters");
   }
   return problems;

@@ -190,8 +190,40 @@ try {
   await until(async () => (await previewSwitch(small).getAttribute("aria-checked")) === "false", "turned off from the phone");
   assert.deepEqual(await json("/api/settings/sdk-preview"), { enabled: false });
 
+  // 7. The crew guide: a crew member's choice on a harness that can run in the office offers "Runs in the office", the
+  // lead's never; set while the preview is off, it says the member starts in a terminal; saved, crew_start follows it.
+  await page.goto(`${url}/#/crew`);
+  const officeBox = (target) => target.locator(".crew-office");
+  await officeBox(page).first().waitFor();
+  assert.equal(await page.locator(".crew-lead .crew-office").count(), 0, "not on the lead's choice");
+  const firstRule = page.locator(".crew-rule:not(.crew-lead)").first();
+  const main = firstRule.locator(".crew-pick").first();
+  const backup = firstRule.locator(".crew-pick").nth(1);
+  assert.equal(await backup.locator(".crew-office").count(), 0, "not on the other harness, which runs only in a terminal");
+  const box = main.getByRole("checkbox", { name: /Runs in the office/ });
+  assert.equal(await box.isChecked(), false, "off until the founder sets it");
+  await box.check();
+  await main.getByText(/sessions in the office are off in Settings, so it starts in a terminal/).waitFor();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText(/^Saved\./).waitFor();
+  assert.equal((await json("/api/world/crew-tree")).tree.rules[0].use.backend, "sdk", "saved on the rule's choice");
+  await main.scrollIntoViewIfNeeded();
+  await shot(page, "9-crew-guide-in-the-office.png");
+  await post("/api/settings/sdk-preview", { enabled: true });
+  await page.reload();
+  await box.waitFor();
+  assert.equal(await box.isChecked(), true, "kept");
+  assert.equal(await main.getByText(/off in Settings/).count(), 0, "no note while the preview is on");
+  await small.goto(`${url}/#/crew`);
+  await officeBox(small).first().waitFor();
+  await officeBox(small).first().scrollIntoViewIfNeeded();
+  await shot(small, "10-phone-dark-crew-guide.png");
+  const crewOverflow = await small.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.ok(crewOverflow <= 0, `the crew guide fits the phone (${crewOverflow}px)`);
+  await post("/api/settings/sdk-preview", { enabled: false });
+
   assert.deepEqual(errors, [], "no page errors");
-  console.log(`sdk ui: permission card (command, diff, allow, deny with note), conversation view, composer, Stop, the preview switch in Settings, phone and dark ok; evidence in ${out}`);
+  console.log(`sdk ui: permission card (command, diff, allow, deny with note), conversation view, composer, Stop, the preview switch in Settings, "Runs in the office" in the crew guide, phone and dark ok; evidence in ${out}`);
 } finally {
   await browser?.close();
   await office?.stop();

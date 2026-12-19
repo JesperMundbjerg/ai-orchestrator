@@ -496,25 +496,39 @@ export class Teams {
     if (talk === 2 && this.pipelines.teamView(team.id).protected) {
       throw new InboxError(409, `rule ${input.rule} starts its member on talk v2 (the office's tools), which has no pipeline part yet, and ${team.name} has a pipeline, so nothing was started: the founder's crew guide needs that rule on today's talk (talk left out) before a member of ${team.name} runs it`, "talk_pipeline");
     }
+    // The rule's choice runs as a session the office runs itself (its backend, followed while sessions in the office are
+    // on): its worktree is made with no pane, and its handle stands in for one.
+    const openSession = choice.backend === "sdk" ? this.source.openSession?.bind(this.source) : undefined;
+    if (choice.backend === "sdk" && !openSession) throw new InboxError(409, "the guide's rule starts this member as a session in the office, and this service runs none: nothing was started");
     let worktree: CrewWorktreeMade | null = null;
     let paneId: string;
     let cwd: string;
     let name: string;
     if (input.shared) {
-      if (!this.source.openPane || !me.cwd) throw new InboxError(409, "this herdr cannot open a pane in your checkout: start the member in a worktree of its own (leave shared out)");
+      if (!me.cwd || (!openSession && !this.source.openPane)) throw new InboxError(409, "this herdr cannot open a pane in your checkout: start the member in a worktree of its own (leave shared out)");
       name = this.freeAgentName("crew");
       cwd = me.cwd;
-      paneId = await this.source.openPane(cwd, me.paneId, name).catch((err: Error) => { throw new InboxError(502, `herdr could not open a pane in ${cwd}: ${err.message}`); });
+      paneId = openSession ? openSession(cwd, { teamId: team.id })
+        : await this.source.openPane!(cwd, me.paneId, name).catch((err: Error) => { throw new InboxError(502, `herdr could not open a pane in ${cwd}: ${err.message}`); });
       this.roster.paneOpened(session, paneId);
     } else {
-      worktree = await this.openWorktree(session, input.slug);
-      paneId = worktree.paneId!;
+      worktree = await this.openWorktree(session, input.slug, { pane: !openSession });
       cwd = worktree.path;
+      if (openSession) {
+        paneId = openSession(cwd, { teamId: team.id, worktree: cwd });
+        this.roster.paneOpened(session, paneId);
+      } else paneId = worktree.paneId!;
       name = this.freeAgentName(worktree.branch.replace(/^worktree-/, ""));
     }
     try {
       await this.source.startAgent(paneId, name, harness, [...startFlags(choice), ...briefFlags(harness, cwd, crewMemberBrief(team.name, me.name, talk), talk)]);
     } catch (err) {
+      if (openSession) {
+        // The office's own start says definitely whether it runs: one that failed has closed its record and left nothing running.
+        await this.source.closePane(paneId).catch(() => {});
+        const left = worktree ? `the worktree ${worktree.path} is made, but no member is running in it: crew_finish ${name} removes it` : "no member was started in your checkout";
+        throw new InboxError(502, `${left} (the office could not start its session: ${(err as Error).message})`);
+      }
       // herdr gave up waiting for it to look ready, but it may be running all the same.
       await this.source.refresh?.().catch(() => {});
       if (!this.source.live().some((a) => a.paneId === paneId && a.harness === harness)) {

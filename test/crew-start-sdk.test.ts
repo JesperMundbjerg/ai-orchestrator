@@ -1,0 +1,165 @@
+// A crew member started as a session the office runs itself (sdk-host step 9b): a crew guide choice's `backend: "sdk"` is
+// followed by crew_start while sessions in the office are turned on in Settings, and only then. The member's worktree is
+// made with no pane, its session starts in it with the choice's model and effort and the member's brief, and its task is
+// the lead's message, delivered to the session. Off, or on a choice the office cannot run, it starts in herdr as before.
+// herdr is a fake that makes worktrees with git; the session is the scripted claude (no process, no model).
+
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { AgentSources } from "../src/server/agent-sources.ts";
+import { CrewTreeStore, crewCatalog } from "../src/server/crewtree.ts";
+import { openDatabase } from "../src/server/db.ts";
+import { Inbox } from "../src/server/inbox.ts";
+import { type Person, SdkSource } from "../src/server/sdk/sdk-source.ts";
+import { SdkSessions } from "../src/server/sdk/sessions.ts";
+import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
+import { validateCrewTree, type CrewChoice, type CrewTree } from "../src/shared/crewtree.ts";
+import { git, noPresence, tempDir } from "./helpers.ts";
+import { answering, scriptedClaude, type ClaudeScript } from "./scripted-claude.ts";
+
+const RULES = { defaultMode: null, allow: [], ask: [], deny: [], notes: [] };
+
+async function office(t: TestContext, script: ClaudeScript = answering()) {
+  const dir = realpathSync(tempDir(t, "crew-sdk-"));
+  const root = join(dir, "repo");
+  git(dir, "init", "-q", "-b", "main", root);
+  git(root, "commit", "-q", "--allow-empty", "-m", "init");
+
+  let live: LiveAgent[] = [];
+  let roots = 0;
+  const herdrCalls: string[] = [];
+  const herdr: AgentSource = {
+    available: () => true,
+    live: () => live,
+    prompt: async () => {},
+    notify: async () => {},
+    createWorktree: async (repoRoot, place) => {
+      herdrCalls.push(`createWorktree ${place.path}`);
+      git(repoRoot, "worktree", "add", "-q", "-b", place.branch, place.path, ...(place.base ? [place.base] : []));
+      return { paneId: `w9:p${++roots}` };
+    },
+    openPane: async (cwd) => { herdrCalls.push(`openPane ${cwd}`); return `w2:p${++roots}`; },
+    startAgent: async (paneId, name, harness) => {
+      herdrCalls.push(`startAgent ${paneId} ${name}`);
+      live = [...live, { paneId, harness, sessionId: `s-${paneId}`, cwd: null, status: "idle", title: null, name }];
+    },
+    closePane: async (paneId) => { live = live.filter((a) => a.paneId !== paneId); },
+    panes: async () => [],
+    workspaces: async () => [],
+    closeWorkspace: async () => {},
+    removeWorktree: async (repoRoot, path) => { git(repoRoot, "worktree", "remove", "--force", path); },
+  };
+
+  const claude = scriptedClaude(script);
+  const db = openDatabase(":memory:");
+  t.after(() => db.close());
+  const sessions = new SdkSessions(db, join(dir, "s"));
+  const person: Person = { executable: "/nonexistent/claude", env: { HOME: dir, PATH: "/usr/bin:/bin" }, home: dir, rules: RULES };
+  const sdk = new SdkSource(sessions, {
+    runtime: { person: async () => person, connect: async () => ({ detach: () => {} }), query: claude.query },
+    receiptMs: 2000,
+    driver: { wedgeMs: 500, settleMs: 50, graceMs: 500 },
+    release: { releaseMs: 20, pollMs: 5 },
+  });
+  t.after(() => sdk.stop());
+  const preview = { on: false };
+  const crew = new CrewTreeStore(dir, { piStore: join(dir, "none.json"), office: () => preview.on });
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
+  const world = new World(db, new AgentSources(herdr, sdk), () => inbox.state(), undefined, undefined, { decisions: inbox, crew });
+  const lead = { harness: "claude" as const, sessionId: "lead", cwd: root };
+  const { team } = await world.createDesktopTeam(lead, { name: "Atlas" });
+  /** Rule 1 of the default guide (Opus, medium effort) run in the office. */
+  const inOffice = (change: (c: CrewChoice) => CrewChoice = (c) => ({ ...c, backend: "sdk" })) =>
+    crew.save(((tree: CrewTree) => ({ ...tree, rules: tree.rules.map((r, i) => (i === 0 ? { ...r, use: change(r.use!) } : r)) }))(structuredClone(crew.state().tree)));
+  return { dir, root, world, sdk, sessions, claude, crew, team, lead, preview, herdrCalls, inOffice };
+}
+
+test("with sessions in the office off, a rule's backend changes nothing: the member starts in herdr, and the guide says nothing of the office", async (t) => {
+  const o = await office(t);
+  o.inOffice();
+  assert.doesNotMatch(o.crew.text({ tools: true }), /in the office/);
+  const s = await o.world.startCrew(o.lead, { task: "Grind the lens.", rule: "1", writes: ["src/lens*"] });
+  assert.match(s.paneId, /^w9:p\d+$/, "herdr's pane");
+  assert.ok(o.herdrCalls.some((c) => c.startsWith(`startAgent ${s.paneId} crew-1`)));
+  assert.equal(o.claude.attachments.length, 0, "no session in the office");
+});
+
+test("on, crew_start makes the member's worktree with no pane, starts its session there on the rule's choice with its brief, and gives it the lead's task", async (t) => {
+  const o = await office(t);
+  o.inOffice();
+  o.preview.on = true;
+  assert.match(o.crew.text({ tools: true }), /1\. When: .*\n.*Opus 5\.5, medium effort, in Claude Code, as a session in the office \(no terminal\)/);
+  assert.doesNotMatch(o.crew.text(), /in the office/, "a command a lead runs itself starts in herdr, so the printed guide says nothing of it");
+
+  const s = await o.world.startCrew(o.lead, { task: "Grind the lens.", rule: "1", writes: ["src/lens*", "test/lens*"] });
+  assert.match(s.paneId, /^sdk:[0-9a-f]{16}$/);
+  assert.deepEqual([s.name, s.harness, s.model, s.effort, s.talk, s.worktree?.path, s.worktree?.paneId], ["crew-1", "claude", "opus", "medium", 1, join(o.dir, "repo-crew-1"), null]);
+  assert.ok(existsSync(join(o.dir, "repo-crew-1")));
+  assert.deepEqual(o.herdrCalls.filter((c) => !c.includes(o.team.path)), [], "herdr made nothing for it: no worktree, pane or agent");
+
+  const options = o.claude.latest().options;
+  assert.equal(options.cwd, join(o.dir, "repo-crew-1"));
+  assert.equal(options.model, "opus");
+  assert.equal(options.effort, "medium");
+  assert.match(JSON.stringify(options.systemPrompt), /You are a member of Atlas's crew/);
+  const member = o.world.state().agents.find((a) => a.paneId === s.paneId)!;
+  assert.deepEqual([member.teamId, member.role], [o.team.id, "member"], "the team's member, reached by the name it was started with (crew-1)");
+  assert.equal(member.capabilities?.conversation, true, "its conversation is in the office");
+
+  // The task is the lead's own message, delivered to the session once it is ready.
+  await o.world.react();
+  const said = o.claude.latest().inputs.map((m) => JSON.stringify(m.message.content)).join("\n");
+  assert.match(said, /Grind the lens\.\\n\\nWrites: src\/lens\*, test\/lens\*/);
+  assert.match(said, /your lead \(Atlas\)/);
+
+  // Finished as a crew member in a worktree is: its session ended, then its worktree removed.
+  const done = await o.world.finishCrew(o.lead, "crew-1");
+  assert.ok(done.closed.some((line) => line.includes(s.paneId)), done.closed.join("; "));
+  assert.equal(o.sessions.get(s.paneId.slice(4))!.state, "ended");
+  assert.ok(!existsSync(join(o.dir, "repo-crew-1")));
+});
+
+test("on, a shared member runs in the office in the lead's checkout with no pane opened", async (t) => {
+  const o = await office(t);
+  o.inOffice();
+  o.preview.on = true;
+  const s = await o.world.startCrew(o.lead, { task: "Pair with me.", rule: "1", writes: ["docs/*"], shared: true });
+  assert.match(s.paneId, /^sdk:/);
+  assert.equal(s.worktree, null);
+  assert.equal(o.claude.latest().options.cwd, o.root, "the lead's own checkout");
+  assert.ok(!o.herdrCalls.some((c) => c.startsWith("openPane")));
+  assert.equal(o.world.state().agents.find((a) => a.paneId === s.paneId)?.teamId, o.team.id);
+});
+
+test("a session that does not start is said, with its worktree left for crew_finish and nothing running", async (t) => {
+  const o = await office(t, { init: "fail" });
+  o.inOffice();
+  o.preview.on = true;
+  await assert.rejects(o.world.startCrew(o.lead, { task: "Grind.", rule: "1", writes: ["src/*"] }), (e: { status: number; message: string }) =>
+    e.status === 502 && e.message.includes(`the worktree ${join(o.dir, "repo-crew-1")} is made, but no member is running in it: crew_finish crew-1 removes it`) && /the office could not start its session/.test(e.message));
+  assert.deepEqual(o.sdk.live(), []);
+  assert.ok(!o.herdrCalls.some((c) => c.startsWith("startAgent")), "and nothing started in herdr instead");
+});
+
+test("the founder's switch to the other harness starts the rule's backup, which runs in herdr", async (t) => {
+  const o = await office(t);
+  o.inOffice();
+  o.preview.on = true;
+  o.crew.save({ ...structuredClone(o.crew.state().tree), mode: "pi" });
+  const s = await o.world.startCrew(o.lead, { task: "Think.", rule: "1", writes: ["src/*"] });
+  assert.deepEqual([s.harness, s.paneId.startsWith("w9:")], ["pi", true]);
+  assert.equal(o.claude.attachments.length, 0);
+});
+
+test("the guide refuses a backend on a lead's choice, on a harness the office cannot run, with the office's tools, or one it does not know", () => {
+  const catalog = crewCatalog("/nonexistent/models.json");
+  const tree = structuredClone(new CrewTreeStore("/nonexistent").state().tree) as CrewTree;
+  assert.deepEqual(validateCrewTree({ ...tree, rules: tree.rules.map((r, i) => (i === 0 ? { ...r, use: { ...r.use!, backend: "sdk" } } : r)) }, catalog), [], "a crew member's Claude choice may run in the office");
+  const problems = (change: (t: CrewTree) => CrewTree) => validateCrewTree(change(structuredClone(tree)), catalog).map((p) => `${p.path}: ${p.message}`);
+  assert.deepEqual(problems((x) => ({ ...x, lead: { ...x.lead, use: { ...x.lead.use, backend: "sdk" } } })), ["lead.use.backend: a project's lead runs in a terminal: leave backend out"]);
+  assert.deepEqual(problems((x) => ({ ...x, fallback: { ...x.fallback, backup: { ...x.fallback.backup, backend: "sdk" } } })), ["fallback.backup.backend: Pi runs only in a terminal so far: leave backend out"]);
+  assert.deepEqual(problems((x) => ({ ...x, fallback: { ...x.fallback, talk: 2, backend: "sdk" } })), ["fallback.backend: a session in the office does not have the office's tools yet: leave talk out, or run it in a terminal"]);
+  assert.deepEqual(problems((x) => ({ ...x, fallback: { ...x.fallback, backend: "cloud" as "sdk" } })), ["fallback.backend: backend is sdk (a session the office runs) or left out (a terminal)"]);
+});
