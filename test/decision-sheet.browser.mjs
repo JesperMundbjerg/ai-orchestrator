@@ -74,7 +74,8 @@ try {
   await page.getByText("3 remaining", { exact: true }).waitFor();
   // Words in the field go with the option you choose, as its note.
   await card(1).locator("textarea").fill("Keep mute visible.");
-  await card(1).getByRole("button", { name: /^Sound off/ }).getByText("with your note").waitFor();
+  await card(1).getByRole("button", { name: /^Sound off/ }).getByText("sends your comment").waitFor();
+  await card(1).getByText(/^Choose an option to send this as your comment with it, or Ask question/).waitFor();
   await card(1).getByRole("button", { name: /^Sound off/ }).focus();
   await page.keyboard.press("Space");
   await card(1).getByText("Answered: Sound off", { exact: true }).waitFor();
@@ -119,6 +120,14 @@ try {
   await post("/api/agent/items", { ...submissions[0], item: { ...submissions[0].item, context: "New evidence changes the trade-off." } });
   await card(0).getByRole("button", { name: /^Docked/ }).waitFor();
   await page.getByText("1 remaining", { exact: true }).waitFor();
+  // Ask question: a labelled field and a full button send the words without choosing; the card stays with you.
+  const ask = card(0).getByRole("textbox", { name: "Ask a question, or add a comment to your choice" });
+  await ask.fill("What does Docked cost on a phone?");
+  await card(0).getByRole("button", { name: "Ask question", exact: true }).click();
+  await card(0).locator(".item-thread .say.you", { hasText: "What does Docked cost on a phone?" }).waitFor();
+  await card(0).getByRole("button", { name: /^Docked/ }).waitFor();
+  assert.equal((await (await fetch(`${url}/api/items/${ids[0]}`)).json()).item.state, "needs_attention");
+  assert.equal(requests.at(-1).action, "discuss");
   await card(0).getByRole("button", { name: "Later ▾", exact: true }).click();
   await card(0).getByRole("button", { name: /Snooze 1/ }).click();
   await page.getByText("All caught up", { exact: true }).waitFor();

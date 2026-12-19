@@ -16,3 +16,51 @@ export function decisionAnswer({ item, replies, messages = [] }: Pick<ItemDetail
   if (!reply) return null;
   return reply.action === "choose" ? item.options.find((o) => o.id === reply.choice)?.label ?? reply.choice : reply.text || "Message with images";
 }
+
+/** What the answer area says, by what the card is and whether words are written. */
+export interface AnswerWords {
+  /** The field's visible label (a decision's) or its accessible name only (`labelShown` false). */
+  label: string;
+  labelShown: boolean;
+  placeholder: string;
+  /** Under the field: what Enter does, or with words written on a decision, where they go. */
+  hint: string;
+  /** The button that sends the words as a message on the item (Discuss), and what it does. */
+  ask: string;
+  askTitle: string;
+  /** On each option once words are written: they go with the choice. */
+  optionNote: string;
+}
+
+/**
+ * The answer area's words. On a decision with options the field is labelled as the place to ask a question or add a
+ * comment, and its button says Ask question: a question leaves the card waiting on you, while choosing sends the words
+ * as the comment on your choice, which each option and the line under the field say once words are written. Before,
+ * this was a placeholder and a muted "Send message", and a founder found only the options (2026-12-19). An open
+ * question's words are its answer; after an answer, words are a message; a try's or milestone's go with the verdict.
+ */
+export function answerWords({ type, open, answered, said, name, acceptLabel, changesLabel }: {
+  type: ItemDetail["item"]["type"]; open: boolean; answered: boolean; said: boolean; name: string; acceptLabel: string; changesLabel: string;
+}): AnswerWords {
+  const keys = "Shift+Enter for a new line";
+  if (open) {
+    return { label: "Your answer", labelShown: false, placeholder: "Write your answer. Paste or drop images to show it.", hint: `Enter to answer · ${keys}`,
+      ask: "Ask a question instead", askTitle: `Sends this to ${name} as a question, not your answer. The question stays with you.`, optionNote: "" };
+  }
+  if (answered) {
+    return { label: `Write to ${name}`, labelShown: false, placeholder: `Write to ${name}…`, hint: `Enter sends it to ${name} · ${keys}`,
+      ask: "Send message", askTitle: `Sends this to ${name} on this card.`, optionNote: "" };
+  }
+  if (type === "decide") {
+    return {
+      label: "Ask a question, or add a comment to your choice", labelShown: true,
+      placeholder: `Ask ${name} something before you choose, or write a comment to go with your choice…`,
+      hint: said ? `Choose an option to send this as your comment with it, or Ask question to send it to ${name} now without choosing.` : `Enter asks ${name} · ${keys}`,
+      ask: "Ask question", askTitle: `Sends this to ${name} as a question without choosing. The card stays with you until you choose.`,
+      optionNote: "sends your comment",
+    };
+  }
+  return { label: `Write to ${name}`, labelShown: false, placeholder: `Write to ${name}, or a note for your verdict…`,
+    hint: `Enter sends it to ${name} as a message · or ${acceptLabel} / ${changesLabel} with it as your note`,
+    ask: "Send message", askTitle: `Sends this to ${name} on this card; it stays with you.`, optionNote: "with your note" };
+}

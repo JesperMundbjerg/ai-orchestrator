@@ -9,12 +9,13 @@ import { agentName } from "../turn.ts";
 import { useWritingBox } from "../writingBox.ts";
 import { AttachedImages, useAttachments } from "./Attach.tsx";
 import { CardOptions } from "./Card.tsx";
-import { recommendedOption } from "./decision.ts";
+import { answerWords, recommendedOption } from "./decision.ts";
 
 /**
  * The answer area: one writing field, always open. Enter sends what it holds to the agent as a message on the item
  * (Discuss), which keeps the item with you; an option, Accept/Approve or Needs changes sends that choice with the
- * field's words as its note. An open question's words are its answer, so there Enter answers. Each send carries a
+ * field's words as its note. On a decision the field is labelled for asking a question or commenting on your choice,
+ * and Ask question is a full button, not a muted link (answerWords). An open question's words are its answer, so there Enter answers. Each send carries a
  * fresh delivery id, so a retried request cannot become a second answer, and shows in the thread at once (onSending).
  * The draft stays in this browser until it is sent.
  */
@@ -87,17 +88,17 @@ export function Respond({ detail, onNext, onDone, onOpenPreview, onAnswered, oth
     const { action } = enterPlan({ openQuestion: open, text, said });
     if (action) void send(action);
   };
-  const hint = open ? "Enter to answer · Shift+Enter for a new line"
-    : answered ? `Enter sends it to ${name} · Shift+Enter for a new line`
-    : item.type === "decide" ? `Enter sends it to ${name} as a message · or choose an option to send it as your note`
-    : `Enter sends it to ${name} as a message · or ${acceptLabel} / ${changesLabel} with it as your note`;
+  const wording = answerWords({ type: item.type, open, answered, said, name, acceptLabel, changesLabel });
+  const fieldId = `write-${item.id}`;
 
   const writing = (
     <div className="write">
+      {wording.labelShown ? <label className="write-label" htmlFor={fieldId}>{wording.label}</label> : null}
       <textarea
+        id={fieldId}
         className="note"
-        aria-label={open ? "Your answer" : `Write to ${name}`}
-        placeholder={open ? "Write your answer. Paste or drop images to show it." : answered ? `Write to ${name}…` : item.type === "decide" ? `Write to ${name}, or a note for your choice…` : `Write to ${name}, or a note for your verdict…`}
+        aria-label={wording.labelShown ? undefined : wording.label}
+        placeholder={wording.placeholder}
         {...box}
         ref={(el) => { box.ref.current = el; field.current = el; }}
         onPaste={attachments.onPaste}
@@ -107,11 +108,11 @@ export function Respond({ detail, onNext, onDone, onOpenPreview, onAnswered, oth
         }}
         rows={open ? 3 : 2}
       />
-      <div className="muted small-note write-hint">{hint}</div>
+      <div className={`small-note write-hint${said && wording.labelShown ? " with-words" : " muted"}`} aria-live="polite">{wording.hint}</div>
       <AttachedImages attachments={attachments} />
     </div>
   );
-  const message = <button className={open ? "ghost" : "ghost send-message"} disabled={waiting || !said} onClick={() => void send("discuss")}>{open ? "Send as a message" : "Send message"}</button>;
+  const message = <button className={`ghost send-message${item.type === "decide" && !answered && !open ? " ask-question" : ""}`} disabled={waiting || !said} title={wording.askTitle} onClick={() => void send("discuss")}>{wording.ask}</button>;
 
   const secondary = (
     <span className="secondary">
@@ -154,7 +155,7 @@ export function Respond({ detail, onNext, onDone, onOpenPreview, onAnswered, oth
       {item.type === "decide" ? (
         <>
           {item.recommendation && !recommended ? <p className="recommendation">Recommended: {item.recommendation}</p> : null}
-          {open ? null : <CardOptions options={item.options} recommended={recommended} reason={item.recommendation} disabled={waiting} withNote={said} onChoose={(choice) => void send("choose", { choice })} />}
+          {open ? null : <CardOptions options={item.options} recommended={recommended} reason={item.recommendation} disabled={waiting} withNote={said} noteLabel={wording.optionNote} onChoose={(choice) => void send("choose", { choice })} />}
           {writing}
           <div className="row decision-secondary">
             {open ? <button className="primary" disabled={!text.trim() || waiting} onClick={() => void send("answer")}>Answer</button> : null}

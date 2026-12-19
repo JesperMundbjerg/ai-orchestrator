@@ -340,7 +340,9 @@ h1, h2, h3 { margin: 0; }
 .decision-card .option-label { font-size: 16px; justify-content: space-between; }
 .recommend-badge { color: var(--decide); background: var(--decide-soft); border-radius: 4px; padding: 2px 6px; font-size: 11px; font-weight: 550; }
 .option-reason { font-size: 12px; color: var(--decide); }
-.decision-secondary .ghost { border: 0; padding: 4px 0; color: var(--muted); font-size: 12px; }
+/* Back of queue and Later are quiet; Ask question is a real button (answerWords). */
+.decision-secondary .secondary .ghost { border: 0; padding: 4px 0; color: var(--muted); font-size: 12px; }
+.decision-secondary { flex-wrap: wrap; align-items: center; }
 .decision-secondary .secondary { gap: 18px; }
 .decision-details { color: var(--muted); font-size: 12px; min-width: 0; }
 .decision-details > summary { cursor: pointer; width: fit-content; }
@@ -827,6 +829,8 @@ h2 .unread-pill { font-size: 12px; }
 .write { display: flex; flex-direction: column; gap: 6px; }
 .write .note { min-height: 2.9em; }
 .write-hint { margin: 0; }
+.write-hint.with-words { color: var(--accent); }
+.write-label { font-size: 13px; font-weight: 600; color: var(--text); }
 .option-note { font-size: 11.5px; color: var(--accent); }
 .send-message { white-space: nowrap; }
 

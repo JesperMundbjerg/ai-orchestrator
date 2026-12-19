@@ -73,9 +73,9 @@ export interface CardOption { id: string; label: string; consequence?: string | 
  * once the founder has written something, each says it goes with their note. Without it they are a settled list, the
  * chosen one marked.
  */
-export function CardOptions({ options, recommended, reason, chosen = null, onChoose, disabled = false, withNote = false, label = "Choose an answer" }: {
+export function CardOptions({ options, recommended, reason, chosen = null, onChoose, disabled = false, withNote = false, noteLabel = "with your note", label = "Choose an answer" }: {
   options: readonly CardOption[]; recommended: string | null; reason?: string | null; chosen?: string | null;
-  onChoose?: (id: string) => void; disabled?: boolean; withNote?: boolean; label?: string;
+  onChoose?: (id: string) => void; disabled?: boolean; withNote?: boolean; noteLabel?: string; label?: string;
 }) {
   if (!onChoose) {
     return (
@@ -96,7 +96,7 @@ export function CardOptions({ options, recommended, reason, chosen = null, onCho
           <span className="option-label">{o.label}{recommended === o.id ? <span className="recommend-badge">Recommended</span> : null}</span>
           {o.consequence ? <span className="option-consequence">{o.consequence}</span> : null}
           {recommended === o.id && reason ? <span className="option-reason">{reason}</span> : null}
-          {withNote ? <span className="option-note">with your note</span> : null}
+          {withNote ? <span className="option-note">{noteLabel}</span> : null}
         </button>
       ))}
     </div>
