@@ -19,8 +19,8 @@ const names = (role: "lead" | "crew", features: readonly (typeof TEAM_FEATURES)[
 const tool = (name: string) => OFFICE_TOOLS.find((t) => t.name === name)!;
 const parsed = (out: { text: string }) => JSON.parse(out.text) as Record<string, unknown>;
 
-test("crew get say and team; leads add founder items and crew tools; the rest only on a team that has the feature", () => {
-  assert.deepEqual(names("crew"), ["say", "team"]);
+test("crew get say, team and report; leads add founder items and crew tools; the rest only on a team that has the feature", () => {
+  assert.deepEqual(names("crew"), ["say", "team", "report"]);
   assert.deepEqual(names("lead"), ["say", "team", "decide", "milestone", "crew_guide", "crew_finish"]);
   assert.ok(!names("crew", TEAM_FEATURES).includes("milestone"));
   assert.ok(!names("crew", TEAM_FEATURES).includes("decide"));
@@ -28,10 +28,11 @@ test("crew get say and team; leads add founder items and crew tools; the rest on
   assert.ok(!names("lead", ["pages", "reviews", "pipeline"]).includes("comment"), "no comment tool without page comments");
   assert.ok(names("crew", ["comments"]).includes("comment"));
   assert.deepEqual(names("lead", ["pages"]).filter((n) => n === "try"), ["try"]);
-  assert.deepEqual(names("crew", ["reviews"]).slice(2), ["handoff", "review"]);
-  assert.deepEqual(names("crew", ["pipeline"]).slice(2), ["pipeline_status", "pipeline_step"]);
+  assert.deepEqual(names("crew", ["reviews"]).slice(3), ["handoff", "review"]);
+  assert.deepEqual(names("crew", ["pipeline"]).slice(3), ["pipeline_status", "pipeline_step"]);
+  assert.ok(!names("lead", TEAM_FEATURES).includes("report"), "a lead reports to the founder, not by report");
   for (const t of OFFICE_TOOLS) assert.ok(t.core.every((r) => t.roles.includes(r)), `${t.name} is core only for a role that has it`);
-  assert.deepEqual(OFFICE_TOOLS.filter((t) => t.core.includes("crew")).map((t) => t.name), ["say"]);
+  assert.deepEqual(OFFICE_TOOLS.filter((t) => t.core.includes("crew")).map((t) => t.name), ["say", "report"]);
 });
 
 /** Records each request and answers from `answers` by path; the office is never reached. */
@@ -189,6 +190,45 @@ test("against a real office: say starts and answers threads, items reach the fou
   const finish = await runTool(tool("crew_finish"), { slug: "no-such-worktree" }, as("build-lead"));
   assert.equal(finish.isError, true);
   assert.ok(parsed(finish).refused);
+});
+
+test("a report's six parts are fields: what is missing or loose is refused as a result the model can fix", async (t) => {
+  const { world, as } = await office(t);
+  const done = { status: "done", changed: ["src/parser.ts"], why: "Dates were parsed as local time.", verified: ["npm test: 212/212 pass"] };
+  assert.equal(parsed(await runTool(tool("report"), { status: "done", changed: [], why: "x" }, as("build-crew"))).refused, "verified: is required");
+  assert.match(String(parsed(await runTool(tool("report"), { ...done, status: "finished" }, as("build-crew"))).refused), /^status: /);
+  assert.match(String(parsed(await runTool(tool("report"), { ...done, verified: [] }, as("build-crew"))).refused), /^verified: a done report says what you ran/);
+  assert.equal(parsed(await runTool(tool("report"), { ...done, verified: ["ran the tests"] }, as("build-crew"))).refused, 'verified.0: write it as "command: result"');
+  assert.match(String(parsed(await runTool(tool("report"), { ...done, commit: "HEAD" }, as("build-crew"))).refused), /not a commit hash/);
+  assert.match(String(parsed(await runTool(tool("report"), done, as("build-lead"))).refused), /goes to your team's lead, and you have none/);
+  assert.equal(world.state().messages.length, 0, "nothing refused reached anyone");
+  const blocked = parsed(await runTool(tool("report"), { status: "blocked", changed: [], why: "The schema is QA's.", verified: [], needs_outside: "a column in QA's schema" }, as("build-crew")));
+  assert.equal(blocked.reached, 1, "blocked needs no verification");
+});
+
+test("a report reaches the lead only, on the latest thread the two share, as the six parts, with its fields kept", async (t) => {
+  const { world, agent, as } = await office(t);
+  const lead = agent("build-lead");
+  const done = { status: "done", changed: ["src/parser.ts", "test/parser.test.ts"], why: "Dates were parsed as local time.", verified: ["npm test: 212/212 pass", "npm run build: exit 0"], questions: "Keep the old parser for a release?", commit: "5a0e1ba" };
+  const first = parsed(await runTool(tool("report"), { ...done, status: "progress", verified: [] }, as("build-crew")));
+  assert.match(String(first.thread), /^t[0-9a-z]{8}$/, "the first report starts the task's thread");
+  const task = parsed(await runTool(tool("say"), { to: "build-crew", text: "Also handle time zones." }, as("build-lead")));
+  const reported = parsed(await runTool(tool("report"), done, as("build-crew")));
+  assert.equal(reported.thread, task.thread, "on the lead's latest message to it");
+  const message = world.state().messages.find((m) => m.id === reported.message)!;
+  assert.deepEqual(message.deliveries.map((d) => d.agentId), [lead.id]);
+  assert.equal(message.text, [
+    "Report: done · commit 5a0e1ba",
+    "Changed: src/parser.ts, test/parser.test.ts",
+    "Why: Dates were parsed as local time.",
+    "Verified: npm test: 212/212 pass; npm run build: exit 0",
+    "Questions: Keep the old parser for a release?",
+  ].join("\n"));
+  assert.deepEqual(message.report, { status: "done", changed: done.changed, why: done.why, verified: done.verified, questions: done.questions, commit: "5a0e1ba" });
+  const context = as("build-crew");
+  const once = parsed(await runTool(tool("report"), done, { ...context, callId: "toolu_same" }));
+  const twice = parsed(await runTool(tool("report"), done, { ...context, callId: "toolu_same" }));
+  assert.equal(twice.message, once.message, "the same call is one report");
 });
 
 test("the office gives each session its seat: role, and the features its team has", async (t) => {

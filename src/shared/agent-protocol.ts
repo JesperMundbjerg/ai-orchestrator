@@ -3,7 +3,7 @@
 // older services ignore additions, but every known field is validated without coercion.
 import {
   HARNESSES, ITEM_TYPES, ITEM_STATES, REPLY_ACTIONS, REPLY_STATES, MESSAGE_KINDS,
-  DELIVERY_STATES, WORK_STATES, AGENT_BACKENDS, PERMISSION_ROUTES, TEAM_FEATURES,
+  DELIVERY_STATES, WORK_STATES, AGENT_BACKENDS, PERMISSION_ROUTES, TEAM_FEATURES, REPORT_STATUSES,
   type SessionInput, type SubmitInput, type ActivityInput, type ActivityEvent,
   type EffortReport, type SubmitResult, type PendingReply, type Task, type Item,
   type Reply, type Message, type Work, type TeamBrief, type AgentSwitch, type PendingMessage, type MessageAck, type ItemMessage,
@@ -146,6 +146,11 @@ export const desktopTeamSchema = object({ session: sessionSchema, name: nonempty
 export const saySchema = object({ session: sessionSchema, to: optional(nonempty), thread: optional(nonempty), text: nonempty, clientId: optional(nonempty) });
 /** A session says which talk protocol it reads (`inbox mcp` says 2 once it serves the office's tools). */
 export const talkSchema = object({ session: sessionSchema, version: oneOf([1, 2]) });
+/** A crew member's report to its lead, in the six parts as fields. */
+export const reportSchema = object({
+  session: sessionSchema, status: oneOf(REPORT_STATUSES), changed: strings, why: nonempty, verified: strings,
+  leftUndone: optional(text), needsOutside: optional(text), questions: optional(text), commit: optional(text), clientId: optional(nonempty),
+});
 export const handoffSchema = object({ session: sessionSchema, title: maybeText, summary: nonempty, to: maybeText, work: maybeText, clientId: optional(nonempty) });
 export const reviewSchema = object({ session: sessionSchema, work: nonempty, verdict: oneOf(["accept", "changes"]), notes: maybeText,
   clientId: optional(nonempty), round: optional(positiveInteger) });
@@ -217,6 +222,10 @@ export const messageResponse: Schema<Message> = object({
   id: text, kind: oneOf(MESSAGE_KINDS), fromAgentId: nullText, teamId: nullText, text, images: strings,
   workId: nullText, createdAt: text, deliveries: list(object({ agentId: text, state: oneOf(DELIVERY_STATES), error: nullText, updatedAt: text })),
   toFounder: boolean, fromOffice: optional(boolean), aboutAgentIds: optional(strings), allLeads: optional(boolean), thread: optional(text),
+  report: optional(object({
+    status: oneOf(REPORT_STATUSES), changed: strings, why: text, verified: strings,
+    leftUndone: optional(text), needsOutside: optional(text), questions: optional(text), commit: optional(text),
+  })),
 });
 const pendingMessageResponse: Schema<PendingMessage> = object({
   deliveryId: text, messageId: text, kind: oneOf(MESSAGE_KINDS), fromAgentId: nullText, fromName: text, teamId: nullText,
@@ -256,6 +265,7 @@ export const agentOperations = {
   crew: post("/api/agent/crew", emptySchema, object({ text })),
   say: post("/api/agent/say", saySchema, messageResponse),
   talk: post("/api/agent/talk", talkSchema, object({ agentId: text, talk: oneOf([1, 2]) })),
+  report: post("/api/agent/report", reportSchema, messageResponse),
   events: post("/api/agent/events", eventsSchema, okResponse),
   usage: post("/api/agent/usage", usageSchema, object({ changed: boolean })),
   effort: post("/api/agent/effort", effortSchema, object({ request: nullable(object({ id: text, level: text })) })),

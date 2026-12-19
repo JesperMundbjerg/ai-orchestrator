@@ -884,6 +884,23 @@ export interface Message {
    * always set by the office, absent only on messages built elsewhere.
    */
   thread?: string;
+  /** A crew member's report to its lead (`report`), as its fields; `text` is the same report as the lead reads it. */
+  report?: CrewReport;
+}
+
+export const REPORT_STATUSES = ["done", "blocked", "progress"] as const;
+/** A crew report in the six parts leads ask for, as fields: the lead reads them as one short message on the task's thread. */
+export interface CrewReport {
+  status: typeof REPORT_STATUSES[number];
+  /** Files changed. */
+  changed: string[];
+  why: string;
+  /** Each "command: result". A done report has at least one. */
+  verified: string[];
+  leftUndone?: string;
+  needsOutside?: string;
+  questions?: string;
+  commit?: string;
 }
 
 export interface AllLeadsResult {

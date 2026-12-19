@@ -11,7 +11,7 @@ import { SOFT_CAPS } from "./decision.ts";
 import type { PageComment, PageCommentThread } from "./pagecomments.ts";
 import { pageUrlProblem, parsePage } from "./pages.ts";
 import type { PipelineRun, PipelineStatus } from "./pipeline.ts";
-import { TEAM_FEATURES, type EvidenceInput, type SessionInput, type SubmitInput, type TalkSeat, type TeamFeature } from "./types.ts";
+import { REPORT_STATUSES, TEAM_FEATURES, type EvidenceInput, type SessionInput, type SubmitInput, type TalkSeat, type TeamFeature } from "./types.ts";
 
 export { TEAM_FEATURES, type TeamFeature };
 /** Who a tool is for: one who answers to the founder (a team's lead, or a session on no team), or crew, who answer to a lead. */
@@ -106,6 +106,24 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
     async run(_args, context) {
       const brief = await context.client.team();
       return said(brief.state ?? brief.text);
+    },
+  }),
+  tool({
+    name: "report", roles: ["crew"], core: ["crew"],
+    description: "Report to your lead when done, blocked or asked. It reaches your lead only, on your task's thread. Returns a receipt.",
+    parameters: Type.Object({
+      status: Type.Enum([...REPORT_STATUSES]),
+      changed: Type.Array(Type.String(), { description: "files" }), why: str(),
+      verified: Type.Array(Type.String(), { description: "each \"command: result\"; at least one when done" }),
+      left_undone: opt(), needs_outside: opt("needs outside your files"), questions: opt(), commit: opt(),
+    }),
+    async run(a, context) {
+      if (a.commit !== undefined && !COMMIT.test(a.commit)) refuse(`commit "${a.commit}" is not a commit hash`);
+      const m = await context.client.report({
+        status: a.status, changed: a.changed, why: a.why, verified: a.verified,
+        leftUndone: a.left_undone, needsOutside: a.needs_outside, questions: a.questions, commit: a.commit, clientId: clientId(context),
+      });
+      return receipt({ message: m.id, thread: m.thread, reached: m.deliveries.length });
     },
   }),
   tool({

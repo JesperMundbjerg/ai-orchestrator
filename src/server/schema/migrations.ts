@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -868,4 +868,9 @@ export function sdkPermissions(db: DatabaseSync): void {
  */
 export function sessionTalk(db: DatabaseSync): void {
   addColumn(db, "world_agents", "talk", "INTEGER");
+}
+
+/** Append-only migration 49: a crew report's fields (`report`, agent-talk DESIGN §3), as JSON beside the text its lead reads. */
+export function crewReports(db: DatabaseSync): void {
+  addColumn(db, "messages", "report", "TEXT");
 }

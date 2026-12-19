@@ -11,7 +11,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { afterCommit, atomic } from "./store/atomic.ts";
 import { randomInt, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { AllLeadsResult, Delivery, DeliveryState, Message, MessageAck, MessageKind, PendingMessage, PendingReply, Team, Work, WorkState, WorldAgent, WorldState } from "../shared/types.ts";
+import type { AllLeadsResult, CrewReport, Delivery, DeliveryState, Message, MessageAck, MessageKind, PendingMessage, PendingReply, Team, Work, WorkState, WorldAgent, WorldState } from "../shared/types.ts";
 import { formatReply, imageLines } from "../shared/agent-client.ts";
 import { ACK_GRACE_MS, imageIds, type Inbox } from "./inbox.ts";
 import { InboxError } from "./errors.ts";
@@ -332,6 +332,34 @@ export class Messages {
     if (!to) throw new InboxError(404, `nobody called ${input.to} in the office: see who is there with \`inbox team\``);
     if (to.id === from.id) throw new InboxError(400, "that is you");
     return told(this.store("message", from.id, null, body, null, [to.id], replay));
+  }
+
+  /**
+   * `POST /api/agent/report`: a crew member reports to its team's lead, and only to it, on the latest thread the two
+   * share (a new one for its first), so a lead reads a member's reports and its own messages to it as one conversation.
+   * The fields are kept as they were given; the text the lead reads is the six parts, the empty ones left out.
+   */
+  report(from: WorldAgent, input: CrewReport & { clientId?: string }): Message {
+    const report: CrewReport = {
+      status: input.status, changed: input.changed.map((f) => f.trim()).filter(Boolean), why: input.why.trim(), verified: input.verified.map((v) => v.trim()).filter(Boolean),
+      ...(["leftUndone", "needsOutside", "questions", "commit"] as const).reduce((parts, k) => (input[k]?.trim() ? { ...parts, [k]: input[k]!.trim() } : parts), {}),
+    };
+    const replay = replayRequest("report", from.id, null, report, input.clientId);
+    const repeat = this.byClientId(replay);
+    if (repeat) return repeat;
+    if (!report.why) throw new InboxError(400, "why: say why you changed what you changed, or why you are blocked");
+    if (report.status === "done" && !report.verified.length) throw new InboxError(400, "verified: a done report says what you ran and what it showed, each as \"command: result\"");
+    const loose = report.verified.findIndex((v) => !/\S:\s*\S/.test(v));
+    if (loose >= 0) throw new InboxError(400, `verified.${loose}: write it as "command: result"`);
+    if (report.commit && !/^[0-9a-f]{7,40}$/i.test(report.commit)) throw new InboxError(400, "commit: a commit sha, 7 to 40 hex characters");
+    const state = this.world();
+    const lead = from.teamId && from.role !== "lead" ? state.agents.find((a) => a.teamId === from.teamId && a.role === "lead" && a.id !== from.id) : undefined;
+    if (!lead) throw new InboxError(409, "a report goes to your team's lead, and you have none: say it to whoever gave you the task");
+    const shared = this.db.prepare(`SELECT m.thread_id FROM messages m JOIN message_deliveries d ON d.message_id = m.id
+      WHERE m.thread_id IS NOT NULL AND ((m.from_agent_id = ? AND d.agent_id = ?) OR (m.from_agent_id = ? AND d.agent_id = ?))
+      ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`).get(from.id, lead.id, lead.id, from.id) as Row | undefined;
+    const message = this.store("message", from.id, null, reportText(report), null, [lead.id], replay, false, [], false, false, shared ? str(shared.thread_id) : undefined, report);
+    return this.blind() ? message : withOffline([message], state.agents, state.teams)[0]!;
   }
 
   /**
@@ -735,10 +763,10 @@ export class Messages {
     return { message, images: message.images.map((id) => join(this.uploads?.dir ?? "", id)), work: message.workId ? this.workById(message.workId) : null };
   }
 
-  private store(kind: MessageKind, fromAgentId: string | null, teamId: string | null, body: string, workId: string | null, to: string[], replay?: Replay, toFounder = false, images: string[] = [], fromOffice = false, allLeads = false, thread?: string): Message {
+  private store(kind: MessageKind, fromAgentId: string | null, teamId: string | null, body: string, workId: string | null, to: string[], replay?: Replay, toFounder = false, images: string[] = [], fromOffice = false, allLeads = false, thread?: string, report?: CrewReport): Message {
     const at = this.now().toISOString();
     const deliveries = (ids: string[]): Delivery[] => ids.map((agentId) => ({ agentId, state: "queued", error: null, updatedAt: at }));
-    const message: Message = { id: randomUUID(), kind, fromAgentId, teamId, text: body, images, workId, createdAt: at, deliveries: deliveries(to), toFounder, fromOffice, allLeads, thread: thread ?? this.mintThread() };
+    const message: Message = { id: randomUUID(), kind, fromAgentId, teamId, text: body, images, workId, createdAt: at, deliveries: deliveries(to), toFounder, fromOffice, allLeads, thread: thread ?? this.mintThread(), ...(report ? { report } : {}) };
     return this.atomic(() => {
       this.insert(message, replay);
       try {
@@ -772,9 +800,9 @@ export class Messages {
 
   /** Inserts inside the use-case transaction, including replay identity and the work-round result. */
   private insert(m: Message, replay?: Replay): void {
-    this.db.prepare("INSERT INTO messages (id, kind, from_agent_id, team_id, text, work_id, client_id, created_at, to_founder, images, from_office, all_leads, replay_scope, replay_fingerprint, replay_work, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    this.db.prepare("INSERT INTO messages (id, kind, from_agent_id, team_id, text, work_id, client_id, created_at, to_founder, images, from_office, all_leads, replay_scope, replay_fingerprint, replay_work, thread_id, report) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(m.id, m.kind, m.fromAgentId, m.teamId, m.text, m.workId, replay?.clientId ?? null, m.createdAt, m.toFounder ? 1 : 0, m.images.length ? JSON.stringify(m.images) : null, m.fromOffice ? 1 : 0, m.allLeads ? 1 : 0,
-        replay?.scope ?? null, replay?.fingerprint ?? null, m.workId ? JSON.stringify(this.workById(m.workId)) : null, m.thread ?? this.mintThread());
+        replay?.scope ?? null, replay?.fingerprint ?? null, m.workId ? JSON.stringify(this.workById(m.workId)) : null, m.thread ?? this.mintThread(), m.report ? JSON.stringify(m.report) : null);
     for (const d of m.deliveries) {
       this.db.prepare("INSERT INTO message_deliveries (message_id, agent_id, state, updated_at) VALUES (?, ?, 'queued', ?)").run(m.id, d.agentId, d.updatedAt);
     }
@@ -1059,7 +1087,21 @@ function toMessage(r: Row, deliveries: Delivery[]): Message {
     fromOffice: Number(r.from_office) === 1,
     allLeads: Number(r.all_leads) === 1,
     ...(r.thread_id ? { thread: str(r.thread_id) } : {}),
+    ...(r.report ? { report: JSON.parse(str(r.report)) as CrewReport } : {}),
   };
+}
+
+/** A report as its lead reads it: the six parts leads ask for, one per line, the empty ones left out. */
+export function reportText(r: CrewReport): string {
+  return [
+    `Report: ${r.status}${r.commit ? ` · commit ${r.commit}` : ""}`,
+    `Changed: ${r.changed.length ? r.changed.join(", ") : "nothing"}`,
+    `Why: ${r.why}`,
+    ...(r.verified.length ? [`Verified: ${r.verified.join("; ")}`] : []),
+    ...(r.leftUndone ? [`Left undone: ${r.leftUndone}`] : []),
+    ...(r.needsOutside ? [`Needs outside my surface: ${r.needsOutside}`] : []),
+    ...(r.questions ? [`Questions: ${r.questions}`] : []),
+  ].join("\n");
 }
 
 /** A delivery a session collected but has not acknowledged within the grace shows as uncertain, as a reply does. */

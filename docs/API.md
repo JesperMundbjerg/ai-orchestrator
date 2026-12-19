@@ -77,6 +77,7 @@ Every row is checked by `test/api-reference.test.ts` against `agentOperations`. 
 | `crew` | `POST` | `/api/agent/crew` | `{}` (no session required) | `{text}` |
 | `say` | `POST` | `/api/agent/say` | `session`, `to` or `thread` (not both), `text`, `clientId?` | `Message` (with its `thread`) |
 | `talk` | `POST` | `/api/agent/talk` | `session`, `version` (1 or 2) | `{agentId, talk}`: the talk protocol the session reads from now on. 2 types each delivery with the `<office …>` tag from the office's record and no command or path; 1 (every session's start) is today's text. `inbox mcp` says 2 when it first serves the office's tools |
+| `report` | `POST` | `/api/agent/report` | `session`, `status` (done, blocked or progress), `changed` (files), `why`, `verified` (each `command: result`; at least one when done), optional `leftUndone`, `needsOutside`, `questions`, `commit`, `clientId` | The message: a crew member's report to its team's lead, and only to it, on the latest thread the two share (a new one for the first). Its `text` is the six parts, the empty ones left out; `report` keeps the fields. 409 for a session with no lead to report to |
 | `events` | `POST` | `/api/agent/events` | `session`, `events?` | `{ok}` |
 | `usage` | `POST` | `/api/agent/usage` | `provider: claude \| codex`, `limits` (no session) | `{changed}` |
 | `effort` | `POST` | `/api/agent/effort` | `session`, `report` | `{request: {id, level} \| null}` |

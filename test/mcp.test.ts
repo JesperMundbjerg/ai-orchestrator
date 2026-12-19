@@ -54,7 +54,7 @@ test("inbox mcp lists the session's tools by seat, serves the rules once, says t
   const crew = await connect("crew");
   assert.equal(crew.getInstructions(), OFFICE_RULES);
   const listed = (await crew.listTools()).tools;
-  assert.deepEqual(listed.map((x) => x.name), ["say", "team"]);
+  assert.deepEqual(listed.map((x) => x.name), ["say", "team", "report"]);
   assert.deepEqual(listed.find((x) => x.name === "say")!._meta, { "anthropic/alwaysLoad": true });
   assert.equal(listed.find((x) => x.name === "team")!._meta, undefined, "team waits behind tool search");
   assert.equal(listed.find((x) => x.name === "team")!.annotations?.readOnlyHint, true);

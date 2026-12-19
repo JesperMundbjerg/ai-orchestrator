@@ -157,14 +157,15 @@ test("Pi started with --inbox-talk 2 says v2, gets its seat's office tools and t
   const o = await piOffice(t, "2");
   await o.settled();
   assert.equal(o.world.messages.talkOf(o.agent("build-crew").id), 2);
-  assert.deepEqual([...o.tools.keys()].filter((n) => !n.startsWith("review_")), ["say", "team"], "a crew member's seat");
-  assert.deepEqual(o.active(), ["read", "bash", "review_submit", "review_activity", "say", "team"]);
+  assert.deepEqual([...o.tools.keys()].filter((n) => !n.startsWith("review_")), ["say", "team", "report"], "a crew member's seat");
+  assert.deepEqual(o.active(), ["read", "bash", "review_submit", "review_activity", "say", "team", "report"]);
   assert.deepEqual(o.sections(), { [RULES_SECTION]: OFFICE_RULES });
   const said = JSON.parse(await o.run("say", "pi_call_1", { to: "build-lead", text: "Parser done?" })) as { message: string; thread: string };
   assert.equal(JSON.parse(await o.run("say", "pi_call_1", { to: "build-lead", text: "Parser done?" })).message, said.message, "the call id keys it");
   const message = o.world.state().messages.find((m) => m.id === said.message)!;
   assert.deepEqual([message.fromAgentId, message.deliveries.map((d) => d.agentId)], [o.agent("build-crew").id, [o.agent("build-lead").id]]);
   await assert.rejects(o.run("say", "pi_call_2", { to: "nobody-here", text: "Hello?" }), /refused/, "what the office refuses is thrown, as Pi expects");
+  await assert.rejects(o.run("report", "pi_call_3", { status: "done", changed: ["a.ts"], why: "Fixed.", verified: [] }), /verified: a done report says what you ran/);
 });
 
 test("Pi without the flag stays on today's protocol: no office tools, no rules section, no talk version said", async (t) => {
