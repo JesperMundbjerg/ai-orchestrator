@@ -23,6 +23,7 @@ import { agentName } from "../turn.ts";
 import { PipelineButton } from "../pipelines/PipelineButton.tsx";
 import { stallLine } from "../components/StalledTeams.tsx";
 import { PageCommentsSection } from "../components/PageComments.tsx";
+import { MoveAgent } from "../components/MoveAgent.tsx";
 import { leaseLine, type LeaseView } from "../../shared/leases.ts";
 
 /** The project list: where each stands, open one, start a project, change or finish one. */
@@ -407,6 +408,7 @@ export function AgentPanel({ agent, world, state, waiting, asking, onConversatio
       <div className="row">
         <button className="ghost small" onClick={onGo}>Walk over</button>
         {onConversation ? <button className="ghost small" onClick={onConversation}>Open conversation</button> : null}
+        <MoveAgent agent={agent} onError={setError} />
         {removable(agent) ? <button className="ghost small danger" onClick={() => confirmRemove(agent) && void run(api.removeAgent(agent.id).then(onClose))}>Remove from the office</button> : null}
       </div>
       {error ? <div className="warn warn-dismiss">{error}<button className="ghost small" onClick={() => setError(null)}>OK</button></div> : null}

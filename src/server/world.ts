@@ -90,6 +90,8 @@ export interface WorldWiring {
   nudges?: Nudges;
   /** The office's transcript copies (records/transcripts.ts): finishing a project brings its agents' copies up to date. */
   transcripts?: Transcripts;
+  /** Where the founder can move an agent's session, its terminal or the office (sdk/move.ts; built after World, so read when drawn). */
+  moves?: () => { offer(agent: Pick<WorldAgent, "harness" | "role" | "paneId">): "office" | "terminal" | null } | null;
 }
 
 type Row = Record<string, unknown>;
@@ -167,6 +169,7 @@ export class World {
   private readonly hiddenPanes: () => ReadonlySet<string>;
   /** Agents being switched to another harness, and what each can be switched to; switch.ts sets it. */
   private readonly switches: () => { view(agents: WorldAgent[]): SwitchesView } | null;
+  private readonly moves: NonNullable<WorldWiring["moves"]>;
   /** The founder's subscription use (WorldWiring). */
   readonly usage: Usage | null;
   /** What the office has reminded whom of (WorldWiring). */
@@ -181,6 +184,7 @@ export class World {
     const standingHolds = wiring.standingHolds ?? (() => []);
     this.hiddenPanes = wiring.hiddenPanes ?? (() => NONE);
     this.switches = wiring.switches ?? (() => null);
+    this.moves = wiring.moves ?? (() => null);
     // Their ticks keep what the snapshot shows (unlanded work, unpresented commits, stalls) in memory: a tick that
     // changed it, from the reaction or anywhere else, says so and the next snapshot builds afresh.
     const ticked = () => { this.revision++; };
@@ -347,7 +351,7 @@ export class World {
         // What the harness reported wins; its own session file is the fallback, read lazily.
         model: this.activity.modelOf(str(row.id), sessionId) ?? this.files.modelOf(a.harness, sessionId, this.now().getTime(), a.cwd),
         sessionName: this.activity.sessionNameOf(str(row.id), sessionId),
-        ...this.controls(a.harness, sessionId, a.paneId),
+        ...this.controls(a.harness, sessionId, a.paneId, str(row.role) as AgentRole),
         ran: Boolean(row.ran_at),
       };
     }).sort((a, b) => a.name.localeCompare(b.name));
@@ -431,10 +435,12 @@ export class World {
   }
 
   /** Effort control, and for a session the office runs itself, its conversation view and Stop. */
-  private controls(harness: Harness, sessionId: string | null, paneId: string | null): Pick<WorldAgent, "capabilities" | "effort"> {
+  private controls(harness: Harness, sessionId: string | null, paneId: string | null, role: AgentRole): Pick<WorldAgent, "capabilities" | "effort"> {
     const view = this.efforts.view(harness, sessionId, this.now().getTime());
-    if (!paneId || !this.source?.inOffice?.(paneId)) return view;
-    return { ...view, capabilities: { ...view.capabilities, interrupt: true, conversation: true } };
+    const move = this.moves()?.offer({ harness, role, paneId }) ?? null;
+    const capabilities = { ...view.capabilities, ...(move ? { move } : {}) };
+    if (!paneId || !this.source?.inOffice?.(paneId)) return { ...view, capabilities };
+    return { ...view, capabilities: { ...capabilities, interrupt: true, conversation: true } };
   }
 
   /** The most recent part of the agent's conversation, for the office's conversation view. */

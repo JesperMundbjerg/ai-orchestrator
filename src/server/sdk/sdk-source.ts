@@ -18,7 +18,7 @@ import { claudeEnv, resolveClaude } from "./claude-env.ts";
 import type { ClaudeSessionSpec } from "./claude-options.ts";
 import { type PermissionRules, personRules, settingsFiles } from "./claude-permissions.ts";
 import { readConversation } from "./claude-conversation.ts";
-import { locateTranscript, recordedUuids } from "./claude-transcript.ts";
+import { canResume, locateTranscript, recordedUuids } from "./claude-transcript.ts";
 import { KeeperLink, launchKeeper, readKeeperRecord } from "./keeper-client.ts";
 import type { PermissionItems } from "./permission-items.ts";
 import { projectInstructions } from "./project-instructions.ts";
@@ -140,6 +140,8 @@ export interface SdkSourceOptions {
   /** How long a delivery may wait for claude's receipt. */
   receiptMs?: number;
   driver?: { wedgeMs?: number; settleMs?: number; graceMs?: number };
+  /** How long `released` waits for a session's keeper and claude to exit, before and after ending them by their record. */
+  release?: { releaseMs?: number; pollMs?: number };
   log?: (line: string) => void;
 }
 
@@ -210,6 +212,53 @@ export class SdkSource {
   open(cwd: string, place: { agentId?: string | null; teamId?: string | null; worktree?: string | null } = {}): string {
     const record = this.sessions.open({ harness: "claude", sessionId: randomUUID(), cwd, seat: "crew", agentId: place.agentId, teamId: place.teamId, worktree: place.worktree });
     return `${SDK_HANDLE}${record.id}`;
+  }
+
+  /**
+   * A session for a conversation claude already has (one moved here from a terminal): `startAgent` resumes it, since claude
+   * has its transcript. Refused while another session the office runs has that id: two processes never share one.
+   */
+  adopt(cwd: string, sessionId: string, place: { agentId?: string | null; teamId?: string | null; worktree?: string | null } = {}): string {
+    try {
+      const record = this.sessions.open({ harness: "claude", sessionId, cwd, seat: "crew", agentId: place.agentId, teamId: place.teamId, worktree: place.worktree });
+      return `${SDK_HANDLE}${record.id}`;
+    } catch (err) {
+      if (/UNIQUE/.test((err as Error).message)) throw new Error("this conversation already runs in the office");
+      throw err;
+    }
+  }
+
+  /** Whether claude has recorded the conversation `sessionId` in `cwd`, so a session can resume it. */
+  async recorded(cwd: string, sessionId: string): Promise<boolean> {
+    return canResume((await this.runtime.person(cwd)).home, cwd, sessionId);
+  }
+
+  /** A running session, with what moving it back to a terminal needs. For the office's own use: the session id is never served. */
+  session(handle: string): { name: string | null; cwd: string; sessionId: string | null; model: string | null; effort: string | null } | null {
+    const entry = this.entries.get(recordId(handle));
+    if (!entry) return null;
+    const r = this.sessions.get(entry.record.id) ?? entry.record;
+    return { name: r.name, cwd: r.cwd, sessionId: r.sessionId, model: r.model, effort: r.effort };
+  }
+
+  /**
+   * Whether nothing of a session the office no longer runs is left: its keeper and its claude have exited. Waits for them a
+   * while, then ends them by their record (never a pid it cannot verify). False: something still runs.
+   */
+  async released(handle: string): Promise<boolean> {
+    const id = recordId(handle);
+    if (this.entries.has(id)) return false;
+    const { releaseMs = 5_000, pollMs = 100 } = this.options.release ?? {};
+    const wait = async () => {
+      for (const end = Date.now() + releaseMs; ; await new Promise((r) => setTimeout(r, pollMs))) {
+        if (this.sessions.quiet(id)) return true;
+        if (Date.now() > end) return false;
+      }
+    };
+    if (await wait()) return true;
+    const ended = this.sessions.endByRecord(id);
+    for (const line of [...ended.signalled, ...ended.refused]) this.log(`sdk: releasing ${line}`);
+    return wait();
   }
 
   /** Starts the session `open` made. Anything that fails before claude has answered its initialize is an AgentStartingError. */
@@ -309,7 +358,9 @@ export class SdkSource {
         env: person.env,
         rules: person.rules,
         instructions: projectInstructions(record.cwd),
-        session: { id: record.sessionId ?? randomUUID() },
+        // Claude resumes only what it has recorded: a conversation it has (one moved here, or a start after a cut) goes on;
+        // a new id starts a new one. A reattach joins the claude that runs.
+        session: how === "start" && record.sessionId && canResume(person.home, record.cwd, record.sessionId) ? { resume: record.sessionId } : { id: record.sessionId ?? randomUUID() },
         ...(record.model ? { model: record.model } : {}),
         ...(record.effort && EFFORTS.has(record.effort) ? { effort: record.effort as EffortLevel } : {}),
         ...(connection.spawn ? { spawn: connection.spawn } : {}),
@@ -333,7 +384,11 @@ export class SdkSource {
     } catch (err) {
       connection?.detach();
       const why = errorText(err);
-      if (how === "start") this.sessions.ended(record.id, why);
+      if (how === "start") {
+        this.sessions.ended(record.id, why);
+        // Nothing of a failed start stays: its keeper was told to end claude; one that lingers is ended by its record.
+        void this.released(`${SDK_HANDLE}${record.id}`).then((gone) => gone || this.log(`sdk: session ${record.id} did not start, and its keeper or claude still runs`));
+      }
       throw err instanceof AgentStartingError ? err : new AgentStartingError(why);
     }
   }

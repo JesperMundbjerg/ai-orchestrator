@@ -289,6 +289,22 @@ export interface AgentCapabilities extends Pick<Capabilities, "changeEffort" | "
   interrupt?: boolean;
   /** Its conversation is read and written in the office's own view: no terminal holds it. */
   conversation?: boolean;
+  /**
+   * Where the founder can move its session, the same conversation going on: `office` (from its terminal, with Claude sessions
+   * in the office turned on) or `terminal` (back from the office). Only while it is free does a move go ahead.
+   */
+  move?: "office" | "terminal";
+}
+
+/** Claude sessions in the office (Settings, a preview, off by default): only while it is on can a session move into the office. */
+export interface SdkPreviewState {
+  enabled: boolean;
+}
+
+/** A move that went ahead: the agent's session runs at `runs` now, in the same conversation. */
+export interface AgentMoved {
+  agentId: string;
+  runs: "office" | "terminal";
 }
 
 /** One line of an agent's conversation in the office's conversation view, rendered from its harness's own record. */

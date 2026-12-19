@@ -1,5 +1,5 @@
 import type { CrewTreeUpdate, CrewTreeState } from "../shared/crewtree.ts";
-import type { AgentConversation, AgentSwitch, AllLeadsResult, PermissionAnswerGiven, PermissionItem, FinishedProjectView, InboxState, Item, ItemDetail, MachineState, PageCheck, Project, Reply, ReplyAction, ReviveResult, StandingLane, TranscriptHoldings, TranscriptPurgeResult, Task, Message, Team, WorldAgent, WorldState } from "../shared/types.ts";
+import type { AgentConversation, AgentMoved, SdkPreviewState, AgentSwitch, AllLeadsResult, PermissionAnswerGiven, PermissionItem, FinishedProjectView, InboxState, Item, ItemDetail, MachineState, PageCheck, Project, Reply, ReplyAction, ReviveResult, StandingLane, TranscriptHoldings, TranscriptPurgeResult, Task, Message, Team, WorldAgent, WorldState } from "../shared/types.ts";
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
@@ -55,6 +55,9 @@ export const api = {
   answerPermission: (id: string, answer: PermissionAnswerGiven["answer"], note?: string) => request<PermissionItem>("POST", `/api/permissions/${id}/answer`, note === undefined ? { answer } : { answer, note }),
   conversation: (agentId: string) => request<AgentConversation>("GET", `/api/world/agents/${agentId}/conversation`),
   interruptAgent: (agentId: string) => request<{ ok: true }>("POST", `/api/world/agents/${agentId}/interrupt`, {}),
+  moveAgent: (agentId: string, to: "office" | "terminal") => request<AgentMoved>("POST", `/api/world/agents/${agentId}/move`, { to }),
+  sdkPreview: () => request<SdkPreviewState>("GET", "/api/settings/sdk-preview"),
+  setSdkPreview: (enabled: boolean) => request<SdkPreviewState>("POST", "/api/settings/sdk-preview", { enabled }),
   tellAgent: (agentId: string, text: string, images: string[] = []) => request<Message>("POST", `/api/world/agents/${agentId}/messages`, { text, images, clientId: crypto.randomUUID() }),
   crewTree: () => request<CrewTreeState>("GET", "/api/world/crew-tree"),
   saveCrewTree: (tree: CrewTreeUpdate) => request<CrewTreeState>("PUT", "/api/world/crew-tree", tree),

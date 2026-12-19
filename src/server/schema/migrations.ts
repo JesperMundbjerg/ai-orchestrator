@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -893,4 +893,16 @@ export function itemThreads(db: DatabaseSync): void {
  */
 export function officeNotices(db: DatabaseSync): void {
   addColumn(db, "messages", "notice", "TEXT");
+}
+
+/**
+ * Append-only migration 52: the founder's office settings, one value per key (JSON), a key that is absent being its default.
+ * The first is `sdk.preview` (sdk/preview.ts): whether Claude sessions can run in the office.
+ */
+export function officeSettings(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS office_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`);
 }

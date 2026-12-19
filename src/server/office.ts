@@ -28,6 +28,8 @@ import { Transcripts, type KnownSession } from "./records/transcripts.ts";
 import { PermissionItems } from "./sdk/permission-items.ts";
 import { SdkSource } from "./sdk/sdk-source.ts";
 import { SdkSessions } from "./sdk/sessions.ts";
+import { Moves } from "./sdk/move.ts";
+import { SdkPreview } from "./sdk/preview.ts";
 
 /** Why something changed, as the services say it and the board's event stream carries it. */
 export type ChangeReason =
@@ -264,6 +266,10 @@ export interface Office {
   sdk: SdkSource;
   /** What those sessions ask before a tool call, as Needs-you items (sdk/permission-items.ts). */
   permissions: PermissionItems;
+  /** Claude sessions in the office, the founder's preview switch in Settings (sdk/preview.ts): off by default. */
+  sdkPreview: SdkPreview;
+  /** Moving an agent's session between its terminal and the office (sdk/move.ts). */
+  moves: Moves;
   inbox: Inbox;
   autoApprove: AutoApprove;
   world: World;
@@ -337,6 +343,9 @@ export function createOffice(config: OfficeConfig): Office {
     },
   });
   const sdk = new SdkSource(new SdkSessions(db, join(dir, "sessions")), { log, permissions });
+  const sdkPreview = new SdkPreview(db);
+  // Built below, once the world it reads agents from exists.
+  let moves!: Moves;
   world = new World(db, new AgentSources(herdr, sdk), () => inbox.officeInputs(), undefined, undefined, {
     crew,
     usage,
@@ -352,7 +361,9 @@ export function createOffice(config: OfficeConfig): Office {
     standingHolds: standing.holding,
     // Built below: what is being switched is read from them once they exist.
     ...switchWiring(() => switches),
+    moves: () => moves,
   });
+  moves = new Moves({ terminal: herdr, office: sdk, agents: () => world.snapshot().agents, preview: () => sdkPreview.enabled(), held: () => switches.heldAgents(), changed: () => world.onChange("world") });
   // Office requests and timers never wait on a git process (gitcache.ts); a refreshed fact redraws the office.
   configureGit({ nonblocking: true, changed: () => world.onChange("activity") });
   // A project that declares a lane-routing override gets its standing lanes' harness written there: by the founder's switch, and by the Pi pause.
@@ -405,6 +416,7 @@ export function createOffice(config: OfficeConfig): Office {
   const bus = connection.bus;
   sdk.onChange = () => bus.publish("presence");
   permissions.onChange = () => bus.publish("permission");
+  sdkPreview.onChange = () => world.onChange("world");
   sdk.onConversation = () => bus.publish("conversation");
 
   const syncLaneRouting = () => laneRouting.sync(world.snapshot(), piPaused(crew.state().tree.mode, usage.crewPause()));
@@ -431,7 +443,7 @@ export function createOffice(config: OfficeConfig): Office {
 
   const guarded = (name: string, fn: () => void) => { try { fn(); } catch (err) { log(`${name}: ${(err as Error).message}`); } };
   return {
-    dir, db, herdr, sdk, permissions, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, transcripts, nudges, stalls, bus, sweeps,
+    dir, db, herdr, sdk, permissions, sdkPreview, moves, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, transcripts, nudges, stalls, bus, sweeps,
     start() {
       connection.begin();
       void stalls?.start().catch((err: Error) => log(`stall watch: ${err.message}`));

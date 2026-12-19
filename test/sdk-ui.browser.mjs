@@ -2,7 +2,8 @@
 // A session the office runs itself, as the founder sees it: what it asks before a tool call as a permission card in Needs
 // you (the command; Allow), the conversation view (what reached it, what it said, its calls with their results; a message
 // sent from its box), an edit it asks for as a diff against the file on disk (Deny with a note, which the session is
-// told), and Stop on a running turn. Checked at desktop width, at phone width (390 px) and in the dark scheme.
+// told), Stop on a running turn, and the preview switch in Settings. Checked at desktop width, at phone width (390 px) and in
+// the dark scheme.
 // Scratch office: own free port, temporary HOME and data, no herdr, no integrations, headless only. The session is the
 // fake claude CLI (test/fake-claude.mjs, no model), put where the office looks for `claude` first: the scratch HOME's
 // ~/.local/bin. The launcher (sdk-ui.office.ts) closes the session before it goes; this checks its keeper went too.
@@ -163,8 +164,34 @@ try {
   await small.locator(`[data-permission-id="${again.id}"]`).first().getByRole("button", { name: "Allow", exact: true }).click();
   await until(async () => (await readFile(join(project, "notes.md"), "utf8")).includes("Search is fast"), "the edit made once allowed");
 
+  // 6. Settings: Claude sessions in the office, a preview, off by default; turned on, it stays on across a reload. A scratch
+  // office has no herdr, so no session is offered a move either way: only a terminal herdr runs is moved in, or back to.
+  await page.goto(`${url}/#/settings`);
+  const previewSwitch = (target) => target.getByRole("switch", { name: "Claude sessions in the office" });
+  await previewSwitch(page).waitFor();
+  assert.equal(await previewSwitch(page).getAttribute("aria-checked"), "false", "off by default");
+  assert.deepEqual(await json("/api/settings/sdk-preview"), { enabled: false });
+  await previewSwitch(page).click();
+  await until(async () => (await previewSwitch(page).getAttribute("aria-checked")) === "true", "turned on");
+  assert.deepEqual(await json("/api/settings/sdk-preview"), { enabled: true });
+  await page.reload();
+  await until(async () => (await previewSwitch(page).getAttribute("aria-checked")) === "true", "still on after a reload");
+  await shot(page, "7-settings-preview-on.png");
+  assert.equal((await json("/api/world")).agents.find((a) => a.id === ada.id).capabilities.move, undefined, "no herdr: nowhere to move it");
+  await page.goto(`${url}/#/conversation?agent=${ada.id}`);
+  await view.waitFor();
+  assert.equal(await view.getByRole("button", { name: /^Move to/ }).count(), 0, "no Move offered");
+  await small.goto(`${url}/#/settings`);
+  await previewSwitch(small).waitFor();
+  await shot(small, "8-phone-dark-settings.png");
+  const settingsOverflow = await small.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.ok(settingsOverflow <= 0, `Settings fits the phone (${settingsOverflow}px)`);
+  await previewSwitch(small).click();
+  await until(async () => (await previewSwitch(small).getAttribute("aria-checked")) === "false", "turned off from the phone");
+  assert.deepEqual(await json("/api/settings/sdk-preview"), { enabled: false });
+
   assert.deepEqual(errors, [], "no page errors");
-  console.log(`sdk ui: permission card (command, diff, allow, deny with note), conversation view, composer, Stop, phone and dark ok; evidence in ${out}`);
+  console.log(`sdk ui: permission card (command, diff, allow, deny with note), conversation view, composer, Stop, the preview switch in Settings, phone and dark ok; evidence in ${out}`);
 } finally {
   await browser?.close();
   await office?.stop();

@@ -34,6 +34,8 @@ import { commentAnswerSchema, commentAskSchema, commentEditSchema, commentMatche
 import { purgeSchema, type Transcripts } from "./records/transcripts.ts";
 import { permissionAnswerSchema, type PermissionItems } from "./sdk/permission-items.ts";
 import type { SdkSource } from "./sdk/sdk-source.ts";
+import type { Moves } from "./sdk/move.ts";
+import type { SdkPreview } from "./sdk/preview.ts";
 import { COMMENT_ID, commentEvent, parsePathFilter, parseVerificationFilter } from "../shared/pagecomments.ts";
 import { pipelineSchemas, waiverSchemas, overrideSchema, layoutSchema, deliveryHandoffSchema, deliveryReviewSchema, pipelineSubmitSchema, telemetryQuery, telemetryReportSchema } from "./pipelines/protocol.ts";
 import { connect, type ChangeBus } from "./office.ts";
@@ -51,7 +53,7 @@ function route<T>(method: string, pattern: RegExp, schema: Schema<T>, handler: (
   return [method, pattern, (req, body, params) => handler(req, schema.parse(body), params)];
 }
 
-export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; transcripts?: Transcripts; inputLog?: InputLog; bus?: ChangeBus; sdk?: SdkSource; permissions?: PermissionItems }): Server {
+export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; transcripts?: Transcripts; inputLog?: InputLog; bus?: ChangeBus; sdk?: SdkSource; permissions?: PermissionItems; sdkPreview?: SdkPreview; moves?: Moves }): Server {
   const inputLog = opts.inputLog ?? new InputLog();
   const clients = new Set<ServerResponse>();
   // The office's announcements, wired by its composition root (office.ts); a server made without one wires its own.
@@ -80,6 +82,9 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("GET", /^\/api\/state$/, emptySchema, () => inbox.state()),
     route("GET", /^\/api\/auto-approve$/, emptySchema, () => needAutoApprove().state()),
     route("POST", /^\/api\/auto-approve$/, validation.autoApproveSchema, (_r, b) => needAutoApprove().setEnabled(b.enabled)),
+    // Claude sessions in the office: the founder's preview switch (Settings), off by default.
+    route("GET", /^\/api\/settings\/sdk-preview$/, emptySchema, () => needPreview().state()),
+    route("POST", /^\/api\/settings\/sdk-preview$/, validation.sdkPreviewSchema, (_r, b) => needPreview().set(b.enabled)),
     route("GET", /^\/api\/items\/([\w-]+)$/, emptySchema, (_r, _b, [id]) => inbox.detail(id!)),
     route("POST", /^\/api\/items\/([\w-]+)\/replies$/, validation.answerSchema, (_r, b, [id]) => inbox.answer(id!, b)),
     route("POST", /^\/api\/items\/([\w-]+)\/snooze$/, validation.snoozeSchema, (_r, b, [id]) => inbox.snooze(id!, b.until)),
@@ -172,6 +177,8 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     // A session the office runs itself (an SDK session): its conversation, read from its own record, and Stop.
     route("GET", /^\/api\/world\/agents\/([\w-]+)\/conversation$/, emptySchema, (_r, _b, [id]) => needWorld().conversation(id!)),
     route("POST", /^\/api\/world\/agents\/([\w-]+)\/interrupt$/, emptySchema, (_r, _b, [id]) => needWorld().interrupt(id!)),
+    // Its session moved between its terminal and the office, the same conversation going on.
+    route("POST", /^\/api\/world\/agents\/([\w-]+)\/move$/, validation.moveAgentSchema, (_r, b, [id]) => needMoves().move(id!, b.to)),
     // The founder's crew tree: which harness and model a lead picks for each crew member.
     route("GET", /^\/api\/world\/crew-tree$/, emptySchema, () => needWorld().crewTree().state()),
     route("PUT", /^\/api\/world\/crew-tree$/, validation.crewTreeSchema, (_r, b) => needWorld().crewTree().save(b)),
@@ -300,6 +307,16 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
   function needSdk(): { source: SdkSource; permissions: PermissionItems } {
     if (!opts.sdk || !opts.permissions) throw new InboxError(404, "this service runs no SDK sessions");
     return { source: opts.sdk, permissions: opts.permissions };
+  }
+
+  function needPreview(): SdkPreview {
+    if (!opts.sdkPreview) throw new InboxError(404, "this service runs no SDK sessions");
+    return opts.sdkPreview;
+  }
+
+  function needMoves(): Moves {
+    if (!opts.moves) throw new InboxError(404, "this service cannot move agents between a terminal and the office");
+    return opts.moves;
   }
 
   function needTranscripts(): Transcripts {

@@ -8,6 +8,7 @@ import type { AgentConversation, ConversationEntry, PermissionItem, WorldAgent, 
 import { api } from "../api.ts";
 import type { Ticks } from "../changes.ts";
 import { canStop, conversationRows, type ConversationRow } from "../conversation.ts";
+import { MoveAgent } from "./MoveAgent.tsx";
 import { waitingFor } from "../permissions.ts";
 import { TellAgent } from "../talk/Talk.tsx";
 import { LAMP } from "../talk/status.ts";
@@ -63,6 +64,7 @@ export function ConversationView({ agentId, ticks, permissions, onBack }: { agen
             </span>
           </div>
         </div>
+        <MoveAgent agent={agent} onError={setError} className="ghost" />
         {agent.capabilities?.interrupt ? (
           <button className="ghost danger" onClick={stop} disabled={stopping || !canStop(agent)} title="Stop what it is doing now; it stays, ready for your next message">
             {stopping ? "Stopping…" : "Stop"}

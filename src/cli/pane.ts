@@ -28,7 +28,8 @@ async function herdr<T>(args: string[]): Promise<T> {
 
 /** Splits the pane `nextSplit` picks in the caller's tab, without taking focus, and returns the new pane's id; the pane gets a working PATH (shellpath.ts). */
 export async function openPane(cwd: string): Promise<string> {
-  if (!process.env.HERDR_PANE_ID) throw new Error("inbox pane must run inside a herdr pane");
+  // A session the office runs itself (moved into the office, or started there) has no herdr tab to split.
+  if (!process.env.HERDR_PANE_ID) throw new Error("inbox pane --shared opens a pane in your herdr tab, and you are not in a herdr pane (a session in the office has none): run inbox pane without --shared for a crew member's own worktree, which herdr opens in a workspace of its own");
   const { layout } = await herdr<{ layout: Layout }>(["pane", "layout", "--pane", process.env.HERDR_PANE_ID]);
   const panes: PaneRect[] = layout.panes.map((p) => ({ id: p.pane_id, ...p.rect }));
   const { pane, direction } = nextSplit(panes);

@@ -1,0 +1,204 @@
+// Moving an agent's session between its terminal (a herdr pane) and the office (an SDK session), the same conversation going
+// on: claude resumes it by its session id, in the same checkout, under the same name, so the office knows it as the same
+// agent (identity.ts) and nothing is handed over. Two processes must never share a session id, so the old one ends first.
+// If the new one does not start, the session is resumed where it was (`claude --resume` in a pane, or the office again), so a
+// failed move leaves the agent running as it was. A move goes ahead only while the agent is free, and into the office only
+// with the preview on (sdk/preview.ts) and only for crew: a lead's seat waits for lead seats in the office.
+
+import type { AgentMoved, Harness, WorldAgent } from "../../shared/types.ts";
+import type { LiveAgent } from "../agent-source.ts";
+import { hookSettings } from "../briefs.ts";
+import { InboxError } from "../errors.ts";
+
+const FREE: ReadonlySet<string> = new Set(["idle", "done"]);
+const EFFORTS: ReadonlySet<string> = new Set(["low", "medium", "high", "xhigh", "max"]);
+
+/** What a move needs of herdr. */
+export interface MoveTerminal {
+  available(): boolean;
+  live(): LiveAgent[];
+  refresh?(): Promise<void>;
+  openPane(cwd: string, beside: string | null, label: string): Promise<string>;
+  startAgent(paneId: string, name: string, harness: Harness, args: string[]): Promise<void>;
+  closePane(paneId: string): Promise<void>;
+}
+
+/** What a move needs of the office's SDK sessions (sdk-source.ts). */
+export interface MoveOffice {
+  adopt(cwd: string, sessionId: string, place: { agentId?: string | null; teamId?: string | null }): string;
+  recorded(cwd: string, sessionId: string): Promise<boolean>;
+  startAgent(handle: string, name: string, harness: Harness, args: string[]): Promise<void>;
+  closePane(handle: string): Promise<void>;
+  /** Whether nothing of the session runs any more, waiting a while for it to go. */
+  released(handle: string): Promise<boolean>;
+  /** A running session, for the office's own use. */
+  session(handle: string): { name: string | null; cwd: string; sessionId: string | null; model: string | null; effort: string | null } | null;
+}
+
+export interface MoveOptions {
+  terminal: MoveTerminal | null;
+  office: MoveOffice;
+  agents: () => WorldAgent[];
+  preview: () => boolean;
+  /** Agents being switched to another harness (switch.ts): not moved meanwhile. */
+  held?: () => ReadonlySet<string>;
+  /** After a move, the office redraws. */
+  changed?: () => void;
+  /** How long a closed pane may take to be gone from herdr. */
+  goneMs?: number;
+  pollMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** Where a session is, as a move reads it: the herdr pane's own record, or the office's. */
+interface Place {
+  agent: WorldAgent;
+  name: string;
+  cwd: string;
+  sessionId: string;
+  model: string | null;
+  effort: string | null;
+}
+
+const SDK = "sdk:";
+
+export class Moves {
+  private o: Required<Omit<MoveOptions, "terminal">> & { terminal: MoveTerminal | null };
+  private moving = new Set<string>();
+
+  constructor(options: MoveOptions) {
+    this.o = { changed: () => {}, held: () => new Set(), goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
+  }
+
+  /** Where the founder can move `agent` (its capability): what can be read without the disk. Whether it is free is the move's check. */
+  offer(agent: Pick<WorldAgent, "harness" | "role" | "paneId">): "office" | "terminal" | null {
+    if (agent.harness !== "claude" || agent.role === "lead" || !agent.paneId || !this.o.terminal?.available()) return null;
+    if (agent.paneId.startsWith(SDK)) return this.o.office.session(agent.paneId)?.sessionId ? "terminal" : null;
+    if (!this.o.preview()) return null;
+    const live = this.o.terminal.live().find((l) => l.paneId === agent.paneId);
+    return live?.name && live.sessionId && live.cwd ? "office" : null;
+  }
+
+  async move(agentId: string, to: "office" | "terminal"): Promise<AgentMoved> {
+    const agent = this.o.agents().find((a) => a.id === agentId);
+    if (!agent) throw new InboxError(404, "no such agent");
+    if (this.moving.has(agentId)) throw new InboxError(409, `${agent.name} is being moved already`);
+    this.moving.add(agentId);
+    try {
+      return to === "office" ? await this.toOffice(agent) : await this.toTerminal(agent);
+    } finally {
+      this.moving.delete(agentId);
+      this.o.changed();
+    }
+  }
+
+  private refuseCommon(agent: WorldAgent): void {
+    if (agent.harness !== "claude") throw new InboxError(409, `${agent.name} runs ${agent.harness}; only a Claude session moves between its terminal and the office, for now`);
+    if (agent.role === "lead") throw new InboxError(409, `${agent.name} is a lead; a lead stays in its terminal until lead seats come to the office`);
+    if (!agent.paneId) throw new InboxError(409, `${agent.name} is not running`);
+    if (this.o.held().has(agent.id)) throw new InboxError(409, `${agent.name} is being switched to another harness; move it once that is done`);
+    if (!FREE.has(agent.status)) throw new InboxError(409, `${agent.name} is ${agent.status === "blocked" ? "waiting on you" : "working"}; move it once it is idle`);
+  }
+
+  private async toOffice(agent: WorldAgent): Promise<AgentMoved> {
+    if (!this.o.preview()) throw new InboxError(409, "Claude sessions in the office are off: turn them on in Settings first");
+    this.refuseCommon(agent);
+    const terminal = this.o.terminal;
+    const pane = agent.paneId!;
+    if (pane.startsWith(SDK)) throw new InboxError(409, `${agent.name} runs in the office already`);
+    if (!terminal?.available()) throw new InboxError(409, "herdr is not running, so the office cannot reach its terminal");
+    const live = terminal.live().find((l) => l.paneId === pane);
+    if (!live?.name || !live.sessionId || !live.cwd) throw new InboxError(409, `${agent.name} was not started by name in herdr, so the office cannot carry its session over`);
+    const at: Place = { agent, name: live.name, cwd: live.cwd, sessionId: live.sessionId, model: agent.model?.id ?? null, effort: agent.effort?.current ?? null };
+    if (!(await this.o.office.recorded(at.cwd, at.sessionId))) throw new InboxError(409, `claude has no record of ${agent.name}'s conversation yet, so the office cannot resume it`);
+
+    // The office's record of the conversation is written before its terminal lets it go.
+    const handle = this.o.office.adopt(at.cwd, at.sessionId, { agentId: agent.id, teamId: agent.teamId });
+    try {
+      await this.closeTerminal(pane, agent.name);
+    } catch (err) {
+      await this.o.office.closePane(handle).catch(() => {});
+      throw err;
+    }
+    try {
+      await this.o.office.startAgent(handle, at.name, "claude", this.args(at));
+      return { agentId: agent.id, runs: "office" };
+    } catch (err) {
+      const why = (err as Error).message;
+      if (!(await this.o.office.released(handle))) throw this.stranded(agent, `did not start in the office (${why}), and what it started there has not exited yet`);
+      const back = await this.startTerminal(at).then(() => null, (e: Error) => e.message);
+      if (back === null) throw new InboxError(502, `${agent.name} did not start in the office (${why}), so it runs in its terminal again, in the same conversation`);
+      throw this.stranded(agent, `did not start in the office (${why}), nor again in a terminal (${back})`);
+    }
+  }
+
+  private async toTerminal(agent: WorldAgent): Promise<AgentMoved> {
+    this.refuseCommon(agent);
+    const terminal = this.o.terminal;
+    const handle = agent.paneId!;
+    if (!handle.startsWith(SDK)) throw new InboxError(409, `${agent.name} runs in its terminal already`);
+    if (!terminal?.available()) throw new InboxError(409, "herdr is not running, so there is no terminal to move to");
+    const held = this.o.office.session(handle);
+    if (!held?.sessionId || !held.name) throw new InboxError(409, `the office has no conversation of ${agent.name}'s to carry over`);
+    const at: Place = { agent, name: held.name, cwd: held.cwd, sessionId: held.sessionId, model: held.model, effort: held.effort };
+    // Its running calls finish and its claude exits; only then may a terminal resume the conversation.
+    await this.o.office.closePane(handle);
+    if (!(await this.o.office.released(handle))) throw this.stranded(agent, "was ended in the office, but its claude there has not exited yet");
+    try {
+      await this.startTerminal(at);
+      return { agentId: agent.id, runs: "terminal" };
+    } catch (err) {
+      const why = (err as Error).message;
+      const back = await this.startOffice(at).then(() => null, (e: Error) => e.message);
+      if (back === null) throw new InboxError(502, `${agent.name} did not start in a terminal (${why}), so it runs in the office again, in the same conversation`);
+      throw this.stranded(agent, `did not start in a terminal (${why}), nor again in the office (${back})`);
+    }
+  }
+
+  /** Neither place runs it now; claude keeps the conversation, so it can be picked up by hand. */
+  private stranded(agent: WorldAgent, what: string): InboxError {
+    return new InboxError(502, `${agent.name} ${what}. Claude keeps its conversation: once nothing runs it, \`claude --resume\` in its checkout picks it up`);
+  }
+
+  /** Closes the pane and waits until herdr no longer shows it, so its claude has exited before the conversation is resumed. */
+  private async closeTerminal(pane: string, name: string): Promise<void> {
+    const terminal = this.o.terminal!;
+    const shown = () => terminal.live().some((l) => l.paneId === pane);
+    try {
+      await terminal.closePane(pane);
+    } catch (err) {
+      await terminal.refresh?.().catch(() => {});
+      if (shown()) throw new InboxError(502, `herdr would not close ${name}'s pane (${(err as Error).message}); it stays in its terminal`);
+    }
+    for (const end = Date.now() + this.o.goneMs; ; await this.o.sleep(this.o.pollMs)) {
+      await terminal.refresh?.().catch(() => {});
+      if (!shown()) return;
+      if (Date.now() > end) throw new InboxError(502, `${name}'s pane was still there ${Math.round(this.o.goneMs / 1000)} s after herdr closed it, so it was not moved`);
+    }
+  }
+
+  /** `claude --resume <id>` in a pane of its own in the checkout, under its name: herdr knows it as the same agent again. */
+  private async startTerminal(at: Place): Promise<void> {
+    const terminal = this.o.terminal!;
+    const pane = await terminal.openPane(at.cwd, null, at.agent.name);
+    await terminal.startAgent(pane, at.name, "claude", [...this.args(at), "--resume", at.sessionId]);
+  }
+
+  private async startOffice(at: Place): Promise<void> {
+    const handle = this.o.office.adopt(at.cwd, at.sessionId, { agentId: at.agent.id, teamId: at.agent.teamId });
+    await this.o.office.startAgent(handle, at.name, "claude", this.args(at));
+  }
+
+  /**
+   * Model and effort as it last ran, then the settings a session started without a brief gets (briefs.ts hookSettings: the
+   * office's hook and status line, and the office-tag rules as its appended prompt). The office takes the prompt and leaves
+   * the settings, which only a terminal's claude reads.
+   */
+  private args(at: Place): string[] {
+    return [
+      ...(at.model ? ["--model", at.model] : []),
+      ...(at.effort && EFFORTS.has(at.effort) ? ["--effort", at.effort] : []),
+      ...hookSettings(at.cwd),
+    ];
+  }
+}

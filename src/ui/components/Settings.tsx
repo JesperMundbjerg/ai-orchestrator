@@ -1,3 +1,4 @@
+import { SdkPreviewSetting } from "./SdkPreviewSetting.tsx";
 import { TranscriptCopies } from "./TranscriptCopies.tsx";
 
 /**
@@ -10,6 +11,7 @@ export function Settings({ tick }: { tick: number }) {
       <header className="board-head">
         <h1>Settings</h1>
       </header>
+      <SdkPreviewSetting tick={tick} />
       <TranscriptCopies tick={tick} />
     </main>
   );

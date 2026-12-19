@@ -168,6 +168,12 @@ export class SdkSessions {
     return row ? toRecord(row) : null;
   }
 
+  /** The latest session the office ran for `agentId`, ended or not. */
+  lastFor(agentId: string): SdkSessionRecord | null {
+    const row = this.db.prepare("SELECT * FROM sdk_sessions WHERE agent_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(agentId);
+    return row ? toRecord(row) : null;
+  }
+
   live(): SdkSessionRecord[] {
     return this.db.prepare("SELECT * FROM sdk_sessions WHERE state <> 'ended' ORDER BY created_at, id").all().map(toRecord);
   }
@@ -183,6 +189,11 @@ export class SdkSessions {
     if (this.processes.start(k.pid) !== k.start) return false;
     // The folder as a whole argument: `--dir <folder>` and nothing longer (another folder sharing the prefix is not this one).
     return !!` ${this.processes.command(k.pid) ?? ""} `.includes(` --dir ${this.folder(id)} `);
+  }
+
+  /** Whether nothing of the session runs, by its keeper.json: neither its keeper nor its harness. */
+  quiet(id: string, k: KeeperRecord | null = this.keeperRecord(id)): boolean {
+    return !this.keeperRunning(id, k) && !this.harnessRunning(k);
   }
 
   private harnessRunning(k: KeeperRecord | null): boolean {
