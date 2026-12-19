@@ -47,7 +47,10 @@ export interface OfficeTool<T extends TObject = TObject> {
   roles: readonly ToolRole[];
   /** Served only to a team that has it. */
   feature?: TeamFeature;
-  /** Loaded up front for these roles; for the rest only its name is listed until the model searches for it. */
+  /**
+   * Loaded up front for these roles; for the rest only its name is listed until the model searches for it. A crew
+   * member loads none: its start on v2 stays no larger than its v1 brief (talk-revisions/member-tools-by-name.md).
+   */
   core: readonly ToolRole[];
   readOnly?: boolean;
   description: string;
@@ -120,7 +123,7 @@ function tool<const T extends TObject>(spec: OfficeTool<T>): OfficeTool { return
 
 export const OFFICE_TOOLS: readonly OfficeTool[] = [
   tool({
-    name: "say", roles: ["crew", "lead"], core: ["crew", "lead"],
+    name: "say", roles: ["crew", "lead"], core: ["lead"],
     description: "Send an office message: to a name, a team or founder (a new thread), or on a thread (only those you talked with there get it). Returns a receipt; an answer comes later on its thread.",
     parameters: Type.Object({
       to: opt("a name, a team or founder"), thread: opt("the thread= of the turn you answer"), text: Type.String(),
@@ -149,7 +152,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
     },
   }),
   tool({
-    name: "report", roles: ["crew"], core: ["crew"],
+    name: "report", roles: ["crew"], core: [],
     description: "Report to your lead when done, blocked or asked. It reaches your lead only, on your task's thread. Returns a receipt.",
     parameters: Type.Object({
       status: Type.Enum([...REPORT_STATUSES]),

@@ -1,0 +1,12 @@
+# A member's office tools by name
+
+A crew member's seat loads no office tool up front: `say` and `report` lose their crew always-load mark, so Claude Code lists them by name, as it already listed the member's other tools, until the model loads one with ToolSearch. A lead still loads `say`, `decide` and `milestone` up front.
+
+- What changed: which seat loads which tool up front (`core` in `src/shared/office-tools.ts`, served as `_meta["anthropic/alwaysLoad"]`). No rule, description, parameter or brief changed; v1 is untouched; Pi never reads the mark.
+- Why: the founder asked v2 to save context, and most members are short-lived (median 3 deliveries across the office). A member that loaded `say` and `report` whole started at about 2,540 characters on Claude, against its v1 brief's 1,410 (+81%). It would need about 18 deliveries to repay that, and most never get them. The rules can't be trimmed to make room: they carry the four protected intents, and rules + `say` + `report` alone came to 1,752.
+- Measured: a Claude member on v2 now reads its brief, the rules and its tools by name: 1,228 characters with no team features, 1,284 with a pipeline, 1,346 with every feature. Its v1 brief is 1,410 at the live office's CLI path. `test/talk-contract.test.ts` holds every member seat at or under its v1 brief, composing both sides with one fixed 48-character CLI path, so the result is the same wherever the checkout lives.
+- Price: `report` loads at a member's first report, with one ToolSearch call (about 740 characters, once per conversation) and a round trip; `say` loads only if used.
+- Checked: an isolated Haiku member run (this branch's `inbox mcp`, the office's v2 member brief, a stand-in office; the task named no tool). It read its file, called ToolSearch `select:mcp__office__report` and then `report` with status `done` and one `verified` entry, and never called `say`. Claude Code 2.1.353 listed all three office tools as deferred (`deferred_tools_delta`; "0/14 deferred tools included", then 1/14).
+- Not covered: Pi (no tool search, so its loadout is served whole) and Claude with tool search off (`ENABLE_TOOL_SEARCH=false`; Foundry or pre-4.5 Vertex; a resumed conversation that ran without ToolSearch) still read every tool whole (`fixedText`, under each seat's line).
+- Homes of its rules: unchanged.
+- Cost: a crew seat's fixed text shrinks by 76 characters (the two always-load marks).

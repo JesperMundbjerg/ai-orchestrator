@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { fixedText, TALK_CONTRACT_VERSION, TALK_REVISIONS_DIR, talkContractVersion, talkRevisionFiles, talkStamp } from "../src/server/talk-contract.ts";
 import { OFFICE_TAG_RULES } from "../src/server/leadrole.ts";
 import { formatReply } from "../src/shared/agent-client.ts";
-import { OFFICE_RULES, OFFICE_TOOLS, toolsFor } from "../src/shared/office-tools.ts";
+import { briefFlags, crewMemberBrief } from "../src/server/briefs.ts";
+import { OFFICE_RULES, OFFICE_TOOLS, servedTool, toolsFor } from "../src/shared/office-tools.ts";
+import { inboxCommand } from "../src/shared/pipeline-cli.ts";
 import { TEAM_FEATURES, type TalkSeat } from "../src/shared/types.ts";
 
 // The office talk contract (agent-talk DESIGN §7 step 8; src/server/talk-revisions/README.md): its version counted
@@ -60,6 +62,61 @@ test("each seat's fixed text (the rules once and its tool list as served) stays 
   assert.deepEqual(overLine(readings, LINES), []);
   assert.deepEqual(overLine([{ label: "crew, no team features", chars: 2_101 }], LINES), ["crew, no team features reads 2101 characters: its line is 2100"]);
   assert.ok(fixedText(SEATS[0]!.seat).startsWith(`${OFFICE_RULES}\n`), "the rules are measured once, with the tools");
+});
+
+/**
+ * What a Claude session reads of the contract before its first turn when Claude Code defers MCP tools behind tool search
+ * (its default): the rules, each tool marked always-load whole as Claude Code names it (name, words, schema), and every
+ * other tool by name only, in its list of deferred tools. As an isolated Haiku member run read it
+ * (talk-revisions/member-tools-by-name.md).
+ */
+function claudeReads(seat: TalkSeat): string {
+  const served = toolsFor(seat.role, seat.features).map((tool) => servedTool(tool, seat.role));
+  const upFront = (tool: (typeof served)[number]) => tool._meta?.["anthropic/alwaysLoad"] === true;
+  return [
+    OFFICE_RULES,
+    ...served.filter(upFront).map((tool) => JSON.stringify({ name: `mcp__office__${tool.name}`, description: tool.description, input_schema: tool.inputSchema })),
+    ...served.filter((tool) => !upFront(tool)).map((tool) => `mcp__office__${tool.name}`),
+  ].join("\n");
+}
+
+/**
+ * The CLI as a brief names it, set to one path so the comparison is the same wherever the checkout lives: as long as the
+ * live office's (48 characters), so a short checkout path cannot fail it and a long one cannot hide a regression.
+ */
+const CLI_STAND_IN = "/Users/person/projects/ai-orchestrator/bin/inbox";
+
+/** The brief crew_start appends for a Claude member on this talk version (teams.ts startCrew), as Claude reads it, its CLI at CLI_STAND_IN. */
+function memberBrief(talk: 1 | 2): string {
+  const config = process.env.CLAUDE_CONFIG_DIR;
+  const dir = mkdtempSync(join(tmpdir(), "member-brief-"));
+  process.env.CLAUDE_CONFIG_DIR = dir;
+  try {
+    const flags = briefFlags("claude", dir, crewMemberBrief("Borealis", "Julie", talk), talk);
+    return flags[flags.indexOf("--append-system-prompt") + 1]!.split(inboxCommand("").trimEnd()).join(CLI_STAND_IN);
+  } finally {
+    if (config === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = config;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("a Claude member on talk v2 starts no larger than its v1 brief: none of its office tools load up front, so it reads the rules, its brief and its tools by name", (t) => {
+  const v1 = memberBrief(1);
+  const v2 = memberBrief(2);
+  assert.equal(CLI_STAND_IN.length, 48);
+  assert.ok(v1.includes(`${CLI_STAND_IN} say Julie`), "v1's brief carries the commands");
+  assert.equal(v1.split(CLI_STAND_IN).length - 1, 2, "it names the CLI twice, both at the stand-in wherever the checkout lives");
+  assert.doesNotMatch(v2, /inbox/, "v2's carries none");
+  for (const features of [[], ["pipeline"], [...TEAM_FEATURES]] as TalkSeat["features"][]) {
+    const seat: TalkSeat = { role: "crew", features };
+    const reads = v2.length + claudeReads(seat).length;
+    t.diagnostic(`crew, ${features.join("+") || "no team features"}: v2 ${reads} (whole ${v2.length + fixedText(seat).length}) of v1 ${v1.length}`);
+    assert.ok(reads <= v1.length, `a member with ${features.join("+") || "no team features"} reads ${reads} characters on v2, its v1 brief ${v1.length}`);
+  }
+  const lead = claudeReads({ role: "lead", features: [] });
+  for (const name of ["say", "decide", "milestone"]) assert.ok(lead.includes(`{"name":"mcp__office__${name}"`), `a lead loads ${name} whole`);
+  assert.ok(lead.includes("\nmcp__office__team"), "and the rest by name");
+  assert.ok(claudeReads({ role: "crew", features: [] }).length < fixedText({ role: "crew", features: [] }).length, "by name is shorter than whole");
 });
 
 /** What a served sentence decides. A trim never shortens one of these to make room: each keeps a sentence somewhere. */

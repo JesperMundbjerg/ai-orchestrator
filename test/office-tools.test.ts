@@ -33,7 +33,8 @@ test("crew get say, team and report; leads add founder items and crew tools; the
   assert.deepEqual(names("lead", ["pipeline"]).filter((n) => n.startsWith("pipeline_")), ["pipeline_status", "pipeline_step", "pipeline_run"], "a lead leads the run; crew do their steps");
   assert.ok(!names("lead", TEAM_FEATURES).includes("report"), "a lead reports to the founder, not by report");
   for (const t of OFFICE_TOOLS) assert.ok(t.core.every((r) => t.roles.includes(r)), `${t.name} is core only for a role that has it`);
-  assert.deepEqual(OFFICE_TOOLS.filter((t) => t.core.includes("crew")).map((t) => t.name), ["say", "report"]);
+  assert.deepEqual(OFFICE_TOOLS.filter((t) => t.core.includes("crew")).map((t) => t.name), [], "a member loads none up front: each waits behind tool search");
+  assert.deepEqual(OFFICE_TOOLS.filter((t) => t.core.includes("lead")).map((t) => t.name), ["say", "decide", "milestone"]);
 });
 
 /** Records each request and answers from `answers` by path; the office is never reached. */

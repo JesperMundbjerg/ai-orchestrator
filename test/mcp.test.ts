@@ -97,14 +97,15 @@ test("inbox mcp lists the session's tools by seat, serves the rules once, says t
   assert.equal(crew.getInstructions(), OFFICE_RULES);
   const listed = (await crew.listTools()).tools;
   assert.deepEqual(listed.map((x) => x.name), ["say", "team", "report"]);
-  assert.deepEqual(listed.find((x) => x.name === "say")!._meta, { "anthropic/alwaysLoad": true });
-  assert.equal(listed.find((x) => x.name === "team")!._meta, undefined, "team waits behind tool search");
+  assert.deepEqual(listed.filter((x) => x._meta?.["anthropic/alwaysLoad"]).map((x) => x.name), [], "a member's tools all wait behind tool search, report and say too");
   assert.equal(listed.find((x) => x.name === "team")!.annotations?.readOnlyHint, true);
   assert.equal(world.messages.talkOf(agent("crew").id), 2, "a session served the office's tools reads talk v2");
   assert.equal(world.messages.talkOf(agent("lead").id), 1, "and no other");
 
   const lead = await connect("lead");
-  assert.deepEqual((await lead.listTools()).tools.map((x) => x.name), ["say", "team", "decide", "milestone", "crew_guide", "crew_start", "crew_finish", "crew_revive", "lane_status", "lane_recover"], "a standing team's lead");
+  const leads = (await lead.listTools()).tools;
+  assert.deepEqual(leads.map((x) => x.name), ["say", "team", "decide", "milestone", "crew_guide", "crew_start", "crew_finish", "crew_revive", "lane_status", "lane_recover"], "a standing team's lead");
+  assert.deepEqual(leads.filter((x) => x._meta?.["anthropic/alwaysLoad"]).map((x) => x.name), ["say", "decide", "milestone"], "a lead loads say, decide and milestone up front");
 
   const call = { name: "say", arguments: { to: "lead", text: "The parser is done." }, _meta: { "claudecode/toolUseId": "toolu_01abc" } };
   const sent = await crew.callTool(call);
