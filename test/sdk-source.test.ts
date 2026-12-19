@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -17,6 +17,7 @@ import { keeperRuntime, type Person, SdkSource, type SdkRuntime, sdkStart, statu
 import { SdkSessions } from "../src/server/sdk/sessions.ts";
 import { readKeeperRecord } from "../src/server/sdk/keeper-client.ts";
 import { saidBy } from "../src/server/messages.ts";
+import { officeToolsFlags } from "../src/server/talkflags.ts";
 import { World } from "../src/server/world.ts";
 import { fakeHerdr, tempOffice } from "./helpers.ts";
 import { alive, until } from "./keeper-helpers.ts";
@@ -298,4 +299,70 @@ test("the office restarts: its session is reattached under the same handle and n
   await second.closePane(handle);
   assert.equal(sessions.get(handle.slice(4))!.state, "ended");
   await until(() => !alive(keeper.pid), "the keeper to exit once claude has");
+});
+
+test("a session the office resumes runs on the prompt its start composes: claude is told not to send the conversation's first one again", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "kp-")));
+  const home = join(root, "h");
+  const cwd = join(root, "w");
+  const log = join(root, "claude.log");
+  mkdirSync(home);
+  mkdirSync(cwd);
+  const db = openDatabase(join(root, "o.sqlite"));
+  const sessions = new SdkSessions(db, join(root, "s"));
+  const handles: string[] = [];
+  t.after(() => {
+    for (const h of handles) {
+      const k = readKeeperRecord(sessions.folder(h.slice(4)));
+      const harness = k?.harness;
+      if (harness && alive(harness.pid) && harness.start === startOf(harness.pid)) process.kill(-harness.pgid, "SIGKILL");
+      if (k && alive(k.pid) && k.start === startOf(k.pid)) process.kill(k.pid, "SIGKILL");
+    }
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const person = async (): Promise<Person> => ({ executable: FAKE_CLAUDE, env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, FAKE_CLAUDE_LOG: log }, home, rules: RULES });
+  const office = new SdkSource(sessions, { runtime: keeperRuntime(sessions, person), receiptMs: 5000, driver: { wedgeMs: 3000, graceMs: 3000 } });
+  type Prompt = { system?: string[]; append?: string; snapshot?: boolean };
+  // The system prompt claude itself was handed, as each harness the keeper started read it in its initialize.
+  const handed = async (handle: string): Promise<Prompt> => {
+    await until(() => !!readKeeperRecord(sessions.folder(handle.slice(4)))?.harness, "claude to run");
+    const pid = readKeeperRecord(sessions.folder(handle.slice(4)))!.harness!.pid;
+    const read = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { pid: number; request?: string; prompt?: Prompt }) : [])
+      .find((l) => l.pid === pid && l.request === "initialize");
+    await until(() => !!read(), "claude to be initialized");
+    return read()!.prompt!;
+  };
+  // One conversation started, then started again by the office on its id with another brief.
+  const twice = async (name: string, seat: { seat?: "lead" }, extra: string[]) => {
+    const first = office.open(cwd, seat);
+    handles.push(first);
+    await office.startAgent(first, name, "claude", ["--model", "claude-haiku-5-5", "--append-system-prompt", "First brief.", ...extra]);
+    const fresh = await handed(first);
+    await office.prompt(first, "hi", { by: "founder" });
+    await until(() => office.live().find((l) => l.paneId === first)?.status === "idle", "the first turn to end");
+    const sessionId = sessions.get(first.slice(4))!.sessionId!;
+    await office.closePane(first);
+    const again = office.open(cwd, { ...seat, sessionId });
+    handles.push(again);
+    await office.startAgent(again, name, "claude", ["--model", "claude-haiku-5-5", "--append-system-prompt", "Second brief.", ...extra]);
+    const resumed = await handed(again);
+    const argv = execFileSync("ps", ["-ww", "-o", "command=", "-p", String(readKeeperRecord(sessions.folder(again.slice(4)))!.harness!.pid)], { encoding: "utf8" });
+    assert.match(argv, new RegExp(`--resume[ =]${sessionId}\\b`), `${name}: the same conversation`);
+    await office.closePane(again);
+    return { fresh, resumed };
+  };
+
+  const crew = await twice("Ada", {}, []);
+  assert.equal(crew.fresh.snapshot, undefined, "a new conversation lets claude record its first prompt");
+  assert.match(crew.fresh.append ?? "", /First brief\./);
+  assert.equal(crew.resumed.snapshot, false, "a resume tells claude not to send the recorded one");
+  assert.match(crew.resumed.append ?? "", /Second brief\./, "a crew member's brief, as composed now");
+  assert.doesNotMatch(crew.resumed.append ?? "", /First brief/);
+
+  const lead = await twice("lead-orbit", { seat: "lead" }, officeToolsFlags());
+  assert.equal(lead.fresh.snapshot, undefined);
+  assert.equal(lead.resumed.snapshot, false);
+  assert.match((lead.resumed.system ?? []).join("\n"), /Second brief\./, "a lead's whole prompt, its brief as composed now");
+  assert.doesNotMatch((lead.resumed.system ?? []).join("\n"), /First brief/);
 });

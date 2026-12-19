@@ -152,8 +152,10 @@ process.stdin.on("end", () => {
 function handle(message) {
   if (message.type === "control_request") {
     const { subtype } = message.request;
-    // An initialize also logs how many hooks of each event it registers (a reattach registers them again).
-    note({ request: subtype, ...(subtype === "initialize" ? { hooks: Object.fromEntries(Object.entries(message.request.hooks ?? {}).map(([event, matchers]) => [event, matchers.length])) } : {}) });
+    // An initialize also logs how many hooks of each event it registers (a reattach registers them again) and the system
+    // prompt it carries: a custom prompt, a preset's append, and whether claude may record it for the conversation.
+    const r = message.request;
+    note({ request: subtype, ...(subtype === "initialize" ? { hooks: Object.fromEntries(Object.entries(r.hooks ?? {}).map(([event, matchers]) => [event, matchers.length])), prompt: { system: r.systemPrompt, append: r.appendSystemPrompt, snapshot: r.systemPromptSnapshot } } : {}) });
     if (subtype === "initialize") {
       const pending = [...pendingAsks].map(([request_id, { request }]) => ({ type: "control_request", request_id, request }));
       // What the loop still waits on rides beside the response (the SDK reads it there), on every initialize after the first.
