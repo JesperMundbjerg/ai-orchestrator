@@ -137,13 +137,19 @@ export class FinishedRecords {
       seen.add(a.id);
       const live = a.paneId ? input.live.find((l) => l.paneId === a.paneId && l.harness === a.harness) : undefined;
       const desktop = input.desktops.find((d) => d.harness === a.harness && desktopIdentity(d.harness, d.cwd, d.sessionId) === a.identity);
-      const token = live?.sessionId ?? desktop?.sessionId ?? this.lastSession(a);
+      // An SDK session the office runs itself is known by its own record (its live entry never carries the raw id): by its
+      // handle while it runs; once ended, only when no other session of the agent is known.
+      const ownSession = !!a.paneId?.startsWith("sdk:");
+      const herdrToken = ownSession ? null : live?.sessionId ?? desktop?.sessionId ?? this.lastSession(a);
+      const sdk = herdrToken ? null : this.sdkSession(a);
+      const token = sdk ? sdk.sessionId : herdrToken;
       const brief = a.role === "lead" ? input.briefOf(a.id) : null;
+      const cwd = sdk?.cwd ?? a.cwd;
       sessions.push({
         agentId: a.id, name: a.name, role: a.role, harness: a.harness,
-        backend: desktop && !live ? "desktop" : "herdr",
+        backend: sdk || ownSession ? "sdk" : desktop && !live ? "desktop" : "herdr",
         resumeToken: token ?? null,
-        model: a.model?.id ?? null, effort: a.effort?.current ?? null, cwd: a.cwd, branch: a.branch ?? (a.cwd && a.cwd.startsWith(team.path ?? "\0") ? team.branch : null),
+        model: a.model?.id ?? sdk?.model ?? null, effort: a.effort?.current ?? sdk?.effort ?? null, cwd, branch: a.branch ?? (cwd && cwd.startsWith(team.path ?? "\0") ? team.branch : null),
         briefSha: brief ? sha256(brief) : null,
         copyPath: null, copyBytes: null, copySha256: null, copiedAt: null,
       });
@@ -227,6 +233,21 @@ export class FinishedRecords {
   }
 
   /** The session the office last saw `agent` run in a pane, when its transcript is one the office copies. */
+  /**
+   * The agent's SDK session (sdk_sessions, sdk/sessions.ts): the one behind its handle `sdk:<id>` while it runs, else its
+   * newest record, ended or cut, of the same harness. Its raw session id is the resume token, read here and kept only in
+   * the finished record.
+   */
+  private sdkSession(agent: FinishingAgent): { sessionId: string | null; cwd: string; model: string | null; effort: string | null } | null {
+    const cols = "session_id, cwd, model, effort, harness";
+    const handle = agent.paneId?.startsWith("sdk:") ? agent.paneId.slice(4) : null;
+    const row = (handle
+      ? this.db.prepare(`SELECT ${cols} FROM sdk_sessions WHERE id = ?`).get(handle)
+      : this.db.prepare(`SELECT ${cols} FROM sdk_sessions WHERE agent_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(agent.id)) as Row | undefined;
+    if (!row || String(row.harness) !== agent.harness) return null;
+    return { sessionId: str(row.session_id), cwd: String(row.cwd), model: str(row.model), effort: str(row.effort) };
+  }
+
   private lastSession(agent: FinishingAgent): string | null {
     const row = this.db.prepare("SELECT session_key FROM world_agent_sessions WHERE agent_id = ?").get(agent.id) as Row | undefined;
     if (!row || !this.transcripts) return null;

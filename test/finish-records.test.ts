@@ -10,6 +10,7 @@ import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts"
 import type { PaneInfo, WorkspaceInfo } from "../src/server/finish-cleanup.ts";
 import { encodeClaudeProjectDir, Transcripts } from "../src/server/records/transcripts.ts";
 import { finishedRef } from "../src/server/records/finished.ts";
+import { SdkSessions } from "../src/server/sdk/sessions.ts";
 import { git, tempDir } from "./helpers.ts";
 
 // What finishing a project keeps so it can be revived (records/finished.ts): per agent its harness, resume token, model,
@@ -42,10 +43,10 @@ function setup(t: TestContext) {
   writeFileSync(transcript(CREW), `${JSON.stringify({ type: "user", uuid: "c1", message: { content: "build" } })}\n`);
 
   type Pane = { id: string; workspace: string; cwd: string; session?: string };
-  const f = { panes: [] as Pane[], workspaces: [{ id: "wA", label: "Atoms", checkoutPath: atoms, linked: true }], closed: [] as string[] };
+  const f = { panes: [] as Pane[], sdk: [] as LiveAgent[], workspaces: [{ id: "wA", label: "Atoms", checkoutPath: atoms, linked: true }], closed: [] as string[] };
   const source: AgentSource = {
     available: () => true,
-    live: () => f.panes.filter((p) => p.session).map((p): LiveAgent => ({ paneId: p.id, harness: "claude", sessionId: p.session!, cwd: p.cwd, status: "idle", title: null, name: null })),
+    live: () => [...f.panes.filter((p) => p.session).map((p): LiveAgent => ({ paneId: p.id, harness: "claude", sessionId: p.session!, cwd: p.cwd, status: "idle", title: null, name: null })), ...f.sdk],
     prompt: async () => {},
     notify: async () => {},
     createWorktree: async () => { throw new Error("not in this test"); },
@@ -164,4 +165,64 @@ test("an agent the office never saw run is recorded without a resume token", asy
   assert.equal(l.resumeToken, null);
   assert.equal(l.copyPath, null);
   assert.equal((await world.finishedProjects())[0]!.lead?.conversation, false);
+});
+
+test("an SDK session is recorded by its own record: backend sdk, its raw id as the resume token, and its transcript copied", async (t) => {
+  const { dir, db, atoms, f, world, transcript } = setup(t);
+  const sessions = new SdkSessions(db, join(dir, "data/sessions"));
+  f.panes.push({ id: "wA:p1", workspace: "wA", cwd: atoms, session: LEAD });
+  // As SdkSource reports it: under its handle, with no raw session id.
+  const record = sessions.open({ harness: "claude", sessionId: CREW, cwd: join(atoms, "src"), seat: "crew" });
+  sessions.started(record.id, { name: "forge", model: "claude-sonnet-5-5", effort: "high" });
+  f.sdk.push({ paneId: `sdk:${record.id}`, harness: "claude", sessionId: null, cwd: join(atoms, "src"), status: "idle", title: null, name: "forge" });
+  world.state();
+  const team = world.state().teams.find((x) => x.path === atoms)!;
+  const lead = world.state().agents.find((a) => a.paneId === "wA:p1")!;
+  const crew = world.state().agents.find((a) => a.paneId === `sdk:${record.id}`)!;
+  world.updateAgent(lead.id, { teamId: team.id, role: "lead" });
+  world.updateAgent(crew.id, { teamId: team.id, role: "member" });
+
+  await world.deleteTeam(team.id);
+  const c = world.finished.project(team.id)!.sessions.find((s) => s.agentId === crew.id)!;
+  assert.deepEqual([c.backend, c.resumeToken, c.cwd, c.model, c.effort], ["sdk", CREW, join(atoms, "src"), "claude-sonnet-5-5", "high"]);
+  assert.ok(c.copyPath && existsSync(c.copyPath), "its transcript is copied as any Claude session's is");
+  assert.deepEqual(readFileSync(c.copyPath!), readFileSync(transcript(CREW)));
+  const l = world.finished.project(team.id)!.sessions.find((s) => s.agentId === lead.id)!;
+  assert.equal(l.backend, "herdr", "a herdr agent beside it is still herdr's");
+});
+
+test("an SDK agent whose session has ended is recorded by its newest record", async (t) => {
+  const { dir, db, atoms, f, world } = setup(t);
+  const sessions = new SdkSessions(db, join(dir, "data/sessions"));
+  f.panes.push({ id: "wA:p1", workspace: "wA", cwd: atoms, session: LEAD });
+  world.state();
+  const team = world.state().teams.find((x) => x.path === atoms)!;
+  const lead = world.state().agents.find((a) => a.paneId === "wA:p1")!;
+  world.updateAgent(lead.id, { teamId: team.id, role: "lead" });
+  // The lead once ran as an SDK session too; the newest record is the one to resume.
+  const old = sessions.open({ harness: "claude", sessionId: "cc33dd44-ee55-4f66-8a77-118899001122", cwd: atoms, agentId: lead.id });
+  sessions.ended(old.id);
+  const newer = sessions.open({ harness: "claude", sessionId: LEAD, cwd: atoms, agentId: lead.id, model: "claude-opus-5-5" });
+  sessions.ended(newer.id);
+  f.panes = f.panes.map((p) => ({ ...p, session: undefined }));
+  world.invalidate();
+
+  await world.deleteTeam(team.id);
+  const l = world.finished.project(team.id)!.sessions[0]!;
+  assert.deepEqual([l.backend, l.resumeToken, l.model], ["sdk", LEAD, "claude-opus-5-5"]);
+});
+
+test("a herdr session the office saw an agent run comes before an older SDK record of it", async (t) => {
+  const { dir, db, atoms, f, world } = setup(t);
+  const sessions = new SdkSessions(db, join(dir, "data/sessions"));
+  f.panes.push({ id: "wA:p1", workspace: "wA", cwd: atoms, session: LEAD });
+  world.state();
+  const team = world.state().teams.find((x) => x.path === atoms)!;
+  const lead = world.state().agents.find((a) => a.paneId === "wA:p1")!;
+  world.updateAgent(lead.id, { teamId: team.id, role: "lead" });
+  sessions.ended(sessions.open({ harness: "claude", sessionId: CREW, cwd: atoms, agentId: lead.id }).id);
+
+  await world.deleteTeam(team.id);
+  const l = world.finished.project(team.id)!.sessions[0]!;
+  assert.deepEqual([l.backend, l.resumeToken], ["herdr", LEAD]);
 });
