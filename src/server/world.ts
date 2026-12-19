@@ -644,6 +644,7 @@ export class World {
   deleteTeam(...args: Parameters<Teams["deleteTeam"]>) { return this.lifecycle.deleteTeam(...args); }
   finishedProjects() { return this.lifecycle.finishedProjects(); }
   revive(...args: Parameters<Teams["revive"]>) { return this.lifecycle.revive(...args); }
+  reviveCrew(...args: Parameters<Teams["reviveCrew"]>) { return this.lifecycle.reviveCrew(...args); }
 }
 
 /** Where a team stands: stuck when its lead is, or when someone is and nobody is still working. */

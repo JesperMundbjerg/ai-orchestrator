@@ -68,7 +68,29 @@ function crewLine(project: FinishedProject): string {
   const crew = project.sessions.filter((s) => s.agentId !== project.leadAgentId);
   if (!crew.length) return "You had no crew.";
   const one = (s: FinishedSession) => `${s.name} (${s.harness}${s.branch ? `, ${s.branch}` : ""})`;
-  return `Your crew then: ${crew.map(one).join(", ")}. They are not back; start crew as usual (\`inbox crew\`) and give them what they need.`;
+  return `Your crew then: ${crew.map(one).join(", ")}. They are not back. Bring one back with its own conversation, in a fresh worktree, by crew_revive NAME (\`inbox crew revive NAME\`), or start new crew as usual and give them what they need.`;
+}
+
+/** Where a revived crew member works now. */
+export interface CrewRevivedPlace {
+  cwd: string;
+  /** Its new crew worktree's branch and what it was made from; null when it works in its lead's checkout. */
+  worktree: { branch: string; base: string | null } | null;
+  lead: string;
+}
+
+/** The first message to a crew member whose own conversation its lead brought back. */
+export function crewRevivedNote(project: FinishedProject, member: FinishedSession, place: CrewRevivedPlace, landed: { lines: string[]; total: number }, now: Date): string {
+  const where = place.worktree
+    ? `Your old worktree is gone; you work now in a new crew worktree, ${place.cwd}, on ${place.worktree.branch}${place.worktree.base ? `, made from ${place.worktree.base}` : ""}. Your old branch's work is there only where it landed.`
+    : `You work now in ${place.lead}'s checkout, ${place.cwd}, beside your lead, as you did.`;
+  const since = landed.total ? `Since then ${landed.total} ${landed.total === 1 ? "commit" : "commits"} landed:\n${landed.lines.map((l) => `  ${l}`).join("\n")}${landed.total > landed.lines.length ? `\n  … and ${landed.total - landed.lines.length} more` : ""}` : "";
+  return [
+    `You were ${member.name}, on the crew of ${project.name}, which was finished on ${day(project.finishedAt)}. ${place.lead}, its lead, has brought you back now (${day(now.toISOString())}); this is your conversation from then.`,
+    where,
+    since,
+    `Wait for ${place.lead}'s task, and report to ${place.lead} as before.`,
+  ].filter(Boolean).join("\n\n");
 }
 
 function placeLine(project: FinishedProject, place: RevivedPlace): string {

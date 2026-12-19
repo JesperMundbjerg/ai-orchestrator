@@ -161,6 +161,8 @@ export const talkSchema = object({ session: sessionSchema, version: oneOf([1, 2]
 /** `crew_start`: a member for one task on the crew guide's rule numbered `rule` (or otherwise), owning the files `writes` names. */
 /** A lead finishes a member: its crew worktree (as `worktreeFinish`), or, for one working in the lead's checkout, its pane. */
 export const crewFinishSchema = object({ session: sessionSchema, member: nonempty });
+/** The lead of a revived project brings back one of its finished crew, by name, with its own conversation. */
+export const crewReviveSchema = object({ session: sessionSchema, member: nonempty });
 export const crewStartSchema = object({
   session: sessionSchema, task: nonempty, rule: nonempty, writes: list(nonempty), slug: optional(nonempty), shared: optional(boolean),
 });
@@ -289,6 +291,7 @@ export const agentOperations = {
     worktree: nullable(object({ paneId: nullText, path: text, branch: text, base: nullText, devServer: optional(nullable(devServerResponse)) })),
   })),
   crewFinish: post("/api/agent/crew/finish", crewFinishSchema, object({ ok: boolean, note: text, closed: strings, left: strings })),
+  crewRevive: post("/api/agent/crew/revive", crewReviveSchema, object({ ok: boolean, name: text, inOffice: boolean, path: text, branch: nullText, note: text })),
   say: post("/api/agent/say", saySchema, either(messageResponse, itemMessageResponse)),
   talk: post("/api/agent/talk", talkSchema, object({ agentId: text, talk: oneOf([1, 2]) })),
   report: post("/api/agent/report", reportSchema, messageResponse),

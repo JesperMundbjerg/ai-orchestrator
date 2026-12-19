@@ -62,7 +62,7 @@ test("inbox mcp lists the session's tools by seat, serves the rules once, says t
   assert.equal(world.messages.talkOf(agent("lead").id), 1, "and no other");
 
   const lead = await connect("lead");
-  assert.deepEqual((await lead.listTools()).tools.map((x) => x.name), ["say", "team", "decide", "milestone", "crew_guide", "crew_start", "crew_finish", "lane_status", "lane_recover"], "a standing team's lead");
+  assert.deepEqual((await lead.listTools()).tools.map((x) => x.name), ["say", "team", "decide", "milestone", "crew_guide", "crew_start", "crew_finish", "crew_revive", "lane_status", "lane_recover"], "a standing team's lead");
 
   const call = { name: "say", arguments: { to: "lead", text: "The parser is done." }, _meta: { "claudecode/toolUseId": "toolu_01abc" } };
   const sent = await crew.callTool(call);

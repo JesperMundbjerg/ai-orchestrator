@@ -31,7 +31,7 @@ import type { WorldAgent, WorldState } from "../shared/types.ts";
 import type { DesktopSession } from "./desktop.ts";
 import type { FinishedProject, FinishedRecords, FinishedSession } from "./records/finished.ts";
 import type { Transcripts } from "./records/transcripts.ts";
-import { handoffNote, landedSince, projectCommits, revivedNote, type RevivedPlace } from "./records/revive.ts";
+import { crewRevivedNote, handoffNote, landedSince, projectCommits, revivedNote, type RevivedPlace } from "./records/revive.ts";
 
 type Row = Record<string, unknown>;
 const str = (v: unknown): string => (v == null ? "" : String(v));
@@ -97,6 +97,16 @@ export interface TeamsDeps {
   desktops?: () => DesktopSession[];
   /** The office's transcript copies, which a revive restores a lead's conversation from (records/transcripts.ts). */
   transcripts?: Transcripts | null;
+}
+
+/** What `crew_revive` answers: who is back, where, and whether the office runs it. */
+export interface CrewRevived {
+  ok: true;
+  name: string;
+  inOffice: boolean;
+  path: string;
+  branch: string | null;
+  note: string;
 }
 
 export class Teams {
@@ -1325,7 +1335,8 @@ export class Teams {
         // The pane herdr opened with the worktree is not needed: the lead runs in the office.
         await this.source!.closePane(paneId).catch(() => {});
         this.db.prepare("UPDATE teams SET lead_pane = ? WHERE id = ?").run(leadHandle, team.id);
-      } else {
+      } else if (back?.held) why = `its conversation is running in the office already (${back.why})`;
+      else {
         if (back?.why) office = ` It ran in the office and comes back in a terminal: ${back.why}.`;
         const restored = await this.transcripts.restore(lead.resumeToken, cwd).catch((err: Error) => (why = `its transcript could not be put back: ${err.message}`, "missing" as const));
         if (restored === "missing") why ||= "its transcript is gone, and the office has no copy of it";
@@ -1361,6 +1372,99 @@ export class Teams {
     return { ok: true, team: this.store.team(team.id), resumed, note: `${p.name} is revived as ${name} in ${path} on ${place.branch}, from ${landing}; ${how}.${office}` };
   }
 
+  /**
+   * The lead of a revived project brings back one of its finished crew (`crew_revive`, founder decision 10: "crew on the
+   * lead's choice"): that member's own Claude conversation, resumed by its recorded session id under its name (numbered
+   * when taken). Where it worked decides where it comes back: in the project's own folder, beside the lead in its checkout;
+   * in a crew worktree, in a fresh one made as crew_start makes it (its old one is gone with the finish). With the SDK
+   * preview on it runs as the office's own session (a crew seat), else `claude --resume` in a herdr pane. Refused, with
+   * nothing made, when the member did not run Claude, its transcript is gone (start a fresh member instead), or its
+   * conversation already runs somewhere. Its first message is a note from the records.
+   */
+  async reviveCrew(session: SessionInput, member: string): Promise<CrewRevived> {
+    const me = this.roster.resolve(session);
+    if (!me.teamId) throw new InboxError(409, "you are on no team, so no finished crew is yours to bring back");
+    const team = this.store.team(me.teamId);
+    if (me.role !== "lead") throw new InboxError(403, `only ${team.name}'s lead brings back its crew: ask your lead`);
+    const p = this.finished?.ids().map((id) => this.finished!.project(id)).find((x) => x?.revivedTeamId === team.id) ?? null;
+    if (!p) throw new InboxError(404, `${team.name} is not a revived project, so it has no finished crew to bring back: start a member with crew_start`, "not_revived");
+    const crew = p.sessions.filter((x) => x.agentId !== p.leadAgentId);
+    const wanted = member.trim().toLowerCase();
+    const s = crew.find((x) => x.name.toLowerCase() === wanted);
+    if (!s) throw new InboxError(404, `${member.trim()} was not on ${p.name}'s crew${crew.length ? `; it had ${crew.map((x) => x.name).join(", ")}` : "; it had none"}`, "not_finished_crew");
+    const fresh = "start a fresh member with crew_start and give it what it needs";
+    if (s.harness !== "claude") throw new InboxError(409, `${s.name} ran on ${s.harness}, whose conversation the office cannot resume yet: ${fresh}`, "conversation_gone");
+    if (!s.resumeToken || !this.transcripts || !(await this.transcripts.restorable(s.resumeToken))) {
+      throw new InboxError(409, `${s.name}'s conversation was not kept (${!s.resumeToken ? "the office never learned its session" : "its transcript is gone, and the office has no copy of it"}): ${fresh}`, "conversation_gone");
+    }
+    if (!this.source) throw new InboxError(409, "crew are brought back through herdr, and herdr is not running: nothing was started");
+    if (this.source.live().some((l) => l.sessionId === s.resumeToken)) throw new InboxError(409, `${s.name}'s conversation is already running in a terminal`, "already_back");
+
+    const inOffice = this.sessionsInOffice() && !!this.source.openSession && !!this.source.claudeProjects;
+    const shared = !!p.path && !!s.cwd && (s.cwd === p.path || s.cwd.startsWith(`${p.path}/`));
+    if (shared && !me.cwd) throw new InboxError(409, `${s.name} worked in the project's own checkout, and the office does not know yours`);
+    if (shared && !inOffice && !this.source.openPane) throw new InboxError(409, `${s.name} worked in the project's own checkout, and this herdr cannot open a pane in yours`);
+    const name = this.freeAgentName(s.name);
+    const flags = s.model && s.effort ? ["--model", s.model, "--effort", s.effort] : s.model ? ["--model", s.model] : [];
+    const brief = crewMemberBrief(team.name, me.name, 1);
+    // Its old crew worktree's name again when it is free.
+    const repoRoot = me.cwd ? this.repos.checkout(me.cwd)?.repoRoot ?? null : null;
+    const old = s.branch?.replace(/^worktree-/, "") ?? null;
+    const oldPlace = old && repoRoot ? placeFor(repoRoot, old) : null;
+    const slug = oldPlace && !existsSync(oldPlace.path) && !branchExists(repoRoot!, oldPlace.branch) ? old! : undefined;
+    const worktree = shared ? null : await this.openWorktree(session, slug, { pane: !inOffice });
+    const cwd = (() => { const at = worktree?.path ?? me.cwd!; try { return realpathSync(at); } catch { return at; } })();
+    const undo = async (why: string): Promise<never> => {
+      const left = worktree ? ` ${await this.undoCrewWorktree(repoRoot!, worktree.path, worktree.branch, worktree.base ?? "HEAD")}.` : "";
+      throw new InboxError(502, `${s.name} could not be brought back: ${why}.${left}`);
+    };
+
+    let handle: string | null = null;
+    let office = "";
+    if (inOffice) {
+      const back = await this.resumeInOffice(s.resumeToken, cwd, { teamId: team.id, worktree: worktree?.path ?? null, seat: "crew" }, name, flags, brief);
+      if (back.held) { await undo(`its conversation is running in the office already (${back.why})`); }
+      handle = back.handle;
+      if (!handle) office = ` It could not run in the office (${back.why}), so it runs in a terminal.`;
+    }
+    if (!handle) {
+      let pane = worktree?.paneId ?? null;
+      try {
+        if (!pane && worktree) pane = await this.source.openPane!(cwd, null, name);
+        if (!pane) pane = await this.source.openPane!(cwd, me.paneId, name);
+      } catch (err) {
+        await undo(`herdr could not open a pane for it (${(err as Error).message})`);
+      }
+      const restored = await this.transcripts.restore(s.resumeToken, cwd).catch(() => "missing" as const);
+      if (restored === "missing") { await this.source.closePane(pane!).catch(() => {}); await undo("its transcript could not be put back"); }
+      try {
+        await this.source.startAgent(pane!, name, "claude", ["--resume", s.resumeToken, ...flags, ...briefFlags("claude", cwd, brief)]);
+      } catch (err) {
+        await this.source.refresh?.().catch(() => {});
+        if (!this.source.live().some((a) => a.paneId === pane)) {
+          await this.source.closePane(pane!).catch(() => {});
+          await undo(`herdr: ${(err as Error).message}`);
+        }
+      }
+      handle = pane!;
+    }
+    // On the lead's team, as a member crew_start starts is.
+    this.roster.paneOpened(session, handle);
+    const landed = landedSince(repoRoot, p.tipSha ?? p.base, worktree?.base ? (() => { try { return git(repoRoot!, ["rev-parse", worktree.base!]).trim(); } catch { return null; } })() : null);
+    const note = crewRevivedNote(p, s, { cwd, worktree: worktree ? { branch: worktree.branch, base: worktree.base } : null, lead: me.name }, landed, this.now());
+    await this.source.prompt(handle, note).catch(async () => {
+      await this.source!.refresh?.().catch(() => {});
+      const them = this.state().agents.find((a) => a.paneId === handle);
+      if (them) this.messages.tell(them.id, { text: note });
+    });
+    this.onChange("world");
+    const where = handle.startsWith("sdk:") ? "in the office" : "in a terminal";
+    return {
+      ok: true, name, inOffice: handle.startsWith("sdk:"), path: cwd, branch: worktree?.branch ?? null,
+      note: `${s.name} is back ${where} as ${name}, with its own conversation, ${worktree ? `in a new crew worktree ${cwd} on ${worktree.branch}` : `in your checkout ${cwd}`}; give it its task with say.${office}`,
+    };
+  }
+
   /** Whether the office runs Claude sessions itself: the founder's preview switch (sdk/preview.ts), off by default. */
   private sessionsInOffice(): boolean {
     return new SdkPreview(this.db).enabled();
@@ -1372,12 +1476,13 @@ export class Teams {
    * handle, or why it cannot run there, leaving nothing running: a seat the office does not run yet (a lead's, until the
    * crew tree brings it), a conversation a session already holds, a transcript that is gone, or a start that fails.
    */
-  private async resumeInOffice(sessionId: string, cwd: string, place: { teamId: string; worktree: string | null; seat: "lead" | "crew" }, name: string, flags: string[], brief: string): Promise<{ handle: string | null; why: string | null }> {
+  private async resumeInOffice(sessionId: string, cwd: string, place: { teamId: string; worktree: string | null; seat: "lead" | "crew" }, name: string, flags: string[], brief: string): Promise<{ handle: string | null; why: string | null; held?: boolean }> {
     let handle: string;
     try {
       handle = this.source!.openSession!(cwd, { ...place, sessionId });
     } catch (err) {
-      return { handle: null, why: (err as Error).message };
+      // A session that already runs on this conversation: nothing else may resume it, here or in a terminal.
+      return { handle: null, why: (err as Error).message, held: err instanceof InboxError && err.code === "session_running" };
     }
     try {
       const restored = await this.transcripts!.restore(sessionId, cwd, await this.source!.claudeProjects!(cwd));

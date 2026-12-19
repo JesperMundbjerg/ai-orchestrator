@@ -281,6 +281,15 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
     },
   }),
   tool({
+    name: "crew_revive", roles: ["lead"], core: [],
+    description: "In a revived project: bring back a finished crew member with its own conversation.",
+    parameters: Type.Object({ member: str("its name then") }),
+    async run(a, context) {
+      const back = await context.client.crewRevive({ member: a.member }, { timeoutMs: 120_000 });
+      return receipt({ name: back.name, note: back.note });
+    },
+  }),
+  tool({
     name: "lane_status", roles: ["lead"], feature: "lanes", core: [], readOnly: true,
     description: "Your standing lanes: each one's state, who holds it, and who it can be recovered onto.",
     parameters: Type.Object({ project: opt(), lane: opt("with project: checked now") }),

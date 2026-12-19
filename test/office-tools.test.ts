@@ -21,7 +21,7 @@ const parsed = (out: { text: string }) => JSON.parse(out.text) as Record<string,
 
 test("crew get say, team and report; leads add founder items and crew tools; the rest only on a team that has the feature", () => {
   assert.deepEqual(names("crew"), ["say", "team", "report"]);
-  assert.deepEqual(names("lead"), ["say", "team", "decide", "milestone", "crew_guide", "crew_start", "crew_finish"]);
+  assert.deepEqual(names("lead"), ["say", "team", "decide", "milestone", "crew_guide", "crew_start", "crew_finish", "crew_revive"]);
   assert.ok(!names("crew", TEAM_FEATURES).includes("milestone"));
   assert.ok(!names("crew", TEAM_FEATURES).includes("decide"));
   assert.ok(!names("crew", TEAM_FEATURES).includes("try"), "only a lead asks the founder to try a page");
@@ -190,6 +190,9 @@ test("against a real office: say starts and answers threads, items reach the fou
   const finish = await runTool(tool("crew_finish"), { slug: "no-such-worktree" }, as("build-lead"));
   assert.equal(finish.isError, true);
   assert.ok(parsed(finish).refused);
+  const revive = await runTool(tool("crew_revive"), { member: "nobody" }, as("build-lead"));
+  assert.equal(revive.isError, true);
+  assert.match(String(parsed(revive).refused), /not a revived project/, "the office's refusal, as a result the model reads");
 });
 
 test("a report's six parts are fields: what is missing or loose is refused as a result the model can fix", async (t) => {
@@ -238,7 +241,7 @@ test("the office gives each session its seat: role, and the features its team ha
   assert.deepEqual(await seat("build-crew"), { role: "crew", features: ["reviews", "lanes"] });
   assert.deepEqual(await seat("qa-lead"), { role: "lead", features: ["reviews", "lanes"] }, "a team that reviews another's work has reviews");
   assert.deepEqual(await seat("solo"), { role: "lead", features: [] }, "a session on no team answers to the founder");
-  assert.deepEqual(toolsFor("lead", ["reviews"]).map((x) => x.name), ["say", "team", "decide", "milestone", "handoff", "review", "crew_guide", "crew_start", "crew_finish"]);
+  assert.deepEqual(toolsFor("lead", ["reviews"]).map((x) => x.name), ["say", "team", "decide", "milestone", "handoff", "review", "crew_guide", "crew_start", "crew_finish", "crew_revive"]);
   assert.deepEqual(toolsFor("lead", ["lanes"]).slice(-2).map((x) => x.name), ["lane_status", "lane_recover"], "a standing team's lead recovers its lanes");
   assert.deepEqual(toolsFor("crew", ["lanes"]).map((x) => x.name), ["say", "team", "report"], "lanes are its lead's to recover");
 });

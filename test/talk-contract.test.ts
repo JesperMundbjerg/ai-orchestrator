@@ -43,8 +43,8 @@ const SEATS: Array<{ label: string; seat: TalkSeat }> = (["crew", "lead"] as con
 const LINES: Record<string, number> = {
   "crew, no team features": 2_100, // 2,000 until founder-answers.md
   "crew, every team feature": 4_000,
-  "lead, no team features": 4_200,
-  "lead, every team feature": 7_200, // 6,400 until lane-tools.md
+  "lead, no team features": 4_450, // 4,200 until crew-revive.md
+  "lead, every team feature": 7_350, // 6,400 until lane-tools.md, 7,200 until crew-revive.md
 };
 
 type Reading = { label: string; chars: number };

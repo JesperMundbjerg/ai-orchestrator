@@ -584,6 +584,12 @@ async function main(argv: string[]): Promise<void> {
       if (arg === "merge") return teamMergeCommand(parsed.positionals[2]);
       return console.log(teamText(await call<TeamBrief>("/api/agent/team", { session: session() }), flags.brief === true));
     case "crew":
+      if (arg === "revive") {
+        const member = parsed.positionals[2];
+        if (!member || parsed.positionals.length > 3) throw new Error("inbox crew revive needs the finished member's name: inbox crew revive NAME");
+        return console.log((await call<{ note: string }>("/api/agent/crew/revive", { session: session(), member }, 120_000)).note);
+      }
+      if (arg) throw new Error("inbox crew takes no word but revive: inbox crew, inbox crew revive NAME");
       return console.log((await call<{ text: string }>("/api/agent/crew", { session: session() })).text);
     case "say": {
       if (flags.thread) {

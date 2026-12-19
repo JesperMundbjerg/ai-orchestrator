@@ -66,6 +66,12 @@ function setup(t: TestContext) {
       return `sdk:${String(f.opened.length).padStart(16, "0")}`;
     },
     claudeProjects: async () => officeProjects,
+    openPane: async (cwd, beside) => {
+      const workspace = beside ? beside.split(":")[0]! : `wP${++f.made}`;
+      const id = `${workspace}:p${f.panes.length + 10}`;
+      f.panes.push({ id, workspace, cwd });
+      return id;
+    },
     prompt: async (paneId, text) => { f.prompts.push({ paneId, text }); },
     notify: async () => {},
     createWorktree: async (repoRoot, place) => {
@@ -282,4 +288,87 @@ test("with Claude sessions in the office switched off, a lead that ran there com
   assert.equal(result.resumed, true);
   assert.deepEqual(f.opened, [], "no session is opened");
   assert.deepEqual(f.started.map((x) => x.args.slice(0, 2)), [["--resume", LEAD]]);
+});
+
+/** A revived project with its lead back in herdr; `crewIn` moves the finished crew member's folder into a crew worktree. */
+async function revivedWithCrew(s: ReturnType<typeof setup>, opts: { crewIn?: string; preview?: boolean } = {}) {
+  const done = await finished(s);
+  if (opts.crewIn) s.db.prepare("UPDATE finished_sessions SET cwd = ?, branch = ? WHERE agent_id = ?").run(join(s.dir, `repo-${opts.crewIn}`), `worktree-${opts.crewIn}`, done.crew.id);
+  new SdkPreview(s.db).set(opts.preview ?? false);
+  const result = await s.world.revive(done.team.id);
+  const leadPane = s.f.started[0]!.paneId;
+  s.world.invalidate();
+  const lead = { harness: "claude" as const, sessionId: LEAD, paneId: leadPane, cwd: result.team.path! };
+  s.f.started.length = 0;
+  s.f.prompts.length = 0;
+  return { ...done, revived: result.team, lead };
+}
+
+test("the lead of a revived project brings back a crew member that worked beside it: its own conversation, in a pane in the lead's checkout", async (t) => {
+  const s = setup(t);
+  const { f, world, transcript } = s;
+  const { crew, revived, lead } = await revivedWithCrew(s);
+  const back = await world.reviveCrew(lead, crew.name);
+  assert.equal(back.inOffice, false);
+  assert.equal(back.branch, null, "it works in the lead's checkout, as it did");
+  const [start] = f.started;
+  assert.deepEqual(start!.args.slice(0, 2), ["--resume", CREW], "its own conversation");
+  assert.equal(f.panes.find((p) => p.id === start!.paneId)!.cwd, revived.path);
+  assert.ok(existsSync(transcript(revived.path!, CREW)));
+  const note = f.prompts.find((p) => p.paneId === start!.paneId)!.text;
+  assert.match(note, new RegExp(`You were ${crew.name}, on the crew of Atoms`));
+  assert.match(note, /beside your lead/);
+  assert.ok(!note.includes(CREW), "no session id in the note");
+  await refused(world.reviveCrew(lead, crew.name), 409, "already_back");
+});
+
+test("a crew member that had a crew worktree comes back in a fresh one under its old name", async (t) => {
+  const s = setup(t);
+  const { root, dir, f, world, transcript } = s;
+  const { crew, lead } = await revivedWithCrew(s, { crewIn: "forge" });
+  const back = await world.reviveCrew(lead, crew.name.toUpperCase());
+  const forge = join(dir, "repo-forge");
+  assert.equal(back.branch, "worktree-forge");
+  assert.equal(git(forge, "rev-parse", "HEAD"), git(root, "rev-parse", "main"), "made from the landing branch, as crew_start makes it");
+  assert.deepEqual(f.started[0]!.args.slice(0, 2), ["--resume", CREW]);
+  assert.equal(f.panes.find((p) => p.id === f.started[0]!.paneId)!.cwd, forge);
+  assert.ok(existsSync(transcript(back.path, CREW)), "route B into its new folder");
+  assert.match(f.prompts[0]!.text, /Your old worktree is gone; you work now in a new crew worktree/);
+  assert.ok((world.state().teams.find((x) => x.path === lead.cwd)?.crewWorktrees ?? []).some((c) => c.path === back.path || c.path === forge), "the team's crew worktree, finished as any");
+});
+
+test("with Claude sessions in the office on, a revived crew member runs as the office's own session", async (t) => {
+  const s = setup(t);
+  const { dir, f, world, officeProjects } = s;
+  const { crew, lead } = await revivedWithCrew(s, { crewIn: "forge", preview: true });
+  const panes = f.panes.length;
+  const back = await world.reviveCrew(lead, crew.name);
+  assert.equal(back.inOffice, true);
+  assert.deepEqual(f.opened.at(-1), { cwd: back.path, seat: "crew", sessionId: CREW });
+  assert.ok(existsSync(join(officeProjects, encodeClaudeProjectDir(back.path), `${CREW}.jsonl`)), "into the session's own projects folder");
+  assert.ok(!f.started[0]!.args.includes("--resume") && !f.started[0]!.args.includes("--settings"));
+  assert.equal(f.panes.length, panes, "no herdr pane for it");
+  assert.ok(back.path.endsWith("repo-forge") && existsSync(join(dir, "repo-forge")));
+  assert.match(f.prompts.find((p) => p.paneId.startsWith("sdk:"))!.text, /brought you back/);
+});
+
+test("a crew member is refused, with nothing made, when it is unknown or its conversation was not kept", async (t) => {
+  const s = setup(t);
+  const { dir, f, world, transcripts, transcript, atoms } = s;
+  const { crew, lead } = await revivedWithCrew(s, { crewIn: "forge" });
+  await assert.rejects(world.reviveCrew(lead, "nobody"), (err: unknown) => err instanceof InboxError && err.code === "not_finished_crew" && err.message.includes(crew.name));
+  // Claude cleaned its folder, and the office's copy is gone too.
+  rmSync(transcript(atoms, CREW), { force: true });
+  rmSync(transcripts.get("claude", CREW)!.path, { force: true });
+  await refused(world.reviveCrew(lead, crew.name), 409, "conversation_gone");
+  assert.ok(!existsSync(join(dir, "repo-forge")), "no worktree was made");
+  assert.deepEqual(f.started, []);
+});
+
+test("only the lead of a revived project brings back its crew", async (t) => {
+  const s = setup(t);
+  const { crew, lead } = await revivedWithCrew(s);
+  await s.world.reviveCrew(lead, crew.name);
+  const member = { harness: "claude" as const, sessionId: CREW, paneId: s.f.started[0]!.paneId };
+  await assert.rejects(s.world.reviveCrew(member, crew.name), (err: unknown) => err instanceof InboxError && err.status === 403);
 });

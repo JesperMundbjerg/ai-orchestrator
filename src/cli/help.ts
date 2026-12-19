@@ -133,7 +133,8 @@ export const DETAIL: Record<string, string> = {
   inbox unlanded release [--path DIR]
                                   end the hold: the reminders go on, their clocks starting again now
                                   (your own worktree, or any worktree of the team you lead)`,
-  "crew": `  inbox crew                      the active crew preset and guide: which harness and model to start, under the founder's switch`,
+  "crew": `  inbox crew                      the active crew preset and guide: which harness and model to start, under the founder's switch
+  inbox crew revive NAME          in a revived project, bring back a finished crew member with its own conversation`,
   "say": `  inbox say NAME "text"           message an agent, project, team or a project's lane by name; it arrives when they are free
   inbox say founder "text"        answer the founder in a sentence or two; shown beside you in the office
   inbox say --thread T "text"     answer on a thread: only those you talked with on it get it`,
