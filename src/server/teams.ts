@@ -504,8 +504,8 @@ export class Teams {
         throw new InboxError(502, `${left} (herdr: ${(err as Error).message})`);
       }
     }
-    const typed = await this.giveTask(paneId, `${task}\n\nWrites: ${writes.join(", ")}`);
-    return { name, paneId, harness, model: choice.model, effort: choice.effort, talk, worktree, typed };
+    const thread = await this.giveTask(me, paneId, `${task}\n\nWrites: ${writes.join(", ")}`);
+    return { name, paneId, harness, model: choice.model, effort: choice.effort, talk, worktree, thread };
   }
 
   /** A herdr agent name nobody in the office or herdr has: `base` itself, else `base-2`, `base-3`… (32 characters at most). */
@@ -518,18 +518,18 @@ export class Teams {
     }
   }
 
-  /** A crew member's task, typed once herdr sees it ready; one that cannot take it now gets it as the office's message, typed once it is free. */
-  private async giveTask(paneId: string, text: string): Promise<boolean> {
-    try {
-      await this.source!.prompt(paneId, text);
-      return true;
-    } catch (err) {
+  /**
+   * A crew member's task, as its lead's own message: tagged with who sent it (never the founder's, never untagged), on a
+   * thread the member's reports share, and typed by the office once the member is ready, in the talk version it reads.
+   */
+  private async giveTask(lead: WorldAgent, paneId: string, text: string): Promise<string> {
+    let member = this.state().agents.find((a) => a.paneId === paneId);
+    if (!member) {
       await this.source!.refresh?.().catch(() => {});
-      const member = this.state().agents.find((a) => a.paneId === paneId);
-      if (!member) throw new InboxError(502, `the member in pane ${paneId} is starting but could not be given its task (herdr: ${(err as Error).message}): say it to them once they are in the office`);
-      this.messages.tell(member.id, { text });
-      return false;
+      member = this.state().agents.find((a) => a.paneId === paneId);
     }
+    if (!member) throw new InboxError(502, `the member in pane ${paneId} is starting but the office does not see it yet: say its task to it (say) once it is in the office`);
+    return this.messages.say(lead, { to: member.name, text }).thread!;
   }
 
   /** Takes back a crew worktree made a moment ago that cannot be used: its record (so its port), its folder and its untouched branch. */

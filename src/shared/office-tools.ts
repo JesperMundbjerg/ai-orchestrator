@@ -260,7 +260,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
     }),
     async run(a, context) {
       const s = await context.client.crewStart({ task: a.task, rule: a.rule, writes: a.writes, ...(a.slug ? { slug: a.slug } : {}), ...(a.shared ? { shared: true } : {}) }, { timeoutMs: 120_000 });
-      return receipt({ name: s.name, runs: `${s.model}, ${s.effort} effort, in ${s.harness}`, talk: s.talk, worktree: s.worktree?.path ?? "your checkout", ...(s.worktree?.devServer ? { url: s.worktree.devServer.url } : {}), task: s.typed ? "typed" : "sent as a message, typed once it is free" });
+      return receipt({ name: s.name, runs: `${s.model}, ${s.effort} effort, in ${s.harness}`, talk: s.talk, worktree: s.worktree?.path ?? "your checkout", ...(s.worktree?.devServer ? { url: s.worktree.devServer.url } : {}), task: "sent as your message, typed once it is ready", thread: s.thread });
     },
   }),
   tool({

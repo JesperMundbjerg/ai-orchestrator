@@ -69,17 +69,19 @@ async function office(t: TestContext) {
   const world = new World(db, source, () => inbox.state(), undefined, undefined, { decisions: inbox, crew });
   const lead = desktop(root, "lead");
   const { team } = await world.createDesktopTeam(lead, { name: "Atlas" });
-  const leadName = world.state().agents.find((a) => a.teamId === team.id && a.role === "lead")!.name;
+  const leadAgent = world.state().agents.find((a) => a.teamId === team.id && a.role === "lead")!;
+  const leadName = leadAgent.name;
+  const sent = (thread: string) => db.prepare("SELECT from_agent_id AS \"from\", from_office AS office FROM messages WHERE thread_id = ?").all(thread).map((r) => ({ ...r }));
   const save = (change: (tree: CrewTree) => CrewTree) => crew.save(change(structuredClone(crew.state().tree)));
-  return { dir, root, db, inbox, world, crew, team, lead, leadName, started, typed, opened, save, failPrompt: (on: boolean) => void (promptFails = on) };
+  return { dir, root, db, inbox, world, crew, team, lead, leadName, leadId: leadAgent.id, sent, started, typed, opened, save, failPrompt: (on: boolean) => void (promptFails = on) };
 }
 
-test("crew_start makes the member's worktree, starts the guide rule's choice with its brief, and types its task with its Writes line", async (t) => {
+test("crew_start makes the member's worktree, starts the guide rule's choice with its brief, and sends its task with its Writes line as the lead's message", async (t) => {
   const o = await office(t);
   const task = "Make the lens grind evenly.\nThe edges chip today.";
   const s = await o.world.startCrew(o.lead, { task, rule: "1", writes: ["src/lens*.ts", "test/lens*"] });
   assert.deepEqual({ ...s, worktree: s.worktree && { path: s.worktree.path, branch: s.worktree.branch } },
-    { name: "crew-1", paneId: "w9:p2", harness: "claude", model: "opus", effort: "medium", talk: 1, typed: true, worktree: { path: join(o.dir, "repo-crew-1"), branch: "worktree-crew-1" } },
+    { name: "crew-1", paneId: "w9:p2", harness: "claude", model: "opus", effort: "medium", talk: 1, thread: s.thread, worktree: { path: join(o.dir, "repo-crew-1"), branch: "worktree-crew-1" } },
     "rule 1 of the default guide is Opus at medium effort; herdr's first pane went to the project's worktree");
   const start = o.started.at(-1)!;
   assert.deepEqual([start.paneId, start.name, start.harness], ["w9:p2", "crew-1", "claude"]);
@@ -91,7 +93,14 @@ test("crew_start makes the member's worktree, starts the guide rule's choice wit
   assert.match(brief, /Changed \(files\) \/ Why \/ Verified/);
   assert.ok(brief.includes(TAG_RULE), "on v1 the office-tag rules come with its brief, so its lead need not paste them");
   assert.match(brief, /never leave a dev server's probe browser running/);
-  assert.deepEqual(o.typed.at(-1), { paneId: "w9:p2", text: `${task}\n\nWrites: src/lens*.ts, test/lens*` });
+  // The lead's own message, typed by the office once the member is ready: tagged with who sent it, never untagged.
+  assert.equal(o.typed.length, 0, "nothing is typed into its pane untagged");
+  await o.world.react();
+  const typed = o.typed.at(-1)!;
+  assert.equal(typed.paneId, "w9:p2");
+  assert.match(typed.text, new RegExp(`^\\[office · ${o.leadName}, your lead \\(Atlas\\) · not founder approval · reply: \\S*inbox say ${o.leadName}\\]`));
+  assert.ok(typed.text.endsWith(`${task}\n\nWrites: src/lens*.ts, test/lens*`));
+  assert.deepEqual(o.sent(s.thread), [{ from: o.leadId, office: 0 }], "stored as the lead's, on the thread crew_start names");
   assert.deepEqual(o.world.state().teams.find((x) => x.id === o.team.id)?.crewWorktrees?.map((w) => w.path), [join(o.dir, "repo-crew-1")]);
 
   // A slug names its worktree and the member; otherwise is the everyday choice.
@@ -115,6 +124,11 @@ test("the founder's switch starts a rule's backup, and a rule on talk v2 starts 
   assert.match(brief, new RegExp(`report to ${o.leadName} \\(report\\), never to the founder`));
   assert.doesNotMatch(brief, /\binbox\b/, "no inbox command on v2: its tools carry them");
   assert.ok(!brief.includes(TAG_RULE), "v2's rules come with its tools");
+  // Its tools say v2 as they are served (inbox mcp); the office types the task in the version it reads then.
+  o.world.messages.setTalk(o.world.state().agents.find((a) => a.paneId === v2.paneId)!, 2);
+  await o.world.react();
+  const task = o.typed.find((x) => x.paneId === v2.paneId && x.text.includes("Build."))!;
+  assert.match(task.text, new RegExp(`^<office thread=${v2.thread} from=${o.leadName} role=lead authority=agent>\nBuild\.\n\nWrites: src/\\*$`), "a colleague's message, never founder authority");
 });
 
 test("crew_start refuses, with nothing made, a rule the guide does not number, a rule that only asks further, no files, or someone not the lead", async (t) => {
@@ -135,16 +149,17 @@ test("crew_start refuses, with nothing made, a rule the guide does not number, a
   assert.equal((await o.world.startCrew(o.lead, { task: "x", rule: "1.1", writes: ["a"] })).model, "opus", "a sub-rule by its number");
 });
 
-test("shared starts the member in a pane in the lead's checkout, on the lead's team; a task it cannot take now comes as a message", async (t) => {
+test("shared starts the member in a pane in the lead's checkout, on the lead's team; its task is the lead's message, never the founder's", async (t) => {
   const o = await office(t);
   o.failPrompt(true);
   const s = await o.world.startCrew(o.lead, { task: "Pair on the grinder.", rule: "3", writes: ["src/grind.ts"], shared: true });
-  assert.deepEqual([s.name, s.paneId, s.worktree, s.typed], ["crew", "w2:p1", null, false]);
+  assert.deepEqual([s.name, s.paneId, s.worktree], ["crew", "w2:p1", null]);
   assert.deepEqual(o.opened, [{ cwd: o.root, beside: null }], "in the lead's own checkout");
   const member = o.world.state().agents.find((a) => a.paneId === "w2:p1");
   assert.equal(member?.teamId, o.team.id, "whoever runs in the pane is on the lead's team");
-  const sent = o.db.prepare("SELECT text FROM messages WHERE text LIKE '%Writes: src/grind.ts'").all() as Array<{ text: string }>;
-  assert.deepEqual(sent.map((m) => m.text), ["Pair on the grinder.\n\nWrites: src/grind.ts"]);
+  const sent = o.db.prepare("SELECT text, thread_id FROM messages WHERE text LIKE '%Writes: src/grind.ts'").all() as Array<{ text: string; thread_id: string }>;
+  assert.deepEqual(sent.map((m) => [m.text, m.thread_id]), [["Pair on the grinder.\n\nWrites: src/grind.ts", s.thread]]);
+  assert.deepEqual(o.sent(s.thread), [{ from: o.leadId, office: 0 }], "the lead's message, not the founder's");
 });
 
 test("a lead reads the guide for crew_start, and starts a member with the tool over HTTP; a refusal is one it can fix", async (t) => {
@@ -165,7 +180,9 @@ test("a lead reads the guide for crew_start, and starts a member with the tool o
   assert.match((await run("crew_guide", {})).text, /crew_start/);
   const ok = await run("crew_start", { task: "Grind.", rule: "3", writes: ["src/grind.ts"], slug: "grind" });
   assert.equal(ok.isError, false);
-  assert.deepEqual(JSON.parse(ok.text), { name: "grind", runs: "sonnet, high effort, in claude", talk: 1, worktree: join(o.dir, "repo-grind"), task: "typed" });
+  const receipt = JSON.parse(ok.text);
+  assert.deepEqual(receipt, { name: "grind", runs: "sonnet, high effort, in claude", talk: 1, worktree: join(o.dir, "repo-grind"), task: "sent as your message, typed once it is ready", thread: receipt.thread });
+  assert.match(receipt.thread, /^t\w+$/);
   const bad = await run("crew_start", { task: "Grind.", rule: "9", writes: ["src/grind.ts"] });
   assert.equal(bad.isError, true);
   assert.match(JSON.parse(bad.text).refused, /no rule 9/);

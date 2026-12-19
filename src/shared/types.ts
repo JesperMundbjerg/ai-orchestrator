@@ -781,8 +781,8 @@ export interface CrewStarted {
   talk: 1 | 2;
   /** Its own crew worktree; null for one started in the lead's checkout (`shared`). */
   worktree: CrewWorktreeMade | null;
-  /** False when it started but could not be typed its task: the office has sent the task to it as a message instead. */
-  typed: boolean;
+  /** The thread its task went on, as its lead's message; its reports share it. */
+  thread: string;
 }
 
 export interface AdapterLane {

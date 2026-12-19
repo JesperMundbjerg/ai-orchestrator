@@ -283,7 +283,7 @@ export const agentOperations = {
   teamCheckout: post("/api/agent/team/checkout", worktreePaneSchema, object({ path: text, branch: text, base: nullText, devServer: optional(nullable(devServerResponse)) })),
   crew: post("/api/agent/crew", crewGuideSchema, object({ text })),
   crewStart: post("/api/agent/crew/start", crewStartSchema, object({
-    name: text, paneId: text, harness: oneOf(HARNESSES), model: text, effort: text, talk: oneOf([1, 2]), typed: boolean,
+    name: text, paneId: text, harness: oneOf(HARNESSES), model: text, effort: text, talk: oneOf([1, 2]), thread: text,
     worktree: nullable(object({ paneId: nullText, path: text, branch: text, base: nullText, devServer: optional(nullable(devServerResponse)) })),
   })),
   say: post("/api/agent/say", saySchema, either(messageResponse, itemMessageResponse)),
