@@ -207,7 +207,10 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     // Agent protocol
     route("POST", /^\/api\/agent\/items$/, pipelineSubmitSchema, (r, b) => submitWithWarnings(r, b)),
     route("POST", /^\/api\/agent\/activity$/, protocol.activity.request, (_r, b) => inbox.activity(b)),
-    route("POST", /^\/api\/agent\/replies$/, protocol.replies.request, (_r, b) => inbox.pendingReplies(b.session, b.mode ?? "pull")),
+    route("POST", /^\/api\/agent\/replies$/, protocol.replies.request, (_r, b) => {
+      const replies = inbox.pendingReplies(b.session, b.mode ?? "pull");
+      return world ? world.withTurns(b.session, replies) : replies;
+    }),
     // Agent protocol: the office
     route("POST", /^\/api\/agent\/team$/, protocol.team.request, (_r, b) => needWorld().brief(b.session)),
     route("POST", /^\/api\/agent\/pane$/, protocol.pane.request, (_r, b) => needWorld().paneOpened(b.session, b.paneId)),
@@ -221,7 +224,14 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
       return { path, branch, base, devServer };
     }),
     route("POST", /^\/api\/agent\/crew$/, protocol.crew.request, () => ({ text: needWorld().crewTree().text() })),
-    route("POST", /^\/api\/agent\/say$/, protocol.say.request, (_r, b) => needWorld().messages.say(needWorld().resolve(b.session), b)),
+    route("POST", /^\/api\/agent\/say$/, protocol.say.request, (_r, b) => {
+      // On a founder item's thread, saying is answering on the item, as `inbox reply` does.
+      if (b.thread && inbox.isItemThread(b.thread)) {
+        return inbox.replyOnItem(b.session, { item: b.thread, text: b.text, clientId: b.clientId, interim: b.interim, settles: b.settles });
+      }
+      if (b.interim || b.settles) throw new InboxError(400, "interim and settles are for answering on a founder item: say on the thread= of its turn");
+      return needWorld().messages.say(needWorld().resolve(b.session), b);
+    }),
     route("POST", /^\/api\/agent\/report$/, protocol.report.request, (_r, b) => needWorld().messages.report(needWorld().resolve(b.session), b)),
     route("POST", /^\/api\/agent\/talk$/, protocol.talk.request, (_r, b) => needWorld().messages.setTalk(needWorld().resolve(b.session), b.version)),
     route("POST", /^\/api\/agent\/events$/, protocol.events.request, (_r, b) => needWorld().report(b.session, b.events ?? [])),

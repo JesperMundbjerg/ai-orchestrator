@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -873,4 +873,15 @@ export function sessionTalk(db: DatabaseSync): void {
 /** Append-only migration 49: a crew report's fields (`report`, agent-talk DESIGN §3), as JSON beside the text its lead reads. */
 export function crewReports(db: DatabaseSync): void {
   addColumn(db, "messages", "report", "TEXT");
+}
+
+/**
+ * Append-only migration 50: a founder item's thread (`items.thread_id`, agent-talk DESIGN §3.4). A founder's answer
+ * on the item is typed on it for a session on talk v2, and `say` on it answers on the item as `inbox reply` does. A
+ * new item mints one (thread-ids.ts); an item from before gets its own, as messages did in migration 40.
+ */
+export function itemThreads(db: DatabaseSync): void {
+  addColumn(db, "items", "thread_id", "TEXT");
+  db.exec("UPDATE items SET thread_id = 't' || replace(id, '-', '') WHERE thread_id IS NULL");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS items_thread ON items (thread_id)");
 }

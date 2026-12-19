@@ -453,6 +453,10 @@ export interface PendingReply {
   /** Absolute paths of the images you attached, for the agent to read. */
   images: string[];
   createdAt: string;
+  /** The item's thread: on talk v2, `say` on it answers on the item. */
+  thread?: string;
+  /** The reply as a session on talk v2 reads it: one `<office kind=answer …>` line and the founder's words. Absent for v1. */
+  turn?: string;
 }
 
 /**

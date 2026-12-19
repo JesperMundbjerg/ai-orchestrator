@@ -21,6 +21,7 @@ import { presentedPoint, recordPresented } from "./unpresented.ts";
 import { requestFingerprint } from "./fingerprint.ts";
 import { founderDecision, presentedBy } from "./pipelines/approval.ts";
 import { threadOf } from "../shared/thread.ts";
+import { mintThread } from "./thread-ids.ts";
 
 /** Live session facts from the backend that runs a session (herdr, or the office's SDK sessions); absent sessions simply have none. */
 export interface PresenceSource {
@@ -237,9 +238,9 @@ export class Inbox {
       } else {
         this.db
           .prepare(`INSERT INTO items (type, revision, title, request, context, fixed, recommendation, options, check_text, preview, pages, blocking,
-                    content_hash, id, task_id, key, state, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'needs_attention', ?, ?)`)
-          .run(...values, itemId, taskId, key, now, now);
+                    content_hash, id, task_id, key, state, created_at, updated_at, thread_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'needs_attention', ?, ?, ?)`)
+          .run(...values, itemId, taskId, key, now, now, mintThread(this.db));
         this.log("agent", "item.submitted", { taskId, itemId }, { type: fields.type, title: fields.title });
       }
       recordPresented(this.db, itemId, point, presenting);
@@ -339,7 +340,7 @@ export class Inbox {
       if (mode === "live" && !wasLive) this.onChange("task");
     }
     const rows = this.db
-      .prepare(`SELECT r.*, i.key, i.title AS item_title, i.type AS item_type, i.options
+      .prepare(`SELECT r.*, i.key, i.title AS item_title, i.type AS item_type, i.options, i.thread_id AS item_thread
                 FROM replies r JOIN items i ON i.id = r.item_id
                 WHERE i.task_id = ? AND r.state = 'queued' AND (r.claim_transport IS NULL OR r.claim_transport = 'integration') ORDER BY r.created_at`)
       .all(str(task.id)) as Row[];
@@ -357,7 +358,7 @@ export class Inbox {
    */
   typeable(): Array<{ paneId: string; reply: PendingReply }> {
     const rows = this.db
-      .prepare(`SELECT r.*, i.key, i.title AS item_title, i.type AS item_type, i.options, t.harness, t.session_id, t.listener_seen_at
+      .prepare(`SELECT r.*, i.key, i.title AS item_title, i.type AS item_type, i.options, i.thread_id AS item_thread, t.harness, t.session_id, t.listener_seen_at
                 FROM replies r JOIN items i ON i.id = r.item_id JOIN tasks t ON t.id = i.task_id
                 WHERE r.state = 'queued' AND r.claimed_at IS NULL AND r.claim_transport IS NULL ORDER BY r.created_at`)
       .all() as Row[];
@@ -432,10 +433,15 @@ export class Inbox {
     const binding = this.resolveSession(session);
     const task = this.taskRow(binding);
     const row = task
-      ? (this.db.prepare("SELECT id FROM items WHERE task_id = ? AND (id = ? OR key = ?)").get(str(task.id), itemRef, itemRef) as Row | undefined)
+      ? (this.db.prepare("SELECT id FROM items WHERE task_id = ? AND (id = ? OR key = ? OR thread_id = ?)").get(str(task.id), itemRef, itemRef, itemRef) as Row | undefined)
       : undefined;
     if (!row) throw new InboxError(404, `no item "${itemRef}" for this session`);
     return str(row.id);
+  }
+
+  /** Whether a thread is a founder item's: `say` on it answers on the item. */
+  isItemThread(thread: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM items WHERE thread_id = ?").get(thread));
   }
 
   /**
@@ -861,6 +867,7 @@ function toPending(r: Row, uploads: Uploads): PendingReply {
     text: str(r.text),
     images: imageIds(r.images).map((id) => join(uploads.dir, id)),
     createdAt: str(r.created_at),
+    ...(r.item_thread ? { thread: str(r.item_thread) } : {}),
   };
 }
 

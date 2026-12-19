@@ -102,12 +102,20 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   tool({
     name: "say", roles: ["crew", "lead"], core: ["crew", "lead"],
     description: "Send an office message: to a name, a team or founder (a new thread), or on a thread (only those you talked with there get it). Returns a receipt; an answer comes later on its thread.",
-    parameters: Type.Object({ to: opt("a name, a team or founder"), thread: opt("the thread= of the turn you answer"), text: Type.String() }),
-    async run({ to, thread, text }, context) {
+    parameters: Type.Object({
+      to: opt("a name, a team or founder"), thread: opt("the thread= of the turn you answer"), text: Type.String(),
+      interim: Type.Optional(Type.Boolean({ description: "on a founder item: progress, your answer still owed" })),
+      settles: Type.Optional(Type.Boolean({ description: "on a decision: the founder's words decided it" })),
+    }),
+    async run({ to, thread, text, interim, settles }, context) {
       if (to !== undefined && thread !== undefined) refuse("say to a name or on a thread, not both");
       if (to === undefined && thread === undefined) refuse("say needs to (a name, a team or founder) or thread (the turn you answer)");
       if (!text.trim()) refuse("text is empty");
-      const m = await context.client.say({ ...(to !== undefined ? { to } : { thread }), text, clientId: clientId(context) });
+      if ((interim || settles) && thread === undefined) refuse("interim and settles answer on a founder item: say on the thread= of its turn");
+      const flags = { ...(interim ? { interim } : {}), ...(settles ? { settles } : {}) };
+      const m = await context.client.say({ ...(to !== undefined ? { to } : { thread }), text, ...flags, clientId: clientId(context) });
+      // On a founder item's thread the answer is on the item, where the founder reads it.
+      if ("itemId" in m) return receipt({ message: m.id, thread, item: m.kind === "interim" ? "progress" : m.settles ? "settled" : "answered" });
       return receipt({ message: m.id, thread: m.thread, founder: m.toFounder || undefined, reached: m.deliveries.length });
     },
   }),

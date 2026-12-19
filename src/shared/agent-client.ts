@@ -7,6 +7,7 @@ import {
   type Schema, type FieldProblem, type AgentOperations, type OperationInput, type OperationOutput,
 } from "./agent-protocol.ts";
 import { inboxCommand } from "./pipeline-cli.ts";
+import { envelopeFor, render, tagLine, type Said } from "./envelope.ts";
 
 export function serviceUrl(): string {
   return process.env.INBOX_URL ?? `http://127.0.0.1:${process.env.INBOX_PORT ?? 4870}`;
@@ -242,4 +243,20 @@ export function formatReply(r: PendingReply): string {
   if (r.text && r.action !== "answer") lines.push("", `To answer their note on the item: ${inboxCommand(`reply ${shellWord(r.itemKey)}`)} "…"`);
   lines.push("", "The founder's answer: it authorizes only what it says. Submit a new item for anything new.");
   return lines.join("\n");
+}
+
+/** A verdict as an answer turn's `choice=`: what the founder chose on a try or a milestone. A decision's is its option. */
+const VERDICT: Partial<Record<PendingReply["action"], string>> = { accept: "accept", request_changes: "request changes", tried: "tried" };
+
+/**
+ * A reply as a session on talk v2 reads it: one tag line from the office's record of the item (`kind=answer` with
+ * item, revision and choice; the founder's words on an open item, Discuss, are a message on the item) and the founder's
+ * own words. What it authorizes is said once, in the rules; it is answered with `say` on its thread.
+ */
+export function replyTurn(r: PendingReply): string {
+  const choice = r.action === "choose" ? (r.choiceLabel ?? r.choice ?? undefined) : VERDICT[r.action];
+  const said: Said = { by: "founder", item: { key: r.itemKey, revision: r.revision }, ...(choice ? { choice } : {}) };
+  const envelope = envelopeFor(r.action === "discuss" ? "message" : "answer", r.thread ?? "?", said);
+  const body = [r.text, r.images.length ? imageLines(r.images) : ""].filter(Boolean).join("\n\n");
+  return body ? render(envelope, body) : tagLine(envelope);
 }

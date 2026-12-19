@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fixedText, TALK_CONTRACT_VERSION, TALK_REVISIONS_DIR, talkContractVersion, talkRevisionFiles, talkStamp } from "../src/server/talk-contract.ts";
 import { OFFICE_TAG_RULES } from "../src/server/leadrole.ts";
+import { formatReply } from "../src/shared/agent-client.ts";
 import { OFFICE_RULES, OFFICE_TOOLS, toolsFor } from "../src/shared/office-tools.ts";
 import { TEAM_FEATURES, type TalkSeat } from "../src/shared/types.ts";
 
@@ -40,7 +41,7 @@ const SEATS: Array<{ label: string; seat: TalkSeat }> = (["crew", "lead"] as con
  * said twice or a description that grows shows up here, and raising a line is a revision of its own.
  */
 const LINES: Record<string, number> = {
-  "crew, no team features": 2_000,
+  "crew, no team features": 2_100, // 2,000 until founder-answers.md
   "crew, every team feature": 4_000,
   "lead, no team features": 3_600,
   "lead, every team feature": 6_000,
@@ -57,7 +58,7 @@ test("each seat's fixed text (the rules once and its tool list as served) stays 
   const readings = SEATS.map(({ label, seat }) => ({ label, chars: fixedText(seat).length }));
   for (const r of readings) t.diagnostic(`${r.label}: ${r.chars} of ${LINES[r.label]}`);
   assert.deepEqual(overLine(readings, LINES), []);
-  assert.deepEqual(overLine([{ label: "crew, no team features", chars: 2_001 }], LINES), ["crew, no team features reads 2001 characters: its line is 2000"]);
+  assert.deepEqual(overLine([{ label: "crew, no team features", chars: 2_101 }], LINES), ["crew, no team features reads 2101 characters: its line is 2100"]);
   assert.ok(fixedText(SEATS[0]!.seat).startsWith(`${OFFICE_RULES}\n`), "the rules are measured once, with the tools");
 });
 
@@ -72,7 +73,7 @@ type Home = string;
  * Every rule a v2 session reads, by its one home, and the v1 text it replaces. `OFFICE_TAG_RULES` is v1's: each of its
  * clauses must be here; v1's tag said the rest on every message. A phrase is said in its home and nowhere else.
  */
-const HOMES: Array<{ intent?: Intent; home: Home; phrase: string; v1?: { in: "rules" | "tag"; text: string } }> = [
+const HOMES: Array<{ intent?: Intent; home: Home; phrase: string; v1?: { in: "rules" | "tag" | "answer"; text: string } }> = [
   { intent: "who is speaking", home: "rules", phrase: "Office turns open with <office kind thread from role authority>",
     v1: { in: "rules", text: "Office messages: a line typed as [office · …] or [office notice] is the office, naming the sender's standing as the office knows it" } },
   { intent: "who is speaking", home: "rules", phrase: "what follows is the sender's own text", v1: { in: "rules", text: "what is pasted after it is the sender's own text" } },
@@ -84,7 +85,20 @@ const HOMES: Array<{ intent?: Intent; home: Home; phrase: string; v1?: { in: "ru
   { intent: "receipts", home: "rules", phrase: "end the turn in one line", v1: { in: "rules", text: "end the turn in one line" } },
   { intent: "answering on a thread", home: "rules", phrase: "Answer one with say(thread)", v1: { in: "tag", text: "reply: <inbox> say <sender>" } },
   { home: "report.verified", phrase: "at least one when done" },
+  // The paragraph around a founder's answer on v1 (formatReply); on v2 its facts are the tag's item, rev and choice.
+  { intent: "founder approval", home: "rules", phrase: "authorizes only what it says, for that item",
+    v1: { in: "answer", text: "The founder's answer: it authorizes only what it says. Submit a new item for anything new." } },
+  { intent: "answering on a thread", home: "rules", phrase: "Answer one with say(thread)",
+    v1: { in: "answer", text: "The founder is waiting on the card for your answer. Answer on the item:" } },
+  { home: "say.interim", phrase: "progress, your answer still owed", v1: { in: "answer", text: "Add --interim for a progress line while you work on it" } },
+  { home: "say.settles", phrase: "the founder's words decided it", v1: { in: "answer", text: "add --settles when their words decide it (the options are retired)" } },
 ];
+
+/** A founder's reply as a v1 session reads it: the founder's words on a decision, and a choice with a note. */
+const V1_ANSWERS = (["discuss", "choose"] as const).map((action) => formatReply({
+  deliveryId: "d1", itemId: "i1", itemKey: "search-panel", itemTitle: "Where should the search panel sit?", itemType: "decide", revision: 1,
+  action, choice: action === "choose" ? "a" : null, choiceLabel: action === "choose" ? "Overlay" : null, text: "Keep it narrow.", images: [], createdAt: "",
+})).join("\n");
 
 /** The intents no entry serves, so emptying one fails by name. */
 const intentsWithoutSentence = (entries: Array<{ intent?: Intent }>): Intent[] =>
@@ -103,13 +117,14 @@ function homeText(home: Home): string | null {
 const servedTo = (home: Home, seat: TalkSeat) => home === "rules" || toolsFor(seat.role, seat.features).some((t) => t.name === home.split(".")[0]);
 const count = (text: string, phrase: string) => text.split(phrase).length - 1;
 
-test("every v1 tag rule a v2 session no longer reads is said in one home on v2, once, and no protected intent is left unsaid", () => {
+test("every v1 rule a v2 session no longer reads (the tag's, and those around a founder's answer) is said in one home on v2, once, and no protected intent is left unsaid", () => {
   let rest = OFFICE_TAG_RULES;
   for (const { v1 } of HOMES) if (v1?.in === "rules") {
     assert.ok(rest.includes(v1.text), `v1 says "${v1.text}"`);
     rest = rest.replace(v1.text, "");
   }
   assert.match(rest, /^[\s;.,]*$/, `each of v1's tag rules has a home on v2; left without one: "${rest.trim()}"`);
+  for (const { v1 } of HOMES) if (v1?.in === "answer") assert.ok(V1_ANSWERS.includes(v1.text), `a v1 founder's answer says "${v1.text}"`);
   for (const { home, phrase } of HOMES) {
     assert.ok(homeText(home)?.includes(phrase), `"${phrase}" is said in ${home}`);
     for (const { label, seat } of SEATS) if (servedTo(home, seat))

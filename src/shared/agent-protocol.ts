@@ -50,6 +50,15 @@ export const oneOf = <const T extends readonly (string | number)[]>(values: T): 
 export const optional = <T>(s: Schema<T>): Schema<T | undefined> => schema((v, p) => v === undefined ? undefined : s.parse(v, p));
 /** A field added to a response: absent from an older service, it reads as what that service meant by leaving it out. */
 export const since = <T>(s: Schema<T>, before: T): Schema<T> => schema((v, p) => v === undefined ? before : s.parse(v, p));
+/** A value of the first shape, else of the second. */
+export const either = <A, B>(a: Schema<A>, b: Schema<B>): Schema<A | B> => schema((v, p) => {
+  try {
+    return a.parse(v, p);
+  } catch (err) {
+    if (err instanceof ValidationError) return b.parse(v, p);
+    throw err;
+  }
+});
 export const nullable = <T>(s: Schema<T>): Schema<T | null> => schema((v, p) => v === null ? null : s.parse(v, p));
 export const list = <T>(s: Schema<T>): Schema<T[]> => schema((v, p) => {
   if (!Array.isArray(v)) return fail(p, "must be a list");
@@ -143,7 +152,10 @@ export const worktreePaneSchema = object({ session: sessionSchema, slug: optiona
 /** `inbox pane finish SLUG [--force]`: `worktree` is the slug, folder name or path of one of the caller's team's crew worktrees. */
 export const worktreeFinishSchema = object({ session: sessionSchema, worktree: nonempty, force: optional(boolean) });
 export const desktopTeamSchema = object({ session: sessionSchema, name: nonempty, purpose: optional(text) });
-export const saySchema = object({ session: sessionSchema, to: optional(nonempty), thread: optional(nonempty), text: nonempty, clientId: optional(nonempty) });
+export const saySchema = object({
+  session: sessionSchema, to: optional(nonempty), thread: optional(nonempty), text: nonempty, clientId: optional(nonempty),
+  interim: optional(boolean), settles: optional(boolean),
+});
 /** A session says which talk protocol it reads (`inbox mcp` says 2 once it serves the office's tools). */
 export const talkSchema = object({ session: sessionSchema, version: oneOf([1, 2]) });
 /** A crew member's report to its lead, in the six parts as fields. */
@@ -204,6 +216,7 @@ export const replyResponse: Schema<Reply> = object({
 const pendingReplyResponse: Schema<PendingReply> = object({
   deliveryId: text, itemId: text, itemKey: text, itemTitle: text, itemType: oneOf(ITEM_TYPES), revision: positiveInteger,
   action: oneOf(REPLY_ACTIONS), choice: nullText, choiceLabel: nullText, text, images: strings, createdAt: text,
+  thread: optional(text), turn: optional(text),
 });
 export const itemMessageResponse: Schema<ItemMessage> = object({
   id: text, itemId: text, revision: positiveInteger, kind: oneOf(["answer", "interim"]), settles: boolean, text, createdAt: text, seenAt: nullText,
@@ -263,7 +276,7 @@ export const agentOperations = {
   createTeam: post("/api/agent/team/create", desktopTeamSchema, object({ team: object({ id: text, name: text, path: text, branch: text }) })),
   teamCheckout: post("/api/agent/team/checkout", worktreePaneSchema, object({ path: text, branch: text, base: nullText, devServer: optional(nullable(devServerResponse)) })),
   crew: post("/api/agent/crew", emptySchema, object({ text })),
-  say: post("/api/agent/say", saySchema, messageResponse),
+  say: post("/api/agent/say", saySchema, either(messageResponse, itemMessageResponse)),
   talk: post("/api/agent/talk", talkSchema, object({ agentId: text, talk: oneOf([1, 2]) })),
   report: post("/api/agent/report", reportSchema, messageResponse),
   events: post("/api/agent/events", eventsSchema, okResponse),

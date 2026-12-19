@@ -63,7 +63,7 @@ Every row is checked by `test/api-reference.test.ts` against `agentOperations`. 
 |---|---|---|---|---|
 | `submit` | `POST` | `/api/agent/items` | `session`, `project?`, `task?`, `item` | `{itemId, taskId, revision, changed, warnings?}` |
 | `activity` | `POST` | `/api/agent/activity` | `session`, `activity?`, `nextMilestone?`, `title?` | `Task` |
-| `replies` | `POST` | `/api/agent/replies` | `session`, `mode?: live \| boundary \| pull` | `PendingReply[]` |
+| `replies` | `POST` | `/api/agent/replies` | `session`, `mode?: live \| boundary \| pull` | `PendingReply[]`, each with its item's `thread`, and for a session on talk v2 its `turn` (the reply as that session reads it) |
 | `acknowledge` | `POST` | `/api/agent/ack` | `session`, `deliveryId`, `error?` | `Reply` |
 | `messages` | `POST` | `/api/agent/messages` | `session`, `mode?: live \| boundary \| pull` (`inbox messages`) | `PendingMessage[]`: `{deliveryId, messageId, kind, fromAgentId, fromName, teamId, text, images, createdAt, prompt}` |
 | `acknowledgeMessage` | `POST` | `/api/agent/messages/ack` | `session`, `deliveryId` (or the message id), `error?` | `{deliveryId, messageId, state, error}` |
@@ -75,7 +75,7 @@ Every row is checked by `test/api-reference.test.ts` against `agentOperations`. 
 | `createTeam` | `POST` | `/api/agent/team/create` | `session`, `name`, optional `purpose` (`inbox team create NAME [--purpose "…"]`) | `{team: {id, name, path, branch}}` |
 | `teamCheckout` | `POST` | `/api/agent/team/checkout` | `session`, `slug?` (`inbox team checkout [SLUG]`) | `{path, branch, base, devServer}` |
 | `crew` | `POST` | `/api/agent/crew` | `{}` (no session required) | `{text}` |
-| `say` | `POST` | `/api/agent/say` | `session`, `to` or `thread` (not both), `text`, `clientId?` | `Message` (with its `thread`) |
+| `say` | `POST` | `/api/agent/say` | `session`, `to` or `thread` (not both), `text`, `clientId?`; `interim?`, `settles?` only on a founder item's thread | `Message` (with its `thread`); on a founder item's thread, the answer on the item as `reply` makes it: `ItemMessage` |
 | `talk` | `POST` | `/api/agent/talk` | `session`, `version` (1 or 2) | `{agentId, talk}`: the talk protocol the session reads from now on. 2 types each delivery with the `<office …>` tag from the office's record and no command or path; 1 (every session's start) is today's text. `inbox mcp` says 2 when it first serves the office's tools |
 | `report` | `POST` | `/api/agent/report` | `session`, `status` (done, blocked or progress), `changed` (files), `why`, `verified` (each `command: result`; at least one when done), optional `leftUndone`, `needsOutside`, `questions`, `commit`, `clientId` | The message: a crew member's report to its team's lead, and only to it, on the latest thread the two share (a new one for the first). Its `text` is the six parts, the empty ones left out; `report` keeps the fields. 409 for a session with no lead to report to |
 | `events` | `POST` | `/api/agent/events` | `session`, `events?` | `{ok}` |
@@ -85,7 +85,7 @@ Every row is checked by `test/api-reference.test.ts` against `agentOperations`. 
 | `review` | `POST` | `/api/agent/review` | `session`, `work`, `verdict: accept \| changes`, `notes?`, `clientId?`, `round?` | `{work: Work, message: Message}` |
 | `withdraw` | `POST` | `/api/agent/withdraw` | `session`, `item` (id or key owned by session, or the `waiver-<id>` key / item id of a waiver the caller requested) | `Item` |
 | `resolve` | `POST` | `/api/agent/resolve` | `session`, `item` (id or key owned by session) | `Item` |
-| `reply` | `POST` | `/api/agent/item-reply` | `session`, `item` (id or key owned by session), `text`, optional `clientId`, `interim`, `settles` | `ItemMessage` |
+| `reply` | `POST` | `/api/agent/item-reply` | `session`, `item` (id, key or thread of an item owned by session), `text`, optional `clientId`, `interim`, `settles` | `ItemMessage` |
 | `switchAgent` | `POST` | `/api/world/switches` | `agent` (id/name), `to?: claude \| pi`, `model?`, `effort?`, `handoff?: boolean` (no session) | `AgentSwitch` |
 | `switchAll` | `POST` | `/api/world/switches/all-from` | `from: claude \| pi`, `to?`, `model?`, `effort?`, `handoff?` (no session) | `{batchId, switches, skipped: [{name, why}]}` |
 

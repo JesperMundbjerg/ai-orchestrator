@@ -9,10 +9,10 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import { afterCommit, atomic } from "./store/atomic.ts";
-import { randomInt, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { AllLeadsResult, CrewReport, Delivery, DeliveryState, Message, MessageAck, MessageKind, PendingMessage, PendingReply, Team, Work, WorkState, WorldAgent, WorldState } from "../shared/types.ts";
-import { formatReply, imageLines } from "../shared/agent-client.ts";
+import { formatReply, imageLines, replyTurn } from "../shared/agent-client.ts";
 import { ACK_GRACE_MS, imageIds, type Inbox } from "./inbox.ts";
 import { InboxError } from "./errors.ts";
 import type { Uploads } from "./uploads.ts";
@@ -28,6 +28,7 @@ import type { Said as EnvelopeSaid } from "../shared/envelope.ts";
 import { AgentStartingError } from "./agent-starting.ts";
 import { requestFingerprint } from "./fingerprint.ts";
 import { withInboxPath } from "./inboxtext.ts";
+import { mintThread } from "./thread-ids.ts";
 import { inboxCommand } from "../shared/pipeline-cli.ts";
 import type { PipelineGateInput, PipelineRun } from "../shared/pipeline.ts";
 import type { Pipelines } from "./pipelines/store.ts";
@@ -401,13 +402,9 @@ export class Messages {
     return this.blind() || !agents.length ? message : withOffline([message], state.agents, state.teams)[0]!;
   }
 
-  /** A new thread's id: `t` and eight base-36 characters, never one already used. */
+  /** A new thread's id, never one a message or a founder item already uses. */
   private mintThread(): string {
-    for (;;) {
-      let id = "t";
-      for (let i = 0; i < 8; i++) id += "0123456789abcdefghijklmnopqrstuvwxyz"[randomInt(36)];
-      if (!this.db.prepare("SELECT 1 FROM messages WHERE thread_id = ? LIMIT 1").get(id)) return id;
-    }
+    return mintThread(this.db);
   }
 
   /** The office agent running in the one pane herdr names `name`; null when none or several have it. */
@@ -544,6 +541,11 @@ export class Messages {
     return { agentId: agent.id, talk: this.talkOf(agent.id) };
   }
 
+  /** Whether any session in the office reads talk v2: until one does, nothing is typed any other way than today's. */
+  anyOnV2(): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM world_agents WHERE talk = 2 LIMIT 1").get());
+  }
+
   /** Puts a failed delivery back in line. */
   retry(messageId: string, agentId: string): Message {
     const delivery = this.message(messageId).deliveries.find((d) => d.agentId === agentId);
@@ -666,13 +668,16 @@ export class Messages {
     await send();
   }
 
-  /** The founder's answer, typed as the hook would hand it over, and acknowledged only once herdr sees the agent take it up. */
+  /**
+   * The founder's answer, typed as the hook would hand it over (in the talk version the agent's session reads), and
+   * acknowledged only once herdr sees the agent take it up.
+   */
   private async typeReply(reply: PendingReply, agent: WorldAgent): Promise<void> {
     if (!this.source || !this.replies!.claimTyping(reply.deliveryId)) return;
     this.typingTo.add(agent.id);
     let error: string | undefined;
     try {
-      await this.source.prompt(agent.paneId!, formatReply(reply), { by: "founder" });
+      await this.source.prompt(agent.paneId!, this.talkOf(agent.id) === 2 ? replyTurn(reply) : formatReply(reply), { by: "founder" });
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     } finally {

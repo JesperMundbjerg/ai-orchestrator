@@ -275,7 +275,7 @@ export default function reviewInbox(pi: PiApi): void {
             await acknowledge(session, reply.deliveryId, "Pi lacks durable message receipt support; use Pi 0.86.0 or pull delivery");
             continue;
           }
-          const message = receipts.attempt(reply.deliveryId, formatReply(reply));
+          const message = receipts.attempt(reply.deliveryId, reply.turn ?? formatReply(reply));
           if (message !== null) {
             try {
               pi.sendUserMessage(message, ctx.isIdle() ? undefined : { deliverAs: "followUp" });

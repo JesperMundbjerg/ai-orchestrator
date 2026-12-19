@@ -276,12 +276,18 @@ async function messages(): Promise<void> {
   }
 }
 
+/** What answering on an item did, as `inbox reply` says it. */
+function itemAnswer(message: ItemMessage): string {
+  return message.settles ? "Answered on the item: their words decided it; its options are retired."
+    : message.kind === "interim" ? "Progress line on the item; your answer is still owed." : "Answered on the item; the turn is the founder's.";
+}
+
 async function replies(): Promise<void> {
   const s = session();
   const pending = await fetchReplies(s, "pull");
   if (!pending.length) return console.log("No replies waiting.");
   for (const r of pending) {
-    console.log(formatReply(r));
+    console.log(r.turn ?? formatReply(r));
     if (flags.ack) await acknowledge(s, r.deliveryId);
     else console.log(`(Confirm receipt: inbox ack ${r.deliveryId})`);
     console.log("");
@@ -457,7 +463,7 @@ async function turnHook(harness: TurnHookHarness): Promise<void> {
   // (the office hands a herdr agent nothing here either).
   const said = process.env.HERDR_PANE_ID ? [] : await client.messages({ mode: "boundary" }).catch(() => []);
   if (!pending.length && !said.length) return;
-  const text = [...pending.map(formatReply), ...said.map((m) => m.prompt)].join("\n\n---\n\n");
+  const text = [...pending.map((r) => r.turn ?? formatReply(r)), ...said.map((m) => m.prompt)].join("\n\n---\n\n");
   if (event === "Stop") process.stdout.write(JSON.stringify({ decision: "block", reason: text }));
   else if (event === "UserPromptSubmit" || event === "SessionStart") {
     process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } }));
@@ -545,8 +551,7 @@ async function main(argv: string[]): Promise<void> {
       const message = await call<ItemMessage>("/api/agent/item-reply", {
         session: session(), item: arg, text, clientId: flags["client-id"] ?? randomUUID(), interim: flags.interim === true, settles: flags.settles === true,
       });
-      return console.log(message.settles ? "Answered on the item: their words decided it; its options are retired."
-        : message.kind === "interim" ? "Progress line on the item; your answer is still owed." : "Answered on the item; the turn is the founder's.");
+      return console.log(itemAnswer(message));
     }
     case "unlanded":
       return unlandedCommand(arg, parsed.positionals[2]);
@@ -584,8 +589,9 @@ async function main(argv: string[]): Promise<void> {
       if (flags.thread) {
         const [, text] = parsed.positionals;
         if (!text || parsed.positionals.length > 2) throw new Error('inbox say --thread needs the thread and only the text: inbox say --thread T "text"');
-        const message = await call<Message>("/api/agent/say", { session: session(), thread: flags.thread, text, clientId: randomUUID() });
-        console.log(sayAnswer(message, `thread ${flags.thread}`, flags.verbose === true));
+        const message = await call<Message | ItemMessage>("/api/agent/say", { session: session(), thread: flags.thread, text, clientId: randomUUID() });
+        // A founder item's thread (talk v2) is answered on the item.
+        console.log("itemId" in message ? itemAnswer(message) : sayAnswer(message, `thread ${flags.thread}`, flags.verbose === true));
         return;
       }
       const [, to, text] = parsed.positionals;

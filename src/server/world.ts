@@ -18,8 +18,9 @@ import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import type {
-  ActivityEvent, AgentConversation, AgentModel, AgentRole, EffortReport, Harness, Repository, SessionInput, SwitchesView, TeamStatus, WorldAgent, WorldState, PendingMessage, MessageAck,
+  ActivityEvent, AgentConversation, AgentModel, AgentRole, EffortReport, Harness, Repository, SessionInput, SwitchesView, TeamStatus, WorldAgent, WorldState, PendingMessage, PendingReply, MessageAck,
 } from "../shared/types.ts";
+import { replyTurn } from "../shared/agent-client.ts";
 import { Activity } from "./activity.ts";
 import { ReviewFallback } from "./review-fallback.ts";
 import type { CrewTreeStore } from "./crewtree.ts";
@@ -485,6 +486,22 @@ export class World {
     }
     const state = this.snapshot();
     return this.messages.pending(state.agents.find((a) => a.id === agent.id) ?? agent, state);
+  }
+
+  /**
+   * `POST /api/agent/replies`: the founder's replies a calling session collected, each with its `turn` when the session
+   * reads talk v2. The session is looked up only when there are replies and someone in the office reads v2, so an
+   * office without v2 hands replies over exactly as before.
+   */
+  withTurns(session: SessionInput, replies: PendingReply[]): PendingReply[] {
+    if (!replies.length || !this.messages.anyOnV2()) return replies;
+    let agent: WorldAgent;
+    try {
+      agent = this.roster.resolve(session);
+    } catch {
+      return replies; // not an agent of the office: today's replies
+    }
+    return this.messages.talkOf(agent.id) === 2 ? replies.map((r) => ({ ...r, turn: replyTurn(r) })) : replies;
   }
 
   /** `POST /api/agent/messages/ack`: the calling session settles a message it collected. */
