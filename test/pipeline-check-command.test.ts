@@ -15,6 +15,8 @@ import { checkEvidence, checkPlan, runCommand } from "../src/cli/pipeline-check.
 import type { PipelineEvidenceInput, PipelineGraph, PipelineNode, PipelineRun } from "../src/shared/pipeline.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
 import { git, gitTemplates, listenMade, noPresence, tempDir } from "./helpers.ts";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 // A check step that names its command counts only with that command, exit 0, run at the run's current candidate.
 // A crew-only step never counts the first mate's own evidence. Steps that name neither behave as before.
@@ -41,7 +43,9 @@ async function office(t: TestContext, graph: PipelineGraph) {
   for (const a of [lead, crew]) db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES (?, ?, ?, 'authors', ?, 'now')").run(a.id, a.id, a.id, a.role);
   const p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") });
   const inbox = new Inbox(db, join(dir, "inbox-files"), noPresence);
-  const world = { pipelines: p, state: () => state, snapshot: () => state, reconcile: () => {}, invalidate: () => {}, onChange: () => {}, react: async () => {}, resolve: () => lead } as unknown as World;
+  // A session on talk v2 is the lead, seated for the office's pipeline tools (`inbox mcp` asks its seat with the team brief).
+  const world = { pipelines: p, state: () => state, snapshot: () => state, reconcile: () => {}, invalidate: () => {}, onChange: () => {}, react: async () => {}, resolve: () => lead,
+    messages: { setTalk: () => ({ agentId: lead.id, talk: 2 }) }, brief: () => ({ agentId: lead.id, text: "", talk: { role: "lead", features: ["pipeline"] } }) } as unknown as World;
   const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); db.close(); });
   let n = 0; const nodeId = graph.entry;
@@ -208,6 +212,24 @@ test("inbox pipeline check records a failing run without completing, and exits w
   } finally { process.env.INBOX_URL = saved.url; console.log = saved.log; console.error = saved.err; process.stderr.write = saved.write; }
   assert.notEqual(o.step(r).state, "done"); assert.equal(o.step(r).evidence[0]!.exitCode, 4);
   assert.equal(o.gate(r).allowed, false);
+});
+
+test("on talk v2, pipeline_step check through inbox mcp runs the declared command in the candidate checkout, as the CLI does, and completes the step", async t => {
+  const o = await office(t, graphOf({ id: "typecheck", label: "Typecheck", evidence: ["check"], command: "cat src.ts && echo checked" })); const r = o.run();
+  const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: o.dir, INBOX_URL: `http://127.0.0.1:${o.port}`, HERDR_SOCKET_PATH: "/nonexistent", HERDR_BIN_PATH: "/usr/bin/false" };
+  const client = new Client({ name: "test-harness", version: "1.0.0" });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [INBOX_BIN, "mcp", "--harness", "manual", "--session", "captain"], env, cwd: o.root, stderr: "pipe" }));
+  t.after(() => client.close());
+  const result = await client.callTool({ name: "pipeline_step", arguments: { run: r.id, node: "typecheck", action: "check", complete: true } });
+  const text = (result.content as Array<{ text: string }>)[0]!.text;
+  assert.ok(!result.isError, text);
+  const out = JSON.parse(text) as { run: string; revision: number; step: string; ran: string[]; failed?: string };
+  assert.deepEqual([out.run, out.revision, out.step, out.ran.length, out.failed], [r.id, o.p.get(r.id).revision, "done", 1, undefined]);
+  assert.match(out.ran[0]!, /^cat src\.ts && echo checked: exit 0 in /);
+  const [e] = o.step(r).evidence;
+  assert.deepEqual([o.step(r).state, e!.command, e!.exitCode, e!.candidate], ["done", "cat src.ts && echo checked", 0, r.candidate.head]);
+  assert.match(e!.outputTail!, /value = 2;[\s\S]*checked/, "run in the candidate's checkout");
+  assert.equal(o.gate(r).allowed, true, o.gate(r).reasons.join("; "));
 });
 
 test("the editor offers crew-only for new build steps and edits the required command as text", async () => {

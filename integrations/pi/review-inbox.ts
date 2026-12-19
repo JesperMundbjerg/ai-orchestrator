@@ -14,6 +14,7 @@ import { OFFICE_RULES, OFFICE_TOOLS, runTool, toolsFor, type OfficeTool } from "
 import { lengthHints, SOFT_CAPS } from "../../src/shared/decision.ts";
 import { modelLabel } from "../../src/shared/models.ts";
 import { projectRoot } from "../../src/shared/project.ts";
+import { runChecks } from "../../src/cli/pipeline-check.ts";
 import { codexHeaderReadings } from "../../src/shared/usage.ts";
 import type { ActivityEvent, EffortReport, ItemType, SessionInput, SubmitResult } from "../../src/shared/types.ts";
 
@@ -113,7 +114,7 @@ function piTool(tool: OfficeTool) {
       const own = sessionOf(ctx);
       if (!own) throw new Error("This session is not saved to disk, so the office cannot tell who is calling.");
       const session = officeSession(own);
-      const out = await runTool(tool, params, { client: createAgentClient({ session }), request: createAgentRequest({}), session, project: projectRoot(ctx.cwd), callId: id });
+      const out = await runTool(tool, params, { client: createAgentClient({ session }), request: createAgentRequest({}), session, project: projectRoot(ctx.cwd), callId: id, check: runChecks });
       if (out.isError) throw new Error(out.text);
       return text(out.text);
     },

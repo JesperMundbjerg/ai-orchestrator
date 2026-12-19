@@ -9,6 +9,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createAgentClient, createAgentRequest } from "../shared/agent-client.ts";
 import { OFFICE_RULES, runTool, servedTool, toolsFor } from "../shared/office-tools.ts";
+import { runChecks } from "./pipeline-check.ts";
 import { projectRoot } from "../shared/project.ts";
 import type { SessionInput, TalkSeat } from "../shared/types.ts";
 
@@ -50,7 +51,7 @@ export async function serveMcp(session: SessionInput, options: McpOptions = {}):
     const tool = (await tools()).list.find((t) => t.name === req.params.name);
     const id = req.params._meta?.[TOOL_USE_ID];
     const out = tool
-      ? await runTool(tool, req.params.arguments, { client, request, session, ...(project ? { project } : {}), ...(typeof id === "string" && id ? { callId: id } : {}) })
+      ? await runTool(tool, req.params.arguments, { client, request, session, check: runChecks, ...(project ? { project } : {}), ...(typeof id === "string" && id ? { callId: id } : {}) })
       : { text: JSON.stringify({ refused: `${req.params.name} is not one of your office tools` }), isError: true };
     return { content: [{ type: "text" as const, text: out.text }], ...(out.isError ? { isError: true } : {}) };
   });

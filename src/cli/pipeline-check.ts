@@ -59,3 +59,24 @@ export function requirePinnedCheckout(run: PipelineRun, refresh: string): void {
   catch { throw new Error(`the run's checkout ${run.candidate.checkout} is unavailable`); }
   if (head !== run.candidate.head) throw new Error(`checkout ${run.candidate.checkout} is at ${head.slice(0, 10)}, not the run's candidate ${run.candidate.head.slice(0, 10)}; check out the candidate or re-pin the run first: ${refresh}`);
 }
+
+/** What running a check step's commands gave: its evidence (failures included), and the first failure, if any. */
+export interface ChecksRan { commands: string[]; evidence: PipelineEvidenceInput[]; ran: CheckRun[]; failed: string | null }
+
+/**
+ * Runs a check step's named commands in order in the run's checkout, at its candidate, stopping at the first failure:
+ * `inbox pipeline check`'s runner, and the office tool's (`pipeline_step` check), which name how to retry in their own words.
+ */
+export async function runChecks(run: PipelineRun, nodeId: string | undefined, hints: { how: string; refresh: string }, options: { log?: (line: string) => void; echo?: (chunk: string) => void } = {}): Promise<ChecksRan> {
+  const commands = checkPlan(run, nodeId, hints.how);
+  requirePinnedCheckout(run, hints.refresh);
+  const evidence: PipelineEvidenceInput[] = []; const ran: CheckRun[] = [];
+  for (const command of commands) {
+    options.log?.(`$ ${command}   (in ${run.candidate.checkout})`);
+    const result = await runCommand(command, run.candidate.checkout, options.echo ? { echo: options.echo } : {});
+    ran.push(result); evidence.push(checkEvidence(result, run.candidate.head));
+    options.log?.(`-> exit ${result.exitCode} in ${(result.durationMs / 1000).toFixed(1)}s`);
+    if (result.exitCode !== 0) return { commands, evidence, ran, failed: `\`${command}\` exited ${result.exitCode}` };
+  }
+  return { commands, evidence, ran, failed: null };
+}

@@ -213,6 +213,35 @@ test("Pi started with --inbox-talk 2 says v2, gets its seat's office tools and t
   await assert.rejects(o.run("report", "pi_call_3", { status: "done", changed: ["a.ts"], why: "Fixed.", verified: [] }), /verified: a done report says what you ran/);
 });
 
+test("Pi on a pipeline team runs a check step's commands itself, with the CLI's runner, and the office records them", async (t) => {
+  // The office's seat and run, as a team with a pipeline would give them; everything else is the real office.
+  const repo = mkdtempSync(join(tmpdir(), "talk-pi-check-"));
+  git(repo, "init", "-q"); writeFileSync(join(repo, "value.txt"), "two"); git(repo, "add", "."); git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c");
+  const head = git(repo, "rev-parse", "HEAD").trim();
+  const graph = { version: 1, id: "g", label: "G", entry: "check", fields: [], nodes: [{ id: "check", label: "Check", kind: "step", evidence: ["check"], command: "cat value.txt && echo checked" }], edges: [] };
+  const run = { id: "r1", revision: 3, state: "open", archived: false, graph, steps: [{ nodeId: "check", state: "ready" }], candidate: { head, checkout: repo } };
+  const posted: Array<{ path: string; body: Record<string, any> }> = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    const answer = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { "content-type": "application/json" } });
+    if (path === "/api/agent/team") return answer({ ...(await (await real(input, init)).json()), talk: { role: "crew", features: ["pipeline"] } });
+    if (path === "/api/agent/pipeline/status") return answer({ text: "", run });
+    if (path === "/api/agent/pipeline/done") { posted.push({ path, body: JSON.parse(String(init!.body)) }); return answer({ ...run, revision: 4, steps: [{ nodeId: "check", state: "done" }] }); }
+    return real(input, init);
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = real; rmSync(repo, { recursive: true, force: true }); });
+  const o = await piOffice(t, "2");
+  await o.settled();
+  assert.ok(o.active().includes("pipeline_step"), "its seat's pipeline tools");
+  const out = JSON.parse(await o.run("pipeline_step", "pi_call_9", { run: "r1", node: "check", action: "check", complete: true })) as { step: string; ran: string[] };
+  assert.equal(out.step, "done");
+  assert.match(out.ran[0]!, /^cat value\.txt && echo checked: exit 0 in /);
+  const [e] = posted[0]!.body.evidence as Array<{ command: string; exitCode: number; candidate: string; outputTail: string }>;
+  assert.deepEqual([e!.command, e!.exitCode, e!.candidate], ["cat value.txt && echo checked", 0, head]);
+  assert.match(e!.outputTail, /twochecked/, "run in the run's checkout, by the extension, never by the office");
+});
+
 test("Pi without the flag stays on today's protocol: no office tools, no rules section, no talk version said", async (t) => {
   const o = await piOffice(t, undefined);
   await o.settled();

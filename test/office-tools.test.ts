@@ -30,6 +30,7 @@ test("crew get say, team and report; leads add founder items and crew tools; the
   assert.deepEqual(names("lead", ["pages"]).filter((n) => n === "try"), ["try"]);
   assert.deepEqual(names("crew", ["reviews"]).slice(3), ["handoff", "review"]);
   assert.deepEqual(names("crew", ["pipeline"]).slice(3), ["pipeline_status", "pipeline_step"]);
+  assert.deepEqual(names("lead", ["pipeline"]).filter((n) => n.startsWith("pipeline_")), ["pipeline_status", "pipeline_step", "pipeline_run"], "a lead leads the run; crew do their steps");
   assert.ok(!names("lead", TEAM_FEATURES).includes("report"), "a lead reports to the founder, not by report");
   for (const t of OFFICE_TOOLS) assert.ok(t.core.every((r) => t.roles.includes(r)), `${t.name} is core only for a role that has it`);
   assert.deepEqual(OFFICE_TOOLS.filter((t) => t.core.includes("crew")).map((t) => t.name), ["say", "report"]);
@@ -265,4 +266,70 @@ test("the office gives each session its seat: role, and the features its team ha
   assert.deepEqual(toolsFor("lead", ["reviews"]).map((x) => x.name), ["say", "team", "decide", "milestone", "handoff", "review", "crew_guide", "crew_start", "crew_finish", "crew_revive"]);
   assert.deepEqual(toolsFor("lead", ["lanes"]).slice(-2).map((x) => x.name), ["lane_status", "lane_recover"], "a standing team's lead recovers its lanes");
   assert.deepEqual(toolsFor("crew", ["lanes"]).map((x) => x.name), ["say", "team", "report"], "lanes are its lead's to recover");
+});
+
+test("pipeline_step check runs the step's named commands where the session's commands run and records them: a full pass with complete completes it, a failure is reported and says so", async () => {
+  const run = { id: "r1", revision: 7, steps: [], candidate: { head: "0123456789abcdef", checkout: "/repo/ida" } };
+  const ran = (exitCode: number) => ({ command: "npm test", exitCode, durationMs: 4_200, outputTail: exitCode ? "1 failing" : "ok" });
+  const evidence = (exitCode: number) => [{ kind: "check" as const, summary: `npm test exit ${exitCode}`, command: "npm test", exitCode, candidate: run.candidate.head }];
+  const { calls, context, session } = recorded({
+    "/api/agent/pipeline/status": { text: "", run, team: { teamId: "t1" } },
+    "/api/agent/pipeline/done": { id: "r1", revision: 8, steps: [{ nodeId: "test", state: "done" }] },
+    "/api/agent/pipeline/report": { id: "r1", revision: 8, steps: [{ nodeId: "test", state: "reported" }] },
+  });
+  const asked: Array<{ node: string; how: string; refresh: string }> = [];
+  context.check = async (r, node, hints) => {
+    asked.push({ node, ...hints });
+    assert.equal(r.id, "r1", "it is given the run the office showed");
+    return node === "test" ? { commands: ["npm test"], evidence: evidence(0), ran: [ran(0)], failed: null } : { commands: ["npm test"], evidence: evidence(1), ran: [ran(1)], failed: "`npm test` exited 1" };
+  };
+  const passed = parsed(await runTool(tool("pipeline_step"), { run: "r1", node: "test", action: "check", complete: true }, context));
+  assert.deepEqual(passed, { run: "r1", revision: 8, step: "done", ran: ["npm test: exit 0 in 4.2s"] });
+  assert.deepEqual(calls.at(-1)!.body, { session, runId: "r1", clientId: "toolu_01", expectedRevision: 7, nodeId: "test", notes: "Ran npm test at 0123456789", evidence: evidence(0) });
+  assert.equal(calls.at(-1)!.path, "/api/agent/pipeline/done");
+  assert.ok(!asked[0]!.how.includes("inbox ") && !asked[0]!.refresh.includes("inbox "), "its hints name tools, never a command");
+
+  const failed = parsed(await runTool(tool("pipeline_step"), { run: "r1", node: "lint", action: "check", complete: true, notes: "Lint." }, context));
+  assert.equal(calls.at(-1)!.path, "/api/agent/pipeline/report", "a failure never completes the step");
+  assert.deepEqual(calls.at(-1)!.body!.evidence, evidence(1), "it is still recorded, as evidence that does not count");
+  assert.match(String(failed.failed), /npm test` exited 1: recorded, but it does not count/);
+  assert.equal(failed.output, "1 failing");
+
+  const unchecked = parsed(await runTool(tool("pipeline_step"), { run: "r1", node: "test", action: "check" }, { ...context, check: async () => { throw new Error("checkout /repo/ida is at 89abcdef01, not the run's candidate"); } }));
+  assert.match(String(unchecked.refused), /not the run's candidate/);
+  const { check: _none, ...shell } = context;
+  assert.match(String(parsed(await runTool(tool("pipeline_step"), { run: "r1", node: "test", action: "check" }, shell)).refused), /cannot run a command here/);
+  assert.match(String(parsed(await runTool(tool("pipeline_step"), { run: "r1", node: "test", action: "report" }, context)).refused), /notes are empty/, "report and done still need notes");
+});
+
+test("pipeline_run carries a lead's run actions to the endpoints the CLI uses: start, branch with typed choices, a re-base without a revision, assign by name on the lead's team, reopen and abandon with why", async () => {
+  const { calls, context, session } = recorded({
+    "/api/agent/pipeline/status": { text: "", run: { id: "r1", revision: 7, steps: [] }, team: { teamId: "t1" } },
+    "/api/agent/pipeline/start": { id: "r2", revision: 1, state: "open", steps: [], note: "already started" },
+    "/api/agent/pipeline/branch": { id: "r1", revision: 8, state: "open", steps: [] },
+    "/api/agent/pipeline/assign": { id: "r1", revision: 8, state: "open", steps: [{ nodeId: "build", state: "pending" }] },
+    "/api/agent/pipeline/reopen": { id: "r1", revision: 8, state: "open", steps: [{ nodeId: "build", state: "pending" }] },
+    "/api/agent/pipeline/abandon": { id: "r1", revision: 8, state: "abandoned", steps: [] },
+    "/api/world": { agents: [{ id: "a-bo", name: "Bo", teamId: "t1" }, { id: "a-cy", name: "Cy", teamId: "t2" }] },
+  });
+  const body = () => calls.at(-1)!.body;
+  const ids = { session, clientId: "toolu_01" };
+  assert.deepEqual(parsed(await runTool(tool("pipeline_run"), { action: "start", base: "dev", candidate: "HEAD" }, context)), { run: "r2", revision: 1, state: "open", note: "already started" });
+  assert.deepEqual(body(), { ...ids, base: "dev", candidate: "HEAD" });
+  await runTool(tool("pipeline_run"), { action: "branch", run: "r1", select: ["ui=true", "docs=false", "area=map"], notes: "Map only." }, context);
+  assert.deepEqual(body(), { ...ids, runId: "r1", expectedRevision: 7, selections: { ui: true, docs: false, area: "map" }, rationale: "Map only.", notes: "Map only." });
+  await runTool(tool("pipeline_run"), { action: "branch", run: "r1", base: "origin/dev", candidate: "HEAD", notes: "Rebased." }, context);
+  assert.ok(!("expectedRevision" in body()!), "a re-base names no revision, so a retry never takes a newer one");
+  assert.deepEqual(parsed(await runTool(tool("pipeline_run"), { action: "assign", run: "r1", node: "build", agent: "bo" }, context)).step, "pending");
+  assert.deepEqual(body(), { ...ids, runId: "r1", expectedRevision: 7, nodeId: "build", agentId: "a-bo" });
+  const before = calls.length;
+  assert.match(String(parsed(await runTool(tool("pipeline_run"), { action: "assign", run: "r1", node: "build", agent: "Cy" }, context)).refused), /Cy is not on your team/);
+  assert.ok(!calls.slice(before).some((c) => c.path.endsWith("/assign")), "nothing assigned to another team's member");
+  await runTool(tool("pipeline_run"), { action: "reopen", run: "r1", node: "build", notes: "Flaky." }, context);
+  assert.deepEqual(body(), { ...ids, runId: "r1", expectedRevision: 7, nodeId: "build", notes: "Flaky." });
+  await runTool(tool("pipeline_run"), { action: "abandon", run: "r1", notes: "Superseded." }, context);
+  assert.deepEqual(body(), { ...ids, runId: "r1", notes: "Superseded." });
+  for (const [args, why] of [[{ action: "branch" }, /needs the run/], [{ action: "reopen", run: "r1", node: "build" }, /needs notes/], [{ action: "assign", run: "r1" }, /needs the step/], [{ action: "branch", run: "r1", select: ["ui"], notes: "x" }, /not field=value/], [{ action: "start", checkout: "repo" }, /not an absolute path/]] as const) {
+    assert.match(String(parsed(await runTool(tool("pipeline_run"), args, context)).refused), why);
+  }
 });

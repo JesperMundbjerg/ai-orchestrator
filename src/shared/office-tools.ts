@@ -10,7 +10,7 @@ import { AgentClientError, type AgentClient, type AgentRequest } from "./agent-c
 import { SOFT_CAPS } from "./decision.ts";
 import type { PageComment, PageCommentThread } from "./pagecomments.ts";
 import { pageUrlProblem, parsePage } from "./pages.ts";
-import type { PipelineRun, PipelineStatus } from "./pipeline.ts";
+import type { PipelineEvidenceInput, PipelineRun, PipelineStatus } from "./pipeline.ts";
 import { REPORT_STATUSES, TEAM_FEATURES, type EvidenceInput, type SessionInput, type StandingLane, type SubmitInput, type TalkSeat, type TeamFeature } from "./types.ts";
 
 export { TEAM_FEATURES, type TeamFeature };
@@ -26,6 +26,18 @@ export interface ToolContext {
   project?: SubmitInput["project"];
   /** The harness's id for this call (Claude's tool_use id): a side effect is keyed on it, so a replayed call is the same one. */
   callId?: string;
+  /**
+   * Runs a check step's named commands in the run's checkout, as `inbox pipeline check` does (the office never runs a
+   * command): given by whoever serves the tools where the session's commands run; without it, `pipeline_step` check is refused.
+   */
+  check?: (run: PipelineRun, node: string, hints: { how: string; refresh: string }) => Promise<ChecksRan>;
+}
+/** What running a check step's commands gave (src/cli/pipeline-check.ts `runChecks`). */
+export interface ChecksRan {
+  commands: string[];
+  evidence: PipelineEvidenceInput[];
+  ran: Array<{ command: string; exitCode: number; durationMs: number; outputTail: string }>;
+  failed: string | null;
 }
 /** A tool's result: a receipt the model reads, or (`isError`) what went wrong. */
 export interface ToolOutput { text: string; isError?: boolean }
@@ -326,18 +338,83 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
   tool({
     name: "pipeline_step", roles: ["crew", "lead"], feature: "pipeline", core: [],
-    description: "Report your step (report), or complete it (done) with the same evidence rules.",
-    parameters: Type.Object({ run: str(), node: str(), action: Type.Enum(["report", "done"]), notes: str(), report_file: opt("absolute path") }),
+    description: "Your step: report it, or done with its evidence; check runs its named commands at the candidate (complete: done if all pass).",
+    parameters: Type.Object({
+      run: str(), node: str(), action: Type.Enum(["report", "done", "check"]), notes: opt("check writes its own"),
+      report_file: opt("absolute path"), complete: Type.Optional(Type.Boolean()),
+    }),
     async run(a, context) {
-      if (!a.notes.trim()) refuse("notes are empty");
+      const notes = a.notes?.trim() ?? "";
+      if (a.action !== "check" && !notes) refuse("notes are empty");
       absolute("report_file", a.report_file === undefined ? undefined : [a.report_file]);
       const status = await context.request<PipelineStatus>("POST", "/api/agent/pipeline/status", { session: context.session, runId: a.run });
       if (!status.run) refuse(`no pipeline run ${a.run}: pipeline_status lists yours`);
-      const run = await context.request<PipelineRun>("POST", `/api/agent/pipeline/${a.action}`, {
-        session: context.session, runId: a.run, clientId: clientId(context), expectedRevision: status.run!.revision, nodeId: a.node, notes: a.notes,
-        evidence: a.report_file ? [{ kind: "report", summary: a.notes, path: a.report_file }] : [],
+      const run = status.run!;
+      let action: "report" | "done" = a.action === "check" ? "report" : a.action;
+      let evidence: PipelineEvidenceInput[] = a.report_file ? [{ kind: "report", summary: notes, path: a.report_file }] : [];
+      let checked: ChecksRan | null = null;
+      if (a.action === "check") {
+        if (!context.check) refuse("this session's tools cannot run a command here: record the check with report or done");
+        try {
+          checked = await context.check!(run, a.node, { how: "pipeline_step check {run, node}", refresh: `pipeline_run branch {run: ${run.id}, candidate: HEAD}` });
+        } catch (err) { refuse(err instanceof Error ? err.message : String(err)); }
+        // A failing run is still recorded (as evidence that does not count); only a full pass may complete the step.
+        action = a.complete && !checked!.failed ? "done" : "report";
+        evidence = [...evidence, ...checked!.evidence];
+      }
+      const done = await context.request<PipelineRun>("POST", `/api/agent/pipeline/${action}`, {
+        session: context.session, runId: a.run, clientId: clientId(context), expectedRevision: run.revision, nodeId: a.node,
+        notes: notes || `Ran ${checked!.commands.join("; ")} at ${run.candidate.head.slice(0, 10)}`, evidence,
       });
-      return receipt({ run: run.id, revision: run.revision, step: run.steps.find((s) => s.nodeId === a.node)?.state });
+      return receipt({
+        run: done.id, revision: done.revision, step: done.steps.find((s) => s.nodeId === a.node)?.state,
+        ...(checked ? { ran: checked.ran.map((r) => `${r.command}: exit ${r.exitCode} in ${(r.durationMs / 1000).toFixed(1)}s`) } : {}),
+        ...(checked?.failed ? { failed: `${checked.failed}: recorded, but it does not count; fix it and check again`, output: checked.ran.at(-1)!.outputTail } : {}),
+      });
+    },
+  }),
+  tool({
+    name: "pipeline_run", roles: ["lead"], feature: "pipeline", core: [],
+    description: "Lead the run: start it, branch it (choices, re-pin, re-base), assign or reopen a step, abandon it.",
+    parameters: Type.Object({
+      action: Type.Enum(["start", "branch", "assign", "reopen", "abandon"]),
+      run: opt(), node: opt(), agent: opt("a member's name"), notes: opt("why"), select: paths("field=value"),
+      base: opt(), candidate: opt("a commit, or HEAD"), checkout: opt(),
+    }),
+    async run(a, context) {
+      const base = { session: context.session, clientId: clientId(context) };
+      const notes = a.notes?.trim() ?? "";
+      const need = (value: string | undefined, what: string): string => (value?.trim() ? value.trim() : refuse(`${a.action} needs ${what}`));
+      const shown = (r: PipelineRun & { note?: string }) => receipt({ run: r.id, revision: r.revision, state: r.state, ...(a.node ? { step: r.steps.find((s) => s.nodeId === a.node)?.state } : {}), note: r.note });
+      if (a.action === "start") {
+        absolute("checkout", a.checkout === undefined ? undefined : [a.checkout]);
+        return shown(await context.request<PipelineRun & { note?: string }>("POST", "/api/agent/pipeline/start", { ...base, checkout: a.checkout, base: a.base, candidate: a.candidate }));
+      }
+      const runId = need(a.run, "the run (pipeline_status lists yours)");
+      if (a.action === "abandon") return shown(await context.request<PipelineRun>("POST", "/api/agent/pipeline/abandon", { ...base, runId, notes: need(notes, "notes: why") }));
+      const status = await context.request<PipelineStatus>("POST", "/api/agent/pipeline/status", { session: context.session, runId });
+      if (!status.run) refuse(`no pipeline run ${runId}: pipeline_status lists yours`);
+      const expectedRevision = status.run!.revision;
+      if (a.action === "branch") {
+        const selections: Record<string, string | boolean> = {};
+        for (const pair of a.select ?? []) {
+          const split = pair.indexOf("=");
+          if (split < 1) refuse(`select "${pair}" is not field=value`);
+          const value = pair.slice(split + 1);
+          selections[pair.slice(0, split)] = value === "true" ? true : value === "false" ? false : value;
+        }
+        // A re-base names no revision, as the CLI's: a retry must not take the ledger's newer one.
+        return shown(await context.request<PipelineRun>("POST", "/api/agent/pipeline/branch", {
+          ...base, runId, ...(a.base ? {} : { expectedRevision }), selections, rationale: need(notes, "notes: why"), notes, base: a.base, candidate: a.candidate,
+        }));
+      }
+      const nodeId = need(a.node, "the step (node)");
+      if (a.action === "reopen") return shown(await context.request<PipelineRun>("POST", "/api/agent/pipeline/reopen", { ...base, runId, expectedRevision, nodeId, notes: need(notes, "notes: why") }));
+      const name = need(a.agent, "the member's name (agent)").toLowerCase();
+      const world = await context.request<{ agents: Array<{ id: string; name: string; teamId: string | null }> }>("GET", "/api/world");
+      const member = world.agents.find((m) => m.teamId === status.team.teamId && (m.id === a.agent!.trim() || m.name.toLowerCase() === name));
+      if (!member) refuse(`${a.agent} is not on your team`);
+      return shown(await context.request<PipelineRun>("POST", "/api/agent/pipeline/assign", { ...base, runId, expectedRevision, nodeId, agentId: member!.id }));
     },
   }),
 ];

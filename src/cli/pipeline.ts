@@ -7,7 +7,7 @@ import type { SessionInput, WorldState } from "../shared/types.ts";
 import type { PipelineGateInput, PipelineGateResult, PipelineRun, PipelineStatus, PipelineTelemetryView, PipelineValue } from "../shared/pipeline.ts";
 import type { PipelineWaiver, WaiverGateResult } from "../shared/waiver.ts";
 import { inboxCommand } from "../shared/pipeline-cli.ts";
-import { checkEvidence, checkPlan, requirePinnedCheckout, runCommand } from "./pipeline-check.ts";
+import { runChecks } from "./pipeline-check.ts";
 
 interface Flags {
   json?: string; run?: string; base?: string; candidate?: string; checkout?: string; revision?: string; round?: string;
@@ -60,22 +60,15 @@ export async function pipelineCommand(args: string[], flags: Flags, session: Ses
   if (operation === "check") {
     // The office never runs a command: this process does, in the candidate's checkout, and submits what happened.
     const nodeId = flags.node ?? node ?? payload.nodeId as string | undefined;
-    const commands = checkPlan(run!, nodeId, inboxCommand("pipeline check RUN NODE [--complete] --notes \"result\""));
-    requirePinnedCheckout(run!, inboxCommand(`pipeline branch ${run!.id} --candidate HEAD --notes "why"`));
-    const evidence = []; const failed: string[] = [];
-    for (const command of commands) {
-      console.error(`$ ${command}   (in ${run!.candidate.checkout})`);
-      const result = await runCommand(command, run!.candidate.checkout, { echo: chunk => process.stderr.write(chunk) });
-      evidence.push(checkEvidence(result, run!.candidate.head));
-      console.error(`-> exit ${result.exitCode} in ${(result.durationMs / 1000).toFixed(1)}s`);
-      if (result.exitCode !== 0) { failed.push(`\`${command}\` exited ${result.exitCode}`); break; }
-    }
+    const { commands, evidence, failed } = await runChecks(run!, nodeId, {
+      how: inboxCommand("pipeline check RUN NODE [--complete] --notes \"result\""), refresh: inboxCommand(`pipeline branch ${run!.id} --candidate HEAD --notes "why"`),
+    }, { log: line => console.error(line), echo: chunk => process.stderr.write(chunk) });
     payload.evidence = [...(payload.evidence as unknown[] ?? []), ...evidence];
     flags.notes ??= payload.notes as string | undefined ?? `Ran ${commands.join("; ")} at ${run!.candidate.head.slice(0, 10)}`;
     node = nodeId;
     // A failing run is still recorded (as evidence that does not count); only a full pass may complete the step.
-    operation = flags.complete && !failed.length ? "done" : "report";
-    if (failed.length) checkFailed = failed.join("; ");
+    operation = flags.complete && !failed ? "done" : "report";
+    if (failed) checkFailed = failed;
   }
   const body: Record<string, unknown> = { ...payload, session, runId };
   if (operation === "gate") {
