@@ -121,6 +121,10 @@ export class MetricsReports {
       teamProject.set(String(t.id), f.project);
       if (!projects.has(f.project)) projects.set(f.project, { project: f.project, root: f.root, repo: f.repo });
     }
+    // A team whose record names no checkout (a standing team): the project its sessions are filed under, from their own
+    // checkouts (runs.ts), so its page comments and items count where its runs do.
+    for (const r of this.db.prepare(`SELECT team_id, project, COUNT(*) AS n FROM run_sessions WHERE team_id IS NOT NULL AND project IS NOT NULL
+      GROUP BY team_id, project ORDER BY n DESC`).all() as Row[]) if (!teamProject.has(String(r.team_id))) teamProject.set(String(r.team_id), String(r.project));
 
     const runs = (this.db.prepare(`SELECT r.*, s.project, s.team_id, s.team_name FROM runs r JOIN run_sessions s ON s.session_key = r.session_key
       WHERE r.started_at >= ? AND r.started_at < ?`).all(from, to) as Row[]);

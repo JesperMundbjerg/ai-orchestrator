@@ -276,3 +276,31 @@ test("only runs through the office are kept: the person's own Pi and Codex use e
   assert.ok(!kept().has(sessionKey("pi", mine)) && !kept().has(sessionKey("codex", THREAD)));
   assert.equal(rows().length, 3);
 });
+
+test("a standing team's sessions are filed under the project of their own checkout, also when already measured without one", async (t) => {
+  const { db, pi, cwd, copy, source, runs, clock } = setup(t);
+  const now = new Date(T0).toISOString();
+  // A standing team's record names no checkout: its project can only come from where its sessions run.
+  db.prepare("INSERT INTO teams (id, name, standing, created_at) VALUES ('mc', 'Mission Control', 1, ?)").run(now);
+  db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES ('a1', 'i1', 'Ada', 'mc', 'lead', ?), ('a2', 'i2', 'Bo', 'mc', 'member', ?)").run(now, now);
+  writeFileSync(source, claudeTurn(0, cwd, 1));
+  await copy();
+  mkdirSync(join(pi, "--shuttle--"), { recursive: true });
+  const piFile = join(pi, "--shuttle--", "s.jsonl");
+  writeFileSync(piFile, jl(
+    { type: "session", id: "x", cwd: join(cwd, "..", "space-shuttle"), timestamp: at(0) },
+    { type: "message", timestamp: at(0), message: { role: "user", content: "go" } },
+    { type: "message", timestamp: at(5), message: { role: "assistant", provider: "anthropic", model: "m", responseId: "r1", usage: { input: 1, output: 1, cacheWrite: 0, cacheRead: 0 }, stopReason: "stop", content: [] } },
+  ));
+  runs.seen("claude", ID, { agentId: "a1", agentName: "Ada", teamId: "mc", role: "lead", backend: "herdr" });
+  runs.seen("pi", piFile, { agentId: "a2", agentName: "Bo", teamId: "mc", role: "member", backend: "herdr" });
+  await runs.sweep();
+  const filed = () => db.prepare("SELECT team_name, project FROM run_sessions ORDER BY harness").all().map((r) => ({ ...r }));
+  assert.deepEqual(filed(), [{ team_name: "Mission Control", project: "fysiklab" }, { team_name: "Mission Control", project: "fysiklab" }]);
+
+  // As step 1 left them (team, no project) and nothing new written: the next pass files them all the same.
+  db.exec("UPDATE run_sessions SET project = NULL");
+  clock.ms += TICK_MS;
+  await runs.sweep();
+  assert.deepEqual(filed(), [{ team_name: "Mission Control", project: "fysiklab" }, { team_name: "Mission Control", project: "fysiklab" }]);
+});

@@ -214,3 +214,16 @@ test("inbox metrics --json --project prints the service's report; GET /api/metri
   const bad = await fetch(`http://127.0.0.1:${port}/api/metrics?from=2026-02-30`);
   assert.equal(bad.status, 400);
 });
+
+test("a standing team's page comments count under the project its sessions are filed in, as its runs do", async (t) => {
+  const { db, reports } = office(t, null);
+  insert(db, "teams", { id: "mc", name: "Mission Control", standing: 1 });
+  session(db, "claude:mc", { team_id: "mc", team_name: "Mission Control" });
+  seedRun(db, "claude:mc", T0);
+  insert(db, "page_comments", { id: "c1", team_id: "mc", status: "open", created_at: new Date(T0).toISOString() });
+  insert(db, "page_comment_entries", { n: 1, comment_id: "c1", kind: "verdict", from_side: "founder", verdict: "still-wrong", at: new Date(T0).toISOString() });
+  const lab = (await reports.report({ from: DAY, to: DAY })).projects.find((p) => p.project === "lab")!;
+  assert.deepEqual(lab.byTeam, [{ team: "Mission Control", runs: 1, activeMs: 10 * MIN }]);
+  assert.equal(lab.comments, 1);
+  assert.equal(lab.stillWrongReturns, 1);
+});

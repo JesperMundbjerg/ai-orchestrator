@@ -247,7 +247,7 @@ export class RunRecords {
     if (size === bytes && row?.state) {
       // Nothing new to read; a record the office wrote since (a finished project's, an SDK session's) may still file it.
       const had = str(row.attributed_by) as FiledBy | null;
-      if (!had || STRENGTH[had] < STRENGTH.sdk) this.attribute(f, null);
+      if (!had || STRENGTH[had] < STRENGTH.sdk || row.project == null) this.attribute(f, await this.folderFiling(f));
       return false;
     }
 
@@ -312,7 +312,7 @@ export class RunRecords {
           model = COALESCE(excluded.model, run_sessions.model), first_at = COALESCE(MIN(run_sessions.first_at, excluded.first_at), run_sessions.first_at, excluded.first_at),
           last_at = COALESCE(excluded.last_at, run_sessions.last_at), generation = excluded.generation, bytes = excluded.bytes, state = excluded.state, updated_at = excluded.updated_at`)
         .run(f.key, f.harness, f.source, filing?.repo ?? null, model, firstAt, lastAt, f.generation, bytes, JSON.stringify(state), this.now().toISOString());
-      this.attribute(f, filing ?? null);
+      this.attribute(f, filing ?? await this.folderFiling(f));
       this.db.exec("COMMIT");
     } catch (err) {
       this.db.exec("ROLLBACK");
@@ -378,8 +378,24 @@ export class RunRecords {
     return this.filings.get(folder) ?? null;
   }
 
-  /** Files a session under the strongest record the office holds of it; a weaker one never replaces a stronger one. */
+  /** The session's own checkout as its file's first lines name it (Pi names its folder only there), read once a process. */
+  private async folderFiling(f: Found): Promise<Filing | null> {
+    if (!this.folders.has(f.path)) this.folders.set(f.path, await headFolder(f));
+    const folder = this.folders.get(f.path);
+    return folder ? this.filingOf(folder) : null;
+  }
+
+  /**
+   * Files a session under the strongest record the office holds of it; a weaker one never replaces a stronger one. A team
+   * whose record names no checkout (a standing team) gets its project from the session's own checkout's orchestrator.json,
+   * as a project team gets it from its path.
+   */
   private attribute(f: Found, filing: Filing | null): void {
+    this.attributeTo(f, filing);
+    if (filing?.project) this.db.prepare("UPDATE run_sessions SET project = ? WHERE session_key = ? AND project IS NULL AND team_id IS NOT NULL").run(filing.project, f.key);
+  }
+
+  private attributeTo(f: Found, filing: Filing | null): void {
     const row = this.db.prepare("SELECT attributed_by FROM run_sessions WHERE session_key = ?").get(f.key) as Row | undefined;
     const had = str(row?.attributed_by) as FiledBy | null;
     if (had === "seen") return;
