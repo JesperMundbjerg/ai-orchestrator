@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1023,4 +1023,17 @@ export function sdkSessionHooks(db: DatabaseSync): void {
  */
 export function sdkSessionCarryOns(db: DatabaseSync): void {
   addColumn(db, "sdk_sessions", "carry_ons", "INTEGER NOT NULL DEFAULT 0");
+}
+
+/**
+ * Append-only migration 58: what a run did with the office's tools (metrics/measure.ts), for the talk v2 trial: its
+ * ToolSearch calls, its office tool calls and those that failed or were refused, and the talk version its agent read when
+ * the run was measured (world_agents.talk: 2, or 1; NULL when the session has no agent). Runs measured before have NULL
+ * counts: not counted, never 0.
+ */
+export function runTalkCounts(db: DatabaseSync): void {
+  addColumn(db, "runs", "tool_search", "INTEGER");
+  addColumn(db, "runs", "office_calls", "INTEGER");
+  addColumn(db, "runs", "office_failed", "INTEGER");
+  addColumn(db, "runs", "talk", "INTEGER");
 }

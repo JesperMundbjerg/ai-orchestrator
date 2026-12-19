@@ -13,6 +13,7 @@
 // `usageFromMessage`), same commit and notice: `message` lines by role, usage {input, output, cacheRead, cacheWrite}.
 // Codex: the rollout lines the office's usage.ts already reads (session_meta, token_count), plus task and tool events.
 
+import { OFFICE_TOOLS } from "../../shared/office-tools.ts";
 import { count, usageTotals as totals, type ChildRun, type RunEvent, type UsageEntry } from "./measure.ts";
 
 /** What a reader carries between passes, as JSON. */
@@ -132,7 +133,7 @@ export function claudeLine(line: string, state: ReaderState): RunEvent[] {
       const input = obj(b.input) ?? {};
       const name = (str(b.name) ?? "").toLowerCase();
       events.push({ type: "tool_start", at, id: b.id, name, command: commandOf(input.command), background: input.run_in_background === true,
-        message: str(message.id) ?? str(entry.requestId) ?? undefined, safe: CLAUDE_SAFE.has(name) });
+        message: str(message.id) ?? str(entry.requestId) ?? undefined, safe: CLAUDE_SAFE.has(name), ...(name.startsWith("mcp__office__") ? { office: true } : {}) });
     }
     return events;
   }
@@ -166,6 +167,8 @@ export function claudeChild(lines: Iterable<string>, name: string): ChildRun {
 // ---- Pi ----------------------------------------------------------------------------------------------------------
 
 const PI_ENDS = new Set(["stop", "error", "aborted", "length"]);
+/** The office's tools as the office's Pi extension registers them (talk v2): the catalogue's own names, no prefix. */
+const PI_OFFICE = new Set(OFFICE_TOOLS.map((t) => t.name.toLowerCase()));
 
 export function piLine(line: string, state: ReaderState): RunEvent[] {
   const entry = parse(line);
@@ -198,7 +201,8 @@ export function piLine(line: string, state: ReaderState): RunEvent[] {
     const b = obj(block);
     if (b?.type !== "toolCall" || typeof b.id !== "string") continue;
     const args = obj(b.arguments) ?? {};
-    events.push({ type: "tool_start", at, id: b.id, name: (str(b.name) ?? "").toLowerCase(), command: commandOf(args.command), background: args.run_in_background === true });
+    const name = (str(b.name) ?? "").toLowerCase();
+    events.push({ type: "tool_start", at, id: b.id, name, command: commandOf(args.command), background: args.run_in_background === true, ...(PI_OFFICE.has(name) ? { office: true } : {}) });
   }
   if (PI_ENDS.has(stopReason)) events.push({ type: "agent_end", at, ...(stopReason === "error" || stopReason === "aborted" ? { error: true } : {}) });
   return events;

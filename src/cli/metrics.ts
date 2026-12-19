@@ -3,7 +3,7 @@
 
 import { parseArgs } from "node:util";
 import { get } from "../shared/agent-client.ts";
-import type { MetricsReport, MetricsScope, MetricsTrailers, MetricValue, TrailerMeasure } from "../shared/types.ts";
+import type { MetricsReport, MetricsScope, MetricsTalk, MetricsTrailers, MetricValue, TrailerMeasure } from "../shared/types.ts";
 
 export async function metricsCommand(argv: string[]): Promise<void> {
   const { values } = parseArgs({ args: argv, options: { project: { type: "string" }, from: { type: "string" }, to: { type: "string" }, json: { type: "boolean" },
@@ -32,6 +32,14 @@ export function metricLine(m: MetricValue): string {
   return `${m.id.padEnd(40)} ${value} (n ${m.n}${m.unknown ? `, ${m.unknown} runs without tokens left out` : ""})`;
 }
 
+/** One talk version's runs and what they did with the office's tools, per counted run. */
+export function talkLine(t: MetricsTalk): string {
+  const per = (n: number) => (t.counted ? (n / t.counted).toFixed(2) : "–");
+  const head = `talk ${t.talk ?? "unknown"}: ${t.runs} runs`;
+  if (!t.counted) return `${head}, office tools not counted (measured before the office counted them)`;
+  return `${head}, ${t.counted} counted: ToolSearch ${t.toolSearch} (${per(t.toolSearch)}/run), office calls ${t.officeCalls} (${per(t.officeCalls)}/run), failed or refused ${t.officeFailed}${t.officeCalls ? ` (${share(t.officeFailed, t.officeCalls)})` : ""}`;
+}
+
 function scopeLines(s: MetricsScope, title: string): string[] {
   const landings = s.landings === null ? "landings unread" : `${s.landings} landing${s.landings === 1 ? "" : "s"}${s.reverts ? ` (${s.reverts} revert${s.reverts === 1 ? "" : "s"})` : ""}${s.landingBranch ? ` on ${s.landingBranch}` : ""}`;
   const lines = [`${title}: ${s.runs} runs, ${hours(s.activeMs)} active, ${landings}`];
@@ -40,6 +48,7 @@ function scopeLines(s: MetricsScope, title: string): string[] {
     lines.push(`  tokens: ${count(s.tokens.fresh)} fresh (input ${count(s.tokens.input)}, output ${count(s.tokens.output)}, cache writes ${count(s.tokens.cacheWrite)}), cache reads ${count(s.tokens.cacheRead)}${s.tokens.runsWithoutTokens ? `; ${s.tokens.runsWithoutTokens} runs say none` : ""}`);
     lines.push(`  by team: ${s.byTeam.map((t) => `${t.team ?? "no team"} ${t.runs} runs ${hours(t.activeMs)}`).join(", ")}`);
     lines.push(`  by harness: ${Object.entries(s.byHarness).map(([h, v]) => `${h} ${v.runs} runs ${hours(v.activeMs)}`).join(", ")}`);
+    lines.push(...s.byTalk.map((t) => `  ${talkLine(t)}`));
     const checks = Object.entries(s.checks).sort((a, b) => b[1].ms - a[1].ms).slice(0, 5);
     if (checks.length) lines.push(`  checks: ${checks.map(([k, g]) => `${k} ${g.calls} calls ${(g.ms / 60_000 / g.calls).toFixed(1)} min/call`).join(", ")}`);
   }

@@ -292,13 +292,15 @@ export class RunRecords {
     const summaries = [...closed.map((run) => ({ run, open: false })), ...(session.current ? [{ run: session.current, open: true }] : [])]
       .map(({ run, open }) => ({ summary: runSummary(run, (id) => children.get(id) ?? null), open }));
     const write = this.db.prepare(`INSERT INTO runs (session_key, started_at, day, harness, open, status, model, ended_at, elapsed_ms, active_ms,
-      phases, turns, tool_calls, check_calls, errors, messages, input, output, cache_write, cache_read, tokens, children_total, children_known, children_tokens, checks)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      phases, turns, tool_calls, check_calls, errors, messages, input, output, cache_write, cache_read, tokens, children_total, children_known, children_tokens, checks,
+      tool_search, office_calls, office_failed)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (session_key, started_at) DO UPDATE SET open = excluded.open, status = excluded.status, model = excluded.model,
         ended_at = excluded.ended_at, elapsed_ms = excluded.elapsed_ms, active_ms = excluded.active_ms, phases = excluded.phases, turns = excluded.turns,
         tool_calls = excluded.tool_calls, check_calls = excluded.check_calls, errors = excluded.errors, messages = excluded.messages, input = excluded.input,
         output = excluded.output, cache_write = excluded.cache_write, cache_read = excluded.cache_read, tokens = excluded.tokens,
-        children_total = excluded.children_total, children_known = excluded.children_known, children_tokens = excluded.children_tokens, checks = excluded.checks`);
+        children_total = excluded.children_total, children_known = excluded.children_known, children_tokens = excluded.children_tokens, checks = excluded.checks,
+        tool_search = excluded.tool_search, office_calls = excluded.office_calls, office_failed = excluded.office_failed`);
     const firstAt = summaries.length ? Math.min(...summaries.map((s) => s.summary.startedAt)) : null;
     const model = summaries.map((s) => s.summary.model).filter(Boolean).at(-1) ?? null;
     const state: Carried = { reader: withoutFolder(reader), current: session.current };
@@ -313,12 +315,27 @@ export class RunRecords {
           last_at = COALESCE(excluded.last_at, run_sessions.last_at), generation = excluded.generation, bytes = excluded.bytes, state = excluded.state, updated_at = excluded.updated_at`)
         .run(f.key, f.harness, f.source, filing?.repo ?? null, model, firstAt, lastAt, f.generation, bytes, JSON.stringify(state), this.now().toISOString());
       this.attribute(f, filing ?? await this.folderFiling(f));
+      this.talkOf(f.key, summaries.map((s) => s.summary.startedAt));
       this.db.exec("COMMIT");
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
     }
     return true;
+  }
+
+  /**
+   * The talk version the session's agent reads now (world_agents.talk: 2, else 1), written on the runs just measured; a run
+   * of a session with no agent keeps none. Kept on the run, not joined when reported: a switch sets an agent back to 1 and a
+   * finished team's agents go, which would move a trial's runs after the fact. A run once on 2 stays on 2.
+   */
+  private talkOf(key: string, startedAt: readonly number[]): void {
+    if (!startedAt.length) return;
+    const row = this.db.prepare(`SELECT w.talk FROM run_sessions s JOIN world_agents w ON w.id = s.agent_id WHERE s.session_key = ?`).get(key) as Row | undefined;
+    if (!row) return;
+    const talk = Number(row.talk) === 2 ? 2 : 1;
+    const write = this.db.prepare("UPDATE runs SET talk = MAX(COALESCE(talk, 0), ?) WHERE session_key = ? AND started_at = ?");
+    for (const at of startedAt) write.run(talk, key, at);
   }
 
   /** Each child agent a run started, measured from its own transcript while Claude keeps it; unread ones stay unknown. */
@@ -493,7 +510,8 @@ function runRow(f: Found, s: RunSummary, open: boolean): (string | number | null
   const checks = Object.fromEntries(Object.entries(s.gateScripts).map(([script, g]) => [script, { calls: g.calls, ms: g.ms }]));
   return [f.key, s.startedAt, localDay(s.startedAt), f.harness, open ? 1 : 0, s.status, s.model, s.updatedAt, s.elapsedMs, s.activeMs,
     JSON.stringify(Object.fromEntries(PHASES.map((p) => [p, s.phases[p]]))), s.turns, s.toolUses, s.gateInvocations, s.errors, s.worker.messages,
-    s.worker.input, s.worker.output, s.worker.cacheWrite, s.worker.cacheRead, s.worker.tokens, s.children.total, s.children.known, s.children.tokens, JSON.stringify(checks)];
+    s.worker.input, s.worker.output, s.worker.cacheWrite, s.worker.cacheRead, s.worker.tokens, s.children.total, s.children.known, s.children.tokens, JSON.stringify(checks),
+    s.office.toolSearch, s.office.calls, s.office.failed];
 }
 
 /** `[folder, file]` for each `.jsonl` file `depth` folders below `root` (and in it when `minDepth` is 0), sorted. */

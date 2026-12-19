@@ -227,3 +227,24 @@ test("a standing team's page comments count under the project its sessions are f
   assert.equal(lab.comments, 1);
   assert.equal(lab.stillWrongReturns, 1);
 });
+
+test("runs by talk version: the office's tool calls summed over the runs that counted them, the rest shown as not counted", async (t) => {
+  const { db, reports } = office(t, null);
+  session(db, "claude:v2");
+  session(db, "claude:v1");
+  seedRun(db, "claude:v2", T0, { talk: 2, tool_search: 3, office_calls: 4, office_failed: 1 });
+  seedRun(db, "claude:v2", T0 + MIN, { talk: 2, tool_search: 1, office_calls: 2, office_failed: 0 });
+  seedRun(db, "claude:v1", T0 + 2 * MIN, { talk: 1, tool_search: 0, office_calls: 0, office_failed: 0 });
+  seedRun(db, "claude:v1", T0 + 3 * MIN, { talk: 1 });
+  seedRun(db, "claude:v1", T0 + 4 * MIN);
+  const report = await reports.report({ project: "lab", from: DAY, to: DAY });
+  assert.deepEqual(report.projects[0]!.byTalk, [
+    { talk: 2, runs: 2, counted: 2, toolSearch: 4, officeCalls: 6, officeFailed: 1 },
+    { talk: 1, runs: 2, counted: 1, toolSearch: 0, officeCalls: 0, officeFailed: 0 },
+    { talk: null, runs: 1, counted: 0, toolSearch: 0, officeCalls: 0, officeFailed: 0 },
+  ], "a run measured before the counts is never a 0");
+  assert.deepEqual(report.all.byTalk, report.projects[0]!.byTalk);
+  const text = metricsText(report);
+  assert.match(text, /talk 2: 2 runs, 2 counted: ToolSearch 4 \(2\.00\/run\), office calls 6 \(3\.00\/run\), failed or refused 1 \(17%\)/);
+  assert.match(text, /talk unknown: 1 runs, office tools not counted/);
+});

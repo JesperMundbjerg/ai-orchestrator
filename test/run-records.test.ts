@@ -340,3 +340,46 @@ test("an agent whose team has ended is filed under its last team, a known team i
   await runs.sweep();
   assert.deepEqual(filed(member), { team_id: "t1", team_name: "Optics", project: "lab" });
 });
+
+test("a run counts its ToolSearch calls, the office's tool calls and the failed ones, under the talk version its agent read", async (t) => {
+  const { db, cwd, source, copy, runs, rows, clock, pi, register } = setup(t);
+  const now = new Date(T0).toISOString();
+  register("t1", "Agent office", "/work/lab");
+  db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at, talk) VALUES ('a1', 'i1', 'Samba', 't1', 'member', ?, 2)").run(now);
+  const call = (id: string, name: string) => ({ type: "tool_use", id, name, input: {} });
+  const result = (id: string, error = false) => ({ type: "tool_result", tool_use_id: id, content: error ? "refused" : "ok", ...(error ? { is_error: true } : {}) });
+  writeFileSync(source, jl(
+    { type: "user", promptSource: "typed", timestamp: at(0), cwd, message: { role: "user", content: "go" } },
+    { type: "assistant", timestamp: at(1), message: { id: "m1", content: [call("s1", "ToolSearch")] } },
+    { type: "user", timestamp: at(2), message: { role: "user", content: [result("s1")] } },
+    { type: "assistant", timestamp: at(3), message: { id: "m2", content: [call("o1", "mcp__office__report"), call("o2", "mcp__office__say"), call("b1", "Bash")] } },
+    { type: "user", timestamp: at(4), message: { role: "user", content: [result("o1"), result("o2", true), result("b1", true)] } },
+  ));
+  await copy();
+  runs.seen("claude", ID, { agentId: "a1", agentName: "Samba", teamId: "t1", role: "member", backend: "herdr" });
+  await runs.sweep();
+  assert.deepEqual([rows()[0]!.tool_search, rows()[0]!.office_calls, rows()[0]!.office_failed, rows()[0]!.talk], [1, 2, 1, 2],
+    "a failed shell call is no office call; the refused say is");
+
+  // The agent is switched back to v1: its next run is on 1, the run measured on 2 stays there.
+  db.prepare("UPDATE world_agents SET talk = NULL WHERE id = 'a1'").run();
+  appendFileSync(source, claudeTurn(100, cwd, 9));
+  await copy();
+  clock.ms += TICK_MS;
+  await runs.sweep();
+  assert.deepEqual(rows().map((r) => [r.talk, r.office_calls, r.tool_search]), [[2, 2, 1], [1, 0, 0]]);
+
+  // Pi names the office's tools as the catalogue does; a session with no agent has no talk version.
+  mkdirSync(join(pi, "--lab--"), { recursive: true });
+  writeFileSync(join(pi, "--lab--", "2026-12-16T12-00-00-000Z_019c.jsonl"), jl(
+    { type: "session", id: "019c", cwd: "/work/lab", timestamp: at(0) },
+    { type: "message", timestamp: at(0), message: { role: "user", content: "go" } },
+    { type: "message", timestamp: at(2), message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "p1", name: "report", arguments: {} }, { type: "toolCall", id: "p2", name: "bash", arguments: { command: "ls" } }] } },
+    { type: "message", timestamp: at(3), message: { role: "toolResult", toolCallId: "p1", isError: true, content: [] } },
+    { type: "message", timestamp: at(4), message: { role: "toolResult", toolCallId: "p2", content: [] } },
+  ));
+  clock.ms += TICK_MS;
+  await runs.sweep();
+  const piRun = rows().find((r) => r.harness === "pi")!;
+  assert.deepEqual([piRun.tool_search, piRun.office_calls, piRun.office_failed, piRun.talk], [0, 1, 1, null]);
+});

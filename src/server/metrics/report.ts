@@ -12,7 +12,7 @@ import { sessionKey } from "../db.ts";
 import { Adapters } from "../adapter.ts";
 import { landingRef } from "../worktrees.ts";
 import { fail } from "../../shared/agent-protocol.ts";
-import type { MetricsReport, MetricsScope, MetricsTrailers, MetricValue } from "../../shared/types.ts";
+import type { MetricsReport, MetricsScope, MetricsTalk, MetricsTrailers, MetricValue } from "../../shared/types.ts";
 import { gitFiling, type Filing } from "./runs.ts";
 import { branchLandings, pipelineLandings, type Landing } from "./landings.ts";
 import { metric, reportIds, scriptOf, type MetricInput, type MetricRun } from "./registry.ts";
@@ -237,6 +237,18 @@ export class MetricsReports {
       for (const r of mine) { const t = teamsOf.get(r.team ?? "") ?? { team: r.team, runs: 0, activeMs: 0 }; t.runs++; t.activeMs += r.activeMs; teamsOf.set(r.team ?? "", t); }
       const byHarness: MetricsScope["byHarness"] = {};
       for (const r of mine) { const h = (byHarness[r.harness] ??= { runs: 0, activeMs: 0 }); h.runs++; h.activeMs += r.activeMs; }
+      const talks = new Map<string, MetricsTalk>();
+      for (const r of mine) {
+        const version = r.row.talk == null ? null : Number(r.row.talk) === 2 ? 2 : 1;
+        const t = talks.get(String(version)) ?? { talk: version, runs: 0, counted: 0, toolSearch: 0, officeCalls: 0, officeFailed: 0 };
+        t.runs++;
+        if (r.row.office_calls != null) {
+          t.counted++;
+          t.toolSearch += Number(r.row.tool_search ?? 0); t.officeCalls += Number(r.row.office_calls); t.officeFailed += Number(r.row.office_failed ?? 0);
+        }
+        talks.set(String(version), t);
+      }
+      const byTalk = [...talks.values()].sort((a, b) => (b.talk ?? 0) - (a.talk ?? 0));
       const myComments = comments.filter((c) => project === "all" || c.project === project);
       const myItems = items.filter((i) => project === "all" || i.project === project);
       const scripts = Object.entries(checks).sort((a, b) => b[1].ms - a[1].ms).map(([k]) => scriptOf(k)).filter((s): s is string => s !== null);
@@ -255,7 +267,7 @@ export class MetricsReports {
           fresh: known.reduce((n, r) => n + Number(r.row.tokens), 0), runsWithoutTokens: mine.length - known.length,
         },
         checks, errors: mine.reduce((n, r) => n + r.errors, 0),
-        byTeam: [...teamsOf.values()].sort((a, b) => b.activeMs - a.activeMs), byHarness,
+        byTeam: [...teamsOf.values()].sort((a, b) => b.activeMs - a.activeMs), byHarness, byTalk,
         comments: myComments.length, stillWrongReturns: myComments.reduce((n, c) => n + c.returns, 0),
         items: myItems.length, changesRequested: myItems.reduce((n, i) => n + i.changes, 0),
         metrics,

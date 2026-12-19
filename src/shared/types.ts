@@ -1357,11 +1357,27 @@ export interface MetricsScope {
   errors: number;
   byTeam: { team: string | null; runs: number; activeMs: number }[];
   byHarness: Record<string, { runs: number; activeMs: number }>;
+  /** Runs by the talk version their agent read when measured (null: a session with no agent), for the talk v2 trial. */
+  byTalk: MetricsTalk[];
   comments: number;
   stillWrongReturns: number;
   items: number;
   changesRequested: number;
   metrics: MetricValue[];
+}
+
+/**
+ * What a talk version's runs did with the office's tools: Claude Code's ToolSearch calls, the office's own tool calls (Claude
+ * `mcp__office__*`, Pi the catalogue's names; Codex not counted) and those whose result was an error, failed or refused.
+ * The counts sum the `counted` runs; runs measured before the office counted them are in `runs` only.
+ */
+export interface MetricsTalk {
+  talk: 1 | 2 | null;
+  runs: number;
+  counted: number;
+  toolSearch: number;
+  officeCalls: number;
+  officeFailed: number;
 }
 
 /** `GET /api/metrics`: run metrics from the office's own records, per project and together. No session id, path or text. */

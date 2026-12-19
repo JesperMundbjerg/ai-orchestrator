@@ -75,6 +75,9 @@ interface ToolRow {
   script?: string;
   error?: boolean;
   queueMs?: number;
+  /** One of the office's own tools (talk v2), or Claude Code's ToolSearch. */
+  office?: boolean;
+  search?: boolean;
 }
 
 /** A run's measurement state, serializable (a session read in passes keeps its open run between them). */
@@ -100,7 +103,7 @@ export type RunEvent =
   | { type: "agent_end"; at: number; error?: boolean }
   | { type: "shutdown"; at: number }
   | { type: "message"; at: number; usage: UsageEntry; error?: boolean }
-  | { type: "tool_start"; at: number; id: string; name: string; command: string; background: boolean; message?: string; safe?: boolean }
+  | { type: "tool_start"; at: number; id: string; name: string; command: string; background: boolean; message?: string; safe?: boolean; office?: boolean }
   | { type: "tool_end"; at: number; id: string; error: boolean; output: string }
   | { type: "background_done"; at: number; id: string }
   | { type: "child"; at: number; id: string };
@@ -168,6 +171,7 @@ export function runEvent(state: RunState, event: RunEvent, checks: readonly stri
       const phase = toolPhase(event.name, event.command, checks);
       const gate = phase === "gatesMs" ? gateKind(event.command, checks, scripts) : null;
       const tool: ToolRow = { phase, startedAt: event.at, endedAt: null, ...(event.background ? { background: true } : {}),
+        ...(event.office ? { office: true } : {}), ...(event.name === "toolsearch" ? { search: true } : {}),
         ...(gate ? { kind: gate.kind, ...(gate.script ? { script: gate.script } : {}) } : {}) };
       // Claude Code runs a message's calls in order, side by side only while every running one may (a read, a search,
       // a child agent): a later call is written at once but starts, and runs PreToolUse, when the ones before it end.
@@ -247,6 +251,12 @@ function gateBreakdown(tools: Record<string, ToolRow>, key: "kind" | "script", m
   return groups;
 }
 
+/** What a run did with the office's tools: ToolSearch calls (how a deferred tool is found), office calls, and failed ones. */
+function officeCounts(tools: Record<string, ToolRow>): RunSummary["office"] {
+  const rows = Object.values(tools);
+  return { toolSearch: rows.filter((t) => t.search).length, calls: rows.filter((t) => t.office).length, failed: rows.filter((t) => t.office && t.error).length };
+}
+
 /** A run's measurement as stored and reported. */
 export interface RunSummary {
   startedAt: number;
@@ -265,6 +275,8 @@ export interface RunSummary {
   gates: Record<string, GateGroup>;
   gateScripts: Record<string, GateGroup>;
   errors: number;
+  /** Claude Code's ToolSearch calls, the office's own tool calls, and those of them whose result was an error (failed or refused). */
+  office: { toolSearch: number; calls: number; failed: number };
   /** Worker plus children: null when any of them is unknown, so a sum is never mistaken for the whole. */
   totalTokens: number | null;
   totalCacheReadTokens: number | null;
@@ -290,7 +302,7 @@ export function runSummary(state: RunState, child: (agentId: string) => ChildRun
     phases: copy.phases, worker, children: { total: children.length, known: childUsage.filter((u) => u?.tokens != null).length, tokens: childTokens },
     turns: copy.turns, toolUses: Object.keys(copy.tools).length, gateInvocations: copy.gateInvocations,
     gates: gateBreakdown(copy.tools, "kind", "unclassified"), gateScripts: gateBreakdown(copy.tools, "script", "no script"),
-    errors: copy.errors, totalTokens: sum("tokens"), totalCacheReadTokens: sum("cacheRead"),
+    errors: copy.errors, office: officeCounts(copy.tools), totalTokens: sum("tokens"), totalCacheReadTokens: sum("cacheRead"),
   };
 }
 
