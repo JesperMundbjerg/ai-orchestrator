@@ -71,7 +71,7 @@ for (const effect of ["handoff", "opening", "starting", "closing", "briefing"] a
       };
       const originals = { prompt: h.source.prompt, openPane: h.source.openPane, startAgent: h.source.startAgent, closePane: h.source.closePane };
       if (effect === "handoff" || effect === "briefing") h.source.prompt = (pane, text) => (pane === "old") === (effect === "handoff") ? interrupt(() => originals.prompt(pane, text)) : originals.prompt(pane, text);
-      if (effect === "opening") h.source.openPane = (...args) => interrupt(() => originals.openPane(...args));
+      if (effect === "opening") h.source.openPane = (...args) => interrupt(() => originals.openPane!(...args));
       if (effect === "starting") h.source.startAgent = (...args) => interrupt(() => originals.startAgent(...args));
       if (effect === "closing") h.source.closePane = (...args) => interrupt(() => originals.closePane(...args));
       try {

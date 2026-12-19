@@ -371,7 +371,9 @@ export function createOffice(config: OfficeConfig): Office {
   sdkPreview.hookSets = () => sdk.hookSets();
   // Built below, once the world it reads agents from exists.
   let moves!: Moves;
-  world = new World(db, new AgentSources(herdr, sdk), () => inbox.officeInputs(), undefined, undefined, {
+  // herdr's panes and the office's own sessions as one: what the world sees, and what a switch drives.
+  const sources = new AgentSources(herdr, sdk);
+  world = new World(db, sources, () => inbox.officeInputs(), undefined, undefined, {
     crew,
     usage,
     replies: inbox,
@@ -398,7 +400,7 @@ export function createOffice(config: OfficeConfig): Office {
     tree: () => crew.state().tree,
     registered: standing.registered,
   });
-  const switches: Switches = new Switches(db, world, herdr, dir, { tookOver: (agentId, to, model) => laneRouting.switched(world.snapshot(), agentId, to, model) });
+  const switches: Switches = new Switches(db, world, sources, dir, { tookOver: (agentId, to, model) => laneRouting.switched(world.snapshot(), agentId, to, model), office: () => sdkPreview.enabled() });
   // The capture lease: one headless checker per repository, passed on FIFO and told through ordinary office notices.
   const leases = new Leases(db, {
     state: () => world.snapshot(),

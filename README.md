@@ -86,7 +86,7 @@ npm start
 
 Stop the core service first if it is using the same port. Start an agent in the session, connect its delivery integration below, then open **Walk into the office** (`/#/world`) or **Projects** (`/#/teams`). Confirm the agent appears, submit a review from it, and answer. The reply should reach the same conversation. If it does not, check the session identity, inherited `INBOX_URL`, delivery integration and herdr socket before assuming it was delivered.
 
-herdr is **also a delivery and control path**, not just decoration: office messages and idle-session fallback replies use guarded `herdr agent prompt`. Pane/project lifecycle and harness switching depend on it. Without herdr, the core inbox's submit/answer/pull flow and configured Pi/Claude integrations still work, but those office operations do not.
+herdr is **also a delivery and control path**, not just decoration: office messages and idle-session fallback replies use guarded `herdr agent prompt`. Pane/project lifecycle depends on it, and so does harness switching with an end in a herdr pane. Without herdr, the core inbox's submit/answer/pull flow and configured Pi/Claude integrations still work, but those office operations do not.
 
 ## Ports and settings
 

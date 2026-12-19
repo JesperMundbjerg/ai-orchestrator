@@ -11,6 +11,12 @@
 //
 // The office is told only two things: which panes not to see (a new session before it takes over,
 // an old one being closed) and whose deliveries to hold until the new session has its brief.
+//
+// Each end goes through the backend that holds it (agent-sources.ts): an agent the office runs is asked, waited for and
+// closed in the office, one in herdr in herdr. The new session starts where the old one ran, or where its choice's
+// backend says while sessions in the office are followed (`startedChoice`, as crew_start), when its harness runs there
+// as crew; a lead's starts in herdr (a lead runs in the office only on talk v2 in its seat, and a switch starts its new
+// session on v1, without the office's tools).
 
 import type { DatabaseSync } from "node:sqlite";
 import { atomic } from "./store/atomic.ts";
@@ -20,7 +26,7 @@ import { join } from "node:path";
 import type { AgentSwitch, Harness, SwitchOffer, SwitchStep, SwitchesView, WorldAgent } from "../shared/types.ts";
 import { HARNESS_INFO } from "../shared/harnesses.ts";
 import { DEFAULT_LEAD, MIXED, defaultBackup, type CrewChoice, type CrewRule, type CrewTree } from "../shared/crewtree.ts";
-import { startFlags } from "./crewtree.ts";
+import { startedChoice, startFlags } from "./crewtree.ts";
 import { InboxError } from "./errors.ts";
 import { AgentStartingError } from "./agent-starting.ts";
 import { codeOf, paneMissing } from "./upstream/herdr-refusal.ts";
@@ -30,13 +36,22 @@ import { DEFAULT_ROOTS } from "./models.ts";
 import { withInboxPath } from "./inboxtext.ts";
 import { factualHandoff, isFactual, markFactual, transcriptPath, writeHandoff } from "./switch-handoff.ts";
 
-/** What a switch needs from herdr beyond what the office already uses. */
+/**
+ * What a switch drives: the office's agent sources as one (agent-sources.ts), each call going to the backend that holds
+ * the handle. `available` is herdr's; `openPane` is herdr's and exists only when herdr has it; `openSession` opens a
+ * session the office runs itself, when it runs any.
+ */
 export interface SwitchSource extends AgentSource {
   /** A shell pane in `cwd`: beside `beside` in its tab, or in a workspace of its own when there is none. */
-  openPane(cwd: string, beside: string | null, label: string): Promise<string>;
-  /** Gives a running agent the name it is addressed by (herdr's agent name). */
+  openPane?(cwd: string, beside: string | null, label: string): Promise<string>;
+  /** Gives a running agent the name it is addressed by (herdr's agent name, or an office session's record). */
   rename(paneId: string, name: string): Promise<void>;
 }
+
+/** A session the office runs itself, by its handle. */
+const inOffice = (handle: string | null | undefined): boolean => !!handle?.startsWith("sdk:");
+/** Who holds a session, as its failures say it. */
+const holder = (handle: string): string => (inOffice(handle) ? "the office" : "herdr");
 
 export interface SwitchTiming {
   /** How long a busy agent is waited for before the switch gives up. */
@@ -145,9 +160,11 @@ export class Switches {
   private claudeRoot: string;
   /** The new session has taken over: a standing lane it stands behind is routed to its harness next time (lanerouting.ts). */
   private readonly tookOver: (agentId: string, to: Harness, model: string) => void;
+  /** Whether sessions in the office are followed now (the founder's preview in Settings). */
+  private readonly office: () => boolean;
 
   /** `dir` is the service's data directory: handoffs are written under it. */
-  constructor(db: DatabaseSync, world: World, source: SwitchSource | null, dir: string, opts: { now?: () => Date; timing?: Partial<SwitchTiming>; sleep?: (ms: number) => Promise<void>; claudeRoot?: string; tookOver?: (agentId: string, to: Harness, model: string) => void } = {}) {
+  constructor(db: DatabaseSync, world: World, source: SwitchSource | null, dir: string, opts: { now?: () => Date; timing?: Partial<SwitchTiming>; sleep?: (ms: number) => Promise<void>; claudeRoot?: string; tookOver?: (agentId: string, to: Harness, model: string) => void; office?: () => boolean } = {}) {
     this.db = db;
     this.world = world;
     this.source = source;
@@ -157,6 +174,7 @@ export class Switches {
     this.sleep = opts.sleep ?? sleep;
     this.claudeRoot = opts.claudeRoot ?? DEFAULT_ROOTS.claude;
     this.tookOver = opts.tookOver ?? (() => {});
+    this.office = opts.office ?? (() => false);
     this.recount();
   }
 
@@ -266,7 +284,8 @@ export class Switches {
     const mode = this.crewTree()?.mode ?? MIXED;
     if (mode !== MIXED && mode !== to) return `the founder has switched ${label(to)} off in the crew guide`;
     if (!agent.cwd) return `${agent.name} has no checkout for a new session to start in`;
-    if (!this.source?.available()) return "herdr is not running, and the switch goes through it";
+    if (!this.source) return "herdr is not available, and the switch goes through it";
+    if (this.needsHerdr(agent, to) && !this.source.available()) return "herdr is not running, and the switch goes through it";
     const active = this.db.prepare("SELECT to_harness FROM agent_switches WHERE agent_id = ? AND (step NOT IN ('done', 'failed') OR effect = 'cleanup')").get(agent.id) as Row | undefined;
     if (active) return `${agent.name} is already being switched to ${label(str(active.to_harness) as Harness)}`;
     return null;
@@ -274,6 +293,28 @@ export class Switches {
 
   private choiceFor(agent: WorldAgent, to: Harness): CrewChoice {
     return switchChoice(this.crewTree(), { harness: agent.harness, model: agent.model?.id ?? null, lead: agent.role === "lead" }, to);
+  }
+
+  /**
+   * Whether the new session starts in the office: where the old one ran, or where its choice's backend says, while
+   * sessions in the office are followed and `to` runs there as crew (`startedChoice`). A lead's starts in herdr: a lead
+   * runs in the office only on talk v2 in its seat, and a switch starts its new session on v1.
+   */
+  private startsInOffice(agent: WorldAgent, to: Harness): boolean {
+    if (agent.role === "lead" || !this.source?.openSession || !this.world.crew) return false;
+    const choice = this.choiceFor(agent, to);
+    const wanted = inOffice(agent.paneId) || choice.backend === "sdk";
+    return wanted && startedChoice({ ...choice, backend: "sdk" }, this.world.crew.catalog(), this.office()).backend === "sdk";
+  }
+
+  /** Whether either end of the switch is a herdr pane: the old session's, or the new one's. */
+  private needsHerdr(agent: WorldAgent, to: Harness): boolean {
+    return (!!agent.paneId && !inOffice(agent.paneId)) || !this.startsInOffice(agent, to);
+  }
+
+  /** Where the new session is opened, as the switch says it. */
+  private placeSays(agent: WorldAgent, to: Harness): string {
+    return this.startsInOffice(agent, to) ? `a session in the office for ${label(to)}` : `a pane for ${label(to)}${agent.paneId && !inOffice(agent.paneId) ? " beside it" : ""}`;
   }
 
   /** The crew tree, read at most every two seconds: the office asks for it with every redraw. */
@@ -372,7 +413,7 @@ export class Switches {
         const agent = this.agent(s);
         if (isFactual(this.db, id)) return this.writeFactual(s, agent);
         if (!agent.paneId) {
-          this.update(id, { step: "opening", says: `${name} is not running, so there is no handoff to write. Opening a pane for ${label(to)}` });
+          this.update(id, { step: "opening", says: `${name} is not running, so there is no handoff to write. Opening ${this.placeSays(agent, to)}` });
           return "next";
         }
         if (!FREE.has(agent.status)) {
@@ -394,7 +435,7 @@ export class Switches {
         const file = str(s.handoff);
         const written = fileState(file);
         if (written && written.size > 0 && (!agent.paneId || FREE.has(agent.status) || at - written.mtimeMs >= this.timing.quietMs)) {
-          this.update(id, { step: "opening", effect: null, says: `${name} wrote its handoff. Opening a pane for ${label(to)} beside it` });
+          this.update(id, { step: "opening", effect: null, says: `${name} wrote its handoff. Opening ${this.placeSays(agent, to)}` });
           return "next";
         }
         if (!agent.paneId) throw new Refused(`${name} stopped running before it wrote its handoff`);
@@ -408,14 +449,21 @@ export class Switches {
         const agent = this.agent(s);
         const live = source.live();
         const oldName = agent.paneId ? live.find((l) => l.paneId === agent.paneId)?.name ?? opt(s.old_name) : null;
-        const beside = agent.paneId ?? this.teammatePane(agent);
         const taken = new Set(live.flatMap((l) => (l.name ? [l.name] : [])));
         const base = herdrName(oldName ?? name).replace(/-(claude|pi)(-\d+)?$/, "").slice(0, 24);
         let newName = `${base}-${to}`;
         for (let n = 2; taken.has(newName); n++) newName = `${base}-${to}-${n}`;
+        if (this.startsInOffice(agent, to)) {
+          // Opening a session in the office is a record in this database, written at once: no outcome is ever unknown.
+          const pane = source.openSession!(str(s.cwd), { agentId: agent.id, teamId: agent.teamId, harness: to, seat: "crew" });
+          this.update(id, { step: "starting", effect: null, new_name: newName, new_pane: pane, old_pane: agent.paneId, old_name: oldName, says: `Starting ${label(to)} (${str(s.model)}, ${str(s.effort)} effort) in the office` });
+          return "next";
+        }
+        if (!source.openPane) throw new Refused("herdr is not available, and the new session starts in it");
+        const beside = agent.paneId && !inOffice(agent.paneId) ? agent.paneId : this.teammatePane(agent);
         this.update(id, { effect: "opening", new_name: newName, old_pane: agent.paneId, old_name: oldName, says: `Opening a pane (operation switch:${id}:opening)` });
         const pane = await source.openPane(str(s.cwd), beside, `${name} [switch:${id}:opening]`);
-        this.update(id, { step: "starting", effect: null, new_pane: pane, says: `Starting ${label(to)} (${str(s.model)}, ${str(s.effort)} effort) ${agent.paneId ? `beside ${name}` : "in its checkout"}` });
+        this.update(id, { step: "starting", effect: null, new_pane: pane, says: `Starting ${label(to)} (${str(s.model)}, ${str(s.effort)} effort) ${beside === agent.paneId && agent.paneId ? `beside ${name}` : "in its checkout"}` });
         return "next";
       }
       case "starting": {
@@ -429,13 +477,13 @@ export class Switches {
             await source.startAgent(pane, str(s.new_name), to, [...startFlags(choice), ...(to === "claude" ? hookSettings(str(s.cwd)) : [])]);
           } catch (err) {
             await source.refresh?.().catch(() => {});
-            if (!running()) throw new Refused(`${label(to)} did not start (herdr: ${(err as Error).message})`);
+            if (!running()) throw new Refused(`${label(to)} did not start (${holder(pane)}: ${(err as Error).message})`);
           }
           await source.refresh?.().catch(() => {});
           if (!running()) throw new Refused(`${label(to)} did not start in the new pane`);
         }
         const old = opt(s.old_pane);
-        this.update(id, { step: "closing", effect: null, says: old ? `${label(to)} is running. Closing ${name}'s ${label(from)} pane` : `${label(to)} is running` });
+        this.update(id, { step: "closing", effect: null, says: old ? `${label(to)} is running. Closing ${name}'s ${label(from)} ${inOffice(old) ? "session" : "pane"}` : `${label(to)} is running` });
         return "next";
       }
       case "closing": {
@@ -447,7 +495,7 @@ export class Switches {
             await source.closePane(old);
           } catch (err) {
             await source.refresh?.().catch(() => {});
-            if (source.live().some((l) => l.paneId === old)) throw new Refused(`${name}'s ${label(from)} pane would not close (herdr: ${(err as Error).message})`);
+            if (source.live().some((l) => l.paneId === old)) throw new Refused(`${name}'s ${label(from)} ${inOffice(old) ? "session" : "pane"} would not close (${holder(old)}: ${(err as Error).message})`);
           }
         }
         this.update(id, { step: "taking_over", effect: null, says: `${name} is taking over in the ${label(to)} session` });
@@ -507,17 +555,19 @@ export class Switches {
     const to = str(s.to_harness) as Harness;
     const file = this.handoffPath(s);
     const live = agent.paneId ? this.source?.live().find((l) => l.paneId === agent.paneId) ?? null : null;
-    const sessionId = live?.sessionId ?? null;
+    // A session the office runs keeps its harness's session id (and claude's transcript) off its LiveAgent.
+    const held = agent.paneId && inOffice(agent.paneId) ? this.source?.harnessSession?.(agent.paneId) ?? null : null;
+    const sessionId = live?.sessionId ?? held?.sessionId ?? null;
     const state = this.world.state();
     const text = factualHandoff(this.db, {
       agent, state, from, to, sessionId,
-      transcript: transcriptPath(from, sessionId, this.claudeRoot),
+      transcript: held?.transcript ?? transcriptPath(from, sessionId, this.claudeRoot),
       registered: this.world.messages.laneRegistration,
     });
     writeHandoff(file, text);
     this.update(id, {
       step: "opening", effect: null, handoff: file, old_pane: agent.paneId, old_name: live?.name ?? null,
-      says: `The office wrote ${name}'s handoff to ${file} (${name} was not asked). Opening a pane for ${label(to)}${agent.paneId ? " beside it" : ""}`,
+      says: `The office wrote ${name}'s handoff to ${file} (${name} was not asked). Opening ${this.placeSays(agent, to)}`,
     });
     return "next";
   }
@@ -608,7 +658,8 @@ export class Switches {
     const to = str(s.to_harness) as Harness;
     const mode = this.crewTree()?.mode ?? MIXED;
     if (mode !== MIXED && mode !== to) return `the founder has switched ${label(to)} off in the crew guide`;
-    if (!this.source?.available()) return "herdr is not running";
+    const agent = this.world.state().agents.find((a) => a.id === str(s.agent_id));
+    if (!this.source || ((!agent || this.needsHerdr(agent, to)) && !this.source.available())) return "herdr is not running";
     return null;
   }
 
@@ -618,10 +669,10 @@ export class Switches {
     return agent;
   }
 
-  /** Where a new session for someone not running goes: beside a teammate, its lead first. */
+  /** Where a new pane for someone not running in herdr goes: beside a teammate's pane, its lead first. */
   private teammatePane(agent: WorldAgent): string | null {
     if (!agent.teamId) return null;
-    const mates = this.world.state().agents.filter((a) => a.teamId === agent.teamId && a.id !== agent.id && a.paneId);
+    const mates = this.world.state().agents.filter((a) => a.teamId === agent.teamId && a.id !== agent.id && a.paneId && !inOffice(a.paneId));
     return (mates.find((a) => a.role === "lead") ?? mates[0])?.paneId ?? null;
   }
 
