@@ -234,9 +234,11 @@ test("a report reaches the lead only, on the latest thread the two share, as the
 test("the office gives each session its seat: role, and the features its team has", async (t) => {
   const { as } = await office(t);
   const seat = async (name: string) => (await as(name).client.team()).talk;
-  assert.deepEqual(await seat("build-lead"), { role: "lead", features: ["reviews"] });
-  assert.deepEqual(await seat("build-crew"), { role: "crew", features: ["reviews"] });
-  assert.deepEqual(await seat("qa-lead"), { role: "lead", features: ["reviews"] }, "a team that reviews another's work has reviews");
+  assert.deepEqual(await seat("build-lead"), { role: "lead", features: ["reviews", "lanes"] }, "a standing team has lanes");
+  assert.deepEqual(await seat("build-crew"), { role: "crew", features: ["reviews", "lanes"] });
+  assert.deepEqual(await seat("qa-lead"), { role: "lead", features: ["reviews", "lanes"] }, "a team that reviews another's work has reviews");
   assert.deepEqual(await seat("solo"), { role: "lead", features: [] }, "a session on no team answers to the founder");
   assert.deepEqual(toolsFor("lead", ["reviews"]).map((x) => x.name), ["say", "team", "decide", "milestone", "handoff", "review", "crew_guide", "crew_start", "crew_finish"]);
+  assert.deepEqual(toolsFor("lead", ["lanes"]).slice(-2).map((x) => x.name), ["lane_status", "lane_recover"], "a standing team's lead recovers its lanes");
+  assert.deepEqual(toolsFor("crew", ["lanes"]).map((x) => x.name), ["say", "team", "report"], "lanes are its lead's to recover");
 });

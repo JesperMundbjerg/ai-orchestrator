@@ -508,6 +508,35 @@ export class Teams {
     return { name, paneId, harness, model: choice.model, effort: choice.effort, talk, worktree, thread };
   }
 
+  /**
+   * A lead finishes a crew member (`crew_finish`): one in a crew worktree as `finishWorktree` does, by its worktree or
+   * its name; one working in the lead's own checkout (started `shared`) by closing its pane, which leaves its work in that
+   * checkout for the team to land. Refused while it works, and never for a standing team, whose sessions are lanes.
+   */
+  async finishCrew(session: SessionInput, member: string): Promise<{ ok: true; note: string; closed: string[]; left: string[] }> {
+    const me = this.roster.resolve(session);
+    if (!me.teamId) throw new InboxError(409, "you are on no team, so no crew member is yours to finish");
+    const team = this.store.team(me.teamId);
+    if (me.role !== "lead") throw new InboxError(403, `only ${team.name}'s lead finishes its crew`);
+    const wanted = member.trim();
+    const state = this.state();
+    // By its office name, or by the name herdr started it with, as crew_start gives it.
+    const panes = new Set((this.source?.live() ?? []).filter((l) => l.name?.trim().toLowerCase() === wanted.toLowerCase()).map((l) => l.paneId));
+    const them = state.agents.find((a) => a.teamId === team.id && a.id !== me.id && a.role !== "lead"
+      && (a.name.toLowerCase() === wanted.toLowerCase() || (!!a.paneId && panes.has(a.paneId))));
+    const top = (cwd: string | null) => (cwd ? checkoutOf(cwd)?.top ?? null : null);
+    const crew = them && (team.crewWorktrees ?? []).find((c) => top(them.cwd) === c.path);
+    if (crew) return this.finishWorktree(session, crew.path);
+    if (!them || !me.cwd || top(them.cwd) === null || top(them.cwd) !== top(me.cwd)) return this.finishWorktree(session, wanted);
+    if (team.standing) throw new InboxError(409, `${team.name} is a standing team: its sessions are lanes, never closed this way; recover a lane onto its replacement (lane_recover)`);
+    if (them.status === "working") throw new InboxError(409, `${them.name} is working: finish it once its turn has ended and its work is committed`);
+    if (!them.paneId) throw new InboxError(409, `the office sees no pane of ${them.name}'s to close`);
+    if (!this.source?.available()) throw new InboxError(409, "herdr is not running, so the pane cannot be closed: nothing was closed");
+    const pane = them.paneId;
+    await this.source.closePane(pane).catch((err: Error) => { throw new InboxError(502, `herdr could not close ${them.name}'s pane ${pane}: ${err.message}`); });
+    return { ok: true, note: `${them.name}'s pane ${pane} is closed. It worked in your checkout, so whatever it left there is yours to land.`, closed: [pane], left: [] };
+  }
+
   /** A herdr agent name nobody in the office or herdr has: `base` itself, else `base-2`, `base-3`… (32 characters at most). */
   private freeAgentName(base: string): string {
     const taken = new Set([...this.state().agents.map((a) => a.name.toLowerCase()), ...this.source!.live().flatMap((a) => (a.name ? [a.name.toLowerCase()] : []))]);

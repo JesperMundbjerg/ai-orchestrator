@@ -42,6 +42,8 @@ async function office(t: TestContext) {
   const started: Array<{ paneId: string; name: string; harness: string; args: string[] }> = [];
   const typed: Array<{ paneId: string; text: string }> = [];
   const opened: Array<{ cwd: string; beside: string | null }> = [];
+  const closed: string[] = [];
+  const cwdOf = new Map<string, string>();
   const source: AgentSource = {
     available: () => true,
     live: () => live,
@@ -52,18 +54,25 @@ async function office(t: TestContext) {
     notify: async () => {},
     createWorktree: async (repoRoot, place) => {
       git(repoRoot, "worktree", "add", "-q", "-b", place.branch, place.path, ...(place.base ? [place.base] : []));
-      return { paneId: `w9:p${++roots}` };
+      const paneId = `w9:p${++roots}`;
+      cwdOf.set(paneId, place.path);
+      return { paneId };
     },
     openPane: async (cwd, beside) => {
       opened.push({ cwd, beside });
-      return `w2:p${++panes}`;
+      const paneId = `w2:p${++panes}`;
+      cwdOf.set(paneId, cwd);
+      return paneId;
     },
     // herdr starts it, and it shows up in herdr's list in its pane.
     startAgent: async (paneId, name, harness, args) => {
       started.push({ paneId, name, harness, args });
-      live = [...live, claude(paneId, root)];
+      live = [...live, { ...claude(paneId, cwdOf.get(paneId) ?? root), name }];
     },
-    closePane: async () => {},
+    closePane: async (paneId) => {
+      closed.push(paneId);
+      live = live.filter((a) => a.paneId !== paneId);
+    },
     removeWorktree: async () => {},
   };
   const world = new World(db, source, () => inbox.state(), undefined, undefined, { decisions: inbox, crew });
@@ -73,7 +82,8 @@ async function office(t: TestContext) {
   const leadName = leadAgent.name;
   const sent = (thread: string) => db.prepare("SELECT from_agent_id AS \"from\", from_office AS office FROM messages WHERE thread_id = ?").all(thread).map((r) => ({ ...r }));
   const save = (change: (tree: CrewTree) => CrewTree) => crew.save(change(structuredClone(crew.state().tree)));
-  return { dir, root, db, inbox, world, crew, team, lead, leadName, leadId: leadAgent.id, sent, started, typed, opened, save, failPrompt: (on: boolean) => void (promptFails = on) };
+  return { dir, root, db, inbox, world, crew, team, lead, leadName, leadId: leadAgent.id, sent, started, closed,
+    status: (paneId: string, status: LiveAgent["status"]) => { live = live.map((a) => (a.paneId === paneId ? { ...a, status } : a)); }, typed, opened, save, failPrompt: (on: boolean) => void (promptFails = on) };
 }
 
 test("crew_start makes the member's worktree, starts the guide rule's choice with its brief, and sends its task with its Writes line as the lead's message", async (t) => {
@@ -187,3 +197,60 @@ test("a lead reads the guide for crew_start, and starts a member with the tool o
   assert.equal(bad.isError, true);
   assert.match(JSON.parse(bad.text).refused, /no rule 9/);
 });
+
+test("crew_finish closes the pane of a member working in the lead's checkout, never while it works; a crew worktree's member is its worktree", async (t) => {
+  const o = await office(t);
+  const s = await o.world.startCrew(o.lead, { task: "Pair on the grinder.", rule: "3", writes: ["src/grind.ts"], shared: true });
+  const mate = desktop(o.team.path!, "mate");
+  o.world.hello(mate);
+  await assert.rejects(o.world.finishCrew(mate, s.name), (err: Error & { status?: number }) => err.status === 403 && /only Atlas's lead finishes its crew/.test(err.message));
+  o.status(s.paneId, "working");
+  await assert.rejects(o.world.finishCrew(o.lead, s.name), (err: Error & { status?: number }) => err.status === 409 && /is working/.test(err.message));
+  assert.deepEqual(o.closed, [], "nothing closed while it works");
+  o.status(s.paneId, "idle");
+  const done = await o.world.finishCrew(o.lead, s.name.toUpperCase());
+  assert.deepEqual(o.closed, [s.paneId]);
+  assert.deepEqual(done.closed, [s.paneId]);
+  assert.match(done.note, /pane w2:p1 is closed\. It worked in your checkout, so whatever it left there is yours to land\./);
+
+  // A member in a crew worktree of its own is finished as that worktree is: its name or its slug are the same.
+  const own = await o.world.startCrew(o.lead, { task: "Grind.", rule: "3", writes: ["src/grind.ts"], slug: "grind" });
+  o.status(own.paneId, "working");
+  await assert.rejects(o.world.finishCrew(o.lead, own.name), (err: Error & { status?: number }) => err.status === 409 && /grind is not finished/.test(err.message), "finishWorktree's refusal, not a pane closed");
+  assert.deepEqual(o.closed, [s.paneId]);
+});
+
+test("crew_finish over HTTP takes a member, and a standing team's lead gets lane tools over the lane routes", async (t) => {
+  const o = await office(t);
+  const s = await o.world.startCrew(o.lead, { task: "Pair.", rule: "3", writes: ["src/a.ts"], shared: true });
+  const { server, port } = await listenMade((port) => createInboxServer(o.inbox, null, { port, staticDir: null, world: o.world })) as { server: Server; port: number };
+  t.after(() => new Promise<void>((done) => server.close(() => done())));
+  const options = { baseUrl: `http://127.0.0.1:${port}`, session: o.lead };
+  const context = { client: createAgentClient(options), request: createAgentRequest(options), session: o.lead, callId: "toolu_2" };
+  const out = await runTool(OFFICE_TOOLS.find((x) => x.name === "crew_finish")!, { member: s.name }, context);
+  assert.equal(out.isError === true, false, out.text);
+  assert.match(JSON.parse(out.text).note, /is closed/);
+  assert.deepEqual(o.closed, [s.paneId]);
+
+  const lane = (over: Record<string, unknown> = {}) => ({ project: "atlas", lane: "einstein", repository: "/r", worktree: "/r-einstein", state: "disconnected", reason: "no heartbeat",
+    checkedAt: null, registered: null, companionPid: null, lastTurnAt: null, candidates: [{ agentId: "a1", name: "Ada", teamName: "Atlas", role: "lead", harness: "claude" }], recovery: null, ...over });
+  const calls: unknown[][] = [];
+  const request = (async (method: string, path: string, body?: unknown) => {
+    calls.push([method, path, body]);
+    if (path === "/api/lanes") return [lane(), lane({ project: "other" })];
+    if (path.endsWith("/recover")) return lane({ state: "connected", reason: null, registered: { session: "s1", pane: "p1", agentId: "a1", agentName: "Ada", teamName: "Atlas", role: "lead", running: true },
+      recovery: { state: "attached", agentId: "a1", agentName: "Ada", session: "s1", pane: "p1", at: "now", reason: null, log: null } });
+    return lane();
+  }) as typeof context.request;
+  const tool = (name: string) => OFFICE_TOOLS.find((x) => x.name === name)!;
+  const status = await runTool(tool("lane_status"), { project: "atlas" }, { ...context, request });
+  assert.deepEqual(JSON.parse(status.text), { lanes: [{ lane: "atlas/einstein", state: "disconnected", reason: "no heartbeat", recoverOnto: ["Ada"] }] });
+  const wrong = await runTool(tool("lane_recover"), { project: "atlas", lane: "einstein", to: "Bo" }, { ...context, request });
+  assert.equal(wrong.isError, true);
+  assert.match(JSON.parse(wrong.text).refused, /Bo does not run in \/r-einstein; who does: Ada/);
+  assert.ok(!calls.some((c) => String(c[1]).endsWith("/recover")), "nothing is attached onto a name that does not run there");
+  const ok = await runTool(tool("lane_recover"), { project: "atlas", lane: "einstein", to: "ada" }, { ...context, request });
+  assert.deepEqual(calls.at(-1), ["POST", "/api/p/atlas/lanes/einstein/recover", { agentId: "a1" }]);
+  assert.deepEqual(JSON.parse(ok.text), { lane: "atlas/einstein", state: "connected", holder: "Ada", recovery: "attached onto Ada" }, "a connected lane names nobody to recover onto");
+});
+

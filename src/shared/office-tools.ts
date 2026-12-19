@@ -11,7 +11,7 @@ import { SOFT_CAPS } from "./decision.ts";
 import type { PageComment, PageCommentThread } from "./pagecomments.ts";
 import { pageUrlProblem, parsePage } from "./pages.ts";
 import type { PipelineRun, PipelineStatus } from "./pipeline.ts";
-import { REPORT_STATUSES, TEAM_FEATURES, type EvidenceInput, type SessionInput, type SubmitInput, type TalkSeat, type TeamFeature } from "./types.ts";
+import { REPORT_STATUSES, TEAM_FEATURES, type EvidenceInput, type SessionInput, type StandingLane, type SubmitInput, type TalkSeat, type TeamFeature } from "./types.ts";
 
 export { TEAM_FEATURES, type TeamFeature };
 /** Who a tool is for: one who answers to the founder (a team's lead, or a session on no team), or crew, who answer to a lead. */
@@ -66,6 +66,14 @@ export class Refused extends Error {}
 const refuse = (why: string): never => { throw new Refused(why); };
 const receipt = (value: Record<string, unknown>): ToolOutput => ({ text: JSON.stringify(value, (_k, v: unknown) => v ?? undefined) });
 const said = (text: string): ToolOutput => ({ text });
+const lanePath = (project: string, lane: string, action: "check" | "recover") => `/api/p/${encodeURIComponent(project.trim())}/lanes/${encodeURIComponent(lane.trim())}/${action}`;
+/** A standing lane as a lead acts on it: its state, who holds it, a recovery's outcome, and who it can be recovered onto. */
+const laneShown = (l: StandingLane) => ({
+  lane: `${l.project}/${l.lane}`, state: l.state, reason: l.reason,
+  holder: l.registered ? l.registered.agentName ?? `session ${l.registered.session}` : null,
+  recovery: l.recovery ? `${l.recovery.state} onto ${l.recovery.agentName}${l.recovery.reason ? `: ${l.recovery.reason}` : ""}` : null,
+  recoverOnto: l.state === "connected" ? null : l.candidates.map((c) => c.name),
+});
 
 /** An item key: lower-case letters, digits and dashes, as a slug; the same key revises the item. */
 export const ITEM_KEY = /^[a-z0-9][a-z0-9-]{1,63}$/;
@@ -265,11 +273,32 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
   tool({
     name: "crew_finish", roles: ["lead"], core: [],
-    description: "Once a member's work has landed: end its session, remove its worktree and branch, free its port. Refused while anything there is unlanded or running.",
-    parameters: Type.Object({ slug: str("its crew worktree") }),
+    description: "Once a member's work has landed: end its session, remove its worktree and branch, free its port (shared: close its pane). Refused while anything there is unlanded or running.",
+    parameters: Type.Object({ member: str("its crew worktree, or its name") }),
     async run(a, context) {
-      const done = await context.client.worktreeFinish({ worktree: a.slug }, { timeoutMs: 120_000 });
+      const done = await context.client.crewFinish({ member: a.member }, { timeoutMs: 120_000 });
       return receipt({ ok: done.ok, note: done.note });
+    },
+  }),
+  tool({
+    name: "lane_status", roles: ["lead"], feature: "lanes", core: [], readOnly: true,
+    description: "Your standing lanes: each one's state, who holds it, and who it can be recovered onto.",
+    parameters: Type.Object({ project: opt(), lane: opt("with project: checked now") }),
+    async run(a, context) {
+      const lanes = a.project && a.lane ? [await context.request<StandingLane>("POST", lanePath(a.project, a.lane, "check"), {})]
+        : (await context.request<StandingLane[]>("GET", "/api/lanes")).filter((l) => !a.project || l.project === a.project);
+      return receipt({ lanes: lanes.map(laneShown) });
+    },
+  }),
+  tool({
+    name: "lane_recover", roles: ["lead"], feature: "lanes", core: [],
+    description: "Attach a lane that is not connected to a session running in its worktree, by its project's attach command. It never renames anyone or changes a lead.",
+    parameters: Type.Object({ project: str(), lane: str(), to: str("as lane_status names them") }),
+    async run(a, context) {
+      const now = await context.request<StandingLane>("POST", lanePath(a.project, a.lane, "check"), {});
+      const target = now.candidates.find((c) => c.name.toLowerCase() === a.to.trim().toLowerCase());
+      if (!target) refuse(`${a.to} does not run in ${now.worktree}${now.candidates.length ? `; who does: ${now.candidates.map((c) => c.name).join(", ")}` : "; nobody to recover it onto runs there"}`);
+      return receipt(laneShown(await context.request<StandingLane>("POST", lanePath(a.project, a.lane, "recover"), { agentId: target!.agentId }, { timeoutMs: 180_000 })));
     },
   }),
   tool({

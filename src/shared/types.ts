@@ -7,7 +7,8 @@ export const ITEM_TYPES = ["decide", "try", "milestone"] as const;
  * `pages` its repository serves pages (a dev server or preview); `comments` page comments can reach it (the same pages);
  * `reviews` it hands work to a team or reviews another's; `pipeline` it has a pipeline.
  */
-export const TEAM_FEATURES = ["pages", "comments", "reviews", "pipeline"] as const;
+/** What a team has that some office tools need: `lanes` is a standing team's (its standing sessions). */
+export const TEAM_FEATURES = ["pages", "comments", "reviews", "pipeline", "lanes"] as const;
 export type TeamFeature = typeof TEAM_FEATURES[number];
 /** Which office tools a session gets: `lead` answers to the founder (a team's lead, or a session on no team), `crew` to a lead. */
 export interface TalkSeat { role: "lead" | "crew"; features: TeamFeature[] }

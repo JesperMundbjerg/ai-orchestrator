@@ -1,0 +1,7 @@
+# Lane tools and finishing a shared member
+
+Agent-talk step 10c. A standing team's lead on talk v2 checks and recovers its lanes with two tools instead of `inbox lane` and `inbox lane recover`, and `crew_finish` also finishes a member started `shared` by closing its pane, which a v1 lead does with `herdr pane close`.
+
+- What changed in the tools: a new team feature, `lanes`, which a standing team has. With it, a lead's seat gains `lane_status` {project?, lane?} (each lane's state, who holds it, who it can be recovered onto; with both, checked now) and `lane_recover` {project, lane, to} (checks the lane, then attaches it onto the named running session through the project's own attach command; it never renames anyone or changes a lead). Both go over the office's existing lane routes. `crew_finish` takes `member`: a crew worktree or a member's name; a member working in the lead's own checkout has its pane closed, refused while it works and never on a standing team.
+- Homes: "re-attaches a lane to a session that is running" is `lane_recover`'s; "has no worktree to finish" is `crew_finish`'s. The judgment of when a lane is unreachable stays in the standing lead's brief, which names both tools.
+- Cost: without team features a lead seat reads 4173 (+42, crew_finish's words), under its line of 4,200. With every team feature it reads 7082 (+736: the two lane tools and crew_finish), so its line moves from 6,400 to 7,200. Crew seats are unchanged.

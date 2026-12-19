@@ -158,7 +158,7 @@ const LEDGER: Entry[] = [
   { v1: "open a worker in a new worktree of its own", home: "brief", says: "start a worker (crew_start)" },
   { v1: "up to 4 workers at once", home: "brief", says: "up to 4 at once" },
   { v1: "Before calling a lane unreachable", home: "brief", says: "Before calling a lane unreachable, look at team" },
-  { v1: "re-attaches a lane to a session that is running", gap: "no lane tool yet (lane status and recover): Clara's call, step 10a or 14" },
+  { v1: "re-attaches a lane to a session that is running", home: "tool:lane_recover", says: "Attach a lane that is not connected to a session running in its worktree" },
   { v1: "go to the founder only for a permission or a decision you cannot supply", home: "brief", says: "go to the founder only for a permission or a decision you cannot supply" },
   // A first mate's crew part (briefs.ts)
   { v1: "supervise them to completion", home: "brief", says: "Supervise each member to completion" },
@@ -181,7 +181,7 @@ const LEDGER: Entry[] = [
   { v1: "Do not answer acknowledgments or thanks", home: "rules", says: "don't acknowledge acknowledgments" },
   { v1: "closes its pane, removes the worktree and its branch and frees its port", home: "tool:crew_finish", says: "end its session, remove its worktree and branch, free its port" },
   { v1: "the office stops nothing it did not start", office: "crew_finish refuses while something it did not start runs there, and says what" },
-  { v1: "has no worktree to finish", gap: "no v2 tool closes the pane of a member started with shared" },
+  { v1: "has no worktree to finish", home: "tool:crew_finish", says: "shared: close its pane" },
   { v1: "Done in herdr means a turn ended", office: "crew_finish finishes only crew worktrees the office made, never a lane's session" },
   { v1: "close every browser they open", home: "member", says: "Close every browser you open" },
   { v1: "never to open a visible browser window", home: "member", says: "Never open a visible browser window" },
@@ -238,5 +238,5 @@ test("every sentence of today's lead brief has its one home on v2, said there on
     if (entry.home === "brief") assert.equal(text.split(entry.says).length - 1, 1, `the brief says "${entry.says}" once`);
   }
   // The gaps still open, listed so none is lost: each is a decision for the lead of this work, not a silent drop.
-  assert.deepEqual(LEDGER.flatMap((e) => ("gap" in e ? [e.v1] : [])), ["re-attaches a lane to a session that is running", "surface-check", "has no worktree to finish"]);
+  assert.deepEqual(LEDGER.flatMap((e) => ("gap" in e ? [e.v1] : [])), ["surface-check"]);
 });

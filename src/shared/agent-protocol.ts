@@ -159,6 +159,8 @@ export const saySchema = object({
 /** A session says which talk protocol it reads (`inbox mcp` says 2 once it serves the office's tools). */
 export const talkSchema = object({ session: sessionSchema, version: oneOf([1, 2]) });
 /** `crew_start`: a member for one task on the crew guide's rule numbered `rule` (or otherwise), owning the files `writes` names. */
+/** A lead finishes a member: its crew worktree (as `worktreeFinish`), or, for one working in the lead's checkout, its pane. */
+export const crewFinishSchema = object({ session: sessionSchema, member: nonempty });
 export const crewStartSchema = object({
   session: sessionSchema, task: nonempty, rule: nonempty, writes: list(nonempty), slug: optional(nonempty), shared: optional(boolean),
 });
@@ -286,6 +288,7 @@ export const agentOperations = {
     name: text, paneId: text, harness: oneOf(HARNESSES), model: text, effort: text, talk: oneOf([1, 2]), thread: text,
     worktree: nullable(object({ paneId: nullText, path: text, branch: text, base: nullText, devServer: optional(nullable(devServerResponse)) })),
   })),
+  crewFinish: post("/api/agent/crew/finish", crewFinishSchema, object({ ok: boolean, note: text, closed: strings, left: strings })),
   say: post("/api/agent/say", saySchema, either(messageResponse, itemMessageResponse)),
   talk: post("/api/agent/talk", talkSchema, object({ agentId: text, talk: oneOf([1, 2]) })),
   report: post("/api/agent/report", reportSchema, messageResponse),

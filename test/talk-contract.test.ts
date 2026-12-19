@@ -44,7 +44,7 @@ const LINES: Record<string, number> = {
   "crew, no team features": 2_100, // 2,000 until founder-answers.md
   "crew, every team feature": 4_000,
   "lead, no team features": 4_200,
-  "lead, every team feature": 6_400,
+  "lead, every team feature": 7_200, // 6,400 until lane-tools.md
 };
 
 type Reading = { label: string; chars: number };

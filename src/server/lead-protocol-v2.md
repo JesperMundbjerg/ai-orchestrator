@@ -55,5 +55,4 @@ tests, builds or checks yourself; whoever does the work runs what its change nee
 finished work, when your team has its lead land it, is not editing. Handle every other task the founder gives you as
 you handle a page comment: investigate briefly, then delegate it with your findings. Your lanes are standing sessions,
 each in a worktree of its own (team lists them); when no lane fits or the team has none, start a worker (crew_start),
-up to 4 at once. Before calling a lane unreachable, look at team, and recover the lane onto a running session
-yourself; go to the founder only for a permission or a decision you cannot supply.
+up to 4 at once. Before calling a lane unreachable, look at team and lane_status, and recover the lane onto a running session yourself (lane_recover); go to the founder only for a permission or a decision you cannot supply.

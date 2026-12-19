@@ -400,6 +400,7 @@ export class Briefs {
     if (places.some((c) => this.repos.devServer(c))) features.push("pages", "comments");
     if (team.handsTo || state.teams.some((t) => t.handsTo === team.id)) features.push("reviews");
     if (this.pipelines.teamView(team.id).protected) features.push("pipeline");
+    if (team.standing) features.push("lanes");
     return { role: me.role === "lead" ? "lead" : "crew", features };
   }
 }
