@@ -129,7 +129,8 @@ export class Pipelines {
   }
   palette(teamId: string): PipelinePalette { return this.show(`palette:${teamId}`, () => this.readPalette(teamId), { memo: false }); }
   private readPalette(teamId: string): PipelinePalette {
-    const config = this.config(teamId); const b = this.binding(teamId, config);
+    // The team first, as the team view does: a config row for a team that does not exist would break its foreign key (a 500).
+    this.context(teamId); const config = this.config(teamId); const b = this.binding(teamId, config);
     const result = b.root && !b.problems.length ? discover(b.root) : { entries: BUILTINS, problems: [] };
     return { teamId, repoRoot: b.root, entries: result.entries, problems: [...b.problems, ...result.problems] };
   }

@@ -612,6 +612,10 @@ test("CLI gate refuses an office outage without a cached grant or local delivery
 test("HTTP editor/agent routes validate locks, origins and malformed requests; CLI Git gate is exact", async t => {
   const f = fixture(t, graph("dev")); const h = await httpFixture(t, f);
   assert.equal((await h.request("GET", "/api/world/teams/authors/pipeline/palette")).body.entries.some((e: { id: string }) => e.id === "builtin:check"), true);
+  for (const path of ["/api/world/teams/nobody/pipeline/palette", "/api/world/teams/nobody/pipeline"]) {
+    const unknown = await h.request("GET", path);
+    assert.equal(unknown.status, 404, `${path}: a team that does not exist is not there, not a server error`);
+  }
   assert.equal((await h.request("PUT", "/api/world/teams/authors/pipeline/layout", { expectedRevision: 0, positions: { checks: { x: 22, y: 12 } } })).status, 200);
   assert.equal((await h.request("PUT", "/api/world/teams/authors/pipeline/layout", { expectedRevision: 0, positions: {} })).status, 409);
   assert.equal((await h.request("PUT", "/api/world/teams/authors/pipeline", { expectedRevision: 0, graph: graph() }, { origin: "https://unrelated.invalid" })).status, 403);
