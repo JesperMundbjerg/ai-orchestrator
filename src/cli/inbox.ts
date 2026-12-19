@@ -114,6 +114,7 @@ const OPTIONS = {
   role: { type: "string" }, "role-file": { type: "string" },
   merge: { type: "string" }, "merge-file": { type: "string" },
   session: { type: "string" },
+  handle: { type: "string" },
   help: { type: "boolean", short: "h" },
   writes: { type: "string", multiple: true }, commit: { type: "string" },
   image: { type: "string", multiple: true },
@@ -628,7 +629,8 @@ async function main(argv: string[]): Promise<void> {
       return surfaceCheck();
     case "mcp":
       // Loaded only here: the MCP SDK is not needed by any other command.
-      return (await import("./mcp.ts")).serveMcp(session());
+      // A session the office runs is named by its handle, which the office gives its tool server (sdk-source.ts boundServer).
+      return (await import("./mcp.ts")).serveMcp(flags.handle ? { paneId: flags.handle, cwd: process.cwd() } : session());
     case "pane": {
       if (arg === "finish") {
         const which = parsed.positionals[2];

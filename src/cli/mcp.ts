@@ -1,6 +1,7 @@
 // `inbox mcp`: the office's tools for one agent session, served over stdio (MCP) to a harness that runs it as a
 // subprocess (agent-talk DESIGN §3.2, §7 step 4). The session is told who it is as the CLI is (its harness's environment,
-// or --harness and --session); its tools are the catalogue's for its seat, which the office gives with the team brief.
+// or --harness and --session; a session the office runs, by the handle the office gives it with --handle); its tools are
+// the catalogue's for its seat, which the office gives with the team brief.
 // Every call goes to the agent HTTP API, as the CLI's do: nothing here decides anything.
 import type { Readable, Writable } from "node:stream";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";

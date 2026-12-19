@@ -550,6 +550,8 @@ export class Teams {
       }
     }
     const member = await this.memberIn(paneId);
+    // Started on v2 (its tools and brief), it reads v2 from now: its task is typed so even before its tools first say it.
+    if (talk === 2) this.messages.setTalk(member, 2);
     // Kept with the commit its checkout is at now, so its done report's commit is checked against them (crewwrites.ts).
     this.crewWrites.record(member.id, writes, cwd);
     const thread = this.giveTask(me, member, `${task}\n\nWrites: ${writes.join(", ")}`);

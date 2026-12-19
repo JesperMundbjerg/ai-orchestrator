@@ -8,12 +8,13 @@
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { EffortLevel, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
+import type { EffortLevel, McpStdioServerConfig, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import type { Said } from "../../shared/envelope.ts";
 import type { ConversationEntry, Harness, PermissionAnswerGiven, PermissionItem, Presence } from "../../shared/types.ts";
 import type { LiveAgent, SessionPlace } from "../agent-source.ts";
 import { AgentStartingError } from "../agent-starting.ts";
 import { InboxError } from "../errors.ts";
+import { INBOX_BIN } from "../../shared/pipeline-cli.ts";
 import { type AnswerStore, ClaudeDriver, type DriverEvent, type QueryFn } from "./claude-driver.ts";
 import { claudeEnv, resolveClaude } from "./claude-env.ts";
 import type { ClaudeSessionSpec } from "./claude-options.ts";
@@ -91,22 +92,49 @@ export function keeperRuntime(sessions: SdkSessions, person?: SdkRuntime["person
   };
 }
 
-/** What a herdr start's flags say, for an SDK session: the model, the effort and the appended system prompt. */
+/** What a herdr start's flags say, for an SDK session: the model, the effort, the appended system prompt, and its tools. */
 export interface SdkStart {
   model: string | null;
   effort: EffortLevel | null;
   append: string | null;
+  /** A start on talk protocol v2: the office's own tool server (`inbox mcp`, talkflags.ts) and the tools it pre-allows. */
+  tools: { server: McpStdioServerConfig; allowed: string[] } | null;
+}
+
+/** The one tool server a start may give an SDK session: the office's own, under the name a herdr start gives it. */
+const OFFICE_SERVER = "office";
+const OFFICE_TOOL = /^mcp__office(__[a-z_]+)?$/;
+
+/**
+ * The office's tool server from `--mcp-config`, as talkflags.ts writes it: `inbox mcp` reaching this office, nothing else.
+ * Any other server, command or environment is refused: a start never brings a tool server the office did not make.
+ */
+function officeServer(value: string): McpStdioServerConfig {
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); } catch { throw new Error("--mcp-config is not JSON"); }
+  const servers = (parsed as { mcpServers?: unknown } | null)?.mcpServers;
+  const names = servers && typeof servers === "object" ? Object.keys(servers) : [];
+  const office = names.length === 1 && names[0] === OFFICE_SERVER ? (servers as Record<string, Partial<McpStdioServerConfig> | null>)[OFFICE_SERVER] : null;
+  const env = office?.env;
+  const fits = !!office && (office.type === undefined || office.type === "stdio") && office.command === INBOX_BIN
+    && JSON.stringify(office.args ?? []) === JSON.stringify(["mcp"])
+    && (env === undefined || (typeof env === "object" && env !== null && Object.entries(env).every(([k, v]) => k === "INBOX_URL" && typeof v === "string")));
+  if (!fits) throw new Error("an SDK session takes only the office's own tool server (inbox mcp) in --mcp-config");
+  return { command: INBOX_BIN, args: ["mcp"], ...(env ? { env: { ...env } } : {}) };
 }
 
 const EFFORTS: ReadonlySet<string> = new Set(["low", "medium", "high", "xhigh", "max"]);
 
 /**
- * Reads the start flags the office gives a herdr agent (crewtree.ts startFlags, briefs.ts briefFlags). `--settings` carries
+ * Reads the start flags the office gives a herdr agent (crewtree.ts startFlags, briefs.ts briefFlags, on talk v2 the office's
+ * tools from talkflags.ts). `--settings` carries
  * the hooks and status line that report a herdr session to the office; an SDK session reports through its driver, so it is
  * left out. Any other flag is refused rather than dropped, so nothing a start asks for is silently lost.
  */
 export function sdkStart(args: readonly string[]): SdkStart {
-  const start: SdkStart = { model: null, effort: null, append: null };
+  const start: SdkStart = { model: null, effort: null, append: null, tools: null };
+  let server: McpStdioServerConfig | null = null;
+  let allowed: string[] | null = null;
   for (let i = 0; i < args.length; i++) {
     const flag = args[i]!;
     const value = args[i + 1];
@@ -116,10 +144,26 @@ export function sdkStart(args: readonly string[]): SdkStart {
       if (!EFFORTS.has(value)) throw new Error(`an SDK session cannot run at effort ${value}`);
       start.effort = value as EffortLevel;
     } else if (flag === "--append-system-prompt") start.append = value;
-    else if (flag !== "--settings") throw new Error(`an SDK session does not take ${flag}`);
+    else if (flag === "--mcp-config") server = officeServer(value);
+    else if (flag === "--allowedTools") {
+      allowed = value.split(/[\s,]+/).filter(Boolean);
+      const other = allowed.find((tool) => !OFFICE_TOOL.test(tool));
+      if (other) throw new Error(`an SDK session pre-allows only the office's own tools, not ${other}`);
+    } else if (flag !== "--settings") throw new Error(`an SDK session does not take ${flag}`);
     i++;
   }
+  if (allowed && !server) throw new Error("--allowedTools names the office's tools, and no --mcp-config gives their server");
+  if (server) start.tools = { server, allowed: allowed ?? [] };
   return start;
+}
+
+/**
+ * The office's tool server as the session runs it: bound to the session by its handle (`inbox mcp --handle`), so every call
+ * is the session's whoever writes it, and the raw session id is never used. claude runs it as its own child, so it outlives
+ * an office restart with the keeper's claude, as the tools of a session herdr runs do.
+ */
+export function boundServer(server: McpStdioServerConfig, handle: string): McpStdioServerConfig {
+  return { ...server, args: [...(server.args ?? []), "--handle", handle] };
 }
 
 /** The office's status for an SDK session's state; a session that is cut or ended is not live. */
@@ -339,7 +383,7 @@ export class SdkSource {
       this.sessions.ended(id, errorText(err));
       throw err;
     }
-    await this.run(this.sessions.get(id)!, "start", start.append);
+    await this.run(this.sessions.get(id)!, "start", start);
   }
 
   /**
@@ -412,7 +456,7 @@ export class SdkSource {
     this.entries.clear();
   }
 
-  private async run(record: SdkSessionRecord, how: "start" | "attach", append: string | null): Promise<void> {
+  private async run(record: SdkSessionRecord, how: "start" | "attach", start: SdkStart | null): Promise<void> {
     let connection: Connection | null = null;
     let driver: ClaudeDriver | null = null;
     try {
@@ -427,8 +471,10 @@ export class SdkSource {
         throw new AgentStartingError(`claude has no record of the conversation to resume in ${record.cwd}, so nothing was started`);
       }
       connection = await this.runtime.connect(record, how, (through) => driver?.gap(through));
+      // A reattach joins the claude that runs, with the tool server it started with; a start gives its own.
+      const tools = start?.tools ?? null;
       const spec: ClaudeSessionSpec = {
-        shape: { seat: "crew", systemPrompt: { preset: "claude_code", append: append ?? "" } },
+        shape: { seat: "crew", systemPrompt: { preset: "claude_code", append: start?.append ?? "" }, ...(tools?.allowed.length ? { allowedTools: tools.allowed } : {}) },
         cwd: record.cwd,
         executable: person.executable,
         env: { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env },
@@ -437,6 +483,7 @@ export class SdkSource {
         session: resume ? { resume: record.sessionId! } : { id: record.sessionId ?? randomUUID() },
         ...(record.model ? { model: record.model } : {}),
         ...(record.effort && EFFORTS.has(record.effort) ? { effort: record.effort as EffortLevel } : {}),
+        ...(tools ? { mcpServers: { [OFFICE_SERVER]: boundServer(tools.server, `${SDK_HANDLE}${record.id}`) } } : {}),
         ...(connection.spawn ? { spawn: connection.spawn } : {}),
       };
       let markGone!: () => void;

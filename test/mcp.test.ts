@@ -20,7 +20,8 @@ async function office(t: { after: (fn: () => void | Promise<void>) => void }) {
   const db = openDatabase(":memory:");
   const inbox = new Inbox(db, join(dir, "files"), noPresence);
   const pane = (name: string): LiveAgent => ({ paneId: name, cwd: join(dir, name), harness: "pi", sessionId: name, status: "working", title: null, name });
-  const live = ["lead", "crew"].map(pane);
+  // A session the office runs is live under its handle, with no session id (sdk-source.ts).
+  const live = [...["lead", "crew"].map(pane), { paneId: "sdk:00000000000000aa", cwd: join(dir, "ada"), harness: "claude" as const, sessionId: null, status: "idle" as const, title: null, name: "ada" }];
   const none = async () => { throw new Error("unused"); };
   const world = new World(db, {
     available: () => true, live: () => live, prompt: async () => {}, notify: async () => {},
@@ -30,6 +31,7 @@ async function office(t: { after: (fn: () => void | Promise<void>) => void }) {
   const team = await world.createTeam({ name: "Build", standing: true });
   world.updateAgent(agent("lead").id, { teamId: team.id, role: "lead" });
   world.updateAgent(agent("crew").id, { teamId: team.id, role: "member" });
+  world.updateAgent(agent("sdk:00000000000000aa").id, { teamId: team.id, role: "member" });
   const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world }));
   const clients: Client[] = [];
   t.after(async () => {
@@ -38,11 +40,14 @@ async function office(t: { after: (fn: () => void | Promise<void>) => void }) {
     db.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  /** An MCP client for this session, over `bin/inbox mcp` with only the environment given: nothing of the test runner's session leaks in. */
-  const connect = async (name: string) => {
-    const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: dir, INBOX_URL: `http://127.0.0.1:${port}`, HERDR_SOCKET_PATH: "/nonexistent", HERDR_BIN_PATH: "/usr/bin/false" };
+  /**
+   * An MCP client for this session, over `bin/inbox mcp` with only the environment given: nothing of the test runner's session
+   * leaks in. `as` gives the arguments a start gives instead (the office's handle for a session it runs), and `env` more.
+   */
+  const connect = async (name: string, as?: string[], more: Record<string, string> = {}) => {
+    const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: dir, INBOX_URL: `http://127.0.0.1:${port}`, HERDR_SOCKET_PATH: "/nonexistent", HERDR_BIN_PATH: "/usr/bin/false", ...more };
     const client = new Client({ name: "test-harness", version: "1.0.0" });
-    await client.connect(new StdioClientTransport({ command: process.execPath, args: ["bin/inbox", "mcp", "--harness", "pi", "--session", name], env, stderr: "pipe" }));
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: ["bin/inbox", "mcp", ...(as ?? ["--harness", "pi", "--session", name])], env, stderr: "pipe" }));
     clients.push(client);
     return client;
   };
@@ -76,4 +81,15 @@ test("inbox mcp lists the session's tools by seat, serves the rules once, says t
   const refused = await crew.callTool({ name: "milestone", arguments: { title: "Done", context: "a", fixed: "b" } });
   assert.equal(refused.isError, true);
   assert.match((refused.content as Array<{ text: string }>)[0]!.text, /not one of your office tools/);
+});
+
+test("inbox mcp --handle serves the session the office runs under that handle, whatever session id its environment carries", async (t) => {
+  const { world, agent, connect } = await office(t);
+  const ada = await connect("ada", ["--handle", "sdk:00000000000000aa"], { CLAUDE_CODE_SESSION_ID: "crew" });
+  assert.deepEqual((await ada.listTools()).tools.map((x) => x.name), ["say", "team", "report"], "a member's seat");
+  assert.equal(world.messages.talkOf(agent("sdk:00000000000000aa").id), 2, "that session reads v2");
+  assert.equal(world.messages.talkOf(agent("crew").id), 1, "not the one its environment names");
+  const sent = await ada.callTool({ name: "say", arguments: { to: "lead", text: "Lens ground." }, _meta: { "claudecode/toolUseId": "toolu_02" } });
+  const receipt = JSON.parse((sent.content as Array<{ text: string }>)[0]!.text) as { message: string };
+  assert.equal(world.state().messages.find((m) => m.id === receipt.message)!.fromAgentId, agent("sdk:00000000000000aa").id);
 });

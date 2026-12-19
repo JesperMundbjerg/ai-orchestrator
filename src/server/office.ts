@@ -365,7 +365,7 @@ export function createOffice(config: OfficeConfig): Office {
     ...switchWiring(() => switches),
     moves: () => moves,
   });
-  moves = new Moves({ terminal: herdr, office: sdk, agents: () => world.snapshot().agents, preview: () => sdkPreview.enabled(), held: () => switches.heldAgents(), changed: () => world.onChange("world") });
+  moves = new Moves({ terminal: herdr, office: sdk, agents: () => world.snapshot().agents, preview: () => sdkPreview.enabled(), held: () => switches.heldAgents(), talk: (id) => world.messages.talkOf(id), changed: () => world.onChange("world") });
   // Office requests and timers never wait on a git process (gitcache.ts); a refreshed fact redraws the office.
   configureGit({ nonblocking: true, changed: () => world.onChange("activity") });
   // A project that declares a lane-routing override gets its standing lanes' harness written there: by the founder's switch, and by the Pi pause.

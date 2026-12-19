@@ -100,7 +100,7 @@ test("a prompt resolves on claude's receipt and carries who said it; a busy sess
 });
 
 test("start flags an SDK session cannot honour are refused, and the record ends: nothing is silently dropped", async (t) => {
-  assert.deepEqual(sdkStart(["--model", "m", "--effort", "high"]), { model: "m", effort: "high", append: null });
+  assert.deepEqual(sdkStart(["--model", "m", "--effort", "high"]), { model: "m", effort: "high", append: null, tools: null });
   assert.throws(() => sdkStart(["--resume", "x"]), /does not take --resume/);
   assert.throws(() => sdkStart(["--effort", "ludicrous"]), /cannot run at effort ludicrous/);
   assert.throws(() => sdkStart(["--model"]), /needs a value/);

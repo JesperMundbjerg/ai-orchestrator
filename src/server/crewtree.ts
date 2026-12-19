@@ -287,12 +287,12 @@ export class CrewTreeStore {
 
 /**
  * What a crew member started on `c` runs as: its own fields, with `backend: "sdk"` kept only while it is followed: sessions
- * in the office are on (`office`), its harness can run there, and it is not on talk v2 (whose tools a session in the
- * office does not have yet). Otherwise it starts in a terminal, as without it.
+ * in the office are on (`office`) and its harness can run there. On talk v2 it gets the office's tools there as in a
+ * terminal (sdk-source.ts sdkStart). Otherwise it starts in a terminal, as without it.
  */
 export function startedChoice(c: CrewChoice, catalog: CrewCatalog, office: boolean): CrewChoice {
   const { backend, ...rest } = plainChoice(c);
-  const inOffice = backend === "sdk" && office && talkOf(c) === 1 && !!catalog.harnesses.find((h) => h.id === c.harness)?.office;
+  const inOffice = backend === "sdk" && office && !!catalog.harnesses.find((h) => h.id === c.harness)?.office;
   return inOffice ? { ...rest, backend } : rest;
 }
 

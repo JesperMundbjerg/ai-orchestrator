@@ -146,8 +146,8 @@ test("the founder's switch starts a rule's backup, and a rule on talk v2 starts 
   assert.match(brief, new RegExp(`report to ${o.leadName} \\(report\\), never to the founder`));
   assert.doesNotMatch(brief, /\binbox\b/, "no inbox command on v2: its tools carry them");
   assert.ok(!brief.includes(TAG_RULE), "v2's rules come with its tools");
-  // Its tools say v2 as they are served (inbox mcp); the office types the task in the version it reads then.
-  o.world.messages.setTalk(o.world.state().agents.find((a) => a.paneId === v2.paneId)!, 2);
+  // Started on v2, it reads v2 from the start: its task is typed so before its tools (inbox mcp) first say it.
+  assert.equal(o.world.messages.talkOf(o.world.state().agents.find((a) => a.paneId === v2.paneId)!.id), 2);
   await o.world.react();
   const task = o.typed.find((x) => x.paneId === v2.paneId && x.text.includes("Build."))!;
   assert.match(task.text, new RegExp(`^<office thread=${v2.thread} from=${o.leadName} role=lead authority=agent>\nBuild\.\n\nWrites: src/\\*$`), "a colleague's message, never founder authority");

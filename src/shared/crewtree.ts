@@ -242,7 +242,6 @@ export function validateCrewTree(input: unknown, catalog: CrewCatalog): CrewProb
     if (x.backend !== "sdk") add(`${path}.backend`, "backend is sdk (a session the office runs) or left out (a terminal)");
     else if (lead) add(`${path}.backend`, "a project's lead runs in a terminal: leave backend out");
     else if (!harness.office) add(`${path}.backend`, `${harness.label} runs only in a terminal so far: leave backend out`);
-    else if (x.talk === 2) add(`${path}.backend`, "a session in the office does not have the office's tools yet: leave talk out, or run it in a terminal");
   };
   // A choice and the backup the switch turns to: each valid, and on different harnesses, so either switch position has one.
   const pair = (path: string, use: unknown, backupPath: string, backup: unknown, lead = false) => {

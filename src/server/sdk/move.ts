@@ -9,6 +9,7 @@ import type { AgentMoved, Harness, WorldAgent } from "../../shared/types.ts";
 import type { LiveAgent, SessionPlace } from "../agent-source.ts";
 import { hookSettings } from "../briefs.ts";
 import { InboxError } from "../errors.ts";
+import { talkFlags } from "../talkflags.ts";
 
 const FREE: ReadonlySet<string> = new Set(["idle", "done"]);
 const EFFORTS: ReadonlySet<string> = new Set(["low", "medium", "high", "xhigh", "max"]);
@@ -44,6 +45,8 @@ export interface MoveOptions {
   held?: () => ReadonlySet<string>;
   /** After a move, the office redraws. */
   changed?: () => void;
+  /** The talk protocol the agent reads (messages.ts talkOf): a session on v2 keeps the office's tools wherever it moves. */
+  talk?: (agentId: string) => 1 | 2;
   /** How long a closed pane may take to be gone from herdr. */
   goneMs?: number;
   pollMs?: number;
@@ -67,7 +70,7 @@ export class Moves {
   private moving = new Set<string>();
 
   constructor(options: MoveOptions) {
-    this.o = { changed: () => {}, held: () => new Set(), goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
+    this.o = { changed: () => {}, held: () => new Set(), talk: () => 1, goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
   }
 
   /** Where the founder can move `agent` (its capability): what can be read without the disk. Whether it is free is the move's check. */
@@ -192,13 +195,16 @@ export class Moves {
   /**
    * Model and effort as it last ran, then the settings a session started without a brief gets (briefs.ts hookSettings: the
    * office's hook and status line, and the office-tag rules as its appended prompt). The office takes the prompt and leaves
-   * the settings, which only a terminal's claude reads.
+   * the settings, which only a terminal's claude reads. A session on talk v2 gets the office's tools instead of the tag
+   * rules (talkflags.ts), whose instructions say v2's rules, in the office and in a terminal alike.
    */
   private args(at: Place): string[] {
+    const talk = this.o.talk(at.agent.id);
     return [
       ...(at.model ? ["--model", at.model] : []),
       ...(at.effort && EFFORTS.has(at.effort) ? ["--effort", at.effort] : []),
-      ...hookSettings(at.cwd),
+      ...hookSettings(at.cwd, talk === 2 ? "" : undefined),
+      ...talkFlags("claude", talk),
     ];
   }
 }
