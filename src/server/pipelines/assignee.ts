@@ -1,5 +1,5 @@
 import type { PipelineNode } from "../../shared/pipeline.ts";
-import { inboxCommand } from "../../shared/pipeline-cli.ts";
+import { action } from "./voice.ts";
 import type { WorldAgent } from "../../shared/types.ts";
 import { InboxError } from "../errors.ts";
 
@@ -17,7 +17,8 @@ export function notAssignee(runId: string, node: Pick<PipelineNode, "id" | "labe
     : !assignee.known ? `is assigned to ${assignee.id}, an agent the office no longer knows`
     : `is assigned to ${assignee.name} (${assignee.id})${assignee.offline ? ", who is offline" : ""}`;
   const by = lead ? `your first mate ${lead.name} (${lead.id})` : "this team's first mate";
-  const command = inboxCommand(`pipeline assign ${runId} ${node.id} ${actor.id}`);
+  // The first mate runs it, so it is in the first mate's words (the store words this refusal so).
+  const command = action(`pipeline assign ${runId} ${node.id} ${actor.id}`, `pipeline_run assign {run: ${runId}, node: ${node.id}, agent: ${actor.name}}`);
   return new InboxError(403, `${verb} only your assigned step: ${node.label} (${node.id}) ${holder}, not to you, ${actor.name} (${actor.id}). `
     + `If you are taking it over (for example after a resumed session gave you a new id), ask ${by} to reassign it to you: ${command}`, "pipeline_not_assignee");
 }

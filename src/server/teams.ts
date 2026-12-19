@@ -259,7 +259,7 @@ export class Teams {
       `You run the project "${name}", working in this worktree (branch ${place.branch}, from ${base ?? "the main checkout"}).`,
       purpose ? `The project: ${purpose}` : "",
       firstMate(this.briefs.leadStart(team, [], talk), talk),
-      this.pipelines.brief(team.id),
+      this.pipelines.leadBrief(team.id, talk),
       ...this.leadTail(next, talk),
     ].filter(Boolean).join(" ");
     // The lead starts with only its brief, so herdr sees it ready for input; its first task follows as a prompt.
@@ -379,7 +379,7 @@ export class Teams {
       `You lead the standing team "${name}" from the repository's main checkout ${repository.root} (branch ${base ?? "unknown"}), which you only read.`,
       purpose ? `The team: ${purpose}` : "",
       standingLead(this.briefs.leadStart(started, [{ cwd: repository.root, role: "lead" }], talk), talk),
-      this.pipelines.brief(team.id),
+      this.pipelines.leadBrief(team.id, talk),
       ...this.leadTail(next, talk),
     ].filter(Boolean).join(" ");
     try {
@@ -1367,7 +1367,7 @@ export class Teams {
       `You run the project "${name}", working in this worktree (branch ${place.branch}, from ${landing}). It is a finished project revived.`,
       p.purpose ? `The project: ${p.purpose}` : "",
       firstMate(this.briefs.leadStart(team, [], talk), talk),
-      this.pipelines.brief(team.id),
+      this.pipelines.leadBrief(team.id, talk),
       ...this.leadTail(null, talk),
     ].filter(Boolean).join(" ");
 
