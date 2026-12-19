@@ -544,6 +544,19 @@ export class Teams {
   }
 
   /**
+   * What a session the office runs itself in `cwd` gets beside its own environment: its crew worktree's dev server port,
+   * under the name the repository gives it (orchestrator.json `devServer.env`), as herdr's pane is opened with it
+   * (`openWorktree`). Empty anywhere else.
+   */
+  devEnv(cwd: string): Record<string, string> {
+    const checkout = this.repos.checkout(cwd);
+    if (!checkout) return {};
+    const held = this.db.prepare("SELECT dev_port AS port FROM team_worktrees WHERE path = ? AND dev_port IS NOT NULL").get(checkout.top) as { port: number } | undefined;
+    const dev = held ? this.repos.devServer(checkout) : null;
+    return held && dev ? { [dev.env]: String(held.port) } : {};
+  }
+
+  /**
    * A lead finishes a crew member (`crew_finish`): one in a crew worktree as `finishWorktree` does, by its worktree or
    * its name; one working in the lead's own checkout (started `shared`) by closing its pane, which leaves its work in that
    * checkout for the team to land. Refused while it works, and never for a standing team, whose sessions are lanes.

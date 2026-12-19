@@ -152,6 +152,11 @@ export interface SdkSourceOptions {
   /** How long `released` waits for a session's keeper and claude to exit, before and after ending them by their record. */
   release?: { releaseMs?: number; pollMs?: number };
   log?: (line: string) => void;
+  /**
+   * What a session in `cwd` starts with beside the person's environment, which it never overrides: a crew worktree's dev
+   * server port, as herdr's pane gets it. Read at each start, so a restart, a move or a revive gets it too.
+   */
+  sessionEnv?: (cwd: string) => Record<string, string>;
 }
 
 export class SdkSource {
@@ -252,6 +257,16 @@ export class SdkSource {
   /** The projects folder the sessions' claude reads (`<its HOME>/.claude/projects`): its environment carries no CLAUDE_CONFIG_DIR. */
   async claudeProjects(cwd: string): Promise<string> {
     return join((await this.runtime.person(cwd)).home, ".claude", "projects");
+  }
+
+  /** `sessionEnv` for `cwd`; one that cannot be read starts the session without it, and says so. */
+  private sessionEnv(cwd: string): Record<string, string> {
+    try {
+      return this.options.sessionEnv?.(cwd) ?? {};
+    } catch (err) {
+      this.log(`sdk: no dev server environment for ${cwd}: ${errorText(err)}`);
+      return {};
+    }
   }
 
   /** Whether claude has recorded the conversation `sessionId` in `cwd`, so a session can resume it. */
@@ -393,7 +408,7 @@ export class SdkSource {
         shape: { seat: "crew", systemPrompt: { preset: "claude_code", append: append ?? "" } },
         cwd: record.cwd,
         executable: person.executable,
-        env: person.env,
+        env: { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env },
         rules: person.rules,
         instructions: projectInstructions(record.cwd),
         session: resume ? { resume: record.sessionId! } : { id: record.sessionId ?? randomUUID() },

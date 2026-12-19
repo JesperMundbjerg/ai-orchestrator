@@ -344,7 +344,8 @@ export function createOffice(config: OfficeConfig): Office {
       return agent ? { id: agent.id, name: agent.name } : null;
     },
   });
-  const sdk = new SdkSource(new SdkSessions(db, join(dir, "sessions")), { log, permissions });
+  // A session in a crew worktree gets its dev server port, as herdr's pane does.
+  const sdk = new SdkSource(new SdkSessions(db, join(dir, "sessions")), { log, permissions, sessionEnv: (cwd) => world.devEnv(cwd) });
   // Built below, once the world it reads agents from exists.
   let moves!: Moves;
   world = new World(db, new AgentSources(herdr, sdk), () => inbox.officeInputs(), undefined, undefined, {

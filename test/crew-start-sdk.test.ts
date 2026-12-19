@@ -6,7 +6,7 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AgentSources } from "../src/server/agent-sources.ts";
 import { CrewTreeStore, crewCatalog } from "../src/server/crewtree.ts";
@@ -14,6 +14,7 @@ import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { type Person, SdkSource } from "../src/server/sdk/sdk-source.ts";
 import { SdkSessions } from "../src/server/sdk/sessions.ts";
+import { portBusy } from "../src/server/worktrees.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 import { validateCrewTree, type CrewChoice, type CrewTree } from "../src/shared/crewtree.ts";
 import { git, noPresence, tempDir } from "./helpers.ts";
@@ -21,10 +22,24 @@ import { answering, scriptedClaude, type ClaudeScript } from "./scripted-claude.
 
 const RULES = { defaultMode: null, allow: [], ask: [], deny: [], notes: [] };
 
-async function office(t: TestContext, script: ClaudeScript = answering()) {
+/** Four ports in a row nothing listens on now, below the kernel's ephemeral range. */
+async function freeRange(n = 4): Promise<[number, number]> {
+  for (let from = 43_000 + (process.pid % 500) * 8; from < 48_000; from += n) {
+    let all = true;
+    for (let p = from; p < from + n && all; p++) all = !(await portBusy(p));
+    if (all) return [from, from + n - 1];
+  }
+  throw new Error("no free port range");
+}
+
+async function office(t: TestContext, script: ClaudeScript = answering(), adapter?: object) {
   const dir = realpathSync(tempDir(t, "crew-sdk-"));
   const root = join(dir, "repo");
   git(dir, "init", "-q", "-b", "main", root);
+  if (adapter) {
+    writeFileSync(join(root, "orchestrator.json"), JSON.stringify(adapter));
+    git(root, "add", ".");
+  }
   git(root, "commit", "-q", "--allow-empty", "-m", "init");
 
   let live: LiveAgent[] = [];
@@ -57,17 +72,20 @@ async function office(t: TestContext, script: ClaudeScript = answering()) {
   t.after(() => db.close());
   const sessions = new SdkSessions(db, join(dir, "s"));
   const person: Person = { executable: "/nonexistent/claude", env: { HOME: dir, PATH: "/usr/bin:/bin" }, home: dir, rules: RULES };
+  let world!: World;
   const sdk = new SdkSource(sessions, {
     runtime: { person: async () => person, connect: async () => ({ detach: () => {} }), query: claude.query },
     receiptMs: 2000,
     driver: { wedgeMs: 500, settleMs: 50, graceMs: 500 },
     release: { releaseMs: 20, pollMs: 5 },
+    // As office.ts wires it.
+    sessionEnv: (cwd) => world.devEnv(cwd),
   });
   t.after(() => sdk.stop());
   const preview = { on: false };
   const crew = new CrewTreeStore(dir, { piStore: join(dir, "none.json"), office: () => preview.on });
   const inbox = new Inbox(db, join(dir, "files"), noPresence);
-  const world = new World(db, new AgentSources(herdr, sdk), () => inbox.state(), undefined, undefined, { decisions: inbox, crew });
+  world = new World(db, new AgentSources(herdr, sdk), () => inbox.state(), undefined, undefined, { decisions: inbox, crew });
   const lead = { harness: "claude" as const, sessionId: "lead", cwd: root };
   const { team } = await world.createDesktopTeam(lead, { name: "Atlas" });
   /** Rule 1 of the default guide (Opus, medium effort) run in the office. */
@@ -131,6 +149,21 @@ test("on, a shared member runs in the office in the lead's checkout with no pane
   assert.equal(o.claude.latest().options.cwd, o.root, "the lead's own checkout");
   assert.ok(!o.herdrCalls.some((c) => c.startsWith("openPane")));
   assert.equal(o.world.state().agents.find((a) => a.paneId === s.paneId)?.teamId, o.team.id);
+});
+
+test("a member in the office gets its crew worktree's dev server port, as herdr's pane does; one in the lead's checkout gets none", async (t) => {
+  const range = await freeRange();
+  const o = await office(t, answering(), { devServer: { ports: range, env: "SIM_DEV_PORT", command: "npm run dev" } });
+  o.inOffice();
+  o.preview.on = true;
+  const s = await o.world.startCrew(o.lead, { task: "Serve the page.", rule: "1", writes: ["src/*"] });
+  const port = s.worktree!.devServer!.port;
+  assert.ok(port >= range[0] && port <= range[1]);
+  const env = o.claude.latest().options.env!;
+  assert.equal(env.SIM_DEV_PORT, String(port));
+  assert.equal(env.HOME, o.dir, "beside the person's own environment");
+  const shared = await o.world.startCrew(o.lead, { task: "Pair.", rule: "1", writes: ["docs/*"], shared: true });
+  assert.equal(o.claude.latest().options.env!.SIM_DEV_PORT, undefined, `${shared.name} works in the lead's checkout, which holds no crew port`);
 });
 
 test("a session that does not start is said, with its worktree left for crew_finish and nothing running", async (t) => {
