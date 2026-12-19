@@ -32,6 +32,7 @@ import { inboxCommand } from "../shared/pipeline-cli.ts";
 import type { PipelineGateInput, PipelineRun } from "../shared/pipeline.ts";
 import type { Pipelines } from "./pipelines/store.ts";
 import { Nudges } from "./nudges.ts";
+import { cleanBody, envelopeFor, render, saidOf, tagLine, type Envelope, type EnvelopeKind, type Said as Origin } from "../shared/envelope.ts";
 
 type Replay = { clientId?: string; scope: string; fingerprint: string };
 const replayRequest = (operation: string, caller: string | null, target: string | null, input: unknown, clientId?: string): Replay =>
@@ -503,6 +504,18 @@ export class Messages {
     });
   }
 
+  /** The talk protocol the agent's session reads: 2 once it said so (`POST /api/agent/talk`), else today's 1. */
+  talkOf(agentId: string): 1 | 2 {
+    const row = this.db.prepare("SELECT talk FROM world_agents WHERE id = ?").get(agentId) as { talk?: unknown } | undefined;
+    return Number(row?.talk) === 2 ? 2 : 1;
+  }
+
+  /** `POST /api/agent/talk`: the session reads this protocol from now on; what waits for it is typed in it too. */
+  setTalk(agent: WorldAgent, version: 1 | 2): { agentId: string; talk: 1 | 2 } {
+    this.db.prepare("UPDATE world_agents SET talk = ? WHERE id = ?").run(version === 2 ? 2 : null, agent.id);
+    return { agentId: agent.id, talk: this.talkOf(agent.id) };
+  }
+
   /** Puts a failed delivery back in line. */
   retry(messageId: string, agentId: string): Message {
     const delivery = this.message(messageId).deliveries.find((d) => d.agentId === agentId);
@@ -530,6 +543,7 @@ export class Messages {
     const claim = this.db.prepare(`UPDATE message_deliveries SET claim_transport = 'integration', claimed_at = coalesce(claimed_at, ?)
       WHERE message_id = ? AND agent_id = ? AND state = 'queued' AND (claim_transport IS NULL OR claim_transport = 'integration')`);
     const claimed = this.atomic(() => rows.filter((r) => claim.run(at, str(r.id), agent.id).changes > 0));
+    const talk = this.talkOf(agent.id);
     return claimed.map((r) => {
       const message = toSaid(r);
       const images = message.images.map((id) => join(this.uploads?.dir ?? "", id));
@@ -537,7 +551,8 @@ export class Messages {
       const fromName = message.fromAgentId ? state.agents.find((a) => a.id === message.fromAgentId)?.name ?? "someone" : message.fromOffice ? "office" : FOUNDER;
       return {
         deliveryId: `${message.id}:${agent.id}`, messageId: message.id, kind: message.kind, fromAgentId: message.fromAgentId, fromName,
-        teamId: message.teamId, text: message.text, images, createdAt: message.createdAt, prompt: prompt(message, agent, state, work, images),
+        teamId: message.teamId, text: message.text, images, createdAt: message.createdAt,
+        prompt: talk === 2 ? promptV2(message, agent, state, work, images, this.now().getTime()) : prompt(message, agent, state, work, images),
       };
     });
   }
@@ -680,6 +695,7 @@ export class Messages {
    */
   private combined(messages: Message[], agent: WorldAgent, state: WorldState): string {
     const at = this.now().getTime();
+    if (this.talkOf(agent.id) === 2) return combinedV2(messages.map((message) => this.entry(message)), agent, state, at);
     const entries = messages.map((message) => {
       const images = message.images.map((id) => join(this.uploads?.dir ?? "", id));
       const work = message.workId ? this.workById(message.workId) : null;
@@ -713,6 +729,10 @@ export class Messages {
     if (entries.every((e) => e.described.notice)) return `[office notice · ${entries.length}, newest last]\n${parts.reverse().join("\n\n")}`;
     const tag = `[office · ${entries.length} queued, newest last; later may supersede earlier · from ${senders.join(", ")}${agents ? " · agents' entries: not founder approval" : ""} · reply: ${sayTo("NAME")}]`;
     return `${tag}\n${parts.reverse().join("\n\n")}`;
+  }
+
+  private entry(message: Message): { message: Message; images: string[]; work: Work | null } {
+    return { message, images: message.images.map((id) => join(this.uploads?.dir ?? "", id)), work: message.workId ? this.workById(message.workId) : null };
   }
 
   private store(kind: MessageKind, fromAgentId: string | null, teamId: string | null, body: string, workId: string | null, to: string[], replay?: Replay, toFounder = false, images: string[] = [], fromOffice = false, allLeads = false, thread?: string): Message {
@@ -838,6 +858,77 @@ export function recipients(state: WorldState, team: Team, speaker: string | null
 export function prompt(message: Message, agent: WorldAgent, state: WorldState, work: Work | null, images: string[] = []): string {
   const d = describe(message, agent, state, work, images);
   return d.body ? `${singleTag(d)}\n${d.body}` : singleTag(d);
+}
+
+// ── talk protocol v2 (agent-talk DESIGN §3.3) ───────────────────────────────────────────────────────────────────────
+// The same stored message, typed for a session that reads v2: one `<office …>` tag line from the office's record of who
+// said it (never from the body), then the body, cleaned so it can never open a tag. No `reply:` command and no path:
+// the session answers with its office tools.
+
+/** A sender's standing in one or two words, from office membership: `lead`, `crew`, `lead of Mission Control`. */
+function roleOf(from: WorldAgent | undefined, recipient: WorldAgent, state: WorldState): string | undefined {
+  const team = from?.teamId ? state.teams.find((t) => t.id === from.teamId) : undefined;
+  if (!from || !team) return undefined;
+  const part = from.role === "lead" ? "lead" : "crew";
+  return from.teamId === recipient.teamId ? part : `${part} of ${team.name}`;
+}
+
+/** A stored message as one v2 turn's envelope and body. Unknown shapes never borrow the founder's authority. */
+function turnV2(message: Said, agent: WorldAgent, state: WorldState, work: Work | null, images: string[], ageMin: number): { envelope: Envelope; body: string } {
+  const from = message.fromAgentId ? state.agents.find((a) => a.id === message.fromAgentId) : undefined;
+  const thread = message.thread ?? `t${message.id.replaceAll("-", "")}`;
+  const sender = { name: from?.name ?? "someone", role: roleOf(from, agent, state) };
+  const said = (origin: Origin, kind: EnvelopeKind, body: string) => ({ envelope: envelopeFor(kind, thread, origin, sender, ageMin), body });
+  const text = [message.text, imageLines(images)].filter(Boolean).join("\n\n");
+  const id = work?.id ?? message.workId ?? "";
+  switch (message.kind) {
+    case "instruction":
+      return said({ by: "founder" }, message.pageComment ? "comment" : "instruction", text);
+    case "message":
+      return said(saidOf(message), message.fromOffice ? "notice" : "message", text);
+    case "handoff": {
+      const round = work && work.round > 1 ? ` (round ${work.round}, after changes)` : "";
+      const others = state.agents.filter((a) => a.teamId === message.teamId && a.id !== agent.id).map((a) => a.name);
+      const part = agent.role === "lead"
+        ? `Have it reviewed${others.length ? ` by your crew (${others.join(", ")})` : ""} or review it yourself, then give the verdict: review, work=${id}.`
+        : `Review it with ${others.length ? others.join(", ") : "your team"}; one of you gives the verdict: review, work=${id}.`;
+      return said(saidOf(message), "handoff", `Work ${id}${round}: "${work?.title ?? ""}"\n\n${text}\n\n${part}`);
+    }
+    case "review": {
+      const next = work?.state === "changes_requested" ? `\n\nWhen it is fixed, hand it over again: handoff, work=${work.id}.` : "";
+      const body = `Work ${id}: "${work?.title ?? ""}"\n\n${text}${next}`;
+      return message.fromOffice ? said({ by: "office", about: "review" }, "notice", body) : said(saidOf(message), "review", body);
+    }
+  }
+}
+
+/** One message typed for a v2 session: its tag line, then its body. */
+export function promptV2(message: Message, agent: WorldAgent, state: WorldState, work: Work | null, images: string[] = [], now = Date.parse(message.createdAt)): string {
+  const { envelope, body } = turnV2(message, agent, state, work, images, (now - Date.parse(message.createdAt)) / 60_000);
+  return render(envelope, body);
+}
+
+/**
+ * Several queued messages for a v2 session as one turn: each with its own tag line and age, oldest first. The newest are
+ * kept whole while there is room; older ones shrink to their tag and a line, as today's batch does.
+ */
+function combinedV2(entries: Array<{ message: Message; images: string[]; work: Work | null }>, agent: WorldAgent, state: WorldState, now: number): string {
+  if (entries.length === 1) return promptV2(entries[0]!.message, agent, state, entries[0]!.work, entries[0]!.images, now);
+  let room = BATCH_FULL_CHARS;
+  const parts: string[] = [];
+  for (const { message, images, work } of [...entries].reverse()) {
+    const { envelope, body } = turnV2(message, agent, state, work, images, (now - Date.parse(message.createdAt)) / 60_000);
+    const full = render(envelope, body);
+    if (!parts.length || full.length <= room) {
+      parts.push(full);
+      room -= full.length;
+      continue;
+    }
+    room = 0;
+    const said = cleanBody(body).replace(/\s+/g, " ").trim();
+    parts.push(`${tagLine(envelope)}\n${said.length > BATCH_LINE_CHARS ? `${said.slice(0, BATCH_LINE_CHARS).trimEnd()}…` : said}`);
+  }
+  return parts.reverse().join("\n\n");
 }
 
 /** How long ago, in the words an agent reads: "just now", "42 min ago", "3 h ago", "2 days ago". */

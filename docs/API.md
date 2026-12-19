@@ -76,6 +76,7 @@ Every row is checked by `test/api-reference.test.ts` against `agentOperations`. 
 | `teamCheckout` | `POST` | `/api/agent/team/checkout` | `session`, `slug?` (`inbox team checkout [SLUG]`) | `{path, branch, base, devServer}` |
 | `crew` | `POST` | `/api/agent/crew` | `{}` (no session required) | `{text}` |
 | `say` | `POST` | `/api/agent/say` | `session`, `to` or `thread` (not both), `text`, `clientId?` | `Message` (with its `thread`) |
+| `talk` | `POST` | `/api/agent/talk` | `session`, `version` (1 or 2) | `{agentId, talk}`: the talk protocol the session reads from now on. 2 types each delivery with the `<office …>` tag from the office's record and no command or path; 1 (every session's start) is today's text. `inbox mcp` says 2 when it first serves the office's tools |
 | `events` | `POST` | `/api/agent/events` | `session`, `events?` | `{ok}` |
 | `usage` | `POST` | `/api/agent/usage` | `provider: claude \| codex`, `limits` (no session) | `{changed}` |
 | `effort` | `POST` | `/api/agent/effort` | `session`, `report` | `{request: {id, level} \| null}` |

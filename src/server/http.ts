@@ -222,6 +222,7 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     }),
     route("POST", /^\/api\/agent\/crew$/, protocol.crew.request, () => ({ text: needWorld().crewTree().text() })),
     route("POST", /^\/api\/agent\/say$/, protocol.say.request, (_r, b) => needWorld().messages.say(needWorld().resolve(b.session), b)),
+    route("POST", /^\/api\/agent\/talk$/, protocol.talk.request, (_r, b) => needWorld().messages.setTalk(needWorld().resolve(b.session), b.version)),
     route("POST", /^\/api\/agent\/events$/, protocol.events.request, (_r, b) => needWorld().report(b.session, b.events ?? [])),
     // A plan's limits as a harness was told them in a reply's headers (Claude Code's statusline, Pi's Codex replies).
     route("POST", /^\/api\/agent\/usage$/, protocol.usage.request, (_r, b) => {

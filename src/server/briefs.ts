@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { CrewWorktree, Harness, SessionInput, TalkSeat, Team, TeamBrief, TeamFeature, WorldAgent, WorldState } from "../shared/types.ts";
 import { serviceUrl } from "../shared/agent-client.ts";
+import { OFFICE_TOOLS } from "../shared/office-tools.ts";
 import { DEFAULT_LEAD, type CrewChoice } from "../shared/crewtree.ts";
 import type { CrewTreeStore } from "./crewtree.ts";
 import { INBOX_BIN, inboxCommand } from "../shared/pipeline-cli.ts";
@@ -108,9 +109,27 @@ export function hookSettings(cwd: string, systemPrompt = withInboxPath(OFFICE_TA
   return [...(Object.keys(settings).length ? ["--settings", JSON.stringify(settings)] : []), "--append-system-prompt", systemPrompt];
 }
 
-/** Start flags that carry a lead's brief: Claude takes it with its settings (hookSettings), Pi as its own appended system prompt. */
-export const briefFlags = (harness: Harness, cwd: string, brief: string): string[] =>
-  harness === "claude" ? hookSettings(cwd, briefArgument(brief)) : ["--append-system-prompt", briefArgument(brief)];
+/**
+ * Start flags that carry a lead's brief: Claude takes it with its settings (hookSettings), Pi as its own appended system
+ * prompt. A Claude session started on talk protocol v2 also gets the office's tools (`officeToolsFlags`), and its brief
+ * drops today's tag rules: the tools' server says v2's once, and its deliveries carry the `<office …>` tag.
+ */
+export const briefFlags = (harness: Harness, cwd: string, brief: string, talk: 1 | 2 = 1): string[] =>
+  harness !== "claude" ? ["--append-system-prompt", briefArgument(brief)]
+  : talk === 2 ? [...hookSettings(cwd, withoutTagRules(briefArgument(brief))), ...officeToolsFlags()]
+  : hookSettings(cwd, briefArgument(brief));
+
+/** `inbox mcp` as the session's `office` MCP server, reaching this office, with every office tool pre-allowed (never a prompt). */
+export function officeToolsFlags(): string[] {
+  const office = { command: INBOX_BIN, args: ["mcp"], env: { INBOX_URL: serviceUrl() } };
+  return ["--mcp-config", JSON.stringify({ mcpServers: { office } }), "--allowedTools", OFFICE_TOOLS.map((t) => `mcp__office__${t.name}`).join(",")];
+}
+
+/** A brief argument without today's tag rules, as written or with the inbox path. */
+function withoutTagRules(argument: string): string {
+  return [withInboxPath(OFFICE_TAG_RULES), OFFICE_TAG_RULES].map(briefArgument)
+    .reduce((text, rule) => text.split(rule).join("").replace(/ {2,}/g, " ").trim(), argument);
+}
 
 export interface BriefsDeps {
   source: AgentSource | null;

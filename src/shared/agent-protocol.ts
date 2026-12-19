@@ -144,6 +144,8 @@ export const worktreePaneSchema = object({ session: sessionSchema, slug: optiona
 export const worktreeFinishSchema = object({ session: sessionSchema, worktree: nonempty, force: optional(boolean) });
 export const desktopTeamSchema = object({ session: sessionSchema, name: nonempty, purpose: optional(text) });
 export const saySchema = object({ session: sessionSchema, to: optional(nonempty), thread: optional(nonempty), text: nonempty, clientId: optional(nonempty) });
+/** A session says which talk protocol it reads (`inbox mcp` says 2 once it serves the office's tools). */
+export const talkSchema = object({ session: sessionSchema, version: oneOf([1, 2]) });
 export const handoffSchema = object({ session: sessionSchema, title: maybeText, summary: nonempty, to: maybeText, work: maybeText, clientId: optional(nonempty) });
 export const reviewSchema = object({ session: sessionSchema, work: nonempty, verdict: oneOf(["accept", "changes"]), notes: maybeText,
   clientId: optional(nonempty), round: optional(positiveInteger) });
@@ -253,6 +255,7 @@ export const agentOperations = {
   teamCheckout: post("/api/agent/team/checkout", worktreePaneSchema, object({ path: text, branch: text, base: nullText, devServer: optional(nullable(devServerResponse)) })),
   crew: post("/api/agent/crew", emptySchema, object({ text })),
   say: post("/api/agent/say", saySchema, messageResponse),
+  talk: post("/api/agent/talk", talkSchema, object({ agentId: text, talk: oneOf([1, 2]) })),
   events: post("/api/agent/events", eventsSchema, okResponse),
   usage: post("/api/agent/usage", usageSchema, object({ changed: boolean })),
   effort: post("/api/agent/effort", effortSchema, object({ request: nullable(object({ id: text, level: text })) })),

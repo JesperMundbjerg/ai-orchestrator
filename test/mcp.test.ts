@@ -49,7 +49,7 @@ async function office(t: { after: (fn: () => void | Promise<void>) => void }) {
   return { world, agent, connect };
 }
 
-test("inbox mcp lists the session's tools by seat, serves the rules once, and its calls reach the office", async (t) => {
+test("inbox mcp lists the session's tools by seat, serves the rules once, says the session reads v2, and its calls reach the office", async (t) => {
   const { world, agent, connect } = await office(t);
   const crew = await connect("crew");
   assert.equal(crew.getInstructions(), OFFICE_RULES);
@@ -58,6 +58,8 @@ test("inbox mcp lists the session's tools by seat, serves the rules once, and it
   assert.deepEqual(listed.find((x) => x.name === "say")!._meta, { "anthropic/alwaysLoad": true });
   assert.equal(listed.find((x) => x.name === "team")!._meta, undefined, "team waits behind tool search");
   assert.equal(listed.find((x) => x.name === "team")!.annotations?.readOnlyHint, true);
+  assert.equal(world.messages.talkOf(agent("crew").id), 2, "a session served the office's tools reads talk v2");
+  assert.equal(world.messages.talkOf(agent("lead").id), 1, "and no other");
 
   const lead = await connect("lead");
   assert.deepEqual((await lead.listTools()).tools.map((x) => x.name), ["say", "team", "decide", "milestone", "crew_guide", "crew_finish"]);

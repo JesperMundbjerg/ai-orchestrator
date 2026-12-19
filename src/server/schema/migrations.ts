@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -859,4 +859,13 @@ export function sdkPermissions(db: DatabaseSync): void {
     UNIQUE (session, request_id)
   );
   CREATE INDEX IF NOT EXISTS sdk_permissions_waiting ON sdk_permissions (state) WHERE state = 'waiting';`);
+}
+
+/**
+ * Append-only migration 48: the talk protocol a session reads (agent-talk DESIGN §4). NULL is today's (v1); 2 is the
+ * typed `<office …>` tag and the office's tools. A session says it once its tools are served (`inbox mcp`); every
+ * delivery renders in it when typed.
+ */
+export function sessionTalk(db: DatabaseSync): void {
+  addColumn(db, "world_agents", "talk", "INTEGER");
 }

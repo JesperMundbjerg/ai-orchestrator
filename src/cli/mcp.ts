@@ -27,7 +27,10 @@ export function listed(tool: OfficeTool, role: ToolRole) {
 
 export interface McpOptions { baseUrl?: string; input?: Readable; output?: Writable }
 
-/** Serves the session's tools until the harness closes the pipe. The seat is asked once, when the tools are first listed. */
+/**
+ * Serves the session's tools until the harness closes the pipe. When the tools are first listed the office is told the
+ * session reads talk protocol v2 (its deliveries are typed with the `<office …>` tag from then on) and asked its seat.
+ */
 export async function serveMcp(session: SessionInput, options: McpOptions = {}): Promise<void> {
   const client = createAgentClient({ session, ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}) });
   const request = createAgentRequest(options.baseUrl ? { baseUrl: options.baseUrl } : {});
@@ -35,9 +38,12 @@ export async function serveMcp(session: SessionInput, options: McpOptions = {}):
   let seat: TalkSeat | null = null;
   const tools = async () => {
     if (!seat) {
-      try { seat = (await client.team()).talk ?? FALLBACK_SEAT; }
+      try {
+        await client.talk({ version: 2 });
+        seat = (await client.team()).talk ?? FALLBACK_SEAT;
+      }
       catch (err) {
-        process.stderr.write(`inbox mcp: the office did not say this session's seat (${err instanceof Error ? err.message : String(err)}); serving what every agent has\n`);
+        process.stderr.write(`inbox mcp: the office did not take this session's talk version or say its seat (${err instanceof Error ? err.message : String(err)}); serving what every agent has\n`);
         return { role: FALLBACK_SEAT.role, list: toolsFor(FALLBACK_SEAT.role, FALLBACK_SEAT.features) };
       }
     }
