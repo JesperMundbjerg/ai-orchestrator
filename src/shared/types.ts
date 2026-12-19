@@ -296,6 +296,29 @@ export interface AgentCapabilities extends Pick<Capabilities, "changeEffort" | "
   move?: "office" | "terminal";
 }
 
+/**
+ * The office's LaunchAgent (macOS, Settings): whether the founder installed it, whether launchd holds it and runs this office,
+ * and why an office does not offer it. Only the live office offers it.
+ */
+export interface LaunchAgentState {
+  /** The office runs on macOS: elsewhere there is nothing to show. */
+  mac: boolean;
+  offered: boolean;
+  /** Why this office does not offer it (a scratch office, a missing opt-in). */
+  refused?: string;
+  /** The one file installing writes. */
+  file: string;
+  installed: boolean;
+  /** launchd holds the job now. */
+  loaded: boolean;
+  /** This office is the job's run. */
+  runsThis: boolean;
+  /** Installed, but switched off in Login Items (launchd lists it disabled), so it starts nothing. */
+  switchedOff: boolean;
+  /** The office keeps the Mac from idle sleep now, while an agent works. */
+  awake: boolean;
+}
+
 /** Claude sessions in the office (Settings, a preview, off by default): only while it is on can a session move into the office. */
 export interface SdkPreviewState {
   enabled: boolean;

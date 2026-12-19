@@ -38,6 +38,7 @@ export const agentPatchSchema = object({ name: maybeText, teamId: optional(nulla
 export const setEffortSchema = object({ level: nonempty });
 export const moveAgentSchema = object({ to: oneOf(["office", "terminal"]) });
 export const sdkPreviewSchema = object({ enabled: boolean });
+export const launchAgentSchema = object({ on: boolean });
 export const laneRecoverSchema = object({ agentId: nonempty });
 
 const choice = object({ harness: nonempty, model: nonempty, effort: nonempty });

@@ -58,6 +58,9 @@ export function assertScratchEnvironment(env: NodeJS.ProcessEnv): number {
     if (env[key] !== "0") throw new Error(`Scratch office requires ${key}=0`);
   }
   if (env.HERDR_SOCKET_PATH !== "/nonexistent" || env.HERDR_BIN_PATH !== "/usr/bin/false") throw new Error("Scratch office requires disabled herdr paths");
+  // The office's LaunchAgent (src/server/launchagent.ts): a scratch office never offers it, nor runs as launchd's.
+  if ((env.INBOX_LAUNCHAGENT ?? "0") !== "0") throw new Error("Scratch office requires INBOX_LAUNCHAGENT=0");
+  if (env.INBOX_LAUNCHAGENT_RUN !== undefined) throw new Error("Scratch office must not carry INBOX_LAUNCHAGENT_RUN");
   return port;
 }
 
@@ -88,7 +91,10 @@ export async function stopScratchRecord(record: ScratchRecord, options: StopOpti
 }
 
 export async function spawnScratchOffice(executable: string, args: string[], options: SpawnOptions): Promise<{ child: ChildProcess; record: ScratchRecord; stop: () => Promise<void> }> {
-  const port = assertScratchEnvironment(options.env ?? process.env);
+  // The LaunchAgent opt-in is always off in a scratch office, and launchd's mark never reaches one, whatever the launcher had.
+  const { INBOX_LAUNCHAGENT_RUN: _mark, ...inherited } = options.env ?? process.env;
+  options = { ...options, env: { ...inherited, INBOX_LAUNCHAGENT: "0" } };
+  const port = assertScratchEnvironment(options.env!);
   if (!["darwin", "linux"].includes(process.platform) || options.shell) throw new Error("Scratch children require macOS/Linux and no shell");
   const token = randomUUID();
   const child = spawn(executable, args, { ...options, detached: true, env: { ...(options.env ?? process.env), [TOKEN]: token } });

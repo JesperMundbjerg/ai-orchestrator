@@ -32,6 +32,7 @@ import { SdkSource } from "./sdk/sdk-source.ts";
 import { SdkSessions } from "./sdk/sessions.ts";
 import { Moves } from "./sdk/move.ts";
 import { SdkPreview } from "./sdk/preview.ts";
+import { Awake, LaunchAgent } from "./launchagent.ts";
 
 /** Why something changed, as the services say it and the board's event stream carries it. */
 export type ChangeReason =
@@ -256,6 +257,8 @@ export interface OfficeConfig {
   stallWatch?: boolean;
   /** Claude Code's projects folder, whose transcripts the office copies; defaults to the founder's (records/transcripts.ts). */
   claudeProjects?: string;
+  /** The office's LaunchAgent (launchagent.ts), offered by the live office only: its port, and whether launchd started it. */
+  launchAgent?: { port: number; startedByAgent: boolean };
   log?: (line: string) => void;
 }
 
@@ -272,6 +275,8 @@ export interface Office {
   sdkPreview: SdkPreview;
   /** Moving an agent's session between its terminal and the office (sdk/move.ts). */
   moves: Moves;
+  /** The office's LaunchAgent, the founder's to install from Settings (launchagent.ts); absent when not configured. */
+  launchAgent: LaunchAgent | undefined;
   inbox: Inbox;
   autoApprove: AutoApprove;
   world: World;
@@ -335,6 +340,11 @@ export function createOffice(config: OfficeConfig): Office {
   const usage = new Usage(db, undefined, config.usageRoots ?? USAGE_ROOTS);
   // Claude sessions in the office, a preview in Settings: off by default, and while off no start path runs one.
   const sdkPreview = new SdkPreview(db);
+  // An office launchd started keeps the Mac from idle sleep while an agent works (launchagent.ts); no other office does.
+  const awake = config.launchAgent?.startedByAgent ? new Awake() : null;
+  const launchAgent = config.launchAgent
+    ? new LaunchAgent({ dataDir: dir, port: config.launchAgent.port, startedByAgent: config.launchAgent.startedByAgent, awake: () => awake?.holding() ?? false })
+    : undefined;
   const crew = new CrewTreeStore(dir, { piStore: config.piStore, pause: () => usage.crewPause(), office: () => sdkPreview.enabled() });
   crew.seed();
   // Standing lanes whose project declares an attach command: checked when read, recovered only when you ask.
@@ -432,6 +442,8 @@ export function createOffice(config: OfficeConfig): Office {
   permissions.onChange = () => bus.publish("permission");
   sdkPreview.onChange = () => world.onChange("world");
   sdk.onConversation = () => bus.publish("conversation");
+  const working = () => [...herdr.live(), ...sdk.live()].some((agent) => agent.status === "working");
+  if (awake) bus.subscribe((reason) => { if (reason === "presence") awake.update(working()); });
 
   const syncLaneRouting = () => laneRouting.sync(world.snapshot(), piPaused(crew.state().tree.mode, usage.crewPause()));
   // Work bound to a run that landed is accepted with its landing; this catches runs that closed before that, or whose acceptance failed.
@@ -458,7 +470,7 @@ export function createOffice(config: OfficeConfig): Office {
 
   const guarded = (name: string, fn: () => void) => { try { fn(); } catch (err) { log(`${name}: ${(err as Error).message}`); } };
   return {
-    dir, db, herdr, sdk, permissions, sdkPreview, moves, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, transcripts, metrics, nudges, stalls, bus, sweeps,
+    dir, db, herdr, sdk, permissions, sdkPreview, moves, launchAgent, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, transcripts, metrics, nudges, stalls, bus, sweeps,
     start() {
       connection.begin();
       void stalls?.start().catch((err: Error) => log(`stall watch: ${err.message}`));
@@ -466,6 +478,7 @@ export function createOffice(config: OfficeConfig): Office {
       // Every session whose keeper still runs is reattached; one that lost its keeper is cut, to resume by id.
       void sdk.start().catch((err: Error) => log(`sdk: ${err.message}`));
       void switches.resume();
+      awake?.update(working());
       guarded("lane routing", syncLaneRouting);
       guarded("landed work", reconcileLanded);
       sweeps.start(30_000);
@@ -476,6 +489,7 @@ export function createOffice(config: OfficeConfig): Office {
       herdr.stop();
       // The sessions stay with their keepers, for the next office.
       sdk.stop();
+      awake?.stop();
       machine?.stop();
       stalls?.stop();
       db.close();

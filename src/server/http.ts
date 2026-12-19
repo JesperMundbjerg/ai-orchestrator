@@ -37,6 +37,7 @@ import { permissionAnswerSchema, type PermissionItems } from "./sdk/permission-i
 import type { SdkSource } from "./sdk/sdk-source.ts";
 import type { Moves } from "./sdk/move.ts";
 import type { SdkPreview } from "./sdk/preview.ts";
+import type { LaunchAgent } from "./launchagent.ts";
 import { COMMENT_ID, commentEvent, parsePathFilter, parseVerificationFilter } from "../shared/pagecomments.ts";
 import { pipelineSchemas, waiverSchemas, overrideSchema, layoutSchema, deliveryHandoffSchema, deliveryReviewSchema, pipelineSubmitSchema, telemetryQuery, telemetryReportSchema } from "./pipelines/protocol.ts";
 import { connect, type ChangeBus } from "./office.ts";
@@ -54,7 +55,7 @@ function route<T>(method: string, pattern: RegExp, schema: Schema<T>, handler: (
   return [method, pattern, (req, body, params) => handler(req, schema.parse(body), params)];
 }
 
-export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; transcripts?: Transcripts; metrics?: MetricsReports; inputLog?: InputLog; bus?: ChangeBus; sdk?: SdkSource; permissions?: PermissionItems; sdkPreview?: SdkPreview; moves?: Moves }): Server {
+export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; transcripts?: Transcripts; metrics?: MetricsReports; inputLog?: InputLog; bus?: ChangeBus; sdk?: SdkSource; permissions?: PermissionItems; sdkPreview?: SdkPreview; moves?: Moves; launchAgent?: LaunchAgent }): Server {
   const inputLog = opts.inputLog ?? new InputLog();
   const clients = new Set<ServerResponse>();
   // The office's announcements, wired by its composition root (office.ts); a server made without one wires its own.
@@ -86,6 +87,13 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     // Claude sessions in the office: the founder's preview switch (Settings), off by default.
     route("GET", /^\/api\/settings\/sdk-preview$/, emptySchema, () => needPreview().state()),
     route("POST", /^\/api\/settings\/sdk-preview$/, validation.sdkPreviewSchema, (_r, b) => needPreview().set(b.enabled)),
+    // The office's LaunchAgent (macOS): installed and removed by the founder from Settings on the office's own page, never
+    // by a request without its origin.
+    route("GET", /^\/api\/settings\/launchagent$/, emptySchema, () => needLaunchAgent().state()),
+    route("POST", /^\/api\/settings\/launchagent$/, validation.launchAgentSchema, (r, b) => {
+      if (!allowedHosts.has(String(r.headers.origin ?? "").replace(/^https?:\/\//, ""))) throw new InboxError(403, "the office's LaunchAgent is installed and removed only from Settings, on the office's own page");
+      return b.on ? needLaunchAgent().install() : needLaunchAgent().remove();
+    }),
     route("GET", /^\/api\/items\/([\w-]+)$/, emptySchema, (_r, _b, [id]) => inbox.detail(id!)),
     route("POST", /^\/api\/items\/([\w-]+)\/replies$/, validation.answerSchema, (_r, b, [id]) => inbox.answer(id!, b)),
     route("POST", /^\/api\/items\/([\w-]+)\/snooze$/, validation.snoozeSchema, (_r, b, [id]) => inbox.snooze(id!, b.until)),
@@ -311,6 +319,11 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
   function needSdk(): { source: SdkSource; permissions: PermissionItems } {
     if (!opts.sdk || !opts.permissions) throw new InboxError(404, "this service runs no SDK sessions");
     return { source: opts.sdk, permissions: opts.permissions };
+  }
+
+  function needLaunchAgent(): LaunchAgent {
+    if (!opts.launchAgent) throw new InboxError(404, "this service has no LaunchAgent");
+    return opts.launchAgent;
   }
 
   function needPreview(): SdkPreview {

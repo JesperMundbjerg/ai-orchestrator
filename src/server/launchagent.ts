@@ -1,0 +1,421 @@
+// The office's LaunchAgent (macOS; founder decision D9, host step 16): a per-user launchd job, off until the founder installs
+// it from Settings, that starts the office at login and again after it fails, while the office keeps the Mac from idle sleep
+// as long as an agent works. Installing writes one file, ~/Library/LaunchAgents/<LABEL>.plist, and loads nothing: launchd
+// reads it at the next login, and restart-office hands the office to it (scripts/restart-office.ts). Removing deletes the
+// file; a job loaded beside another office is let go, and the office it runs keeps running until it restarts. Only the live
+// office offers it (INBOX_LAUNCHAGENT=1, the account's own HOME, ~/.review-inbox and port 4870), so a scratch office can
+// neither install it nor read or touch the live job. Keepers are detached (their own process group), so launchd's stop of the
+// office's run, which ends the run's process group, leaves every session running.
+//
+// Adapted from infinitary @97945c37 (MIT): src/core/helper/serviceLifecycle.ts (agentPlist, jobRunsOf, launchdKeeps, the
+// restart's let-go wait), src/core/helper/background.ts (bootPlist: Aqua only, an app's priority, restarted after a failure),
+// src/main/startAtBoot.ts (macStartAtBoot: the login agent's file, its log, the off path), src/core/hostEnv.ts
+// (mergeSearchPath) and src/core/userBin.ts (readLoginShellPath, parseMarkedPath, installerDirs, the quiet startup).
+
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { LaunchAgentState } from "../shared/types.ts";
+import { InboxError } from "./errors.ts";
+
+/** The job's label, and its file's name. */
+export const LABEL = "local.review-inbox.office";
+/** The opt-in: only an office started with it offers the LaunchAgent (the founder's restart script sets it). */
+export const OPT_IN = "INBOX_LAUNCHAGENT";
+/** Set by the job's file, so the office knows launchd started it; main.ts takes it out of the environment before anything starts. */
+export const RUN_ENV = "INBOX_LAUNCHAGENT_RUN";
+/** The live office's port: an office on any other is a scratch one. */
+export const LIVE_PORT = 4870;
+/** The office's own settings the job's file carries, as the installing office runs with them; nothing else of its environment. */
+export const OFFICE_KEYS = [
+  "HERDR_BIN_PATH", "HERDR_SOCKET_PATH", "INBOX_CODEX_ACCOUNT_POLLING", "INBOX_PRESENCE_DISCOVERY", "INBOX_BROWSER_CLEANUP",
+  "INBOX_STALL_WATCH", "CLAUDE_CONFIG_DIR",
+] as const;
+
+const ROOT = fileURLToPath(new URL("../..", import.meta.url));
+
+/** The job's file under `home`. */
+export function agentFile(home: string): string {
+  return join(home, "Library", "LaunchAgents", `${LABEL}.plist`);
+}
+
+export function jobOf(uid: number): string {
+  return `gui/${uid}/${LABEL}`;
+}
+
+/** What one `launchctl` call answered: `code` is its exit status, absent when it did not exit on its own. */
+export type LaunchctlResult = { ok: boolean; output: string; code?: number };
+export type Launchctl = (args: readonly string[]) => Promise<LaunchctlResult>;
+
+/** The system's launchctl. */
+export const systemLaunchctl: Launchctl = (args) => new Promise((done) => {
+  execFile("/bin/launchctl", [...args], { timeout: 5_000, encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }, (error, stdout, stderr) => {
+    const output = `${stdout ?? ""}${stderr ?? ""}`.trim();
+    if (!error) return done({ ok: true, output, code: 0 });
+    const code = (error as { code?: unknown }).code;
+    done({ ok: false, output: output || error.message, ...(typeof code === "number" ? { code } : {}) });
+  });
+});
+
+/** launchctl's exit status for a service its domain does not hold. */
+const NO_SUCH_SERVICE = 113;
+
+/** The pid of the job's run now, from `launchctl print`; null when none runs. */
+export function runPid(print: string): number | null {
+  const pid = /^\s*pid = (\d+)\s*$/m.exec(print)?.[1];
+  return pid ? Number(pid) : null;
+}
+
+/** Whether `launchctl print-disabled gui/<uid>` lists the label as switched off (Login Items, or `launchctl disable`). */
+export function switchedOff(printDisabled: string, label = LABEL): boolean {
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`"${escaped}"\\s*=>\\s*(?:disabled|true)\\b`).test(printDisabled);
+}
+
+const xml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/**
+ * The job's file: node running the office from this checkout, at load and again after any end but a clean exit; in the
+ * logged-in session only, never a remote one's; at the priority of an app the person started (unnamed, launchd throttles
+ * it and every agent's builds under it); its output appended to the data folder's office.log, as restart-office does.
+ */
+export function officePlist(o: { execPath: string; root: string; log: string; env: Readonly<Record<string, string>> }): string {
+  const env = Object.entries(o.env).sort(([a], [b]) => a.localeCompare(b));
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    "<dict>",
+    "\t<key>Label</key>",
+    `\t<string>${xml(LABEL)}</string>`,
+    "\t<key>ProgramArguments</key>",
+    "\t<array>",
+    `\t\t<string>${xml(o.execPath)}</string>`,
+    `\t\t<string>${xml(join(o.root, "src", "server", "main.ts"))}</string>`,
+    "\t</array>",
+    "\t<key>WorkingDirectory</key>",
+    `\t<string>${xml(o.root)}</string>`,
+    "\t<key>LimitLoadToSessionType</key>",
+    "\t<string>Aqua</string>",
+    "\t<key>RunAtLoad</key>",
+    "\t<true/>",
+    "\t<key>KeepAlive</key>",
+    "\t<dict>",
+    "\t\t<key>SuccessfulExit</key>",
+    "\t\t<false/>",
+    "\t</dict>",
+    "\t<key>ProcessType</key>",
+    "\t<string>Interactive</string>",
+    "\t<key>StandardOutPath</key>",
+    `\t<string>${xml(o.log)}</string>`,
+    "\t<key>StandardErrorPath</key>",
+    `\t<string>${xml(o.log)}</string>`,
+    "\t<key>EnvironmentVariables</key>",
+    "\t<dict>",
+    ...env.flatMap(([key, value]) => [`\t\t<key>${xml(key)}</key>`, `\t\t<string>${xml(value)}</string>`]),
+    "\t</dict>",
+    "</dict>",
+    "</plist>",
+    "",
+  ].join("\n");
+}
+
+/** What the job's file gives the office: where it is, the opt-in, launchd's mark, and the office's own settings as `env` has them. */
+export function agentEnv(env: NodeJS.ProcessEnv, at: { port: number; dataDir: string }): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of OFFICE_KEYS) if (env[key]) out[key] = env[key]!;
+  return { ...out, INBOX_PORT: String(at.port), INBOX_DATA_DIR: at.dataDir, [OPT_IN]: "1", [RUN_ENV]: LABEL };
+}
+
+/** KEY=VALUE lines; blank lines, `# comments` and a leading `export` are allowed, and quotes around a value are dropped. */
+export function parseEnvFile(text: string): Record<string, string> {
+  const vars: Record<string, string> = {};
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim().replace(/^export\s+/, "");
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    if (eq < 1) continue;
+    const key = line.slice(0, eq).trim();
+    let value = line.slice(eq + 1).trim();
+    if (value.length > 1 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) value = value.slice(1, -1);
+    vars[key] = value;
+  }
+  return vars;
+}
+
+// ---- The person's search path: launchd starts the office with /usr/bin:/bin:/usr/sbin:/sbin, where claude, git, node and gh
+// from Homebrew or a version manager are not, so the person's own shell is asked once, as their terminal would build it.
+
+/** A login shell can stall on a prompt: an ask gets this and no more. */
+export const SHELL_ASK_MS = 3_000;
+const PATH_MARK = "__REVIEW_INBOX_LOGIN_PATH__";
+/** Quiets the usual interactive startup (an update check that asks, a multiplexer that takes over, an instant prompt); never PATH. */
+const QUIET_STARTUP_ENV = { DISABLE_AUTO_UPDATE: "true", DISABLE_UPDATE_PROMPT: "true", ZSH_TMUX_AUTOSTART: "false", POWERLEVEL9K_INSTANT_PROMPT: "off" };
+
+export type ShellMiss = "timeout" | "exit" | "unparsable";
+export type ShellAnswer = { entries: string[] } | { miss: ShellMiss };
+
+/** The search path between the last pair of marks, or nothing: a greeting or a title sequence lands outside them. */
+export function parseMarkedPath(output: string): string[] | undefined {
+  const parts = output.split(PATH_MARK);
+  if (parts.length < 3) return undefined;
+  const entries = (parts[parts.length - 2] ?? "").split(delimiter).map((e) => e.trim()).filter((e) => e.startsWith("/"));
+  return entries.length > 0 ? entries : undefined;
+}
+
+/**
+ * `$SHELL -ilc` (interactive: where nvm and most version managers are set up) or `-lc`, printing only the search path
+ * between marks; stdin closed, so a startup file that asks reads end-of-file; in its own process group, so a timeout ends
+ * whatever the startup files started. Nothing else of the shell's environment is read. Never throws.
+ */
+export function readShellPath(env: NodeJS.ProcessEnv, mode: "interactive" | "login", ms = SHELL_ASK_MS): Promise<ShellAnswer> {
+  const shell = env.SHELL?.trim() || "/bin/zsh";
+  return new Promise((done) => {
+    let settled = false;
+    let child: ChildProcess;
+    const finish = (answer: ShellAnswer) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      done(answer);
+    };
+    try {
+      child = spawn(shell, [mode === "interactive" ? "-ilc" : "-lc", `printf '%s%s%s' '${PATH_MARK}' "$PATH" '${PATH_MARK}'`], {
+        env: { ...env, ...QUIET_STARTUP_ENV }, stdio: ["ignore", "pipe", "ignore"], detached: true,
+      });
+    } catch {
+      done({ miss: "exit" });
+      return;
+    }
+    const timer = setTimeout(() => {
+      try { if (child.pid) process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
+      finish({ miss: "timeout" });
+    }, ms);
+    let output = "";
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => { output += chunk; });
+    child.on("error", () => finish({ miss: "exit" }));
+    child.on("close", (code) => {
+      if (code !== 0) return finish({ miss: "exit" });
+      const entries = parseMarkedPath(output);
+      finish(entries ? { entries } : { miss: "unparsable" });
+    });
+  });
+}
+
+export type ShellPath = { source: "interactive" | "login" | "process"; entries: string[]; misses: string[] };
+
+/** The interactive shell's path, else the login shell's (asked alongside, so the fallback costs no wait), else none. */
+export async function shellPath(env: NodeJS.ProcessEnv, read = readShellPath): Promise<ShellPath> {
+  const interactive = read(env, "interactive");
+  const login = read(env, "login");
+  const first = await interactive;
+  if ("entries" in first) return { source: "interactive", entries: first.entries, misses: [] };
+  const second = await login;
+  if ("entries" in second) return { source: "login", entries: second.entries, misses: [`interactive shell: ${first.miss}`] };
+  return { source: "process", entries: [], misses: [`interactive shell: ${first.miss}`, `login shell: ${second.miss}`] };
+}
+
+/** Where installers put programs on a Mac, after the shell's path: Homebrew (Apple silicon, Intel), a hand install, MacPorts. */
+export function installerDirs(home: string): string[] {
+  return ["/opt/homebrew/bin", "/usr/local/bin", join(home, ".local", "bin"), "/opt/local/bin"];
+}
+
+/**
+ * The search path every child gets: what the process path has that the shell's lacks (an addition made on purpose keeps its
+ * precedence), the shell's path in its order, the installers' folders it lacks, then the rest. Under launchd the process path
+ * is only system folders the shell's already holds, so a child sees what the person's terminal would.
+ */
+export function mergeSearchPath(shell: readonly string[], processPath: string | undefined, installers: readonly string[]): string {
+  const processEntries = (processPath ?? "").split(delimiter).filter(Boolean);
+  const fromShell = new Set(shell);
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  const add = (entry: string) => { if (!seen.has(entry)) { seen.add(entry); merged.push(entry); } };
+  for (const entry of processEntries) if (!fromShell.has(entry)) add(entry);
+  for (const entry of shell) add(entry);
+  for (const entry of installers) add(entry);
+  for (const entry of processEntries) add(entry);
+  return merged.join(delimiter);
+}
+
+/**
+ * An office launchd started: office.env fills the settings the job's file does not name (restart-office's order: the
+ * environment over office.env), and PATH becomes the person's own, both before anything starts. Returns the log line.
+ */
+export async function atLogin(env: NodeJS.ProcessEnv, dataDir: string, read = shellPath): Promise<string> {
+  const file = join(dataDir, "office.env");
+  const kept = existsSync(file) ? parseEnvFile(readFileSync(file, "utf8")) : {};
+  let filled = 0;
+  for (const [key, value] of Object.entries(kept)) if (env[key] === undefined) { env[key] = value; filled++; }
+  const found = await read(env);
+  env.PATH = mergeSearchPath(found.entries, env.PATH, installerDirs(env.HOME?.trim() || homedir()));
+  const why = found.misses.length ? ` (${found.misses.join("; ")})` : "";
+  return `office: started by its LaunchAgent; children search the ${found.source} path, ${found.entries.length} entries${why}; ${filled} settings from office.env`;
+}
+
+/**
+ * main.ts, before anything starts: whether launchd started this office. Its mark leaves the environment, so no child inherits
+ * it, and such an office takes office.env and the person's search path first (`atLogin`).
+ */
+export async function fromLaunchAgent(env: NodeJS.ProcessEnv, dataDir: string, log: (line: string) => void = console.log, read = shellPath): Promise<boolean> {
+  const started = env[RUN_ENV] === LABEL;
+  delete env[RUN_ENV];
+  if (started) log(await atLogin(env, dataDir, read));
+  return started;
+}
+
+// ---- The founder's install and removal, from Settings.
+
+function canonical(path: string): string {
+  const absolute = resolve(path);
+  try { return realpathSync(absolute); } catch { return absolute; }
+}
+
+export interface LaunchAgentOptions {
+  /** The office's data folder and port. */
+  dataDir: string;
+  port: number;
+  /** Whether launchd started this office (main.ts read RUN_ENV). */
+  startedByAgent?: boolean;
+  env?: NodeJS.ProcessEnv;
+  /** HOME, under which the file goes, and the account's own home, which it must be. */
+  home?: string;
+  accountHome?: string;
+  uid?: number;
+  pid?: number;
+  platform?: string;
+  root?: string;
+  execPath?: string;
+  launchctl?: Launchctl;
+  /** Whether the office holds its power assertion now (Awake). */
+  awake?: () => boolean;
+}
+
+export class LaunchAgent {
+  private readonly o: Required<Omit<LaunchAgentOptions, "awake">> & { awake: () => boolean };
+
+  constructor(options: LaunchAgentOptions) {
+    this.o = {
+      startedByAgent: false, env: process.env, home: homedir(), accountHome: userInfo().homedir, uid: userInfo().uid,
+      pid: process.pid, platform: process.platform, root: ROOT, execPath: process.execPath, launchctl: systemLaunchctl,
+      awake: () => false, ...options,
+    };
+  }
+
+  get file(): string {
+    return agentFile(this.o.home);
+  }
+
+  /** Why this office does not offer it, or null for the live office. Removing is refused alike: a scratch office never touches the live job. */
+  refusal(): string | null {
+    const o = this.o;
+    if (o.platform !== "darwin") return "the office starts at login only on macOS";
+    if (!["1", "true"].includes(String(o.env[OPT_IN] ?? "").trim().toLowerCase())) return `this office was not started with ${OPT_IN}=1, which the founder's restart script sets`;
+    if (canonical(o.home) !== canonical(o.accountHome)) return "this office runs with another HOME than the account's own";
+    if (canonical(o.dataDir) !== canonical(join(o.accountHome, ".review-inbox"))) return "this office's data folder is not the live one, ~/.review-inbox";
+    if (o.port !== LIVE_PORT) return `this office does not listen on the live port, ${LIVE_PORT}`;
+    return null;
+  }
+
+  async state(): Promise<LaunchAgentState> {
+    const o = this.o;
+    const refused = this.refusal();
+    const installed = existsSync(this.file);
+    const base: LaunchAgentState = {
+      mac: o.platform === "darwin", offered: refused === null, ...(refused ? { refused } : {}), file: this.file, installed,
+      loaded: false, runsThis: false, switchedOff: false, awake: o.awake(),
+    };
+    // launchd is asked only by the live office, and only once there is something of it to ask about.
+    if (refused || !(installed || o.startedByAgent)) return base;
+    const job = await o.launchctl(["print", jobOf(o.uid)]);
+    const loaded = job.ok;
+    const off = !loaded && installed ? switchedOff((await o.launchctl(["print-disabled", `gui/${o.uid}`])).output) : false;
+    return { ...base, loaded, runsThis: loaded && runPid(job.output) === o.pid, switchedOff: off };
+  }
+
+  /** Writes the job's file and loads nothing: launchd reads it at the next login, and restart-office hands the office to it. */
+  async install(): Promise<LaunchAgentState> {
+    const refused = this.refusal();
+    if (refused) throw new InboxError(409, `not installed: ${refused}`);
+    const o = this.o;
+    const text = officePlist({ execPath: o.execPath, root: o.root, log: join(o.dataDir, "office.log"), env: agentEnv(o.env, { port: o.port, dataDir: o.dataDir }) });
+    mkdirSync(dirname(this.file), { recursive: true });
+    const aside = `${this.file}.${o.pid}.tmp`;
+    writeFileSync(aside, text, { mode: 0o600 });
+    renameSync(aside, this.file);
+    return this.state();
+  }
+
+  /**
+   * Deletes the job's file, so no login starts the office. A job loaded with no run of this office's is let go; the one that
+   * runs this office stays loaded, since letting it go would stop the office answering, until the office restarts.
+   */
+  async remove(): Promise<LaunchAgentState> {
+    const refused = this.refusal();
+    if (refused) throw new InboxError(409, `not removed: ${refused}`);
+    const o = this.o;
+    rmSync(this.file, { force: true });
+    const job = await o.launchctl(["print", jobOf(o.uid)]);
+    if (job.ok && runPid(job.output) !== o.pid) {
+      const out = await o.launchctl(["bootout", jobOf(o.uid)]);
+      if (!out.ok && (await o.launchctl(["print", jobOf(o.uid)])).code !== NO_SUCH_SERVICE) {
+        throw new InboxError(502, `the file is gone, but launchd would not let the job go: ${out.output}`);
+      }
+    }
+    return this.state();
+  }
+}
+
+// ---- Keeping the Mac awake while an agent works (an office launchd runs only).
+
+export interface AwakeOptions {
+  /** Starts the assertion: `caffeinate -i -w <office pid>`, which also ends with the office. */
+  start?: () => ChildProcess;
+  /** How long nobody works before it is let go, so a pause between turns does not flap it. */
+  idleMs?: number;
+}
+
+/**
+ * Holds `caffeinate -i` (no idle sleep; a closed lid still sleeps the Mac) while any agent works, and lets it go once nobody
+ * has for `idleMs`. Only the child it started is ever signalled.
+ */
+export class Awake {
+  private child: ChildProcess | null = null;
+  private idle: ReturnType<typeof setTimeout> | null = null;
+  private readonly start: () => ChildProcess;
+  private readonly idleMs: number;
+
+  constructor(options: AwakeOptions = {}) {
+    this.start = options.start ?? (() => spawn("/usr/bin/caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" }));
+    this.idleMs = options.idleMs ?? 60_000;
+  }
+
+  holding(): boolean {
+    return this.child !== null;
+  }
+
+  update(working: boolean): void {
+    if (working) {
+      if (this.idle) { clearTimeout(this.idle); this.idle = null; }
+      if (this.child) return;
+      const child = this.start();
+      this.child = child;
+      child.once("exit", () => { if (this.child === child) this.child = null; });
+      child.once("error", () => { if (this.child === child) this.child = null; });
+      return;
+    }
+    if (!this.child || this.idle) return;
+    this.idle = setTimeout(() => { this.idle = null; this.stop(); }, this.idleMs);
+    this.idle.unref?.();
+  }
+
+  stop(): void {
+    if (this.idle) { clearTimeout(this.idle); this.idle = null; }
+    const child = this.child;
+    this.child = null;
+    if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+  }
+}

@@ -3,12 +3,19 @@
 // new one detached with its output appended to office.log in the data directory, and waits until
 // it answers. herdr's settings come from the environment, else office.env in the data directory,
 // else the running office's own environment. It never stops herdr itself.
+// With the office's LaunchAgent installed (src/server/launchagent.ts, from Settings), launchd runs
+// the new office instead, from the agent's file: its job is let go and loaded again, which restarts
+// it. With the agent removed while it still ran the office, its job is let go first. Sessions keep
+// running either way: their keepers are their own process groups.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { homedir, userInfo } from "node:os";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { agentFile, jobOf, LIVE_PORT, parseEnvFile, RUN_ENV, runPid, systemLaunchctl, type Launchctl } from "../src/server/launchagent.ts";
+
+export { parseEnvFile };
 
 // This full-office operations script preserves the founder's existing integrations. Ordinary
 // `npm start` opts into none of these. Environment/office.env can override each independently.
@@ -16,26 +23,25 @@ export const FOUNDER_INTEGRATIONS = {
   INBOX_CODEX_ACCOUNT_POLLING: "1",
   INBOX_PRESENCE_DISCOVERY: "1",
   INBOX_BROWSER_CLEANUP: "1",
+  // Offers the LaunchAgent in Settings; installing it stays the founder's click.
+  INBOX_LAUNCHAGENT: "1",
 } as const;
 
 export const HERDR_KEYS = ["HERDR_BIN_PATH", "HERDR_SOCKET_PATH"] as const;
 type HerdrKey = (typeof HERDR_KEYS)[number];
 export type Settings = Record<HerdrKey, string>;
 
-/** KEY=VALUE lines; blank lines, `# comments` and a leading `export` are allowed, and quotes around a value are dropped. */
-export function parseEnvFile(text: string): Record<string, string> {
-  const vars: Record<string, string> = {};
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim().replace(/^export\s+/, "");
-    if (!line || line.startsWith("#")) continue;
-    const eq = line.indexOf("=");
-    if (eq < 1) continue;
-    const key = line.slice(0, eq).trim();
-    let value = line.slice(eq + 1).trim();
-    if (value.length > 1 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) value = value.slice(1, -1);
-    vars[key] = value;
-  }
-  return vars;
+/**
+ * What a restart does with launchd: `installed` is the LaunchAgent's file, `loaded` whether launchd holds its job and
+ * `jobPid` the pid of the job's run. A listener that is not the job's run is stopped by its pid; the job is let go, which
+ * stops its run; launchd starts the office when it loads the file (`bootstrap`), else it is spawned as before.
+ */
+export function restartPlan(s: { installed: boolean; loaded: boolean; listener: number | null; jobPid: number | null }): { stopListener: boolean; bootout: boolean; bootstrap: boolean } {
+  return {
+    stopListener: s.listener !== null && !(s.loaded && s.listener === s.jobPid),
+    bootout: s.loaded,
+    bootstrap: s.installed,
+  };
 }
 
 /** The variables `ps eww` shows after a process's command, for the keys asked for. */
@@ -86,7 +92,29 @@ async function until(ok: () => boolean | Promise<boolean>, ms: number): Promise<
   return false;
 }
 
-async function main(): Promise<string> {
+const answers = async (port: number) => {
+  try {
+    return (await fetch(`http://127.0.0.1:${port}/api/world`)).status === 200;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * launchd's side of a restart: whether its job is loaded and which pid runs it. Only for the live office (its port and data
+ * folder, as the agent's file names them) on macOS, and only once there is a job to ask about.
+ */
+async function agentNow(launchctl: Launchctl, live: boolean, listenerEnv: Record<string, string>): Promise<{ installed: boolean; loaded: boolean; jobPid: number | null; job: string; file: string }> {
+  const file = agentFile(userInfo().homedir);
+  const job = jobOf(userInfo().uid);
+  const installed = live && process.platform === "darwin" && existsSync(file);
+  // Never installed and not running the office now, or not the live office: launchd is not asked at all.
+  if (!installed && !(live && listenerEnv[RUN_ENV])) return { installed, loaded: false, jobPid: null, job, file };
+  const print = await launchctl(["print", job]);
+  return { installed, loaded: print.ok, jobPid: print.ok ? runPid(print.output) : null, job, file };
+}
+
+async function main(launchctl: Launchctl = systemLaunchctl): Promise<string> {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const port = Number(process.env.INBOX_PORT ?? 4870);
   const dir = process.env.INBOX_DATA_DIR ?? join(homedir(), ".review-inbox");
@@ -99,9 +127,13 @@ async function main(): Promise<string> {
     const command = run("ps", ["-o", "command=", "-p", String(pid)]);
     if (!isOffice(command)) throw new Error(`Port ${port} is held by something else (pid ${pid}: ${command || "unknown"}); not stopping it.`);
   }
-  const running = pid ? envFromPs(run("ps", ["eww", "-o", "command=", "-p", String(pid)]), HERDR_KEYS) : {};
+  const runningLine = pid ? run("ps", ["eww", "-o", "command=", "-p", String(pid)]) : "";
+  const running = envFromPs(runningLine, HERDR_KEYS);
+  const live = port === LIVE_PORT && resolve(dir) === resolve(join(userInfo().homedir, ".review-inbox"));
+  const agent = await agentNow(launchctl, live, envFromPs(runningLine, [RUN_ENV]));
+  const plan = restartPlan({ installed: agent.installed, loaded: agent.loaded, listener: pid, jobPid: agent.jobPid });
   const { settings, missing } = chooseSettings({ env: process.env, file, running });
-  if (missing.length) throw new Error(`Not restarting: ${missing.join(" and ")} not set. Put ${missing.map((k) => `${k}=…`).join(" and ")} in ${envFile}.`);
+  if (!plan.bootstrap && missing.length) throw new Error(`Not restarting: ${missing.join(" and ")} not set. Put ${missing.map((k) => `${k}=…`).join(" and ")} in ${envFile}.`);
 
   mkdirSync(dir, { recursive: true });
   const log = openSync(logFile, "a");
@@ -110,29 +142,43 @@ async function main(): Promise<string> {
     if (built.status !== 0) throw new Error(`The build failed; the office was left running. See ${logFile}.`);
   }
 
-  if (pid) {
+  if (plan.stopListener && pid) {
     process.kill(pid, "SIGTERM");
     if (!(await until(() => listener(port) === null, 5000))) {
       process.kill(pid, "SIGKILL");
       if (!(await until(() => listener(port) === null, 3000))) throw new Error(`The office on ${port} (pid ${pid}) would not stop.`);
     }
   }
+  if (plan.bootout) {
+    // launchd stops the job's run (SIGTERM, then SIGKILL after its 20 s) and lets the label go; it is asked until it has.
+    await launchctl(["bootout", agent.job]);
+    if (!(await until(async () => !(await launchctl(["print", agent.job])).ok && listener(port) === null, 30_000))) {
+      throw new Error(`launchd did not let ${agent.job} go within 30 s; see launchctl print ${agent.job}.`);
+    }
+  }
+
+  let refused = "";
+  if (plan.bootstrap) {
+    const loaded = await launchctl(["bootstrap", `gui/${userInfo().uid}`, agent.file]);
+    if (loaded.ok) {
+      if (!(await until(() => answers(port), 15_000))) throw new Error(`The office its LaunchAgent started did not answer on ${port} within 15 s. See ${logFile} and launchctl print ${agent.job}.`);
+      const now = await launchctl(["print", agent.job]);
+      return `Office ${pid ? "restarted" : "started"} on ${port} by its LaunchAgent (pid ${runPid(now.output) ?? "unknown"})`;
+    }
+    // Switched off in Login Items, or refused: the office starts without it, as before it was installed.
+    refused = loaded.output || "no reason given";
+    if (missing.length) throw new Error(`launchd refused the LaunchAgent (${refused}), and the office cannot start without it: ${missing.join(" and ")} not set. Put ${missing.map((k) => `${k}=…`).join(" and ")} in ${envFile}.`);
+  }
 
   const child = spawn(process.execPath, ["src/server/main.ts"], { cwd: root, env: { ...FOUNDER_INTEGRATIONS, ...file, ...process.env, ...settings }, detached: true, stdio: ["ignore", log, log] });
   let exited: number | null | undefined;
   child.on("exit", (code) => (exited = code));
-  const up = await until(async () => {
-    if (exited !== undefined) return true;
-    try {
-      return (await fetch(`http://127.0.0.1:${port}/api/world`)).status === 200;
-    } catch {
-      return false;
-    }
-  }, 15_000);
+  const up = await until(async () => exited !== undefined || (await answers(port)), 15_000);
   child.unref();
   if (exited !== undefined) throw new Error(`The office stopped straight away (exit ${exited}). See ${logFile}.`);
   if (!up) throw new Error(`The office (pid ${child.pid}) did not answer on ${port} within 15 s. See ${logFile}.`);
-  return `Office ${pid ? "restarted" : "started"} on ${port} (pid ${child.pid})`;
+  const without = refused ? ` without its LaunchAgent, which launchd refused (${refused})` : "";
+  return `Office ${pid ? "restarted" : "started"} on ${port}${without} (pid ${child.pid})`;
 }
 
 if (import.meta.main) {
