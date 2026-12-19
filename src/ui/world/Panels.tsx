@@ -24,6 +24,7 @@ import { PipelineButton } from "../pipelines/PipelineButton.tsx";
 import { stallLine } from "../components/StalledTeams.tsx";
 import { PageCommentsSection } from "../components/PageComments.tsx";
 import { MoveAgent } from "../components/MoveAgent.tsx";
+import { talkMark } from "../talkMark.ts";
 import { leaseLine, type LeaseView } from "../../shared/leases.ts";
 
 /** The project list: where each stands, open one, start a project, change or finish one. */
@@ -318,6 +319,7 @@ export function AgentPanel({ agent, world, state, waiting, asking, onConversatio
   const run = (p: Promise<unknown>) => p.then(() => setError(null), (e: Error) => setError(e.message));
   // A lead record nothing ever ran behind, whose place and name this running agent can take.
   const lead = team ? world.agents.find((a) => a.teamId === team.id && a.role === "lead") : undefined;
+  const talk = talkMark(agent);
   const stranded = lead && lead.id !== agent.id && lead.status === "offline" && !lead.ran && agent.status !== "offline" ? lead : null;
   const rename = () => {
     if (name.trim() && name.trim() !== agent.name) void run(api.updateAgent(agent.id, { name: name.trim() }));
@@ -344,6 +346,7 @@ export function AgentPanel({ agent, world, state, waiting, asking, onConversatio
         <span className="muted">
           {" · "}{HARNESS_INFO[agent.harness].label}
           {agent.model ? <span title={agent.model.id}> · {agent.model.label}</span> : null}
+          {talk ? <span className="talk-mark" title={talk.title}> · {talk.label}</span> : null}
           {agent.project ? ` · ${agent.project}` : ""}
         </span>
       </div>

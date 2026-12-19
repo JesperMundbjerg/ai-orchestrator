@@ -14,6 +14,7 @@ import { finishTeam, leadRoleWarning, leadTitle, TeamForm } from "./TeamForm.tsx
 import { FinishedProjects } from "./FinishedProjects.tsx";
 import { PipelineButton } from "../pipelines/PipelineButton.tsx";
 import { clock } from "../format.ts";
+import { talkMark } from "../talkMark.ts";
 
 /** A team's folders that are missing on disk: kept 10 minutes and while its agents run, then forgotten (teamstore.ts). */
 function folderMissing(team: WorldTeam): string {
@@ -223,6 +224,7 @@ function TeamColumn({ team, world, agents, state, over, target, run, clearError,
 }
 
 function MemberCard({ agent, team, state, run, switches, holds }: { agent: WorldAgent; team: WorldTeam | null; state: InboxState; run: (p: Promise<unknown>) => void; switches: SwitchesView | undefined; holds?: string[] }) {
+  const talk = talkMark(agent);
   const doing = agent.doing ?? state.tasks.find((t) => agent.taskIds.includes(t.id) && t.activity)?.activity ?? agent.title ?? LAMP[agent.status].label;
   return (
     <li className="member card-member" draggable onDragStart={(e) => e.dataTransfer.setData("text/agent", agent.id)} title="Drag to another team">
@@ -246,6 +248,7 @@ function MemberCard({ agent, team, state, run, switches, holds }: { agent: World
         {agent.model ? <span title={agent.model.id}> · {HARNESS_INFO[agent.harness].label} · {agent.model.label}</span> : null}
         {agent.effort?.current ? ` · effort ${agent.effort.current}` : ""}
         {agent.effort?.request?.state === "pending" ? ` (${agent.effort.request.level} pending)` : ""}
+        {talk ? <span className="talk-mark" title={talk.title}> · {talk.label}</span> : null}
         {agent.project ? ` · ${agent.project}` : ""}
       </span>
       <SwitchHarness agent={agent} switches={switches} compact />

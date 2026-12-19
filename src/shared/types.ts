@@ -649,6 +649,11 @@ export interface WorldAgent {
   sessionName: string | null;
   /** It has been seen running in herdr; a record that never has is a name with nobody behind it. */
   ran: boolean;
+  /**
+   * 2 when its session talks through the office's tools and reads typed office turns (talk protocol v2: it said so, or
+   * crew_start started it on a talk 2 choice); absent on today's protocol, so a v1 agent reads as before.
+   */
+  talk?: 2;
 }
 
 /** Reported level stays separate from a requested change until the session acknowledges it. */

@@ -362,6 +362,7 @@ export class World {
         sessionName: this.activity.sessionNameOf(str(row.id), sessionId),
         ...this.controls(a.harness, sessionId, a.paneId, str(row.role) as AgentRole, str(row.id)),
         ran: Boolean(row.ran_at),
+        ...(Number(row.talk) === 2 ? { talk: 2 as const } : {}),
       };
     }).sort((a, b) => a.name.localeCompare(b.name));
     if (write) this.roster.appointLeads(world, teams, rows);

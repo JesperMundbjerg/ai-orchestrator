@@ -12,6 +12,7 @@ import { World, type LiveAgent } from "../src/server/world.ts";
 import { withInboxPath } from "../src/server/inboxtext.ts";
 import { inboxCommand } from "../src/shared/pipeline-cli.ts";
 import { noPresence } from "./helpers.ts";
+import { talkMark } from "../src/ui/talkMark.ts";
 
 // Talk protocol versions (agent-talk DESIGN §4, §7 step 5): each session reads v1 (today's) or v2, recorded per session;
 // a delivery is typed in the version of the session that takes it, from the stored facts.
@@ -104,6 +105,20 @@ test("a session goes back to v1 when it says so, and a stored message is typed i
   world.messages.say(agent("alma"), { to: agent("ida").name, text: "Now v1 again." });
   await world.react();
   assert.match(typedTo("ida")[1]!, /^\[office · /);
+});
+
+test("the office shows which sessions read v2 (GET /api/world): talk 2 from the moment one says so, nothing on today's protocol", async (t) => {
+  const { world, agent } = await office(t);
+  const onV2 = () => world.snapshot().agents.filter((a) => a.talk === 2).map((a) => a.paneId);
+  assert.ok(world.snapshot().agents.every((a) => !("talk" in a)), "today's agents carry no talk at all");
+  assert.equal(talkMark(agent("crew")), null, "and show no mark");
+
+  world.messages.setTalk(agent("crew"), 2);
+  assert.deepEqual(onV2(), ["crew"], "at once, though the clock has not moved past the snapshot's memo");
+  assert.deepEqual(talkMark(world.snapshot().agents.find((a) => a.paneId === "crew")!), { label: "talk 2", title: "Talks through the office's tools and reads typed office turns (talk 2)" });
+
+  world.messages.setTalk(agent("crew"), 1);
+  assert.deepEqual(onV2(), [], "back on today's protocol, the mark goes");
 });
 
 test("a v2 start gets the office's tools and no v1 tag rules: Claude inbox mcp with every tool pre-allowed, Pi --inbox-talk 2; v1 starts are as before", () => {
