@@ -126,7 +126,11 @@ test("at login, a session a reboot cut starts again in the office on its convers
   await until(() => third.source.live()[0]?.status === "idle", "the session to be free", 10_000);
   await third.source.prompt(third.handle, "again");
   await until(() => sessions.get(third.handle.slice(4))!.carryOns === 0, "the turn to end and the count to clear", 10_000);
+  const last = readKeeperRecord(sessions.folder(third.handle.slice(4)))!;
   await third.source.closePane(third.handle);
+  // Nothing of the test's outlives it: the last keeper and claude gone, and their office stopped.
+  await until(() => !alive(last.pid) && !alive(last.harness!.pid), "the last keeper and claude to exit", 10_000);
+  third.source.stop();
 });
 
 const record = (over: Partial<SdkSessionRecord> = {}): SdkSessionRecord => ({
@@ -283,7 +287,10 @@ test("recovery says what each cut session was doing and whether its harness ende
   assert.equal(sessions.get(next.id)!.carryOns, 0, "so does one that waited on the founder");
 });
 
-/** An office in a scratch folder with herdr disabled and every integration off (as office.test.ts builds it). */
+/**
+ * An office in a scratch folder with herdr disabled and every integration off (as office.test.ts builds it). `stop` stops
+ * it once, here or when the test ends, so a test can stop each office once it has checked it.
+ */
 function officeAt(t: TestContext, startedByAgent: boolean | null) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "lo-")));
   const home = join(dir, "home");
@@ -306,27 +313,36 @@ function officeAt(t: TestContext, startedByAgent: boolean | null) {
     log: () => {},
     ...(startedByAgent === null ? {} : { launchAgent: { port: 0, startedByAgent } }),
   });
-  t.after(() => {
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
     o.stop();
+  };
+  t.after(() => {
+    stop();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { o, cut };
+  return { o, cut, stop };
 }
 
 const founderNotices = (db: { prepare(sql: string): { all(): unknown[] } }) =>
   (db.prepare("SELECT n.title, m.text FROM office_notices n JOIN messages m ON m.id = n.message_id").all() as Array<{ title: string; text: string }>).map((r) => ({ title: r.title, text: r.text }));
 
 test("only an office its LaunchAgent started starts again what a reboot cut; any other leaves it cut and says nothing", async (t) => {
+  // Each office's start is waited for (recovery, a login's resume, the switches resumed) before it is read and stopped,
+  // so nothing it started still runs once its database is closed.
   for (const startedByAgent of [null, false]) {
-    const { o, cut } = officeAt(t, startedByAgent);
-    o.start();
-    await until(() => o.sdk.live().length === 0 && (o.db.prepare("SELECT state FROM sdk_sessions WHERE id = ?").get(cut.id) as { state: string }).state === "cut", "recovery");
-    await new Promise((r) => setTimeout(r, 200));
+    const { o, cut, stop } = officeAt(t, startedByAgent);
+    await o.start();
+    assert.equal(o.sdk.live().length, 0);
+    assert.equal((o.db.prepare("SELECT state FROM sdk_sessions WHERE id = ?").get(cut.id) as { state: string }).state, "cut", "recovered as cut");
     assert.deepEqual(founderNotices(o.db), [], `started ${startedByAgent === null ? "with no LaunchAgent config" : "by hand"}: nothing said`);
+    stop();
   }
-  const { o, cut } = officeAt(t, true);
-  o.start();
-  await until(() => founderNotices(o.db).length > 0, "the founder's notice");
+  const { o, cut, stop } = officeAt(t, true);
+  await o.start();
   assert.deepEqual(founderNotices(o.db), [{ title: "Sessions after a restart", text: "Not started again: Ada (the office no longer knows Ada as an agent)." }]);
   assert.equal((o.db.prepare("SELECT state FROM sdk_sessions WHERE id = ?").get(cut.id) as { state: string }).state, "cut", "left as it was");
+  stop();
 });

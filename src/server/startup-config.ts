@@ -27,13 +27,14 @@ export function startupConfig(env: Record<string, string | undefined> = process.
   };
 }
 
-/** Keep the side-effect boundary testable without a real socket, account or process watcher. */
+/** Keep the side-effect boundary testable without a real socket, account or process watcher. Resolves once usage's
+ * first reading is done. */
 export function startIntegrations(config: StartupConfig, services: {
   herdr: { start(): void };
   machine: { start(): void } | undefined;
-  usage: { start(options: { accountPolling: boolean }): void };
-}): void {
+  usage: { start(options: { accountPolling: boolean }): void | Promise<void> };
+}): Promise<void> {
   if (config.presenceDiscovery) services.herdr.start();
   if (config.browserCleanup) services.machine?.start();
-  services.usage.start({ accountPolling: config.codexAccountPolling });
+  return Promise.resolve(services.usage.start({ accountPolling: config.codexAccountPolling }));
 }

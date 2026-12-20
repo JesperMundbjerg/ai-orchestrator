@@ -298,8 +298,9 @@ export interface Office {
   bus: ChangeBus;
   sweeps: Sweeps;
   /** Settles what the office already sees (the first reconcile and reaction), starts the integrations config opts
-   * into, resumes switches, catches up and starts the sweep. */
-  start(): void;
+   * into, resumes switches, catches up and starts the sweep. Resolves once the start's own work has settled (usage's
+   * first reading, recovery and a login's resume, the switches resumed); it never rejects, each part's failure logged. */
+  start(): Promise<void>;
   /** Stops what start started and closes the database. */
   stop(): void;
 }
@@ -479,21 +480,22 @@ export function createOffice(config: OfficeConfig): Office {
     start() {
       connection.begin();
       void stalls?.start().catch((err: Error) => log(`stall watch: ${err.message}`));
-      startIntegrations(config.startup, { herdr, machine, usage });
+      const reading = startIntegrations(config.startup, { herdr, machine, usage });
       // Every session whose keeper still runs is reattached; one that lost its keeper is cut, to resume by id. An office
       // its LaunchAgent started starts again in the office the ones a reboot or a logout cut (founder decision 9).
-      void sdk.start().then((away) => config.launchAgent?.startedByAgent ? resumeAtLogin(away, {
+      const recovered = sdk.start().then((away) => config.launchAgent?.startedByAgent ? resumeAtLogin(away, {
         resume: (record) => moves.resumeCut(record),
         carriedOn: (id, count) => sdkSessions.carriedOn(id, count),
         tell: (agentId, text) => void world.messages.notice(agentId, text, { about: CARRY_ON_ABOUT }),
         founder: (title, body, agentIds) => { world.messages.founderNotices.record(title, body, agentIds, Date.now()); world.onChange("world"); },
         log,
       }) : null).catch((err: Error) => log(`sdk: ${err.message}`));
-      void switches.resume();
+      const resumed = switches.resume().catch((err: Error) => log(`switches: ${err.message}`));
       awake?.update(working());
       guarded("lane routing", syncLaneRouting);
       guarded("landed work", reconcileLanded);
       sweeps.start(30_000);
+      return Promise.all([reading, recovered, resumed]).then(() => {});
     },
     stop() {
       sweeps.stop();

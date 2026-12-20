@@ -170,8 +170,9 @@ export class Usage {
     this.roots = roots;
   }
 
-  /** Reads the session files in the background: quickly while catching up, then every few seconds. */
-  start({ accountPolling = false }: { accountPolling?: boolean } = {}): void {
+  /** Reads the session files in the background: quickly while catching up, then every few seconds. Resolves once the
+   * first reading is done (never rejects: a failed reading is logged). */
+  start({ accountPolling = false }: { accountPolling?: boolean } = {}): Promise<void> {
     this.stop();
     const run = ++this.run;
     const step = async () => {
@@ -185,13 +186,14 @@ export class Usage {
       this.timer = setTimeout(() => void step(), behind ? 250 : 5000);
       this.timer.unref();
     };
-    void step();
+    const first = step();
     // No auth-file read and no authenticated request unless explicitly opted in.
     if (accountPolling) {
       void this.readAccount();
       this.accountTimer = setInterval(() => void this.readAccount(), ACCOUNT_EVERY_MS);
       this.accountTimer.unref();
     }
+    return first;
   }
 
   stop(): void {
