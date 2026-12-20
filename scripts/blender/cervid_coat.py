@@ -235,9 +235,10 @@ def rabbit(T, j, rng):
     side = np.stack([np.sign(x), np.ones_like(x), np.ones_like(x)], -1)
     # Inside or out by the side it faces (the hollow's normals swing well off the ear's facing).
     ear_out = smoothstep(-0.55, -0.05, np.sum(nrm * unit(j["ear_face"] * side), -1))
-    ear_c = mix(srgb("#94846f"), srgb("#c9aca0"), ear_out)
+    # The back a light grey-brown, so a far ear seen edge-on reads as fur, not a dark blade.
+    ear_c = mix(srgb("#b09f86"), srgb("#c9aca0"), ear_out)
     ear_len = np.linalg.norm(pos - j["ear"] * side, axis=-1) / j["ear_len"]
-    ear_c = mix(ear_c, srgb("#4a3c31"), smoothstep(0.88, 0.99, ear_len) * (1 - ear_out * 0.7))
+    ear_c = mix(ear_c, srgb("#4a3c31"), smoothstep(0.93, 0.995, ear_len) * (1 - ear_out * 0.7))
     c = np.where(ear[..., None], ear_c * (0.9 + 0.15 * fine)[..., None], c)
     rough = np.where(ear, 0.85, rough)
     height = np.where(ear, fine * 0.35, height)

@@ -154,3 +154,19 @@ test('rabbit: soft fur, as four shells over the near model only, a short velvet 
   assert.ok(ear > 0, 'velvet on the ears');
   assert.ok(headCount > 0 && head / headCount < 0.006, `fur on the face ${head / headCount} m`);
 });
+
+test('rabbit: long ears, standing clear above the crown by more than the head is long', () => {
+  if (!kinds.includes('rabbit')) return;
+  const c = loadCervid(readCervid('rabbit')), near = c.lods[0]!;
+  const names = c.bones.map((b) => b.name);
+  let crown = -Infinity, earTop = -Infinity, back = Infinity, nose = -Infinity;
+  for (let i = 0; i < near.shell.length; i++) {
+    if (near.shell[i]! !== 0) continue;
+    const bone = names[strongest(near, i)]!, y = near.positions[i * 3 + 1]!, z = near.positions[i * 3 + 2]!;
+    if (bone === 'head') { crown = Math.max(crown, y); back = Math.min(back, z); nose = Math.max(nose, z); }
+    if (/^ear/.test(bone)) earTop = Math.max(earTop, y);
+  }
+  const head = nose - back, ears = earTop - crown;
+  // A European rabbit's ears are about its head's length or a little more, out of the fur.
+  assert.ok(ears > head && ears < 1.6 * head, `ears ${ears.toFixed(3)} m above the crown, the head ${head.toFixed(3)} m long`);
+});

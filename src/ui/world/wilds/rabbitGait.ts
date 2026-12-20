@@ -258,12 +258,13 @@ export function rabbitPose(rest: Rest, clip: Clip, t: number, out: Pose = { turn
     // Sitting up, then grooming. `up` is how far the body has risen onto the haunches.
     // Up by 12 per cent of the loop, a little lower to wash from 40, back down from 86.
     const sit = ease(u / 0.12) * (1 - 0.3 * ease((u - 0.4) / 0.08)) * (1 - ease((u - 0.86) / 0.14));
-    b.chest = 1.05 * sit;
-    b.hips = 0.5 * sit;
+    // Tall: the back nearly upright over the haunches, not hunched.
+    b.chest = 1.15 * sit;
+    b.hips = 0.62 * sit;
     // The haunches stay where they sat, a little higher as the body comes up.
     const { at } = frame(rest, { ...restBody(), hips: b.hips });
     const hip0 = side(rest.head.femur_R!), hipNow = at("femur_R", b.hips);
-    b.shift = [hip0[0] - hipNow[0] - 0.01 * sit, hip0[1] - hipNow[1] + 0.03 * h * sit];
+    b.shift = [hip0[0] - hipNow[0] - 0.01 * sit, hip0[1] - hipNow[1] + 0.045 * h * sit];
     const groom = ease((u - 0.48) / 0.04) * (1 - ease((u - 0.82) / 0.04));
     const strokes = 0.5 - 0.5 * Math.cos(2 * Math.PI * 5 * ease((u - 0.48) / 0.36));
     const scan = (1 - groom) * ease((u - 0.1) / 0.06) * (1 - ease((u - 0.4) / 0.06));

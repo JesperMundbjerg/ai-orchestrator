@@ -6,7 +6,7 @@
 // The rabbit's near model carries its fur as shells (scripts/blender/cervid.py): the vertex shader
 // pushes each shell out along the normal by its share of the fur's length, curving with the comb,
 // and the fragment shader keeps only the hairs, thinning to their tips, so the coat is soft and deep.
-import { DataTexture, FloatType, InstancedBufferAttribute, InstancedMesh, MeshStandardMaterial, NearestFilter, Object3D, RGBAFormat, SkinnedMesh, type BufferGeometry, type Group } from "three";
+import { AddEquation, CustomBlending, DataTexture, FloatType, OneFactor, ZeroFactor, InstancedBufferAttribute, InstancedMesh, MeshStandardMaterial, NearestFilter, Object3D, RGBAFormat, SkinnedMesh, type BufferGeometry, type Group } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { ANTLERS, type Clip, type Kind } from "./cervidGait.ts";
 import { bake, cervidRig, frameRows, framesOf, rows } from "./cervidRig.ts";
@@ -55,6 +55,8 @@ export function disposeHerdModel(model: HerdModel): void {
 export const FUR_HAIRS = 420;
 /** The fur is drawn this many times as long as the model's `_FUR`, for a deeper, softer coat and a fluffy edge. */
 export const FUR_LENGTH = 1.5;
+/** A shell's fur fades out as it stretches from the first to the second of these times its size at rest. */
+export const FUR_STRETCH: readonly [number, number] = [1.6, 2.6];
 /** How much a furred coat brightens where it turns away from the view (light caught in the hair tips), scaled by the light it gets. */
 export const FUR_SHEEN = 0.65;
 /** How far a hair leans along its comb at the tip, as a share of its length. */
@@ -66,6 +68,14 @@ export function herdMaterial(base: MeshStandardMaterial, poses: DataTexture, ant
   material.userData.herdPoses = poses;
   if (fur) {
     material.defines = { ...material.defines, HERD_FUR: "" };
+    // The hairs' coverage goes to the multisample mask: a soft edge without blending or sorting. The
+    // colour is written as is and the alpha already there kept (the scene clears opaque), or the page
+    // behind the canvas would show through the fur and pale it.
+    material.alphaToCoverage = true;
+    material.blending = CustomBlending;
+    material.blendEquation = material.blendEquationAlpha = AddEquation;
+    material.blendSrc = OneFactor; material.blendDst = ZeroFactor;
+    material.blendSrcAlpha = ZeroFactor; material.blendDstAlpha = OneFactor;
     // Fur is matte: fully rough, no metal, and a gentle normal map, so no highlight reads as hard skin.
     // The ORM texture stays referenced for disposal (disposeHerdModel).
     material.userData.herdOrm = material.roughnessMap ?? material.metalnessMap;
@@ -89,6 +99,7 @@ varying float vShell;
 varying float vFur;
 varying vec3 vRoot;
 varying vec3 vRootNormal;
+varying vec3 vSkinned;
 #endif
 uniform highp sampler2D herdPoses;
 uniform vec2 herdAntlers;
@@ -122,13 +133,17 @@ vRoot = position;
 vRootNormal = normal;
 transformed += (normal + _comb * (${FUR_LEAN.toFixed(2)} * _shell)) * (_fur * ${FUR_LENGTH.toFixed(2)} * _shell);
 #endif
-transformed = (herdSkin * vec4(transformed, 1.0)).xyz;`);
+transformed = (herdSkin * vec4(transformed, 1.0)).xyz;
+#ifdef HERD_FUR
+vSkinned = transformed;
+#endif`);
     shader.fragmentShader = shader.fragmentShader.replace("#include <common>", `#include <common>
 #ifdef HERD_FUR
 varying float vShell;
 varying float vFur;
 varying vec3 vRoot;
 varying vec3 vRootNormal;
+varying vec3 vSkinned;
 float herdHash(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
 #endif`)
       .replace("#include <map_fragment>", `#include <map_fragment>
@@ -137,24 +152,30 @@ if (vShell > 0.001) {
   // No fur here (round the eyes, at the nose): no shell over the skin.
   if (vFur < 0.0006) discard;
   // Each hair a cell of the skin at rest, the same through every shell, so the shells line up into
-  // strands; a hair thins towards its tip. Where a cell is smaller than a pixel, keep the share the
-  // hair covers instead (an ordered dither), so the coat goes soft, never sparkly, further off.
+  // strands; a hair thins and fades towards its tip, its edge soft. Where a cell is smaller than a
+  // pixel, the share the hair covers instead. Coverage is alpha, turned into multisample coverage
+  // (alphaToCoverage), so the coat's edge is a smooth fuzz: no dither, no speckle, no sorting.
   vec3 cell = vRoot * ${FUR_HAIRS.toFixed(1)};
   vec3 id = floor(cell);
   vec3 centre = id + 0.5 + (vec3(herdHash(id), herdHash(id + 17.0), herdHash(id + 31.0)) - 0.5) * 0.5;
   vec3 d = cell - centre;
   d -= vRootNormal * dot(d, vRootNormal);
   float thick = 0.62 * (1.0 - vShell * 0.85) * (0.75 + 0.5 * herdHash(id + 5.0));
-  float sharp = clamp(1.6 - length(fwidth(cell)) * 1.2, 0.0, 1.0);
+  float px = length(fwidth(cell));
+  float sharp = clamp(1.6 - px * 1.2, 0.0, 1.0);
   float share = clamp(3.14 * thick * thick * 0.9, 0.0, 1.0) * (1.0 - vShell * 0.55);
-  vec2 px = floor(mod(gl_FragCoord.xy, 4.0));
-  float dither = (mod(px.x * 2.0 + px.y * 3.0 + floor(px.y * 0.5) * 2.0, 4.0) + mod(px.x + px.y * 2.0, 4.0) * 4.0 + 0.5) / 16.0;
-  float keep = mix(step(dither, share), step(length(d), thick), sharp);
-  if (keep < 0.5) discard;
+  float strand = (1.0 - smoothstep(thick - 0.5 * px - 0.08, thick + 0.5 * px, length(d))) * (1.0 - vShell * 0.35);
+  float cover = mix(share, strand, sharp);
+  // A coarse shell triangle bridging a crease (the belly as the rabbit sits up) stretches far beyond
+  // its size at rest: its fur would hang in the air as a sheet, so it fades, the skin showing.
+  float stretch = max(length(dFdx(vSkinned)) / max(length(dFdx(vRoot)), 1e-7), length(dFdy(vSkinned)) / max(length(dFdy(vRoot)), 1e-7));
+  cover *= 1.0 - smoothstep(${FUR_STRETCH[0].toFixed(2)}, ${FUR_STRETCH[1].toFixed(2)}, stretch);
+  if (cover < 0.04) discard;
+  diffuseColor.a = cover;
   // Agouti: darker near the skin, a paler band, and dark tips on some hairs.
   // Agouti and depth: the hair shades itself towards the skin and pales towards its tip, so the coat
   // reads deep; each hair a little lighter or darker than the next, never speckled.
-  diffuseColor.rgb *= mix(0.62, 1.18, vShell) * (0.92 + 0.16 * herdHash(id + 9.0));
+  diffuseColor.rgb *= mix(0.6, 1.06, vShell) * (0.9 + 0.16 * herdHash(id + 9.0));
 }
 #endif`)
       .replace("#include <opaque_fragment>", `#ifdef HERD_FUR
@@ -167,7 +188,7 @@ if (vShell > 0.001) {
 #endif
 #include <opaque_fragment>`);
   };
-  material.customProgramCacheKey = () => fur ? "wilds-herd-skin-fur-v2" : "wilds-herd-skin-v2";
+  material.customProgramCacheKey = () => fur ? "wilds-herd-skin-fur-v4" : "wilds-herd-skin-v2";
   return material;
 }
 

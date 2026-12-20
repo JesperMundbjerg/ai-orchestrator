@@ -326,8 +326,11 @@ def rabbit():
     body = mirror(body) + mirror(rabbit_legs(j))
     # Spoon-shaped ears, rounded at the tips, standing up close together, the hollow turned out and forward.
     # (Seen from the side, the near ear shows its broad side and something of its hollow.)
-    ear = {"length": 0.092, "width": 0.046, "thick": 0.003, "cup": 0.011, "round": True,
-           "dir": v3(0.14, 0.95, -0.24), "face": v3(0.8, 0.05, 0.6)}
+    # Long: about 12 cm out of the fur (the root sits 2 cm in), a little more than the head's length,
+    # as a wild rabbit's (photos, SOURCES.md); held nearly upright and a little out, so they read long from
+    # behind and above as well as from the side.
+    ear = {"length": 0.145, "width": 0.044, "thick": 0.003, "cup": 0.012, "round": True,
+           "dir": v3(0.2, 0.97, -0.12), "face": v3(0.8, 0.05, 0.6)}
     eye = {"radius": 0.0098}
     return Anatomy(j, body, ear, eye, [], voxel=0.0011, antler_voxel=0.001)
 
