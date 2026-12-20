@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent }
 import { AVATARS, avatarById, avatarChoice, type AvatarId } from "./registry.ts";
 
 /**
- * "Avatar ▾" beside Controls: which animal the founder is (avatars/registry.ts), remembered in this
+ * The founder's choice of picker: a dropdown, "Avatar: Eagle ▾", beside Controls, the eagle first
+ * (and the default), the butterfly next: which animal the founder is (avatars/registry.ts), remembered in this
  * browser. Picking one switches it at once, in place: same spot, same view, no reload. A menu button
  * as the Areas menu is (and drawn with its styles): Enter, Space or the down arrow opens it on the
  * current animal; the arrows, Home and End move; Enter picks; Escape or Tab closes. The keys it handles
@@ -70,7 +71,7 @@ export function AvatarMenu({ disabled }: { disabled: boolean }) {
         onClick={() => (open ? setOpen(false) : show(Math.max(0, current)))}
         onKeyDown={onButtonKey}
       >
-        Avatar ▾
+        Avatar: {avatarById(chosen).short} ▾
       </button>
       {open ? (
         <div className="world-areas-menu" id="world-avatar-menu" role="menu" aria-label="Avatar" onKeyDown={onMenuKey}>

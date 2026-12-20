@@ -12,6 +12,8 @@ export interface AvatarSpec {
   /** As the picker shows it, and as the Controls help names it ("the way the eagle points"). */
   readonly label: string;
   readonly noun: string;
+  /** On the dropdown's button, the current animal: "Avatar: Eagle ▾". */
+  readonly short: string;
   /** One line under the label in the picker. */
   readonly blurb: string;
   /** Its model, from src/ui/world/ (made by scripts/blender/; loaded only once the animal is chosen). */
@@ -33,14 +35,14 @@ export interface AvatarSpec {
 
 export const AVATARS: readonly AvatarSpec[] = [
   {
-    id: "eagle", label: "Bald eagle", noun: "eagle", blurb: "Broad wings, glides when still",
+    id: "eagle", label: "Bald eagle", noun: "eagle", short: "Eagle", blurb: "Broad wings, glides when still",
     model: "models/eagle.glb",
     camera: { distance: 1, drop: 1 },
     jetpack: { scale: 1, at: [0, 0, 0] },
     moves: "Flies on slow, deep beats and glides when still; sits on the chair; skis in boots.",
   },
   {
-    id: "butterfly", label: "Peacock butterfly", noun: "butterfly", blurb: "Red, blue and yellow eyespots, flutters",
+    id: "butterfly", label: "Peacock butterfly", noun: "butterfly", short: "Butterfly", blurb: "Red, blue and yellow eyespots, flutters",
     model: "models/butterfly.glb",
     camera: { distance: 0.78, drop: 0.85 },
     jetpack: { scale: 0.5, at: [0, 0.035, 0.02] },

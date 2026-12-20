@@ -17,7 +17,7 @@ test("the eagle is the default and the butterfly the second animal, each with it
   assert.deepEqual(AVATARS.map((a) => a.id), ["eagle", "butterfly"]);
   assert.equal(new Set(AVATARS.map((a) => a.id)).size, AVATARS.length, "ids are unique");
   for (const a of AVATARS) {
-    assert.ok(a.label && a.noun && a.blurb && a.moves, `${a.id} is described for the picker`);
+    assert.ok(a.label && a.noun && a.short && a.blurb && a.moves, `${a.id} is described for the picker`);
     assert.ok(existsSync(new URL(`../src/ui/world/${a.model}`, import.meta.url)), `${a.model} exists`);
   }
   assert.equal(avatarById("nonsense").id, "eagle");

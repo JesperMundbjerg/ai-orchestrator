@@ -121,8 +121,12 @@ try {
     await shot("eagle-default-forest");
     assert.deepEqual(models.filter((m) => m.startsWith("butterfly")), [], "butterfly.glb is not fetched until chosen");
     // 2. The menu, then the butterfly: in place (same position, no reload).
+    // The founder's dropdown: the current animal on its button, the eagle first and ticked, the butterfly next.
+    assert.match(await page.getByRole("button", { name: /Avatar/ }).innerText(), /Avatar: Eagle/);
     await page.getByRole("button", { name: /Avatar/ }).click();
     await delay(300);
+    result.options = await page.getByRole("menuitemradio").evaluateAll((items) => items.map((i) => ({ label: i.getAttribute("aria-label"), checked: i.getAttribute("aria-checked") })));
+    assert.deepEqual(result.options, [{ label: "Bald eagle", checked: "true" }, { label: "Peacock butterfly", checked: "false" }]);
     await shot("avatar-menu-open", { checked: await page.getByRole("menuitemradio", { checked: true }).getAttribute("aria-label") });
     const before = await page.evaluate(() => window.__founder());
     await page.getByRole("menuitemradio", { name: "Peacock butterfly" }).click();
@@ -133,6 +137,7 @@ try {
     assert.equal(navigations, 1, "no reload on switching");
     assert.ok(Math.hypot(after.x - before.x, after.z - before.z) < 1.5, "the animal stays where it was (camera brought in a little)");
     assert.equal(result.switched.stored, "butterfly");
+    assert.match(await page.getByRole("button", { name: /Avatar/ }).innerText(), /Avatar: Butterfly/);
     await shot("butterfly-picked-forest");
     // 3. Flying in the forest: up and away, turning; low over the ground; still (basking).
     await pose({ x: -40, z: 200, yaw: 0.6, pitch: -0.12 }, 800);
