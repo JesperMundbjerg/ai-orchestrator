@@ -4,6 +4,7 @@
 import type { ComponentType } from "react";
 import type { Rect } from "../building.ts";
 import { Draw as MountainDraw, measure as mountainMeasure } from "./mountain/Draw.tsx";
+import { Draw as BeachDraw, measure as beachMeasure } from "./beach/Draw.tsx";
 
 export interface Drawing {
   /** The region's id (regions/index.ts). */
@@ -16,4 +17,5 @@ export interface Drawing {
 
 export const DRAWINGS: readonly Drawing[] = [
   { id: "mountain", Draw: MountainDraw, measure: mountainMeasure },
+  { id: "beach", Draw: BeachDraw, measure: beachMeasure },
 ];

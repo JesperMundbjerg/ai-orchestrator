@@ -18,7 +18,7 @@ function sighting(p: Place, x: number, z: number) {
 }
 
 test("the areas are one list of named places, each a real place to stand and look from", () => {
-  assert.deepEqual(AREAS.map((a) => a.id), ["office", "front-door", "mountain", "lift-base"]);
+  assert.deepEqual(AREAS.map((a) => a.id), ["office", "front-door", "mountain", "lift-base", "beach"]);
   assert.equal(new Set(AREAS.map((a) => a.label)).size, AREAS.length);
   for (const area of AREAS) {
     assert.ok(area.label && area.hint, area.id);

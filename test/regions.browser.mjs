@@ -25,7 +25,7 @@ const out = process.env.REGIONS_OUTPUT ?? join(await mkdtemp(join(tmpdir(), "reg
 await mkdir(out, { recursive: true });
 const look = (from, to, pitch = -0.08, lift = 0) => ({ x: from[0], z: from[1], yaw: Math.atan2(to[0] - from[0], -(to[1] - from[1])), pitch, lift });
 const lawn = planBuilding([], [], []).bounds.maxZ;
-/** The camera spots: the mountain from the door, the base, the lift line, the top, wide and far views, and the meadow away from it. */
+/** The camera spots: the mountain from the door, the base, the lift line, the top, wide and far views, the meadow away from it, and the beach: both courts from their east end (its Areas view), a net close up, and the shore. */
 const SPOTS = {
   "door-mountain": look([0, lawn + 6], [-138, 200], 0.1),
   "door-lifted": look([0, lawn + 9], [-250, 480], 0.05, 0.3),
@@ -36,6 +36,9 @@ const SPOTS = {
   "ski-area-wide": look([-70, 300], [-170, 340], -0.12, 0.25),
   "massif-far": look([260, 640], [-300, 560], 0.02, 0.4),
   "meadow-lake": look([40, 420], [40, 560], -0.12),
+  "beach-courts": look([339, -163], [308, -164], -0.16, 0.35),
+  "beach-net": look([300, -149], [314, -157], -0.12),
+  "beach-shore": look([336, -138], [310, -165], -0.12),
 };
 /** Fake milliseconds stepped at each spot, in steps of STEP, before its frame. */
 const SETTLE = 12000, STEP = 100;

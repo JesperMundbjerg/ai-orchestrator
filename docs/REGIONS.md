@@ -1,6 +1,6 @@
 # Regions
 
-The world past the office is a meadow (`src/ui/world/wilds/land.ts`) with **regions** laid over it. A region is one self-contained module: its bounds, its share of the terrain (height, colour, snow, scenery rules), its far mesh, its drawing and animation, its entries in the Areas menu and its budget. The registry (`src/ui/world/regions/index.ts`, `WORLD`) lists them. The one `height()`, chunk generation, far meshes and the Areas menu all read from it. Today there are two: the office, the hub at the origin, and the ski mountain.
+The world past the office is a meadow (`src/ui/world/wilds/land.ts`) with **regions** laid over it. A region is one self-contained module: its bounds, its share of the terrain (height, colour, snow, scenery rules), its far mesh, its drawing and animation, its entries in the Areas menu and its budget. The registry (`src/ui/world/regions/index.ts`, `WORLD`) lists them. The one `height()`, chunk generation, far meshes and the Areas menu all read from it. Today there are three: the office, the hub at the origin, the ski mountain, and the beach-volleyball courts by a lake east of the office.
 
 Read [WILDS.md](WILDS.md) for the landscape, its budgets and the mountain itself, and [ARCHITECTURE.md](ARCHITECTURE.md) for where the world sits in the app.
 
@@ -141,6 +141,19 @@ The script stands at each spot on Playwright's fake clock, paused and stepped th
 - **A coarse far terrain whose detail drops with distance.** `height()` and the colours are defined everywhere and pure. A far terrain built in a worker (rings or a quadtree round the camera) samples them, and asks `WORLD.overlapping(tile)` for the regions a tile needs. `Region.far` already says where a region must be seen from afar and at what cell size, so the mountain's massif can fold into it.
 - **Floating origin.** Regions are functions of world metres and hold no camera-relative state. Chunks are already built relative to their own corner. Rule 2 keeps a region's meshes relative to a point of its own, so moving the origin only changes `mesh.position`: for the mountain, its root's, and far meshes are built round their far bounds' corner. What that step adds is the shift itself, and the camera, the eagle and the chunks moving with it.
 - **Instances (interiors).** A registry is a value (`createRegistry`). An interior is a registry of its own, with its own regions, height and Areas entries in a space of its own, entered from an Area. The world keeps `WORLD`. Nothing in the interface assumes there is only one.
+
+## The beach's files
+
+Everything of the beach is in `regions/beach/`, described in [WILDS.md](WILDS.md) ("The beach"):
+
+| File | What |
+|---|---|
+| `region.ts` | The region: bounds, the pad and the sand (terrain share), the courts' places, its Areas entry, its budget and the share kept for each rally |
+| `Draw.tsx` | The drawing: builds the three meshes once, hides them, mounts a `Rally` per court and says when it may play |
+| `court.ts` | One court in its own frame: tapes, posts, net and its mesh texture, referee's stand, scorer's table, scoreboard, benches |
+| `scenery.ts`, `sceneryParts.ts` | Palms, stands, boardwalk, fence, bunting, the shore's things; the merged-geometry builder and the shadows it collects |
+| `scenerySand.ts` | The draped sand and its painted texture |
+| `courtRally.tsx` | A stand-in for `Players.tsx`'s `Rally` and `RALLY_BUDGET` until it lands |
 
 ## The mountain's files
 

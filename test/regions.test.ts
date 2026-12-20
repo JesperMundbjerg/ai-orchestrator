@@ -164,9 +164,10 @@ test("every region declares its budget, and those that draw declare a scene root
 });
 
 test("every registered region keeps the contract; the Areas menu is the regions' entries, office first", () => {
-  assert.deepEqual(WORLD.regions.map((r) => r.id), ["office", "mountain"]);
+  assert.deepEqual(WORLD.regions.map((r) => r.id), ["office", "mountain", "beach"]);
   for (const r of WORLD.regions) assertRegionContract(r);
   assert.deepEqual(AREAS.map((a) => a.id), WORLD.regions.flatMap((r) => r.areas.map((a) => a.id)));
   assert.deepEqual(WORLD.byId("office")!.areas.map((a) => a.id), ["office", "front-door"]);
   assert.deepEqual(WORLD.byId("mountain")!.areas.map((a) => a.id), ["mountain", "lift-base"]);
+  assert.deepEqual(WORLD.byId("beach")!.areas.map((a) => a.id), ["beach"]);
 });

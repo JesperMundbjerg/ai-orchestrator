@@ -42,7 +42,7 @@ test("heather on the top, no trees inside the stone ring, and the mountain untou
 });
 
 test("its Areas entry looks at the stones from the knoll's flank, and its budget is one instanced call", () => {
-  assert.deepEqual(world.areas.map((a) => a.id), ["office", "front-door", "mountain", "lift-base", "template"]);
+  assert.deepEqual(world.areas.map((a) => a.id), [...WORLD.areas.map((a) => a.id), "template"]);
   const p = world.area("template")!.place({ frontDoor: { z: 30 } });
   const ahead = Math.abs(Math.atan2(Math.sin(toward(p.pos, [CENTRE.x, CENTRE.z]) - p.yaw), Math.cos(toward(p.pos, [CENTRE.x, CENTRE.z]) - p.yaw)));
   assert.ok(ahead < 1e-9 && Math.hypot(p.pos[0] - CENTRE.x, p.pos[1] - CENTRE.z) < REACH / 2);

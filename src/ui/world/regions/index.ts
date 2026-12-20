@@ -5,10 +5,12 @@
 import { createRegistry } from "./registry.ts";
 import { mountain } from "./mountain/region.ts";
 import { office } from "./office/region.ts";
+import { beach } from "./beach/region.ts";
 
 export const WORLD = createRegistry([
   office,
   mountain,
+  beach,
 ]);
 
 export type { Area, Bounds, Budget, Candidate, Far, OfficeShape, Place, Region, Terrain } from "./types.ts";
