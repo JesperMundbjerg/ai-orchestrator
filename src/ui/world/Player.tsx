@@ -146,6 +146,8 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
   const held = useRef({ sit: 0, ski: 0, worn: 0, on: null as Riding | Skiing | null, glide: new Vector3(), fresh: false, turn: new Quaternion(), from: new Quaternion(), spin: 0, euler: new Euler(), place: { x: 0, y: 0, z: 0 }, lie: { roll: 0, pitch: 0, bank: 0, push: 0, stride: 0, still: 0, worn: 0, skid: 0 } });
   /** The jetpack boost, 0 (away) to 1 (full), anywhere the owl flies. */
   const boost = useRef(0);
+  // Under the beach sea the dive tank has its back (avatars/diveGear.ts): no jetpack there.
+  const packLevel = useRef({ get current() { return motion.current.under ? 0 : boost.current; } }).current;
   const stepped = useRef({ x: 0, z: 0 });
   // Keyboard flight: the keys read this frame, the eased turn and tilt, the way the keys move it, its height, and the roll for its bank.
   // `under`: dived below the surface of the beach sea (regions/beach/dive.ts), until it comes up again.
@@ -538,7 +540,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     m.seconds = b.time; m.step = step; m.moving = b.motion; m.still = b.glide; m.grounded = h.grounded; m.fast = shift;
     m.bank = bank(ctl.rate.yaw); m.sit = hold.sit; m.ski = hold.ski; m.worn = hold.worn;
     if (riding) m.rail = benchOf(riding) ? 0 : 1;
-    m.skiRoll = hold.lie.roll; m.push = hold.lie.push; m.stride = hold.lie.stride; m.standStill = hold.lie.still; m.skid = hold.lie.skid;
+    m.skiRoll = hold.lie.roll; m.push = hold.lie.push; m.stride = hold.lie.stride; m.standStill = hold.lie.still; m.skid = hold.lie.skid; m.under = ctl.under;
     if (bird.current) {
       const framing = frame(lens.fov), attached = Math.max(hold.sit, hold.ski);
       // Camera-local placement is deliberate: even at full overview or a desk jump the
@@ -557,11 +559,11 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
   }, -1);
 
   const Drawer = DRAWERS[avatar.current.id], pack = avatar.current.jetpack;
-  const eagle = <Bird pose={pose} bounds={bounds} />;
+  const eagle = <Bird pose={pose} motion={motion} bounds={bounds} />;
   // Switching animals keeps this group (where it is, its turn and size); until a new animal's model
   // has arrived, the eagle stays.
   return <group ref={bird} name="founder-bird">
     {Drawer ? <Suspense fallback={eagle}><Drawer pose={pose} motion={motion} bounds={bounds} /></Suspense> : eagle}
-    <group position={pack.at as [number, number, number]} scale={pack.scale}><Jetpack pose={pose} level={boost} clock={beats} /></group>
+    <group position={pack.at as [number, number, number]} scale={pack.scale}><Jetpack pose={pose} level={packLevel} clock={beats} /></group>
   </group>;
 }

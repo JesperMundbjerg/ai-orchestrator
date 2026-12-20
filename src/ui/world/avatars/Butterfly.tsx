@@ -11,6 +11,7 @@ import { lobes, softShadow } from "../Bird.tsx";
 import type { AvatarMotion } from "./registry.ts";
 import { butterflyPose, flutter, poseButterfly, stepFlutter } from "./butterflyPose.ts";
 import { butterflyRig, poseButterflyRig } from "./butterflyRig.ts";
+import { diveGear } from "./diveGearMesh.ts";
 
 const ZERO = new Matrix4().makeScale(0, 0, 0);
 const X = new Vector3(1, 0, 0), Y = new Vector3(0, 1, 0), Z = new Vector3(0, 0, 1);
@@ -67,9 +68,10 @@ export function Butterfly({ pose, motion, bounds }: { pose: RefObject<OwlPose>; 
     return {
       body, rig, plastic, skis,
       spine: [anchor("head", 0, 0, -0.2), anchor("abdomen", 0, 0, 0.38)] as const,
+      head: anchor("head", 0, 0, 0), torso: anchor("body", 0, 0, 0),
       wings: [[anchor("forewing_L", -0.05, 0.03, -0.05), anchor("forewing_L", -0.68, 0.03, 0.02)], [anchor("forewing_R", 0.05, 0.03, -0.05), anchor("forewing_R", 0.68, 0.03, 0.02)]] as const,
       flutter: flutter(), pose: butterflyPose(),
-      m: new Matrix4(), q: new Quaternion(), qa: new Quaternion(), at: new Vector3(), one: new Vector3(1, 1, 1),
+      m: new Matrix4(), m2: new Matrix4(), q: new Quaternion(), qa: new Quaternion(), at: new Vector3(), one: new Vector3(1, 1, 1),
     };
   }, []);
   const shadow = useMemo(() => {
@@ -80,6 +82,9 @@ export function Butterfly({ pose, motion, bounds }: { pose: RefObject<OwlPose>; 
     mesh.raycast = passThrough;
     return { mesh, material, a: new Vector3(), b: new Vector3() };
   }, []);
+  // The dive gear under the beach sea (diveGearMesh.ts): a small mask over its eyes, the tank between its wings.
+  const gear = useMemo(() => diveGear("butterfly"), []);
+  useEffect(() => () => gear.dispose(), [gear]);
   useEffect(() => () => {
     parts.skis.geometry.dispose(); parts.skis.dispose(); parts.plastic.dispose();
     shadow.mesh.geometry.dispose(); shadow.material.dispose();
@@ -99,6 +104,10 @@ export function Butterfly({ pose, motion, bounds }: { pose: RefObject<OwlPose>; 
     skis.visible = p.worn;
     if (p.worn) skis.instanceMatrix.needsUpdate = true;
     body.updateWorldMatrix(true, true);
+    const { head, torso } = parts;
+    if (head.bone && head.inverse && torso.bone && torso.inverse) {
+      gear.update(m.multiplyMatrices(head.bone.matrixWorld, head.inverse), parts.m2.multiplyMatrices(torso.bone.matrixWorld, torso.inverse), move.under, move.step);
+    }
     const { a, b } = shadow;
     const carried = (out: Vector3, k: Anchor) => k.bone && k.inverse ? out.copy(k.rest).applyMatrix4(k.inverse).applyMatrix4(k.bone.matrixWorld) : out.set(0, 0, 0);
     const scale = a.setFromMatrixScale(body.matrixWorld).x;
@@ -133,5 +142,6 @@ export function Butterfly({ pose, motion, bounds }: { pose: RefObject<OwlPose>; 
     {parts.body && <primitive object={parts.body} />}
     <primitive object={parts.skis} />
     {createPortal(<primitive object={shadow.mesh} />, scene)}
+    {createPortal(<primitive object={gear.group} />, scene)}
   </>;
 }

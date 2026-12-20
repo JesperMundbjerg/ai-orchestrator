@@ -9,6 +9,8 @@ import { skiBoot, skiWithBinding } from "./owlShapes.ts";
 import type { Rect } from "./building.ts";
 import { walkingHeight } from "./wilds/land.ts";
 import { benchSit, WING } from "./regions/beach/benchSit.ts";
+import type { AvatarMotion } from "./avatars/registry.ts";
+import { diveGear } from "./avatars/diveGearMesh.ts";
 
 const ZERO = new Matrix4().makeScale(0, 0, 0);
 const X = new Vector3(1, 0, 0), Y = new Vector3(0, 1, 0), Z = new Vector3(0, 0, 1);
@@ -68,7 +70,7 @@ interface Anchor { bone: Object3D | undefined; inverse: Matrix4 | undefined; res
  * (three draw calls: plumage, feather cards, eyes) whose bones eagleRig poses; the ski boots and skis
  * are two small instanced meshes, hidden until worn. Nothing of the bird takes a click.
  */
-export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect }) {
+export function Bird({ pose, motion, bounds }: { pose: RefObject<OwlPose>; motion?: RefObject<AvatarMotion>; bounds: Rect }) {
   const scene = useThree(s => s.scene);
   const parts = useMemo(() => {
     // Its own skeleton per mount; the geometry, materials and textures are shared and live with the module.
@@ -98,6 +100,7 @@ export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect 
       skis: instanced(skiWithBinding(), 2, "founder-bird-skis"),
       body: [anchor("body", 0, 0.03, -0.32), anchor("tail", 0, 0.03, 0.45)] as const,
       head: anchor("head", 0, 0, 0),
+      torso: anchor("body", 0, 0, 0),
       // The beach's sunglasses: the wing that takes them, by its hand.
       hand: anchor(WING < 0 ? "hand_L" : "hand_R", 0, 0, 0),
       wings: [[anchor("upperarm_L", -0.14, 0.075, -0.06), anchor("primary_L_08", -1.0, 0.06, 0.1)], [anchor("upperarm_R", 0.14, 0.075, -0.06), anchor("primary_R_08", 1.0, 0.06, 0.1)]] as const,
@@ -115,6 +118,9 @@ export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect 
     mesh.raycast = passThrough;
     return { mesh, material, a: new Vector3(), b: new Vector3() };
   }, []);
+  // The dive gear under the beach sea (avatars/diveGearMesh.ts): its model is fetched only nearing the sea.
+  const gear = useMemo(() => diveGear("eagle"), []);
+  useEffect(() => () => gear.dispose(), [gear]);
   useEffect(() => () => {
     for (const m of [parts.boots, parts.skis]) { m.geometry.dispose(); m.dispose(); }
     parts.plastic.dispose();
@@ -153,6 +159,11 @@ export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect 
       }
       if (benchSit.head) benchSit.head(m.multiplyMatrices(head.bone.matrixWorld, head.inverse), parts.m2.multiplyMatrices(hand.bone.matrixWorld, hand.inverse));
     }
+    // The dive gear, from the head's and the body's frames in this final pose (no lag).
+    const { torso } = parts;
+    if (head.bone && head.inverse && torso.bone && torso.inverse) {
+      gear.update(m.multiplyMatrices(head.bone.matrixWorld, head.inverse), parts.m2.multiplyMatrices(torso.bone.matrixWorld, torso.inverse), motion?.current.under ?? false, motion?.current.step ?? 0);
+    }
     const { a, b } = shadow;
     // A rest point carried by its bone, in the world: bone · its inverse bind · point.
     const carried = (out: Vector3, k: Anchor) => k.bone && k.inverse ? out.copy(k.rest).applyMatrix4(k.inverse).applyMatrix4(k.bone.matrixWorld) : out.set(0, 0, 0);
@@ -190,5 +201,6 @@ export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect 
     <primitive object={parts.boots} />
     <primitive object={parts.skis} />
     {createPortal(<primitive object={shadow.mesh} />, scene)}
+    {createPortal(<primitive object={gear.group} />, scene)}
   </>;
 }

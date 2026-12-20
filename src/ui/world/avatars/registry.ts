@@ -96,8 +96,10 @@ export interface AvatarMotion {
   stride: number;
   standStill: number;
   skid: number;
+  /** Dived below the beach sea's surface (regions/beach/dive.ts): the dive gear goes on (avatars/diveGear.ts). */
+  under: boolean;
 }
-export const avatarMotion = (): AvatarMotion => ({ seconds: 0, step: 0, moving: 0, still: 0, grounded: true, fast: false, bank: 0, sit: 0, ski: 0, worn: 0, rail: 0, skiRoll: 0, push: 0, stride: 0, standStill: 0, skid: 0 });
+export const avatarMotion = (): AvatarMotion => ({ seconds: 0, step: 0, moving: 0, still: 0, grounded: true, fast: false, bank: 0, sit: 0, ski: 0, worn: 0, rail: 0, skiRoll: 0, push: 0, stride: 0, standStill: 0, skid: 0, under: false });
 
 /** Where the choice is kept, per browser. */
 export const AVATAR_KEY = "review-inbox.avatar";
