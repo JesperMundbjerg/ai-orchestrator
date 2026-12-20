@@ -254,18 +254,18 @@ def rabbit(T, j, rng):
 def rabbit_fur(pos, nrm, reg, part, j):
     """Per vertex, how long the rabbit's fur stands (m) and the way it lies: deep on the back, flanks,
     belly and haunches, the scut fluffiest; short on the crown and feet, none over the front of the
-    face, round the eyes or on the ears."""
+    face or round the eyes; a short velvet on the ears."""
     fur = np.full(len(pos), 0.0085)
     fur = mix(fur[:, None], np.array([0.0035]), reg[:, HEAD])[:, 0]
     fur = mix(fur[:, None], np.array([0.0045]), np.clip(reg[:, LEG_LOW] * 1.2, 0, 1))[:, 0]
     fur = mix(fur[:, None], np.array([0.013]), reg[:, TAIL])[:, 0]
     head_t = ((pos - j["head"]) @ (j["nose"] - j["head"])) / np.sum((j["nose"] - j["head"]) ** 2)
-    # The face's fur lies short and smooth: no shells over its front half, nor round the eyes (the
-    # shells' triangles are coarse, centimetres across, and would carry fur over the eye).
-    fur *= 1 - smoothstep(0.2, 0.45, head_t) * reg[:, HEAD]
+    # The face's fur lies short and smooth: a third as long over its front half, none at the nose's tip
+    # nor round the eyes (the shells' triangles are coarse, centimetres across, and would carry fur over the eye).
+    fur *= 1 - (0.65 * smoothstep(0.2, 0.45, head_t) + 0.35 * smoothstep(0.78, 0.95, head_t)) * reg[:, HEAD]
     eye_d = np.minimum(np.linalg.norm(pos - j["eye"], axis=-1), np.linalg.norm(pos - j["eye"] * np.array([-1, 1, 1]), axis=-1))
     fur *= smoothstep(0.016, 0.026, eye_d)
-    fur = np.where(part == BODY, fur, 0.0)
+    fur = np.where(part == BODY, fur, np.where(part == EAR, 0.0015, 0.0))
     comb = flow3d(pos, nrm, reg, part, j)
     return fur, comb
 

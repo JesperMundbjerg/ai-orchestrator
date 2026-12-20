@@ -46,13 +46,17 @@ export async function loadHerd(kind: Kind, url: string): Promise<HerdModel> {
 export function disposeHerdModel(model: HerdModel): void {
   model.lods.forEach((g) => g.dispose());
   const m = model.material;
-  for (const t of [m.map, m.normalMap, m.roughnessMap, m.metalnessMap, m.aoMap]) t?.dispose();
+  for (const t of [m.map, m.normalMap, m.roughnessMap, m.metalnessMap, m.aoMap, m.userData.herdOrm]) t?.dispose();
   m.dispose();
   model.poses.dispose();
 }
 
-/** Hairs per metre across the fur (the cells the fragment shader cuts the shells into). */
-export const FUR_HAIRS = 700;
+/** Hairs per metre across the fur (the cells the fragment shader cuts the shells into): few enough that each reads as a soft tuft, not a speck. */
+export const FUR_HAIRS = 420;
+/** The fur is drawn this many times as long as the model's `_FUR`, for a deeper, softer coat and a fluffy edge. */
+export const FUR_LENGTH = 1.5;
+/** How much a furred coat brightens where it turns away from the view (light caught in the hair tips), scaled by the light it gets. */
+export const FUR_SHEEN = 0.65;
 /** How far a hair leans along its comb at the tip, as a share of its length. */
 export const FUR_LEAN = 0.9;
 
@@ -60,7 +64,14 @@ export const FUR_LEAN = 0.9;
 export function herdMaterial(base: MeshStandardMaterial, poses: DataTexture, antlers: [number, number], fur = false): MeshStandardMaterial {
   const material = base.clone();
   material.userData.herdPoses = poses;
-  if (fur) material.defines = { ...material.defines, HERD_FUR: "" };
+  if (fur) {
+    material.defines = { ...material.defines, HERD_FUR: "" };
+    // Fur is matte: fully rough, no metal, and a gentle normal map, so no highlight reads as hard skin.
+    // The ORM texture stays referenced for disposal (disposeHerdModel).
+    material.userData.herdOrm = material.roughnessMap ?? material.metalnessMap;
+    material.roughness = 1; material.metalness = 0; material.roughnessMap = null; material.metalnessMap = null;
+    material.normalScale.multiplyScalar(0.5);
+  }
   material.onBeforeCompile = (shader) => {
     shader.uniforms.herdPoses = { value: poses };
     shader.uniforms.herdAntlers = { value: antlers };
@@ -109,7 +120,7 @@ vShell = _shell;
 vFur = _fur;
 vRoot = position;
 vRootNormal = normal;
-transformed += (normal + _comb * (${FUR_LEAN.toFixed(2)} * _shell)) * (_fur * _shell);
+transformed += (normal + _comb * (${FUR_LEAN.toFixed(2)} * _shell)) * (_fur * ${FUR_LENGTH.toFixed(2)} * _shell);
 #endif
 transformed = (herdSkin * vec4(transformed, 1.0)).xyz;`);
     shader.fragmentShader = shader.fragmentShader.replace("#include <common>", `#include <common>
@@ -141,12 +152,22 @@ if (vShell > 0.001) {
   float keep = mix(step(dither, share), step(length(d), thick), sharp);
   if (keep < 0.5) discard;
   // Agouti: darker near the skin, a paler band, and dark tips on some hairs.
-  diffuseColor.rgb *= mix(0.8, 1.08, vShell);
-  if (vShell > 0.7 && herdHash(id + 9.0) < 0.25) diffuseColor.rgb *= 0.6;
+  // Agouti and depth: the hair shades itself towards the skin and pales towards its tip, so the coat
+  // reads deep; each hair a little lighter or darker than the next, never speckled.
+  diffuseColor.rgb *= mix(0.62, 1.18, vShell) * (0.92 + 0.16 * herdHash(id + 9.0));
 }
-#endif`);
+#endif`)
+      .replace("#include <opaque_fragment>", `#ifdef HERD_FUR
+// Sheen: fur turned away from the view shows its lit tips, so the edges glow softly with the light
+// the coat gets (dim at night), and the body reads round and soft rather than hard-edged.
+{
+  float facing = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);
+  outgoingLight += (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) * pow(1.0 - facing, 2.2) * ${FUR_SHEEN.toFixed(2)};
+}
+#endif
+#include <opaque_fragment>`);
   };
-  material.customProgramCacheKey = () => fur ? "wilds-herd-skin-fur-v1" : "wilds-herd-skin-v2";
+  material.customProgramCacheKey = () => fur ? "wilds-herd-skin-fur-v2" : "wilds-herd-skin-v2";
   return material;
 }
 

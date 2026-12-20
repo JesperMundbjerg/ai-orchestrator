@@ -51,12 +51,14 @@ PREVIEW = arg("--preview")
 ATLAS = 2048
 SEED = {"deer": 0xDEE2, "moose": 0x300E, "rabbit": 0x2AB1}[SPECIES]
 # Triangles: the near model (fur shells included) and the far one.
-LOD0 = {"deer": 9000, "moose": 9000, "rabbit": 9000}[SPECIES]
+LOD0 = {"deer": 9000, "moose": 9000, "rabbit": 10600}[SPECIES]
 LOD1 = {"deer": 1400, "moose": 1400, "rabbit": 1000}[SPECIES]
 ANTLER_TRIS = {"deer": 1800, "moose": 1800, "rabbit": 0}[SPECIES]
 # Fur shells (the rabbit's): how many, and the triangles of each.
 SHELLS = {"rabbit": 4}.get(SPECIES, 0)
 SHELL_TRIS = 1300
+# The ears' share of each shell (both ears, coarser than the ears themselves): a short velvet.
+SHELL_EAR_TRIS = {"rabbit": 400}.get(SPECIES, 0)
 # How big the animal is against a red deer: the rig's skin reach, renders and previews scale by it.
 SIZE = {"deer": 1.0, "moose": 1.55, "rabbit": 0.36}[SPECIES]
 # Parts, as a face attribute while building (for painting and weights).
@@ -215,7 +217,7 @@ def build_parts(a):
     print(f"{SPECIES}: meshing the body…")
     v, q = sdf.mesh(a.body + a.mane, a.voxel)
     print(f"{SPECIES}: body field {len(v)} vertices; decimating")
-    body = Part(*decimated("body", v, q.tolist(), LOD0 - SHELLS * SHELL_TRIS - ANTLER_TRIS - 2 * 252 - 2 * 364), BODY)
+    body = Part(*decimated("body", v, q.tolist(), LOD0 - SHELLS * (SHELL_TRIS + SHELL_EAR_TRIS) - ANTLER_TRIS - 2 * 252 - 2 * 364), BODY)
     parts = [body, build_ear(a, 1), build_ear(a, -1), build_eye(a, 1), build_eye(a, -1)]
     if a.antler:
         v, q = sdf.mesh(a.antler, a.antler_voxel)
@@ -607,19 +609,30 @@ def main():
     apply(far, "DECIMATE", decimate_type="COLLAPSE", ratio=LOD1 / len(tris), use_collapse_triangulate=True)
     nearest = nearest_of(far)
     print(f"{SPECIES}: far {len(nearest)} vertices, {len(far.data.polygons)} triangles")
-    # Fur shells: the body alone (no ears or eyes), coarser, copied once per shell; each vertex takes
-    # its skin, fur length and combing from the nearest vertex of the near model.
+    # Fur shells: the body and the ears (no eyes), each coarser, copied once per shell; each vertex
+    # takes its skin, fur length and combing from the nearest vertex of the near model.
     shells, fur, comb = [], None, None
     if SHELLS:
         fur, comb = coat.FUR[SPECIES](verts, normals, reg, vpart, a.j)
-        src = copied(f"{SPECIES}_fur")
-        bm = bmesh.new()
-        bm.from_mesh(src.data)
-        layer = bm.faces.layers.int.get("part")
-        bmesh.ops.delete(bm, geom=[f for f in bm.faces if f[layer] != BODY], context="FACES")
-        bm.to_mesh(src.data)
-        bm.free()
-        apply(src, "DECIMATE", decimate_type="COLLAPSE", ratio=SHELL_TRIS / len(src.data.polygons), use_collapse_triangulate=True)
+
+        def only(name, keep, tris):
+            obj = copied(name)
+            bm = bmesh.new()
+            bm.from_mesh(obj.data)
+            layer = bm.faces.layers.int.get("part")
+            bmesh.ops.delete(bm, geom=[f for f in bm.faces if f[layer] != keep], context="FACES")
+            bm.to_mesh(obj.data)
+            bm.free()
+            apply(obj, "DECIMATE", decimate_type="COLLAPSE", ratio=min(1.0, tris / len(obj.data.polygons)), use_collapse_triangulate=True)
+            return obj
+
+        src = only(f"{SPECIES}_fur", BODY, SHELL_TRIS)
+        if SHELL_EAR_TRIS:
+            ears = only(f"{SPECIES}_fur_ears", EAR, SHELL_EAR_TRIS)
+            bpy.context.view_layer.objects.active = src
+            for o in bpy.context.scene.objects:
+                o.select_set(o == src or o == ears)
+            bpy.ops.object.join()
         under = nearest_of(src)
         print(f"{SPECIES}: {SHELLS} fur shells of {len(src.data.polygons)} triangles")
         for k in range(1, SHELLS + 1):

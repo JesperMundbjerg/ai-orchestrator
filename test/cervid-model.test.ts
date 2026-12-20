@@ -11,7 +11,8 @@ import { glbPath, loadCervid, readCervid, skinRow, strongest } from './cervid.fi
 import type { Glb } from './eagle.fixture.ts';
 
 const kinds = (['deer', 'moose', 'rabbit'] as Kind[]).filter((k) => existsSync(glbPath(k)));
-const TRIANGLES = [9000, 1400];
+// Near and far; the rabbit's near model carries its fur shells (body and ears) on top of its 3,800.
+const TRIANGLES: Record<Kind, number[]> = { deer: [9000, 1400], moose: [9000, 1400], rabbit: [10600, 1000] };
 
 function webpSize(b: Buffer): [number, number] {
   assert.equal(b.toString('ascii', 0, 4), 'RIFF'); assert.equal(b.toString('ascii', 8, 12), 'WEBP');
@@ -41,7 +42,7 @@ for (const kind of kinds) {
     }
     assert.equal(glb.json.materials.length, 1, 'one material: the whole herd in one draw call per level of detail');
     assert.deepEqual(c.lods.map((l) => l.name), [`${kind}_lod0`, `${kind}_lod1`]);
-    c.lods.forEach((l, i) => assert.ok(l.indices.length / 3 <= TRIANGLES[i]! * 1.02, `${l.name}: ${l.indices.length / 3} triangles`));
+    c.lods.forEach((l, i) => assert.ok(l.indices.length / 3 <= TRIANGLES[kind][i]! * 1.02, `${l.name}: ${l.indices.length / 3} triangles`));
     assert.ok(c.lods[1]!.indices.length * 4 < c.lods[0]!.indices.length, 'the far model is a fraction of the near one');
   });
 
@@ -125,7 +126,7 @@ for (const kind of kinds) {
   });
 }
 
-test('rabbit: soft fur, as four shells over the body of the near model only, short on the face and long on the scut', () => {
+test('rabbit: soft fur, as four shells over the near model only, a short velvet on the ears, short on the face and long on the scut', () => {
   if (!kinds.includes('rabbit')) return;
   const c = loadCervid(readCervid('rabbit')), [near, far] = c.lods as [typeof c.lods[0], typeof c.lods[0]];
   assert.ok(far.shell.every((k) => k === 0), 'the far model has no shells');
@@ -136,18 +137,20 @@ test('rabbit: soft fur, as four shells over the body of the near model only, sho
   assert.deepEqual([...levels.keys()].sort(), [0, 1, 2, 3, 4], 'the skin and four shells');
   const per = levels.get(1)!;
   for (const k of [2, 3, 4]) assert.equal(levels.get(k), per, 'each shell the same mesh');
-  // A shell's fur is on the body only: none on an ear (a shell with no fur draws nothing).
+  // The ears carry a short velvet, the body a deep coat, nothing else (a shell with no fur draws nothing).
   const names = c.bones.map((b) => b.name);
-  let longest = 0, head = 0, headCount = 0;
+  let longest = 0, head = 0, headCount = 0, ear = 0;
   for (let i = 0; i < near.shell.length; i++) {
     const f = near.fur[i]!;
     assert.ok(f >= 0 && f < 0.02, `fur ${f} m at vertex ${i}`);
     if (near.shell[i]! === 0) continue;
     const bone = names[strongest(near, i)]!;
-    assert.ok(f === 0 || !/^(ear|antler)/.test(bone), `fur ${f} m on the ${bone}`);
+    assert.ok(f === 0 || !/^antler/.test(bone), `fur ${f} m on the ${bone}`);
+    if (/^ear/.test(bone) && f > 0) { assert.ok(f <= 0.002, `fur ${f} m on the ${bone}`); ear++; }
     longest = Math.max(longest, f);
     if (bone === 'head') { head += f; headCount++; }
   }
   assert.ok(longest > 0.01, `the scut's fur ${longest} m`);
+  assert.ok(ear > 0, 'velvet on the ears');
   assert.ok(headCount > 0 && head / headCount < 0.006, `fur on the face ${head / headCount} m`);
 });
