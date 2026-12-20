@@ -4,7 +4,7 @@ import { away, CHUNK, chunkAt, ground, hash, WATER } from "./land.ts";
 export const MAX_ANIMALS = 12;
 export const ANIMAL_RADIUS = 36;
 export type Species = "deer" | "rabbit" | "duck" | "bird";
-export interface Animal { id: string; kind: Species; x: number; z: number; y: number; yaw: number; homeX: number; homeZ: number; phase: number; fleeing: boolean; speed?: number; gait?: number; alt?: number }
+export interface Animal { id: string; kind: Species; x: number; z: number; y: number; yaw: number; homeX: number; homeZ: number; phase: number; fleeing: boolean; speed?: number; gait?: number; alt?: number; roll?: number }
 /** Local candidates only. No global animal history; revisiting regenerates the same population. */
 export function populate(previous: Animal[], x: number, z: number, office: Rect): Animal[] {
   const [cx, cz] = chunkAt(x, z), candidates: Animal[] = [];
@@ -45,14 +45,18 @@ export function stepAnimals(animals: Animal[], x: number, z: number, dt: number,
 /** Birds fly: a heading that turns at a limited rate (a bird moves along it, it never snaps to a bearing), a
  * loiter target led a few seconds ahead round the home circle (the old target moved at 1.2 m/s and the bird at
  * 1.8, so it caught the target and its bearing flipped every frame), flight that stops fleeing only well
- * beyond where it began, and a height that eases. */
-export const BIRD_TURN = 1.2, BIRD_FLEE_TURN = 2.6, BIRD_LEAD = 3.5, BIRD_ALARM = 4, BIRD_CALM = 9, BIRD_CLIMB = 1.5;
+ * beyond where it began, a roll into the turn, and a height that eases. */
+export const BIRD_TURN = 1.2, BIRD_FLEE_TURN = 2.6, BIRD_LEAD = 3.5, BIRD_ALARM = 4, BIRD_CALM = 9, BIRD_CLIMB = 1.5, BIRD_BANK = 0.4, BIRD_BANK_MAX = 0.6;
 function flyBird(a: Animal, x: number, z: number, step: number, office: Rect): void {
   a.fleeing = Math.hypot(a.x - x, a.z - z) < (a.fleeing ? BIRD_CALM : BIRD_ALARM);
   const lead = (a.phase + BIRD_LEAD) * 0.3;
   const want = a.fleeing ? Math.atan2(a.x - x, a.z - z) : Math.atan2(a.homeX + Math.sin(lead) * 4 - a.x, a.homeZ + Math.cos(lead) * 4 - a.z);
   const gap = Math.atan2(Math.sin(want - a.yaw), Math.cos(want - a.yaw)), limit = (a.fleeing ? BIRD_FLEE_TURN : BIRD_TURN) * step;
-  a.yaw += Math.max(-limit, Math.min(limit, gap));
+  const turn = Math.max(-limit, Math.min(limit, gap));
+  a.yaw += turn;
+  // Bank into the turn (yaw grows turning left, the left wing, +x, goes down: negative roll about the heading), eased.
+  const bank = -Math.max(-BIRD_BANK_MAX, Math.min(BIRD_BANK_MAX, (turn / step) * BIRD_BANK));
+  a.roll = (a.roll ?? 0) + (bank - (a.roll ?? 0)) * Math.min(1, step * 2.5);
   const speed = a.fleeing ? 3.8 : 1.8;
   const nx = a.x + Math.sin(a.yaw) * speed * step, nz = a.z + Math.cos(a.yaw) * speed * step;
   a.speed = away(office, nx, nz) > 6 ? speed : 0;

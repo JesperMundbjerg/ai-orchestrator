@@ -176,7 +176,7 @@ export function Wilds({ office }: { office: Rect }) {
       const mesh = d.life.get(a.kind)!;
       const pose = gaitPose(a.kind, a.gait ?? 0, a.speed ?? 0);
       (mesh.geometry.getAttribute('instanceGait') as InstancedBufferAttribute).setXY(mesh.count, pose.phase, pose.strength);
-      o.position.set(a.x, a.y + pose.hop, a.z); o.rotation.set(0, a.yaw, 0); o.scale.setScalar(1); o.updateMatrix();
+      o.position.set(a.x, a.y + pose.hop, a.z); o.rotation.set(0, a.yaw, a.roll ?? 0); o.scale.setScalar(1); o.updateMatrix();
       mesh.setMatrixAt(mesh.count++, o.matrix);
     }
     for (const mesh of d.life.values()) {
