@@ -39,6 +39,8 @@ import { OfficeEdge } from "./wilds/OfficeEdge.tsx";
 import { AreasMenu } from "./AreasMenu.tsx";
 import { areaById, type Area } from "./areas.ts";
 import { skisHere, skisSnapshot, subscribeSkis } from "./regions/mountain/liftRide.ts";
+import { LiftMusicPlayer } from "./audio/LiftMusic.tsx";
+import { MusicControl } from "./audio/MusicControl.tsx";
 import { calls, GRACE_MS, plan as planTalk, walkMs, type Bubble, type Call, type Visit } from "./visits.ts";
 
 export interface Waiting {
@@ -204,6 +206,7 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide, onConversation }
       </Canvas>
       <div className={covered ? "world-cover on" : "world-cover"} aria-hidden="true" />
       <SkisHere hidden={covered} />
+      <LiftMusicPlayer />
 
       <header className="world-top">
         <button className="ghost small" onClick={onLeave}>← Inbox</button>
@@ -218,6 +221,7 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide, onConversation }
           {controlsOpen ? (
             <div className="world-controls-popover" id="world-controls-popover" role="dialog" aria-label="Office controls">
               <kbd>↑</kbd><kbd>↓</kbd> fly forward and back, the way the eagle points · <kbd>W</kbd><kbd>S</kbd> nose up and down (<kbd>W</kbd> then <kbd>↑</kbd> takes off, <kbd>S</kbd> then <kbd>↑</kbd> lands) · <kbd>A</kbd><kbd>D</kbd> or <kbd>←</kbd><kbd>→</kbd> turn · <kbd>Q</kbd><kbd>E</kbd> sidestep · <kbd>Shift</kbd> fly faster · hold <kbd>B</kbd> to boost with a jetpack · release to hover · drag to look around · scroll or <kbd>+</kbd><kbd>−</kbd> to zoom · on the mountain <kbd>K</kbd> puts on skis where you are · on skis <kbd>A</kbd><kbd>D</kbd> steer (or <kbd>←</kbd><kbd>→</kbd>), any other key takes them off · your bird stays with the view · click someone
+              <MusicControl />
             </div>
           ) : null}
         </div>
