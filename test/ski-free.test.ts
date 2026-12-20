@@ -8,8 +8,11 @@ import assert from "node:assert/strict";
 import { GAUGE, SkiArea, placement } from "../src/ui/world/regions/mountain/ski.ts";
 import { snowMargin } from "../src/ui/world/regions/mountain/mountain.ts";
 import { obstaclesOf, sceneryIn } from "../src/ui/world/regions/mountain/obstacles.ts";
-import { intoLine } from "../src/ui/world/regions/mountain/ride.ts";
-import { H, U_STOP, STILL, dropAlong, fallLine, runPoint, startAt, startOn, stepRun, type Run } from "../src/ui/world/regions/mountain/steer.ts";
+import { intoLine, riding, type Ride } from "../src/ui/world/regions/mountain/ride.ts";
+import { descendHere, skiing } from "../src/ui/world/regions/mountain/descent.ts";
+import { seatPose, skiPose } from "../src/ui/world/regions/mountain/liftRide.ts";
+import { pilot } from "./ski-pilot.fixture.ts";
+import { CLIMB, H, LIMIT, U_STOP, STILL, dropAlong, fallLine, runPoint, startAt, startOn, stepRun, type Run } from "../src/ui/world/regions/mountain/steer.ts";
 import { chunkAt, generate, ground } from "../src/ui/world/wilds/land.ts";
 
 const office = { minX: -24, maxX: 24, minZ: -22, maxZ: 21 };
@@ -105,6 +108,58 @@ test("from the run-out's flat with a key held towards the lift, the eagle skates
   }
   assert.equal(tried, 12);
   assert.ok(slowest < 20, `the slowest took ${slowest.toFixed(1)} s`);
+});
+
+test("from anywhere on the snow, steered with the keys, it goes all the way into the lift line and rides up with its skis on", () => {
+  // The founder: "it should be possible to go all the way to the ski lift". From a grid over the
+  // whole mountain's snow (the groomed run, the off-piste, the open snow either side, the top and
+  // the run-out), steered as a careful founder would with A and D (test/ski-pilot.fixture.ts: down,
+  // or back over the snow to the run, round what stands on it), then at the lift line's mouth
+  // towards it and up the line, as test/ski-lift.test.ts turns into it.
+  const g = area.gripAt(0, placement()), dx = Math.sin(g.yaw), dz = Math.cos(g.yaw);
+  const mx = g.x - dz * GAUGE + dx * -13 + dz * (GAUGE + 2), mz = g.z + dx * GAUGE + dz * -13 - dx * (GAUGE + 2);
+  const lap = (ride: Ride) => riding(area, ride, { off: () => null });
+  const missed: string[] = [];
+  let tried = 0, beside = 0, slowest = 0;
+  for (const p of snowGrid(23)) {
+    const fall = fallLine(area, p.x, p.z, FALL), yaw = fall.slope > 0.02 ? fall.yaw : runPoint(area, p.u, 0).yaw;
+    if (obstaclesOf(area).touching(p.x, p.z) >= 0 || !open(p.x, p.z, yaw, 1)) continue;
+    tried++; if (Math.abs(p.s) > LIMIT) beside++;
+    const start = T + tried * 3.7, run = skiing(area, descendHere(area, start, { u: p.u, s: p.s, x: p.x, z: p.z, yaw, moved: 0 }), lap), out = skiPose();
+    let t = 0, holding = 0, held = 1, cx = p.x, cz = p.z, ct = 0;
+    for (let k = 1; t < 150 && !out.done; k++) {
+      t = k / 60;
+      const r = run.run()!;
+      let key = 0;
+      // Gone nowhere for 1.5 s (wedged in a pocket, say), a person holds one key for 2 s: a held
+      // key always frees it (the steering's own left-right flicker may not).
+      let stuck = false;
+      if (t - ct >= 1.5) { stuck = Math.hypot(r.x - cx, r.z - cz) < 1 && r.fallen <= 0 && !run.line(); cx = r.x; cz = r.z; ct = t; }
+      if (holding > 0) { holding -= 1 / 60; key = held; }
+      else if (stuck) { holding = 2; held = -held; key = held; }
+      else if (!run.line()) {
+        const d = Math.hypot(mx - r.x, mz - r.z);
+        if ((d < 30 || (r.u > 255 && Math.abs(r.s) < LIMIT)) && r.fallen <= 0) {
+          // Towards the mouth (and up the line); pointed at it up a slope the legs don't climb on
+          // their own, A and D in turn: the herringbone.
+          const want = d < 5 ? g.yaw : Math.atan2(mx - r.x, mz - r.z), off = wrap(want - (r.yaw - r.turn * 0.5));
+          key = Math.abs(off) >= 0.05 ? (off > 0 ? -1 : 1) : r.v < 1.5 && dropAlong(area, r.x, r.z, r.yaw) < -CLIMB ? (Math.floor(t * 4) % 2 ? 1 : -1) : 0;
+        } else key = pilot(area, r, (u) => (u > 200 ? 12 : 0));
+      }
+      run.pose(start + t, out, key);
+    }
+    const ride = out.done ? run.boarded!() : null;
+    if (!ride) { const r = run.run()!; missed.push(`from (${p.u}, ${p.s}): ${out.done ? "stopped" : "still going"} at u ${r.u.toFixed(1)} s ${r.s.toFixed(1)}, ${r.v.toFixed(2)} m/s after ${t.toFixed(0)} s`); continue; }
+    slowest = Math.max(slowest, t);
+    // On its chair with the skis on, going up the line.
+    const seat = seatPose(), boarded = start + t;
+    assert.ok(ride.skis === true, `from (${p.u}, ${p.s}): riding with the skis on`);
+    const low = ride.seat(boarded + 5, seat).along, high = ride.seat(boarded + 60, seat).along;
+    assert.ok(!seat.done && high > low + 50, `from (${p.u}, ${p.s}): the chair takes it up (${low.toFixed(0)} → ${high.toFixed(0)} m along)`);
+  }
+  assert.ok(tried > 60 && beside > 15, `${tried} starts, ${beside} of them off the groomed run`);
+  assert.deepEqual(missed, []);
+  assert.ok(slowest < 150, `the furthest took ${slowest.toFixed(0)} s`);
 });
 
 test("stuck, a held key always gets it going: random keys over the mountain, and whenever it stands a second, one key held frees it within a few seconds", () => {

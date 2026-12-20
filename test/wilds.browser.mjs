@@ -1016,7 +1016,7 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
     const f = await page.evaluate(() => { const r = window.__wilds.read(), s = window.__wilds.ski(); return { position: r.position, calls: r.calls, triangles: r.triangles, interval: r.intervals.at(-1), cost: r.costs.at(-1), skiing: s.skiing, worn: s.worn, skiers: s.skiers, run: s.run }; });
     if (!f.skiing) break;
     frames.push(f); last = f;
-    if (f.run) { steered ??= t; steering.push({ t, key, s: f.run.s, u: f.run.u, a: f.run.a, v: f.run.v }); }
+    if (f.run) { steered ??= t; steering.push({ t, key, s: f.run.s, u: f.run.u, a: f.run.a, v: f.run.v, skid: f.run.skid }); }
     snow = Math.min(snow, f.worn.y - ground(f.worn.x, f.worn.z, bounds));
     camera = Math.min(camera, f.position[1] - ground(f.position[0], f.position[2], bounds));
     for (const k of f.skiers) if (k.kind !== 2) least = Math.min(least, Math.hypot(k.x - f.worn.x, k.z - f.worn.z));
@@ -1033,23 +1033,22 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
   // Steering began at the click: no wait and no glide.
   checks.steeringStartedSeconds = { afterClick: steered, steersAfterClick: descent.steers - descent.since };
   assert.ok(steered !== null && steered < 0.5 && descent.steers === descent.since, `steering from the click (the first state ${steered?.toFixed(2)} s after it)`);
-  // Each held key turned the skis its way and carried the eagle across the run its way, from the
-  // furthest it got the other way (still carrying across from the turn before): A to the left (s
-  // down), D to the right.
+  // Each held key turned the skis its way and swung the way the eagle goes (the skis' heading less
+  // the skid) its way: A to the left, D to the right. How far across the run that carried it is
+  // recorded, not asserted: it depends on where the skiers are (the eagle slides aside from them)
+  // and, at the pair's 8–9 m/s, a 1.6 s hold still skids across its old line for most of the hold
+  // (the edges grip 4.5 m/s², so the way it goes swings about 0.5 rad/s). The swing of the way it
+  // goes is the skiers' phase's no more: offline, from 160 skier clocks, every hold swung it at
+  // least 0.83 rad its way.
   checks.steered = STEER.map(([from, to, key]) => {
     const during = steering.filter((x) => x.t >= from && x.t <= to + 1), sign = key === "a" ? -1 : 1;
     const back = during.length ? sign * Math.min(...during.map((x) => sign * x.s)) : 0;
-    return { key, from, to, turned: during.length ? sign * (Math.max(...during.map((x) => sign * x.a)) - sign * during[0].a) : 0, back, end: during.at(-1)?.s, across: during.length ? during.at(-1).s - back : 0 };
+    return { key, from, to, turned: during.length ? sign * (Math.max(...during.map((x) => sign * x.a)) - sign * during[0].a) : 0, swung: during.length ? sign * Math.max(...during.map((x) => sign * (x.a - x.skid - (during[0].a - during[0].skid)))) : 0, back, end: during.at(-1)?.s, across: during.length ? during.at(-1).s - back : 0 };
   });
-  // Every hold swings the skis its way; a skier alongside may hold the eagle where it is (it slides
-  // aside from them), so across the run it is enough that A and D each carried it well over.
   for (const m of checks.steered) {
     const way = m.key === "a" ? "left" : "right", sign = m.key === "a" ? -1 : 1;
     assert.ok(sign * m.turned > 0.8, `${m.key.toUpperCase()} turned the skis ${way} (${m.turned.toFixed(2)} rad)`);
-  }
-  for (const [key, sign] of [["a", -1], ["d", 1]]) {
-    const most = Math.max(...checks.steered.filter((m) => m.key === key).map((m) => sign * m.across));
-    assert.ok(most > 2, `${key.toUpperCase()} carried the eagle ${sign < 0 ? "left" : "right"} across the run (${most.toFixed(1)} m at most)`);
+    assert.ok(sign * m.swung > 0.5, `${m.key.toUpperCase()} swung the way the eagle goes ${way} (${m.swung.toFixed(2)} rad)`);
   }
   checks.steeredAcrossMetres = { least: Math.min(...steering.map((x) => x.s)), most: Math.max(...steering.map((x) => x.s)) };
   checks.topSpeed = Math.max(...steering.map((x) => x.v));

@@ -1,9 +1,11 @@
 // Ski free (the founder, 2026-12-20: "whenever skiing on snow it should be able to go down … now
-// its a weird feeling to be on snow and suddenly slow down in certain areas"): a speed trace of a
-// descent from the top station's pair to the lift line, and of three starts across the run's width
-// (K where the eagle stands, holding its line across the run down to the finish, then towards the
-// lift line's mouth); and a clip of the eagle stood on the run-out's flat, then a held key skating
-// it free into the lift line. Each run is a webm; speeds.json and speeds.png (the traces drawn).
+// its a weird feeling to be on snow and suddenly slow down in certain areas"; and "it should be
+// possible to go all the way to the ski lift"): speed traces of a descent from the top station's
+// pair, of three starts across the run's width (K where the eagle stands, holding its line across
+// the run down to the finish, then towards the lift line's mouth) and of one in the off-piste
+// (steered back over the snow by test/ski-pilot.fixture.ts); and a clip of the eagle stood pointed up
+// the hill, then a key turning it and the legs skating it free. Every run goes on into the lift
+// line, onto a chair and 6 s up with the skis on. Each run is a webm; speeds.json and speeds.png.
 //
 // One isolated scratch office (temporary HOME and data directory, a free port, the integrations
 // off), one headless Chromium (ANGLE Metal). WILDS_OFFICE_ROOT=<built checkout> measures another
@@ -18,9 +20,10 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { GAUGE, SkiArea, placement } from "../src/ui/world/regions/mountain/ski.ts";
-import { LIMIT, leftAt, runPoint } from "../src/ui/world/regions/mountain/steer.ts";
+import { LIMIT, dropAlong, leftAt, runPoint } from "../src/ui/world/regions/mountain/steer.ts";
 import { BOTTOM, TOP } from "../src/ui/world/regions/mountain/mountain.ts";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
+import { pilot } from "./ski-pilot.fixture.ts";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const home = await mkdtemp(join(tmpdir(), "inbox-skifree-"));
@@ -68,6 +71,9 @@ const RUNS = [
   { name: "anywhere-left-high", on: { u: 60, s: -14 }, lane: -14 },
   { name: "anywhere-right-mid", on: { u: 150, s: 14 }, lane: 14 },
   { name: "anywhere-left-low", on: { u: 225, s: -13 }, lane: -13 },
+  // Off the groomed run, in the off-piste among its trees and rocks: the careful pilot
+  // (test/ski-pilot.fixture.ts) brings it back over the snow to the run, then to the lift.
+  { name: "anywhere-offpiste", on: { u: 110, s: 40 }, lane: 8, pilot: true },
   // Turned up the run with a key and let go, the eagle stands (hands off, pointed up a slope
   // steeper than the legs climb on their own: on the flat they skate it on by themselves now);
   // then the key that turns it round, and it skates free down to the lift.
@@ -111,20 +117,33 @@ try {
       }
       await page.waitForFunction(() => window.__wilds.ski().skiing, null, { timeout: 5000 });
       const clicked = Date.now();
-      let stood = spec.standFirst ? null : 0, nextShot = 0;
+      let stood = spec.standFirst ? null : 0, nextShot = 0, check = { t: 0, x: 0, z: 0 }, holding = 0, hold = "d";
       for (;;) {
         const t = (Date.now() - clicked) / 1000;
-        const s = await page.evaluate(() => { const k = window.__wilds.ski(); return { skiing: k.skiing, line: k.line, riding: k.riding, run: k.run, worn: { x: k.worn.x, z: k.worn.z, push: k.worn.push, dig: k.worn.dig ?? 0 } }; });
-        if (s.line || s.riding) { log.ended = "lift line"; log.seconds = +t.toFixed(1); break; }
+        const s = await page.evaluate(() => { const k = window.__wilds.ski(); return { skiing: k.skiing, line: k.line, riding: k.riding, ridingSkis: k.ridingSkis, run: k.run, worn: { x: k.worn.x, z: k.worn.z, push: k.worn.push, dig: k.worn.dig ?? 0 } }; });
+        // Into the lift line (hands off: it skates up the line itself), onto its chair, and up.
+        if (s.line || s.riding) {
+          if (held) { await page.keyboard.up(held); held = null; }
+          log.joined ??= +t.toFixed(1);
+          if (s.riding) log.rode ??= { t: +t.toFixed(1), skis: s.ridingSkis };
+          if (t >= nextShot) { await page.screenshot({ path: join(dir, `frame-${String(Math.round(t * 10)).padStart(4, "0")}.png`) }); nextShot = t + 1.5; }
+          if (log.rode && t - log.rode.t > 6) { log.ended = "rode up"; log.seconds = +t.toFixed(1); break; }
+          if (t - log.joined > 40) { log.ended = "in the line, no chair"; log.seconds = +t.toFixed(1); break; }
+          await delay(100);
+          continue;
+        }
         if (!s.skiing || (s.run && s.run.done)) { log.ended = "stopped (descent done)"; log.seconds = +t.toFixed(1); break; }
         const r = s.run;
         if (!r) { await delay(30); continue; }
         const steering = stood !== null && t - stood >= (spec.standFirst ? 2.5 : 0);
         const up = runPoint(area, r.u, r.s).yaw + Math.PI;
-        const key = steering ? keyFor(r, want(s.worn, r, spec.lane)) : stood === null && t > 0.5 ? keyFor(r, up) : null;
+        // Gone nowhere for 1.5 s while steering (wedged, say), one key held for 2 s, as a person would.
+        if (t - check.t >= 1.5) { if (steering && Math.hypot(s.worn.x - check.x, s.worn.z - check.z) < 1 && !(r.fallen > 0)) { holding = t + 2; hold = hold === "a" ? "d" : "a"; } check = { t, x: s.worn.x, z: s.worn.z }; }
+        const steer = spec.pilot && !(r.u > 255 && Math.abs(r.s) < LIMIT) ? ({ [-1]: "a", 1: "d" })[pilot(area, r)] ?? null : keyFor(r, want(s.worn, r, spec.lane));
+        const key = steering ? (t < holding ? hold : steer) : stood === null && t > 0.5 ? keyFor(r, up) : null;
         if (stood === null && t > 1 && key === null && r.v < 0.05) stood = t;
         if (key !== held) { if (held) await page.keyboard.up(held); if (key) await page.keyboard.down(key); held = key; }
-        samples.push({ t: +t.toFixed(2), key, steering, u: +r.u.toFixed(1), s: +r.s.toFixed(1), v: +r.v.toFixed(2), push: +(r.push ?? 0).toFixed(2), dig: +(r.dig ?? 0).toFixed(2), touch: r.touch, rim: r.rim ?? false, fallen: +(r.fallen ?? 0).toFixed(2), brake: r.brake ?? 0, skid: +(r.skid ?? 0).toFixed(3), mouth: +Math.hypot(mouth.x - s.worn.x, mouth.z - s.worn.z).toFixed(1) });
+        samples.push({ t: +t.toFixed(2), key, steering, u: +r.u.toFixed(1), s: +r.s.toFixed(1), v: +r.v.toFixed(2), push: +(r.push ?? 0).toFixed(2), dig: +(r.dig ?? 0).toFixed(2), touch: r.touch, rim: r.rim ?? false, fallen: +(r.fallen ?? 0).toFixed(2), brake: r.brake ?? 0, skid: +(r.skid ?? 0).toFixed(3), mouth: +Math.hypot(mouth.x - s.worn.x, mouth.z - s.worn.z).toFixed(1), drop: +dropAlong(area, s.worn.x, s.worn.z, r.yaw + (r.skid ?? 0)).toFixed(3) });
         if (t >= nextShot) { await page.screenshot({ path: join(dir, `frame-${String(Math.round(t * 10)).padStart(4, "0")}.png`) }); nextShot = t + (spec.standFirst ? 1 : 5); }
         if (t > (spec.standFirst ? 60 : 150)) { log.ended = `timed out at u ${r.u.toFixed(1)} s ${r.s.toFixed(1)}, ${r.v.toFixed(2)} m/s`; log.seconds = +t.toFixed(1); break; }
         await delay(50);
@@ -137,9 +156,11 @@ try {
       await context.close();
     }
     // Slowdowns nobody asked for: once going (3 s on, or 3 s after the key for the stuck clip),
-    // under 1.5 m/s on snow away from the lift line's mouth with no obstacle, crash or edge to explain it.
+    // under 1.5 m/s where the snow falls along the way it goes (by more than 0.02), away from the
+    // lift line's mouth, with no obstacle, crash or snow's edge to explain it. (Turned up the hill or
+    // climbing back to the run, slowing is the hill's doing, as test/ski-free.test.ts counts it.)
     const from = (spec.standFirst ? (log.stoodAt ?? 0) + 2.5 : 0) + 3;
-    const slow = samples.filter((x) => x.t > from && x.v < 1.5 && x.mouth > 8 && x.touch < 0 && x.fallen <= 0 && !x.rim);
+    const slow = samples.filter((x) => x.t > from && x.v < 1.5 && x.drop > 0.02 && x.mouth > 8 && x.touch < 0 && x.fallen <= 0 && !x.rim);
     Object.assign(log, { samples: samples.length, topSpeed: Math.max(...samples.map((x) => x.v)), slowSamples: slow.length, slowAt: slow.slice(0, 8).map((x) => `${x.t} s u ${x.u} s ${x.s}: ${x.v} m/s${x.brake ? ` (brake ${x.brake.toFixed?.(2) ?? x.brake})` : ""}`) });
     if (log.video) { const named = join(out, `${spec.name}.webm`); await copyFile(log.video, named); log.video = named; }
     await writeFile(join(dir, "samples.json"), JSON.stringify(samples));
@@ -164,7 +185,8 @@ try {
     assert.deepEqual(errors, [], "no page errors");
     for (const n of names) {
       const run = result.runs[n];
-      assert.equal(run.ended, "lift line", `${n} ends in the lift line (${run.ended})`);
+      assert.equal(run.ended, "rode up", `${n} goes all the way into the lift line and up on a chair (${run.ended})`);
+      assert.equal(run.rode?.skis, true, `${n}: riding up with the skis on`);
       assert.deepEqual(run.slowAt, [], `${n}: no unexpected slowdowns`);
     }
   }

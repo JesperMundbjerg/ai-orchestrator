@@ -18,21 +18,30 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 /**
  * The way home over the snow, as a skier who knows the mountain sees it: a grid of cells CELL metres
- * apart in the run's frame (on the snow and clear of obstacles), each pointing at the next cell on
+ * apart in the world's plan (on the snow and clear of obstacles), each pointing at the next cell on
  * the cheapest way to the bottom of the run (climbing costs, and no steeper than the legs climb).
  * Off the groomed band the pilot follows it, so it never skis into a dead end of snow (the meadow
  * below it on three sides) and back.
  */
-interface Route { next: Int32Array; x: Float64Array; z: Float64Array }
-const CELL = 2, U0 = -10, NU = 165, S0 = -100, NS = 106;
+interface Route { next: Int32Array; x: Float64Array; z: Float64Array; x0: number; z0: number; nx: number; nz: number }
+// (A grid in the world's plan, not the run's frame: far out from the run's centreline, on the inside
+// of its bends, the run's frame folds over itself.)
+const CELL = 2;
 const ROUTES = new WeakMap<SkiArea, Route>();
 function routeOf(area: SkiArea): Route {
   let route = ROUTES.get(area);
   if (route) return route;
-  const n = NU * NS, x = new Float64Array(n), z = new Float64Array(n), y = new Float64Array(n), open = new Uint8Array(n), obstacles = obstaclesOf(area);
-  for (let iu = 0; iu < NU; iu++) for (let is = 0; is < NS; is++) {
-    const i = iu * NS + is, p = runPoint(area, U0 + iu * CELL, S0 + is * CELL);
-    x[i] = p.x; z[i] = p.z; y[i] = area.groundAt(p.x, p.z);
+  // Round everything the run's frame reaches (the run, the off-piste, the snow either side).
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (let u = -20; u <= 400; u += 10) for (let s = -110; s <= 120; s += 10) {
+    const p = runPoint(area, u, s);
+    minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z);
+  }
+  const x0 = minX - 10, z0 = minZ - 10, nx = Math.ceil((maxX - minX + 20) / CELL), nz = Math.ceil((maxZ - minZ + 20) / CELL);
+  const n = nx * nz, x = new Float64Array(n), z = new Float64Array(n), y = new Float64Array(n), open = new Uint8Array(n), obstacles = obstaclesOf(area);
+  for (let ix = 0; ix < nx; ix++) for (let iz = 0; iz < nz; iz++) {
+    const i = ix * nz + iz;
+    x[i] = x0 + ix * CELL; z[i] = z0 + iz * CELL; y[i] = area.groundAt(x[i]!, z[i]!);
     // (Clear of obstacles by ROOM all round: no way home through a gap too narrow to pass.)
     let clear = obstacles.touching(x[i]!, z[i]!) < 0;
     for (let k = 0; k < 6 && clear; k++) clear = obstacles.touching(x[i]! + Math.sin(k) * ROOM * 1.4, z[i]! + Math.cos(k) * ROOM * 1.4) < 0;
@@ -54,41 +63,39 @@ function routeOf(area: SkiArea): Route {
     return top;
   };
   // Home: the run's bottom, beside the lift's mouth.
-  for (let iu = 0; iu < NU; iu++) for (let is = 0; is < NS; is++) {
-    const u = U0 + iu * CELL, s = S0 + is * CELL, i = iu * NS + is;
-    if (open[i] && u >= 294 && u <= 304 && s >= 4 && s <= 16) { cost[i] = 0; push(i); }
-  }
+  const home = runPoint(area, 299, 10), hx = home.x, hz = home.z;
+  for (let i = 0; i < n; i++) if (open[i] && Math.hypot(x[i]! - hx, z[i]! - hz) < 7) { cost[i] = 0; push(i); }
   const done = new Uint8Array(n);
   while (heap.length) {
     const b = pop();
     if (done[b]) continue;
     done[b] = 1;
-    const bu = Math.floor(b / NS), bs = b % NS;
-    for (let du = -1; du <= 1; du++) for (let ds = -1; ds <= 1; ds++) {
-      const au = bu + du, as = bs + ds;
-      if ((!du && !ds) || au < 0 || au >= NU || as < 0 || as >= NS) continue;
-      const a = au * NS + as;
+    const bx = Math.floor(b / nz), bz = b % nz;
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      const ax = bx + dx, az = bz + dz;
+      if ((!dx && !dz) || ax < 0 || ax >= nx || az < 0 || az >= nz) continue;
+      const a = ax * nz + az;
       if (!open[a] || done[a]) continue;
       // From a on to b: no steeper up than the legs climb (with a key held), and climbing costs.
-      const d = Math.hypot(x[b]! - x[a]!, z[b]! - z[a]!) || CELL, rise = (y[b]! - y[a]!) / d;
+      const d = Math.hypot(x[b]! - x[a]!, z[b]! - z[a]!), rise = (y[b]! - y[a]!) / d;
       if (rise > HERRING * 0.75) continue;
       const c = cost[b]! + d * (1 + 6 * Math.max(0, rise));
       if (c < cost[a]!) { cost[a] = c; next[a] = b; push(a); }
     }
   }
-  route = { next, x, z };
+  route = { next, x, z, x0, z0, nx, nz };
   ROUTES.set(area, route);
   return route;
 }
-/** The point `cells` cells on along the way home from (u, s), into `out`; false if there is none from there. */
-export function homeAt(area: SkiArea, u: number, s: number, cells: number, out: { x: number; z: number }): boolean {
-  const route = routeOf(area), cu = Math.round((u - U0) / CELL), cs = Math.round((s - S0) / CELL);
+/** The point `cells` cells on along the way home from plan (x, z), into `out`; false if there is none from there. */
+export function homeAt(area: SkiArea, px: number, pz: number, cells: number, out: { x: number; z: number }): boolean {
+  const route = routeOf(area), cx = Math.round((px - route.x0) / CELL), cz = Math.round((pz - route.z0) / CELL);
   // The nearest cell on the way home (where it is may be too near the snow's edge, or an obstacle, for one).
   let i = -1;
-  for (let ring = 0; ring <= 2 && i < 0; ring++) for (let du = -ring; du <= ring && i < 0; du++) for (let ds = -ring; ds <= ring; ds++) {
-    const iu = cu + du, is = cs + ds;
-    if (Math.max(Math.abs(du), Math.abs(ds)) !== ring || iu < 0 || iu >= NU || is < 0 || is >= NS) continue;
-    if (route.next[iu * NS + is]! >= 0) { i = iu * NS + is; break; }
+  for (let ring = 0; ring <= 2 && i < 0; ring++) for (let dx = -ring; dx <= ring && i < 0; dx++) for (let dz = -ring; dz <= ring; dz++) {
+    const ix = cx + dx, iz = cz + dz;
+    if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring || ix < 0 || ix >= route.nx || iz < 0 || iz >= route.nz) continue;
+    if (route.next[ix * route.nz + iz]! >= 0) { i = ix * route.nz + iz; break; }
   }
   if (i < 0) return false;
   for (let k = 0; k < cells && route.next[i]! >= 0; k++) i = route.next[i]!;
@@ -144,7 +151,7 @@ export function pilot(area: SkiArea, r: Run | null, target?: (u: number) => numb
   let toward = Math.atan2(aim.x - r.x, aim.z - r.z);
   const down = runPoint(area, u, 0).yaw;
   // Off the groomed band: along the way home over the snow (round dead ends, back up out of one).
-  const home = Math.abs(r.s) > LIMIT + 1 && homeAt(area, r.u, r.s, 4, HOME);
+  const home = Math.abs(r.s) > LIMIT + 1 && homeAt(area, r.x, r.z, 4, HOME);
   if (home) toward = Math.atan2(HOME.x - r.x, HOME.z - r.z);
   const off = home ? Math.PI : Math.abs(r.s) > LIMIT ? 1.3 : r.v < 0.5 ? 0.35 : 0.8;
   const want = Math.max(-off, Math.min(off, wrap(down - toward)));
@@ -152,13 +159,22 @@ export function pilot(area: SkiArea, r: Run | null, target?: (u: number) => numb
   // slow, only one the snow falls along enough to get going.
   const steep = r.v < 1.5 ? 0.12 : -Infinity;
   // None (off the run, where the snow can fall away from it): down the fall line, to get going.
+  // (Of two equally near, first the side the skis already point: no ping-pong between them.)
+  const side = wrap(down - r.yaw) >= want ? 1 : -1;
   let best = NaN;
   for (let k = 0; k <= (home ? 26 : 12); k++) {
-    const a = want + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 0.24, b = k === 0 ? want : a;
-    // (On the way home it may climb what the legs climb with a key held.)
-    if ((home || Math.abs(b) <= 1.4) && (careless || (clearAhead(r.x, r.z, wrap(down - b)) && openAhead(area, r.x, r.z, wrap(down - b)))) && dropAlong(area, r.x, r.z, wrap(down - b)) > (home && r.v < 1.5 ? -HERRING * 0.8 : steep)) { best = b; break; }
+    const a = want + (k % 2 ? side : -side) * Math.ceil(k / 2) * 0.24, b = k === 0 ? want : a;
+    // (On the way home it may climb what the legs climb with a key held, and never heads up a
+    // steeper slope at speed only to stop on it.)
+    if ((home || Math.abs(b) <= 1.4) && (careless || (clearAhead(r.x, r.z, wrap(down - b)) && openAhead(area, r.x, r.z, wrap(down - b)))) && dropAlong(area, r.x, r.z, wrap(down - b)) > (home ? -HERRING * 0.8 : steep)) { best = b; break; }
   }
-  if (Number.isNaN(best)) best = home ? want : wrap(down - fallLine(area, r.x, r.z, FALL).yaw);
+  // None so open (among trees): on the way home, the nearest the legs climb with a little room and
+  // snow on, rather than up a step steeper than they climb.
+  for (let k = 0; home && Number.isNaN(best) && k <= 26; k++) {
+    const b = want + (k % 2 ? side : -side) * Math.ceil(k / 2) * 0.24, h = wrap(down - b);
+    if (roomAhead(area, r.x, r.z, h, 3) >= 2 && edgeMargin(area, r.x + 2 * Math.sin(h), r.z + 2 * Math.cos(h)) > 0 && dropAlong(area, r.x, r.z, h) > -HERRING * 0.8) best = b;
+  }
+  if (Number.isNaN(best)) best = wrap(down - fallLine(area, r.x, r.z, FALL).yaw);
   // Nothing open ahead at speed (among trees): the heading near the one wanted with the most room before an obstacle.
   if (!careless && r.v > 3 && roomAhead(area, r.x, r.z, wrap(down - best)) < 2 * r.v) {
     let room = -1;

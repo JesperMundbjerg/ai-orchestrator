@@ -511,7 +511,9 @@ Slow or stuck, the legs show it: the stride quickens by up to 55% (`HURRY`, from
 
 ### Skiing free on the snow
 
-The founder asked (2026-12-20): "there are still issues with skiing, it has a hard time at the bottom of the hill, and it seems like there are only certain paths it can take. Whenever skiing on snow it should be able to go down. and whenever it gets stuck the avatar should use legs more to pile up enough speed to get unstuck. now its a weird feeling to be on snow and suddenly slow down in certain areas". This supersedes the edge stops, the sides that move in and the run-out brake described in the sections above; where they disagree, this section holds.
+The founder asked (2026-12-20): "there are still issues with skiing, it has a hard time at the bottom of the hill, and it seems like there are only certain paths it can take. Whenever skiing on snow it should be able to go down. and whenever it gets stuck the avatar should use legs more to pile up enough speed to get unstuck. now its a weird feeling to be on snow and suddenly slow down in certain areas". Then: "it should be possible to go all the way to the ski lift". This supersedes the edge stops, the sides that move in and the run-out brake described in the sections above, including the earlier founder choices that hands off, skis pointing out of the band stop at the edge (`ski-lift-stuck-free`) and that sides that move in carry the eagle along (`ski-real-edges`): on snow, it goes down. Where those sections disagree with this one, this one holds. The real obstacles stay.
+
+**Acceptance**: from anywhere on the snow, steered with A and D, the eagle skis or skates all the way into the lift line and rides up with its skis on.
 
 **Reproduced** (pure physics, `~/.review-inbox/handoffs/office-visuals/ski-free/evidence/before/physics-traces.json`, and in the browser on the base build `a32df50`, `evidence/before/`). Speed collapsed in three places, each an invisible rule rather than the snow:
 - the **edge stop** (`EDGE`, `EDGE_REACH`): within 3.5 m of the groomed band's sides, skis pointing out stopped dead, though open snow went on past them (from 14 m down at the left side: 9.9 → 5.7 m/s, then standing);
@@ -536,6 +538,7 @@ Checks:
   - on a grid of snow points pointed down the fall line, it always gains speed;
   - wherever the snow falls along its way, hands off, it never slows (in over 20,000 such steps);
   - from 12 spots on the run-out flat, steered to the lift, it is in the line within 20 s;
+  - from a grid over the whole mountain's snow (over 60 starts, more than 15 of them off the groomed run: the off-piste, the open snow either side, the top, beyond the run's end), steered with A and D, it goes all the way into the lift line, boards, and the chair takes it up with its skis on. The steering is test/ski-pilot.fixture.ts, which now routes home over a grid in the world's plan: far from the centreline, on the inside of the run's bends, the run's frame folds over itself. When the eagle has gone nowhere for 1.5 s, the steering holds one key for 2 s, as a person would;
   - random keys over the mountain, and whenever it stands a second, a held key frees it within 4 s;
   - stuck on the flat, the legs dig in at once and ease as speed comes;
   - the obstacles are where the world draws trees and rocks;
@@ -550,9 +553,11 @@ Checks:
 - `node test/ski-free.browser.mjs` (isolated scratch office through `scripts/lib/scratch-office.ts`, headless Chromium, ANGLE Metal, 1280×720; `PLAYWRIGHT_MODULE` points at an installed playwright; `WILDS_OFFICE_ROOT` measures another build, without asserting). It drives real keys from `__wilds`:
   - a descent from the top station's pair;
   - three starts across the run's width (K at u 60 s −14, u 150 s +14, u 225 s −13), each holding its line across the run to the finish and then turning to the lift line's mouth;
+  - one in the off-piste (K at u 110 s 40), steered back over the snow by the pilot;
   - a stuck-then-free clip: turned up the hill and let go, it stands; then a key turns it round and it skates free to the lift.
 
-  It saves a webm and samples per run, `speeds.json` and `speeds.png`, and asserts every run ends in the lift line with no unexpected slowdowns: never under 1.5 m/s once going, away from the line's mouth, an obstacle, a crash or the snow's edge.
+  Every run goes on into the lift line, onto a chair and 6 s up. It saves a webm and samples per run, `speeds.json` and `speeds.png`, and asserts that every run rides up with its skis on and has no unexpected slowdowns: never under 1.5 m/s once going where the snow falls along the way it goes, away from the line's mouth, an obstacle, a crash or the snow's edge. On this change all six rode up: the top run joined the line at 27.8 s, the starts across the width at 20.8, 19.1 and 9.9 s, the off-piste start at 46.5 s and the stuck clip at 23.1 s. On the base build all six stood at 0 m/s on open snow until the timeout.
+- `WILDS_SKI=down`'s steering check no longer asserts that A and D each carried the eagle 2 m across the run. That depended on where the skiers were (the eagle slides aside from them): offline, the old check passed for only 78 of 160 skier clocks, and 11 of 160 with this change's faster start. At the pair's 8 to 9 m/s, a 1.6 s hold still skids across the old line for most of the hold. It now asserts that each hold swung the way the eagle goes (the skis' heading less the skid) more than 0.5 rad its way, which held for at least 0.83 rad at every one of the 160 clocks. How far across it went is still recorded.
 
 ## The beach
 
