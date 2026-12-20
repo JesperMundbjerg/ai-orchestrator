@@ -7,12 +7,18 @@
 // Fitted to the eagle's head (models/eagle.glb; test/beach-bench-glasses.test.ts holds them to the
 // model): the eyes are on the sides of the head, under a heavy brow, so each lens wraps the side of the
 // face in front of its eye, following the head's outline at eye height (FACE) a little more than an
-// eye's depth out, its top leaning out past the brow; the bridge arches over the top of the beak's
-// base (the cere) and each arm runs back along the side of the head above the eye line to behind it.
+// eye's depth out, its top leaning out past the brow; the bridge is a nearly straight bar between the
+// lenses' front ends with one small smooth bump, crossing the top of the beak just in front of the
+// cere and resting a few millimetres over it, and each arm runs back along the side of the head above
+// the eye line to behind it.
 import { BufferGeometry, Float32BufferAttribute, Matrix4, Quaternion, Vector3 } from "three";
 
-/** Where the bridge sits when worn: over the cere, on the head's midline (model frame). */
-export const BRIDGE = [0, 0.22, -0.503] as const;
+/** Where the bridge sits when worn: the top of its bump, over the beak just in front of the cere, on the head's midline (model frame). */
+export const BRIDGE = [0, 0.1985, -0.5235] as const;
+/** The bridge's points from a lens to the middle, as fractions of the way in (closer where it bends). */
+const ACROSS = [0, 0.3, 0.5, 0.68, 0.85, 1] as const;
+/** Where on a lens's outline the bridge leaves it (angle up from forward): its upper front corner, so the bump over the beak is small. */
+const BRIDGE_FROM = 0.5;
 
 /**
  * The head's half-width at eye height (y 0.18), by z (model frame), from the face back past the
@@ -129,9 +135,14 @@ export function sunglassesGeometry(): BufferGeometry {
     // The arm: from the hinge back along the side of the head, over the eye line, ending behind it.
     tube(ARM_PATH(side), ARM, false);
   }
-  // The bridge: from each lens's front end, in close over the cere and across its top.
-  const front = outline(0, RIM * 0.3);
-  tube([[-front[0], front[1] + 0.006, front[2]], [-0.036, BRIDGE[1] - 0.005, BRIDGE[2] + 0.001], [0, BRIDGE[1], BRIDGE[2]], [0.036, BRIDGE[1] - 0.005, BRIDGE[2] + 0.001], [front[0], front[1] + 0.006, front[2]]], RIM * 0.9, false);
+  // The bridge: a nearly straight bar from lens to lens, level at first, then one small smooth bump
+  // (flat at its top) up to the top of the beak; seen from above it bows forward round the beak.
+  const end = outline(BRIDGE_FROM, RIM * 0.3);
+  const across = (w: number, side: number): P => {
+    const rise = Math.min(1, Math.max(0, (w - 0.25) / 0.75)), h = rise * rise * (3 - 2 * rise);
+    return [side * end[0] * (1 - w), end[1] + (BRIDGE[1] - end[1]) * h, end[2] + (BRIDGE[2] - end[2]) * (1 - (1 - w) ** 2)];
+  };
+  tube([...ACROSS.map((w) => across(w, -1)), ...ACROSS.slice(0, -1).reverse().map((w) => across(w, 1))], RIM * 0.9, false);
   const g = new BufferGeometry();
   g.setAttribute("position", new Float32BufferAttribute(pos, 3));
   g.setAttribute("color", new Float32BufferAttribute(col, 3));

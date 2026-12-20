@@ -189,8 +189,21 @@ test("the glasses on its face: in front of both eyes, the bridge over the top of
     const eye = { x: s * 0.053, y: 0.182, z: -0.466 };
     assert.ok(Math.abs(eye.y - LENS.y) + 0.0165 < LENS.ry + 0.004 && Math.abs(eye.z - LENS.z) + 0.0165 < LENS.rz + 0.004, "the eye behind the lens");
   }
-  // The bridge on the midline over the cere (the beak's top at its base is at about y 0.21), the arms reaching back past the eyes.
-  assert.ok(BRIDGE[0] === 0 && BRIDGE[1] > 0.21 && BRIDGE[1] < 0.23 && BRIDGE[2] < -0.495);
+  // The bridge on the midline over the top of the beak just in front of the cere (the beak's top there is at about y 0.191), the arms reaching back past the eyes.
+  assert.ok(BRIDGE[0] === 0 && BRIDGE[1] > 0.19 && BRIDGE[1] < 0.2 && BRIDGE[2] < -0.515);
+  // The founder's bridge: nearly straight from lens to lens, just one small bump over the beak, not an
+  // arch up the forehead: between the lenses (|x| < 4 cm) the wire tops out under 2 cm above the lenses'
+  // middles and is highest at the midline, in front of the eyes' line.
+  let topY = -Infinity, topX = 0, frontZ = -Infinity;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i) + BRIDGE[1];
+    if (g.getAttribute("lens").getX(i) !== 0 || Math.abs(x) > 0.04) continue;
+    if (y > topY) { topY = y; topX = x; }
+    frontZ = Math.max(frontZ, pos.getZ(i) + BRIDGE[2]);
+  }
+  assert.ok(topY - LENS.y < 0.02 + 0.006, `a small bump (top ${(topY - LENS.y).toFixed(4)} above the lenses' middles)`);
+  assert.ok(Math.abs(topX) < 0.005, "highest at the midline");
+  assert.ok(frontZ < LENS.z - LENS.rz, "the bridge in front of the lenses' front ends, across the beak");
   g.computeBoundingBox();
   assert.ok(g.boundingBox!.max.z + BRIDGE[2] > -0.4, "arms back along the head behind the eyes");
   // The hinge the wing holds is the left lens's outer end, on the left.
