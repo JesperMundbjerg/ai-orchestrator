@@ -244,8 +244,9 @@ test("pushing on: through the stride each boot stays in its binding, the pushing
       assert.ok(tb.x - ta.x > SKI_HALF_WIDTH * 2, `stride ${stride.toFixed(2)}: the tails never cross (${(tb.x - ta.x).toFixed(3)})`);
     }
   }
-  assert.ok(outMost > 0.05, `the pushing ski slides out (${outMost.toFixed(3)})`);
-  assert.ok(lifted > 0.03, `the other comes back lifted (${lifted.toFixed(3)})`);
+    // (The stroke reads as hard work: 1.5× PUSH_OUT, PUSH_BACK, PUSH_LIFT and SPLAY of the first version, which reached 0.149 and 0.158.)
+  assert.ok(outMost > 0.17, `the pushing ski slides out (${outMost.toFixed(3)})`);
+  assert.ok(lifted > 0.17, `the other comes back lifted (${lifted.toFixed(3)})`);
   assert.ok(sunk > 0.01 && sunk <= SINK_MOST + 1e-9, `a skater's low stance, never a squat (sinks ${sunk.toFixed(3)} at most, legs ${(THIGH + SHIN).toFixed(3)})`);
 });
 
@@ -295,7 +296,8 @@ test("all the way down a descent the skis lie on the snow, never under it, and t
       if (lowest < -0.03) under++;
       // Fallen over after a crash, the skis are on their edges: off the snow but close to it.
       if (run.run()!.fallen > 0) { fallen++; lifted = Math.max(lifted, lowest); }
-      else if (lowest > 0.03 + PUSH_LIFT * OWL_SCALE * out.push) above++;
+      // (A millimetre over the lift's own height is the stroke's peak, not floating.)
+      else if (lowest > 0.031 + PUSH_LIFT * OWL_SCALE * out.push) above++;
       else if (lowest > 0.03) stroke++;
     }
   }

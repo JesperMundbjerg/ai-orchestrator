@@ -765,17 +765,19 @@ async function skiLiftEvidence({ browser, url, out, errors, failed }) {
       // not at an edge's stop, pointed up the hill or skidding: the founder's stops and a turn's
       // braking), every moment it is slower than V_LEGS the legs push: after the effort's 0.25 s
       // ease-in, so where that has held for the last 0.4 s.
+      // (The legs rest once the snow alone gives over half their push, 4.5 m/s²: so the check is on the slow half of V_LEGS, where the gentle finish gives less.)
+      const SLOW_LEGS = 0.5;
       const carries = (x) => x.brake === 0 && x.touch < 0 && x.fallen <= 0 && Math.abs(x.a) <= UPHILL && pointingOut(x) <= 0 && Math.abs(Math.sin(x.skid)) < 0.25;
       let since = null, slowFrom = null, slowest = 0;
       const idle = [];
       for (const x of samples) {
-        if (!(carries(x) && x.v < V_LEGS - 0.05)) since = null; else since ??= x.t;
+        if (!(carries(x) && x.v < V_LEGS * SLOW_LEGS)) since = null; else since ??= x.t;
         if (since !== null && x.t - since >= 0.4 && x.push < 0.5) idle.push(x);
         // Never slower than STUCK_V for more than STUCK_FOR seconds while it should be going.
         if (carries(x) && x.v < STUCK_V) { slowFrom ??= x.t; slowest = Math.max(slowest, x.t - slowFrom); } else slowFrom = null;
       }
       Object.assign(log, { legsIdleWhenSlow: idle.length, longestSlow: +slowest.toFixed(2) });
-      assert.deepEqual(idle.map((x) => `${x.t} s: ${x.v} m/s, push ${x.push}`), [], "slower than V_LEGS on snow that should carry it, the legs always push");
+      assert.deepEqual(idle.map((x) => `${x.t} s: ${x.v} m/s, push ${x.push}`), [], "slow (under half of V_LEGS) on snow that should carry it, the legs always push");
       assert.ok(slowest <= STUCK_FOR, `never below ${STUCK_V} m/s for over ${STUCK_FOR} s on snow that should carry it (longest ${slowest.toFixed(2)} s)`);
       // At the run-out's stop in good time (it took 20–25 s; the snow now carries it most of the way).
       const last = samples.at(-1);

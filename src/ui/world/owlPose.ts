@@ -70,10 +70,10 @@ const EASE = 4;
  * PUSH_LIFT off the snow and comes back in; the legs alternate. Never further than PUSH_REACH of
  * the leg's length: the body sinks as the leg pushes out, as a skater's does.
  */
-export const PUSH_OUT = 0.07, PUSH_BACK = 0.08, PUSH_LIFT = 0.05, SPLAY = 0.2;
+export const PUSH_OUT = 0.105, PUSH_BACK = 0.12, PUSH_LIFT = 0.075, SPLAY = 0.28;
 const PUSH_REACH = 0.96, PIVOT = 0.5;
 /** Pushing on, the body sinks at most this far (bird units) for a leg to reach its stroke. */
-export const SINK_MOST = 0.07;
+export const SINK_MOST = 0.1;
 /** Standing still on purpose (an edge's stop, against an obstacle, pointed uphill): every IDLE seconds each foot in turn lifts its ski TAP high for TAP_FOR seconds and sets it down. */
 export const IDLE = 3.4, TAP = 0.035, TAP_FOR = 0.45;
 /** Seated with the skis on: the feet hang toes a little down (HANG), the skis' weight steadying their swing. */
