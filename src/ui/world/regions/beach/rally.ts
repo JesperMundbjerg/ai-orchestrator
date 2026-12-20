@@ -1,14 +1,19 @@
-// A 2 vs 2 beach-volleyball rally, as a pure function of time. `makeRally(seed)` writes a looping
-// script once: a few points, each a serve, passes, sets and attacks with blocks, digs and dives,
-// ending in a kill or a ball hit out, then the ball picked up and tossed to the next server. The
-// loop's end is its start, so it runs forever without a seam. `rallyAt(script, t, frame)` fills a
-// frame (every athlete's bone matrices, the ball and its spin, the sand puffs) and allocates
-// nothing. No three.js, no React: Players.tsx draws a frame; test/beach-rally.test.ts checks it.
+// A 2 vs 2 beach-volleyball match, as a pure function of time. `makeRally(seed)` writes a looping
+// script once: a whole match (match.ts says who serves and wins each rally), each rally a serve,
+// passes, sets and attacks with blocks, digs and dives, ending in a kill, a ball hit out, into the
+// net or blocked; then the ball fetched for the next server. At a set's end the winners celebrate
+// and the teams walk round the post to the other side; after the match point they go back to where
+// it began, and the loop starts over at 0-0, so it runs forever without a seam. `rallyAt(script, t,
+// frame)` fills a frame (every athlete's bone matrices, the ball and its spin, the sand puffs) and
+// allocates nothing; `matchAt(script, t, state)` (match.ts) reads the score. No three.js, no React:
+// Players.tsx draws a frame; test/beach-rally.test.ts and test/beach-match.test.ts check it.
 //
 // The court's frame (Players.tsx places it): origin at the court's centre on the sand, the net
 // along x at z = 0, the court 16 m long in z (±8) and 8 m wide in x (±4). Team 0 (athletes 0 and 1)
-// plays on −z, team 1 (2 and 3) on +z. Athletes face +z at yaw 0 (athlete.ts).
+// starts the match on −z, team 1 (2 and 3) on +z (`sideAt` for any moment). Athletes face +z at yaw 0 (athlete.ts).
 import { BONE, BONES, P, POSE_LEN, bonePoint, poseBones, type Look } from "./athlete.ts";
+import { SCOREBOARD_BUDGET } from "./scoreboard.ts";
+import { BEACH, playMatch, rng, SCORE_DELAY, type BoardEvent, type End, type Rules, type Timeline, type TimedPoint } from "./match.ts";
 
 export const COURT = { half: 8, halfWidth: 4, net: 2.43 } as const;
 export const BALL_R = 0.105;
@@ -24,14 +29,15 @@ export const NET_CLEAR = BALL_R + 0.12;
 
 /**
  * What one Rally costs at most to draw (Players.tsx): the four athletes (one instanced mesh), the
- * ball, the blob shadows and the sand puffs. Here, not in Players.tsx, so a region's pure
- * definition can add it in without importing three.js; Players.tsx re-exports it, and
- * test/beach-rally.test.ts holds it to the built geometry.
+ * ball, the blob shadows and the sand puffs, and the court's scoreboard face (one quad,
+ * scoreboard.ts). Here, not in Players.tsx, so a region's pure definition can add it in without
+ * importing three.js; Players.tsx re-exports it, and test/beach-rally.test.ts holds it to the built
+ * geometry.
  */
-export const RALLY_BUDGET = { calls: 4, triangles: 14_500, instances: PLAYERS + (PLAYERS + 1) + PUFFS * CLODS };
+export const RALLY_BUDGET = { calls: 4 + SCOREBOARD_BUDGET.calls, triangles: 14_500, instances: PLAYERS + (PLAYERS + 1) + PUFFS * CLODS };
 
 export const KIND = {
-  serve: 0, pass: 1, set: 2, attack: 3, block: 4, dig: 5, dive: 6, watch: 7, celebrate: 8, pickup: 9, carry: 10, toss: 11, catch: 12,
+  serve: 0, pass: 1, set: 2, attack: 3, block: 4, dig: 5, dive: 6, watch: 7, celebrate: 8, pickup: 9, carry: 10, toss: 11, catch: 12, walk: 13,
 } as const;
 type Kind = (typeof KIND)[keyof typeof KIND];
 export const KIND_NAMES = Object.keys(KIND) as (keyof typeof KIND)[];
@@ -125,7 +131,7 @@ const TRACKS: Record<Kind, Track> = {
       k(0.5, pose({ PITCH: 0.2, BEND: 0.1, ...both({ FLEX: 1.9, ABD: 0.35, ELBOW: 1.4, HIP: 0.95, KNEE: 1.35 }) }, READY)),
       k(0.95, READY),
     ],
-    jump: [-0.25, 0.45, 0.55], contact: "none", above: 0,
+    jump: [-0.25, 0.45, 0.55], contact: "right", above: 0.09,
   },
   [KIND.dig]: {
     keys: [
@@ -178,6 +184,8 @@ const TRACKS: Record<Kind, Track> = {
     contact: "hold", above: 0,
   },
   [KIND.carry]: { keys: [k(0, HOLD, 0)], contact: "hold", above: 0 },
+  /** Walking somewhere between rallies: round the posts to the other side at a set's end. */
+  [KIND.walk]: { keys: [k(0, STAND, 0)], contact: "none", above: 0 },
   [KIND.toss]: {
     keys: [
       k(-0.5, HOLD),
@@ -228,18 +236,22 @@ function sampleTrack(track: Track, u: number, out: Float32Array): number {
 /** The ease of a move between two keys: 0 smooth (still at both), 1 linear, 2 speeding up, 3 slowing down. */
 type Ease = 0 | 1 | 2 | 3;
 interface PlaceKey { t: number; x: number; z: number; ease: Ease; /** Distance walked before this key (stride phase). */ walked: number }
-interface Action { kind: Kind; tc: number; t0: number; t1: number; yaw0: number; yaw1: number; rampIn: boolean; rampOut: boolean }
+/** An action under way: `heading` faces where the athlete walks (from yaw0 to yaw1 while it stands). */
+interface Action { kind: Kind; tc: number; t0: number; t1: number; yaw0: number; yaw1: number; rampIn: boolean; rampOut: boolean; heading?: boolean }
 /** A ball segment: 0 in flight (from p, velocity v), 1 held by `holder`, 2 lying still at p. */
 interface Segment { type: 0 | 1 | 2; t0: number; t1: number; p: [number, number, number]; v: [number, number, number]; holder: number; spin: number; axis: [number, number, number] }
 export interface Contact { t: number; kind: Kind; player: number; x: number; y: number; z: number }
-export interface Landing { t: number; x: number; z: number; out: boolean; final: boolean }
+/** Where a rally's ball came down: `out` for a ball hit out; `end` how the rally ended. */
+export interface Landing { t: number; x: number; z: number; out: boolean; final: boolean; end: End }
 interface Puff { t: number; x: number; z: number; size: number }
 
 export interface AthleteLook extends Look { skin: string; hairColor: string; kit: string; trim: string }
-export interface RallyScript {
+/** A whole match, looped: its score in time (Timeline, match.ts) and everything that moves. */
+export interface RallyScript extends Timeline {
   seed: number;
-  /** The loop's length, seconds. */
-  duration: number;
+  rules: Rules;
+  /** The court's side the scorer and the side switch use (local x sign). */
+  outer: 1 | -1;
   looks: AthleteLook[];
   keys: PlaceKey[][];
   actions: Action[][];
@@ -249,25 +261,23 @@ export interface RallyScript {
   landings: Landing[];
   /** When each point is in play (from the serve's toss to just after the ball lands), for the stances. */
   live: [number, number][];
-  /** Each point's server and winning team, in order. */
-  points: { server: number; winner: number; tServe: number }[];
+  points: TimedPoint[];
+  /** When each athlete passes the net's line, walking round the post at a set's end. */
+  crossings: number[][];
 }
 
 export const teamOf = (p: number) => p >> 1;
-/** The side of the net a team plays on: −1 (−z) for team 0, +1 for team 1. */
+/** The side of the net a team starts the match on: −1 (−z) for team 0, +1 for team 1. */
 export const sideOf = (p: number) => (p < 2 ? -1 : 1);
-const netYaw = (p: number) => (p < 2 ? 0 : Math.PI);
-
-function rng(seed: number) {
-  let a = (seed ^ 0x9e3779b9) >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+/** The side athlete p is on at time t (within the loop): it changes as p walks round a post. */
+export function sideAt(script: { crossings: number[][] }, p: number, t: number) {
+  let s = sideOf(p);
+  for (const c of script.crossings[p]!) if (c <= t) s = -s;
+  return s;
 }
+/** The lanes walked round the post on the court's outer side (local x, times `outer`), from −z and from +z, and where they start and end along z. */
+export const LANES = [6.85, 7.45] as const;
+export const LANE_Z = 1.6;
 
 /** Jersey and trim (shorts, cap, bands): two families, warm and cool; a match is one of each. */
 const WARM_KITS: readonly (readonly [string, string])[] = [["#e23b2e", "#f4f1ea"], ["#ff7b1c", "#1d2836"], ["#f5c22b", "#1c1c1c"], ["#e8317a", "#ffffff"]];
@@ -307,8 +317,21 @@ const UNIT: Look = { scale: 1, hair: 0, hat: 0, glasses: false, number: 1 };
 /** The ball's height at `kind`'s contact for an athlete of `scale`. */
 export const reach = (kind: Kind, scale: number) => contactOffset.get(kind)![1] * scale;
 
-/** Generate a looping rally. Deterministic: the same seed always gives the same script. */
-export function makeRally(seed: number): RallyScript {
+export interface RallyOptions {
+  /** The match's rules (match.ts): BEACH, or shorter sets for tests and viewers. */
+  rules?: Rules;
+  /** The court's outer side (local x sign): where the teams walk round the post at a set's end. */
+  outer?: 1 | -1;
+}
+
+/**
+ * Play a whole match (match.ts) as one loop. Deterministic: the same seed and options always give
+ * the same script. Every rally ends in a point, its winner's team serving the next; at a set's end
+ * the winners celebrate and the teams walk round the post on the outer side to the other end; after
+ * the match point the teams go back to where the match began, and the loop starts over at 0-0.
+ */
+export function makeRally(seed: number, options: RallyOptions = {}): RallyScript {
+  const rules = options.rules ?? BEACH, outer = options.outer ?? 1;
   const rand = rng(seed);
   const rnd = (a: number, b: number) => a + (b - a) * rand();
   const pick = <T,>(list: readonly T[]) => list[Math.floor(rand() * list.length)]!;
@@ -332,15 +355,24 @@ export function makeRally(seed: number): RallyScript {
   const contacts: Contact[] = [];
   const landings: Landing[] = [];
   const live: [number, number][] = [];
-  const points: RallyScript["points"] = [];
-  const script: RallyScript = { seed, duration: 0, looks, keys, actions, ball, puffs, contacts, landings, live, points };
+  const points: TimedPoint[] = [];
+  const crossings: number[][] = [[], [], [], []];
+  const board: BoardEvent[] = [{ t: 0, score: [0, 0], sets: [0, 0] }];
+  const switches: RallyScript["switches"][number][] = [];
+  const celebrations: RallyScript["celebrations"][number][] = [];
+  const script: RallyScript = { seed, rules, outer, duration: 0, looks, keys, actions, ball, puffs, contacts, landings, live, points, crossings, board, switches, celebrations };
+
+  // Sides: team 0 starts on −z; `flipped` (team 0 on +z) for the rally being written.
+  const teamSide = (team: number, flipped: boolean) => (team === 0 ? -1 : 1) * (flipped ? -1 : 1);
+  const sideIn = (p: number, flipped: boolean) => teamSide(teamOf(p), flipped);
+  const netYaw = (p: number, flipped: boolean) => (sideIn(p, flipped) < 0 ? 0 : Math.PI);
 
   const last = (p: number) => keys[p]![keys[p]!.length - 1]!;
   const key = (p: number, t: number, x: number, z: number, ease: Ease = 0) => {
     const list = keys[p]!, prev = list[list.length - 1];
     if (prev && t <= prev.t + 1e-6) throw new Error(`rally ${seed}: athlete ${p} key at ${t.toFixed(3)} not after ${prev.t.toFixed(3)}`);
-    // Keep each athlete on its own side of the net and on the beach.
-    const s = sideOf(p);
+    // Keep each athlete on its own side of the net (the side it is on then) and on the beach.
+    const s = sideAt(script, p, t);
     z = s < 0 ? Math.min(z, -0.42) : Math.max(z, 0.42);
     // A move at speed into a contact starts from a standstill speeding up, never with a jolt.
     if (ease === 1) {
@@ -390,17 +422,19 @@ export function makeRally(seed: number): RallyScript {
     ball.push(seg);
     return seg;
   };
+  /** The ball's height where a flight from a to b over `time` crosses the net's line (Infinity if it does not). */
+  const crossHeight = (a: readonly number[], b: readonly number[], time: number) => {
+    if (Math.sign(a[2]!) === Math.sign(b[2]!)) return Infinity;
+    const u = a[2]! / (a[2]! - b[2]!), t = u * time;
+    const vy = (b[1]! - a[1]!) / time + 0.5 * GRAVITY * time;
+    return a[1]! + vy * t - 0.5 * GRAVITY * t * t;
+  };
+  const clears = (a: readonly number[], b: readonly number[], time: number) => crossHeight(a, b, time) >= COURT.net + NET_CLEAR + 0.08;
   /** The flight time from a to b at about `speed` m/s that clears the net if it crosses it (and stays under `ceiling`). */
   const flightTime = (a: readonly number[], b: readonly number[], speed: number, min: number, max: number) => {
     let time = clamp(Math.hypot(b[0]! - a[0]!, b[2]! - a[2]!) / speed, min, max);
     for (let i = 0; i < 60 && !clears(a, b, time); i++) time += 0.03;
     return time;
-  };
-  const clears = (a: readonly number[], b: readonly number[], time: number) => {
-    if (Math.sign(a[2]!) === Math.sign(b[2]!)) return true;
-    const u = a[2]! / (a[2]! - b[2]!), t = u * time;
-    const vy = (b[1]! - a[1]!) / time + 0.5 * GRAVITY * time;
-    return a[1]! + vy * t - 0.5 * GRAVITY * t * t >= COURT.net + NET_CLEAR + 0.08;
   };
   const hold = (t0: number, t1: number, holder: number) => ball.push({ type: 1, t0, t1, p: [0, 0, 0], v: [0, 0, 0], holder, spin: 0, axis: [1, 0, 0] });
   const rest = (t0: number, t1: number, x: number, z: number) => ball.push({ type: 2, t0, t1, p: [x, BALL_R, z], v: [0, 0, 0], holder: -1, spin: 0, axis: [1, 0, 0] });
@@ -412,39 +446,56 @@ export function makeRally(seed: number): RallyScript {
     return [o[0]!, o[1]!, o[2]!];
   };
 
-  // The points: who serves each, and so who wins each (the next point's serving team). The last
-  // point is won by the first server's team, whose first server serves again: the loop's seam.
-  const count = rand() < 0.5 ? 3 : 4;
-  const servers: number[] = [];
-  for (let i = 0; i < count; i++) {
-    let s = Math.floor(rand() * 4);
-    if (i > 0 && s === servers[i - 1]) s = (s + 2) % 4;
-    servers.push(s);
-  }
-  if (servers[count - 1] === servers[0]) servers[count - 1] = (servers[0]! + 2) % 4;
+  /**
+   * Walk p from where it stands, setting off at `leave`, through `via` to its last point at `speed`:
+   * speeding up from a standstill, steady through the corners, slowing to a stop. A leg from one
+   * side of the net to the other is where p crosses (it must run outside the posts). Returns the
+   * arrival time and the last leg's heading.
+   */
+  const walk = (p: number, leave: number, via: readonly (readonly [number, number])[], speed: number) => {
+    const l = last(p);
+    if (leave > l.t + 0.02) key(p, leave, l.x, l.z);
+    let t = Math.max(leave, last(p).t), x = l.x, z = l.z, heading = 0;
+    via.forEach(([vx, vz], i) => {
+      const d = Math.hypot(vx - x, vz - z), first = i === 0, end = i === via.length - 1;
+      const time = Math.max(0.3, (first || end ? 2 : 1) * d / speed);
+      if (Math.sign(vz) !== Math.sign(z)) { crossings[p]!.push(t + time / 2); crossings[p]!.sort((a, b) => a - b); }
+      t += time;
+      heading = yawTo(x, z, vx, vz);
+      key(p, t, vx, vz, first ? 2 : end ? 3 : 1);
+      x = vx; z = vz;
+    });
+    return { arrive: t, heading };
+  };
+
+  // The match: who serves each rally and who wins it; the loop's last rally hands the ball back to
+  // the first server, on the sides the match began on.
+  const match = playMatch(seed, rules);
+  const count = match.length;
+  const servers = match.map((m) => m.server);
   servers.push(servers[0]!);
 
   /** Where everyone stands before a serve by `server`: the server behind its line, its partner near the net, the receivers deep. */
-  const formation = (server: number) => {
+  const formation = (server: number, flipped: boolean) => {
     const out: [number, number][] = [];
     const sx = rnd(0.6, 2.6) * (rand() < 0.5 ? -1 : 1);
     for (let p = 0; p < 4; p++) {
-      const s = sideOf(p);
+      const s = sideIn(p, flipped);
       if (p === server) out.push([sx, s * 8.85]);
       else if (teamOf(p) === teamOf(server)) out.push([rnd(-0.8, 0.8) - Math.sign(sx) * 0.6, s * rnd(1.6, 2.4)]);
       else out.push([(p & 1 ? 1 : -1) * rnd(1.6, 2.3), s * rnd(5.0, 6.0)]);
     }
     return out;
   };
-  const firstFormation = formation(servers[0]!);
+  const firstFormation = formation(servers[0]!, false);
   for (let p = 0; p < 4; p++) key(p, 0, firstFormation[p]![0], firstFormation[p]![1]);
 
   let tc = 1.6; // the first serve's contact; its window opens at tc − 2.2, 0.6 s before the loop starts
   let firstServe: Action | null = null, firstHoldEnd = 0;
   for (let i = 0; i < count; i++) {
-    const server = servers[i]!, winner = teamOf(servers[i + 1]!);
-    const S = sideOf(server), recvTeam = 1 - teamOf(server), R = recvTeam === 0 ? -1 : 1;
-    points.push({ server, winner, tServe: tc });
+    const mp = match[i]!, f = mp.flipped;
+    const server = servers[i]!, winner = mp.winner;
+    const recvTeam = 1 - teamOf(server), R = teamSide(recvTeam, f);
     const spot = last(server); // the reset put the server on its spot
     // The receiver and where it takes the serve.
     const receiver = recvTeam * 2 + (rand() < 0.5 ? 0 : 1);
@@ -470,6 +521,7 @@ export function makeRally(seed: number): RallyScript {
     live.push([tc - 0.85, 0]);
     const serveTime = flightTime(sc, rp, rnd(13, 16), 1.05, 1.7);
     fly(tc, serveTime, sc, rp, rand() < 0.5 ? 0 : 9);
+    const tServe = tc;
 
     // Roles for the point: each team's blocker and defender.
     const blocker = [0, 0], defender = [0, 0];
@@ -481,7 +533,7 @@ export function makeRally(seed: number): RallyScript {
     let prevContact = tc; // the ball's last touch before `tFirst`
     const attacks = 1 + Math.floor(rand() * 3);
     for (let n = 0; ; n++) {
-      const side = team === 0 ? -1 : 1, setter = first ^ 1, attacker = first;
+      const side = teamSide(team, f), setter = first ^ 1, attacker = first;
       const D = 1 - team, dside = -side, bl = blocker[D]!, df = defender[D]!;
       // First touch.
       const setPoint = [clamp(rnd(-1.0, 1.0), -3, 3), reach(KIND.set, looks[setter]!.scale), side * rnd(1.4, 2.1)] as const;
@@ -513,14 +565,18 @@ export function makeRally(seed: number): RallyScript {
       let setTime = firstKind === KIND.dive ? rnd(1.15, 1.3) : rnd(1.0, 1.2);
       const setSpin = rnd(-1, 1);
 
-      // Where the attack goes.
+      // Where the attack goes. The last one wins the point: a kill for the attackers, or for the
+      // defenders a ball hit out, into the net, or blocked back down.
       const finalAttack = n === attacks - 1;
       const kill = finalAttack && winner === team;
-      const out = finalAttack && !kill;
+      let end: End = "kill";
+      if (finalAttack && !kill) { const r = rand(); end = r < 0.4 ? "out" : r < 0.7 ? "net" : "block"; }
+      const out = finalAttack && end === "out";
+      const byaw = netYaw(bl, f);
       const dfBase = [clamp(-ax * 0.35 + rnd(-0.6, 0.6), -2.4, 2.4), dside * rnd(4.6, 5.6)] as const;
       let target: number[];
-      let landsAt: number;
       let digKind: Kind = KIND.dig;
+      let bx = 0;
       if (!finalAttack) {
         const ang = rnd(0, Math.PI * 2), d = rnd(0.3, 2.3);
         target = [clamp(dfBase[0] + Math.cos(ang) * d, -3.5, 3.5), 0, dside * clamp(Math.abs(dfBase[1] + Math.sin(ang) * d), 2.8, 7.4)];
@@ -529,6 +585,13 @@ export function makeRally(seed: number): RallyScript {
       } else if (kill) {
         const tx = clamp(-Math.sign(dfBase[0] || 1) * rnd(1.4, 3.4), -3.6, 3.6);
         target = [tx, BALL_R, dside * rnd(2.6, 7.4)];
+      } else if (end === "net") {
+        // Into the net's mesh: the ball's front touching it on the attackers' side.
+        target = [clamp(ax + rnd(-1.2, 1.2), -3.4, 3.4), rnd(1.8, 2.15), side * (BALL_R + 0.01)];
+      } else if (end === "block") {
+        // Straight into the blocker's hands, over the net.
+        bx = clamp(ax + rnd(-0.35, 0.35), -3.4, 3.4);
+        target = ballFor(bl, KIND.block, bx, dside * 0.5, byaw);
       } else if (rand() < 0.55) {
         target = [clamp(rnd(-3, 3), -3.5, 3.5), BALL_R, dside * (COURT.half + rnd(0.4, 1.0))];
       } else {
@@ -551,19 +614,24 @@ export function makeRally(seed: number): RallyScript {
       act(attacker, KIND.attack, tAtt, ayaw);
       contact(attacker, KIND.attack, tAtt, attackPoint[0], attackPoint[1], attackPoint[2]);
       puffs.push({ t: tAtt + 0.36, x: acx + adir[0] * 0.3, z: side * Math.max(Math.abs(acz + adir[1] * 0.3), 0.42), size: 0.5 });
-      const speed = finalAttack && rand() < 0.3 ? rnd(8, 10) : rnd(15, 19); // now and then a soft shot over the block
-      const attackTime = flightTime(attackPoint, target, speed, 0.45, 1.6);
-      landsAt = tAtt + attackTime;
+      const speed = finalAttack && end === "kill" && rand() < 0.3 ? rnd(8, 10) : rnd(15, 19); // now and then a soft shot over the block
+      const attackTime = end === "net" || end === "block"
+        ? Math.max(0.1, Math.hypot(target[0]! - attackPoint[0], target[1]! - attackPoint[1], target[2]! - attackPoint[2]) / speed)
+        : flightTime(attackPoint, target, speed, 0.45, 1.6);
+      let landsAt = tAtt + attackTime;
       fly(tAtt, attackTime, attackPoint, target, speed > 12 ? 22 : -6);
 
-      // The block, on the far side of the line the ball takes.
-      const crossX = attackPoint[0] + (target[0]! - attackPoint[0]) * (Math.abs(attackPoint[2]) / (Math.abs(attackPoint[2]) + Math.abs(target[2]!)));
-      const bx = clamp(crossX + (target[0]! > attackPoint[0] ? -0.85 : 0.85), -3.6, 3.6);
-      const byaw = netYaw(bl);
+      // The block, on the far side of the line the ball takes (or in its way, for a stuff block).
+      if (end !== "block") {
+        const crossX = attackPoint[0] + (target[0]! - attackPoint[0]) * (Math.abs(attackPoint[2]) / (Math.abs(attackPoint[2]) + Math.abs(target[2]!)));
+        bx = clamp(crossX + (target[0]! > attackPoint[0] ? -0.85 : 0.85), -3.6, 3.6);
+      }
+      const tBlock = end === "block" ? landsAt : tAtt;
       moveTo(bl, Math.max(tSet - 0.6, actionEnd(bl) - 0.5), tAtt - 0.5, bx, dside * 0.5);
-      key(bl, tAtt + 0.05, bx, dside * 0.5);
-      act(bl, KIND.block, tAtt, byaw);
-      puffs.push({ t: tAtt + 0.45, x: bx, z: dside * 0.5, size: 0.45 });
+      key(bl, tBlock + 0.05, bx, dside * 0.5);
+      act(bl, KIND.block, tBlock, byaw);
+      puffs.push({ t: tBlock + 0.45, x: bx, z: dside * 0.5, size: 0.45 });
+      if (end === "block") contact(bl, KIND.block, tBlock, target[0]!, target[1]!, target[2]!);
 
       // The defender.
       moveTo(df, Math.max(tSet - 0.5, actionEnd(df) - 0.5), tAtt - 0.15, dfBase[0], dfBase[1]);
@@ -583,7 +651,24 @@ export function makeRally(seed: number): RallyScript {
         continue;
       }
 
-      // The last attack lands: a kill the defender dives for and misses, or a ball hit out it lets go.
+      // Into the net or off the block, the ball drops back on the attackers' side.
+      let land = target;
+      if (end === "net") {
+        const seg = ball[ball.length - 1]!;
+        const drop = [seg.v[0] * 0.12, -0.6, side * 1.3], y0 = target[1]! - BALL_R;
+        const time = (drop[1]! + Math.sqrt(drop[1]! * drop[1]! + 2 * GRAVITY * y0)) / GRAVITY;
+        land = [clamp(target[0]! + drop[0]! * time, -3.8, 3.8), BALL_R, target[2]! + drop[2]! * time];
+        fly(landsAt, time, target, land, 3);
+        landsAt += time;
+      } else if (end === "block") {
+        land = [clamp(target[0]! + rnd(-1.4, 1.4), -3.6, 3.6), BALL_R, side * rnd(0.9, 2.6)];
+        let time = 0.6;
+        while (crossHeight(target, land, time) < COURT.net + NET_CLEAR) time += 0.03;
+        fly(landsAt, time, target, land, -8);
+        landsAt += time;
+      }
+
+      // The last attack lands: a kill the defender dives for and misses, or a ball it lets go.
       if (kill) {
         const dist = Math.hypot(target[0]! - dfBase[0], target[2]! - dfBase[1]);
         if (dist < 3.4 && dist > 1.0) {
@@ -594,91 +679,176 @@ export function makeRally(seed: number): RallyScript {
           key(df, landsAt + 0.36, dx + ddir[0]! * 0.45, dz + ddir[1]! * 0.45, 3);
           act(df, KIND.dive, landsAt + 0.06, dyaw);
           puffs.push({ t: landsAt + 0.28, x: dx + ddir[0]! * 0.5, z: dz + ddir[1]! * 0.5, size: 1 });
-        } else act(df, KIND.watch, landsAt, netYaw(df));
-      } else act(df, KIND.watch, landsAt - 0.1, netYaw(df));
-      landings.push({ t: landsAt, x: target[0]!, z: target[2]!, out, final: true });
+        } else act(df, KIND.watch, landsAt, netYaw(df, f));
+      } else act(df, KIND.watch, Math.max(landsAt - 0.1, actionEnd(df) - 0.3, tAtt + 0.3), netYaw(df, f));
+      landings.push({ t: landsAt, x: land[0]!, z: land[2]!, out, final: true, end });
+      points.push({ ...mp, tToss: tServe - 0.85, tServe, tEnd: landsAt, end });
       // Two small bounces on the sand, a short roll, then it lies still.
       const seg = ball[ball.length - 1]!;
       const vIn = [seg.v[0], seg.v[1] - GRAVITY * (seg.t1 - seg.t0), seg.v[2]];
-      puffs.push({ t: landsAt, x: target[0]!, z: target[2]!, size: clamp(Math.abs(vIn[1]!) / 10, 0.4, 1) });
+      puffs.push({ t: landsAt, x: land[0]!, z: land[2]!, size: clamp(Math.abs(vIn[1]!) / 10, 0.4, 1) });
       // Sand swallows most of it: a low hop, hardly any roll.
-      let bt = landsAt, bp = [target[0]!, BALL_R, target[2]!], vy = Math.abs(vIn[1]!) * 0.25, vx = vIn[0]! * 0.14, vz = vIn[2]! * 0.14;
+      let bt = landsAt, bp = [land[0]!, BALL_R, land[2]!], vy = Math.abs(vIn[1]!) * 0.25, vx = vIn[0]! * 0.14, vz = vIn[2]! * 0.14;
       for (let b = 0; b < 2; b++) {
-        const time = (2 * vy) / GRAVITY;
+        const time = Math.max(0.05, (2 * vy) / GRAVITY);
         const to = [bp[0]! + vx * time, BALL_R, bp[2]! + vz * time];
+        // Never rolling under the net to the other side.
+        if (Math.sign(to[2]!) !== Math.sign(bp[2]!) || Math.abs(to[2]!) < 0.6) to[2] = Math.sign(bp[2]!) * Math.max(0.6, Math.abs(bp[2]!));
         fly(bt, time, bp, to, 4);
         bt += time; bp = to; vy *= 0.3; vx *= 0.45; vz *= 0.45;
       }
       const restAt = [bp[0]!, BALL_R, bp[2]!];
       live.push([live.pop()![0], landsAt + 0.5]);
+      const after: [number, number] = [mp.score[0] + (winner === 0 ? 1 : 0), mp.score[1] + (winner === 1 ? 1 : 0)];
+      const setsAfter: [number, number] = [mp.sets[0] + (mp.endsSet && winner === 0 ? 1 : 0), mp.sets[1] + (mp.endsSet && winner === 1 ? 1 : 0)];
+      board.push({ t: landsAt + SCORE_DELAY, score: after, sets: setsAfter });
 
-      // The point is over: the winners celebrate, someone fetches the ball for the next server.
+      // The point is over: the winners celebrate (more at a set's end, most at the match's), someone
+      // fetches the ball for the next server, and at a set's end everyone walks round the post to
+      // the other side.
       const nextServer = servers[i + 1]!;
-      const nextForm = i + 1 === count ? firstFormation : formation(nextServer);
+      const nf = i + 1 === count ? false : match[i + 1]!.flipped;
+      const switching = nf !== f;
+      const nextForm = i + 1 === count ? firstFormation : formation(nextServer, nf);
+      const jumps = mp.endsMatch ? 3 : mp.endsSet ? 2 : 1;
+      let celebrated = landsAt + 0.3;
       for (const p of [winner * 2, winner * 2 + 1]) {
         const tCel = Math.max(landsAt + 0.3, actionEnd(p) - 0.2);
-        if (tCel < landsAt + 1.2) act(p, KIND.celebrate, tCel, netYaw(p));
+        // Turned to each other (arms up at the net would reach over it).
+        const me = last(p), mate = last(p ^ 1);
+        const cyaw = Math.hypot(mate.x - me.x, mate.z - me.z) > 0.5 ? yawTo(me.x, me.z, mate.x, mate.z) : netYaw(p, f) + Math.PI;
+        if (tCel < landsAt + 1.2) for (let j = 0; j < jumps; j++) { act(p, KIND.celebrate, tCel + j * 1.2, cyaw); celebrated = Math.max(celebrated, tCel + j * 1.2 + 1.35); }
       }
+      if (mp.endsSet) celebrations.push({ t0: landsAt + 0.3, t1: celebrated, match: mp.endsMatch });
       let picker = 0, best = Infinity;
       for (let p = 0; p < 4; p++) {
         const l = last(p), d = Math.hypot(l.x - restAt[0]!, l.z - restAt[2]!);
-        const sideOk = Math.sign(restAt[2]!) === sideOf(p) || Math.abs(restAt[2]!) < 0.6;
+        const sideOk = Math.sign(restAt[2]!) === sideIn(p, f);
         if (sideOk && d < best) { best = d; picker = p; }
       }
       const pl = last(picker);
       const pyaw = yawTo(pl.x, pl.z, restAt[0]!, restAt[2]!);
       const [pkx, pkz] = rootFor(picker, KIND.pickup, restAt[0]!, restAt[2]!, pyaw);
       // A jog to the ball (2.4 m/s on average), setting off once it is free to.
-      const walk = Math.hypot(pkx - pl.x, pkz - pl.z) / 2.4, pfree = Math.max(pl.t, actionEnd(picker) - 0.3);
-      const tPick = Math.max(landsAt + 2.6, actionEnd(picker) + 0.9, pfree + walk + 0.4);
-      moveTo(picker, Math.max(pfree, tPick - walk - 0.4), tPick - 0.35, pkx, pkz);
+      const jog = Math.hypot(pkx - pl.x, pkz - pl.z) / 2.4, pfree = Math.max(pl.t, actionEnd(picker) - 0.3);
+      const tPick = Math.max(landsAt + 2.6, actionEnd(picker) + 0.9, pfree + jog + 0.4);
+      moveTo(picker, Math.max(pfree, tPick - jog - 0.4), tPick - 0.35, pkx, pkz);
       key(picker, tPick, pkx, pkz);
       act(picker, KIND.pickup, tPick, pyaw, { rampOut: false });
       rest(bt, tPick - 0.18, restAt[0]!, restAt[2]!);
       fly(tPick - 0.18, 0.18, restAt, handsAt(picker, tPick), 0);
       hold(tPick, tPick, picker); // runs on to the ball's next flight (see the end)
       const spotN = nextForm[nextServer]!;
+      /** Where to toss the ball to the next server from: a toss over the net, from 3 m back at least. */
+      const tossFrom = (x: number, z: number): [number, number] => (Math.sign(z) !== Math.sign(spotN[1]) && Math.abs(z) < 3 ? [x, Math.sign(z) * 3] : [x, z]);
       let tServeNext: number, serverCarry: Action, tossed = -Infinity;
-      if (picker === nextServer) {
-        // It walks the ball to its spot.
-        const tArrive = tPick + 0.7 + Math.hypot(spotN[0] - pkx, spotN[1] - pkz) / 1.8;
-        moveTo(picker, tPick + 0.5, tArrive, spotN[0], spotN[1]);
-        tServeNext = tArrive + 2.2;
-        serverCarry = act(picker, KIND.carry, tPick + 0.5, pyaw, { t1: tServeNext - 2.2, rampIn: false, rampOut: false, yaw1: NaN });
+      if (switching) {
+        // Round the post on the outer side: those on −z by the inner lane, those on +z by the outer
+        // one, one after another (a second apart) in each, at a brisk walk.
+        const SPEED = 1.9;
+        const dest = [0, 1, 2, 3].map((p) => (p === nextServer ? spotN : p === picker ? tossFrom(nextForm[p]![0], nextForm[p]![1]) : nextForm[p]!));
+        // Once the winners have celebrated.
+        const leaves = [0, 1, 2, 3].map((p) => Math.max(celebrated + 0.2, p === picker ? tPick + 0.5 : Math.max(last(p).t + 0.1, actionEnd(p) - 0.2, landsAt + 1.6)));
+        const routes = [0, 1, 2, 3].map((p) => {
+          const s = sideIn(p, f), x = outer * LANES[s < 0 ? 0 : 1]!;
+          return [[x, s * LANE_Z], [x, -s * LANE_Z], dest[p]!] as const;
+        });
+        for (const s of [-1, 1]) {
+          const lane = [0, 1, 2, 3].filter((p) => sideIn(p, f) === s);
+          const atEntry = (p: number) => leaves[p]! + Math.max(0.3, (2 * Math.hypot(routes[p]![0][0] - last(p).x, routes[p]![0][1] - last(p).z)) / SPEED);
+          lane.sort((a, b) => atEntry(a) - atEntry(b));
+          for (let j = 1; j < lane.length; j++) {
+            const gap = atEntry(lane[j - 1]!) + 1.1 - atEntry(lane[j]!);
+            if (gap > 0) leaves[lane[j]!] = leaves[lane[j]!]! + gap;
+          }
+        }
+        const arrive = [0, 0, 0, 0], headings = [0, 0, 0, 0];
+        for (let p = 0; p < 4; p++) {
+          const leave = leaves[p]!, r = walk(p, leave, routes[p]!, SPEED);
+          arrive[p] = r.arrive; headings[p] = r.heading;
+          if (p === picker) act(p, KIND.carry, tPick + 0.5, pyaw, { t1: r.arrive, rampIn: false, rampOut: false, yaw1: r.heading, heading: true });
+          else act(p, KIND.walk, leave, netYaw(p, f), { t1: r.arrive, yaw1: netYaw(p, nf), heading: true });
+        }
+        const mids = [0, 1, 2, 3].map((p) => crossings[p]![crossings[p]!.length - 1]!);
+        switches.push({ t0: Math.min(...leaves), t1: Math.max(...arrive), mid: mids.reduce((a, b) => a + b) / 4 });
+        if (picker === nextServer) {
+          tServeNext = arrive[picker]! + 2.2;
+          serverCarry = act(picker, KIND.carry, arrive[picker]!, headings[picker]!, { t1: tServeNext - 2.2, rampIn: false, rampOut: false, yaw1: NaN });
+        } else {
+          // Both on their new spots, the ball goes to the server.
+          const at0 = dest[picker]!;
+          const tyaw = yawTo(at0[0], at0[1], spotN[0], spotN[1]), cyaw = yawTo(spotN[0], spotN[1], at0[0], at0[1]);
+          const to = ballFor(nextServer, KIND.catch, spotN[0], spotN[1], cyaw);
+          const guess = ballFor(picker, KIND.toss, at0[0], at0[1], tyaw);
+          const tossTime = flightTime(guess, to, 6.5, 0.9, 2.2);
+          const tReady = Math.max(arrive[picker]!, arrive[nextServer]!) + 0.45;
+          const tToss = Math.max(arrive[picker]! + 1.1, tReady + 0.5 - tossTime, arrive[nextServer]! + 0.95 - tossTime);
+          const tCatch = tToss + tossTime;
+          act(picker, KIND.carry, arrive[picker]!, headings[picker]!, { t1: tToss - 0.5, rampIn: false, rampOut: false, yaw1: tyaw });
+          act(picker, KIND.toss, tToss, tyaw, { rampIn: false });
+          fly(tToss, tossTime, handsAt(picker, tToss), to, -3);
+          act(nextServer, KIND.catch, tCatch, cyaw, { rampOut: false });
+          hold(tCatch, tCatch, nextServer);
+          tServeNext = tCatch + 0.5 + 2.4;
+          serverCarry = act(nextServer, KIND.carry, tCatch + 0.5, cyaw, { t1: tServeNext - 2.2, rampIn: false, rampOut: false, yaw1: NaN });
+          // Then from where it tossed to its own spot.
+          const fm = nextForm[picker]!;
+          if (fm[0] !== at0[0] || fm[1] !== at0[1]) {
+            arrive[picker] = tToss + 1 + Math.hypot(fm[0] - at0[0], fm[1] - at0[1]) / 1.8;
+            moveTo(picker, tToss + 0.7, arrive[picker]!, fm[0], fm[1]);
+          }
+        }
+        for (let p = 0; p < 4; p++) if (p !== nextServer) tServeNext = Math.max(tServeNext, arrive[p]! + 0.4 + 2.6);
+        serverCarry.t1 = tServeNext - 2.2;
       } else {
-        // It tosses the ball to the next server, once that one waits on its spot facing it.
-        const sl = last(nextServer);
-        const tReady = Math.max(sl.t, actionEnd(nextServer) - 0.3) + Math.hypot(spotN[0] - sl.x, spotN[1] - sl.z) / 2.0 + 0.45;
-        const tyaw = yawTo(pkx, pkz, spotN[0], spotN[1]), cyaw = yawTo(spotN[0], spotN[1], pkx, pkz);
-        const to = ballFor(nextServer, KIND.catch, spotN[0], spotN[1], cyaw);
-        // The toss's time from a first guess at where it leaves the hands.
-        const guess = ballFor(picker, KIND.toss, pkx, pkz, tyaw);
-        const tossTime = flightTime(guess, to, 6.5, 0.9, 2.2);
-        const tToss = Math.max(tPick + 1.1, tReady + 0.5 - tossTime);
-        const tCatch = tToss + tossTime;
-        act(picker, KIND.carry, tPick + 0.5, pyaw, { t1: tToss - 0.5, rampIn: false, rampOut: false, yaw1: tyaw });
-        act(picker, KIND.toss, tToss, tyaw, { rampIn: false });
-        fly(tToss, tossTime, handsAt(picker, tToss), to, -3);
-        moveTo(nextServer, Math.max(sl.t, actionEnd(nextServer) - 0.3), tCatch - 0.45, spotN[0], spotN[1]);
-        act(nextServer, KIND.catch, tCatch, cyaw, { rampOut: false });
-        hold(tCatch, tCatch, nextServer);
-        tServeNext = tCatch + 0.5 + 2.4;
-        serverCarry = act(nextServer, KIND.carry, tCatch + 0.5, cyaw, { t1: tServeNext - 2.2, rampIn: false, rampOut: false, yaw1: NaN });
-        tossed = tToss;
+        if (picker === nextServer) {
+          // It walks the ball to its spot.
+          const tArrive = tPick + 0.7 + Math.hypot(spotN[0] - pkx, spotN[1] - pkz) / 1.8;
+          moveTo(picker, tPick + 0.5, tArrive, spotN[0], spotN[1]);
+          tServeNext = tArrive + 2.2;
+          serverCarry = act(picker, KIND.carry, tPick + 0.5, pyaw, { t1: tServeNext - 2.2, rampIn: false, rampOut: false, yaw1: NaN });
+        } else {
+          // It tosses the ball to the next server, once that one waits on its spot facing it (from
+          // a step or two back if it picked the ball up by the net and tosses over it).
+          const sl = last(nextServer);
+          const tReady = Math.max(sl.t, actionEnd(nextServer) - 0.3) + Math.hypot(spotN[0] - sl.x, spotN[1] - sl.z) / 2.0 + 0.45;
+          const [tx, tz] = tossFrom(pkx, pkz);
+          let backed = tPick + 1.1;
+          // (Standing still again before the toss's window opens.)
+          if (tz !== pkz) { backed = tPick + 1.7 + Math.abs(tz - pkz) / 1.4; moveTo(picker, tPick + 0.6, backed - 0.8, tx, tz); }
+          const tyaw = yawTo(tx, tz, spotN[0], spotN[1]), cyaw = yawTo(spotN[0], spotN[1], tx, tz);
+          const to = ballFor(nextServer, KIND.catch, spotN[0], spotN[1], cyaw);
+          // The toss's time from a first guess at where it leaves the hands.
+          const guess = ballFor(picker, KIND.toss, tx, tz, tyaw);
+          const tossTime = flightTime(guess, to, 6.5, 0.9, 2.2);
+          const tToss = Math.max(backed, tReady + 0.5 - tossTime);
+          const tCatch = tToss + tossTime;
+          act(picker, KIND.carry, tPick + 0.5, pyaw, { t1: tToss - 0.5, rampIn: false, rampOut: false, yaw1: tyaw });
+          act(picker, KIND.toss, tToss, tyaw, { rampIn: false });
+          fly(tToss, tossTime, handsAt(picker, tToss), to, -3);
+          moveTo(nextServer, Math.max(sl.t, actionEnd(nextServer) - 0.3), tCatch - 0.45, spotN[0], spotN[1]);
+          act(nextServer, KIND.catch, tCatch, cyaw, { rampOut: false });
+          hold(tCatch, tCatch, nextServer);
+          tServeNext = tCatch + 0.5 + 2.4;
+          serverCarry = act(nextServer, KIND.carry, tCatch + 0.5, cyaw, { t1: tServeNext - 2.2, rampIn: false, rampOut: false, yaw1: NaN });
+          tossed = tToss;
+        }
+        // Everyone else to the next formation, the serve waiting until they are there.
+        const departs = [0, 1, 2, 3].map((p) => (p === nextServer ? 0 : p === picker ? tossed + 0.7 : Math.max(last(p).t + 0.1, actionEnd(p) - 0.2, landsAt + 1.4)));
+        for (let p = 0; p < 4; p++) {
+          if (p === nextServer) continue;
+          const l = last(p), fm = nextForm[p]!;
+          tServeNext = Math.max(tServeNext, departs[p]! + Math.hypot(fm[0] - l.x, fm[1] - l.z) / 2.2 + 0.4 + 2.6);
+        }
+        serverCarry.t1 = tServeNext - 2.2;
+        for (let p = 0; p < 4; p++) {
+          if (p === nextServer) continue;
+          const fm = nextForm[p]!;
+          moveTo(p, departs[p]!, tServeNext - 2.6, fm[0], fm[1]);
+        }
       }
-      // Everyone else to the next formation, the serve waiting until they are there.
-      const departs = [0, 1, 2, 3].map((p) => (p === nextServer ? 0 : p === picker ? tossed + 0.7 : Math.max(last(p).t + 0.1, actionEnd(p) - 0.2, landsAt + 1.4)));
-      for (let p = 0; p < 4; p++) {
-        if (p === nextServer) continue;
-        const l = last(p), f = nextForm[p]!;
-        tServeNext = Math.max(tServeNext, departs[p]! + Math.hypot(f[0] - l.x, f[1] - l.z) / 2.2 + 0.4 + 2.6);
-      }
-      serverCarry.t1 = tServeNext - 2.2;
-      for (let p = 0; p < 4; p++) {
-        if (p === nextServer) continue;
-        const f = nextForm[p]!;
-        moveTo(p, departs[p]!, tServeNext - 2.6, f[0], f[1]);
-      }
+      // A new set (or match) starts at 0-0 once everyone is in place for its first serve.
+      if (mp.endsSet) board.push({ t: tServeNext - 2.6, score: [0, 0], sets: mp.endsMatch ? [0, 0] : setsAfter });
       tc = tServeNext;
       break;
     }
@@ -704,16 +874,19 @@ export function makeRally(seed: number): RallyScript {
   if (lastHold.type !== 1) throw new Error(`rally ${seed}: the loop must end with the ball held`);
   lastHold.t1 = duration;
   ball.unshift({ type: 1, t0: 0, t1: firstHoldEnd, p: [0, 0, 0], v: [0, 0, 0], holder: server0, spin: 0, axis: [1, 0, 0] });
-  // Everyone back on the first formation at the end.
+  // Everyone back on the first formation at the end, on the side the match began on.
   for (let p = 0; p < 4; p++) {
-    const l = last(p), f = firstFormation[p]!;
+    const l = last(p), fm = firstFormation[p]!;
     if (l.t > duration - 0.3) throw new Error(`rally ${seed}: athlete ${p} still moving at the seam`);
-    if (l.x !== f[0] || l.z !== f[1]) key(p, duration - 0.3, f[0], f[1]);
-    key(p, duration, f[0], f[1]);
+    if (crossings[p]!.length % 2) throw new Error(`rally ${seed}: athlete ${p} ends on the wrong side`);
+    if (l.x !== fm[0] || l.z !== fm[1]) key(p, duration - 0.3, fm[0], fm[1]);
+    key(p, duration, fm[0], fm[1]);
   }
   ball.sort((a, b) => a.t0 - b.t0);
   // The holds written as markers above: each runs from the catch to the next toss.
   for (let j = 0; j < ball.length - 1; j++) if (ball[j]!.type === 1 && ball[j]!.t1 < ball[j + 1]!.t0) ball[j]!.t1 = ball[j + 1]!.t0;
+  // Puffs in time order, for the lookup.
+  puffs.sort((a, b) => a.t - b.t);
   return script;
 }
 
@@ -742,11 +915,31 @@ const ballNow = new Float64Array(3);
 const ease = (e: Ease, u: number) => (e === 0 ? smooth(u) : e === 1 ? u : e === 2 ? u * u : 1 - (1 - u) * (1 - u));
 const easeRate = (e: Ease, u: number) => (e === 0 ? 6 * u * (1 - u) : e === 1 ? 1 : e === 2 ? 2 * u : 2 * (1 - u));
 
+/** The last index i with key(list[i]) ≤ t, or −1 (list sorted by key). */
+function lastAtOrBefore<T>(list: readonly T[], t: number, key: (x: T) => number) {
+  let lo = -1, hi = list.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (key(list[m]!) <= t) lo = m; else hi = m - 1; }
+  return lo;
+}
+const liveStart = (w: [number, number]) => w[0] - 0.5;
 function liveAt(script: RallyScript, t: number) {
+  // The windows are seconds apart: only the one starting last before t and the one before it count.
   let w = 0;
-  for (const [a, b] of script.live) w = Math.max(w, smooth((t - a + 0.5) / 0.6) * (1 - smooth((t - b) / 0.8)));
+  const i = lastAtOrBefore(script.live, t, liveStart);
+  for (let j = Math.max(0, i - 1); j <= i; j++) { const [a, b] = script.live[j]!; w = Math.max(w, smooth((t - a + 0.5) / 0.6) * (1 - smooth((t - b) / 0.8))); }
   return w;
 }
+
+/** Where athlete p stands at t (its keys' path), into out[0], out[1]. */
+function placeAt(list: PlaceKey[], t: number, out: Float64Array) {
+  if (t <= list[0]!.t) { out[0] = list[0]!.x; out[1] = list[0]!.z; return; }
+  const l = list[list.length - 1]!;
+  if (t >= l.t) { out[0] = l.x; out[1] = l.z; return; }
+  const i = lastAtOrBefore(list, t, (k) => k.t), a = list[i]!, b = list[i + 1]!, e = ease(b.ease, (t - a.t) / (b.t - a.t));
+  out[0] = a.x + (b.x - a.x) * e; out[1] = a.z + (b.z - a.z) * e;
+}
+const ahead = new Float64Array(2), behind = new Float64Array(2);
+const actionStart = (a: Action) => a.t0;
 
 /** Where the ball is at t (not held): into ballNow; returns the holder, or −1. */
 function ballAt(script: RallyScript, t: number, spin: Float64Array | null): number {
@@ -785,22 +978,31 @@ function evaluate(script: RallyScript, p: number, t: number, bones: Float32Array
   const w0 = liveAt(script, t);
   for (let j = 0; j < POSE_LEN; j++) evalPose[j] = STAND[j]! + (READY[j]! - STAND[j]!) * w0;
   // Facing: the net, turned towards the ball (bounded, so it never spins round).
-  const ny = netYaw(p), c = Math.cos(ny), s = Math.sin(ny);
+  const ny = sideAt(script, p, t) < 0 ? 0 : Math.PI, c = Math.cos(ny), s = Math.sin(ny);
   const bx = ballNow[0]! - x, bz = ballNow[2]! - z;
   const lx = bx * c - bz * s, lz = bx * s + bz * c;
   const look = Math.atan2(lx, Math.abs(lz) + 2) * 0.9;
   let yaw = ny + look;
   // The action under way, if any.
   let w = 0, lock = 0;
-  const acts = script.actions[p]!;
-  for (let i = acts.length - 1; i >= 0; i--) {
+  // Each athlete's actions follow one another (each cut where the next begins): the one under way
+  // started last before t.
+  const acts = script.actions[p]!, latest = lastAtOrBefore(acts, t, actionStart);
+  for (let i = latest; i >= Math.max(0, latest - 2); i--) {
     const a = acts[i]!;
     if (t < a.t0 || t > a.t1) continue;
     const track = TRACKS[a.kind];
     lock = sampleTrack(track, t - a.tc, trackPose);
     w = Math.min(a.rampIn ? smooth((t - a.t0) / 0.25) : 1, a.rampOut ? smooth((a.t1 - t) / 0.3) : 1);
     for (let j = 0; j < POSE_LEN; j++) evalPose[j] = evalPose[j]! + (trackPose[j]! - evalPose[j]!) * w;
-    const ay = a.yaw0 === a.yaw1 ? a.yaw0 : angleLerp(a.yaw0, a.yaw1, smooth((t - a.t0) / Math.max(0.01, a.t1 - a.t0)));
+    let ay = a.yaw0 === a.yaw1 ? a.yaw0 : angleLerp(a.yaw0, a.yaw1, smooth((t - a.t0) / Math.max(0.01, a.t1 - a.t0)));
+    if (a.heading) {
+      // Walking: facing along the way it goes (over the next half second and the last third), as
+      // much as it is going anywhere.
+      placeAt(list, t - 0.3, behind); placeAt(list, t + 0.5, ahead);
+      const dx = ahead[0]! - behind[0]!, dz = ahead[1]! - behind[1]!, moving = smooth(Math.hypot(dx, dz) / 0.4);
+      if (moving > 0) ay = angleLerp(ay, Math.atan2(dx, dz), moving);
+    }
     // Turning into it and out of it takes a little longer than the pose, and always goes round the
     // same way (measured from the net), so a turn of about half a circle never flips mid-turn.
     const wy = Math.min(a.rampIn ? smooth((t - a.t0) / Math.max(0.25, Math.min(0.5, a.tc - a.t0))) : 1, a.rampOut ? smooth((a.t1 - t) / Math.max(0.3, Math.min(0.5, a.t1 - a.tc))) : 1);
@@ -849,9 +1051,9 @@ export function rallyAt(script: RallyScript, t: number, frame: RallyFrame): void
   frame.puffs.fill(-1);
   let n = 0;
   const puffs = script.puffs;
-  for (let i = puffs.length - 1; i >= 0 && n < PUFFS; i--) {
+  for (let i = lastAtOrBefore(puffs, t, (q) => q.t); i >= 0 && n < PUFFS; i--) {
     const age = t - puffs[i]!.t;
-    if (age < 0 || age > PUFF_LIFE) continue;
+    if (age > PUFF_LIFE) break;
     frame.puffs[n * 4] = puffs[i]!.x; frame.puffs[n * 4 + 1] = puffs[i]!.z; frame.puffs[n * 4 + 2] = age; frame.puffs[n * 4 + 3] = puffs[i]!.size;
     n++;
   }

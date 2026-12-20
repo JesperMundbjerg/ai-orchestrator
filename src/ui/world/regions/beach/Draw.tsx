@@ -170,7 +170,7 @@ export function Draw({ office }: { office: Rect }) {
   if (!built) return null;
   return createPortal(
     <>
-      {RALLY_COURTS.map((court, i) => <Rally key={i} court={court} seed={i + 1} active={active[i]!} />)}
+      {RALLY_COURTS.map((court, i) => <Rally key={i} court={court} seed={i + 1} outer={LOOKS[i]!.outer} active={active[i]!} />)}
       <Sunbathers spots={built.spots} active={active[2]!} />
       <Dolphins centre={DOLPHINS} water={WATER} radius={DOLPHINS.radius} active={active[3]!} submerged={under} />
       <Reef centre={REEF} radius={REEF.radius} water={WATER} active={active[4]!} office={office} />

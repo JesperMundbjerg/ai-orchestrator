@@ -4,6 +4,7 @@
 // see-through mesh is a separate geometry (courtNet below), textured by netTexture.
 import { BufferGeometry, CanvasTexture, Float32BufferAttribute, RepeatWrapping, SRGBColorSpace } from "three";
 import { COURT } from "./region.ts";
+import { BOARD, scoreboardPlace } from "./scoreboard.ts";
 import type { Parts, V3 } from "./sceneryParts.ts";
 
 /** Posts stand this far out from the sidelines; the net's mesh spans ±NET_HALF along x. */
@@ -87,8 +88,9 @@ export function courtSolids(p: Parts, look: CourtLook) {
     for (const sz of [-1, 1]) p.rod([-o * 0.3, 2.45, sz * 0.3], [o * 0.3, 2.2, sz * 0.3], 0.02, W, 5);
     p.cast("blot", 0, 0, 1.5, 0.55, 0.8);
   });
-  // The scorer's table and the flip scoreboard, further out on the referee's side.
-  p.at([o * 8, 0, -1.6], o > 0 ? -Math.PI / 2 : Math.PI / 2, () => {
+  // The scorer's table and the scoreboard, further out on the referee's side (clear of the lanes
+  // the teams walk round the post: rally.ts, LANES).
+  p.at([o * 8.6, 0, -1.6], o > 0 ? -Math.PI / 2 : Math.PI / 2, () => {
     p.box([0, 0.72, 0], [1.4, 0.05, 0.6], WHITE);
     for (const sx of [-1, 1]) for (const sz of [-1, 1]) p.rod([sx * 0.62, 0, sz * 0.24], [sx * 0.62, 0.72, sz * 0.24], 0.02, ALU, 4);
     p.box([0, 0.45, 0.29], [1.4, 0.5, 0.02], look.pad);
@@ -96,16 +98,15 @@ export function courtSolids(p: Parts, look: CourtLook) {
     for (const sx of [-0.35, 0.35]) chair(p, [sx, 0, -0.6], 0);
     p.cast("blot", 0, 0, 0.7, 0.85, 0.7);
   });
-  p.at([o * 8, 0, 2.4], o > 0 ? -Math.PI / 2 : Math.PI / 2, () => {
-    for (const sx of [-1, 1]) p.rod([sx * 0.55, 0, -0.25], [sx * 0.55, 1.6, 0], 0.025, DARK, 5);
-    for (const sx of [-1, 1]) p.rod([sx * 0.55, 0, 0.3], [sx * 0.55, 1.5, 0.02], 0.02, DARK, 4);
-    p.box([0, 1.25, 0.03], [1.25, 0.65, 0.06], "#20262d");
-    // Two pairs of white digits on blue and red cards: 14 to 12.
-    const card = (x: number, hex: string) => p.box([x, 1.22, 0.065], [0.24, 0.42, 0.01], hex);
-    card(-0.42, "#1f5fbf"); card(-0.16, "#1f5fbf"); card(0.16, "#cf3a2c"); card(0.42, "#cf3a2c");
-    for (const [x, segs] of [[-0.42, [1]], [-0.16, [4]], [0.16, [1]], [0.42, [2]]] as const) digit(p, x, segs[0]!);
-    p.box([0, 1.62, 0.03], [1.25, 0.12, 0.05], look.pad);
-    p.cast("blot", 0, 0, 1.3, 0.7, 0.6);
+  // The scoreboard's frame, turned to the stands: legs, struts, a dark back and a header in the
+  // court's colour. Its live face (the score) is drawn by Players.tsx just in front of the back.
+  const board = scoreboardPlace(o), bw = BOARD.width / 2 + 0.06, bh = BOARD.height / 2 + 0.06;
+  p.at([board.x, 0, board.z], board.yaw, () => {
+    for (const sx of [-1, 1]) p.rod([sx * (bw - 0.03), 0, -0.04], [sx * (bw - 0.03), board.y + bh + 0.1, -0.04], 0.03, DARK, 5);
+    for (const sx of [-1, 1]) p.rod([sx * (bw - 0.03), 0, -0.6], [sx * (bw - 0.03), board.y, -0.08], 0.022, DARK, 4);
+    p.box([0, board.y, 0], [2 * bw, 2 * bh, 0.06], "#20262d");
+    p.box([0, board.y + bh + 0.08, 0], [2 * bw, 0.16, 0.07], look.pad);
+    p.cast("blot", 0, -0.2, board.y, 1.1, 0.6);
   });
   // The teams' benches, either side of the scorer, under small shades; a cooler and towels.
   for (const sz of [-1, 1]) p.at([o * 8.2, 0, sz * 5.4], o > 0 ? -Math.PI / 2 : Math.PI / 2, () => {
@@ -132,14 +133,6 @@ function chair(p: Parts, at: V3, yaw: number) {
     p.box([0, 0.45, 0], [0.42, 0.03, 0.38], "#3b4652");
     p.box([0, 0.72, -0.17], [0.42, 0.25, 0.02], "#3b4652");
   });
-}
-
-/** A seven-segment digit in white on a card at x; only 1, 2 and 4 are needed. */
-function digit(p: Parts, x: number, n: number) {
-  const y = 1.22, z = 0.072, w = 0.13, h = 0.15, t = 0.026;
-  const seg = { a: [0, h, w, t], b: [w / 2, h / 2, t, h], c: [w / 2, -h / 2, t, h], d: [0, -h, w, t], e: [-w / 2, -h / 2, t, h], f: [-w / 2, h / 2, t, h], g: [0, 0, w, t] } as const;
-  const on: Record<number, (keyof typeof seg)[]> = { 1: ["b", "c"], 2: ["a", "b", "g", "e", "d"], 4: ["f", "g", "b", "c"] };
-  for (const k of on[n]!) { const [sx, sy, sw, sh] = seg[k]; p.box([x + sx, y + sy, z], [sw, sh, 0.006], "#ffffff"); }
 }
 
 /** The see-through mesh of one net in its court's frame: a quad whose UVs count mesh squares. */
