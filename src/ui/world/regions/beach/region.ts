@@ -41,9 +41,9 @@ export const COURT_YAW = FRAME_YAW;
 /** The beach: from the pad's lake edge (u = −PAD.x) the sand slopes into the lake, about 1:10, meeting the water ~10 m out. */
 export const SHORE = { from: -PAD.x, reach: 32, half: 50 };
 /** The reef's disc (reef's `Reef`), world: its seabed 4 m below the water on the shore (north) side, 10 m on the far side. */
-export const REEF = { x: -8, z: -184, radius: 20 };
-/** Where the dolphins swim (fin's `Dolphins`), world: open water ~40 m off the beach, beside the reef. */
-export const DOLPHINS = { x: 24, z: -174, radius: 14 };
+export const REEF = { x: 8, z: -184, radius: 20 };
+/** Where the dolphins swim (fin's `Dolphins`), world: open water over 3.25 m deep south of the reef, inside its dive site. */
+export const DOLPHINS = { x: -4, z: -226, radius: 14 };
 /** How far the reef's carving blends out beyond its radius. */
 const REEF_BLEND = 16;
 
@@ -93,7 +93,7 @@ export const SCENERY_BUDGET: Budget = { calls: 4, triangles: 36000, instances: 0
  */
 export const RALLY_SHARE: Budget = { calls: 8, triangles: 16000, instances: 64 };
 export const SUNBATHER_SHARE: Budget = { calls: 2, triangles: 3000, instances: 8 };
-export const DOLPHINS_SHARE: Budget = { calls: 4, triangles: 20000, instances: 16 };
+export const DOLPHINS_SHARE: Budget = { calls: 3, triangles: 22280, instances: 177 };
 export const REEF_SHARE: Budget = { calls: 18, triangles: 160000, instances: 712 };
 /** How many loungers have someone on them. */
 export const SUNBATHERS = LOUNGERS.filter((l) => l.taken).length;

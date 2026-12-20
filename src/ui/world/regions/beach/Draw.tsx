@@ -20,7 +20,9 @@ import { hazed } from "../../wilds/haze.ts";
 import { cost } from "../cost.ts";
 import { beach, CENTRE, COURT_YAW, COURTS, DOLPHINS, DOLPHINS_SHARE, FRAME_YAW, frameU, frameV, LEVEL, LOUNGERS, RALLY_SHARE, REEF, REEF_SHARE, SUNBATHER_SHARE, toWorldX, toWorldZ } from "./region.ts";
 import { courtNet, courtSolids, netTexture, type CourtLook } from "./court.ts";
-import { Dolphins, DOLPHINS_BUDGET, Rally, RALLY_BUDGET, Sunbathers, SUNBATHERS_BUDGET } from "./sceneryStubs.tsx";
+import { Rally, RALLY_BUDGET, Sunbathers, SUNBATHERS_BUDGET } from "./sceneryStubs.tsx";
+import { Dolphins, DOLPHINS_BUDGET } from "./Dolphins.tsx";
+import { dive, submerged } from "./dive.ts";
 import { Reef, REEF_BUDGET } from "./Reef.tsx";
 import { Parts } from "./sceneryParts.ts";
 import { scenery } from "./scenery.ts";
@@ -63,6 +65,8 @@ export function Draw({ office }: { office: Rect }) {
   const { scene, camera } = useThree();
   const [built, setBuilt] = useState<{ root: Group; crew: Group } | null>(null);
   const [active, setActive] = useState<readonly boolean[]>(OFF);
+  /** The eye under the water in the reef's dive site (dive.ts), for the dolphins. */
+  const [under, setUnder] = useState(false);
   const scratch = useRef({ frustum: new Frustum(), m: new Matrix4(), sphere: new Sphere(), centre: new Vector3(), time: { value: 0 }, sea: null as MeshStandardMaterial | null, flags: [false, false, false, false, false] });
   const size = JSON.stringify(office);
   useEffect(() => {
@@ -157,6 +161,8 @@ export function Draw({ office }: { office: Rect }) {
       if (map) map.offset.set(s.time.value * 0.012, s.time.value * 0.007);
     } else flags.fill(false);
     for (let i = 0; i < flags.length; i++) beachStatus.active[i] = flags[i]!;
+    const site = dive.site, eye = !!site && visible && submerged(site, x, camera.position.y, z);
+    if (eye !== under) setUnder(eye);
     // A state change only when a part starts or stops: no render per frame.
     if (flags.some((f, i) => f !== active[i])) setActive([...flags]);
   });
@@ -166,7 +172,7 @@ export function Draw({ office }: { office: Rect }) {
     <>
       {RALLY_COURTS.map((court, i) => <Rally key={i} court={court} seed={i + 1} active={active[i]!} />)}
       <Sunbathers spots={SPOTS} active={active[2]!} />
-      <Dolphins centre={DOLPHINS} water={WATER} radius={DOLPHINS.radius} active={active[3]!} />
+      <Dolphins centre={DOLPHINS} water={WATER} radius={DOLPHINS.radius} active={active[3]!} submerged={under} />
       <Reef centre={REEF} radius={REEF.radius} water={WATER} active={active[4]!} office={office} />
     </>,
     built.crew,

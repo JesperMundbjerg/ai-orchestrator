@@ -24,12 +24,13 @@ interface Module { Draw: ComponentType<{ office: Rect }>; measure?: () => Record
 /**
  * A region's drawing loaded by `load` (a dynamic import: its own chunk) and mounted, in Suspense,
  * only while the camera is within `near` metres (plan) of the region's bounds; unmounted beyond
- * `far`. Its measure hooks answer `{ loaded: false }` until it has loaded.
+ * `far`. Its measure hooks answer `{ loaded: false }` until it has loaded, and `mounted:<id>` says
+ * whether it is mounted now (a check may pass over a region the camera is far from).
  */
 function nearby(id: string, load: () => Promise<Module>, hooks: readonly string[], near = 130, far = 200): Drawing {
   const region = WORLD.byId(id);
   if (!region) throw new Error(`No region ${id}`);
-  let loaded: Module | null = null;
+  let loaded: Module | null = null, mountedNow = false;
   const Lazy = lazy(() => load().then((m) => { loaded = m; return { default: m.Draw }; }));
   function Draw({ office }: { office: Rect }) {
     const camera = useThree((s) => s.camera);
@@ -39,11 +40,14 @@ function nearby(id: string, load: () => Promise<Module>, hooks: readonly string[
       const { x, z } = camera.position, b = region!.bounds;
       const d = Math.hypot(Math.max(b.minX - x, 0, x - b.maxX), Math.max(b.minZ - z, 0, z - b.maxZ));
       const want = state.current ? d < far : d < near;
-      if (want !== state.current) { state.current = want; setMounted(want); }
+      if (want !== state.current) { state.current = want; mountedNow = want; setMounted(want); }
     });
     return mounted ? createElement(Suspense, { fallback: null }, createElement(Lazy, { office })) : null;
   }
-  const measure = () => Object.fromEntries(hooks.map((k) => [k, () => loaded?.measure?.()[k]?.() ?? { loaded: false }]));
+  const measure = () => ({
+    ...Object.fromEntries(hooks.map((k) => [k, () => loaded?.measure?.()[k]?.() ?? { loaded: false }])),
+    [`mounted:${id}`]: () => mountedNow,
+  });
   return { id, Draw, measure };
 }
 

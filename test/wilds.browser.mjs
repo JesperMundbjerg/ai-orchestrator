@@ -276,8 +276,9 @@ async function skiEvidence({ browser, page, url, out, read, pose, shot, summary,
   screenshots.wide = await shot("ski-area-wide");
   await measure("ski-area-wide");
   // Each region's drawing, all of it built by now, against the budget it declares (src/ui/world/regions).
-  const regions = await page.evaluate(() => window.__wilds.regions());
-  for (const r of regions) if (r.scene) {
+  // A region drawn only near its bounds (regions/draw.ts `nearby`) is passed over while it is not mounted.
+  const regions = await page.evaluate(() => window.__wilds.regions().map((r) => ({ ...r, lazyAway: window.__wilds[`mounted:${r.id}`]?.() === false })));
+  for (const r of regions) if (r.scene && !(r.lazyAway && !r.found)) {
     assert.ok(r.found, `${r.id}: its scene root ${r.scene} is drawn`);
     for (const k of ["calls", "triangles", "instances"]) assert.ok(r.cost[k] <= r.budget[k], `${r.id}: ${k} ${r.cost[k]} over its budget of ${r.budget[k]}`);
   }

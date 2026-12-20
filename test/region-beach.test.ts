@@ -86,20 +86,25 @@ test("the loungers stand on dry sand between the courts and the water, most of t
   assert.ok(SUNBATHERS >= LOUNGERS.length / 2 && SUNBATHERS < LOUNGERS.length);
 });
 
-test("out in the lake the seabed is 3 to 10 m under the reef, rising towards the shore; the dolphins swim 30 to 60 m out", () => {
+test("out in the lake the seabed is 4 to 10 m under the reef, rising towards the shore, water to its dive site's rim; the dolphins swim in water over 3.25 m deep", () => {
   for (let a = 0; a < 24; a++) for (const f of [0, 0.5, 1]) {
     const x = REEF.x + Math.cos(a / 24 * Math.PI * 2) * REEF.radius * f, z = REEF.z + Math.sin(a / 24 * Math.PI * 2) * REEF.radius * f;
     const depth = WATER - heightAt(x, z);
-    assert.ok(depth >= 3 && depth <= 10, `${depth.toFixed(2)} m deep at (${x.toFixed(1)}, ${z.toFixed(1)})`);
+    assert.ok(depth >= 4 - 1e-9 && depth <= 10, `${depth.toFixed(2)} m deep at (${x.toFixed(1)}, ${z.toFixed(1)})`);
     assert.ok(Math.abs(ground(x, z, office) - heightAt(x, z)) < 0.6, "the drawn seabed follows");
   }
   const shoreSide = WATER - heightAt(REEF.x, REEF.z + REEF.radius), farSide = WATER - heightAt(REEF.x, REEF.z - REEF.radius);
   assert.ok(shoreSide < farSide - 2, `shallower towards the shore: ${shoreSide} vs ${farSide}`);
+  // The shore lies beyond the reef's dive site (radius + 25 m, dive.ts): open water all round it.
+  for (let a = 0; a < 48; a++) {
+    const x = REEF.x + Math.cos(a / 48 * Math.PI * 2) * (REEF.radius + 25), z = REEF.z + Math.sin(a / 48 * Math.PI * 2) * (REEF.radius + 25);
+    assert.ok(heightAt(x, z) < WATER, `water at the dive site's rim (${x.toFixed(1)}, ${z.toFixed(1)})`);
+  }
   const out = waterline(DOLPHINS.x) - DOLPHINS.z;
-  assert.ok(out >= 30 && out <= 60, `dolphins ${out} m off the beach`);
+  assert.ok(out >= 30, `dolphins ${out} m off the beach`);
   for (let a = 0; a < 16; a++) for (const f of [0, 1]) {
     const x = DOLPHINS.x + Math.cos(a / 16 * Math.PI * 2) * DOLPHINS.radius * f, z = DOLPHINS.z + Math.sin(a / 16 * Math.PI * 2) * DOLPHINS.radius * f;
-    assert.ok(heightAt(x, z) < WATER - 1.5, `deep enough to swim at (${x.toFixed(1)}, ${z.toFixed(1)})`);
+    assert.ok(heightAt(x, z) < WATER - 3.25, `deep enough to swim at (${x.toFixed(1)}, ${z.toFixed(1)})`);
   }
   assert.ok(Math.hypot(DOLPHINS.x - REEF.x, DOLPHINS.z - REEF.z) > DOLPHINS.radius + REEF.radius - 6, "beside the reef");
 });
