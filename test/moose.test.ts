@@ -1,11 +1,13 @@
 // The mountain's moose (regions/mountain/moose.ts): where they live, what is drawn, and that walking,
 // grazing or moving away from the eagle and skiers never takes one onto the run, the lift line, the
-// queue at the bottom station or anywhere a region keeps grazers off.
+// queue at the bottom station or anywhere a region keeps grazers off; and that deer keep off the
+// massif, which is the moose's.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { WORLD } from "../src/ui/world/regions/index.ts";
-import { BOTTOM, liftDistance, rise, runDistance } from "../src/ui/world/regions/mountain/mountain.ts";
+import { populate, stepAnimals, type Animal } from "../src/ui/world/wilds/animals.ts";
+import { BOTTOM, TOP, liftDistance, rise, runDistance } from "../src/ui/world/regions/mountain/mountain.ts";
 import { LIFT_CLEAR, MOOSE_HIGH, MOOSE_LOW, MOOSE_SHOWN, QUEUE_CLEAR, RUN_CLEAR, mooseGround, mooseHomes, settle, shownMoose, stepMoose } from "../src/ui/world/regions/mountain/moose.ts";
 
 const office = planBuilding([], [], []).bounds;
@@ -69,9 +71,32 @@ test("left alone, a moose wanders near home", () => {
   for (const a of moose) assert.ok(Math.hypot(a.x - a.homeX, a.z - a.homeZ) < 12, `${a.id} wandered off`);
 });
 
-test("moose keep to the grazers' rules: never where a region keeps deer off (the beach)", () => {
-  for (const a of mooseHomes()) assert.equal(WORLD.grazers("deer", a.x, a.z), true);
+test("moose keep to the other regions' grazer rules: never where one keeps deer off (the beach)", () => {
+  for (const a of mooseHomes()) assert.equal(WORLD.grazers("deer", a.x, a.z), false, "where the moose live, deer do not");
   const beach = WORLD.regions.find((r) => r.id === "beach")!.bounds;
   for (let x = beach.minX; x <= beach.maxX; x += 6) for (let z = beach.minZ; z <= beach.maxZ; z += 6)
     if (!WORLD.grazers("deer", x, z)) assert.equal(mooseGround(x, z), false, `moose ground on the beach at ${off(x, z)}`);
+});
+
+test("no deer is placed on the massif or walks onto it, chased or wandering; rabbits still may", () => {
+  assert.equal(WORLD.grazers("deer", BOTTOM.x - 20, BOTTOM.z + 60), false);
+  assert.equal(WORLD.grazers("rabbit", BOTTOM.x - 20, BOTTOM.z + 60), true);
+  assert.equal(WORLD.grazers("deer", -40, 200), true, "the forest below it");
+  // Placed: wherever the eagle is up the lift line, on the run and round the massif's foot.
+  const line = (t: number) => [BOTTOM.x + (TOP.x - BOTTOM.x) * t, BOTTOM.z + (TOP.z - BOTTOM.z) * t] as const;
+  for (let t = -0.4; t <= 1; t += 0.05) for (const side of [-60, -20, 0, 20, 60]) {
+    const [x, z] = line(t);
+    for (const a of populate([], x + side, z, office)) if (a.kind === "deer") assert.ok(rise(a.x, a.z) <= 0, `deer placed at ${off(a.x, a.z)}, ${rise(a.x, a.z).toFixed(1)} m up the massif`);
+  }
+  // Walking: the eagle comes up from the forest towards the massif's foot, chasing deer ahead of it uphill.
+  let seen = 0, animals: Animal[] = [];
+  for (let t = -0.6; t <= 0.2; t += 0.01) for (const side of [-40, 0, 40]) {
+    const [x, z] = line(t), ex = x + side, ez = z - 20;
+    animals = populate(animals, ex, ez, office);
+    for (let k = 0; k < 10; k++) {
+      stepAnimals(animals, ex, ez, 0.2, office);
+      for (const a of animals) if (a.kind === "deer") { seen++; assert.ok(rise(a.x, a.z) <= 0, `deer walked to ${off(a.x, a.z)}`); }
+    }
+  }
+  assert.ok(seen > 100, `deer below the massif were checked (${seen})`);
 });

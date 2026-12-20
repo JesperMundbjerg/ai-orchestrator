@@ -117,7 +117,8 @@ test("no deer or rabbits on the beach; everywhere else as before", () => {
   for (let x = b.minX; x <= b.maxX; x += 4) for (let z = b.minZ; z <= b.maxZ; z += 4) {
     assert.equal(WORLD.grazers("deer", x, z), false); assert.equal(WORLD.grazers("rabbit", x, z), false);
   }
-  for (const [x, z] of [[0, -40], [b.maxX + 1, -110], [0, b.maxZ + 1], [-136, 262], [200, 80]] as const) assert.equal(WORLD.grazers("deer", x, z), true, `(${x}, ${z})`);
+  // (-40, 200): forest inside the mountain region's bounds but off its massif, which keeps deer off for its moose.
+  for (const [x, z] of [[0, -40], [b.maxX + 1, -110], [0, b.maxZ + 1], [-40, 200], [200, 80]] as const) assert.equal(WORLD.grazers("deer", x, z), true, `(${x}, ${z})`);
 });
 
 test("no deer or rabbit is placed on the beach or walks onto it, chased or wandering", () => {

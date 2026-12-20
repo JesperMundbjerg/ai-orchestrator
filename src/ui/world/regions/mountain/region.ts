@@ -45,6 +45,8 @@ export const mountain: Region = {
       }
       return true;
     },
+    // The massif is the moose's (moose.ts, MooseHerd.tsx): deer keep to the forest. Rabbits are as they were.
+    grazers: (kind, x, z) => kind !== "deer" || rise(x, z) <= 0,
   },
   // One 8 m-cell mesh of the massif (about 14k triangles), built once in a worker the first time
   // anyone goes outside (regions/far.ts, farWorker.ts), drawn beyond the hand-over (haze.ts).

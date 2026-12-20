@@ -14,13 +14,16 @@ export const RUN_CLEAR = PISTE_HALF_WIDTH + 6, LIFT_CLEAR = 13, QUEUE_CLEAR = 48
 /** How many live here, how many are drawn at once (the nearest), and how far off they are drawn. */
 export const MOOSE_HOMES = 6, MOOSE_SHOWN = 4, MOOSE_SEEN = 190;
 
+/** Every region but this one: their grazer rules (the beach keeps all of them off) hold for moose too. */
+const OTHERS = WORLD.regions.filter((r) => r.id !== "mountain");
 /**
  * Where a moose may stand or step: the lower slopes and the tree line, never the run, the off-piste,
- * the lift line or the queue, nor anywhere a region keeps deer off (WORLD.grazers: the beach).
+ * the lift line or the queue, nor anywhere another region keeps deer off (WORLD.grazers: the beach).
+ * The mountain's own rule, keeping deer off the massif for the moose, is left out here.
  */
 export function mooseGround(x: number, z: number): boolean {
   const r = rise(x, z);
-  return WORLD.grazers("deer", x, z) && r > MOOSE_LOW && r < MOOSE_HIGH && runDistance(x, z) >= RUN_CLEAR && liftDistance(x, z) >= LIFT_CLEAR
+  return WORLD.grazers("deer", x, z, OTHERS) && r > MOOSE_LOW && r < MOOSE_HIGH && runDistance(x, z) >= RUN_CLEAR && liftDistance(x, z) >= LIFT_CLEAR
     && apronWeight(x, z) <= 0 && offPisteWeight(x, z) <= 0 && Math.hypot(x - BOTTOM.x, z - BOTTOM.z) >= QUEUE_CLEAR;
 }
 
