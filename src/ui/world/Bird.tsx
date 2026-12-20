@@ -4,11 +4,11 @@ import { BufferAttribute, BufferGeometry, InstancedMesh, Matrix4, Mesh, MeshStan
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { clone } from "three/addons/utils/SkeletonUtils.js";
 import { SHIN, THIGH, type OwlPose } from "./owlPose.ts";
-import { eagleRig, poseEagle } from "./eagleRig.ts";
+import { eagleRig, poseEagle, reachWing } from "./eagleRig.ts";
 import { skiBoot, skiWithBinding } from "./owlShapes.ts";
 import type { Rect } from "./building.ts";
 import { walkingHeight } from "./wilds/land.ts";
-import { benchSit } from "./regions/beach/benchSit.ts";
+import { benchSit, WING } from "./regions/beach/benchSit.ts";
 
 const ZERO = new Matrix4().makeScale(0, 0, 0);
 const X = new Vector3(1, 0, 0), Y = new Vector3(0, 1, 0), Z = new Vector3(0, 0, 1);
@@ -85,8 +85,10 @@ export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect 
       skis: instanced(skiWithBinding(), 2, "founder-bird-skis"),
       body: [anchor("body", 0, 0.03, -0.32), anchor("tail", 0, 0.03, 0.45)] as const,
       head: anchor("head", 0, 0, 0),
+      // The beach's sunglasses: the wing that takes them, by its hand.
+      hand: anchor(WING < 0 ? "hand_L" : "hand_R", 0, 0, 0),
       wings: [[anchor("upperarm_L", -0.14, 0.075, -0.06), anchor("primary_L_08", -1.0, 0.06, 0.1)], [anchor("upperarm_R", 0.14, 0.075, -0.06), anchor("primary_R_08", 1.0, 0.06, 0.1)]] as const,
-      m: new Matrix4(), q: new Quaternion(), qa: new Quaternion(), at: new Vector3(), size: new Vector3(),
+      m: new Matrix4(), m2: new Matrix4(), inverse: new Matrix4(), q: new Quaternion(), qa: new Quaternion(), at: new Vector3(), size: new Vector3(),
     };
   }, []);
   // The office shadow map is deliberately only 5 Hz. Do not cast into it: these
@@ -132,8 +134,20 @@ export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect 
     boots.visible = shown && booted; skis.visible = shown && p.skis;
     if (shown) for (const mesh of [boots, skis]) mesh.instanceMatrix.needsUpdate = true;
     eagle.updateWorldMatrix(true, true);
-    // The beach bench's sunglasses go on the head: its frame now, for the model's own coordinates.
-    if (benchSit.head && parts.head.bone && parts.head.inverse) benchSit.head(m.multiplyMatrices(parts.head.bone.matrixWorld, parts.head.inverse));
+    // The beach's sunglasses: a wing reaching for them, taking them to its face or off it, where the
+    // seat says from the head's frame now (the model's own coordinates to the world); then the head's
+    // and the hand's frames in the eagle's final pose, which carry the glasses.
+    const { head, hand } = parts;
+    if (head.bone && head.inverse && hand.bone && hand.inverse) {
+      if (benchSit.reach) {
+        const weight = benchSit.reach(m.multiplyMatrices(head.bone.matrixWorld, head.inverse), at);
+        if (weight > 0) {
+          reachWing(rig, WING, at.applyMatrix4(parts.inverse.copy(eagle.matrixWorld).invert()), weight);
+          eagle.updateWorldMatrix(false, true);
+        }
+      }
+      if (benchSit.head) benchSit.head(m.multiplyMatrices(head.bone.matrixWorld, head.inverse), parts.m2.multiplyMatrices(hand.bone.matrixWorld, hand.inverse));
+    }
     const { a, b } = shadow;
     // A rest point carried by its bone, in the world: bone · its inverse bind · point.
     const carried = (out: Vector3, k: Anchor) => k.bone && k.inverse ? out.copy(k.rest).applyMatrix4(k.inverse).applyMatrix4(k.bone.matrixWorld) : out.set(0, 0, 0);

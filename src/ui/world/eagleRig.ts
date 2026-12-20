@@ -5,8 +5,8 @@
 // Each bone turns about its own joint by a rotation given in the eagle's rest axes (X to its right,
 // Y up, Z back), on top of its parent's turn: local = P⁻¹·A·P·rest, P being the parent's rest
 // orientation. The legs are free bones placed straight from the pose's hip, knee and ankle.
-import { Quaternion, Vector3, type Object3D } from "three";
-import { BODY_PITCH, type OwlPose, type P3 } from "./owlPose.ts";
+import { Matrix4, Quaternion, Vector3, type Object3D } from "three";
+import { BODY_PITCH, ELBOW, SHOULDER, WRIST, type OwlPose, type P3, type V3 } from "./owlPose.ts";
 
 const SIDES = ["L", "R"] as const;
 export const PRIMARIES = 10, SECONDARIES = 13, TERTIALS = 4, RECTRICES = 6;
@@ -187,4 +187,92 @@ export function poseEagle(rig: EagleRig, p: OwlPose, thigh: number, shin: number
     foot.quaternion.copy(qa).multiply(side.foot.world);
     foot.scale.setScalar(Math.max(0.001, 1 - p.boot));
   }
+}
+
+// ------------------------------------------------------------------ one wing reaching (the beach's sunglasses)
+
+/** The hand's tip, right side (scripts/blender/eagle.py HAND_TIP): where the outer primaries start, the folded wing's leading point. */
+export const HAND_TIP: V3 = [0.8, 0.075, -0.075];
+/**
+ * A wing reaching (reachWing), for the right side (the left mirrors it): which way the elbow points,
+ * in the body's frame (out, down and back, as it folds); the primaries, secondaries and tertials
+ * closed and laid back over the arm, each turned in its parent's plane to this angle (from straight
+ * back towards its side, as Joint.angle: negative lies in, over the arm), the primaries a little
+ * fanned (FAN a feather).
+ */
+const POLE = new Vector3(0.75, -0.55, 0.6).normalize();
+const PRIMARY_LIE = -0.55, FAN = 0.035, SECONDARY_LIE = -0.75, TERTIAL_LIE = -0.6;
+
+const r = {
+  body: new Quaternion(), inv: new Quaternion(), cu: new Quaternion(), cf: new Quaternion(), ch: new Quaternion(), was: new Quaternion(), ik: new Quaternion(),
+  s: new Vector3(), e: new Vector3(), w: new Vector3(), t: new Vector3(), d: new Vector3(), pole: new Vector3(), side: new Vector3(),
+  x: new Vector3(), y: new Vector3(), z: new Vector3(), yu: new Vector3(), m: new Matrix4(),
+  rest: [new Quaternion(), new Quaternion(), new Quaternion(), new Quaternion(), new Quaternion(), new Quaternion()] as const,
+};
+const v3 = (out: Vector3, p: V3, side: number) => out.set(p[0] * side, p[1], p[2]);
+/** The frame (a rotation) whose X is `x` and whose Z is `z` made perpendicular to it. */
+function frame(out: Quaternion, x: Vector3, z: Vector3): Quaternion {
+  r.x.copy(x).normalize();
+  r.z.copy(z).addScaledVector(r.x, -r.z.dot(r.x)).normalize();
+  r.y.crossVectors(r.z, r.x);
+  return out.setFromRotationMatrix(r.m.makeBasis(r.x, r.y, r.z));
+}
+/** The arm's rest frames for a side (index 0 left, 1 right): upper arm, forearm and hand, X along each, Z back. */
+function restFrames(side: number) {
+  const k = side < 0 ? 0 : 3, sh = v3(r.s, SHOULDER, side), el = v3(r.e, ELBOW, side), wr = v3(r.w, WRIST, side), tip = v3(r.t, HAND_TIP, side);
+  frame(r.rest[k]!, r.d.subVectors(el, sh), Z);
+  frame(r.rest[k + 1]!, r.d.subVectors(wr, el), Z);
+  frame(r.rest[k + 2]!, r.d.subVectors(tip, wr), Z);
+}
+restFrames(-1); restFrames(1);
+const L1 = Math.hypot(ELBOW[0] - SHOULDER[0], ELBOW[1] - SHOULDER[1], ELBOW[2] - SHOULDER[2]);
+const L2 = Math.hypot(WRIST[0] - ELBOW[0], WRIST[1] - ELBOW[1], WRIST[2] - ELBOW[2]);
+const L3 = Math.hypot(HAND_TIP[0] - WRIST[0], HAND_TIP[1] - WRIST[1], HAND_TIP[2] - WRIST[2]);
+/** How far the hand's tip reaches from the shoulder, arm straight. */
+export const WING_REACH = L1 + L2 + L3;
+
+/**
+ * After poseEagle: one wing (side −1 left, 1 right) reaches `weight` of the way (0 folded as posed,
+ * 1 all the way) from where it was posed to put its hand's tip (HAND_TIP) on `target` (the eagle's
+ * frame, bird units), its feathers closed back over the arm. A two-bone reach: the hand points from
+ * the shoulder towards the target, the wrist one hand back from it, the elbow bent out, down and back.
+ * Out of reach, it reaches as far as it can that way. Allocates nothing.
+ */
+export function reachWing(rig: EagleRig, side: number, target: { x: number; y: number; z: number }, weight: number): void {
+  const w = Math.max(0, Math.min(1, weight));
+  if (w <= 0) return;
+  const arm = rig.sides[side < 0 ? 0 : 1]!, k = side < 0 ? 0 : 3;
+  // The body's turn now (on top of its rest), and its shoulder.
+  const body = r.body.copy(rig.body.bone.quaternion).multiply(r.inv.copy(rig.body.rest).invert());
+  const at = rig.body.bone.position, rest = rig.body.at;
+  const s = v3(r.s, SHOULDER, side).sub(rest).applyQuaternion(body).add(at);
+  const t = r.t.set(target.x, target.y, target.z);
+  // The hand from the shoulder towards the target; the wrist a hand back from it, within the arm's reach.
+  const h = r.side.subVectors(t, s);
+  if (h.lengthSq() < 1e-10) h.set(side, 0, -1);
+  h.normalize();
+  const wr = r.w.copy(t).addScaledVector(h, -L3);
+  const d = r.d.subVectors(wr, s);
+  let dist = d.length();
+  if (dist < 1e-6) { d.copy(h); dist = 1e-6; }
+  d.divideScalar(dist);
+  const reach = Math.max(Math.abs(L1 - L2) + 1e-4, Math.min(L1 + L2 - 1e-4, dist));
+  wr.copy(s).addScaledVector(d, reach);
+  const a = (L1 * L1 - L2 * L2 + reach * reach) / (2 * reach), up = Math.sqrt(Math.max(0, L1 * L1 - a * a));
+  const pole = r.pole.set(POLE.x * side, POLE.y, POLE.z).applyQuaternion(body);
+  // The elbow: off the shoulder-to-wrist line towards the pole.
+  const off = r.yu.copy(pole).addScaledVector(d, -pole.dot(d)).normalize();
+  const el = r.e.copy(s).addScaledVector(d, a).addScaledVector(off, up);
+  // Each bone's frame now (X along it, Z towards the pole: the elbow's hinge stays its own) over its rest frame.
+  frame(r.cu, r.d.subVectors(el, s), pole).multiply(r.inv.copy(r.rest[k]!).invert());
+  frame(r.cf, r.d.subVectors(wr, el), pole).multiply(r.inv.copy(r.rest[k + 1]!).invert());
+  frame(r.ch, h, pole).multiply(r.inv.copy(r.rest[k + 2]!).invert());
+  // As turns on their parents' (turn()): upper arm on the body, forearm on it, hand on the forearm.
+  const blend = (j: Joint, a: Quaternion) => { r.was.copy(j.bone.quaternion); turn(j, a); j.bone.quaternion.slerpQuaternions(r.was, r.ik.copy(j.bone.quaternion), w); };
+  blend(arm.upperarm, qa.copy(body).invert().multiply(r.cu));
+  blend(arm.forearm, qa.copy(r.cu).invert().multiply(r.cf));
+  blend(arm.hand, qa.copy(r.cf).invert().multiply(r.ch));
+  arm.primaries.forEach((f, i) => blend(f, mirror(about(qa, Y, PRIMARY_LIE + FAN * i - f.angle), side)));
+  for (const f of arm.secondaries) blend(f, mirror(about(qa, Y, SECONDARY_LIE - f.angle), side));
+  for (const f of arm.tertials) blend(f, mirror(about(qa, Y, TERTIAL_LIE - f.angle), side));
 }

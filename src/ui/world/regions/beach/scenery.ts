@@ -9,6 +9,7 @@
 import { Color } from "three";
 import { FRAME_YAW, frameU, frameV, LEVEL, LOUNGERS } from "./region.ts";
 import { Parts, seeded, type V3 } from "./sceneryParts.ts";
+import { STAND, tierBack, tierY } from "./standPlace.ts";
 
 /** The ground's height at a point of the region's frame. */
 export type Ground = (x: number, z: number) => number;
@@ -82,11 +83,12 @@ function frond(p: Parts, top: V3, yaw: number, length: number, rise: number, dro
 
 /** Spectator stands: three tiers of benches on a frame at each court's south end, facing the court (+z). */
 function stands(p: Parts) {
-  for (const x of [-7, 7]) p.at([x, LEVEL, -15], 0, () => {
-    for (let r = 0; r < 3; r++) {
-      const y = 0.45 + r * 0.42, back = -r * 0.62;
-      p.box([0, y, back], [6.4, 0.06, 0.34], r % 2 ? WOOD : WOOD_DARK);
-      p.box([0, y - 0.22, back - 0.28], [6.4, 0.05, 0.3], WOOD_DARK);
+  // Placed by standPlace.ts, where the eagle's seats on them are too.
+  for (const x of STAND.u) p.at([x, LEVEL, STAND.v], 0, () => {
+    for (let r = 0; r < STAND.tiers; r++) {
+      const y = tierY(r), back = -tierBack(r);
+      p.box([0, y, back], [STAND.length, STAND.board, STAND.depth], r % 2 ? WOOD : WOOD_DARK);
+      p.box([0, y - 0.22, back - 0.28], [STAND.length, 0.05, 0.3], WOOD_DARK);
       for (let k = -3; k <= 3; k++) p.box([k, y / 2, back], [0.07, y, 0.07], "#7f8a94");
     }
     for (const s of [-1, 1]) p.rod([s * 3.25, 0, -1.6], [s * 3.25, 2.4, -1.4], 0.03, "#7f8a94", 5);
