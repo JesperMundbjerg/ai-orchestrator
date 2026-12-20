@@ -3,7 +3,8 @@
 // above the water at the reef (draw calls with the reef and without it must match, nothing of it
 // drawn), a dive (the eye goes under, the fog and background turn to the water's), frames of the
 // reef wide, close up and looking up at the surface, surfacing (the fog and background exactly as
-// before), and a dive tried in another lake outside the site (the eagle stays on its surface).
+// before), a dive tried in another lake outside the site (the eagle stays on its surface), and a
+// pose under the water (?wildsMeasure `under`) over the site (held there) and outside it (back up).
 // It writes PNG frames and results.json to BEACH_REEF_OUTPUT.
 //
 //   BEACH_REEF_OUTPUT=<dir> [PLAYWRIGHT_MODULE=<playwright/index.mjs>] node test/beach-reef.browser.mjs
@@ -163,6 +164,23 @@ try {
   const elsewhere = await info();
   results.elsewhere = { eye: elsewhere.eye };
   assert.ok(elsewhere.eye.y > water + 1, `no dive outside the beach sea (${elsewhere.eye.y})`);
+
+  // 7. A pose under the water (?wildsMeasure, `under`: the eye's height): over the site the eye is put
+  //    straight there and stays, the reef drawing, as after a dive; outside it, it comes back up.
+  // Where the close-up frame was (a depth the seabed's margin allows there).
+  const { x: px, y: depth, z: pz } = results.close.eye;
+  await page.evaluate((p) => dispatchEvent(new CustomEvent("wilds-measure-pose", { detail: p })), { x: px, z: pz, yaw: 1, pitch: -0.1, under: depth });
+  await delay(1500);
+  const posed = await info();
+  results.posedUnder = { asked: depth, eye: posed.eye };
+  assert.ok(Math.abs(posed.eye.y - depth) < 0.05, `posed under at ${depth} (${posed.eye.y})`);
+  assert.ok(Math.hypot(posed.eye.x - px, posed.eye.z - pz) < 0.05, "where it was posed");
+  assert.equal(posed.reef.visible, true, "the reef draws for a pose under the water");
+  await page.evaluate((p) => dispatchEvent(new CustomEvent("wilds-measure-pose", { detail: p })), { x: 0, z: 328, yaw: 0, pitch: -0.1, under: water - 2 });
+  await delay(1500);
+  const posedElsewhere = await info();
+  results.posedUnderElsewhere = { eye: posedElsewhere.eye };
+  assert.ok(posedElsewhere.eye.y > water + 1, `outside the site a pose under comes back up (${posedElsewhere.eye.y})`);
 
   results.errors = errors;
   assert.deepEqual(errors, [], "no page errors");

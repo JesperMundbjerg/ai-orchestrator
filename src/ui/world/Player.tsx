@@ -216,10 +216,15 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
   useEffect(() => {
     if (!new URLSearchParams(location.search).has("wildsMeasure")) return;
     const pose = (event: Event) => {
-      const p = (event as CustomEvent<{ x: number; z: number; yaw: number; pitch?: number; lift?: number }>).detail;
+      const p = (event as CustomEvent<{ x: number; z: number; yaw: number; pitch?: number; lift?: number; under?: number }>).detail;
       const v = view.current;
       v.x = p.x; v.z = p.z; v.yaw = p.yaw; v.pitch = p.pitch ?? LEVEL_PITCH; v.lift = p.lift ?? 0; v.fov = FOV;
       flight.current = null; keyed.current.height.grounded = true; keyed.current.under = false;
+      // `under`: the eye's height under the beach sea over the reef's dive site, held there as after a
+      // dive (the seabed's margin still its floor). Elsewhere the next frame brings it back up.
+      if (p.under !== undefined) {
+        keyed.current.height.alt = p.under; keyed.current.height.grounded = false; keyed.current.under = true; v.lift = 0; v.eye = p.under;
+      }
       stir.current();
     };
     addEventListener("wilds-measure-pose", pose);

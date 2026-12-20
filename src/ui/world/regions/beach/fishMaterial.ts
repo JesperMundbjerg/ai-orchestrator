@@ -13,6 +13,8 @@ import { CAUSTIC_GLSL, type ReefUniforms } from "./UnderwaterShaders.ts";
 
 /** How strongly each species shimmers at grazing angles, and how glossy its body is. */
 const SHEEN: Record<Species, number> = { chromis: 0.6, clownfish: 0.12, blueTang: 0.32, yellowTang: 0.15, butterfly: 0.22, sergeant: 0.3, parrot: 0.4 };
+/** Light of its own colour, so the colour holds through the green water (the yellow tang would turn olive, the chromis vanish into the blue). */
+const GLOW: Record<Species, number> = { chromis: 0.22, clownfish: 0.06, blueTang: 0.06, yellowTang: 0.3, butterfly: 0.05, sergeant: 0.12, parrot: 0.05 };
 const ROUGH: Record<Species, number> = { chromis: 0.32, clownfish: 0.45, blueTang: 0.38, yellowTang: 0.42, butterfly: 0.36, sergeant: 0.34, parrot: 0.4 };
 
 const PATTERN_GLSL = /* glsl */ `
@@ -36,8 +38,10 @@ vec3 fishBody(float b, float v) {
   vec3 c;
 #if FISH_SPECIES == 0
   // Chromis: green-blue, bluer above, finely scaled.
-  c = mix(vec3(0.3, 0.82, 0.68), vec3(0.16, 0.55, 0.95), smoothstep(-0.3, 1.0, v));
+  c = mix(vec3(0.42, 0.95, 0.72), vec3(0.12, 0.5, 1.0), smoothstep(-0.3, 1.0, v));
   c = fishCounter(c, v) * (1.0 - 0.12 * fishScales(b, v, 26.0));
+  // A dark edge along the back, so the shape reads against the water.
+  c = mix(c, vec3(0.04, 0.16, 0.32), smoothstep(0.82, 0.97, v));
 #elif FISH_SPECIES == 1
   // Clownfish: orange, three white bands edged in black (the head band curving, the middle one bulging forward at the top).
   c = fishCounter(vec3(1.0, 0.36, 0.02), v * 0.6);
@@ -61,7 +65,7 @@ vec3 fishBody(float b, float v) {
   c = mix(c, vec3(0.02, 0.03, 0.07), max(max(onUpper, onLower), top));
 #elif FISH_SPECIES == 3
   // Yellow tang: bright yellow all over, a white spine by the tail.
-  c = fishCounter(vec3(1.0, 0.82, 0.05), v * 0.4) * (1.0 - 0.06 * fishScales(b, v, 24.0));
+  c = fishCounter(vec3(1.0, 0.86, 0.0), v * 0.25) * (1.0 - 0.05 * fishScales(b, v, 24.0));
   float spine = 1.0 - smoothstep(0.02, 0.035, length(vec2(b - 0.08, v * 0.08)));
   c = mix(c, vec3(1.0), spine);
 #elif FISH_SPECIES == 4
@@ -78,8 +82,8 @@ vec3 fishBody(float b, float v) {
   c = mix(c, vec3(0.02, 0.02, 0.03), 1.0 - smoothstep(0.034, 0.038, d));
 #elif FISH_SPECIES == 5
   // Sergeant major: silver, yellow on the back, five black bars fading below.
-  c = mix(vec3(0.84, 0.88, 0.86), vec3(0.95, 0.84, 0.28), smoothstep(0.15, 0.85, v));
-  c = fishCounter(c, v) * (1.0 - 0.1 * fishScales(b, v, 24.0));
+  c = mix(vec3(0.86, 0.9, 0.88), vec3(1.0, 0.8, 0.08), smoothstep(-0.05, 0.55, v));
+  c = fishCounter(c, v * 0.5) * (1.0 - 0.1 * fishScales(b, v, 24.0));
   float bars = 0.0;
   for (int i = 0; i < 5; i++) bars = max(bars, fishBand(b, 0.24 + 0.135 * float(i), 0.032));
   c = mix(c, vec3(0.05, 0.06, 0.07), bars * smoothstep(-0.75, -0.35, v));
@@ -109,11 +113,11 @@ vec3 fishFin(float e, float v, float tail, float u) {
 #elif FISH_SPECIES == 2
   c = tail > 0.5 ? mix(vec3(1.0, 0.8, 0.08), vec3(0.03, 0.03, 0.08), smoothstep(0.72, 0.8, abs(v))) : mix(vec3(0.04, 0.08, 0.3), vec3(0.4, 0.75, 1.0), smoothstep(0.86, 0.94, e));
 #elif FISH_SPECIES == 3
-  c = vec3(1.0, 0.84, 0.12);
+  c = vec3(1.0, 0.86, 0.04);
 #elif FISH_SPECIES == 4
   c = tail > 0.5 ? mix(vec3(0.95, 0.92, 0.8), vec3(0.2, 0.2, 0.2), fishBand(e, 0.55, 0.05)) : mix(vec3(1.0, 0.86, 0.2), vec3(0.15, 0.12, 0.08), fishBand(e, 0.82, 0.04));
 #elif FISH_SPECIES == 5
-  c = mix(vec3(0.75, 0.78, 0.76), vec3(0.95, 0.85, 0.3), (1.0 - tail) * 0.4);
+  c = mix(vec3(0.75, 0.78, 0.76), vec3(1.0, 0.82, 0.12), (1.0 - tail) * smoothstep(-0.2, 0.6, v) * 0.7);
 #else
   c = mix(vec3(0.1, 0.58, 0.52), vec3(0.98, 0.55, 0.4), smoothstep(0.72, 0.84, e));
   c = mix(c, vec3(0.3, 0.45, 0.95), smoothstep(0.9, 0.97, e));
@@ -184,6 +188,7 @@ if (vPart > 1.5 && vPart < 2.5) roughnessFactor = 0.12;`)
   float fres = pow(1.0 - clamp(abs(dot(normal, fishV)), 0.0, 1.0), 2.2);
   vec3 irid = 0.5 + 0.5 * cos(6.28318 * (fres * 1.3 + vec3(0.0, 0.33, 0.67)) + vFish.x * 3.0);
   gl_FragColor.rgb += irid * fres * ${SHEEN[species].toFixed(2)} * 0.45 * step(vPart, 0.5);
+  gl_FragColor.rgb += diffuseColor.rgb * ${GLOW[species].toFixed(2)} * step(vPart, 1.5);
 }
 if (uCaustic > 0.0) {
   vec3 n = inverseTransformDirection(normal, viewMatrix);

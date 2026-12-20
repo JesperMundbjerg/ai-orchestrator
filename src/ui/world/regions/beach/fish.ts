@@ -233,7 +233,7 @@ export function fishGroups(pieces: readonly Piece[], centre: Plan, radius: numbe
   const tints = [0xffffff, 0xd8f0ff, 0xe8fff0];
   [0, 2, 5].forEach((m, k) => {
     const h = heads[m % heads.length]!;
-    const g = base("chromis", "hover", 18, 0.13, tints[k]!, 1.1);
+    const g = base("chromis", "hover", 18, 0.19, tints[k]!, 1.1);
     // Over the head, but inside the reef.
     const d = Math.hypot(h.x - centre.x, h.z - centre.z), keep = Math.min(1, (radius * 0.6) / Math.max(d, 1e-6));
     const x = centre.x + (h.x - centre.x) * keep, z = centre.z + (h.z - centre.z) * keep;
@@ -248,7 +248,7 @@ export function fishGroups(pieces: readonly Piece[], centre: Plan, radius: numbe
   const anemones = pieces.filter((p) => p.kind === "anemone").slice().sort((a, b) => Math.hypot(a.x - centre.x, a.z - centre.z) - Math.hypot(b.x - centre.x, b.z - centre.z)).slice(0, 3);
   const clowns = [3, 3, 2];
   anemones.forEach((a, k) => {
-    const g = base("clownfish", "anemone", clowns[k]!, 0.2, 0xffffff, 0.32 * a.scale + 0.1);
+    const g = base("clownfish", "anemone", clowns[k]!, 0.28, 0xffffff, 0.32 * a.scale + 0.1);
     g.home = { x: a.x, y: floor(a.x, a.z) + TALL.anemone * a.scale * 0.95, z: a.z };
     out.push(g);
   });
@@ -257,7 +257,7 @@ export function fishGroups(pieces: readonly Piece[], centre: Plan, radius: numbe
   if (placed < FISH_CAPS.clownfish) {
     const first = out.find((g) => g.species === "clownfish");
     if (first) first.count += FISH_CAPS.clownfish - placed;
-    else { const g = base("clownfish", "anemone", FISH_CAPS.clownfish, 0.2, 0xffffff, 0.4); g.home = { x: centre.x, y: canopyAt(c, centre.x, centre.z) + 0.4, z: centre.z }; out.push(g); }
+    else { const g = base("clownfish", "anemone", FISH_CAPS.clownfish, 0.28, 0xffffff, 0.4); g.home = { x: centre.x, y: canopyAt(c, centre.x, centre.z) + 0.4, z: centre.z }; out.push(g); }
   }
 
   const travel = (species: Species, mode: Mode, count: number, size: number, spread: number, scale: number, turn: number, speedMs: number, vary: number, clear: number) => {
