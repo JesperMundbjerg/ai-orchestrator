@@ -5,7 +5,9 @@
 // It checks: the eagle is the default and butterfly.glb is not fetched until the butterfly is picked;
 // the Avatar menu (menuitemradio, checked) switches in place, no reload, the view where it was; the
 // butterfly flying in the forest, fluttering low over the ground, basking still, on the chair, on the
-// skis, at night; the choice is remembered across a reload; the eagle comes back after switching.
+// skis, at night; the choice is remembered across a reload; the eagle comes back after switching; on a
+// beach seat the eagle puts its sunglasses on, switching to the butterfly gives them back to the seat,
+// and the butterfly sits there without them.
 // A short webm of the butterfly flying. Writes avatar.json beside the screenshots.
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rename, writeFile } from "node:fs/promises";
@@ -17,6 +19,7 @@ import { planBuilding } from "../src/ui/world/building.ts";
 import { SkiArea } from "../src/ui/world/regions/mountain/ski.ts";
 import { runPoint } from "../src/ui/world/regions/mountain/steer.ts";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
+import { DROP, GLASSES_ON } from "../src/ui/world/regions/beach/bench.ts";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const home = await mkdtemp(join(tmpdir(), "inbox-avatar-"));
@@ -203,6 +206,42 @@ try {
     await page.keyboard.down("ArrowUp"); await delay(700); await shot("eagle-flying-after-switching-back"); await page.keyboard.up("ArrowUp");
     result.helpText = await page.getByRole("button", { name: "Controls" }).click().then(() => page.getByRole("dialog", { name: "Office controls" }).innerText());
     assert.match(result.helpText, /the way the eagle points/);
+    // 8. A beach seat: the eagle puts its sunglasses on; switching to the butterfly stands it up and the
+    // seat takes them back (only the eagle wears them); the butterfly then sits there without them.
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog", { name: "Office controls" }).waitFor({ state: "hidden", timeout: 5000 });
+    await page.getByRole("button", { name: /Areas/ }).click();
+    await page.getByRole("menuitem", { name: /Beach volley/ }).click();
+    const seen = () => page.evaluate(() => { const b = window.__bench; for (let i = 0; b && i < b.count; i++) { const at = b.screen(i); if (at) return { i, ...at }; } return null; });
+    await page.waitForFunction(() => { const b = window.__bench; for (let i = 0; b && i < b.count; i++) if (b.screen(i)) return true; return false; }, null, { timeout: 30000 });
+    await delay(1500);
+    const seat = await seen();
+    const glassesOf = () => page.evaluate((i) => window.__bench.state().glasses[i], seat.i);
+    const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    const lying = await glassesOf();
+    await page.mouse.click(seat.x, seat.y);
+    await page.waitForFunction((i) => window.__bench.riding() && window.__bench.state().seated === i, seat.i, { timeout: 20000 });
+    await delay((GLASSES_ON + 0.8) * 1000);
+    const worn = await glassesOf();
+    assert.ok(apart(worn, lying) > 0.05, "the eagle has put its glasses on");
+    await shot("eagle-on-beach-seat-glasses-on");
+    await pick("Peacock butterfly");
+    await page.waitForFunction(() => window.__founder()?.butterfly, null, { timeout: 15000 });
+    await delay((DROP + 0.6) * 1000);
+    const stood = await page.evaluate(() => ({ riding: window.__bench.riding(), state: window.__bench.state() }));
+    assert.equal(stood.riding, false, "switching animals stood it up from the seat");
+    assert.equal(stood.state.falling, -1, "the glasses have landed");
+    assert.ok(apart(stood.state.glasses[seat.i], lying) < 1e-3, "the glasses are back where they lay");
+    await shot("butterfly-after-switching-on-seat");
+    const again = await page.evaluate((i) => window.__bench.screen(i), seat.i) ?? await seen();
+    await page.mouse.click(again.x, again.y);
+    await page.waitForFunction(() => window.__bench.riding(), null, { timeout: 20000 });
+    await delay((GLASSES_ON + 0.8) * 1000);
+    const sat = await page.evaluate(() => window.__bench.state());
+    assert.equal(sat.seated, seat.i, "the butterfly sits on the same seat");
+    assert.ok(apart(sat.glasses[seat.i], lying) < 1e-3, "the butterfly leaves the glasses lying");
+    await shot("butterfly-on-beach-seat");
+    result.bench = { seat: seat.i, lying, worn, afterSwitch: stood, butterflySeated: sat.seated };
     result.models = models;
     result.errors = errors;
     result.failed = failed;

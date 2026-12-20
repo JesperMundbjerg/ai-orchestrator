@@ -162,6 +162,15 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
   // with it), and how far the view is tilted down to keep the camera out of the snow.
   const skied = useRef({ on: null as Skiing | null, since: 0, heading: 0, dip: 0, pose: skiPose() });
   useEffect(() => () => { lift.riding = null; lift.skiing = null; }, []);
+  // Switching animals on a beach seat stands it up, so the seat takes back its sunglasses (its own
+  // frames finish their fall onto the seat): only the eagle wears them, and a butterfly drawn
+  // instead would leave them in the air where the eagle's head was. Chairs and skis carry on.
+  const chosen = useRef(choice);
+  useEffect(() => {
+    if (chosen.current === choice) return;
+    chosen.current = choice;
+    if (benchOf(lift.riding)) lift.riding = null;
+  }, [choice]);
 
   useEffect(() => {
     const el = gl.domElement;
