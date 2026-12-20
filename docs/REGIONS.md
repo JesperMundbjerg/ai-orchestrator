@@ -155,7 +155,7 @@ Everything of the beach is in `regions/beach/`, described in [WILDS.md](WILDS.md
 | `scenery.ts`, `sceneryParts.ts` | Palms, stands, boardwalk, fence, bunting, the shore's things; the merged-geometry builder and the shadows it collects |
 | `scenerySand.ts` | The draped sand and its painted texture |
 | `scenerySea.ts` | The lake's surface off the beach: depth colour, ripples, surf |
-| `sceneryStubs.tsx` | Stand-ins for `Rally`, `Sunbathers`, `Dolphins` and `Reef` and their budgets until they land |
+| `sceneryStubs.tsx` | Stand-ins for `Rally`, `Sunbathers` and `Dolphins` and their budgets until they land |
 
 ## The mountain's files
 

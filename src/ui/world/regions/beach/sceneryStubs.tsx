@@ -1,8 +1,7 @@
 // Stand-ins for the crew's drawings the beach mounts, with their interfaces exactly as agreed, so
 // the region draws and measures before they land. Each draws nothing and costs nothing. When one
-// lands, Draw.tsx imports it from its own file (Players.tsx: Rally, Sunbathers; Dolphins.tsx;
-// Reef.tsx) and its stand-in here goes.
-import type { Rect } from "../../building.ts";
+// lands, Draw.tsx imports it from its own file (Players.tsx: Rally, Sunbathers; Dolphins.tsx) and
+// its stand-in here goes (the reef, Reef.tsx, has landed).
 import type { Budget } from "../types.ts";
 
 /** A court's centre on the sand and its turn about y (three's rotation.y), in world coordinates. */
@@ -20,7 +19,3 @@ export const SUNBATHERS_BUDGET: Budget = { calls: 0, triangles: 0, instances: 0 
 /** Dolphins.tsx: dolphins swimming within `radius` of `centre`, at the water's height. */
 export function Dolphins(_props: { centre: { x: number; z: number }; water: number; radius: number; active: boolean }) { return null; }
 export const DOLPHINS_BUDGET: Budget = { calls: 0, triangles: 0, instances: 0 };
-
-/** Reef.tsx: corals on the seabed (ground()) within `radius` of `centre`. */
-export function Reef(_props: { centre: { x: number; z: number }; radius: number; water: number; active: boolean; office: Rect }) { return null; }
-export const REEF_BUDGET: Budget = { calls: 0, triangles: 0, instances: 0 };

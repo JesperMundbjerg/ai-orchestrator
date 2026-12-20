@@ -20,7 +20,8 @@ import { hazed } from "../../wilds/haze.ts";
 import { cost } from "../cost.ts";
 import { beach, CENTRE, COURT_YAW, COURTS, DOLPHINS, DOLPHINS_SHARE, FRAME_YAW, frameU, frameV, LEVEL, LOUNGERS, RALLY_SHARE, REEF, REEF_SHARE, SUNBATHER_SHARE, toWorldX, toWorldZ } from "./region.ts";
 import { courtNet, courtSolids, netTexture, type CourtLook } from "./court.ts";
-import { Dolphins, DOLPHINS_BUDGET, Rally, RALLY_BUDGET, Reef, REEF_BUDGET, Sunbathers, SUNBATHERS_BUDGET } from "./sceneryStubs.tsx";
+import { Dolphins, DOLPHINS_BUDGET, Rally, RALLY_BUDGET, Sunbathers, SUNBATHERS_BUDGET } from "./sceneryStubs.tsx";
+import { Reef, REEF_BUDGET } from "./Reef.tsx";
 import { Parts } from "./sceneryParts.ts";
 import { scenery } from "./scenery.ts";
 import { sandGeometry, sandTexture } from "./scenerySand.ts";
@@ -145,8 +146,10 @@ export function Draw({ office }: { office: Rect }) {
       camera.updateMatrixWorld();
       s.frustum.setFromProjectionMatrix(s.m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
       PLACES.forEach((p, i) => {
-        s.sphere.set(s.centre.set(p.x, i === 4 ? WATER - 6 : LEVEL + 1.5, p.z), p.r);
-        flags[i] = Math.hypot(x - p.x, z - p.z) < PLAY_NEAR + p.r && s.frustum.intersectsSphere(s.sphere);
+        s.sphere.set(s.centre.set(p.x, LEVEL + 1.5, p.z), p.r);
+        // The reef shows itself only when the eye is under the water there (Reef.tsx): it needs to
+        // know only that the beach is near and shown.
+        flags[i] = Math.hypot(x - p.x, z - p.z) < PLAY_NEAR + p.r && (i === 4 || s.frustum.intersectsSphere(s.sphere));
       });
       // The surf and the ripples move in whatever frames are drawn; this asks for none.
       s.time.value += Math.min(delta, 0.1);
