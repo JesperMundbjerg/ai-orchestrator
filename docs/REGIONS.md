@@ -156,6 +156,7 @@ Everything of the beach is in `regions/beach/`, described in [WILDS.md](WILDS.md
 | `scenerySand.ts` | The draped sand and its painted texture |
 | `scenerySea.ts` | The lake's surface off the beach: depth colour, ripples, surf |
 | `Players.tsx`, `rally.ts`, `athlete*.ts` · `Dolphins.tsx`, `dolphin*.ts` · `Reef.tsx`, `reef.ts`, `dive.ts`, `Underwater*.ts` | The crew's parts, built apart and mounted by `Draw.tsx`: the rallies and the sunbathers, the dolphins, the reef and diving |
+| `Bench.tsx`, `bench.ts`, `benchPlace.ts`, `benchSit.ts`, `sunglasses.ts` | Sitting on a bench: the click on one, the seat and the moment on it, the benches' placement and the sunglasses' budget (pure, shared with `court.ts` and `region.ts`), the small handle the office's `Player.tsx` reads (as `liftRide.ts`), the sunglasses |
 
 ## The mountain's files
 

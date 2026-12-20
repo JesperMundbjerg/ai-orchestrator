@@ -5,6 +5,7 @@ import { away, CHUNK, chunkAt, walkingHeight } from "./wilds/land.ts";
 import { lift, seatPose, skiPose, skisHere, type Riding, type Skiing } from "./regions/mountain/liftRide.ts";
 import { WORLD } from "./regions/index.ts";
 import { diveFloor } from "./regions/beach/dive.ts";
+import { benchOf, benchSit } from "./regions/beach/benchSit.ts";
 import { WALL_H, type Vec2 } from "./spatial.ts";
 import type { Rect } from "./building.ts";
 import { usePace } from "./Pace.tsx";
@@ -82,6 +83,8 @@ export interface FlyTarget {
   jumpIfFar?: boolean;
   /** Changes on every request, so asking twice for the same place still flies. */
   seq: number;
+  /** Once there, it sits on this (a beach bench clicked: regions/beach/benchSit.ts). */
+  sit?: Riding;
 }
 
 /** How far down you look at a lift: level on the floor, steeply down from the top. */
@@ -231,23 +234,26 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     return () => removeEventListener("wilds-measure-pose", pose);
   }, []);
 
-  useEffect(() => {
-    if (!fly) return;
+  const go = (to: FlyTarget) => {
     const v = view.current;
-    if (fly.jumpIfFar && travel([v.x, v.z], fly.pos) === "jump") {
+    if (to.jumpIfFar && travel([v.x, v.z], to.pos) === "jump") {
       flight.current = null;
-      jump.current = { to: fly, since: performance.now(), landed: false };
+      jump.current = { to, since: performance.now(), landed: false };
       cover.current?.(true);
     } else {
       // Any other jump to a place, such as a lead coming over, cuts a jump short: it flies from here.
       if (jump.current) { jump.current = null; cover.current?.(false); }
-      flight.current = { from: { x: v.x, z: v.z, yaw: v.yaw, lift: v.lift }, to: fly, t: 0 };
+      flight.current = { from: { x: v.x, z: v.z, yaw: v.yaw, lift: v.lift }, to, t: 0 };
     }
     stir.current();
-  }, [fly?.seq]);
+  };
+  useEffect(() => { if (fly) go(fly); }, [fly?.seq]);
   useEffect(() => () => { if (jump.current) cover.current?.(false); }, []);
 
   useFrame((_, dt) => {
+    // A beach bench clicked: there it goes, by the Areas' rule, to sit on it.
+    const call = benchSit.call;
+    if (call) { benchSit.call = null; go({ pos: call.pos, yaw: call.yaw, pitch: call.pitch, jumpIfFar: true, seq: -1, sit: call.ride }); }
     const v = view.current;
     const k = keys.current;
     const beforeX = v.x, beforeZ = v.z;
@@ -269,7 +275,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       j.landed = landed = true; j.since = performance.now();
       v.x = j.to.pos[0]; v.z = j.to.pos[1]; v.yaw = j.to.yaw; v.lift = j.to.lift ?? 0;
       v.pitch = j.to.pitch ?? pitchAt(v.lift); v.fov = FOV;
-      lift.riding = null; lift.skiing = null;
+      lift.riding = j.to.sit ?? null; lift.skiing = null;
     } else if (j?.landed && (landReady(scene, v.x, v.z, bounds) || performance.now() - j.since > WAIT_MAX_MS)) {
       jump.current = null;
       cover.current?.(false);
@@ -294,8 +300,8 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       if (riding) {
         // Just got on: face up the line, looking down a little onto the owl in its seat.
         const p = riding.seat(performance.now() / 1000, seat.current.pose);
-        v.yaw = Math.atan2(Math.sin(p.yaw), -Math.cos(p.yaw));
-        v.pitch = RIDE_PITCH; v.lift = 0;
+        v.yaw = Math.atan2(Math.sin(p.yaw), -Math.cos(p.yaw)) + (benchOf(riding)?.view ?? 0);
+        v.pitch = benchOf(riding)?.pitch ?? RIDE_PITCH; v.lift = 0;
       }
     }
     const hold = held.current;
@@ -347,10 +353,10 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       while (dyaw > Math.PI) dyaw -= Math.PI * 2;
       while (dyaw < -Math.PI) dyaw += Math.PI * 2;
       v.yaw = f.from.yaw + dyaw * e;
-      const lift = f.to.lift ?? 0;
-      v.lift = f.from.lift + (lift - f.from.lift) * e;
-      v.pitch += ((f.to.pitch ?? pitchAt(lift)) - v.pitch) * Math.min(1, step * 4);
-      if (f.t >= 1) flight.current = null;
+      const raise = f.to.lift ?? 0;
+      v.lift = f.from.lift + (raise - f.from.lift) * e;
+      v.pitch += ((f.to.pitch ?? pitchAt(raise)) - v.pitch) * Math.min(1, step * 4);
+      if (f.t >= 1) { flight.current = null; if (f.to.sit) lift.riding = f.to.sit; }
     } else if (riding || skiing) {
       // Placed after the camera's turn below, so the owl stays on its seat or skis whichever way you look.
     } else if (forward || strafe || thrust) {
@@ -483,7 +489,8 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     const outside = away(bounds, v.x, v.z) > 4;
     pace?.outside(outside);
     const easing = (hold.sit > 0.002 && hold.sit < 0.998) || (hold.ski > 0.002 && hold.ski < 0.998);
-    const active = Boolean(forward || strafe || turn || climb || ctl.rate.yaw || ctl.rate.pitch || f || jump.current || settling || thrust || riding || skiing || easing);
+    // Sitting on a bench is still once settled: the bench asks for its own frames while the eagle moves there.
+    const active = Boolean(forward || strafe || turn || climb || ctl.rate.yaw || ctl.rate.pitch || f || jump.current || settling || thrust || (riding && !benchOf(riding)) || skiing || easing);
     if (active) {
       if (outside) pace?.walkedOutside(performance.now());
       else pace?.moved(performance.now());
@@ -502,6 +509,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     b.glide = glideWeight(b.glide, b.still, step);
     flightPose(b.time, b.phase, b.motion, flown.current, b.glide);
     poseOwl(pose.current, flown.current, hold.sit, hold.ski, hold.lie, b.time, wearing);
+    benchOf(riding)?.perch(pose.current, hold.sit, performance.now() / 1000);
     if (bird.current) {
       const framing = birdFraming(lens.fov), attached = Math.max(hold.sit, hold.ski);
       // Camera-local placement is deliberate: even at full overview or a desk jump the

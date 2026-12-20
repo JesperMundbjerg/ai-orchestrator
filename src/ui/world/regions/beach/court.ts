@@ -3,6 +3,7 @@
 // along x (±4), the net's top 2.43 m up. Its solids go into the region's merged Parts; its net's
 // see-through mesh is a separate geometry (courtNet below), textured by netTexture.
 import { BufferGeometry, CanvasTexture, Float32BufferAttribute, RepeatWrapping, SRGBColorSpace } from "three";
+import { BENCH } from "./benchPlace.ts";
 import { COURT } from "./region.ts";
 import { BOARD, scoreboardPlace } from "./scoreboard.ts";
 import type { Parts, V3 } from "./sceneryParts.ts";
@@ -109,9 +110,9 @@ export function courtSolids(p: Parts, look: CourtLook) {
     p.cast("blot", 0, -0.2, board.y, 1.1, 0.6);
   });
   // The teams' benches, either side of the scorer, under small shades; a cooler and towels.
-  for (const sz of [-1, 1]) p.at([o * 8.2, 0, sz * 5.4], o > 0 ? -Math.PI / 2 : Math.PI / 2, () => {
+  for (const sz of [-1, 1]) p.at([o * BENCH.out, 0, sz * BENCH.along], o > 0 ? -Math.PI / 2 : Math.PI / 2, () => {
     for (const sx of [-0.8, 0.8]) { p.box([sx, 0.22, 0], [0.06, 0.44, 0.4], ALU); }
-    p.box([0, 0.46, 0], [1.9, 0.04, 0.38], WOOD);
+    p.box([0, BENCH.seatTop - 0.02, 0], [2 * BENCH.seatHalf, 0.04, 2 * BENCH.seatFront], WOOD);
     p.box([0, 0.46, 0.12], [1.9, 0.041, 0.08], WOOD_DARK);
     p.box([0.6, 0.5, 0], [0.6, 0.02, 0.36], sz > 0 ? "#f2c230" : "#33b3a6");
     p.box([-1.3, 0.2, 0.05], [0.5, 0.4, 0.34], sz > 0 ? "#2f7fd8" : "#e0462f");

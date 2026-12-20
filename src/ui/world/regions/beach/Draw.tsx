@@ -25,6 +25,7 @@ import { Dolphins, DOLPHINS_BUDGET } from "./Dolphins.tsx";
 import { dive, submerged } from "./dive.ts";
 import { Reef, REEF_BUDGET } from "./Reef.tsx";
 import { Turtles } from "./Turtles.tsx";
+import { Benches } from "./Bench.tsx";
 import { Parts } from "./sceneryParts.ts";
 import { scenery } from "./scenery.ts";
 import { sandGeometry, sandTexture } from "./scenerySand.ts";
@@ -176,6 +177,7 @@ export function Draw({ office }: { office: Rect }) {
       <Dolphins centre={DOLPHINS} water={WATER} radius={DOLPHINS.radius} active={active[3]!} submerged={under} />
       <Turtles centre={REEF} radius={REEF.radius + 14} water={WATER} active={active[4]!} submerged={under} />
       <Reef centre={REEF} radius={REEF.radius} water={WATER} active={active[4]!} office={office} />
+      <Benches />
     </>,
     built.crew,
   );

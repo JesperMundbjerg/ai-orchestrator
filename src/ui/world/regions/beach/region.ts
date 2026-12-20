@@ -12,6 +12,7 @@
 import { look } from "../place.ts";
 import type { Budget, Region } from "../types.ts";
 import { SUNBATHERS_BUDGET } from "./athleteSun.ts";
+import { SUNGLASSES_BUDGET } from "./benchPlace.ts";
 import { RALLY_BUDGET } from "./rally.ts";
 import { TURTLES_BUDGET } from "./turtleShape.ts";
 
@@ -89,8 +90,9 @@ const WET = [0.42, 0.33, 0.2];
 export const SCENERY_BUDGET: Budget = { calls: 4, triangles: 36000, instances: 0 };
 /**
  * The crew's drawings mounted under the region's root: a rally per court (`RALLY_BUDGET`, from the
- * pure rally.ts) and the sunbathers (`SUNBATHERS_BUDGET`, all of them, from the pure athleteSun.ts)
- * count their own budgets. The dolphins (Dolphins.tsx) and the reef (Reef.tsx) declare theirs only
+ * pure rally.ts), the sunbathers (`SUNBATHERS_BUDGET`, all of them, from the pure athleteSun.ts),
+ * the turtles (`TURTLES_BUDGET`, turtleShape.ts) and the benches' sunglasses (`SUNGLASSES_BUDGET`,
+ * benchPlace.ts) count their own budgets. The dolphins (Dolphins.tsx) and the reef (Reef.tsx) declare theirs only
  * in their drawing, which region.ts must not import (the workers import it), so their shares are
  * kept here; Draw.tsx reports an error if either declares more, and the headless check measures
  * everything together.
@@ -99,7 +101,7 @@ export const DOLPHINS_SHARE: Budget = { calls: 3, triangles: 22280, instances: 1
 export const REEF_SHARE: Budget = { calls: 24, triangles: 223340, instances: 717 };
 /** How many loungers have someone on them. */
 export const SUNBATHERS = LOUNGERS.filter((l) => l.taken).length;
-const total = (k: keyof Budget) => SCENERY_BUDGET[k] + 2 * RALLY_BUDGET[k] + SUNBATHERS_BUDGET[k] + DOLPHINS_SHARE[k] + REEF_SHARE[k] + TURTLES_BUDGET[k];
+const total = (k: keyof Budget) => SCENERY_BUDGET[k] + 2 * RALLY_BUDGET[k] + SUNBATHERS_BUDGET[k] + DOLPHINS_SHARE[k] + REEF_SHARE[k] + TURTLES_BUDGET[k] + SUNGLASSES_BUDGET[k];
 
 export const beach: Region = {
   id: "beach",

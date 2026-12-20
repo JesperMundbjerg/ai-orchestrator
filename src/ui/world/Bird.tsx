@@ -8,6 +8,7 @@ import { eagleRig, poseEagle } from "./eagleRig.ts";
 import { skiBoot, skiWithBinding } from "./owlShapes.ts";
 import type { Rect } from "./building.ts";
 import { walkingHeight } from "./wilds/land.ts";
+import { benchSit } from "./regions/beach/benchSit.ts";
 
 const ZERO = new Matrix4().makeScale(0, 0, 0);
 const X = new Vector3(1, 0, 0), Y = new Vector3(0, 1, 0), Z = new Vector3(0, 0, 1);
@@ -83,6 +84,7 @@ export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect 
       boots: instanced(skiBoot(), 2, "founder-bird-boots"),
       skis: instanced(skiWithBinding(), 2, "founder-bird-skis"),
       body: [anchor("body", 0, 0.03, -0.32), anchor("tail", 0, 0.03, 0.45)] as const,
+      head: anchor("head", 0, 0, 0),
       wings: [[anchor("upperarm_L", -0.14, 0.075, -0.06), anchor("primary_L_08", -1.0, 0.06, 0.1)], [anchor("upperarm_R", 0.14, 0.075, -0.06), anchor("primary_R_08", 1.0, 0.06, 0.1)]] as const,
       m: new Matrix4(), q: new Quaternion(), qa: new Quaternion(), at: new Vector3(), size: new Vector3(),
     };
@@ -130,6 +132,8 @@ export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect 
     boots.visible = shown && booted; skis.visible = shown && p.skis;
     if (shown) for (const mesh of [boots, skis]) mesh.instanceMatrix.needsUpdate = true;
     eagle.updateWorldMatrix(true, true);
+    // The beach bench's sunglasses go on the head: its frame now, for the model's own coordinates.
+    if (benchSit.head && parts.head.bone && parts.head.inverse) benchSit.head(m.multiplyMatrices(parts.head.bone.matrixWorld, parts.head.inverse));
     const { a, b } = shadow;
     // A rest point carried by its bone, in the world: bone · its inverse bind · point.
     const carried = (out: Vector3, k: Anchor) => k.bone && k.inverse ? out.copy(k.rest).applyMatrix4(k.inverse).applyMatrix4(k.bone.matrixWorld) : out.set(0, 0, 0);
