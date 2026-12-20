@@ -4,7 +4,7 @@
 // rate, bound or flap-glide by species, and always arrive.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SPECIES, WB_CLIMB, WB_FLUSH, WB_LAND_TURN, WB_SAFE, WB_TURN, WB_BANK_MAX, WOODBIRD, flying, stepWoodFlock, woodFlock, type WoodFlock, type Woods } from '../src/ui/world/wilds/woodbird.ts';
+import { SPECIES, WB_CLIMB, WB_FLUSH, WB_LAND_TURN, WB_PERCH_TURN, WB_SAFE, WB_TURN, WB_BANK_MAX, WOODBIRD, flying, stepWoodFlock, woodFlock, type WoodFlock, type Woods } from '../src/ui/world/wilds/woodbird.ts';
 
 // A wood: a tree every 9 m on a jittered grid (crowns 4-6 m up), open ground between, a pond.
 const trees = Array.from({ length: 15 * 15 }, (_, i) => {
@@ -103,4 +103,55 @@ test('a flock flushes at once when something comes near and settles well away fr
 test('the same home gives the same flock, and the same steps the same places', () => {
   const run = () => { const f = woodFlock('same', 3, -4, woods); for (let i = 0; i < 900; i++) stepWoodFlock(f, { x: 3, y: 1, z: -20 + i * 0.03 }, 1 / 30, woods); return f.birds.map((b) => [b.x, b.y, b.z, b.yaw, b.clip, b.t]); };
   assert.deepEqual(run(), run());
+});
+
+test('birds in a conifer sit on its branch tips facing out, never inside its low-poly cones', () => {
+  // Pines as shapes.tsx draws them: three seven-sided cones 2.8 m tall, rims 1.7, 1.35, 1 m out at
+  // 1.4, 2.45, 3.5 m, all times the tree's size and turned by its yaw.
+  const pines = Array.from({ length: 64 }, (_, i) => {
+    const size = 0.9 + 0.4 * ((i * 0.618) % 1), yaw = (i * 2.399) % (Math.PI * 2);
+    return { x: (i % 8) * 8 - 28, y: 1.4 * size, z: Math.floor(i / 8) * 8 - 28, r: 1.7 * size, h: 0, tiers: 3, step: 0.35 * size, rise: 1.05 * size, sides: 7, yaw, size };
+  });
+  const conifers: Woods = { ground: () => 0, open: () => false, trees: (x, z, r) => pines.filter((t) => Math.hypot(t.x - x, t.z - z) < r) };
+  const inside = (px: number, py: number, pz: number) => pines.some((t) => {
+    const rho = Math.hypot(px - t.x, pz - t.z), phi = Math.atan2(px - t.x, pz - t.z) - t.yaw;
+    for (let i = 0; i < 3; i++) {
+      const h = py - (t.y + i * t.rise), H = 2.8 * t.size;
+      if (h < 0 || h > H) continue;
+      const R = (t.r - i * t.step) * (1 - h / H);
+      let reach = 0;
+      for (let k = 0; k < 7; k++) reach = Math.max(reach, rho * Math.cos(phi - (k + 0.5) * Math.PI * 2 / 7));
+      if (reach < R * Math.cos(Math.PI / 7)) return true;
+    }
+    return false;
+  });
+  let checked = 0;
+  for (let n = 0; n < 24; n++) {
+    const f = woodFlock(`pine${n}`, (n % 6) * 8 - 20, Math.floor(n / 6) * 8 - 12, conifers);
+    for (let i = 0; i < 1200; i++) {
+      stepWoodFlock(f, far, 0.1, conifers);
+      for (const b of f.birds) {
+        if (b.state !== 'perch' || f.site.tree === undefined) continue;
+        const t = f.site.tree as (typeof pines)[number];
+        const out = Math.atan2(b.x - t.x, b.z - t.z);
+        // A corner of one of the tiers.
+        const tier = Math.round((b.y - t.y) / t.rise);
+        assert.ok(Math.abs(Math.hypot(b.x - t.x, b.z - t.z) - (t.r - tier * t.step)) < 1e-6, `${b.id} off its tier's rim`);
+        const k = (out - t.yaw) / (Math.PI * 2 / 7);
+        assert.ok(Math.abs(k - Math.round(k)) < 1e-6, `${b.id} between the cone's corners`);
+        // Its body and (once shuffled round) its head out in the open.
+        const s = b.scale / 2.2, fx = Math.sin(b.yaw), fz = Math.cos(b.yaw);
+        assert.ok(!inside(b.x, b.y + 0.09 * s, b.z), `${b.id} inside the cone`);
+        if (b.age > Math.PI / WB_PERCH_TURN) {
+          assert.ok(turned(out, b.yaw) < 0.75, `${b.id} facing ${turned(out, b.yaw).toFixed(2)} rad from out`);
+          assert.ok(!inside(b.x + fx * 0.13 * s, b.y + 0.14 * s, b.z + fz * 0.13 * s), `${b.id}'s head inside the cone`);
+        }
+        checked++;
+      }
+      // Each on its own branch tip.
+      const sat = f.birds.filter((b) => b.state === 'perch').map((b) => `${b.x.toFixed(3)},${b.y.toFixed(3)},${b.z.toFixed(3)}`);
+      assert.equal(new Set(sat).size, sat.length, `${f.id}: two birds on one tip`);
+    }
+  }
+  assert.ok(checked > 20000, `${checked}`);
 });

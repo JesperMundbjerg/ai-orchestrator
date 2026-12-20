@@ -95,6 +95,8 @@ class Zones:
         self.throat = smoothstep(0.1, -0.5, self.ny) * smoothstep(0.03, 0.042, z) * smoothstep(0.062, 0.05, y)
         self.breast = smoothstep(-0.01, 0.015, z) * smoothstep(0.35, -0.2, self.ny)
         self.belly = smoothstep(-0.3, -0.8, self.ny)
+        # The flanks: the lower sides behind the breast, most of what a bird seen side-on shows below its wing.
+        self.flank = smoothstep(0.3, -0.1, self.ny) * smoothstep(-0.034, -0.012, z)
         self.back = smoothstep(0.25, 0.65, self.ny) * (1 - self.headw)
         self.rump = smoothstep(-0.018, -0.03, z) * smoothstep(0.2, 0.6, self.ny)
         self.vent = smoothstep(-0.015, -0.03, z) * smoothstep(0.1, -0.4, self.ny)
@@ -167,14 +169,17 @@ def chaffinch(T, z, bird, female, c, rng, mott):
         bill = srgb("#a8a090")
     else:
         # Blue-grey crown and nape, the rusty-pink face and breast, a chestnut mantle, the greenish rump.
-        c[:] = srgb("#7c5c45")
-        c = mix(c, srgb("#c07b60"), np.maximum(z.breast, z.throat) * 0.95)
-        c = mix(c, srgb("#c88a70"), z.headw * smoothstep(0.3, -0.3, z.ny))
-        c = mix(c, srgb("#e9d9cc"), z.belly * smoothstep(0.01, -0.02, z.z) * 0.9)
+        # Saturated enough to read under the world's haze and lights at play distance (the first
+        # palette, read straight off photos, came out grey-brown in the office).
+        c[:] = srgb("#8a5232")
+        pink = srgb("#d8704a")
+        c = mix(c, pink, np.maximum(np.maximum(z.breast, z.throat), z.flank * 0.9))
+        c = mix(c, srgb("#dc7e56"), z.headw * smoothstep(0.3, -0.3, z.ny))
+        c = mix(c, srgb("#ecd8c8"), z.belly * smoothstep(-0.005, -0.025, z.z) * 0.8)
         c = mix(c, srgb("#f0e6dc"), z.vent)
         crown = z.headw * smoothstep(0.1, 0.6, z.ny + 0.3 * smoothstep(0.045, 0.03, z.z))
-        c = mix(c, srgb("#6f7f97"), crown)
-        c = mix(c, srgb("#7a8c4e"), z.rump * 0.85)
+        c = mix(c, srgb("#4f74aa"), crown)
+        c = mix(c, srgb("#6f9440"), z.rump * 0.85)
         # The black band over the bill's base.
         fore = z.headw * smoothstep(0.053, 0.056, z.z) * smoothstep(0.06, 0.066, z.y)
         c = mix(c, srgb("#151515"), fore * 0.9)
@@ -195,9 +200,10 @@ def chaffinch(T, z, bird, female, c, rng, mott):
 def great_tit(T, z, bird, female, c, rng, mott):
     # Glossy black head, white cheeks and nape spot, the yellow breast split by a black stripe,
     # olive-green back, blue-grey wings with a white bar; the hen's stripe narrower, colours duller.
-    c[:] = srgb("#7d8b48")
-    yellow = srgb("#e8c63c") if not female else srgb("#dcc050")
-    c = mix(c, yellow, np.maximum(z.breast, z.belly) * smoothstep(0.35, -0.2, z.ny))
+    # Saturated to read at play distance under the world's lights (the photo-read palette greyed out).
+    c[:] = srgb("#74983a")
+    yellow = srgb("#f4c814") if not female else srgb("#e6c43a")
+    c = mix(c, yellow, np.maximum(np.maximum(z.breast, z.belly), z.flank) * smoothstep(0.35, -0.2, z.ny))
     c = mix(c, srgb("#e9e4d6"), z.vent)
     c = mix(c, srgb("#6f8096"), z.rump * 0.7)
     black = srgb("#121316")
@@ -209,14 +215,14 @@ def great_tit(T, z, bird, female, c, rng, mott):
     c = mix(c, srgb("#f4f3ee"), cheek)
     nape = smoothstep(0.004, 0.0015, np.sqrt((z.x) ** 2 + ((z.y - 0.0695) * 0.8) ** 2 + ((z.z - 0.031) * 0.6) ** 2)) * smoothstep(0.3, 0.7, z.ny)
     c = mix(c, srgb("#f0eee2"), nape * 0.85)
-    width = 0.0032 if not female else 0.0018
+    width = 0.0042 if not female else 0.0024
     stripe = smoothstep(width, width * 0.6, np.abs(z.x)) * smoothstep(0.2, -0.3, z.ny) * smoothstep(-0.026, -0.008, z.z) * (z.y < 0.06)
     c = mix(c, black, stripe)
     c = mix(c, black, z.throat)
     del cheek_c
     return c, srgb("#151515"), {
-        "coverts": srgb("#5f7088"),
-        "median": srgb("#5f7088"),
+        "coverts": srgb("#5675a0"),
+        "median": srgb("#5675a0"),
         "greater_tip": srgb("#f0efe8"),
         "flight": srgb("#3e4650"),
         "edge": srgb("#8a9cb4"),

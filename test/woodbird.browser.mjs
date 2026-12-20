@@ -2,7 +2,7 @@
 // The wilds' birds in the built office (models/duck.glb, models/woodbirds.glb, avianWilds.ts): a group
 // of mallards on a lake (wide, close, at night), the group taking off as the founder comes near (a
 // frame sequence and an mp4 when ffmpeg is on the PATH), a flock of small birds perched or foraging
-// (close, at night), the flock flushing, flying through the trees and landing (frames and an mp4),
+// (close on a male, at night), each species' males at play distance (5 m, the eagle hidden), the flock flushing, flying through the trees and landing (frames and an mp4),
 // and frame times and draw calls at fixed poses in the forest, still and walking with real keys.
 // BIRDS_BEFORE=1 (with WILDS_OFFICE_ROOT=<a built checkout without the birds>) takes only those
 // measurements, at the same poses. The close-ups keep the birds calm through the wilds' opt-in
@@ -287,11 +287,15 @@ try {
     const pick = [...groups.values()].filter((g) => g.every((b) => b.state === "perch" || b.state === "forage"))
       .sort((a, b) => b.length - a.length || Math.hypot(centre(a)[0] - p.x, centre(a)[1] - p.z) - Math.hypot(centre(b)[0] - p.x, centre(b)[1] - p.z))[0] ?? [...groups.values()][0];
     const group = pick[0].group, species = pick[0].species;
-    const now = async () => { const g = (await read()).birds.woodbirds.filter((b) => b.group === group); return { g, c: centre(g), y: g.reduce((s, b) => s + b.y, 0) / g.length }; };
-    /** A shot `d` from the flock's centre (or, `one`, from one bird: a forager if any), the view lifted to look down at the ground. */
+    let aim = group;
+    const now = async () => { const g = (await read()).birds.woodbirds.filter((b) => b.group === aim); return { g, c: centre(g), y: g.reduce((s, b) => s + b.y, 0) / g.length }; };
+    /** A shot `d` from the flock's centre (or, `one`, from one bird: a male, a forager if any), the view lifted to look down at the ground. */
     const aimAt = async (name, d, side, one = false) => {
       const { g } = await now();
-      const i = Math.max(0, g.findIndex((x) => x.state === "forage"));
+      // A male if any (the species' marks; a hen chaffinch is grey-brown), foraging if possible.
+      const rank = (x) => (x.female ? 2 : 0) + (x.state === "forage" ? 0 : 1);
+      const i = g.reduce((best, x, k) => (rank(x) < rank(g[best]) ? k : best), 0);
+      if (one) result.closeup = { species: g[i].species, female: g[i].female, state: g[i].state };
       const target = async () => { const n = await now(); const b = n.g[i]; return one ? [b.x, b.y + 0.15, b.z] : [n.c[0], n.y + 0.15, n.c[1]]; };
       const at = await target();
       const low = at[1] - 0.15 - ground(at[0], at[2], bounds) < 0.6;
@@ -300,6 +304,7 @@ try {
         if (!dry(f[0], f[1])) continue;
         await place((t) => [t[0] + Math.sin(a) * d, t[2] + Math.cos(a) * d], target, 300, low ? 0.05 : 0);
         await shot(name, "woodbirds");
+        if (one) { const r = await read(); result.closeup.camera = r.position.map((v) => +v.toFixed(2)); result.closeup.group = r.birds.woodbirds.filter((x) => x.group === group).map((x) => ({ female: x.female, at: [x.x, x.y, x.z].map((v) => +v.toFixed(2)) })); }
         return f;
       }
     };
@@ -309,6 +314,18 @@ try {
     }
     await aimAt(`woodbirds-${species}-${pick[0].state}`, 6, 0);
     await page.evaluate(() => window.__eagle(false));
+    // Each species at play distance (5 m, the eagle hidden): a settled flock of it among those loaded,
+    // a male in the middle of the frame, so its marks can be judged under the world's lights.
+    result.playDistance = {};
+    for (const sp of ["chaffinch", "great_tit", "blackbird"]) {
+      const all = Map.groupBy((await read()).birds.woodbirds, (b) => b.group);
+      const g = [...all.values()].find((x) => x[0].species === sp && x.every((b) => b.state === "perch" || b.state === "forage"));
+      if (!g) { result.playDistance[sp] = null; continue; }
+      aim = g[0].group;
+      await aimAt(`woodbirds-${sp}-5m`, 5, 0.4, true);
+      result.playDistance[sp] = result.closeup;
+    }
+    aim = group;
     await aimAt(`woodbirds-${species}-closeup`, 2, 0.6, true);
     await page.evaluate(() => window.__night(true));
     await delay(600);

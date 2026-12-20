@@ -34,10 +34,11 @@ export function woodsOf(office: Rect, chunks: () => Iterable<Chunk>): Woods {
       const out: Crown[] = [];
       for (const c of chunks()) for (const p of c.places) {
         if ((p.kind !== "oak" && p.kind !== "pine") || Math.hypot(p.x - x, p.z - z) > r) continue;
-        // An oak's crown: the blob at 4 m (radii 2.1, 1.9, 2); a pine's three cone tiers, rims at 1.4, 2.45, 3.5 m.
+        // An oak's crown: the blob at 4 m (radii 2.1, 1.9, 2); a pine's three seven-sided cone tiers
+        // (turned by the place's yaw), rims at 1.4, 2.45, 3.5 m, the corners 1.7, 1.35, 1 m out.
         out.push(p.kind === "oak"
           ? { x: p.x, y: p.y + 4 * p.size, z: p.z, r: 2.05 * p.size, h: 1.9 * p.size }
-          : { x: p.x, y: p.y + 1.4 * p.size, z: p.z, r: 1.66 * p.size, h: 0, tiers: 3, step: 0.35 * p.size, rise: 1.05 * p.size });
+          : { x: p.x, y: p.y + 1.4 * p.size, z: p.z, r: 1.7 * p.size, h: 0, tiers: 3, step: 0.35 * p.size, rise: 1.05 * p.size, sides: 7, yaw: p.yaw });
       }
       return out;
     },

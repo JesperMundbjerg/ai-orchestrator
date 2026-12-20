@@ -207,7 +207,11 @@ def paint(T, birds, rng, female):
     for k in cv:
         cv[k][wsel] = got[k]
     if female:
-        cov_c = mix(np.broadcast_to(srgb("#5c4632"), pos.shape), srgb("#a88a63"), smoothstep(0.6, 0.95, cv["edge"]))
+        # As the body's: the paler fringe only at each covert's tip, each its own tone (a full pale
+        # rim round every feather read as scales).
+        tone = np.broadcast_to(srgb("#5c4632"), pos.shape) * (0.86 + 0.26 * cv["id"])[..., None]
+        tipped = smoothstep(0.55, 0.92, cv["along"]) * smoothstep(0.55, 0.9, cv["edge"])
+        cov_c = mix(tone, srgb("#a88a63"), tipped * (0.35 + 0.35 * np.abs(np.sin(cv["id"] * 13.0))))
         ter_c, pri_c = srgb("#5a4532"), srgb("#5e5246")
     else:
         cov_c = mix(np.broadcast_to(srgb("#77706a"), pos.shape), srgb("#8e877f"), smoothstep(0.6, 0.95, cv["edge"]))
@@ -239,7 +243,7 @@ def paint(T, birds, rng, female):
     wc = np.where(under[..., None], uc, wc)
     wc = wc * (0.88 + 0.22 * barbs)[..., None]
     c = np.where(w[..., None], wc, c)
-    wh = np.where(fly, 0.5 + 0.4 * (1 - np.abs(kax)) ** 0.5 + 0.25 * np.exp(-(kax / 0.06) ** 2), 0.45 * relief(cv["edge"], cv["along"], cv["across"]))
+    wh = np.where(fly, 0.5 + 0.4 * (1 - np.abs(kax)) ** 0.5 + 0.25 * np.exp(-(kax / 0.06) ** 2), (0.25 if female else 0.45) * relief(cv["edge"], cv["along"], cv["across"]))
     h = np.where(w, wh + 0.3 * barbs, h)
     rough = np.where(w & sec & top, 0.6, np.where(w, 0.75, rough))
 

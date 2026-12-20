@@ -43,6 +43,8 @@ export const WB_CLIMB = 3.5, WB_ARC = 1.6;
 export const WB_HOME = 8;
 /** A site is kept between these many seconds before the flock moves on. */
 export const WB_DWELL: [number, number] = [14, 34];
+/** How fast a bird on a branch tip shuffles round (rad/s). */
+export const WB_PERCH_TURN = 3;
 /** How far from home a flock's sites may be (m). */
 export const WB_RANGE = 26;
 
@@ -50,8 +52,11 @@ export const WB_RANGE = 26;
  * A tree a bird can perch in. A broadleaf's crown: centre (x, y, z), radii `r` across and `h` up;
  * birds sit on its upper surface. A conifer (`tiers`): cone tiers whose rims (the branch tips) are
  * where birds sit, tier i's rim `r - i * step` out at `y + i * rise` (y the lowest rim's height).
+ * A low-poly cone of `sides` turned by `yaw` reaches its rim only at its corners (between them the
+ * rim is nearer the trunk, and above it the cone's slope), so birds sit on the corners, facing out:
+ * anywhere else on the rim the tier's eave hides a bird from above and its slope cuts through it.
  */
-export interface Crown { x: number; y: number; z: number; r: number; h: number; tiers?: number; step?: number; rise?: number }
+export interface Crown { x: number; y: number; z: number; r: number; h: number; tiers?: number; step?: number; rise?: number; sides?: number; yaw?: number }
 export interface Woods {
   /** The ground's height, or the water's surface over water: the lowest a bird may be. */
   ground(x: number, z: number): number;
@@ -73,6 +78,8 @@ export interface Woodbird extends Flier {
   age: number; speed: number; vy: number;
   /** Ground: seconds to the next hop and hops left in the run; perch: to the next turn. */
   next: number; hops: number;
+  /** Perched on a conifer's branch tip: the heading it shuffles round to (out from the trunk). */
+  face: number;
   /** The flight's own clock (for flapping, then bounding or gliding). */
   beat: number;
   n: number;
@@ -101,11 +108,12 @@ export function woodFlock(id: string, homeX: number, homeZ: number, woods: Woods
       id: bid, x: 0, y: 0, z: 0, yaw: hashId(bid, 5) * Math.PI * 2, pitch: 0, roll: 0,
       clip: "perch", t: hashId(bid, 6), from: "perch", fromT: 0, fade: 0,
       female, variant: f.variant, scale: WOODBIRD_SIZE * s.scale * (0.95 + 0.1 * hashId(bid, 7)),
-      state: "perch", tx: 0, ty: 0, tz: 0, sx: 0, sy: 0, sz: 0, trip: 0, age: 0, speed: 0, vy: 0, next: 1 + hashId(bid, 8) * 3, hops: 0, beat: 0, n: i,
+      state: "perch", tx: 0, ty: 0, tz: 0, sx: 0, sy: 0, sz: 0, trip: 0, age: 0, speed: 0, vy: 0, next: 1 + hashId(bid, 8) * 3, hops: 0, beat: 0, n: i, face: 0,
     };
     spot(f, b, woods);
     b.x = b.tx; b.y = b.ty; b.z = b.tz;
     land(f, b);
+    b.yaw = b.face;
     f.birds.push(b);
   }
   return f;
@@ -150,9 +158,16 @@ function spot(f: WoodFlock, b: Woodbird, woods: Woods) {
   if (site.kind === "tree" && site.tree) {
     const t = site.tree, k = hashId(b.id, 401 + f.moves);
     if (t.tiers) {
-      // On a branch tip at a tier's rim.
-      const i = Math.min(t.tiers - 1, Math.floor(k * t.tiers)), r = t.r - i * (t.step ?? 0);
-      b.tx = t.x + Math.sin(a) * r; b.tz = t.z + Math.cos(a) * r; b.ty = t.y + i * (t.rise ?? 0);
+      // On a branch tip at a tier's rim: one of the cone's corners if it has them, each bird of the
+      // flock its own (stepping sides + 1 round the tiers x sides corners: 8 of 21 visits all).
+      let i = Math.min(t.tiers - 1, Math.floor(k * t.tiers)), at = a;
+      if (t.sides) {
+        const slots = t.tiers * t.sides, slot = (Math.floor(hashId(f.id, 403 + f.moves) * slots) + b.n * (t.sides + 1)) % slots;
+        i = slot % t.tiers;
+        at = (t.yaw ?? 0) + Math.floor(slot / t.tiers) * Math.PI * 2 / t.sides;
+      }
+      const r = t.r - i * (t.step ?? 0);
+      b.tx = t.x + Math.sin(at) * r; b.tz = t.z + Math.cos(at) * r; b.ty = t.y + i * (t.rise ?? 0);
     } else {
       // On the crown's upper surface.
       const e = 0.25 + k * 0.95;
@@ -168,9 +183,16 @@ function spot(f: WoodFlock, b: Woodbird, woods: Woods) {
   }
 }
 
+/** Away from the trunk, for a bird on a conifer's branch tip; null anywhere else. */
+function outward(f: WoodFlock, b: Woodbird): number | null {
+  const t = f.site.kind === "tree" ? f.site.tree : undefined;
+  return t?.tiers ? bearing(t.x, t.z, b.x, b.z) : null;
+}
+
 function land(f: WoodFlock, b: Woodbird) {
   b.state = f.site.kind === "tree" ? "perch" : "forage";
   setClip(b, b.state === "perch" ? "perch" : "peck", hashId(b.id, 9 + f.moves));
+  b.face = outward(f, b) ?? b.yaw;
   b.pitch = 0; b.roll = 0; b.speed = 0; b.vy = 0; b.age = 0;
   b.next = 0.5 + hashId(b.id, 600 + f.moves) * 2;
   b.hops = 0;
@@ -213,7 +235,18 @@ function stepBird(f: WoodFlock, b: Woodbird, dt: number, woods: Woods) {
     case "perch": {
       // Sitting: the head turning (in the clip); now and then a hop round to face another way.
       b.next -= dt;
-      if (b.next <= 0) { b.yaw += (hashId(b.id, 800 + Math.floor(b.age)) - 0.5) * 2.4; b.next = 2.5 + hashId(b.id, 801 + Math.floor(b.age)) * 5; }
+      if (b.next <= 0) {
+        const r = hashId(b.id, 800 + Math.floor(b.age)) - 0.5, out = outward(f, b);
+        if (out === null) b.yaw += r * 2.4;
+        else b.face = out + r * 1.4;
+        b.next = 2.5 + hashId(b.id, 801 + Math.floor(b.age)) * 5;
+      }
+      // On a conifer's branch tip: shuffled round to face out (its head never into the cone),
+      // at most WB_PERCH_TURN.
+      if (outward(f, b) !== null) {
+        const d = Math.atan2(Math.sin(b.face - b.yaw), Math.cos(b.face - b.yaw));
+        b.yaw += Math.max(-WB_PERCH_TURN * dt, Math.min(WB_PERCH_TURN * dt, d));
+      }
       advance(b, dt);
       return;
     }
