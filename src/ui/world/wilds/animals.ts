@@ -4,7 +4,7 @@ import { away, CHUNK, chunkAt, ground, hash, WATER } from "./land.ts";
 export const MAX_ANIMALS = 12;
 export const ANIMAL_RADIUS = 36;
 export type Species = "deer" | "rabbit" | "duck" | "bird";
-export interface Animal { id: string; kind: Species; x: number; z: number; y: number; yaw: number; homeX: number; homeZ: number; phase: number; fleeing: boolean; speed?: number; gait?: number }
+export interface Animal { id: string; kind: Species; x: number; z: number; y: number; yaw: number; homeX: number; homeZ: number; phase: number; fleeing: boolean; speed?: number; gait?: number; alt?: number }
 /** Local candidates only. No global animal history; revisiting regenerates the same population. */
 export function populate(previous: Animal[], x: number, z: number, office: Rect): Animal[] {
   const [cx, cz] = chunkAt(x, z), candidates: Animal[] = [];
@@ -25,18 +25,40 @@ export function stepAnimals(animals: Animal[], x: number, z: number, dt: number,
   const step = Math.min(dt, 0.22);
   for (const a of animals) {
     a.phase += step;
+    if (a.kind === "bird") { flyBird(a, x, z, step, office); continue; }
     const distance = Math.hypot(a.x - x, a.z - z);
     a.fleeing = distance < (a.kind === "deer" ? 7 : 4);
     const angle = a.fleeing ? Math.atan2(a.x - x, a.z - z) : Math.atan2(a.homeX + Math.sin(a.phase * 0.3) * 4 - a.x, a.homeZ + Math.cos(a.phase * 0.3) * 4 - a.z);
-    const speed = a.fleeing ? (a.kind === "duck" ? 1.3 : 3.8) : a.kind === "bird" ? 1.8 : 0.45;
+    const speed = a.fleeing ? (a.kind === "duck" ? 1.3 : 3.8) : 0.45;
     const nx = a.x + Math.sin(angle) * speed * step, nz = a.z + Math.cos(angle) * speed * step, h = ground(nx, nz, office);
-    const habitat = a.kind === "bird" || (a.kind === "duck" ? h < WATER - 0.08 : h > WATER + 0.12);
+    const habitat = a.kind === "duck" ? h < WATER - 0.08 : h > WATER + 0.12;
     a.speed = habitat && away(office, nx, nz) > 6 ? speed : 0;
     if (a.speed) { a.x = nx; a.z = nz; }
     // Distance, not wall-clock time: blocked animals plant their feet; fleeing speeds the cycle.
     const cadence = Math.min(a.speed * (a.kind === "deer" ? 5 : a.kind === "rabbit" ? 14 : 9), a.kind === "rabbit" ? 28 : 24);
     a.gait = ((a.gait ?? a.phase) + step * cadence) % (Math.PI * 2);
     a.yaw = angle;
-    a.y = a.kind === "duck" ? WATER : ground(a.x, a.z, office) + (a.kind === "bird" ? 5 + Math.sin(a.phase) * 0.6 : 0);
+    a.y = a.kind === "duck" ? WATER : ground(a.x, a.z, office);
   }
+}
+
+/** Birds fly: a heading that turns at a limited rate (a bird moves along it, it never snaps to a bearing), a
+ * loiter target led a few seconds ahead round the home circle (the old target moved at 1.2 m/s and the bird at
+ * 1.8, so it caught the target and its bearing flipped every frame), flight that stops fleeing only well
+ * beyond where it began, and a height that eases. */
+export const BIRD_TURN = 1.2, BIRD_FLEE_TURN = 2.6, BIRD_LEAD = 3.5, BIRD_ALARM = 4, BIRD_CALM = 9, BIRD_CLIMB = 1.5;
+function flyBird(a: Animal, x: number, z: number, step: number, office: Rect): void {
+  a.fleeing = Math.hypot(a.x - x, a.z - z) < (a.fleeing ? BIRD_CALM : BIRD_ALARM);
+  const lead = (a.phase + BIRD_LEAD) * 0.3;
+  const want = a.fleeing ? Math.atan2(a.x - x, a.z - z) : Math.atan2(a.homeX + Math.sin(lead) * 4 - a.x, a.homeZ + Math.cos(lead) * 4 - a.z);
+  const gap = Math.atan2(Math.sin(want - a.yaw), Math.cos(want - a.yaw)), limit = (a.fleeing ? BIRD_FLEE_TURN : BIRD_TURN) * step;
+  a.yaw += Math.max(-limit, Math.min(limit, gap));
+  const speed = a.fleeing ? 3.8 : 1.8;
+  const nx = a.x + Math.sin(a.yaw) * speed * step, nz = a.z + Math.cos(a.yaw) * speed * step;
+  a.speed = away(office, nx, nz) > 6 ? speed : 0;
+  if (a.speed) { a.x = nx; a.z = nz; }
+  a.gait = ((a.gait ?? a.phase) + step * Math.min(a.speed * 9, 24)) % (Math.PI * 2);
+  const height = ground(a.x, a.z, office) + 5 + Math.sin(a.phase) * 0.6;
+  a.alt = a.alt === undefined ? height : a.alt + Math.max(-BIRD_CLIMB * step, Math.min(BIRD_CLIMB * step, (height - a.alt) * Math.min(1, step * 2)));
+  a.y = a.alt;
 }
