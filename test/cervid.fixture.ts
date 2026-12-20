@@ -9,7 +9,8 @@ import { accessor, readGlb, type Glb } from "./eagle.fixture.ts";
 export const glbPath = (kind: Kind) => new URL(`../src/ui/world/models/${kind}.glb`, import.meta.url);
 export const readCervid = (kind: Kind) => readGlb(readFileSync(glbPath(kind)));
 
-export interface Lod { name: string; positions: number[]; joints: number[]; weights: number[]; indices: number[]; skin: number }
+/** `mane`: per vertex, how far the male's mane stands out (m); the shader pulls it in for females. */
+export interface Lod { name: string; positions: number[]; joints: number[]; weights: number[]; indices: number[]; skin: number; mane: number[] }
 export interface Cervid { root: Object3D; bones: Bone[]; inverses: Matrix4[]; lods: Lod[]; glb: Glb }
 
 export function loadCervid(glb: Glb): Cervid {
@@ -39,6 +40,7 @@ export function loadCervid(glb: Glb): Cervid {
       joints: accessor(glb, p.attributes.JOINTS_0!).values,
       weights: accessor(glb, p.attributes.WEIGHTS_0!).values,
       indices: accessor(glb, p.indices).values,
+      mane: p.attributes._MANE === undefined ? [] : accessor(glb, p.attributes._MANE).values,
     });
   });
   lods.sort((a, b) => a.name.localeCompare(b.name));

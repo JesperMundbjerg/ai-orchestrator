@@ -58,6 +58,7 @@ attribute vec4 skinIndex;
 attribute vec4 skinWeight;
 attribute vec4 instanceAnimA;
 attribute vec4 instanceAnimB;
+attribute float _mane;
 uniform highp sampler2D herdPoses;
 uniform vec2 herdAntlers;
 mat4 herdBone(float row, float bone) {
@@ -80,9 +81,11 @@ mat4 herdSkin = skinWeight.x * herdJoint(skinIndex.x) + skinWeight.y * herdJoint
   + skinWeight.z * herdJoint(skinIndex.z) + skinWeight.w * herdJoint(skinIndex.w);
 objectNormal = mat3(herdSkin) * objectNormal;`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>
+// A hind or a cow: the male's mane drawn shrunk back along the normal to the female's neck.
+transformed -= normal * (_mane * (1.0 - instanceAnimB.w));
 transformed = (herdSkin * vec4(transformed, 1.0)).xyz;`);
   };
-  material.customProgramCacheKey = () => "wilds-herd-skin-v1";
+  material.customProgramCacheKey = () => "wilds-herd-skin-v2";
   return material;
 }
 

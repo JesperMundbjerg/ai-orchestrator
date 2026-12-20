@@ -16,9 +16,12 @@ def lerp(a, b, t):
 class Anatomy:
     """Joints (right side; the left mirrors), body primitives, ears, eyes and antlers."""
 
-    def __init__(self, j, body, ear, eye, antler, voxel, antler_voxel):
+    def __init__(self, j, body, ear, eye, antler, voxel, antler_voxel, mane=()):
         self.j, self.body, self.ear, self.eye, self.antler = j, body, ear, eye, antler
         self.voxel, self.antler_voxel = voxel, antler_voxel
+        # The male's extra bulk (a stag's shaggy mane): modelled into the mesh, and drawn shrunk back to
+        # the female's neck for hinds and cows (cervid.py stores how far, herd.ts applies it).
+        self.mane = list(mane)
 
 
 def legs(j, front, hind):
@@ -69,13 +72,15 @@ def deer():
         "neck1": v3(0, 0.96, 0.42), "neck2": v3(0, 1.27, 0.61), "head": v3(0, 1.53, 0.77),
         "nose": v3(0, 1.36, 1.13), "tail": v3(0, 1.05, -0.61), "tail_tip": v3(0, 0.88, -0.66),
         # Right front leg.
-        "scapula": v3(0.07, 1.13, 0.30), "shoulder": v3(0.125, 0.82, 0.47), "elbow": v3(0.12, 0.63, 0.38),
-        "carpus": v3(0.10, 0.33, 0.43), "fetlock_f": v3(0.095, 0.095, 0.44), "toe_f": v3(0.095, 0.0, 0.52),
+        # Standing square (side photos): the knee, cannon and fetlock in one upright line, the elbow
+        # behind the forearm against the ribs, leaving the leg room to reach through a stride.
+        "scapula": v3(0.07, 1.13, 0.30), "shoulder": v3(0.125, 0.82, 0.47), "elbow": v3(0.12, 0.62, 0.37),
+        "carpus": v3(0.10, 0.33, 0.42), "fetlock_f": v3(0.095, 0.095, 0.425), "toe_f": v3(0.095, 0.0, 0.50),
         # Right hind leg.
         "hip": v3(0.11, 0.93, -0.40), "stifle": v3(0.135, 0.65, -0.25), "hock": v3(0.10, 0.45, -0.52),
         "fetlock_h": v3(0.095, 0.10, -0.47), "toe_h": v3(0.095, 0.0, -0.39),
         # Ears and eyes (right).
-        "ear": v3(0.05, 1.58, 0.805), "eye": v3(0.058, 1.533, 0.905),
+        "ear": v3(0.058, 1.562, 0.79), "eye": v3(0.058, 1.533, 0.905),
         "antler": v3(0.042, 1.605, 0.835),
     }
     body = [
@@ -83,15 +88,16 @@ def deer():
         Ell((0, 0.89, 0.20), (0.16, 0.25, 0.30), k=0.08),
         Ell((0, 0.905, -0.10), (0.175, 0.215, 0.29), k=0.08),
         Ell((0, 0.93, -0.40), (0.155, 0.19, 0.22), k=0.08),
-        Ell((0, 0.76, 0.38), (0.10, 0.11, 0.12), k=0.06),  # brisket
+        Ell((0, 0.80, 0.40), (0.095, 0.10, 0.10), k=0.1),  # brisket, blended well into the chest
         Cone((0, 1.0, -0.50), (0, 1.05, 0.0), 0.085, 0.09, k=0.06),  # loins
         Cone((0, 1.05, 0.0), (0, 1.115, 0.32), 0.09, 0.075, k=0.06),  # back to withers
         Ell((0, 1.06, -0.30), (0.12, 0.07, 0.14), k=0.05),  # croup
         Ell((0, 0.97, -0.58), (0.10, 0.11, 0.07), k=0.05),  # buttocks
-        # Neck: deep at the base, set on the shoulders; the throat below.
-        Cone((0, 1.02, 0.36), (0, 1.30, 0.62), 0.13, 0.082, k=0.07, sx=0.58),
-        Cone((0, 1.30, 0.62), (0, 1.50, 0.76), 0.082, 0.068, k=0.05, sx=0.7),
-        Cone((0, 1.0, 0.50), (0, 1.40, 0.80), 0.05, 0.045, k=0.06, sx=0.8),  # throat
+        # Neck: thick and muscled, deep at the base and set wide into the shoulders and chest
+        # with a long blend, so there is no step where it meets the brisket; the throat below.
+        Cone((0, 0.98, 0.33), (0, 1.30, 0.62), 0.16, 0.094, k=0.11, sx=0.64),
+        Cone((0, 1.30, 0.62), (0, 1.50, 0.76), 0.094, 0.072, k=0.06, sx=0.74),
+        Cone((0, 0.96, 0.48), (0, 1.40, 0.80), 0.068, 0.05, k=0.09, sx=0.82),  # throat
         # Head: cranium, the long face, cheeks and lower jaw, the muzzle and nose.
         Ell((0, 1.535, 0.835), (0.066, 0.068, 0.085), k=0.03),
         Cone((0, 1.515, 0.88), (0, 1.395, 1.105), 0.058, 0.034, k=0.03, sx=0.82),
@@ -112,11 +118,21 @@ def deer():
          "cannon": (0.02, 0.018), "fet": 0.025, "past": 0.017, "hoof": 0.022},
         {"ham": (0.08, 0.16, 0.14), "thigh": (0.09, 0.07), "gaskin": (0.07, 0.03), "hockr": 0.026,
          "cannon": (0.021, 0.018), "fet": 0.025, "past": 0.017, "hoof": 0.022}))
-    ear = {"length": 0.2, "width": 0.105, "thick": 0.006, "cup": 0.026,
-           "dir": v3(0.78, 0.5, -0.38), "face": v3(0.3, 0.3, 0.9)}
+    # Large oval cupped ears, set behind and below the antler base, carried out and a little up,
+    # the hollow turned forward.
+    ear = {"length": 0.21, "width": 0.13, "thick": 0.006, "cup": 0.042,
+           "dir": v3(0.82, 0.3, -0.48), "face": v3(0.42, 0.12, 0.9)}
     eye = {"radius": 0.016}
     antler = red_deer_antlers(j["antler"])
-    return Anatomy(j, body, ear, eye, antler, voxel=0.0045, antler_voxel=0.0035)
+    # A stag's mane: the neck heavier all round, and long hair hanging in tufts under the throat.
+    mane = [
+        Cone((0, 1.02, 0.36), (0, 1.34, 0.63), 0.175, 0.104, k=0.08, sx=0.7),
+        Cone((0, 0.94, 0.50), (0, 1.33, 0.75), 0.115, 0.075, k=0.06, sx=0.95),
+    ]
+    for t, r in ((0.1, 0.062), (0.28, 0.06), (0.46, 0.056), (0.64, 0.05), (0.8, 0.042)):
+        c = lerp((0, 0.87, 0.55), (0, 1.27, 0.81), t)
+        mane.append(Ell(c, (r * 1.1, r * 1.35, r * 0.8), k=0.03))
+    return Anatomy(j, body, ear, eye, antler, voxel=0.0045, antler_voxel=0.0035, mane=mane)
 
 
 def tine(base, d, length, r0, r1, bend=v3(0, 0, 0), k=0.012, n=3):
@@ -132,23 +148,25 @@ def tine(base, d, length, r0, r1, bend=v3(0, 0, 0), k=0.012, n=3):
 
 
 def red_deer_antlers(pedicle):
-    """A royal stag's antlers (12 points), right side mirrored: long beams sweeping up, out and back,
-    brow and bez tines low and forward, a trez tine midway and a crown of three at the top."""
+    """A royal stag's antlers (14 points), right side mirrored. Following the side photos: brow and bez
+    tines low and forward, nearly level over the face; the beam rises out and back, then curves
+    forward at the top; a trez tine forward midway and a cupped crown of four on top."""
     P = pedicle
-    beam = [P, P + v3(0.07, 0.11, -0.07), P + v3(0.2, 0.28, -0.17), P + v3(0.32, 0.47, -0.2),
-            P + v3(0.37, 0.65, -0.13), P + v3(0.35, 0.78, -0.06)]
-    radii = [0.026, 0.023, 0.02, 0.017, 0.014, 0.012]
+    beam = [P, P + v3(0.06, 0.09, -0.07), P + v3(0.17, 0.25, -0.17), P + v3(0.27, 0.44, -0.21),
+            P + v3(0.32, 0.61, -0.17), P + v3(0.33, 0.72, -0.08)]
+    radii = [0.026, 0.023, 0.02, 0.017, 0.015, 0.013]
     out = [Ell(P + v3(0.004, 0.012, 0), (0.033, 0.014, 0.033), k=0.006)]  # the burr
     out += [Cone(P + v3(-0.006, -0.02, 0), P + v3(0.002, 0.01, 0), 0.02, 0.022, k=0.005)]  # pedicle
     for i in range(len(beam) - 1):
         out.append(Cone(beam[i], beam[i + 1], radii[i], radii[i + 1], k=0.012))
-    out += tine(P + v3(0.02, 0.04, -0.01), v3(0.3, 0.3, 1.0), 0.22, 0.016, 0.004, bend=v3(0, 0.35, 0))  # brow
-    out += tine(P + v3(0.06, 0.1, -0.06), v3(0.4, 0.25, 1.0), 0.17, 0.014, 0.004, bend=v3(0, 0.3, 0))  # bez
-    out += tine(lerp(beam[2], beam[3], 0.5), v3(0.15, 0.35, 1.0), 0.2, 0.013, 0.0035, bend=v3(0, 0.25, 0))  # trez
+    out += tine(P + v3(0.012, 0.03, 0.0), v3(0.22, 0.1, 1.0), 0.25, 0.017, 0.004, bend=v3(0, 0.14, 0))  # brow
+    out += tine(P + v3(0.045, 0.075, -0.05), v3(0.3, 0.12, 1.0), 0.2, 0.015, 0.004, bend=v3(0, 0.14, 0))  # bez
+    out += tine(lerp(beam[2], beam[3], 0.45), v3(0.12, 0.18, 1.0), 0.2, 0.013, 0.0035, bend=v3(0, 0.3, 0))  # trez
     top = beam[4]
-    out += tine(top, v3(-0.25, 0.6, 0.75), 0.16, 0.012, 0.003, bend=v3(0, 0.15, 0))  # crown
-    out += tine(top, v3(0.5, 0.75, -0.35), 0.15, 0.011, 0.003)
-    out += tine(beam[5], v3(-0.1, 1.0, 0.2), 0.1, 0.011, 0.003)
+    out += tine(top, v3(-0.2, 0.55, 0.8), 0.15, 0.012, 0.003, bend=v3(0, 0.2, 0))  # crown: forward,
+    out += tine(top + v3(0.0, 0.03, -0.01), v3(0.55, 0.8, 0.1), 0.14, 0.011, 0.003)  # out
+    out += tine(top + v3(0.004, 0.02, -0.02), v3(0.15, 0.85, -0.5), 0.13, 0.011, 0.003)  # back,
+    out += tine(beam[5], v3(-0.05, 1.0, 0.35), 0.1, 0.011, 0.003)  # and the beam's own tip
     return mirror(out)
 
 

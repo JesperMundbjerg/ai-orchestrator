@@ -112,3 +112,14 @@ def mesh(prims, voxel):
     points, quads = grid.convertToQuads(0.0)
     verts = lo + np.asarray(points, dtype=np.float64) * voxel
     return verts, np.asarray(quads, dtype=np.int64)
+
+
+def field(prims, pts):
+    """The smooth union's signed distance at points (N, 3), combined exactly as mesh() does."""
+    pts = np.asarray(pts, dtype=np.float64)
+    x, y, z = pts[:, 0], pts[:, 1], pts[:, 2]
+    f = np.full(len(pts), 1.0)
+    for p in prims:
+        d = p.sdf(x, y, z)
+        f = smax(f, -d, p.k) if p.sub else smin(f, d, p.k)
+    return f

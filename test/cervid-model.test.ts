@@ -45,6 +45,23 @@ for (const kind of kinds) {
     assert.ok(c.lods[1]!.indices.length * 4 < c.lods[0]!.indices.length, 'the far model is a fraction of the near one');
   });
 
+  test(`${kind}: the male's extra bulk is marked on the neck only, a few centimetres deep`, () => {
+    for (const l of c.lods) {
+      assert.equal(l.mane.length, l.positions.length / 3, `${l.name}: one mane depth per vertex`);
+      if (kind !== 'deer') continue;
+      const s = SHOULDER.deer;
+      let deep = 0, most = 0;
+      for (let i = 0; i < l.mane.length; i++) {
+        const m = l.mane[i]!, y = l.positions[i * 3 + 1]!, z = l.positions[i * 3 + 2]!;
+        assert.ok(m >= 0 && m <= 0.1, `${l.name} vertex ${i}: mane ${m}`);
+        if (m > 0.005) assert.ok(y > 0.6 * s && y < 1.4 * s && z > 0.15 && z < 0.95, `${l.name} vertex ${i}: mane off the neck at y ${y}, z ${z}`);
+        if (m > 0.03) deep++;
+        most = Math.max(most, m);
+      }
+      assert.ok(most > 0.04 && deep > 20, `${l.name}: a stag's mane (deepest ${most}, ${deep} vertices over 3 cm)`);
+    }
+  });
+
   test(`${kind}: the skeleton has every bone the runtime poses, at the shoulder height it walks by`, () => {
     assert.equal(glb.json.skins.length, 1);
     assert.deepEqual(c.bones.map((b) => b.name).sort(), [...BONES].sort());

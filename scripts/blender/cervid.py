@@ -52,6 +52,7 @@ LOD1 = {"deer": 1400, "moose": 1400}[SPECIES]
 ANTLER_TRIS = {"deer": 1800, "moose": 1800}[SPECIES]
 # Parts, as a face attribute while building (for painting and weights).
 BODY, EAR, EYE, ANTLER = 0, 1, 2, 3
+MANE_MAX = 0.09
 
 
 def B(p):
@@ -199,7 +200,7 @@ def build_eye(a, side, u=14, v=9):
 
 def build_parts(a):
     print(f"{SPECIES}: meshing the body…")
-    v, q = sdf.mesh(a.body, a.voxel)
+    v, q = sdf.mesh(a.body + a.mane, a.voxel)
     print(f"{SPECIES}: body field {len(v)} vertices; decimating")
     body = Part(*decimated("body", v, q.tolist(), LOD0 - ANTLER_TRIS - 2 * 252 - 2 * 364), BODY)
     v, q = sdf.mesh(a.antler, a.antler_voxel)
@@ -534,6 +535,14 @@ def main():
     spec = bones(a)
     names, idx, w4 = skin_weights(verts, vpart, spec)
     print(f"{SPECIES}: near {len(verts)} vertices, {len(tris)} triangles; occlusion…")
+    # The mane: how far each body vertex stands outside the female's body (her distance less the
+    # male's, so exactly 0 away from the mane whatever the decimation moved). herd.ts pulls it back
+    # in along the normal for hinds and cows, so one mesh draws both.
+    mane = np.zeros(len(verts))
+    if a.mane:
+        bv = vpart == BODY
+        mane[bv] = np.clip(sdf.field(a.body, verts[bv]) - sdf.field(a.body + a.mane, verts[bv]), 0.0, MANE_MAX)
+        print(f"{SPECIES}: mane on {int(np.sum(mane > 0.002))} vertices, up to {mane.max():.3f} m")
     reach = 0.35 if SPECIES == "deer" else 0.5
     ao = occlusion(near, verts, normals, reach)
     # Colour regions from softer weights than the skin's, so the coat shades from one to the next.
@@ -577,6 +586,8 @@ def main():
     print(f"{SPECIES}: far {len(fverts)} vertices, {len(far.data.polygons)} triangles")
 
     rig = make_armature(spec)
+    for obj, m in ((near, mane), (far, mane[nearest])):
+        obj.data.attributes.new("_MANE", "FLOAT", "POINT").data.foreach_set("value", m.astype(np.float32))
     for obj, (i4, ww) in ((near, (idx, w4)), (far, (idx[nearest], w4[nearest]))):
         obj.data.attributes.remove(obj.data.attributes["part"])
         obj.data.materials.clear()
@@ -590,7 +601,7 @@ def main():
         export_animations=False, export_skins=True, export_influence_nb=4, export_def_bones=False,
         export_yup=True, export_apply=False, export_texcoords=True, export_normals=True,
         export_tangents=False, export_materials="EXPORT", export_rest_position_armature=True,
-        export_leaf_bone=False, export_attributes=False)
+        export_leaf_bone=False, export_attributes=True)
     print(f"{SPECIES}: wrote {OUT} ({os.path.getsize(OUT)} bytes)")
     if PREVIEW:
         preview([near], PREVIEW)
