@@ -153,7 +153,7 @@ export function Butterfly({ pose, motion, bounds }: { pose: RefObject<OwlPose>; 
     // The glasses, from the head's final frame this frame, so they never lag.
     const headBone = parts.spine[0];
     // Never both: the sunglasses only on a beach seat, the dive gear only under the sea.
-    const worn = Boolean(ride) && f.worn && !(move.under > 0);
+    const worn = Boolean(ride) && f.worn && !move.under;
     if (headBone.bone && headBone.inverse) {
       G.H.multiplyMatrices(headBone.bone.matrixWorld, headBone.inverse);
       if (benchSit.head) {

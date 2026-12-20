@@ -14,7 +14,7 @@
 // face and drops back onto the seat where it lay (the beach's drop, unchanged).
 import { BufferGeometry, Float32BufferAttribute, Matrix4, Vector3 } from "three";
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
-import { BRIDGE, FRAME, LENS_FOOT, LENS_MID, LENS_TOP } from "../regions/beach/sunglasses.ts";
+import { BRIDGE, faceWidth, FRAME, LENS as EAGLE_LENS, LENS_FOOT, LENS_MID, LENS_TOP } from "../regions/beach/sunglasses.ts";
 import { beat, LEG_FOOT, STAND, type ButterflyPose } from "./butterflyPose.ts";
 import type { P3 } from "../owlPose.ts";
 
@@ -126,10 +126,16 @@ export function butterflyGlassesGeometry(): BufferGeometry {
 
 /**
  * The seat's pair (the eagle's shape, regions/beach/sunglasses.ts) as it settles on the butterfly's
- * face: its bridge at `at`, at `scale` of its size (the butterfly's model units), its lenses then
- * about where the butterfly's own lenses are, so handing over to them changes little.
+ * face: at `scale` of its size (the butterfly's model units), its bridge at `at`, worked out so the
+ * middle of its right lens lands on the middle of the butterfly's own (wherever the eagle pair's
+ * bridge sits), so handing over to them moves the lenses not at all.
  */
-export const HANDOVER = { at: [0, 0.039, -0.195] as const, scale: 0.6 } as const;
+const HANDOVER_SCALE = 0.6;
+const OWN_LENS = lensPoint(0, 0), EAGLE_LENS_MID = [faceWidth(EAGLE_LENS.z) + EAGLE_LENS.gap, EAGLE_LENS.y, EAGLE_LENS.z] as const;
+export const HANDOVER = {
+  at: [0, OWN_LENS[1] - HANDOVER_SCALE * (EAGLE_LENS_MID[1] - BRIDGE[1]), OWN_LENS[2] - HANDOVER_SCALE * (EAGLE_LENS_MID[2] - BRIDGE[2])] as const,
+  scale: HANDOVER_SCALE,
+} as const;
 /** The seat's pair drawn at nothing once the butterfly's own is on (any smaller is lost in the float's precision). */
 const GONE = 1e-4;
 const mt = new Matrix4(), ms = new Matrix4(), mb = new Matrix4().makeTranslation(-BRIDGE[0], -BRIDGE[1], -BRIDGE[2]);
