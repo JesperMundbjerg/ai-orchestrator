@@ -18,9 +18,9 @@ import type { Rect } from "../../building.ts";
 import { away, ground } from "../../wilds/land.ts";
 import { hazed } from "../../wilds/haze.ts";
 import { cost } from "../cost.ts";
-import { beach, CENTRE, COURT_YAW, COURTS, DOLPHINS, DOLPHINS_SHARE, FRAME_YAW, frameU, frameV, LEVEL, LOUNGERS, RALLY_SHARE, REEF, REEF_SHARE, SUNBATHERS_SHARE, toWorldX, toWorldZ } from "./region.ts";
+import { beach, CENTRE, COURT_YAW, COURTS, DOLPHINS, DOLPHINS_SHARE, FRAME_YAW, frameU, frameV, LEVEL, LOUNGERS, REEF, REEF_SHARE, toWorldX, toWorldZ } from "./region.ts";
 import { courtNet, courtSolids, netTexture, type CourtLook } from "./court.ts";
-import { Rally, RALLY_BUDGET, Sunbathers, SUNBATHERS_BUDGET } from "./Players.tsx";
+import { Rally, Sunbathers } from "./Players.tsx";
 import { Dolphins, DOLPHINS_BUDGET } from "./Dolphins.tsx";
 import { dive, submerged } from "./dive.ts";
 import { Reef, REEF_BUDGET } from "./Reef.tsx";
@@ -41,8 +41,6 @@ const LOOKS: readonly CourtLook[] = [
 ];
 /** Each court as Rally takes it, in world coordinates. */
 const RALLY_COURTS = COURTS.map((c) => ({ x: c.x, y: LEVEL, z: c.z, yaw: COURT_YAW }));
-/** The taken loungers as Sunbathers takes them, in world coordinates, y the lounger's origin on the ground (set when built). */
-const SPOTS = LOUNGERS.filter((l) => l.taken).map((l) => ({ x: l.x, y: 0, z: l.z, yaw: l.yaw }));
 /** Where each part is, for its activity: the two courts, the loungers, the dolphins, the reef. */
 const PLACES = [
   { x: COURTS[0].x, z: COURTS[0].z, r: 11 },
@@ -54,7 +52,7 @@ const PLACES = [
 const OFF = [false, false, false, false, false] as const;
 
 const over = (a: Budget, b: Budget) => a.calls > b.calls || a.triangles > b.triangles || a.instances > b.instances;
-for (const [name, part, share] of [["A rally", RALLY_BUDGET, RALLY_SHARE], ["The sunbathers", SUNBATHERS_BUDGET, SUNBATHERS_SHARE], ["The dolphins", DOLPHINS_BUDGET, DOLPHINS_SHARE], ["The reef", REEF_BUDGET, REEF_SHARE]] as const) {
+for (const [name, part, share] of [["The dolphins", DOLPHINS_BUDGET, DOLPHINS_SHARE], ["The reef", REEF_BUDGET, REEF_SHARE]] as const) {
   if (over(part, share)) console.error(`Beach volley: ${name} declares ${JSON.stringify(part)}, more than the ${JSON.stringify(share)} region.ts keeps for it`);
 }
 
@@ -63,7 +61,7 @@ export const beachStatus = { built: false, buildMs: 0, visible: false, active: [
 
 export function Draw({ office }: { office: Rect }) {
   const { scene, camera } = useThree();
-  const [built, setBuilt] = useState<{ root: Group; crew: Group } | null>(null);
+  const [built, setBuilt] = useState<{ root: Group; crew: Group; spots: { x: number; y: number; z: number; yaw: number }[] } | null>(null);
   const [active, setActive] = useState<readonly boolean[]>(OFF);
   /** The eye under the water in the reef's dive site (dive.ts), for the dolphins. */
   const [under, setUnder] = useState(false);
@@ -120,13 +118,15 @@ export function Draw({ office }: { office: Rect }) {
     crew.name = "Beach volley — crew";
     crew.matrixAutoUpdate = false;
     crew.matrix.copy(root.matrix).invert();
-    for (const spot of SPOTS) spot.y = ground(spot.x, spot.z, office);
+    // The taken loungers as Sunbathers takes them, in world coordinates, y the lounger's base on the
+    // ground: made once with the drawing, so the array keeps its identity.
+    const spots = LOUNGERS.filter((l) => l.taken).map((l) => ({ x: l.x, y: ground(l.x, l.z, office), z: l.z, yaw: l.yaw }));
 
     root.add(sand, sea, solids, net, crew);
     scene.add(root);
     beachStatus.built = true; beachStatus.buildMs = Math.round(performance.now() - started);
     beachStatus.own = cost(root);
-    setBuilt({ root, crew });
+    setBuilt({ root, crew, spots });
     return () => {
       scene.remove(root);
       solidsGeometry.dispose(); solidsMaterial.dispose();
@@ -171,7 +171,7 @@ export function Draw({ office }: { office: Rect }) {
   return createPortal(
     <>
       {RALLY_COURTS.map((court, i) => <Rally key={i} court={court} seed={i + 1} active={active[i]!} />)}
-      <Sunbathers spots={SPOTS} active={active[2]!} />
+      <Sunbathers spots={built.spots} active={active[2]!} />
       <Dolphins centre={DOLPHINS} water={WATER} radius={DOLPHINS.radius} active={active[3]!} submerged={under} />
       <Reef centre={REEF} radius={REEF.radius} water={WATER} active={active[4]!} office={office} />
     </>,

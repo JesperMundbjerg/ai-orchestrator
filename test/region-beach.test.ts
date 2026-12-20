@@ -6,8 +6,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { WORLD } from "../src/ui/world/regions/index.ts";
 import {
-  beach, CENTRE, COURT, COURT_YAW, COURTS, DOLPHINS, DOLPHINS_SHARE, LEVEL, LOUNGERS, PAD, RALLY_SHARE, REEF, REEF_SHARE,
-  SCENERY_BUDGET, SUNBATHERS_SHARE, SUNBATHERS, sandWeight,
+  beach, CENTRE, COURT, COURT_YAW, COURTS, DOLPHINS, DOLPHINS_SHARE, LEVEL, LOUNGERS, PAD, REEF, REEF_SHARE,
+  SCENERY_BUDGET, SUNBATHERS, sandWeight,
 } from "../src/ui/world/regions/beach/region.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { generate, ground, meadow, WATER, chunkAt, CHUNK, GRID } from "../src/ui/world/wilds/land.ts";
@@ -15,6 +15,8 @@ import { toward } from "../src/ui/world/regions/place.ts";
 import { populate, stepAnimals, type Animal } from "../src/ui/world/wilds/animals.ts";
 import { inside } from "../src/ui/world/regions/registry.ts";
 import { assertRegionContract } from "./region-contract.fixture.ts";
+import { RALLY_BUDGET } from "../src/ui/world/regions/beach/rally.ts";
+import { SUNBATHERS_BUDGET } from "../src/ui/world/regions/beach/athleteSun.ts";
 
 const plan = planBuilding([], [], []), office = plan.bounds;
 const heightAt = (x: number, z: number) => WORLD.height(x, z, meadow(x, z, office), office);
@@ -155,7 +157,7 @@ test("its Areas entry looks along both courts from their east end, off the court
 
 test("its budget is its own drawing plus the crew's shares: two rallies, the sunbathers, the dolphins, the reef", () => {
   for (const k of ["calls", "triangles", "instances"] as const) {
-    assert.equal(beach.budget[k], SCENERY_BUDGET[k] + 2 * RALLY_SHARE[k] + SUNBATHERS_SHARE[k] + DOLPHINS_SHARE[k] + REEF_SHARE[k]);
+    assert.equal(beach.budget[k], SCENERY_BUDGET[k] + 2 * RALLY_BUDGET[k] + SUNBATHERS_BUDGET[k] + DOLPHINS_SHARE[k] + REEF_SHARE[k]);
   }
   assert.equal(SCENERY_BUDGET.calls, 4);
 });

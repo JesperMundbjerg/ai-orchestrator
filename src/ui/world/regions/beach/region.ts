@@ -11,6 +11,8 @@
 // is turned FRAME_YAW about y to match.
 import { look } from "../place.ts";
 import type { Budget, Region } from "../types.ts";
+import { SUNBATHERS_BUDGET } from "./athleteSun.ts";
+import { RALLY_BUDGET } from "./rally.ts";
 
 const WATER = -0.8;
 /** The pad's middle, on the 4 m terrain grid (so the drawn sand lines up with the terrain's cells): on the −z axis. */
@@ -85,19 +87,18 @@ const WET = [0.42, 0.33, 0.2];
 /** What the region's own drawing costs at most, apart from the crew's parts (measured: see WILDS.md). */
 export const SCENERY_BUDGET: Budget = { calls: 4, triangles: 36000, instances: 0 };
 /**
- * The shares kept for the crew's drawings mounted under the region's root: one court's rally
- * (Players.tsx `RALLY_BUDGET`), the sunbathers (`SUNBATHERS_BUDGET`, all of them), the dolphins
- * (Dolphins.tsx) and the reef (Reef.tsx). region.ts is imported by the workers and must not import
- * the drawing, so the shares are declared here; Draw.tsx reports an error if a part declares more,
- * and the headless check measures everything together.
+ * The crew's drawings mounted under the region's root: a rally per court (`RALLY_BUDGET`, from the
+ * pure rally.ts) and the sunbathers (`SUNBATHERS_BUDGET`, all of them, from the pure athleteSun.ts)
+ * count their own budgets. The dolphins (Dolphins.tsx) and the reef (Reef.tsx) declare theirs only
+ * in their drawing, which region.ts must not import (the workers import it), so their shares are
+ * kept here; Draw.tsx reports an error if either declares more, and the headless check measures
+ * everything together.
  */
-export const RALLY_SHARE: Budget = { calls: 8, triangles: 16000, instances: 64 };
-export const SUNBATHERS_SHARE: Budget = { calls: 2, triangles: 32000, instances: 24 };
 export const DOLPHINS_SHARE: Budget = { calls: 3, triangles: 22280, instances: 177 };
 export const REEF_SHARE: Budget = { calls: 18, triangles: 160000, instances: 712 };
 /** How many loungers have someone on them. */
 export const SUNBATHERS = LOUNGERS.filter((l) => l.taken).length;
-const total = (k: keyof Budget) => SCENERY_BUDGET[k] + 2 * RALLY_SHARE[k] + SUNBATHERS_SHARE[k] + DOLPHINS_SHARE[k] + REEF_SHARE[k];
+const total = (k: keyof Budget) => SCENERY_BUDGET[k] + 2 * RALLY_BUDGET[k] + SUNBATHERS_BUDGET[k] + DOLPHINS_SHARE[k] + REEF_SHARE[k];
 
 export const beach: Region = {
   id: "beach",
