@@ -11,31 +11,28 @@
 // docs/WILDS.md, "Putting the skis on anywhere").
 //
 // They point the way the eagle faces when the snow falls that way (FALLS), so the founder chooses the
-// line by looking down it. Facing up or across the hill, where it would stand or only creep along at the minimum push, they point
-// down the fall line instead, and on the flat down the run. Near a side they never point out of the
-// band as the edge's stop reads it: there they point just back in.
+// line by looking down it. Facing up or across the hill, where it would stand or only skate along on
+// its legs, they point down the fall line instead, and on the flat down the run. (Until December
+// 2026 they turned back in near the groomed run's sides, whose edge stops are gone: steer.ts.)
 import type { SkiArea } from "./ski.ts";
-import { BAND, OFF_WIDE, RUN } from "./mountain.ts";
+import { BAND, BOTTOM, OFF_WIDE, RUN } from "./mountain.ts";
 import { EAGLE_R, OBSTACLES, touching } from "./offPiste.ts";
-import { EDGE, STILL, U_STOP, U_TOP, leftAt, outLeft, outRight, rightAt, runFrom, runPoint, station } from "./steer.ts";
+import { SPAN, STILL, U_STOP, U_TOP, leftAt, rightAt, runFrom, runPoint, station } from "./steer.ts";
 
 /** Within this many plan metres of skiable snow the eagle is on the mountain, and the skis can go on. */
 export const REACH = 25;
 /** The lowest start: the top of the flat apron, where standing still ends a descent. */
 export const START_LAST = U_STOP - STILL;
-/** Starts this far inside the band's sides, so the edge's stop doesn't hold the skis at once. */
+/** Starts this far inside the groomed band's sides (or the off-piste's). */
 export const INSIDE = 1;
 /** Facing a way the snow falls at least this steeply (rise over run), the skis point that way. */
 export const FALLS = 0.08;
 /** Gentler than this all round is the flat: the skis point down the run. */
 const LEVEL = 0.02;
-/** The snow's slope is read over this half-length, as steer.ts reads it. */
-const SPAN = 2;
+/** Within this many plan metres of the base station the eagle is at the lift, not on the mountain (the run's end now reaches nearer it than REACH). */
+const BASE = 15;
 /** Pushed out of an obstacle to this much beyond touching it. */
 const CLEAR = 0.05;
-/** Near a side, the skis point at least this far (radians) back in from where the edge's stop begins. */
-const ALONG = 0.15;
-const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 /** Where the skis go on: in the run's frame and the plan, which way they point (lift convention, atan2(dx, dz)), and how far that is from where the eagle was. */
 export interface Spot { u: number; s: number; x: number; z: number; yaw: number; moved: number }
@@ -75,7 +72,7 @@ export function skiable(area: SkiArea, u: number, s: number): boolean {
  * further than REACH: the eagle is not on the mountain.
  */
 export function skiSpot(area: SkiArea, x: number, z: number, facing: number, out: Spot): Spot | null {
-  if (!nearSkiArea(x, z)) return null;
+  if (!nearSkiArea(x, z) || Math.hypot(x - BOTTOM.x, z - BOTTOM.z) < BASE) return null;
   runFrom(area, x, z, AT);
   // The frame's crossing lines fan out beyond the bends' radius: far off the run is not on it.
   if (Math.abs(AT.s) > 120) return null;
@@ -106,12 +103,5 @@ export function skiSpot(area: SkiArea, x: number, z: number, facing: number, out
   const gz = (area.groundAt(p.x, p.z + SPAN) - area.groundAt(p.x, p.z - SPAN)) / (2 * SPAN);
   const drop = -(gx * Math.sin(facing) + gz * Math.cos(facing));
   out.yaw = drop >= FALLS ? Math.atan2(Math.sin(facing), Math.cos(facing)) : Math.hypot(gx, gz) >= LEVEL ? Math.atan2(-gx, -gz) : down;
-  // Within EDGE of a side, never pointing out of the band as steer.ts reads it (out of a side's line
-  // where it moves out, out of the way down where it moves in): turned just back in, so the edge's
-  // stop doesn't hold the skis from the start.
-  const a = wrap(down - out.yaw), lo = leftAt(u), hi = rightAt(u);
-  const least = s < lo + EDGE ? outLeft(u) + ALONG : -Infinity;
-  const most = s > hi - EDGE ? outRight(u) - ALONG : Infinity;
-  if (a < least || a > most) out.yaw = wrap(down - Math.min(most, Math.max(least, a)));
   return out;
 }

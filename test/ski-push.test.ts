@@ -3,13 +3,14 @@
 // rest short of the lift line, on the run or on the flat apron below it; slow or stuck, its legs
 // bring it to a useful speed within a few seconds, with a quicker, deeper stride.
 import { test } from "node:test";
+import { pilot } from "./ski-pilot.fixture.ts";
 import assert from "node:assert/strict";
 import { SkiArea, placement } from "../src/ui/world/regions/mountain/ski.ts";
 import { descend, pairAt, skiing } from "../src/ui/world/regions/mountain/descent.ts";
 import { skiPose } from "../src/ui/world/regions/mountain/liftRide.ts";
 import { intoLine } from "../src/ui/world/regions/mountain/ride.ts";
 import { RUN_LENGTH } from "../src/ui/world/regions/mountain/mountain.ts";
-import { H, LIMIT, PULSE, STRIDE, U_STOP, V_LEGS, V_MIN, leftAt, runPoint, startOn, stepRun, type Run } from "../src/ui/world/regions/mountain/steer.ts";
+import { H, LIMIT, PULSE, STILL, STRIDE, U_STOP, V_LEGS, V_MIN, leftAt, runPoint, startOn, stepRun, type Run } from "../src/ui/world/regions/mountain/steer.ts";
 
 const area = new SkiArea({ minX: -24, maxX: 24, minZ: -22, maxZ: 21 });
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -17,14 +18,12 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const CLOCKS = [1234.5, 1241.8, 1250.1, 1263.4];
 /** The heading straight up the lift line. */
 const UP = area.gripAt(0, placement()).yaw;
-/** The founder steering down the run, as test/steer.test.ts does: towards the middle of the band, then hands off. */
-function homeward(r: Run): number {
-  if (r.done) return 0;
-  const most = r.v < 0.5 ? 0.3 : 0.8, lo = leftAt(r.u), slope = Math.atan(leftAt(r.u + 0.5) - leftAt(r.u - 0.5));
-  let want = Math.max(-most, Math.min(most, Math.atan2((leftAt(r.u + 8) + LIMIT) / 2 - r.s, 8)));
-  if (r.s < lo + 4) want = Math.max(want, slope + 0.2);
-  return Math.abs(r.a - want) < 0.1 ? 0 : r.a > want ? -1 : 1;
-}
+/**
+ * The founder steering down the run: the careful test pilot (test/ski-pilot.fixture.ts), back
+ * towards the centreline from anywhere on the snow, and on the lower run over to its right, the
+ * lift line's side (the finish used to herd it there; now the founder chooses).
+ */
+const homeward = (r: Run | null) => pilot(area, r, (u) => (u > 200 ? 12 : 0));
 /** A turn left (A) or right (D) until the skis point at the lift. */
 const towardLift = (r: Run) => { const off = wrap(UP - r.yaw); return off > 0.15 ? -1 : off < -0.15 ? 1 : 0; };
 /** Where the lift line's mouth begins along the lane (u): turning left for it any earlier runs into the band's left side, whose edge stops it. */
@@ -37,19 +36,22 @@ const lane = (u: number, s: number, v: number, yaw: number | null, clock: number
 };
 const joined = (r: Run) => { const p = runPoint(area, r.u, r.s); return intoLine(area, p.x, p.z, r.yaw); };
 
-test("steered down the run, the eagle never comes to rest short of the end of the run-out, from the top or from slow anywhere on the lower run", () => {
+test("steered down the run, the eagle never comes to rest short of the bottom, from the top or from slow anywhere on the lower run, and let go there it stops", () => {
+  // (Until December 2026 the run-out braked it to a stop in its last metres; now nothing brakes it
+  // short of the bottom, and it stops where the founder lets go within STILL metres of it.)
   for (const clock of CLOCKS) {
     for (const [u0, v0, s0] of [[150, 0, 12], [230, 0, 12], [260, 1, 14], [270, 0, 14], [275, 0, 16], [285, 0, 12], [295, 0.5, 15]] as const) {
       const r = lane(u0, s0, v0, null, clock);
       let t = 0, rested = -1;
       while (!r.done && t < 90) {
-        stepRun(area, r, homeward(r), r); t += H;
-        // After its first seconds it is never at rest (or creeping) anywhere short of the run-out.
-        if (t > 3 && r.v < V_MIN && r.brake === 0 && rested < 0) rested = r.u;
+        // Let go in the run's last metres.
+        stepRun(area, r, r.u > U_STOP - 12 ? 0 : homeward(r), r); t += H;
+        // After its first seconds it is never at rest (or creeping) anywhere short of where it was let go.
+        if (t > 3 && r.v < V_MIN && rested < 0 && r.u < U_STOP - 12) rested = r.u;
       }
-      assert.ok(r.done && r.u >= U_STOP, `from u ${u0}, s ${s0} at ${v0} m/s (clock ${clock}): ran out at ${r.u.toFixed(1)} of ${U_STOP.toFixed(1)}, not stuck (t ${t.toFixed(0)} s)`);
-      assert.equal(rested, -1, `from u ${u0} at ${v0} m/s: it was never slower than ${V_MIN} m/s before the run-out (rested at ${rested.toFixed(1)})`);
-      assert.ok(RUN_LENGTH - r.u < 12, `and stops within ${(RUN_LENGTH - r.u).toFixed(1)} m of the run's end`);
+      assert.ok(r.done && r.u >= U_STOP - STILL, `from u ${u0}, s ${s0} at ${v0} m/s (clock ${clock}): stopped at the bottom, at ${r.u.toFixed(1)} (t ${t.toFixed(0)} s)`);
+      assert.equal(rested, -1, `from u ${u0} at ${v0} m/s: it was never slower than ${V_MIN} m/s before it was let go (rested at ${rested.toFixed(1)})`);
+      assert.ok(r.u < RUN_LENGTH + 20, `and stops near the run's end (${(r.u - RUN_LENGTH).toFixed(1)} m past it)`);
     }
   }
 });
@@ -76,7 +78,7 @@ test("from standing or slow on the lower run and the flat apron the eagle skates
     let t = 0, slowest = Infinity;
     while (t < 20 && !joined(r) && !r.done) {
       stepRun(area, r, lineward(r), r); t += H;
-      if (t > 2.5 && r.brake === 0) slowest = Math.min(slowest, r.v);
+      if (t > 2.5) slowest = Math.min(slowest, r.v);
     }
     tried++;
     assert.ok(joined(r), `from (${u}, ${s}) at ${v} m/s (clock ${clock}): in the lift line after ${t.toFixed(1)} s (stopped at u ${r.u.toFixed(1)}, s ${r.s.toFixed(1)}, v ${r.v.toFixed(2)})`);
@@ -94,8 +96,9 @@ test("pointed at the lift on the flat apron and left alone, the legs skate it on
 });
 
 test("slow or stuck the legs work harder: a useful speed within a few seconds, a quicker stride and a deeper surge", () => {
-  // Standing on the flat in any direction, and standing on the gentle lower slope: up to pace in 3 s.
-  for (const [u, s, yaw] of [[296, 12, null], [296, 12, UP], [292, 14, UP + 0.5], [262, 11, null], [240, 12, null]] as const) {
+  // Standing on the flat pointed at the lift, and standing on the gentle lower slope: up to pace in 3 s.
+  // (Hands off at the bottom pointed anywhere else, it has arrived and stops: test/steer.test.ts.)
+  for (const [u, s, yaw] of [[270, 12, null], [296, 12, UP], [292, 14, UP + 0.5], [262, 11, null], [240, 12, null]] as const) {
     const r = lane(u, s, 0, yaw, CLOCKS[0]!);
     let t = 0;
     while (t < 3 && !r.done) { stepRun(area, r, 0, r); t += H; }

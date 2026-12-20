@@ -49,11 +49,11 @@ function founder(_t: number, r: Run | null): number {
   return Math.abs(r.a - want) < 0.1 ? 0 : r.a > want ? -1 : 1;
 }
 /** A whole descent from skis on at `start`, drawn every `dt` seconds with `steer(t, run)` held, until it stops. */
-function descent(start: number, steer: (t: number, r: Run | null) => number = founder, dt = 1 / 60, each: (t: number, pose: SkiPose) => void = () => {}) {
+function descent(start: number, steer: (t: number, r: Run | null) => number = founder, dt = 1 / 60, each: (t: number, pose: SkiPose, inLine: boolean) => void = () => {}) {
   const d = descend(area, start), run = skiing(area, d), out = skiPose();
   let t = 0;
-  each(0, run.pose(start, out, steer(0, run.run())));
-  while (!out.done && t < 300) { t += dt; run.pose(start + t, out, steer(t, run.run())); each(t, out); }
+  each(0, run.pose(start, out, steer(0, run.run())), run.line() !== null);
+  while (!out.done && t < 300) { t += dt; run.pose(start + t, out, steer(t, run.run())); each(t, out, run.line() !== null); }
   return { d, run, out, t };
 }
 
@@ -104,9 +104,10 @@ test("the descent keeps clear of every skier on the snow, whenever the skis go o
   let least = Infinity;
   for (let i = 0; i < 60; i++) {
     const at = T + i * (area.period / 60) + 0.37;
-    // Hands off (it stops at the first edge it points out of; 40 s is well past that), or steered down the run.
-    descent(at, i % 2 ? founder : () => 0, 0.1, (t, out) => {
-      if (t > 40 && i % 2 === 0) return;
+    // Hands off (the first 40 s: it goes where the snow takes it), or steered down the run.
+    descent(at, i % 2 ? founder : () => 0, 0.1, (t, out, inLine) => {
+      // (In the lift line its own rules hold: CLEAR of the queue, beside its chair's other rider; test/ski-lift.test.ts.)
+      if ((t > 40 && i % 2 === 0) || inLine) return;
       for (let k = 0; k < SKIERS; k++) {
         if (area.skierAt(k, at + t, p, true).kind === POSE.sit) continue;
         least = Math.min(least, Math.hypot(p.x - out.x, p.z - out.z));

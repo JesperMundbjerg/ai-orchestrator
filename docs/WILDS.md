@@ -509,6 +509,51 @@ The founder asked (2026-12-20): the skiing eagle stops before it reaches the bot
 
 Slow or stuck, the legs show it: the stride quickens by up to 55% (`HURRY`, from 7 rad/s) and each push's surge deepens from 0.6 to 0.9 of the mean (`PULSE_STUCK`), so a visible dig-in and kick. The ski's stroke itself is bigger by about half (`owlPose.ts`: `PUSH_OUT` 0.105, `PUSH_BACK` 0.12, `PUSH_LIFT` 0.075, `SPLAY` 0.28, `SINK_MOST` 0.1, from 0.07, 0.08, 0.05, 0.2, 0.07): the pushing ski slides out and back about 30% further as drawn (0.20 against 0.15 bird units, the rest held by the leg's reach), lifts higher on its return and opens a wider V; the skis stay planted (never under the snow, the lift only on the return stroke). Walking, standing and the chair ride are untouched: the constants act only with the skis on and the legs pushing, so push 0 is the same stance. Hands off with the skis pointing out of the band still stops at the edge, and a stop at an edge or against an obstacle stays a stop (the founder's choices). Checks: `node --test test/ski-push.test.ts` (steered runs never come to rest before the run-out from the top or from slow, wherever on the lower run and the lane; from standing or slow the eagle skates on, turns towards the lift at its mouth and joins the line; pointed at the lift on the flat it skates on; slow or stuck it is past 3.3 m/s within 3 s, strides quicker and kicks deeper; pointed up a steep slope no push, fast down the run the legs rest). `node test/ski-push.browser.mjs` (scratch office through the launcher, headless; `WILDS_OFFICE_ROOT` names a built tree, so the same three runs record before and after) records a steered descent turned left into the lift line, a hands-off run from the lower run (it still rests at the band's right edge: the founder's choice), and the stuck-then-skating close-up, each a webm with frames and samples. Measured on this change: entering the line at 4.8 m/s (2.8 before), and from standing on the gentle finish past 3.4 m/s within 1 s and the run-out reached in 15 s (20 s before). `test/ski-lift.test.ts`, `test/steer.test.ts` and `test/descent.test.ts` allow for the stronger push (more starts reach an edge within 4 s, the whole descent about 38 s).
 
+### Skiing free on the snow
+
+The founder asked (2026-12-20): "there are still issues with skiing, it has a hard time at the bottom of the hill, and it seems like there are only certain paths it can take. Whenever skiing on snow it should be able to go down. and whenever it gets stuck the avatar should use legs more to pile up enough speed to get unstuck. now its a weird feeling to be on snow and suddenly slow down in certain areas". This supersedes the edge stops, the sides that move in and the run-out brake described in the sections above; where they disagree, this section holds.
+
+**Reproduced** (pure physics, `~/.review-inbox/handoffs/office-visuals/ski-free/evidence/before/physics-traces.json`, and in the browser on the base build `a32df50`, `evidence/before/`). Speed collapsed in three places, each an invisible rule rather than the snow:
+- the **edge stop** (`EDGE`, `EDGE_REACH`): within 3.5 m of the groomed band's sides, skis pointing out stopped dead, though open snow went on past them (from 14 m down at the left side: 9.9 → 5.7 m/s, then standing);
+- the **finish's left side moving in** (`leftAt`, `outLeft`, `CARRY_SLACK`, `PINNED`): from about 200 m down it closed the band to an 8.5 m lane at the bottom (s +9), herding and braking anything outside it. In the browser, the same steering that now reaches the lift stood at 0 m/s for over two minutes at u 236 s 5 (from the top), u 210 s −7 and u 267 s 10;
+- the **run-out brake** (`brake`, `U_STOP`'s plough): it braked every descent to a stop before the lift line whatever the keys.
+
+**Now** (`steer.ts`): position is kept in the world's plan (x, z), and the run's frame (u, s) is only read out. Gravity is the drawn snow's own gradient (`SkiArea.groundAt`, memoised), so anywhere on snow that falls away, the eagle goes down it. No lanes, edge stops, herding or run-out brake remain. What still slows or stops it is real:
+- where the **snow ends** (`mountain.skiableSnow`, `snowMargin`): the skis slide along that edge, keeping the share of their speed that goes along it (`RIM_*`). This is the one place the skis turn without A or D;
+- **obstacles** (`obstacles.ts`, new): the world's own pines, oaks and rocks on the mountain (worked out from exactly land.ts's scenery rules a chunk at a time, so a tree the founder sees is a tree the skis meet), the off-piste's obstacles, the lift towers, the stations' columns and huts, and the top station's bull wheel (slid round). Crashes are as before. Hands off against an obstacle it steps round only where the snow falls on past it; on the flat, or wedged between two obstacles, it stands until a key turns it;
+- **skiers** (`AVOID`, `GAP`), as before, never pushing it off the snow;
+- pointed **up a real slope** (steeper than `CLIMB` 0.07) hands off, it stands;
+- a **skid** brakes, as before.
+
+The descent ends by standing still hands off near the run's end (`STILL`, 1.6 s idle), or by skiing into the lift line's mouth pointing up it (`ride.intoLine`, as before). The way up the line now turns the skis at most 2.5 rad/s (`ride.SWING`), so joining at speed no longer snaps the heading, and the lean comes from the turn.
+
+**Legs** (`steer.ts`: `PUSH` 6, `V_LEGS` 6, `DIG_MORE`, `HERRING`; `owlPose.ts`: `DIG_*`): wherever the snow alone would leave it slower than 6 m/s and it isn't skidding, it skates, up to `CLIMB` uphill on its own. Slow or stuck it **digs in** at once (`Run.dig`, eased in over 0.3 s): up to half again more push, a quicker stride, and a deeper, wider, higher stroke drawn in the legs (`DIG_STROKE`, `DIG_LIFT`, `DIG_SPLAY`, `DIG_LEAN`). From standing on the run-out it is past 2.6 m/s in 0.5 s and 5 m/s in about 1.5 s. With A or D held, or once dug in, it herringbones up to `HERRING` (0.4) of uphill, so a held key always frees it, even from a hollow. It never climbs on its own.
+
+**Kept as they were**: the fixed 1/120 s step (deterministic at any frame rate, no per-step allocation), crashes and getting up, the skiers, the lift line and the chair with skis on. Skis put on anywhere still go on within the groomed band and the off-piste (`anywhere.ts`), now no nearer than 15 m to the base station (`BASE`), since the run reaches it.
+
+Checks:
+- `node --test test/ski-free.test.ts` (new):
+  - on a grid of snow points pointed down the fall line, it always gains speed;
+  - wherever the snow falls along its way, hands off, it never slows (in over 20,000 such steps);
+  - from 12 spots on the run-out flat, steered to the lift, it is in the line within 20 s;
+  - random keys over the mountain, and whenever it stands a second, a held key frees it within 4 s;
+  - stuck on the flat, the legs dig in at once and ease as speed comes;
+  - the obstacles are where the world draws trees and rocks;
+  - the height the skis read is the drawn ground's exactly, and the steps are deterministic.
+- Existing tests whose rule changed were updated:
+  - `ski-real` (the finish no longer herds: "nothing herds it on the finish");
+  - `offpiste` (the outer side holds nothing back; random keys stay on the snow);
+  - `anywhere`, `steer` and `ski-push` (no edge stops; hands off it goes where the snow takes it);
+  - `ski-lift` (stuck examples away from uphill);
+  - `descent` (the skier gap is not checked in the lift line, where `CLEAR` rules);
+  - `owl-pose` (the dig's lift in the float allowance).
+- `node test/ski-free.browser.mjs` (isolated scratch office through `scripts/lib/scratch-office.ts`, headless Chromium, ANGLE Metal, 1280×720; `PLAYWRIGHT_MODULE` points at an installed playwright; `WILDS_OFFICE_ROOT` measures another build, without asserting). It drives real keys from `__wilds`:
+  - a descent from the top station's pair;
+  - three starts across the run's width (K at u 60 s −14, u 150 s +14, u 225 s −13), each holding its line across the run to the finish and then turning to the lift line's mouth;
+  - a stuck-then-free clip: turned up the hill and let go, it stands; then a key turns it round and it skates free to the lift.
+
+  It saves a webm and samples per run, `speeds.json` and `speeds.png`, and asserts every run ends in the lift line with no unexpected slowdowns: never under 1.5 m/s once going, away from the line's mouth, an obstacle, a crash or the snow's edge.
+
 ## The beach
 
 Two beach-volleyball courts stand side by side on a sand beach at the north tip of the lake straight behind the office (the water opposite the front door, on the −z axis), the pad's middle at (0, −108), about 85 m behind the office's back wall. They are a region ([REGIONS.md](REGIONS.md)), `src/ui/world/regions/beach/`, clear of the office and the mountain (`WORLD.overlapping` lists only the beach), and an Areas entry, **Beach volley**.

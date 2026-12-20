@@ -1,26 +1,30 @@
-// Steering the founder's eagle down the groomed run with A and D: a pure, fixed-step carve or skid.
+// Steering the founder's eagle on skis with A and D: a pure, fixed-step carve or skid, anywhere on
+// the mountain's snow.
 //
-// Where the eagle is, is kept in the run's own frame: metres down the centreline (u) and metres right
-// of it (s). Which way the skis point is kept in the world: the heading (yaw), which only A and D
-// change. The skis' angle to the way down (a, positive turned right, as the founder sees it from
-// behind) follows from the two, so where the run bends under straight skis, a changes and yaw does
-// not. A turn the edges can hold (GRIP) carves: the skis go where they point. A tighter one skids:
-// the way the eagle goes (yaw + skid) lags the skis, which scrape across and brake (SKID_BRAKE), so
-// a tap costs little and a held turn at speed brakes hard. Turning is all the founder decides;
-// gravity does the rest. The pull along the skis is read from
-// the drawn snow itself (`SkiArea.groundAt`), so the fall line, not the centreline, is fastest;
-// turning across it slows the eagle, and pointing back up stops it and never climbs on its own. The air's
-// drag alone sets the top speed (about 16 m/s on the steep upper run). Pointing down the run or
-// across it, or anywhere on the flat apron (towards the lift as much as down the run), a hard
-// skating push keeps it going (V_MIN at least, its legs pushing it on towards V_LEGS, a brisk
-// skate) wherever the snow alone would stop it (gentle or bumpy snow, the flat, across the hill,
-// just up after a crash), so the skis are never stuck unless pointed back up a real hill, at an
-// edge's stop, or squarely at an obstacle; pointing out of the band by less than a side
-// EDGE_REACH metres away along the skis is going down the run, not out of it. Wherever that push
-// (or skating on the flat) is what keeps it going, its legs work: an alternating skating stride
-// (`stride`, `push`), quicker and kicking deeper the slower it is, each push of the legs timed with
-// a surge of the push's pull. Standing still on purpose, it only shuffles (`still`). Steering works
-// through the run-out's brake too, so a late turn left still takes it into the lift line (ride.ts).
+// Where the eagle is, is kept in the world's plan (x, z). Which way the skis point is kept in the
+// world too: the heading (yaw), which only A and D change. A turn the edges can hold (GRIP) carves:
+// the skis go where they point. A tighter one skids: the way the eagle goes (yaw + skid) lags the
+// skis, which scrape across and brake (SKID_BRAKE), so a tap costs little and a held turn at speed
+// brakes hard. Turning is all the founder decides; gravity does the rest. The pull along the skis is
+// read from the drawn snow itself (`SkiArea.groundAt`), so the fall line is fastest wherever the
+// eagle is (on the groomed run, beside it, in the off-piste, on the open snow beyond), turning
+// across it slows the eagle, and pointing back up a real slope stops it. The air's drag alone sets
+// the top speed (about 16 m/s on the steep upper run).
+//
+// Since December 2026 nothing invisible holds it: there are no lanes, no edge stops at the groomed
+// run's sides and no run-out brake (the founder: "whenever skiing on snow it should be able to go
+// down"). What stops it is real: where the snow ends (the meadow below the snow line, bare rock;
+// it slides along that edge, keeping the share of its speed that goes along it), and what stands on
+// the snow (the world's trees and rocks, the off-piste's obstacles, the lift's towers, the stations;
+// obstacles.ts), and the top station's bull wheel, which it slides round.
+//
+// The legs: wherever the snow alone would leave it slower than V_LEGS (the flat, gentle snow, across
+// the hill, a little uphill, just up after a crash) and it isn't skidding to brake, it skates: PUSH
+// m/s² from standing, less as it goes, up to V_LEGS, against no more than CLIMB of uphill. Slow or
+// stuck, it digs in harder (`dig`, up to DIG_MORE more push, a quicker stride and a deeper, wider
+// stroke, owlPose.ts), so it piles up speed and moves on; it never sits stuck on snow it can skate.
+// Pointed up a real slope (steeper than CLIMB) it stands until A or D turn it, as a skier would.
+// Standing still on purpose (pointed up, against an obstacle or the snow's edge), it only shuffles.
 //
 // Every step is H seconds of the skiers' own clock, whatever the frame rate: `stepRun` is a pure
 // function of (state, steer) to the next state, and a frame takes as many whole steps as fit (the
@@ -28,54 +32,49 @@
 // no autopilot, no S-turns, no straightening down the run. A held key turns them; let go, the turn
 // eases out and the skis hold the heading they were left at.
 //
-// Nothing else turns the skis, the edges included. Bounds without walls: within EDGE of either side
-// of the groomed band, skis pointing out of it brake evenly to a stop SHORT inside the side, and the
-// eagle stands there until A or D points them back in (the founder's choice: stop at the edge, never
-// steered round it). Sliding aside from a skier, round the top station and the run-out move the eagle
-// or slow it and leave its heading as it was. Towards the bottom the band's left side moves right,
-// so the eagle finishes in its own lane south of the skiers' line and the queue, and runs out to a
-// stop LEAVE metres before the run's end, its skis pointing the way they came in.
+// The run's own frame (u metres down the centreline, s metres right of it) is still read out every
+// step (`Run.u`, `.s`, `.a`): where skis go on (anywhere.ts), the bottom (standing still hands off
+// near the run's end ends the descent) and the checks read it. It never bounds the eagle.
 //
-// Skiers: within AVOID metres the eagle slides aside, away from the skier (across the run), and no
-// closer than GAP: a skier closing faster than the slide is undone by pushing the eagle back out
-// to GAP, straight away from the skier. The skiers themselves never notice; their motion is theirs.
+// Skiers: within AVOID metres the eagle slides aside, away from the skier, and no closer than GAP:
+// a skier closing faster than the slide is undone by pushing the eagle back out to GAP, straight
+// away from the skier. The skiers themselves never notice; their motion is theirs.
 //
-// The top: steering starts at the pair, before the run's own start, so above u = 0 the frame
-// carries on straight up the run's first heading (to U_TOP, the pair's level). The top station's
-// bull wheel and the low chairs coming into it are kept out of: the eagle slides round them.
-//
-// The off-piste (mountain.ts, offPiste.ts): from OFF_IN to OFF_OUT the right side is a gap onto
-// rough snow, and the band's right side there is the off-piste's outer side (`rightAt`), with the
-// same stop at the edge. Its trees, rocks and stumps are never skied into: running into one faster
-// than CRASH_V is a crash. The eagle falls over beside it, downhill, lies FALL seconds and gets up
-// where it fell, skis on and heading as it was (the founder's choice, `offpiste-crash`). Slower,
-// or a glancing touch, it is held at the obstacle's side and keeps only the speed that carries it
-// past. Up again, the minimum push slides it round the obstacle and on, unless it points squarely
-// at it: then it stands against it until A or D turn it off.
+// Crashes: running into an obstacle faster than CRASH_V is a crash. The eagle falls over beside
+// it, downhill, lies FALL seconds and gets up where it fell, skis on and heading as it was (the
+// founder's choice, `offpiste-crash`). Slower, or a glancing touch, it is held at the obstacle's
+// side and keeps only the speed that carries it past. Up again, the legs slide it round the
+// obstacle and on, unless it points squarely at it: then it stands against it until A or D turn it.
 import type { Lane, SkiArea } from "./ski.ts";
-import { POSE, SKIERS, placement } from "./ski.ts";
-import { BOTTOM, RUN, RUN_LENGTH, RUN_LENGTHS, TOP as STATION, between, outerAt } from "./mountain.ts";
-import { EAGLE_R, OBSTACLES, touching } from "./offPiste.ts";
+import { GAUGE, POSE, SKIERS, placement } from "./ski.ts";
+import { BOTTOM, RUN, RUN_LENGTH, RUN_LENGTHS, TOP as STATION, outerAt, skiableSnow, snowMargin } from "./mountain.ts";
+import { obstaclesOf, type Post } from "./obstacles.ts";
+import { EAGLE_R } from "./offPiste.ts";
 
 /** Seconds per step: every descent is stepped on this grid of the skiers' clock. */
 export const H = 1 / 120;
-/** The groomed band: skis pointing out of it stop SHORT inside a side, braking from EDGE inside it; never past LIMIT; at the finish the left side is at FINISH_LEFT. */
-export const LIMIT = 17.5, EDGE = 3.5, SHORT = 0.5, FINISH_LEFT = 9;
-/** The left side moves from -LIMIT to FINISH_LEFT between these distances down the run. */
-const HERD_FROM = 175, HERD_TO = 255;
-/** The run-out: braking begins LEAVE metres before the run's end and stops within RUN_OUT. */
-export const LEAVE = 14, RUN_OUT = 6;
+/** The groomed run's left side, metres left of the centreline (its right side is `rightAt`): where skis go on (anywhere.ts) and what is groomed; never a bound. */
+export const LIMIT = 17.5;
+/** The bottom: the last LEAVE metres of the run, where standing still hands off for STILL_FOR seconds within STILL metres above it ends the descent. */
+export const LEAVE = 14;
 export const U_STOP = RUN_LENGTH - LEAVE;
 /** The frame reaches this far above the run's start: the pair's level, a little above. */
 export const U_TOP = -13;
 /** Kept this far (plan metres) from the top station's bull wheel and from the line's first STATION_DOWN metres below it. */
 export const STATION_R = 3.6;
 export const STATION_DOWN = 6;
-/** Above this far down the run the station is near enough to check. */
-const STATION_BELOW = 12;
-/** Standing still hands off for STILL_FOR seconds within STILL metres of the run-out (on the flat apron) ends the descent there. */
+/** Standing still hands off for STILL_FOR seconds within STILL metres of the bottom ends the descent there. */
 export const STILL = 30;
 const STILL_FOR = 1.6;
+/**
+ * Arriving there hands off, it stops skating and snowploughs to a stop at PLOUGH m/s², unless it
+ * is headed for the lift line, where the legs carry it on: pointing within MOUTH_AIM (radians) of
+ * its mouth's middle (MOUTH_ALONG metres behind the loading point, MOUTH_ACROSS out from the line:
+ * the middle of ride.ts's mouth), or near the mouth (within NEAR_MOUTH metres of it) and pointing
+ * within MOUTH_AIM of straight up the line, the way ride.ts takes it in.
+ */
+export const PLOUGH = 2;
+const MOUTH_AIM = 0.75, MOUTH_ALONG = -13, MOUTH_ACROSS = GAUGE + 2, NEAR_MOUTH = 25;
 /** Skiers: slid away from within AVOID, never closer than GAP (plan metres, centre to centre). */
 export const AVOID = 8, GAP = 3;
 /** Sliding aside: up to NUDGE m/s, judged on where both will be LEAD seconds on as well as where they are. */
@@ -100,40 +99,40 @@ const G = 9.81, MU = 0.04, DRAG = 0.015;
 export const GRIP = 4.5, SKID_BRAKE = 8, CARVE_LOSS = 0.05, SKID_MOST = Math.PI / 2;
 /** Skidding more than this (the sine of the skid), the legs don't push: braking, a skier doesn't skate. */
 const SKID_PUSH = 0.25;
-/** The snow's slope is read over this half-length, longer than the skis, so the apron's small bumps don't stop it. */
-const SPAN = 2;
-/** Within this of level (half a degree uphill; the apron's undulations) counts as the flat, where it may skate. */
-const FLAT = -0.008;
-/** Turn rate in rad/s standing still (a pivot) and at speed (a carve). */
-const PIVOT = 0.8, CARVE = 1.2;
+/** The snow's slope is read over this half-length, longer than the skis, so small bumps don't stop it. */
+export const SPAN = 2;
+/** Turn rate in rad/s standing still (a pivot: a quick step-turn on the spot, 0.8 until December 2026) and at speed (a carve). */
+const PIVOT = 1.4, CARVE = 1.2;
 /** The turn eases towards the key held (or let go) over these time constants: weighty, never a snap. */
 const TURN_IN = 0.2, TURN_OUT = 0.35;
-/** Within this of the stop at an edge, and pointing out, the eagle has stopped. */
-const STOPPED = 0.005;
-/** On the flat (any way it points, never uphill) the eagle skates, SKATE m/s² from standing, up to V_SKATE: a skater's pace. */
-const SKATE = 4.5, V_SKATE = 5;
-/** Snow within LEVEL (the gradient's size, about 3°) of flat is the flat: the legs work whichever way the skis point on it, towards the lift as much as down the run. */
-const LEVEL = 0.05;
 /**
- * The minimum push: pointing down the run or across it (within UPHILL of the way down), or on
- * snow that is flat (LEVEL: the apron, whichever way the skis point), the legs push the skis
- * on, PUSH m/s² from standing (a hard skating push-off) and less as they go, to V_LEGS (a brisk
- * skate, short of a crash's speed) wherever the snow underfoot would hold them slower (the
- * off-piste's bumps, a gentle stretch, the flat apron, getting up after a crash): never slower
- * than V_MIN for long, so they are never stuck. Pointing back up a real hill there is none, and
- * the edge's stop and the run-out's brake override it.
+ * The legs: wherever the snow would hold the skis slower (and they aren't skidding to brake), they
+ * skate them on, PUSH m/s² from standing (a hard skating push-off) and less as they go, to V_LEGS
+ * (a brisk skate, short of a crash's speed), so they are never slower than V_MIN for long. Up a
+ * slope gentler than CLIMB (rise over run, 4°) they still skate, less the slope's pull; steeper,
+ * there is no push and the skis stop, pointed up the hill. Slow with A or D held, though, or once
+ * they are digging in (DIG_CLIMB of the way), they herringbone up to HERRING (rise over run, 22°)
+ * standing, less as they go: a key always frees the eagle, even from a hollow where the snow ends
+ * below it, and let go it climbs on the way it points. Never pressed, it never climbs on its own.
  */
-export const V_MIN = 1.5, V_LEGS = 5, PUSH = 4.5, UPHILL = Math.PI / 2;
+export const V_MIN = 1.5, V_LEGS = 6, PUSH = 6, CLIMB = 0.07, HERRING = 0.4;
+const DIG_CLIMB = 0.3;
 /**
- * The legs at work: while the push or the skate on the flat is what keeps the skis going (slower
- * than V_LEGS on snow that gives little, or skating), the eagle skates: STRIDE radians a second of
- * an alternating stride, each leg's push a surge of the pull (PULSE either side of its mean, so on
- * average it is the push above). Slow or stuck, it works harder: the stride quickens by up to
- * HURRY (from standing) and the surge deepens to PULSE_STUCK, so a clear dig-in and kick with each
- * leg. The effort shown eases over EFFORT seconds; standing still on purpose (not pushing, slower
- * than RESTING), `still` eases in over STILL_IN.
+ * Digging in: slow or stuck (slower than V_LEGS while the legs work), the legs push up to DIG_MORE
+ * harder again, eased in over DIG_IN seconds and out over EFFORT; owlPose.ts draws the stroke
+ * deeper and wider with it.
  */
-export const STRIDE = 7, HURRY = 0.55, PULSE = 0.6, PULSE_STUCK = 0.9, RESTING = 0.05;
+export const DIG_MORE = 0.5;
+const DIG_IN = 0.3;
+/**
+ * The legs at work: while the legs are what keeps the skis going, the eagle skates: STRIDE radians
+ * a second of an alternating stride, each leg's push a surge of the pull (PULSE either side of its
+ * mean, so on average it is the push above). Slow or stuck, it works harder: the stride quickens by
+ * up to HURRY (from standing) and the surge deepens to PULSE_STUCK, so a clear dig-in and kick with
+ * each leg. The effort shown eases over EFFORT seconds; standing still on purpose (not pushing,
+ * slower than RESTING), `still` eases in over STILL_IN.
+ */
+export const STRIDE = 7, HURRY = 0.9, PULSE = 0.6, PULSE_STUCK = 1, RESTING = 0.05;
 const EFFORT = 0.25, STILL_IN = 0.5;
 /** The lean eases over LEAN_IN seconds; the view's heading follows the skis over VIEW seconds. */
 const LEAN_IN = 0.12, LEAN_MOST = 0.85, VIEW = 0.8;
@@ -142,24 +141,27 @@ const LEAN_IN = 0.12, LEAN_MOST = 0.85, VIEW = 0.8;
  * top speed a brush up to about 14° off the side slides past; anything more square at speed falls.
  */
 export const CRASH_V = 4;
-/** An edge's stop brakes at no more than this (m/s², a firm hockey stop) where there is room: faster, it starts braking further in, up to half the band. */
-export const EDGE_BRAKE = 6;
-/** Pointing out of the band so little that the side is further than this along the skis (metres) is going down the run, not out of it: no stop (a hair's turn, 0.1°, would otherwise cancel gravity and the legs for good). */
-export const EDGE_REACH = 40;
-/** Pointed out of the band while already at a side's stop at speed (carried there by a side that moves in), it brakes this hard (m/s²). */
-const PINNED = 12;
 /** Held at an obstacle's side, the legs step it round with at least SLIDE of their push; pointing within SQUARE (the sine, 3°) of its middle, it stands against it. */
 export const SLIDE = 0.5, SQUARE = 0.05;
 /** Seconds a crash keeps the eagle down: falling over, lying in the snow and getting up. */
 export const FALL = 1.8;
+/**
+ * At the snow's edge: its direction is read over RIM_D metres either side; the skis turn along it at
+ * up to RIM_TURN rad/s (towards the way they point along it, or within RIM_SQUARE, the cosine, 8°,
+ * of square on, the way down it), and until they point more along it than that they stand.
+ */
+const RIM_D = 0.5, RIM_SQUARE = 0.14, RIM_TURN = 2;
 
 export interface Run {
   /** The skiers' clock this state is at (seconds, as performance.now() / 1000). */
   clock: number;
-  /** Plan metres down the centreline, and metres right of it going down. */
+  /** Where the eagle is: plan metres in the world. */
+  x: number;
+  z: number;
+  /** Read out from (x, z): plan metres down the run's centreline, and metres right of it going down. */
   u: number;
   s: number;
-  /** The skis' angle to the way down the run, positive turned right (radians). */
+  /** The skis' angle to the way down the run there, positive turned right (radians). */
   a: number;
   /** Speed, m/s, the way it goes: along the skis, less the skid. */
   v: number;
@@ -174,26 +176,27 @@ export interface Run {
   lean: number;
   /** The view's heading: the skis' heading, smoothed so a carve doesn't whip the view. */
   view: number;
-  /** The run-out's even deceleration once it has begun (m/s²), else 0; done once stopped. */
-  brake: number;
+  /** Stopped at the bottom: the descent is over. */
   done: boolean;
   /** Steps on which a skier closed in faster than the eagle slid aside, so it was pushed back out to GAP. */
   shoved: number;
   /** Seconds still to lie in the snow after a crash (0 standing); which way it fell (1 to its right, -1 left). */
   fallen: number;
   side: number;
-  /** Crashes so far; the obstacle last crashed into (its index in OBSTACLES, -1 none) and when (the clock). */
+  /** Crashes so far; the obstacle last crashed into (obstacles.ts's id, -1 none) and when (the clock). */
   crashes: number;
   hit: number;
   hitAt: number;
-  /** The obstacle it is held at the side of (-1 none). */
+  /** The obstacle it is held at the side of (-1 none); whether it is held at the snow's edge. */
   touch: number;
+  rim: boolean;
   /**
-   * The legs pushing on, 0 to 1 (eased): the minimum push or the skate on the flat is what keeps it
-   * going. Where it is in its stride (radians, 0 to 2π; the right leg pushes over the first half).
-   * How far it stands still on purpose, 0 to 1 (eased): an edge's stop, against an obstacle, pointed up.
+   * The legs pushing on, 0 to 1 (eased): they are what keeps it going. How hard they dig in, 0 to 1
+   * (eased): slow or stuck while pushing. Where it is in its stride (radians, 0 to 2π; the right leg
+   * pushes over the first half). How far it stands still on purpose, 0 to 1 (eased).
    */
   push: number;
+  dig: number;
   stride: number;
   still: number;
 }
@@ -201,15 +204,18 @@ export interface Run {
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const TRACK: Lane = { pace: 1, amp: 0, wave: 1, phase: 0, shift: 0 };
-const AT = placement(), SK = placement(), TOP_AT = { u: 0, s: 0 };
+const AT = placement(), SK = placement(), POST: Post = { x: 0, z: 0, r: 0 }, NEAR = { u: 0, s: 0, yaw: 0 };
 const OTHERS = new Float64Array(SKIERS * 4);
+/** The frame reaches this far past the run's end, straight on (the apron and the lift's mouth beyond it). */
+const U_PAST = 60;
 
 /** The plan point s metres right of the centreline at u, and the centreline's heading there (AT.yaw). Reuses AT. */
 export function runPoint(area: SkiArea, u: number, s: number) {
   TRACK.shift = s;
-  area.carve(TRACK, Math.max(0, u), AT, true);
-  // Above the run's start, straight on up its first heading.
-  if (u < 0) { AT.x += Math.sin(AT.yaw) * u; AT.z += Math.cos(AT.yaw) * u; }
+  area.carve(TRACK, clamp(u, 0, RUN_LENGTH), AT, true);
+  // Above the run's start, and past its end, straight on along its first and last headings.
+  const over = u < 0 ? u : u > RUN_LENGTH ? u - RUN_LENGTH : 0;
+  if (over !== 0) { AT.x += Math.sin(AT.yaw) * over; AT.z += Math.cos(AT.yaw) * over; }
   return AT;
 }
 /** (u, s) of a plan point at or above the run's start (exact there, where the frame is straight), written into `out`. */
@@ -247,51 +253,90 @@ export function runFrom(area: SkiArea, x: number, z: number, out: { u: number; s
   return out;
 }
 /**
+ * The read-out of (x, z) in the run's frame, from `u` (where it was a step ago, so a few rounds
+ * along the crossing lines settle it): u, s and the centreline's heading there, into NEAR.
+ */
+function frameNear(area: SkiArea, x: number, z: number, u: number) {
+  let p = runPoint(area, u, 0);
+  for (let k = 0; k < 6; k++) {
+    const along = (x - p.x) * Math.sin(p.yaw) + (z - p.z) * Math.cos(p.yaw);
+    const next = clamp(u + clamp(along, -5, 5), U_TOP - U_PAST, RUN_LENGTH + U_PAST);
+    if (Math.abs(next - u) < 1e-6) break;
+    u = next; p = runPoint(area, u, 0);
+  }
+  NEAR.u = u; NEAR.s = (x - p.x) * -Math.cos(p.yaw) + (z - p.z) * Math.sin(p.yaw); NEAR.yaw = p.yaw;
+  return NEAR;
+}
+/**
  * Pushes (u, s) out of the top station: the bull wheel, with the chairs swinging round it, and the
  * line's first STATION_DOWN metres below it, where the chairs still hang low. Returns the push in
  * metres (0 when clear).
  */
 export function station(area: SkiArea, at: { u: number; s: number }): number {
-  const p = runPoint(area, at.u, at.s), dx = (STATION.x - BOTTOM.x) / area.line, dz = (STATION.z - BOTTOM.z) / area.line;
-  const down = clamp(-((p.x - STATION.x) * dx + (p.z - STATION.z) * dz), 0, STATION_DOWN);
-  const ox = p.x - (STATION.x - dx * down), oz = p.z - (STATION.z - dz * down), d = Math.hypot(ox, oz);
-  if (d >= STATION_R) return 0;
-  const tx = Math.sin(p.yaw), tz = Math.cos(p.yaw), push = STATION_R - d;
-  // Straight out from the line (to the run's right, the pair's side, when right on it).
-  const ux = d > 1e-6 ? ox / d : -tz, uz = d > 1e-6 ? oz / d : tx;
-  at.s = clamp(at.s + push * (ux * -tz + uz * tx), -LIMIT, LIMIT);
-  at.u = clamp(at.u + push * (ux * tx + uz * tz), U_TOP, RUN_LENGTH);
+  const p = runPoint(area, at.u, at.s), px = p.x, pz = p.z, tx = Math.sin(p.yaw), tz = Math.cos(p.yaw);
+  const push = keepOut(area, px, pz, KEPT);
+  if (push === 0) return 0;
+  const ox = KEPT.x - px, oz = KEPT.z - pz;
+  at.s = at.s + (ox * -tz + oz * tx);
+  at.u = clamp(at.u + (ox * tx + oz * tz), U_TOP, RUN_LENGTH);
   return push;
 }
-/** How fast the centreline turns at u, radians a metre (positive turning left, as yaw grows). */
-function bend(area: SkiArea, u: number): number {
-  const a = Math.max(0, u - 1), b = Math.min(RUN_LENGTH, u + 1);
-  const ya = runPoint(area, a, 0).yaw, yb = runPoint(area, b, 0).yaw;
-  return wrap(yb - ya) / (b - a);
+const KEPT = { x: 0, z: 0 };
+/** The plan point (x, z) pushed out of the top station's keep-out, into `out`; returns the push (0 when clear). */
+function keepOut(area: SkiArea, x: number, z: number, out: { x: number; z: number }): number {
+  out.x = x; out.z = z;
+  const dx = (STATION.x - BOTTOM.x) / area.line, dz = (STATION.z - BOTTOM.z) / area.line;
+  const down = clamp(-((x - STATION.x) * dx + (z - STATION.z) * dz), 0, STATION_DOWN);
+  const ox = x - (STATION.x - dx * down), oz = z - (STATION.z - dz * down), d = Math.hypot(ox, oz);
+  if (d >= STATION_R - 1e-9) return 0;
+  const push = STATION_R - d;
+  // Straight out from the line (to the line's right, the pair's side, when right on it).
+  const ux = d > 1e-6 ? ox / d : dz, uz = d > 1e-6 ? oz / d : -dx;
+  out.x = x + ux * push; out.z = z + uz * push;
+  return push;
 }
-/** The groomed band's left side at u (metres right of the centreline; negative is left); its right side is LIMIT. */
-export const leftAt = (u: number) => -LIMIT + (LIMIT + FINISH_LEFT) * between(HERD_FROM, HERD_TO, u);
-/** How far the band's left side moves right per metre down the run at u. */
-const leftSlope = (u: number) => (leftAt(u + 0.5) - leftAt(u - 0.5));
-/** The band's right side at u: LIMIT, or where the off-piste opens, its outer side. */
+/** Whether skis at (x, z) going `travel` are headed for the lift line (see MOUTH_AIM). */
+function towardMouth(area: SkiArea, x: number, z: number, travel: number): boolean {
+  const g = area.gripAt(0, GRIP_AT), dx = Math.sin(g.yaw), dz = Math.cos(g.yaw);
+  // The loading point is GAUGE right of the station's middle (ride.ts's liftFrame).
+  const mx = g.x - dz * GAUGE + dx * MOUTH_ALONG + dz * MOUTH_ACROSS, mz = g.z + dx * GAUGE + dz * MOUTH_ALONG - dx * MOUTH_ACROSS;
+  if (Math.abs(wrap(Math.atan2(mx - x, mz - z) - travel)) < MOUTH_AIM) return true;
+  return Math.hypot(mx - x, mz - z) < NEAR_MOUTH && Math.abs(wrap(g.yaw - travel)) < MOUTH_AIM;
+}
+const GRIP_AT = placement();
+/** The groomed run's left side at u (metres right of the centreline; negative is left): where skis go on (anywhere.ts). Never a bound. */
+export const leftAt = (_u: number) => -LIMIT;
+/** The groomed run's right side at u: LIMIT, or where the off-piste opens, its outer side. */
 export const rightAt = (u: number) => outerAt(u);
-const rightSlope = (u: number) => (rightAt(u + 0.5) - rightAt(u - 0.5));
-/** Where a side moves in, skis pointing up to this far out of the way down (radians; no further than the side moves in) still count as going down the run: the run bends under straight skis by about this much beside them. */
-export const CARRY_SLACK = 0.1;
-/**
- * The angle off the way down (a, positive right) past which skis at the left side point out of the
- * band: the side's own line where it moves out or runs straight; where it moves in (it carries
- * the eagle along), the way down, less CARRY_SLACK.
- */
-export function outLeft(u: number): number {
-  const line = Math.atan(leftSlope(u));
-  return line > 0 ? -Math.min(CARRY_SLACK, line) : line;
+
+/** Whether skis at plan (x, z), on snow sloping `steep` (rise over run), are on snow they run on. */
+export const onSnow = (area: SkiArea, x: number, z: number, steep: number) => skiableSnow(x, z, area.groundAt(x, z), steep);
+const margin = (area: SkiArea, x: number, z: number, steep: number) => snowMargin(x, z, area.groundAt(x, z), steep);
+/** The nearest point on snow round a circle (centre cx, cz, radius `rad`) from (x, z) on it, into `out`; false if none within a half turn. */
+function round(area: SkiArea, cx: number, cz: number, rad: number, x: number, z: number, steep: number, out: { x: number; z: number }): boolean {
+  const from = Math.atan2(x - cx, z - cz);
+  for (let k = 1; k <= 80; k++) for (let side = -1; side <= 1; side += 2) {
+    const a = from + side * k * 0.04;
+    out.x = cx + Math.sin(a) * rad; out.z = cz + Math.cos(a) * rad;
+    if (onSnow(area, out.x, out.z, steep)) return true;
+  }
+  return false;
 }
-/** As outLeft, for the right side: skis at it pointing right of this point out. */
-export function outRight(u: number): number {
-  const line = Math.atan(rightSlope(u));
-  return line < 0 ? Math.min(CARRY_SLACK, -line) : line;
+const ROUND = { x: 0, z: 0 };
+
+/** How steeply the snow at (x, z) falls along heading `yaw` (rise over run, read over SPAN as the steps read it; negative uphill). */
+export function dropAlong(area: SkiArea, x: number, z: number, yaw: number): number {
+  const gx = (area.groundAt(x + SPAN, z) - area.groundAt(x - SPAN, z)) / (2 * SPAN), gz = (area.groundAt(x, z + SPAN) - area.groundAt(x, z - SPAN)) / (2 * SPAN);
+  return -(gx * Math.sin(yaw) + gz * Math.cos(yaw));
 }
+/** The snow's fall line at (x, z) (a heading, lift convention) and how steep it is (rise over run), into `out`. */
+export function fallLine(area: SkiArea, x: number, z: number, out: { yaw: number; slope: number }) {
+  const gx = (area.groundAt(x + SPAN, z) - area.groundAt(x - SPAN, z)) / (2 * SPAN), gz = (area.groundAt(x, z + SPAN) - area.groundAt(x, z - SPAN)) / (2 * SPAN);
+  out.yaw = Math.atan2(-gx, -gz); out.slope = Math.hypot(gx, gz);
+  return out;
+}
+/** Whether the skis of `r` point up a slope too steep to skate (steeper than CLIMB): no legs there. */
+export const uphill = (area: SkiArea, r: Run) => dropAlong(area, r.x, r.z, r.yaw) < -CLIMB;
 
 export const copyRun = (from: Run, to: Run): Run => Object.assign(to, from);
 
@@ -305,8 +350,8 @@ export function startAt(area: SkiArea, clock: number, x: number, z: number, yaw:
 }
 /** A steered state at (u, s) in the run's frame (anywhere on the mountain, anywhere.ts), otherwise as startAt. */
 export function startOn(area: SkiArea, clock: number, u: number, s: number, yaw: number, v: number, view: number): Run {
-  const a = wrap(runPoint(area, u, s).yaw - yaw);
-  return { clock, u, s, a, v, skid: 0, turn: 0, idle: 0, yaw, lean: 0, view, brake: 0, done: false, shoved: 0, fallen: 0, side: 1, crashes: 0, hit: -1, hitAt: -1, touch: -1, push: 0, stride: 0, still: 0 };
+  const p = runPoint(area, u, s), a = wrap(p.yaw - yaw);
+  return { clock, x: p.x, z: p.z, u, s, a, v, skid: 0, turn: 0, idle: 0, yaw, lean: 0, view, done: false, shoved: 0, fallen: 0, side: 1, crashes: 0, hit: -1, hitAt: -1, touch: -1, rim: false, push: 0, dig: 0, stride: 0, still: 0 };
 }
 
 /**
@@ -322,14 +367,15 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
   // Lying in the snow after a crash: nothing moves and no key turns the skis until it is up.
   if (r.fallen > 0) {
     r.fallen = Math.max(0, r.fallen - H); r.v = 0; r.turn = 0; r.skid = 0;
-    r.push -= r.push * (1 - Math.exp(-H / EFFORT)); r.still -= r.still * (1 - Math.exp(-H / STILL_IN));
+    r.push -= r.push * (1 - Math.exp(-H / EFFORT)); r.dig -= r.dig * (1 - Math.exp(-H / EFFORT)); r.still -= r.still * (1 - Math.exp(-H / STILL_IN));
     r.idle = steer === 0 ? Math.min(STILL_FOR, r.idle + H) : 0;
     r.lean -= r.lean * (1 - Math.exp(-H / LEAN_IN));
     r.view = wrap(r.view + wrap(r.yaw - r.view) * (1 - Math.exp(-H / VIEW)));
     return r;
   }
-  let { u, s, a, v } = r;
-  const lo = leftAt(u), hi = rightAt(u), v0 = v;
+  let { x, z, v } = r;
+  let v0 = v;
+  const obstacles = obstaclesOf(area);
   // What the skis are asked to do: the key held, else nothing (the turn eases out and the heading holds).
   const command = steer === 0 ? 0 : Math.sign(steer);
   r.idle = steer === 0 ? Math.min(STILL_FOR, r.idle + H) : 0;
@@ -350,57 +396,65 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
   const travel = Math.abs(gap) <= reach ? yaw : wrap(went + Math.sign(gap) * reach * Math.cos(gap));
   const slip = travel === yaw ? 0 : Math.abs(Math.sin(gap));
   // Gravity along the way it goes, from the snow's own slope under it.
-  const at = runPoint(area, u, s), fx = Math.sin(travel), fz = Math.cos(travel), e = SPAN;
-  a = wrap(at.yaw - yaw);
-  const ta = wrap(at.yaw - travel);
-  const gx = (area.groundAt(at.x + e, at.z) - area.groundAt(at.x - e, at.z)) / (2 * e);
-  const gz = (area.groundAt(at.x, at.z + e) - area.groundAt(at.x, at.z - e)) / (2 * e);
-  const drop = -(gx * fx + gz * fz), norm = Math.sqrt(1 + drop * drop);
-  // Whether the legs push this step: the push or the skate is what keeps it going.
-  let pushing = false, hurry = 1;
-  if (r.brake > 0) v = Math.max(0, v - r.brake * H);
-  else {
-    const swing = Math.abs(wrap(travel - went)) / H;
-    const snow = (G * drop) / norm - (MU * G) / norm - DRAG * v * v - CARVE_LOSS * v * swing - SKID_BRAKE * slip;
-    const level = Math.hypot(gx, gz) < LEVEL;
-    const skate = drop > FLAT && (level || Math.abs(a) < 1) ? SKATE * Math.max(0, 1 - v / V_SKATE) * (level ? 1 : 1 - Math.abs(a)) : 0;
-    const floor = (Math.abs(a) <= UPHILL || level) && slip < SKID_PUSH ? PUSH * (1 - v / V_LEGS) : -Infinity;
-    // Each leg's push is a surge of the pull, in time with the stride shown (none until it shows),
-    // deeper the slower it is.
-    const slow = 1 - clamp(v / V_LEGS, 0, 1);
-    hurry = 1 + HURRY * slow;
-    const kick = 1 - (PULSE + (PULSE_STUCK - PULSE) * slow) * r.push * Math.cos(2 * r.stride);
-    let accel = snow + skate * kick;
-    if (floor > -Infinity) accel = Math.max(accel, floor > 0 ? floor * kick : floor);
-    pushing = skate > 0.1 || (floor > -Infinity && v < V_LEGS && snow + skate < PUSH / 2);
-    // Near a side going out of the band: gravity no longer pushes, and it brakes evenly to a stop
-    // SHORT inside the side, from EDGE inside it, or faster, from where a stop at EDGE_BRAKE needs (no
-    // further in than half the band). Pointing back in, it goes again. Out is out of the side's own
-    // line where it moves out (the off-piste opening); where it moves in (the finish's left side, the
-    // off-piste's funnel) it is out of the run's way down (CARRY_SLACK aside): going down the run or
-    // between that and the side's line, the side carries it along (below), as the founder chose
-    // (`ski-real-edges`).
-    const zone = clamp(SHORT + (v * v) / (2 * EDGE_BRAKE), EDGE, Math.max(EDGE, (hi - lo) / 2));
-    const out = s > hi - zone ? Math.sin(ta - outRight(u)) : s < lo + zone ? Math.sin(outLeft(u) - ta) : 0;
-    const room = s > hi - zone ? hi - SHORT - s : s - lo - SHORT;
-    if (out > 1e-6 && (room <= STOPPED || room < out * EDGE_REACH)) {
-      // (Already at the stop, or pressed against a side that carried it, it stops at once when slow,
-      // else as hard as a skier can, PINNED, held at the side.)
-      accel = room > STOPPED ? Math.min(0, accel) - (v * v * out) / (2 * room) : v < V_MIN ? -Infinity : Math.min(0, accel) - PINNED;
-      pushing = false;
-    }
-    v = Math.max(0, v + accel * H);
+  const fx = Math.sin(travel), fz = Math.cos(travel), e = SPAN;
+  const gx = (area.groundAt(x + e, z) - area.groundAt(x - e, z)) / (2 * e);
+  const gz = (area.groundAt(x, z + e) - area.groundAt(x, z - e)) / (2 * e);
+  const steep = Math.hypot(gx, gz), drop = -(gx * fx + gz * fz), norm = Math.sqrt(1 + drop * drop);
+  const swing = Math.abs(wrap(travel - went)) / H;
+  const snow = (G * drop) / norm - (MU * G) / norm - DRAG * v * v - CARVE_LOSS * v * swing - SKID_BRAKE * slip;
+  // The legs: skating on wherever the snow gives less, harder when slow (digging in), each leg's
+  // push a surge of the pull in time with the stride shown (none until it shows), deeper the slower
+  // it is; never up a real slope, never while skidding to brake (but along the snow's edge, where the
+  // skis skid round to follow it, they skate on).
+  const slow = 1 - clamp(v / V_LEGS, 0, 1), hurry = 1 + HURRY * slow;
+  const kick = 1 - (PULSE + (PULSE_STUCK - PULSE) * slow) * r.push * Math.cos(2 * r.stride);
+  // At the bottom, hands off a while and not pointed at the lift's mouth, it has arrived: no more
+  // skating, and it snowploughs to a stop (then the descent is over, below).
+  const stopping = r.u >= U_STOP - STILL && r.idle >= STILL_FOR && !towardMouth(area, x, z, travel);
+  const climb = CLIMB + (command !== 0 || r.dig > DIG_CLIMB ? (HERRING - CLIMB) * slow : 0);
+  const legs = !stopping && drop >= -climb && (slip < SKID_PUSH || r.rim) ? PUSH * (1 + DIG_MORE * r.dig) * (1 - v / V_LEGS) * kick + Math.min(0, (G * drop) / norm) : -Infinity;
+  const accel = stopping ? Math.min(snow, -PLOUGH) : Math.max(snow, legs);
+  let pushing = legs > snow + 0.05 && v < V_LEGS;
+  v = Math.max(0, v + accel * H);
+  // On: along the way it goes, never off the snow it runs on. At the snow's edge (the meadow below
+  // the snow line, bare rock) the way it goes turns along it, the nearest way round that stays on
+  // snow (downhill first), keeping the share of its speed that goes that way: the skis, still
+  // pointing where they did, skid along the edge (and brake as a skid does) until A or D turn
+  // them along it or away. Square on, it stands there.
+  const wasOn = onSnow(area, x, z, steep), step = v * H;
+  let nx = x + fx * step, nz = z + fz * step, rim = false, way = travel;
+  if (step > 0 && wasOn && !onSnow(area, nx, nz, steep)) {
+    rim = true;
+    // The edge's inward normal: where the snow's margin grows, round where it is now; the edge runs
+    // square to it. Along it the way the skis point, unless that climbs it (steeper than CLIMB) or
+    // they point square on: then the way down it.
+    const mx = margin(area, x + RIM_D, z, steep) - margin(area, x - RIM_D, z, steep), mz = margin(area, x, z + RIM_D, steep) - margin(area, x, z - RIM_D, steep), ml = Math.hypot(mx, mz);
+    if (ml > 0) {
+      const inx = mx / ml, inz = mz / ml, along = fx * -inz + fz * inx, down = gx * inz - gz * inx;
+      const sign = Math.abs(along) > RIM_SQUARE && down * Math.sign(along) >= -CLIMB ? Math.sign(along) : down !== 0 ? Math.sign(down) : 1, tx = -inz * sign, tz = inx * sign;
+      const share = Math.max(0, fx * tx + fz * tz);
+      // The skis follow the edge round, as a skier does where the snow ends.
+      const edge = Math.atan2(tx, tz);
+      yaw = wrap(yaw - clamp(wrap(yaw - edge), -RIM_TURN * H, RIM_TURN * H));
+      let found = false;
+      if (share > RIM_SQUARE) {
+        nx = x + tx * share * step; nz = z + tz * share * step;
+        // (Round a curving edge: eased back onto the snow a little at a time.)
+        for (let k = 0; k < 4 && !(found = onSnow(area, nx, nz, steep)); k++) { nx += inx * step * 0.25; nz += inz * step * 0.25; }
+      }
+      if (found) { way = edge; v *= share; }
+      else {
+        // No way along it (square on, or a pinched corner): it stops against the edge, keeping only
+        // the share of its speed along it, eased back off the edge onto the snow (so it is never
+        // pinned there: the skis, turning along it, or a held key, free it); nowhere better, it stands.
+        v *= share;
+        nx = x + inx * step; nz = z + inz * step;
+        if (!(margin(area, nx, nz, steep) > margin(area, x, z, steep))) { nx = x; nz = z; v = 0; }
+      }
+    } else { nx = x; nz = z; v = 0; pushing = false; }
   }
-  // Along the run and across it. The band's sides hold it in; at a side that moves in, going
-  // between the run's way down and the side's line, it goes along the side's line, carried by it,
-  // at its speed. Once outside the band (pushed by a skier) it goes no further out.
-  const lineL = Math.atan(leftSlope(u)), lineR = Math.atan(rightSlope(u));
-  const go = s <= lo + 1e-6 && lineL > 0 && ta >= outLeft(u) && ta < lineL ? lineL : s >= hi - 1e-6 && lineR < 0 && ta <= outRight(u) && ta > lineR ? lineR : ta;
-  const along = v * Math.cos(go) * H, across = v * Math.sin(go) * H;
-  // (Nudged past the left side by a skier, it moves in with the side by `carry`, never further out.)
-  const k = bend(area, u), held = (to: number, was: number, carry: number) => clamp(to, was >= lo - 1e-6 ? leftAt(u) : Math.min(leftAt(u), was + carry), was <= hi + 1e-6 ? rightAt(u) : Math.max(rightAt(u), hi));
-  u = clamp(u + along / Math.max(0.3, 1 + s * k), U_TOP, RUN_LENGTH);
-  s = held(s + across, s, Math.max(0, leftAt(u) - lo));
+  x = nx; z = nz;
+  r.rim = rim;
   // Out of the skiers' way: slide aside within AVOID (now, or LEAD seconds on), and never closer than GAP.
   const now = r.clock;
   for (let i = 0; i < SKIERS; i++) {
@@ -409,53 +463,58 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
     area.skierAt(i, now + LEAD, SK, true);
     OTHERS[i * 4 + 2] = SK.kind === POSE.sit ? NaN : SK.x; OTHERS[i * 4 + 3] = SK.z;
   }
-  const middle = (leftAt(u) + LIMIT) / 2;
-  let p = runPoint(area, u, s), nx = -Math.cos(p.yaw), nz = Math.sin(p.yaw);
-  const ex = p.x + Math.sin(travel) * v * LEAD, ez = p.z + Math.cos(travel) * v * LEAD;
-  const nudged = s;
+  // Across the way it goes: (-cos, sin) is to its right.
+  const rx = -Math.cos(travel), rz = Math.sin(travel);
+  const ex = x + fx * v * LEAD, ez = z + fz * v * LEAD;
   for (let i = 0; i < SKIERS; i++) {
-    const x = OTHERS[i * 4]!, xl = OTHERS[i * 4 + 2]!;
+    const sx = OTHERS[i * 4]!, lx0 = OTHERS[i * 4 + 2]!;
     let dx = Infinity, dz = 0, d = Infinity;
-    if (x === x) { dx = p.x - x; dz = p.z - OTHERS[i * 4 + 1]!; d = Math.hypot(dx, dz); }
-    if (xl === xl) {
-      const lx = ex - xl, lz = ez - OTHERS[i * 4 + 3]!, l = Math.hypot(lx, lz);
+    if (sx === sx) { dx = x - sx; dz = z - OTHERS[i * 4 + 1]!; d = Math.hypot(dx, dz); }
+    if (lx0 === lx0) {
+      const lx = ex - lx0, lz = ez - OTHERS[i * 4 + 3]!, l = Math.hypot(lx, lz);
       if (l < d) { dx = lx; dz = lz; d = l; }
     }
     if (d >= AVOID) continue;
-    const sideways = dx * nx + dz * nz, side = sideways > 0.25 ? 1 : sideways < -0.25 ? -1 : middle >= s ? 1 : -1;
-    s += side * NUDGE * (1 - d / AVOID) * H;
+    const sideways = dx * rx + dz * rz, side = sideways > 0.25 ? 1 : sideways < -0.25 ? -1 : r.s >= 0 ? 1 : -1;
+    const ax = x + rx * side * NUDGE * (1 - d / AVOID) * H, az = z + rz * side * NUDGE * (1 - d / AVOID) * H;
+    if (!wasOn || onSnow(area, ax, az, steep)) { x = ax; z = az; }
   }
-  s = held(s, nudged, 0);
-  p = runPoint(area, u, s);
-  let tx = Math.sin(p.yaw), tz = Math.cos(p.yaw);
-  nx = -tz; nz = tx;
   for (let i = 0; i < SKIERS; i++) {
-    const x = OTHERS[i * 4]!;
-    if (x !== x) continue;
-    const dx = p.x - x, dz = p.z - OTHERS[i * 4 + 1]!, d = Math.hypot(dx, dz);
+    const sx = OTHERS[i * 4]!;
+    if (sx !== sx) continue;
+    const dx = x - sx, dz = z - OTHERS[i * 4 + 1]!, d = Math.hypot(dx, dz);
     if (d >= GAP) continue;
-    // Straight away from the skier (across the run when right on top of it), back out to GAP; on the
-    // groomed run, though maybe past the finish's moving left side.
-    const ux = d > 1e-6 ? dx / d : nx * (middle >= s ? 1 : -1), uz = d > 1e-6 ? dz / d : nz * (middle >= s ? 1 : -1), push = GAP - d;
-    s = clamp(s + push * (ux * nx + uz * nz), -LIMIT, Math.max(hi, rightAt(u)));
-    u = clamp(u + (push * (ux * tx + uz * tz)) / Math.max(0.3, 1 + s * k), U_TOP, RUN_LENGTH);
+    // Straight away from the skier (to its right when right on top of it), back out to GAP.
+    const ux = d > 1e-6 ? dx / d : rx, uz = d > 1e-6 ? dz / d : rz, push = GAP - d;
+    x += ux * push; z += uz * push;
+    if (wasOn && !onSnow(area, x, z, steep) && round(area, sx, OTHERS[i * 4 + 1]!, GAP, x, z, steep, ROUND)) { x = ROUND.x; z = ROUND.z; v = Math.min(v, Math.hypot(x - r.x, z - r.z) / H); }
+    // Held up behind it, it loses the speed it had into it (it doesn't keep gathering speed on the spot).
+    v *= 1 - clamp(-(ux * fx + uz * fz), 0, 1);
     r.shoved++;
-    p = runPoint(area, u, s); tx = Math.sin(p.yaw); tz = Math.cos(p.yaw); nx = -tz; nz = tx;
   }
   // Round the top station, never into it.
-  if (u < STATION_BELOW) { TOP_AT.u = u; TOP_AT.s = s; if (station(area, TOP_AT) > 0) { u = TOP_AT.u; s = TOP_AT.s; } p = runPoint(area, u, s); }
+  if (keepOut(area, x, z, KEPT) > 0) { x = KEPT.x; z = KEPT.z; }
   // Never into an obstacle: held at its side, out along the line from its middle. Straight at it
   // faster than CRASH_V is a crash; otherwise only the speed that carries the skis past it is kept,
   // and held there, only that share of the pull gets it going: turned well off it, it slides round.
-  const struck = touching(p.x, p.z);
+  const struck = obstacles.touching(x, z);
   if (struck >= 0) {
-    const o = OBSTACLES[struck]!, dx = p.x - o.x, dz = p.z - o.z, d = Math.hypot(dx, dz);
-    tx = Math.sin(p.yaw); tz = Math.cos(p.yaw);
+    const o = obstacles.post(struck, POST), dx = x - o.x, dz = z - o.z, d = Math.hypot(dx, dz);
     // Out from its middle (back the way the skis came, if right on it).
-    const ox = d > 1e-6 ? dx / d : -Math.sin(travel), oz = d > 1e-6 ? dz / d : -Math.cos(travel);
-    const into = -(Math.sin(travel) * ox + Math.cos(travel) * oz), push = o.r + EAGLE_R + 1e-6 - d;
-    s = clamp(s + push * (ox * -tz + oz * tx), -LIMIT, Math.max(hi, rightAt(u)));
-    u = clamp(u + (push * (ox * tx + oz * tz)) / Math.max(0.3, 1 + s * k), U_TOP, RUN_LENGTH);
+    const ox = d > 1e-6 ? dx / d : -fx, oz = d > 1e-6 ? dz / d : -fz;
+    const into = -(fx * ox + fz * oz), push = o.r + EAGLE_R + 1e-6 - d;
+    x += ox * push; z += oz * push;
+    // (An obstacle at the snow's edge: held at its side on the snow, never pushed off it.)
+    let wedged = rim;
+    if (wasOn && !onSnow(area, x, z, steep) && round(area, o.x, o.z, o.r + EAGLE_R + 1e-6, x, z, steep, ROUND)) { x = ROUND.x; z = ROUND.z; wedged = true; }
+    // (Pushed out of it into another: too narrow a gap between them to pass; it stays where it was.)
+    const other = obstacles.touching(x, z);
+    const pinched = other >= 0 && other !== struck;
+    if (pinched) { x = r.x; z = r.z; }
+    // Wedged between it and the snow's edge it keeps none of the speed it came with: only what the
+    // snow and the legs give it now takes it on, round it or (the skis turned) back out. Between two
+    // obstacles it stands, until A or D turn the skis out of the gap.
+    if (wedged) { v = Math.max(0, v - v0); v0 = 0; }
     if (v * into > CRASH_V) {
       r.crashes++; r.hit = struck; r.hitAt = r.clock; r.turn = 0; v = 0;
       // Falls over sideways, downhill: to its left where the snow rises to its right.
@@ -464,35 +523,40 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
     } else if (into > 0) {
       // Held at its side: of the speed it came with, the share that carries it past; of what the
       // snow and the legs add, the same share, but the legs step it round with at least SLIDE of
-      // theirs, unless it points squarely at it (within SQUARE): then it stands against it.
-      const past = Math.sqrt(Math.max(0, 1 - into * into)), step = past >= SQUARE && v0 < V_LEGS && Math.abs(a) <= UPHILL;
+      // theirs, unless it points squarely at it (within SQUARE): then it stands against it. (Hands
+      // off they step round only where the snow falls on past it, else it stands: never shuffling
+      // round and round a tree in the flat forest.)
+      const past = Math.sqrt(Math.max(0, 1 - into * into)), stepRound = past >= SQUARE && v0 < V_LEGS && (drop > CLIMB || (command !== 0 && drop >= -CLIMB));
       // (Squarely at it, none leaks past: the stronger legs would otherwise creep it round.)
-      v = (r.touch === struck ? v0 : v0 * past) + Math.max(0, v - v0) * (step ? Math.max(past, SLIDE) : past >= SQUARE ? past : 0);
-      if (step) pushing = true;
+      // (Still against it, it keeps the speed it slides round with; square on, none: it stands.)
+      const gain = stepRound || command !== 0 ? Math.max(0, v - v0) : Math.max(0, Math.min(v - v0, snow * H));
+      v = (r.touch === struck ? (past >= SQUARE ? v0 : 0) : v0 * past) + gain * (stepRound ? Math.max(past, SLIDE) : past >= SQUARE ? past : 0);
+      if (stepRound) pushing = true;
+      else if (command === 0) pushing = false;
     }
-    p = runPoint(area, u, s);
+    if (pinched) { v = 0; pushing = false; }
   }
   r.touch = struck;
-  // The legs: pushing on wherever the push carries it, and not against an obstacle it stands at;
-  // standing still on purpose (an edge's stop, an obstacle, pointed up), a shuffle now and then.
-  if (struck >= 0 && v < RESTING) pushing = false;
+  // The legs: pushing on wherever they carry it, and not against an obstacle or edge it stands at;
+  // digging in when slow; standing still on purpose (pointed up, at an obstacle or the edge), a
+  // shuffle now and then.
+  if ((struck >= 0 || rim) && v < RESTING) pushing = false;
   r.push += (Number(pushing) - r.push) * (1 - Math.exp(-H / EFFORT));
+  const digging = pushing ? slow : 0;
+  r.dig += (digging - r.dig) * (1 - Math.exp(-H / (digging > r.dig ? DIG_IN : EFFORT)));
   r.stride = (r.stride + STRIDE * hurry * r.push * H) % (Math.PI * 2);
-  r.still += (Number(!pushing && v < RESTING && r.brake === 0) - r.still) * (1 - Math.exp(-H / STILL_IN));
-  // The run-out: an even stop within RUN_OUT, whatever the speed it arrives with. Standing still on
-  // the last stretch, hands off a while, it has stopped there.
-  if (r.brake === 0 && u >= U_STOP) r.brake = Math.max(0.6, (v * v) / (2 * RUN_OUT));
-  if (r.brake === 0 && u >= U_STOP - STILL && r.idle >= STILL_FOR && v < 0.05) { r.brake = 0.6; v = 0; }
-  if ((r.brake > 0 && v === 0) || u >= RUN_LENGTH - 0.5) r.done = true;
-  // The heading holds in the world; the angle to the way down follows from where the eagle now is.
-  // The lean into the turn against the snow's sideways force on the skis (the carve's pull, or a
-  // skid's full grip across them), and the view following the way it goes.
+  r.still += (Number(!pushing && v < RESTING) - r.still) * (1 - Math.exp(-H / STILL_IN));
+  // Where it is now in the run's frame. Standing still near the bottom, hands off a while, it has
+  // stopped there: the descent is over.
+  const f = frameNear(area, x, z, r.u);
+  if (f.u >= U_STOP - STILL && r.idle >= STILL_FOR && v < 0.05) { v = 0; r.done = true; }
+  // The heading holds in the world. The lean into the turn against the snow's sideways force on the
+  // skis (the carve's pull, or a skid's full grip across them), and the view following the way it goes.
   r.yaw = yaw;
-  r.skid = v > 0 && r.fallen <= 0 ? wrap(travel - yaw) : 0;
-  a = wrap(p.yaw - yaw);
+  r.skid = v > 0 && r.fallen <= 0 ? wrap(way - yaw) : 0;
   const side = slip > 0 ? -Math.sign(gap) * Math.hypot(GRIP * Math.cos(gap), SKID_BRAKE * slip) : (v * -wrap(travel - went)) / H;
   r.lean += (clamp(Math.atan2(v > 0 ? side : 0, G), -LEAN_MOST, LEAN_MOST) - r.lean) * (1 - Math.exp(-H / LEAN_IN));
-  r.view = wrap(r.view + wrap((r.skid ? travel : yaw) - r.view) * (1 - Math.exp(-H / VIEW)));
-  r.u = u; r.s = s; r.a = a; r.v = v;
+  r.view = wrap(r.view + wrap((r.skid ? way : yaw) - r.view) * (1 - Math.exp(-H / VIEW)));
+  r.x = x; r.z = z; r.u = f.u; r.s = f.s; r.a = wrap(f.yaw - yaw); r.v = v;
   return r;
 }

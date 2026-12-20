@@ -194,6 +194,24 @@ export function snowWeight(x: number, z: number, y: number): number {
   return Math.max(line, pisteWeight(x, z), apronWeight(x, z));
 }
 
+/**
+ * Bare rock where snow can't stick: steep faces and wind-scoured ridge crests; high up, the ridge
+ * crests are bare too, dark bands that give the summit its shape from afar. 0 to 1; never on the piste.
+ */
+function rockOf(x: number, z: number, y: number, steep: number, piste: number): number {
+  const crest = between(0.62, 0.8, ridged(x / 41, z / 41, 47)) * between(78, 105, y);
+  return (1 - piste) * Math.max(between(0.8, 1.15, steep + (noise(x / 9, z / 9, 23) - 0.5) * 0.4) * between(22, 40, y), crest);
+}
+/** How bare rock the mountain is drawn at (x, z), height y, `steep` its rise over run: 0 snow or grass, 1 rock. */
+export const rockWeight = (x: number, z: number, y: number, steep: number) => rockOf(x, z, y, steep, pisteWeight(x, z));
+/**
+ * Snow the skis run on: drawn white (snow at least half, rock less than half). Everywhere else
+ * (the meadow below the snow line, bare rock) the skis stop at its edge (steer.ts).
+ */
+export const skiableSnow = (x: number, z: number, y: number, steep: number) => snowMargin(x, z, y, steep) >= 0;
+/** How far into the snow the skis run on (x, z) is, in weight: positive on it, 0 at its edge, negative off it. */
+export const snowMargin = (x: number, z: number, y: number, steep: number) => Math.min(snowWeight(x, z, y) - 0.5, 0.5 - rockWeight(x, z, y, steep));
+
 // Linear-space colours, as the terrain's vertex colours are.
 const FOREST = [0.06, 0.1, 0.065], SNOW = [0.86, 0.9, 0.97], GROOMED = [0.95, 0.95, 0.96], ROCK = [0.19, 0.18, 0.17], SCREE = [0.36, 0.35, 0.33];
 /**
@@ -204,10 +222,7 @@ export function mountainColor(out: number[], x: number, z: number, y: number, st
   if (x <= MASSIF.minX || x >= MASSIF.maxX || z <= MASSIF.minZ || z >= MASSIF.maxZ) return false;
   const snow = snowWeight(x, z, y), piste = pisteWeight(x, z);
   if (snow <= 0) return false;
-  // Bare rock where snow can't stick: steep faces and wind-scoured ridge crests.
-  // High up, the ridge crests are bare too: dark bands that give the summit its shape from afar.
-  const crest = between(0.62, 0.8, ridged(x / 41, z / 41, 47)) * between(78, 105, y);
-  const rock = (1 - piste) * Math.max(between(0.8, 1.15, steep + (noise(x / 9, z / 9, 23) - 0.5) * 0.4) * between(22, 40, y), crest);
+  const rock = rockOf(x, z, y, steep, piste);
   // Snowy forest floor under the pines: darker in clumps, reading as forest belts from afar.
   const forest = clearOfRuns(x, z) ? (1 - between(40, 95, y)) * between(0.35, 0.6, noise(x / 30, z / 30, 41)) * 0.6 * (1 - rock) : 0;
   for (let k = 0; k < 3; k++) {

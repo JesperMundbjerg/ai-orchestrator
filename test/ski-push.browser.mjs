@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { SkiArea, placement } from "../src/ui/world/regions/mountain/ski.ts";
-import { runPoint, U_STOP } from "../src/ui/world/regions/mountain/steer.ts";
+import { runPoint, STILL, U_STOP } from "../src/ui/world/regions/mountain/steer.ts";
 import { BOTTOM, TOP } from "../src/ui/world/regions/mountain/mountain.ts";
 import { pilot } from "./ski-pilot.fixture.ts";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
@@ -46,7 +46,7 @@ const unload = area.gripAt(area.line, placement()), dx = (TOP.x - BOTTOM.x) / ar
 const topPose = { x: unload.x - dx * 3.2, z: unload.z - dz * 3.2, yaw: Math.atan2(dx, -dz), pitch: -0.12, lift: 0 };
 /** A view standing `back` metres behind (u, s) on the run, looking down it, the eagle drawn ahead. */
 const view = (u, s, lift, pitch, back = 3.2) => { const q = runPoint(area, u, s), x = q.x - Math.sin(q.yaw) * back, z = q.z - Math.cos(q.yaw) * back; return { x, z, yaw: Math.atan2(Math.sin(q.yaw), -Math.cos(q.yaw)), pitch, lift }; };
-const brief = (r) => r && { u: +r.u.toFixed(1), s: +r.s.toFixed(1), a: +r.a.toFixed(2), v: +r.v.toFixed(2), push: +r.push.toFixed(2), stride: +r.stride.toFixed(2), brake: +r.brake.toFixed(2), done: r.done };
+const brief = (r) => r && { u: +r.u.toFixed(1), s: +r.s.toFixed(1), a: +r.a.toFixed(2), v: +r.v.toFixed(2), push: +r.push.toFixed(2), stride: +r.stride.toFixed(2), dig: +r.dig.toFixed(2), idle: r.idle, done: r.done };
 const toward = (r, want) => (Math.abs(r.a - want) < 0.05 ? null : r.a < want ? "d" : "a");
 const keyOf = (r) => ({ [-1]: "a", 1: "d" })[pilot(area, r)] ?? null;
 const drag = async (page, ddx) => { await page.mouse.move(400, 400); await page.mouse.down(); for (let i = 1; i <= 10; i++) await page.mouse.move(400 + ddx * i / 10, 400); await page.mouse.up(); };
@@ -100,9 +100,10 @@ try {
         if (s.line || s.riding) { log.endedAt = +t.toFixed(1); log.line = s.line ?? null; if (t - (log.joined?.t ?? t) > 4) break; }
         let key = null;
         if (r && name === "descent-lift") key = r.u > U_STOP - 10 ? toward(r, -1.1) : keyOf(r);
-        if (r && name === "stuck-pushing" && t > 1) key = keyOf(r);
+        // In the run's last 12 m the founder lets go and it comes to rest (the descent ends standing hands off).
+        if (r && name === "stuck-pushing" && t > 1) key = r.u > U_STOP - 12 ? null : keyOf(r);
         if (key !== held) { if (held) await page.keyboard.up(held); if (key) await page.keyboard.down(key); held = key; }
-        if (r) samples.push({ t: +t.toFixed(2), key, ...brief(r) });
+        if (r && !s.line && !s.riding) samples.push({ t: +t.toFixed(2), key, ...brief(r) });
         if (r && r.v === 0 && r.u > 100) still ??= t; else still = null;
         // Hands off, resting for a few seconds is the answer: it stopped where it is.
         if (still !== null && t - still > 3) { log.rested = brief(r); break; }
@@ -117,7 +118,7 @@ try {
       log.video = await page.video().path();
       await context.close();
     }
-    const slow = samples.filter((x) => x.v < 1.5 && x.t > 3 && x.brake === 0);
+    const slow = samples.filter((x) => x.v < 1.5 && x.t > 3 && !(x.u >= U_STOP - STILL && x.idle >= 1.6));
     const pushing = samples.filter((x) => x.push > 0.6);
     Object.assign(log, { samples: samples.length, last: samples.at(-1) ?? null, seconds: samples.at(-1)?.t, slowerThan1_5After3s: slow.length, pushingSamples: pushing.length, topSpeed: Math.max(...samples.map((x) => x.v)), frames: frames.length });
     await writeFile(join(dir, "samples.json"), JSON.stringify(samples));

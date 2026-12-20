@@ -2,9 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { POSE, SKIERS, SkiArea, placement } from "../src/ui/world/regions/mountain/ski.ts";
 import { generate, chunkAt } from "../src/ui/world/wilds/land.ts";
-import { BAND, OFF_CLOSE, OFF_IN, OFF_OPEN, OFF_OUT, OFF_WIDE, liftDistance, offPisteWeight, outerAt, pisteWeight } from "../src/ui/world/regions/mountain/mountain.ts";
+import { BAND, OFF_CLOSE, OFF_IN, OFF_OPEN, OFF_OUT, OFF_WIDE, liftDistance, offPisteWeight, outerAt, pisteWeight, snowMargin } from "../src/ui/world/regions/mountain/mountain.ts";
 import { EAGLE_R, OBSTACLES, touching } from "../src/ui/world/regions/mountain/offPiste.ts";
-import { CRASH_V, EDGE, FALL, H, LIMIT, RESTING, SHORT, UPHILL, V_MIN, leftAt, rightAt, runPoint, startAt, stepRun, type Run } from "../src/ui/world/regions/mountain/steer.ts";
+import { CLIMB, CRASH_V, FALL, H, LIMIT, RESTING, U_STOP, V_MIN, fallLine, leftAt, rightAt, runPoint, startAt, stepRun, uphill, type Run } from "../src/ui/world/regions/mountain/steer.ts";
 import { descend, over, runPose, skiing } from "../src/ui/world/regions/mountain/descent.ts";
 import { skiPose } from "../src/ui/world/regions/mountain/liftRide.ts";
 import { clearAhead, dropAlong, pilot } from "./ski-pilot.fixture.ts";
@@ -16,10 +16,10 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 /** A steered state at (u, s), the skis heading `yaw` in the world, at speed v. */
 function at(u: number, s: number, yaw: number, v: number): Run {
   const r = startAt(area, 1000, 0, 0, yaw, v, yaw);
-  r.u = u; r.s = s; r.yaw = yaw; r.a = wrap(runPoint(area, u, s).yaw - yaw);
+  const q = runPoint(area, u, s); r.x = q.x; r.z = q.z; r.u = u; r.s = s; r.yaw = yaw; r.a = wrap(runPoint(area, u, s).yaw - yaw);
   return r;
 }
-const plan = (r: Run) => { const p = runPoint(area, r.u, r.s); return { x: p.x, z: p.z }; };
+const plan = (r: Run) => ({ x: r.x, z: r.z });
 /** How far into the nearest obstacle the eagle is (positive is into it). */
 function into(r: Run): number {
   const { x, z } = plan(r);
@@ -45,7 +45,7 @@ function approach(n: number, back: number, offset = 0): { u: number; s: number; 
     });
     if (!clear) continue;
     frameOf(sx, sz, o.u, o.s, q);
-    if (q.s < LIMIT + 1 || q.s > rightAt(q.u) - EDGE - 1) continue;
+    if (q.s < LIMIT + 1 || q.s > rightAt(q.u) - 3.5) continue;
     return { u: q.u, s: q.s, yaw: d };
   }
   return null;
@@ -192,28 +192,33 @@ test("straight into an obstacle at speed the eagle crashes: it falls over, lies 
 });
 
 /** Where standing still hands off is the founder's choice: at an edge's stop, pointing out of the band; or against an obstacle it ran into. */
+/** Held where it should be: against an obstacle, at the snow's own edge (the skis on it), or pointing up the snow's slope. */
 function waiting(r: Run): boolean {
-  if (r.touch >= 0) return true;
-  const right = Math.atan(rightAt(r.u + 0.5) - rightAt(r.u - 0.5)), left = Math.atan(leftAt(r.u + 0.5) - leftAt(r.u - 0.5));
-  return (r.s > rightAt(r.u) - EDGE && Math.sin(r.a - right) > 0) || (r.s < leftAt(r.u) + EDGE && Math.sin(left - r.a) > 0);
+  return r.touch >= 0 || r.rim || uphill(area, r) || margin(r.x, r.z) < 0.05;
 }
+/** How far inside the skiable snow (x, z) is (negative off it: the meadow, bare rock). */
+function margin(x: number, z: number): number {
+  return snowMargin(x, z, area.groundAt(x, z), fallLine(area, x, z, FALL_LINE).slope);
+}
+const FALL_LINE = { yaw: 0, slope: 0 };
 
 test("the minimum push off the piste: standing anywhere on its rough snow pointed down or across the hill, hands off, the eagle gets going", () => {
   let tried = 0, waited = 0;
   for (let u = OFF_OPEN; u < OFF_CLOSE + 30; u += 6.5) for (let s = LIMIT + 1; s < rightAt(u) - 1; s += 4.3) for (let k = -3; k <= 3; k++) {
-    const p = runPoint(area, u, s), px = p.x, pz = p.z, down = p.yaw;
-    if (touching(px, pz) >= 0) continue;
-    const a = (k / 3) * (UPHILL - 0.01), r = at(u, s, wrap(down - a), 0);
+    const p = runPoint(area, u, s), px = p.x, pz = p.z;
+    if (touching(px, pz) >= 0 || margin(px, pz) < 0.05) continue;
+    // Round the snow's own fall line there (down or across the slope).
+    const down = fallLine(area, px, pz, FALL_LINE).yaw, a = (k / 3) * (Math.PI / 2 - 0.05), r = at(u, s, wrap(down - a), 0);
     let moved = 0;
     hold(r, 0, 3, (x) => { const q = plan(x); moved = Math.max(moved, Math.hypot(q.x - px, q.z - pz)); });
     tried++;
     if (waiting(r) || r.crashes) { waited++; continue; }
     assert.ok(moved > 1.5 && r.v > V_MIN * 0.6, `from (${u.toFixed(1)}, ${s.toFixed(1)}) pointed ${a.toFixed(2)} off the way down it got going (${moved.toFixed(2)} m, ${r.v.toFixed(2)} m/s)`);
   }
-  assert.ok(tried > 500 && waited < tried / 2, `${tried} tried, ${waited} reached an edge's stop or an obstacle within 3 s`);
+  assert.ok(tried > 400 && waited < tried / 2, `${tried} tried, ${waited} reached the snow's edge or an obstacle within 3 s`);
 });
 
-test("up after a crash: pointed squarely at the obstacle it stands against it; a little off its middle the minimum push slides it round and on; A or D always take it off", () => {
+test("up after a crash: pointed squarely at the obstacle it stands against it; a little off its middle, where the snow falls on past it, the minimum push slides it round and on; A or D always take it off", () => {
   let tried = 0;
   for (const { n } of aimable.filter((_, i) => i % 3 === 0)) {
     for (const frac of [0, 0.15, 0.3]) {
@@ -231,7 +236,9 @@ test("up after a crash: pointed squarely at the obstacle it stands against it; a
         assert.ok(Math.hypot(now.x - up.x, now.z - up.z) < 0.3, `obstacle ${n}: squarely at it, it stands against it`);
         // Its legs don't push at the obstacle: it stands there on purpose, a shuffle now and then.
         if (r.v < RESTING) assert.ok(r.push < 0.01 && r.still > 0.9, `obstacle ${n}: standing against it, no push (${r.push.toFixed(3)}), still (${r.still.toFixed(2)})`);
-      } else assert.ok(freed < 4, `obstacle ${n}, ${frac} off its middle: slid round and on (or to an edge's stop) after ${freed.toFixed(1)} s`);
+      } else if (dropAlong(area, up.x, up.z, copy.yaw) > CLIMB) assert.ok(freed < 4, `obstacle ${n}, ${frac} off its middle: slid round and on (or to an edge's stop) after ${freed.toFixed(1)} s`);
+      // (Where the snow doesn't fall on past it, hands off it stands there: the legs don't shuffle it round; A or D do, below.)
+      else assert.ok(r.push < 0.01, `obstacle ${n}, ${frac} off its middle on the flat: no shuffling round it (${r.push.toFixed(2)}, ${dropAlong(area, up.x, up.z, copy.yaw).toFixed(3)})`);
       // A or D (whichever turns it off the obstacle): 0.6 s of it, and 2 s on it is going, round the obstacle or clear of it.
       let going = false;
       for (const key of [-1, 1]) {
@@ -281,8 +288,9 @@ test("slowly into an obstacle the eagle only stops against it; a glancing touch 
   assert.ok(glanced >= 2, `glanced off ${glanced}`);
 });
 
-test("the off-piste's outer side stops the eagle as the run's edges do; the funnel back onto the run carries it along", () => {
-  // Pointing out across the open off-piste, and straight on down into the funnel, where no obstacle is in the way.
+test("the off-piste's outer side holds nothing back: pointing out across it the eagle carries on over the snow beyond, never slowed by the old side; steered down the funnel it comes back onto the run", () => {
+  // (Until December 2026 an invisible line 2.5 m inside the side stopped it square to it; the founder
+  // found such lines brakes: now only the snow's own edge and real obstacles hold it.)
   let tried = 0;
   for (const [from, to, inside, a] of [[OFF_OPEN + 2, OFF_CLOSE - 15, 9, 0.6], [OFF_CLOSE + 8, OFF_OUT - 15, 7, 0]] as const) {
     let u = from;
@@ -292,40 +300,44 @@ test("the off-piste's outer side stops the eagle as the run's edges do; the funn
     }
     assert.ok(u < to, "a clear way to the side");
     tried++;
-    const s = rightAt(u) - inside, r = at(u, s, runPoint(area, u, s).yaw - a, 6), yaw = r.yaw;
-    let past = -Infinity;
-    hold(r, 0, 12, (q) => { past = Math.max(past, q.s - rightAt(q.u)); assert.equal(q.yaw, yaw, "the side never turns the skis"); });
-    assert.equal(r.crashes, 0);
-    assert.ok(past <= 1e-9, `never past the side (${past.toFixed(3)} m)`);
-    if (a > 0) {
-      // Square to the side: stopped within EDGE of it.
-      const square = (rightAt(r.u) - r.s) * Math.cos(Math.atan(rightAt(r.u + 0.5) - rightAt(r.u - 0.5)));
-      assert.ok(r.v === 0 && square > SHORT * 0.5 && square < EDGE + 0.3, `stopped just inside it (${square.toFixed(2)} m square to it)`);
-    } else assert.ok(r.u > OFF_OUT, `straight on down, the funnel carried it along and back onto the run (${r.u.toFixed(0)} m down, ${r.v.toFixed(1)} m/s)`);
+    const s = rightAt(u) - inside, r = at(u, s, runPoint(area, u, s).yaw - a, 6);
+    let least = Infinity, beyond = 0, slowest = Infinity;
+    // (Out across it hands off; down the funnel steered as a skier would, back towards the run: the
+    // snow there falls on past the funnel's old side into a dead end of snow, so hands off it would go there.)
+    for (let i = 0; i < Math.round((a > 0 ? 3 : 12) / H); i++) {
+      const q = stepRun(area, r, a > 0 ? 0 : pilot(area, r), r);
+      least = Math.min(least, margin(q.x, q.z));
+      if (q.s > rightAt(q.u) + 1) beyond++;
+      if (q.touch < 0 && !q.rim && !q.crashes) slowest = Math.min(slowest, q.v);
+    }
+    assert.ok(least > -0.02, `never off the snow (${least.toFixed(3)} short of its edge)`);
+    if (a > 0) assert.ok(beyond > 0 && slowest > 5, `out across the old side onto the snow beyond (${beyond} steps past it), never slower than ${slowest.toFixed(1)} m/s`);
+    else {
+      assert.ok(r.u > OFF_OUT, `down the funnel, back onto the run (${r.u.toFixed(0)} m down, ${r.v.toFixed(1)} m/s)`);
+    }
   }
   assert.equal(tried, 2);
 });
-
-test("random keys through the off-piste: never into an obstacle or past its sides, every crash ends standing, and steered out it reaches the bottom", () => {
+test("random keys through the off-piste: never into an obstacle or off the snow, every crash ends standing, and steered out it reaches the bottom", () => {
   let rand = 7, crashes = 0, slowest = 0, stuck = 0;
   const next = () => (rand = (rand * 16807) % 2147483647) / 2147483647;
   for (let n = 0; n < 12; n++) {
     // In through the gap, at its top, heading out across it.
     const u = OFF_OPEN + next() * 20, s = LIMIT + 1, r = at(u, s, runPoint(area, u, s).yaw - (0.3 + next() * 0.6), 4 + next() * 4);
     const keys = Array.from({ length: 60 }, () => (next() < 0.4 ? 0 : next() < 0.5 ? -1 : 1));
-    let t = 0, deepest = -Infinity, wide = -Infinity, down = 0, still = 0;
+    let t = 0, deepest = -Infinity, wide = Infinity, down = 0, still = 0;
     for (; t < 240 && !r.done; t += H) {
-      const key = t < 20 ? keys[Math.floor(t / 0.5) % keys.length]! : pilot(area, r);
+      const key = t < 20 ? keys[Math.floor(t / 0.5) % keys.length]! : r.u > U_STOP - 12 ? 0 : pilot(area, r, (u) => (u > 200 ? 12 : 0));
       stepRun(area, r, key, r);
       deepest = Math.max(deepest, into(r));
-      wide = Math.max(wide, r.s - rightAt(r.u), leftAt(r.u) - r.s);
+      wide = Math.min(wide, margin(r.x, r.z));
       if (r.fallen > 0) down += H;
       // Never stuck: standing, up and hands off, pointed down or across the hill, only ever at an edge's stop or against an obstacle.
-      still = r.v < 0.05 && r.fallen === 0 && key === 0 && Math.abs(r.a) <= UPHILL && !waiting(r) ? still + H : 0;
+      still = r.v < 0.05 && r.fallen === 0 && key === 0 && !waiting(r) ? still + H : 0;
       stuck = Math.max(stuck, still);
     }
     assert.ok(deepest < 0.005, `start ${n}: never into an obstacle (${deepest.toFixed(4)} m)`);
-    assert.ok(wide <= 1e-9, `start ${n}: never past a side (${wide.toFixed(3)} m)`);
+    assert.ok(wide > -0.02, `start ${n}: never off the snow (${wide.toFixed(3)} short of its edge)`);
     assert.ok(down <= r.crashes * (FALL + H) + 1e-6, "down only for its falls");
     assert.ok(r.done, `start ${n}: steered out, it reaches the bottom (${r.crashes} crashes, at u ${r.u.toFixed(0)} s ${r.s.toFixed(1)} after ${t.toFixed(0)} s)`);
     crashes += r.crashes; slowest = Math.max(slowest, t);

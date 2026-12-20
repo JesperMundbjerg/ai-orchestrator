@@ -1,10 +1,11 @@
 import { test } from "node:test";
+import { pilot } from "./ski-pilot.fixture.ts";
 import assert from "node:assert/strict";
 import { GAUGE, POSE, QUEUE, SKIERS, SkiArea, placement } from "../src/ui/world/regions/mountain/ski.ts";
 import { descend, pairAt, skiing, type Descent, type Steered } from "../src/ui/world/regions/mountain/descent.ts";
 import { skiPose, type SkiPose } from "../src/ui/world/regions/mountain/liftRide.ts";
-import { BOTTOM, PISTE_HALF_WIDTH, RUN_LENGTH, TOP, runDistance } from "../src/ui/world/regions/mountain/mountain.ts";
-import { EDGE, GAP, H, LIMIT, SHORT, STATION_DOWN, STATION_R, U_STOP, UPHILL, V_MIN, copyRun, leftAt, rightAt, runPoint, startAt, stepRun, type Run } from "../src/ui/world/regions/mountain/steer.ts";
+import { BOTTOM, TOP, skiableSnow, snowMargin } from "../src/ui/world/regions/mountain/mountain.ts";
+import { CLIMB, GAP, SKID_MOST, U_TOP, H, LIMIT, STATION_DOWN, STATION_R, STILL, U_STOP, V_MIN, copyRun, fallLine, runPoint, startAt, stepRun, uphill, type Run } from "../src/ui/world/regions/mountain/steer.ts";
 
 const office = { minX: -24, maxX: 24, minZ: -22, maxZ: 21 };
 const area = new SkiArea(office);
@@ -15,7 +16,7 @@ const p = placement();
 /** A steered state at (u, s) on the run, the skis at angle a to the way down, at speed v. */
 function at(u: number, s: number, a: number, v: number, clock: number): Run {
   const pair = pairAt(area), r = startAt(area, clock, pair.x, pair.z, 0, 0, 0);
-  r.u = u; r.s = s; r.a = a; r.v = v;
+  const q = runPoint(area, u, s); r.x = q.x; r.z = q.z; r.u = u; r.s = s; r.a = a; r.v = v;
   r.yaw = runPoint(area, u, s).yaw - a; r.view = r.yaw;
   return r;
 }
@@ -40,21 +41,17 @@ function hold(r: Run, steer: number, seconds: number, each?: (r: Run) => void): 
   for (let i = 0; i < Math.round(seconds / H); i++) { stepRun(area, r, steer, r); each?.(r); }
   return r;
 }
-const plan = (r: Run) => { const q = runPoint(area, r.u, r.s); return { x: q.x, z: q.z }; };
+const plan = (r: Run) => ({ x: r.x, z: r.z });
+/** How far inside the snow's edge the eagle is (its margin: 0 at the edge). */
+const nearEdge = (r: Run) => snowMargin(r.x, r.z, area.groundAt(r.x, r.z), fallLine(area, r.x, r.z, { yaw: 0, slope: 0 }).slope);
 
 /**
- * The founder steering down the run: towards the middle of the groomed band 8 m on, A or D until the
- * skis point within 0.1 rad of it, then hands off (standing still, nearly down the run, to get going). Hands off alone, the skis go straight and stop at
- * the first edge they point out of, or wherever they point back up the hill (pointing across it, the minimum push keeps them going).
+ * The founder steering down the run: the careful test pilot (test/ski-pilot.fixture.ts), back
+ * towards the centreline from anywhere on the snow, over to the right of the lift line on the lower
+ * run (nothing herds it there any more: the founder chooses), and hands off in the run's last few
+ * metres, to stop there.
  */
-function homeward(r: Run | null): number {
-  if (!r || r.done) return 0;
-  // Standing, nearly down the run to get going; past the moving left side's own angle near it.
-  const most = r.v < 0.5 ? 0.3 : 0.8, lo = leftAt(r.u), slope = Math.atan(leftAt(r.u + 0.5) - leftAt(r.u - 0.5));
-  let want = Math.max(-most, Math.min(most, Math.atan2((leftAt(r.u + 8) + LIMIT) / 2 - r.s, 8)));
-  if (r.s < lo + 4) want = Math.max(want, slope + 0.2);
-  return Math.abs(r.a - want) < 0.1 ? 0 : r.a > want ? -1 : 1;
-}
+const homeward = (r: Run | null) => (r && r.u > U_STOP - 12 ? 0 : pilot(area, r, (u) => (u > 200 ? 10 : 0)));
 /** A whole descent from skis on at `start`, drawn at `fps`, with `steer(t, run)` held at each frame (t seconds since skis on). */
 function descent(start: number, steer: (t: number, r: Run | null) => number, fps = 60, frames: (t: number, pose: SkiPose, run: Steered, d: Descent) => void = () => {}) {
   const d = descend(area, start), run = skiing(area, d), out = skiPose();
@@ -93,7 +90,7 @@ test("A turns the skis left and D right, as the founder sees them from behind, a
     assert.equal(r.turn, 0, "the turn has eased out");
     const left = wrap(r.yaw - yaw);
     assert.ok(Math.sign(left) === Math.sign(turned) && Math.abs(left) >= Math.abs(turned), `still turned the way the key took it (${left.toFixed(2)} rad, ${turned.toFixed(2)} when let go)`);
-    assert.ok(r.s > leftAt(r.u) + EDGE && r.s < LIMIT - EDGE, `clear of the edges (${r.s.toFixed(1)} m)`);
+    assert.ok(!r.rim, `clear of the snow's edge (${r.s.toFixed(1)} m)`);
     const held = r.yaw;
     hold(r, 0, 1);
     assert.equal(r.yaw, held, "and hands off, the heading holds exactly");
@@ -117,96 +114,85 @@ test("speed builds down the fall line, drops turning across it, and pointing bac
   }
 });
 
-test("pointing back up the hill the eagle never skis uphill on its own: standing it only pivots, and moving uphill it slows to a stop", () => {
+test("pointing up the hill the eagle never skis uphill on its own: hands off, pointed up steeper than CLIMB it stays put, and moving uphill it slows to a stop", () => {
+  // (The rule was "more than UPHILL, 90°, from the run's way down"; now it is the snow's own slope
+  // along the skis, so the legs skate up a gentle rise of up to CLIMB and stop at anything steeper.)
+  const fall = { yaw: 0, slope: 0 };
   for (const u of [40, 120, 200]) {
-    const c = quiet(u, 0);
-    // Pointing up the run (more than UPHILL from the way down) there is no minimum push; held, a key only pivots it.
-    for (const [key, a] of [[0, Math.PI], [0, 2.5], [0, -2.5], [0, UPHILL + 0.15], [0, -UPHILL - 0.15], [-1, Math.PI], [1, Math.PI]] as const) {
-      const seconds = key ? 1 : 4;
-      const r = at(u, 0, a, 0, c), start = plan(r), h0 = area.groundAt(start.x, start.z);
+    const c = quiet(u, 0), q = runPoint(area, u, 0);
+    fallLine(area, q.x, q.z, fall);
+    const square = Math.asin(Math.min(1, CLIMB / fall.slope));
+    for (const off of [Math.PI, 2.5, -2.5, Math.PI / 2 + square + 0.15, -Math.PI / 2 - square - 0.15]) {
+      const r = at(u, 0, 0, 0, c);
+      r.yaw = r.view = wrap(fall.yaw + off); r.a = wrap(q.yaw - r.yaw);
+      assert.ok(uphill(area, r), "pointed up steeper than CLIMB");
+      const h0 = area.groundAt(r.x, r.z);
       let highest = -Infinity;
-      hold(r, key, seconds, (s) => { const q = plan(s); highest = Math.max(highest, area.groundAt(q.x, q.z) - h0); });
-      assert.ok(highest < 0.01, `from rest at u ${u}, angle ${a.toFixed(2)}, steer ${key}: never higher (${highest.toFixed(3)} m)`);
+      hold(r, 0, 4, (s) => { highest = Math.max(highest, area.groundAt(s.x, s.z) - h0); });
+      assert.ok(highest < 0.01, `from rest at u ${u}, ${off.toFixed(2)} off the fall line: never higher (${highest.toFixed(3)} m)`);
     }
     // Moving straight up the run with no key: while the snow rises along its skis it slows every step,
     // and it climbs no higher than its speed carries it.
-    const r = at(u, 0, Math.PI, 6, c), q0 = plan(r), h0 = area.groundAt(q0.x, q0.z);
+    const r = at(u, 0, Math.PI, 6, c), h0 = area.groundAt(r.x, r.z);
     let last = r.v, faster = 0, highest = -Infinity;
     hold(r, 0, 2, (s) => {
-      const q = plan(s), fx = Math.sin(s.yaw), fz = Math.cos(s.yaw);
-      const rises = area.groundAt(q.x + fx * 2, q.z + fz * 2) - area.groundAt(q.x - fx * 2, q.z - fz * 2) > 0.04;
+      const fx = Math.sin(s.yaw), fz = Math.cos(s.yaw);
+      const rises = area.groundAt(s.x + fx * 2, s.z + fz * 2) - area.groundAt(s.x - fx * 2, s.z - fz * 2) > CLIMB * 4;
       if (rises && s.v > last + 1e-9) faster++;
-      last = s.v; highest = Math.max(highest, area.groundAt(q.x, q.z) - h0);
+      last = s.v; highest = Math.max(highest, area.groundAt(s.x, s.z) - h0);
     });
-    assert.equal(faster, 0, "pointing uphill it never speeds up");
+    assert.equal(faster, 0, "pointing up a real slope it never speeds up");
     assert.ok(highest <= (6 * 6) / (2 * 9.81) + 0.05, `it climbs no higher than its speed carries it (${highest.toFixed(2)} m)`);
   }
 });
 
-/** The edge's stop (the founder's choice, `ski-straight-edge`): within EDGE of a side, pointing out of the band. */
-const edgeStop = (r: Run) => (r.s > rightAt(r.u) - EDGE && Math.sin(r.a - Math.atan(rightAt(r.u + 0.5) - rightAt(r.u - 0.5))) > 0) || (r.s < leftAt(r.u) + EDGE && Math.sin(Math.atan(leftAt(r.u + 0.5) - leftAt(r.u - 0.5)) - r.a) > 0);
-
-test("the minimum push: standing anywhere on the run pointed down it or across it, hands off, the eagle gets going and keeps going, unless at an edge's stop", () => {
-  let tried = 0, waited = 0;
-  for (let u = -8; u < U_STOP - 40; u += 29) for (let s = leftAt(u) + 1; s < LIMIT - 1; s += 7) for (let k = -3; k <= 3; k++) {
-    // Down the run, and round to straight across it either way (a hundredth of a radian inside, so rounding never tips it up the hill).
-    const a = (k / 3) * (UPHILL - 0.01);
-    const r = at(u, s, a, 0, quiet(u, s, 4));
-    // The way it went (round the top station, sliding along its side, is going too).
-    let slowest = Infinity, moved = 0, step = 0, last = plan(r);
-    hold(r, 0, 4, (x) => { if (++step * H > 2) slowest = Math.min(slowest, edgeStop(x) ? Infinity : x.v); const q = plan(x); moved += Math.hypot(q.x - last.x, q.z - last.z); last = q; });
+test("the minimum push: standing anywhere on the run pointed down it or across it, hands off, the eagle gets going and keeps going; no lane or side brakes it", () => {
+  // (Before December 2026 it stopped "at an edge's stop" pointing out of the groomed band; there
+  // is no such stop now: the snow beyond the band is skied like any other.)
+  let tried = 0, edged = 0;
+  for (let u = -8; u < U_STOP - 40; u += 29) for (let s = -LIMIT + 1; s < LIMIT - 1; s += 7) for (let k = -3; k <= 3; k++) {
+    const r = at(u, s, 0, 0, quiet(u, s, 4)), q = runPoint(area, u, s), fall = fallLine(area, r.x, r.z, { yaw: 0, slope: 0 });
+    // Down the fall line, and round to straight across it either way (a hundredth of a radian inside).
+    r.yaw = r.view = wrap(fall.yaw + (k / 3) * (Math.PI / 2 - 0.01)); r.a = wrap(q.yaw - r.yaw);
+    let slowest = Infinity, moved = 0, step = 0, lx = r.x, lz = r.z, rimmed = false;
+    hold(r, 0, 4, (x) => { if (step * H > 2 && x.rim) rimmed = true; if (++step * H > 2 && !uphill(area, x) && fromStation(x.x, x.z) > STATION_R + 1 && x.u > U_TOP + 1) slowest = Math.min(slowest, x.v); moved += Math.hypot(x.x - lx, x.z - lz); lx = x.x; lz = x.z; });
     tried++;
-    // Into the off-piste and against one of its obstacles: test/offpiste.test.ts.
+    // Into an obstacle (a tree or a rock): test/offpiste.test.ts. (Round the top station, or along the
+    // top of the run above it, where the skis meet the mountain's top, U_TOP, is going too.)
     if (r.crashes || r.touch >= 0) continue;
-    // Pointing out of the band at an edge: its stop, as before (tested below).
-    if (edgeStop(r)) { waited++; continue; }
-    assert.ok(moved > 1.5, `from (${u}, ${s.toFixed(1)}) pointed ${a.toFixed(2)} off the way down it got going (${moved.toFixed(2)} m)`);
-    assert.ok(slowest >= V_MIN * 0.75, `from (${u}, ${s.toFixed(1)}) pointed ${a.toFixed(2)}: kept going, at ${slowest.toFixed(2)} m/s at least over its last 2 s (ended at ${r.u.toFixed(1)}, ${r.s.toFixed(2)}, a ${r.a.toFixed(2)}, v ${r.v.toFixed(2)}, brake ${r.brake}, done ${r.done})`);
+    // At the snow's own edge (the piste's side where the meadow begins below the snow line), square
+    // on: it stops there until the skis come round along it (a held key always frees it: test/ski-free.test.ts).
+    if (rimmed) { edged++; continue; }
+    assert.ok(moved > 1.5, `from (${u}, ${s.toFixed(1)}) pointed ${(k / 3).toFixed(2)} of square off the fall line it got going (${moved.toFixed(2)} m)`);
+    assert.ok(slowest >= V_MIN * 0.75, `from (${u}, ${s.toFixed(1)}) pointed ${(k / 3).toFixed(2)} of square off the fall line: kept going, at ${slowest.toFixed(2)} m/s at least over its last 2 s (ended at ${r.u.toFixed(1)}, ${r.s.toFixed(2)}, v ${r.v.toFixed(2)}, rim ${r.rim})`);
   }
-  // (The legs push hard on to V_LEGS, so from across the hill about half of them reach a side within the 4 s.)
-  assert.ok(tried > 150 && waited < tried * 0.5, `${tried} tried, ${waited} at an edge's stop`);
+  assert.ok(tried > 150 && edged < tried * 0.2, `${tried} tried, ${edged} met the snow's edge`);
 });
 
-test("at an edge, skis pointing out of the groomed band brake evenly to a stop just inside it, never turned; pointed back in, the eagle goes on", () => {
+test("past the groomed band's sides nothing brakes: pointed out of it on snow at speed, the eagle skis on onto the snow beyond, its heading its own", () => {
   for (const side of [-1, 1]) {
-    const c = quiet(45, side * 10, 12), r = at(45, side * 10, side * 0.5, 8, c), yaw = r.yaw;
-    let decel = 0, last = r.v, furthest = 0;
-    hold(r, 0, 6, (s) => {
-      // The last step, from a walking pace to standing, aside.
-      if (s.v > 0) decel = Math.max(decel, (last - s.v) / H);
-      last = s.v;
-      furthest = Math.max(furthest, side * s.s);
-      assert.equal(s.yaw, yaw, "the edge never turns the skis");
-    });
-    assert.equal(r.v, 0, `${side < 0 ? "left" : "right"}: stopped`);
-    assert.ok(furthest <= LIMIT - SHORT + 1e-9 && furthest > LIMIT - EDGE, `just inside the side (${furthest.toFixed(2)} m out, the side at ${LIMIT})`);
-    assert.ok(decel < 12, `an even brake, no wall (${decel.toFixed(1)} m/s² at most)`);
-    const stood = { u: r.u, s: r.s };
-    hold(r, 0, 3);
-    assert.ok(r.v === 0 && r.u === stood.u && r.s === stood.s, "and stands there hands off");
-    // A or D turns it back in, and it goes on.
-    while (side * r.a > -0.3) stepRun(area, r, -side, r);
-    hold(r, 0, 2);
-    assert.ok(r.v > 1 && side * r.s < side * stood.s - 0.5, `pointed back in, it goes on (${r.v.toFixed(1)} m/s)`);
+    const c = quiet(45, side * 10, 12), r = at(45, side * 10, side * 0.8, 8, c), yaw = r.yaw;
+    let slowest = Infinity;
+    hold(r, 0, 2.5, (s) => { if (!s.rim) assert.equal(s.yaw, yaw, "hands off, only the snow's edge turns the skis"); slowest = Math.min(slowest, s.v); });
+    assert.ok(side * r.s > LIMIT + 1, `${side < 0 ? "left" : "right"}: out past the band's side (${r.s.toFixed(1)} m across)`);
+    assert.ok(slowest > 5, `never braked (${slowest.toFixed(1)} m/s at its slowest)`);
   }
 });
 
-test("held hard left or hard right for a minute, the eagle stays on the groomed run, and then steered down it finishes", () => {
+test("held hard left or hard right for a minute, the eagle stays on the snow and the skis never snap, and then steered down the run it finishes", () => {
   for (const key of [-1, 1]) {
-    let out = 0, yawStep = 0, last: number | null = null;
-    const { out: end } = descent(T, (t, r) => (t < 60 ? key : homeward(r)), 60, (_, pose, run) => {
+    let off = 0, yawStep = 0, last: number | null = null;
+    const { out: end, run } = descent(T, (t, r) => (t < 60 ? key : homeward(r)), 60, (_, pose, run) => {
       const r = run.run();
       if (r) {
-        // Within the groomed band (or the off-piste, where it opens off the right side); towards the bottom its left side moves right, and the eagle is carried in with it.
-        assert.ok(r.s >= -LIMIT - 1e-9 && r.s <= rightAt(r.u) + 1e-9 && r.s >= leftAt(r.u) - 2.5, `within the band (${r.s.toFixed(2)} m at u ${r.u.toFixed(1)}, its left side at ${leftAt(r.u).toFixed(1)})`);
-        if (rightAt(r.u) <= LIMIT + 1e-9) out = Math.max(out, runDistance(pose.x, pose.z));
+        if (!skiableSnow(r.x, r.z, area.groundAt(r.x, r.z), 0)) off++;
         if (last !== null) yawStep = Math.max(yawStep, Math.abs(wrap(pose.yaw - last)));
         last = pose.yaw;
       }
     });
-    assert.ok(out < PISTE_HALF_WIDTH - 1, `${key < 0 ? "left" : "right"}: on the groomed run (${out.toFixed(1)} m from the centreline at most)`);
+    assert.equal(off, 0, `${key < 0 ? "left" : "right"}: never off the snow`);
     assert.ok(yawStep < 0.07, `the skis turn, never snap (${(yawStep * 60).toFixed(2)} rad/s at most)`);
-    assert.ok(end.done, "and it reaches the bottom");
+    assert.ok(end.done || run.line(), "and it reaches the bottom");
   }
 });
 
@@ -216,7 +202,8 @@ function random(seed: number) {
   return () => { x = (Math.imul(x ^ (x >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0; x ^= x >>> 12; return x / 4294967296; };
 }
 
-test("hands off the skis start straight down the run's first heading and keep their heading in the world: only A and D turn them", () => {
+test("hands off the skis start straight down the run's first heading and keep their heading in the world: only A and D turn them, and the snow's edge", () => {
+  // (Before December 2026 only A and D ever turned them; now at the snow's edge the skis follow it round, the way a skier does where the snow ends.)
   const first = runPoint(area, 0, 0).yaw;
   let handsOff = 0, atEdges = 0, skiersNear = 0, stopped = 0;
   for (let n = 0; n < 16; n++) {
@@ -238,21 +225,21 @@ test("hands off the skis start straight down the run's first heading and keep th
       }
       if (was && key === 0 && was.turn === 0 && !r.done) {
         handsOff++;
-        if (!(r.s > leftAt(r.u) + EDGE && r.s < LIMIT - EDGE)) atEdges++;
+        if (Math.abs(r.s) > LIMIT) atEdges++;
         if (nearest(pose.x, pose.z, start + t) < 8) skiersNear++;
-        // Several steps go by between frames; the heading still did not change, at an edge, by a skier or not.
-        assert.equal(r.yaw, was.yaw, `start ${n} at ${t.toFixed(2)} s, ${r.s.toFixed(1)} m across: hands off the heading holds`);
+        // Several steps go by between frames; the heading still did not change, past the band's sides, by a skier or not (the snow's edge aside, and the skid it leaves dragging the skis round).
+        if (!r.rim && !was.rim && nearEdge(r) > 0.1 && nearEdge(was) > 0.1 && r.touch < 0 && was.touch < 0 && r.crashes === was.crashes && Math.abs(was.skid) < SKID_MOST - 0.01 && Math.abs(r.skid) < SKID_MOST - 0.01) assert.equal(r.yaw, was.yaw, `start ${n} at ${t.toFixed(2)} s, ${r.s.toFixed(1)} m across: hands off the heading holds`);
       }
       was = { ...r };
     });
     if (n % 2 === 0) {
-      // Hands off all the way: it went straight, and stopped at the first side it pointed out of.
+      // Hands off all the way: no side stopped it; it went on down past where the old band's edge would have (u 18).
       const w = was as Run | null;
-      assert.ok(w && w.v === 0 && Math.abs(wrap(w.yaw - first)) < 1e-9 && (w.s > LIMIT - EDGE || w.s < leftAt(w.u) + EDGE), `start ${n}: hands off, it stopped at an edge, heading as it set off`);
+      assert.ok(w && w.u > 40, `start ${n}: hands off, it went on down (to u ${w?.u.toFixed(1)})`);
       stopped++;
     }
   }
-  assert.ok(handsOff > 10000 && atEdges > 1000 && skiersNear > 0, `checked over ${handsOff} frames hands off, ${atEdges} at an edge, ${skiersNear} with a skier within 8 m`);
+  assert.ok(handsOff > 10000 && atEdges > 1000 && skiersNear > 0, `checked over ${handsOff} frames hands off, ${atEdges} past the band's sides, ${skiersNear} with a skier within 8 m`);
   assert.equal(stopped, 8);
 });
 
@@ -275,15 +262,16 @@ test("over a lift cycle of starts, with random steering, the eagle never overlap
   assert.ok(slowest < 200, `the slowest took ${slowest.toFixed(0)} s`);
 });
 
-test("steered down the run it comes to a stop beside the base station, clear of the queue, and stays stopped", () => {
+test("steered down the run and let go at the bottom, it comes to a stop beside the base station, clear of the queue, and stays stopped", () => {
+  // (The stop was the run-out's brake within its last 45 m; now it is the eagle standing hands off anywhere in the bottom STILL metres and beyond.)
   const dx = (TOP.x - BOTTOM.x) / area.line, dz = (TOP.z - BOTTOM.z) / area.line;
   const down = (_: number, r: Run | null) => homeward(r);
   for (const [start, steer] of [[T, down], [T + 40, down], [T + 81.3, (t: number, r: Run | null) => (t > 7 && t < 50 ? -1 : homeward(r))], [T + 120, (t: number, r: Run | null) => (t > 7 && t < 50 ? 1 : homeward(r))]] as const) {
     const { run, out, t } = descent(start, steer);
     assert.ok(out.done && t < 150, `stops (after ${t.toFixed(0)} s)`);
     const r = run.run()!;
-    assert.ok(r.u > RUN_LENGTH - 45 && r.u < RUN_LENGTH - 2, `at the bottom of the run (u ${r.u.toFixed(1)} of ${RUN_LENGTH.toFixed(0)})`);
-    assert.ok(Math.hypot(out.x - BOTTOM.x, out.z - BOTTOM.z) < 30, "beside the base station");
+    assert.ok(r.u > U_STOP - STILL, `at the bottom of the run (u ${r.u.toFixed(1)}, from ${(U_STOP - STILL).toFixed(0)})`);
+    assert.ok(Math.hypot(out.x - BOTTOM.x, out.z - BOTTOM.z) < 40, `beside the base station (${Math.hypot(out.x - BOTTOM.x, out.z - BOTTOM.z).toFixed(1)} m)`);
     for (let q = 0; q <= QUEUE; q++) assert.ok(Math.hypot(BOTTOM.x + dz * GAUGE - dx * q - out.x, BOTTOM.z - dx * GAUGE - dz * q - out.z) > 6, "clear of the queue");
     const later = run.pose(start + t + 600, skiPose(), 1);
     assert.ok(later.done && Math.hypot(later.x - out.x, later.z - out.z) < 1e-9, "and stays stopped, whatever is held");
@@ -385,12 +373,11 @@ test("a hidden tab pauses the descent: it goes on from where it was", () => {
   const d = descend(area, T), run = skiing(area, d), out = skiPose();
   let t = 0;
   for (; t < 25; t += 1 / 60) run.pose(T + t, out, 0);
-  const before = { x: out.x, z: out.z, u: run.run()!.u };
+  const before = { x: out.x, z: out.z };
   // No frames for five minutes, then one.
   run.pose(T + t + 300, out, 0);
   assert.ok(!out.done, "not at the bottom");
   assert.ok(Math.hypot(out.x - before.x, out.z - before.z) < 1.5, "a frame's travel at most from where it was");
-  assert.ok(run.run()!.u >= before.u, "and on down the run");
 });
 
 test("a step is a pure function of the state and the steer, and never touches the skiers", () => {

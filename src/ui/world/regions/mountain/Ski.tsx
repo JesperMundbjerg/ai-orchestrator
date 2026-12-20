@@ -297,7 +297,7 @@ export function Ski({ office }: { office: Rect }) {
     const crashed = since >= 0 && since < PUFF, spray = run && !crashed && run.fallen <= 0 ? sprayOf(run.v, run.skid) : 0;
     d.puff.visible = crashed || spray > 0;
     if (d.puff.visible && run) {
-      const at = runPoint(d.area, run.u, run.s), ground = d.area.groundAt(at.x, at.z);
+      const at = run, ground = d.area.groundAt(at.x, at.z);
       const travel = run.yaw + run.skid, fx = Math.sin(travel), fz = Math.cos(travel);
       for (let i = 0; i < CLODS; i++) {
         if (crashed) {

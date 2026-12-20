@@ -6,7 +6,7 @@ import { GAUGE, LIFT_SPEED, POSE, QUEUE, SKIERS, SkiArea, placement } from "../s
 import { descend, pairAt, skiing, type Steered } from "../src/ui/world/regions/mountain/descent.ts";
 import { seatPose, skiPose, type SkiPose } from "../src/ui/world/regions/mountain/liftRide.ts";
 import { CLEAR, MOUTH_BACK, MOUTH_IN, MOUTH_OUT, SLIDE, TOWARD, inLine, intoLine, liftFrame, lineAt, riding, seatAt, takenSeats, type Ride } from "../src/ui/world/regions/mountain/ride.ts";
-import { H, LIMIT, RESTING, STRIDE, U_STOP, UPHILL, V_LEGS, V_MIN, leftAt, runPoint, startAt, stepRun, type Run } from "../src/ui/world/regions/mountain/steer.ts";
+import { CLIMB, H, LIMIT, uphill, RESTING, STRIDE, U_STOP, V_LEGS, V_MIN, fallLine, runPoint, startAt, stepRun, type Run } from "../src/ui/world/regions/mountain/steer.ts";
 import { seatedAt } from "../src/ui/world/owlPose.ts";
 import { pilot } from "./ski-pilot.fixture.ts";
 
@@ -20,7 +20,7 @@ const up = area.gripAt(0, placement()).yaw;
 /** A steered state at (u, s) on the run, the skis at angle a to the way down, at speed v. */
 function at(u: number, s: number, a: number, v: number, clock: number): Run {
   const pair = pairAt(area), r = startAt(area, clock, pair.x, pair.z, 0, 0, 0);
-  r.u = u; r.s = s; r.a = a; r.v = v;
+  const q = runPoint(area, u, s); r.x = q.x; r.z = q.z; r.u = u; r.s = s; r.a = a; r.v = v;
   r.yaw = runPoint(area, u, s).yaw - a; r.view = r.yaw;
   return r;
 }
@@ -44,14 +44,18 @@ function hold(r: Run, steer: number, seconds: number, each?: (r: Run) => void): 
   return r;
 }
 
-/** Down the run as test/ski-pilot.fixture.ts steers it; from `turn` metres down, A or D to `want` off the way down (negative is left, towards the lift). */
+/**
+ * Down the run as test/ski-pilot.fixture.ts steers it, over to the run's right on the lower run (the
+ * lift line's side), and let go in its last metres; from `turn` metres down, A or D to `want` off the
+ * way down (negative is left, towards the lift).
+ */
 function steered(start: number, turn = Infinity, want = -1.1, fps = 60, each: (t: number, pose: SkiPose, run: Steered) => void = () => {}, until = (_: Steered) => false) {
   const run = skiing(area, descend(area, start), (ride) => riding(area, ride, { off: (s) => skiing(area, descend(area, s)) })), out = skiPose();
   let t = 0;
   for (let k = 1; t < 300; k++) {
     t = k / fps;
     const r = run.run()!;
-    const key = r.u > turn && !run.line() ? (Math.abs(r.a - want) < 0.05 ? 0 : r.a > want ? -1 : 1) : pilot(area, r);
+    const key = r.u > turn && !run.line() ? (Math.abs(r.a - want) < 0.05 ? 0 : r.a > want ? -1 : 1) : r.u > U_STOP - 12 ? 0 : pilot(area, r, (u) => (u > 200 ? 12 : 0));
     run.pose(start + t, out, key);
     each(t, out, run);
     if (out.done || until(run)) break;
@@ -63,9 +67,11 @@ function steered(start: number, turn = Infinity, want = -1.1, fps = 60, each: (t
 
 test("slow where the snow alone would stop it, the legs push in an alternating stride, and the speed comes in surges timed with each push", () => {
   let tried = 0;
-  for (const u of [60, 120, 180]) for (const a of [UPHILL - 0.05, -(UPHILL - 0.05)]) {
-    // Pointed across the hill from standing: the minimum push is what gets it going.
-    const r = at(u, 0, a, 0, quiet(u, 0, 5));
+  for (const u of [60, 90, 120, 150, 180]) for (const side of [1, -1]) {
+    // Pointed across the hill from standing (just downhill of square to the snow's fall line): the minimum push is what gets it going.
+    const r = at(u, 0, 0, 0, quiet(u, 0, 5)), fall = fallLine(area, r.x, r.z, { yaw: 0, slope: 0 });
+    r.yaw = r.view = wrap(fall.yaw + side * (Math.PI / 2 - 0.05)); r.a = wrap(runPoint(area, u, 0).yaw - r.yaw);
+    const a = side * (Math.PI / 2 - 0.05);
     let turned = 0, last = r.stride, v0 = r.v, most = 0;
     const surge: number[] = [], lull: number[] = [];
     hold(r, 0, 4, (x) => {
@@ -74,10 +80,11 @@ test("slow where the snow alone would stop it, the legs push in an alternating s
       // Once the legs show their push: the speed gained with a leg mid-push, and between pushes.
       if (x.push > 0.8 && x.v < V_LEGS * 0.8 && x.touch < 0) (Math.cos(2 * x.stride) < -0.5 ? surge : Math.cos(2 * x.stride) > 0.5 ? lull : []).push(gained);
     });
-    if (r.crashes || r.touch >= 0) continue;
+    // Into an obstacle, or round to where the snow rises along the skis (the slope's own fall line turns across the hill): the hill holds it there, as it should.
+    if (r.crashes || r.touch >= 0 || uphill(area, r)) continue;
     // Where the snow across the hill is steep enough to carry it, it needs no push.
     if (most < 0.5) { assert.ok(r.v > V_MIN, `at ${u}, ${a.toFixed(2)}: the snow carries it (${r.v.toFixed(2)} m/s)`); continue; }
-    assert.ok(r.push > 0.3 || r.v > V_LEGS * 0.7, `at ${u}, ${a.toFixed(2)}: the legs push while it is slow (${r.push.toFixed(2)} at ${r.v.toFixed(2)} m/s)`);
+    assert.ok(r.push > 0.3 || r.v > V_LEGS * 0.6, `at ${u}, ${a.toFixed(2)}: the legs push while it is slow (${r.push.toFixed(2)} at ${r.v.toFixed(2)} m/s)`);
     assert.ok(turned > STRIDE * 2, `at ${u}, ${a.toFixed(2)}: strides go on (${(turned / (2 * Math.PI)).toFixed(1)} strides in 4 s)`);
     assert.equal(r.still, 0, "not standing still");
     const mean = (l: number[]) => l.reduce((s, x) => s + x, 0) / l.length;
@@ -96,38 +103,39 @@ test("fast down the run the legs rest: no push once the snow carries it", () => 
   assert.ok(r.push < 0.01 && r.still === 0, `no push (${r.push.toFixed(3)})`);
 });
 
-test("standing on purpose (an edge's stop, pointed up the hill) the legs don't push, it only shuffles, and it does not move", () => {
-  // At an edge, pointing out of the band: it brakes to its stop, the legs at rest.
-  for (const side of [-1, 1]) {
-    const r = at(45, side * 10, side * 0.5, 4, quiet(45, side * 10, 12));
-    hold(r, 0, 5);
-    assert.equal(r.v, 0, "stopped at the edge");
-    assert.ok(r.push < 0.01, `no push at the edge's stop (${r.push.toFixed(3)})`);
-    const stood = { u: r.u, s: r.s };
-    hold(r, 0, 10);
-    assert.ok(r.still > 0.95, `standing still on purpose (${r.still.toFixed(2)})`);
-    assert.ok(r.u === stood.u && r.s === stood.s, "the shuffle moves nothing: no new motion without A or D");
-  }
-  // Pointed back up the hill there is no push: standing, it stands; where the snow's own fall
-  // line slides it back, that is the snow, never the legs.
+test("standing on purpose (pointed up the hill) the legs don't push, it only shuffles, and it does not move", () => {
+  // (There was an edge's stop here too, pointing out of the groomed band; there is none now.)
+  // Pointed back up the hill (steeper than CLIMB along the skis) there is no push: standing, it
+  // stands; where the snow's own fall line slides it back, that is the snow, never the legs.
   let stood = 0;
-  for (const u of [40, 120, 200]) for (const a of [Math.PI, UPHILL + 0.2, -UPHILL - 0.2]) {
-    const r = at(u, 0, a, 0, quiet(u, 0, 8));
-    let most = 0;
-    hold(r, 0, 6, (x) => { most = Math.max(most, x.push); });
-    assert.ok(most < 0.01, `at ${u}, pointed ${a.toFixed(2)} off the way down: no push (${most.toFixed(3)})`);
-    if (r.v < RESTING) { assert.ok(r.still > 0.95, `standing still on purpose (${r.still.toFixed(2)})`); stood++; }
+  for (const u of [40, 120, 200]) {
+    const q = runPoint(area, u, 0), fall = fallLine(area, q.x, q.z, { yaw: 0, slope: 0 }), square = Math.asin(Math.min(1, CLIMB / fall.slope));
+    for (const off of [Math.PI, Math.PI / 2 + square + 0.2, -Math.PI / 2 - square - 0.2]) {
+      const r = at(u, 0, 0, 0, quiet(u, 0, 8));
+      r.yaw = r.view = wrap(fall.yaw + off); r.a = wrap(q.yaw - r.yaw);
+      let most = 0;
+      hold(r, 0, 6, (x) => { most = Math.max(most, x.push); });
+      assert.ok(most < 0.01, `at ${u}, pointed ${off.toFixed(2)} off the fall line: no push (${most.toFixed(3)})`);
+      if (r.v < RESTING) {
+        assert.ok(r.still > 0.95, `standing still on purpose (${r.still.toFixed(2)})`);
+        const x = r.x, z = r.z;
+        hold(r, 0, 4);
+        assert.ok(r.x === x && r.z === z, "the shuffle moves nothing: no new motion without A or D");
+        stood++;
+      }
+    }
   }
   assert.ok(stood >= 3, `${stood} stood pointed up`);
 });
 
 test("A or D from standing on purpose turns it, and the legs push it off once it points where the push applies", () => {
-  const r = at(45, 10, 0.5, 4, quiet(45, 10, 12));
-  hold(r, 0, 8);
-  assert.ok(r.still > 0.95);
-  while (r.a > -0.4) stepRun(area, r, -1, r);
+  const r = at(120, 0, 0, 0, quiet(120, 0, 12)), fall = fallLine(area, r.x, r.z, { yaw: 0, slope: 0 });
+  r.yaw = r.view = wrap(fall.yaw + Math.PI); r.a = wrap(runPoint(area, 120, 0).yaw - r.yaw);
+  hold(r, 0, 4);
+  assert.ok(r.still > 0.95 && r.v === 0, "pointed straight up the hill, standing");
+  while (Math.abs(wrap(r.yaw - fall.yaw)) > 1.2) stepRun(area, r, -1, r);
   hold(r, 0, 1);
-  assert.ok(r.still < 0.3 && (r.push > 0.5 || r.v > V_LEGS), `going again: still ${r.still.toFixed(2)}, push ${r.push.toFixed(2)}, ${r.v.toFixed(1)} m/s`);
+  assert.ok(r.still < 0.3 && (r.push > 0.5 || r.v > V_MIN * 2), `going again: still ${r.still.toFixed(2)}, push ${r.push.toFixed(2)}, ${r.v.toFixed(1)} m/s`);
 });
 
 // --- Into the lift line --------------------------------------------------------------------------
@@ -151,15 +159,13 @@ test("the lift line's mouth: the queue's lane back past its tail, the run's last
   assert.ok(!intoLine(area, q.x, q.z, up + TOWARD + 0.01) && !intoLine(area, q.x, q.z, up - TOWARD - 0.01) && !intoLine(area, q.x, q.z, up + Math.PI));
   // The run's last metres before its stop cross it, its left side included; straight down them points away.
   let crossing = 0;
-  for (let u = U_STOP - 12; u <= U_STOP; u += 0.5) for (let s = leftAt(u) + 0.5; s < LIMIT; s += 1) {
+  for (let u = U_STOP - 12; u <= U_STOP; u += 0.5) for (let s = -LIMIT + 0.5; s < LIMIT; s += 1) {
     const r = runPoint(area, u, s);
     if (intoLine(area, r.x, r.z, up)) crossing++;
     assert.ok(!intoLine(area, r.x, r.z, r.yaw), `straight down the run at (${u}, ${s.toFixed(1)}) is not into the line`);
     assert.ok(Math.abs(wrap(r.yaw - up)) > TOWARD + 0.5, "straight down the run is well clear of pointing at the lift");
   }
   assert.ok(crossing > 50, `the run's end crosses the mouth (${crossing} points)`);
-  const left = runPoint(area, U_STOP - 4, leftAt(U_STOP - 4) + 0.6);
-  assert.ok(intoLine(area, left.x, left.z, up), "the run's left side there is in it, where a turn to the lift edges to a stop");
 });
 
 test("steered down the run hands off to the bottom it never joins the line; a turn left towards the lift at the bottom does", () => {

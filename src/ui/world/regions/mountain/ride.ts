@@ -112,7 +112,9 @@ export const CLEAR = 1.3;
 const WAIT_STEP = 0.5, WAIT_MOST = 8;
 /** Onto its lane BEND metres ahead for each metre across. */
 const BEND = 1.8;
-const STEP = 1 / 120, EFFORT = 0.25, VIEW = 0.8, LEAN_IN = 0.12;
+const STEP = 1 / 120, EFFORT = 0.25, VIEW = 0.8, LEAN_IN = 0.25;
+/** The skis come round onto the way at most this fast (rad/s): joining at speed across the lane, they never snap round. */
+const SWING = 2.5;
 
 /** Plan point (x, z) in the lift's frame: metres up the line from the bottom station, and to the right of it. */
 export function liftFrame(area: SkiArea, x: number, z: number, out: { along: number; across: number }) {
@@ -145,8 +147,9 @@ export interface LineUp {
   place: { x: number; z: number };
   /** The line's heading (up it). */
   up: number;
-  /** Per step of STEP seconds from `since`: metres along the way, the legs' push and stride, the view's heading, the lean. */
+  /** Per step of STEP seconds from `since`: metres along the way, the skis' heading, the legs' push and stride, the view's heading, the lean. */
   arc: Float32Array;
+  yaw: Float32Array;
   push: Float32Array;
   stride: Float32Array;
   view: Float32Array;
@@ -243,21 +246,23 @@ export function lineUp(area: SkiArea, seconds: number, x: number, z: number, yaw
   const seat = seatAt(area, ride!, ride!.since, seatPose(), placement()), place = seatedAt(seat, { x: 0, y: 0, z: 0 });
   // Per step from joining: waiting where it joined, then on its way, the legs pushing while it
   // keeps its pace up and gliding as it slows; the view following the skis.
-  const steps = Math.round(wait / STEP) + arcs.length, arc = new Float32Array(steps), pushes = new Float32Array(steps), strides = new Float32Array(steps), views = new Float32Array(steps), leans = new Float32Array(steps);
-  let effort = push, phase = stride, look = view, lean = leaning, before = 0;
+  const steps = Math.round(wait / STEP) + arcs.length, arc = new Float32Array(steps), yaws = new Float32Array(steps), pushes = new Float32Array(steps), strides = new Float32Array(steps), views = new Float32Array(steps), leans = new Float32Array(steps);
+  let effort = push, phase = stride, look = view, lean = leaning, before = 0, head = yaw;
   for (let i = 0; i < steps; i++) {
     const j = i - Math.round(wait / STEP), here = j < 0 ? 0 : arcs[j]!, pace = (here - before) / STEP;
     effort += ((j < 0 ? 0 : pushed[j]!) - effort) * (1 - Math.exp(-STEP / EFFORT));
     phase = (phase + STRIDE * (1 + HURRY * (1 - Math.min(1, pace / V_LEGS))) * effort * STEP) % (Math.PI * 2);
     pointAt(way, here, p);
-    const ahead = pointAt(way, here + 0.25, { x: 0, z: 0, yaw: 0 }).yaw, behind = pointAt(way, Math.max(0, here - 0.25), { x: 0, z: 0, yaw: 0 }).yaw;
-    const bend = here > 0.25 ? wrap(ahead - behind) / 0.5 : 0;
-    lean += (Math.max(-0.85, Math.min(0.85, Math.atan2(-bend * pace * pace, 9.81))) - lean) * (1 - Math.exp(-STEP / LEAN_IN));
     look = wrap(look + wrap((j < 0 ? yaw : p.yaw) - look) * (1 - Math.exp(-STEP / VIEW)));
-    arc[i] = here; pushes[i] = effort; strides[i] = phase; views[i] = look; leans[i] = lean;
+    // The skis come round onto the way (no faster than SWING), leaning into the turn they make.
+    const was = head;
+    if (j >= 0 && here > 0.05) head = wrap(head + Math.max(-SWING * STEP, Math.min(SWING * STEP, wrap(p.yaw - head))));
+    const turning = wrap(head - was) / STEP;
+    lean += (Math.max(-0.85, Math.min(0.85, Math.atan2(-turning * pace, 9.81))) - lean) * (1 - Math.exp(-STEP / LEAN_IN));
+    arc[i] = here; yaws[i] = head; pushes[i] = effort; strides[i] = phase; views[i] = look; leans[i] = lean;
     before = here;
   }
-  return { since: seconds, start, top, ride: ride!, path, length, place: { x: place.x, z: place.z }, up, arc, push: pushes, stride: strides, view: views, lean: leans };
+  return { since: seconds, start, top, ride: ride!, path, length, place: { x: place.x, z: place.z }, up, arc, yaw: yaws, push: pushes, stride: strides, view: views, lean: leans };
 }
 
 /** Where the eagle is on its way up the line at `seconds`, written into `out`. */
@@ -268,7 +273,7 @@ export function lineAt(q: LineUp, seconds: number, joinYaw: number, out: InLine)
     const k = Math.max(0, i), t = Math.max(0, Math.min(1, (seconds - q.since) / STEP - k)), b = Math.min(n - 1, k + 1);
     const arc = q.arc[k]! + (q.arc[b]! - q.arc[k]!) * t;
     pointAt(q, arc, out);
-    if (arc < 0.05) out.yaw = joinYaw;
+    out.yaw = arc < 0.05 ? joinYaw : q.yaw[k]! + wrap(q.yaw[b]! - q.yaw[k]!) * t;
     out.view = q.view[k]!; out.lean = q.lean[k]!; out.push = q.push[k]!; out.stride = q.stride[k]!;
     out.still = seconds < q.start ? Math.min(1, (seconds - q.since) / 0.5) : 0;
     return out;

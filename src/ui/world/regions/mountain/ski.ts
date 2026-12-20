@@ -2,7 +2,7 @@
 // it up, carve down the piste in S-turns, queue at the bottom and ride again. No renderer, no
 // stored history; every pose is computed from (skier, seconds) into a caller-owned object.
 import type { Rect } from "../../building.ts";
-import { ground } from "../../wilds/land.ts";
+import { CHUNK, GRID, ground, height } from "../../wilds/land.ts";
 import { BOTTOM, RUN, RUN_LENGTH, RUN_LENGTHS, TOP, between } from "./mountain.ts";
 
 export const CHAIRS = 26;
@@ -83,6 +83,9 @@ export function centre(u: number, out: { x: number; z: number; tx: number; tz: n
 /** Turns fade in after the push-off and out before the straight run into the queue. */
 const envelope = (u: number) => between(4, 32, u) * (1 - between(RUN_LENGTH - 95, RUN_LENGTH - 55, u));
 
+/** Mesh corners whose heights SkiArea keeps (a power of two). */
+const CORNERS = 4096;
+
 export class SkiArea {
   readonly supports: Support[] = [];
   /** Plan length of each cable line, station to station. */
@@ -97,7 +100,8 @@ export class SkiArea {
   private readonly dz: number;
   private readonly c = { x: 0, z: 0, tx: 0, tz: 0 };
   private readonly grip = placement();
-  private readonly office: Rect;
+  /** The office the world is laid round (land.ts): its ground and its scenery read it. */
+  readonly office: Rect;
 
   constructor(office: Rect) {
     this.office = office;
@@ -218,8 +222,26 @@ export class SkiArea {
     return out;
   }
 
-  /** The drawn terrain's height (the same triangles as the chunk meshes). */
-  groundAt(x: number, z: number): number { return ground(x, z, this.office); }
+  /**
+   * The drawn terrain's height (the same triangles as the chunk meshes): land.ts's `ground`, with
+   * the heights at the mesh's corners kept in a small direct-mapped memo, since the skiing eagle and
+   * the skiers read the same few corners step after step. Exactly `ground`'s answer.
+   */
+  groundAt(x: number, z: number): number {
+    const step = CHUNK / GRID, ix = Math.floor(x / step), iz = Math.floor(z / step), gx = ix * step, gz = iz * step;
+    const u = (x - gx) / step, v = (z - gz) / step;
+    const a = this.corner(ix, iz), b = this.corner(ix + 1, iz), c = this.corner(ix, iz + 1), d = this.corner(ix + 1, iz + 1);
+    return u + v <= 1 ? a + u * (b - a) + v * (c - a) : d + (1 - u) * (c - d) + (1 - v) * (b - d);
+  }
+  private readonly cornerKeys = new Float64Array(CORNERS).fill(NaN);
+  private readonly cornerHeights = new Float64Array(CORNERS);
+  private corner(ix: number, iz: number): number {
+    const key = ix * 1_048_576 + iz, slot = (Math.imul(ix, 73856093) ^ Math.imul(iz, 19349663)) & (CORNERS - 1);
+    if (this.cornerKeys[slot] === key) return this.cornerHeights[slot]!;
+    const step = CHUNK / GRID, h = height(ix * step, iz * step, this.office);
+    this.cornerKeys[slot] = key; this.cornerHeights[slot] = h;
+    return h;
+  }
 
   private ground(out: Placement, kind: PoseKind, x: number, z: number, yaw: number, flat = false) {
     out.kind = kind; out.x = x; out.z = z; out.yaw = yaw; out.y = flat ? 0 : ground(x, z, this.office);

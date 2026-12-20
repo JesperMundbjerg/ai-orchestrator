@@ -1,10 +1,9 @@
 // Skiing down as the founder's eagle. A pair of skis stands upright at the top station beside the
 // unload point; a click puts them on, and from that moment the founder steers it with A and D
-// (steer.ts) down the groomed run to a stop beside the base station. Nothing moves it but them and
-// gravity: there is no scripted push-off or glide. It stands at the pair pointing straight down
-// the run's first heading, gravity takes it on from there, and hands off it keeps whatever heading
-// it has: only A and D turn it. Pointing out of the groomed run, it stops at the edge until they turn
-// it back in.
+// (steer.ts) down the mountain's snow, the groomed run or off it, to the bottom. Nothing moves it but
+// them, gravity and its legs: there is no scripted push-off or glide. It stands at the pair pointing
+// straight down the run's first heading, gravity takes it on from there, and hands off it keeps
+// whatever heading it has: only A and D turn it.
 //
 // Keeping out of the skiers' way: they carve S-turns at most 8 m either side of the centreline and
 // meet on it at the top and bottom; a skier may step off the chair at the unload point 3.2 m from
@@ -110,9 +109,7 @@ export const over = (fallen: number) => (fallen <= 0 ? 0 : Math.min(ease((FALL -
 
 /** The eagle on its skis between two steered states, `t` of the way from `was` to `now`. */
 export function runPose(area: SkiArea, was: Run, now: Run, t: number, out: SkiPose): SkiPose {
-  const u = was.u + (now.u - was.u) * t, s = was.s + (now.s - was.s) * t;
-  const p = runPoint(area, u, s);
-  out.x = p.x; out.z = p.z;
+  out.x = was.x + (now.x - was.x) * t; out.z = was.z + (now.z - was.z) * t;
   // Down in the snow after a crash: twisted round and rolled over onto its side, then back up.
   const down = over(was.fallen + (now.fallen - was.fallen) * t);
   out.yaw = lerpAngle(was.yaw, now.yaw, t) - now.side * TWIST * down;
@@ -120,6 +117,7 @@ export function runPose(area: SkiArea, was: Run, now: Run, t: number, out: SkiPo
   out.heading = lerpAngle(was.view, now.view, t);
   out.done = now.done;
   out.push = was.push + (now.push - was.push) * t;
+  out.dig = was.dig + (now.dig - was.dig) * t;
   out.stride = lerpAngle(was.stride, now.stride, t);
   out.still = was.still + (now.still - was.still) * t;
   out.skid = was.skid + (now.skid - was.skid) * t;
@@ -165,15 +163,14 @@ export function skiing(area: SkiArea, d: Descent, lap: Lap = (ride) => riding(ar
         while (!now.done && now.clock + H <= seconds) {
           copyRun(now, was); stepRun(area, was, steer, now);
           // Into the lift line, pointing towards the lift: it joins it there and then.
-          const p = runPoint(area, now.u, now.s);
-          if (now.fallen <= 0 && intoLine(area, p.x, p.z, now.yaw)) { line = lineUp(area, now.clock, p.x, p.z, now.yaw, now.v, now.view, now.push, now.stride, now.lean); break; }
+          if (now.fallen <= 0 && intoLine(area, now.x, now.z, now.yaw)) { line = lineUp(area, now.clock, now.x, now.z, now.yaw, now.v, now.view, now.push, now.stride, now.lean); break; }
         }
         if (!line) return runPose(area, was, now, now.done ? 1 : Math.min(1, Math.max(0, (seconds - now.clock) / H)), out);
       }
       // Up the lift line: a pure function of time from joining it (a hidden tab finds it on its chair).
       lineAt(line, seconds, now.yaw, at);
       out.x = at.x; out.z = at.z; out.yaw = at.yaw; out.roll = at.lean; out.heading = at.view;
-      out.push = at.push; out.stride = at.stride; out.still = at.still; out.done = at.done; out.skid = 0;
+      out.push = at.push; out.dig = 0; out.stride = at.stride; out.still = at.still; out.done = at.done; out.skid = 0;
       lie(area, out);
       return out;
     },

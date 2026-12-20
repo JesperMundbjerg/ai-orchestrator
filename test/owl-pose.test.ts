@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Box3, Euler, Matrix4, Quaternion, Vector3, type BufferGeometry } from "three";
 import { flightPose } from "../src/ui/world/flight.ts";
-import { BODY_PITCH, BOOT_HEIGHT, knee, OWL_SCALE, owlPose, PLATE, poseOwl, PUSH_LIFT, seatedAt, SINK_MOST, settle, SHIN, SIT_HEIGHT, SIT_LEAN, SKI_BACK, SKI_FRONT, SKI_HALF_WIDTH, SKI_LEAN, SKI_THICK, standingAt, TAIL_BASE, THIGH, type Leg, type OwlPose } from "../src/ui/world/owlPose.ts";
+import { BODY_PITCH, BOOT_HEIGHT, DIG_LIFT, knee, OWL_SCALE, owlPose, PLATE, poseOwl, PUSH_LIFT, seatedAt, SINK_MOST, settle, SHIN, SIT_HEIGHT, SIT_LEAN, SKI_BACK, SKI_FRONT, SKI_HALF_WIDTH, SKI_LEAN, SKI_THICK, standingAt, TAIL_BASE, THIGH, type Leg, type OwlPose } from "../src/ui/world/owlPose.ts";
 import { skiBoot, skiWithBinding } from "../src/ui/world/owlShapes.ts";
 import { eagleRig, poseEagle } from "../src/ui/world/eagleRig.ts";
 import { loadEagle, skinned, turned } from "./eagle.fixture.ts";
@@ -276,7 +276,7 @@ test("seated with the skis on: they hang from the boots under the seat's front, 
 
 test("all the way down a descent the skis lie on the snow, never under it, and the boots stay on them", () => {
   // Steered: hands off, then A and D in turn, so the skis lie across the slope both ways too.
-  // Pushing on, the ski coming back forward is lifted (at most PUSH_LIFT), level with the snow.
+  // Pushing on, the ski coming back forward is lifted (at most PUSH_LIFT, more digging in), level with the snow.
   const run = skiing(area, descend(area, T)), out = skiPose(), pose = owlPose(), v = new Vector3();
   let under = 0, above = 0, worst = 0, fallen = 0, lifted = 0, stroke = 0;
   for (let t = 0; !out.done && t < 200; t += 0.25) {
@@ -297,7 +297,8 @@ test("all the way down a descent the skis lie on the snow, never under it, and t
       // Fallen over after a crash, the skis are on their edges: off the snow but close to it.
       if (run.run()!.fallen > 0) { fallen++; lifted = Math.max(lifted, lowest); }
       // (A millimetre over the lift's own height is the stroke's peak, not floating.)
-      else if (lowest > 0.031 + PUSH_LIFT * OWL_SCALE * out.push) above++;
+      // (Digging in, slow, the stroke lifts the ski up to DIG_LIFT higher.)
+      else if (lowest > 0.031 + PUSH_LIFT * (1 + DIG_LIFT * (out.dig ?? 0)) * OWL_SCALE * out.push) above++;
       else if (lowest > 0.03) stroke++;
     }
   }

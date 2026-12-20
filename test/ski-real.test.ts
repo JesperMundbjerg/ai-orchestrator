@@ -8,7 +8,7 @@ import { SkiArea } from "../src/ui/world/regions/mountain/ski.ts";
 import { pairAt } from "../src/ui/world/regions/mountain/descent.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { EAGLE_R, OBSTACLES } from "../src/ui/world/regions/mountain/offPiste.ts";
-import { CRASH_V, FALL, H, LIMIT, UPHILL, V_LEGS, leftAt, rightAt, runFrom, runPoint, startAt, stepRun, type Run } from "../src/ui/world/regions/mountain/steer.ts";
+import { CRASH_V, FALL, H, LIMIT, V_LEGS, uphill, leftAt, rightAt, runFrom, runPoint, startAt, stepRun, type Run } from "../src/ui/world/regions/mountain/steer.ts";
 import { RUNS, STYLES, runDown } from "./ski-person.fixture.ts";
 
 const area = new SkiArea(planBuilding([], [], []).bounds);
@@ -18,7 +18,7 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 /** A steered state at (u, s), the skis heading `yaw` in the world (or `a` off the way down when yaw is null), at speed v, at `clock` (which sets where the area's skiers are). */
 function at(u: number, s: number, a: number, v: number, yaw: number | null = null, clock = T): Run {
   const pair = pairAt(area), r = startAt(area, clock, pair.x, pair.z, 0, 0, 0), down = runPoint(area, u, s).yaw;
-  r.u = u; r.s = s; r.v = v;
+  const q = runPoint(area, u, s); r.x = q.x; r.z = q.z; r.u = u; r.s = s; r.v = v;
   r.yaw = yaw ?? down - a; r.a = wrap(down - r.yaw); r.view = r.yaw;
   return r;
 }
@@ -44,7 +44,8 @@ test("pointed straight down the run without turning, it gains real speed: well b
   assert.ok(r.u > 40, `and it went ${r.u.toFixed(0)} m down`);
 });
 
-test("the air's drag sets a believable top speed: about 16 m/s on the steep upper run, 12 lower down, under 8 on the gentle finish", () => {
+test("the air's drag sets a believable top speed: about 16 m/s on the steep upper run, 12 lower down, under 11 on the gentle finish", () => {
+  // (The finish was under 8 when its run-out braked; now only its own gentle slope sets it.)
   // Where gravity, less friction, equals drag: speeding up below it, slowing above it.
   const balance = (u: number, s: number) => {
     let lo = 0.5, hi = 40;
@@ -54,7 +55,7 @@ test("the air's drag sets a believable top speed: about 16 m/s on the steep uppe
   const upper = balance(20, 0), lower = balance(215, 6), finish = balance(268, 14);
   assert.ok(upper > 14 && upper < 18, `upper run ${upper.toFixed(1)} m/s`);
   assert.ok(lower > 10 && lower < 14, `lower run ${lower.toFixed(1)} m/s`);
-  assert.ok(finish > 3 && finish < 8, `gentle finish ${finish.toFixed(1)} m/s`);
+  assert.ok(finish > 3 && finish < 11, `gentle finish ${finish.toFixed(1)} m/s`);
   assert.ok(gain(20, 0, 25) < -2, "faster than that, the air slows it");
 });
 
@@ -98,6 +99,8 @@ test("the legs push harder and more readily: from standing anywhere pointed down
   let slowest = 0, tried = 0;
   for (let u = 0; u < 300; u += 12) for (let s = leftAt(u) + 4; s < Math.min(LIMIT, rightAt(u)) - 4; s += 6) for (const a of [-1.2, -0.5, 0, 0.5, 1.2]) {
     const r = at(u, s, a, 0);
+    // Pointed up the snow's own slope (the fall line turns from the run's way down): no push, as below.
+    if (uphill(area, r)) continue;
     let going = Infinity;
     hold(r, 0, 2, (x) => { if (going === Infinity && x.v > 1) going = x.clock - T; });
     if (r.touch >= 0 || r.done || r.u > 300) continue;
@@ -105,36 +108,32 @@ test("the legs push harder and more readily: from standing anywhere pointed down
   }
   assert.ok(tried > 100, `${tried} starts`);
   assert.ok(slowest < 1, `slowest past 1 m/s after ${slowest.toFixed(2)} s`);
-  // Where the snow gives little (the foot of the gentle finish), the legs carry it to V_LEGS.
+  // Where the snow gives little (the gentle finish, short of the bottom where let go it stops), the legs carry it to V_LEGS.
   let top = 0;
-  hold(at(274, 12, 0, 0), 0, 3, (x) => { top = Math.max(top, x.v); });
+  hold(at(258, 12, 0, 0), 0, 3, (x) => { top = Math.max(top, x.v); });
   assert.ok(top > V_LEGS - 0.4, `on the flat, pushing on to ${top.toFixed(2)} m/s`);
   // Pointed back up the hill there is still no push.
-  const up = hold(at(150, 0, UPHILL + 0.4, 0), 0, 2);
+  const up = at(150, 0, 0, 0);
+  up.yaw = up.view = wrap(fallLine(150, 0) + Math.PI); up.a = wrap(runPoint(area, 150, 0).yaw - up.yaw);
+  hold(up, 0, 2);
   assert.ok(up.v === 0 && up.push < 0.01, "pointed back up the hill it stands, no push");
 });
 
-test("a side that moves in carries the eagle along: going down the run beside it, it is never stopped, never past it, and the skis keep their heading", () => {
-  // The finish's left side moves right from 175 m to 255 m down; down the run (and between that and the side's line) it carries the eagle.
-  for (const a of [0, 0.1, 0.2]) for (const u0 of [180, 200, 220, 235]) {
+test("nothing herds it on the finish: down the run where the old moving left side was, it is never slowed or turned", () => {
+  // (Until December 2026 the finish's left side moved right from 175 m to 255 m down, carrying the
+  // eagle along and stopping it when it pointed out; the founder found that lane: it is gone.)
+  for (const a of [0, 0.1, 0.2, -0.2]) for (const u0 of [180, 200, 220, 235]) {
     // (At a moment no skier slides by to nudge it.)
-    const r = at(u0, leftAt(u0) + 0.3, a, 6, null, 222), yaw = r.yaw;
-    let slowest = Infinity, past = -Infinity, carried = 0;
-    hold(r, 0, 6, (x) => {
-      if (x.u < 250) slowest = Math.min(slowest, x.v);
-      past = Math.max(past, leftAt(x.u) - x.s);
-      if (x.s - leftAt(x.u) < 0.01) carried++;
-      assert.equal(x.yaw, yaw, "the side never turns the skis");
+    const r = at(u0, -12, a, 6, null, 222), yaw = r.yaw;
+    let slowest = Infinity;
+    hold(r, 0, 4, (x) => {
+      slowest = Math.min(slowest, x.v);
+      if (!x.rim && x.touch < 0) assert.equal(x.yaw, yaw, "nothing turns the skis");
     });
-    assert.ok(slowest > 3, `from ${u0} m, ${a} right of the way down: never slower than ${slowest.toFixed(2)} m/s beside it`);
-    assert.ok(past <= 1e-9, `never past the side (${past.toFixed(3)} m)`);
-    if (a === 0) assert.ok(carried > 100, `pressed along by the side (${carried} steps)`);
+    if (r.crashes) continue;
+    assert.ok(slowest > 4, `from ${u0} m, ${a} right of the way down: never slower than ${slowest.toFixed(2)} m/s`);
   }
-  // Pointing out of the way down (left of it) beside it is out: it stops there, as at any edge.
-  const out = hold(at(220, leftAt(220) + 2, -0.3, 6, null, 222), 0, 6);
-  assert.ok(out.v === 0 && out.s - leftAt(out.u) > 0.2, `pointing left of the way down, it stopped ${(out.s - leftAt(out.u)).toFixed(2)} m inside the side`);
 });
-
 /** A state `back` metres before touching obstacle `n`, heading at it so its line passes `off` (share of the contact distance) from the middle; null if another obstacle is in the way. */
 function runUp(n: number, back: number, off: number, v: number): Run | null {
   const o = OBSTACLES[n]!, down = runPoint(area, o.u, o.s).yaw, reach = o.r + EAGLE_R, fx = Math.sin(down), fz = Math.cos(down);
@@ -168,7 +167,7 @@ test("crashes only for big impacts: square into an obstacle above CRASH_V falls,
   assert.ok(tried >= 4 && brushed >= 2, `${tried} obstacles tried, ${brushed} brushed`);
 });
 
-test("people skiing with keys are never stuck by accident: every stop is an edge's, an obstacle's dead ahead or pointing up the hill", () => {
+test("people skiing with keys are never stuck by accident: every stop is at the snow's edge, an obstacle's dead ahead, pointing up the hill or let go at the bottom", () => {
   const accidents: string[] = [];
   RUNS.forEach(([name, start, style], i) => {
     const o = runDown(area, name, start, STYLES[style]!, 1000 + 37.3 * i, 120);

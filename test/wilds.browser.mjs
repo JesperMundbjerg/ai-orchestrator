@@ -58,7 +58,7 @@ import { ground, WATER } from "../src/ui/world/wilds/land.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { SkiArea, placement } from "../src/ui/world/regions/mountain/ski.ts";
 import { pairAt } from "../src/ui/world/regions/mountain/descent.ts";
-import { EDGE, LIMIT, STILL, U_STOP, UPHILL, V_LEGS, leftAt, runFrom, runPoint } from "../src/ui/world/regions/mountain/steer.ts";
+import { LIMIT, STILL, U_STOP, V_LEGS, leftAt, runFrom, runPoint, uphill } from "../src/ui/world/regions/mountain/steer.ts";
 import { REACH, START_LAST } from "../src/ui/world/regions/mountain/anywhere.ts";
 import { BOTTOM, OFF_IN, OFF_OUT, RUN, RUN_LENGTH, TOP } from "../src/ui/world/regions/mountain/mountain.ts";
 import { pilot } from "./ski-pilot.fixture.ts";
@@ -315,28 +315,28 @@ async function skiEvidence({ browser, page, url, out, read, pose, shot, summary,
 }
 
 /**
- * The founder steering down the run: towards the middle of the groomed band 8 m on (standing still,
- * nearly down the run to get going; past the moving left side's own angle near it), A or D until
- * the skis point within 0.1 rad of it.
+ * The founder steering home: test/ski-pilot.fixture.ts's careful pilot (down the groomed band, or
+ * back to it over the snow from wherever it went, round obstacles), A or D as it says; in the run's
+ * last 12 m it lets go, and the eagle comes to rest (the descent ends standing hands off).
  */
 function homeward(run) {
-  if (!run || run.done) return null;
-  const most = run.v < 0.5 ? 0.3 : 0.8, slope = Math.atan(leftAt(run.u + 0.5) - leftAt(run.u - 0.5));
-  let want = Math.max(-most, Math.min(most, Math.atan2((leftAt(run.u + 8) + LIMIT) / 2 - run.s, 8)));
-  if (run.s < leftAt(run.u) + 4) want = Math.max(want, slope + 0.2);
-  return Math.abs(run.a - want) < 0.1 ? null : run.a > want ? "a" : "d";
+  if (!run || run.done || run.u > U_STOP - 12) return null;
+  homeward.area ??= new SkiArea(planBuilding([], [], []).bounds);
+  const k = pilot(homeward.area, run);
+  return k < 0 ? "a" : k > 0 ? "d" : null;
 }
 
 /**
  * Skis that go straight: two descents from the top station, recorded. Hands off, the heading holds
- * in the world and the eagle stops at the first edge it points out of; with A and D, only the keys turn it.
+ * in the world (but where the skis follow the snow's own edge) and the eagle goes where the snow
+ * takes it until it stops; with A and D, only the keys turn it.
  */
 async function skiStraightEvidence({ browser, url, out, errors, failed }) {
   const look = (from, to, pitch = -0.08, lift = 0) => ({ x: from[0], z: from[1], yaw: Math.atan2(to[0] - from[0], -(to[1] - from[1])), pitch, lift });
   const area = new SkiArea(planBuilding([], [], []).bounds), wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
   const unload = area.gripAt(area.line, placement()), dx = (TOP.x - BOTTOM.x) / area.line, dz = (TOP.z - BOTTOM.z) / area.line;
   const topPose = look([unload.x - dx * 3.2, unload.z - dz * 3.2], [unload.x + dx * 10, unload.z + dz * 10], -0.12);
-  const first = runPoint(area, 0, 0).yaw, atEdge = (r) => r.s >= LIMIT - EDGE || r.s <= leftAt(r.u) + EDGE;
+  const first = runPoint(area, 0, 0).yaw, atEdge = (r) => r.rim === true;
   /** After steering starts: [from, to, key] in seconds; then back down the run. */
   const KEYS = [[3, 4, "a"], [7, 9, "d"], [12, 13, "a"]];
   const result = { date: new Date().toISOString(), browser: await browser.version(), viewport: "1280x720 DPR 1", renderer: "Chromium headless, ANGLE Metal", firstHeading: first, runs: {} };
@@ -392,8 +392,8 @@ async function skiStraightEvidence({ browser, url, out, errors, failed }) {
       const was = samples[i - 1], now = samples[i], change = wrap(now.yaw - was.yaw);
       if (now.key || was.key || was.turn !== 0) { keyTurn += Math.abs(change); continue; }
       still++;
-      if (atEdge(now)) edge++;
-      if (now.yaw !== was.yaw) changed++;
+      if (atEdge(now) || atEdge(was)) { edge++; continue; }
+      if (now.yaw !== was.yaw && now.touch < 0 && was.touch < 0) changed++;
     }
     const end = samples.at(-1);
     Object.assign(log, { samples: samples.length, handsOffSamples: still, handsOffAtEdgeSamples: edge, handsOffHeadingChanged: changed, keyTurnRad: keyTurn, seconds: end?.t, last: end && { u: end.u, s: end.s, v: end.v, yaw: end.yaw }, reachedBottom: end?.u > RUN_LENGTH - 45, frames });
@@ -401,10 +401,10 @@ async function skiStraightEvidence({ browser, url, out, errors, failed }) {
     result.runs[name] = log;
     console.log(JSON.stringify({ ...log, frames: frames.length }));
     assert.ok(still > 50, `hands off for ${still} samples, ${edge} of them at an edge`);
-    assert.equal(changed, 0, "hands off, the heading never changed, at the edges or not");
+    assert.equal(changed, 0, "hands off, the heading never changed (but along the snow's edge or round an obstacle)");
     if (name === "hands-off") {
       assert.ok(Math.abs(log.startHeadingFromFirst) < 1e-6, `sets off pointing down the run's first heading (${log.startHeadingFromFirst})`);
-      assert.ok(end.v === 0 && atEdge(end) && end.yaw === start.yaw, `stopped at an edge (${end.s.toFixed(2)} m across, ${end.u.toFixed(1)} m down), still pointing as it set off`);
+      assert.ok(end.v < 0.05 || end.u > RUN_LENGTH - 45, `went where the snow took it and stopped (${end.s.toFixed(2)} m across, ${end.u.toFixed(1)} m down, ${end.v.toFixed(2)} m/s)`);
     } else {
       assert.ok(keyTurn > 1, `A and D turned the skis (${keyTurn.toFixed(2)} rad)`);
       assert.ok(log.reachedBottom, "steered down the run, it reaches the bottom");
@@ -721,14 +721,15 @@ async function skiLiftEvidence({ browser, url, out, errors, failed }) {
   // A drag turns the view round the eagle; the wheel zooms (in for negative ticks).
   const drag = async (page, dx, dy = 0) => { await page.mouse.move(400, 400); await page.mouse.down(); for (let i = 1; i <= 10; i++) await page.mouse.move(400 + dx * i / 10, 400 + dy * i / 10); await page.mouse.up(); };
   const zoom = async (page, n) => { await page.mouse.move(640, 360); for (let i = 0; i < Math.abs(n); i++) { await page.mouse.wheel(0, n > 0 ? 200 : -200); await delay(60); } };
-  const brief = (r) => r && { u: +r.u.toFixed(1), s: +r.s.toFixed(1), a: +r.a.toFixed(2), v: +r.v.toFixed(2), push: +r.push.toFixed(2), stride: +r.stride.toFixed(2), still: +r.still.toFixed(2), skid: +r.skid.toFixed(3), brake: +r.brake.toFixed(2), touch: r.touch, fallen: +r.fallen.toFixed(2) };
+  const brief = (r) => r && { u: +r.u.toFixed(1), s: +r.s.toFixed(1), a: +r.a.toFixed(2), v: +r.v.toFixed(2), push: +r.push.toFixed(2), stride: +r.stride.toFixed(2), still: +r.still.toFixed(2), skid: +r.skid.toFixed(3), dig: +r.dig.toFixed(2), rim: r.rim, touch: r.touch, fallen: +r.fallen.toFixed(2), x: r.x, z: r.z, yaw: r.yaw, idle: r.idle };
   /** The key that holds the skis at `want` radians off the way down (D is positive). */
   const toward = (r, want) => (Math.abs(r.a - want) < 0.05 ? null : r.a < want ? "d" : "a");
 
   // 1. Stuck: on the gentle finish, steered along it as the founder would: wherever it is slow on
   // snow that should carry it, the legs push it on, it is never stuck and it reaches the run-out's
-  // stop; then, mid-mountain, D into the right side's stop, where it stands and shuffles.
-  for (const [name, on] of [["stuck-pushing", { u: 262, s: 13.5 }], ["stuck-edge", { u: 150, s: 0 }]]) {
+  // stop. (The old second run, D into the right side's stop, is gone with that stop: the groomed
+  // band's sides no longer hold it; test/ski-free.browser.mjs records the stuck-then-skates-free clip.)
+  for (const [name, on] of [["stuck-pushing", { u: 262, s: 13.5 }]]) {
     const { dir, context, page, clicked } = await open(name, on), frames = [], samples = [], log = { name, on };
     let held = null;
     try {
@@ -767,7 +768,7 @@ async function skiLiftEvidence({ browser, url, out, errors, failed }) {
       // ease-in, so where that has held for the last 0.4 s.
       // (The legs rest once the snow alone gives over half their push, 4.5 m/s²: so the check is on the slow half of V_LEGS, where the gentle finish gives less.)
       const SLOW_LEGS = 0.5;
-      const carries = (x) => x.brake === 0 && x.touch < 0 && x.fallen <= 0 && Math.abs(x.a) <= UPHILL && pointingOut(x) <= 0 && Math.abs(Math.sin(x.skid)) < 0.25;
+      const carries = (x) => !(x.u >= U_STOP - STILL && x.idle >= 1.6) && x.touch < 0 && x.fallen <= 0 && !uphill(area, x) && pointingOut(area, x) <= 0 && Math.abs(Math.sin(x.skid)) < 0.25;
       let since = null, slowFrom = null, slowest = 0;
       const idle = [];
       for (const x of samples) {
@@ -903,7 +904,7 @@ async function skiRealEvidence({ browser, url, out, errors, failed }) {
         const dt = t - lastT; lastT = t;
         since = r.fallen > 0 ? 0 : since + dt;
         if (r.v < STUCK_V && !r.done && r.fallen <= 0) slow += dt; else slow = 0;
-        if (slow > STUCK_FOR && slow - dt <= STUCK_FOR) stuck.push({ t: +t.toFixed(2), u: +r.u.toFixed(1), s: +r.s.toFixed(1), a: +r.a.toFixed(2), why: stuckWhy(r, since) });
+        if (slow > STUCK_FOR && slow - dt <= STUCK_FOR) stuck.push({ t: +t.toFixed(2), u: +r.u.toFixed(1), s: +r.s.toFixed(1), a: +r.a.toFixed(2), why: stuckWhy(area, r, since) });
         if (slow > STUCK_FOR) stuck.at(-1).long = +slow.toFixed(2);
         const steer = STYLES[style](area, { r, t, slow, memo });
         const key = steer < 0 ? "a" : steer > 0 ? "d" : null;
@@ -1023,7 +1024,7 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
     if (!screenshots.fromPair && key === "a" && t > STEER[0][0] + 0.8) screenshots.fromPair = await shot("steer-from-the-pair");
     if (!screenshots.rightCarve && key === "d" && t > STEER[1][0] + 1.4) screenshots.rightCarve = await shot("steer-right-carve");
     if (!screenshots.mid && f.run?.u > 150) screenshots.mid = await shot("owl-skiing-mid-run");
-    if (!screenshots.stopping && f.run?.brake > 0 && f.run.v < 0.8) screenshots.stopping = await shot("steer-stop-at-bottom");
+    if (!screenshots.stopping && f.run?.u > U_STOP - STILL && f.run.idle >= 1.6 && f.run.v < 0.8) screenshots.stopping = await shot("steer-stop-at-bottom");
     assert.ok(t < 200, "the descent ends");
     await delay(100);
   }

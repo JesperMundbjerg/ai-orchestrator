@@ -71,6 +71,12 @@ const EASE = 4;
  * the leg's length: the body sinks as the leg pushes out, as a skater's does.
  */
 export const PUSH_OUT = 0.105, PUSH_BACK = 0.12, PUSH_LIFT = 0.075, SPLAY = 0.28;
+/**
+ * Digging in (steer.ts's `dig`, slow or stuck while pushing): the stroke reaches up to DIG_STROKE
+ * further out and back, lifts DIG_LIFT higher and splays DIG_SPLAY wider, and the body leans
+ * DIG_LEAN further forward into it: a skater driving off hard to get going.
+ */
+export const DIG_STROKE = 0.35, DIG_LIFT = 0.5, DIG_SPLAY = 0.3, DIG_LEAN = 0.06;
 const PUSH_REACH = 0.96, PIVOT = 0.5;
 /** Pushing on, the body sinks at most this far (bird units) for a leg to reach its stroke. */
 export const SINK_MOST = 0.1;
@@ -231,7 +237,7 @@ const v = p3();
  * over the second), `still` how far it stands still on purpose (0 to 1: an idle shuffle), and
  * `worn` how far the skis are on its feet (0 to 1, eased; seated, they hang from its feet).
  */
-export interface Lie { roll: number; pitch: number; bank: number; push?: number; stride?: number; still?: number; worn?: number; skid?: number }
+export interface Lie { roll: number; pitch: number; bank: number; push?: number; dig?: number; stride?: number; still?: number; worn?: number; skid?: number }
 
 const base = p3();
 /**
@@ -267,14 +273,14 @@ export function poseOwl(out: OwlPose, flight: FlightPose, sit: number, ski: numb
   if (ws + wk > 1) { const s = ws + wk; ws /= s; wk /= s; }
   const wf = 1 - ws - wk;
   // Pushing on, or shuffling while it stands; seated with the skis on, they hang from its feet.
-  const pw = wk * unit(lie.push ?? 0), stride = lie.stride ?? 0, idle = wk * unit(lie.still ?? 0) * (1 - pw);
+  const pw = wk * unit(lie.push ?? 0), stride = lie.stride ?? 0, idle = wk * unit(lie.still ?? 0) * (1 - pw), dig = pw * unit(lie.dig ?? 0);
   const worn = unit(lie.worn ?? 0), hung = ws * worn;
   // The seated eagle sways a little with the chair; on skis it sinks deeper into each turn.
   const sway = Math.sin(seconds * 2.1) * 0.022 + Math.sin(seconds * 0.83 + 1) * 0.012;
   const lean = leanOf(roll), deep = Math.abs(lean), skid = Math.max(-1.2, Math.min(1.2, lie.skid ?? 0)), sk = wk * Math.abs(Math.sin(skid));
   // Pushing on, it leans a little further forward and rocks its weight over the gliding ski;
   // skidding, it sinks deeper and sits back against the skis' brake.
-  const skiBob = SKI_CROUCH - 0.03 * deep - SKID_SINK * sk, skiLean = SKI_LEAN - 0.08 * deep - 0.07 * unit(lie.push ?? 0) + SKID_BACK * sk;
+  const skiBob = SKI_CROUCH - 0.03 * deep - SKID_SINK * sk, skiLean = SKI_LEAN - 0.08 * deep - 0.07 * unit(lie.push ?? 0) - DIG_LEAN * dig + SKID_BACK * sk;
   out.bob = wf * flight.bob + wk * skiBob;
   out.lean = wf * flight.lean + ws * SIT_LEAN + wk * skiLean;
   out.roll = ws * sway + pw * 0.06 * Math.sin(stride);
@@ -322,16 +328,17 @@ export function poseOwl(out: OwlPose, flight: FlightPose, sit: number, ski: numb
     // purpose, now and then a foot lifts its ski a little and sets it down again.
     const c = stride + (side > 0 ? 0 : Math.PI), reach = 0.5 - 0.5 * Math.cos(c);
     const tap = (((seconds + (side > 0 ? IDLE / 2 : 0)) % IDLE) + IDLE) % IDLE;
-    const lift = pw * PUSH_LIFT * Math.max(0, -Math.sin(c)) + idle * TAP * (tap < TAP_FOR ? Math.sin((Math.PI * tap) / TAP_FOR) : 0);
-    L.skiRoll = lean; L.skiPitch = slope; L.skiEdge = onto + edge; L.skiYaw = -side * SPLAY * pw * (0.55 + 0.45 * reach);
+    const lift = pw * PUSH_LIFT * (1 + DIG_LIFT * dig) * Math.max(0, -Math.sin(c)) + idle * TAP * (tap < TAP_FOR ? Math.sin((Math.PI * tap) / TAP_FOR) : 0);
+    L.skiRoll = lean; L.skiPitch = slope; L.skiEdge = onto + edge; L.skiYaw = -side * SPLAY * (1 + DIG_SPLAY * dig) * pw * (0.55 + 0.45 * reach);
     // Out, back and up, along the snow under it; where the whole stroke would sink the body more
     // than SINK_MOST (reaching down a cross slope), a shorter one, just short enough.
     base.x = L.ski.x; base.y = L.ski.y; base.z = L.ski.z;
-    let need = stroke(L, j[6]!, j[8]!, base, side, pw * reach, lift, onto);
+    const far = pw * reach * (1 + DIG_STROKE * dig);
+    let need = stroke(L, j[6]!, j[8]!, base, side, far, lift, onto);
     if (need > SINK_MOST && pw > 0) {
       let lo = 0, hi = 1;
-      for (let k = 0; k < 12; k++) { const mid = (lo + hi) / 2; if (stroke(L, j[6]!, j[8]!, base, side, pw * reach * mid, lift, onto) > SINK_MOST) hi = mid; else lo = mid; }
-      need = stroke(L, j[6]!, j[8]!, base, side, pw * reach * lo, lift, onto);
+      for (let k = 0; k < 12; k++) { const mid = (lo + hi) / 2; if (stroke(L, j[6]!, j[8]!, base, side, far * mid, lift, onto) > SINK_MOST) hi = mid; else lo = mid; }
+      need = stroke(L, j[6]!, j[8]!, base, side, far * lo, lift, onto);
     }
     if (pw > 0) sink = Math.max(sink, need);
   }
