@@ -41,6 +41,10 @@ const views = {
   broadcast: "cam=12.5,6,11&at=0,1.3,-0.5",
   baseline: "cam=1.5,4.2,-15.5&at=0,1.6,1",
   net: "cam=7.5,2.2,1.2&at=0,1.8,-1.5",
+  // The sunbathers: a row behind the court's end (heads away from it) and a row beside it (heads to +x).
+  sun: "cam=-2.2,3.4,17.6&at=0.2,0.4,11.4",
+  sunSide: "cam=12.6,2.8,-3.2&at=8,0.4,0.5",
+  sunClose: "cam=-0.9,1.6,13.4&at=-1.2,0.45,11.6",
 };
 // Moments worth a frame: the first of each kind of touch, a little after contact so the ball has left the hand.
 const moment = (kind, after = 0, nth = 0) => script.contacts.filter((c) => c.kind === kind)[nth]?.t + after;
@@ -53,6 +57,9 @@ const moments = [
   ["spike-net", moment(KIND.attack, 0.05), "net"],
   ["dig", moment(KIND.dig, 0) || moment(KIND.dive, 0.1), "broadcast"],
   ["dive", moment(KIND.dive, 0.25) || moment(KIND.attack, 1.2), "broadcast"],
+  ["sunbathers", 2, "sun"],
+  ["sunbathers-side", 3, "sunSide"],
+  ...[4, 8, 12].map((t, i) => [`sunbathers-close-${i + 1}`, t, "sunClose"]),
 ].filter(([, t]) => Number.isFinite(t));
 
 let browser;

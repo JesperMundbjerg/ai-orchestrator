@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { BONE, BONES, bonePoint } from "../src/ui/world/regions/beach/athlete.ts";
 import { BALL_R, COURT, KIND, KIND_NAMES, makeRally, NET_CLEAR, newFrame, PLAYERS, PUFFS, CLODS, RALLY_BUDGET, rallyAt, sideOf, teamOf, type RallyScript } from "../src/ui/world/regions/beach/rally.ts";
-import { athleteGeometry, ballGeometry, clodGeometry, shadowGeometry, triangles } from "../src/ui/world/regions/beach/athleteShapes.ts";
+import { athleteGeometry, ballGeometry, clodGeometry, shadowGeometry, sunbatherGeometry, triangles } from "../src/ui/world/regions/beach/athleteShapes.ts";
+import { LOUNGER_TOP, STYLE, SUN_BONE, SUN_LOOKS, SUN_MAX, SUNBATHERS_BUDGET, pageTurn, sunMask, sunPose } from "../src/ui/world/regions/beach/athleteSun.ts";
 
 const SEEDS = Array.from({ length: 24 }, (_, i) => i * 7919 + 3);
 const scripts = new Map<number, RallyScript>(SEEDS.map((s) => [s, makeRally(s)]));
@@ -206,4 +207,94 @@ test("one rally's drawing fits RALLY_BUDGET", () => {
   assert.equal(RALLY_BUDGET.instances, PLAYERS + (PLAYERS + 1) + PUFFS * CLODS);
   assert.equal(RALLY_BUDGET.calls, 4);
   for (const g of [athlete, ball, shadow, clod]) g.dispose();
+});
+
+// Sunbathers. A spot is a lounger: the figure lies along its local z, head to +z, on a surface at y + 0.4.
+const SPOTS = [{ x: 3, y: 0.35, z: -2, yaw: 0 }, { x: -1, y: 0.2, z: 4, yaw: Math.PI / 2 }, { x: 0, y: 0, z: 0, yaw: -2.3 }];
+/** Point (x, y, z) in a spot's own frame. */
+const inSpot = (s: (typeof SPOTS)[number], x: number, y: number, z: number) => {
+  const dx = x - s.x, dz = z - s.z, c = Math.cos(s.yaw), n = Math.sin(s.yaw);
+  return [dx * c - dz * n, y - s.y, dx * n + dz * c] as const;
+};
+
+test("twelve sunbathers, each different: the ways of lying, skin, swimwear, sunglasses, hats and books", () => {
+  assert.equal(SUN_LOOKS.length, SUN_MAX);
+  assert.equal(SUN_MAX, 12);
+  assert.deepEqual(new Set(SUN_LOOKS.map((l) => l.style)), new Set(Object.values(STYLE)));
+  assert.ok(new Set(SUN_LOOKS.map((l) => l.skin)).size >= 5, "varied skin");
+  assert.ok(new Set(SUN_LOOKS.map((l) => l.suit)).size >= 5, "varied swimwear");
+  assert.ok(new Set(SUN_LOOKS.map((l) => l.hairColor)).size >= 4, "varied hair");
+  for (const has of [(l: (typeof SUN_LOOKS)[number]) => l.glasses, (l: (typeof SUN_LOOKS)[number]) => l.sunHat > 0, (l: (typeof SUN_LOOKS)[number]) => l.book, (l: (typeof SUN_LOOKS)[number]) => l.top, (l: (typeof SUN_LOOKS)[number]) => l.knee >= 0]) {
+    const n = SUN_LOOKS.filter(has).length;
+    assert.ok(n > 0 && n < SUN_MAX, "some but not all");
+  }
+  for (const l of SUN_LOOKS) {
+    // Books for the readers only, and the bones of what a figure lacks hidden.
+    assert.equal(l.book, l.style === STYLE.reader || l.style === STYLE.propped);
+    const m = sunMask(l);
+    assert.equal(Boolean(m & (1 << SUN_BONE.book)), l.book);
+    assert.equal(Boolean(m & (1 << SUN_BONE.hat)), l.sunHat > 0);
+    assert.equal(Boolean(m & (1 << SUN_BONE.top)), l.top);
+  }
+});
+
+test("each sunbather lies on its lounger, head to +z, nothing under the lying surface or off its sides", () => {
+  const m = new Float32Array(BONES * 16), q = new Float64Array(3);
+  for (const s of SPOTS) for (const look of SUN_LOOKS) for (const t of [0, 3.3, 11.7, 40]) {
+    sunPose(look, t, s.x, s.y, s.z, s.yaw, m, 0);
+    const mask = sunMask(look);
+    for (let b = 0; b < BONES; b++) {
+      if (!(mask & (1 << b))) continue;
+      const [x, y, z] = inSpot(s, m[b * 16 + 12]!, m[b * 16 + 13]!, m[b * 16 + 14]!);
+      assert.ok(y > LOUNGER_TOP - 0.02, `style ${look.style} bone ${b} under the surface (${y.toFixed(2)})`);
+      assert.ok(Math.abs(x) < 0.45 && Math.abs(z) < 1.15, `style ${look.style} bone ${b} off the lounger at (${x.toFixed(2)}, ${z.toFixed(2)})`);
+      assert.ok(y < LOUNGER_TOP + 1, "lying, not standing");
+    }
+    const head = inSpot(s, m[BONE.head * 16 + 12]!, 0, m[BONE.head * 16 + 14]!), hip = inSpot(s, m[12]!, m[13]!, m[14]!);
+    assert.ok(head[2] - hip[2] > 0.4, "head towards +z");
+    assert.ok(Math.abs(hip[0]) < 0.01 && Math.abs(hip[2]) < 0.01 && Math.abs(hip[1] - LOUNGER_TOP - 0.1 * look.scale) < 1e-4, "the pelvis in the middle, on the surface");
+    if (look.book) {
+      // The book between the hands.
+      bonePoint(m, 0, BONE.lHand, 0, -0.08, 0, q); const l = [...q];
+      bonePoint(m, 0, BONE.rHand, 0, -0.08, 0, q);
+      const mid = [(l[0]! + q[0]!) / 2, (l[1]! + q[1]!) / 2, (l[2]! + q[2]!) / 2];
+      assert.ok(Math.hypot(mid[0]! - m[SUN_BONE.book * 16 + 12]!, mid[1]! - m[SUN_BONE.book * 16 + 13]!, mid[2]! - m[SUN_BONE.book * 16 + 14]!) < 1e-4);
+      assert.ok(Math.hypot(l[0]! - q[0]!, l[1]! - q[1]!, l[2]! - q[2]!) < 0.3, "hands close enough to hold it");
+    }
+  }
+});
+
+test("sunbathers idle gently and smoothly: they breathe, sway and turn pages, but stay put", () => {
+  const a = new Float32Array(BONES * 16), b = new Float32Array(BONES * 16), first = new Float32Array(BONES * 16), s = SPOTS[0]!, h = 1 / 60;
+  for (const look of SUN_LOOKS) {
+    let moved = 0;
+    sunPose(look, 0, s.x, s.y, s.z, s.yaw, a, 0);
+    first.set(a);
+    for (let t = h; t < 30; t += h) {
+      sunPose(look, t, s.x, s.y, s.z, s.yaw, b, 0);
+      for (let k = 0; k < BONES; k++) {
+        // The page snaps back from behind the book's cover to the right-hand pages, out of sight.
+        if (k === SUN_BONE.page) continue;
+        const d = Math.hypot(b[k * 16 + 12]! - a[k * 16 + 12]!, b[k * 16 + 13]! - a[k * 16 + 13]!, b[k * 16 + 14]! - a[k * 16 + 14]!);
+        assert.ok(d < 1.2 * h, `style ${look.style} bone ${k} at ${(d / h).toFixed(2)} m/s, t ${t.toFixed(2)}`);
+        moved = Math.max(moved, Math.hypot(b[k * 16 + 12]! - first[k * 16 + 12]!, b[k * 16 + 13]! - first[k * 16 + 13]!, b[k * 16 + 14]! - first[k * 16 + 14]!));
+      }
+      assert.equal(b[12], a[12]); assert.equal(b[14], a[14]);
+      a.set(b);
+    }
+    assert.ok(moved > 0.02 && moved < 0.6, `style ${look.style} moves ${moved.toFixed(3)} m at most`);
+  }
+  // A reader turns a page every 9 to 14 seconds.
+  const reader = SUN_LOOKS.find((l) => l.book)!;
+  let turns = 0, prev = pageTurn(reader, 0);
+  for (let t = 0.05; t < 60; t += 0.05) { const p = pageTurn(reader, t); if (prev < 0.5 && p >= 0.5) turns++; prev = p; }
+  assert.ok(turns >= 4 && turns <= 7, `${turns} pages a minute`);
+});
+
+test("twelve sunbathers' drawing fits SUNBATHERS_BUDGET", () => {
+  const g = sunbatherGeometry(), shadow = shadowGeometry();
+  const tris = (triangles(g) + triangles(shadow)) * SUN_MAX;
+  assert.ok(tris <= SUNBATHERS_BUDGET.triangles && tris > SUNBATHERS_BUDGET.triangles * 0.9, `${tris} triangles`);
+  assert.deepEqual([SUNBATHERS_BUDGET.calls, SUNBATHERS_BUDGET.instances], [2, SUN_MAX * 2]);
+  g.dispose(); shadow.dispose();
 });

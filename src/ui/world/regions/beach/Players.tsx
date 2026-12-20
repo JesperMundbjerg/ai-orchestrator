@@ -8,16 +8,22 @@
 // court's frame (rally.ts) in the parent's: its centre on the sand at (x, y, z), turned by yaw
 // about y (three's rotation.y; local z is the court's length). While `active` is false it is
 // hidden and does no work; while true it asks the pacer for frames, as the players always move.
+//
+// Sunbathers: up to twelve people lying on the region's loungers (athleteSun.ts poses them), one
+// instanced mesh on the same bone texture and material, and soft shadows on the cushions; two
+// draw calls (SUNBATHERS_BUDGET). Their idle motion is slow, so they ask only for ambling frames.
 import { useFrame } from "@react-three/fiber";
 import { useEffect, useMemo } from "react";
 import { Color, DataTexture, FloatType, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, NearestFilter, Object3D, RGBAFormat, Vector3 } from "three";
 import { usePace } from "../../Pace.tsx";
 import { hazed } from "../../wilds/haze.ts";
 import { BONE, BONES } from "./athlete.ts";
-import { athleteGeometry, ballGeometry, clodGeometry, PAINT, shadowGeometry } from "./athleteShapes.ts";
+import { athleteGeometry, ballGeometry, clodGeometry, PAINT, PAINTS, shadowGeometry, sunbatherGeometry } from "./athleteShapes.ts";
+import { LOUNGER_TOP, SUN_LOOKS, SUN_MAX, sunPose, SUNBATHERS_BUDGET as SUN_BUDGET } from "./athleteSun.ts";
 import { CLODS, makeRally, newFrame, PLAYERS, PUFF_LIFE, PUFFS, rallyAt, RALLY_BUDGET as BUDGET, type RallyScript } from "./rally.ts";
 
 export const RALLY_BUDGET = BUDGET;
+export const SUNBATHERS_BUDGET = SUN_BUDGET;
 
 export interface RallyProps {
   court: { x: number; y: number; z: number; yaw: number };
@@ -25,12 +31,13 @@ export interface RallyProps {
   active: boolean;
 }
 
-/** Texels a row: four per bone, then one per paint (skin, kit, trim, hair). */
-const ROW = BONES * 4 + 4;
+/** Texels a row: four per bone, then one per paint (skin, kit, trim, hair, extra). */
+const ROW = BONES * 4 + PAINTS;
 
 // Shared by every rally: built on first use, kept for the page's life like the office's own shapes.
 let shared: { athlete: ReturnType<typeof athleteGeometry>; ball: ReturnType<typeof ballGeometry>; shadow: ReturnType<typeof shadowGeometry>; clod: ReturnType<typeof clodGeometry> } | null = null;
 const shapes = () => (shared ??= { athlete: athleteGeometry(), ball: ballGeometry(), shadow: shadowGeometry(), clod: clodGeometry() });
+let sunShape: ReturnType<typeof sunbatherGeometry> | null = null;
 
 /** The athletes' material: positions and normals from their bone, colours from their paint. */
 function athleteMaterial(bones: DataTexture) {
@@ -174,4 +181,75 @@ export function Rally({ court, seed, active }: RallyProps) {
     pace?.moved(now);
   });
   return <primitive object={drawing.group} position={[court.x, court.y, court.z]} rotation={[0, court.yaw, 0]} />;
+}
+
+export interface SunbathersProps {
+  /** Loungers, in the parent's frame: each figure lies along local z, head towards +z, on a surface at y + 0.4. */
+  spots: { x: number; y: number; z: number; yaw: number }[];
+  active: boolean;
+}
+
+interface SunDrawing { group: Group; figures: InstancedMesh; shadows: InstancedMesh; bones: DataTexture; dispose: () => void }
+
+function buildSun(): SunDrawing {
+  const geo = (sunShape ??= sunbatherGeometry());
+  const texels = new Float32Array(ROW * SUN_MAX * 4);
+  const bones = new DataTexture(texels, ROW, SUN_MAX, RGBAFormat, FloatType);
+  bones.magFilter = bones.minFilter = NearestFilter;
+  bones.generateMipmaps = false;
+  const c = new Color();
+  SUN_LOOKS.forEach((look, i) => {
+    for (const [paint, hex] of [[PAINT.skin, look.skin], [PAINT.kit, look.suit], [PAINT.trim, look.legs], [PAINT.hair, look.hairColor], [PAINT.extra, look.cover]] as const) {
+      c.set(hex);
+      texels.set([c.r, c.g, c.b, 1], (i * ROW + BONES * 4 + paint - 1) * 4);
+    }
+  });
+  bones.needsUpdate = true;
+  const group = new Group();
+  group.name = "Beach sunbathers";
+  group.visible = false;
+  const material = athleteMaterial(bones);
+  const figures = new InstancedMesh(geo, material, SUN_MAX);
+  figures.name = "Beach sunbathers — figures";
+  figures.frustumCulled = false;
+  const shadow = shadowMaterial();
+  shadow.material.opacity = 0.14;
+  const shadows = new InstancedMesh(shapes().shadow, shadow.material, SUN_MAX);
+  shadows.name = "Beach sunbathers — shadows";
+  shadows.frustumCulled = false;
+  shadows.renderOrder = 1;
+  group.add(figures, shadows);
+  return { group, figures, shadows, bones, dispose: () => { material.dispose(); shadow.material.dispose(); shadow.alpha.dispose(); bones.dispose(); figures.dispose(); shadows.dispose(); } };
+}
+
+/** Up to twelve people lying on sun loungers, one on each spot, idling in the sun. */
+export function Sunbathers({ spots, active }: SunbathersProps) {
+  const pace = usePace();
+  const drawing = useMemo(buildSun, []);
+  useEffect(() => () => drawing.dispose(), [drawing]);
+  const count = Math.min(spots.length, SUN_MAX);
+  // The shadows on the loungers only move with the spots.
+  useEffect(() => {
+    const o = new Object3D();
+    for (let i = 0; i < count; i++) {
+      const s = spots[i]!;
+      o.position.set(s.x, s.y + LOUNGER_TOP + 0.004, s.z); o.rotation.set(0, s.yaw, 0); o.scale.set(0.24, 1, 0.85); o.updateMatrix();
+      drawing.shadows.setMatrixAt(i, o.matrix);
+    }
+    drawing.shadows.count = count;
+    drawing.shadows.instanceMatrix.needsUpdate = true;
+    drawing.figures.count = count;
+  }, [drawing, spots, count]);
+  useFrame(() => {
+    drawing.group.visible = active && count > 0;
+    if (!drawing.group.visible) return;
+    const now = performance.now(), t = now / 1000, texels = drawing.bones.image.data as Float32Array;
+    for (let i = 0; i < count; i++) {
+      const s = spots[i]!;
+      sunPose(SUN_LOOKS[i]!, t, s.x, s.y, s.z, s.yaw, texels, i * ROW * 4);
+    }
+    drawing.bones.needsUpdate = true;
+    pace?.ambled(now);
+  });
+  return <primitive object={drawing.group} />;
 }

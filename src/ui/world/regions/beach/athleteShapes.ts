@@ -5,10 +5,13 @@
 import { BoxGeometry, BufferAttribute, BufferGeometry, CircleGeometry, Color, ConeGeometry, CylinderGeometry, IcosahedronGeometry, LatheGeometry, SphereGeometry, TorusGeometry, Vector2 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { BODY, BONE } from "./athlete.ts";
+import { SUN_BONE } from "./athleteSun.ts";
 import { BALL_R } from "./rally.ts";
 
 /** Paints: the vertex colour as it is, or multiplied by the athlete's own colour. */
-export const PAINT = { fixed: 0, skin: 1, kit: 2, trim: 3, hair: 4 } as const;
+export const PAINT = { fixed: 0, skin: 1, kit: 2, trim: 3, hair: 4, extra: 5 } as const;
+/** Paints read from a figure's row in the bone texture (all but fixed). */
+export const PAINTS = 5;
 type Paint = (typeof PAINT)[keyof typeof PAINT];
 type V3 = [number, number, number];
 interface Place { at?: V3; scale?: V3; turn?: V3 }
@@ -67,6 +70,7 @@ const UPPER: LimbShape = { length: BODY.upper, top: 0.05, bottom: 0.037, bulges:
 const FORE: LimbShape = { length: BODY.fore, top: 0.04, bottom: 0.027, bulges: [[0.72, 0.043]] };
 const THIGH: LimbShape = { length: BODY.thigh, top: 0.078, bottom: 0.05, bulges: [[0.3, 0.06], [0.72, 0.08]] };
 const SHIN: LimbShape = { length: BODY.shin, top: 0.05, bottom: 0.03, bulges: [[0.3, 0.036], [0.72, 0.054]] };
+const { hat: SUN_HAT, top: SUN_TOP, book: SUN_BOOK, page: SUN_PAGE } = SUN_BONE;
 const WHITE = "#f4f4f0", LENS = "#16181c", LIP = "#b9785f";
 
 /** A glyph of the jersey's number, of boxes, centred at (0, y) on a face at z (facing the sign of `face`). */
@@ -102,9 +106,20 @@ export function athleteGeometry(): BufferGeometry {
     glyph(b, bone, digit, 0.27, 0.128, 1, 0.1);
     glyph(b, bone, digit, 0.27, -0.128, -1, 0.15);
   }
-  // Head and neck.
+  head(b);
+  // A cap: crown and brim; a visor: band and brim.
+  b.add(BONE.cap, new SphereGeometry(1, 12, 4, 0, Math.PI * 2, 0, Math.PI / 2), PAINT.kit, { at: [0, 0.2, -0.004], scale: [0.11, 0.085, 0.118] });
+  b.add(BONE.cap, new CylinderGeometry(0.11, 0.11, 0.008, 8, 1, false, -Math.PI / 2, Math.PI), PAINT.trim, { at: [0, 0.205, 0.035], scale: [0.95, 1, 1.25], turn: [0.12, 0, 0] });
+  b.add(BONE.visor, new CylinderGeometry(0.108, 0.108, 0.032, 12, 1, true), PAINT.kit, { at: [0, 0.215, -0.004], scale: [1, 1, 1.08] });
+  b.add(BONE.visor, new CylinderGeometry(0.11, 0.11, 0.007, 8, 1, false, -Math.PI / 2, Math.PI), PAINT.trim, { at: [0, 0.2, 0.04], scale: [0.95, 1, 1.25], turn: [0.15, 0, 0] });
+  limbs(b, true);
+  return b.finish();
+}
+
+/** Head and neck, face, hair (short and a ponytail) and sunglasses. */
+function head(b: Body, fine = true) {
   b.add(BONE.head, new CylinderGeometry(0.05, 0.058, 0.12, 8, 1, true), PAINT.skin, { at: [0, 0.04, 0] });
-  b.ball(BONE.head, PAINT.skin, { at: [0, 0.18, 0], scale: [0.098, 0.115, 0.108] }, 12, 8);
+  b.ball(BONE.head, PAINT.skin, { at: [0, 0.18, 0], scale: [0.098, 0.115, 0.108] }, fine ? 12 : 10, fine ? 8 : 6);
   b.ball(BONE.head, PAINT.skin, { at: [0, 0.115, 0.035], scale: [0.072, 0.06, 0.07] }, 8, 5);
   b.add(BONE.head, new ConeGeometry(0.018, 0.05, 6), PAINT.skin, { at: [0, 0.165, 0.112], turn: [Math.PI / 2 + 0.35, 0, 0] });
   for (const s of [-1, 1]) {
@@ -114,36 +129,71 @@ export function athleteGeometry(): BufferGeometry {
   }
   b.box(BONE.head, PAINT.fixed, [0, 0.122, 0.098], [0.035, 0.008, 0.01], LIP);
   // Short hair: a cap of hair over the crown and the back of the head.
-  b.add(BONE.hair, new SphereGeometry(1, 12, 6, 0, Math.PI * 2, 0, Math.PI * 0.56), PAINT.hair, { at: [0, 0.188, -0.008], scale: [0.104, 0.12, 0.115], turn: [-0.25, 0, 0] });
+  b.add(BONE.hair, new SphereGeometry(1, fine ? 12 : 10, fine ? 6 : 5, 0, Math.PI * 2, 0, Math.PI * 0.56), PAINT.hair, { at: [0, 0.188, -0.008], scale: [0.104, 0.12, 0.115], turn: [-0.25, 0, 0] });
   // A ponytail from the back of the head (the bone's origin), swinging about the tie.
   b.add(BONE.ponytail, new TorusGeometry(0.022, 0.009, 3, 6), PAINT.trim, { turn: [0.3, 0, 0] });
   b.lathe(BONE.ponytail, PAINT.hair, [[1e-4, -0.2], [0.018, -0.17], [0.036, -0.1], [0.032, -0.03], [0.022, 0.01], [1e-4, 0.02]], 6, { at: [0, -0.005, -0.03], turn: [0.25, 0, 0] });
-  // A cap: crown and brim; a visor: band and brim.
-  b.add(BONE.cap, new SphereGeometry(1, 12, 4, 0, Math.PI * 2, 0, Math.PI / 2), PAINT.kit, { at: [0, 0.2, -0.004], scale: [0.11, 0.085, 0.118] });
-  b.add(BONE.cap, new CylinderGeometry(0.11, 0.11, 0.008, 8, 1, false, -Math.PI / 2, Math.PI), PAINT.trim, { at: [0, 0.205, 0.035], scale: [0.95, 1, 1.25], turn: [0.12, 0, 0] });
-  b.add(BONE.visor, new CylinderGeometry(0.108, 0.108, 0.032, 12, 1, true), PAINT.kit, { at: [0, 0.215, -0.004], scale: [1, 1, 1.08] });
-  b.add(BONE.visor, new CylinderGeometry(0.11, 0.11, 0.007, 8, 1, false, -Math.PI / 2, Math.PI), PAINT.trim, { at: [0, 0.2, 0.04], scale: [0.95, 1, 1.25], turn: [0.15, 0, 0] });
   // Wraparound sunglasses.
   b.box(BONE.glasses, PAINT.fixed, [0, 0.19, 0.103], [0.11, 0.028, 0.012], LENS);
   for (const s of [-1, 1]) b.box(BONE.glasses, PAINT.fixed, [s * 0.075, 0.192, 0.07], [0.008, 0.012, 0.07], LENS, [0, s * 0.3, 0]);
-  // Arms: shoulder, upper arm, forearm with a sweatband, a hand with fingers and thumb.
+}
+
+/**
+ * Arms (shoulder, upper arm, forearm, a hand with fingers and thumb) and legs (the shorts' or
+ * trunks' leg in trim over the thigh, knee, calf and a bare foot); an athlete wears sweatbands.
+ */
+function limbs(b: Body, bands: boolean, seg = 8) {
   for (const [upper, fore, hand, s] of [[BONE.lUpper, BONE.lFore, BONE.lHand, 1], [BONE.rUpper, BONE.rFore, BONE.rHand, -1]] as const) {
     b.ball(upper, PAINT.skin, { at: [s * 0.008, -0.01, 0], scale: [0.058, 0.06, 0.06] }, 8, 5);
-    b.lathe(upper, PAINT.skin, limbOutline(UPPER), 8);
-    b.lathe(fore, PAINT.skin, limbOutline(FORE), 8);
-    b.add(fore, new CylinderGeometry(0.032, 0.032, 0.045, 8, 1, true), PAINT.trim, { at: [0, -0.215, 0] });
+    b.lathe(upper, PAINT.skin, limbOutline(UPPER), seg);
+    b.lathe(fore, PAINT.skin, limbOutline(FORE), seg);
+    if (bands) b.add(fore, new CylinderGeometry(0.032, 0.032, 0.045, 8, 1, true), PAINT.trim, { at: [0, -0.215, 0] });
     b.ball(hand, PAINT.skin, { at: [0, -0.05, 0], scale: [0.026, 0.05, 0.045] }, 6, 4);
     b.ball(hand, PAINT.skin, { at: [0, -0.115, 0.002], scale: [0.02, 0.048, 0.04] }, 6, 4);
     b.ball(hand, PAINT.skin, { at: [-s * 0.004, -0.06, 0.042], scale: [0.014, 0.034, 0.014] }, 4, 3);
   }
-  // Legs: the shorts' leg over the thigh, the bare thigh, knee, calf and a bare foot.
   for (const [thigh, shin, foot] of [[BONE.lThigh, BONE.lShin, BONE.lFoot], [BONE.rThigh, BONE.rShin, BONE.rFoot]] as const) {
-    b.lathe(thigh, PAINT.trim, [[0.087, -0.16], [0.09, -0.15], [0.093, -0.06], [0.09, 0.02], [0.06, 0.07], [1e-4, 0.08]], 8);
-    b.lathe(thigh, PAINT.skin, limbOutline(THIGH), 8);
-    b.lathe(shin, PAINT.skin, limbOutline(SHIN), 8);
+    b.lathe(thigh, PAINT.trim, [[0.087, -0.16], [0.09, -0.15], [0.093, -0.06], [0.09, 0.02], [0.06, 0.07], [1e-4, 0.08]], seg);
+    b.lathe(thigh, PAINT.skin, limbOutline(THIGH), seg);
+    b.lathe(shin, PAINT.skin, limbOutline(SHIN), seg);
     b.ball(foot, PAINT.skin, { at: [0, -0.042, 0.05], scale: [0.04, 0.03, 0.095] }, 8, 4);
     b.ball(foot, PAINT.skin, { at: [0, -0.048, -0.012], scale: [0.034, 0.026, 0.045] }, 6, 3);
   }
+}
+
+const STRAW = "#e2c68c", PAPER = "#f3efe2";
+/**
+ * Someone sunbathing (athleteSun.ts): bare torso, a swimsuit's briefs in kit (and trunks' legs in
+ * trim, the skin's colour for briefs), a bikini top on SUN_BONE.top, a sun hat on the cap's bone
+ * with its band in extra, and a book (cover in extra) and its turning page on the numbers' bones.
+ */
+export function sunbatherGeometry(): BufferGeometry {
+  const b = new Body();
+  // Briefs and a waistband; the torso bare.
+  b.ball(BONE.pelvis, PAINT.kit, { at: [0, -0.03, -0.005], scale: [0.158, 0.105, 0.115] }, 10, 6);
+  b.add(BONE.pelvis, new CylinderGeometry(0.148, 0.152, 0.03, 12, 1, true), PAINT.kit, { at: [0, 0.05, 0], scale: [1, 1, 0.74] });
+  b.add(BONE.pelvis, new CylinderGeometry(0.14, 0.148, 0.1, 12, 1, true), PAINT.skin, { at: [0, 0.11, 0], scale: [1, 1, 0.72] });
+  b.lathe(BONE.chest, PAINT.skin, [[1e-4, -0.02], [0.138, -0.02], [0.142, 0.06], [0.148, 0.16], [0.165, 0.27], [0.175, 0.36], [0.17, 0.43], [0.13, 0.48], [0.07, 0.5], [1e-4, 0.505]], 12, { scale: [1, 1, 0.7] });
+  for (const s of [-1, 1]) b.ball(BONE.chest, PAINT.skin, { at: [s * 0.17, 0.43, 0], scale: [0.07, 0.06, 0.075] }, 6, 4);
+  // A bikini top: two cups, a band round the back and straps over the shoulders.
+  for (const s of [-1, 1]) {
+    b.ball(SUN_TOP, PAINT.kit, { at: [s * 0.068, 0.315, 0.1], scale: [0.064, 0.055, 0.04] }, 6, 4);
+    b.box(SUN_TOP, PAINT.kit, [s * 0.1, 0.41, 0.065], [0.012, 0.15, 0.01], undefined, [-0.35, 0, s * 0.25]);
+  }
+  b.add(SUN_TOP, new CylinderGeometry(0.163, 0.163, 0.022, 12, 1, true), PAINT.kit, { at: [0, 0.27, -0.004], scale: [1, 1, 0.72] });
+  head(b, false);
+  // A wide-brimmed straw hat with a band.
+  b.add(SUN_HAT, new CylinderGeometry(0.085, 0.105, 0.11, 10, 1, false), PAINT.fixed, { at: [0, 0.26, -0.01] }, STRAW);
+  b.add(SUN_HAT, new CylinderGeometry(0.106, 0.106, 0.025, 10, 1, true), PAINT.extra, { at: [0, 0.225, -0.01] });
+  b.add(SUN_HAT, new CylinderGeometry(0.23, 0.24, 0.008, 14, 1, false), PAINT.fixed, { at: [0, 0.205, -0.01], turn: [0.08, 0, 0] }, STRAW);
+  // The book: a cover and a block of pages on each half, a little open; and one page to turn.
+  for (const s of [-1, 1]) {
+    const half = { turn: [0, -s * 0.22, 0] as V3 };
+    b.add(SUN_BOOK, new BoxGeometry(0.13, 0.2, 0.006).translate(s * 0.065, 0, 0), PAINT.extra, half);
+    b.add(SUN_BOOK, new BoxGeometry(0.122, 0.19, 0.012).translate(s * 0.063, 0, 0.009), PAINT.fixed, half, PAPER);
+  }
+  b.add(SUN_PAGE, new BoxGeometry(0.12, 0.188, 0.002).translate(-0.061, 0, 0.0165), PAINT.fixed, { turn: [0, 0.22, 0] }, PAPER);
+  limbs(b, false, 6);
   return b.finish();
 }
 

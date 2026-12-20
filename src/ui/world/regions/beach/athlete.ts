@@ -148,8 +148,10 @@ const yOf = (b: number, px: number, py: number, pz: number) => world[b * 16 + 1]
  * Pose one athlete: `pose` (POSE_LEN values from `at`) at plan (x, z) turned by `yaw`, its lowest
  * point AIR over the sand. Writes BONES column-major 4×4 matrices (three's Matrix4 layout) into
  * `out` from `outAt`, in the court's frame; a bone `look` hides is collapsed to a point.
+ * Given `height`, the pelvis is put at that y instead of settling the body on the sand (someone
+ * lying on a lounger); given `mask` (bit b set: bone b shown), it says which bones show instead of `look`.
  */
-export function poseBones(pose: ArrayLike<number>, at: number, x: number, z: number, yaw: number, look: Look, out: Float32Array, outAt: number): void {
+export function poseBones(pose: ArrayLike<number>, at: number, x: number, z: number, yaw: number, look: Look, out: Float32Array, outAt: number, height = NaN, mask = -1): void {
   const a = (k: number) => pose[at + k]!;
   const s = look.scale;
   // The root: the pelvis, its height settled below.
@@ -179,12 +181,15 @@ export function poseBones(pose: ArrayLike<number>, at: number, x: number, z: num
     place(b);
   }
   // Settle on the sand: the lowest ground point at AIR (the points scale with the bones).
-  let low = Infinity;
-  for (const [b, px, py, pz] of GROUND_POINTS) low = Math.min(low, yOf(b, px, py, pz));
-  const lift = a(P.AIR) - low;
+  let lift: number;
+  if (Number.isNaN(height)) {
+    let low = Infinity;
+    for (const [b, px, py, pz] of GROUND_POINTS) low = Math.min(low, yOf(b, px, py, pz));
+    lift = a(P.AIR) - low;
+  } else lift = height;
   for (let b = 0; b < BONES; b++) {
     const o = b * 16, w = outAt + b * 16;
-    if (shows(look, b)) {
+    if (mask === -1 ? shows(look, b) : (mask >> b) & 1) {
       for (let k = 0; k < 16; k++) out[w + k] = world[o + k]!;
       out[w + 13] = world[o + 13]! + lift;
     } else {

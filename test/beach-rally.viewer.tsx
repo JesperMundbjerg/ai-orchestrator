@@ -5,7 +5,7 @@ import { Canvas, useThree } from "@react-three/fiber";
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { Color, Fog } from "three";
-import { Rally } from "../src/ui/world/regions/beach/Players.tsx";
+import { Rally, Sunbathers } from "../src/ui/world/regions/beach/Players.tsx";
 import { COURT } from "../src/ui/world/regions/beach/rally.ts";
 
 const q = new URLSearchParams(location.search);
@@ -69,6 +69,32 @@ function Court() {
   );
 }
 
+// Twelve loungers: six side by side behind the court's end (heads to +z), six beside it (heads to +x).
+const SPOTS = [
+  ...Array.from({ length: 6 }, (_, i) => ({ x: -2.6 + i * 1.05, y: 0, z: 11.4, yaw: 0 })),
+  ...Array.from({ length: 6 }, (_, i) => ({ x: 8, y: 0, z: -2.1 + i * 1.05, yaw: Math.PI / 2 })),
+];
+function Loungers() {
+  return (
+    <group>
+      {SPOTS.map((s, i) => (
+        <group key={i} position={[s.x, s.y, s.z]} rotation-y={s.yaw}>
+          <mesh position={[0, 0.37, 0]}>
+            <boxGeometry args={[0.68, 0.06, 2.0]} />
+            <meshStandardMaterial color={i % 2 ? "#f1efe6" : "#2f8fb8"} roughness={0.9} />
+          </mesh>
+          {[-1, 1].flatMap((sx) => [-1, 1].map((sz) => (
+            <mesh key={`${sx}${sz}`} position={[sx * 0.3, 0.17, sz * 0.9]}>
+              <boxGeometry args={[0.04, 0.34, 0.04]} />
+              <meshStandardMaterial color="#9a6b3f" />
+            </mesh>
+          )))}
+        </group>
+      ))}
+    </group>
+  );
+}
+
 createRoot(document.getElementById("root")!).render(
   <Canvas camera={{ fov: 45, near: 0.1, far: 400 }} gl={{ antialias: true }} dpr={1}>
     <Camera />
@@ -76,5 +102,7 @@ createRoot(document.getElementById("root")!).render(
     <directionalLight position={[8, 14, 6]} intensity={2.4} />
     <Court />
     <Rally court={{ x: 0, y: 0, z: 0, yaw: 0 }} seed={seed} active />
+    <Loungers />
+    <Sunbathers spots={SPOTS} active />
   </Canvas>,
 );
