@@ -1,11 +1,30 @@
 import type { Rect } from "../building.ts";
 import { WORLD } from "../regions/index.ts";
 import { away, CHUNK, chunkAt, ground, hash, WATER } from "./land.ts";
+import { LOOP_SECONDS, stride, type Clip, type Kind } from "./cervidGait.ts";
 
 export const MAX_ANIMALS = 12;
 export const ANIMAL_RADIUS = 36;
 export type Species = "deer" | "rabbit" | "duck" | "bird";
-export interface Animal { id: string; kind: Species; x: number; z: number; y: number; yaw: number; homeX: number; homeZ: number; phase: number; fleeing: boolean; speed?: number; gait?: number; alt?: number; roll?: number }
+export interface Animal {
+  id: string; kind: Species; x: number; z: number; y: number; yaw: number; homeX: number; homeZ: number; phase: number; fleeing: boolean; speed?: number; gait?: number; alt?: number; roll?: number;
+  /** Deer only (herd.ts draws them): the clip, its phase (0..1), the clip fading out and how much of it is left. */
+  clip?: Clip; t?: number; from?: Clip; fromT?: number; fade?: number;
+  /** Deer only: nose-up pitch to the ground's slope, a stag (antlers) or not, and its size. */
+  pitch?: number; male?: boolean; scale?: number;
+}
+
+/** Shoulder heights of the models at scale 1 (test/cervid-model.test.ts holds the GLBs to them). */
+export const SHOULDER: Readonly<Record<Kind, number>> = { deer: 1.13, moose: 1.86 };
+/** Per species: walking and fleeing speeds (m/s), how close a walker may come before it flees and how far it then runs, turn rate (rad/s), body length (m, for the slope). */
+export const CERVID: Readonly<Record<Kind, { walk: number; run: number; near: number; far: number; turn: number; length: number }>> = {
+  deer: { walk: 0.9, run: 6.5, near: 8, far: 15, turn: 2.4, length: 1.0 },
+  moose: { walk: 1.1, run: 4.5, near: 10, far: 18, turn: 1.6, length: 1.6 },
+};
+/** An idle cervid's bouts, a cycle of BOUT seconds: walking, then grazing, then standing alert. */
+export const BOUT = 18, BOUT_WALK = 6, BOUT_GRAZE = 14;
+/** Seconds a clip takes to fade into the next. */
+export const FADE = 0.35;
 /** Local candidates only. No global animal history; revisiting regenerates the same population. */
 export function populate(previous: Animal[], x: number, z: number, office: Rect): Animal[] {
   const [cx, cz] = chunkAt(x, z), candidates: Animal[] = [];
@@ -18,19 +37,21 @@ export function populate(previous: Animal[], x: number, z: number, office: Rect)
     // A region may keep deer and rabbits out (Terrain.grazers): none is placed there.
     if ((kind === "deer" || kind === "rabbit") && !WORLD.grazers(kind, px, pz)) continue;
     const old = previous.find((a) => a.id === id);
-    const a = old ?? { id, kind, x: px, z: pz, y, yaw: 0, homeX: px, homeZ: pz, phase: hash(gx, gz, 402 + i * 3) * 6.28, fleeing: false };
+    const a: Animal = old ?? { id, kind, x: px, z: pz, y, yaw: hash(gx, gz, 403 + i * 3) * 6.28, homeX: px, homeZ: pz, phase: hash(gx, gz, 402 + i * 3) * BOUT * 3, fleeing: false };
+    if (!old && kind === "deer") { const m = hash(gx, gz, 404 + i * 3); a.male = m < 0.35; a.scale = (a.male ? 1.1 : 0.96) + m * 0.1; a.clip = "stand"; a.t = 0; }
     if (Math.hypot(a.x - x, a.z - z) < ANIMAL_RADIUS) candidates.push(a);
   }
   return candidates.sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z)).slice(0, MAX_ANIMALS);
 }
-/** A few animals alone move at the still rate. Never calls the pacer's moved/ambled hooks. */
+/** A few animals alone move at the still rate. Deer step as cervids (stepCervid). Never calls the pacer's moved/ambled hooks. */
 export function stepAnimals(animals: Animal[], x: number, z: number, dt: number, office: Rect): void {
   const step = Math.min(dt, 0.22);
   for (const a of animals) {
+    if (a.kind === "deer") { stepCervid(a, "deer", x, z, step, office); continue; }
     a.phase += step;
     if (a.kind === "bird") { flyBird(a, x, z, step, office); continue; }
     const distance = Math.hypot(a.x - x, a.z - z);
-    a.fleeing = distance < (a.kind === "deer" ? 7 : 4);
+    a.fleeing = distance < 4;
     const angle = a.fleeing ? Math.atan2(a.x - x, a.z - z) : Math.atan2(a.homeX + Math.sin(a.phase * 0.3) * 4 - a.x, a.homeZ + Math.cos(a.phase * 0.3) * 4 - a.z);
     const speed = a.fleeing ? (a.kind === "duck" ? 1.3 : 3.8) : 0.45;
     const nx = a.x + Math.sin(angle) * speed * step, nz = a.z + Math.cos(angle) * speed * step, h = ground(nx, nz, office);
@@ -38,7 +59,7 @@ export function stepAnimals(animals: Animal[], x: number, z: number, dt: number,
     a.speed = habitat && away(office, nx, nz) > 6 ? speed : 0;
     if (a.speed) { a.x = nx; a.z = nz; }
     // Distance, not wall-clock time: blocked animals plant their feet; fleeing speeds the cycle.
-    const cadence = Math.min(a.speed * (a.kind === "deer" ? 5 : a.kind === "rabbit" ? 14 : 9), a.kind === "rabbit" ? 28 : 24);
+    const cadence = Math.min(a.speed * (a.kind === "rabbit" ? 14 : 9), a.kind === "rabbit" ? 28 : 24);
     a.gait = ((a.gait ?? a.phase) + step * cadence) % (Math.PI * 2);
     a.yaw = angle;
     a.y = a.kind === "duck" ? WATER : ground(a.x, a.z, office);
@@ -68,4 +89,51 @@ function flyBird(a: Animal, x: number, z: number, step: number, office: Rect): v
   const height = ground(a.x, a.z, office) + 5 + Math.sin(a.phase) * 0.6;
   a.alt = a.alt === undefined ? height : a.alt + Math.max(-BIRD_CLIMB * step, Math.min(BIRD_CLIMB * step, (height - a.alt) * Math.min(1, step * 2)));
   a.y = a.alt;
+}
+
+const turnToward = (from: number, to: number, most: number) => {
+  const d = Math.atan2(Math.sin(to - from), Math.cos(to - from));
+  return from + Math.max(-most, Math.min(most, d));
+};
+/** Which idle bout a cervid is in at its own time `phase`. */
+export const bout = (phase: number): "walk" | "graze" | "stand" => {
+  const b = ((phase % BOUT) + BOUT) % BOUT;
+  return b < BOUT_WALK ? "walk" : b < BOUT_GRAZE ? "graze" : "stand";
+};
+/** How much the ground rises (nose up, rad) along a heading over a body length. */
+export function slopeAt(x: number, z: number, yaw: number, length: number, office: Rect): number {
+  const dx = Math.sin(yaw) * length / 2, dz = Math.cos(yaw) * length / 2;
+  return Math.atan2(ground(x + dx, z + dz, office) - ground(x - dx, z - dz, office), length);
+}
+
+/**
+ * A deer (or moose): wanders in bouts (walk, graze head down, stand alert), turns at a bounded
+ * rate, flees a walker who comes within `near` at a gallop (a moose at its trot) until `far` away,
+ * and stands its ground, feet planted, where its habitat ends. Its clip's phase advances by
+ * distance walked (by time when still), and a changed clip fades in over FADE seconds.
+ */
+export function stepCervid(a: Animal, kind: Kind, x: number, z: number, step: number, office: Rect, habitat = (nx: number, nz: number, h: number) => h > WATER + 0.12 && away(office, nx, nz) > 6 && WORLD.grazers(kind === "moose" ? "deer" : kind, nx, nz)): void {
+  const c = CERVID[kind], scale = a.scale ?? 1;
+  a.phase += step;
+  const distance = Math.hypot(a.x - x, a.z - z);
+  a.fleeing = distance < c.near || (a.fleeing && distance < c.far);
+  const idle = bout(a.phase);
+  const wanted = a.fleeing ? Math.atan2(a.x - x, a.z - z)
+    : Math.atan2(a.homeX + Math.sin(a.phase * 0.21) * 5 - a.x, a.homeZ + Math.cos(a.phase * 0.21) * 5 - a.z);
+  const pace = a.fleeing ? c.run : idle === "walk" ? c.walk : 0;
+  a.yaw = turnToward(a.yaw, wanted, c.turn * (a.fleeing ? 1.6 : 1) * step);
+  const nx = a.x + Math.sin(a.yaw) * pace * step, nz = a.z + Math.cos(a.yaw) * pace * step;
+  a.speed = pace > 0 && habitat(nx, nz, ground(nx, nz, office)) ? pace : 0;
+  const moved = a.speed * step;
+  if (a.speed) { a.x = nx; a.z = nz; }
+  const clip: Clip = a.speed ? (a.fleeing ? "run" : "walk") : idle === "graze" && !a.fleeing ? "graze" : "stand";
+  if (clip !== a.clip) { a.from = a.clip ?? clip; a.fromT = a.t ?? 0; a.fade = 1; a.clip = clip; a.t = 0; }
+  a.fade = Math.max(0, (a.fade ?? 0) - step / FADE);
+  const h = SHOULDER[kind] * scale;
+  const advance = clip === "walk" || clip === "run" ? moved / stride(kind, clip, h) : step / LOOP_SECONDS[clip];
+  a.t = ((a.t ?? 0) + advance) % 1;
+  // The stand-in (shapes.tsx) swings its legs by `gait` until the model is in.
+  a.gait = clip === "walk" || clip === "run" ? a.t * Math.PI * 2 : 0;
+  a.y = ground(a.x, a.z, office);
+  a.pitch = slopeAt(a.x, a.z, a.yaw, c.length * scale, office);
 }

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LINGER_MS, MOVING_FPS, OUTDOOR_FPS, Pacer, STILL_FPS } from '../src/ui/world/pace.ts';
 import { gaitPose, limbAngle } from '../src/ui/world/wilds/gait.ts';
-import { stepAnimals, type Animal, type Species } from '../src/ui/world/wilds/animals.ts';
+import { CERVID, stepAnimals, type Animal, type Species } from '../src/ui/world/wilds/animals.ts';
 import { ground, WATER } from '../src/ui/world/wilds/land.ts';
 
 const office = { minX: -24, maxX: 24, minZ: -22, maxZ: 21 };
@@ -54,13 +54,14 @@ function deer(x: number, z: number): Animal {
 test('cycle advances with actual distance: fleeing speeds up, blocked animals do not glide', () => {
   let z = 80;
   while (ground(0, z, office) < WATER + 1) z += 8;
-  const slow = deer(0, z), fast = deer(0, z);
+  // Deer step as cervids (test/cervid-gait.test.ts); a rabbit keeps the distance-driven cycle.
+  const slow = { ...deer(0, z), kind: 'rabbit' as const }, fast = { ...deer(0, z), kind: 'rabbit' as const };
   stepAnimals([slow], 100, z, .1, office);
   stepAnimals([fast], -1, z, .1, office);
   assert.equal(slow.speed, .45); assert.equal(fast.speed, 3.8);
-  assert.ok(fast.gait! > slow.gait! * 8);
-  assert.ok(Math.abs(slow.gait! - Math.hypot(slow.x, slow.z - z) * 5) < 1e-10);
-  const blocked = deer(0, 0);
+  assert.ok(fast.gait! > slow.gait! * 4, "fleeing quickens the cycle up to its cap");
+  assert.ok(Math.abs(slow.gait! - Math.hypot(slow.x, slow.z - z) * 14) < 1e-10);
+  const blocked = { ...deer(0, 0), kind: 'rabbit' as const };
   stepAnimals([blocked], 100, 100, .2, office);
   assert.equal(blocked.speed, 0); assert.equal(blocked.gait, 0);
   assert.equal(blocked.x, 0); assert.equal(blocked.z, 0);
@@ -72,7 +73,7 @@ test('gait remains bounded over a long walk and time steps cannot teleport anima
   for (let i = 0; i < 1000; i++) {
     const { x, z } = a;
     stepAnimals([a], a.x - 1, a.z, 100, office);
-    assert.ok(Math.hypot(a.x - x, a.z - z) <= 3.8 * .22 + 1e-10);
+    assert.ok(Math.hypot(a.x - x, a.z - z) <= CERVID.deer.run * .22 + 1e-10);
     assert.ok(a.gait! >= 0 && a.gait! < Math.PI * 2);
   }
 });
