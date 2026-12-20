@@ -54,8 +54,10 @@ export function piStart(args: readonly string[]): PiStart {
 /**
  * The office's own flags before a start's: only its extension, the project's pipeline guard when it has one (the
  * installer's generated extension, which a terminal's Pi finds for itself; `pipeline-guard.ts`), with `hooks` the office's
- * extension that runs the project's own hooks (`pi-project-hooks.ts`), and its session file in `sessionDir`.
+ * extension that runs the project's own hooks (`pi-project-hooks.ts`), its session file in `sessionDir`, and the project's
+ * skills as `skills` gives them (`project-skills.ts` piSkillArgs: Pi takes a project's own only in a folder the person
+ * trusted).
  */
-export function piOfficeArgs(sessionDir: string, guard: string | null = null, hooks = false): string[] {
-  return ["--no-extensions", "-e", OFFICE_PI_EXTENSION, ...(guard ? ["-e", guard] : []), ...(hooks ? ["-e", PI_PROJECT_HOOKS] : []), "--session-dir", sessionDir];
+export function piOfficeArgs(sessionDir: string, guard: string | null = null, hooks = false, skills: readonly string[] = []): string[] {
+  return ["--no-extensions", "-e", OFFICE_PI_EXTENSION, ...(guard ? ["-e", guard] : []), ...(hooks ? ["-e", PI_PROJECT_HOOKS] : []), "--session-dir", sessionDir, ...skills];
 }

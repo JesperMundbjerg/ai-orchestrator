@@ -27,6 +27,7 @@ import { piEnv, resolvePi } from "./pi-env.ts";
 import { PI_LEVELS, piOfficeArgs, type PiStart, piStart } from "./pi-start.ts";
 import { claudeGuard, pipelineGuard } from "./pipeline-guard.ts";
 import { claudeProjectHooks, keepHookSet, keptHookSet, readHookSet, runsAny, shownSet } from "./project-hooks.ts";
+import { piSkillArgs, projectSkillGate, projectSkills, stageProjectPlugin } from "./project-skills.ts";
 import { PI_HOOK_SET_ENV } from "./hook-steps.ts";
 import type { ClaudeSessionSpec } from "./claude-options.ts";
 import { crewShape, leadShape } from "../seats.ts";
@@ -618,6 +619,8 @@ export class SdkSource {
     // This office's address, so its own commands in the session (and the guard's gate) reach the office that runs it.
     const env = { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env, INBOX_URL: serviceUrl() };
     const guard = pipelineGuard(record.cwd).claude;
+    // The project's skills and subagents, for crew: a lead's tools are the office's lead shape.
+    const skills = record.seat === "lead" ? null : this.projectPlugin(record, how);
     const spec: ClaudeSessionSpec = {
       // On a reattach a lead's shape is made again, so claude registers its policy hook with this office.
       shape: record.seat === "lead" ? leadShape(seat) : crewShape(seat),
@@ -635,6 +638,8 @@ export class SdkSource {
       ...(guard ? { guard: claudeGuard(guard, env) } : {}),
       // The project's own hooks, from the set the session runs: registered again on a reattach, as the guard is.
       ...(made.hooks?.runs ? { projectHooks: claudeProjectHooks("error" in made.hooks.loaded ? made.hooks.loaded : made.hooks.loaded.runs, env, record.cwd) } : {}),
+      // Its gate is registered again on a reattach, as the guard is; the plugin is what the running claude loaded.
+      ...(skills ? { projectSkills: { plugin: skills, gate: projectSkillGate(skills) } } : {}),
     };
     return new ClaudeDriver(spec, made.onEvent, {
       query: this.runtime.query,
@@ -643,6 +648,29 @@ export class SdkSource {
       handled: connection.handled ? (uuid) => connection.handled!(uuid) : undefined,
       ...this.options.driver,
     });
+  }
+
+  /**
+   * The local plugin of the project's skills and subagents a Claude session runs with (`project-skills.ts`): staged afresh
+   * in the session's folder at a start, so it lists what the checkout has now; at a reattach, the one the running claude
+   * loaded. A stage that fails costs the session those skills, never its start.
+   */
+  private projectPlugin(record: SdkSessionRecord, how: "start" | "attach"): string | null {
+    const dir = join(this.sessions.folder(record.id), "project-plugin");
+    if (how === "attach") return existsSync(dir) ? dir : null;
+    try {
+      return stageProjectPlugin(this.checkedSkills(record), dir);
+    } catch (err) {
+      this.log(`${SDK_HANDLE}${record.id}: the project's skills were not staged: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  /** The checkout's skills and subagents a session is handed, what is not handed to it said in the log. */
+  private checkedSkills(record: SdkSessionRecord) {
+    const found = projectSkills(record.cwd);
+    for (const r of found.refused) this.log(`${SDK_HANDLE}${record.id}: the project's ${r.kind} ${r.name} is not handed to the session: ${r.why}`);
+    return found;
   }
 
   /**
@@ -658,7 +686,8 @@ export class SdkSource {
       executable: person.executable,
       env: { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env, INBOX_URL: serviceUrl(), ...(hooks ? { [PI_HOOK_SET_ENV]: hooks } : {}) },
       session: resume ? record.sessionId : null,
-      args: [...piOfficeArgs(this.sessions.piFolder(), pipelineGuard(record.cwd).pi, !!hooks), ...(start?.args ?? [])],
+      // A reattach starts nothing: the project's skills are read for a start only.
+      args: [...piOfficeArgs(this.sessions.piFolder(), pipelineGuard(record.cwd).pi, !!hooks, how === "start" ? piSkillArgs(this.checkedSkills(record)) : []), ...(start?.args ?? [])],
       ...(connection.spawn ? { spawn: connection.spawn } : {}),
     };
     return new PiDriver(spec, made.onEvent, {

@@ -51,6 +51,11 @@ export interface ClaudeSessionSpec {
    * may run, a failed or cut callback refusing the call.
    */
   projectHooks?: { pre: HookCallback; post: HookCallback; preTimeout: number; postTimeout: number };
+  /**
+   * The project's own skills and subagents (`project-skills.ts`): the local plugin the office staged for the session, and
+   * the gate asked before each Skill call.
+   */
+  projectSkills?: { plugin: string; gate: HookCallback };
 }
 
 /** The driver's own callbacks. */
@@ -117,7 +122,9 @@ export function claudeOptions(spec: ClaudeSessionSpec, callbacks: SessionCallbac
     pathToClaudeCodeExecutable: spec.executable,
     env: { ...spec.env },
     // None of the person's settings, hooks, plugins, servers or memory: the shape and the rules above are the session's.
+    // The project's settings neither: its skills and subagents come as the plugin the office staged, with nothing else.
     settingSources: [],
+    ...(spec.projectSkills ? { plugins: [{ type: "local" as const, path: spec.projectSkills.plugin, skipMcpDiscovery: true }] } : {}),
     strictMcpConfig: true,
     systemPrompt: systemPrompt(spec),
     ...(shape.tools ? { tools: [...shape.tools] } : {}),
@@ -136,6 +143,7 @@ export function claudeOptions(spec: ClaudeSessionSpec, callbacks: SessionCallbac
         ...(spec.guard ? [{ hooks: [spec.guard], timeout: GUARD_HOOK_TIMEOUT_SECONDS, onFailure: "block" as const }] : []),
         ...(spec.projectHooks ? [{ hooks: [spec.projectHooks.pre], timeout: spec.projectHooks.preTimeout, onFailure: "block" as const }] : []),
         ...(shape.policy ? [{ hooks: [shape.policy], timeout: POLICY_HOOK_TIMEOUT_SECONDS, onFailure: "block" as const }] : []),
+        ...(spec.projectSkills ? [{ matcher: "Skill", hooks: [spec.projectSkills.gate], onFailure: "block" as const }] : []),
         { hooks: [callbacks.gate], timeout: GATE_HOOK_TIMEOUT_SECONDS },
       ],
       ...(spec.projectHooks ? { PostToolUse: [{ hooks: [spec.projectHooks.post], timeout: spec.projectHooks.postTimeout }] } : {}),
