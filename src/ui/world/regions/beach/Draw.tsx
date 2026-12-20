@@ -18,9 +18,9 @@ import type { Rect } from "../../building.ts";
 import { away, ground } from "../../wilds/land.ts";
 import { hazed } from "../../wilds/haze.ts";
 import { cost } from "../cost.ts";
-import { beach, CENTRE, COURT_YAW, COURTS, DOLPHINS, DOLPHINS_SHARE, FRAME_YAW, frameU, frameV, LEVEL, LOUNGERS, RALLY_SHARE, REEF, REEF_SHARE, SUNBATHER_SHARE, toWorldX, toWorldZ } from "./region.ts";
+import { beach, CENTRE, COURT_YAW, COURTS, DOLPHINS, DOLPHINS_SHARE, FRAME_YAW, frameU, frameV, LEVEL, LOUNGERS, RALLY_SHARE, REEF, REEF_SHARE, SUNBATHERS_SHARE, toWorldX, toWorldZ } from "./region.ts";
 import { courtNet, courtSolids, netTexture, type CourtLook } from "./court.ts";
-import { Rally, RALLY_BUDGET, Sunbathers, SUNBATHERS_BUDGET } from "./sceneryStubs.tsx";
+import { Rally, RALLY_BUDGET, Sunbathers, SUNBATHERS_BUDGET } from "./Players.tsx";
 import { Dolphins, DOLPHINS_BUDGET } from "./Dolphins.tsx";
 import { dive, submerged } from "./dive.ts";
 import { Reef, REEF_BUDGET } from "./Reef.tsx";
@@ -54,7 +54,7 @@ const PLACES = [
 const OFF = [false, false, false, false, false] as const;
 
 const over = (a: Budget, b: Budget) => a.calls > b.calls || a.triangles > b.triangles || a.instances > b.instances;
-for (const [name, part, share] of [["A rally", RALLY_BUDGET, RALLY_SHARE], ["A sunbather", SUNBATHERS_BUDGET, SUNBATHER_SHARE], ["The dolphins", DOLPHINS_BUDGET, DOLPHINS_SHARE], ["The reef", REEF_BUDGET, REEF_SHARE]] as const) {
+for (const [name, part, share] of [["A rally", RALLY_BUDGET, RALLY_SHARE], ["The sunbathers", SUNBATHERS_BUDGET, SUNBATHERS_SHARE], ["The dolphins", DOLPHINS_BUDGET, DOLPHINS_SHARE], ["The reef", REEF_BUDGET, REEF_SHARE]] as const) {
   if (over(part, share)) console.error(`Beach volley: ${name} declares ${JSON.stringify(part)}, more than the ${JSON.stringify(share)} region.ts keeps for it`);
 }
 

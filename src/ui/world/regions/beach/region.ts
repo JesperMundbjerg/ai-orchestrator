@@ -86,18 +86,18 @@ const WET = [0.42, 0.33, 0.2];
 export const SCENERY_BUDGET: Budget = { calls: 4, triangles: 36000, instances: 0 };
 /**
  * The shares kept for the crew's drawings mounted under the region's root: one court's rally
- * (Players.tsx `RALLY_BUDGET`), one sunbather (`SUNBATHERS_BUDGET`, per figure), the dolphins
+ * (Players.tsx `RALLY_BUDGET`), the sunbathers (`SUNBATHERS_BUDGET`, all of them), the dolphins
  * (Dolphins.tsx) and the reef (Reef.tsx). region.ts is imported by the workers and must not import
  * the drawing, so the shares are declared here; Draw.tsx reports an error if a part declares more,
  * and the headless check measures everything together.
  */
 export const RALLY_SHARE: Budget = { calls: 8, triangles: 16000, instances: 64 };
-export const SUNBATHER_SHARE: Budget = { calls: 2, triangles: 3000, instances: 8 };
+export const SUNBATHERS_SHARE: Budget = { calls: 2, triangles: 32000, instances: 24 };
 export const DOLPHINS_SHARE: Budget = { calls: 3, triangles: 22280, instances: 177 };
 export const REEF_SHARE: Budget = { calls: 18, triangles: 160000, instances: 712 };
 /** How many loungers have someone on them. */
 export const SUNBATHERS = LOUNGERS.filter((l) => l.taken).length;
-const total = (k: keyof Budget) => SCENERY_BUDGET[k] + 2 * RALLY_SHARE[k] + SUNBATHERS * SUNBATHER_SHARE[k] + DOLPHINS_SHARE[k] + REEF_SHARE[k];
+const total = (k: keyof Budget) => SCENERY_BUDGET[k] + 2 * RALLY_SHARE[k] + SUNBATHERS_SHARE[k] + DOLPHINS_SHARE[k] + REEF_SHARE[k];
 
 export const beach: Region = {
   id: "beach",
