@@ -8,6 +8,12 @@ import { skiWithBinding } from "../owlShapes.ts";
 import type { Rect } from "../building.ts";
 import { walkingHeight } from "../wilds/land.ts";
 import { lobes, softShadow } from "../Bird.tsx";
+import { HAND_TIP } from "../eagleRig.ts";
+import { hazed } from "../wilds/haze.ts";
+import { lift } from "../regions/mountain/liftRide.ts";
+import { benchOf, benchSit, WING, type BenchRide } from "../regions/beach/benchSit.ts";
+import { BRIDGE, HINGE } from "../regions/beach/sunglasses.ts";
+import { butterflyGlassesGeometry, fetchAt, fetchPose, FRONT, gripAt, HANDOVER, HOLD, hoverOver, seatPairFrame, SLIP, TAKEN, wornFrame, type Fetch } from "./butterflyGlasses.ts";
 import type { AvatarMotion } from "./registry.ts";
 import { butterflyPose, flutter, poseButterfly, stepFlutter } from "./butterflyPose.ts";
 import { butterflyRig, poseButterflyRig } from "./butterflyRig.ts";
@@ -16,6 +22,12 @@ import { diveGear } from "./diveGearMesh.ts";
 const ZERO = new Matrix4().makeScale(0, 0, 0);
 const X = new Vector3(1, 0, 0), Y = new Vector3(0, 1, 0), Z = new Vector3(0, 0, 1);
 const passThrough = () => {};
+/** The eagle's wing tip in its model frame (Bench.tsx carries the seat's pair by its hinge there): the butterfly's "hand" is placed so this lands where it holds the pair. */
+const TIP = new Vector3(HAND_TIP[0] * WING, HAND_TIP[1], HAND_TIP[2]);
+/** The seat pair's hinge worn at the hand-over fit, and slipped off its face, in the butterfly's model frame. */
+const WORN_HINGE = new Vector3(...HINGE).sub(new Vector3(...BRIDGE)).multiplyScalar(HANDOVER.scale).add(new Vector3(...HANDOVER.at));
+const SLIPPED = WORN_HINGE.clone().add(new Vector3(...SLIP));
+const unit = (v: number) => (v <= 0 ? 0 : v >= 1 ? 1 : v);
 
 /**
  * The peacock butterfly (scripts/blender/butterfly.py makes it), loaded with this module, which
@@ -85,15 +97,44 @@ export function Butterfly({ pose, motion, bounds }: { pose: RefObject<OwlPose>; 
   // The dive gear under the beach sea (diveGearMesh.ts): a small mask over its eyes, the tank between its wings.
   const gear = useMemo(() => diveGear("butterfly"), []);
   useEffect(() => () => gear.dispose(), [gear]);
+  // On a beach seat: its own small sunglasses, and the seat's moment (butterflyGlasses.ts).
+  const glasses = useMemo(() => {
+    const material = hazed(new MeshStandardMaterial({ vertexColors: true, roughness: 0.18, metalness: 0.4 }), "near");
+    const mesh = new Mesh(butterflyGlassesGeometry(), material);
+    mesh.name = "founder-butterfly-sunglasses";
+    mesh.frustumCulled = false;
+    mesh.raycast = passThrough;
+    mesh.matrixAutoUpdate = false;
+    mesh.visible = false;
+    const p3 = () => ({ x: 0, y: 0, z: 0 });
+    return {
+      mesh, material, ride: null as BenchRide | null, since: 0, hinge: false,
+      fetch: { fly: 0, air: 0, carry: 0, on: 0, worn: false } as Fetch,
+      H: new Matrix4(), h: new Matrix4(), hand: new Matrix4(), inv: new Matrix4(),
+      hingeW: new Vector3(), target: new Vector3(), legs: new Vector3(), front: new Vector3(), face: new Vector3(), grip: p3(), local: new Vector3(), hover: p3(),
+    };
+  }, []);
   useEffect(() => () => {
     parts.skis.geometry.dispose(); parts.skis.dispose(); parts.plastic.dispose();
     shadow.mesh.geometry.dispose(); shadow.material.dispose();
-  }, [parts, shadow]);
+    glasses.mesh.geometry.dispose(); glasses.material.dispose();
+  }, [parts, shadow, glasses]);
   useFrame(() => {
     const { rig, body, skis, m, q, qa, at, one } = parts, owl = pose.current, move = motion.current;
     if (!rig || !body) return;
     stepFlutter(parts.flutter, move, move.step);
     const p = poseButterfly(parts.pose, parts.flutter, move, owl);
+    // A beach seat's moment, from when it sat (Bench.tsx starts its own clock the same frame).
+    const G = glasses, now = performance.now() / 1000, ride = benchOf(lift.riding);
+    if (ride !== G.ride) { G.ride = ride; G.since = now; G.hinge = false; }
+    const seat = now - G.since, f = fetchAt(ride ? seat : -1, G.fetch);
+    const parent = rig.body.bone.parent;
+    parent?.updateWorldMatrix(true, false);
+    if (ride && G.hinge && parent) {
+      // Over to the pair: its legs' point on the lying pair's hinge (root frame).
+      G.local.copy(G.hingeW).applyMatrix4(G.inv.copy(parent.matrixWorld).invert()).sub(rig.body.at);
+      fetchPose(p, f, hoverOver(G.local, G.hover), parts.flutter.phase, unit(move.sit));
+    }
     poseButterflyRig(rig, p);
     // The skis, as the eagle's (Bird.tsx): Rz(roll)·Rx(pitch)·Rz(edge)·Ry(yaw) at the binding's point.
     if (p.worn) for (let i = 0; i < 2; i++) {
@@ -108,6 +149,31 @@ export function Butterfly({ pose, motion, bounds }: { pose: RefObject<OwlPose>; 
     if (head.bone && head.inverse && torso.bone && torso.inverse) {
       gear.update(m.multiplyMatrices(head.bone.matrixWorld, head.inverse), parts.m2.multiplyMatrices(torso.bone.matrixWorld, torso.inverse), move.under, move.step);
     }
+    // The glasses, from the head's final frame this frame, so they never lag.
+    const headBone = parts.spine[0];
+    // Never both: the sunglasses only on a beach seat, the dive gear only under the sea.
+    const worn = Boolean(ride) && f.worn && !(move.under > 0);
+    if (headBone.bone && headBone.inverse) {
+      G.H.multiplyMatrices(headBone.bone.matrixWorld, headBone.inverse);
+      if (benchSit.head) {
+        // The seat's pair, moved as for the eagle: given the butterfly's head at the hand-over fit (at
+        // nothing once its own pair is on), and a "hand" that holds the pair's hinge at the grip.
+        seatPairFrame(G.h, G.H, worn);
+        const reach = benchSit.reach?.(G.h, G.target) ?? 0;
+        if (ride && reach > 0 && seat < TAKEN - 0.1) { G.hingeW.copy(G.target); G.hinge = true; }
+        if (ride && parent) {
+          G.legs.set(rig.body.at.x + p.at.x + HOLD[0], rig.body.at.y + p.at.y + HOLD[1], rig.body.at.z + p.at.z + HOLD[2]).applyMatrix4(parent.matrixWorld);
+          G.front.set(FRONT[0], FRONT[1], FRONT[2]).applyMatrix4(G.H);
+          G.face.copy(WORN_HINGE).applyMatrix4(G.H);
+          gripAt(f, G.legs, G.front, G.face, G.grip);
+        }
+        else { G.face.copy(SLIPPED).applyMatrix4(G.H); G.grip.x = G.face.x; G.grip.y = G.face.y; G.grip.z = G.face.z; }
+        G.hand.makeTranslation(G.grip.x - TIP.x, G.grip.y - TIP.y, G.grip.z - TIP.z);
+        benchSit.head(G.h, G.hand);
+      }
+      if (worn) { wornFrame(G.mesh.matrix, G.H); G.mesh.matrixWorldNeedsUpdate = true; }
+    }
+    G.mesh.visible = worn;
     const { a, b } = shadow;
     const carried = (out: Vector3, k: Anchor) => k.bone && k.inverse ? out.copy(k.rest).applyMatrix4(k.inverse).applyMatrix4(k.bone.matrixWorld) : out.set(0, 0, 0);
     const scale = a.setFromMatrixScale(body.matrixWorld).x;
@@ -141,7 +207,7 @@ export function Butterfly({ pose, motion, bounds }: { pose: RefObject<OwlPose>; 
   return <>
     {parts.body && <primitive object={parts.body} />}
     <primitive object={parts.skis} />
-    {createPortal(<primitive object={shadow.mesh} />, scene)}
+    {createPortal(<><primitive object={shadow.mesh} /><primitive object={glasses.mesh} /></>, scene)}
     {createPortal(<primitive object={gear.group} />, scene)}
   </>;
 }

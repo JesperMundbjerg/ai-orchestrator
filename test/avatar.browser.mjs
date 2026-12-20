@@ -6,8 +6,9 @@
 // the Avatar menu (menuitemradio, checked) switches in place, no reload, the view where it was; the
 // butterfly flying in the forest, fluttering low over the ground, basking still, on the chair, on the
 // skis, at night; the choice is remembered across a reload; the eagle comes back after switching; on a
-// beach seat the eagle puts its sunglasses on, switching to the butterfly gives them back to the seat,
-// and the butterfly sits there without them.
+// beach seat the eagle puts its sunglasses on, switching to the butterfly gives them back to the seat;
+// the butterfly sits there, flutters over to the pair, carries it back and wears its own small pair,
+// and on standing up the seat's pair drops back exactly where it lay (close-ups, and video marks).
 // A short webm of the butterfly flying. Writes avatar.json beside the screenshots.
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rename, writeFile } from "node:fs/promises";
@@ -19,7 +20,7 @@ import { planBuilding } from "../src/ui/world/building.ts";
 import { SkiArea } from "../src/ui/world/regions/mountain/ski.ts";
 import { runPoint } from "../src/ui/world/regions/mountain/steer.ts";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
-import { DROP, GLASSES_ON } from "../src/ui/world/regions/beach/bench.ts";
+import { DROP, GLASSES_ON, LIFTED, TAKEN } from "../src/ui/world/regions/beach/bench.ts";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const home = await mkdtemp(join(tmpdir(), "inbox-avatar-"));
@@ -92,6 +93,7 @@ try {
   const errors = [], models = [], failed = [];
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, recordVideo: { dir: join(out, "video-tmp"), size: { width: 1280, height: 720 } } });
   const page = await context.newPage();
+  const recording = Date.now();
   try {
     page.on("pageerror", (e) => errors.push(e.message));
     // A 404 is logged by the browser as a console error with no URL: the response says which.
@@ -207,7 +209,7 @@ try {
     result.helpText = await page.getByRole("button", { name: "Controls" }).click().then(() => page.getByRole("dialog", { name: "Office controls" }).innerText());
     assert.match(result.helpText, /the way the eagle points/);
     // 8. A beach seat: the eagle puts its sunglasses on; switching to the butterfly stands it up and the
-    // seat takes them back (only the eagle wears them); the butterfly then sits there without them.
+    // seat takes them back; the butterfly then sits there and puts on its own (below).
     await page.keyboard.press("Escape");
     await page.getByRole("dialog", { name: "Office controls" }).waitFor({ state: "hidden", timeout: 5000 });
     await page.getByRole("button", { name: /Areas/ }).click();
@@ -234,14 +236,61 @@ try {
     assert.ok(apart(stood.state.glasses[seat.i], lying) < 1e-3, "the glasses are back where they lay");
     await shot("butterfly-after-switching-on-seat");
     const again = await page.evaluate((i) => window.__bench.screen(i), seat.i) ?? await seen();
+    // The butterfly on the seat: it flutters over to the pair, carries it back and it settles on its
+    // face (its own small pair takes over); a step off and the seat's pair drops back where it lay.
+    const until = (t) => page.waitForFunction((t) => { const s = window.__bench.state(); return s.since !== null && performance.now() / 1000 - s.since >= t; }, t, { timeout: 20000 });
+    const look = () => page.evaluate(() => {
+      const state = window.__store().getState(), g = state.scene.getObjectByName("founder-bird"), own = state.scene.getObjectByName("founder-butterfly-sunglasses");
+      const at = (o) => { const p = o.getWorldPosition(o.position.clone()); return [p.x, p.y, p.z]; };
+      return { head: at(g.getObjectByName("head")), body: at(g.getObjectByName("body")), own: own ? { visible: own.visible, at: [own.matrix.elements[12], own.matrix.elements[13], own.matrix.elements[14]] } : null };
+    });
+    // A close-up: the camera's view narrowed to a window round a point (setViewOffset), rendered at full size.
+    const closeup = async (name, point, share = 0.28) => {
+      await page.evaluate(([p, share]) => {
+        const state = window.__store().getState(), cam = state.camera, { width: w, height: h } = state.size;
+        const v = new cam.position.constructor(...p).project(cam), cw = w * share, ch = h * share;
+        cam.setViewOffset(w, h, Math.max(0, Math.min(w - cw, ((v.x + 1) / 2) * w - cw / 2)), Math.max(0, Math.min(h - ch, ((1 - v.y) / 2) * h - ch / 2)), cw, ch);
+        state.invalidate();
+      }, [point, share]);
+      await delay(250);
+      await shot(name);
+      await page.evaluate(() => { const state = window.__store().getState(); state.camera.clearViewOffset(); state.invalidate(); });
+    };
+    const videoMarks = {};
     await page.mouse.click(again.x, again.y);
-    await page.waitForFunction(() => window.__bench.riding(), null, { timeout: 20000 });
-    await delay((GLASSES_ON + 0.8) * 1000);
-    const sat = await page.evaluate(() => window.__bench.state());
-    assert.equal(sat.seated, seat.i, "the butterfly sits on the same seat");
-    assert.ok(apart(sat.glasses[seat.i], lying) < 1e-3, "the butterfly leaves the glasses lying");
-    await shot("butterfly-on-beach-seat");
-    result.bench = { seat: seat.i, lying, worn, afterSwitch: stood, butterflySeated: sat.seated };
+    await page.waitForFunction((i) => window.__bench.riding() && window.__bench.state().seated === i, seat.i, { timeout: 20000 });
+    videoMarks.sat = (Date.now() - recording) / 1000;
+    const seated = await look();
+    assert.equal((await page.evaluate(() => window.__bench.state())).seated, seat.i, "the butterfly sits on the same seat");
+    assert.equal(seated.own?.visible, false, "no glasses of its own yet");
+    await until(TAKEN - 0.12);
+    const over = await look();
+    await shot("butterfly-over-the-glasses");
+    assert.ok(apart(over.body, lying) < apart(seated.body, lying) - 0.1, `it flutters over to the pair (${apart(seated.body, lying).toFixed(2)} → ${apart(over.body, lying).toFixed(2)} m)`);
+    await until(LIFTED - 0.25);
+    await closeup("butterfly-carrying-glasses-closeup", (await look()).head, 0.4);
+    await until(GLASSES_ON + 0.8);
+    const wearing = await look(), sat = await page.evaluate(() => window.__bench.state());
+    assert.equal(wearing.own?.visible, true, "its own pair is on");
+    assert.ok(apart(wearing.own.at, wearing.head) < 0.12, `on its head (${apart(wearing.own.at, wearing.head).toFixed(3)} m)`);
+    assert.ok(apart(sat.glasses[seat.i], lying) > 0.05 && apart(sat.glasses[seat.i], wearing.head) < 0.15, "the seat's pair went to it (and is drawn at nothing there)");
+    await shot("butterfly-on-beach-seat-glasses-on");
+    await closeup("butterfly-glasses-closeup", wearing.head, 0.2);
+    await delay(2500);
+    await closeup("butterfly-glasses-closeup-later", (await look()).head, 0.2);
+    // Standing up: any movement control (Shift alone, so it stays in view).
+    videoMarks.stand = (Date.now() - recording) / 1000;
+    await hold("ShiftLeft", 120);
+    await delay((DROP + 0.6) * 1000);
+    const off = await page.evaluate(() => ({ riding: window.__bench.riding(), state: window.__bench.state() }));
+    const offLook = await look();
+    assert.equal(off.riding, false, "stood up");
+    assert.equal(off.state.falling, -1, "the glasses have landed");
+    assert.ok(apart(off.state.glasses[seat.i], lying) < 1e-3, "back exactly where they lay");
+    assert.equal(offLook.own?.visible, false, "its own pair is off");
+    await shot("butterfly-stood-up-glasses-back");
+    videoMarks.end = (Date.now() - recording) / 1000;
+    result.bench = { seat: seat.i, lying, worn, afterSwitch: stood, butterflySeated: sat.seated, butterfly: { seated, over, wearing, seatPair: sat.glasses[seat.i], off: off.state.glasses[seat.i] }, videoMarks };
     result.models = models;
     result.errors = errors;
     result.failed = failed;
