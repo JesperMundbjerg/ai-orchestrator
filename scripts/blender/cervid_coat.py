@@ -141,8 +141,8 @@ def deer(T, j, rng):
 
 def moose(T, j, rng):
     """A moose: a dark brown-black coat, darkest on the hump and neck, paler greyish-brown on the
-    flanks' lower half, the long legs pale grey-white below the knees and hocks, a dark brown
-    muzzle, big brown ears, black hooves, and pale tan antlers, polished at the rim."""
+    flanks' lower half, the long legs a paler grey-brown below the knees and hocks, a dark brown
+    muzzle, big brown ears, black hooves, and tan-brown antlers, paler at the tines' tips."""
     pos, nrm, reg, ao, hair, fine, mottle = _common(T, j, rng, 12)
     x, y, z = pos[..., 0], pos[..., 1], pos[..., 2]
     ny = nrm[..., 1]
@@ -158,8 +158,8 @@ def moose(T, j, rng):
     c = mix(c, srgb("#1a1411"), nose * 0.8)
     # Long pale legs: grey-white stockings below the knees and hocks, shading into the dark body.
     legs = smoothstep(0.15, 0.85, reg[..., LEG_LOW] + 0.35 * reg[..., LEG_UP] * smoothstep(1.2, 0.7, y))
-    c = mix(c, srgb("#a89d8f"), legs)
-    c = mix(c, srgb("#8c8073"), legs * smoothstep(0.3, -0.3, nrm[..., 2]) * 0.5)
+    c = mix(c, srgb("#8a7d6e"), legs)
+    c = mix(c, srgb("#6f6458"), legs * smoothstep(0.3, -0.3, nrm[..., 2]) * 0.5)
     hoof = smoothstep(0.11, 0.085, y) * np.clip(reg[..., LEG_LOW] * 2, 0, 1)
     c = mix(c, srgb("#1a1714"), hoof)
     c *= (1 + 0.08 * mottle)[..., None]
@@ -170,14 +170,14 @@ def moose(T, j, rng):
     height = np.where(hoof > 0.5, fine * 0.15, height)
     ear = part == EAR
     ear_out = smoothstep(-0.1, 0.4, np.sum(nrm * unit(j["ear_face"] * np.stack([np.sign(x), np.ones_like(x), np.ones_like(x)], -1)), -1))
-    c = np.where(ear[..., None], mix(srgb("#3b2d22"), srgb("#6b5a4a"), ear_out), c)
+    c = np.where(ear[..., None], mix(srgb("#4a3a2d"), srgb("#7a6857"), ear_out), c)
     eye = part == EYE
     c = np.where(eye[..., None], srgb("#0f0b09"), c)
     rough = np.where(eye, 0.05, rough)
     height = np.where(eye, 0.5, height)
     ant = part == ANTLER
     tip = smoothstep(0.0, 1.0, T.attrs["tip"][..., 0])
-    ant_c = mix(srgb("#9a8060"), srgb("#d3bd98"), tip) * (0.85 + 0.25 * fine)[..., None]
+    ant_c = mix(srgb("#7a5f43"), srgb("#c9b08a"), tip * 0.7) * (0.85 + 0.25 * fine)[..., None]
     c = np.where(ant[..., None], ant_c, c)
     rough = np.where(ant, 0.6 - 0.2 * tip, rough)
     height = np.where(ant, fine * 0.5 + hair * 0.5, height)

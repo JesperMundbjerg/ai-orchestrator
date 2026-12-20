@@ -7,10 +7,11 @@ export const MAX_ANIMALS = 12;
 export const ANIMAL_RADIUS = 36;
 export type Species = "deer" | "rabbit" | "duck" | "bird";
 export interface Animal {
-  id: string; kind: Species; x: number; z: number; y: number; yaw: number; homeX: number; homeZ: number; phase: number; fleeing: boolean; speed?: number; gait?: number; alt?: number; roll?: number;
-  /** Deer only (herd.ts draws them): the clip, its phase (0..1), the clip fading out and how much of it is left. */
+  /** "moose" only on the mountain (regions/mountain/moose.ts), which places, steps and draws its own. */
+  id: string; kind: Species | "moose"; x: number; z: number; y: number; yaw: number; homeX: number; homeZ: number; phase: number; fleeing: boolean; speed?: number; gait?: number; alt?: number; roll?: number;
+  /** Deer and moose (herd.ts draws them): the clip, its phase (0..1), the clip fading out and how much of it is left. */
   clip?: Clip; t?: number; from?: Clip; fromT?: number; fade?: number;
-  /** Deer only: nose-up pitch to the ground's slope, a stag (antlers) or not, and its size. */
+  /** Deer and moose: nose-up pitch to the ground's slope, a stag (antlers) or not, and its size. */
   pitch?: number; male?: boolean; scale?: number;
 }
 
@@ -23,6 +24,8 @@ export const CERVID: Readonly<Record<Kind, { walk: number; run: number; near: nu
 };
 /** An idle cervid's bouts, a cycle of BOUT seconds: walking, then grazing, then standing alert. */
 export const BOUT = 18, BOUT_WALK = 6, BOUT_GRAZE = 14;
+/** The turns a fleeing cervid tries, in order, when straight on leaves its ground. */
+const VEER = [0.7, -0.7, 1.4, -1.4, 2.1, -2.1];
 /** Seconds a clip takes to fade into the next. */
 export const FADE = 0.35;
 /** Local candidates only. No global animal history; revisiting regenerates the same population. */
@@ -47,7 +50,7 @@ export function populate(previous: Animal[], x: number, z: number, office: Rect)
 export function stepAnimals(animals: Animal[], x: number, z: number, dt: number, office: Rect): void {
   const step = Math.min(dt, 0.22);
   for (const a of animals) {
-    if (a.kind === "deer") { stepCervid(a, "deer", x, z, step, office); continue; }
+    if (a.kind === "deer" || a.kind === "moose") { stepCervid(a, a.kind, x, z, step, office); continue; }
     a.phase += step;
     if (a.kind === "bird") { flyBird(a, x, z, step, office); continue; }
     const distance = Math.hypot(a.x - x, a.z - z);
@@ -122,8 +125,13 @@ export function stepCervid(a: Animal, kind: Kind, x: number, z: number, step: nu
     : Math.atan2(a.homeX + Math.sin(a.phase * 0.21) * 5 - a.x, a.homeZ + Math.cos(a.phase * 0.21) * 5 - a.z);
   const pace = a.fleeing ? c.run : idle === "walk" ? c.walk : 0;
   a.yaw = turnToward(a.yaw, wanted, c.turn * (a.fleeing ? 1.6 : 1) * step);
-  const nx = a.x + Math.sin(a.yaw) * pace * step, nz = a.z + Math.cos(a.yaw) * pace * step;
+  let nx = a.x + Math.sin(a.yaw) * pace * step, nz = a.z + Math.cos(a.yaw) * pace * step;
   a.speed = pace > 0 && habitat(nx, nz, ground(nx, nz, office)) ? pace : 0;
+  // Fleeing into the edge of its ground, it veers along the edge rather than standing there.
+  for (let i = 0; a.fleeing && pace > 0 && !a.speed && i < VEER.length; i++) {
+    const yaw = a.yaw + VEER[i]!, vx = a.x + Math.sin(yaw) * pace * step, vz = a.z + Math.cos(yaw) * pace * step;
+    if (habitat(vx, vz, ground(vx, vz, office))) { a.yaw = turnToward(a.yaw, yaw, c.turn * 1.6 * step); nx = vx; nz = vz; a.speed = pace; }
+  }
   const moved = a.speed * step;
   if (a.speed) { a.x = nx; a.z = nz; }
   const clip: Clip = a.speed ? (a.fleeing ? "run" : "walk") : idle === "graze" && !a.fleeing ? "graze" : "stand";

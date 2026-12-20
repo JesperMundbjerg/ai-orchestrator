@@ -90,23 +90,24 @@ transformed = (herdSkin * vec4(transformed, 1.0)).xyz;`);
 }
 
 const o = new Object3D();
-/** The herd's instanced meshes (near, far) under `parent`, `capacity` animals each. */
+/** The herd's instanced meshes (near, far) under `parent`, `capacity` animals each (or one capacity per level of detail). */
 export class Herd {
   readonly meshes: InstancedMesh[];
   private readonly a: InstancedBufferAttribute[];
   private readonly b: InstancedBufferAttribute[];
   readonly model: HerdModel;
-  constructor(model: HerdModel, capacity: number, parent: Group) {
+  constructor(model: HerdModel, capacity: number | readonly number[], parent: Group) {
     this.model = model;
+    const room = (i: number) => typeof capacity === "number" ? capacity : capacity[i]!;
     this.meshes = model.lods.map((g, i) => {
-      const mesh = new InstancedMesh(g, model.material, capacity);
+      const mesh = new InstancedMesh(g, model.material, room(i));
       mesh.name = `Wilds — ${model.kind} herd, lod ${i}`;
       mesh.count = 0; mesh.frustumCulled = false;
       parent.add(mesh);
       return mesh;
     });
-    this.a = this.meshes.map((m) => { const at = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4); m.geometry.setAttribute("instanceAnimA", at); return at; });
-    this.b = this.meshes.map((m) => { const at = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4); m.geometry.setAttribute("instanceAnimB", at); return at; });
+    this.a = this.meshes.map((m, i) => { const at = new InstancedBufferAttribute(new Float32Array(room(i) * 4), 4); m.geometry.setAttribute("instanceAnimA", at); return at; });
+    this.b = this.meshes.map((m, i) => { const at = new InstancedBufferAttribute(new Float32Array(room(i) * 4), 4); m.geometry.setAttribute("instanceAnimB", at); return at; });
   }
   begin() { for (const m of this.meshes) m.count = 0; }
   /** One animal: where it stands, its heading and slope, its size, its clip (and the one fading out), antlers or not. */

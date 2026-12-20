@@ -191,6 +191,7 @@ export function Wilds({ office }: { office: Rect }) {
         d.herd.add(lod, a.x, a.y, a.z, a.yaw, a.pitch ?? 0, a.scale ?? 1, a.clip ?? "stand", a.t ?? 0, a.from ?? "stand", a.fromT ?? 0, a.fade ?? 0, !!a.male);
         continue;
       }
+      if (a.kind === "moose") continue; // the mountain's own (regions/mountain/moose.ts); never in this list
       const mesh = d.life.get(a.kind)!;
       const pose = gaitPose(a.kind, a.gait ?? 0, a.speed ?? 0);
       (mesh.geometry.getAttribute('instanceGait') as InstancedBufferAttribute).setXY(mesh.count, pose.phase, pose.strength);

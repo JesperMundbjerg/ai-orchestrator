@@ -157,9 +157,9 @@ test("every region declares its budget, and those that draw declare a scene root
     for (const v of [r.budget.calls, r.budget.triangles, r.budget.instances]) assert.ok(Number.isInteger(v) && v >= 0, r.id);
     if (r.scene) assert.ok(r.scene.root && r.budget.calls > 0 && r.budget.triangles > 0, `${r.id} draws, so it has a budget to keep`);
   }
-  // The mountain: at most 10 calls (WILDS.md lists them), 84 instances; the office draws nothing in the wilds.
-  assert.deepEqual(WORLD.byId("mountain")!.budget.calls, 10);
-  assert.deepEqual(WORLD.byId("mountain")!.budget.instances, 84);
+  // The mountain: at most 12 calls (WILDS.md lists them), 90 instances; the office draws nothing in the wilds.
+  assert.deepEqual(WORLD.byId("mountain")!.budget.calls, 12);
+  assert.deepEqual(WORLD.byId("mountain")!.budget.instances, 90);
   assert.deepEqual(WORLD.byId("office")!.budget, budget);
 });
 

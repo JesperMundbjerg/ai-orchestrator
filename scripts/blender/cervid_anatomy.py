@@ -176,7 +176,7 @@ def moose():
         "hips": v3(0, 1.63, -0.70), "spine1": v3(0, 1.70, -0.15), "spine2": v3(0, 1.84, 0.38),
         "neck1": v3(0, 1.50, 0.60), "neck2": v3(0, 1.74, 0.92), "head": v3(0, 1.90, 1.15),
         "nose": v3(0, 1.48, 1.72), "tail": v3(0, 1.60, -1.00), "tail_tip": v3(0, 1.50, -1.03),
-        "scapula": v3(0.11, 1.86, 0.48), "shoulder": v3(0.19, 1.38, 0.72), "elbow": v3(0.18, 1.10, 0.58),
+        "scapula": v3(0.11, 1.86, 0.48), "shoulder": v3(0.19, 1.38, 0.72), "elbow": v3(0.18, 1.10, 0.54),
         "carpus": v3(0.15, 0.56, 0.66), "fetlock_f": v3(0.14, 0.16, 0.68), "toe_f": v3(0.14, 0.0, 0.81),
         "hip": v3(0.17, 1.52, -0.66), "stifle": v3(0.21, 1.10, -0.40), "hock": v3(0.15, 0.74, -0.86),
         "fetlock_h": v3(0.14, 0.17, -0.79), "toe_h": v3(0.14, 0.0, -0.66),
@@ -188,7 +188,7 @@ def moose():
         Ell((0, 1.43, 0.30), (0.27, 0.40, 0.48), k=0.12),
         Ell((0, 1.41, -0.20), (0.30, 0.38, 0.48), k=0.12),
         Ell((0, 1.45, -0.66), (0.25, 0.30, 0.34), k=0.1),
-        Ell((0, 1.22, 0.60), (0.18, 0.19, 0.18), k=0.08),  # brisket
+        Ell((0, 1.26, 0.60), (0.16, 0.16, 0.15), k=0.14),  # brisket, blended into the chest
         Cone((0, 1.60, -0.80), (0, 1.70, -0.10), 0.12, 0.13, k=0.1),  # loins
         Cone((0, 1.70, -0.10), (0, 1.90, 0.42), 0.13, 0.12, k=0.1),  # back rising to the hump
         Ell((0, 1.86, 0.34), (0.13, 0.15, 0.30), k=0.1),  # the hump
@@ -208,46 +208,49 @@ def moose():
         Ell((-0.08, 1.83, 1.36), (0.03, 0.03, 0.035), k=0.015),
         Ell((0.05, 1.53, 1.745), (0.016, 0.022, 0.02), k=0.008, sub=True),  # nostrils
         Ell((-0.05, 1.53, 1.745), (0.016, 0.022, 0.02), k=0.008, sub=True),
-        # The bell (dewlap) under the throat.
-        Cone((0, 1.56, 1.06), (0, 1.32, 1.02), 0.045, 0.03, k=0.04, sx=0.4),
-        Ell((0, 1.30, 1.02), (0.018, 0.04, 0.035), k=0.02),
+        # The bell (dewlap): a flap of skin and hair hanging a hand's breadth below the throat.
+        Cone((0, 1.60, 1.10), (0, 1.24, 1.06), 0.06, 0.045, k=0.05, sx=0.35),
+        Ell((0, 1.22, 1.05), (0.016, 0.06, 0.045), k=0.03),
         # A stub of a tail.
         Cone(j["tail"], j["tail_tip"], 0.04, 0.03, k=0.03, sx=0.8),
     ]
     body += mirror(legs(j,
-        {"scap": (0.12, 0.11), "arm": (0.13, 0.09), "fore": (0.075, 0.042), "knee": 0.04,
-         "cannon": (0.03, 0.027), "fet": 0.037, "past": 0.026, "hoof": 0.036},
-        {"ham": (0.13, 0.26, 0.22), "thigh": (0.13, 0.10), "gaskin": (0.10, 0.042), "hockr": 0.039,
-         "cannon": (0.031, 0.027), "fet": 0.037, "past": 0.026, "hoof": 0.036}))
-    ear = {"length": 0.27, "width": 0.12, "thick": 0.008, "cup": 0.03,
-           "dir": v3(0.8, 0.45, -0.4), "face": v3(0.35, 0.2, 0.9)}
+        {"scap": (0.12, 0.11), "arm": (0.13, 0.09), "fore": (0.085, 0.048), "knee": 0.046,
+         "cannon": (0.036, 0.032), "fet": 0.043, "past": 0.03, "hoof": 0.04},
+        {"ham": (0.13, 0.26, 0.22), "thigh": (0.13, 0.10), "gaskin": (0.11, 0.048), "hockr": 0.045,
+         "cannon": (0.037, 0.032), "fet": 0.043, "past": 0.03, "hoof": 0.04}))
+    # Long, broad ears behind the antler base, carried out and up, the hollow forward.
+    ear = {"length": 0.3, "width": 0.15, "thick": 0.008, "cup": 0.045,
+           "dir": v3(0.82, 0.42, -0.4), "face": v3(0.42, 0.15, 0.9)}
     eye = {"radius": 0.021}
     antler = moose_antlers(j["antler"])
     return Anatomy(j, body, ear, eye, antler, voxel=0.0065, antler_voxel=0.005)
 
 
 def moose_antlers(pedicle):
-    """A bull's palmate antlers, right side mirrored: a short beam straight out to the side, then a
-    broad cupped palm opening up and back, its rim fringed with tines, and a smaller brow palm forward."""
+    """A bull's palmate antlers, right side mirrored (the photos: a spread of about 1.4 m): a short
+    beam out to the side, then a broad, cupped palm rising out and a little back, as long as the head,
+    its outer rim fringed with tines pointing up and out, and a smaller brow palm forward."""
     P = pedicle
-    out = [Ell(P + v3(0.005, 0.012, 0), (0.045, 0.02, 0.045), k=0.008)]
-    out += [Cone(P + v3(-0.01, -0.02, 0), P + v3(0.12, 0.05, 0.0), 0.034, 0.036, k=0.015)]  # beam
-    # The palm: a thick plate of overlapping flattened ellipsoids, cupped (it faces up and in).
-    centre = P + v3(0.36, 0.17, -0.06)
-    for (dx, dy, dz, rx, ry, rz) in [(-0.14, -0.05, 0.03, 0.12, 0.05, 0.12), (0.0, 0.0, 0.0, 0.18, 0.04, 0.17),
-                                      (0.12, 0.05, -0.04, 0.16, 0.035, 0.15), (0.03, 0.03, -0.12, 0.17, 0.035, 0.10)]:
-        out.append(Ell(centre + v3(dx, dy, dz), (rx, ry, rz), k=0.03))
-    # Tines round the palm's rim, pointing outwards and up.
-    for i in range(8):
-        a = -0.35 + i * 0.34
-        rim = centre + v3(0.06 + 0.25 * np.cos(a), 0.06 + 0.05 * np.cos(a), -0.06 + 0.22 * np.sin(-a))
-        d = v3(np.cos(a) * 0.9, 0.55, -np.sin(a) * 0.9)
-        out += tine(rim, d, 0.09 + 0.02 * np.sin(i * 1.7), 0.022, 0.006, k=0.014, n=2)
+    out = [Ell(P + v3(0.005, 0.014, 0), (0.05, 0.022, 0.05), k=0.008)]
+    out += [Cone(P + v3(-0.01, -0.02, 0), P + v3(0.16, 0.07, -0.01), 0.04, 0.042, k=0.016)]  # beam
+    # The palm: a thick plate of overlapping flattened ellipsoids, tilted up at its outer edge.
+    centre = P + v3(0.42, 0.2, -0.08)
+    for (dx, dy, dz, rx, ry, rz) in [(-0.2, -0.08, 0.04, 0.15, 0.055, 0.15), (-0.02, 0.0, 0.0, 0.22, 0.05, 0.22),
+                                      (0.16, 0.08, -0.05, 0.2, 0.045, 0.2), (0.03, 0.05, -0.18, 0.22, 0.045, 0.13),
+                                      (0.24, 0.15, 0.06, 0.13, 0.04, 0.14)]:
+        out.append(Ell(centre + v3(dx, dy, dz), (rx, ry, rz), k=0.035))
+    # Tines round the palm's outer rim, pointing up and out.
+    for i in range(9):
+        a = -0.5 + i * 0.36
+        rim = centre + v3(0.08 + 0.32 * np.cos(a), 0.1 + 0.08 * np.cos(a), -0.06 + 0.3 * np.sin(-a))
+        d = v3(np.cos(a) * 0.75, 0.8, -np.sin(a) * 0.75)
+        out += tine(rim, d, 0.13 + 0.03 * np.sin(i * 1.7), 0.026, 0.007, k=0.016, n=2)
     # The brow palm: smaller, forward of the beam, with three points.
-    bp = P + v3(0.15, 0.06, 0.12)
-    out.append(Ell(bp, (0.07, 0.03, 0.09), k=0.025))
+    bp = P + v3(0.18, 0.07, 0.14)
+    out.append(Ell(bp, (0.09, 0.035, 0.11), k=0.028))
     for i in range(3):
-        out += tine(bp + v3(0.02 * i, 0.01, 0.06), v3(0.25 + 0.2 * i, 0.5, 0.9), 0.07, 0.016, 0.005, k=0.01, n=2)
+        out += tine(bp + v3(0.025 * i, 0.012, 0.08), v3(0.25 + 0.2 * i, 0.5, 0.9), 0.09, 0.018, 0.005, k=0.012, n=2)
     return mirror(out)
 
 

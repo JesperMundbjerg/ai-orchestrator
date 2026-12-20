@@ -89,7 +89,7 @@ for (const kind of kinds) {
     }
   });
 
-  test(`${kind}: the baked clips stand on the ground: hooves at it, never through it, and the grazing muzzle reaches the grass`, () => {
+  test(`${kind}: the baked clips stand on the ground: hooves at it, never through it, and the grazing muzzle reaches the grass (a moose's the shrubs)`, () => {
     const baked = bake(kind, cervidRig(c.root), { bones: c.bones, inverses: c.inverses, bind: new Matrix4() });
     const { start } = rows(), l = c.lods[0]!, names = c.bones.map((b) => b.name);
     const hoof = (j: number) => names[j]!.startsWith('hoof');
@@ -109,7 +109,8 @@ for (const kind of kinds) {
         if (clip !== 'run') assert.ok(lows.filter((y) => y < 0.02).length >= 2, `${clip} ${f}: at least two hooves down ${lows}`);
         assert.ok(body > -0.03, `${clip} ${f}: body through the ground`);
       }
-      if (clip === 'graze') assert.ok(nose < 0.12 && nose > -0.06, `muzzle at ${nose}`);
+      // A deer crops the grass; a moose, front legs splayed, browses at shrub height, under its knees.
+      if (clip === 'graze') assert.ok(nose < (kind === 'moose' ? 0.4 : 0.12) && nose > -0.06, `muzzle at ${nose}`);
     }
   });
 }

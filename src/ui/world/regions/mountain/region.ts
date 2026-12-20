@@ -61,7 +61,9 @@ export const mountain: Region = {
   ],
   // Ski.tsx: the massif, the lift's structure, the cable, the chairs, three skier poses, the waiting
   // pair, the off-piste obstacles and the crash snow; 26 chairs, 48 skiers, 10 clods. Measured at
-  // 10 calls, 44,572 triangles (the massif about 14k of them) and 84 instances.
-  budget: { calls: 10, triangles: 50_000, instances: 84 },
+  // 10 calls, 44,572 triangles (the massif about 14k of them) and 84 instances. The moose add 2 calls,
+  // 6 instances and 23,600 triangles counted at capacity (room for two near, 9,000 each, and four
+  // far, 1,400 each; MooseHerd.tsx draws at most four in all): 12 calls, 68,172 triangles, 90 instances.
+  budget: { calls: 12, triangles: 70_000, instances: 90 },
   scene: { root: "Ski mountain", ready: ["Ski mountain — far massif"] },
 };
