@@ -13,7 +13,8 @@ import { followingQuestions } from "./chat.ts";
 import { crafters } from "./crafts.ts";
 import { lookFor } from "./look.ts";
 import { CALLER, queueOrder, SPAWN, CLEARING_VIEW, type Spot, type Vec2 } from "./spatial.ts";
-import { callerIn, planBuilding, routeIn, viewIn, type BuildingPlan } from "./building.ts";
+import { callerIn, planBuilding, routeIn, type BuildingPlan } from "./building.ts";
+import { openingTeam, teamView } from "./teamOpen.ts";
 import { IDLE_MS, inPark, nextPastime, outForABreak, parkPlan, type Park } from "./park.ts";
 import { BuildingOffice } from "./BuildingOffice.tsx";
 import { GamePlayback, chooseGames, seatsInLounge, type Games } from "./games.ts";
@@ -234,13 +235,12 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide, onConversation }
         world={world}
         plan={plan}
         agents={agents}
-        onOpen={(id, pos, yaw) => {
-          setSelected(null);
-          setOpenTeam(id);
-          // The plan knows where in the hall to stand to see each bay.
-          const corner = plan.corners.find((c) => c.team.id === id);
-          const view = corner ? viewIn(plan, corner) : { pos, yaw };
-          flyTo(view.pos, view.yaw);
+        onOpen={(id) => {
+          // Opening a team only opens its panel: the eagle stays wherever it is (outdoors, on skis, in the air).
+          const next = openingTeam(id);
+          setSelected(next.selected);
+          setOpenTeam(next.openTeam);
+          if (next.fly) flyTo(next.fly.pos, next.fly.yaw);
         }}
       />
       {shownTeam ? (
@@ -253,6 +253,10 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide, onConversation }
           waiting={waiting}
           onAgent={setSelected}
           onAnswer={setAnswering}
+          onGo={() => {
+            const view = teamView(plan, shownTeam.id);
+            if (view) flyTo(view.pos, view.yaw);
+          }}
           onClose={() => setOpenTeam(null)}
         />
       ) : null}

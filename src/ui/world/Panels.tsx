@@ -32,7 +32,7 @@ export function TeamsPanel({ world, plan, agents, onOpen, onCrewGuide }: {
   world: WorldState;
   plan: BuildingPlan;
   agents: Map<string, WorldAgent>;
-  onOpen: (teamId: string, pos: Vec2, yaw: number) => void;
+  onOpen: (teamId: string) => void;
   onCrewGuide: () => void;
 }) {
   const [hidden, setHidden] = useState(() => {
@@ -96,7 +96,7 @@ export function TeamsPanel({ world, plan, agents, onOpen, onCrewGuide }: {
         </div>
       ) : null}
       <ul className="team-list">
-        {plan.corners.map(({ team, center }) => {
+        {plan.corners.map(({ team }) => {
           const live = world.teams.find((t) => t.id === team.id)!;
           const line = teamLine(live, agents);
           return (
@@ -122,7 +122,7 @@ export function TeamsPanel({ world, plan, agents, onOpen, onCrewGuide }: {
                 </div>
               ) : (
                 <div className="team-row">
-                  <button className={`team-go ${live.status}`} onClick={() => onOpen(team.id, [center[0], center[1] + 8.5], 0)} title="Open the team and walk over">
+                  <button className={`team-go ${live.status}`} onClick={() => onOpen(team.id)} title="Open the team">
                     <span className="team-name">
                       <span className="lamp" style={{ background: TEAM_LAMP[live.status].color }} /> {team.name}
                     </span>
@@ -162,7 +162,7 @@ function useLeaseLines(teamId: string, world: WorldState): string[] {
   return lines;
 }
 
-export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnswer, onClose }: {
+export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnswer, onGo, onClose }: {
   team: WorldTeam;
   world: WorldState;
   agents: Map<string, WorldAgent>;
@@ -170,6 +170,7 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
   waiting: Map<string, Waiting>;
   onAgent: (agentId: string) => void;
   onAnswer: (itemId: string) => void;
+  onGo: () => void;
   onClose: () => void;
 }) {
   const members = [...agents.values()].filter((a) => a.teamId === team.id).sort((a, b) => Number(b.role === "lead") - Number(a.role === "lead"));
@@ -198,6 +199,7 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
       <div className="panel-head">
         <strong className="team-title">{team.name}</strong>
         <PipelineButton teamId={team.id} teamName={team.name} />
+        <button className="ghost small" onClick={onGo} title="Fly to this team's bay in the hall">Go there</button>
         <button className="ghost small" onClick={onClose} aria-label="Close">✕</button>
       </div>
       <div className="agent-status">
