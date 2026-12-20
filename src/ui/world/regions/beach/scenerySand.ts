@@ -5,7 +5,7 @@
 // shadow maps). The same canvas is the bump map, so ripples, rake lines and prints catch the light.
 // Its vertex colour darkens the sand at the water and its alpha fades it into the terrain's sand.
 import { BufferGeometry, CanvasTexture, Float32BufferAttribute, SRGBColorSpace } from "three";
-import { COURT, COURTS, CENTRE, sandWeight } from "./region.ts";
+import { COURT, COURTS, frameU, frameV, sandWeight, toWorldX, toWorldZ } from "./region.ts";
 import { BOARDWALK } from "./scenery.ts";
 import { seeded, SUN_SHIFT, type Caster } from "./sceneryParts.ts";
 
@@ -25,7 +25,7 @@ export function sandGeometry(ground: (x: number, z: number) => number, lift = 0.
     uv.set([i / nx, 1 - j / nz], k * 2);
     // Fade out over the last 4 m of the extent, and wherever the terrain's sand gives way to grass.
     const edge = Math.min(i, nx - i, j, nz - j) / 4;
-    const a = Math.min(1, edge) * Math.min(1, sandWeight(CENTRE.x + x, CENTRE.z + z, y) * 1.25);
+    const a = Math.min(1, edge) * Math.min(1, sandWeight(toWorldX(x, z), toWorldZ(x, z), y) * 1.25);
     // Damp sand darker within 30 cm of the water, and a pale line of dried foam at its edge.
     const damp = Math.max(0, Math.min(1, 1 - (y - WATER) / 0.3)), foam = Math.max(0, 1 - Math.abs(y - WATER - 0.05) / 0.04);
     const shade = 1 - 0.42 * damp + 0.25 * foam;
@@ -36,7 +36,8 @@ export function sandGeometry(ground: (x: number, z: number) => number, lift = 0.
   const index: number[] = [];
   for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
     const a = j * W + i, b = a + 1, c = a + W, d = c + 1;
-    index.push(a, c, b, b, c, d);
+    // Split along a–d: the terrain's cell diagonal, seen in the region's turned frame.
+    index.push(a, c, d, a, d, b);
   }
   const g = new BufferGeometry();
   g.setAttribute("position", new Float32BufferAttribute(pos, 3));
@@ -88,8 +89,8 @@ export function sandTexture(casters: readonly Caster[]): CanvasTexture {
 
   // The courts and their run-off: raked smooth (the rake's tines in arcs), then churned and printed.
   for (const c of COURTS) {
-    const cx = c.x - CENTRE.x, cz = c.z - CENTRE.z;
-    // The court in plan here: its width along x, its length along z (COURT_YAW is 0).
+    const cx = frameU(c.x, c.z), cz = frameV(c.x, c.z);
+    // The court in plan here (the frame): its width along x, its length along z.
     const L = COURT.halfWidth, Wd = COURT.half;
     // Raked: rub the ripples out over the court and 3 m round it, then comb.
     g.fillStyle = "rgba(220, 197, 156, 0.86)";

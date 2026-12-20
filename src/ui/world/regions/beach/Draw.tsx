@@ -18,7 +18,7 @@ import type { Rect } from "../../building.ts";
 import { away, ground } from "../../wilds/land.ts";
 import { hazed } from "../../wilds/haze.ts";
 import { cost } from "../cost.ts";
-import { beach, CENTRE, COURT_YAW, COURTS, DOLPHINS, DOLPHINS_SHARE, LEVEL, LOUNGERS, RALLY_SHARE, REEF, REEF_SHARE, SUNBATHER_SHARE } from "./region.ts";
+import { beach, CENTRE, COURT_YAW, COURTS, DOLPHINS, DOLPHINS_SHARE, FRAME_YAW, frameU, frameV, LEVEL, LOUNGERS, RALLY_SHARE, REEF, REEF_SHARE, SUNBATHER_SHARE, toWorldX, toWorldZ } from "./region.ts";
 import { courtNet, courtSolids, netTexture, type CourtLook } from "./court.ts";
 import { Dolphins, DOLPHINS_BUDGET, Rally, RALLY_BUDGET, Reef, REEF_BUDGET, Sunbathers, SUNBATHERS_BUDGET } from "./sceneryStubs.tsx";
 import { Parts } from "./sceneryParts.ts";
@@ -44,7 +44,7 @@ const SPOTS = LOUNGERS.filter((l) => l.taken).map((l) => ({ x: l.x, y: 0, z: l.z
 const PLACES = [
   { x: COURTS[0].x, z: COURTS[0].z, r: 11 },
   { x: COURTS[1].x, z: COURTS[1].z, r: 11 },
-  { x: LOUNGERS[0]!.x, z: CENTRE.z, r: 18 },
+  { x: CENTRE.x, z: LOUNGERS[0]!.z, r: 18 },
   { x: DOLPHINS.x, z: DOLPHINS.z, r: DOLPHINS.radius + 4 },
   { x: REEF.x, z: REEF.z, r: REEF.radius + 4 },
 ] as const;
@@ -69,11 +69,14 @@ export function Draw({ office }: { office: Rect }) {
     const root = new Group();
     root.name = beach.scene!.root;
     root.visible = false;
+    // Built in the region's frame (region.ts): turned so its −x (the water) is the world's −z.
     root.position.set(CENTRE.x, 0, CENTRE.z);
-    const at = (x: number, z: number) => ground(CENTRE.x + x, CENTRE.z + z, office);
+    root.rotation.y = FRAME_YAW;
+    root.updateMatrix();
+    const at = (u: number, v: number) => ground(toWorldX(u, v), toWorldZ(u, v), office);
 
     const parts = new Parts();
-    COURTS.forEach((c, i) => parts.at([c.x - CENTRE.x, LEVEL, c.z - CENTRE.z], COURT_YAW, () => courtSolids(parts, LOOKS[i]!)));
+    COURTS.forEach((c, i) => parts.at([frameU(c.x, c.z), LEVEL, frameV(c.x, c.z)], COURT_YAW - FRAME_YAW, () => courtSolids(parts, LOOKS[i]!)));
     scenery(parts, at);
     const casters = parts.casters;
     const solidsGeometry = parts.finish();
@@ -81,7 +84,7 @@ export function Draw({ office }: { office: Rect }) {
     const solids = new Mesh(solidsGeometry, solidsMaterial);
     solids.name = "Beach volley — solids";
 
-    const nets = COURTS.map((c) => courtNet().applyMatrix4(new Matrix4().makeRotationY(COURT_YAW).setPosition(c.x - CENTRE.x, LEVEL, c.z - CENTRE.z)));
+    const nets = COURTS.map((c) => courtNet().applyMatrix4(new Matrix4().makeRotationY(COURT_YAW - FRAME_YAW).setPosition(frameU(c.x, c.z), LEVEL, frameV(c.x, c.z))));
     const netGeometry = mergeGeometries(nets)!;
     nets.forEach((g) => g.dispose());
     netGeometry.computeBoundingSphere();
@@ -107,10 +110,11 @@ export function Draw({ office }: { office: Rect }) {
     sea.renderOrder = 1;
     s.sea = seaMaterial;
 
-    // The crew's parts are given world coordinates: their group undoes the root's offset.
+    // The crew's parts are given world coordinates: their group undoes the root's place and turn.
     const crew = new Group();
     crew.name = "Beach volley — crew";
-    crew.position.set(-CENTRE.x, 0, -CENTRE.z);
+    crew.matrixAutoUpdate = false;
+    crew.matrix.copy(root.matrix).invert();
     for (const spot of SPOTS) spot.y = ground(spot.x, spot.z, office);
 
     root.add(sand, sea, solids, net, crew);

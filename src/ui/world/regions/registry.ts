@@ -37,6 +37,8 @@ export interface Registry {
   snow(x: number, z: number, y: number, among?: readonly Region[]): number;
   /** Every region holding the spot keeps or reshapes the candidate, in order; false as soon as one keeps it out. */
   scenery(c: Candidate, office: Rect, among?: readonly Region[]): boolean;
+  /** Whether deer or rabbits may stand here: false as soon as a region holding the point keeps them out. */
+  grazers(kind: "deer" | "rabbit", x: number, z: number, among?: readonly Region[]): boolean;
 }
 
 /** Throws on a region that breaks the contract's static rules (docs/REGIONS.md, "Rules"). */
@@ -123,6 +125,13 @@ export function createRegistry(list: readonly Region[]): Registry {
       for (let i = 0; i < among.length; i++) {
         const r = among[i]!, f = r.terrain?.scenery;
         if (f && inside(r.bounds, c.x, c.z) && !f(c, office)) return false;
+      }
+      return true;
+    },
+    grazers(kind, x, z, among = near(x, z)) {
+      for (let i = 0; i < among.length; i++) {
+        const r = among[i]!, f = r.terrain?.grazers;
+        if (f && inside(r.bounds, x, z) && !f(kind, x, z)) return false;
       }
       return true;
     },

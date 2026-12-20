@@ -1,12 +1,13 @@
-// The beach round the courts, in the region's frame (origin at CENTRE, y the world's height; the
-// lake to −x, the courts' length along z, rising ground to +z, the lake's channel to −z): palms,
-// spectator stands at the courts' south ends, a boardwalk down from the rising ground, a rope fence,
+// The beach round the courts, in the region's frame (region.ts: origin at CENTRE, y the world's
+// height, x here is the frame's u and z its v; the lake to −x, the courts' length along z, the land
+// towards the office to +x): palms, spectator stands at the courts' −z ends, a boardwalk down from
+// the land, a rope fence,
 // bunting over the gap between the courts, loungers under umbrellas along the waterline (the
 // sunbathers lie on them: Players.tsx), towels, a lifeguard tower, a kayak and a surfboard,
 // driftwood and dune grass. Everything goes into the region's one merged Parts; shadows are cast
 // into the sand (Caster).
 import { Color } from "three";
-import { CENTRE, LEVEL, LOUNGERS } from "./region.ts";
+import { FRAME_YAW, frameU, frameV, LEVEL, LOUNGERS } from "./region.ts";
 import { Parts, seeded, type V3 } from "./sceneryParts.ts";
 
 /** The ground's height at a point of the region's frame. */
@@ -94,8 +95,8 @@ function stands(p: Parts) {
   });
 }
 
-/** The boardwalk's ends: from the rising ground north of the courts down to the pad's edge. */
-export const BOARDWALK = { from: [12, 46], to: [9, 18.5] } as const;
+/** The boardwalk's ends: from the land towards the office down to the pad's edge. */
+export const BOARDWALK = { from: [40, -10], to: [18.5, -8] } as const;
 
 /** A boardwalk of planks down to the courts, on posts where the ground falls, with rope rails. */
 function boardwalk(p: Parts, ground: Ground) {
@@ -117,17 +118,17 @@ function boardwalk(p: Parts, ground: Ground) {
   }
 }
 
-/** Short posts with a sagging rope along the pad's north edge, open where the boardwalk comes down. */
+/** Short posts with a sagging rope along the pad's land edge, open where the boardwalk comes down. */
 function fence(p: Parts, ground: Ground) {
-  const z = 19.5;
+  const x = 19.5;
   let last: V3 | null = null;
-  for (let x = -16; x <= 24; x += 2.5) {
-    if (x > 6 && x < 12) { last = null; continue; }
+  for (let z = -24; z <= 24; z += 2.5) {
+    if (z > -11 && z < -5) { last = null; continue; }
     const y = ground(x, z);
     p.post([x, y - 0.2, z], 1.0, 0.045, WOOD_DARK, 5);
     const top: V3 = [x, y + 0.72, z];
     if (last) {
-      const mid: V3 = [(last[0] + top[0]) / 2, (last[1] + top[1]) / 2 - 0.12, z];
+      const mid: V3 = [x, (last[1] + top[1]) / 2 - 0.12, (last[2] + top[2]) / 2];
       p.rod(last, mid, 0.018, ROPE, 4); p.rod(mid, top, 0.018, ROPE, 4);
     }
     last = top;
@@ -160,8 +161,8 @@ function bunting(p: Parts) {
  */
 function loungers(p: Parts, ground: Ground) {
   LOUNGERS.forEach((l, i) => {
-    const x = l.x - CENTRE.x, z = l.z - CENTRE.z, y = ground(x, z);
-    p.at([x, y, z], l.yaw, () => {
+    const x = frameU(l.x, l.z), z = frameV(l.x, l.z), y = ground(x, z);
+    p.at([x, y, z], l.yaw - FRAME_YAW, () => {
       // Frame and legs.
       for (const sx of [-0.3, 0.3]) {
         p.rod([sx, LOUNGER_TOP - 0.06, -0.95], [sx, LOUNGER_TOP - 0.06, 0.95], 0.025, "#c9ced4", 5);
@@ -177,7 +178,7 @@ function loungers(p: Parts, ground: Ground) {
     });
     // Each pair shares an umbrella at its head end, and a little table with a drink.
     if (i % 2 === 1) {
-      const prev = LOUNGERS[i - 1]!, ux = (l.x + prev.x) / 2 - CENTRE.x + 1.3, uz = (l.z + prev.z) / 2 - CENTRE.z;
+      const prev = LOUNGERS[i - 1]!, mx = (l.x + prev.x) / 2, mz = (l.z + prev.z) / 2, ux = frameU(mx, mz) + 1.3, uz = frameV(mx, mz);
       umbrella(p, ground, ux, uz, i >> 1);
       const ty = ground(ux + 0.2, uz);
       p.post([ux + 0.2, ty, uz + 0.0], 0.45, 0.02, "#c9ced4", 4);
@@ -264,12 +265,12 @@ function shore(p: Parts, ground: Ground) {
   }
 }
 
-/** Tufts of dune grass on the rising ground north of the fence, thinning towards the sand. */
+/** Tufts of dune grass on the land behind the fence, thinning towards the sand. */
 function grass(p: Parts, ground: Ground) {
   const tones = ["#8f9a4c", "#a5a35a", "#7d8c45"];
   const { from, to } = BOARDWALK;
   for (let k = 0; k < 80; k++) {
-    const x = -24 + seeded(k, 51) * 52, z = 21 + seeded(k, 52) * 16;
+    const x = 21 + seeded(k, 51) * 16, z = -26 + seeded(k, 52) * 52;
     // Off the boardwalk.
     const t = Math.max(0, Math.min(1, ((x - from[0]) * (to[0] - from[0]) + (z - from[1]) * (to[1] - from[1])) / ((to[0] - from[0]) ** 2 + (to[1] - from[1]) ** 2)));
     if (Math.hypot(x - (from[0] + (to[0] - from[0]) * t), z - (from[1] + (to[1] - from[1]) * t)) < 1.6) continue;

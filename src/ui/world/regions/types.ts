@@ -46,6 +46,8 @@ export interface Terrain {
   snow?(x: number, z: number, y: number): number;
   /** Rules for the shared scenery: false keeps `c` out; changing `c.kind` or `c.size` reshapes it. */
   scenery?(c: Candidate, office: Rect): boolean;
+  /** Where deer and rabbits may stand or walk (wilds/animals.ts): false keeps them off this point. Absent: anywhere. */
+  grazers?(kind: "deer" | "rabbit", x: number, z: number): boolean;
 }
 
 /**

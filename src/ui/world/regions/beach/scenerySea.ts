@@ -4,11 +4,10 @@
 // Single-sided, facing up (FrontSide): seen from below, the reef's underwater mode draws the
 // underside. Its alpha fades it out at its edges, so it melts into the wilds' water round it.
 import { BufferGeometry, CanvasTexture, Color, Float32BufferAttribute, RepeatWrapping, type MeshStandardMaterial } from "three";
-import { CENTRE } from "./region.ts";
 
 const WATER = -0.8;
-/** The surface's extent in the region's frame: the water off the beach, over the reef and the dolphins. */
-export const SEA = { minX: -140, maxX: -14, minZ: -56, maxZ: 44, cell: 2 };
+/** The surface's extent in the region's frame (u, v): the lake off the beach, over the reef and the dolphins. */
+export const SEA = { minX: -126, maxX: -14, minZ: -64, maxZ: 60, cell: 2 };
 /** Just over the wilds' water, so it is drawn instead of it where it is. */
 export const SEA_LIFT = 0.03;
 
@@ -22,7 +21,7 @@ export function seaGeometry(ground: (x: number, z: number) => number): BufferGeo
   for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
     const x = SEA.minX + i * SEA.cell, z = SEA.minZ + j * SEA.cell, k = j * W + i, d = WATER - ground(x, z);
     pos.set([x, WATER + SEA_LIFT, z], k * 3);
-    uv.set([(CENTRE.x + x) / 6, (CENTRE.z + z) / 6], k * 2);
+    uv.set([x / 6, z / 6], k * 2);
     depth[k] = d;
     if (d < 2.5) c.copy(SHALLOW).lerp(MID, Math.max(0, d) / 2.5); else c.copy(MID).lerp(DEEP, Math.min(1, (d - 2.5) / 6));
     // Faded out over the last 16 m of the extent (into the wilds' water), and clearer in the shallows.

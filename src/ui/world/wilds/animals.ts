@@ -1,4 +1,5 @@
 import type { Rect } from "../building.ts";
+import { WORLD } from "../regions/index.ts";
 import { away, CHUNK, chunkAt, ground, hash, WATER } from "./land.ts";
 
 export const MAX_ANIMALS = 12;
@@ -14,6 +15,8 @@ export function populate(previous: Animal[], x: number, z: number, office: Rect)
     if (Math.hypot(px - x, pz - z) > ANIMAL_RADIUS - 5 || away(office, px, pz) < 8) continue;
     const y = ground(px, pz, office);
     const kind: Species = i === 3 ? "bird" : y < WATER - 0.15 ? "duck" : i % 2 ? "rabbit" : "deer";
+    // A region may keep deer and rabbits out (Terrain.grazers): none is placed there.
+    if ((kind === "deer" || kind === "rabbit") && !WORLD.grazers(kind, px, pz)) continue;
     const old = previous.find((a) => a.id === id);
     const a = old ?? { id, kind, x: px, z: pz, y, yaw: 0, homeX: px, homeZ: pz, phase: hash(gx, gz, 402 + i * 3) * 6.28, fleeing: false };
     if (Math.hypot(a.x - x, a.z - z) < ANIMAL_RADIUS) candidates.push(a);
@@ -31,7 +34,7 @@ export function stepAnimals(animals: Animal[], x: number, z: number, dt: number,
     const angle = a.fleeing ? Math.atan2(a.x - x, a.z - z) : Math.atan2(a.homeX + Math.sin(a.phase * 0.3) * 4 - a.x, a.homeZ + Math.cos(a.phase * 0.3) * 4 - a.z);
     const speed = a.fleeing ? (a.kind === "duck" ? 1.3 : 3.8) : 0.45;
     const nx = a.x + Math.sin(angle) * speed * step, nz = a.z + Math.cos(angle) * speed * step, h = ground(nx, nz, office);
-    const habitat = a.kind === "duck" ? h < WATER - 0.08 : h > WATER + 0.12;
+    const habitat = a.kind === "duck" ? h < WATER - 0.08 : h > WATER + 0.12 && WORLD.grazers(a.kind, nx, nz);
     a.speed = habitat && away(office, nx, nz) > 6 ? speed : 0;
     if (a.speed) { a.x = nx; a.z = nz; }
     // Distance, not wall-clock time: blocked animals plant their feet; fleeing speeds the cycle.

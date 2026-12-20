@@ -1,6 +1,6 @@
 # Regions
 
-The world past the office is a meadow (`src/ui/world/wilds/land.ts`) with **regions** laid over it. A region is one self-contained module: its bounds, its share of the terrain (height, colour, snow, scenery rules), its far mesh, its drawing and animation, its entries in the Areas menu and its budget. The registry (`src/ui/world/regions/index.ts`, `WORLD`) lists them. The one `height()`, chunk generation, far meshes and the Areas menu all read from it. Today there are three: the office, the hub at the origin, the ski mountain, and the beach-volleyball courts on the lake behind the office.
+The world past the office is a meadow (`src/ui/world/wilds/land.ts`) with **regions** laid over it. A region is one self-contained module: its bounds, its share of the terrain (height, colour, snow, scenery rules, where deer and rabbits may go), its far mesh, its drawing and animation, its entries in the Areas menu and its budget. The registry (`src/ui/world/regions/index.ts`, `WORLD`) lists them. The one `height()`, chunk generation, far meshes and the Areas menu all read from it. Today there are three: the office, the hub at the origin, the ski mountain, and the beach-volleyball courts on the lake behind the office.
 
 Read [WILDS.md](WILDS.md) for the landscape, its budgets and the mountain itself, and [ARCHITECTURE.md](ARCHITECTURE.md) for where the world sits in the app.
 
@@ -53,6 +53,7 @@ All paths under `regions/` are in `src/ui/world/`.
 | `color(out, x, z, y, steep)` | Mix your colour into `out` (linear RGB, already the colour below) for a facet centred here, `steep` its rise over run. Return false and leave `out` alone where you add nothing. |
 | `snow(x, z, y)` | Snow cover, 0 to 1. |
 | `scenery(c, office)` | `c` is a `Candidate` (`kind`, `x`, `y`, `z`, `size`, `yaw`, and `chance`, a seeded random in [0, 1) for thinning). Return false to keep it out, or change `c.kind` / `c.size`. |
+| `grazers(kind, x, z)` | Optional. Return false to keep deer and rabbits (`kind`) off this point: none is placed there (`wilds/animals.ts` `populate`) and none steps onto it (`stepAnimals`). Every region holding the point must allow it (`WORLD.grazers`). Without it, animals are as they always were. |
 
 `office` is the building's plan rectangle, which grows with the number of teams. Use it only for rules about the hub, such as the mountain's trail from the front door (`office.maxZ`).
 
@@ -148,7 +149,7 @@ Everything of the beach is in `regions/beach/`, described in [WILDS.md](WILDS.md
 
 | File | What |
 |---|---|
-| `region.ts` | The region: bounds, the pad, the beach and the reef's seabed (terrain share), the courts', loungers', reef's and dolphins' places, its Areas entry, its budget and the shares kept for the crew's parts |
+| `region.ts` | The region: its turned frame, bounds, the pad, the beach and the reef's seabed (terrain share), no deer or rabbits (`grazers`), the courts', loungers', reef's and dolphins' places, its Areas entry, its budget and the shares kept for the crew's parts |
 | `Draw.tsx` | The drawing, loaded lazily (`regions/draw.ts`, `nearby`): builds the four meshes once, hides them, mounts the crew's parts and says when each may play |
 | `court.ts` | One court in its own frame: tapes, posts, net and its mesh texture, referee's stand, scorer's table, scoreboard, benches |
 | `scenery.ts`, `sceneryParts.ts` | Palms, stands, boardwalk, fence, bunting, the shore's things; the merged-geometry builder and the shadows it collects |

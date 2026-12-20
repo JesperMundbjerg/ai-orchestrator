@@ -119,5 +119,5 @@ export function seeded(i: number, salt: number): number {
  * throws each away from the scene's sun, the directional light at (14, 24, 10).
  */
 export interface Caster { kind: "blot" | "line" | "crown"; x: number; z: number; h: number; r: number; dark?: number }
-/** Plan offset of a shadow per metre of height, away from the sun. */
-export const SUN_SHIFT = { x: -14 / 24, z: -10 / 24 };
+/** Plan offset of a shadow per metre of height, away from the sun (at 14, 24, 10), in the region's turned frame (region.ts). */
+export const SUN_SHIFT = { x: -10 / 24, z: 14 / 24 };
