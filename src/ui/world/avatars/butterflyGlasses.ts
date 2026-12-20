@@ -9,10 +9,12 @@
 // lying beside it, takes it in its legs, carries it back, and the pair settles on its face, shrinking
 // on the way up to the butterfly's size (HANDOVER). Once on, the seat's pair is drawn at nothing and the
 // butterfly's own pair takes its place: round lenses wrapped over each compound eye, a bridge over the
-// face below the antennae, short arms back along the head. Standing up, the seat's pair reappears on its
+// face below the antennae, short arms back along the head, in the eagle pair's look (its colours and
+// sunglassesLook.ts material, imported). Standing up, the seat's pair reappears on its
 // face and drops back onto the seat where it lay (the beach's drop, unchanged).
 import { BufferGeometry, Float32BufferAttribute, Matrix4, Vector3 } from "three";
-import { BRIDGE } from "../regions/beach/sunglasses.ts";
+import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
+import { BRIDGE, FRAME, LENS_FOOT, LENS_MID, LENS_TOP } from "../regions/beach/sunglasses.ts";
 import { beat, LEG_FOOT, STAND, type ButterflyPose } from "./butterflyPose.ts";
 import type { P3 } from "../owlPose.ts";
 
@@ -34,8 +36,8 @@ export const LENS = { gap: 0.007, dir: [0.7, 0.14, -0.7] as const, ax: 0.8, ay: 
 /** Where the bridge sits worn, on the face's midline below the antennae: the geometry's origin. */
 export const FIT: readonly [number, number, number] = [0, 0.028, -0.2];
 const RIM = 0.0032, ARM = 0.0026, SEG = 20, SIDES = 5;
-/** As the eagle's (regions/beach/sunglasses.ts): a dark frame; dark lenses, bluer and lighter at the foot, a pale streak near the top. */
-const FRAME = [0.035, 0.035, 0.04], DARK = [0.02, 0.025, 0.035], FOOT = [0.07, 0.1, 0.14], STREAK = [0.42, 0.48, 0.55];
+/** How much deeper a lens's foot hangs on the nose's side: the eagle pair's light aviator teardrop (its colours and material too: regions/beach/sunglasses.ts, sunglassesLook.ts). */
+const TEAR = 0.1;
 
 type P = [number, number, number];
 const R = EYE_R + LENS.gap;
@@ -51,7 +53,8 @@ export function lensPoint(u: number, v: number, grow = 0): P {
 /** The superellipse at angle a (0 out, π/2 up), scaled k (1 its edge). */
 const square = (a: number, k = 1): [number, number] => {
   const c = Math.cos(a), s = Math.sin(a), e = 2 / LENS.square;
-  return [Math.sign(c) * Math.abs(c) ** e * k, Math.sign(s) * Math.abs(s) ** e * k];
+  const u = Math.sign(c) * Math.abs(c) ** e, v = s > 0 ? Math.abs(s) ** e * 0.94 : -(Math.abs(s) ** e) * (1 + TEAR * Math.max(0, -u));
+  return [u * k, v * k];
 };
 /** The arm, from the lens's outer edge back along the side of the head, above the eye line, to behind the eye. */
 const ARM_PATH: P[] = [lensPoint(0.98, 0.2, RIM * 0.4), [0.061, 0.02, -0.137], [0.053, 0.021, -0.125], [0.037, 0.02, -0.116]];
@@ -61,10 +64,11 @@ const BRIDGE_PATH: P[] = [[-inner[0], inner[1], inner[2]], [-0.012, FIT[1] - 0.0
 
 /** The pair, relative to FIT: about 13 cm across in the model's units over eyes 11 cm apart outside, 620 triangles (under 700). */
 export function butterflyGlassesGeometry(): BufferGeometry {
-  const pos: number[] = [], col: number[] = [];
-  const tri = (a: P, b: P, c: P, ca: number[], cb = ca, cc = ca) => {
+  const pos: number[] = [], col: number[] = [], glass: number[] = [];
+  const tri = (a: P, b: P, c: P, ca: readonly number[], cb = ca, cc = ca, isLens = 0) => {
     for (const p of [a, b, c]) pos.push(p[0] - FIT[0], p[1] - FIT[1], p[2] - FIT[2]);
     for (const rgb of [ca, cb, cc]) col.push(rgb[0]!, rgb[1]!, rgb[2]!);
+    glass.push(isLens, isLens, isLens);
   };
   const tube = (pts: P[], r: number, closed: boolean) => {
     const rings: P[][] = [], n = pts.length;
@@ -89,31 +93,35 @@ export function butterflyGlassesGeometry(): BufferGeometry {
     }
   };
   const mirror = (p: P, side: number): P => [side * p[0], p[1], p[2]];
-  // Over an eye as dark as the lens, the streak is what shows them: broader and brighter than the eagle's.
+  /** The coating by height on the lens (foot −1 to top 1), as the eagle's: violet at the top, electric blue, ice blue at the foot. */
   const tint = (v: number) => {
-    const foot = Math.max(0, -v) ** 1.5, streak = Math.max(0, 1 - Math.abs(v - 0.42) / 0.26) * 0.9;
-    return [0, 1, 2].map((k) => DARK[k]! + (FOOT[k]! - DARK[k]!) * foot + (STREAK[k]! - DARK[k]!) * streak);
+    const [a, b, t] = v > 0 ? [LENS_MID, LENS_TOP, Math.min(1, v) ** 0.8] : [LENS_MID, LENS_FOOT, Math.min(1, -v) ** 1.2];
+    return [0, 1, 2].map((k) => a[k]! + (b[k]! - a[k]!) * t);
   };
   for (const side of [1, -1]) {
-    const at = (a: number, k: number): [P, number] => { const [u, v] = square(a, k); return [mirror(lensPoint(u, v * (v > 0 ? 0.94 : 1)), side), v]; };
+    const at = (a: number, k: number): [P, number] => { const [u, v] = square(a, k); return [mirror(lensPoint(u, v), side), v]; };
     const mid = mirror(lensPoint(0, 0), side);
     for (let i = 0; i < SEG; i++) {
       const a0 = (i / SEG) * Math.PI * 2, a1 = ((i + 1) / SEG) * Math.PI * 2;
       const [i0, vi0] = at(a0, 0.5), [i1, vi1] = at(a1, 0.5), [o0, vo0] = at(a0, 0.98), [o1, vo1] = at(a1, 0.98);
       // Wound so the front faces out, away from the eye, for either side (u runs out and back, v up).
-      const f = (a: P, b: P, c: P, va: number, vb: number, vc: number) => (side > 0 ? tri(a, b, c, tint(va), tint(vb), tint(vc)) : tri(a, c, b, tint(va), tint(vc), tint(vb)));
+      const f = (a: P, b: P, c: P, va: number, vb: number, vc: number) => (side > 0 ? tri(a, b, c, tint(va), tint(vb), tint(vc), 1) : tri(a, c, b, tint(va), tint(vc), tint(vb), 1));
       f(mid, i1, i0, 0, vi1, vi0);
       f(i0, i1, o1, vi0, vi1, vo1); f(i0, o1, o0, vi0, vo1, vo0);
     }
-    tube(Array.from({ length: SEG }, (_, i) => { const [u, v] = square((i / SEG) * Math.PI * 2); return mirror(lensPoint(u, v * (v > 0 ? 0.94 : 1), RIM * 0.3), side); }), RIM, true);
+    tube(Array.from({ length: SEG }, (_, i) => { const [u, v] = square((i / SEG) * Math.PI * 2); return mirror(lensPoint(u, v, RIM * 0.3), side); }), RIM, true);
     tube(ARM_PATH.map((p) => mirror(p, side)), ARM, false);
   }
   tube(BRIDGE_PATH, RIM * 0.9, false);
   const g = new BufferGeometry();
   g.setAttribute("position", new Float32BufferAttribute(pos, 3));
   g.setAttribute("color", new Float32BufferAttribute(col, 3));
-  g.computeVertexNormals();
-  return g;
+  g.setAttribute("lens", new Float32BufferAttribute(glass, 1));
+  // Smooth normals (shared where triangles meet), so the mirror lenses and round wire carry one unbroken reflection.
+  const merged = mergeVertices(g);
+  merged.computeVertexNormals();
+  g.dispose();
+  return merged.toNonIndexed();
 }
 
 /**

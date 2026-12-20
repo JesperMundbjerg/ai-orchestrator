@@ -9,10 +9,10 @@ import type { Rect } from "../building.ts";
 import { walkingHeight } from "../wilds/land.ts";
 import { lobes, softShadow } from "../Bird.tsx";
 import { HAND_TIP } from "../eagleRig.ts";
-import { hazed } from "../wilds/haze.ts";
 import { lift } from "../regions/mountain/liftRide.ts";
 import { benchOf, benchSit, WING, type BenchRide } from "../regions/beach/benchSit.ts";
 import { BRIDGE, HINGE } from "../regions/beach/sunglasses.ts";
+import { sunglassesMaterial } from "../regions/beach/sunglassesLook.ts";
 import { butterflyGlassesGeometry, fetchAt, fetchPose, FRONT, gripAt, HANDOVER, HOLD, hoverOver, seatPairFrame, SLIP, TAKEN, wornFrame, type Fetch } from "./butterflyGlasses.ts";
 import type { AvatarMotion } from "./registry.ts";
 import { butterflyPose, flutter, poseButterfly, stepFlutter } from "./butterflyPose.ts";
@@ -99,7 +99,8 @@ export function Butterfly({ pose, motion, bounds }: { pose: RefObject<OwlPose>; 
   useEffect(() => () => gear.dispose(), [gear]);
   // On a beach seat: its own small sunglasses, and the seat's moment (butterflyGlasses.ts).
   const glasses = useMemo(() => {
-    const material = hazed(new MeshStandardMaterial({ vertexColors: true, roughness: 0.18, metalness: 0.4 }), "near");
+    // The eagle pair's own look (gold wire, mirrored violet-to-ice-blue lenses), so the two pairs match.
+    const material = sunglassesMaterial();
     const mesh = new Mesh(butterflyGlassesGeometry(), material);
     mesh.name = "founder-butterfly-sunglasses";
     mesh.frustumCulled = false;
@@ -117,7 +118,7 @@ export function Butterfly({ pose, motion, bounds }: { pose: RefObject<OwlPose>; 
   useEffect(() => () => {
     parts.skis.geometry.dispose(); parts.skis.dispose(); parts.plastic.dispose();
     shadow.mesh.geometry.dispose(); shadow.material.dispose();
-    glasses.mesh.geometry.dispose(); glasses.material.dispose();
+    glasses.mesh.geometry.dispose(); glasses.material.envMap?.dispose(); glasses.material.dispose();
   }, [parts, shadow, glasses]);
   useFrame(() => {
     const { rig, body, skis, m, q, qa, at, one } = parts, owl = pose.current, move = motion.current;

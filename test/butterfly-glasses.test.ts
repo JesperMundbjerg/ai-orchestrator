@@ -8,7 +8,7 @@ import {
   seatPairFrame, SETTLE, TAKEN, wornFrame, type Fetch,
 } from "../src/ui/world/avatars/butterflyGlasses.ts";
 import * as bench from "../src/ui/world/regions/beach/bench.ts";
-import { BRIDGE, LENS as EAGLE_LENS, faceWidth } from "../src/ui/world/regions/beach/sunglasses.ts";
+import { BRIDGE, FRAME, LENS as EAGLE_LENS, LENS_FOOT, LENS_TOP, faceWidth, sunglassesGeometry } from "../src/ui/world/regions/beach/sunglasses.ts";
 import { loadEagle, readGlb, strongest } from "./eagle.fixture.ts";
 
 // The butterfly's sunglasses (src/ui/world/avatars/butterflyGlasses.ts): fitted to the real model's
@@ -95,6 +95,30 @@ test("the lenses face out, away from the eyes, so they are seen from outside (fr
     lens++;
   }
   assert.ok(lens >= 100, `${lens} lens triangles`);
+});
+
+test("it wears the eagle pair's look, so the hand-over swaps like for like: gold wire, mirrored lenses marked for the shared material", () => {
+  const { g } = glasses(), eagle = sunglassesGeometry();
+  const lens = g.getAttribute("lens"), col = g.getAttribute("color");
+  assert.ok(lens && eagle.getAttribute("lens"), "both carry the lens attribute sunglassesLook.ts reads");
+  let frame = 0, glass = 0, top = 0, foot = 0;
+  for (let i = 0; i < lens.count; i++) {
+    const c = [col.getX(i), col.getY(i), col.getZ(i)];
+    const near = (t: readonly number[]) => Math.hypot(c[0]! - t[0]!, c[1]! - t[1]!, c[2]! - t[2]!) < 0.08;
+    if (lens.getX(i) === 0) { assert.ok(near(FRAME), `frame vertex ${i} is the eagle pair's gold`); frame++; }
+    else { glass++; if (near(LENS_TOP)) top++; if (near(LENS_FOOT)) foot++; }
+  }
+  assert.ok(frame > 0 && glass > 0 && top > 0 && foot > 0, `frame ${frame}, lens ${glass}, violet top ${top}, ice-blue foot ${foot}`);
+  // Smooth: every copy of a lens vertex (the mesh is unindexed) has the same normal, so the mirror carries one reflection, not facets.
+  const n = g.getAttribute("normal"), pos = g.getAttribute("position"), at = new Map<string, Vector3>();
+  let shared = 0;
+  for (let i = 0; i < n.count; i++) {
+    if (lens.getX(i) !== 1) continue;
+    const key = `${pos.getX(i).toFixed(6)},${pos.getY(i).toFixed(6)},${pos.getZ(i).toFixed(6)}`, v = new Vector3(n.getX(i), n.getY(i), n.getZ(i));
+    const first = at.get(key);
+    if (first) { assert.ok(first.angleTo(v) < 1e-3, "one normal where lens triangles meet"); shared++; } else at.set(key, v);
+  }
+  assert.ok(shared > glass / 2, `${shared} shared lens vertices`);
 });
 
 test("the glasses never touch the antennae, at rest or as the antennae spread and sweep", () => {
