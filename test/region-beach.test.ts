@@ -17,6 +17,7 @@ import { inside } from "../src/ui/world/regions/registry.ts";
 import { assertRegionContract } from "./region-contract.fixture.ts";
 import { RALLY_BUDGET } from "../src/ui/world/regions/beach/rally.ts";
 import { SUNBATHERS_BUDGET } from "../src/ui/world/regions/beach/athleteSun.ts";
+import { TURTLES_BUDGET } from "../src/ui/world/regions/beach/turtleShape.ts";
 
 const plan = planBuilding([], [], []), office = plan.bounds;
 const heightAt = (x: number, z: number) => WORLD.height(x, z, meadow(x, z, office), office);
@@ -155,9 +156,9 @@ test("its Areas entry looks along both courts from their east end, off the court
   assert.ok(Math.hypot(p.pos[0], p.pos[1]) > 60, "far from the office: a jump, not a flight");
 });
 
-test("its budget is its own drawing plus the crew's shares: two rallies, the sunbathers, the dolphins, the reef", () => {
+test("its budget is its own drawing plus the crew's shares: two rallies, the sunbathers, the dolphins, the reef, the turtles", () => {
   for (const k of ["calls", "triangles", "instances"] as const) {
-    assert.equal(beach.budget[k], SCENERY_BUDGET[k] + 2 * RALLY_BUDGET[k] + SUNBATHERS_BUDGET[k] + DOLPHINS_SHARE[k] + REEF_SHARE[k]);
+    assert.equal(beach.budget[k], SCENERY_BUDGET[k] + 2 * RALLY_BUDGET[k] + SUNBATHERS_BUDGET[k] + DOLPHINS_SHARE[k] + REEF_SHARE[k] + TURTLES_BUDGET[k]);
   }
   assert.equal(SCENERY_BUDGET.calls, 4);
 });

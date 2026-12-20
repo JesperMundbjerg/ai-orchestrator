@@ -13,6 +13,7 @@ import { look } from "../place.ts";
 import type { Budget, Region } from "../types.ts";
 import { SUNBATHERS_BUDGET } from "./athleteSun.ts";
 import { RALLY_BUDGET } from "./rally.ts";
+import { TURTLES_BUDGET } from "./turtleShape.ts";
 
 const WATER = -0.8;
 /** The pad's middle, on the 4 m terrain grid (so the drawn sand lines up with the terrain's cells): on the −z axis. */
@@ -98,7 +99,7 @@ export const DOLPHINS_SHARE: Budget = { calls: 3, triangles: 22280, instances: 1
 export const REEF_SHARE: Budget = { calls: 24, triangles: 223340, instances: 717 };
 /** How many loungers have someone on them. */
 export const SUNBATHERS = LOUNGERS.filter((l) => l.taken).length;
-const total = (k: keyof Budget) => SCENERY_BUDGET[k] + 2 * RALLY_BUDGET[k] + SUNBATHERS_BUDGET[k] + DOLPHINS_SHARE[k] + REEF_SHARE[k];
+const total = (k: keyof Budget) => SCENERY_BUDGET[k] + 2 * RALLY_BUDGET[k] + SUNBATHERS_BUDGET[k] + DOLPHINS_SHARE[k] + REEF_SHARE[k] + TURTLES_BUDGET[k];
 
 export const beach: Region = {
   id: "beach",

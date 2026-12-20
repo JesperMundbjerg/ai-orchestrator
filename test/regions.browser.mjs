@@ -25,7 +25,7 @@ const out = process.env.REGIONS_OUTPUT ?? join(await mkdtemp(join(tmpdir(), "reg
 await mkdir(out, { recursive: true });
 const look = (from, to, pitch = -0.08, lift = 0) => ({ x: from[0], z: from[1], yaw: Math.atan2(to[0] - from[0], -(to[1] - from[1])), pitch, lift });
 const lawn = planBuilding([], [], []).bounds.maxZ;
-/** The camera spots: the mountain from the door, the base, the lift line, the top, wide and far views, the meadow away from it, and the beach behind the office: both courts from their east end (its Areas view), a net close up, the loungers along the waterline, the water out over the reef, the dolphins' water, and the beach seen from behind the office. */
+/** The camera spots: the mountain from the door, the base, the lift line, the top, wide and far views, the meadow away from it, and the beach behind the office: both courts from their east end (its Areas view), a net close up, the loungers along the waterline, the water out over the reef, the dolphins' water, the beach seen from behind the office, and the breathing turtle seen from the waterline. */
 const SPOTS = {
   "door-mountain": look([0, lawn + 6], [-138, 200], 0.1),
   "door-lifted": look([0, lawn + 9], [-250, 480], 0.05, 0.3),
@@ -42,6 +42,8 @@ const SPOTS = {
   "beach-sea": look([0, -126], [2, -200], -0.2, 0.3),
   "beach-dolphins": look([10, -196], [-4, -228], -0.22, 0.15),
   "beach-behind-office": look([0, -40], [0, -118], -0.2, 0.5),
+  // Last, so it is 16 spots of SETTLE into the paused clock (792 s): the turtle is breathing at the surface there.
+  "beach-turtles": look([3.7, -133], [6.7, -155.3], -0.12),
 };
 /** Fake milliseconds stepped at each spot, in steps of STEP, before its frame. */
 const SETTLE = 12000, STEP = 100;

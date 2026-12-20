@@ -24,6 +24,7 @@ import { Rally, Sunbathers } from "./Players.tsx";
 import { Dolphins, DOLPHINS_BUDGET } from "./Dolphins.tsx";
 import { dive, submerged } from "./dive.ts";
 import { Reef, REEF_BUDGET } from "./Reef.tsx";
+import { Turtles } from "./Turtles.tsx";
 import { Parts } from "./sceneryParts.ts";
 import { scenery } from "./scenery.ts";
 import { sandGeometry, sandTexture } from "./scenerySand.ts";
@@ -173,6 +174,7 @@ export function Draw({ office }: { office: Rect }) {
       {RALLY_COURTS.map((court, i) => <Rally key={i} court={court} seed={i + 1} outer={LOOKS[i]!.outer} active={active[i]!} />)}
       <Sunbathers spots={built.spots} active={active[2]!} />
       <Dolphins centre={DOLPHINS} water={WATER} radius={DOLPHINS.radius} active={active[3]!} submerged={under} />
+      <Turtles centre={REEF} radius={REEF.radius + 14} water={WATER} active={active[4]!} submerged={under} />
       <Reef centre={REEF} radius={REEF.radius} water={WATER} active={active[4]!} office={office} />
     </>,
     built.crew,
