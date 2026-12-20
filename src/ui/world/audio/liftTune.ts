@@ -2,19 +2,12 @@
 // cheerful, relaxed lounge groove in G major at 96 bpm with a light swing. Pure: no Web Audio, no
 // clock. `buildTune` returns every note of one loop in time order; `Sequencer` hands them out a
 // window at a time and wraps round at the loop's end, the same notes again, so a scheduler can
-// look ahead a little at a time (liftSynth.ts), and the same notes can be rendered offline.
+// look ahead a little at a time (liftMusic.ts), and the same notes can be rendered offline.
 // Nothing here is copied: the chords are a plain I-vi-IV-V turn and the hook is made up for this.
 
-export type Voice = "kick" | "shaker" | "click" | "jingle" | "bass" | "keys" | "pad" | "pluck" | "bell";
+import { Sequencer as Loop, seeded, type Note, type Tune, type Voice } from "./tune.ts";
 
-/** One note: when (seconds from the loop's start), what plays it, its MIDI pitch (0 for the drums), how long, and how hard (0 to 1). */
-export interface Note {
-  t: number;
-  voice: Voice;
-  midi: number;
-  dur: number;
-  vel: number;
-}
+export type { Note, Voice } from "./tune.ts";
 
 export const BPM = 96;
 export const BEAT = 60 / BPM;
@@ -71,17 +64,6 @@ const SECTIONS = [
   { bars: A, tune: HOOK, layers: ["kick", "shaker", "click", "jingle", "bass", "keys", "pad", "pluck", "bell"] },
 ] as const;
 
-/** A small seeded generator: the loop's few chance details (a soft ghost note, a nudge in time) are the same every time. */
-function seeded(seed: number) {
-  let s = seed >>> 0;
-  return () => {
-    s = (s + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 /** Every note of the loop, in time order. The same call always makes the same notes. */
 export function buildTune(): Note[] {
   const chance = seeded(20261220);
@@ -127,31 +109,11 @@ export function buildTune(): Note[] {
   return out.sort((x, y) => x.t - y.t);
 }
 
-/** Hands the loop's notes out a window of time at a time, wrapping at its end. Deterministic: how the windows are cut changes nothing. */
-export class Sequencer {
-  private readonly notes: readonly Note[];
-  /** The loop (0 first) and note within it that are next. */
-  private loop = 0;
-  private next = 0;
-
+/** The chairlift tune's sequencer: its notes unless others are given, wrapping at its loop. */
+export class Sequencer extends Loop {
   constructor(notes: readonly Note[] = buildTune()) {
-    this.notes = notes;
-  }
-
-  /** Where the next note starts, in seconds from the tune's first beat, counting every pass of the loop. */
-  get cursor(): number {
-    return this.loop * LOOP + this.notes[this.next]!.t;
-  }
-
-  /** The notes that start before `until` (seconds from the tune's first beat, counting passes), not yet handed out; each carries its own start time on that long clock. */
-  take(until: number): Note[] {
-    const out: Note[] = [];
-    for (;;) {
-      const note = this.notes[this.next]!;
-      const t = this.loop * LOOP + note.t;
-      if (t >= until) return out;
-      out.push({ ...note, t });
-      if (++this.next === this.notes.length) { this.next = 0; this.loop++; }
-    }
+    super(notes, LOOP);
   }
 }
+
+export const LIFT_TUNE: Tune = { id: "lift", bpm: BPM, beat: BEAT, loop: LOOP, mix: 0.5, build: buildTune };

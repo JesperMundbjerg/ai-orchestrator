@@ -4,6 +4,7 @@ import { BARS, BEAT, BPM, LOOP, Sequencer, buildTune, type Note, type Voice } fr
 import { FADE_IN, FADE_OUT, Fade } from "../src/ui/world/audio/liftFade.ts";
 import { DEFAULTS, KEY, createSettings, gainFor, readSettings } from "../src/ui/world/audio/liftSettings.ts";
 import { LiftMusic } from "../src/ui/world/audio/liftMusic.ts";
+import type { TuneId } from "../src/ui/world/audio/tune.ts";
 
 const G_MAJOR = new Set([0, 2, 4, 5, 7, 9, 11].map((n) => (n + 7) % 12));
 const key = (n: Note) => `${n.t.toFixed(6)}|${n.voice}|${n.midi}|${n.dur.toFixed(4)}|${n.vel.toFixed(3)}`;
@@ -129,9 +130,9 @@ function fakeContext() {
 }
 
 async function ride() {
-  const state = { riding: false, active: true, seconds: 0, made: null as ReturnType<typeof fakeContext> | null, blocked: false };
+  const state = { riding: false, tune: "lift" as TuneId, active: true, seconds: 0, made: null as ReturnType<typeof fakeContext> | null, blocked: false };
   const settings = createSettings(memory());
-  const music = new LiftMusic(() => state.riding, settings, {
+  const music = new LiftMusic(() => (state.riding ? state.tune : null), settings, {
     seconds: () => state.seconds, activated: () => state.active,
     make: () => { state.made = fakeContext(); state.made.calls.created++; if (state.blocked) state.made.ctx.resume = () => (state.made!.calls.resumed++, Promise.reject(new Error("blocked"))); return state.made.ctx; },
   });
@@ -224,4 +225,39 @@ test("audio the browser blocks is no error: nothing is made without a click, and
   const tries = state.made!.calls.resumed;
   assert.ok(tries > 1, `resume asked again (${tries})`);
   assert.equal(state.made!.calls.oscillators, 0, "and nothing scheduled while it is blocked");
+});
+
+test("a beach seat plays the beach tune, the chairlift its own, and going from one to the other crossfades", async () => {
+  const { state, music, pass } = await ride();
+  state.tune = "beach";
+  state.riding = true;
+  await pass(2);
+  assert.equal(music.probe().tune, "beach");
+  assert.equal(music.probe().levels.beach, 1, "the beach tune is up");
+  assert.equal(music.probe().levels.lift, undefined, "the lift's tune is not even made");
+  // Straight from a seat to a chair: one fades out while the other comes in, no gap and no jump.
+  state.tune = "lift";
+  await pass(1);
+  const mid = music.probe().levels;
+  assert.ok(mid.beach! > 0.3 && mid.beach! < 0.7, `the beach tune half way out (${mid.beach})`);
+  assert.ok(mid.lift! > 0.5 && mid.lift! < 0.8, `the lift's tune two thirds in (${mid.lift})`);
+  assert.equal(state.made!.calls.created, 1, "one context for both");
+  await pass(1.5);
+  assert.equal(music.probe().levels.beach, 0);
+  assert.equal(music.probe().levels.lift, 1);
+  // Getting off fades whichever is playing, and then the context sleeps.
+  state.riding = false;
+  await pass(2.5);
+  assert.equal(state.made!.ctx.state, "suspended");
+  const asleep = state.made!.calls.oscillators;
+  await pass(3);
+  assert.equal(state.made!.calls.oscillators, asleep, "nothing scheduled while suspended");
+  // Back on a bench: the beach tune again, on the same context.
+  state.tune = "beach";
+  state.riding = true;
+  await pass(1);
+  assert.equal(state.made!.ctx.state, "running");
+  assert.equal(music.probe().tune, "beach");
+  assert.ok(music.probe().levels.beach! > 0 && state.made!.calls.oscillators > asleep);
+  assert.equal(state.made!.calls.created, 1);
 });

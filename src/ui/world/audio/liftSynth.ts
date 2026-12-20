@@ -1,10 +1,14 @@
-// The chairlift tune's voices, made from oscillators and noise, nothing sampled: kick, shaker,
+// The tunes' voices, made from oscillators and noise, nothing sampled. The chairlift's: kick, shaker,
 // click, sleigh bells, a plucked bass, an electric-piano comp, a soft pad, a plucked lead and a
-// bell. `makeBus` builds the little mixing desk (a compressor, a short reverb, and an echo on the
-// lead) and `playNote` starts one note on it at a time on the context's clock. Works on a live
-// AudioContext and on an OfflineAudioContext alike, which is how the tune is rendered to a file.
+// bell. The beach's: a punchy kick, claps, hats, a fat filtered saw bass with a sub under it,
+// off-beat chord stabs, a marimba and a steel drum (and the shaker and pad). `makeBus` builds the
+// little mixing desk (a compressor, a short reverb, an echo on the lead timed to the tune's beat,
+// and the "pump" that the punchy kick ducks) and `playNote` starts one note on it at a time on the
+// context's clock. Works on a live AudioContext and on an OfflineAudioContext alike, which is how
+// a tune is rendered to a file.
 
-import { BEAT, Sequencer, type Note } from "./liftTune.ts";
+import { LIFT_TUNE } from "./liftTune.ts";
+import { Sequencer, type Note, type Tune } from "./tune.ts";
 
 export interface Bus {
   /** Every voice plays into this. */
@@ -13,18 +17,20 @@ export interface Bus {
   echo: AudioNode;
   /** Where the sound leaves, after the compressor. */
   out: AudioNode;
+  /** Into `input` through a gain the punchy kick ducks: the bass, stabs and pad breathe with the beat. */
+  pump: GainNode;
   noise: AudioBuffer;
 }
 
 const hz = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
 const FLOOR = 0.0001;
 
-/** The mixing desk, ending in `destination` (or, left out, nowhere: the caller wires `out`). */
-export function makeBus(ctx: BaseAudioContext, destination?: AudioNode): Bus {
+/** The mixing desk for a tune (the chairlift's unless another is given), ending in `destination` (or, left out, nowhere: the caller wires `out`). The tune's beat times the echo, and its `mix` sets the level. */
+export function makeBus(ctx: BaseAudioContext, destination?: AudioNode, tune: Tune = LIFT_TUNE): Bus {
   const rate = ctx.sampleRate;
   const input = ctx.createGain();
   // Headroom: the voices sum well below full scale, and the compressor catches what is left.
-  const mix = ctx.createGain(); mix.gain.value = 0.5;
+  const mix = ctx.createGain(); mix.gain.value = tune.mix;
   const compressor = ctx.createDynamicsCompressor();
   compressor.threshold.value = -16; compressor.knee.value = 12; compressor.ratio.value = 3.5; compressor.attack.value = 0.01; compressor.release.value = 0.2;
   // A short, soft room: decaying noise, made once.
@@ -39,18 +45,19 @@ export function makeBus(ctx: BaseAudioContext, destination?: AudioNode): Bus {
   const wet = ctx.createGain(); wet.gain.value = 0.2;
   // A dotted-eighth echo that fades into the room.
   const echo = ctx.createGain(); echo.gain.value = 0.3;
-  const delay = ctx.createDelay(1); delay.delayTime.value = BEAT * 0.75;
+  const delay = ctx.createDelay(1); delay.delayTime.value = tune.beat * 0.75;
   const feedback = ctx.createGain(); feedback.gain.value = 0.35;
   const dull = ctx.createBiquadFilter(); dull.type = "lowpass"; dull.frequency.value = 2600;
   input.connect(mix); input.connect(wet); wet.connect(reverb); reverb.connect(mix);
   echo.connect(delay); delay.connect(dull); dull.connect(feedback); feedback.connect(delay); dull.connect(mix);
   mix.connect(compressor);
+  const pump = ctx.createGain(); pump.connect(input);
   if (destination) compressor.connect(destination);
   // One second of white noise for every hiss and click, made once.
   const noise = ctx.createBuffer(1, rate, rate);
   const hiss = noise.getChannelData(0);
   for (let i = 0; i < rate; i++) { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; hiss[i] = (seed / 4294967296) * 2 - 1; }
-  return { input, echo, out: compressor, noise };
+  return { input, echo, out: compressor, pump, noise };
 }
 
 /** A gain that rises over `attack` to `peak` and dies away exponentially by `attack + decay`. */
@@ -173,13 +180,103 @@ export function playNote(ctx: BaseAudioContext, bus: Bus, note: Note, when: numb
       osc(ctx, "sine", f * 5.4, top, when, when + 0.4);
       return;
     }
+    case "punch": {
+      // A deep, tight kick with a click on top, and the pump ducks under it and swells back.
+      const g = envelope(ctx, bus.input, when, 1.05 * vel, 0.001, 0.34);
+      const o = osc(ctx, "sine", 170, g, when, when + 0.4);
+      o.frequency.setValueAtTime(170, when);
+      o.frequency.exponentialRampToValueAtTime(52, when + 0.08);
+      o.frequency.exponentialRampToValueAtTime(44, when + 0.3);
+      const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 2500;
+      const tick = envelope(ctx, bus.input, when, 0.18 * vel, 0.0005, 0.012);
+      hp.connect(tick);
+      hissy(ctx, bus, hp, when, when + 0.03, where);
+      const pump = bus.pump.gain;
+      pump.setValueAtTime(1, when);
+      pump.linearRampToValueAtTime(0.35, when + 0.012);
+      pump.linearRampToValueAtTime(1, when + 0.3);
+      return;
+    }
+    case "clap": {
+      // Three hands a hair apart, then the room.
+      const bp = ctx.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = 1400; bp.Q.value = 1.2;
+      bp.connect(bus.input);
+      const g = ctx.createGain(); g.connect(bp);
+      g.gain.setValueAtTime(FLOOR, when);
+      for (const lag of [0, 0.011, 0.022]) {
+        g.gain.setValueAtTime(0.55 * vel, when + lag);
+        g.gain.exponentialRampToValueAtTime(0.05 * vel, when + lag + 0.009);
+      }
+      g.gain.setValueAtTime(0.4 * vel, when + 0.031);
+      g.gain.exponentialRampToValueAtTime(FLOOR, when + 0.031 + Math.min(0.2, dur));
+      hissy(ctx, bus, g, when, when + 0.28, where);
+      return;
+    }
+    case "hat": {
+      // Short ticks, and the off-beat one left open.
+      const open = dur > 0.12;
+      const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = open ? 7000 : 9000;
+      const g = envelope(ctx, bus.input, when, (open ? 0.12 : 0.1) * vel, 0.002, open ? 0.17 : 0.035);
+      hp.connect(g);
+      hissy(ctx, bus, hp, when, when + (open ? 0.22 : 0.06), where);
+      return;
+    }
+    case "sub": {
+      // Two detuned saws through a resonant low-pass that snaps shut, a sine an octave under: fat and up front. Held, then let go.
+      const end = when + dur + 0.1;
+      const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.Q.value = 7;
+      lp.frequency.setValueAtTime(2400 * (0.6 + 0.4 * vel), when);
+      lp.frequency.exponentialRampToValueAtTime(380, when + 0.16);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(FLOOR, when);
+      g.gain.linearRampToValueAtTime(0.26 * vel, when + 0.006);
+      g.gain.setValueAtTime(0.22 * vel, when + Math.max(0.01, dur - 0.02));
+      g.gain.exponentialRampToValueAtTime(FLOOR, end);
+      lp.connect(g); g.connect(bus.pump);
+      for (const cents of [-9, 9]) osc(ctx, "sawtooth", f, lp, when, end).detune.value = cents;
+      const sub = ctx.createGain(); sub.gain.value = 2.2; sub.connect(g);
+      osc(ctx, "sine", f / 2, sub, when, end);
+      return;
+    }
+    case "stab": {
+      // An off-beat chord hit, bright and gone, ducked by the kick.
+      const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.Q.value = 2;
+      lp.frequency.setValueAtTime(3200, when);
+      lp.frequency.exponentialRampToValueAtTime(900, when + 0.15);
+      const g = envelope(ctx, lp, when, 0.05 * vel, 0.003, Math.min(0.22, dur + 0.08));
+      lp.connect(bus.pump);
+      osc(ctx, "square", f, g, when, when + 0.3).detune.value = -6;
+      osc(ctx, "sawtooth", f, g, when, when + 0.3).detune.value = 6;
+      return;
+    }
+    case "marimba": {
+      // A struck wooden bar: the tone, and its fourth partial gone almost at once.
+      const g = envelope(ctx, bus.input, when, 0.13 * vel, 0.002, 0.38);
+      osc(ctx, "sine", f, g, when, when + 0.45);
+      const knock = envelope(ctx, bus.input, when, 0.05 * vel, 0.001, 0.05);
+      osc(ctx, "sine", f * 3.93, knock, when, when + 0.08);
+      return;
+    }
+    case "steel": {
+      // A steel pan: a strong octave over the note, a twelfth, a little bend into pitch, and a ring.
+      const decay = Math.min(dur + 0.5, 1.1);
+      const g = envelope(ctx, bus.input, when, 0.17 * vel, 0.003, decay);
+      g.connect(bus.echo);
+      for (const [ratio, level, fall] of [[1, 1, 1], [2, 0.6, 0.6], [3.01, 0.22, 0.3], [4.2, 0.08, 0.12]] as const) {
+        const p = envelope(ctx, g, when, level, 0.002, decay * fall);
+        const o = osc(ctx, "sine", f * ratio, p, when, when + decay + 0.1);
+        o.detune.setValueAtTime(-25, when);
+        o.detune.exponentialRampToValueAtTime(-0.5, when + 0.05);
+      }
+      return;
+    }
   }
 }
 
-/** The tune from its start, `seconds` of it, into an offline context: a recording to listen to. */
-export async function renderTune(seconds: number, sampleRate = 44100): Promise<AudioBuffer> {
+/** A tune (the chairlift's unless another is given) from its start, `seconds` of it, into an offline context: a recording to listen to. */
+export async function renderTune(seconds: number, sampleRate = 44100, tune: Tune = LIFT_TUNE): Promise<AudioBuffer> {
   const ctx = new OfflineAudioContext(2, Math.ceil(seconds * sampleRate), sampleRate);
-  const bus = makeBus(ctx, ctx.destination);
-  for (const note of new Sequencer().take(seconds)) playNote(ctx, bus, note, note.t);
+  const bus = makeBus(ctx, ctx.destination, tune);
+  for (const note of new Sequencer(tune.build(), tune.loop).take(seconds)) playNote(ctx, bus, note, note.t);
   return ctx.startRendering();
 }

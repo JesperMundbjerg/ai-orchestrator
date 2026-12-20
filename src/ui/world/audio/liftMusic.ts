@@ -1,19 +1,23 @@
-// Plays the chairlift tune while the founder's eagle rides a chair (`lift.riding`), and is silent
-// and costs nothing otherwise. A short timer (not the frame loop, which the office slows or stops)
-// watches the ride; while it lasts, it schedules the tune a little ahead on the AudioContext clock.
+// Plays the ride's tune while the founder's eagle rides (`lift.riding`): the chairlift's on a chair,
+// the beach's on a bench or the stand (tunes.ts), and is silent and costs nothing otherwise. A short
+// timer (not the frame loop, which the office slows or stops) watches the ride; while it lasts, it
+// schedules the tune a little ahead on the AudioContext clock.
 //
 // - The AudioContext is made the first time a ride begins, and only once the browser says the page
 //   has had a click (the click that boards the chair is one): never before, so there is nothing
 //   to warn about when audio is blocked, and a blocked resume is simply tried again.
-// - Boarding fades in over FADE_IN, getting off fades out over FADE_OUT and then suspends the
-//   context: no node plays, nothing is scheduled, the timer only looks. The next ride resumes the
-//   tune where it left off.
+// - Each tune is a track with its own fade, mixing desk and place in its loop, made the first time
+//   it is wanted. Boarding fades its tune in over FADE_IN, getting off fades it out over FADE_OUT;
+//   a ride on the other tune's seat crossfades (one fades out as the other fades in). Once every
+//   track is silent the context is suspended: no node plays, nothing is scheduled, the timer only
+//   looks. A tune that comes back goes on where it left off.
 // - Muted, it is never made, or fades out and suspends.
 
 import { Fade } from "./liftFade.ts";
 import { gainFor, type SettingsStore } from "./liftSettings.ts";
 import { makeBus, playNote, type Bus } from "./liftSynth.ts";
-import { Sequencer } from "./liftTune.ts";
+import { Sequencer, type TuneId } from "./tune.ts";
+import { TUNES } from "./tunes.ts";
 
 /** How often the ride is looked at, and how far ahead the tune is scheduled, in seconds. */
 const LOOK = 0.1;
@@ -23,8 +27,12 @@ const LATE = 0.15;
 
 export interface Probe {
   state: AudioContextState | "none";
+  /** The loudest track's fade level, whether one is fading in, and which tune is wanted (null for none). */
   level: number;
   playing: boolean;
+  tune: TuneId | null;
+  /** Each made track's fade level. */
+  levels: Partial<Record<TuneId, number>>;
   /** The context's own clock (frozen while suspended), and how many contexts were ever made. */
   time: number;
   made: number;
@@ -37,30 +45,37 @@ export interface Env {
   make: () => AudioContext | null;
 }
 
+/** One tune on the context: its fade, its gain into the volume, its desk, and its place in its loop. */
+interface Track {
+  fade: Fade;
+  gain: GainNode;
+  bus: Bus;
+  sequence: Sequencer;
+  /** The context's time at the tune's first beat (moved on by however long the track was silent). */
+  origin: number;
+  /** Silent and not scheduled since this context time, or null while it sounds. */
+  held: number | null;
+}
+
 export class LiftMusic {
   private ctx: AudioContext | null = null;
-  private bus: Bus | null = null;
-  private fadeGain: GainNode | null = null;
   private volume: GainNode | null = null;
-  private readonly fade = new Fade();
-  private readonly sequence = new Sequencer();
-  /** The context's time at the tune's first beat. */
-  private origin = 0;
+  private readonly tracks = new Map<TuneId, Track>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private resuming = false;
   private suspended = false;
   private offSettings: (() => void) | null = null;
   private made = 0;
 
-  private readonly riding: () => boolean;
+  private readonly which: () => TuneId | null;
   private readonly settings: SettingsStore;
   private readonly seconds: () => number;
   private readonly activated: () => boolean;
   private readonly make: () => AudioContext | null;
 
-  /** `riding`: whether the eagle is on a chair. The rest are the browser's, replaceable for a test. */
-  constructor(riding: () => boolean, settings: SettingsStore, env: Partial<Env> = {}) {
-    this.riding = riding;
+  /** `which`: the tune for the ride the eagle is on (tunes.ts tuneFor), null for none. The rest are the browser's, replaceable for a test. */
+  constructor(which: () => TuneId | null, settings: SettingsStore, env: Partial<Env> = {}) {
+    this.which = which;
     this.settings = settings;
     this.seconds = env.seconds ?? (() => performance.now() / 1000);
     this.activated = env.activated ?? (() => (typeof navigator === "undefined" ? false : navigator.userActivation?.hasBeenActive ?? true));
@@ -78,23 +93,32 @@ export class LiftMusic {
     this.timer = null;
     this.offSettings?.(); this.offSettings = null;
     const ctx = this.ctx;
-    this.ctx = null; this.bus = null; this.fadeGain = null; this.volume = null;
+    this.ctx = null; this.volume = null; this.tracks.clear();
     ctx?.close().catch(() => {});
   }
 
-  /** What the page can read to see whether the music runs. */
+  /** What the page can read to see whether the music runs, and which. */
   probe(): Probe {
-    return { state: this.ctx?.state ?? "none", level: this.fade.level(this.seconds()), playing: this.fade.target === 1, time: this.ctx?.currentTime ?? 0, made: this.made };
+    const now = this.seconds();
+    const levels: Partial<Record<TuneId, number>> = {};
+    let level = 0, playing = false;
+    for (const [id, track] of this.tracks) {
+      levels[id] = track.fade.level(now);
+      level = Math.max(level, levels[id]!);
+      playing ||= track.fade.target === 1;
+    }
+    return { state: this.ctx?.state ?? "none", level, playing, tune: this.want(), levels, time: this.ctx?.currentTime ?? 0, made: this.made };
   }
 
-  private want(): boolean {
-    return this.riding() && !this.settings.get().muted;
+  private want(): TuneId | null {
+    return this.settings.get().muted ? null : this.which();
   }
 
   /** One look at the ride. */
   look(): void {
     const now = this.seconds();
-    if (this.want()) {
+    const wanted = this.want();
+    if (wanted) {
       if (!this.ctx) {
         if (!this.activated()) return;
         this.build();
@@ -110,13 +134,13 @@ export class LiftMusic {
         return;
       }
       this.suspended = false;
-      if (this.fade.target !== 1) this.ramp(1, now);
-      this.schedule(ctx);
+      if (!this.tracks.has(wanted)) this.addTrack(ctx, wanted);
+      for (const [id, track] of this.tracks) this.ramp(track, id === wanted ? 1 : 0, now);
+      this.play(ctx, now);
     } else if (this.ctx) {
-      if (this.fade.target !== 0) this.ramp(0, now);
+      for (const track of this.tracks.values()) this.ramp(track, 0, now);
       if (this.ctx.state === "running" && !this.suspended) {
-        if (this.fade.silent(now)) { this.suspended = true; this.ctx.suspend().catch(() => {}); }
-        else this.schedule(this.ctx);
+        if (this.play(this.ctx, now)) { this.suspended = true; this.ctx.suspend().catch(() => {}); }
       }
     }
   }
@@ -126,24 +150,35 @@ export class LiftMusic {
     try { ctx = this.make(); } catch { ctx = null; }
     if (!ctx) return;
     this.made++;
-    const fadeGain = ctx.createGain(), volume = ctx.createGain();
-    fadeGain.gain.value = 0;
+    const volume = ctx.createGain();
     volume.gain.value = gainFor(this.settings.get());
-    fadeGain.connect(volume); volume.connect(ctx.destination);
-    this.bus = makeBus(ctx, fadeGain);
-    this.fadeGain = fadeGain; this.volume = volume; this.ctx = ctx;
-    this.origin = ctx.currentTime + 0.1;
+    volume.connect(ctx.destination);
+    this.volume = volume; this.ctx = ctx;
   }
 
-  /** Head for `goal` from `now`, on the audio clock as well as the pure fade's. */
-  private ramp(goal: 0 | 1, now: number): void {
-    this.fade.to(goal, now);
-    const ctx = this.ctx, gain = this.fadeGain?.gain;
-    if (!ctx || !gain) return;
+  private addTrack(ctx: AudioContext, id: TuneId): void {
+    const tune = TUNES[id];
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    gain.connect(this.volume!);
+    this.tracks.set(id, { fade: new Fade(), gain, bus: makeBus(ctx, gain, tune), sequence: new Sequencer(tune.build(), tune.loop), origin: ctx.currentTime + 0.1, held: null });
+  }
+
+  /** Head for `goal` from `now`, on the audio clock as well as the pure fade's; the same goal again changes nothing. */
+  private ramp(track: Track, goal: 0 | 1, now: number): void {
+    if (track.fade.target === goal) return;
+    track.fade.to(goal, now);
+    const ctx = this.ctx, gain = track.gain.gain;
+    if (!ctx) return;
     const at = ctx.currentTime;
+    if (goal === 1 && track.held !== null) {
+      // Back after a silence: carry on in the loop from where it went quiet.
+      track.origin += at - track.held;
+      track.held = null;
+    }
     gain.cancelScheduledValues(at);
-    gain.setValueAtTime(this.fade.level(now), at);
-    gain.linearRampToValueAtTime(goal, at + this.fade.remaining(now));
+    gain.setValueAtTime(track.fade.level(now), at);
+    gain.linearRampToValueAtTime(goal, at + track.fade.remaining(now));
   }
 
   /** Mute and the slider take hold at once, smoothly. */
@@ -154,13 +189,19 @@ export class LiftMusic {
     gain.setTargetAtTime(gainFor(this.settings.get()), ctx.currentTime, 0.04);
   }
 
-  private schedule(ctx: AudioContext): void {
-    const bus = this.bus;
-    if (!bus) return;
-    const now = ctx.currentTime;
-    for (const note of this.sequence.take(now + AHEAD - this.origin)) {
-      const when = this.origin + note.t;
-      if (when >= now - LATE) playNote(ctx, bus, note, Math.max(when, now));
+  /** Schedule every track still sounding; a track that has faded to nothing stops being scheduled. True when all are silent. */
+  private play(ctx: AudioContext, now: number): boolean {
+    let silent = true;
+    for (const track of this.tracks.values()) {
+      if (track.held !== null) continue;
+      if (track.fade.silent(now)) { track.held = ctx.currentTime; continue; }
+      silent = false;
+      const at = ctx.currentTime;
+      for (const note of track.sequence.take(at + AHEAD - track.origin)) {
+        const when = track.origin + note.t;
+        if (when >= at - LATE) playNote(ctx, track.bus, note, Math.max(when, at));
+      }
     }
+    return silent;
   }
 }
