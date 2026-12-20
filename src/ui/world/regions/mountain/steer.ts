@@ -10,12 +10,17 @@
 // gravity does the rest. The pull along the skis is read from
 // the drawn snow itself (`SkiArea.groundAt`), so the fall line, not the centreline, is fastest;
 // turning across it slows the eagle, and pointing back up stops it and never climbs on its own. The air's
-// drag alone sets the top speed (about 16 m/s on the steep upper run). Pointing down the run or across it, a minimum push keeps
-// it going (V_MIN at least, its legs pushing it on towards V_LEGS) wherever the snow alone would stop it (gentle or bumpy snow, across the
-// hill, just up after a crash), so the skis are never stuck unless pointed back up the hill, at an
-// edge's stop, or squarely at an obstacle. Wherever that push (or skating on the flat) is what keeps
-// it going, its legs work: an alternating skating stride (`stride`, `push`), each push of the legs
-// timed with a surge of the push's pull. Standing still on purpose, it only shuffles (`still`).
+// drag alone sets the top speed (about 16 m/s on the steep upper run). Pointing down the run or
+// across it, or anywhere on the flat apron (towards the lift as much as down the run), a hard
+// skating push keeps it going (V_MIN at least, its legs pushing it on towards V_LEGS, a brisk
+// skate) wherever the snow alone would stop it (gentle or bumpy snow, the flat, across the hill,
+// just up after a crash), so the skis are never stuck unless pointed back up a real hill, at an
+// edge's stop, or squarely at an obstacle; pointing out of the band by less than a side
+// EDGE_REACH metres away along the skis is going down the run, not out of it. Wherever that push
+// (or skating on the flat) is what keeps it going, its legs work: an alternating skating stride
+// (`stride`, `push`), quicker and kicking deeper the slower it is, each push of the legs timed with
+// a surge of the push's pull. Standing still on purpose, it only shuffles (`still`). Steering works
+// through the run-out's brake too, so a late turn left still takes it into the lift line (ride.ts).
 //
 // Every step is H seconds of the skiers' own clock, whatever the frame rate: `stepRun` is a pure
 // function of (state, steer) to the next state, and a frame takes as many whole steps as fit (the
@@ -105,25 +110,30 @@ const PIVOT = 0.8, CARVE = 1.2;
 const TURN_IN = 0.2, TURN_OUT = 0.35;
 /** Within this of the stop at an edge, and pointing out, the eagle has stopped. */
 const STOPPED = 0.005;
-/** On the flat, pointing down the run, the eagle skates up to V_SKATE; never uphill. */
-const SKATE = 1.5, V_SKATE = 3.2;
+/** On the flat (any way it points, never uphill) the eagle skates, SKATE m/s² from standing, up to V_SKATE: a skater's pace. */
+const SKATE = 4.5, V_SKATE = 5;
+/** Snow within LEVEL (the gradient's size, about 3°) of flat is the flat: the legs work whichever way the skis point on it, towards the lift as much as down the run. */
+const LEVEL = 0.05;
 /**
- * The minimum push: pointing down the run or across it (within UPHILL of the way down), the legs
- * push the skis on, PUSH m/s² from standing and less as they go, to V_LEGS (a skater's walking
- * pace, short of a crash's speed) wherever the snow underfoot would hold them slower (the
- * off-piste's bumps, a gentle stretch, getting up after a crash): never slower than V_MIN for
- * long, so they are never stuck. Pointing back up the hill there is none, and the edge's stop and
- * the run-out's brake override it.
+ * The minimum push: pointing down the run or across it (within UPHILL of the way down), or on
+ * snow that is flat (LEVEL: the apron, whichever way the skis point), the legs push the skis
+ * on, PUSH m/s² from standing (a hard skating push-off) and less as they go, to V_LEGS (a brisk
+ * skate, short of a crash's speed) wherever the snow underfoot would hold them slower (the
+ * off-piste's bumps, a gentle stretch, the flat apron, getting up after a crash): never slower
+ * than V_MIN for long, so they are never stuck. Pointing back up a real hill there is none, and
+ * the edge's stop and the run-out's brake override it.
  */
-export const V_MIN = 1.5, V_LEGS = 3, PUSH = 2, UPHILL = Math.PI / 2;
+export const V_MIN = 1.5, V_LEGS = 5, PUSH = 4.5, UPHILL = Math.PI / 2;
 /**
  * The legs at work: while the push or the skate on the flat is what keeps the skis going (slower
  * than V_LEGS on snow that gives little, or skating), the eagle skates: STRIDE radians a second of
  * an alternating stride, each leg's push a surge of the pull (PULSE either side of its mean, so on
- * average it is the push above). The effort shown eases over EFFORT seconds; standing still on
- * purpose (not pushing, slower than RESTING), `still` eases in over STILL_IN.
+ * average it is the push above). Slow or stuck, it works harder: the stride quickens by up to
+ * HURRY (from standing) and the surge deepens to PULSE_STUCK, so a clear dig-in and kick with each
+ * leg. The effort shown eases over EFFORT seconds; standing still on purpose (not pushing, slower
+ * than RESTING), `still` eases in over STILL_IN.
  */
-export const STRIDE = 5.2, PULSE = 0.6, RESTING = 0.05;
+export const STRIDE = 7, HURRY = 0.55, PULSE = 0.6, PULSE_STUCK = 0.9, RESTING = 0.05;
 const EFFORT = 0.25, STILL_IN = 0.5;
 /** The lean eases over LEAN_IN seconds; the view's heading follows the skis over VIEW seconds. */
 const LEAN_IN = 0.12, LEAN_MOST = 0.85, VIEW = 0.8;
@@ -134,6 +144,8 @@ const LEAN_IN = 0.12, LEAN_MOST = 0.85, VIEW = 0.8;
 export const CRASH_V = 4;
 /** An edge's stop brakes at no more than this (m/s², a firm hockey stop) where there is room: faster, it starts braking further in, up to half the band. */
 export const EDGE_BRAKE = 6;
+/** Pointing out of the band so little that the side is further than this along the skis (metres) is going down the run, not out of it: no stop (a hair's turn, 0.1°, would otherwise cancel gravity and the legs for good). */
+export const EDGE_REACH = 40;
 /** Pointed out of the band while already at a side's stop at speed (carried there by a side that moves in), it brakes this hard (m/s²). */
 const PINNED = 12;
 /** Held at an obstacle's side, the legs step it round with at least SLIDE of their push; pointing within SQUARE (the sine, 3°) of its middle, it stands against it. */
@@ -319,7 +331,7 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
   let { u, s, a, v } = r;
   const lo = leftAt(u), hi = rightAt(u), v0 = v;
   // What the skis are asked to do: the key held, else nothing (the turn eases out and the heading holds).
-  const command = r.brake > 0 || steer === 0 ? 0 : Math.sign(steer);
+  const command = steer === 0 ? 0 : Math.sign(steer);
   r.idle = steer === 0 ? Math.min(STILL_FOR, r.idle + H) : 0;
   // Into a turn over TURN_IN; out of one (or through straight into the other way) over TURN_OUT.
   const into = Math.abs(command) > Math.abs(r.turn) && command * r.turn >= 0;
@@ -345,15 +357,19 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
   const gz = (area.groundAt(at.x, at.z + e) - area.groundAt(at.x, at.z - e)) / (2 * e);
   const drop = -(gx * fx + gz * fz), norm = Math.sqrt(1 + drop * drop);
   // Whether the legs push this step: the push or the skate is what keeps it going.
-  let pushing = false;
+  let pushing = false, hurry = 1;
   if (r.brake > 0) v = Math.max(0, v - r.brake * H);
   else {
     const swing = Math.abs(wrap(travel - went)) / H;
     const snow = (G * drop) / norm - (MU * G) / norm - DRAG * v * v - CARVE_LOSS * v * swing - SKID_BRAKE * slip;
-    const skate = drop > FLAT && Math.abs(a) < 1 ? SKATE * Math.max(0, 1 - v / V_SKATE) * (1 - Math.abs(a)) : 0;
-    const floor = Math.abs(a) <= UPHILL && slip < SKID_PUSH ? PUSH * (1 - v / V_LEGS) : -Infinity;
-    // Each leg's push is a surge of the pull, in time with the stride shown (none until it shows).
-    const kick = 1 - PULSE * r.push * Math.cos(2 * r.stride);
+    const level = Math.hypot(gx, gz) < LEVEL;
+    const skate = drop > FLAT && (level || Math.abs(a) < 1) ? SKATE * Math.max(0, 1 - v / V_SKATE) * (level ? 1 : 1 - Math.abs(a)) : 0;
+    const floor = (Math.abs(a) <= UPHILL || level) && slip < SKID_PUSH ? PUSH * (1 - v / V_LEGS) : -Infinity;
+    // Each leg's push is a surge of the pull, in time with the stride shown (none until it shows),
+    // deeper the slower it is.
+    const slow = 1 - clamp(v / V_LEGS, 0, 1);
+    hurry = 1 + HURRY * slow;
+    const kick = 1 - (PULSE + (PULSE_STUCK - PULSE) * slow) * r.push * Math.cos(2 * r.stride);
     let accel = snow + skate * kick;
     if (floor > -Infinity) accel = Math.max(accel, floor > 0 ? floor * kick : floor);
     pushing = skate > 0.1 || (floor > -Infinity && v < V_LEGS && snow + skate < PUSH / 2);
@@ -366,10 +382,10 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
     // (`ski-real-edges`).
     const zone = clamp(SHORT + (v * v) / (2 * EDGE_BRAKE), EDGE, Math.max(EDGE, (hi - lo) / 2));
     const out = s > hi - zone ? Math.sin(ta - outRight(u)) : s < lo + zone ? Math.sin(outLeft(u) - ta) : 0;
-    if (out > 1e-6) {
+    const room = s > hi - zone ? hi - SHORT - s : s - lo - SHORT;
+    if (out > 1e-6 && (room <= STOPPED || room < out * EDGE_REACH)) {
       // (Already at the stop, or pressed against a side that carried it, it stops at once when slow,
       // else as hard as a skier can, PINNED, held at the side.)
-      const room = s > hi - zone ? hi - SHORT - s : s - lo - SHORT;
       accel = room > STOPPED ? Math.min(0, accel) - (v * v * out) / (2 * room) : v < V_MIN ? -Infinity : Math.min(0, accel) - PINNED;
       pushing = false;
     }
@@ -450,7 +466,8 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
       // snow and the legs add, the same share, but the legs step it round with at least SLIDE of
       // theirs, unless it points squarely at it (within SQUARE): then it stands against it.
       const past = Math.sqrt(Math.max(0, 1 - into * into)), step = past >= SQUARE && v0 < V_LEGS && Math.abs(a) <= UPHILL;
-      v = (r.touch === struck ? v0 : v0 * past) + Math.max(0, v - v0) * (step ? Math.max(past, SLIDE) : past);
+      // (Squarely at it, none leaks past: the stronger legs would otherwise creep it round.)
+      v = (r.touch === struck ? v0 : v0 * past) + Math.max(0, v - v0) * (step ? Math.max(past, SLIDE) : past >= SQUARE ? past : 0);
       if (step) pushing = true;
     }
     p = runPoint(area, u, s);
@@ -460,7 +477,7 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
   // standing still on purpose (an edge's stop, an obstacle, pointed up), a shuffle now and then.
   if (struck >= 0 && v < RESTING) pushing = false;
   r.push += (Number(pushing) - r.push) * (1 - Math.exp(-H / EFFORT));
-  r.stride = (r.stride + STRIDE * r.push * H) % (Math.PI * 2);
+  r.stride = (r.stride + STRIDE * hurry * r.push * H) % (Math.PI * 2);
   r.still += (Number(!pushing && v < RESTING && r.brake === 0) - r.still) * (1 - Math.exp(-H / STILL_IN));
   // The run-out: an even stop within RUN_OUT, whatever the speed it arrives with. Standing still on
   // the last stretch, hands off a while, it has stopped there.

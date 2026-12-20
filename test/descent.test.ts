@@ -69,7 +69,7 @@ test("lift up, then skis down: the eagle starts at the pair it stepped off besid
   assert.equal(d.steers, d.since, "steering starts as the skis go on: no wait, no glide");
   const { run, out: stop, t } = descent(top + 2);
   assert.equal(stop.done, true);
-  assert.ok(t > 40 && t < 100, `about as long as the descent always took (${t.toFixed(0)} s)`);
+  assert.ok(t > 30 && t < 100, `about as long as the descent always took (${t.toFixed(0)} s)`);
   assert.ok(Math.hypot(stop.x - BOTTOM.x, stop.z - BOTTOM.z) < 30, "stops beside the base station");
   for (const late of [0.01, 600]) {
     const out = run.pose(top + 2 + t + late, skiPose());

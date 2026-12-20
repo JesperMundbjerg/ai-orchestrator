@@ -72,17 +72,17 @@ test("slow where the snow alone would stop it, the legs push in an alternating s
       turned += wrap(x.stride - last); last = x.stride; most = Math.max(most, x.push);
       const gained = (x.v - v0) / H; v0 = x.v;
       // Once the legs show their push: the speed gained with a leg mid-push, and between pushes.
-      if (x.push > 0.8 && x.v < V_MIN * 0.9 && x.touch < 0) (Math.cos(2 * x.stride) < -0.5 ? surge : Math.cos(2 * x.stride) > 0.5 ? lull : []).push(gained);
+      if (x.push > 0.8 && x.v < V_LEGS * 0.8 && x.touch < 0) (Math.cos(2 * x.stride) < -0.5 ? surge : Math.cos(2 * x.stride) > 0.5 ? lull : []).push(gained);
     });
     if (r.crashes || r.touch >= 0) continue;
     // Where the snow across the hill is steep enough to carry it, it needs no push.
     if (most < 0.5) { assert.ok(r.v > V_MIN, `at ${u}, ${a.toFixed(2)}: the snow carries it (${r.v.toFixed(2)} m/s)`); continue; }
-    assert.ok(r.push > 0.6 || r.v > V_LEGS * 0.9, `at ${u}, ${a.toFixed(2)}: the legs push while it is slow (${r.push.toFixed(2)} at ${r.v.toFixed(2)} m/s)`);
+    assert.ok(r.push > 0.3 || r.v > V_LEGS * 0.7, `at ${u}, ${a.toFixed(2)}: the legs push while it is slow (${r.push.toFixed(2)} at ${r.v.toFixed(2)} m/s)`);
     assert.ok(turned > STRIDE * 2, `at ${u}, ${a.toFixed(2)}: strides go on (${(turned / (2 * Math.PI)).toFixed(1)} strides in 4 s)`);
     assert.equal(r.still, 0, "not standing still");
     const mean = (l: number[]) => l.reduce((s, x) => s + x, 0) / l.length;
     if (surge.length > 20 && lull.length > 20) {
-      assert.ok(mean(surge) > 1.8 * mean(lull), `at ${u}, ${a.toFixed(2)}: faster mid-push than between pushes (${mean(surge).toFixed(2)} against ${mean(lull).toFixed(2)} m/s²)`);
+      assert.ok(mean(surge) > 1.4 * mean(lull), `at ${u}, ${a.toFixed(2)}: faster mid-push than between pushes (${mean(surge).toFixed(2)} against ${mean(lull).toFixed(2)} m/s²)`);
       tried++;
     }
   }

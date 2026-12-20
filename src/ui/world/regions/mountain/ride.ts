@@ -4,6 +4,7 @@
 import { seatPose, type SeatPose, type Riding, type Skiing } from "./liftRide.ts";
 import { CHAIRS, GAUGE, HANGER, LIFT_SPEED, POSE, QUEUE, SEAT, SKIERS, type Placement, placement, type SkiArea } from "./ski.ts";
 import { seatedAt } from "../../owlPose.ts";
+import { HURRY, STRIDE, V_LEGS } from "./steer.ts";
 
 /** Boarding needs this much line left, so a click near the top does not end the ride at once. */
 export const MIN_RIDE = 15;
@@ -92,7 +93,7 @@ export function riding(area: SkiArea, ride: Ride, skis?: { off: (seconds: number
 // the moment it joins, a pure function of time from then, so a hidden tab still finds it riding.
 
 /** The lift line's mouth: back from the loading point to MOUTH_BACK behind the queue's tail, from MOUTH_IN inside the queue's lane to MOUTH_OUT outside it. */
-export const MOUTH_BACK = 13, MOUTH_IN = 4, MOUTH_OUT = 6;
+export const MOUTH_BACK = 13, MOUTH_IN = 8, MOUTH_OUT = 12;
 /**
  * The skis point at the lift: within this of straight up the line (radians). At the bottom of its
  * lane straight down the run is about 1.6 from it, and steering down the run to a stop beside the
@@ -101,9 +102,9 @@ export const MOUTH_BACK = 13, MOUTH_IN = 4, MOUTH_OUT = 6;
 export const TOWARD = 0.75;
 /** The eagle's lane beside the queue, this far out from the line (the queue's lane is GAUGE out), up to LANE_TOP from the loading point. */
 export const LANE = GAUGE + 1.8, LANE_TOP = -1.5;
-/** Skating up the line at up to V_LINE; slowing at SLOW m/s², pushing on at GAIN, and easing to a stop at the lane's top at STOP. */
-export const V_LINE = 2.5;
-const SLOW = 1.5, GAIN = 1.2, STOP = 0.8;
+/** Skating up the line at up to V_LINE; slowing at SLOW m/s², pushing on at GAIN (a skater's push-off, steer.ts's PUSH), and easing to a stop at the lane's top at STOP. */
+export const V_LINE = 4;
+const SLOW = 1.5, GAIN = 3, STOP = 1.2;
 /** Into the seat's place over the last SLIDE seconds before the chair is there; it is at the lane's top at least SLIDE before. */
 export const SLIDE = 1.2;
 /** It sets off only when no skier on the snow will come within CLEAR of it on its way; else it waits WAIT_STEP longer, at most WAIT_MOST. */
@@ -111,7 +112,7 @@ export const CLEAR = 1.3;
 const WAIT_STEP = 0.5, WAIT_MOST = 8;
 /** Onto its lane BEND metres ahead for each metre across. */
 const BEND = 1.8;
-const STEP = 1 / 120, STRIDE = 5.2, EFFORT = 0.25, VIEW = 0.8, LEAN_IN = 0.12;
+const STEP = 1 / 120, EFFORT = 0.25, VIEW = 0.8, LEAN_IN = 0.12;
 
 /** Plan point (x, z) in the lift's frame: metres up the line from the bottom station, and to the right of it. */
 export function liftFrame(area: SkiArea, x: number, z: number, out: { along: number; across: number }) {
@@ -247,7 +248,7 @@ export function lineUp(area: SkiArea, seconds: number, x: number, z: number, yaw
   for (let i = 0; i < steps; i++) {
     const j = i - Math.round(wait / STEP), here = j < 0 ? 0 : arcs[j]!, pace = (here - before) / STEP;
     effort += ((j < 0 ? 0 : pushed[j]!) - effort) * (1 - Math.exp(-STEP / EFFORT));
-    phase = (phase + STRIDE * effort * STEP) % (Math.PI * 2);
+    phase = (phase + STRIDE * (1 + HURRY * (1 - Math.min(1, pace / V_LEGS))) * effort * STEP) % (Math.PI * 2);
     pointAt(way, here, p);
     const ahead = pointAt(way, here + 0.25, { x: 0, z: 0, yaw: 0 }).yaw, behind = pointAt(way, Math.max(0, here - 0.25), { x: 0, z: 0, yaw: 0 }).yaw;
     const bend = here > 0.25 ? wrap(ahead - behind) / 0.5 : 0;
