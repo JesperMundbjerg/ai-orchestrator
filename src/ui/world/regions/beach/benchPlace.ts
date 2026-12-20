@@ -12,8 +12,8 @@ import { STAND_SEAT_COUNT } from "./standPlace.ts";
 export const BENCH = { out: 8.2, along: 5.4, seatTop: 0.48, seatHalf: 0.95, seatFront: 0.19 } as const;
 /** Benches on the beach: two courts, two each. */
 export const BENCH_COUNT = 4;
-/** One pair of sunglasses at most (sunglasses.ts builds it within this). */
-export const PAIR_TRIANGLES = 620;
+/** One pair of sunglasses at most (sunglasses.ts builds it within this: 640, the lenses three rings deep for their curve and their mirror gradient). */
+export const PAIR_TRIANGLES = 660;
 /** Every seat the eagle can take, a pair waiting on each: the benches and the stands' seats (standPlace.ts). */
 export const SEAT_COUNT = BENCH_COUNT + STAND_SEAT_COUNT;
 /** What the sunglasses cost at most (Bench.tsx): one merged mesh with a pair on each seat. */

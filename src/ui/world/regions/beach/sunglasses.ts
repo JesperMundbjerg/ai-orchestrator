@@ -1,4 +1,5 @@
-// The seats' sunglasses: one small vertex-coloured geometry, built in the eagle model's own units
+// The seats' sunglasses: one small vertex-coloured geometry (a gold wire frame round blue-violet
+// mirrored lenses; sunglassesLook.ts gives them their shine), built in the eagle model's own units
 // round the bridge (BRIDGE in the model's frame: X to its right, Y up, Z back, the face to −Z), so
 // worn they sit at BRIDGE on its head frame (Bird's head matrix, benchSit.head), held by the wing at
 // HINGE (the left lens's outer end, where its arm starts), and lying on a seat by `lying`.
@@ -34,8 +35,16 @@ export function faceWidth(z: number): number {
  */
 export const LENS = { z: -0.473, y: 0.178, rz: 0.029, ry: 0.0205, gap: 0.017, lean: 0.36, square: 3 } as const;
 const RIM = 0.0045, SEG = 18, SIDES = 5, ARM = 0.0036;
-/** The frame's colour; the lens dark, a little bluer and lighter at its foot, with a pale streak across its top for the sky's reflection. */
-const FRAME = [0.035, 0.035, 0.04], DARK = [0.02, 0.025, 0.035], FOOT = [0.07, 0.1, 0.14], STREAK = [0.42, 0.48, 0.55];
+/** How much deeper a lens's foot hangs at its front (the nose's side) than at its middle: a light aviator teardrop. */
+const TEAR = 0.1;
+/** The lens's rings out from its middle (fractions of its outline): enough for its wrap on the face and its gradient. */
+const RINGS = [0.36, 0.7, 0.98] as const;
+/**
+ * Linear colours, worn as a metal's reflectance (sunglassesLook.ts: everything is metal): the frame
+ * gold; the lens a mirror coating from violet at its top through electric blue to ice blue at its foot.
+ */
+export const FRAME = [1.0, 0.6, 0.17] as const;
+export const LENS_TOP = [0.5, 0.1, 0.78] as const, LENS_MID = [0.1, 0.24, 0.95] as const, LENS_FOOT = [0.1, 0.62, 0.98] as const;
 
 type P = [number, number, number];
 /** A point of the right lens's surface: (u, v) in its unit square, u forward (−z), v up. */
@@ -43,11 +52,12 @@ function lensPoint(u: number, v: number, grow = 0): P {
   const z = LENS.z - u * (LENS.rz + grow), y = LENS.y + v * (LENS.ry + grow);
   return [faceWidth(z) + LENS.gap + (y - LENS.y) * LENS.lean, y, z];
 }
-/** The outline: the superellipse at angle a (0 forward, π/2 up). */
-const outline = (a: number, grow = 0): P => {
-  const c = Math.cos(a), s = Math.sin(a), e = 2 / LENS.square;
-  // A touch flatter along the top than the bottom.
-  return lensPoint(Math.sign(c) * Math.abs(c) ** e, Math.sign(s) * Math.abs(s) ** e * (s > 0 ? 0.94 : 1), grow);
+/** The outline, scaled k about the middle: the superellipse at angle a (0 forward, π/2 up). */
+const outline = (a: number, grow = 0, k = 1): P => {
+  const c = Math.cos(a), s = Math.sin(a), e = 2 / LENS.square, u = Math.sign(c) * Math.abs(c) ** e;
+  // A straighter brow along the top; the foot hangs a little deeper towards the nose.
+  const v = s > 0 ? Math.abs(s) ** (2 / (LENS.square + 1.5)) * 0.94 : -(Math.abs(s) ** e) * (1 + TEAR * Math.max(0, u));
+  return lensPoint(u * k, v * k, grow);
 };
 /** Where the wing holds them: the left lens's outer end (the hinge), model frame. */
 const hinge = outline(Math.PI, RIM * 0.5);
@@ -58,18 +68,20 @@ const ARM_PATH = (side: number): P[] => {
   const h = outline(Math.PI - 0.12, RIM * 0.4);
   return [[side * h[0], h[1], h[2]], [side * 0.0885, LENS.y + 0.011, -0.425], [side * 0.087, LENS.y + 0.011, -0.4], [side * 0.0855, LENS.y + 0.002, -0.386]];
 };
-const lowest = outline(-Math.PI / 2)[1];
+/** The outline's lowest point (forward of the middle, where the teardrop hangs). */
+const lowest = Math.min(...Array.from({ length: 4 * SEG }, (_, i) => outline((i / (4 * SEG)) * Math.PI * 2)[1]));
 export const LENS_BOTTOM = lowest - RIM - BRIDGE[1];
 const tip = ARM_PATH(1)[3]!;
 /** Lying, the glasses tip back this far about the lens bottoms so the arms' tips rest on the seat too. */
 export const LIE_TILT = Math.atan2(tip[1] - ARM - (lowest - RIM), tip[2] - LENS.z);
 
-/** The geometry, relative to the bridge: about 18 cm across in the model's units (the head is about 15 cm across at the eyes), under 620 triangles. */
+/** The geometry, relative to the bridge: about 18 cm across in the model's units (the head is about 15 cm across at the eyes), within PAIR_TRIANGLES (benchPlace.ts). */
 export function sunglassesGeometry(): BufferGeometry {
-  const pos: number[] = [], col: number[] = [];
-  const tri = (a: P, b: P, c: P, ca: number[], cb = ca, cc = ca) => {
+  const pos: number[] = [], col: number[] = [], glass: number[] = [];
+  const tri = (a: P, b: P, c: P, ca: readonly number[], cb = ca, cc = ca, isLens = 0) => {
     for (const p of [a, b, c]) pos.push(p[0] - BRIDGE[0], p[1] - BRIDGE[1], p[2] - BRIDGE[2]);
     for (const rgb of [ca, cb, cc]) col.push(rgb[0]!, rgb[1]!, rgb[2]!);
+    glass.push(isLens, isLens, isLens);
   };
   /** A tube along points (closed: back to the first), radius r. */
   const tube = (pts: P[], r: number, closed: boolean) => {
@@ -99,26 +111,19 @@ export function sunglassesGeometry(): BufferGeometry {
     }
   };
   const mirror = (p: P, side: number): P => [side * p[0], p[1], p[2]];
-  /** The lens's colour at height v (−1 foot to 1 top): dark, lighter at the foot, a streak near the top. */
-  const tint = (v: number) => {
-    const foot = Math.max(0, -v) ** 1.5, streak = Math.max(0, 1 - Math.abs(v - 0.45) / 0.2) * 0.7;
-    return [0, 1, 2].map((k) => DARK[k]! + (FOOT[k]! - DARK[k]!) * foot + (STREAK[k]! - DARK[k]!) * streak);
-  };
   for (const side of [1, -1]) {
-    // The lens: a middle, an inner ring and the outline (wrapped on the face), facing out; the rim round it.
-    const at = (a: number, k: number): P => {
-      const c = Math.cos(a), s = Math.sin(a), e = 2 / LENS.square;
-      return mirror(lensPoint(Math.sign(c) * Math.abs(c) ** e * k, Math.sign(s) * Math.abs(s) ** e * (s > 0 ? 0.94 : 1) * k), side);
-    };
+    // The lens: a middle and rings out to the outline (wrapped on the face), facing out; the rim round it.
+    const at = (a: number, k: number): P => mirror(outline(a, 0, k), side);
     const mid = mirror(lensPoint(0, 0), side);
     for (let i = 0; i < SEG; i++) {
       const a0 = (i / SEG) * Math.PI * 2, a1 = ((i + 1) / SEG) * Math.PI * 2;
-      const i0 = at(a0, 0.5), i1 = at(a1, 0.5), o0 = at(a0, 0.98), o1 = at(a1, 0.98);
-      const v = (p: P) => (p[1] - LENS.y) / LENS.ry;
       // Wound so the front faces out (away from the head), for either side.
-      const t = (a: P, b: P, c: P) => (side > 0 ? tri(a, c, b, tint(v(a)), tint(v(c)), tint(v(b))) : tri(a, b, c, tint(v(a)), tint(v(b)), tint(v(c))));
-      t(mid, i1, i0);
-      t(i0, i1, o1); t(i0, o1, o0);
+      const t = (a: P, b: P, c: P) => (side > 0 ? tri(a, c, b, lensTint(a), lensTint(c), lensTint(b), 1) : tri(a, b, c, lensTint(a), lensTint(b), lensTint(c), 1));
+      t(mid, at(a1, RINGS[0]), at(a0, RINGS[0]));
+      for (let r = 1; r < RINGS.length; r++) {
+        const i0 = at(a0, RINGS[r - 1]!), i1 = at(a1, RINGS[r - 1]!), o0 = at(a0, RINGS[r]!), o1 = at(a1, RINGS[r]!);
+        t(i0, i1, o1); t(i0, o1, o0);
+      }
     }
     tube(Array.from({ length: SEG }, (_, i) => mirror(outline((i / SEG) * Math.PI * 2), side)), RIM, true);
     // The arm: from the hinge back along the side of the head, over the eye line, ending behind it.
@@ -130,8 +135,37 @@ export function sunglassesGeometry(): BufferGeometry {
   const g = new BufferGeometry();
   g.setAttribute("position", new Float32BufferAttribute(pos, 3));
   g.setAttribute("color", new Float32BufferAttribute(col, 3));
-  g.computeVertexNormals();
+  g.setAttribute("lens", new Float32BufferAttribute(glass, 1));
+  g.setAttribute("normal", new Float32BufferAttribute(smoothNormals(pos), 3));
   return g;
+}
+
+/** The lens's coating at a point (by its height on the lens: foot −1 to top 1): violet, blue, ice blue. */
+export function lensTint(p: readonly number[]): number[] {
+  const v = Math.max(-1, Math.min(1, (p[1]! - LENS.y) / LENS.ry));
+  const [a, b, t] = v > 0 ? [LENS_MID, LENS_TOP, v ** 0.8] : [LENS_MID, LENS_FOOT, (-v) ** 1.2];
+  return [0, 1, 2].map((k) => a[k]! + (b[k]! - a[k]!) * t);
+}
+
+/**
+ * Normals shared by every triangle meeting at a point (the mesh is unindexed): a round wire and a
+ * smoothly curved lens, so the mirror carries one unbroken reflection instead of facets.
+ */
+function smoothNormals(pos: readonly number[]): number[] {
+  const sums = new Map<string, [number, number, number]>(), keys: string[] = [];
+  for (let i = 0; i < pos.length; i += 9) {
+    const ax = pos[i + 3]! - pos[i]!, ay = pos[i + 4]! - pos[i + 1]!, az = pos[i + 5]! - pos[i + 2]!;
+    const bx = pos[i + 6]! - pos[i]!, by = pos[i + 7]! - pos[i + 1]!, bz = pos[i + 8]! - pos[i + 2]!;
+    // The face's normal, weighted by its area.
+    const nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+    for (let k = 0; k < 9; k += 3) {
+      const key = `${pos[i + k]!.toFixed(6)},${pos[i + k + 1]!.toFixed(6)},${pos[i + k + 2]!.toFixed(6)}`;
+      keys.push(key);
+      const s = sums.get(key);
+      if (s) { s[0] += nx; s[1] += ny; s[2] += nz; } else sums.set(key, [nx, ny, nz]);
+    }
+  }
+  return keys.flatMap((key) => { const [x, y, z] = sums.get(key)!, l = Math.hypot(x, y, z) || 1; return [x / l, y / l, z / l]; });
 }
 
 const X = new Vector3(1, 0, 0), Y = new Vector3(0, 1, 0), q = new Quaternion(), m = new Matrix4();

@@ -1,5 +1,5 @@
 // Sitting by the beach-volley courts (bench.ts has the rules): a pair of sunglasses waiting on each
-// seat, the four benches' and the stands' (one merged mesh, under 620 triangles a pair; only a pair
+// seat, the four benches' and the stands' (one merged mesh, within PAIR_TRIANGLES a pair; only a pair
 // that moves has its vertices written again, while it moves, so the beach's instance budget is left
 // alone), a click on a seat (a ray tested against each seat's box: nothing drawn for it) that sends
 // the eagle there to sit (benchSit.ts, read by Player), and each seat's ride: a seat that stays put,
@@ -12,8 +12,7 @@
 // for frames only while the eagle sits here or the glasses fall back.
 import { useEffect, useMemo } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
-import { BufferAttribute, BufferGeometry, Matrix3, Matrix4, Mesh, MeshStandardMaterial, Quaternion, Raycaster, Vector2, Vector3, type Object3D } from "three";
-import { hazed } from "../../wilds/haze.ts";
+import { BufferAttribute, BufferGeometry, Matrix3, Matrix4, Mesh, Quaternion, Raycaster, Vector2, Vector3, type Object3D } from "three";
 import { usePace } from "../../Pace.tsx";
 import { HAND_TIP } from "../../eagleRig.ts";
 import { OWL_SCALE, seatedAt, type OwlPose } from "../../owlPose.ts";
@@ -22,6 +21,7 @@ import { COURTS } from "./region.ts";
 import { approach, benchHit, benchSeat, DROP, droppingAt, GLASSES_Z, glassesAt, lookTo, perchAt, RELEASE, SEATS, toWorld, VIEW_PITCH, VIEW_TURN, wingTarget } from "./bench.ts";
 import { benchOf, benchSit, WING, type BenchRide } from "./benchSit.ts";
 import { BRIDGE, HINGE, lying, sunglassesGeometry } from "./sunglasses.ts";
+import { sunglassesMaterial } from "./sunglassesLook.ts";
 
 const BALL = "Beach rally — ball";
 /** What may stand between the view and a seat: the beach's solids (Draw.tsx), and the wilds' land with its trees and rocks (wilds/Wilds.tsx; Player finds it by the same name). */
@@ -64,11 +64,11 @@ export function Benches() {
     const n = base.count, count = SEATS.length;
     const geometry = new BufferGeometry();
     const positions = new BufferAttribute(new Float32Array(n * 3 * count), 3), turned = new BufferAttribute(new Float32Array(n * 3 * count), 3);
-    const colors = new Float32Array(n * 3 * count);
-    for (let i = 0; i < count; i++) colors.set(pair.getAttribute("color").array as Float32Array, i * n * 3);
-    geometry.setAttribute("position", positions); geometry.setAttribute("normal", turned); geometry.setAttribute("color", new BufferAttribute(colors, 3));
-    // Dark lenses with a sheen: smooth and a little metallic, so the sun glints off them.
-    const material = hazed(new MeshStandardMaterial({ vertexColors: true, roughness: 0.18, metalness: 0.4 }), "near");
+    const colors = new Float32Array(n * 3 * count), lens = new Float32Array(n * count);
+    for (let i = 0; i < count; i++) { colors.set(pair.getAttribute("color").array as Float32Array, i * n * 3); lens.set(pair.getAttribute("lens").array as Float32Array, i * n); }
+    geometry.setAttribute("position", positions); geometry.setAttribute("normal", turned); geometry.setAttribute("color", new BufferAttribute(colors, 3)); geometry.setAttribute("lens", new BufferAttribute(lens, 1));
+    // A gold frame and blue-violet mirror lenses, reflecting their own beach sky (sunglassesLook.ts).
+    const material = sunglassesMaterial();
     const mesh = new Mesh(geometry, material);
     mesh.name = "Beach volley — sunglasses";
     mesh.frustumCulled = false;
@@ -283,6 +283,7 @@ export function Benches() {
       benchSit.call = null;
       delete (window as unknown as { __bench?: unknown }).__bench;
       mesh.geometry.dispose();
+      built.material.envMap?.dispose();
       built.material.dispose();
       mesh.dispose();
     };
