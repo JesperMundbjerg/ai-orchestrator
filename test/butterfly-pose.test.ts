@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { flightPose } from "../src/ui/world/flight.ts";
 import { owlPose, poseOwl, PLATE, SIT_HEIGHT, type Lie, type P3 } from "../src/ui/world/owlPose.ts";
 import { avatarMotion, type AvatarMotion } from "../src/ui/world/avatars/registry.ts";
-import { BASK_S, BEAT_DOWN, BEAT_UP, CLOSED, RAIL_BACK, RAIL_UP, beat, butterflyPose, flutter, perchOpen, poseButterfly, stepFlutter, type ButterflyPose, type Flutter } from "../src/ui/world/avatars/butterflyPose.ts";
+import { BASK_S, BEAT_DOWN, BEAT_UP, CLOSED, FORE_HINGE, RAIL_BACK, RAIL_UP, SKI_LEAN_MOST, beat, butterflyPose, flutter, perchOpen, poseButterfly, stepFlutter, type ButterflyPose, type Flutter } from "../src/ui/world/avatars/butterflyPose.ts";
 
 // The butterfly's pose (src/ui/world/avatars/butterflyPose.ts), pure: its wings stay within what a
 // butterfly can do, it flutters in bursts with glides, basks slowly when still, perches on the chair's
@@ -126,5 +126,29 @@ test("on the skis it stands on both bindings' plates, wings up for balance", () 
       assert.ok(Math.abs(w.x - s.x) < 0.02, `foot ${k} over its own ski`);
     }
     for (const wing of p.fore) assert.ok(wing > 0.3 && wing < CLOSED, "held up in a V");
+  }
+});
+
+test("in a hard carve or a skid it angulates over its feet: the lean stops at SKI_LEAN_MOST and the low wing stays clear of the snow", () => {
+  const WING = 0.77; // a forewing's reach from its hinge, in the root's units
+  for (const [lean, skid, clear] of [[0.85, 0, 0.45], [-0.85, 0, 0.45], [0.6, 0, 0.45], [0.85, Math.PI / 2, 0.15], [-0.6, Math.PI / 2, 0.15], [0.4, 0.4, 0.15]] as const) {
+    const r = run({ ski: 1, worn: 1, moving: 1, skiRoll: lean, skid }, { roll: lean, pitch: 0, bank: 0, skid });
+    r.owl.skis = true;
+    // Heights in the world: Player turns the whole avatar by -roll about its long axis.
+    const up = (x: number, y: number) => x * Math.sin(-lean) + y * Math.cos(-lean);
+    for (let i = 0; i < 240; i++) {
+      const p = r.step(1 / 60);
+      assert.ok(Math.abs(p.roll - lean) <= SKI_LEAN_MOST + 1e-9, `the body leans at most ${SKI_LEAN_MOST} (${(lean - p.roll).toFixed(2)})`);
+      const snow = Math.min(...p.skis.map((k) => up(k.x, k.y)));
+      for (let w = 0; w < 2; w++) {
+        const side = w ? 1 : -1, a = p.fore[w]!;
+        const tip = rooted(p, { x: side * (FORE_HINGE[0] + WING * Math.cos(a)), y: FORE_HINGE[1] + WING * Math.sin(a), z: 0 });
+        assert.ok(up(tip.x, tip.y) - snow > clear, `wing ${w} clear of the snow (${(up(tip.x, tip.y) - snow).toFixed(3)}, lean ${lean}, skid ${skid})`);
+      }
+      for (let k = 0; k < 4; k++) {
+        const s = p.skis[k < 2 ? 0 : 1], f = rooted(p, p.feet[k]!);
+        assert.ok(Math.abs(f.y - (s.y + PLATE)) < 0.02 && Math.abs(f.x - s.x) < 0.02, `foot ${k} still on its plate`);
+      }
+    }
   }
 });

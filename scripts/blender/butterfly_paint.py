@@ -1,8 +1,9 @@
 # Procedural paint for the founder's peacock butterfly (scripts/blender/butterfly.py): one 2048 px
 # atlas painted with numpy, deterministic. Layers: base colour with alpha (the wings' outline and
 # the fur's strands are cut out by it), a height field (turned into the normal map), roughness, and
-# an iridescence mask (where the structural blue scales shine; the runtime reads it from the ORM
-# image's red channel). No photo pixels: every scale, vein, hair and facet is drawn here.
+# a mask of the structural blue scales (`iris`), which `specular` turns into the wings' specular
+# colour: those scales flash blue when the light catches them. No photo pixels: every scale, vein,
+# hair and facet is drawn here.
 #
 # The wings are painted scale by scale: rows of overlapping scales radiate from each wing's base,
 # each scale one colour (sampled at its middle), so the eyespots' edges are a mosaic of scales, as on
@@ -460,6 +461,26 @@ def paint_antenna(atlas, seed, club_from):
 
 
 # ------------------------------------------------------------------ finishing
+
+# The structural blue scales reflect up to SPEC_BOOST times a plain dielectric's 4% (the exporter
+# writes it as KHR_materials_specular's colour factor; the texture scales it back to 1/SPEC_BOOST,
+# a dielectric's own, everywhere else).
+SPEC_BOOST = 16.0
+
+
+def specular(atlas):
+    """The wings' specular colour, half size, sRGB-encoded: neutral everywhere (1 / SPEC_BOOST) but on
+    the blue scales, which reflect their own blue, at most SPEC_BOOST x 4 % = 64 % in its strongest
+    channel: they flash at glancing angles and wherever the sun's highlight crosses them."""
+    mask = np.clip((atlas.iris - 0.12) / 0.7, 0.0, 1.0)[..., None]
+    c = np.clip(atlas.colour, 0.0, 1.0)
+    lin = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    hue = lin / np.maximum(lin.max(axis=-1, keepdims=True), 1e-4)
+    spec = (1.0 / SPEC_BOOST) * (1.0 - mask) + hue * mask
+    h, w = spec.shape[:2]
+    spec = spec.reshape(h // 2, 2, w // 2, 2, 3).mean(axis=(1, 3))
+    return np.where(spec <= 0.0031308, spec * 12.92, 1.055 * spec ** (1 / 2.4) - 0.055)
+
 
 def bleed(atlas, passes=10):
     """Spread colour into the cut-out pixels so mipmaps don't fringe the outline with black."""

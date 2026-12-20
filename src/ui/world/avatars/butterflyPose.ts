@@ -50,6 +50,10 @@ const ON_RAIL = STAND * 0.8;
 const SEAT_SKI_BACK = 0.15;
 /** Standing on the skis: its feet on each binding's plate, the mid leg ahead of the hind (along the ski, -Z ahead). */
 const ON_SKI: readonly [number, number] = [-0.13, 0.1];
+/** In a carve its body leans with the skis only so far (radians); past that it angulates back over its feet, so the low wing stays well clear of the snow. */
+export const SKI_LEAN_MOST = 0.5;
+/** On the skis neither wing dips below this, measured from level in the world (radians, the lean included): spread as an air brake in a skid, the low one still clears the snow. */
+const SKI_WING_LOWEST = 0.45;
 /** Flying, the body is pitched nose-up this far (and less as it speeds up), and hops this high over the ground. */
 const FLY_PITCH = 0.34, HOP = 0.06;
 
@@ -186,9 +190,11 @@ export function poseButterfly(out: ButterflyPose, f: Flutter, m: AvatarMotion, o
     const side = i ? 1 : -1;
     const outer = 1 - side * lean * 0.45;
     const fw = flyFore * (flyFore > GLIDE_RAISE ? 1 : outer), hw = flyHind * (flyHind > GLIDE_RAISE ? 1 : outer);
-    const tilt = side * skiLean * 0.35;
-    out.fore[i] = wf * fw + ws * perched + wk * (skiWing + tilt);
-    out.hind[i] = wf * hw + ws * (perched - 0.02) + wk * (skiWing - 0.02 + tilt);
+    // The body leans by -min(lean, SKI_LEAN_MOST) in the world, which lowers the wing on the inside of
+    // the turn by as much: it is raised against it, and never further down than SKI_WING_LOWEST.
+    const tilt = side * skiLean * 0.35, floor = SKI_WING_LOWEST + side * Math.max(-SKI_LEAN_MOST, Math.min(SKI_LEAN_MOST, m.skiRoll));
+    out.fore[i] = wf * fw + ws * perched + wk * Math.max(floor, skiWing + tilt);
+    out.hind[i] = wf * hw + ws * (perched - 0.02) + wk * Math.max(floor, skiWing - 0.02 + tilt);
     // Closed, the forewing slides back between the hindwings; beating, it sweeps forward on the
     // downstroke; skidding, both reach forward to brake.
     const closed = unit((out.fore[i]! - 1.1) / (CLOSED - 1.1));
@@ -217,7 +223,7 @@ export function poseButterfly(out: ButterflyPose, f: Flutter, m: AvatarMotion, o
   out.at.y = wf * flyBob + ws * seatY + wk * (skisTop + STAND * 0.92);
   out.at.z = ws * seatZ + wk * 0.01;
   out.pitch = wf * flyPitch + ws * 0.06 + wk * (0.08 + 0.1 * row);
-  out.roll = ws * owl.roll * 0.6;
+  out.roll = ws * owl.roll * 0.6 + wk * (m.skiRoll - Math.max(-SKI_LEAN_MOST, Math.min(SKI_LEAN_MOST, m.skiRoll)));
   out.abdomen = wf * (-0.1 + 0.05 * rise * active * (1 - g)) + ws * 0.04 + wk * 0.02;
   out.look = owl.look * 0.6 * (ws + wk);
   out.nod = -out.pitch * 0.4 + 0.08 * Math.sin(t * 0.7) * ws;

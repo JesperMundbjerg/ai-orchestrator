@@ -444,7 +444,7 @@ def image(name, pixels, colourspace):
     return img
 
 
-def material(name, base, normal, orm, kind):
+def material(name, base, normal, orm, kind, spec=None):
     m = bpy.data.materials.new(name)
     m.use_nodes = True
     nt = m.node_tree
@@ -479,6 +479,13 @@ def material(name, base, normal, orm, kind):
         bsdf.inputs["Sheen Weight"].default_value = 1.0
         bsdf.inputs["Sheen Roughness"].default_value = 0.4
         bsdf.inputs["Sheen Tint"].default_value = (0.16, 0.13, 0.12, 1.0)
+        # The blue scales are structural colour: a strong, blue specular there (the texture), a
+        # dielectric's plain 4 % elsewhere. A level above 0.5 multiplies F0 by twice it; the exporter
+        # writes that into specularColorFactor (SPEC_BOOST) with the texture as specularColorTexture.
+        stex = nt.nodes.new("ShaderNodeTexImage")
+        stex.image = spec
+        nt.links.new(stex.outputs["Color"], bsdf.inputs["Specular Tint"])
+        bsdf.inputs["Specular IOR Level"].default_value = paint.SPEC_BOOST / 2
     if kind == "fur":
         bsdf.inputs["Sheen Weight"].default_value = 1.0
         bsdf.inputs["Sheen Roughness"].default_value = 0.6
@@ -542,9 +549,10 @@ def main():
     paint.bleed(atlas)
     colour = np.dstack([np.clip(atlas.colour, 0, 1), atlas.alpha])
     normal = paint.normal_map(paint.blur(atlas.height, 1), 5.0)
-    # The ORM image: red is not occlusion here but where the structural blue shines (the runtime's
-    # iridescence map), green roughness, blue metalness (none).
-    orm = np.dstack([np.clip(atlas.iris, 0, 1), np.clip(atlas.rough, 0, 1), np.zeros_like(atlas.rough)])
+    # The ORM image: no occlusion (red), green roughness, blue metalness (none).
+    orm = np.dstack([np.zeros_like(atlas.rough), np.clip(atlas.rough, 0, 1), np.zeros_like(atlas.rough)])
+    # The wings' specular colour: the structural blue scales flash blue (KHR_materials_specular).
+    spec_img = image("butterfly_specular", paint.specular(atlas), "sRGB")
     base_img = image("butterfly_colour", colour, "sRGB")
     normal_img = image("butterfly_normal", normal, "Non-Color")
     orm_img = image("butterfly_orm", orm, "Non-Color")
@@ -552,7 +560,7 @@ def main():
         base_img.filepath_raw = ATLAS_PNG
         base_img.file_format = "PNG"
         base_img.save()
-    mats = [material("butterfly_wings", base_img, normal_img, orm_img, "wings"),
+    mats = [material("butterfly_wings", base_img, normal_img, orm_img, "wings", spec_img),
             material("butterfly_body", base_img, normal_img, orm_img, "body"),
             material("butterfly_fur", base_img, normal_img, orm_img, "fur")]
 

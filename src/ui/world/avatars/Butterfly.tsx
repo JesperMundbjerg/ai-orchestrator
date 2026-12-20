@@ -1,6 +1,6 @@
 import { useEffect, useMemo, type RefObject } from "react";
 import { createPortal, useFrame, useThree } from "@react-three/fiber";
-import { BufferAttribute, InstancedMesh, Matrix4, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Quaternion, SkinnedMesh, Vector3, type Material, type Object3D } from "three";
+import { BufferAttribute, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Quaternion, SkinnedMesh, Vector3, type Material, type Object3D } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { clone } from "three/addons/utils/SkeletonUtils.js";
 import type { OwlPose } from "../owlPose.ts";
@@ -19,8 +19,8 @@ const passThrough = () => {};
 /**
  * The peacock butterfly (scripts/blender/butterfly.py makes it), loaded with this module, which
  * Player imports only once the butterfly is chosen: the eagle stays the office's only download until
- * then. Its wings get the thin-film shimmer of real scales here (the glTF exporter keeps the sheen
- * but not Blender's thin film): the ORM texture's red channel, unused by glTF, marks the blue scales.
+ * then. Its materials come as made: the wings' velvet sheen and the structural blue scales' strong blue
+ * specular (KHR_materials_specular), which flashes as a beat tilts them through the sun's reflection.
  */
 const model = await new GLTFLoader().loadAsync(new URL("../models/butterfly.glb", import.meta.url).href).then((gltf) => {
   gltf.scene.traverse((o) => {
@@ -30,12 +30,6 @@ const model = await new GLTFLoader().loadAsync(new URL("../models/butterfly.glb"
     const list: Material[] = Array.isArray(o.material) ? o.material : [o.material];
     for (const m of list) {
       if (m.alphaTest > 0) m.alphaToCoverage = true;
-      if (m.name === "butterfly_wings" && m instanceof MeshPhysicalMaterial && m.roughnessMap) {
-        m.iridescence = 1;
-        m.iridescenceMap = m.roughnessMap;
-        m.iridescenceIOR = 1.5;
-        m.iridescenceThicknessRange = [260, 420];
-      }
     }
   });
   return gltf.scene;

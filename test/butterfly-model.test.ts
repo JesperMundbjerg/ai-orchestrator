@@ -29,9 +29,9 @@ const image = (g: Glb, i: number) => {
   return g.bin.subarray(view.byteOffset ?? 0, (view.byteOffset ?? 0) + view.byteLength);
 };
 
-test("the butterfly stays within its budget: 3 MB, three textures at most 2048 px, one mesh, three draw calls", () => {
+test("the butterfly stays within its budget: 3 MB, four textures at most 2048 px, one mesh, three draw calls", () => {
   assert.ok(statSync(GLB).size <= 3 * 1024 * 1024, `GLB ${statSync(GLB).size} bytes`);
-  assert.ok(glb.json.images.length > 0 && glb.json.images.length <= 3);
+  assert.ok(glb.json.images.length > 0 && glb.json.images.length <= 4, "colour, normal, roughness and the wings' specular colour");
   for (let i = 0; i < glb.json.images.length; i++) {
     assert.equal(glb.json.images[i]!.mimeType, "image/webp");
     const [w, h] = webpSize(image(glb, i));
@@ -44,11 +44,17 @@ test("the butterfly stays within its budget: 3 MB, three textures at most 2048 p
   assert.ok(triangles <= 25_000, `${triangles} triangles`);
 });
 
-test("its materials: alpha-cut wings with a sheen, an opaque body, double-sided fur cards", () => {
+test("its materials: alpha-cut wings with a sheen and flashing blue scales, an opaque body, double-sided fur cards", () => {
   const byName = new Map(glb.json.materials.map((m) => [m.name, m]));
   const wings = byName.get("butterfly_wings"), fur = byName.get("butterfly_fur");
   assert.equal(wings?.alphaMode, "MASK", "the wing outline and fringe are cut out of the painted texture");
   assert.ok(wings?.extensions?.KHR_materials_sheen, "a soft sheen on the scales");
+  // The structural blue scales: a specular colour map scaled well past a dielectric's (the map holds
+  // it back to a plain 4 % everywhere else), so the eyespots' blue flashes when the light catches it.
+  const specular = wings?.extensions?.KHR_materials_specular as { specularColorTexture?: unknown; specularColorFactor: number[] } | undefined;
+  assert.ok(specular?.specularColorTexture, "the wings' specular colour comes from a map");
+  assert.ok(Math.min(...(specular?.specularColorFactor ?? [0])) >= 8, `the blue scales reflect strongly (${specular?.specularColorFactor})`);
+  assert.ok(!byName.get("butterfly_body")?.extensions?.KHR_materials_specular && !fur?.extensions?.KHR_materials_specular, "only the wings flash");
   assert.ok(byName.has("butterfly_body"));
   assert.equal(fur?.alphaMode, "MASK");
   assert.equal(fur?.doubleSided, true);
