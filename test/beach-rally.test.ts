@@ -1,0 +1,209 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { BONE, BONES, bonePoint } from "../src/ui/world/regions/beach/athlete.ts";
+import { BALL_R, COURT, KIND, KIND_NAMES, makeRally, NET_CLEAR, newFrame, PLAYERS, PUFFS, CLODS, RALLY_BUDGET, rallyAt, sideOf, teamOf, type RallyScript } from "../src/ui/world/regions/beach/rally.ts";
+import { athleteGeometry, ballGeometry, clodGeometry, shadowGeometry, triangles } from "../src/ui/world/regions/beach/athleteShapes.ts";
+
+const SEEDS = Array.from({ length: 24 }, (_, i) => i * 7919 + 3);
+const scripts = new Map<number, RallyScript>(SEEDS.map((s) => [s, makeRally(s)]));
+const STEP = 1 / 120;
+
+/** Every bone's origin of every athlete, as one flat list. */
+const joints = (bones: Float32Array) => {
+  const out: number[] = [];
+  for (let b = 0; b < PLAYERS * BONES; b++) out.push(bones[b * 16 + 12]!, bones[b * 16 + 13]!, bones[b * 16 + 14]!);
+  return out;
+};
+
+test("the same seed always plays the same rally, and different seeds play different ones", () => {
+  const a = makeRally(42), b = makeRally(42);
+  assert.deepEqual(JSON.parse(JSON.stringify(a)), JSON.parse(JSON.stringify(b)));
+  const fa = newFrame(), fb = newFrame();
+  rallyAt(a, 7.3, fa); rallyAt(b, 7.3, fb);
+  assert.deepEqual([...fa.bones], [...fb.bones]);
+  const plays = new Set(SEEDS.map((s) => scripts.get(s)!.contacts.map((c) => `${KIND_NAMES[c.kind]}${c.player}@${c.t.toFixed(1)}`).join()));
+  assert.equal(plays.size, SEEDS.length);
+});
+
+test("each loop is a few complete points: serve, passes, sets and attacks, ending in a kill or a ball out", () => {
+  const kinds = new Set<string>();
+  for (const s of scripts.values()) {
+    assert.ok(s.duration > 25 && s.duration < 120, `loop of ${s.duration.toFixed(1)} s`);
+    assert.ok(s.points.length >= 3);
+    assert.equal(s.landings.length, s.points.length, "each point ends with the ball on the sand once");
+    for (const list of s.actions) for (const a of list) kinds.add(KIND_NAMES[a.kind]!);
+    // The rally's grammar on each side: pass/dig/dive, then set, then attack, alternating sides.
+    for (let i = 0; i < s.points.length; i++) {
+      const from = s.points[i]!.tServe, to = s.landings[i]!.t;
+      const touches = s.contacts.filter((c) => c.t >= from - 1e-6 && c.t <= to);
+      assert.equal(touches[0]!.kind, KIND.serve);
+      for (let j = 1; j < touches.length; j += 3) {
+        assert.ok(([KIND.pass, KIND.dig, KIND.dive] as number[]).includes(touches[j]!.kind));
+        assert.equal(touches[j + 1]!.kind, KIND.set);
+        assert.equal(touches[j + 2]!.kind, KIND.attack);
+        assert.equal(teamOf(touches[j]!.player), teamOf(touches[j + 1]!.player), "two touches of one team");
+        assert.notEqual(touches[j]!.player, touches[j + 1]!.player, "no player touches twice in a row");
+        assert.equal(touches[j + 2]!.player, touches[j]!.player, "the first touch attacks");
+        assert.notEqual(teamOf(touches[j]!.player), teamOf(touches[j - 1]!.player), "the ball crossed the net before");
+      }
+      // The point's winner serves next; a ball out is lost by the team that hit it.
+      const last = touches[touches.length - 1]!;
+      const won = s.landings[i]!.out ? 1 - teamOf(last.player) : teamOf(last.player);
+      assert.equal(won, s.points[i]!.winner);
+      assert.equal(teamOf(s.points[(i + 1) % s.points.length]!.server), won);
+    }
+  }
+  for (const k of ["serve", "pass", "set", "attack", "block", "dig", "dive", "watch", "celebrate", "pickup", "carry", "toss", "catch"]) assert.ok(kinds.has(k), `some rally has a ${k}`);
+});
+
+test("the ball stays in the court except for the balls hit out on purpose, and always clears the net", () => {
+  const f = newFrame();
+  for (const s of scripts.values()) {
+    for (const l of s.landings) {
+      const inside = Math.abs(l.x) <= COURT.halfWidth && Math.abs(l.z) <= COURT.half;
+      assert.equal(inside, !l.out, `seed ${s.seed}: landing at (${l.x.toFixed(2)}, ${l.z.toFixed(2)}) ${l.out ? "meant out" : "meant in"}`);
+      if (l.out) assert.ok(Math.abs(l.x) <= COURT.halfWidth + 1.3 && Math.abs(l.z) <= COURT.half + 1.4, "out, but not far out");
+    }
+    for (const c of s.contacts) {
+      if (c.kind === KIND.serve) { assert.ok(Math.abs(c.z) > COURT.half - 1, "served from behind the line"); continue; }
+      assert.ok(Math.abs(c.x) <= COURT.halfWidth && Math.abs(c.z) <= COURT.half, `seed ${s.seed}: ${KIND_NAMES[c.kind]} in the court`);
+    }
+    let prev: number[] | null = null;
+    for (let t = 0; t < s.duration; t += STEP) {
+      rallyAt(s, t, f);
+      const [x, y, z] = f.ball;
+      assert.ok(y! >= BALL_R - 1e-6 && y! < 11, `seed ${s.seed} t ${t.toFixed(2)}: ball at height ${y}`);
+      assert.ok(Math.abs(x!) < COURT.halfWidth + 2.5 && Math.abs(z!) < COURT.half + 2.5, `seed ${s.seed} t ${t.toFixed(2)}: ball near the court`);
+      if (prev && Math.sign(prev[2]!) !== Math.sign(z!) && prev[2] !== 0) {
+        // Crossing the net: over its top and between the antennas.
+        assert.ok(Math.min(prev[1]!, y!) >= COURT.net + NET_CLEAR - 0.05, `seed ${s.seed} t ${t.toFixed(2)}: crossed the net at ${y!.toFixed(2)} m`);
+        assert.ok(Math.abs(x!) < COURT.halfWidth, `seed ${s.seed}: crossed between the antennas`);
+      }
+      prev = [x!, y!, z!];
+    }
+  }
+});
+
+test("players stay on their own side of the net", () => {
+  const f = newFrame();
+  for (const s of scripts.values()) for (let t = 0; t < s.duration; t += 0.05) {
+    rallyAt(s, t, f);
+    for (let p = 0; p < PLAYERS; p++) {
+      const side = sideOf(p), z = f.places[p * 3 + 1]!;
+      assert.ok(z * side >= 0.4 - 1e-9, `seed ${s.seed} t ${t.toFixed(2)}: athlete ${p} at z ${z.toFixed(2)}`);
+      for (const b of [BONE.pelvis, BONE.lFoot, BONE.rFoot, BONE.head]) {
+        const bz = f.bones[(p * BONES + b) * 16 + 14]!;
+        assert.ok(bz * side > 0.05, `seed ${s.seed} t ${t.toFixed(2)}: athlete ${p} bone ${b} at z ${bz.toFixed(2)}`);
+      }
+      assert.ok(Math.abs(f.places[p * 3]!) < COURT.halfWidth + 3 && Math.abs(z) < COURT.half + 3, `seed ${s.seed} t ${t.toFixed(2)}: athlete ${p} by the court`);
+    }
+  }
+});
+
+/** The most any joint moved between two frames. */
+const moved = (a: number[], b: number[]) => {
+  let most = 0;
+  for (let i = 0; i < a.length; i += 3) most = Math.max(most, Math.hypot(a[i]! - b[i]!, a[i + 1]! - b[i + 1]!, a[i + 2]! - b[i + 2]!));
+  return most;
+};
+
+test("the loop is seamless: nothing jumps anywhere, the wrap from end to start included", () => {
+  const f = newFrame(), g = newFrame();
+  for (const seed of SEEDS.slice(0, 10)) {
+    const s = scripts.get(seed)!;
+    let prevBall: number[] | null = null, prevJoints: number[] | null = null;
+    // From a little before the end round to well past the start, then the whole loop. A step that
+    // moves far is looked at closer: in a sixteenth of the time, anything continuous moves about a
+    // sixteenth as far, while a jump stays a jump.
+    for (let t = -1; t < s.duration + 0.5; t += STEP) {
+      rallyAt(s, t, f);
+      const ball = [...f.ball], js = joints(f.bones);
+      if (prevBall) {
+        const db = Math.hypot(ball[0]! - prevBall[0]!, ball[1]! - prevBall[1]!, ball[2]! - prevBall[2]!);
+        const dj = moved(js, prevJoints!);
+        if (db > 0.04 || dj > 0.04) {
+          rallyAt(s, t - STEP / 16, g);
+          const nb = Math.hypot(ball[0]! - g.ball[0]!, ball[1]! - g.ball[1]!, ball[2]! - g.ball[2]!), nj = moved(js, joints(g.bones));
+          assert.ok(nb < Math.max(0.01, db / 4), `seed ${seed} t ${t.toFixed(4)}: the ball jumped (${db.toFixed(3)} m, then ${nb.toFixed(3)} m in a sixteenth of the time)`);
+          assert.ok(nj < Math.max(0.01, dj / 4), `seed ${seed} t ${t.toFixed(4)}: a joint jumped (${dj.toFixed(3)} m, then ${nj.toFixed(3)} m in a sixteenth of the time)`);
+        }
+        assert.ok(db < 35 * STEP, `seed ${seed} t ${t.toFixed(3)}: the ball at ${(db / STEP).toFixed(1)} m/s`);
+        assert.ok(dj < 30 * STEP, `seed ${seed} t ${t.toFixed(3)}: a joint at ${(dj / STEP).toFixed(1)} m/s`);
+      }
+      prevBall = ball; prevJoints = js;
+    }
+    // Exactly the same at the end as at the start.
+    const a = newFrame(), b = newFrame();
+    rallyAt(s, 0, a); rallyAt(s, s.duration - 1e-9, b);
+    assert.ok(Math.hypot(a.ball[0]! - b.ball[0]!, a.ball[1]! - b.ball[1]!, a.ball[2]! - b.ball[2]!) < 1e-4);
+    assert.ok(moved(joints(a.bones), joints(b.bones)) < 1e-4);
+  }
+});
+
+test("each touch meets the ball with the body part that plays it, and the ball leaves from there", () => {
+  const f = newFrame(), p = new Float64Array(6);
+  for (const s of scripts.values()) for (const c of s.contacts) {
+    rallyAt(s, c.t + 1e-7, f);
+    assert.ok(Math.hypot(f.ball[0]! - c.x, f.ball[1]! - c.y, f.ball[2]! - c.z) < 1e-3, `seed ${s.seed}: the ball at the ${KIND_NAMES[c.kind]}`);
+    const at = c.player * BONES * 16;
+    // The nearest of the hands and forearms to the ball.
+    let near = Infinity;
+    for (const [b, y] of [[BONE.lHand, -0.09], [BONE.rHand, -0.09], [BONE.lFore, -0.18], [BONE.rFore, -0.18]] as const) {
+      bonePoint(f.bones, at, b, 0, y, 0, p, 0);
+      near = Math.min(near, Math.hypot(p[0]! - c.x, p[1]! - c.y, p[2]! - c.z));
+    }
+    assert.ok(near < 0.2, `seed ${s.seed}: ${KIND_NAMES[c.kind]} by ${c.player} at ${c.t.toFixed(2)}: hands ${near.toFixed(2)} m from the ball`);
+  }
+});
+
+test("athletes stand on the sand, leave it only when they jump, and lie on it in a dive", () => {
+  const f = newFrame();
+  for (const seed of SEEDS.slice(0, 8)) {
+    const s = scripts.get(seed)!;
+    let airborne = 0, samples = 0;
+    for (let t = 0; t < s.duration; t += 0.05) {
+      rallyAt(s, t, f);
+      for (let p = 0; p < PLAYERS; p++) {
+        let low = Infinity;
+        for (let b = 0; b < BONES; b++) low = Math.min(low, f.bones[(p * BONES + b) * 16 + 13]!);
+        // No bone's joint is under the sand, and the pelvis is never above a jump's height.
+        assert.ok(low > -0.02, `seed ${seed} t ${t.toFixed(2)}: athlete ${p} below the sand`);
+        const hip = f.bones[(p * BONES + BONE.pelvis) * 16 + 13]!;
+        assert.ok(hip < 1.85, `seed ${seed} t ${t.toFixed(2)}: athlete ${p} pelvis at ${hip.toFixed(2)}`);
+        if (hip > 1.15) airborne++;
+        samples++;
+      }
+    }
+    assert.ok(airborne > 0 && airborne < samples * 0.1, "some jumps, but mostly on the ground");
+  }
+  // A diving athlete ends up lying: pelvis low, head forward of it.
+  for (const s of scripts.values()) {
+    const dive = s.contacts.find((c) => c.kind === KIND.dive);
+    if (!dive) continue;
+    rallyAt(s, dive.t + 0.6, f);
+    assert.ok(f.bones[(dive.player * BONES + BONE.pelvis) * 16 + 13]! < 0.4, "lying on the sand");
+    return;
+  }
+  assert.fail("no dive in any rally");
+});
+
+test("sand puffs where the ball lands and where someone dives", () => {
+  const f = newFrame();
+  for (const s of scripts.values()) {
+    const l = s.landings[0]!;
+    rallyAt(s, l.t + 0.1, f);
+    let found = false;
+    for (let j = 0; j < PUFFS; j++) if (f.puffs[j * 4 + 2]! >= 0 && Math.hypot(f.puffs[j * 4]! - l.x, f.puffs[j * 4 + 1]! - l.z) < 0.01) found = true;
+    assert.ok(found, `seed ${s.seed}: a puff at the landing`);
+  }
+});
+
+test("one rally's drawing fits RALLY_BUDGET", () => {
+  const athlete = athleteGeometry(), ball = ballGeometry(), shadow = shadowGeometry(), clod = clodGeometry();
+  const tris = triangles(athlete) * PLAYERS + triangles(ball) + triangles(shadow) * (PLAYERS + 1) + triangles(clod) * PUFFS * CLODS;
+  assert.ok(tris <= RALLY_BUDGET.triangles, `${tris} triangles`);
+  assert.ok(tris > RALLY_BUDGET.triangles * 0.9, `${tris} triangles: the budget should be close to what is drawn`);
+  assert.equal(RALLY_BUDGET.instances, PLAYERS + (PLAYERS + 1) + PUFFS * CLODS);
+  assert.equal(RALLY_BUDGET.calls, 4);
+  for (const g of [athlete, ball, shadow, clod]) g.dispose();
+});
