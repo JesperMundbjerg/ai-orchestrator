@@ -1191,7 +1191,7 @@ export interface TranscriptHolding {
    * `forgo`, after saying they can then no longer resume it.
    */
   projects: Array<{ teamId: string; name: string }>;
-  /** On disk: every generation of the copy and its sidecar. */
+  /** On disk: every generation of the copy, its sidecar and its helpers' (subagent) copies. */
   bytes: number;
   /** How many copies there are: one more each time the client's file was rewritten. */
   generations: number;

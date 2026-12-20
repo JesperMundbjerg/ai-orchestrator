@@ -2,15 +2,7 @@ import { useEffect, useState } from "react";
 import type { TranscriptHolding, TranscriptHoldings } from "../../shared/types.ts";
 import { api } from "../api.ts";
 import { ago } from "../format.ts";
-
-/** Bytes as people read them: 812 B, 4.2 MB, 1.3 GB. */
-export function size(bytes: number): string {
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let n = bytes;
-  let u = 0;
-  while (n >= 1000 && u < units.length - 1) (n /= 1000, u++);
-  return `${u ? n.toFixed(n < 10 ? 1 : 0) : n} ${units[u]}`;
-}
+import { heldLine, purgeAllQuestion, purgeOneQuestion, SESSION_SIZE_TITLE, size } from "../transcriptCopies.ts";
 
 const SHOWN = 50;
 
@@ -29,9 +21,10 @@ function consequence(projects: Finished): string {
 const unique = (projects: Finished): Finished => [...new Map(projects.map((p) => [p.teamId, p])).values()];
 
 /**
- * The office's own copies of session transcripts (founder decision 8: "until you purge it"): how much they take, each
- * session by its agent and folder, and Purge, one or all, behind a confirm that says the size and what it undoes. A purged
- * session is never copied again; Claude's own files are never touched.
+ * The office's own copies of session transcripts (founder decision 8: "until you purge it"), each with its helpers'
+ * (subagent) transcripts: how much they take, each session by its agent and folder, and Purge, one or all, behind a confirm
+ * that says the size, that helpers go with it, and what it undoes. A purged session is never copied again; Claude's own
+ * files are never touched.
  */
 export function TranscriptCopies({ tick }: { tick: number }) {
   const [held, setHeld] = useState<TranscriptHoldings | null>(null);
@@ -53,26 +46,22 @@ export function TranscriptCopies({ tick }: { tick: number }) {
       .then((r) => (setNote(`Purged ${r.purged} ${r.purged === 1 ? "copy" : "copies"}, ${size(r.bytes)}.`), setError(null)), (e: Error) => setError(e.message))
       .finally(() => (setBusy(false), setRead((n) => n + 1)));
   };
-  const one = (h: TranscriptHolding) => purge({ keys: [h.key] }, h.projects,
-    `Purge the office's copy of ${h.agent ?? "this session"}'s transcript${h.folder ? ` (${h.folder})` : ""}: ${size(h.bytes)}?\n\nIt is deleted and never copied again; Claude's own file is left alone.`);
-  const everything = (h: TranscriptHoldings) => purge({ all: true }, unique(h.sessions.flatMap((s) => s.projects)),
-    h.count === 1
-      ? `Purge the one transcript copy the office keeps: ${size(h.bytes)} in all?\n\nIt is deleted and never copied again; Claude's own file is left alone.`
-      : `Purge all ${h.count} transcript copies the office keeps: ${size(h.bytes)} in all?\n\nThey are deleted and never copied again; Claude's own files are left alone.`);
+  const one = (h: TranscriptHolding) => purge({ keys: [h.key] }, h.projects, purgeOneQuestion(h));
+  const everything = (h: TranscriptHoldings) => purge({ all: true }, unique(h.sessions.flatMap((s) => s.projects)), purgeAllQuestion(h));
 
   return (
     <section className="settings-section transcript-copies">
       <h2>Transcript copies</h2>
       <p className="muted">
-        The office keeps its own copy of every Claude session's transcript, so a finished project can resume its lead's conversation after Claude has
-        deleted its own. Copies stay until you purge them.
+        The office keeps its own copy of every Claude session's transcript, with its helpers' (subagent) transcripts, so a finished project can resume
+        its lead's conversation, and its runs keep their helpers' measures, after Claude has deleted its own. Copies stay until you purge them.
       </p>
       {error ? <p className="warn">{error}</p> : null}
       {note ? <p className="board-note">{note} <button className="ghost small" onClick={() => setNote(null)}>OK</button></p> : null}
       {!held ? <p className="muted small-note">Loading…</p> : !held.count ? <p className="muted small-note">No copies kept.</p> : (
         <>
           <div className="row">
-            <strong>{held.count} {held.count === 1 ? "session" : "sessions"} · {size(held.bytes)}</strong>
+            <strong>{heldLine(held)}</strong>
             <span className="spacer" />
             <button type="button" className="ghost small danger" disabled={busy} onClick={() => everything(held)}>Purge all…</button>
           </div>
@@ -85,7 +74,7 @@ export function TranscriptCopies({ tick }: { tick: number }) {
                   {h.projects.length ? <><br /><span className="muted small-note">{h.projects.map((p) => p.name).join(", ")} would resume from this copy</span></> : null}
                 </span>
                 <span className="spacer" />
-                <span className="small-note">{size(h.bytes)}</span>
+                <span className="small-note" title={SESSION_SIZE_TITLE}>{size(h.bytes)}</span>
                 <button type="button" className="ghost small" disabled={busy} onClick={() => one(h)}>Purge…</button>
               </li>
             ))}
