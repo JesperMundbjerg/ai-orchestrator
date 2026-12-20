@@ -4,6 +4,7 @@ import { Euler, Quaternion, Vector3, type Fog, type Group, type InstancedMesh, t
 import { away, CHUNK, chunkAt, walkingHeight } from "./wilds/land.ts";
 import { lift, seatPose, skiPose, skisHere, type Riding, type Skiing } from "./regions/mountain/liftRide.ts";
 import { WORLD } from "./regions/index.ts";
+import { diveFloor } from "./regions/beach/dive.ts";
 import { WALL_H, type Vec2 } from "./spatial.ts";
 import type { Rect } from "./building.ts";
 import { usePace } from "./Pace.tsx";
@@ -34,6 +35,8 @@ const ARRIVING = 14;
 const SKI_PITCH = -0.32;
 const TURN_IN = 2.5;
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+/** The lowest the eagle may be here: the seabed's margin in the beach sea while its reef is mounted (regions/beach/dive.ts), else the surface or the ground. */
+const floorAt = (x: number, z: number, bounds: Rect) => diveFloor(x, z, bounds) ?? walkingHeight(x, z, bounds);
 /** The view's yaw (0 looks to -z) facing a heading in the lift's convention (atan2(dx, dz)). */
 const facing = (heading: number) => Math.atan2(Math.sin(heading), -Math.cos(heading));
 /** How far above the snow the camera would be (less 0.6 m) standing back from the owl along a view pitched so. */
@@ -127,7 +130,8 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
   const boost = useRef(0);
   const stepped = useRef({ x: 0, z: 0 });
   // Keyboard flight: the keys read this frame, the eased turn and tilt, the way the keys move it, its height, and the roll for its bank.
-  const keyed = useRef({ input: flyInput(), rate: rates(), dir: { x: 0, y: 0, z: 0 }, height: { alt: 0, grounded: true }, sinking: 0, roll: new Quaternion(), nose: new Vector3(0, 0, 1) });
+  // `under`: dived below the surface of the beach sea (regions/beach/dive.ts), until it comes up again.
+  const keyed = useRef({ input: flyInput(), rate: rates(), dir: { x: 0, y: 0, z: 0 }, height: { alt: 0, grounded: true }, sinking: 0, roll: new Quaternion(), nose: new Vector3(0, 0, 1), under: false });
   const flight = useRef<{ from: { x: number; z: number; yaw: number; lift: number }; to: FlyTarget; t: number } | null>(null);
   // A jump to a far place: covering until `since` + COVER_MS, then there and waiting for the land.
   const jump = useRef<{ to: FlyTarget; since: number; landed: boolean } | null>(null);
@@ -215,7 +219,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       const p = (event as CustomEvent<{ x: number; z: number; yaw: number; pitch?: number; lift?: number }>).detail;
       const v = view.current;
       v.x = p.x; v.z = p.z; v.yaw = p.yaw; v.pitch = p.pitch ?? LEVEL_PITCH; v.lift = p.lift ?? 0; v.fov = FOV;
-      flight.current = null; keyed.current.height.grounded = true;
+      flight.current = null; keyed.current.height.grounded = true; keyed.current.under = false;
       stir.current();
     };
     addEventListener("wilds-measure-pose", pose);
@@ -324,7 +328,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     const f = flight.current;
     if (!f && !riding && !skiing) {
       const framing = birdFraming((camera as PerspectiveCamera).fov), reach = framing.distance * Math.cos(v.pitch);
-      const below = Math.max(walkingHeight(v.x, v.z, bounds), walkingHeight(v.x + Math.sin(v.yaw) * reach, v.z - Math.cos(v.yaw) * reach, bounds));
+      const below = Math.max(floorAt(v.x, v.z, bounds), floorAt(v.x + Math.sin(v.yaw) * reach, v.z - Math.cos(v.yaw) * reach, bounds));
       v.pitch = tilt(v.pitch, ctl.rate.pitch, step, lowestPitch(v.eye - below, framing, ctl.sinking), Boolean(forward || strafe || thrust));
     }
     let dy = 0;
@@ -367,15 +371,21 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       }
     }
     // No office-sized clamp: beyond the front door the same controls follow the land.
-    // Lakes are traversable at water level in this first version (no underwater camera).
-    let ground = walkingHeight(v.x, v.z, bounds);
+    // Lakes are traversable at water level; only the beach sea (its reef mounted) lets the eagle dive:
+    // nosing down there, or already under, its floor is the seabed's margin (regions/beach/dive.ts).
+    const h = ctl.height, was = h.alt;
+    const surface = walkingHeight(v.x, v.z, bounds), seabed = f || landed ? null : diveFloor(v.x, v.z, bounds);
+    const diving = seabed !== null && (dy < 0 || ctl.under);
+    let ground = diving ? seabed : surface;
     // Boosting, also read the ground ahead, so the owl climbs before a slope rather than into it.
-    if (thrust) ground = Math.max(ground, walkingHeight(v.x + Math.sin(v.yaw) * 8 * boost.current, v.z - Math.cos(v.yaw) * 8 * boost.current, bounds));
+    if (thrust) { const ax = v.x + Math.sin(v.yaw) * 8 * boost.current, az = v.z - Math.cos(v.yaw) * 8 * boost.current; ground = Math.max(ground, diving ? floorAt(ax, az, bounds) : walkingHeight(ax, az, bounds)); }
     // On the ground the eagle follows it; in the air it holds its height (flyControls.rise). Its own
     // climb or dive moves the view at once; only the ground and the overview lift are eased.
-    const h = ctl.height, was = h.alt;
     if (f || riding || skiing || landed) h.grounded = true;
+    // Resting on the surface and nosing down into the beach sea, it leaves the surface and holds its depth.
+    else if (diving && dy < 0 && h.alt > ground + EYE) h.grounded = false;
     rise(h, dy, ground + EYE, ground);
+    ctl.under = diving && h.alt < surface + EYE - 0.001;
     const flew = h.grounded ? 0 : h.alt - was;
     ctl.sinking = step > 0 ? -flew / step : 0;
     const eye = h.alt + v.lift * (top - EYE);
