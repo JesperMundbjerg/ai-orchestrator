@@ -1,7 +1,7 @@
 // The coral reef in the beach sea, and the view from under the water there. Mounted by the beach's
 // drawing (Draw.tsx) with the reef's centre, radius and the water's level; it registers its dive site
 // (dive.ts) so the eagle may dive here and nowhere else. Everything is built once and costs nothing
-// while the eye is above the water: the reef, its fish, the caustics and the underwater view are
+// while the eye is above the water: the reef, its fish (fish.ts, fishShape.ts, fishMaterial.ts), the caustics and the underwater view are
 // hidden and not ticked unless the eye is under the water (or within a metre above it) over the site.
 // Under the water it asks for frames (the fish and kelp move) and swaps the fog for the water's,
 // putting the scene's own back exactly on surfacing.
@@ -9,7 +9,7 @@ import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useMemo, useRef } from "react";
 import {
   BufferGeometry, CanvasTexture, Color, ConeGeometry, CylinderGeometry, DoubleSide, Float32BufferAttribute, Group, IcosahedronGeometry,
-  InstancedMesh, LatheGeometry, Matrix4, MeshStandardMaterial, Object3D, PlaneGeometry, Quaternion, SphereGeometry, Vector2, Vector3,
+  InstancedBufferAttribute, InstancedMesh, LatheGeometry, Matrix4, MeshStandardMaterial, Object3D, PlaneGeometry, Quaternion, SphereGeometry, Vector2, Vector3,
   type Material,
 } from "three";
 import { mergeGeometries, mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
@@ -17,16 +17,22 @@ import type { Rect } from "../../building.ts";
 import { ground } from "../../wilds/land.ts";
 import { usePace } from "../../Pace.tsx";
 import { awake, dive, nearing, SITE_BEYOND, submerged, type DiveSite } from "./dive.ts";
-import { CAPS, FISH, fishAt, fitSchool, KINDS, layoutReef, PALETTE, rand, schools, type FishPose, type Kind, type Piece, type School } from "./reef.ts";
+import { FISH, FISH_CAPS, FISH_TRIANGLES, fishGroups, FORMS, newSwim, SPECIES, swimAt, type Group as FishGroup, type Species } from "./fish.ts";
+import { fishMaterial } from "./fishMaterial.ts";
+import { fishGeometry } from "./fishShape.ts";
+import { CAPS, KINDS, layoutReef, PALETTE, rand, type Kind, type Piece } from "./reef.ts";
 import { buildUnderwater, BUBBLES, SHAFTS, TRAIL } from "./Underwater.ts";
 import { reefMaterial, reefUniforms, type Motion } from "./UnderwaterShaders.ts";
 
+/** The fish at full capacity: every species' mesh, each fish at its most triangles (fishShape.ts, tested). */
+const FISH_DRAWN = SPECIES.reduce((n, s) => n + FISH_CAPS[s] * FISH_TRIANGLES[s], 0);
 /**
  * What the reef draws at most (regions/cost.ts, everything in view at once): one call per kind of
- * piece, the fish, the seabed overlay, and the underwater view's surface, shafts, two bubble meshes
- * and tint. The beach region adds it to its own budget. Measured by test/beach-reef.browser.mjs.
+ * piece, one per species of fish, the seabed overlay, and the underwater view's surface, shafts, two
+ * bubble meshes and tint. The beach region adds it to its own budget. Measured by
+ * test/beach-reef.browser.mjs.
  */
-export const REEF_BUDGET = { calls: 18, triangles: 160000, instances: Object.values(CAPS).reduce((n, c) => n + c, 0) + FISH + SHAFTS + BUBBLES + TRAIL };
+export const REEF_BUDGET = { calls: 17 + SPECIES.length, triangles: 160000 + FISH_DRAWN, instances: Object.values(CAPS).reduce((n, c) => n + c, 0) + FISH + SHAFTS + BUBBLES + TRAIL };
 
 /** The office's plan rectangle when none is given: the reef lies far from the office, where only the meadow's hills matter. */
 const NO_OFFICE: Rect = { minX: -20, maxX: 20, minZ: -20, maxZ: 20 };
@@ -296,18 +302,6 @@ function kelp(): BufferGeometry {
   return merge(parts);
 }
 
-/** A small fish, nose to +x: a lens-shaped body and a forked tail, belly pale (by shade), its tail wagging. */
-function fishShape(): BufferGeometry {
-  const L = 1, H = 0.36, W = 0.14;
-  const nose = [L * 0.5, 0, 0], top = [0.05, H * 0.5, 0], belly = [0.05, -H * 0.42, 0], left = [0.05, 0, W * 0.5], right = [0.05, 0, -W * 0.5], tail = [-L * 0.32, 0, 0];
-  const t1 = [-L * 0.55, H * 0.4, 0], t2 = [-L * 0.55, -H * 0.4, 0];
-  const tri: number[][] = [nose, top, left, nose, left, belly, nose, right, top, nose, belly, right, tail, left, top, tail, belly, left, tail, top, right, tail, right, belly, tail, t1, t2, tail, t2, t1];
-  const g = new BufferGeometry();
-  g.setAttribute("position", new Float32BufferAttribute(tri.flat(), 3));
-  g.computeVertexNormals();
-  return prep(g, (_x, y) => (y < -0.05 ? 1.6 : 1), (x) => Math.max(0, (0.25 - x) / 0.8));
-}
-
 const SHAPES: Record<Kind, () => BufferGeometry> = { staghorn, brain, table, fan, anemone, tube, barrel, rock, kelp, finger };
 const MOTION: Record<Kind, Motion> = { staghorn: "still", brain: "brain", table: "still", fan: "sway", anemone: "sway", tube: "still", barrel: "still", rock: "still", kelp: "sway", finger: "sway" };
 
@@ -315,9 +309,8 @@ const MOTION: Record<Kind, Motion> = { staghorn: "still", brain: "brain", table:
 interface Built {
   root: Group;
   reef: Group;
-  fish: InstancedMesh;
-  schools: School[];
-  offsets: number[];
+  /** One mesh per species, its groups, and each group's first instance in its mesh. */
+  fish: { mesh: InstancedMesh; swim: InstancedBufferAttribute; groups: FishGroup[]; offsets: number[] }[];
   under: ReturnType<typeof buildUnderwater>;
   dispose(): void;
 }
@@ -367,24 +360,30 @@ function build(scene: Parameters<typeof buildUnderwater>[0], camera: Parameters<
     reef.add(mesh);
   }
 
-  // The fish: one mesh for every school, each fish's matrix set while the eye is down.
-  const fishGeometry = fishShape();
-  const fishMaterial = reefMaterial(new MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.25 }), uniforms, "fish");
-  const fish = new InstancedMesh(fishGeometry, fishMaterial, FISH);
-  fish.name = "Beach reef — fish";
-  fish.frustumCulled = false;
-  const all = schools(radius).map((s) => fitSchool(s, centre, water, floor));
-  const offsets: number[] = [];
-  let at = 0;
-  for (const s of all) {
-    offsets.push(at);
-    for (let i = 0; i < s.count; i++) {
-      // Each fish a little lighter or darker than its school.
-      fish.setColorAt(at + i, color.setHex(s.color).multiplyScalar(0.85 + 0.3 * rand(i, s.count, 44)));
+  // The fish: one mesh per species, every fish's matrix and beat set while the eye is down.
+  const groups = fishGroups(pieces, centre, radius, water, floor);
+  const fish = SPECIES.map((species: Species) => {
+    const g = fishGeometry(FORMS[species]);
+    const swim = new InstancedBufferAttribute(new Float32Array(FISH_CAPS[species] * 3), 3);
+    g.setAttribute("aSwim", swim);
+    geometries.push(g);
+    const m = fishMaterial(species, uniforms);
+    materials.push(m);
+    const mesh = new InstancedMesh(g, m, FISH_CAPS[species]);
+    mesh.name = `Beach reef — fish (${species})`;
+    mesh.frustumCulled = false;
+    const mine = groups.filter((q) => q.species === species), offsets: number[] = [];
+    let at = 0;
+    for (const q of mine) {
+      offsets.push(at);
+      // Each fish a little lighter or darker than its group.
+      for (let i = 0; i < q.count; i++) mesh.setColorAt(at + i, color.setHex(q.tint).multiplyScalar(0.88 + 0.24 * rand(i, q.seed, 44)));
+      at += q.count;
     }
-    at += s.count;
-  }
-  reef.add(fish);
+    mesh.count = at;
+    reef.add(mesh);
+    return { mesh, swim, groups: mine, offsets };
+  });
 
   // Vents for the bubbles: among the anemones, rocks and sponges.
   const vents = pieces.filter((p) => p.kind === "anemone" || p.kind === "rock" || p.kind === "barrel").map((p) => ({ x: p.x, z: p.z }));
@@ -393,12 +392,12 @@ function build(scene: Parameters<typeof buildUnderwater>[0], camera: Parameters<
   root.add(under.group);
   under.group.visible = false;
   return {
-    root, reef, fish, schools: all, offsets, under,
+    root, reef, fish, under,
     dispose() {
       under.dispose();
-      meshes.forEach((m) => m.dispose()); fish.dispose();
+      meshes.forEach((m) => m.dispose()); fish.forEach((f) => f.mesh.dispose());
       geometries.forEach((g) => g.dispose()); materials.forEach((m) => m.dispose());
-      fishGeometry.dispose(); fishMaterial.dispose(); texture.dispose();
+      texture.dispose();
     },
   };
 }
@@ -435,7 +434,7 @@ export function Reef({ centre, radius, water, active, office = NO_OFFICE, floor 
   }, [scene, camera, site, uniforms, floor, officeKey]);
 
   // Scratch for the frame: nothing allocated per frame.
-  const tick = useRef({ awake: false, under: false, warmed: false, warming: false, pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 } as FishPose, e: new Object3D(), bird: { x: 0, y: 0, z: 0 }, ahead: new Vector3() });
+  const tick = useRef({ awake: false, under: false, warmed: false, warming: false, swim: newSwim(), e: new Object3D(), bird: { x: 0, y: 0, z: 0 }, ahead: new Vector3() });
   useFrame(() => {
     const t = tick.current, b = built.current, eye = camera.position;
     if (!b) return;
@@ -469,20 +468,25 @@ export function Reef({ centre, radius, water, active, office = NO_OFFICE, floor 
       b.under.under(water - eye.y, t.bird);
     } else if (t.under) b.under.surface();
     t.under = under;
-    // The fish, relative to the reef's centre.
-    const fish = b.fish, p = t.pose, e = t.e;
-    for (let k = 0; k < b.schools.length; k++) {
-      const s = b.schools[k]!, base = b.offsets[k]!;
-      for (let i = 0; i < s.count; i++) {
-        fishAt(s, i, centre, seconds, p);
-        e.position.set(p.x - centre.x, p.y, p.z - centre.z);
-        e.rotation.set(0, p.yaw, p.pitch, "YZX");
-        e.scale.setScalar(s.size);
-        e.updateMatrix();
-        fish.setMatrixAt(base + i, e.matrix);
+    // The fish, relative to the reef's centre: place, turn (heading, then pitch, then roll into turns), size, beat.
+    const sw = t.swim, e = t.e;
+    for (const f of b.fish) {
+      const beat = f.swim.array as Float32Array;
+      for (let k = 0; k < f.groups.length; k++) {
+        const g = f.groups[k]!, base = f.offsets[k]!;
+        for (let i = 0; i < g.count; i++) {
+          swimAt(g, i, seconds, sw);
+          e.position.set(sw.x - centre.x, sw.y, sw.z - centre.z);
+          e.rotation.set(sw.roll, sw.yaw, sw.pitch, "YZX");
+          e.scale.setScalar(g.size * sw.scale);
+          e.updateMatrix();
+          f.mesh.setMatrixAt(base + i, e.matrix);
+          beat[(base + i) * 3] = sw.beat; beat[(base + i) * 3 + 1] = sw.amp; beat[(base + i) * 3 + 2] = sw.flap;
+        }
       }
+      f.mesh.instanceMatrix.needsUpdate = true;
+      f.swim.needsUpdate = true;
     }
-    fish.instanceMatrix.needsUpdate = true;
     // Something visibly moves (fish, kelp, light): the normal pace, never the flight tier.
     pace?.moved(now);
   });

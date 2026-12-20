@@ -1,6 +1,6 @@
 // The coral reef in the beach sea, as pure numbers: where each coral, sponge, rock and kelp stands,
-// the seabed it suits, and the paths its schools of fish swim. No three.js, React or clock: the
-// drawing (Reef.tsx) builds from this once and moves the fish with `fishAt` while the eye is down.
+// and the seabed it suits (its fish are in fish.ts). No three.js, React or clock: the drawing
+// (Reef.tsx) builds from this once.
 
 /** A plan point in world metres. */
 export interface Plan { x: number; z: number }
@@ -152,88 +152,4 @@ export function reefSeabed(x: number, z: number, below: number, centre: Plan, ra
   const depth = DEPTH.most - (DEPTH.most - DEPTH.least) * (m * 0.85 + 0.15 * (1 - smooth(r / radius))) + ripple * 0.6;
   const level = water - Math.min(DEPTH.most, Math.max(DEPTH.least, depth));
   return below + (level - below) * w;
-}
-
-/** A school of small fish: how many, their colour, size and speed, and the loop round the reef it swims. */
-export interface School {
-  count: number; color: number; belly: number; size: number;
-  /** Loop: half-extents along x and z, its turn, its period in seconds, and its phase. */
-  ax: number; az: number; turn: number; period: number; phase: number;
-  /** How far the fish spread round the school's middle, and how tightly they keep together. */
-  spread: number;
-  /** The height the school swims at (world y), set by `fitSchool`. */
-  y: number;
-}
-
-/** The schools round a reef of this radius: small blue-green and yellow ones, striped and orange ones. */
-export function schools(radius: number): School[] {
-  return [
-    { count: 34, color: 0x3fd0e0, belly: 0xc8f6ff, size: 0.16, ax: radius * 0.55, az: radius * 0.35, turn: 0.3, period: 38, phase: 0, spread: 1.6, y: 0 },
-    { count: 24, color: 0xffd23a, belly: 0xfff3b0, size: 0.22, ax: radius * 0.4, az: radius * 0.6, turn: 1.4, period: 46, phase: 2.1, spread: 1.8, y: 0 },
-    { count: 18, color: 0xff7a2a, belly: 0xffffff, size: 0.18, ax: radius * 0.3, az: radius * 0.25, turn: 2.4, period: 30, phase: 4.0, spread: 1.1, y: 0 },
-    { count: 14, color: 0x5a6fd8, belly: 0xe8ecff, size: 0.3, ax: radius * 0.7, az: radius * 0.5, turn: 0.9, period: 60, phase: 1.0, spread: 2.4, y: 0 },
-  ];
-}
-/** Every school's fish together: the capacity of the fish mesh. */
-export const FISH = 34 + 24 + 18 + 14;
-
-/** Where the middle of a school is at time t (seconds): a figure-of-eight loop round the reef's centre. */
-export function schoolMiddle(s: School, centre: Plan, t: number, out: { x: number; z: number }) {
-  const a = (t / s.period) * Math.PI * 2 + s.phase;
-  const lx = Math.sin(a) * s.ax, lz = Math.sin(2 * a) * s.az * 0.5;
-  const c = Math.cos(s.turn), n = Math.sin(s.turn);
-  out.x = centre.x + lx * c - lz * n;
-  out.z = centre.z + lx * n + lz * c;
-  return out;
-}
-
-/** Below the water, the shallowest a school may swim, and above the floor, the lowest. */
-export const SCHOOL_TOP = 1.2;
-export const SCHOOL_CLEAR = 1.4;
-
-/**
- * Sets the height a school swims at: SCHOOL_CLEAR above the highest floor along its loop (sampled,
- * with the spread round it), but with its highest fish never shallower than SCHOOL_TOP below the water. Run once at build.
- */
-export function fitSchool(s: School, centre: Plan, water: number, floor: (x: number, z: number) => number): School {
-  let high = -Infinity;
-  const m = { x: 0, z: 0 };
-  for (let k = 0; k < 48; k++) {
-    schoolMiddle(s, centre, (k / 48) * s.period, m);
-    for (let q = 0; q < 4; q++) {
-      const a = (q / 4) * Math.PI * 2;
-      high = Math.max(high, floor(m.x + Math.cos(a) * s.spread, m.z + Math.sin(a) * s.spread));
-    }
-    high = Math.max(high, floor(m.x, m.z));
-  }
-  s.y = Math.min(water - SCHOOL_TOP - s.spread * 0.35, high + SCHOOL_CLEAR + s.spread * 0.4);
-  return s;
-}
-
-export interface FishPose { x: number; y: number; z: number; yaw: number; pitch: number }
-
-/** One fish's place round its school's middle at time t: its own small orbit and bob, never outside the spread. */
-function fishPlace(s: School, i: number, centre: Plan, t: number, out: FishPose) {
-  schoolMiddle(s, centre, t, out);
-  const seed = rand(i, s.count, 41), seed2 = rand(i, s.count, 42), seed3 = rand(i, s.count, 43);
-  const a = t * (0.4 + seed * 0.5) + seed2 * 6.283;
-  const r = s.spread * (0.3 + 0.7 * seed3);
-  out.x += Math.cos(a) * r;
-  out.z += Math.sin(a * 0.8 + seed) * r;
-  out.y = s.y + Math.sin(t * (0.5 + seed2) + seed3 * 6.283) * s.spread * 0.35;
-}
-
-/**
- * Fish i of a school at time t: where it is and which way it swims (yaw as three's rotation.y of a
- * fish modelled nose to +x, pitch about its own z), from its place now and a moment later.
- * Writes into `out` and returns it; allocates nothing.
- */
-export function fishAt(s: School, i: number, centre: Plan, t: number, out: FishPose): FishPose {
-  fishPlace(s, i, centre, t + 0.08, out);
-  const ax = out.x, ay = out.y, az = out.z;
-  fishPlace(s, i, centre, t, out);
-  const dx = ax - out.x, dy = ay - out.y, dz = az - out.z;
-  out.yaw = Math.atan2(-dz, dx);
-  out.pitch = Math.atan2(dy, Math.hypot(dx, dz) + 1e-6);
-  return out;
 }

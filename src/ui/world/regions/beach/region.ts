@@ -95,7 +95,7 @@ export const SCENERY_BUDGET: Budget = { calls: 4, triangles: 36000, instances: 0
  * everything together.
  */
 export const DOLPHINS_SHARE: Budget = { calls: 3, triangles: 22280, instances: 177 };
-export const REEF_SHARE: Budget = { calls: 18, triangles: 160000, instances: 712 };
+export const REEF_SHARE: Budget = { calls: 24, triangles: 223340, instances: 717 };
 /** How many loungers have someone on them. */
 export const SUNBATHERS = LOUNGERS.filter((l) => l.taken).length;
 const total = (k: keyof Budget) => SCENERY_BUDGET[k] + 2 * RALLY_BUDGET[k] + SUNBATHERS_BUDGET[k] + DOLPHINS_SHARE[k] + REEF_SHARE[k];
