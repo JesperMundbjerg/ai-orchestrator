@@ -1,10 +1,13 @@
 // The regions' drawings, by region id. Only the wilds (wilds/Wilds.tsx, a lazily loaded chunk of
 // its own) import this, so the office never loads a region's drawing, models or animation. The
-// pure registry (regions/index.ts) stays importable by the workers and the office.
-import type { ComponentType } from "react";
+// pure registry (regions/index.ts) stays importable by the workers and the office. A region drawn
+// `nearby` is a chunk of its own, loaded and mounted only once the camera comes near its bounds
+// (and unmounted again well away), so nothing of it loads in other regions.
+import { useFrame, useThree } from "@react-three/fiber";
+import { createElement, lazy, Suspense, useRef, useState, type ComponentType } from "react";
 import type { Rect } from "../building.ts";
+import { WORLD } from "./index.ts";
 import { Draw as MountainDraw, measure as mountainMeasure } from "./mountain/Draw.tsx";
-import { Draw as BeachDraw, measure as beachMeasure } from "./beach/Draw.tsx";
 
 export interface Drawing {
   /** The region's id (regions/index.ts). */
@@ -15,7 +18,36 @@ export interface Drawing {
   measure?: () => Record<string, () => unknown>;
 }
 
+/** What a lazily loaded drawing's module gives. */
+interface Module { Draw: ComponentType<{ office: Rect }>; measure?: () => Record<string, () => unknown> }
+
+/**
+ * A region's drawing loaded by `load` (a dynamic import: its own chunk) and mounted, in Suspense,
+ * only while the camera is within `near` metres (plan) of the region's bounds; unmounted beyond
+ * `far`. Its measure hooks answer `{ loaded: false }` until it has loaded.
+ */
+function nearby(id: string, load: () => Promise<Module>, hooks: readonly string[], near = 130, far = 200): Drawing {
+  const region = WORLD.byId(id);
+  if (!region) throw new Error(`No region ${id}`);
+  let loaded: Module | null = null;
+  const Lazy = lazy(() => load().then((m) => { loaded = m; return { default: m.Draw }; }));
+  function Draw({ office }: { office: Rect }) {
+    const camera = useThree((s) => s.camera);
+    const [mounted, setMounted] = useState(false);
+    const state = useRef(false);
+    useFrame(() => {
+      const { x, z } = camera.position, b = region!.bounds;
+      const d = Math.hypot(Math.max(b.minX - x, 0, x - b.maxX), Math.max(b.minZ - z, 0, z - b.maxZ));
+      const want = state.current ? d < far : d < near;
+      if (want !== state.current) { state.current = want; setMounted(want); }
+    });
+    return mounted ? createElement(Suspense, { fallback: null }, createElement(Lazy, { office })) : null;
+  }
+  const measure = () => Object.fromEntries(hooks.map((k) => [k, () => loaded?.measure?.()[k]?.() ?? { loaded: false }]));
+  return { id, Draw, measure };
+}
+
 export const DRAWINGS: readonly Drawing[] = [
   { id: "mountain", Draw: MountainDraw, measure: mountainMeasure },
-  { id: "beach", Draw: BeachDraw, measure: beachMeasure },
+  nearby("beach", () => import("./beach/Draw.tsx"), ["beach"]),
 ];

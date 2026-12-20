@@ -6,11 +6,12 @@
 // Its vertex colour darkens the sand at the water and its alpha fades it into the terrain's sand.
 import { BufferGeometry, CanvasTexture, Float32BufferAttribute, SRGBColorSpace } from "three";
 import { COURT, COURTS, CENTRE, sandWeight } from "./region.ts";
+import { BOARDWALK } from "./scenery.ts";
 import { seeded, SUN_SHIFT, type Caster } from "./sceneryParts.ts";
 
 /** The draped sand's extent in the region's frame (a multiple of the terrain's 4 m cells). */
-export const SAND = { minX: -24, maxX: 24, minZ: -20, maxZ: 28 };
-/** The texture's size in pixels: 48 m across, about 2.3 cm a pixel. */
+export const SAND = { minX: -32, maxX: 24, minZ: -28, maxZ: 28 };
+/** The texture's size in pixels: 56 m across, about 2.7 cm a pixel. */
 const S = 2048;
 const WATER = -0.8;
 
@@ -88,14 +89,14 @@ export function sandTexture(casters: readonly Caster[]): CanvasTexture {
   // The courts and their run-off: raked smooth (the rake's tines in arcs), then churned and printed.
   for (const c of COURTS) {
     const cx = c.x - CENTRE.x, cz = c.z - CENTRE.z;
-    // The court in plan here: length along x, width along z (COURT_YAW turns local z to world x).
-    const L = COURT.half, Wd = COURT.halfWidth;
+    // The court in plan here: its width along x, its length along z (COURT_YAW is 0).
+    const L = COURT.halfWidth, Wd = COURT.half;
     // Raked: rub the ripples out over the court and 3 m round it, then comb.
     g.fillStyle = "rgba(220, 197, 156, 0.86)";
     roundRect(g, px(cx - L - 3), pz(cz - Wd - 2.6), (2 * L + 6) * ppm, (2 * Wd + 5.2) * ppm, 2 * ppm);
     g.lineWidth = 1.3;
     for (let pass = 0; pass < 9; pass++) {
-      const ox = cx - L - 2.5 + pass * 2.5, oz = cz + (pass % 2 ? 1 : -1) * 0.6;
+      const ox = cx + (pass % 2 ? 1 : -1) * 0.6, oz = cz - Wd - 2.5 + pass * 2.5;
       for (let tine = 0; tine < 14; tine++) {
         const rad = (1.6 + tine * 0.06) * ppm;
         g.strokeStyle = tine % 2 ? "rgba(255, 240, 212, 0.35)" : "rgba(140, 110, 72, 0.28)";
@@ -104,23 +105,23 @@ export function sandTexture(casters: readonly Caster[]): CanvasTexture {
     }
     // Churned: darker, dug-up patches where the players move most (near the net, either back court).
     for (let k = 0; k < 90; k++) {
-      const side = r() > 0.5 ? 1 : -1, along = side * (0.8 + r() ** 0.8 * (L - 0.6)), across = (r() - 0.5) * 2 * (Wd - 0.3);
-      const x = px(cx + along), y = pz(cz + across), rad = (0.25 + r() * 0.9) * ppm;
+      const side = r() > 0.5 ? 1 : -1, along = side * (0.8 + r() ** 0.8 * (Wd - 0.6)), across = (r() - 0.5) * 2 * (L - 0.3);
+      const x = px(cx + across), y = pz(cz + along), rad = (0.25 + r() * 0.9) * ppm;
       const grad = g.createRadialGradient(x, y, 0, x, y, rad);
       grad.addColorStop(0, "rgba(168, 136, 94, 0.30)"); grad.addColorStop(0.7, "rgba(190, 160, 118, 0.14)"); grad.addColorStop(1, "rgba(200, 170, 130, 0)");
       g.fillStyle = grad; g.fillRect(x - rad, y - rad, rad * 2, rad * 2);
     }
     // Dive marks: long scuffs with a thrown-up lip.
     for (let k = 0; k < 7; k++) {
-      const x = cx + (r() - 0.5) * 2 * (L - 1), z = cz + (r() - 0.5) * 2 * (Wd - 0.5), a = r() * Math.PI * 2;
+      const x = cx + (r() - 0.5) * 2 * (L - 0.5), z = cz + (r() - 0.5) * 2 * (Wd - 1), a = r() * Math.PI * 2;
       scuff(g, px(x), pz(z), a, (1.2 + r() * 0.8) * ppm, 0.32 * ppm);
     }
     // Footprints, hundreds, thickest round the players' usual places.
     for (let k = 0; k < 520; k++) {
       const side = r() > 0.5 ? 1 : -1, hot = r() < 0.6;
-      const along = side * (hot ? (r() < 0.5 ? 1.2 + r() * 1.5 : 5 + r() * 2.5) : 0.4 + r() * (L + 1));
-      const across = (r() - 0.5) * 2 * (hot ? Wd * 0.85 : Wd + 1.2);
-      foot(g, px(cx + along), pz(cz + across), r() * Math.PI * 2, r() > 0.5, ppm);
+      const along = side * (hot ? (r() < 0.5 ? 1.2 + r() * 1.5 : 5 + r() * 2.5) : 0.4 + r() * (Wd + 1));
+      const across = (r() - 0.5) * 2 * (hot ? L * 0.85 : L + 1.2);
+      foot(g, px(cx + across), pz(cz + along), r() * Math.PI * 2, r() > 0.5, ppm);
     }
     // A soft groove beside each tape, where it presses into the sand.
     g.strokeStyle = "rgba(120, 95, 62, 0.35)"; g.lineWidth = 3;
@@ -129,11 +130,12 @@ export function sandTexture(casters: readonly Caster[]): CanvasTexture {
 
   // Trails of prints: from the boardwalk's foot to each court, from the courts to the water, and
   // along the shore.
-  trail(g, px, pz, ppm, [[-10, -18.5], [-6, -12], [-3, -9]], r);
-  trail(g, px, pz, ppm, [[-10, -18.5], [-12, -4], [-9, 3], [-6, 6]], r);
-  trail(g, px, pz, ppm, [[4, 12], [6, 17], [3, 23], [5, 26.5]], r);
-  trail(g, px, pz, ppm, [[-23, 25.5], [-10, 25], [2, 26], [20, 25]], r);
-  trail(g, px, pz, ppm, [[-12, 20], [-8, 14], [-4, 10.5]], r);
+  const foot0 = BOARDWALK.to;
+  trail(g, px, pz, ppm, [[foot0[0], foot0[1]], [3, 12], [0.5, 4], [1, -6]], r);
+  trail(g, px, pz, ppm, [[foot0[0], foot0[1]], [12, 13], [16, 6]], r);
+  trail(g, px, pz, ppm, [[-12, 6], [-17, 4], [-21, 2.5], [-25, 1]], r);
+  trail(g, px, pz, ppm, [[-25, -26], [-25.5, -12], [-24.5, 2], [-25, 18], [-24, 27]], r);
+  trail(g, px, pz, ppm, [[-13, -12], [-17, -16], [-17.5, -22]], r);
 
   // Shadows, thrown away from the sun and soft at the edges.
   for (const c of casters) {
