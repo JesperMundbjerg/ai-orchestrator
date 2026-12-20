@@ -2,11 +2,11 @@
 // The ski mountain's moose (models/moose.glb, regions/mountain/moose.ts), looked at in the built office:
 // close-ups of a bull and a cow (side, three-quarter, grazing; on the snow by day, and at night), the
 // moose where they live, one moving away from the eagle, then a real ride up the lift and a real descent
-// from the top station, each recorded with frames, noting how many moose are on screen in each frame.
-// Riding, the camera looks down at the chair, so it drags to look round towards the nearest moose's home
-// as a rider would; the descent is steered down the run by the test pilot (test/ski-pilot.fixture.ts), as
-// a careful founder would. MOOSE_BEFORE=1 (with WILDS_OFFICE_ROOT=<an older build>) takes only the ride
-// and the descent, with the same looks round, for the same views without moose.
+// from the top station, each recorded with frames, noting how many pixels the moose change in each frame
+// (drawn with them and again without). The ride keeps the founder's own view from the chair, never
+// turned, and asserts moose in it; the descent is steered down the run by the test pilot
+// (test/ski-pilot.fixture.ts), as a careful founder would, and asserts moose seen on the way down.
+// MOOSE_BEFORE=1 (with WILDS_OFFICE_ROOT=<an older build>) takes only the ride and the descent.
 // Isolated scratch office (temporary HOME and data, free port, no integrations), started through
 // scripts/lib/scratch-office.ts; headless Chromium on ANGLE Metal; closed in finally. The close-ups put
 // one moose of the live herd's own instanced mesh where the camera looks, from a test-only frame
@@ -104,17 +104,16 @@ const init = () => {
     }
     return n;
   };
-  // How far the nearest of `homes` is off the camera's heading (rad, + to the right), and how far away.
-  window.__mooseBearing = (homes) => {
-    const cam = window.__store().getState().camera, f = cam.getWorldDirection(cam.position.clone());
-    let best = null;
-    for (const a of homes) {
-      const d = Math.hypot(a.x - cam.position.x, a.z - cam.position.z);
-      if (!best || d < best.d) best = { d, a };
-    }
-    if (!best) return null;
-    const heading = Math.atan2(f.x, f.z), to = Math.atan2(best.a.x - cam.position.x, best.a.z - cam.position.z);
-    return { off: Math.atan2(Math.sin(heading - to), Math.cos(heading - to)), distance: best.d };
+  // How many pixels the moose change on screen now: the frame drawn with them and again without them.
+  window.__moosePixels = () => {
+    const st = window.__store().getState(), gl = st.gl, ctx = gl.getContext(), g = st.scene.getObjectByName("Ski mountain — moose");
+    if (!g || !window.__wilds.moose?.().herd) return 0;
+    const w = ctx.drawingBufferWidth, h = ctx.drawingBufferHeight, a = new Uint8Array(w * h * 4), b = new Uint8Array(w * h * 4);
+    gl.render(st.scene, st.camera); ctx.readPixels(0, 0, w, h, ctx.RGBA, ctx.UNSIGNED_BYTE, a);
+    g.scale.setScalar(0); gl.render(st.scene, st.camera); ctx.readPixels(0, 0, w, h, ctx.RGBA, ctx.UNSIGNED_BYTE, b); g.scale.setScalar(1);
+    let n = 0;
+    for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++;
+    return n;
   };
   window.__night = (on) => {
     const state = window.__store().getState(), scene = state.scene;
@@ -254,26 +253,21 @@ try {
     }
     assert.ok(rode, "rides the lift");
     const started = Date.now(), frames = [];
-    const drag = async (dx, dy) => { await page.mouse.move(720, 500); await page.mouse.down(); for (let k = 1; k <= 10; k++) await page.mouse.move(720 + dx * k / 10, 500 + dy * k / 10); await page.mouse.up(); };
-    // Look up from the chair a little, once.
-    await delay(1500); await drag(0, -120);
+    // The founder's own view from the chair, never turned: a frame every 4 s.
     for (let i = 0; ; i++) {
       const riding = await page.evaluate(() => window.__wilds.ski().riding);
       if (!riding || i > 30) break;
-      // Turn the view towards the nearest moose's home (where one would be in the before office), as a rider looking round would.
-      const b = await page.evaluate((h) => window.__mooseBearing(h), homes.map((a) => ({ x: a.x, z: a.z })));
-      if (b && b.distance < 120 && Math.abs(b.off) > 0.3) { await drag(Math.max(-500, Math.min(500, b.off * 260)), 0); await delay(400); }
       const name = `lift-${String(i).padStart(2, "0")}`, path = join(out, `${name}.png`);
       await page.screenshot({ path });
-      frames.push({ t: Math.round((Date.now() - started) / 100) / 10, file: `${name}.png`, mooseInView: await page.evaluate(() => window.__mooseInView()) });
+      frames.push({ t: Math.round((Date.now() - started) / 100) / 10, file: `${name}.png`, mooseInView: await page.evaluate(() => window.__mooseInView()), moosePixels: await page.evaluate(() => window.__moosePixels()) });
       await delay(4000);
     }
     const video = page.video();
     await page.close(); await context.close();
     await rename(await video.path(), join(out, "lift-ride.webm"));
     videos.lift = { file: "lift-ride.webm", frames };
-    if (!before) assert.ok(frames.some((f) => f.mooseInView > 0), "moose are seen from the lift");
-    seen.lift = frames.filter((f) => f.mooseInView > 0).length;
+    if (!before) assert.ok(frames.filter((f) => f.moosePixels > 150).length >= 3, `moose are seen from the chair, unturned (${frames.map((f) => f.moosePixels).join(" ")} px)`);
+    seen.lift = frames.filter((f) => f.moosePixels > 150).length;
   }
   // 4. Down the run: the skis at the top station clicked, steered down by the test pilot; a frame every 2 s.
   if (!only) {
@@ -298,7 +292,7 @@ try {
       if (t >= next) {
         const name = `run-${String(frames.length).padStart(2, "0")}`, path = join(out, `${name}.png`);
         await page.screenshot({ path });
-        frames.push({ t: Math.round(t * 10) / 10, file: `${name}.png`, u: r && Math.round(r.u), mooseInView: await page.evaluate(() => window.__mooseInView()) });
+        frames.push({ t: Math.round(t * 10) / 10, file: `${name}.png`, u: r && Math.round(r.u), mooseInView: await page.evaluate(() => window.__mooseInView()), moosePixels: await page.evaluate(() => window.__moosePixels()) });
         next = t + 2;
       }
       await delay(60);
@@ -308,7 +302,8 @@ try {
     await page.close(); await context.close();
     await rename(await video.path(), join(out, "descent.webm"));
     videos.descent = { file: "descent.webm", frames };
-    seen.descent = frames.filter((f) => f.mooseInView > 0).length;
+    seen.descent = frames.filter((f) => f.moosePixels > 150).length;
+    if (!before) assert.ok(seen.descent >= 2, `moose are seen skiing down (${frames.map((f) => f.moosePixels).join(" ")} px)`);
   }
   for (const f of await readdir(join(out, "video-tmp")).catch(() => [])) await rm(join(out, "video-tmp", f));
   await rm(join(out, "video-tmp"), { recursive: true, force: true });

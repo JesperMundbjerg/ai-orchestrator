@@ -1,21 +1,24 @@
 // The mountain's moose (regions/mountain/moose.ts): where they live, what is drawn, and that walking,
-// grazing or moving away from the eagle and skiers never takes one onto the run, the lift line, the
-// queue at the bottom station or anywhere a region keeps grazers off; and that deer keep off the
-// massif, which is the moose's.
+// grazing or moving away from the eagle and skiers never takes one onto the run, a lift tower, the
+// queue at the bottom station or anywhere a region keeps grazers off; that they live under the lift on
+// the run's side, where a rider on a chair looks down on them, and are not scared off by riders; and
+// that deer keep off the massif, which is the moose's.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { WORLD } from "../src/ui/world/regions/index.ts";
 import { populate, stepAnimals, type Animal } from "../src/ui/world/wilds/animals.ts";
-import { BOTTOM, TOP, liftDistance, rise, runDistance } from "../src/ui/world/regions/mountain/mountain.ts";
-import { LIFT_CLEAR, MOOSE_HIGH, MOOSE_LOW, MOOSE_SHOWN, QUEUE_CLEAR, RUN_CLEAR, mooseGround, mooseHomes, settle, shownMoose, stepMoose } from "../src/ui/world/regions/mountain/moose.ts";
+import { BOTTOM, TOP, rise, runDistance } from "../src/ui/world/regions/mountain/mountain.ts";
+import { HOME_SIDE_MOST, MOOSE_HIGH, MOOSE_HOMES, MOOSE_LOW, MOOSE_SHOWN, QUEUE_CLEAR, RUN_CLEAR, TOWER_CLEAR, liftSide, mooseGround, mooseHomes, mooseThreats, settle, shownMoose, stepMoose, towerDistance } from "../src/ui/world/regions/mountain/moose.ts";
+import { HANGER, POSE, SkiArea, placement } from "../src/ui/world/regions/mountain/ski.ts";
+import { SHOULDER } from "../src/ui/world/wilds/animals.ts";
 
 const office = planBuilding([], [], []).bounds;
 const off = (x: number, z: number) => `(${x.toFixed(1)}, ${z.toFixed(1)})`;
 const safe = (x: number, z: number) => {
   assert.ok(mooseGround(x, z), `moose at ${off(x, z)} is off moose ground`);
   assert.ok(runDistance(x, z) >= RUN_CLEAR, `moose at ${off(x, z)} is on the run`);
-  assert.ok(liftDistance(x, z) >= LIFT_CLEAR, `moose at ${off(x, z)} is under the lift`);
+  assert.ok(towerDistance(x, z) >= TOWER_CLEAR, `moose at ${off(x, z)} is at a lift tower`);
   assert.ok(Math.hypot(x - BOTTOM.x, z - BOTTOM.z) >= QUEUE_CLEAR, `moose at ${off(x, z)} is in the queue`);
   const r = rise(x, z);
   assert.ok(r > MOOSE_LOW && r < MOOSE_HIGH, `moose at ${off(x, z)} is ${r.toFixed(1)} m up, off the lower slopes`);
@@ -28,6 +31,37 @@ test("a few moose live on the mountain's lower slopes, bulls and cows, the same 
   assert.ok(homes.some((a) => a.male) && homes.some((a) => !a.male), "bulls and cows");
   for (const a of homes) { assert.equal(a.kind, "moose"); safe(a.x, a.z); }
   for (const a of homes) for (const b of homes) if (a !== b) assert.ok(Math.hypot(a.x - b.x, a.z - b.z) > 25, "spread out");
+});
+
+test("they live under the lift on the run's side, where a rider on a chair looks down, one every few chairs' lengths", () => {
+  const homes = mooseHomes(), line = Math.hypot(TOP.x - BOTTOM.x, TOP.z - BOTTOM.z);
+  assert.equal(homes.length, MOOSE_HOMES, "every home found");
+  // The chair's view (measured riding it in the browser): about 20 m off the line on the run's side to 5 m beyond the cable.
+  for (const a of homes) {
+    const side = liftSide(a.x, a.z);
+    assert.ok(side >= 3 && side <= HOME_SIDE_MOST, `${a.id} is ${side.toFixed(1)} m off the line`);
+  }
+  // Riding up past the trees, there is a home within 20 m along the line nearly all the way.
+  const along = homes.map((a) => (a.x - BOTTOM.x) * (TOP.x - BOTTOM.x) / line + (a.z - BOTTOM.z) * (TOP.z - BOTTOM.z) / line).sort((p, q) => p - q);
+  for (let u = along[0]!; u <= along[along.length - 1]!; u += 2) assert.ok(along.some((h) => Math.abs(h - u) <= 20), `no moose near ${u.toFixed(0)} m up the line`);
+  // The chairs pass well above a bull's antlers (shoulder 1.86 m at his biggest 1.12, antlers 0.9 m above it).
+  const area = new SkiArea(office);
+  for (const a of settle(homes, office)) {
+    const u = along[homes.indexOf(a)]!, seat = area.cableAt(u) - HANGER;
+    assert.ok(seat - a.y > SHOULDER.moose * 1.12 + 0.9, `the chairs pass ${(seat - a.y).toFixed(1)} m over ${a.id}`);
+  }
+});
+
+test("riders pass over them: the eagle on a chair and skiers on the chairs do not scare them, on foot or skis they do", () => {
+  const eagle = { x: 3, z: 4 }, sitting = { ...placement(), kind: POSE.sit, x: 5, z: 6 }, skiing = { ...placement(), kind: POSE.ski, x: 7, z: 8 };
+  assert.deepEqual(mooseThreats(eagle, false, [sitting, skiing]), [3, 4, 7, 8]);
+  assert.deepEqual(mooseThreats(eagle, true, [sitting, skiing]), [7, 8]);
+  // A moose straight under the line as the eagle rides over it stays put; the same eagle on foot sends it off.
+  const moose = settle(mooseHomes(), office), a = moose[2]!, x0 = a.x, z0 = a.z, over = { x: a.x - 3, z: a.z };
+  for (let i = 0; i < 40; i++) stepMoose(moose, mooseThreats(over, true, []), 0.1, office);
+  assert.ok(!a.fleeing && Math.hypot(a.x - x0, a.z - z0) < 2, "not scared by the rider overhead");
+  for (let i = 0; i < 40; i++) stepMoose(moose, mooseThreats(over, false, []), 0.1, office);
+  assert.ok(a.fleeing || Math.hypot(a.x - over.x, a.z - over.z) > 10, "the eagle on foot sends it off");
 });
 
 test("no more than four are drawn at once, the nearest within sight", () => {

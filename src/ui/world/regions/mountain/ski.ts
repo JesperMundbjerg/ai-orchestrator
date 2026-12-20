@@ -23,7 +23,9 @@ export const CLEARANCE = 7;
 export const QUEUE = 13;
 /** Seconds from stepping off the chair to the top of the piste. */
 export const GLIDE = 4.5;
-const SKATE = 3, SPAN = 40;
+const SKATE = 3;
+/** The lift's towers stand about this far apart along the line (moose.ts keeps moose clear of them). */
+export const SPAN = 40;
 export const POSE = { ski: 0, stand: 1, sit: 2 } as const;
 export type PoseKind = (typeof POSE)[keyof typeof POSE];
 

@@ -9,8 +9,8 @@ import type { Rect } from "../../building.ts";
 import { Herd, disposeHerdModel, loadHerd } from "../../wilds/herd.ts";
 import type { Animal } from "../../wilds/animals.ts";
 import { mountain } from "./region.ts";
-import { MOOSE_SHOWN, mooseHomes, settle, shownMoose, stepMoose } from "./moose.ts";
-import { POSE, SKIERS, SkiArea, placement } from "./ski.ts";
+import { MOOSE_SHOWN, mooseHomes, mooseThreats, settle, shownMoose, stepMoose } from "./moose.ts";
+import { SKIERS, SkiArea, placement, type Placement } from "./ski.ts";
 import { skisHere } from "./liftRide.ts";
 import { skiStatus } from "./Ski.tsx";
 
@@ -21,7 +21,7 @@ export const MOOSE_NEAR = 40, MOOSE_NEAR_MOST = 2;
 /** Read by the opt-in wilds measurement hook only: the moose, and whether their model is in. */
 export const mooseStatus = { herd: false, shown: 0, moose: [] as Animal[] };
 
-interface State { group: Group; animals: Animal[]; area: SkiArea; herd: Herd | null; requested: boolean; stopped: boolean; last: number; threats: number[]; shown: number[]; p: ReturnType<typeof placement> }
+interface State { group: Group; animals: Animal[]; area: SkiArea; herd: Herd | null; requested: boolean; stopped: boolean; last: number; threats: number[]; shown: number[]; skiers: Placement[] }
 
 export function MooseHerd({ office }: { office: Rect }) {
   const { scene, camera } = useThree();
@@ -31,7 +31,7 @@ export function MooseHerd({ office }: { office: Rect }) {
     const group = new Group();
     group.name = "Ski mountain — moose";
     group.visible = false;
-    const s: State = { group, animals: settle(mooseHomes(), office), area: new SkiArea(office), herd: null, requested: false, stopped: false, last: -1, threats: [], shown: [], p: placement() };
+    const s: State = { group, animals: settle(mooseHomes(), office), area: new SkiArea(office), herd: null, requested: false, stopped: false, last: -1, threats: [], shown: [], skiers: Array.from({ length: SKIERS }, placement) };
     mooseStatus.moose = s.animals;
     state.current = s;
     return () => {
@@ -63,12 +63,10 @@ export function MooseHerd({ office }: { office: Rect }) {
       }, (e: unknown) => console.error("Moose model failed to load", e));
     }
     if (!s.group.visible) return;
-    // They move away from the eagle and from skiers on the snow (not those riding the chairs).
-    const seconds = performance.now() / 1000, threats = s.threats, e = skisHere.eagle, p = s.p;
-    threats.length = 0;
-    threats.push(e.x, e.z);
-    for (let i = 0; i < SKIERS; i++) { s.area.skierAt(i, seconds, p); if (p.kind !== POSE.sit) threats.push(p.x, p.z); }
-    stepMoose(s.animals, threats, s.last < 0 ? 0 : seconds - s.last, office);
+    // They move away from the eagle and from skiers on the snow (not from anyone riding the chairs).
+    const seconds = performance.now() / 1000, skiers = s.skiers;
+    for (let i = 0; i < SKIERS; i++) s.area.skierAt(i, seconds, skiers[i]!);
+    stepMoose(s.animals, mooseThreats(skisHere.eagle, skiStatus.riding, skiers, s.threats), s.last < 0 ? 0 : seconds - s.last, office);
     s.last = seconds;
     if (!s.herd) return;
     const { x, z } = camera.position, herd = s.herd;

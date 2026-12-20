@@ -5,42 +5,72 @@ import type { Rect } from "../../building.ts";
 import { stepCervid, type Animal } from "../../wilds/animals.ts";
 import { ground } from "../../wilds/land.ts";
 import { WORLD } from "../index.ts";
-import { BOTTOM, PISTE_HALF_WIDTH, TOP, apronWeight, liftDistance, offPisteWeight, rise, runDistance } from "./mountain.ts";
+import { BOTTOM, PISTE_HALF_WIDTH, TOP, apronWeight, offPisteWeight, rise, runDistance } from "./mountain.ts";
+import { POSE, SPAN, type Placement } from "./ski.ts";
 
 /** The forested lower slopes up to the tree line: this much above the meadow, and no higher. */
 export const MOOSE_LOW = 4, MOOSE_HIGH = 62;
-/** Clear of the groomed run's edge, the lift line and the bottom station's queue by these margins (m). */
-export const RUN_CLEAR = PISTE_HALF_WIDTH + 6, LIFT_CLEAR = 13, QUEUE_CLEAR = 48;
+/** Clear of the groomed run's edge, the lift's towers and the bottom station's queue by these margins (m). */
+export const RUN_CLEAR = PISTE_HALF_WIDTH + 6, TOWER_CLEAR = 4, QUEUE_CLEAR = 48;
+/**
+ * The homes lie this far from the lift line on the run's side: the strip a rider on a chair looks down on
+ * (the chair's view spans about 20 m on the run's side to 5 m beyond the cable) and a skier on the run sees
+ * beside the piste. The chairs pass over them at 4 m and more, above a bull's antlers.
+ */
+export const HOME_SIDE = 7, HOME_SIDE_MOST = 12;
 /** How many live here, how many are drawn at once (the nearest), and how far off they are drawn. */
-export const MOOSE_HOMES = 6, MOOSE_SHOWN = 4, MOOSE_SEEN = 190;
+export const MOOSE_HOMES = 5, MOOSE_SHOWN = 4, MOOSE_SEEN = 190;
 
 /** Every region but this one: their grazer rules (the beach keeps all of them off) hold for moose too. */
 const OTHERS = WORLD.regions.filter((r) => r.id !== "mountain");
 /**
  * Where a moose may stand or step: the lower slopes and the tree line, never the run, the off-piste,
- * the lift line or the queue, nor anywhere another region keeps deer off (WORLD.grazers: the beach).
+ * the lift's towers or the queue, nor anywhere another region keeps deer off (WORLD.grazers: the beach).
+ * Under the cable is theirs, as on real ski hills: the chairs pass well above them.
  * The mountain's own rule, keeping deer off the massif for the moose, is left out here.
  */
 export function mooseGround(x: number, z: number): boolean {
   const r = rise(x, z);
-  return WORLD.grazers("deer", x, z, OTHERS) && r > MOOSE_LOW && r < MOOSE_HIGH && runDistance(x, z) >= RUN_CLEAR && liftDistance(x, z) >= LIFT_CLEAR
+  return WORLD.grazers("deer", x, z, OTHERS) && r > MOOSE_LOW && r < MOOSE_HIGH && runDistance(x, z) >= RUN_CLEAR && towerDistance(x, z) >= TOWER_CLEAR
     && apronWeight(x, z) <= 0 && offPisteWeight(x, z) <= 0 && Math.hypot(x - BOTTOM.x, z - BOTTOM.z) >= QUEUE_CLEAR;
 }
 
 const LINE = Math.hypot(TOP.x - BOTTOM.x, TOP.z - BOTTOM.z), UX = (TOP.x - BOTTOM.x) / LINE, UZ = (TOP.z - BOTTOM.z) / LINE;
+/** The towers' plan positions, as ski.ts spaces them (SkiArea.supports, stations included). */
+const SPANS = Math.max(1, Math.round(LINE / SPAN));
+const TOWERS = Array.from({ length: SPANS + 1 }, (_, i) => {
+  const along = (LINE * i) / SPANS;
+  return [BOTTOM.x + UX * along, BOTTOM.z + UZ * along] as const;
+});
+/** Plan distance to the nearest of the lift's towers or stations. */
+export function towerDistance(x: number, z: number): number {
+  let best = Infinity;
+  for (const [tx, tz] of TOWERS) best = Math.min(best, Math.hypot(x - tx, z - tz));
+  return best;
+}
+/** A plan point `up` metres along the lift line from the bottom station and `side` metres off it (+ towards the run). */
+export function besideLift(up: number, side: number): { x: number; z: number } {
+  return { x: BOTTOM.x + UX * up + UZ * side, z: BOTTOM.z + UZ * up - UX * side };
+}
+/** Metres off the lift line of a plan point, + towards the run (the inverse of besideLift's side). */
+export function liftSide(x: number, z: number): number {
+  return (x - BOTTOM.x) * UZ - (z - BOTTOM.z) * UX;
+}
 /**
- * The homes: up the lift line on its far side from the run (the run's side is off-piste, and beyond it
- * the fog), nearer and farther in turn, each the first spot on moose ground stepping out from 20 m;
- * so riders on the lift and skiers on the run see one or two at a time, inside the 112 m fog.
- * Bulls and cows alternate; sizes vary a little. The same every run.
+ * The homes: up the lift line, between it and the run, every 26 m from 50 m up to the tree line, each
+ * the spot on moose ground nearest HOME_SIDE off the line (within HOME_SIDE_MOST) and clear of the
+ * towers; so a rider on a chair looks down on one or two at a time and a skier passes them beside the
+ * piste. Bulls and cows alternate; sizes vary a little. The same every run.
  */
 export function mooseHomes(): Animal[] {
   const out: Animal[] = [];
   for (let i = 0; i < MOOSE_HOMES; i++) {
-    const up = 50 + i * 36, side = -1, from = i % 2 ? 34 : 20;
-    for (let o = from; o <= from + 40; o += 2) {
-      const x = BOTTOM.x + UX * up + UZ * o * side, z = BOTTOM.z + UZ * up - UX * o * side;
-      if (!mooseGround(x, z)) continue;
+    const up = 50 + i * 26;
+    for (let k = 0; k <= (HOME_SIDE_MOST - 3) * 2; k++) {
+      const side = HOME_SIDE + (k % 2 ? -1 : 1) * Math.ceil(k / 2) * 0.5;
+      if (side < 3 || side > HOME_SIDE_MOST) continue;
+      const { x, z } = besideLift(up, side);
+      if (!mooseGround(x, z) || towerDistance(x, z) < TOWER_CLEAR + 3) continue;
       const male = i % 2 === 0, pick = ((Math.sin((i + 1) * 91.7) * 43758.5453) % 1 + 1) % 1;
       out.push({ id: `moose:${i}`, kind: "moose", x, z, y: 0, yaw: pick * 6.28, homeX: x, homeZ: z, phase: pick * 54, fleeing: false,
         male, scale: (male ? 1.04 : 0.92) + pick * 0.08, clip: "stand", t: 0 });
@@ -58,6 +88,17 @@ export function nearest(x: number, z: number, threats: readonly number[], out: n
     const d = Math.hypot(threats[i]! - x, threats[i + 1]! - z);
     if (d < best) { best = d; out[0] = threats[i]!; out[1] = threats[i + 1]!; }
   }
+  return out;
+}
+
+/**
+ * What the moose move away from, as x, z pairs written to `out`: the eagle on foot or on skis, and
+ * skiers on the snow. Not the eagle riding a chair, nor skiers on the chairs: they pass overhead.
+ */
+export function mooseThreats(eagle: { x: number; z: number }, eagleRiding: boolean, skiers: readonly Placement[], out: number[] = []): number[] {
+  out.length = 0;
+  if (!eagleRiding) out.push(eagle.x, eagle.z);
+  for (const p of skiers) if (p.kind !== POSE.sit) out.push(p.x, p.z);
   return out;
 }
 
