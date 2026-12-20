@@ -9,6 +9,10 @@
 // under the same id) is never spliced in and never truncates it: the pass says so in the sidecar, leaves that copy as it
 // was and starts the next generation, `<id>.<n>.jsonl`, from the file as it is now.
 //
+// The subagent files Claude writes beside a session (`<id>/subagents/agent-<agent>.jsonl` and its `.meta.json`) are copied
+// in the same pass into `<id>/subagents/` beside the copy, the same way (founder decision subagent-copies, 2026-12-20:
+// "Copy them too"), so the run records keep a helper's tokens and time once Claude has swept its file.
+//
 // Beside each copy sits `<id>.served.jsonl`, the sidecar for what the transcript cannot carry: where the copy came
 // from and when it stopped following its source. An SDK session adds what it was served (prompt, instructions, tools).
 //
@@ -23,7 +27,7 @@
 // copy of a long session is tens of megabytes, and no office timer or request waits on a disk read that size.
 
 import type { DatabaseSync } from "node:sqlite";
-import { chmod, copyFile, mkdir, open, readdir, rename, rm, stat, appendFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, open, readdir, readFile, rename, rm, stat, appendFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Harness, TranscriptHolding, TranscriptHoldings, TranscriptPurgeResult } from "../../shared/types.ts";
@@ -61,6 +65,11 @@ const PREFIX_CHECK_BYTES = 4096;
 const CHUNK_BYTES = 4 * 1024 * 1024;
 /** How often every known session is copied again, whatever the hooks said. */
 export const TICK_MS = 10 * 60 * 1000;
+
+/** The subagent files copied beside a session: Claude's `agent-<agent id>.jsonl` and its `.meta.json`, nothing else. */
+const SUBAGENT_FILE = /^agent-[A-Za-z0-9_-]{1,128}\.(?:jsonl|meta\.json)$/;
+/** A subagent's meta is a line of JSON; anything bigger is not one. */
+const META_MAX_BYTES = 64 * 1024;
 
 export type CopyOutcome =
   /** The copy now holds the client's file up to this many bytes. */
@@ -277,9 +286,9 @@ export class Transcripts {
 
   /**
    * `POST /api/transcripts/purge`: purges the copies named by `TranscriptHolding.key`, or every one. Each is deleted with
-   * its earlier generations and sidecar and never copied again. A copy a finished project's record points at is purged
-   * only when the request names that project in `forgo`, which the founder's confirm said can then no longer resume
-   * its conversation; otherwise nothing is purged (409 `purge_strands_finished`, naming them). 404 when no key names a
+   * its earlier generations, sidecar and subagent copies and never copied again. A copy a finished project's record
+   * points at is purged only when the request names that project in `forgo`, which the founder's confirm said can then
+   * no longer resume its conversation; otherwise nothing is purged (409 `purge_strands_finished`, naming them). 404 when no key names a
    * copy the office holds.
    */
   async purgeHoldings(request: { keys?: string[]; all?: boolean; forgo?: string[] }): Promise<TranscriptPurgeResult> {
@@ -308,6 +317,8 @@ export class Transcripts {
   private async onDisk(copy: TranscriptCopy): Promise<number> {
     let n = await sizeOf(this.sidecarPath(copy.harness, copy.sessionId));
     for (let g = 1; g <= copy.generation; g++) n += await sizeOf(this.copyPath(copy.harness, copy.sessionId, g));
+    const helpers = this.subagentsPath(copy.harness, copy.sessionId);
+    for (const name of await readdir(helpers).catch(() => [] as string[])) n += await sizeOf(join(helpers, name));
     return n;
   }
 
@@ -353,6 +364,7 @@ export class Transcripts {
     await this.passes.get(`${harness}\0${sessionId}`)?.catch(() => null);
     for (let n = Number(row.generation ?? 1); n >= 1; n--) await rm(this.copyPath(harness, sessionId, n), { force: true });
     await rm(this.sidecarPath(harness, sessionId), { force: true });
+    await rm(dirname(this.subagentsPath(harness, sessionId)), { recursive: true, force: true });
     this.db.prepare("UPDATE transcript_copies SET state = 'purged', bytes = 0 WHERE harness = ? AND session_id = ?").run(harness, sessionId);
     return true;
   }
@@ -416,12 +428,56 @@ export class Transcripts {
       outcome = next.kind === "copied" ? { kind: "rewritten", bytes: next.bytes, generation, previous: outcome.bytes } : next;
     }
     this.record(harness, sessionId, outcome, source, str(row?.cwd), row);
+    if (source) await this.helpers(harness, sessionId, source).catch((err: Error) => this.log(`transcripts: a session's subagent files could not be copied: ${err.message}`));
     return outcome;
   }
 
+  /**
+   * Where a session's subagent copies are: `<copies>/claude/<id>/subagents`, Claude's own layout beside its file, so the
+   * run records read a kept copy as they read Claude's (founder decision subagent-copies, 2026-12-20: "Copy them too").
+   */
+  subagentsPath(harness: CopiedHarness, sessionId: string): string {
+    if (!isSessionId(sessionId)) throw new Error("not a session id");
+    return join(this.dir, harness, sessionId, "subagents");
+  }
+
+  /**
+   * Copies the subagent files Claude writes beside a session's file (`<id>/subagents/agent-<agent>.jsonl` and its
+   * `.meta.json`): a transcript mirrored as the session's is (one that no longer extends its copy is kept as it was, never
+   * spliced), a meta written whole when it differs. Nothing else in that folder is copied. Claude's folder gone, or never
+   * made, leaves the copies as they are.
+   */
+  private async helpers(harness: CopiedHarness, sessionId: string, source: string): Promise<void> {
+    const from = join(dirname(source), sessionId, "subagents");
+    let names: string[];
+    try { names = await readdir(from); } catch { return; }
+    const to = this.subagentsPath(harness, sessionId);
+    const folder = async () => { await this.folder(harness); await mkdir(to, { recursive: true, mode: 0o700 }); };
+    for (const name of names.filter((n) => SUBAGENT_FILE.test(n)).sort()) {
+      const theirs = join(from, name), ours = join(to, name);
+      if (name.endsWith(".jsonl")) {
+        const outcome = await this.mirrorFile(theirs, ours, folder);
+        if (outcome.kind === "diverged") this.log(`transcripts: a subagent file of a ${harness} session no longer extends the office's copy; the copy is kept as it was`);
+        continue;
+      }
+      let text: Buffer;
+      try { text = await readFile(theirs); } catch { continue; }
+      if (text.length > META_MAX_BYTES) continue;
+      const kept = await readFile(ours).catch(() => null);
+      if (kept?.equals(text)) continue;
+      await folder();
+      const temporary = `${ours}.writing-${process.pid}`;
+      await writeFile(temporary, text, { mode: 0o600 });
+      await rename(temporary, ours);
+    }
+  }
+
   /** infinitary's mirror: append what the client added since the last pass, after checking the copy is its prefix. */
-  private async mirror(harness: CopiedHarness, sessionId: string, source: string): Promise<CopyOutcome> {
-    const target = this.copyPath(harness, sessionId);
+  private mirror(harness: CopiedHarness, sessionId: string, source: string): Promise<CopyOutcome> {
+    return this.mirrorFile(source, this.copyPath(harness, sessionId), () => this.folder(harness));
+  }
+
+  private async mirrorFile(source: string, target: string, folder: () => Promise<void>): Promise<CopyOutcome> {
     let available: number;
     try { available = (await stat(source)).size; } catch { return { kind: "no-source" }; }
     const copied = await sizeOf(target);
@@ -437,7 +493,7 @@ export class Transcripts {
         if (!theirs.equals(ours)) return { kind: "diverged", bytes: copied };
       }
       if (available === copied) return { kind: "copied", bytes: copied };
-      await this.folder(harness);
+      await folder();
       const out = await open(target, "a", 0o600);
       try {
         for (let at = copied; at < available; ) {

@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDatabase, sessionKey } from "../src/server/db.ts";
 import { encodeClaudeProjectDir, Transcripts } from "../src/server/records/transcripts.ts";
@@ -33,7 +33,7 @@ function setup(t: TestContext, filing: (folder: string) => Filing | null = byNam
   const clock = { ms: T0 + 86400_000 };
   const transcripts = new Transcripts({ db, dir: join(dir, "data/transcripts"), claudeProjects: projects, now: () => new Date(clock.ms), log: () => {} });
   const officePi = join(dir, "data/sessions/pi");
-  const runs = new RunRecords({ db, copyPath: (id, g) => transcripts.copyPath("claude", id, g), claudeProjects: projects, piRoots: [pi], officePi, codexRoot: codex, filing,
+  const runs = new RunRecords({ db, copyPath: (id, g) => transcripts.copyPath("claude", id, g), keptSubagents: (id) => transcripts.subagentsPath("claude", id), claudeProjects: projects, piRoots: [pi], officePi, codexRoot: codex, filing,
     now: () => new Date(clock.ms), log: () => {} });
   const source = join(projects, encodeClaudeProjectDir(cwd), `${ID}.jsonl`);
   const copy = async () => {
@@ -382,4 +382,46 @@ test("a run counts its ToolSearch calls, the office's tool calls and the failed 
   await runs.sweep();
   const piRun = rows().find((r) => r.harness === "pi")!;
   assert.deepEqual([piRun.tool_search, piRun.office_calls, piRun.office_failed, piRun.talk], [0, 1, 1, null]);
+});
+
+test("a session's subagent files are copied beside its copy, kept up, measured from the copy once Claude sweeps them, and purged with it", async (t) => {
+  const { cwd, source, copy, runs, rows, projects, transcripts } = setup(t);
+  writeFileSync(source, jl(
+    { type: "user", promptSource: "typed", timestamp: at(0), cwd, message: { role: "user", content: "go" } },
+    { type: "assistant", timestamp: at(1), message: { id: "m1", content: [{ type: "tool_use", id: "ag", name: "Agent", input: {} }] } },
+    { type: "user", timestamp: at(30), toolUseResult: { agentId: "aaa" }, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "ag", content: "x" }] } },
+    { type: "system", subtype: "stop_hook_summary", timestamp: at(31) },
+  ));
+  const theirs = join(projects, encodeClaudeProjectDir(cwd), ID, "subagents");
+  mkdirSync(join(theirs, "model-calls"), { recursive: true });
+  const usage = (n: number) => ({ input_tokens: n, output_tokens: n, cache_creation_input_tokens: n, cache_read_input_tokens: 100 });
+  writeFileSync(join(theirs, "agent-aaa.jsonl"), jl({ type: "assistant", timestamp: at(5), message: { id: "c1", model: "claude-haiku-5-5", usage: usage(1), content: [] } }));
+  writeFileSync(join(theirs, "agent-aaa.meta.json"), JSON.stringify({ agentType: "reviewer" }));
+  writeFileSync(join(theirs, "agent-aaa.prefix.json"), "{}");
+  writeFileSync(join(theirs, "model-calls", "call.json"), "{}");
+  await copy();
+  const ours = transcripts.subagentsPath("claude", ID);
+  assert.deepEqual(readdirSync(ours).sort(), ["agent-aaa.jsonl", "agent-aaa.meta.json"], "the helper's transcript and meta, nothing else of the folder");
+  assert.equal(statSync(join(ours, "agent-aaa.jsonl")).mode & 0o777, 0o600);
+
+  // The helper goes on writing, and its meta changes: the next pass brings both up.
+  appendFileSync(join(theirs, "agent-aaa.jsonl"), jl({ type: "assistant", timestamp: at(9), message: { id: "c2", model: "claude-haiku-5-5", usage: usage(2), content: [] } }));
+  writeFileSync(join(theirs, "agent-aaa.meta.json"), JSON.stringify({ agentType: "explorer" }));
+  await copy();
+  assert.deepEqual(readFileSync(join(ours, "agent-aaa.jsonl")), readFileSync(join(theirs, "agent-aaa.jsonl")));
+  assert.equal(JSON.parse(readFileSync(join(ours, "agent-aaa.meta.json"), "utf8")).agentType, "explorer");
+
+  // Claude sweeps the helper before the run is measured: it is measured from the copy.
+  rmSync(join(projects, encodeClaudeProjectDir(cwd), ID), { recursive: true });
+  await copy();
+  assert.ok(existsSync(join(ours, "agent-aaa.jsonl")), "a swept original leaves the copy as it is");
+  await runs.sweep();
+  const [run] = rows();
+  assert.deepEqual([run!.children_total, run!.children_known, run!.children_tokens], [1, 1, 9], "the helper's two messages, from the office's copy");
+
+  // Settings' size counts the helpers, and a purge removes them with the session's copy.
+  const holding = (await transcripts.holdings()).sessions[0]!;
+  assert.ok(holding.bytes > statSync(source).size, "the session's copy and its helpers");
+  await transcripts.purgeHoldings({ all: true });
+  assert.ok(!existsSync(join(ours, "..")), "the session's subagent folder is gone");
 });

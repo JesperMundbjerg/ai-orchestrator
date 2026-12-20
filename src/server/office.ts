@@ -354,7 +354,8 @@ export function createOffice(config: OfficeConfig): Office {
   const transcripts = new Transcripts({ db, dir: join(dir, "transcripts"), claudeProjects: config.claudeProjects, log });
   // Every session's runs, measured from its own record and filed under its agent's team (founder decision on run metrics).
   const roots = config.usageRoots ?? USAGE_ROOTS;
-  const runs = new RunRecords({ db, copyPath: (id, generation) => transcripts.copyPath("claude", id, generation), claudeProjects: transcripts.claudeProjects,
+  const runs = new RunRecords({ db, copyPath: (id, generation) => transcripts.copyPath("claude", id, generation),
+    keptSubagents: (id) => transcripts.subagentsPath("claude", id), claudeProjects: transcripts.claudeProjects,
     piRoots: [roots.pi], officePi: join(dir, "sessions", "pi"), codexRoot: roots.codex, log });
   const metrics = new MetricsReports(db);
   // The office's own SDK sessions, each behind a keeper in <data>/sessions; the world sees them beside herdr's agents.

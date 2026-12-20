@@ -60,6 +60,8 @@ export interface RunRecordsDeps {
   db: DatabaseSync;
   /** Where a Claude session's copy is, by generation (Transcripts.copyPath). */
   copyPath: (sessionId: string, generation: number) => string;
+  /** Where the office keeps a Claude session's subagent copies (Transcripts.subagentsPath); none when it keeps none. */
+  keptSubagents?: (sessionId: string) => string;
   /** The person's Claude projects folder (Transcripts.claudeProjects): an office-run session's file, and children. */
   claudeProjects: string;
   /** The person's Pi session folders (default ~/.pi/agent/sessions): a file there is kept only as an office session. */
@@ -94,6 +96,8 @@ interface Found {
   generation: number;
   /** Claude: where its children's own transcripts are (`<client folder>/<id>/subagents`). */
   children: string | null;
+  /** Claude: the office's copies of those children (`<copies>/claude/<id>/subagents`), read when Claude's are gone. */
+  kept?: string | null;
   /** The person's own Pi or Codex file: kept only when it is an office session or in an office project's repository. */
   gated?: boolean;
 }
@@ -199,7 +203,7 @@ export class RunRecords {
       copied.add(id);
       const client = str(r.source) ? dirname(String(r.source)) : str(r.cwd) ? join(this.deps.claudeProjects, encodeFolder(String(r.cwd))) : null;
       found.push({ key: sessionKey("claude", id), harness: "claude", source: "claude-copy", sessionId: id, path: this.deps.copyPath(id, Number(r.generation ?? 1)),
-        generation: Number(r.generation ?? 1), children: client ? join(client, id, "subagents") : null });
+        generation: Number(r.generation ?? 1), children: client ? join(client, id, "subagents") : null, kept: this.deps.keptSubagents?.(id) ?? null });
     }
     // A Claude session the office runs itself writes where the person's claude does, and is not among the copies.
     for (const r of this.db.prepare("SELECT DISTINCT session_id, cwd FROM sdk_sessions WHERE harness = 'claude' AND session_id IS NOT NULL").all() as Row[]) {
@@ -338,23 +342,30 @@ export class RunRecords {
     for (const at of startedAt) write.run(talk, key, at);
   }
 
-  /** Each child agent a run started, measured from its own transcript while Claude keeps it; unread ones stay unknown. */
+  /**
+   * Each child agent a run started, measured from its own transcript: Claude's while Claude keeps it, else the office's
+   * copy of it (founder decision subagent-copies); one neither has stays counted, its usage unknown.
+   */
   private async children(f: Found, runs: RunState[]): Promise<Map<string, ChildRun>> {
     const measured = new Map<string, ChildRun>();
-    if (!f.children) return measured;
+    const folders = [f.children, f.kept].filter((d): d is string => !!d);
     for (const id of new Set(runs.flatMap((r) => Object.keys(r.children)))) {
       if (!/^[A-Za-z0-9_-]+$/.test(id)) continue;
-      try {
-        const lines = (await readFile(join(f.children, `agent-${id}.jsonl`), "utf8")).split("\n");
+      for (const folder of folders) {
+        let lines: string[];
+        try {
+          lines = (await readFile(join(folder, `agent-${id}.jsonl`), "utf8")).split("\n");
+        } catch {
+          continue; // swept, or never copied: the next folder, if any
+        }
         let name = "";
         try {
-          name = String((JSON.parse(await readFile(join(f.children, `agent-${id}.meta.json`), "utf8")) as { agentType?: unknown }).agentType ?? "");
+          name = String((JSON.parse(await readFile(join(folder, `agent-${id}.meta.json`), "utf8")) as { agentType?: unknown }).agentType ?? "");
         } catch {
           // no meta beside it
         }
         measured.set(id, claudeChild(lines, name));
-      } catch {
-        // Claude has swept it: the child stays counted, its usage unknown
+        break;
       }
     }
     return measured;
