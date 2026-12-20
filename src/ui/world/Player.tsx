@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { lazy, Suspense, useEffect, useRef, useSyncExternalStore, type LazyExoticComponent } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Euler, Quaternion, Vector3, type Fog, type Group, type InstancedMesh, type Mesh, type Object3D, type PerspectiveCamera } from "three";
 import { away, CHUNK, chunkAt, walkingHeight } from "./wilds/land.ts";
@@ -10,12 +10,19 @@ import { WALL_H, type Vec2 } from "./spatial.ts";
 import type { Rect } from "./building.ts";
 import { usePace } from "./Pace.tsx";
 import { Bird } from "./Bird.tsx";
-import { advanceFlap, birdFraming, FLIGHT_HEIGHT, flightMotion, flightPose, glideWeight } from "./flight.ts";
+import { advanceFlap, FLIGHT_HEIGHT, flightMotion, flightPose, glideWeight } from "./flight.ts";
 import { OWL_SCALE, owlPose, poseOwl, seatedAt, settle, SIT_HEIGHT, standingAt } from "./owlPose.ts";
 import { BOOST_OFF, boostFovKick, boostLevel, boostSpeed, boostStep, boostTop } from "./jetpack.ts";
 import { Jetpack } from "./jetpackMesh.tsx";
 import { travel } from "./areas.ts";
 import { along, bank, easeRates, flyInput, lowestPitch, rates, readKeys, rise, tilt } from "./flyControls.ts";
+import { avatarById, avatarChoice, avatarFraming, avatarMotion, type AvatarId } from "./avatars/registry.ts";
+import type { Butterfly } from "./avatars/Butterfly.tsx";
+
+/** The animals other than the eagle, each drawn by its own module (and model), fetched only once chosen. */
+const DRAWERS: Partial<Record<AvatarId, LazyExoticComponent<typeof Butterfly>>> = {
+  butterfly: lazy(() => import("./avatars/Butterfly.tsx").then((m) => ({ default: m.Butterfly }))),
+};
 
 const EYE = FLIGHT_HEIGHT + 0.55;
 const WALK = 4.2;
@@ -119,6 +126,14 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
   const view = useRef({ yaw: start.yaw, pitch: pitchAt(lifted), x: start.pos[0], z: start.pos[1], fov: FOV, lift: lifted, eye: EYE + lifted * (top - EYE) });
   const keys = useRef(new Set<string>());
   const bird = useRef<Group>(null);
+  // The founder's animal (avatars/registry.ts): switched in place from the Avatar menu, its framing
+  // read each frame; `motion` is how it moves, for an animal that poses itself (the eagle reads `pose`).
+  const choice = useSyncExternalStore(avatarChoice.subscribe, avatarChoice.get);
+  const avatar = useRef(avatarById(choice));
+  avatar.current = avatarById(choice);
+  const framed = useRef({ distance: 0, drop: 0, scale: 0 });
+  const frame = (fov: number) => avatarFraming(avatar.current, fov, framed.current);
+  const motion = useRef(avatarMotion());
   const beats = useRef({ phase: 0, motion: 0, time: 0, still: 0, glide: 0 });
   const flown = useRef(flightPose(0, 0, 0));
   const pose = useRef(owlPose());
@@ -338,7 +353,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     v.yaw += ctl.rate.yaw * step;
     const f = flight.current;
     if (!f && !riding && !skiing) {
-      const framing = birdFraming((camera as PerspectiveCamera).fov), reach = framing.distance * Math.cos(v.pitch);
+      const framing = frame((camera as PerspectiveCamera).fov), reach = framing.distance * Math.cos(v.pitch);
       const below = Math.max(floorAt(v.x, v.z, bounds), floorAt(v.x + Math.sin(v.yaw) * reach, v.z - Math.cos(v.yaw) * reach, bounds));
       v.pitch = tilt(v.pitch, ctl.rate.pitch, step, lowestPitch(v.eye - below, framing, ctl.sinking), Boolean(forward || strafe || thrust));
     }
@@ -373,7 +388,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       if (thrust && v.eye < WALL_H) {
         // Below the wall tops a boost takes the owl (drawn ahead of the view) in or out of the
         // building only through the front door; the view follows it.
-        const ahead = birdFraming((camera as PerspectiveCamera).fov).distance * Math.cos(v.pitch);
+        const ahead = frame((camera as PerspectiveCamera).fov).distance * Math.cos(v.pitch);
         const ox = Math.sin(v.yaw) * ahead, oz = -Math.cos(v.yaw) * ahead;
         const to = boostStep(v.x + ox, v.z + oz, x + ox, z + oz, outline, door, stepped.current);
         v.x = to.x - ox; v.z = to.z - oz;
@@ -424,7 +439,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
         v.pitch += (LEVEL_PITCH - v.pitch) * Math.min(1, step * 1.5);
         camera.rotation.set(v.pitch, -v.yaw, 0, "YXZ");
       }
-      const framing = birdFraming(lens.fov);
+      const framing = frame(lens.fov);
       const o = seat.current.offset.set(0, -framing.drop, -framing.distance).applyQuaternion(camera.quaternion);
       seatedAt(p, hold.place);
       const at = glideOn();
@@ -449,7 +464,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       if (now - ski.since < TURN_IN) v.yaw += wrap(facing(p.heading) - v.yaw) * Math.min(1, step * 3);
       // The owl stands on its skis facing along them and leaning into the turn with them, its middle
       // SKI_STANCE above their soles; owlPose bends its legs into the bindings on the snow.
-      const framing = birdFraming(lens.fov), o = seat.current.offset;
+      const framing = frame(lens.fov), o = seat.current.offset;
       hold.turn.setFromEuler(hold.euler.set(0, p.yaw + Math.PI, -p.roll, "YXZ"));
       if (hold.spin > 0.002) hold.turn.slerp(hold.from, hold.spin);
       hold.lie.roll = p.roll; hold.lie.pitch = p.pitch; hold.lie.bank = p.bank;
@@ -510,8 +525,13 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     flightPose(b.time, b.phase, b.motion, flown.current, b.glide);
     poseOwl(pose.current, flown.current, hold.sit, hold.ski, hold.lie, b.time, wearing);
     benchOf(riding)?.perch(pose.current, hold.sit, performance.now() / 1000);
+    const m = motion.current;
+    m.seconds = b.time; m.step = step; m.moving = b.motion; m.still = b.glide; m.grounded = h.grounded; m.fast = shift;
+    m.bank = bank(ctl.rate.yaw); m.sit = hold.sit; m.ski = hold.ski; m.worn = hold.worn;
+    if (riding) m.rail = benchOf(riding) ? 0 : 1;
+    m.skiRoll = hold.lie.roll; m.push = hold.lie.push; m.stride = hold.lie.stride; m.standStill = hold.lie.still; m.skid = hold.lie.skid;
     if (bird.current) {
-      const framing = birdFraming(lens.fov), attached = Math.max(hold.sit, hold.ski);
+      const framing = frame(lens.fov), attached = Math.max(hold.sit, hold.ski);
       // Camera-local placement is deliberate: even at full overview or a desk jump the
       // founder is here, not a second character left on the floor. Never bob the camera.
       bird.current.position.set(0, -framing.drop, -framing.distance).applyQuaternion(camera.quaternion).add(camera.position);
@@ -527,5 +547,12 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     // Only actual outdoor travel above requests 60 Hz; hidden tabs still draw no frames.
   }, -1);
 
-  return <group ref={bird} name="founder-bird"><Bird pose={pose} bounds={bounds} /><Jetpack pose={pose} level={boost} clock={beats} /></group>;
+  const Drawer = DRAWERS[avatar.current.id], pack = avatar.current.jetpack;
+  const eagle = <Bird pose={pose} bounds={bounds} />;
+  // Switching animals keeps this group (where it is, its turn and size); until a new animal's model
+  // has arrived, the eagle stays.
+  return <group ref={bird} name="founder-bird">
+    {Drawer ? <Suspense fallback={eagle}><Drawer pose={pose} motion={motion} bounds={bounds} /></Suspense> : eagle}
+    <group position={pack.at as [number, number, number]} scale={pack.scale}><Jetpack pose={pose} level={boost} clock={beats} /></group>
+  </group>;
 }

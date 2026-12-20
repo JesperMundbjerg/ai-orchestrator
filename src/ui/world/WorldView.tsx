@@ -37,6 +37,8 @@ import { Player, type FlyTarget } from "./Player.tsx";
 import { Outdoors } from "./Outdoors.tsx";
 import { OfficeEdge } from "./wilds/OfficeEdge.tsx";
 import { AreasMenu } from "./AreasMenu.tsx";
+import { AvatarMenu } from "./avatars/AvatarMenu.tsx";
+import { avatarById, avatarChoice } from "./avatars/registry.ts";
 import { areaById, type Area } from "./areas.ts";
 import { skisHere, skisSnapshot, subscribeSkis } from "./regions/mountain/liftRide.ts";
 import { LiftMusicPlayer } from "./audio/LiftMusic.tsx";
@@ -73,6 +75,7 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide, onConversation }
   const [handled, setHandled] = useState<string[]>([]);
   const [fly, setFly] = useState<FlyTarget | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
+  const animal = avatarById(useSyncExternalStore(avatarChoice.subscribe, avatarChoice.get)).noun;
   // A jump to a far area is under way: the view is faded out until the land there is drawn.
   const [covered, setCovered] = useState(false);
   // A regular clicked: who they are, and nothing more.
@@ -216,11 +219,12 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide, onConversation }
         </span>
         <span className="spacer" />
         <AutoApproveToggle tick={tick} />
+        <AvatarMenu disabled={covered} />
         <div className="world-controls" ref={controls}>
           <button className="ghost small" type="button" aria-expanded={controlsOpen} aria-controls="world-controls-popover" onClick={() => setControlsOpen((open) => !open)}>Controls</button>
           {controlsOpen ? (
             <div className="world-controls-popover" id="world-controls-popover" role="dialog" aria-label="Office controls">
-              <kbd>↑</kbd><kbd>↓</kbd> fly forward and back, the way the eagle points · <kbd>W</kbd><kbd>S</kbd> nose up and down (<kbd>W</kbd> then <kbd>↑</kbd> takes off, <kbd>S</kbd> then <kbd>↑</kbd> lands) · <kbd>A</kbd><kbd>D</kbd> or <kbd>←</kbd><kbd>→</kbd> turn · <kbd>Q</kbd><kbd>E</kbd> sidestep · <kbd>Shift</kbd> fly faster · hold <kbd>B</kbd> to boost with a jetpack · release to hover · drag to look around · scroll or <kbd>+</kbd><kbd>−</kbd> to zoom · on the mountain <kbd>K</kbd> puts on skis where you are · on skis <kbd>A</kbd><kbd>D</kbd> steer (or <kbd>←</kbd><kbd>→</kbd>), any other key takes them off · your bird stays with the view · click someone
+              <kbd>↑</kbd><kbd>↓</kbd> fly forward and back, the way the {animal} points · <kbd>W</kbd><kbd>S</kbd> nose up and down (<kbd>W</kbd> then <kbd>↑</kbd> takes off, <kbd>S</kbd> then <kbd>↑</kbd> lands) · <kbd>A</kbd><kbd>D</kbd> or <kbd>←</kbd><kbd>→</kbd> turn · <kbd>Q</kbd><kbd>E</kbd> sidestep · <kbd>Shift</kbd> fly faster · hold <kbd>B</kbd> to boost with a jetpack · release to hover · drag to look around · scroll or <kbd>+</kbd><kbd>−</kbd> to zoom · on the mountain <kbd>K</kbd> puts on skis where you are · on skis <kbd>A</kbd><kbd>D</kbd> steer (or <kbd>←</kbd><kbd>→</kbd>), any other key takes them off · your {animal} stays with the view · click someone
               <MusicControl />
             </div>
           ) : null}

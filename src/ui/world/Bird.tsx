@@ -35,7 +35,7 @@ const model = await new GLTFLoader().loadAsync(new URL("./models/eagle.glb", imp
 });
 
 /** Three soft lobes (body, each wing) as one mesh: four corners each, rewritten in world space every frame. */
-function lobes(): BufferGeometry {
+export function lobes(): BufferGeometry {
   const g = new BufferGeometry(), uv = new Float32Array(24), index: number[] = [];
   for (let k = 0; k < 3; k++) {
     uv.set([0, 1, 1, 1, 0, 0, 1, 0], k * 8);
@@ -46,6 +46,19 @@ function lobes(): BufferGeometry {
   g.setAttribute("uv", new BufferAttribute(uv, 2));
   g.setIndex(index);
   return g;
+}
+
+/** The lobes' material: a soft brown blot, its opacity a uniform. */
+export function softShadow(): ShaderMaterial {
+  return new ShaderMaterial({
+    transparent: true, depthWrite: false,
+    uniforms: { opacity: { value: 0.2 } },
+    vertexShader: `varying vec2 vUv;
+      void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `varying vec2 vUv; uniform float opacity;
+      void main() { float r = length(vUv * 2.0 - 1.0);
+        gl_FragColor = vec4(0.16, 0.12, 0.08, opacity * (1.0 - smoothstep(0.2, 1.0, r))); }`,
+  });
 }
 
 interface Anchor { bone: Object3D | undefined; inverse: Matrix4 | undefined; rest: Vector3 }
@@ -95,15 +108,7 @@ export function Bird({ pose, bounds }: { pose: RefObject<OwlPose>; bounds: Rect 
   // three soft lobes project the actual animated transforms on EVERY drawn frame.
   // No second clock, shadow camera, render target or office-wide shadow refresh.
   const shadow = useMemo(() => {
-    const material = new ShaderMaterial({
-      transparent: true, depthWrite: false,
-      uniforms: { opacity: { value: 0.2 } },
-      vertexShader: `varying vec2 vUv;
-        void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-      fragmentShader: `varying vec2 vUv; uniform float opacity;
-        void main() { float r = length(vUv * 2.0 - 1.0);
-          gl_FragColor = vec4(0.16, 0.12, 0.08, opacity * (1.0 - smoothstep(0.2, 1.0, r))); }`,
-    });
+    const material = softShadow();
     const mesh = new Mesh(lobes(), material);
     mesh.name = "founder-bird-shadow";
     mesh.frustumCulled = false;
