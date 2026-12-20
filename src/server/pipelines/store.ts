@@ -65,8 +65,10 @@ export class Pipelines {
   private landedWork: (run: PipelineRun) => boolean;
   /** An agent's talk protocol version (Messages.talkOf): what its words for an action are (voice.ts). */
   private talkOf: (agentId: string) => 1 | 2;
+  /** The office's world as the pass running now worked it out (`pass`), or null between passes. */
+  private seen: { state?: WorldState } | null = null;
   constructor(db: DatabaseSync, world: () => WorldState, options: { evidenceDir?: string; now?: () => Date; changed?: () => void; landedWork?: (run: PipelineRun) => boolean; talkOf?: (agentId: string) => 1 | 2 } = {}) {
-    this.db = db; this.world = () => inScope("world", () => outsidePass(world)); this.evidenceDir = options.evidenceDir ?? join(dataDir(), "pipeline-evidence");
+    this.db = db; this.world = () => inScope("world", () => this.seen ? (this.seen.state ??= outsidePass(world)) : outsidePass(world)); this.evidenceDir = options.evidenceDir ?? join(dataDir(), "pipeline-evidence");
     this.now = options.now ?? (() => new Date()); this.changed = options.changed ?? (() => {}); this.landedWork = options.landedWork ?? (() => false);
     this.talkOf = options.talkOf ?? (() => 1);
     this.telemetry = new PipelineTelemetry(db, this.now);
@@ -80,11 +82,25 @@ export class Pipelines {
   }
   /** A request that decides: Git facts read since it was first asked, or a retryable refusal (inRequest). */
   private decide<T>(question: unknown[], fn: () => T, memo = false): T {
-    return inRequest(fn, { decide: requestFingerprint(question), db: this.db, memo });
+    return inRequest(this.pass(fn), { decide: requestFingerprint(question), db: this.db, memo });
   }
   /** A request that shows: the last Git facts read, and a note while some are still being read (inRequest). */
   private show<T>(key: string, fn: () => T, options: { note?: (value: T) => T; wait?: boolean; memo?: boolean } = {}): T {
-    return inRequest(fn, { view: { key, ...(options.note ? { note: options.note } : {}), wait: options.wait ?? false, done: () => this.changed() }, db: this.db, memo: options.memo ?? true });
+    return inRequest(this.pass(fn), { view: { key, ...(options.note ? { note: options.note } : {}), wait: options.wait ?? false, done: () => this.changed() }, db: this.db, memo: options.memo ?? true });
+  }
+  /**
+   * One pass of a request (its background reruns each their own) works the office's world out once, however often it
+   * asks. A decision runs in a transaction, where World.snapshot() never reuses a build (what it read may still roll
+   * back), and each step's evidence asks who the first mate is: a done over 83 screenshots worked the office out some
+   * 550 times and held it past the CLI's 5 s, every try (2026-12-20). Nothing a pass does changes the teams and agents
+   * this store reads, and no other request runs while it does.
+   */
+  private pass<T>(fn: () => T): () => T {
+    return () => {
+      if (this.seen) return fn();
+      this.seen = {};
+      try { return fn(); } finally { this.seen = null; }
+    };
   }
   private context(teamId: string): { team: Team; state: WorldState; lead: WorldAgent | null } {
     const state = this.world(); const team = state.teams.find(t => t.id === teamId);
