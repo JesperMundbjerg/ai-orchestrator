@@ -244,6 +244,7 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("POST", /^\/api\/agent\/crew$/, protocol.crew.request, (_r, b) => ({ text: needWorld().crewTree().text({ tools: b.tools === true }) })),
     route("POST", /^\/api\/agent\/crew\/start$/, protocol.crewStart.request, (_r, b) => needWorld().startCrew(b.session, b)),
     route("POST", /^\/api\/agent\/crew\/finish$/, protocol.crewFinish.request, (_r, b) => needWorld().finishCrew(b.session, b.member)),
+    route("POST", /^\/api\/agent\/crew\/move$/, protocol.crewMove.request, (_r, b) => needWorld().moveCrew(b.session, b.member, b.to)),
     route("POST", /^\/api\/agent\/crew\/revive$/, protocol.crewRevive.request, (_r, b) => needWorld().reviveCrew(b.session, b.member)),
     route("POST", /^\/api\/agent\/say$/, protocol.say.request, (_r, b) => {
       // On a founder item's thread, saying is answering on the item, as `inbox reply` does.

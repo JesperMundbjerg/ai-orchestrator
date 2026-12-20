@@ -27,7 +27,8 @@ import type { Messages } from "./messages.ts";
 import type { Pipelines } from "./pipelines/store.ts";
 import type { Repositories } from "./repositories.ts";
 import type { Roster } from "./roster.ts";
-import { MISSING_GRACE_MS, type TeamStore } from "./teamstore.ts";
+import { MISSING_GRACE_MS, within, type TeamStore } from "./teamstore.ts";
+import { splitIdentity } from "./identity.ts";
 import type { WorldAgent, WorldState } from "../shared/types.ts";
 import type { DesktopSession } from "./desktop.ts";
 import type { FinishedProject, FinishedRecords, FinishedSession } from "./records/finished.ts";
@@ -98,6 +99,21 @@ export interface TeamsDeps {
   desktops?: () => DesktopSession[];
   /** The office's transcript copies, which a revive restores a lead's conversation from (records/transcripts.ts). */
   transcripts?: Transcripts | null;
+}
+
+/** What moving a crew member to another team answers (`Teams.moveCrew`): who moved, with which crew worktree, from where to where, and who was told. */
+export interface CrewMoved {
+  ok: true;
+  note: string;
+  /** Who works in the crew worktree and moved with it: its member, or none while nobody runs there. */
+  members: string[];
+  worktree: string;
+  branch: string | null;
+  devPort: number | null;
+  from: { id: string; name: string };
+  to: { id: string; name: string };
+  /** Who the office told, in one line each: the member and the leads, but never whoever asked for the move. */
+  told: string[];
 }
 
 /** What `crew_revive` answers: who is back, where, and whether the office runs it. */
@@ -637,6 +653,142 @@ export class Teams {
     const pane = them.paneId;
     await this.source.closePane(pane).catch((err: Error) => { throw new InboxError(502, `herdr could not close ${them.name}'s pane ${pane}: ${err.message}`); });
     return { ok: true, note: `${them.name}'s pane ${pane} is closed. It worked in your checkout, so whatever it left there is yours to land.`, closed: [pane], left: [] };
+  }
+
+  /**
+   * A lead moves one of its crew to another team (`inbox crew move NAME --to TEAM`, `POST /api/agent/crew/move`): the
+   * member, named as `crew_finish` takes it (its office or herdr name, or its crew worktree), goes with its crew worktree
+   * (`move`). Refused for someone not on the lead's team, a lead, and a member not in a crew worktree of its own (one
+   * started shared works in the lead's checkout, which stays the team's).
+   */
+  moveCrew(session: SessionInput, member: string, to: string): CrewMoved {
+    const me = this.roster.resolve(session);
+    if (!me.teamId) throw new InboxError(409, "you are on no team, so no crew member is yours to move", "not_your_crew");
+    const team = this.store.team(me.teamId);
+    if (me.role !== "lead") throw new InboxError(403, `only ${team.name}'s lead moves its crew`, "not_lead");
+    const wanted = member.trim();
+    if (!wanted) throw new InboxError(400, "name the crew member: inbox crew move NAME --to TEAM");
+    const state = this.state();
+    const panes = new Set((this.source?.live() ?? []).filter((l) => l.name?.trim().toLowerCase() === wanted.toLowerCase()).map((l) => l.paneId));
+    const them = state.agents.find((a) => a.name.toLowerCase() === wanted.toLowerCase())
+      ?? state.agents.find((a) => !!a.paneId && panes.has(a.paneId));
+    const teamName = (id: string | null) => (id ? state.teams.find((t) => t.id === id)?.name ?? "another team" : null);
+    let crew: CrewWorktree | undefined;
+    if (them) {
+      if (them.id === me.id) throw new InboxError(409, `that is you: a lead is not moved, only its crew`, "lead_not_moved");
+      if (them.role === "lead") throw new InboxError(409, `${them.name} leads ${teamName(them.teamId)}: a lead is not moved, only crew`, "lead_not_moved");
+      if (them.teamId !== team.id) throw new InboxError(403, `${them.name} is not your crew: it is ${them.teamId ? `on ${teamName(them.teamId)}` : "on no team"}`, "not_your_crew");
+      crew = (team.crewWorktrees ?? []).find((c) => within(them.cwd, c.path));
+      if (!crew) {
+        throw new InboxError(409, `${them.name} works in ${them.cwd ?? "no folder the office knows"}, not in a crew worktree of its own: only a member in a crew worktree moves, and it takes the worktree along (one started shared works in your checkout, which stays ${team.name}'s)`, "not_crew_worktree");
+      }
+    } else {
+      const repoRoot = this.repos.repoOf(team) ?? (me.cwd ? this.repos.checkout(me.cwd)?.repoRoot : null) ?? null;
+      const matches = (path: string) => path === wanted || basename(path) === wanted || (!!repoRoot && placeFor(repoRoot, wanted)?.path === path);
+      crew = (team.crewWorktrees ?? []).find((c) => matches(c.path));
+      const elsewhere = crew ? undefined : state.teams.find((t) => t.id !== team.id && (t.crewWorktrees ?? []).some((c) => matches(c.path)));
+      if (elsewhere) throw new InboxError(403, `${wanted} is not your crew: it is ${elsewhere.name}'s crew worktree`, "not_your_crew");
+      if (!crew) {
+        const yours = state.agents.filter((a) => a.teamId === team.id && a.role !== "lead").map((a) => a.name);
+        throw new InboxError(404, `${wanted} is not one of ${team.name}'s crew${yours.length ? `; they are ${yours.join(", ")}` : "; it has none"}`, "not_your_crew");
+      }
+    }
+    return this.move(team, crew, this.teamNamed(to, state), state, me);
+  }
+
+  /**
+   * The founder puts an agent on another team (its card's team, or a drag on the board): a crew member in a crew worktree
+   * goes with the worktree (`move`), so a crew worktree and whoever works in it stay on one team. Null for anyone else, and
+   * for no change, which the roster places as before.
+   */
+  foundersMove(agentId: string, to: string): CrewMoved | null {
+    const state = this.state();
+    const agent = state.agents.find((a) => a.id === agentId);
+    if (!agent || agent.role === "lead") return null;
+    const from = this.store.teams(false).find((t) => (t.crewWorktrees ?? []).some((c) => within(agent.cwd, c.path)));
+    const crew = from?.crewWorktrees?.find((c) => within(agent.cwd, c.path));
+    // Onto the team that holds its worktree already, the roster's placing it there is all there is to do.
+    if (!from || !crew || from.id === to) return null;
+    return this.move(from, crew, this.store.team(to), state, null, agent);
+  }
+
+  /** The team `to` names, by its id or its name (case ignored). */
+  private teamNamed(to: string, state: WorldState): Team {
+    const wanted = to.trim();
+    if (!wanted) throw new InboxError(400, "name the team to move it to: --to TEAM", "unknown_team");
+    const found = state.teams.find((t) => t.id === wanted) ?? state.teams.find((t) => t.name.toLowerCase() === wanted.toLowerCase());
+    if (!found) throw new InboxError(404, `there is no team called ${wanted}; the teams are ${state.teams.map((t) => t.name).join(", ")}`, "unknown_team");
+    return this.store.team(found.id);
+  }
+
+  /**
+   * Moves a crew worktree, with whoever works in it, from one team to another in one transaction: its record (with its dev
+   * server port) becomes the target's crew worktree, and its member the target's crew, so the target's lead messages,
+   * finishes and sees it as crew, its brief names the target, its lead and how the target's work lands, and its reports go
+   * to that lead. Nothing on disk or in herdr is touched: pane, conversation, worktree, branch and uncommitted work stay as
+   * they are, and messages already on their way are still delivered. Its member and both leads are told in one line each
+   * by the office, except whoever asked (`by`), who reads the answer. Refused for the same team, and for a target working
+   * in another repository than the worktree's. A member's steps on its old team's runs stay assigned to it, and the old
+   * lead is told they need someone else (only a run's own team completes its steps).
+   */
+  private move(from: Team, crew: CrewWorktree, target: Team, state: WorldState, by: WorldAgent | null, named?: WorldAgent): CrewMoved {
+    const checkout = this.repos.checkout(crew.path);
+    const branch = checkout?.branch ?? null;
+    // Named as `inbox pane finish` takes it: the slug its branch was made from, else its folder.
+    const slug = branch?.startsWith("worktree-") ? branch.slice("worktree-".length) : basename(crew.path);
+    const here = state.agents.filter((a) => a.role !== "lead" && within(a.cwd, crew.path) && (a.teamId === from.id || a.id === named?.id));
+    const who = here.map((a) => a.name).join(" and ") || `nobody (no one works in ${slug} now)`;
+    if (target.id === from.id) throw new InboxError(409, `${here.length ? who : slug} is already on ${target.name}`, "same_team");
+    const repo = checkout?.repoRoot ?? this.repos.repoOf(from);
+    const theirLead = state.agents.find((a) => a.teamId === target.id && a.role === "lead") ?? null;
+    const theirs = this.repos.repoOf(target) ?? (theirLead?.cwd ? this.repos.checkout(theirLead.cwd)?.repoRoot ?? null : null);
+    if (repo && theirs && repo !== theirs) {
+      throw new InboxError(409, `${slug} is a worktree of ${repo}, and ${target.name} works in ${theirs}: a crew worktree moves only to a team of its own repository`, "other_repository");
+    }
+    const ourLead = state.agents.find((a) => a.teamId === from.id && a.role === "lead") ?? null;
+    const steps = this.openSteps(from.id, here);
+    // Whoever is recorded there on the old team, shown or not (an offline member keeps its record), moves with it.
+    const ids = new Set(here.map((a) => a.id));
+    for (const r of this.db.prepare("SELECT id, identity FROM world_agents WHERE team_id = ? AND role <> 'lead'").all(from.id) as Row[]) {
+      if (within(splitIdentity(str(r.identity))[1], crew.path)) ids.add(str(r.id));
+    }
+    atomic(this.db, () => {
+      const moved = this.db.prepare("UPDATE team_worktrees SET team_id = ? WHERE path = ? AND team_id = ? AND crew = 1").run(target.id, crew.path, from.id).changes;
+      if (!moved) throw new InboxError(409, `${slug} is no longer ${from.name}'s crew worktree: nothing was moved`, "not_your_crew");
+      for (const id of ids) this.db.prepare("UPDATE world_agents SET team_id = ?, role = 'member' WHERE id = ? AND role <> 'lead'").run(target.id, id);
+    }, { onCommit: () => this.onChange("world") });
+
+    const mover = by ? by.name : "the founder";
+    const led = theirLead ? `, led by ${theirLead.name}` : ", which has no lead yet";
+    const told: string[] = [];
+    const tell = (agent: WorldAgent | null, v1: string, v2 = v1) => {
+      if (!agent || agent.id === by?.id || told.includes(agent.name)) return;
+      this.messages.notice(agent.id, withInboxPath(v1), { about: "crew-move", text: v2 });
+      told.push(agent.name);
+    };
+    const report = theirLead ? `Report to ${theirLead.name} from now on` : "Report to its lead once it has one";
+    for (const a of here) {
+      const line = `You are now on ${target.name}${led}: ${mover} moved you there with your crew worktree ${slug}, left as it is.`;
+      tell(a, `${line} ${report}; \`inbox team\` shows your new team and how its work lands.`, `${line} ${report} (report).`);
+    }
+    tell(theirLead, `${who} joins your crew from ${from.name} with the crew worktree ${slug}${branch ? ` (branch ${branch})` : ""}, moved by ${mover}: yours to message, finish and land from now on.`);
+    const stepsLine = steps.length ? ` Its open steps on your runs need someone else: ${steps.join(", ")}.` : "";
+    tell(ourLead, `${who} is now on ${target.name}${led}, with its crew worktree ${slug}, moved by ${mover}: it reports there and is no longer yours to finish.${stepsLine}`);
+    const port = crew.devPort !== null ? `, dev server port ${crew.devPort}` : "";
+    const note = `${who} ${here.length > 1 ? "are" : "is"} now on ${target.name}${led}, with the crew worktree ${crew.path}${branch ? ` (branch ${branch}${port})` : port}: nothing on disk or in herdr changed, and ${here.length > 1 ? "their conversations go" : "its conversation goes"} on. Told: ${told.join(", ") || "nobody"}.${steps.length ? ` Steps on ${from.name}'s runs still assigned to ${here.length > 1 ? "them" : "it"}: ${steps.join(", ")}; only ${from.name}'s crew completes them.` : ""}`;
+    return { ok: true, note, members: here.map((a) => a.name), worktree: crew.path, branch, devPort: crew.devPort, from: { id: from.id, name: from.name }, to: { id: target.id, name: target.name }, told };
+  }
+
+  /** The steps on `teamId`'s open runs assigned to any of `members` and not done yet, as "NODE (run ID)": read best effort, never failing a move. */
+  private openSteps(teamId: string, members: WorldAgent[]): string[] {
+    if (!members.length) return [];
+    const ids = new Set(members.map((a) => a.id));
+    try {
+      return this.pipelines.list(teamId).filter((r) => r.teamId === teamId && r.state === "open" && !r.archived)
+        .flatMap((r) => r.steps.filter((s) => s.assignedTo && ids.has(s.assignedTo) && s.state !== "done" && s.state !== "inactive").map((s) => `${s.nodeId} (run ${r.id.slice(0, 8)})`));
+    } catch {
+      return [];
+    }
   }
 
   /** A herdr agent name nobody in the office or herdr has: `base` itself, else `base-2`, `base-3`… (32 characters at most). */

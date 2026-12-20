@@ -595,7 +595,12 @@ async function main(argv: string[]): Promise<void> {
         if (!member || parsed.positionals.length > 3) throw new Error("inbox crew revive needs the finished member's name: inbox crew revive NAME");
         return console.log((await call<{ note: string }>("/api/agent/crew/revive", { session: session(), member }, 120_000)).note);
       }
-      if (arg) throw new Error("inbox crew takes no word but revive: inbox crew, inbox crew revive NAME");
+      if (arg === "move") {
+        const member = parsed.positionals[2];
+        if (!member || parsed.positionals.length > 3 || !flags.to) throw new Error("inbox crew move needs the member and the team: inbox crew move NAME --to TEAM");
+        return console.log((await call<{ note: string }>("/api/agent/crew/move", { session: session(), member, to: flags.to })).note);
+      }
+      if (arg) throw new Error("inbox crew takes no word but revive and move: inbox crew, inbox crew revive NAME, inbox crew move NAME --to TEAM");
       return console.log((await call<{ text: string }>("/api/agent/crew", { session: session() })).text);
     case "say": {
       if (flags.thread) {

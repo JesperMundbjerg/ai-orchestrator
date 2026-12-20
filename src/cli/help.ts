@@ -139,7 +139,10 @@ export const DETAIL: Record<string, string> = {
                                   end the hold: the reminders go on, their clocks starting again now
                                   (your own worktree, or any worktree of the team you lead)`,
   "crew": `  inbox crew                      the active crew preset and guide: which harness and model to start, under the founder's switch
-  inbox crew revive NAME          in a revived project, bring back a finished crew member with its own conversation`,
+  inbox crew revive NAME          in a revived project, bring back a finished crew member with its own conversation
+  inbox crew move NAME --to TEAM  move a member of your crew (its name or its crew worktree) to another team of the same repository,
+                                  with its crew worktree and dev server port: its pane, conversation, branch and uncommitted work stay
+                                  as they are; it reports to that team's lead from now on, and it and that lead are told`,
   "say": `  inbox say NAME "text"           message an agent, project, team or a project's lane by name; it arrives when they are free
   inbox say founder "text"        answer the founder in a sentence or two; shown beside you in the office
   inbox say --thread T "text"     answer on a thread: only those you talked with on it get it`,

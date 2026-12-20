@@ -661,7 +661,15 @@ export class World {
   resolve(...args: Parameters<Roster["resolve"]>) { return this.roster.resolve(...args); }
   hello(...args: Parameters<Roster["hello"]>) { return this.roster.hello(...args); }
   agent(...args: Parameters<Roster["agent"]>) { return this.roster.agent(...args); }
-  updateAgent(...args: Parameters<Roster["updateAgent"]>) { return this.roster.updateAgent(...args); }
+  /**
+   * The founder's change to an agent. A crew member put on another team goes with its crew worktree (`Teams.foundersMove`),
+   * so a worktree and whoever works in it are never on two teams; the rest of the change is the roster's as before.
+   */
+  updateAgent(id: string, patch: Parameters<Roster["updateAgent"]>[1]): WorldAgent {
+    if (typeof patch.teamId !== "string" || patch.takeName || !this.lifecycle.foundersMove(id, patch.teamId)) return this.roster.updateAgent(id, patch);
+    const { teamId: _moved, ...rest } = patch;
+    return Object.keys(rest).length ? this.roster.updateAgent(id, rest) : this.roster.agent(id);
+  }
   claimName(...args: Parameters<Roster["claimName"]>) { return this.roster.claimName(...args); }
   removeAgent(...args: Parameters<Roster["removeAgent"]>) { return this.roster.removeAgent(...args); }
   standingGuard(...args: Parameters<Roster["standingGuard"]>) { return this.roster.standingGuard(...args); }
@@ -677,6 +685,7 @@ export class World {
   finishWorktree(...args: Parameters<Teams["finishWorktree"]>) { return this.lifecycle.finishWorktree(...args); }
   startCrew(...args: Parameters<Teams["startCrew"]>) { return this.lifecycle.startCrew(...args); }
   finishCrew(...args: Parameters<Teams["finishCrew"]>) { return this.lifecycle.finishCrew(...args); }
+  moveCrew(...args: Parameters<Teams["moveCrew"]>) { return this.lifecycle.moveCrew(...args); }
   devEnv(cwd: string): Record<string, string> { return this.lifecycle.devEnv(cwd); }
   updateTeam(...args: Parameters<Teams["updateTeam"]>) { return this.lifecycle.updateTeam(...args); }
   worktrees(...args: Parameters<Teams["worktrees"]>) { return this.lifecycle.worktrees(...args); }
