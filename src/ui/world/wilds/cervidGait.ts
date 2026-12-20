@@ -13,7 +13,8 @@
 import { Quaternion, Vector3 } from "three";
 
 export type Clip = "walk" | "run" | "graze" | "stand";
-export type Kind = "deer" | "moose";
+/** The animals on the cervids' rig; the rabbit moves by rabbitGait.ts (cervidRig.ts picks). */
+export type Kind = "deer" | "moose" | "rabbit";
 export const CLIPS: readonly Clip[] = ["walk", "run", "graze", "stand"];
 /** Frames baked per clip (the cycle or the loop), and the loop length of the clips driven by time. */
 export const FRAMES: Readonly<Record<Clip, number>> = { walk: 24, run: 20, graze: 48, stand: 48 };
@@ -49,14 +50,14 @@ export interface Gait {
 export const height = (rest: Rest) => rest.head.scapula_R!.y;
 
 /** The gaits: a four-beat walk for both; deer flee at a bounding gallop, moose at their long trot. */
-export function gait(kind: Kind, clip: "walk" | "run", h: number): Gait {
+export function gait(kind: Exclude<Kind, "rabbit">, clip: "walk" | "run", h: number): Gait {
   if (clip === "walk") return { stride: 1.1 * h, stance: 0.65, lh: 0, lf: 0.25, rh: 0.5, rf: 0.75, liftF: 0.1 * h, liftH: 0.07 * h, foldF: 1.0, foldH: 0.55, bob: 0.01 * h, pitch: 0, flex: 0, nod: 0.05, beats: 2 };
   if (kind === "moose") return { stride: 1.8 * h, stance: 0.42, lh: 0, rf: 0.02, rh: 0.5, lf: 0.52, liftF: 0.17 * h, liftH: 0.11 * h, foldF: 1.35, foldH: 0.7, bob: 0.018 * h, pitch: 0.015, flex: 0, nod: 0.03, beats: 2 };
   return { stride: 3.2 * h, stance: 0.3, rh: 0, lh: 0.08, lf: 0.42, rf: 0.52, liftF: 0.26 * h, liftH: 0.2 * h, foldF: 1.7, foldH: 1.0, bob: 0.06 * h, pitch: 0.1, flex: 0.14, nod: 0.12, beats: 1 };
 }
 
 /** Distance covered per full cycle of a moving clip (the runtime's phase advances by distance / stride). */
-export const stride = (kind: Kind, clip: "walk" | "run", h: number) => gait(kind, clip, h).stride;
+export const stride = (kind: Exclude<Kind, "rabbit">, clip: "walk" | "run", h: number) => gait(kind, clip, h).stride;
 
 export interface Pose {
   /** Each bone's rotation from rest, in the animal's axes. */
@@ -198,7 +199,7 @@ export function lowered(rest: Rest, y: number): number {
  * The pose of a clip at `t`: for walk and run the share of the cycle (0..1), for graze and stand
  * the share of the loop. Writes into `out` (allocating only the first time) and returns it.
  */
-export function pose(kind: Kind, rest: Rest, clip: Clip, t: number, out: Pose = { turn: new Map(), shift: new Vector3() }): Pose {
+export function pose(kind: Exclude<Kind, "rabbit">, rest: Rest, clip: Clip, t: number, out: Pose = { turn: new Map(), shift: new Vector3() }): Pose {
   const h = height(rest), b = restBody(), angles = new Map<string, number>();
   const T = 2 * Math.PI * wrap(t);
   const still = { dz: 0, lift: 0, swing: -1 };

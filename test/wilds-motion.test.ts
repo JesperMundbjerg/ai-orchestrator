@@ -52,20 +52,27 @@ function deer(x: number, z: number): Animal {
   return { id: 'test', kind: 'deer', x, z, y: ground(x, z, office), yaw: 0, homeX: x, homeZ: z, phase: 0, gait: 0, fleeing: false };
 }
 test('cycle advances with actual distance: fleeing speeds up, blocked animals do not glide', () => {
-  let z = 80;
-  while (ground(0, z, office) < WATER + 1) z += 8;
-  // Deer step as cervids (test/cervid-gait.test.ts); a rabbit keeps the distance-driven cycle.
-  const slow = { ...deer(0, z), kind: 'rabbit' as const }, fast = { ...deer(0, z), kind: 'rabbit' as const };
-  stepAnimals([slow], 100, z, .1, office);
-  stepAnimals([fast], -1, z, .1, office);
-  assert.equal(slow.speed, .45); assert.equal(fast.speed, 3.8);
-  assert.ok(fast.gait! > slow.gait! * 4, "fleeing quickens the cycle up to its cap");
-  assert.ok(Math.abs(slow.gait! - Math.hypot(slow.x, slow.z - z) * 14) < 1e-10);
-  const blocked = { ...deer(0, 0), kind: 'rabbit' as const };
+  // Deer, moose and rabbits step as cervids (test/cervid-gait.test.ts, test/rabbit-gait.test.ts); a
+  // duck keeps the distance-driven cycle. One on open water, well out from the shore.
+  let at: [number, number] | undefined;
+  for (let r = 40; !at && r < 600; r += 4) for (let a = 0; !at && a < 2 * Math.PI; a += 0.05) {
+    const x = Math.sin(a) * r, z = Math.cos(a) * r;
+    if ([[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dz]) => ground(x + dx!, z + dz!, office) < WATER - 0.3)) at = [x, z];
+  }
+  assert.ok(at, 'open water');
+  const [x0, z0] = at!;
+  const duck = (x: number, z: number): Animal => ({ ...deer(x, z), kind: 'duck' });
+  const slow = duck(x0, z0), fast = duck(x0, z0);
+  stepAnimals([slow], x0 + 100, z0 + 100, .1, office);
+  stepAnimals([fast], x0, z0 - 1, .1, office);
+  assert.equal(slow.speed, .45); assert.equal(fast.speed, 1.3);
+  assert.ok(fast.gait! > slow.gait! * 2.5, "fleeing quickens the cycle");
+  assert.ok(Math.abs(slow.gait! - Math.hypot(slow.x - x0, slow.z - z0) * 9) < 1e-10);
+  const blocked = duck(0, 0);
   stepAnimals([blocked], 100, 100, .2, office);
   assert.equal(blocked.speed, 0); assert.equal(blocked.gait, 0);
   assert.equal(blocked.x, 0); assert.equal(blocked.z, 0);
-  assert.equal(gaitPose(blocked.kind, blocked.gait!, blocked.speed!).strength, 0);
+  assert.equal(gaitPose(blocked.kind as Species, blocked.gait!, blocked.speed!).strength, 0);
 });
 
 test('gait remains bounded over a long walk and time steps cannot teleport animals', () => {

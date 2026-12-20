@@ -3,10 +3,13 @@
 // per frame of every clip, four texels per bone). Each frame writes only the instances' matrices and
 // two vec4s each (two frames of the clip and the fading-out clip, their blends, antlers or none):
 // no skeleton per animal, no per-frame geometry, and a draw call per level of detail.
+// The rabbit's near model carries its fur as shells (scripts/blender/cervid.py): the vertex shader
+// pushes each shell out along the normal by its share of the fur's length, curving with the comb,
+// and the fragment shader keeps only the hairs, thinning to their tips, so the coat is soft and deep.
 import { DataTexture, FloatType, InstancedBufferAttribute, InstancedMesh, MeshStandardMaterial, NearestFilter, Object3D, RGBAFormat, SkinnedMesh, type BufferGeometry, type Group } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { ANTLERS, type Clip, type Kind } from "./cervidGait.ts";
-import { bake, cervidRig, frameRows, rows } from "./cervidRig.ts";
+import { bake, cervidRig, frameRows, framesOf, rows } from "./cervidRig.ts";
 
 export interface HerdModel {
   kind: Kind;
@@ -15,6 +18,7 @@ export interface HerdModel {
   material: MeshStandardMaterial;
   poses: DataTexture;
   start: Record<Clip, number>;
+  frames: Readonly<Record<Clip, number>>;
 }
 
 /** Loads a cervid GLB and bakes its clips. Rejects if the model lacks what the runtime drives. */
@@ -28,13 +32,14 @@ export async function loadHerd(kind: Kind, url: string): Promise<HerdModel> {
   const rig = cervidRig(gltf.scene);
   const skeleton = near.skeleton;
   const data = bake(kind, rig, { bones: skeleton.bones, inverses: skeleton.boneInverses, bind: near.bindMatrix });
-  const { start, total } = rows();
+  const { start, total } = rows(kind);
   const poses = new DataTexture(data, skeleton.bones.length * 4, total, RGBAFormat, FloatType);
   poses.minFilter = poses.magFilter = NearestFilter;
   poses.needsUpdate = true;
   const antlers = ANTLERS.map((n) => skeleton.bones.findIndex((b) => b.name === n));
-  const material = herdMaterial(near.material as MeshStandardMaterial, poses, antlers as [number, number]);
-  return { kind, lods: [near.geometry, far.geometry], material, poses, start };
+  const fur = !!near.geometry.getAttribute("_shell");
+  const material = herdMaterial(near.material as MeshStandardMaterial, poses, antlers as [number, number], fur);
+  return { kind, lods: [near.geometry, far.geometry], material, poses, start, frames: framesOf(kind) };
 }
 
 /** Frees a loaded model's GPU resources: its geometry, material, textures and baked poses. */
@@ -46,10 +51,16 @@ export function disposeHerdModel(model: HerdModel): void {
   model.poses.dispose();
 }
 
-/** The model's own material, skinning each instance from the pose texture. */
-export function herdMaterial(base: MeshStandardMaterial, poses: DataTexture, antlers: [number, number]): MeshStandardMaterial {
+/** Hairs per metre across the fur (the cells the fragment shader cuts the shells into). */
+export const FUR_HAIRS = 700;
+/** How far a hair leans along its comb at the tip, as a share of its length. */
+export const FUR_LEAN = 0.9;
+
+/** The model's own material, skinning each instance from the pose texture; `fur` cuts its shells into hairs. */
+export function herdMaterial(base: MeshStandardMaterial, poses: DataTexture, antlers: [number, number], fur = false): MeshStandardMaterial {
   const material = base.clone();
   material.userData.herdPoses = poses;
+  if (fur) material.defines = { ...material.defines, HERD_FUR: "" };
   material.onBeforeCompile = (shader) => {
     shader.uniforms.herdPoses = { value: poses };
     shader.uniforms.herdAntlers = { value: antlers };
@@ -59,6 +70,15 @@ attribute vec4 skinWeight;
 attribute vec4 instanceAnimA;
 attribute vec4 instanceAnimB;
 attribute float _mane;
+#ifdef HERD_FUR
+attribute float _shell;
+attribute float _fur;
+attribute vec3 _comb;
+varying float vShell;
+varying float vFur;
+varying vec3 vRoot;
+varying vec3 vRootNormal;
+#endif
 uniform highp sampler2D herdPoses;
 uniform vec2 herdAntlers;
 mat4 herdBone(float row, float bone) {
@@ -83,9 +103,50 @@ objectNormal = mat3(herdSkin) * objectNormal;`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>
 // A hind or a cow: the male's mane drawn shrunk back along the normal to the female's neck.
 transformed -= normal * (_mane * (1.0 - instanceAnimB.w));
+#ifdef HERD_FUR
+// A fur shell: out along the normal by its share of the fur, leaning along the comb towards the tip.
+vShell = _shell;
+vFur = _fur;
+vRoot = position;
+vRootNormal = normal;
+transformed += (normal + _comb * (${FUR_LEAN.toFixed(2)} * _shell)) * (_fur * _shell);
+#endif
 transformed = (herdSkin * vec4(transformed, 1.0)).xyz;`);
+    shader.fragmentShader = shader.fragmentShader.replace("#include <common>", `#include <common>
+#ifdef HERD_FUR
+varying float vShell;
+varying float vFur;
+varying vec3 vRoot;
+varying vec3 vRootNormal;
+float herdHash(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
+#endif`)
+      .replace("#include <map_fragment>", `#include <map_fragment>
+#ifdef HERD_FUR
+if (vShell > 0.001) {
+  // No fur here (round the eyes, at the nose): no shell over the skin.
+  if (vFur < 0.0006) discard;
+  // Each hair a cell of the skin at rest, the same through every shell, so the shells line up into
+  // strands; a hair thins towards its tip. Where a cell is smaller than a pixel, keep the share the
+  // hair covers instead (an ordered dither), so the coat goes soft, never sparkly, further off.
+  vec3 cell = vRoot * ${FUR_HAIRS.toFixed(1)};
+  vec3 id = floor(cell);
+  vec3 centre = id + 0.5 + (vec3(herdHash(id), herdHash(id + 17.0), herdHash(id + 31.0)) - 0.5) * 0.5;
+  vec3 d = cell - centre;
+  d -= vRootNormal * dot(d, vRootNormal);
+  float thick = 0.62 * (1.0 - vShell * 0.85) * (0.75 + 0.5 * herdHash(id + 5.0));
+  float sharp = clamp(1.6 - length(fwidth(cell)) * 1.2, 0.0, 1.0);
+  float share = clamp(3.14 * thick * thick * 0.9, 0.0, 1.0) * (1.0 - vShell * 0.55);
+  vec2 px = floor(mod(gl_FragCoord.xy, 4.0));
+  float dither = (mod(px.x * 2.0 + px.y * 3.0 + floor(px.y * 0.5) * 2.0, 4.0) + mod(px.x + px.y * 2.0, 4.0) * 4.0 + 0.5) / 16.0;
+  float keep = mix(step(dither, share), step(length(d), thick), sharp);
+  if (keep < 0.5) discard;
+  // Agouti: darker near the skin, a paler band, and dark tips on some hairs.
+  diffuseColor.rgb *= mix(0.8, 1.08, vShell);
+  if (vShell > 0.7 && herdHash(id + 9.0) < 0.25) diffuseColor.rgb *= 0.6;
+}
+#endif`);
   };
-  material.customProgramCacheKey = () => "wilds-herd-skin-v2";
+  material.customProgramCacheKey = () => fur ? "wilds-herd-skin-fur-v1" : "wilds-herd-skin-v2";
   return material;
 }
 
@@ -115,7 +176,8 @@ export class Herd {
     const mesh = this.meshes[lod]!, i = mesh.count++;
     o.position.set(x, y, z); o.rotation.set(-pitch, yaw, 0, "YXZ"); o.scale.setScalar(scale); o.updateMatrix();
     mesh.setMatrixAt(i, o.matrix);
-    const [a0, a1, af] = frameRows(this.model.start, clip, t), [b0, b1, bf] = frameRows(this.model.start, from, fromT);
+    const { start, frames } = this.model;
+    const [a0, a1, af] = frameRows(start, clip, t, frames), [b0, b1, bf] = frameRows(start, from, fromT, frames);
     this.a[lod]!.setXYZW(i, a0, a1, af, fade);
     this.b[lod]!.setXYZW(i, b0, b1, bf, antlers ? 1 : 0);
   }

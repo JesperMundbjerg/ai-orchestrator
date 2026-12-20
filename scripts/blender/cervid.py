@@ -1,8 +1,9 @@
-# The wilds' cervids, built from nothing in Blender and exported as skinned GLBs: a red deer for
-# the forest and a moose for the ski mountain, from one script and one rig.
+# The wilds' cervids (and the rabbit), built from nothing in Blender and exported as skinned GLBs: a
+# red deer and a European rabbit for the forest and a moose for the ski mountain, from one script
+# and one rig.
 #
 #   /opt/homebrew/bin/blender -b --factory-startup -P scripts/blender/cervid.py -- \
-#       --species deer|moose [--out file.glb] [--render DIR] [--preview DIR]
+#       --species deer|moose|rabbit [--out file.glb] [--render DIR] [--preview DIR]
 #
 # Headless only. Deterministic: the same Blender build gives the same GLB (a fixed seed, numpy
 # only, no sampling). Everything is made here:
@@ -13,6 +14,9 @@
 #   combed along the coat's flow, and roughness (wet nose, glossy eyes, dull fur, dark hooves).
 # Two LODs share the atlas and the skeleton. Antlers are skinned to their own bones only, so the
 # runtime gives a hind or a cow none by collapsing those bones (wilds/herd.ts).
+# The rabbit's near model also carries its fur as shells: SHELLS copies of a coarser body, each
+# marked with how far out it lies (_SHELL), the fur's length there (_FUR) and the way it is combed
+# (_COMB); herd.ts pushes them out and cuts them into hairs, so the coat is soft and deep.
 #
 # Coordinates in this file are the game's (three.js): X to the animal's right, Y up, Z forward (it
 # faces +Z), metres, origin on the ground under its middle. `B()` turns them into Blender's.
@@ -45,11 +49,16 @@ OUT = os.path.abspath(arg("--out", os.path.join(ROOT, f"src/ui/world/models/{SPE
 RENDER = arg("--render")
 PREVIEW = arg("--preview")
 ATLAS = 2048
-SEED = {"deer": 0xDEE2, "moose": 0x300E}[SPECIES]
-# Triangles: the near model and the far one.
-LOD0 = {"deer": 9000, "moose": 9000}[SPECIES]
-LOD1 = {"deer": 1400, "moose": 1400}[SPECIES]
-ANTLER_TRIS = {"deer": 1800, "moose": 1800}[SPECIES]
+SEED = {"deer": 0xDEE2, "moose": 0x300E, "rabbit": 0x2AB1}[SPECIES]
+# Triangles: the near model (fur shells included) and the far one.
+LOD0 = {"deer": 9000, "moose": 9000, "rabbit": 9000}[SPECIES]
+LOD1 = {"deer": 1400, "moose": 1400, "rabbit": 1000}[SPECIES]
+ANTLER_TRIS = {"deer": 1800, "moose": 1800, "rabbit": 0}[SPECIES]
+# Fur shells (the rabbit's): how many, and the triangles of each.
+SHELLS = {"rabbit": 4}.get(SPECIES, 0)
+SHELL_TRIS = 1300
+# How big the animal is against a red deer: the rig's skin reach, renders and previews scale by it.
+SIZE = {"deer": 1.0, "moose": 1.55, "rabbit": 0.36}[SPECIES]
 # Parts, as a face attribute while building (for painting and weights).
 BODY, EAR, EYE, ANTLER = 0, 1, 2, 3
 MANE_MAX = 0.09
@@ -165,7 +174,11 @@ def build_ear(a, side):
 
     def section(i, th):
         t = i / (n - 1)
-        w = e["width"] * 0.5 * (0.55 + 0.45 * math.sin(math.pi * min(1.0, t * 1.15))) * (1 - t ** 3) + 0.002
+        if e.get("round"):
+            # A rabbit's: narrow at the root, broad along the middle, round at the tip.
+            w = e["width"] * 0.5 * (0.6 + 0.4 * math.sin(math.pi * min(1.0, t * 1.1))) * math.sqrt(max(0.0, 1 - t ** 4)) + 0.0006
+        else:
+            w = e["width"] * 0.5 * (0.55 + 0.45 * math.sin(math.pi * min(1.0, t * 1.15))) * (1 - t ** 3) + 0.002
         if t < 0.12:
             w *= 0.7 + 0.3 * t / 0.12  # pinched at its root
         x = w * math.cos(th)
@@ -202,10 +215,12 @@ def build_parts(a):
     print(f"{SPECIES}: meshing the body…")
     v, q = sdf.mesh(a.body + a.mane, a.voxel)
     print(f"{SPECIES}: body field {len(v)} vertices; decimating")
-    body = Part(*decimated("body", v, q.tolist(), LOD0 - ANTLER_TRIS - 2 * 252 - 2 * 364), BODY)
-    v, q = sdf.mesh(a.antler, a.antler_voxel)
-    antlers = Part(*decimated("antlers", v, q.tolist(), ANTLER_TRIS), ANTLER)
-    return [body, build_ear(a, 1), build_ear(a, -1), build_eye(a, 1), build_eye(a, -1), antlers]
+    body = Part(*decimated("body", v, q.tolist(), LOD0 - SHELLS * SHELL_TRIS - ANTLER_TRIS - 2 * 252 - 2 * 364), BODY)
+    parts = [body, build_ear(a, 1), build_ear(a, -1), build_eye(a, 1), build_eye(a, -1)]
+    if a.antler:
+        v, q = sdf.mesh(a.antler, a.antler_voxel)
+        parts.append(Part(*decimated("antlers", v, q.tolist(), ANTLER_TRIS), ANTLER))
+    return parts
 
 
 def joined(name, parts):
@@ -241,14 +256,15 @@ def preview(objs, folder):
     scene.collection.objects.link(cam)
     scene.camera = cam
     cam.data.type = "ORTHO"
-    size = 3.0 if SPECIES == "deer" else 4.4
+    size = {"deer": 3.0, "moose": 4.4, "rabbit": 0.55}[SPECIES]
     cam.data.ortho_scale = size
-    h = 1.1 if SPECIES == "deer" else 1.6
+    h = {"deer": 1.1, "moose": 1.6, "rabbit": 0.12}[SPECIES]
+    far = {"deer": 8, "moose": 8, "rabbit": 2}[SPECIES]
     views = {"side": (8, 0.5, h, 0), "front": (0, 8, h, 0), "three": (6, 5, h + 1.5, 0), "top": (0, 0.3, 8, 0), "back": (0, -8, h, 0)}
     for name, (x, z, y, _) in views.items():
-        loc = np.array([x, y, z], dtype=float)
+        loc = np.array([x * far / 8, h + (y - h) * far / 8, z * far / 8], dtype=float)
         cam.location = B(loc)
-        look = np.array([0, h, 0.2]) - loc
+        look = np.array([0, h, 0.2 * size / 3.0]) - loc
         d = B(look)
         from mathutils import Vector
         cam.rotation_euler = Vector(d).to_track_quat("-Z", "Y").to_euler()
@@ -267,7 +283,7 @@ REGION_SHARE = {"radius": (0.5, 0.5), "tibia": (0.5, 0.5)}
 def bones(a):
     """name: (head, tail, parent, reach), in game coordinates. `reach` scales how far a bone's skin
     weight carries (about the limb's or trunk's radius there)."""
-    j, s = a.j, (1.0 if SPECIES == "deer" else 1.55)
+    j, s = a.j, SIZE
     mid = j["spine1"]
     out = {
         "body": (mid, mid + np.array([0, 0, 0.1]), None, 0),
@@ -319,7 +335,7 @@ def skin_weights(verts, vpart, spec, power=6):
         elif n.endswith("_L"):
             w = np.where(x < 0.005, w, 0)
         if n == "tail":
-            w = np.where(verts[:, 2] < spec["tail"][0][2] + 0.05, w, 0)
+            w = np.where(verts[:, 2] < spec["tail"][0][2] + 0.05 * min(1.0, SIZE), w, 0)
         W[:, i] = w
     head = names.index("head")
     for side in ("R", "L"):
@@ -543,7 +559,7 @@ def main():
         bv = vpart == BODY
         mane[bv] = np.clip(sdf.field(a.body, verts[bv]) - sdf.field(a.body + a.mane, verts[bv]), 0.0, MANE_MAX)
         print(f"{SPECIES}: mane on {int(np.sum(mane > 0.002))} vertices, up to {mane.max():.3f} m")
-    reach = 0.35 if SPECIES == "deer" else 0.5
+    reach = {"deer": 0.35, "moose": 0.5, "rabbit": 0.07}[SPECIES]
     ao = occlusion(near, verts, normals, reach)
     # Colour regions from softer weights than the skin's, so the coat shades from one to the next.
     reg = regions(*skin_weights(verts, vpart, spec, power=2.5))
@@ -572,27 +588,66 @@ def main():
     orm_img = image(f"{SPECIES}_orm", orm, "Non-Color")
     mat = material(f"{SPECIES}_coat", base_img, normal_img, orm_img)
 
-    far = near.copy()
-    far.data = near.data.copy()
-    far.name = far.data.name = f"{SPECIES}_lod1"
-    bpy.context.scene.collection.objects.link(far)
-    apply(far, "DECIMATE", decimate_type="COLLAPSE", ratio=LOD1 / len(tris), use_collapse_triangulate=True)
-    fverts, _ = from_object(far)
+    def copied(name):
+        obj = near.copy()
+        obj.data = near.data.copy()
+        obj.name = obj.data.name = name
+        bpy.context.scene.collection.objects.link(obj)
+        return obj
+
     tree = kdtree.KDTree(len(verts))
     for i, p in enumerate(verts):
         tree.insert(p, i)
     tree.balance()
-    nearest = np.array([tree.find(p)[1] for p in fverts])
-    print(f"{SPECIES}: far {len(fverts)} vertices, {len(far.data.polygons)} triangles")
+
+    def nearest_of(obj):
+        return np.array([tree.find(p)[1] for p in from_object(obj)[0]], dtype=np.int64)
+
+    far = copied(f"{SPECIES}_lod1")
+    apply(far, "DECIMATE", decimate_type="COLLAPSE", ratio=LOD1 / len(tris), use_collapse_triangulate=True)
+    nearest = nearest_of(far)
+    print(f"{SPECIES}: far {len(nearest)} vertices, {len(far.data.polygons)} triangles")
+    # Fur shells: the body alone (no ears or eyes), coarser, copied once per shell; each vertex takes
+    # its skin, fur length and combing from the nearest vertex of the near model.
+    shells, fur, comb = [], None, None
+    if SHELLS:
+        fur, comb = coat.FUR[SPECIES](verts, normals, reg, vpart, a.j)
+        src = copied(f"{SPECIES}_fur")
+        bm = bmesh.new()
+        bm.from_mesh(src.data)
+        layer = bm.faces.layers.int.get("part")
+        bmesh.ops.delete(bm, geom=[f for f in bm.faces if f[layer] != BODY], context="FACES")
+        bm.to_mesh(src.data)
+        bm.free()
+        apply(src, "DECIMATE", decimate_type="COLLAPSE", ratio=SHELL_TRIS / len(src.data.polygons), use_collapse_triangulate=True)
+        under = nearest_of(src)
+        print(f"{SPECIES}: {SHELLS} fur shells of {len(src.data.polygons)} triangles")
+        for k in range(1, SHELLS + 1):
+            sh = src.copy()
+            sh.data = src.data.copy()
+            sh.name = sh.data.name = f"{SPECIES}_fur{k}"
+            bpy.context.scene.collection.objects.link(sh)
+            shells.append((sh, k / SHELLS, under))
+        bpy.data.objects.remove(src)
 
     rig = make_armature(spec)
-    for obj, m in ((near, mane), (far, mane[nearest])):
-        obj.data.attributes.new("_MANE", "FLOAT", "POINT").data.foreach_set("value", m.astype(np.float32))
-    for obj, (i4, ww) in ((near, (idx, w4)), (far, (idx[nearest], w4[nearest]))):
+    layers = [(near, 0.0, np.arange(len(verts))), (far, 0.0, nearest)] + shells
+    for obj, level, under in layers:
+        obj.data.attributes.new("_MANE", "FLOAT", "POINT").data.foreach_set("value", mane[under].astype(np.float32))
+        if SHELLS:
+            obj.data.attributes.new("_SHELL", "FLOAT", "POINT").data.foreach_set("value", np.full(len(under), level, dtype=np.float32))
+            obj.data.attributes.new("_FUR", "FLOAT", "POINT").data.foreach_set("value", fur[under].astype(np.float32))
+            obj.data.attributes.new("_COMB", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", np.array([B(v) for v in comb[under]], dtype=np.float32).ravel())
         obj.data.attributes.remove(obj.data.attributes["part"])
         obj.data.materials.clear()
         obj.data.materials.append(mat)
-        bind(obj, rig, names, i4, ww)
+        bind(obj, rig, names, idx[under], w4[under])
+    # The shells join the near model, in order: one mesh, one draw.
+    for sh, _, _ in shells:
+        bpy.context.view_layer.objects.active = near
+        for o in bpy.context.scene.objects:
+            o.select_set(o == near or o == sh)
+        bpy.ops.object.join()
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     for o in bpy.context.scene.objects:
         o.select_set(True)

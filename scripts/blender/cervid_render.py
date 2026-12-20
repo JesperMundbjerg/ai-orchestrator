@@ -1,10 +1,11 @@
-# Studio renders of a cervid (scripts/blender/cervid.py --render DIR): Cycles, a neutral grey sweep,
+# Studio renders of a herd animal (scripts/blender/cervid.py --render DIR): Cycles, a neutral grey sweep,
 # a soft key, fill and rim light. For the handoff's evidence only; nothing here is shipped.
 #   CERVID_VIEWS=side,three,head,front,far  CERVID_SAMPLES=96
 import math
 import os
 
 import bpy
+import numpy as np
 from mathutils import Vector
 
 
@@ -42,7 +43,21 @@ def render(species, rig, near, far, folder):
     world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.32, 0.33, 0.35, 1)
     world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.5
     scene.world = world
-    s = 1.0 if species == "deer" else 1.6
+    # The set scales with the animal.
+    s = {"deer": 1.0, "moose": 1.6, "rabbit": 0.18}[species]
+    # Fur shells (the rabbit's) lie on the skin in the file: only the runtime's shader pushes them out and
+    # cuts them into hairs. Here they would show through the body in patches, so the studio, rendering
+    # after the export, drops them and shows the modelled body and its painted coat.
+    if "_SHELL" in near.data.attributes:
+        import bmesh
+        level = np.zeros(len(near.data.vertices), dtype=np.float32)
+        near.data.attributes["_SHELL"].data.foreach_get("value", level)
+        bm = bmesh.new()
+        bm.from_mesh(near.data)
+        bm.verts.ensure_lookup_table()
+        bmesh.ops.delete(bm, geom=[v for v in bm.verts if level[v.index] > 0], context="VERTS")
+        bm.to_mesh(near.data)
+        bm.free()
     # A curved sweep under and behind the animal.
     bpy.ops.mesh.primitive_plane_add(size=30 * s, location=(0, 0, 0))
     floor = bpy.context.active_object

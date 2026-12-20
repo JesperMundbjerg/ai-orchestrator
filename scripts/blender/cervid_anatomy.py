@@ -3,7 +3,9 @@
 # animal's right, Y up, Z forward (it faces +Z), metres, the ground at Y = 0 under the hooves.
 #
 # Proportions follow the Wikimedia Commons references kept with the handoff (never shipped):
-# red deer (Cervus elaphus) hinds and stags, and moose (Alces alces) cows and bulls.
+# red deer (Cervus elaphus) hinds and stags, moose (Alces alces) cows and bulls, and the wild
+# European rabbit (Oryctolagus cuniculus), whose joints carry the same bone names (cervid.py's rig):
+# its paws stand for the hooves, its long hind feet for the hind cannons.
 import numpy as np
 
 from cervid_sdf import Cone, Ell, mirror, v3
@@ -254,4 +256,80 @@ def moose_antlers(pedicle):
     return mirror(out)
 
 
-SPECIES = {"deer": deer, "moose": moose}
+def rabbit_legs(j):
+    """A rabbit's legs: short forelegs with small round paws under the chin; the hind legs folded
+    under the body, the big thigh rounding the haunch, the long furred foot flat on the ground."""
+    S, E, K, F, T = j["shoulder"], j["elbow"], j["carpus"], j["fetlock_f"], j["toe_f"]
+    H, St, Hk, Fh, Th = j["hip"], j["stifle"], j["hock"], j["fetlock_h"], j["toe_h"]
+    return [
+        Cone(j["scapula"], S, 0.022, 0.02, k=0.015, sx=0.6),
+        Cone(S, E, 0.021, 0.016, k=0.014, sx=0.75),
+        Cone(E, K, 0.014, 0.0095, k=0.01, sx=0.9),
+        Ell(K, (0.0095, 0.0095, 0.0095), k=0.005),
+        Cone(K, F, 0.0092, 0.0088, k=0.005),
+        Cone(F, T, 0.009, 0.0068, k=0.005, sx=1.2),
+        Ell(T + v3(0, 0.0, -0.004), (0.0095, 0.0068, 0.011), k=0.004),
+        # The haunch: thigh muscle round and deep, then the lean lower leg folded back to the heel.
+        Ell(lerp(H, St, 0.5) + v3(0.0, 0.0, -0.018), (0.032, 0.05, 0.052), k=0.022),
+        Cone(H, St, 0.03, 0.024, k=0.018, sx=0.8),
+        Cone(St, Hk, 0.019, 0.0105, k=0.012, sx=0.65),
+        Ell(Hk + v3(0, 0.0, -0.003), (0.009, 0.0105, 0.012), k=0.006),
+        # The long hind foot, thick with fur under the sole, and its toes.
+        Cone(Hk, Fh, 0.0135, 0.0115, k=0.008, sx=1.0),
+        Cone(Fh, Th, 0.0115, 0.0072, k=0.006, sx=1.25),
+        Ell(Th + v3(0, 0.0, -0.004), (0.009, 0.0065, 0.011), k=0.004),
+    ]
+
+
+def rabbit():
+    """A wild European rabbit crouched at rest (the rig's rest pose), as in the side photos: head and
+    body about 0.37 m long, 1.65 times the 0.225 m to the top of the back, which arches highest over
+    the haunches; the head carried high with no neck to see, the cheek running into the chest; short
+    forelegs straight down under it; the long hind feet flat, their front half showing; ears about
+    0.9 of the head long, close on the crown."""
+    j = {
+        # Spine and head.
+        "hips": v3(0, 0.175, -0.12), "spine1": v3(0, 0.15, -0.035), "spine2": v3(0, 0.145, 0.04),
+        "neck1": v3(0, 0.14, 0.065), "neck2": v3(0, 0.17, 0.085), "head": v3(0, 0.19, 0.10),
+        "nose": v3(0, 0.165, 0.175), "tail": v3(0, 0.12, -0.165), "tail_tip": v3(0, 0.14, -0.19),
+        # Right foreleg: upright under the chest, the paw just ahead of it.
+        "scapula": v3(0.035, 0.175, 0.035), "shoulder": v3(0.045, 0.105, 0.07), "elbow": v3(0.042, 0.065, 0.05),
+        "carpus": v3(0.037, 0.02, 0.07), "fetlock_f": v3(0.036, 0.0075, 0.083), "toe_f": v3(0.035, 0.006, 0.102),
+        # Right hind leg folded: knee forward at the flank, the heel back, the foot flat to the toes.
+        "hip": v3(0.04, 0.14, -0.11), "stifle": v3(0.058, 0.085, -0.04), "hock": v3(0.05, 0.0135, -0.155),
+        "fetlock_h": v3(0.048, 0.0105, -0.07), "toe_h": v3(0.047, 0.0068, -0.045),
+        # Ears, eyes; no antlers (the bone is kept, carrying nothing).
+        "ear": v3(0.013, 0.21, 0.098), "eye": v3(0.036, 0.19, 0.133),
+        "antler": v3(0.01, 0.207, 0.105),
+    }
+    body = [
+        # The trunk as a rabbit crouches: a high round rump, the back arched, the chest rising to the head.
+        Ell((0, 0.135, -0.05), (0.068, 0.085, 0.09), k=0.03),
+        Ell((0, 0.138, -0.1), (0.073, 0.088, 0.07), k=0.03),
+        Ell((0, 0.12, 0.04), (0.052, 0.078, 0.058), k=0.03),
+        Ell((0, 0.06, -0.05), (0.064, 0.042, 0.1), k=0.03),  # belly and haunches, low over the feet
+        # The neck, hidden in the fur, and the dewlap under the chin.
+        Cone((0, 0.13, 0.05), (0, 0.175, 0.09), 0.048, 0.04, k=0.025, sx=0.9),
+        Ell((0, 0.138, 0.088), (0.03, 0.028, 0.032), k=0.02),
+        # Head: round cranium, the short blunt face, puffy cheeks, whisker pads and the small nose.
+        Ell((0, 0.192, 0.11), (0.033, 0.035, 0.044), k=0.015),
+        Cone((0, 0.189, 0.12), (0, 0.17, 0.168), 0.033, 0.023, k=0.015, sx=1.1),
+        Ell((0, 0.172, 0.127), (0.041, 0.034, 0.039), k=0.015),
+        Ell((0.0115, 0.16, 0.167), (0.014, 0.0125, 0.013), k=0.006),
+        Ell((0, 0.167, 0.177), (0.008, 0.0075, 0.0065), k=0.005),
+        Ell((0.0045, 0.1665, 0.183), (0.0027, 0.0023, 0.0023), k=0.0015, sub=True),  # nostrils
+        Ell((0.023, 0.201, 0.13), (0.008, 0.005, 0.012), k=0.005),  # brow over the eye
+        # The scut: a round tuft of fur held flat against the rump.
+        Cone(j["tail"], j["tail_tip"], 0.014, 0.012, k=0.01),
+        Ell((0, 0.127, -0.176), (0.02, 0.024, 0.017), k=0.012),
+    ]
+    body = mirror(body) + mirror(rabbit_legs(j))
+    # Spoon-shaped ears, rounded at the tips, standing up close together, the hollow turned out and forward.
+    # (Seen from the side, the near ear shows its broad side and something of its hollow.)
+    ear = {"length": 0.092, "width": 0.046, "thick": 0.003, "cup": 0.011, "round": True,
+           "dir": v3(0.14, 0.95, -0.24), "face": v3(0.8, 0.05, 0.6)}
+    eye = {"radius": 0.0098}
+    return Anatomy(j, body, ear, eye, [], voxel=0.0011, antler_voxel=0.001)
+
+
+SPECIES = {"deer": deer, "moose": moose, "rabbit": rabbit}

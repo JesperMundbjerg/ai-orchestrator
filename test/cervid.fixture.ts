@@ -1,4 +1,4 @@
-// A committed cervid model (src/ui/world/models/deer.glb or moose.glb) read in Node without a
+// A committed herd model (src/ui/world/models/deer.glb, moose.glb or rabbit.glb) read in Node without a
 // browser: its glTF JSON, its skeleton as three bones, and its meshes' vertices skinned on the CPU
 // from cervidRig's baked rows, as herd.ts's vertex shader skins them.
 import { readFileSync } from "node:fs";
@@ -9,8 +9,10 @@ import { accessor, readGlb, type Glb } from "./eagle.fixture.ts";
 export const glbPath = (kind: Kind) => new URL(`../src/ui/world/models/${kind}.glb`, import.meta.url);
 export const readCervid = (kind: Kind) => readGlb(readFileSync(glbPath(kind)));
 
-/** `mane`: per vertex, how far the male's mane stands out (m); the shader pulls it in for females. */
-export interface Lod { name: string; positions: number[]; joints: number[]; weights: number[]; indices: number[]; skin: number; mane: number[] }
+/** `mane`: per vertex, how far the male's mane stands out (m); the shader pulls it in for females.
+ * `shell` and `fur`, a rabbit's near model only: which fur shell a vertex is on (0 the skin, k/4 the
+ * k-th of four) and how long the fur is there (m); empty where a model has none. */
+export interface Lod { name: string; positions: number[]; joints: number[]; weights: number[]; indices: number[]; skin: number; mane: number[]; shell: number[]; fur: number[] }
 export interface Cervid { root: Object3D; bones: Bone[]; inverses: Matrix4[]; lods: Lod[]; glb: Glb }
 
 export function loadCervid(glb: Glb): Cervid {
@@ -41,6 +43,8 @@ export function loadCervid(glb: Glb): Cervid {
       weights: accessor(glb, p.attributes.WEIGHTS_0!).values,
       indices: accessor(glb, p.indices).values,
       mane: p.attributes._MANE === undefined ? [] : accessor(glb, p.attributes._MANE).values,
+      shell: p.attributes._SHELL === undefined ? [] : accessor(glb, p.attributes._SHELL).values,
+      fur: p.attributes._FUR === undefined ? [] : accessor(glb, p.attributes._FUR).values,
     });
   });
   lods.sort((a, b) => a.name.localeCompare(b.name));

@@ -184,4 +184,91 @@ def moose(T, j, rng):
     return finish(T, c, height, rough, ao, hair)
 
 
-COATS = {"deer": deer, "moose": moose}
+def rabbit(T, j, rng):
+    """A wild European rabbit: agouti grey-brown above, the hairs ticked dark, buff on the flanks, a
+    rufous patch on the nape, white belly, chin and inner legs, a pale eye ring, the ears grey-brown
+    with black-rimmed tips and pinkish-grey insides, buff paws, and the scut dark above, white below."""
+    pos, nrm, reg, ao, hair, fine, mottle = _common(T, j, rng, 18)
+    tick = strands(T.flow, 3, rng, density=3.0)  # short: a speckle, not streaks
+    x, y, z = pos[..., 0], pos[..., 1], pos[..., 2]
+    ny = nrm[..., 1]
+    part = T.part
+    c = np.zeros(pos.shape)
+    c[:] = mix(srgb("#a39580"), srgb("#8a7c66"), smoothstep(0.1, 0.8, ny))
+    c = mix(c, srgb("#b2a690"), smoothstep(0.1, -0.35, ny) * 0.7)  # greyer, paler low on the flanks
+    # Ticking: black-tipped guard hairs over buff bands, a fine grizzle.
+    c *= (1 - 0.3 * smoothstep(0.6, 0.95, tick) * smoothstep(-0.2, 0.4, ny) + 0.1 * smoothstep(0.35, 0.05, tick))[..., None]
+    # The nape: rufous between the ears and the shoulders.
+    s2, hd = j["spine2"], j["head"]
+    along = ((pos - s2) @ (hd - s2)) / float((hd - s2) @ (hd - s2))
+    nape = smoothstep(0.35, 0.7, along) * smoothstep(1.1, 0.85, along) * smoothstep(0.1, 0.6, ny)
+    c = mix(c, srgb("#a2734d"), nape * 0.6)
+    # White beneath: belly, chest, the insides of the legs; the throat and chin.
+    under = smoothstep(-0.15, -0.6, ny) + smoothstep(0.06, 0.035, y) * smoothstep(0.3, -0.2, ny)
+    c = mix(c, srgb("#e9e3d7"), np.clip(under, 0, 1))
+    legs = np.clip(reg[..., LEG_UP] + reg[..., LEG_LOW], 0, 1)
+    inner = smoothstep(0.0, 0.6, -np.sign(x) * nrm[..., 0]) * legs
+    c = mix(c, srgb("#ddd3c2"), inner * 0.7)
+    # Head: browner, the cheeks and muzzle paler, a white chin, a pale ring round the big eye.
+    head_t = np.clip(((pos - j["head"]) @ (j["nose"] - j["head"])) / np.sum((j["nose"] - j["head"]) ** 2), -0.5, 1.2)
+    head = reg[..., HEAD]
+    c = mix(c, srgb("#958670"), head * smoothstep(0.0, 0.8, ny))
+    c = mix(c, srgb("#b3a58c"), head * smoothstep(0.2, -0.3, ny) * smoothstep(0.3, 0.7, head_t))
+    c = mix(c, srgb("#ece6db"), head * smoothstep(-0.3, -0.75, ny) * smoothstep(0.35, 0.8, head_t))
+    eye_d = np.minimum(np.linalg.norm(pos - j["eye"], axis=-1), np.linalg.norm(pos - j["eye"] * np.array([-1, 1, 1]), axis=-1))
+    c = mix(c, srgb("#ddd0b4"), smoothstep(0.0165, 0.0135, eye_d) * smoothstep(0.0102, 0.0115, eye_d) * 0.85)
+    nose = head * smoothstep(1.0, 1.05, head_t) * smoothstep(0.2, 0.7, nrm[..., 2])
+    c = mix(c, srgb("#8d7468"), nose * 0.65)
+    # Paws and feet: buff above, browner pads of fur below.
+    paw = np.clip(reg[..., LEG_LOW] * 1.3, 0, 1)
+    c = mix(c, srgb("#aa9c84"), paw * smoothstep(-0.3, 0.3, ny))
+    c = mix(c, srgb("#8d7d66"), paw * smoothstep(0.012, 0.004, y))
+    # The scut: dark brown on top, snow white behind and beneath.
+    tail = reg[..., TAIL] * smoothstep(j["tail"][2] + 0.03, j["tail"][2] - 0.005, z)
+    c = mix(c, mix(srgb("#f4f1eb"), srgb("#463a2f"), smoothstep(0.25, 0.8, ny) * 0.9), tail)
+    c *= (1 + 0.05 * mottle)[..., None]
+    rough = np.full(y.shape, 0.95) - 0.04 * hair
+    rough = mix(rough[..., None], np.array([0.5]), nose)[..., 0]
+    height = hair * 0.8 + fine * 0.6
+    # Ears: grey-brown and velvety outside, black at the rim of the tip, pinkish-grey and sparse inside.
+    ear = part == EAR
+    side = np.stack([np.sign(x), np.ones_like(x), np.ones_like(x)], -1)
+    # Inside or out by the side it faces (the hollow's normals swing well off the ear's facing).
+    ear_out = smoothstep(-0.55, -0.05, np.sum(nrm * unit(j["ear_face"] * side), -1))
+    ear_c = mix(srgb("#94846f"), srgb("#c9aca0"), ear_out)
+    ear_len = np.linalg.norm(pos - j["ear"] * side, axis=-1) / j["ear_len"]
+    ear_c = mix(ear_c, srgb("#4a3c31"), smoothstep(0.88, 0.99, ear_len) * (1 - ear_out * 0.7))
+    c = np.where(ear[..., None], ear_c * (0.9 + 0.15 * fine)[..., None], c)
+    rough = np.where(ear, 0.85, rough)
+    height = np.where(ear, fine * 0.35, height)
+    # A thin cupped ear shades itself, baked, far too dark: keep a little of it.
+    ao = np.where(ear, 1 - (1 - ao) * 0.3, ao)
+    # Eyes: big, almost black, wet.
+    eye = part == EYE
+    c = np.where(eye[..., None], srgb("#140d09"), c)
+    rough = np.where(eye, 0.04, rough)
+    height = np.where(eye, 0.5, height)
+    return finish(T, c, height, rough, ao, hair)
+
+
+def rabbit_fur(pos, nrm, reg, part, j):
+    """Per vertex, how long the rabbit's fur stands (m) and the way it lies: deep on the back, flanks,
+    belly and haunches, the scut fluffiest; short on the crown and feet, none over the front of the
+    face, round the eyes or on the ears."""
+    fur = np.full(len(pos), 0.0085)
+    fur = mix(fur[:, None], np.array([0.0035]), reg[:, HEAD])[:, 0]
+    fur = mix(fur[:, None], np.array([0.0045]), np.clip(reg[:, LEG_LOW] * 1.2, 0, 1))[:, 0]
+    fur = mix(fur[:, None], np.array([0.013]), reg[:, TAIL])[:, 0]
+    head_t = ((pos - j["head"]) @ (j["nose"] - j["head"])) / np.sum((j["nose"] - j["head"]) ** 2)
+    # The face's fur lies short and smooth: no shells over its front half, nor round the eyes (the
+    # shells' triangles are coarse, centimetres across, and would carry fur over the eye).
+    fur *= 1 - smoothstep(0.2, 0.45, head_t) * reg[:, HEAD]
+    eye_d = np.minimum(np.linalg.norm(pos - j["eye"], axis=-1), np.linalg.norm(pos - j["eye"] * np.array([-1, 1, 1]), axis=-1))
+    fur *= smoothstep(0.016, 0.026, eye_d)
+    fur = np.where(part == BODY, fur, 0.0)
+    comb = flow3d(pos, nrm, reg, part, j)
+    return fur, comb
+
+
+COATS = {"deer": deer, "moose": moose, "rabbit": rabbit}
+FUR = {"rabbit": rabbit_fur}
