@@ -7,6 +7,7 @@ import { CHUNK, GRID, MAX_CHUNKS, Stream, WATER, type Chunk, type Kind } from ".
 import { animalMaterial, creature, scenery } from "./shapes.tsx";
 import { gaitPose } from "./gait.ts";
 import { Herd, disposeHerdModel, loadHerd } from "./herd.ts";
+import { Aviary } from "./avianWilds.ts";
 import { hazed } from "./haze.ts";
 import { WORLD } from "../regions/index.ts";
 import { DRAWINGS } from "../regions/draw.ts";
@@ -33,6 +34,9 @@ interface Drawing {
   herd: Herd | null;
   /** The rabbits (models/rabbit.glb, furred), likewise, with the low-poly rabbit standing in. */
   rabbits: Herd | null;
+  /** The mallards and the woodland birds (avianWilds.ts), each model drawn once loaded; the stand-ins meanwhile. */
+  aviary: Aviary;
+  birdElapsed: number;
 }
 /** Deer nearer than this draw the near model; further, the far one. */
 export const HERD_NEAR = 22;
@@ -87,7 +91,7 @@ export function Wilds({ office }: { office: Rect }) {
     water.count = 0; water.frustumCulled = false;
     root.add(water); geometries.push(waterGeometry);
     const stream = new Stream();
-    const d: Drawing = { root, stream, slots: new Map(), free, plants, life, water, dirty: true, animals: [], animalX: Infinity, animalZ: Infinity, animalElapsed: 0, lastView: [], pump: () => {}, herd: null, rabbits: null };
+    const d: Drawing = { root, stream, slots: new Map(), free, plants, life, water, dirty: true, animals: [], animalX: Infinity, animalZ: Infinity, animalElapsed: 0, lastView: [], pump: () => {}, herd: null, rabbits: null, aviary: new Aviary(root, office, () => stream.chunks.values(), () => { d.lastView = []; }), birdElapsed: 0 };
     drawing.current = d;
     let stopped = false, busy = false;
     // The deer load beside the land; the stand-in draws them meanwhile, so no frame lacks them.
@@ -134,7 +138,7 @@ export function Wilds({ office }: { office: Rect }) {
     worker.onerror = (e) => { console.error("Wilds generation worker failed", e.message); busy = true; };
     return () => {
       stopped = true; worker.terminate(); drawing.current = null;
-      d.herd?.dispose(); d.rabbits?.dispose();
+      d.herd?.dispose(); d.rabbits?.dispose(); d.aviary.dispose();
       scene.remove(root);
       for (const mesh of [...plants.values(), ...life.values(), water]) mesh.dispose();
       geometries.forEach((g) => g.dispose()); material.dispose(); waterMaterial.dispose(); lifeMaterial.dispose();
@@ -187,6 +191,16 @@ export function Wilds({ office }: { office: Rect }) {
     const moving = view.some((v, i) => Math.abs(v - (d.lastView[i] ?? Infinity)) > 0.001);
     d.lastView = view;
     d.animalElapsed += dt;
+    // The birds keep the animals' rates, except that while any is in the air they step every frame
+    // (a 5 fps wingbeat strobes); writing their few instances is all it costs.
+    d.birdElapsed += dt;
+    if (moving || d.birdElapsed >= 0.2 || d.aviary.busy()) {
+      d.aviary.sync(d.animals);
+      const eye = { x, y: camera.position.y, z };
+      d.aviary.step(eye, d.birdElapsed);
+      d.aviary.draw(eye);
+      d.birdElapsed = 0;
+    }
     // Office avatars may keep the canvas at 20fps: outside animals still update at only 5fps
     // when the founder's view is still. Trees and water never animate at either rate.
     if (!moving && d.animalElapsed < 0.2) return;
@@ -209,6 +223,7 @@ export function Wilds({ office }: { office: Rect }) {
         continue;
       }
       if (a.kind === "moose") continue; // the mountain's own (regions/mountain/moose.ts); never in this list
+      if (d.aviary.ready(a.kind)) continue; // a group of mallards or a flock of small birds (avianWilds.ts)
       const mesh = d.life.get(a.kind)!;
       const pose = gaitPose(a.kind, a.gait ?? 0, a.speed ?? 0);
       (mesh.geometry.getAttribute('instanceGait') as InstancedBufferAttribute).setXY(mesh.count, pose.phase, pose.strength);
@@ -222,7 +237,7 @@ export function Wilds({ office }: { office: Rect }) {
     }
   }, -0.5);
 
-  // Opt-in read-only instrumentation. Fixed-size sample ring, no performance history leak.
+  // Opt-in instrumentation, read-only but for the birds' test-only threat. Fixed-size sample ring, no performance history leak.
   useEffect(() => {
     if (!new URLSearchParams(location.search).has("wildsMeasure")) return;
     const intervals: number[] = [], costs: number[] = [];
@@ -238,10 +253,12 @@ export function Wilds({ office }: { office: Rect }) {
       last = now;
       if (intervals.length > 240) { intervals.shift(); costs.shift(); }
     });
-    const api = { read: () => ({ officeVisible: scene.getObjectByName('Office — visibility gate')?.visible, samples: [...samples], position: camera.position.toArray(), calls: gl.info.render.calls, triangles: gl.info.render.triangles, geometries: gl.info.memory.geometries, textures: gl.info.memory.textures, chunks: drawing.current?.stream.chunks.size ?? 0, terrainSlots: drawing.current ? drawing.current.slots.size + drawing.current.free.length : 0, instanceBatches: drawing.current ? drawing.current.plants.size + drawing.current.life.size + 1 + (drawing.current.herd?.meshes.length ?? 0) + (drawing.current.rabbits?.meshes.length ?? 0) : 0, herd: !!drawing.current?.herd, rabbits: !!drawing.current?.rabbits, pending: drawing.current?.stream.desired.filter((w) => !drawing.current?.stream.chunks.has(w.key)).length ?? 0, animals: drawing.current?.animals.map((a) => ({ ...a })) ?? [], intervals: [...intervals], costs: [...costs] }) };
+    const api = { read: () => ({ officeVisible: scene.getObjectByName('Office — visibility gate')?.visible, samples: [...samples], position: camera.position.toArray(), calls: gl.info.render.calls, triangles: gl.info.render.triangles, geometries: gl.info.memory.geometries, textures: gl.info.memory.textures, chunks: drawing.current?.stream.chunks.size ?? 0, terrainSlots: drawing.current ? drawing.current.slots.size + drawing.current.free.length : 0, instanceBatches: drawing.current ? drawing.current.plants.size + drawing.current.life.size + 1 + (drawing.current.herd?.meshes.length ?? 0) + (drawing.current.rabbits?.meshes.length ?? 0) + (drawing.current.aviary.meshes()) : 0, herd: !!drawing.current?.herd, rabbits: !!drawing.current?.rabbits, ducks: !!drawing.current?.aviary.duckFlock, woodbirds: !!drawing.current?.aviary.woodFlock, birds: drawing.current ? { ducks: [...drawing.current.aviary.ducks.entries()].flatMap(([group, g]) => g.map((b) => ({ group, x: b.x, y: b.y, z: b.z, state: b.state, clip: b.clip, female: b.female }))), woodbirds: [...drawing.current.aviary.flocks.entries()].flatMap(([group, f]) => f.birds.map((b) => ({ group, x: b.x, y: b.y, z: b.z, state: b.state, clip: b.clip, species: f.species }))) } : null, pending: drawing.current?.stream.desired.filter((w) => !drawing.current?.stream.chunks.has(w.key)).length ?? 0, animals: drawing.current?.animals.map((a) => ({ ...a })) ?? [], intervals: [...intervals], costs: [...costs] }) };
     // Each region's declared budget beside what its drawing costs at most (regions/cost.ts), and its own hooks.
     Object.assign(api, { regions: () => WORLD.regions.map((r) => { const root = r.scene && scene.getObjectByName(r.scene.root); return { id: r.id, budget: { ...r.budget }, scene: r.scene?.root ?? null, found: !!root, cost: root ? cost(root) : null }; }) });
     for (const d of DRAWINGS) if (d.measure) Object.assign(api, d.measure());
+    // The birds' threat for close-ups ("calm": nothing alarms them) or a staged flush (a point); null gives back the eye.
+    Object.assign(api, { birdsThreat: (t: { x: number; y: number; z: number } | "calm" | null) => { if (drawing.current) drawing.current.aviary.threat = t; } });
     Object.assign(window, { __wilds: api });
     return () => { off(); Reflect.deleteProperty(window, "__wilds"); };
   }, [camera, gl, scene]);

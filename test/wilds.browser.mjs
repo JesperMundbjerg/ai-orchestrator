@@ -160,7 +160,7 @@ try {
     const raw = await cdp.send("Runtime.getHeapUsage");
     await cdp.send("HeapProfiler.collectGarbage");
     const gc = await cdp.send("Runtime.getHeapUsage");
-    const m = { label, metres: s.position[2] - startZ, position: s.position, calls: summary(frames.map((f) => f.calls)), triangles: summary(frames.map((f) => f.triangles)), heapUsedBytes: raw.usedSize, heapAfterGCBytes: gc.usedSize, backingStorageBytes: gc.backingStorageSize, geometries: s.geometries, textures: s.textures, chunks: s.chunks, terrainSlots: s.terrainSlots, instanceBatches: s.instanceBatches, herd: s.herd, rabbits: s.rabbits, pending: s.pending, animals: s.animals.length, frameIntervalMs: summary(s.intervals.slice(-40)), frameWorkMs: summary(s.costs.slice(-40)) };
+    const m = { label, metres: s.position[2] - startZ, position: s.position, calls: summary(frames.map((f) => f.calls)), triangles: summary(frames.map((f) => f.triangles)), heapUsedBytes: raw.usedSize, heapAfterGCBytes: gc.usedSize, backingStorageBytes: gc.backingStorageSize, geometries: s.geometries, textures: s.textures, chunks: s.chunks, terrainSlots: s.terrainSlots, instanceBatches: s.instanceBatches, herd: s.herd, rabbits: s.rabbits, ducks: s.ducks, woodbirds: s.woodbirds, pending: s.pending, animals: s.animals.length, frameIntervalMs: summary(s.intervals.slice(-40)), frameWorkMs: summary(s.costs.slice(-40)) };
     metrics.push(m); console.log(JSON.stringify(m));
   };
   await measure("start");
@@ -175,7 +175,7 @@ try {
   assert.ok(metrics.every((m) => m.chunks <= 81 && m.animals <= 12));
   assert.ok(metrics.at(-1).heapAfterGCBytes < metrics[0].heapAfterGCBytes + 12_000_000, "retained heap must stay bounded");
   // 13 batches, and the deer herd's and the rabbit herd's near and far meshes once each model is in (herd.ts).
-  assert.ok(metrics.every((m) => m.terrainSlots === 81 && m.instanceBatches === 13 + (m.herd ? 2 : 0) + (m.rabbits ? 2 : 0)), "GPU pool allocation must stay fixed");
+  assert.ok(metrics.every((m) => m.terrainSlots === 81 && m.instanceBatches === 13 + (m.herd ? 2 : 0) + (m.rabbits ? 2 : 0) + (m.ducks ? 2 : 0) + (m.woodbirds ? 2 : 0)), "GPU pool allocation must stay fixed");
   // Three uploads a slot only once it first enters the frustum; after warming up it plateaus.
   assert.equal(metrics.at(-1).geometries, metrics[1].geometries, "GPU uploads must plateau, not grow with distance");
   await delay(11000);
