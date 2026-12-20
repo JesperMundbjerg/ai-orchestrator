@@ -45,7 +45,8 @@ for (const dt of [1 / 60, 0.2]) {
 test('an alarmed group springs off the water, climbs, flies a loop and splashes down on water further off', () => {
   const g = duckGroup(groupFor(true), 0, 0, lake);
   const threat = { x: 0, y: 1.2, z: -DUCK_ALARM + 1 };
-  let alarmAt = -1, prevY = g.map((d) => d.y), prevYaw = g.map((d) => d.yaw), climb = 0, turn = 0, top = 0;
+  let alarmAt = -1, prevY = g.map((d) => d.y), prevYaw = g.map((d) => d.yaw), climb = 0, turn = 0, top = 0, slant = 0;
+  const prevXZ = g.map((d) => [d.x, d.z] as [number, number]);
   const landed = new Map<string, { x: number; z: number; t: number }>();
   const dt = 1 / 60;
   for (let i = 0; i < 70 / dt; i++) {
@@ -56,8 +57,11 @@ test('an alarmed group springs off the water, climbs, flies a loop and splashes 
         climb = Math.max(climb, Math.abs(d.y - prevY[k]!) / dt);
         turn = Math.max(turn, turned(prevYaw[k]!, d.yaw) / dt);
       }
+      // The take-off's and climb's slant: a run-up along the water, not a jump straight up.
+      const run = Math.hypot(d.x - prevXZ[k]![0], d.z - prevXZ[k]![1]);
+      if (airborne(d) && d.y > prevY[k]! && run > 0) slant = Math.max(slant, Math.atan2(d.y - prevY[k]!, run));
       top = Math.max(top, d.y - lake.level);
-      prevY[k] = d.y; prevYaw[k] = d.yaw;
+      prevY[k] = d.y; prevYaw[k] = d.yaw; prevXZ[k] = [d.x, d.z];
       if (d.state === 'splash' && !landed.has(d.id)) landed.set(d.id, { x: d.x, z: d.z, t: i * dt });
     });
   }
@@ -70,6 +74,7 @@ test('an alarmed group springs off the water, climbs, flies a loop and splashes 
   }
   assert.ok(top > 4, `climbed only ${top.toFixed(1)} m`);
   assert.ok(climb <= DUCK_CLIMB + 1e-6, `climbed at ${climb.toFixed(2)} m/s`);
+  assert.ok(slant < 0.6, `rose at ${(slant * 180 / Math.PI).toFixed(0)} degrees`);
   assert.ok(turn <= DUCK_FLY_TURN * 1.6 + 1e-6, `turned at ${turn.toFixed(2)} rad/s`);
   // Settled on the water again, calm, far from the threat.
   for (const d of g) { assert.equal(d.y, lake.level); assert.ok(!airborne(d)); }

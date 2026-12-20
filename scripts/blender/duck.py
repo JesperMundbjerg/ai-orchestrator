@@ -150,12 +150,18 @@ def paint(T, birds, rng, female):
         # dark crown and a dark stripe through the eye; an orange bill with a dark saddle.
         dark, buff = srgb("#3d2b1b"), srgb("#bf9a6b")
         # Each feather: a mid-brown vane, a darker centre along the shaft, a narrow buff fringe.
+        # Not scales: the buff only at a feather's tip (its sides tuck under the next), the dark centre
+        # a wedge along the shaft, each feather its own tone and strength, and broad patches where
+        # the pattern is bolder or fades into plain brown, as on a real hen.
         mid = srgb("#7a5a3b")
-        c = mix(np.broadcast_to(mid, pos.shape), buff, smoothstep(0.72, 0.92, edge) * 0.85)
-        centre = smoothstep(0.62, 0.3, edge) * smoothstep(0.55, 0.15, np.abs(across))
-        c = mix(c, dark, centre * (0.55 + 0.25 * fid))
-        mark = smoothstep(0.25, 0.1, np.abs(np.abs(across) - 0.35 * (1 - along))) * smoothstep(0.2, 0.5, along) * (fid > 0.45)
-        c = mix(c, srgb("#a8865a"), mark * 0.6)
+        bold = 0.35 + 0.65 * smoothstep(0.25, 0.75, value_noise((s, s), 9, rng, octaves=2))
+        c = np.broadcast_to(mid, pos.shape) * (0.86 + 0.28 * fid)[..., None]
+        tipped = smoothstep(0.55, 0.92, along) * smoothstep(0.5, 0.9, edge) * (0.45 + 0.55 * np.abs(np.sin(fid * 17.0)))
+        c = mix(c, buff, tipped * 0.8 * bold)
+        centre = smoothstep(0.5 + 0.25 * along, 0.1, np.abs(across)) * smoothstep(1.0, 0.55, along) * smoothstep(0.9, 0.5, edge)
+        c = mix(c, dark, centre * (0.3 + 0.5 * fid) * bold)
+        mark = smoothstep(0.25, 0.1, np.abs(np.abs(across) - 0.35 * (1 - along))) * smoothstep(0.2, 0.5, along) * (fid > 0.6)
+        c = mix(c, srgb("#a8865a"), mark * 0.45 * bold)
         c = mix(c, srgb("#d6bf98"), smoothstep(-0.3, -0.85, ny) * 0.75)
         c = mix(c, srgb("#a9875f"), smoothstep(0.42, 0.6, neck_t) * 0.6)
         vary = 0.05
@@ -171,7 +177,7 @@ def paint(T, birds, rng, female):
     c = c * (0.93 + 0.12 * barbs)[..., None]
     # Contour feather rims darken a little where the feather beneath shows.
     c = c * (1 - 0.08 * smoothstep(0.85, 1.0, edge) * body)[..., None]
-    h = 0.45 * relief(edge, along, across) + 0.3 * barbs + 0.12 * fine
+    h = (0.3 if female else 0.45) * relief(edge, along, across) + 0.3 * barbs + 0.12 * fine
     # The bill: smooth and a little glossy; the nail dark; nostrils dark.
     tip = smoothstep(0.3045, 0.3075, z) * smoothstep(-0.2, 0.4, ny)
     bc = mix(np.broadcast_to(bill_c, pos.shape), srgb("#2e2a20"), tip * 0.85)

@@ -7,7 +7,7 @@
 import type { Group } from "three";
 import type { Rect } from "../building.ts";
 import type { Animal } from "./animals.ts";
-import { away, ground, WATER, type Chunk } from "./land.ts";
+import { away, ground, walkingHeight, WATER, type Chunk } from "./land.ts";
 import { Flock, disposeFlockModel, loadFlock } from "./avianFlock.ts";
 import { airborne, duckGroup, stepDucks, type Duck, type Lake } from "./duck.ts";
 import { flying, stepWoodFlock, woodFlock, type Crown, type WoodFlock, type Woods } from "./woodbird.ts";
@@ -27,7 +27,8 @@ export function lakeOf(office: Rect): Lake {
 /** The woods as a small bird sees them: open dry ground, and the trees of the loaded chunks (shapes.tsx's scenery). */
 export function woodsOf(office: Rect, chunks: () => Iterable<Chunk>): Woods {
   return {
-    ground: (x, z) => ground(x, z, office),
+    // The surface over water (lakes and the beach sea), never the bed beneath it.
+    ground: (x, z) => walkingHeight(x, z, office),
     open: (x, z) => { const h = ground(x, z, office); return h > WATER + 0.15 && away(office, x, z) > 6; },
     trees: (x, z, r) => {
       const out: Crown[] = [];

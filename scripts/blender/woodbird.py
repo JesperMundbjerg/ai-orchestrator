@@ -85,7 +85,9 @@ class Zones:
         self.x, self.y, self.z = pos[..., 0], pos[..., 1], pos[..., 2]
         x, y, z = self.x, self.y, self.z
         self.nx, self.ny, self.nz = nrm[..., 0], nrm[..., 1], nrm[..., 2]
-        bill_base = j["head"][2] + 0.0165
+        # The blackbird's bigger head fills its face forward to about the others' bill base, which
+        # painted the whole face in front of the eye orange: its bill starts 3 mm further out.
+        bill_base = j["head"][2] + (0.0195 if bird.name == "blackbird" else 0.0165)
         self.bill = (z + (y - 0.0625) * 0.25 > bill_base) & (y > 0.053)
         self.head = ~self.bill & (smoothstep(0.03, 0.038, z) * smoothstep(0.05, 0.056, y) > 0.5)
         self.headw = smoothstep(0.028, 0.04, z) * smoothstep(0.049, 0.057, y)
@@ -242,7 +244,7 @@ def blackbird(T, z, bird, female, c, rng, mott):
         c[:] = srgb("#121212")
         bill = srgb("#e8a11f")
         wing = {"coverts": srgb("#141414"), "median": srgb("#141414"), "greater_tip": srgb("#161616"),
-                "flight": srgb("#111111"), "edge": srgb("#222222"), "under": srgb("#1f1f1f"),
+                "flight": srgb("#0f0f0f"), "edge": srgb("#191919"), "under": srgb("#161616"),
                 "tail": srgb("#101010"), "outer": None}
         legs = srgb("#3b302a")
     return c, bill, wing, legs
@@ -309,7 +311,8 @@ def paint(T, birds, rng, female):
         c = np.where(bill[..., None], bill_c * (0.95 + 0.08 * mott)[..., None], c)
         r = np.where(bill, 0.4, r)
         h = np.where(bill, 0.35, h)
-        ring = body & (z.eye_d < bird.eye["radius"] * 1.6) & (z.eye_d > bird.eye["radius"] * 0.9)
+        # A thin ring round the eye (the blackbird's is a narrow yellow rim, not a disc).
+        ring = body & (z.eye_d < bird.eye["radius"] * 1.28) & (z.eye_d > bird.eye["radius"] * 0.95)
         if vi == 2 and not female:
             c = np.where(ring[..., None], srgb("#e0a530"), c)
         # Wings and tail.
@@ -317,10 +320,13 @@ def paint(T, birds, rng, female):
         wc, wh = wing_paint(T, z, prm, female, rng, scheme, barbs)
         c = np.where(wsel[..., None], wc, c)
         h = np.where(wsel, wh, h)
+        # Flight feathers are matte: at 0.8 the near-black blackbird's wing caught the light edge-on as pale grey.
+        r = np.where(wsel, 0.94, r)
         tsel = mv & (part == TAIL)
         tc, th = tail_paint(prm, scheme, barbs)
         c = np.where(tsel[..., None], tc, c)
         h = np.where(tsel, th, h)
+        r = np.where(tsel, 0.94, r)
         # Legs and toes: scaled; the feathered top in the body's colour.
         leg = mv & ((part == LEG) | (part == FOOT))
         feathered = (part == LEG) & (z.y > 0.026)

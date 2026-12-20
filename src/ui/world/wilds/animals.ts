@@ -1,6 +1,6 @@
 import type { Rect } from "../building.ts";
 import { WORLD } from "../regions/index.ts";
-import { away, CHUNK, chunkAt, ground, hash, WATER } from "./land.ts";
+import { away, CHUNK, chunkAt, ground, hash, walkingHeight, WATER } from "./land.ts";
 import type { Clip, Kind } from "./cervidGait.ts";
 import { loopOf, strideOf } from "./cervidRig.ts";
 
@@ -85,6 +85,8 @@ export function stepAnimals(animals: Animal[], x: number, z: number, dt: number,
  * loiter target led a few seconds ahead round the home circle (the old target moved at 1.2 m/s and the bird at
  * 1.8, so it caught the target and its bearing flipped every frame), flight that stops fleeing only well
  * beyond where it began, a roll into the turn, and a height that eases. */
+/** The least a flying bird keeps above the ground or the water's surface (m). */
+export const BIRD_CLEAR = 0.5;
 export const BIRD_TURN = 1.2, BIRD_FLEE_TURN = 2.6, BIRD_LEAD = 3.5, BIRD_ALARM = 4, BIRD_CALM = 9, BIRD_CLIMB = 1.5, BIRD_BANK = 0.4, BIRD_BANK_MAX = 0.6;
 function flyBird(a: Animal, x: number, z: number, step: number, office: Rect): void {
   a.fleeing = Math.hypot(a.x - x, a.z - z) < (a.fleeing ? BIRD_CALM : BIRD_ALARM);
@@ -101,8 +103,13 @@ function flyBird(a: Animal, x: number, z: number, step: number, office: Rect): v
   a.speed = away(office, nx, nz) > 6 ? speed : 0;
   if (a.speed) { a.x = nx; a.z = nz; }
   a.gait = ((a.gait ?? a.phase) + step * Math.min(a.speed * 9, 24)) % (Math.PI * 2);
-  const height = ground(a.x, a.z, office) + 5 + Math.sin(a.phase) * 0.6;
+  // Above the ground or the water's surface, whichever is higher: lake beds and the beach sea's
+  // seabed lie far below the one surface (WATER), and a height taken from the bed flew the bird
+  // under the water (4.4 m under, over the reef). Never below the surface, whatever the easing does.
+  const below = walkingHeight(a.x, a.z, office);
+  const height = below + 5 + Math.sin(a.phase) * 0.6;
   a.alt = a.alt === undefined ? height : a.alt + Math.max(-BIRD_CLIMB * step, Math.min(BIRD_CLIMB * step, (height - a.alt) * Math.min(1, step * 2)));
+  a.alt = Math.max(a.alt, below + BIRD_CLEAR);
   a.y = a.alt;
 }
 

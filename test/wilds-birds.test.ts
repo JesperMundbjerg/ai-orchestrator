@@ -66,3 +66,58 @@ test('a bird banks into its turns, eased and bounded; nothing else rolls', () =>
   for (let i = 0; i < 100; i++) stepAnimals([deer], 1000, 1000, 0.1, office);
   assert.equal(deer.roll, undefined);
 });
+
+// The founder: "the ducks should not fly around under water". Every lake and the beach sea share one
+// surface (WATER) over beds of any depth (the reef's seabed is 10 m down), so a height measured from
+// the bed (the low-poly bird once flew at bed + 5 m, 4.4 m under the reef's surface) breaks it. On the
+// real terrain, at the deepest water and the beach sea, with the eagle sweeping low to startle them:
+// no stand-in, mallard or woodbird is ever below the surface.
+import { planBuilding } from '../src/ui/world/building.ts';
+import { chunkAt, chunkKey, generate, ground, WATER } from '../src/ui/world/wilds/land.ts';
+import { populate } from '../src/ui/world/wilds/animals.ts';
+import { lakeOf, woodsOf } from '../src/ui/world/wilds/avianWilds.ts';
+import { duckGroup, stepDucks } from '../src/ui/world/wilds/duck.ts';
+import { stepWoodFlock, woodFlock } from '../src/ui/world/wilds/woodbird.ts';
+import { REEF } from '../src/ui/world/regions/beach/region.ts';
+
+test('no duck or bird is ever under any water surface, the beach sea and the deepest lakes included', () => {
+  const world = planBuilding([], [], []).bounds;
+  const chunks = new Map<string, ReturnType<typeof generate>>();
+  const lake = lakeOf(world), woods = woodsOf(world, () => chunks.values());
+  // The deepest water within 300 m (a coarse scan, at least 40 m apart) and the reef.
+  const deep: { x: number; z: number; bed: number }[] = [];
+  for (let x = -300; x <= 300; x += 12) for (let z = -300; z <= 300; z += 12) {
+    const bed = ground(x, z, world);
+    if (bed < WATER - 0.5) deep.push({ x, z, bed });
+  }
+  deep.sort((a, b) => a.bed - b.bed);
+  const spots: { x: number; z: number }[] = [{ x: REEF.x, z: REEF.z }, { x: REEF.x + 10, z: REEF.z - 8 }];
+  for (const d of deep) if (spots.length < 12 && spots.every((s) => Math.hypot(s.x - d.x, s.z - d.z) > 40)) spots.push(d);
+  assert.ok(ground(spots[0]!.x, spots[0]!.z, world) < WATER - 6, 'the reef is deep water');
+  let checked = 0;
+  for (const s of spots) {
+    const [cx, cz] = chunkAt(s.x, s.z);
+    for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) { const k = chunkKey(cx + dx, cz + dz); if (!chunks.has(k)) chunks.set(k, generate(cx + dx, cz + dz, world)); }
+    const animals = populate([], s.x, s.z, world);
+    const ducks = [...animals].filter((a) => a.kind === 'duck').map((a) => duckGroup(a.id, a.homeX, a.homeZ, lake));
+    const flocks = [...animals].filter((a) => a.kind === 'bird').map((a) => woodFlock(a.id, a.homeX, a.homeZ, woods));
+    for (let i = 0; i < 900; i++) {
+      // The eagle circles low over the water, through the animals' homes.
+      const t = i * 0.1, fx = s.x + Math.sin(t * 0.21) * 16, fz = s.z + Math.cos(t * 0.29) * 16;
+      const eagle = { x: fx, y: Math.max(WATER, ground(fx, fz, world)) + 1, z: fz };
+      stepAnimals(animals, fx, fz, 0.1, world);
+      for (const g of ducks) stepDucks(g, eagle, 0.1, lake);
+      for (const f of flocks) stepWoodFlock(f, eagle, 0.1, woods);
+      const all = [
+        ...animals.filter((a) => a.kind === 'duck' || a.kind === 'bird').map((a) => ({ who: `stand-in ${a.kind}`, x: a.x, y: a.y, z: a.z })),
+        ...ducks.flat().map((b) => ({ who: `mallard (${b.state})`, x: b.x, y: b.y, z: b.z })),
+        ...flocks.flatMap((f) => f.birds.map((b) => ({ who: `${f.species} (${b.state})`, x: b.x, y: b.y, z: b.z }))),
+      ];
+      for (const b of all) {
+        checked++;
+        assert.ok(b.y >= WATER - 1e-9, `${b.who} ${(WATER - b.y).toFixed(2)} m under the water at ${b.x.toFixed(1)}, ${b.z.toFixed(1)} (bed ${ground(b.x, b.z, world).toFixed(2)})`);
+      }
+    }
+  }
+  assert.ok(checked > 50000, `only ${checked} positions checked`);
+});

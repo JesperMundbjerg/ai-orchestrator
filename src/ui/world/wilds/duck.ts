@@ -42,9 +42,9 @@ export const DUCK_ALARM = 7, DUCK_CALM = 15;
 /** Speeds (m/s): paddling, swimming away, flying; turn rates (rad/s) swimming and flying. */
 export const DUCK_PADDLE = 0.22, DUCK_ESCAPE = 1.1, DUCK_FLY = 8.5, DUCK_SWIM_TURN = 1.6, DUCK_FLY_TURN = 1.1;
 /** Climbing at most (m/s); cruising this high over the ground; the loop's radius. */
-export const DUCK_CLIMB = 3, DUCK_CRUISE = 7, DUCK_LOOP = 13;
+export const DUCK_CLIMB = 2, DUCK_CRUISE = 7, DUCK_LOOP = 13;
 /** Seconds: the spring off the water, the skid on landing; a flight never lasts longer than DUCK_MAX_FLIGHT. */
-export const DUCK_TAKEOFF = 0.75, DUCK_SPLASH = 1.4, DUCK_MAX_FLIGHT = 45;
+export const DUCK_TAKEOFF = 1.1, DUCK_SPLASH = 1.4, DUCK_MAX_FLIGHT = 45;
 /** Banking into turns in flight: roll per turn rate, and its limit. */
 export const DUCK_BANK = 0.45, DUCK_BANK_MAX = 0.55;
 /** The share of alarms a group answers by flying off rather than swimming away. */
@@ -130,7 +130,8 @@ export function stepDucks(group: Duck[], threat: Threat, dt: number, lake: Lake)
       d.bouts++;
     });
   }
-  for (const d of group) stepDuck(d, threat, step, lake, group);
+  // On the water or above it, never under: every lake and the beach sea share the one surface.
+  for (const d of group) { stepDuck(d, threat, step, lake, group); d.y = Math.max(d.y, lake.level); }
 }
 
 function enter(d: Duck, s: DuckState) {
@@ -172,11 +173,12 @@ function stepDuck(d: Duck, threat: Threat, dt: number, lake: Lake, group: Duck[]
     }
     case "takeoff": {
       if (d.age < 0) { advance(d, dt); settle(d, lake, dt); return; } // waiting its turn
-      // The spring: up off the water steeply, a few steps patter, the speed building.
+      // The run-up: pattering along the water as the speed builds, rising at a shallow slant
+      // (about 30 degrees at first, flattening to under 10).
       const a = Math.min(1, d.age / DUCK_TAKEOFF);
-      d.vy = 2.6 * (1 - 0.5 * a);
-      d.speed = 1 + 4.5 * a;
-      d.pitch = ease(d.pitch, 0.6 - 0.3 * a, 6, dt);
+      d.vy = 1.4 * (1 - 0.45 * a);
+      d.speed = 2.5 + 4 * a;
+      d.pitch = ease(d.pitch, 0.32 - 0.17 * a, 6, dt);
       steer(d, bearing(threat.x, threat.z, d.x, d.z), DUCK_FLY_TURN, dt, DUCK_BANK, DUCK_BANK_MAX);
       move(d, dt);
       d.y += d.vy * dt;

@@ -53,6 +53,7 @@ export const WB_RANGE = 26;
  */
 export interface Crown { x: number; y: number; z: number; r: number; h: number; tiers?: number; step?: number; rise?: number }
 export interface Woods {
+  /** The ground's height, or the water's surface over water: the lowest a bird may be. */
   ground(x: number, z: number): number;
   /** Whether a bird may come down on the ground at (x, z): dry and open. */
   open(x: number, z: number): boolean;
@@ -201,7 +202,8 @@ export function stepWoodFlock(f: WoodFlock, threat: Threat, dt: number, woods: W
   // Flushed: only birds that are down can be flushed again (a flock in the air keeps to its trip).
   if (settled && near < WB_FLUSH) relocate(f, woods, threat);
   else if (settled && f.age > f.dwell) relocate(f, woods, null);
-  for (const b of f.birds) stepBird(f, b, step, woods);
+  // Never under the ground nor under the water (woods.ground is the surface over water).
+  for (const b of f.birds) { stepBird(f, b, step, woods); b.y = Math.max(b.y, woods.ground(b.x, b.z)); }
 }
 
 function stepBird(f: WoodFlock, b: Woodbird, dt: number, woods: Woods) {
