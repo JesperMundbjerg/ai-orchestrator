@@ -254,7 +254,7 @@ try {
     // brings the comment's field and its Reply fully into the panel's view (the test does not scroll here).
     const panel = officeSmall.locator(".chat-panel");
     const shownWhole = async (locator, what) => {
-      const [box, area] = await Promise.all([locator.boundingBox(), panel.locator(".chat-scroll").boundingBox()]);
+      const [box, area] = await Promise.all([locator.boundingBox(), panel.locator(".panel-info").boundingBox()]);
       assert.ok(box && area && box.y >= area.y - 1 && box.y + box.height <= area.y + area.height + 1 && box.y + box.height <= 844 && box.x >= 0 && box.x + box.width <= 390,
         `${what} is wholly in view (${JSON.stringify(box)} in ${JSON.stringify(area)})`);
     };
