@@ -1,5 +1,6 @@
 // Unlanded work: an agent that goes idle with changes in its worktree that are not committed, or
-// commits the team's landing branch does not have, is told once to land them; if nothing changes it
+// commits the team's landing branch does not have (by patch: one replayed onto it, rebased or cherry-picked, has
+// landed), is told once to land them; if nothing changes it
 // is the lead's problem, and later the founder's. Deterministic like unpresented.ts: git and office
 // presence only, no model; polled, sampled at most every few seconds, rechecked before anything is
 // sent, and the history of what was said survives a service restart, so nothing is said twice.
@@ -38,6 +39,7 @@ import { MERGE_UNREADABLE } from "./unlanded-merge.ts";
 import { currentBranch, dirtyState, git, notLanded, type Checkout } from "./worktrees.ts";
 import { gitPending, gitNonblocking, runPass, settle } from "./gitcache.ts";
 import { Nudges } from "./nudges.ts";
+import { byPatch } from "./teams.ts";
 
 const MINUTE = 60_000;
 
@@ -205,7 +207,8 @@ export class Unlanded {
     // A linked node_modules is how a worktree shares the main checkout's dependencies, never work to land (as finishing it).
     const dirty = dirtyState(checkout.top, { dependencyLinks: true });
     const landing = this.deps.landing(checkout);
-    const ahead = notLanded(checkout.repoRoot, checkout.top, landing.ref);
+    // A commit replayed onto the landing branch (rebased or cherry-picked: the same patch under another id) has landed, as crew finish counts it.
+    const { ahead } = byPatch(checkout.repoRoot, head, landing.ref, notLanded(checkout.repoRoot, checkout.top, landing.ref));
     return { key: `${head}:${dirty.fingerprint}`, head, branch: currentBranch(checkout), uncommitted: dirty.count, ahead, landing: landing.name };
   }
 

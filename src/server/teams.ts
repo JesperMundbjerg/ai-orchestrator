@@ -15,6 +15,7 @@ import { startFlags, type CrewTreeStore } from "./crewtree.ts";
 import { talkFlags, talkOf } from "./talkflags.ts";
 import { withInboxPath } from "./inboxtext.ts";
 import { InboxError } from "./errors.ts";
+import { rethrowPending } from "./gitcache.ts";
 import { projectSlug } from "../shared/slug.ts";
 import { MERGE_PATH_MAX_CHARS, MERGE_TEXT_MAX_CHARS } from "./unlanded-merge.ts";
 import { ROLE_PATH_MAX_CHARS, ROLE_TEXT_MAX_CHARS } from "./leadrole.ts";
@@ -58,20 +59,22 @@ const count = (n: number, one: string, plural = `${one}s`) => `${n} ${n === 1 ? 
  * Of the commits `tip` has that `ref` lacks by history, how many have no copy on `ref` by patch (`git cherry`'s `+`): a commit
  * replayed onto it (rebased or cherry-picked, the same patch under another id) has landed. Both are read in the main checkout
  * `repoRoot`, where a landing ref such as `HEAD` means its branch. A merge has no patch of its own and always counts. Null
- * when git cannot say.
+ * when git cannot say; inside a decision (gitcache.ts) a fact still being read is thrown, never taken as "cannot say".
+ * Crew finish and the unlanded watch (unlanded.ts) count by it.
  */
-function unlandedPatches(repoRoot: string, tip: string, ref: string): number | null {
+export function unlandedPatches(repoRoot: string, tip: string, ref: string): number | null {
   try {
     const target = git(repoRoot, ["rev-parse", "--verify", `${ref}^{commit}`]);
     const from = git(repoRoot, ["rev-parse", "--verify", `${tip}^{commit}`]);
     return Number(git(repoRoot, ["rev-list", "--count", "--right-only", "--cherry-pick", `${target}...${from}`]));
-  } catch {
+  } catch (err) {
+    rethrowPending(err);
     return null;
   }
 }
 
 /** `byHistory` commits not on `ref`, split by patch: those still to land, and those replayed onto it already. All unlanded when git cannot say. */
-function byPatch(repoRoot: string, tip: string | null, ref: string, byHistory: number): { ahead: number; replayed: number } {
+export function byPatch(repoRoot: string, tip: string | null, ref: string, byHistory: number): { ahead: number; replayed: number } {
   if (!byHistory) return { ahead: 0, replayed: 0 };
   const left = tip ? unlandedPatches(repoRoot, tip, ref) : null;
   return left === null ? { ahead: byHistory, replayed: 0 } : { ahead: left, replayed: byHistory - left };
