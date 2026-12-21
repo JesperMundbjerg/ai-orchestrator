@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   wet, BREATH_S, BUBBLE_LIFE_S, EXHALE_S, LOAD_NEAR, MASK_TRAVEL, POP_BAND, SHOWN_FROM, TANK_TRAVEL, WEAR_OFF_S, WEAR_ON_S,
-  bubbleAt, exhaling, exhaustPush, hosePoint, maskFit, stepWear, tankFit, wantGear, EXHAUST_DRAG, EXHAUST_SPEED, type P3,
+  bubbleAt, born, BUBBLES, exhaleProgress, exhaling, PER_BREATH, puffBubble, puffCount, exhaustPush, hosePoint, maskFit, stepWear, tankFit, wantGear, EXHAUST_DRAG, EXHAUST_SPEED, type P3,
 } from "../src/ui/world/avatars/diveGear.ts";
 
 // The dive gear's maths (avatars/diveGear.ts): worn only under the beach sea, on quickly as the
@@ -114,6 +114,38 @@ test("bubbles leave on the breath out, rise, wobble, swell and are gone at the s
   assert.equal(b.w, 0, "gone after its life, deep down");
   bubbleAt(0, -3, 0, 0.01, 0.3, -0.1, water, b);
   assert.equal(b.w, 0, "not yet born");
+});
+
+test("a breath out is a full burst: lead bubbles with small ones after them, a few big, fullest at the start, all fitting the slots", () => {
+  const b = born();
+  const sizes: number[] = [], bigs: number[] = [];
+  let perPort = 0;
+  for (let puff = 1; puff <= PER_BREATH; puff++) {
+    const progress = (puff - 1) / (PER_BREATH - 1), n = puffCount(puff, 0);
+    assert.ok(n >= 1 && n <= 3, "a lead and up to two after it");
+    perPort += n;
+    for (let j = 0; j < n; j++) {
+      puffBubble(puff, 0, j, progress, b);
+      sizes.push(b.size);
+      if (j === 0 && b.size > 0.012) bigs.push(progress);
+      if (j > 0) assert.ok(b.size < 0.007, "the ones after the lead are small");
+      assert.ok(Math.hypot(b.dx, b.dy, b.dz) < 0.01, "off the port by a few mm, no more");
+    }
+  }
+  assert.ok(perPort >= 22 && perPort <= 36, `${perPort} bubbles from a port in a breath`);
+  assert.ok(sizes.some((s) => s > 0.014) && sizes.some((s) => s < 0.004), "big ones and small ones");
+  assert.ok(bigs.length >= 1 && bigs.length <= 6, `${bigs.length} big lead bubbles`);
+  puffBubble(5, 1, 0, 0, b); const full = b.size;
+  puffBubble(5, 1, 0, 1, b);
+  assert.ok(b.size < full * 0.7, "tapering as the lungs empty");
+  assert.ok(2 * perPort * 2 <= BUBBLES, "two breaths' bubbles (both ports) fit the slots, so none vanish mid-water");
+  assert.equal(exhaleProgress(0), 0, "breathing in");
+  assert.ok(Math.abs(exhaleProgress(BREATH_S - 0.001) - 1) < 0.01 && exhaleProgress(BREATH_S - EXHALE_S / 2) > 0.45 && exhaleProgress(BREATH_S - EXHALE_S / 2) < 0.55, "through the breath out");
+  // A bubble mushrooms: born small, at full size within 0.2 s.
+  const m = { x: 0, y: 0, z: 0, w: 0 };
+  bubbleAt(0, -3, 0, 0.02, 0.3, 0.001, 0, m); const first = m.w;
+  bubbleAt(0, -3, 0, 0.02, 0.3, 0.25, 0, m);
+  assert.ok(first < 0.02 * 0.4 && m.w > 0.02, "born at about a third of its size, then mushrooms");
 });
 
 test("each port's bubbles leave out to its own side and forward, away from the face, level, and the water soon stops them", () => {

@@ -94,12 +94,15 @@ export function hosePoint(points: readonly [P3, P3, P3, P3], t: number, out: P3)
 
 // ------------------------------------------------------------------ the regulator's bubbles
 
-/** Bubbles alive at once (one instanced draw). */
-export const BUBBLES = 48;
+/** Bubbles alive at once (one instanced draw): about two breaths' worth, the slots going round oldest first. */
+export const BUBBLES = 176;
 /** One breath: breathing in (no bubbles), then out through the regulator's exhaust tee. */
 export const BREATH_S = 4.2, EXHALE_S = 1.5;
-/** Puffs per breath out: each sends a bubble from each of the tee's two ports (22 bubbles a breath). */
-export const PER_BREATH = 11;
+/**
+ * Puffs per breath out, about every 0.1 s through the exhale: each sends from each of the tee's two ports a lead bubble (now and then
+ * a big one) and up to two small ones after it, so about 28 a port, 56 a breath, the first puffs the fullest.
+ */
+export const PER_BREATH = 14;
 /** How fast an exhaust bubble leaves its port, sideways and forward (m/s, the animal's own size 1), and how fast that dies away in the water (1/s). */
 export const EXHAUST_SPEED = 0.3, EXHAUST_DRAG = 2.2;
 /** The longest a bubble lives (seconds) if it has not reached the surface by then. */
@@ -110,8 +113,37 @@ export const POP_BAND = 0.06;
 /** Whether this moment of the breath is breathing out. */
 export const exhaling = (seconds: number) => ((seconds % BREATH_S) + BREATH_S) % BREATH_S > BREATH_S - EXHALE_S;
 
+/** How far through the breath out this moment is (0 as it begins, 1 as it ends; 0 while breathing in). */
+export const exhaleProgress = (seconds: number) => {
+  const t = ((seconds % BREATH_S) + BREATH_S) % BREATH_S - (BREATH_S - EXHALE_S);
+  return t <= 0 ? 0 : Math.min(1, t / EXHALE_S);
+};
+
 /** A fixed pseudo-random 0..1 for an integer, the same every run. */
 export const rnd = (n: number) => { const s = Math.sin(n * 91.7 + 47.3) * 43758.5453; return s - Math.floor(s); };
+
+/** How many bubbles a puff sends from one port: the lead and up to two small ones after it (1 to 3). */
+export const puffCount = (puff: number, port: number) => 1 + Math.min(2, Math.floor(rnd(puff * 2 + port + 61) * 3));
+
+/** One bubble of a puff: its radius (m, the animal's size 1), seed, push speed (m/s, size 1) and where it starts, off the port by a few mm (size 1). */
+export interface Born { size: number; seed: number; speed: number; dx: number; dy: number; dz: number }
+export const born = (): Born => ({ size: 0, seed: 0, speed: 0, dx: 0, dy: 0, dz: 0 });
+
+/**
+ * Bubble `j` (0 the lead) of puff number `puff` from `port`, at `progress` through the breath out, into `out`. The lead is mostly a
+ * small bubble and one in five a big one (the mushrooms); the ones after it are small. The first puffs of a breath are the fullest
+ * and it tapers as the lungs empty (a quarter bigger at the start, a third smaller at the end).
+ */
+export function puffBubble(puff: number, port: number, j: number, progress: number, out: Born = born()): Born {
+  const n = puff * 7 + port * 3 + j * 13, e = 1.25 - 0.45 * Math.max(0, Math.min(1, progress));
+  const big = j === 0 && rnd(n + 23) > 0.8;
+  out.size = e * (big ? 0.014 + 0.01 * rnd(n + 29) : j === 0 ? 0.005 + 0.007 * rnd(n + 3) : 0.002 + 0.003 * rnd(n + 3));
+  out.seed = rnd(n + 17);
+  out.speed = EXHAUST_SPEED * (j === 0 ? 0.6 + 0.8 * rnd(n + 41) : 0.35 + 0.65 * rnd(n + 41));
+  const spread = j === 0 ? 0 : 0.004;
+  out.dx = (rnd(n + 51) - 0.5) * 2 * spread; out.dy = (rnd(n + 53) - 0.5) * 2 * spread; out.dz = (rnd(n + 57) - 0.5) * 2 * spread;
+  return out;
+}
 
 /** A column-major 4 × 4 matrix (three.js's `elements`), for the one point the bubbles are born at. */
 export type Mat4 = ArrayLike<number>;
@@ -165,11 +197,13 @@ export function bubbleAt(x0: number, y0: number, z0: number, size: number, seed:
   out.x = x0 + vx * push + Math.cos(spin) * wobble;
   out.y = Math.min(y0 + rise, water);
   out.z = z0 + vz * push + Math.sin(spin) * wobble;
-  const swell = 1 + 0.08 * rise;
+  // Bigger bubbles swell faster as the pressure drops (up to 1.6 ×), and each is born small and mushrooms to its size over its first 0.2 s.
+  const swell = Math.min(1.6, 1 + (0.08 + 6 * size) * rise);
+  const bloom = age >= 0.2 ? 1 : 0.35 + 0.65 * Math.sin((Math.max(0, age) / 0.2) * Math.PI / 2);
   const below = water - out.y;
   const pop = below >= POP_BAND ? 1 : Math.max(0, below / POP_BAND);
   const fade = age >= BUBBLE_LIFE_S ? 0 : Math.min(1, (BUBBLE_LIFE_S - age) / 0.5);
-  out.w = age < 0 ? 0 : size * swell * pop * fade;
+  out.w = age < 0 ? 0 : size * swell * bloom * pop * fade;
   return out;
 }
 

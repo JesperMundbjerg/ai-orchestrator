@@ -5,6 +5,8 @@
 // For the eagle and then the butterfly, posed under the beach sea (?wildsMeasure `under`): close side, front and three-quarter frames
 // of the mouth at the moment of a breath out (an extra camera in the animal's frame, rendered once and read back), the distance from
 // each fresh bubble to the regulator's mouthpiece, then a short clip held still and one swimming fast (the bubbles left behind in the water).
+// Then the founder's own chase camera (the real game camera, zoomed in on the animal), still and swimming: stills with the reef's own
+// "eagle's bubbles" trail (Underwater.ts, born around the avatar's body) shown and hidden, and a clip of each with it hidden.
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -45,6 +47,11 @@ const init = () => {
     const visit = (f) => { if (!f || api) return; const p = f.memoizedProps; if (p?.value?.getState && p.value.getState()?.scene) api = p.value; visit(f.child); visit(f.sibling); };
     for (const r of window.__roots) visit(r.current);
     return api;
+  };
+  window.__where = () => {
+    const state = window.__store().getState();
+    const bird = state.scene.getObjectByName("founder-bird"), g = state.scene.children.find((o) => o.name?.startsWith("founder-dive-gear-"));
+    return { x: +bird.position.x.toFixed(1), y: +bird.position.y.toFixed(2), z: +bird.position.z.toFixed(1), worn: +(g?.userData.worn ?? 0).toFixed(2) };
   };
   window.__bubbles = () => {
     const state = window.__store()?.getState();
@@ -108,7 +115,7 @@ try {
   browser = await chromium.launch({ headless: true, args: ["--use-angle=metal"] });
   result.browser = await browser.version();
 
-  for (const animal of ["eagle", "butterfly"]) {
+  for (const animal of (process.env.DIVEGEAR_ANIMALS ?? "eagle,butterfly").split(",")) {
     const r = result.animals[animal] = { frames: [] };
     const errors = [];
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
@@ -165,8 +172,52 @@ try {
       };
       await pose({ x: SITE.x - 4, z: SITE.z + 14, yaw: 0.4, pitch: -0.12, under: -3.2 }, 2000);
       await clip("still", 90, 1);
-      await pose({ x: SITE.x - 4, z: SITE.z + 22, yaw: 0, pitch: -0.05, under: -3.2 }, 1500);
-      await clip("swimming", 90, 3, { start: () => page.keyboard.down("KeyW"), stop: () => page.keyboard.up("KeyW") });
+      await pose({ x: SITE.x - 4, z: SITE.z + 14, yaw: 0.4, pitch: -0.12, under: -3.2 }, 1500);
+      await clip("swimming", 90, 3, { start: () => page.keyboard.down("ArrowUp"), stop: () => page.keyboard.up("ArrowUp") });
+      // The chase camera: the real game camera, zoomed in (the wheel), a breath out's burst; the reef's trail shown, then hidden.
+      const trail = (visible) => page.evaluate((v) => { const t = window.__store().getState().scene.getObjectByName("Beach reef \u2014 eagle's bubbles"); if (t) t.visible = v; return !!t; }, visible);
+      r.hasReefTrail = await trail(true);
+      const shoot = async (name) => { await writeFile(join(out, `${animal}-chase-${name}.jpg`), await page.screenshot({ type: "jpeg", quality: 90 })); };
+      const chaseClip = async (name, frames, hold) => {
+        const dir = join(out, `${animal}-chase-${name}-frames`);
+        await mkdir(dir, { recursive: true });
+        if (hold) await page.keyboard.down("ArrowUp");
+        for (let i = 0; i < frames; i++) {
+          await writeFile(join(dir, `f${String(i).padStart(3, "0")}.jpg`), await page.screenshot({ type: "jpeg", quality: 85 }));
+          if (hold && i % 10 === 0) (r.swimming ??= []).push(await page.evaluate(() => window.__where()));
+          await delay(30);
+        }
+        if (hold) await page.keyboard.up("ArrowUp");
+        execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-framerate", "12", "-i", join(dir, "f%03d.jpg"), "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-b:v", "2M", join(out, `${animal}-chase-${name}.webm`)]);
+        execFileSync("rm", ["-rf", dir]);
+      };
+      const atBreath = async (extra) => { await page.waitForFunction(() => window.__bubbles().live.length >= 6, null, { timeout: 12000 }); await delay(extra); };
+      await pose({ x: SITE.x - 4, z: SITE.z + 14, yaw: 0.4, pitch: -0.3, under: -3.2 }, 1500);
+      await page.mouse.move(640, 360);
+      for (let i = 0; i < 5; i++) { await page.mouse.wheel(0, -400); await delay(120); }
+      await delay(1500);
+      for (const shown of [true, false]) {
+        await trail(shown);
+        await atBreath(500);
+        await shoot(`still-trail-${shown ? "on" : "off"}`);
+      }
+      await trail(false);
+      await chaseClip("still", 60, false);
+      await pose({ x: SITE.x - 4, z: SITE.z + 14, yaw: 0.4, pitch: -0.3, under: -3.2 }, 1500);
+      await page.mouse.move(640, 360);
+      for (let i = 0; i < 5; i++) { await page.mouse.wheel(0, -400); await delay(120); }
+      await page.keyboard.down("ArrowUp");
+      await delay(1200);
+      r.swimming = [await page.evaluate(() => window.__where())];
+      await shoot("swimming-trail-off");
+      r.swimming.push(await page.evaluate(() => window.__where()));
+      await trail(true); await delay(300); await shoot("swimming-trail-on"); await trail(false);
+      await page.keyboard.up("ArrowUp");
+      await pose({ x: SITE.x - 4, z: SITE.z + 14, yaw: 0.4, pitch: -0.3, under: -3.2 }, 1500);
+      await page.mouse.move(640, 360);
+      for (let i = 0; i < 5; i++) { await page.mouse.wheel(0, -400); await delay(120); }
+      await chaseClip("swimming", 60, true);
+      r.swimming.push(await page.evaluate(() => window.__where()));
       assert.deepEqual(errors, [], "no page errors");
     } finally {
       await page.close();
