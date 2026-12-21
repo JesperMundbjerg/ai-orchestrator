@@ -21,9 +21,11 @@ A Pi session's id is the **absolute path of its `.jsonl` file** (as the extensio
 The reply route is **learned, not configured**:
 - **live**: an integration has polled with `mode: "live"` in the last 15 s (the Pi extension). The reply appears in the running session within seconds.
 - **boundary**: a hook has called (`inbox hook claude` or `inbox hook codex`, on Stop / UserPromptSubmit / SessionStart). The reply lands at the next turn boundary.
-- **pull**: neither has happened. The reply waits for `inbox replies`, unless the session runs in a herdr pane (below).
+- **pull**: neither has happened. The reply waits for `inbox replies`, unless the session runs in a herdr pane or in the office (below).
 
 A session without a live integration that sits idle would never see an answer: a hook hands replies over only at a turn boundary, and an idle agent reaches none until someone prompts it. So when herdr shows such a session (pull or boundary) idle or done, the office **types the reply into its pane**, in the words the hook uses. It is claimed before typing, so it is typed once, and while it is typed no hook or pull is handed it (the prompt itself fires Claude Code's UserPromptSubmit). It is `delivered` only once herdr sees the agent take the prompt up; if herdr cannot type it, it fails like any other delivery, back in Needs you with Retry. A reply a hook or `inbox replies` already collected is never typed.
+
+**A session the office runs itself has the founder's replies typed in by the office, never handed over by a hook** (Clara's decision for the host lane, 2026-12-21, for projects whose committed hooks call `inbox hook`, which such a session now runs: FysikLab's `office-inbox.mjs`). At a turn boundary its hook is handed nothing and its reply route is not marked `boundary`; the office types each reply in once the session is free, as it types a herdr pane's, from the founder, so the session marks it with the founder's origin, and it is `delivered` on the session's receipt. `inbox replies`, asked by the session itself, still hands its replies over, and a Pi session whose office extension listens keeps that route (`test/sdk-office-replies.test.ts`).
 
 The UI shows the route as one sentence under the answer area, so you know what "sent" means before you send.
 

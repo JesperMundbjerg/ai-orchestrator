@@ -63,7 +63,7 @@ Every row is checked by `test/api-reference.test.ts` against `agentOperations`. 
 |---|---|---|---|---|
 | `submit` | `POST` | `/api/agent/items` | `session`, `project?`, `task?`, `item` | `{itemId, taskId, revision, changed, warnings?}` |
 | `activity` | `POST` | `/api/agent/activity` | `session`, `activity?`, `nextMilestone?`, `title?` | `Task` |
-| `replies` | `POST` | `/api/agent/replies` | `session`, `mode?: live \| boundary \| pull` | `PendingReply[]`, each with its item's `thread`, and for a session on talk v2 its `turn` (the reply as that session reads it) |
+| `replies` | `POST` | `/api/agent/replies` | `session`, `mode?: live \| boundary \| pull` | `PendingReply[]`, each with its item's `thread`, and for a session on talk v2 its `turn` (the reply as that session reads it); `boundary` hands a session the office runs itself none, since the office types its replies in |
 | `acknowledge` | `POST` | `/api/agent/ack` | `session`, `deliveryId`, `error?` | `Reply` |
 | `messages` | `POST` | `/api/agent/messages` | `session`, `mode?: live \| boundary \| pull` (`inbox messages`) | `PendingMessage[]`: `{deliveryId, messageId, kind, fromAgentId, fromName, teamId, text, images, createdAt, prompt}`; on talk v2 a page comment's `prompt` gives the comment again only when the collecting session (`session.sessionId`) does not hold it |
 | `acknowledgeMessage` | `POST` | `/api/agent/messages/ack` | `session`, `deliveryId` (or the message id), `error?` | `{deliveryId, messageId, state, error}` |

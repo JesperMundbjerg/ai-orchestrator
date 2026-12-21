@@ -90,12 +90,15 @@ export class Inbox {
   private readonly onSubmitted: (itemId: string) => void;
   /** The office agent running a task, for an item's whose-turn line; null when the office does not know it. */
   private readonly agentOf: (taskId: string) => AgentGlance | null;
+  /** The handle of the office's own session (sdk/sdk-source.ts) for a binding, or null: the office types into those itself. */
+  private readonly officeSession: (session: Binding) => string | null;
 
-  constructor(db: DatabaseSync, filesDir: string, presence: PresenceSource, now: () => Date = () => new Date(), wiring: { presentationPath?: (session: Binding) => string | null; onSubmitted?: (itemId: string) => void; agentOf?: (taskId: string) => AgentGlance | null } = {}) {
+  constructor(db: DatabaseSync, filesDir: string, presence: PresenceSource, now: () => Date = () => new Date(), wiring: { presentationPath?: (session: Binding) => string | null; onSubmitted?: (itemId: string) => void; agentOf?: (taskId: string) => AgentGlance | null; officeSession?: (session: Binding) => string | null } = {}) {
     this.db = db;
     this.presentationPath = wiring.presentationPath ?? ((session) => session.cwd);
     this.onSubmitted = wiring.onSubmitted ?? (() => {});
     this.agentOf = wiring.agentOf ?? (() => null);
+    this.officeSession = wiring.officeSession ?? (() => null);
     this.filesDir = filesDir;
     this.presence = presence;
     this.now = now;
@@ -326,10 +329,12 @@ export class Inbox {
 
   /**
    * Replies waiting for a session. `live` and `boundary` record how the session collects them,
-   * which is what the UI reports as its reply route.
+   * which is what the UI reports as its reply route. A session the office runs itself is handed none at a turn boundary
+   * (a project's committed hook calling `inbox hook`): the office types its replies in, each with the founder's origin.
    */
   pendingReplies(session: SessionInput, mode: "live" | "boundary" | "pull"): PendingReply[] {
     const binding = this.resolveSession(session);
+    if (mode === "boundary" && this.officeSession(binding)) return [];
     const task = this.taskRow(binding);
     if (!task) return [];
     const now = this.iso();
@@ -352,9 +357,9 @@ export class Inbox {
   }
 
   /**
-   * Replies the office may type into a session's herdr pane, oldest first: queued and never
-   * collected, for a session with no live integration (a hook hands replies over only at a turn
-   * boundary, which an idle agent never reaches). Whether the agent is free is for the typist to check.
+   * Replies the office may type into a session's herdr pane, or into a session the office runs itself, oldest first: queued
+   * and never collected, for a session with no live integration (a hook hands replies over only at a turn boundary, which an
+   * idle agent never reaches, and none to the office's own sessions). Whether the agent is free is for the typist to check.
    */
   typeable(): Array<{ paneId: string; reply: PendingReply }> {
     const rows = this.db
@@ -364,8 +369,10 @@ export class Inbox {
       .all() as Row[];
     return rows.flatMap((r) => {
       if (isFresh(nullable(r.listener_seen_at), this.now())) return [];
-      const presence = this.presence.forSession(str(r.harness) as Harness, str(r.session_id));
-      return presence ? [{ paneId: presence.paneId, reply: toPending(r, this.uploads) }] : [];
+      const harness = str(r.harness) as Harness;
+      const sessionId = str(r.session_id);
+      const paneId = this.presence.forSession(harness, sessionId)?.paneId ?? this.officeSession({ harness, sessionId, cwd: null });
+      return paneId ? [{ paneId, reply: toPending(r, this.uploads) }] : [];
     });
   }
 
