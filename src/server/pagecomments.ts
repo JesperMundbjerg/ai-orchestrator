@@ -638,6 +638,18 @@ export class PageComments {
     return { ...comment, entries };
   }
 
+  /**
+   * The founder's verified verdict a comment stands on, or null: the comment is verified and the newest verdict entry of
+   * his on its thread says so (from his page, the office or the backend: every verdict is `verify`). A milestone that
+   * presents it is settled by these (markers.ts); a still-wrong verdict, which reopens the comment, ends it.
+   */
+  verifiedBy(id: string): { n: number; at: string } | null {
+    const row = this.db.prepare("SELECT verification FROM page_comments WHERE id = ?").get(id) as Row | undefined;
+    if (str(row?.verification) !== "verified") return null;
+    const entry = this.db.prepare("SELECT n, verdict, at FROM page_comment_entries WHERE comment_id = ? AND kind = 'verdict' AND from_side = 'founder' ORDER BY n DESC LIMIT 1").get(id) as Row | undefined;
+    return entry && str(entry.verdict) === "verified" ? { n: Number(entry.n), at: str(entry.at) } : null;
+  }
+
   get(id: string): PageComment {
     if (!COMMENT_ID.test(id)) throw new InboxError(404, `no page comment ${id}`);
     const row = this.db.prepare("SELECT * FROM page_comments WHERE id = ?").get(id) as Row | undefined;

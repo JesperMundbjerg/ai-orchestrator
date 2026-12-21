@@ -318,6 +318,7 @@ const EVENT_TEXT: Record<string, (d: Record<string, unknown>) => string> = {
   "item.answered": () => "The agent answered on the item",
   "item.progress": () => "The agent wrote a progress line",
   "item.settled": () => "The agent settled it by your words; the options were retired",
+  "item.settled_by_markers": (d) => `Settled by your verdicts: you verified every marker it presents (${Array.isArray(d.markers) ? d.markers.join(", ") : ""}); not an Accept`,
 };
 
 function Prose({ text }: { text: string }) {

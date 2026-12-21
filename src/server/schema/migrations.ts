@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1036,4 +1036,19 @@ export function runTalkCounts(db: DatabaseSync): void {
   addColumn(db, "runs", "office_calls", "INTEGER");
   addColumn(db, "runs", "office_failed", "INTEGER");
   addColumn(db, "runs", "talk", "INTEGER");
+}
+
+/**
+ * Append-only migration 59: the page comments (markers) a milestone presents, named with `--marker` (markers.ts): one row
+ * per item and comment, at the revision that named it. Each submission of the item replaces its rows with what it names.
+ * Once the founder has verified every linked comment, the office settles the milestone from those verdict rows.
+ */
+export function itemMarkers(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS item_markers (
+    item_id TEXT NOT NULL REFERENCES items(id),
+    comment_id TEXT NOT NULL REFERENCES page_comments(id),
+    revision INTEGER NOT NULL,
+    PRIMARY KEY (item_id, comment_id)
+  );
+  CREATE INDEX IF NOT EXISTS item_markers_comment ON item_markers (comment_id);`);
 }

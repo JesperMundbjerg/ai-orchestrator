@@ -79,6 +79,7 @@ const OPTIONS = {
   setup: { type: "string" },
   screenshot: { type: "string", multiple: true },
   video: { type: "string", multiple: true },
+  marker: { type: "string", multiple: true },
   url: { type: "string", multiple: true },
   key: { type: "string" },
   task: { type: "string" },
@@ -222,6 +223,7 @@ async function submit(type: ItemType, title: string | undefined): Promise<void> 
     pages: flags.page ? pagesFrom(order) : base.pages,
     blocking: flags.blocking ? true : flags.nonblocking ? false : base.blocking,
     evidence,
+    markers: flags.marker ?? base.markers,
   };
   const s = session();
   const result = await call<SubmitResult>("/api/agent/items", {
@@ -234,7 +236,14 @@ async function submit(type: ItemType, title: string | undefined): Promise<void> 
   for (const hint of lengthHints(item)) console.error(`inbox: hint: ${hint}`);
   for (const warning of result.warnings ?? []) console.error(`inbox: warning: ${warning}`);
   console.log(result.changed ? `Submitted "${itemTitle}" (revision ${result.revision}, item ${result.itemId}).` : `No change: "${itemTitle}" is already in the inbox as revision ${result.revision}.`);
+  if (item.markers?.length) console.log(markersLine(item.markers));
   if (result.changed) console.log(whileWaiting(type, Boolean(item.recommendation && item.options?.length)));
+}
+
+/** What naming markers on a milestone does: the founder's verdict on the last of them settles it (server/markers.ts). */
+export function markersLine(markers: readonly string[]): string {
+  const ids = [...new Set(markers)];
+  return `It presents ${ids.length === 1 ? "marker" : "markers"} ${ids.join(", ")}: once the founder has verified ${ids.length === 1 ? "it" : "every one"}, it leaves their queue on its own and you get a settled reply.`;
 }
 
 /** --page "Label=URL" [--look "…"], repeated: each --look says what to look at on the page before it. */

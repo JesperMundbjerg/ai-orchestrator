@@ -3,7 +3,7 @@
 // `onChange`; nothing here knows about HTTP.
 
 import type { DatabaseSync } from "node:sqlite";
-import { atomic } from "./store/atomic.ts";
+import { afterCommit, atomic } from "./store/atomic.ts";
 import { InboxError } from "./errors.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, copyFileSync, lstatSync, mkdirSync, openSync, readSync } from "node:fs";
@@ -214,7 +214,9 @@ export class Inbox {
     // Showing a different commit is new evidence, even when the prose and attachments match.
     // Items without a `fixed` hash as they always did, so resubmitting one is still no change.
     const { fixed, ...unfixed } = fields;
-    const hash = sha256(JSON.stringify([fixed ? fields : unfixed, attachments.map((a) => [a.kind, a.sha256 ?? a.url, a.caption]), ...(presenting && point ? [point] : [])]));
+    // The markers a milestone presents are part of what it shows; an item naming none hashes as it always did.
+    const markers = [...new Set(raw.markers ?? [])].sort();
+    const hash = sha256(JSON.stringify([fixed ? fields : unfixed, attachments.map((a) => [a.kind, a.sha256 ?? a.url, a.caption]), ...(presenting && point ? [point] : []), ...(markers.length ? [{ markers }] : [])]));
 
     const write = () => {
       const taskId = this.upsertTask(binding, input.project, input.task, raw.title.trim());
@@ -526,9 +528,10 @@ export class Inbox {
     }
     if (!REPLY_ACTIONS.includes(input.action)) throw new InboxError(400, `unknown action "${input.action}"`);
     const allowed: Record<ReplyAction, Item["type"][]> = {
-      choose: ["decide"], answer: ["decide"], accept: ["milestone", "try"], request_changes: ["milestone", "try"], tried: [], discuss: ["decide", "try", "milestone"],
+      choose: ["decide"], answer: ["decide"], accept: ["milestone", "try"], request_changes: ["milestone", "try"], tried: [], discuss: ["decide", "try", "milestone"], settled: [],
     };
     if (input.action === "tried") throw new InboxError(400, `"tried" is no longer an answer: approve, or say what needs changing`);
+    if (input.action === "settled") throw new InboxError(400, `"settled" is not an answer: the office settles a milestone once you have verified every marker it presents; accept, or say what needs changing`);
     if (!allowed[input.action].includes(item.type)) throw new InboxError(400, `"${input.action}" does not answer a ${item.type} item`);
     const text = input.text?.trim() ?? "";
     const images = this.uploads.check(input.images);
@@ -563,6 +566,35 @@ export class Inbox {
     });
     this.onChange("reply");
     return this.reply(deliveryId);
+  }
+
+  /**
+   * The founder has verified every page comment (marker) a milestone presents (markers.ts reads those verdict rows): the
+   * milestone leaves Needs you, resolved, with a `settled` reply its team gets through the normal delivery. Only while it
+   * still waits on the founder at this revision: one he answered first (Accept, Needs changes, a failed or queued answer),
+   * resolved or withdrawn is left as it is, and so is a revision a pipeline presented, whose step only his own Accept
+   * passes. It is never an Accept: no pipeline, approve-all or last accepted milestone reads it. Null when left as it is;
+   * settling the same revision twice adds nothing.
+   */
+  settleByMarkers(itemId: string, revision: number, markers: readonly string[]): Reply | null {
+    const deliveryId = `markers:${itemId}:${revision}`;
+    const settled = atomic(this.db, () => {
+      const item = this.item(itemId);
+      if (item.type !== "milestone" || item.revision !== revision || !markers.length) return false;
+      if (item.state !== "needs_attention" && item.state !== "snoozed") return false;
+      if (this.decided(itemId, revision) || presentedBy(this.db, itemId, revision)) return false;
+      if (this.db.prepare("SELECT 1 FROM replies WHERE id = ?").get(deliveryId)) return false;
+      const now = this.iso();
+      const text = `Every marker it presents is verified: ${markers.join(", ")}.`;
+      this.db.prepare("INSERT INTO replies (id, item_id, revision, action, choice, text, images, state, created_at, replay_fingerprint, automatic) VALUES (?, ?, ?, 'settled', NULL, ?, NULL, 'queued', ?, ?, 0)")
+        .run(deliveryId, itemId, revision, text, now, requestFingerprint(["settled", itemId, revision, [...markers]]));
+      this.db.prepare("UPDATE items SET state = 'resolved', snoozed_until = NULL, backed_at = NULL, updated_at = ? WHERE id = ?").run(now, itemId);
+      this.log("system", "item.settled_by_markers", { taskId: item.taskId, itemId }, { deliveryId, revision, markers: [...markers] });
+      // Inside a submission (settled at submit) the change is announced once that commits.
+      afterCommit(this.db, () => this.onChange("reply"));
+      return true;
+    });
+    return settled ? this.reply(deliveryId) : null;
   }
 
   /** A failed reply goes back into the outbox under the same delivery id. */

@@ -10,6 +10,7 @@ import {
 } from "./types.ts";
 import type { LimitReading } from "./usage.ts";
 import { parsePage } from "./pages.ts";
+import { COMMENT_ID } from "./pagecomments.ts";
 
 export const AGENT_PROTOCOL_VERSION = 1;
 export interface FieldProblem { path: string; message: string }
@@ -120,6 +121,7 @@ export const eventSchema: Schema<ActivityEvent> = refine(object({
 const pageString = refine(nonempty, (s, p) => {
   httpUrl.parse(parsePage(s).url, p);
 });
+const commentId = refine(nonempty, (s, p) => { if (!COMMENT_ID.test(s)) fail(p, "must be a page comment id (pc-…)"); });
 export const submitSchema: Schema<SubmitInput> = object({
   session: sessionSchema,
   project: optional(object({ name: maybeText, root: maybeText, objective: maybeText })),
@@ -134,6 +136,7 @@ export const submitSchema: Schema<SubmitInput> = object({
       kind: optional(oneOf(["image", "video", "url", "document"])), path: optional(nonempty), url: optional(httpUrl),
       caption: maybeText, sourceRevision: maybeText,
     }), (e, p) => { if (!e.path && !e.url) fail(p, "needs a path or URL"); }))),
+    markers: optional(list(commentId)),
   }),
 });
 export const activitySchema: Schema<ActivityInput> = object({ session: sessionSchema, activity: maybeText, nextMilestone: maybeText, title: maybeText });

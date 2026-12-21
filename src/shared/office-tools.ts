@@ -8,7 +8,7 @@ import { Type, type Static, type TObject } from "typebox";
 import Value from "typebox/value";
 import { AgentClientError, type AgentClient, type AgentRequest } from "./agent-client.ts";
 import { SOFT_CAPS } from "./decision.ts";
-import type { PageComment, PageCommentThread } from "./pagecomments.ts";
+import { COMMENT_ID, type PageComment, type PageCommentThread } from "./pagecomments.ts";
 import { pageUrlProblem, parsePage } from "./pages.ts";
 import type { PipelineEvidenceInput, PipelineRun, PipelineStatus } from "./pipeline.ts";
 import { REPORT_STATUSES, TEAM_FEATURES, type EvidenceInput, type SessionInput, type StandingLane, type SubmitInput, type TalkSeat, type TeamFeature } from "./types.ts";
@@ -197,10 +197,12 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
     parameters: Type.Object({
       title: str(), context: str(), fixed: str(), screenshots: paths(), pages: Type.Optional(Type.Array(Type.String(), { description: "Label=URL" })),
       video: opt("absolute path"), key: opt("revises an earlier one"),
+      markers: Type.Optional(Type.Array(Type.String(), { description: "your team's page comment ids (pc-…) it presents; all verified settles it" })),
     }),
     async run(a, context) {
       title(a.title);
       key(a.key);
+      for (const id of a.markers ?? []) if (!COMMENT_ID.test(id)) refuse(`markers: "${id}" is not a page comment id (pc-…)`);
       absolute("screenshots", a.screenshots);
       absolute("video", a.video === undefined ? undefined : [a.video]);
       const pages = (a.pages ?? []).map(parsePage);
@@ -210,6 +212,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
         type: "milestone", title: a.title, context: a.context, fixed: a.fixed, ...(a.key ? { key: a.key } : {}),
         ...(pages.length ? { pages: pages.map((p) => ({ url: p.url!, ...(p.label ? { label: p.label } : {}) })) } : {}),
         ...(evidence.length ? { evidence } : {}),
+        ...(a.markers?.length ? { markers: a.markers } : {}),
       });
     },
   }),

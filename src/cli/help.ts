@@ -69,7 +69,10 @@ export const DETAIL: Record<string, string> = {
   "milestone": `  inbox milestone "Title" --context "why, in a sentence or two" --fixed "what changed, in a sentence or two" --screenshot FILE
       common: --request "what you need"  --context "…"  --screenshot FILE (repeat)  --video FILE (repeat)  --url URL (repeat)
               --key KEY (resubmitting a key revises that item)  --task "task name"  --nonblocking | --blocking
+              --marker pc-ID (repeat: a page comment of your team's it presents)
               --json FILE|-   (a full SubmitInput item; flags override)
+
+  Name the markers a milestone presents with --marker, so a marker verified on the page also settles the card.
 
   A milestone is read in seconds, so keep it short: the context says why (one or two sentences), --fixed says
   what was fixed or changed (one or two plain sentences), and the screenshots, pages or video carry everything else.
@@ -84,6 +87,11 @@ export const DETAIL: Record<string, string> = {
   The founder may take minutes or hours to answer, so after submitting keep working on whatever does not depend on it, and for a decide with a recommendation prepare that path but do nothing irreversible until they answer: the answer is the approval, never your recommendation. Check \`inbox replies\` when you next stop.
 
   A try answers as "Approved" (done, maybe with a note) or "Needs changes" (the note says what); a milestone as accepted or changes requested.
+  A milestone with --marker is also settled once the founder has verified every marker it names (on the page, in the office or
+  through the API): it leaves their queue on its own and you get a settled reply, which is not an Accept and answers nothing
+  else. A still-wrong verdict leaves it waiting (the marker's comment carries the note); one they answer first stays theirs.
+  Each --marker must be your team's comment; a revision names its markers again (one that names none links none), and a
+  revision a pipeline run presents (--run) still needs their own Accept.
 
   --video copies MP4, WebM or MOV files up to 200 MB each; playback depends on browser codec support.
   --screenshot copies images, PDFs, Markdown or text up to 20 MB (and also accepts videos).

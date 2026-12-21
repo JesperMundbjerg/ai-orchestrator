@@ -41,6 +41,7 @@ import type { LaunchAgent } from "./launchagent.ts";
 import { COMMENT_ID, commentEvent, parsePathFilter, parseVerificationFilter } from "../shared/pagecomments.ts";
 import { pipelineSchemas, waiverSchemas, overrideSchema, layoutSchema, deliveryHandoffSchema, deliveryReviewSchema, pipelineSubmitSchema, telemetryQuery, telemetryReportSchema } from "./pipelines/protocol.ts";
 import { connect, type ChangeBus } from "./office.ts";
+import type { MarkerMilestones } from "./markers.ts";
 
 const TYPES: Record<string, string> = {
   ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
@@ -55,7 +56,7 @@ function route<T>(method: string, pattern: RegExp, schema: Schema<T>, handler: (
   return [method, pattern, (req, body, params) => handler(req, schema.parse(body), params)];
 }
 
-export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; transcripts?: Transcripts; metrics?: MetricsReports; inputLog?: InputLog; bus?: ChangeBus; sdk?: SdkSource; permissions?: PermissionItems; sdkPreview?: SdkPreview; moves?: Moves; launchAgent?: LaunchAgent }): Server {
+export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; markers?: MarkerMilestones; transcripts?: Transcripts; metrics?: MetricsReports; inputLog?: InputLog; bus?: ChangeBus; sdk?: SdkSource; permissions?: PermissionItems; sdkPreview?: SdkPreview; moves?: Moves; launchAgent?: LaunchAgent }): Server {
   const inputLog = opts.inputLog ?? new InputLog();
   const clients = new Set<ServerResponse>();
   // The office's announcements, wired by its composition root (office.ts); a server made without one wires its own.
@@ -72,7 +73,12 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     const actor = body.pipeline ? needWorld().resolve(body.session) : null;
     const snapshot = actor && body.pipeline ? needWorld().pipelines.presentation(actor, body.pipeline.runId) : null;
     // The run binding commits with the item, so approve-all already sees that a pipeline needs the founder's own acceptance.
-    const bind = actor && body.pipeline ? (r: { itemId: string; revision: number }) => needWorld().pipelines.bindItem(actor, body.pipeline!.runId, r.itemId, r.revision) : undefined;
+    const run = actor && body.pipeline ? (r: { itemId: string; revision: number }) => needWorld().pipelines.bindItem(actor, body.pipeline!.runId, r.itemId, r.revision) : undefined;
+    // The markers a milestone presents (markers.ts): each its own team's page comment, refused before anything is stored.
+    // Its links commit with the item, which is settled there and then when the founder has verified every one already.
+    if (body.item.markers?.length && !opts.markers) throw new InboxError(404, "this service links no markers to milestones");
+    const markers = opts.markers?.check(body.item.markers?.length ? needWorld().resolve(body.session).teamId : null, body.item) ?? [];
+    const bind = run || opts.markers ? (r: { itemId: string; revision: number }) => { run?.(r); opts.markers?.link(r.itemId, r.revision, markers); } : undefined;
     const result = inbox.submit(snapshot ? { ...body, item: { ...body.item, context: [body.item.context, snapshot].filter(Boolean).join("\n\n") } } : body, bind);
     const origin = `http://${req.headers.host ?? "localhost"}`;
     const warnings = inbox.item(result.itemId).pages.map((p) => inlineProblem(p.url, origin)).filter((w): w is string => w !== null);

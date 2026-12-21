@@ -17,6 +17,7 @@ import { Nudges } from "./nudges.ts";
 import { Leases } from "./leases.ts";
 import { Machine } from "./machine.ts";
 import { PageComments } from "./pagecomments.ts";
+import { MarkerMilestones } from "./markers.ts";
 import { StallWatch } from "./stallwatch.ts";
 import { StandingLanes } from "./standing.ts";
 import { startIntegrations, type StartupConfig } from "./startup-config.ts";
@@ -288,6 +289,8 @@ export interface Office {
   leases: Leases;
   machine: Machine | undefined;
   pageComments: PageComments;
+  /** Milestones that present page comments, settled once the founder has verified every one (markers.ts). */
+  markers: MarkerMilestones;
   /** The office's own byte copies of session transcripts (records/transcripts.ts). */
   transcripts: Transcripts;
   /** The run metrics report over the run records (metrics/report.ts), for GET /api/metrics. */
@@ -427,6 +430,8 @@ export function createOffice(config: OfficeConfig): Office {
     // A card's images and videos are uploads (uploads.ts): one the office does not hold is refused.
     media: (id) => inbox.uploads.media(id)?.kind ?? null,
   }, join(dir, "page-comments.json"));
+  // A milestone names the comments it presents; the founder's verdict on the last of them settles it.
+  const markers = new MarkerMilestones(db, inbox, pageComments);
 
   const desktops = new Desktops(db, () => new Date());
   let backfilled = false;
@@ -465,6 +470,7 @@ export function createOffice(config: OfficeConfig): Office {
     { name: "lane routing", run: syncLaneRouting },
     { name: "capture leases", run: () => leases.sweep() },
     { name: "page comments", run: () => pageComments.sync() },
+    { name: "marker milestones", run: () => markers.sweep() },
     { name: "waivers", run: () => world.waivers.sync() },
     // Reminder episodes long over are forgotten; open ones and recent ones (a recurrence reads them) are kept.
     { name: "nudges", run: () => nudges.prune(Date.now()) },
@@ -478,7 +484,7 @@ export function createOffice(config: OfficeConfig): Office {
 
   const guarded = (name: string, fn: () => void) => { try { fn(); } catch (err) { log(`${name}: ${(err as Error).message}`); } };
   return {
-    dir, db, herdr, sdk, permissions, sdkPreview, moves, launchAgent, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, transcripts, metrics, nudges, stalls, bus, sweeps,
+    dir, db, herdr, sdk, permissions, sdkPreview, moves, launchAgent, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, markers, transcripts, metrics, nudges, stalls, bus, sweeps,
     start() {
       connection.begin();
       void stalls?.start().catch((err: Error) => log(`stall watch: ${err.message}`));

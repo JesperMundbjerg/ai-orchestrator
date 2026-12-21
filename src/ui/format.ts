@@ -9,6 +9,7 @@ export const ACTION_LABEL: Record<ReplyAction, string> = {
   request_changes: "Requested changes",
   tried: "Tried it",
   discuss: "Said",
+  settled: "Settled by your marker verdicts",
 };
 
 /** What a reply is called in the thread; a try-it request is approved or needs changes rather than accepted. */

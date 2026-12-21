@@ -206,7 +206,14 @@ const ACTION_LEAD: Record<PendingReply["action"], string> = {
   request_changes: "Changes requested",
   tried: "Tried it", // an old try-it reply, still handed over if one was queued
   discuss: "Message",
+  settled: "Settled by the founder's marker verdicts",
 };
+
+/** What a settled milestone's turn is about on talk v2: the office settled it from the founder's marker verdicts. */
+export const MARKERS_SETTLED_ABOUT = "marker-verdicts";
+
+/** Why a settled milestone needs nothing more: it is not the founder's Accept, and it answers nothing else. */
+const SETTLED_MEANS = "It left the founder's queue without an Accept and answers nothing else; anything more on a marker comes on its own comment.";
 
 /** What a try-it request's answer is called: the user approved it, or it needs changes. */
 const TRY_LEAD: Partial<Record<PendingReply["action"], string>> = { accept: "Approved", request_changes: "Needs changes" };
@@ -224,6 +231,10 @@ const shellWord = (s: string): string => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s
  * is the founder writing on the item: it says exactly how to answer there, where the founder is waiting for it.
  */
 export function formatReply(r: PendingReply): string {
+  if (r.action === "settled") {
+    return [`[Review inbox] Your milestone "${r.itemTitle}" (key ${r.itemKey}, revision ${r.revision}) is settled by the founder's verdicts on the markers it presents.`,
+      "", r.text, "", SETTLED_MEANS].join("\n");
+  }
   if (r.action === "discuss") {
     const lines = [`[Review inbox] The founder wrote on your ${r.itemType} request "${r.itemTitle}" (key ${r.itemKey}, revision ${r.revision}):`, "", r.text];
     if (r.images?.length) lines.push("", imageLines(r.images));
@@ -254,6 +265,11 @@ const VERDICT: Partial<Record<PendingReply["action"], string>> = { accept: "acce
  * own words. What it authorizes is said once, in the rules; it is answered with `say` on its thread.
  */
 export function replyTurn(r: PendingReply): string {
+  // The office settled it from the founder's verdicts: its notice, never an answer of the founder's.
+  if (r.action === "settled") {
+    return render(envelopeFor("notice", r.thread ?? "?", { by: "office", about: MARKERS_SETTLED_ABOUT }),
+      `Milestone ${r.itemKey} (revision ${r.revision}) is settled by the founder's verdicts on the markers it presents. ${r.text} ${SETTLED_MEANS}`);
+  }
   const choice = r.action === "choose" ? (r.choiceLabel ?? r.choice ?? undefined) : VERDICT[r.action];
   const said: Said = { by: "founder", item: { key: r.itemKey, revision: r.revision }, ...(choice ? { choice } : {}) };
   const envelope = envelopeFor(r.action === "discuss" ? "message" : "answer", r.thread ?? "?", said);

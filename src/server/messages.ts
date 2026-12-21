@@ -12,7 +12,7 @@ import { afterCommit, atomic } from "./store/atomic.ts";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { AllLeadsResult, CrewReport, Delivery, DeliveryState, Message, MessageAck, MessageKind, OfficeNotice, PendingMessage, PendingReply, Team, Work, WorkState, WorldAgent, WorldState } from "../shared/types.ts";
-import { formatReply, imageLines, replyTurn } from "../shared/agent-client.ts";
+import { MARKERS_SETTLED_ABOUT, formatReply, imageLines, replyTurn } from "../shared/agent-client.ts";
 import { ACK_GRACE_MS, imageIds, type Inbox } from "./inbox.ts";
 import { InboxError } from "./errors.ts";
 import type { Uploads } from "./uploads.ts";
@@ -690,7 +690,9 @@ export class Messages {
     this.typingTo.add(agent.id);
     let error: string | undefined;
     try {
-      await this.source.prompt(agent.paneId!, this.talkOf(agent.id) === 2 ? replyTurn(reply) : formatReply(reply), { by: "founder" });
+      // A milestone the office settled from his marker verdicts is the office's word, not an answer of the founder's.
+      const said: Origin = reply.action === "settled" ? { by: "office", about: MARKERS_SETTLED_ABOUT } : { by: "founder" };
+      await this.source.prompt(agent.paneId!, this.talkOf(agent.id) === 2 ? replyTurn(reply) : formatReply(reply), said);
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     } finally {

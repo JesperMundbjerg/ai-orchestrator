@@ -48,5 +48,6 @@ export function replyDid(reply: Pick<Reply, "action" | "choice">, type: ItemDeta
     case "request_changes": return type === "try" ? "Needs changes" : "Requested changes";
     case "tried": return "Tried it";
     case "discuss": return null;
+    case "settled": return "Settled by your marker verdicts";
   }
 }

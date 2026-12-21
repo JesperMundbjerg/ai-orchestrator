@@ -25,8 +25,9 @@ export type ReplyState = (typeof REPLY_STATES)[number];
 /** What the user did. `accept` / `request_changes` answer a milestone or a try-it request (Approve /
  * Needs changes), `choose` a decision, `answer` an open question (a decision with no options); `discuss` is free conversation on any type. `tried` is what a
  * try-it request used to be answered with: old replies keep it and stay readable, but it is no longer
- * accepted. */
-export const REPLY_ACTIONS = ["choose", "answer", "accept", "request_changes", "tried", "discuss"] as const;
+ * accepted. `settled` is never the user's to send: the office writes it when the user has verified every page comment a
+ * milestone presents (server/markers.ts); it is not an Accept and answers nothing else. */
+export const REPLY_ACTIONS = ["choose", "answer", "accept", "request_changes", "tried", "discuss", "settled"] as const;
 export type ReplyAction = (typeof REPLY_ACTIONS)[number];
 
 export const HARNESSES = ["pi", "claude", "codex", "manual"] as const;
@@ -487,6 +488,8 @@ export interface SubmitInput {
     pages?: Array<string | Partial<Page>>;
     blocking?: boolean;
     evidence?: EvidenceInput[];
+    /** Milestones: the team's page comments (pc-…) it presents; once the founder has verified every one, it is settled. */
+    markers?: string[];
   };
 }
 

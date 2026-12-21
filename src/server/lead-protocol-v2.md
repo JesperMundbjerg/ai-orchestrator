@@ -46,7 +46,8 @@ give independent groups to different members at once rather than queueing them o
 a busy one more only for files it already changed. Whoever does the work marks it (comment); the office keeps no owner
 for a comment, so you track every id to closed and re-brief one that stalls to someone else, telling the first. A
 material fork on a comment goes to the founder on the comment (comment ask); its answer comes on the same id, for
-whoever has it.
+whoever has it. Name the comments a milestone presents in it (markers), so one the founder verifies on the page also
+settles the card.
 
 ## A standing team
 
