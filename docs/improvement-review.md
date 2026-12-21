@@ -17,6 +17,23 @@ while a lead it runs keeps its seat's tools), which takes its arguments as the s
 here. Only the founder invokes it (`disable-model-invocation`); there are no settings, hooks or files for it in
 `~/.claude`, `~/.pi` or `~/.codex`. `inbox help improvement-review` points here.
 
+## Standing focus: from a comment to the founder seeing its fix
+
+Every review measures this, whatever else its question asks, and looks for the change that shortens it most (the
+founder's FysikLab review, 2026-12-21): when the founder makes a comment, they should see a fix as quickly as possible.
+Per comment, each stage on its own:
+
+1. **Comment → fixed:** from the comment being added to the fix being committed.
+2. **Fixed → on dev:** to the landing that put that fix on the integration branch.
+3. **On dev → seen:** to the founder's checkout moving to include it.
+4. **Seen → verdict:** to the founder's verdict on it (resolved, or still wrong and back to stage 1).
+
+Give each stage and the whole, over the window, as the median and the tail (the 90th percentile and the slowest
+comment), with how many comments each figure counts. A comment still open at the window's end counts at its age then, in
+the stage it has reached: leaving it out would drop exactly the slow ones. A stage the records do not time stays
+unknown, and the review says which. No office metric measures these yet (they wait on the founder's answer): compute
+them by hand from the records below, say how, and do not add metrics or code for them as part of the review.
+
 ## What it takes
 
 - **A scope:** one office project's slug (as `inbox metrics` names it) or `all`. Everything below uses that scope.
@@ -39,8 +56,27 @@ All of it is read only, and all of it is what the office or the project already 
   `still-wrong-per-comment`, `changes-requested-per-item`.
 - The landing branch's commits (`git log`), the project's pipeline records where one runs (`inbox pipeline telemetry`),
   page comments and their threads (`inbox comment`), and the project's own check logs.
-- A project's own metrics, where it keeps them (FysikLab's `npm run session-metrics` for its own ids such as
-  `gate-min:<script>@<lane>`): ask that project's lead for the numbers rather than reading its records yourself.
+- A project's own metrics, where it keeps them: ask that project's lead for the numbers, except for a FysikLab scope,
+  whose records the review reads itself (below).
+
+### A FysikLab scope
+
+Read FysikLab's own records directly rather than asking its leads for numbers, and change nothing there: no edits, no
+writes to its queue, no git command that moves a ref.
+
+- **Its queue database:** `comments.db` in `.fysiklab-queue/<main checkout's folder name>/`, beside FysikLab's main
+  checkout, opened read only (`sqlite3 'file:PATH?mode=ro'`). Its `workflow_events` join to comments, markers and
+  recurrence links by `runId` and `commentId`. A `land` event's payload says the landing's `outcome` (a deferral with
+  its `reasonClass`, such as `run-pinned`), `productCode`, `reviewRun` and `typecheckMs`. The comments' own times start
+  stage 1.
+- **The reflog of `dev` in its main checkout** (`git reflog show --date=iso dev` there): when the founder's checkout
+  moved, which is when a landing could first be seen (stage 3).
+- **`npm run session-metrics -- --measure-trailers`** in its main checkout, for FysikLab's own ids:
+  `gate-min:<script>@<lane>`, `gate-min-per-call:<script>@<lane>`, `gate-min-per-comment@<lane>`,
+  `land-deferrals:<reason>`, `commit-to-dev-min@<lane>` and `steps-reset-per-run`.
+- **The office's messages** (`GET /api/world`: `messages` and `withFounder`, the latest only; say so when they do not
+  reach back over the window): when a comment's work reached the lead and when the lead passed it to crew (the lead's
+  triage), and when crew said a fix was ready and when it landed.
 
 What the records say they do not know stays unknown: `runsWithoutTokens`, a `landings` of null (its repository could not
 be read), the unattributed count, child agents whose transcripts Claude has already removed. A missing observation is
@@ -59,29 +95,31 @@ evidence of neither success nor failure.
 3. **Fix the window and the epochs.** Name the date range, and the changes in how the office or the project ran within it
    (a new harness or model, a pipeline turned on, a check added). Read the current code and policy before interpreting
    old sessions.
-4. **Separate what is measured.** Queue wait, implementation, review, checks, recovery and delivery, where the records
+4. **Measure the standing focus** (above): each stage per comment over the window, median and tail, open comments at
+   their age. Report it after the last review's changes, whatever the question, and name the stage that costs most.
+5. **Separate what is measured.** Queue wait, implementation, review, checks, recovery and delivery, where the records
    measure them. Distinguish elapsed time from summed parallel time, cached from fresh tokens, and subscription usage
    from estimated API cost. Normalise per unit of work (per landing, per page comment, per item): raw minutes move with
    how much work came in. Compare models or harnesses only over enough comparable work and outcomes; activity and file
    counts alone do not establish quality.
-5. **Judge changes by their outcomes.** A refactor by lasting simplification, paths removed, and later regressions or
+6. **Judge changes by their outcomes.** A refactor by lasting simplification, paths removed, and later regressions or
    reverts. Look for repeated investigation, unnecessary checks, reviewer churn and stale instructions. Check first that
    the records can answer each question at all.
-6. **Compare claims with what happened.** Against the actual commits and outcomes and the current policy. Separate
+7. **Compare claims with what happened.** Against the actual commits and outcomes and the current policy. Separate
    epochs, missing evidence, duplicate measurements, and fixes that were repeated or reverted. Never invent timings, model
    identity, quality scores or quotas.
-7. **Every finding names an office registry id**, its baseline (value, window, source) and the change that would show
+8. **Every finding names an office registry id**, its baseline (value, window, source) and the change that would show
    success. When no id fits, the finding says so and recommends the registry entry that would measure it, so the next
    review can recompute it; adding the entry is a change like any other, not part of the review. A fix that is very
    likely right but whose failure is rare (a landing branch broken twice a month) is still a finding: say that one window
    cannot show its effect, give the event count over the longest window the records have, favour the cheapest change and
    measure its cost instead. If the event is not recorded where it happens, the first fix is to record it there.
-8. **Prefer a change of default over a new flag, and a flag over a rule in a doc.** A fix that works only if an agent
+9. **Prefer a change of default over a new flag, and a flag over a rule in a doc.** A fix that works only if an agent
    remembers something is the weakest kind; say so when it is the only option.
-9. **A recommended change must revert in one commit:** one workflow change per commit, with no format or data migration
-   bundled, so `git revert <sha>` restores the old behaviour. If it cannot be undone that way, say how it would be, and
-   rank it lower.
-10. **Have the draft refuted.** Start one fresh reviewer in your own harness (a subagent, read only: it edits, commits and
+10. **A recommended change must revert in one commit:** one workflow change per commit, with no format or data migration
+    bundled, so `git revert <sha>` restores the old behaviour. If it cannot be undone that way, say how it would be, and
+    rank it lower.
+11. **Have the draft refuted.** Start one fresh reviewer in your own harness (a subagent, read only: it edits, commits and
     messages nothing). It is the one agent this review starts. Give it the draft findings and the last review's outcomes
     as claims, the evidence and the commands that produced each number, but not your reasoning. Its job is to refute:
     recompute every number itself and look for a confounder (an epoch or work-mix change, a denominator that moved,
@@ -89,13 +127,14 @@ evidence of neither success nor failure.
     already exists, and a revert that is not one commit. For each claim it answers stands, weakened or refuted, with its
     own figures. Drop a refuted finding, correct a weakened one, and check any disagreement yourself against the records
     rather than taking either side on trust.
-11. **Present at most three findings to the founder, as one item.** Use one `inbox decide` with
-    `--key improvement-review-<scope>-<day>` (use `--json FILE` when it is long). The title is the review's question.
-    `--context` says, in order: the last review's changes and their verdicts, then each finding ranked, with its evidence
-    (commits, record ids, commands), registry id and baseline, expected benefit, cost and risk, how it reverts, the
-    refuting reviewer's verdict, and what stays unknown. Then anything further, one line each, marked not ranked, and the
-    comparisons the records could not make. Give the findings as `--option`s when the founder chooses between them, or
-    no options so the founder answers in words which to take. Send nothing else to the founder about the review.
+12. **Present at most three findings to the founder, as one item.** Use one `inbox decide` with `--key
+    improvement-review-<scope>-<day>` (use `--json FILE` when it is long). The title is the review's question.
+    `--context` says, in order: the last review's changes and their verdicts, the standing focus's stage times, then
+    each finding ranked, with its evidence (commits, record ids, commands), registry id and baseline, expected benefit,
+    cost and risk, how it reverts, the refuting reviewer's verdict, and what stays unknown. Then anything further, one
+    line each, marked not ranked, and the comparisons the records could not make. Give the findings as `--option`s when
+    the founder chooses between them, or no options so the founder answers in words which to take. Send nothing else to
+    the founder about the review.
 
 ## After the founder accepts a change
 
