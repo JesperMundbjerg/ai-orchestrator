@@ -320,7 +320,8 @@ function Sign({ lines, size, width, height, position, rotation = 0 }: { lines: L
   return (
     <mesh position={position} rotation-y={rotation}>
       <planeGeometry args={[width, height]} />
-      <meshBasicMaterial map={texture} toneMapped={false} />
+      {/* Pulled towards the eye in the depth buffer, as the corkboard's face is (CorkBoard.tsx): a sign close to its wall fights it at a distance. */}
+      <meshBasicMaterial map={texture} toneMapped={false} polygonOffset polygonOffsetFactor={-2} polygonOffsetUnits={-8} />
     </mesh>
   );
 }
