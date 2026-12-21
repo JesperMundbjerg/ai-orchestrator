@@ -760,7 +760,7 @@ export class Pipelines {
         step.assignedTo = actor.id; step.assignedSession = held;
       }
       if (!input.notes?.trim()) throw new InboxError(400, "record the result or lead disposition");
-      if (node.by === "crew" && actor.id === live.leadId && (input.evidence ?? []).length) throw new InboxError(403, `${node.label} (${node.id}) is crew work: the first mate delegates and does not build or repair, so evidence you submit for it is refused. Hand it to a crew member (${assignStep(run.id, node.id)}); they report with ${reportStep(run.id, node.id)}${run.graph.closedBy === "lead" ? ", and you then complete it with done, endorsing their report" : " and complete it with done; you may also complete it by endorsing their report"}.`, "pipeline_crew_work");
+      if (node.by === "crew" && actor.id === live.leadId && (input.evidence ?? []).length) throw new InboxError(403, `${node.label} (${node.id}) is crew work: the first mate delegates and does not build or repair, so evidence you submit for it is refused. ${this.crewHas(run, node.id) ?? `Hand it to a crew member (${assignStep(run.id, node.id)})`}; they report with ${reportStep(run.id, node.id)}${run.graph.closedBy === "lead" ? ", and you then complete it with done, endorsing their report" : " and complete it with done; you may also complete it by endorsing their report"}.`, "pipeline_crew_work");
       const additions = (input.evidence ?? []).map(e => this.evidence(actor, run, e, created, node));
       if (done) {
         const offered = [...step.evidence, ...additions];
@@ -805,6 +805,16 @@ export class Pipelines {
     if (now) return { id, name: now.name, offline: now.status === "offline", known: true };
     const row = this.db.prepare("SELECT name FROM world_agents WHERE id = ?").get(id) as { name: string } | undefined;
     return { id, name: row?.name ?? id, offline: true, known: Boolean(row) };
+  }
+  /**
+   * Who has a crew-only step, as its hints say it, or null when it still needs assigning: nobody has it, or its
+   * assignee cannot do it (the first mate, who never builds or repairs, or someone no longer on the team).
+   */
+  private crewHas(run: PipelineRun, nodeId: string): string | null {
+    const id = run.steps.find(s => s.nodeId === nodeId)?.assignedTo;
+    if (!id || id === this.leadOf(run) || !this.world().agents.some(a => a.id === id && a.teamId === run.teamId)) return null;
+    const { name, offline } = this.whoIs(id);
+    return `${name} (${id}) has it${offline ? ", but is offline" : ""}`;
   }
   /** Whether this node is done by the pin itself (`evidence: ["pin"]`). */
   private pinStep(run: PipelineRun, nodeId: string): boolean {
@@ -884,7 +894,10 @@ export class Pipelines {
     } else if (evidence.kind === "check" && !evidence.onBase && evidence.exitCode !== 0 && !this.baseline(run, node, evidence, siblings))
       return `\`${evidence.command}\` exited ${evidence.exitCode} on the candidate; a failing check counts only when the same command failed with exit ${evidence.exitCode} on base ${short(run.candidate.base)}`;
     if (run.state !== "open") return null;
-    if (node.by === "crew" && evidence.byAgentId === this.leadOf(run)) return `${node.label} (${node.id}) is crew work and this was recorded by the first mate, whose own evidence never counts for it; a crew member must report it (${assignStep(run.id, node.id)})`;
+    if (node.by === "crew" && evidence.byAgentId === this.leadOf(run)) {
+      const has = this.crewHas(run, node.id);
+      return `${node.label} (${node.id}) is crew work and this was recorded by the first mate, whose own evidence never counts for it; ${has ? `${has}, and must report it` : `a crew member must report it (${assignStep(run.id, node.id)})`}`;
+    }
     const provenance = this.provenanceProblem(run, evidence);
     if (provenance) return provenance;
     if (evidence.storedPath) try { if (this.evidenceFile(evidence.id) !== evidence.storedPath) return "attachment changed"; } catch { return "attachment changed or is unavailable"; }
@@ -1252,7 +1265,10 @@ export class Pipelines {
     const node = run.graph.nodes.find(n => n.id === nodeId); const commands = node ? requiredCommands(node) : [];
     // A pin step has no crew, carry or command (graph validation): the pin is all it needs.
     if (node?.evidence?.includes("pin")) return state === "blocked" ? "" : `; done by the pin itself: ${repin(run.id)}`;
-    const crew = node?.by === "crew" && state !== "reported" ? `; crew work: the first mate does not build or repair it, so assign a crew member (${assignStep(run.id, nodeId)}) who ${run.graph.closedBy === "lead" ? "reports it" : "reports and completes it"}` : "";
+    const leadCloses = run.graph.closedBy === "lead"; const has = node?.by === "crew" && state !== "reported" ? this.crewHas(run, nodeId) : null;
+    const crew = node?.by !== "crew" || state === "reported" ? ""
+      : has ? `; crew work: ${has}: they ${leadCloses ? "report it" : "report and complete it"} ${state === "blocked" ? "once the steps before it are done" : "next"}${leadCloses ? ", and the first mate then completes it" : ""}`
+      : `; crew work: the first mate does not build or repair it, so assign a crew member (${assignStep(run.id, nodeId)}) who ${leadCloses ? "reports it" : "reports and completes it"}`;
     const carried = run.steps.find(s => s.nodeId === nodeId)?.evidence.find(e => e.round === run.round && e.carriedFrom?.mode === "added-commits")?.carriedFrom;
     const added = carried?.added && state === "reported" ? `; reports carried from round ${carried.round} (only commits were added: ${short(carried.added.from)}..${short(carried.added.to)}, ${carried.added.commits}): complete it with ${action(`pipeline done ${run.id} ${nodeId} --notes "…"`, `pipeline_step done {run: ${run.id}, node: ${nodeId}, notes}`)}` : "";
     const step = run.steps.find(s => s.nodeId === nodeId);

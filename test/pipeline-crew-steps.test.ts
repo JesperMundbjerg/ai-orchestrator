@@ -160,3 +160,52 @@ test("closedBy is assignee or lead, kept in the graph and its policy", () => {
   assert.equal(validateGraph(wave()).closedBy, undefined, "omitted means the crew closes its own steps");
   assert.throws(() => validateGraph({ ...wave(), closedBy: "crew" }), { code: "pipeline_invalid", message: /"closedBy" is "assignee"/ });
 });
+
+// Einstein read "assign a crew member" on a build already assigned, and took it to be unassigned (run 2d29b42d, 2026-12-22).
+test("an assigned crew step names who has it and what they do next; the assign command shows only while nobody has it", t => {
+  const o = office(t);
+  const run = o.planned();
+  const line = (nodeId: string) => o.p.status(o.lead, run.id).text.split("\n").find(l => l.startsWith(`${nodeId}: `))!;
+  const gate = () => o.p.gate(o.lead, { runId: run.id, round: 1, candidate: run.candidate.head, delivery: "handoff" }).reasons.find(r => r.startsWith("build: "))!;
+  const built = () => o.refusal(() => o.report(run, "build", o.lead)).message;
+  const assign = new RegExp(`assign ${run.id} build AGENT`);
+  assert.match(line("build"), /so assign a crew member .* who reports and completes it/);
+  for (const text of [line("build"), gate(), built()]) assert.match(text, assign, "nobody has it");
+
+  o.assign(run, "build", o.gal);
+  assert.match(line("build"), /; crew work: Gal \(gal000000001\) has it: they report and complete it next/);
+  assert.match(gate(), /; crew work: Gal \(gal000000001\) has it: they report and complete it next/);
+  assert.match(built(), /is refused\. Gal \(gal000000001\) has it; they report with .*pipeline report/);
+  for (const text of [line("build"), gate(), built()]) assert.doesNotMatch(text, /pipeline assign/, "Gal already has it");
+  o.gal.status = "offline";
+  assert.match(line("build"), /Gal \(gal000000001\) has it, but is offline: they report/);
+  o.gal.status = "idle";
+
+  // Not yet its turn: a reopened plan holds the build back.
+  o.reopen(run, "plan", o.lead);
+  assert.match(line("build"), /^build: blocked .*Gal \(gal000000001\) has it: they report and complete it once the steps before it are done/);
+  o.done(run, "plan", o.lead);
+
+  // Assigned to someone who cannot do it is nobody having it: the first mate never builds, and Gal may leave the team.
+  o.assign(run, "build", o.lead);
+  assert.match(line("build"), assign);
+  o.assign(run, "build", o.gal); o.gal.teamId = "elsewhere";
+  assert.match(line("build"), assign);
+  o.gal.teamId = "crew";
+
+  // Gal reports, then becomes first mate: that report no longer counts, and whoever has the step now must report it.
+  o.report(run, "build", o.gal);
+  o.lead.role = "member"; o.gal.role = "lead";
+  const status = () => o.p.status(o.gal, run.id).text; const problem = () => o.step(run, "build").problems!.join("; ");
+  assert.match(problem(), assign, "the new first mate cannot have it");
+  o.p.assign(o.gal, { runId: run.id, clientId: "hand-on", expectedRevision: o.fresh(run).revision, nodeId: "build", agentId: o.ada.id });
+  assert.match(problem(), /whose own evidence never counts for it; Ada \(ada000000001\) has it, and must report it$/);
+  assert.match(status(), /build: stale .*Ada \(ada000000001\) has it: they report and complete it next/);
+});
+
+test("where the first mate closes steps, an assigned crew step says the crew member reports and the first mate completes", t => {
+  const o = office(t, wave("lead"));
+  const run = o.planned();
+  o.assign(run, "build", o.gal);
+  assert.match(o.p.status(o.lead, run.id).text, /build: ready .*Gal \(gal000000001\) has it: they report it next, and the first mate then completes it/);
+});
