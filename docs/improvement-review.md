@@ -25,14 +25,25 @@ Per comment, each stage on its own:
 
 1. **Comment → fixed:** from the comment being added to the fix being committed.
 2. **Fixed → on dev:** to the landing that put that fix on the integration branch.
-3. **On dev → seen:** to the founder's checkout moving to include it.
+3. **On dev → seen:** to the founder seeing it there (opening its marker or its page, or giving his verdict).
 4. **Seen → verdict:** to the founder's verdict on it (resolved, or still wrong and back to stage 1).
 
 Give each stage and the whole, over the window, as the median and the tail (the 90th percentile and the slowest
 comment), with how many comments each figure counts. A comment still open at the window's end counts at its age then, in
 the stage it has reached: leaving it out would drop exactly the slow ones. A stage the records do not time stays
-unknown, and the review says which. No office metric measures these yet (they wait on the founder's answer): compute
-them by hand from the records below, say how, and do not add metrics or code for them as part of the review.
+unknown, and the review says which.
+
+The office measures these per round (the comment, and each time the founder sent it back still wrong) from its own
+records: `inbox metrics` prints a `comment → visible` line per scope and team, `GET /api/metrics` gives `commentTiming`,
+and the registry has `comment-min:<stage>@<scope>` (median), `comment-p90-min:<stage>@<scope>` and
+`comment-max-min:<stage>@<scope>` for stage `fixed`, `on-dev`, `seen`, `verdict` and `whole` (comment to seen). Its
+"seen" is the founder first opening the fix's marker or its page once the fix is on dev (the office's widget in his
+browser reports it, never a browser under automation), or his verdict when that came first; for a FysikLab scope,
+compare it with the dev reflog below, which says when his checkout moved. Every comment counts, agents' included:
+FysikLab's founder editor and its agents both send namespaced request ids (`comment:`, `reply:`, `translation:` …
+against `pr-review:` or none), so the office cannot tell which ones the founder wrote. Rounds fixed before the office
+kept these times (2026-12-21) have on dev at their `fixedAt` and are seen only by a verdict; compute what matters there
+by hand from the records below, say how, and do not add metrics or code as part of the review.
 
 ## What it takes
 
@@ -96,7 +107,8 @@ evidence of neither success nor failure.
    (a new harness or model, a pipeline turned on, a check added). Read the current code and policy before interpreting
    old sessions.
 4. **Measure the standing focus** (above): each stage per comment over the window, median and tail, open comments at
-   their age. Report it after the last review's changes, whatever the question, and name the stage that costs most.
+   their age, from `inbox metrics --project <scope>` and its `comment-*` ids. Report it after the last review's changes,
+   whatever the question, and name the stage that costs most.
 5. **Separate what is measured.** Queue wait, implementation, review, checks, recovery and delivery, where the records
    measure them. Distinguish elapsed time from summed parallel time, cached from fresh tokens, and subscription usage
    from estimated API cost. Normalise per unit of work (per landing, per page comment, per item): raw minutes move with

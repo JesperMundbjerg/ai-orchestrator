@@ -22,7 +22,7 @@ import { object, optional, list, text, nonempty, record, oneOf, refine, fail, se
 import { HARNESSES } from "../shared/types.ts";
 import {
   AGENT_COMMENT_STATUSES, CLOSED_COMMENT_STATUSES, COMMENT_VERDICTS, COMMENT_ID, DEFAULT_PAGE_ORIGINS, GROUP_ID, GROUP_MAX, KIND_MAX, META_MAX_BYTES,
-  cleanCard, cleanKind, cleanMeta, cleanPageContext, commentEvent, commentState, isDoneComment, isPlanKind, normalizeOriginPattern, pageCommentText, pageContextLines, pagePath, pathUnder, pinProblem,
+  cleanCard, cleanKind, cleanMeta, cleanPageContext, commentEvent, commentState, isDoneComment, isPlanKind, normalizeOriginPattern, pageCommentText, pageOriginAllowed, pageContextLines, pagePath, pathUnder, pinProblem,
   type AgentCommentStatus, type CardEntry, type CardInput, type EntryCard, type OpenChoices, type CommentVerificationFilter, type PageComment, type PageCommentAttempt, type CommentVerdict, type PageCommentEdit, type PageCommentEvent, type PageCommentInput, type PageCommentStatus,
   type PageCommentThread, type PageTeam, type ThreadEntry, type ThreadEntryKind,
 } from "../shared/pagecomments.ts";
@@ -94,6 +94,8 @@ export const commentReplySchema = refine(object({ text: optional(text), images: 
 });
 export const commentReleaseSchema = object({ note: optional(text) });
 export const pageOriginsSchema = object({ origins: list(text) });
+/** The page the founder has open (the page widget's report): its full url. */
+export const commentSeenSchema = object({ url: nonempty });
 export const commentStatusSchema = refine(object({
   status: oneOf(AGENT_COMMENT_STATUSES), note: optional(text), explain: optional(text), url: optional(httpUrl(1000)), commit: optional(nonempty), session: optional(commentSession),
   card: optional(cardSchema),
@@ -738,6 +740,8 @@ export class PageComments {
       this.db.prepare(`UPDATE page_comments SET status = ?, note = COALESCE(?, note), fixed_url = COALESCE(?, fixed_url), commit_sha = COALESCE(?, commit_sha), by_name = ?, updated_at = ?, fixed_at = ?, awaits_ack = ?
         ${landing === undefined ? "" : ", landing_commit = ?, landing_branch = ?, landing_repo = ?"} WHERE id = ?`)
         .run(status, note, input.url ?? null, commit, by, at, status === "fixed" ? at : null, awaitsAck, ...(landing === undefined ? [] : landing ?? [null, null, null]), id);
+      // Already on the integration branch when called (FysikLab's land --comment calls only after its push): on dev now.
+      if (status === "fixed" && landing?.[1]) this.onDev(id, at);
     }, { onCommit: () => this.emit(id) });
     if (landing) this.watchLandings();
     return this.get(id);
@@ -833,8 +837,11 @@ export class PageComments {
       if (!landed) continue;
       const flippedAt = this.now().toISOString();
       // landing_branch stays: a fixed comment's branch is where its commit was found (fixedOn).
-      this.db.prepare("UPDATE page_comments SET status = 'fixed', landing_commit = NULL, landing_repo = NULL, updated_at = ?, fixed_at = ? WHERE id = ? AND status = 'working' AND landing_commit = ?")
-        .run(flippedAt, flippedAt, str(row.id), str(row.landing_commit));
+      atomic(this.db, () => {
+        const flipped = this.db.prepare("UPDATE page_comments SET status = 'fixed', landing_commit = NULL, landing_repo = NULL, updated_at = ?, fixed_at = ? WHERE id = ? AND status = 'working' AND landing_commit = ?")
+          .run(flippedAt, flippedAt, str(row.id), str(row.landing_commit));
+        if (Number(flipped.changes)) this.onDev(str(row.id), flippedAt);
+      });
       waiting--;
       this.emit(str(row.id));
     }
@@ -988,6 +995,45 @@ export class PageComments {
       "referrer-policy": "no-referrer",
       "cache-control": "no-cache",
     };
+  }
+
+  /**
+   * Comment timing: the founder has seen a fixed comment, by opening its marker (`id`) or the page it sits on (`url`, an
+   * allowed origin). Kept once per round, and only once the round's fix is fixed (for a team with an integration branch,
+   * on it); a later open changes nothing. The widget reports only the founder's own viewing (embed/seen.ts); this
+   * changes no comment and tells nobody. Answers the comments newly marked seen.
+   */
+  seen(input: { id: string } | { url: string }): { seen: string[] } {
+    let rows: Row[];
+    if ("id" in input) rows = this.db.prepare("SELECT id FROM page_comments WHERE id = ? AND status = 'fixed' AND fixed_at IS NOT NULL").all(input.id) as Row[];
+    else {
+      const origin = originOf(input.url); const path = pagePath(input.url);
+      if (!origin || !path || !pageOriginAllowed(origin, this.origins().origins)) return { seen: [] };
+      rows = this.db.prepare("SELECT id FROM page_comments WHERE origin = ? AND page_path = ? AND status = 'fixed' AND fixed_at IS NOT NULL").all(origin, path) as Row[];
+    }
+    const how = "id" in input ? "marker" : "page";
+    const at = this.now().toISOString();
+    const seen: string[] = [];
+    atomic(this.db, () => {
+      for (const row of rows) {
+        const id = str(row.id);
+        const marked = this.db.prepare(`INSERT INTO page_comment_timing (comment_id, round, seen_at, seen_how) VALUES (?, ?, ?, ?)
+          ON CONFLICT (comment_id, round) DO UPDATE SET seen_at = excluded.seen_at, seen_how = excluded.seen_how WHERE seen_at IS NULL`).run(id, this.round(id), at, how);
+        if (Number(marked.changes)) seen.push(id);
+      }
+    });
+    return { seen };
+  }
+
+  /** A comment's round: 1, and one more for each time the founder sent it back as still wrong. */
+  private round(id: string): number {
+    return 1 + Number((this.db.prepare("SELECT COUNT(*) AS n FROM page_comment_entries WHERE comment_id = ? AND kind = 'verdict' AND verdict = 'still-wrong'").get(id) as Row).n);
+  }
+
+  /** Comment timing: when this round's fix was first found on the team's integration branch. */
+  private onDev(id: string, at: string): void {
+    this.db.prepare(`INSERT INTO page_comment_timing (comment_id, round, on_dev_at) VALUES (?, ?, ?)
+      ON CONFLICT (comment_id, round) DO UPDATE SET on_dev_at = excluded.on_dev_at WHERE on_dev_at IS NULL`).run(id, this.round(id), at);
   }
 
   private row(id: string): Row {

@@ -17,6 +17,7 @@ import { gitFiling, type Filing } from "./runs.ts";
 import { branchLandings, pipelineLandings, type Landing } from "./landings.ts";
 import { metric, reportIds, scriptOf, type MetricInput, type MetricRun } from "./registry.ts";
 import { PHASES, type Phase } from "./phases.ts";
+import { commentTiming, readCommentRounds } from "./comments.ts";
 import { measureTrailer, parseMeasureTrailers, trailerCommits } from "./trailers.ts";
 
 const DAY = 86_400_000;
@@ -187,8 +188,11 @@ export class MetricsReports {
         return project ? [{ project, at: Date.parse(String(i.created_at)), changes: Number(i.changes) }] : [];
       });
 
-    const input: MetricInput = { runs: metricRuns, landings, comments, items, landed, from, to };
-    return { input, projects, branches, refs, metricRuns, landings, landed, comments, items };
+    // Comment timing: every round started in the window, open ones measured to now when the window reaches past it.
+    const commentRounds = readCommentRounds(this.db, from, to, teamProject);
+    const asOf = Math.min(to, (this.deps.now ?? (() => new Date()))().getTime());
+    const input: MetricInput = { runs: metricRuns, landings, comments, commentRounds, asOf, items, landed, from, to };
+    return { input, projects, branches, refs, metricRuns, landings, landed, comments, commentRounds, items };
   }
 
   /**
@@ -223,7 +227,8 @@ export class MetricsReports {
   async report(query: MetricsQuery = {}): Promise<MetricsReport> {
     const now = (this.deps.now ?? (() => new Date()))();
     const { from, to, fromDay, toDay } = metricsWindow(query, now);
-    const { input, projects, branches, metricRuns, landings, landed, comments, items } = await this.gather(from, to);
+    const { input, projects, branches, metricRuns, landings, landed, comments, commentRounds, items } = await this.gather(from, to);
+    const teamNames = new Map((this.db.prepare("SELECT id, name FROM teams").all() as Row[]).map((t) => [String(t.id), String(t.name)]));
     const wanted = query.project ? [projects.get(query.project) ?? { project: query.project, root: null, repo: null }] : [...projects.values()];
     const scope = (project: string, p: Project | null): MetricsScope => {
       const mine = metricRuns.filter((r) => r.project !== null && (project === "all" || r.project === project));
@@ -251,6 +256,9 @@ export class MetricsReports {
       const byTalk = [...talks.values()].sort((a, b) => (b.talk ?? 0) - (a.talk ?? 0));
       const myComments = comments.filter((c) => project === "all" || c.project === project);
       const myItems = items.filter((i) => project === "all" || i.project === project);
+      const myRounds = commentRounds.filter((r) => r.project !== null && (project === "all" || r.project === project));
+      const roundsByTeam = new Map<string, typeof myRounds>();
+      for (const r of myRounds) roundsByTeam.set(r.teamId, [...(roundsByTeam.get(r.teamId) ?? []), r]);
       const scripts = Object.entries(checks).sort((a, b) => b[1].ms - a[1].ms).map(([k]) => scriptOf(k)).filter((s): s is string => s !== null);
       const metrics: MetricValue[] = reportIds(project, [...new Set(scripts)].slice(0, 5)).map((id) => {
         const m = metric(id)!;
@@ -269,6 +277,9 @@ export class MetricsReports {
         checks, errors: mine.reduce((n, r) => n + r.errors, 0),
         byTeam: [...teamsOf.values()].sort((a, b) => b.activeMs - a.activeMs), byHarness, byTalk,
         comments: myComments.length, stillWrongReturns: myComments.reduce((n, c) => n + c.returns, 0),
+        commentTiming: commentTiming(myRounds, input.asOf!),
+        commentTimingByTeam: [...roundsByTeam].map(([id, rounds]) => ({ team: teamNames.get(id) ?? id, timing: commentTiming(rounds, input.asOf!) }))
+          .sort((a, b) => b.timing.rounds - a.timing.rounds || a.team.localeCompare(b.team)),
         items: myItems.length, changesRequested: myItems.reduce((n, i) => n + i.changes, 0),
         metrics,
       };

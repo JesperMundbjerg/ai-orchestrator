@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1051,4 +1051,25 @@ export function itemMarkers(db: DatabaseSync): void {
     PRIMARY KEY (item_id, comment_id)
   );
   CREATE INDEX IF NOT EXISTS item_markers_comment ON item_markers (comment_id);`);
+}
+
+/**
+ * Append-only migration 60: comment timing (founder decision on card 1452e7ce, "Measure it"). Per page comment and round
+ * (1, and one more for each still-wrong verdict), when its fix was first found on the team's integration branch and when
+ * the founder first saw it (`seen_how`: `marker`, opening the fixed comment's marker, or `page`, opening the page it sits
+ * on), each written once (pagecomments.ts). BACKFILL: a comment fixed now whose fix was found on a branch
+ * (`landing_branch`) gets its round's `on_dev_at` from `fixed_at`; every other round, and every `seen_at`, stays unknown.
+ */
+export function pageCommentTiming(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS page_comment_timing (
+    comment_id TEXT NOT NULL REFERENCES page_comments(id),
+    round INTEGER NOT NULL,
+    on_dev_at TEXT,
+    seen_at TEXT,
+    seen_how TEXT CHECK (seen_how IN ('marker', 'page')),
+    PRIMARY KEY (comment_id, round)
+  )`);
+  db.exec(`INSERT OR IGNORE INTO page_comment_timing (comment_id, round, on_dev_at)
+    SELECT c.id, 1 + (SELECT COUNT(*) FROM page_comment_entries e WHERE e.comment_id = c.id AND e.kind = 'verdict' AND e.verdict = 'still-wrong'), c.fixed_at
+    FROM page_comments c WHERE c.status = 'fixed' AND c.landing_branch IS NOT NULL AND c.fixed_at IS NOT NULL`);
 }

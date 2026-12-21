@@ -16,6 +16,7 @@ import { embedAttachments } from "./attach.ts";
 import { canCaptureScreen, captureScreen } from "./images.ts";
 import { acceptBridgeMessage, shotRequest } from "./bridge.ts";
 import { originStreamUrl, sharedStream } from "./sharedStream.ts";
+import { founderViewing } from "./seen.ts";
 import { CARD_BADGE, chosenOption, markerLines, markerMoves, markerTurn, showsBadge, type MarkerLine } from "../markerThread.ts";
 import { acceptEmbedMessage, commentEvent, mediaUrl, EMBED_VERSION, type EmbedOutMessage, type PageCommentEvent, type PageCommentThread } from "../../shared/pagecomments.ts";
 
@@ -221,7 +222,11 @@ async function threadView(root: HTMLElement): Promise<void> {
     card.hidden = false;
     card.dataset.state = t.state;
     // Once per real open: not on the redraws a new entry or the founder's own move causes, and never while hidden.
-    if (visible && announced !== t.id) { announced = t.id; post({ type: "office-comment:opened", version: EMBED_VERSION, id: t.id, state: t.state }); }
+    if (visible && announced !== t.id) {
+      announced = t.id; post({ type: "office-comment:opened", version: EMBED_VERSION, id: t.id, state: t.state });
+      // Comment timing: the founder opened a fixed comment's marker (the office keeps the first, once its fix is on dev).
+      if (t.status === "fixed" && founderViewing()) void api(`/api/page-comments/${t.id}/seen`, { method: "POST", body: {} }).catch(() => { /* timing only */ });
+    }
     requestAnimationFrame(() => { list.lastElementChild?.scrollIntoView({ block: "nearest" }); });
   };
 

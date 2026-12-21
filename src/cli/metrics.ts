@@ -3,7 +3,7 @@
 
 import { parseArgs } from "node:util";
 import { get } from "../shared/agent-client.ts";
-import type { MetricsReport, MetricsScope, MetricsTalk, MetricsTrailers, MetricValue, TrailerMeasure } from "../shared/types.ts";
+import type { MetricsCommentTiming, MetricsReport, MetricsScope, MetricsTalk, MetricsTrailers, MetricValue, TrailerMeasure } from "../shared/types.ts";
 
 export async function metricsCommand(argv: string[]): Promise<void> {
   const { values } = parseArgs({ args: argv, options: { project: { type: "string" }, from: { type: "string" }, to: { type: "string" }, json: { type: "boolean" },
@@ -29,7 +29,8 @@ export function metricLine(m: MetricValue): string {
   // Two significant digits below 1 (one revert in 205 landings is 0.0049, not 0.00).
   const shown = (v: number) => (m.unit === "%" ? v.toFixed(1) : v >= 100 ? count(v) : v >= 1 || v === 0 ? v.toFixed(2) : v.toPrecision(2));
   const value = m.value === null ? "unmeasured" : `${shown(m.value)} ${m.unit}`;
-  return `${m.id.padEnd(40)} ${value} (n ${m.n}${m.unknown ? `, ${m.unknown} runs without tokens left out` : ""})`;
+  const left = m.unknown ? (m.id.startsWith("comment-") ? `, ${m.unknown} rounds the records cannot time` : `, ${m.unknown} runs without tokens left out`) : "";
+  return `${m.id.padEnd(40)} ${value} (n ${m.n}${left})`;
 }
 
 /** One talk version's runs and what they did with the office's tools, per counted run. */
@@ -38,6 +39,22 @@ export function talkLine(t: MetricsTalk): string {
   const head = `talk ${t.talk ?? "unknown"}: ${t.runs} runs`;
   if (!t.counted) return `${head}, office tools not counted (measured before the office counted them)`;
   return `${head}, ${t.counted} counted: ToolSearch ${t.toolSearch} (${per(t.toolSearch)}/run), office calls ${t.officeCalls} (${per(t.officeCalls)}/run), failed or refused ${t.officeFailed}${t.officeCalls ? ` (${share(t.officeFailed, t.officeCalls)})` : ""}`;
+}
+
+/** A span the way a person reads it: minutes, then hours, then days. */
+export function span(ms: number | null): string {
+  if (ms === null) return "?";
+  const min = ms / 60_000;
+  return min < 60 ? `${Math.round(min)} min` : min < 48 * 60 ? `${(min / 60).toFixed(1)} h` : `${(min / 1440).toFixed(1)} d`;
+}
+
+/** Comment timing: from a comment to the founder seeing its fix, then each stage's median (? where none is timed). */
+export function commentLine(t: MetricsCommentTiming): string {
+  const w = t.stages.whole;
+  const counts = [`n ${w.n}`, ...(w.open ? [`${w.open} open`] : []), ...(w.unknown ? [`${w.unknown} unknown`] : [])].join(", ");
+  const seen = `seen by marker ${t.seenBy.marker}, page ${t.seenBy.page}, verdict only ${t.seenBy.verdict}`;
+  const stages = (["fixed", "on-dev", "seen", "verdict"] as const).map((k) => `${k.replace("-", " ")} ${span(t.stages[k].medianMs)}${t.stages[k].unknown ? ` (${t.stages[k].unknown} unknown)` : ""}`).join(" · ");
+  return `comment → visible: median ${span(w.medianMs)}, p90 ${span(w.p90Ms)}, slowest ${span(w.maxMs)} (${counts}; ${seen}); ${stages}`;
 }
 
 function scopeLines(s: MetricsScope, title: string): string[] {
@@ -53,6 +70,10 @@ function scopeLines(s: MetricsScope, title: string): string[] {
     if (checks.length) lines.push(`  checks: ${checks.map(([k, g]) => `${k} ${g.calls} calls ${(g.ms / 60_000 / g.calls).toFixed(1)} min/call`).join(", ")}`);
   }
   if (s.comments || s.items) lines.push(`  founder: ${s.comments} page comments, ${s.stillWrongReturns} sent back still wrong; ${s.items} items, ${s.changesRequested} changes asked`);
+  if (s.commentTiming.rounds) {
+    lines.push(`  ${commentLine(s.commentTiming)}`);
+    if (s.commentTimingByTeam.length > 1) lines.push(...s.commentTimingByTeam.map((t) => `    ${t.team}: ${commentLine(t.timing)}`));
+  }
   lines.push(...s.metrics.map((m) => `  ${metricLine(m)}`));
   return lines;
 }

@@ -11,6 +11,7 @@ import "./comment.css";
 import { actOn, api, applyTheme } from "./actions.ts";
 import { embedAttachments } from "./attach.ts";
 import { originStreamUrl, sharedStream } from "./sharedStream.ts";
+import { pageSeenReporter } from "./seen.ts";
 import {
   acceptEmbedMessage, commentEvent, pageContextLines, CLOSED_COMMENT_STATUSES, EMBED_VERSION, KIND_MAX, SUGGESTED_KINDS,
   type AcceptedEmbedMessage, type EmbedOutMessage, type PageCommentEvent, type PageComment, type PageContext, type PageTeam,
@@ -275,6 +276,9 @@ async function commentForm(): Promise<void> {
     } catch (err) { reply({ ok: false, error: (err as Error).message }); }
   };
 
+  // Comment timing: the page this widget sits on is open in front of the founder (the office keeps the first per fix on dev).
+  const pageSeen = pageSeenReporter((url) => void api("/api/page-comments/seen", { method: "POST", body: { url } }).catch(() => { /* timing only */ }));
+  document.addEventListener("visibilitychange", () => pageSeen.visible());
   window.addEventListener("message", (event) => {
     if (!framed || event.source !== window.parent) return;
     const accepted = acceptEmbedMessage(event.origin, event.data, allowlist);
@@ -293,6 +297,7 @@ async function commentForm(): Promise<void> {
     if (accepted.type === "watch") return watch(accepted.ids);
     if (accepted.type !== "context") return void act(accepted);
     page = accepted.page;
+    if (page.url) pageSeen.page(page.url);
     openUrl = accepted.openUrl;
     meta = accepted.meta;
     hostShots = accepted.screenshots;

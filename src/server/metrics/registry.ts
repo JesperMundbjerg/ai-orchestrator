@@ -5,6 +5,8 @@
 // measure until Mission Control switches: they resolve, so a trailer citing one is named, but measure nothing here.
 
 import { PHASES, type Phase } from "./phases.ts";
+import { COMMENT_STAGES, stageSummary, stageTimes, type CommentRound } from "./comments.ts";
+import type { CommentStage } from "../../shared/types.ts";
 
 /** One run as a metric reads it: where it is filed, and what it measured. */
 export interface MetricRun {
@@ -26,6 +28,10 @@ export interface MetricInput {
   landings: { project: string; at: number; revert: boolean }[] | null;
   /** Each page comment the founder wrote to a project's team, with how many times it was sent back as still wrong. */
   comments: { project: string; at: number; returns: number }[] | null;
+  /** Each round of a page comment started in [from, to), for comment timing (comments.ts); null when not read. */
+  commentRounds?: CommentRound[] | null;
+  /** The instant open rounds are measured to: the window's end, or now when that is earlier. */
+  asOf?: number;
   /** Each item an agent of a project put to the founder, with how many times the founder asked for changes. */
   items: { project: string; at: number; changes: number }[] | null;
   /** The projects whose landings were read; a land metric over any other is unmeasured. */
@@ -133,6 +139,17 @@ const OFFICE: Family[] = [
         const mine = inWindow(input.comments.filter((c) => inScope(scope!)(c.project)), input.from, input.to);
         return { value: mine.length ? sum(mine.map((c) => c.returns)) / mine.length : null, n: mine.length };
       } }) },
+  // Comment timing: one stage's median, 90th percentile or slowest, in minutes, over the rounds started in the window.
+  { pattern: new RegExp(`^comment-(p90-|max-)?min:(${COMMENT_STAGES.join("|")})${SCOPE}`),
+    make: ([, stat, stage, scope]) => ({ unit: "min", better: "lower",
+      describe: `${stat === "p90-" ? "90th percentile" : stat === "max-" ? "slowest" : "median"} minutes ${STAGE_TEXT[stage as CommentStage]} on a page comment to ${scope === "all" ? "any project" : scope}, per round (open ones at their age)`,
+      compute(input) {
+        if (!input.commentRounds) return { value: null, n: 0 };
+        const mine = input.commentRounds.filter((r) => inScope(scope!)(r.project) && r.startedAt >= input.from && r.startedAt < input.to);
+        const s = stageSummary(mine.map((r) => stageTimes(r, input.asOf ?? input.to)[stage as CommentStage]));
+        const ms = stat === "p90-" ? s.p90Ms : stat === "max-" ? s.maxMs : s.medianMs;
+        return { value: ms === null ? null : ms / 60_000, n: s.n, ...(s.unknown ? { unknown: s.unknown } : {}) };
+      } }) },
   { pattern: new RegExp(`^changes-requested-per-item${SCOPE}`),
     make: ([, scope]) => ({ unit: "requests/item", better: "lower", describe: `times the founder asked for changes on an item from ${scope}, per item`,
       compute(input) {
@@ -141,6 +158,12 @@ const OFFICE: Family[] = [
         return { value: mine.length ? sum(mine.map((i) => i.changes)) / mine.length : null, n: mine.length };
       } }) },
 ];
+
+/** What each comment-timing stage spans, as a metric describes it. */
+const STAGE_TEXT: Record<CommentStage, string> = {
+  fixed: "from the comment (or its still-wrong return) to the lead's fixed", "on-dev": "from fixed to the fix on the integration branch",
+  seen: "from the fix on dev to the founder seeing it", verdict: "from the founder seeing a fix to his verdict", whole: "from the comment (or its still-wrong return) to the founder seeing its fix",
+};
 
 /** FysikLab's families and the prose names its older trailers used (registry.mjs FAMILIES): FysikLab measures these. */
 const FYSIKLAB = [/^gate-min:/, /^gate-min-per-call:/, /^gate-wait-s-per-call:/, /^gate-share@/, /^gate-min-per-comment@/, /^named-gate-share@/,
@@ -162,7 +185,8 @@ export function metric(id: string): Metric | null {
 /** The ids a report shows for a scope, every office family once (each check script its own id). */
 export function reportIds(scope: string, scripts: readonly string[]): string[] {
   return [`land-min@${scope}`, `land-tokens@${scope}`, `land-cache-read@${scope}`, `check-share@${scope}`, ...scripts.map((s) => `check-min-per-call:${s}@${scope}`),
-    `model-share@${scope}`, `errors-per-run@${scope}`, `reverts@${scope}`, `still-wrong-per-comment@${scope}`, `changes-requested-per-item@${scope}`];
+    `model-share@${scope}`, `errors-per-run@${scope}`, `reverts@${scope}`, `still-wrong-per-comment@${scope}`, `changes-requested-per-item@${scope}`,
+    ...COMMENT_STAGES.map((stage) => `comment-min:${stage}@${scope}`), `comment-p90-min:whole@${scope}`, `comment-max-min:whole@${scope}`];
 }
 
 /** A check key as an id's script part: `npm run x` and `npm x` are x; another key is kept when an id can carry it. */

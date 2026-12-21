@@ -1375,9 +1375,39 @@ export interface MetricsScope {
   byTalk: MetricsTalk[];
   comments: number;
   stillWrongReturns: number;
+  /** From a founder comment to him seeing its fix, per round started in the window (metrics/comments.ts), and per team (its name, or id). */
+  commentTiming: MetricsCommentTiming;
+  commentTimingByTeam: { team: string; timing: MetricsCommentTiming }[];
   items: number;
   changesRequested: number;
   metrics: MetricValue[];
+}
+
+/** A stage of comment timing: `fixed`, `on-dev`, `seen`, `verdict`, and `whole` (comment to seen). */
+export type CommentStage = "fixed" | "on-dev" | "seen" | "verdict" | "whole";
+
+/**
+ * One stage over the rounds: `n` timed (`open` of them still in it, counted at their age), `unknown` the records cannot
+ * time; median, 90th percentile (nearest rank) and slowest of the timed, null when none was.
+ */
+export interface MetricsStageTime {
+  n: number;
+  open: number;
+  unknown: number;
+  medianMs: number | null;
+  p90Ms: number | null;
+  maxMs: number | null;
+}
+
+/**
+ * Comment timing over a scope's rounds (a comment, and each time it was sent back as still wrong, is a round): each stage,
+ * and how the rounds that reached seen were seen (`marker` or `page` the founder opened, or only his `verdict`).
+ * Every comment counts, agents' included: the office cannot tell which ones the founder wrote.
+ */
+export interface MetricsCommentTiming {
+  rounds: number;
+  seenBy: { marker: number; page: number; verdict: number };
+  stages: Record<CommentStage, MetricsStageTime>;
 }
 
 /**

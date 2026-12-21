@@ -31,7 +31,7 @@ import { LEASE_RESOURCES } from "../shared/leases.ts";
 import type { Usage } from "./usage.ts";
 import type { World } from "./world.ts";
 import { InputLog, inputLogBatchSchema } from "./inputlog.ts";
-import { commentAnswerSchema, commentAskSchema, commentEditSchema, commentMatches, commentReleaseSchema, commentReplySchema, commentStatusSchema, commentVerifySchema, commentWithdrawSchema, pageCommentGroupSchema, pageCommentSchema, pageOriginsSchema, type PageComments } from "./pagecomments.ts";
+import { commentAnswerSchema, commentAskSchema, commentEditSchema, commentMatches, commentReleaseSchema, commentReplySchema, commentSeenSchema, commentStatusSchema, commentVerifySchema, commentWithdrawSchema, pageCommentGroupSchema, pageCommentSchema, pageOriginsSchema, type PageComments } from "./pagecomments.ts";
 import { purgeSchema, type Transcripts } from "./records/transcripts.ts";
 import { metricsQuery, type MetricsReports } from "./metrics/report.ts";
 import { permissionAnswerSchema, type PermissionItems } from "./sdk/permission-items.ts";
@@ -230,6 +230,8 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("POST", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/verify$/, commentVerifySchema, (_r, b, [id]) => needPageComments().verify(id!, b)),
     route("POST", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/reply$/, commentReplySchema, (_r, b, [id]) => needPageComments().reply(id!, b)),
     route("POST", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/release-without$/, commentReleaseSchema, (_r, b, [id]) => needPageComments().releaseWithout(id!, b)),
+    route("POST", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/seen$/, emptySchema, (_r, _b, [id]) => needPageComments().seen({ id: id! })),
+    route("POST", /^\/api\/page-comments\/seen$/, commentSeenSchema, (_r, b) => needPageComments().seen({ url: b.url })),
     route("GET", /^\/api\/page-comments\/awaiting$/, emptySchema, (r) => needPageComments().awaiting(awaitingFilter(r))),
     route("GET", /^\/api\/page-comments\/origins$/, emptySchema, () => needPageComments().origins()),
     route("PUT", /^\/api\/page-comments\/origins$/, pageOriginsSchema, (_r, b) => needPageComments().setOrigins(b)),

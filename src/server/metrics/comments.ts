@@ -1,0 +1,124 @@
+// Comment timing (founder decision on card 1452e7ce, "Measure it"): how long a founder's page comment takes to become a
+// fix he has seen, per comment and round, from records the office keeps. A round is the comment (round 1) or a still-wrong
+// verdict that sent it back (each later round); its stages:
+//   fixed    the round's start → the lead's last `inbox comment fixed` in it (the thread's fix entry);
+//   on-dev   → the fix first found on the team's integration branch (page_comment_timing.on_dev_at, pagecomments.ts);
+//   seen     → the founder first opening its marker or its page once on dev (seen_at), or his verdict when that came first;
+//   verdict  → his verdict (verified, or still wrong, which starts the next round);
+//   whole    the round's start → seen: comment to visible.
+// A round closed without a fix (declined, answered, withdrawn, or sent back before any fix) is not a fix and is left out.
+// A round still open at `asOf` counts at its age in the stage it reached; the stages after it do not count it. A stage
+// the records cannot time (on dev for a team with no integration branch, or a round fixed before the office kept it) is
+// unknown, never 0. Every comment counts, agents' included: the office cannot tell which ones the founder wrote.
+
+import type { DatabaseSync } from "node:sqlite";
+import type { CommentStage, MetricsCommentTiming, MetricsStageTime } from "../../shared/types.ts";
+
+export const COMMENT_STAGES: readonly CommentStage[] = ["fixed", "on-dev", "seen", "verdict", "whole"];
+
+/** One round of one comment, as the records hold it (ms since the epoch; null: not happened, or not recorded). */
+export interface CommentRound {
+  commentId: string;
+  round: number;
+  teamId: string;
+  project: string | null;
+  startedAt: number;
+  fixedAt: number | null;
+  onDevAt: number | null;
+  seenAt: number | null;
+  seenHow: "marker" | "page" | null;
+  verdictAt: number | null;
+  /** The fix was called and waits for its commit to reach the integration branch (only the current round). */
+  landing: boolean;
+}
+
+/** A stage of one round: its length, open at its age, unknown, or not reached. */
+export type StageTime = { ms: number; open: boolean } | "unknown" | null;
+
+type Row = Record<string, unknown>;
+const at = (v: unknown): number | null => (v == null ? null : Date.parse(String(v)));
+
+/** Every round that started in [from, to), with the team's project (null when the office files the team under none). */
+export function readCommentRounds(db: DatabaseSync, from: number, to: number, teamProject: ReadonlyMap<string, string>): CommentRound[] {
+  // A held comment (a group not sent yet) has not reached anyone: its clock has not started.
+  const comments = db.prepare("SELECT id, team_id, status, created_at, landing_commit FROM page_comments WHERE status != 'held'").all() as Row[];
+  const entries = db.prepare("SELECT kind, verdict, at FROM page_comment_entries WHERE comment_id = ? ORDER BY n");
+  const timing = db.prepare("SELECT round, on_dev_at, seen_at, seen_how FROM page_comment_timing WHERE comment_id = ?");
+  const out: CommentRound[] = [];
+  for (const c of comments) {
+    const id = String(c.id); const status = String(c.status);
+    const kept = new Map((timing.all(id) as Row[]).map((t) => [Number(t.round), t]));
+    const rounds: Array<{ start: number; fix: number | null; verdict: number | null; sentBack: boolean }> = [{ start: at(c.created_at)!, fix: null, verdict: null, sentBack: false }];
+    for (const e of entries.all(id) as Row[]) {
+      const r = rounds.at(-1)!;
+      if (e.kind === "fix") r.fix = at(e.at);
+      else if (e.kind === "verdict" && r.fix !== null && r.verdict === null) r.verdict = at(e.at);
+      if (e.kind === "verdict" && e.verdict === "still-wrong") { r.sentBack = true; rounds.push({ start: at(e.at)!, fix: null, verdict: null, sentBack: false }); }
+    }
+    rounds.forEach((r, i) => {
+      const current = i === rounds.length - 1;
+      // Not a fix: a round sent back before any fix (a decline or an answer not accepted), or one closed that way now.
+      if (r.fix === null && (!current || ["declined", "answered", "withdrawn"].includes(status))) return;
+      if (current && status === "withdrawn") return;
+      if (r.start < from || r.start >= to) return;
+      const t = kept.get(i + 1);
+      const seenAt = at(t?.seen_at);
+      out.push({
+        commentId: id, round: i + 1, teamId: String(c.team_id), project: teamProject.get(String(c.team_id)) ?? null,
+        startedAt: r.start, fixedAt: r.fix, onDevAt: at(t?.on_dev_at), seenAt, seenHow: seenAt === null ? null : (t?.seen_how as "marker" | "page" | null) ?? null,
+        verdictAt: r.verdict, landing: current && status === "working" && c.landing_commit != null,
+      });
+    });
+  }
+  return out;
+}
+
+/** Each stage of one round as of `asOf` (later events are taken as not yet happened). */
+export function stageTimes(r: CommentRound, asOf: number): Record<CommentStage, StageTime> {
+  const by = (t: number | null) => (t !== null && t <= asOf ? t : null);
+  const fixed = by(r.fixedAt); const onDev = by(r.onDevAt); const verdict = by(r.verdictAt);
+  // A verdict means he looked: seen is the first opening, or the verdict when that came first.
+  const opened = by(r.seenAt);
+  const seen = opened !== null && (verdict === null || opened <= verdict) ? opened : verdict;
+  const span = (a: number, b: number | null): StageTime => (b === null ? { ms: Math.max(0, asOf - a), open: true } : { ms: Math.max(0, b - a), open: false });
+  const out: Record<CommentStage, StageTime> = { fixed: null, "on-dev": null, seen: null, verdict: null, whole: null };
+  out.fixed = span(r.startedAt, fixed);
+  out.whole = span(r.startedAt, seen);
+  if (fixed === null) return out;
+  // On dev: timed when kept; open while the fix waits to land; otherwise the records cannot say.
+  if (onDev !== null) out["on-dev"] = span(fixed, Math.max(fixed, onDev));
+  else if (r.landing && seen === null) { out["on-dev"] = span(fixed, null); return out; }
+  else out["on-dev"] = "unknown";
+  out.seen = onDev === null ? "unknown" : span(Math.max(fixed, onDev), seen === null ? null : Math.max(seen, fixed, onDev));
+  if (seen === null) return out;
+  // Seen only by the verdict: when he first looked, and so how long he took to judge, the records cannot say.
+  out.verdict = seen === opened ? span(seen, verdict === null ? null : Math.max(verdict, seen)) : "unknown";
+  return out;
+}
+
+/** The nearest-rank percentile of sorted values. */
+const rank = (sorted: number[], p: number) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))]!;
+
+/** Median, 90th percentile and slowest of the rounds' stage times, with counts; null values when nothing was timed. */
+export function stageSummary(times: readonly StageTime[]): MetricsStageTime {
+  const timed = times.filter((t): t is { ms: number; open: boolean } => t !== null && t !== "unknown");
+  const ms = timed.map((t) => t.ms).sort((a, b) => a - b);
+  return {
+    n: ms.length, open: timed.filter((t) => t.open).length, unknown: times.filter((t) => t === "unknown").length,
+    medianMs: ms.length ? (ms.length % 2 ? ms[(ms.length - 1) / 2]! : (ms[ms.length / 2 - 1]! + ms[ms.length / 2]!) / 2) : null,
+    p90Ms: ms.length ? rank(ms, 0.9) : null, maxMs: ms.length ? ms.at(-1)! : null,
+  };
+}
+
+/** The timing of a set of rounds as of `asOf`: each stage summarised, and how the seen ones were seen. */
+export function commentTiming(rounds: readonly CommentRound[], asOf: number): MetricsCommentTiming {
+  const times = rounds.map((r) => stageTimes(r, asOf));
+  const seenBy = { marker: 0, page: 0, verdict: 0 };
+  rounds.forEach((r, i) => {
+    const whole = times[i]!.whole;
+    if (!whole || whole === "unknown" || whole.open) return;
+    const opened = r.seenAt !== null && r.seenAt <= asOf && (r.verdictAt === null || r.seenAt <= r.verdictAt);
+    seenBy[opened ? (r.seenHow ?? "page") : "verdict"]++;
+  });
+  return { rounds: rounds.length, seenBy, stages: Object.fromEntries(COMMENT_STAGES.map((s) => [s, stageSummary(times.map((t) => t[s]))])) as Record<CommentStage, MetricsStageTime> };
+}
