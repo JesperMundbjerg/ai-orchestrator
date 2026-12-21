@@ -2,7 +2,7 @@
 // what they move away from. Pure; Ski.tsx steps them with the wilds' cervid motion (animals.ts
 // stepCervid) and draws them with the shared herd (wilds/herd.ts, models/moose.glb).
 import type { Rect } from "../../building.ts";
-import { stepCervid, type Animal } from "../../wilds/animals.ts";
+import { lodOf, stepCervid, type Animal } from "../../wilds/animals.ts";
 import { ground } from "../../wilds/land.ts";
 import { WORLD } from "../index.ts";
 import { BOTTOM, PISTE_HALF_WIDTH, TOP, apronWeight, offPisteWeight, rise, runDistance } from "./mountain.ts";
@@ -20,6 +20,28 @@ export const RUN_CLEAR = PISTE_HALF_WIDTH + 6, TOWER_CLEAR = 4, QUEUE_CLEAR = 48
 export const HOME_SIDE = 7, HOME_SIDE_MOST = 12;
 /** How many live here, how many are drawn at once (the nearest), and how far off they are drawn. */
 export const MOOSE_HOMES = 5, MOOSE_SHOWN = 4, MOOSE_SEEN = 190;
+/**
+ * Over how many metres short of MOOSE_SEEN a moose dissolves out, and over how many metres the last
+ * of the shown dissolves out as the nearest of those not shown draws level with it (riding up the lift
+ * the two trade places mid-ride, about 50 m off): so none pops in or out, at the edge or in the swap.
+ */
+export const MOOSE_FADE = 20, MOOSE_SWAP = 12;
+/**
+ * How much of each shown moose is drawn (0..1), for the indices shownMoose gave (nearest first),
+ * written to `out`: all of it but within MOOSE_FADE of MOOSE_SEEN and, for the last of MOOSE_SHOWN,
+ * within MOOSE_SWAP of the next nearest's distance (none of it when they are level).
+ */
+export function mooseShows(moose: readonly Animal[], shown: readonly number[], x: number, z: number, out: number[] = []): number[] {
+  out.length = 0;
+  const d = (a: Animal) => Math.hypot(a.x - x, a.z - z);
+  let next = MOOSE_SEEN;
+  if (shown.length === MOOSE_SHOWN) for (let i = 0; i < moose.length; i++) if (!shown.includes(i)) next = Math.min(next, d(moose[i]!));
+  shown.forEach((i, k) => {
+    const far = d(moose[i]!), edge = Math.max(0, Math.min(1, (MOOSE_SEEN - far) / MOOSE_FADE));
+    out.push(k === MOOSE_SHOWN - 1 ? Math.min(edge, Math.max(0, Math.min(1, (next - far) / MOOSE_SWAP))) : edge);
+  });
+  return out;
+}
 
 /** Every region but this one: their grazer rules (the beach keeps all of them off) hold for moose too. */
 const OTHERS = WORLD.regions.filter((r) => r.id !== "mountain");
@@ -125,6 +147,28 @@ export function shownMoose(moose: readonly Animal[], x: number, z: number, out: 
     out[k] = i;
   }
   return out;
+}
+
+/**
+ * A moose nearer than this is drawn from the near model, the others from the far one; each keeps the
+ * model it has across lodOf's band, and at most MOOSE_NEAR_MOST are near, those already near first
+ * (nearMoose), so two never trade models as their order changes. With the homes 26 m apart up the
+ * lift, a third is never this near while two are, so riding up each swaps to the near model once, at
+ * about 23 m (at 40 m, the third waited for a place and swapped as close as 8 m).
+ */
+export const MOOSE_NEAR = 26, MOOSE_NEAR_MOST = 2;
+
+/** Each shown moose's level of detail (indices into `moose`, nearest first, as shownMoose gives them), stored on it as `lod`. */
+export function nearMoose(moose: readonly Animal[], shown: readonly number[], x: number, z: number): void {
+  let near = 0;
+  const want = shown.map((i) => { const a = moose[i]!; return lodOf(a.lod, Math.hypot(a.x - x, a.z - z), MOOSE_NEAR); });
+  // Those already near keep their place; then the nearest of the rest, while there is room.
+  for (const held of [true, false]) shown.forEach((i, k) => {
+    const a = moose[i]!;
+    if (want[k] !== 0 || (a.lod === 0) !== held) return;
+    if (near < MOOSE_NEAR_MOST) { near++; want[k] = -1; }
+  });
+  shown.forEach((i, k) => { moose[i]!.lod = want[k] === -1 ? 0 : 1; });
 }
 
 /** Their heights on first placement (ground needs the office, which homes do not). */

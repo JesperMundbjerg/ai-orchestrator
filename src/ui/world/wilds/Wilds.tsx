@@ -2,7 +2,7 @@ import { addAfterEffect, useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useRef } from "react";
 import { BufferAttribute, BufferGeometry, Group, InstancedBufferAttribute, InstancedMesh, Mesh, MeshStandardMaterial, Object3D, PlaneGeometry } from "three";
 import type { Rect } from "../building.ts";
-import { ANIMAL_RADIUS, MAX_ANIMALS, populate, stepAnimals, type Animal, type Species } from "./animals.ts";
+import { MAX_ANIMALS, fade, lodOf, populate, stepAnimals, type Animal, type Species } from "./animals.ts";
 import { CHUNK, GRID, MAX_CHUNKS, Stream, WATER, type Chunk, type Kind } from "./land.ts";
 import { animalMaterial, creature, scenery } from "./shapes.tsx";
 import { gaitPose } from "./gait.ts";
@@ -38,7 +38,7 @@ interface Drawing {
   aviary: Aviary;
   birdElapsed: number;
 }
-/** Deer nearer than this draw the near model; further, the far one. */
+/** Deer nearer than this draw the near model; further, the far one (held across lodOf's band). */
 export const HERD_NEAR = 22;
 /** Rabbits nearer than this draw the near model with its fur shells, the nearest RABBITS_NEAR_MOST of them. */
 export const RABBIT_NEAR = 20, RABBITS_NEAR_MOST = 4;
@@ -186,9 +186,11 @@ export function Wilds({ office }: { office: Rect }) {
     if (Math.hypot(x - d.animalX, z - d.animalZ) > 3) {
       d.animals = populate(d.animals, x, z, office); d.animalX = x; d.animalZ = z;
     }
-    d.animals = d.animals.filter((a) => Math.hypot(a.x - x, a.z - z) < ANIMAL_RADIUS);
     const view = [x, camera.position.y, z, camera.rotation.x, camera.rotation.y];
-    const moving = view.some((v, i) => Math.abs(v - (d.lastView[i] ?? Infinity)) > 0.001);
+    // Any change of view is moving: a chair creeping through a station, or a slow glide on a fast
+    // display, moves less than a millimetre a frame, and stepping the animals at the still rate then
+    // jerked them five times a second while the founder rode past.
+    const moving = view.some((v, i) => Math.abs(v - (d.lastView[i] ?? Infinity)) > 1e-6);
     d.lastView = view;
     d.animalElapsed += dt;
     // The birds keep the animals' rates, except that while any is in the air they step every frame
@@ -205,6 +207,8 @@ export function Wilds({ office }: { office: Rect }) {
     // when the founder's view is still. Trees and water never animate at either rate.
     if (!moving && d.animalElapsed < 0.2) return;
     stepAnimals(d.animals, x, z, d.animalElapsed, office);
+    // Past the population's edge an animal dissolves out before it is dropped; a newcomer dissolves in.
+    d.animals = fade(d.animals, x, z, d.animalElapsed);
     d.animalElapsed = 0;
     for (const mesh of d.life.values()) mesh.count = 0;
     d.herd?.begin(); d.rabbits?.begin();
@@ -212,14 +216,14 @@ export function Wilds({ office }: { office: Rect }) {
     let furred = 0;
     for (const a of d.animals) {
       if (d.herd && a.kind === "deer") {
-        const lod = Math.hypot(a.x - x, a.z - z) < HERD_NEAR ? 0 : 1;
-        d.herd.add(lod, a.x, a.y, a.z, a.yaw, a.pitch ?? 0, a.scale ?? 1, a.clip ?? "stand", a.t ?? 0, a.from ?? "stand", a.fromT ?? 0, a.fade ?? 0, !!a.male);
+        const lod = a.lod = lodOf(a.lod, Math.hypot(a.x - x, a.z - z), HERD_NEAR);
+        d.herd.add(lod, a.x, a.y, a.z, a.yaw, a.pitch ?? 0, a.scale ?? 1, a.clip ?? "stand", a.t ?? 0, a.from ?? "stand", a.fromT ?? 0, a.fade ?? 0, !!a.male, a.show ?? 1);
         continue;
       }
       if (d.rabbits && a.kind === "rabbit") {
         const lod = furred < RABBITS_NEAR_MOST && Math.hypot(a.x - x, a.z - z) < RABBIT_NEAR ? 0 : 1;
         if (lod === 0) furred++;
-        d.rabbits.add(lod, a.x, a.y, a.z, a.yaw, a.pitch ?? 0, a.scale ?? 1, a.clip ?? "graze", a.t ?? 0, a.from ?? "graze", a.fromT ?? 0, a.fade ?? 0, false);
+        d.rabbits.add(lod, a.x, a.y, a.z, a.yaw, a.pitch ?? 0, a.scale ?? 1, a.clip ?? "graze", a.t ?? 0, a.from ?? "graze", a.fromT ?? 0, a.fade ?? 0, false, a.show ?? 1);
         continue;
       }
       if (a.kind === "moose") continue; // the mountain's own (regions/mountain/moose.ts); never in this list

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CHUNK, GRID, MAX_CHUNKS, Stream, WATER, away, chunkAt, chunkKey, generate, ground, height, lodAt, noise, wanted, walkingHeight } from "../src/ui/world/wilds/land.ts";
-import { ANIMAL_RADIUS, MAX_ANIMALS, populate, stepAnimals, type Animal } from "../src/ui/world/wilds/animals.ts";
+import { ANIMAL_KEEP, ANIMAL_RADIUS, MAX_ANIMALS, populate, stepAnimals, type Animal } from "../src/ui/world/wilds/animals.ts";
 
 const office = { minX: -24, maxX: 24, minZ: -22, maxZ: 21 };
 test("fixed seed: chunks, noise and placements reproduce independent of visit order", () => {
@@ -84,7 +84,8 @@ test("wildlife is local and capped, flees the walker, and stays in its habitat",
   for (let z = 80; z < 3000; z += 8) {
     animals = populate(animals, 0, z, office);
     assert.ok(animals.length <= MAX_ANIMALS);
-    assert.ok(animals.every((a) => Math.hypot(a.x, a.z - z) < ANIMAL_RADIUS));
+    // Within the window, or (drawn still) dissolving out beyond it (test/lift-wildlife.test.ts).
+    assert.ok(animals.every((a) => Math.hypot(a.x, a.z - z) < ANIMAL_RADIUS || ((a.show ?? 0) > 0 && Math.hypot(a.x, a.z - z) < ANIMAL_KEEP)));
     stepAnimals(animals, 0, z, 0.2, office);
     for (const a of animals) if (a.kind === "duck") assert.equal(a.y, WATER);
   }

@@ -90,6 +90,8 @@ attribute vec4 skinIndex;
 attribute vec4 skinWeight;
 attribute vec4 instanceAnimA;
 attribute vec4 instanceAnimB;
+attribute float instanceShow;
+varying float vHerdShow;
 attribute float _mane;
 #ifdef HERD_FUR
 attribute float _shell;
@@ -119,6 +121,7 @@ mat4 herdJoint(float bone) {
   return m;
 }`)
       .replace("#include <beginnormal_vertex>", `#include <beginnormal_vertex>
+vHerdShow = instanceShow;
 mat4 herdSkin = skinWeight.x * herdJoint(skinIndex.x) + skinWeight.y * herdJoint(skinIndex.y)
   + skinWeight.z * herdJoint(skinIndex.z) + skinWeight.w * herdJoint(skinIndex.w);
 objectNormal = mat3(herdSkin) * objectNormal;`)
@@ -138,6 +141,14 @@ transformed = (herdSkin * vec4(transformed, 1.0)).xyz;
 vSkinned = transformed;
 #endif`);
     shader.fragmentShader = shader.fragmentShader.replace("#include <common>", `#include <common>
+varying float vHerdShow;
+// An animal coming into or leaving the drawn few dissolves in and out (a 4×4 ordered dither of the
+// screen): no blending or sorting, and no pop where the population's edge passes through the view.
+float herdDither(vec2 p) {
+  vec2 q = mod(floor(p), 4.0);
+  float b = mod(q.x + q.y * 2.0, 4.0) * 4.0 + mod(q.x * 2.0 + q.y, 4.0);
+  return (b + 0.5) / 16.0;
+}
 #ifdef HERD_FUR
 varying float vShell;
 varying float vFur;
@@ -147,6 +158,7 @@ varying vec3 vSkinned;
 float herdHash(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
 #endif`)
       .replace("#include <map_fragment>", `#include <map_fragment>
+if (vHerdShow < 0.999 && herdDither(gl_FragCoord.xy) >= vHerdShow) discard;
 #ifdef HERD_FUR
 if (vShell > 0.001) {
   // No fur here (round the eyes, at the nose): no shell over the skin.
@@ -188,7 +200,7 @@ if (vShell > 0.001) {
 #endif
 #include <opaque_fragment>`);
   };
-  material.customProgramCacheKey = () => fur ? "wilds-herd-skin-fur-v4" : "wilds-herd-skin-v2";
+  material.customProgramCacheKey = () => fur ? "wilds-herd-skin-fur-v5" : "wilds-herd-skin-v3";
   return material;
 }
 
@@ -198,6 +210,7 @@ export class Herd {
   readonly meshes: InstancedMesh[];
   private readonly a: InstancedBufferAttribute[];
   private readonly b: InstancedBufferAttribute[];
+  private readonly show: InstancedBufferAttribute[];
   readonly model: HerdModel;
   constructor(model: HerdModel, capacity: number | readonly number[], parent: Group) {
     this.model = model;
@@ -211,10 +224,11 @@ export class Herd {
     });
     this.a = this.meshes.map((m, i) => { const at = new InstancedBufferAttribute(new Float32Array(room(i) * 4), 4); m.geometry.setAttribute("instanceAnimA", at); return at; });
     this.b = this.meshes.map((m, i) => { const at = new InstancedBufferAttribute(new Float32Array(room(i) * 4), 4); m.geometry.setAttribute("instanceAnimB", at); return at; });
+    this.show = this.meshes.map((m, i) => { const at = new InstancedBufferAttribute(new Float32Array(room(i)).fill(1), 1); m.geometry.setAttribute("instanceShow", at); return at; });
   }
   begin() { for (const m of this.meshes) m.count = 0; }
-  /** One animal: where it stands, its heading and slope, its size, its clip (and the one fading out), antlers or not. */
-  add(lod: number, x: number, y: number, z: number, yaw: number, pitch: number, scale: number, clip: Clip, t: number, from: Clip, fromT: number, fade: number, antlers: boolean) {
+  /** One animal: where it stands, its heading and slope, its size, its clip (and the one fading out), antlers or not, and how much of it is shown (0..1, dissolving in or out). */
+  add(lod: number, x: number, y: number, z: number, yaw: number, pitch: number, scale: number, clip: Clip, t: number, from: Clip, fromT: number, fade: number, antlers: boolean, show = 1) {
     const mesh = this.meshes[lod]!, i = mesh.count++;
     o.position.set(x, y, z); o.rotation.set(-pitch, yaw, 0, "YXZ"); o.scale.setScalar(scale); o.updateMatrix();
     mesh.setMatrixAt(i, o.matrix);
@@ -222,9 +236,10 @@ export class Herd {
     const [a0, a1, af] = frameRows(start, clip, t, frames), [b0, b1, bf] = frameRows(start, from, fromT, frames);
     this.a[lod]!.setXYZW(i, a0, a1, af, fade);
     this.b[lod]!.setXYZW(i, b0, b1, bf, antlers ? 1 : 0);
+    this.show[lod]!.setX(i, show);
   }
   end() {
-    this.meshes.forEach((m, i) => { m.visible = m.count > 0; m.instanceMatrix.needsUpdate = true; this.a[i]!.needsUpdate = true; this.b[i]!.needsUpdate = true; });
+    this.meshes.forEach((m, i) => { m.visible = m.count > 0; m.instanceMatrix.needsUpdate = true; this.a[i]!.needsUpdate = true; this.b[i]!.needsUpdate = true; this.show[i]!.needsUpdate = true; });
   }
   dispose() {
     for (const m of this.meshes) { m.removeFromParent(); m.dispose(); }

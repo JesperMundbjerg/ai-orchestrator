@@ -6,6 +6,14 @@ import { loopOf, strideOf } from "./cervidRig.ts";
 
 export const MAX_ANIMALS = 12;
 export const ANIMAL_RADIUS = 36;
+/**
+ * An animal joining the drawn few dissolves in over this many seconds, and one past ANIMAL_RADIUS
+ * dissolves out as long before it is dropped (herd.ts draws the dissolve): the population's edge,
+ * which a moving view (a chair on the lift, a walk) keeps passing, never pops an animal in or out.
+ */
+export const APPEAR = 0.8;
+/** However it is fading, an animal this far from the view is dropped at once (a teleport). */
+export const ANIMAL_KEEP = ANIMAL_RADIUS + 24;
 export type Species = "deer" | "rabbit" | "duck" | "bird";
 export interface Animal {
   /** "moose" only on the mountain (regions/mountain/moose.ts), which places, steps and draws its own. */
@@ -14,6 +22,10 @@ export interface Animal {
   clip?: Clip; t?: number; from?: Clip; fromT?: number; fade?: number;
   /** Deer, moose and rabbits: nose-up pitch to the ground's slope, a stag (antlers) or not, and its size. */
   pitch?: number; male?: boolean; scale?: number;
+  /** How much of it is drawn (0..1): dissolving in as it joins the population, out as it leaves (APPEAR). Unset is all of it. */
+  show?: number;
+  /** The level of detail it was last drawn with (lodOf), so it swaps model once, not back and forth at the boundary. */
+  lod?: number;
 }
 
 /** Shoulder heights of the models at scale 1 (test/cervid-model.test.ts holds the GLBs to them). */
@@ -40,9 +52,17 @@ export const ZIGZAG = 0.5, ZIGZAG_EVERY = 0.7;
 const VEER = [0.7, -0.7, 1.4, -1.4, 2.1, -2.1];
 /** Seconds a clip takes to fade into the next. */
 export const FADE = 0.35;
-/** Local candidates only. No global animal history; revisiting regenerates the same population. */
+/**
+ * Local candidates only. No global animal history; revisiting regenerates the same population.
+ * Animals already here keep their place (and their state) ahead of newcomers, the nearest first:
+ * those within ANIMAL_RADIUS, and those still dissolving out beyond it (fade). A newcomer starts
+ * unseen and dissolves in, unless the view has none yet (just arrived, or a teleport).
+ */
 export function populate(previous: Animal[], x: number, z: number, office: Rect): Animal[] {
   const [cx, cz] = chunkAt(x, z), candidates: Animal[] = [];
+  const far = (a: Animal) => Math.hypot(a.x - x, a.z - z);
+  const kept = previous.filter((a) => far(a) < ANIMAL_RADIUS || ((a.show ?? 0) > 0 && far(a) < ANIMAL_KEEP)).sort((a, b) => far(a) - far(b)).slice(0, MAX_ANIMALS);
+  const fresh = kept.length === 0;
   for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) for (let i = 0; i < 4; i++) {
     const gx = cx + dx, gz = cz + dz, id = `${gx},${gz}:${i}`;
     const px = (gx + hash(gx, gz, 400 + i * 3)) * CHUNK, pz = (gz + hash(gx, gz, 401 + i * 3)) * CHUNK;
@@ -51,13 +71,38 @@ export function populate(previous: Animal[], x: number, z: number, office: Rect)
     const kind: Species = i === 3 ? "bird" : y < WATER - 0.15 ? "duck" : i % 2 ? "rabbit" : "deer";
     // A region may keep deer and rabbits out (Terrain.grazers): none is placed there.
     if ((kind === "deer" || kind === "rabbit") && !WORLD.grazers(kind, px, pz)) continue;
-    const old = previous.find((a) => a.id === id);
-    const a: Animal = old ?? { id, kind, x: px, z: pz, y, yaw: hash(gx, gz, 403 + i * 3) * 6.28, homeX: px, homeZ: pz, phase: hash(gx, gz, 402 + i * 3) * BOUT * 3, fleeing: false };
-    if (!old && kind === "deer") { const m = hash(gx, gz, 404 + i * 3); a.male = m < 0.35; a.scale = (a.male ? 1.1 : 0.96) + m * 0.1; a.clip = "stand"; a.t = 0; }
-    if (!old && kind === "rabbit") { a.scale = RABBIT_SIZE * (0.95 + hash(gx, gz, 404 + i * 3) * 0.2); a.clip = "graze"; a.t = 0; }
-    if (Math.hypot(a.x - x, a.z - z) < ANIMAL_RADIUS) candidates.push(a);
+    if (kept.some((a) => a.id === id)) continue;
+    const a: Animal = { id, kind, x: px, z: pz, y, yaw: hash(gx, gz, 403 + i * 3) * 6.28, homeX: px, homeZ: pz, phase: hash(gx, gz, 402 + i * 3) * BOUT * 3, fleeing: false, show: fresh ? 1 : 0 };
+    if (kind === "deer") { const m = hash(gx, gz, 404 + i * 3); a.male = m < 0.35; a.scale = (a.male ? 1.1 : 0.96) + m * 0.1; a.clip = "stand"; a.t = 0; }
+    if (kind === "rabbit") { a.scale = RABBIT_SIZE * (0.95 + hash(gx, gz, 404 + i * 3) * 0.2); a.clip = "graze"; a.t = 0; }
+    candidates.push(a);
   }
-  return candidates.sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z)).slice(0, MAX_ANIMALS);
+  candidates.sort((a, b) => far(a) - far(b));
+  return [...kept, ...candidates.slice(0, MAX_ANIMALS - kept.length)].sort((a, b) => far(a) - far(b));
+}
+
+/**
+ * The population over `dt` seconds of the view at (x, z): each animal within ANIMAL_RADIUS dissolves
+ * in (APPEAR), each beyond it dissolves out and is dropped once gone (or at once past ANIMAL_KEEP).
+ * Returns those left, nearest first.
+ */
+export function fade(animals: Animal[], x: number, z: number, dt: number): Animal[] {
+  const out: Animal[] = [];
+  for (const a of animals) {
+    const d = Math.hypot(a.x - x, a.z - z), show = a.show ?? 1;
+    a.show = d < ANIMAL_RADIUS ? Math.min(1, show + dt / APPEAR) : Math.max(0, show - dt / APPEAR);
+    if (d < ANIMAL_KEEP && (d < ANIMAL_RADIUS || a.show > 0)) out.push(a);
+  }
+  return out.sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z));
+}
+
+/** Metres past a level of detail's boundary an animal must go before it swaps model back. */
+export const LOD_BAND = 3;
+/** The level of detail (0 near, 1 far) for an animal `d` metres off that was last drawn with `last`: near within `near`, far beyond it, held across a LOD_BAND either side. */
+export function lodOf(last: number | undefined, d: number, near: number): number {
+  if (last === 0) return d < near + LOD_BAND ? 0 : 1;
+  if (last === 1) return d < near - LOD_BAND ? 0 : 1;
+  return d < near ? 0 : 1;
 }
 /** A few animals alone move at the still rate. Deer and rabbits step as cervids (stepCervid). Never calls the pacer's moved/ambled hooks. */
 export function stepAnimals(animals: Animal[], x: number, z: number, dt: number, office: Rect): void {
@@ -154,9 +199,25 @@ export function stepCervid(a: Animal, kind: Kind, x: number, z: number, step: nu
     const yaw = a.yaw + VEER[i]!, vx = a.x + Math.sin(yaw) * pace * step, vz = a.z + Math.cos(yaw) * pace * step;
     if (habitat(vx, vz, ground(vx, vz, office))) { a.yaw = turnToward(a.yaw, yaw, c.turn * 1.6 * step); nx = vx; nz = vz; a.speed = pace; }
   }
-  const moved = a.speed * step;
+  // Walking into the edge, it turns along it, stepping round on the spot, and walks on once it faces
+  // a way that stays on its ground (never sliding sideways), rather than stopping and starting at the
+  // edge from frame to frame.
+  let pivot = false;
+  for (let i = 0; !a.fleeing && pace > 0 && !a.speed && i < VEER.length; i++) {
+    const yaw = a.yaw + VEER[i]!, tx = a.x + Math.sin(yaw) * pace * step, tz = a.z + Math.cos(yaw) * pace * step;
+    if (!habitat(tx, tz, ground(tx, tz, office))) continue;
+    a.yaw = turnToward(a.yaw, yaw, c.turn * step);
+    const vx = a.x + Math.sin(a.yaw) * pace * step, vz = a.z + Math.cos(a.yaw) * pace * step;
+    if (habitat(vx, vz, ground(vx, vz, office))) { nx = vx; nz = vz; a.speed = pace; } else pivot = true;
+    break;
+  }
+  // Pivoting, its legs step at its walking pace.
+  const moved = (pivot ? pace : a.speed) * step;
   if (a.speed) { a.x = nx; a.z = nz; }
-  const clip: Clip = a.speed ? (a.fleeing ? "run" : "walk") : idle === "graze" && !a.fleeing ? "graze" : "stand";
+  let clip: Clip = a.speed || pivot ? (a.fleeing ? "run" : "walk") : idle === "graze" && !a.fleeing ? "graze" : "stand";
+  // Stopped by its ground's edge (not by its bout ending), it keeps the clip just begun until that has
+  // faded in: a walk blocked for a frame never restarts its legs over and over. Moving off never waits.
+  if (clip !== a.clip && a.clip && (a.fade ?? 0) > 0 && pace > 0 && !a.speed && !pivot) clip = a.clip;
   if (clip !== a.clip) { a.from = a.clip ?? clip; a.fromT = a.t ?? 0; a.fade = 1; a.clip = clip; a.t = 0; }
   a.fade = Math.max(0, (a.fade ?? 0) - step / FADE);
   const h = SHOULDER[kind] * scale;
