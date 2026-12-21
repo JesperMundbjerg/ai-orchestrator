@@ -219,7 +219,7 @@ test("starting a project makes its worktree beside the repository and starts a f
   assert.match(brief, /You lead: plan, split and hand every change to your crew or lanes; never edit, fix or build yourself, with two exceptions\./);
   assert.match(brief, /herdr agent start <name> --kind <kind> --pane "\$P" -- <model>/);
   assert.match(brief, /`P=\$\('[^']*bin\/inbox' pane\)` makes a new worktree beside the main checkout .* from the branch your team's work lands on .* opens a pane there \(never split panes yourself\)/);
-  assert.match(brief, /`P=\$\('[^']*bin\/inbox' pane --shared\)` opens its pane in this worktree instead/, "sharing the first mate's checkout is the explicit opt-out");
+  assert.match(brief, /`P=\$\('[^']*bin\/inbox' pane --shared\)` \(or `inbox crew start --shared`\) opens its pane in this worktree instead/, "sharing the first mate's checkout is the explicit opt-out");
   assert.ok(!brief.includes("herdr pane split"), "crew panes come from inbox pane, which lays them out");
   assert.match(brief, /by the founder's crew guide, a decision tree they edit: `inbox crew` prints it with the exact start command/);
   assert.ok(!/exactly one of three|--model sonnet|gpt-6-astra/.test(brief), "the choices live in the crew tree, not in the brief");

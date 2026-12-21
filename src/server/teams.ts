@@ -588,19 +588,21 @@ export class Teams {
       } else paneId = worktree.paneId!;
       name = this.freeAgentName(worktree.branch.replace(/^worktree-/, ""));
     }
+    // How the lead removes a worktree no member started in: its tool on talk v2, the CLI's word (`inbox crew finish`) on v1.
+    const finish = `${this.messages.talkOf(me.id) === 2 ? "crew_finish" : "inbox crew finish"} ${name}`;
     try {
       await this.source.startAgent(paneId, name, harness, [...startFlags(choice), ...briefFlags(harness, cwd, crewMemberBrief(team.name, me.name, talk), talk)]);
     } catch (err) {
       if (openSession) {
         // The office's own start says definitely whether it runs: one that failed has closed its record and left nothing running.
         await this.source.closePane(paneId).catch(() => {});
-        const left = worktree ? `the worktree ${worktree.path} is made, but no member is running in it: crew_finish ${name} removes it` : "no member was started in your checkout";
+        const left = worktree ? `the worktree ${worktree.path} is made, but no member is running in it: ${finish} removes it` : "no member was started in your checkout";
         throw new InboxError(502, `${left} (the office could not start its session: ${(err as Error).message})`);
       }
       // herdr gave up waiting for it to look ready, but it may be running all the same.
       await this.source.refresh?.().catch(() => {});
       if (!this.source.live().some((a) => a.paneId === paneId && a.harness === harness)) {
-        const left = worktree ? `the worktree ${worktree.path} is made, but no member is running in it: crew_finish ${name} removes it` : `its pane ${paneId} is open, but no member is running in it`;
+        const left = worktree ? `the worktree ${worktree.path} is made, but no member is running in it: ${finish} removes it` : `its pane ${paneId} is open, but no member is running in it`;
         throw new InboxError(502, `${left} (herdr: ${(err as Error).message})`);
       }
     }

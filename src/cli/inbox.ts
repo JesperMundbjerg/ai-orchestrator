@@ -20,7 +20,7 @@ import { parsePage } from "../shared/pages.ts";
 import { projectRoot } from "../shared/project.ts";
 import { AGENT_COMMENT_STATUSES, CARD_MEDIA_MAX, CARD_OPTIONS_MAX, isPlanKind, type PageComment, type PageCommentThread, type ThreadEntry } from "../shared/pagecomments.ts";
 import { changedFiles, parseWrites, strayFiles } from "../shared/surface.ts";
-import type { AgentSwitch, CrewWorktreeMade, StandingLane, EvidenceInput, Item, ItemMessage, ItemType, Message, Page, PendingMessage, PendingReply, SessionInput, SubmitInput, SubmitResult, Team, TeamBrief, UnlandedAnswer, UnlandedWork, Work } from "../shared/types.ts";
+import type { AgentSwitch, CrewStarted, CrewWorktreeMade, StandingLane, EvidenceInput, Item, ItemMessage, ItemType, Message, Page, PendingMessage, PendingReply, SessionInput, SubmitInput, SubmitResult, Team, TeamBrief, UnlandedAnswer, UnlandedWork, Work } from "../shared/types.ts";
 
 /** The full rules for page comments, said once here; each comment message points to this. */
 /** What a question to the page looks like: what, why, gain and architecture, each in a few words, as for decide. */
@@ -96,7 +96,7 @@ const OPTIONS = {
   work: { type: "string" },
   cwd: { type: "string" },
   worktree: { type: "string" },
-  shared: { type: "boolean" },
+  shared: { type: "boolean" }, rule: { type: "string" }, slug: { type: "string" },
   force: { type: "boolean" },
   path: { type: "string" },
   notes: { type: "string" },
@@ -150,6 +150,22 @@ export function crewWorktreeText(made: CrewWorktreeMade, pane: boolean): string 
   const dev = made.devServer;
   const port = !dev ? "" : `; its dev server's port is ${dev.port}${pane ? ` (${dev.env}=${dev.port} in its pane)` : ` (start it with ${dev.env}=${dev.port})`}${dev.command ? `, started with ${dev.command}` : ""}, at ${dev.url}`;
   return `worktree ${made.path} on branch ${made.branch}${made.base ? ` from ${made.base}` : ""}, one of your team's${port}; inbox pane finish ${made.branch.replace(/^worktree-/, "")} removes it once its work has landed`;
+}
+
+/**
+ * What `inbox crew start` says of the member it started: its name, where it runs (a session in the office, `sdk:<record
+ * id>`, or a herdr pane), on what, in which worktree, and the thread its task went on.
+ */
+export function crewStartedText(s: CrewStarted): string {
+  const where = s.paneId.startsWith("sdk:") ? `as a session in the office (handle ${s.paneId})` : `in herdr (pane ${s.paneId})`;
+  const tools = s.talk === 2 ? ", with the office's tools" : "";
+  const place = s.worktree ? crewWorktreeText(s.worktree, !s.paneId.startsWith("sdk:")) : "your own checkout, shared with you";
+  return [
+    `Started ${s.name} ${where}: ${s.model}, ${s.effort} effort, in ${s.harness}${tools}.`,
+    `It works in ${place}.`,
+    `Its task went as your message on thread ${s.thread}, with its Writes line, delivered once it is ready: no herdr agent prompt.`,
+    `inbox say ${s.name} reaches it; once its work has landed, inbox crew finish ${s.name}.`,
+  ].join("\n");
 }
 
 /** What `inbox team` prints: the state by default, the role and crew body with --brief. A service that does not split the brief gives all of it. */
@@ -600,7 +616,21 @@ async function main(argv: string[]): Promise<void> {
         if (!member || parsed.positionals.length > 3 || !flags.to) throw new Error("inbox crew move needs the member and the team: inbox crew move NAME --to TEAM");
         return console.log((await call<{ note: string }>("/api/agent/crew/move", { session: session(), member, to: flags.to })).note);
       }
-      if (arg) throw new Error("inbox crew takes no word but revive and move: inbox crew, inbox crew revive NAME, inbox crew move NAME --to TEAM");
+      if (arg === "start") {
+        // The crew guide's rule, run as it says now: in the office or in herdr (Teams.startCrew); worktree, member and task in one call.
+        const task = parsed.positionals[2];
+        const writes = parseWrites(flags.writes ?? []);
+        if (!task || parsed.positionals.length > 3 || !flags.rule || !writes.length) throw new Error('inbox crew start needs the rule, the member\'s files and its task: inbox crew start --rule N --writes "GLOB,GLOB" [--slug NAME | --shared] "task"');
+        if (flags.slug && flags.shared) throw new Error("--slug names a worktree of its own, and --shared starts the member in your checkout: pick one");
+        const started = await call<CrewStarted>("/api/agent/crew/start", { session: session(), task, rule: flags.rule, writes, ...(flags.slug ? { slug: flags.slug } : {}), ...(flags.shared ? { shared: true } : {}) }, 120_000);
+        return console.log(crewStartedText(started));
+      }
+      if (arg === "finish") {
+        const member = parsed.positionals[2];
+        if (!member || parsed.positionals.length > 3) throw new Error("inbox crew finish needs the member: inbox crew finish NAME (its name or its crew worktree)");
+        return console.log((await call<{ note: string }>("/api/agent/crew/finish", { session: session(), member }, 120_000)).note);
+      }
+      if (arg) throw new Error("inbox crew takes no word but start, finish, revive and move: inbox crew, inbox crew start --rule N --writes GLOBS \"task\", inbox crew finish NAME, inbox crew revive NAME, inbox crew move NAME --to TEAM");
       return console.log((await call<{ text: string }>("/api/agent/crew", { session: session() })).text);
     case "say": {
       if (flags.thread) {

@@ -139,6 +139,14 @@ export const DETAIL: Record<string, string> = {
                                   end the hold: the reminders go on, their clocks starting again now
                                   (your own worktree, or any worktree of the team you lead)`,
   "crew": `  inbox crew                      the active crew preset and guide: which harness and model to start, under the founder's switch
+  inbox crew start --rule N --writes "GLOB,GLOB" [--slug NAME | --shared] "task"
+                                  start a member on the guide's rule N (or otherwise) as the guide says now, in the office or in
+                                  herdr: a worktree of its own (--slug names it; --shared: your checkout instead), the member, and
+                                  its task with the Writes line as your message, in one call; prints its name, handle or pane,
+                                  worktree, model and the task's thread. inbox crew shows it as the Start line of a choice that
+                                  runs in the office
+  inbox crew finish NAME          once a member's work has landed: end its session or close its pane, and remove its crew
+                                  worktree, branch and port (as inbox pane finish); one in your checkout is only closed
   inbox crew revive NAME          in a revived project, bring back a finished crew member with its own conversation
   inbox crew move NAME --to TEAM  move a member of your crew (its name or its crew worktree) to another team of the same repository,
                                   with its crew worktree and dev server port: its pane, conversation, branch and uncommitted work stay

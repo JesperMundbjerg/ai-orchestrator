@@ -308,14 +308,17 @@ const shellWord = (s: string) => /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceA
 const startArgs = (c: CrewChoice): string => [...startFlags(c), ...talkFlags(c.harness, talkOf(c))].map(shellWord).join(" ");
 
 export const startCommand = (c: CrewChoice): string => `herdr agent start <name> --kind ${c.harness} --pane "$P" -- ${startArgs(c)}`;
+/** The start of a choice that runs in the office now, for a lead with no office tools: the rule as the guide numbers it (`Teams.startCrew`). */
+export const officeStartCommand = (rule: string): string => `inbox crew start --rule ${rule} --writes "<its globs>" "<task>"`;
 
 export function crewText(tree: CrewTree, catalog: CrewCatalog, problem: string | null = null, pause: CrewPause | null = null, opts: { tools?: boolean; office?: boolean } = {}): string {
   const label = (id: string) => catalog.harnesses.find((x) => x.id === id)?.label ?? id;
+  const inOffice = (c: CrewChoice) => startedChoice(c, catalog, !!opts.office).backend === "sdk";
   const describe = (c: CrewChoice) => {
     const h = catalog.harnesses.find((x) => x.id === c.harness);
     const name = h?.models.find((m) => m.id === c.model)?.label ?? modelLabel(c.model);
-    // crew_start follows a choice's backend; a command the lead runs itself starts it in herdr whatever it says.
-    const office = opts.tools && startedChoice(c, catalog, !!opts.office).backend === "sdk";
+    // crew_start and `inbox crew start` follow a choice's backend, so the Start line of one that runs in the office is the latter.
+    const office = inOffice(c);
     return `${name}, ${c.effort} effort, in ${h?.label ?? c.harness}${talkOf(c) === 2 ? ", with the office's tools" : ""}${office ? ", as a session in the office (no terminal)" : ""}`;
   };
   const one = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -331,28 +334,43 @@ export function crewText(tree: CrewTree, catalog: CrewCatalog, problem: string |
         : pause?.onCredits
           ? `The founder's switch: mixed. Each rule's own choice applies: ${label(pause.harness)} stays available although its limit is near or reached, since ${pause.why}.`
           : "The founder's switch: mixed. Each rule's own choice applies.",
-    `Crew guide (the founder's decision tree; they edit it, so read it again before each crew member): take the first rule whose "when" fits the task. A rule with sub-rules is a question that narrows further; its own choice applies when none of its sub-rules fits. ${opts.tools
-      ? "Start the member with crew_start, naming the rule by its number here, or otherwise; the office starts what the rule says now."
-      : "Start the member with the command shown, with `P=$(inbox pane)` (a worktree of its own from the branch work lands on, with its own dev server port; `inbox pane --shared` only to share your checkout) and a unique lowercase <name>."} Never any other harness or model.`,
   ];
-  if (problem) lines.push(`Note: ${problem}`);
-  const walk = (rules: CrewRule[], prefix: string, indent: string) =>
-    rules.forEach((r, i) => {
+  // Without the office's tools, each choice shows the command that starts it: in the office `inbox crew start` (worktree,
+  // session and task in one call), otherwise herdr's, in a pane `inbox pane` opens. The guide explains only the kinds it shows.
+  const rules: string[] = [];
+  const shown = { office: false, herdr: false };
+  const start = (c: CrewChoice, rule: string, indent: string) => {
+    if (opts.tools) return;
+    const office = inOffice(c);
+    shown[office ? "office" : "herdr"] = true;
+    rules.push(`${indent}   Start: ${office ? officeStartCommand(rule) : startCommand(c)}`);
+  };
+  const walk = (list: CrewRule[], prefix: string, indent: string) =>
+    list.forEach((r, i) => {
       const n = `${prefix}${i + 1}`;
-      lines.push(`${indent}${n}. When: ${one(r.when)}`);
+      rules.push(`${indent}${n}. When: ${one(r.when)}`);
       if (r.use) {
         const c = pick(r.use, r.backup);
-        lines.push(`${indent}   Use: ${describe(c)}${r.why ? `. ${one(r.why)}` : ""}`);
-        if (!opts.tools) lines.push(`${indent}   Start: ${startCommand(c)}`);
+        rules.push(`${indent}   Use: ${describe(c)}${r.why ? `. ${one(r.why)}` : ""}`);
+        start(c, n, indent);
       }
       if (r.children?.length) {
-        lines.push(`${indent}   ${r.use ? "Sub-rules, checked first; the choice above applies when none fits:" : "Sub-rules, to narrow further:"}`);
+        rules.push(`${indent}   ${r.use ? "Sub-rules, checked first; the choice above applies when none fits:" : "Sub-rules, to narrow further:"}`);
         walk(r.children, `${n}.`, `${indent}   `);
       }
     });
   walk(tree.rules, "", "");
   const fb = pick(tree.fallback, tree.fallback.backup);
-  lines.push(`Otherwise: ${describe(fb)}${tree.fallback.why ? `. ${one(tree.fallback.why)}` : ""}`);
-  if (!opts.tools) lines.push(`   Start: ${startCommand(fb)}`);
+  rules.push(`Otherwise: ${describe(fb)}${tree.fallback.why ? `. ${one(tree.fallback.why)}` : ""}`);
+  start(fb, "otherwise", "");
+  const how = opts.tools
+    ? ["Start the member with crew_start, naming the rule by its number here, or otherwise; the office starts what the rule says now."]
+    : [
+      ...(shown.herdr ? ["Start the member with the command shown, with `P=$(inbox pane)` (a worktree of its own from the branch work lands on, with its own dev server port; `inbox pane --shared` only to share your checkout) and a unique lowercase <name>."] : []),
+      ...(shown.office ? [`${shown.herdr ? "A Start line that is \`inbox crew start\`" : "Each Start line here is \`inbox crew start\`, which"} starts the member as a session in the office in one call: a worktree of its own (\`--slug <name>\` names it; \`--shared\` only to share your checkout), its session, and its task with the Writes line, so no \`inbox pane\` or \`herdr agent prompt\` for it; it prints the member's name.`] : []),
+    ];
+  lines.push(`Crew guide (the founder's decision tree; they edit it, so read it again before each crew member): take the first rule whose "when" fits the task. A rule with sub-rules is a question that narrows further; its own choice applies when none of its sub-rules fits. ${how.join(" ")} Never any other harness or model.`);
+  if (problem) lines.push(`Note: ${problem}`);
+  lines.push(...rules);
   return lines.join("\n");
 }
