@@ -71,6 +71,9 @@ try {
     options: [{ label: "Overlay", consequence: "The tutor covers the right third; the slider is hidden while it talks." }, { label: "Docked", consequence: "The stage narrows while the tutor talks, and everything stays visible." }],
   } })).json()).itemId;
 
+  // A try item: opening it shows the Needs you list, where the decisions are rows beside it.
+  const tryIt = (await (await post({ session, project, task, item: { key: "try", type: "try", title: "Try the faster fixed marker", preview: "http://localhost:5173/" } })).json()).itemId;
+
   browser = await chromium.launch({ headless: true, args: ["--use-angle=metal"] });
   const views = [
     { name: "desktop-light", viewport: { width: 1280, height: 1000 }, colorScheme: "light" },
@@ -105,6 +108,17 @@ try {
         await card.screenshot({ path: join(out, `${label}-${name}.png`) });
         console.log(`  ${label}-${name}.png`);
       }
+      // The Needs you list: a decision's row shows its whole request, not two clamped lines.
+      await page.goto(`${url}/#/needs?item=${tryIt}`);
+      await page.locator(".queue .card").first().waitFor();
+      const row = page.locator(".card .decide-context", { hasText: "nothing is built until you choose" });
+      if (await row.count()) {
+        const clamp = await row.evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight, display: getComputedStyle(el).display }));
+        assert.equal(clamp.display, "block");
+        assert.ok(clamp.scroll <= clamp.client + 1, "the list row is not cut short");
+        await page.locator(".queue").screenshot({ path: join(out, `list-${name}.png`) });
+        console.log(`  list-${name}.png`);
+      } else console.log(`  (no Needs you list at ${name}: ${await page.locator(".queue").count()} queues)`);
     } finally {
       await context.close();
     }

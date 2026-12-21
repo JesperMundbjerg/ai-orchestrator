@@ -221,9 +221,8 @@ const LEDGER: Entry[] = [
   { v1: "Only a material product or scope fork goes to the founder", home: "brief", says: "only a material product or scope fork goes to the founder" },
   { v1: "for a page comment, otherwise", home: "brief", says: "goes to the founder on the comment (comment ask)" },
   { v1: "with the options and your recommendation", home: "tool:decide", says: "\"recommend\"" },
-  { v1: "in about 600 characters", office: "decide's fields replace the one paragraph: the question under its cap, then what, why, gain and architecture each a field" },
   { v1: "The founder answers a decision from its card alone", home: "brief", says: "The founder answers a decision from its card alone, without your notes" },
-  { v1: "Every such question states four things, labelled", home: "tool:decide", says: "expected, against a baseline" },
+  { v1: "Its `--context` says in a few plain sentences", home: "tool:decide", says: "expected, against a baseline" },
   { v1: "The answer comes on the same id", home: "brief", says: "its answer comes on the same id, for whoever has it" },
   { v1: "has every rule for comments", office: "the comment tool's own words and refusals carry its rules" },
   // A standing team

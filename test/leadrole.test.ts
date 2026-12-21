@@ -128,7 +128,7 @@ test("a team without a role still gives its lead the delegation rule and the off
   assert.ok(brief.includes(COMMENTS) && brief.includes(STANDING), "the page-comment and standing parts");
   assert.ok(!brief.includes("own part"), "no own part is invented");
   assert.ok(!brief.includes("lead role file"), "no role file is invented");
-  assert.match(brief, /What \(the change\), Why, Gain .*Architecture .*new risks/s, "a lead is told every founder question states what, why, gain and architecture");
+  assert.match(brief, /what the change is, why, what it gains against today, and whether it\s+makes the product simpler or adds risk/, "a lead is told every founder question says, plainly, what, why, the gain and the risk");
   const lead = o.world.agent(o.lead.id);
   const team = o.world.brief({ harness: "claude", sessionId: "session-new1", cwd: o.repo });
   assert.equal(lead.role, "lead");
@@ -174,7 +174,7 @@ test("the office's lead protocol ships with the office and carries the generic r
     ["the delivery shape", /Open to check:.*Image:|Image:.*Open to check:/s], ["edits, withdrawals and reopenings on the same id", /same id: an edit.*withdrawal.*still wrong/s],
     ["reading the comment and its attempts", /inbox comment show ID.*attempts sent back/s], ["a findings paragraph", /findings paragraph of at most about 1,200 characters/],
     ["idle first, follow-ups to the holder", /idle.*follow-up on an id goes to whoever has it/s], ["no owner or lease", /no owner or lease/],
-    ["re-briefing a stalled comment", /stalls.*re-brief/s], ["a material fork to the founder", /inbox comment ask ID.*What \(the change\), Why, Gain.*Architecture/s],
+    ["re-briefing a stalled comment", /stalls.*re-brief/s], ["a material fork to the founder", /inbox comment ask ID.*what the change is, why, what it gains/s],
     ["declining", /inbox comment declined ID --note/], ["lanes and workers", /lanes.*inbox pane --worktree/s],
     ["keeping lanes reachable", /herdr agent list.*ListAgents.*inbox lane recover PROJECT LANE --to NAME/s], ["read only, but for the rule's two exceptions", /beyond the rule's two exceptions .*never commit, review diffs or run tests, builds or the repository's checks/],
   ] as const) assert.match(all, must, rule);

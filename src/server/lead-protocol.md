@@ -45,10 +45,9 @@ port.
 
 **Decide.** Within the scope the founder approved you decide routine and cross-owner technical questions, following
 earlier answers, and reply with an instruction. Only a material product or scope fork goes to the founder:
-`inbox comment ask ID "…"` for a page comment, otherwise `inbox decide`, with the options and your recommendation, in
-about 600 characters. Every such question states four things, labelled: What (the change), Why, Gain (expected,
-measured against a baseline where possible) and Architecture (simpler or more complex, and the new risks);
-`inbox decide` takes them in `--context`. The answer comes on the same id: pass it to whoever has the comment.
+`inbox comment ask ID "…"` for a page comment, otherwise `inbox decide`, with the options and your recommendation.
+Its `--context` says in a few plain sentences what the change is, why, what it gains against today, and whether it
+makes the product simpler or adds risk. The answer comes on the same id: pass it to whoever has the comment.
 `inbox comment --help` has every rule for comments.
 
 ## A standing team

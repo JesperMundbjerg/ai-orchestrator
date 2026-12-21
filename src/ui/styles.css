@@ -188,6 +188,7 @@ h1, h2, h3 { margin: 0; }
 .card-text { flex: 1; min-width: 0; }
 .card-title { font-weight: 600; line-height: 1.3; }
 .card-context { color: var(--muted); font-size: 13px; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.card-context.decide-context { display: block; -webkit-line-clamp: none; overflow: visible; white-space: pre-line; overflow-wrap: anywhere; }
 .thumb { width: 72px; height: 48px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); flex: none; }
 .card-foot { display: flex; gap: 10px; align-items: center; font-size: 12px; flex-wrap: wrap; }
 .blocking { color: var(--milestone); font-weight: 550; }
