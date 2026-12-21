@@ -51,6 +51,20 @@ many runs they count. The ask is the team lead's message telling the crew to reb
 common: 60 of 86 asks in the week to 2026-12-21), a landing its tool deferred, or the gate's "Rebase first"; the
 earliest since the run's last rebased round starts the wait.
 
+Full test suites in the office's own repository (founder decision "Tests only", 2026-12-21) have two ids, for that scope
+only. `suites-per-landing@ai-orchestrator` is how many ran per landed commit; `suite-overlap-h-per-day@ai-orchestrator`
+is the hours a day with two or more running at once. They come from the agents' session transcripts, read on as the run
+records are, and a suite that went through the queue has the queue log's exact times, so waiting is never counted as
+running. Any other suite has its call's times, less 50 s for a typecheck chained before it and 106 s for a build or
+typecheck after it (their averages 2026-12-15..2026-12-21). The baselines, by the same rule over 2026-12-19 07:00 to
+2026-12-21 22:45: 2.5 (392 suites over 157 landings) and 2.36 h a day (6.3 h). What they do not see:
+
+- a suite someone types in a terminal outside an agent's session, and one a subagent runs;
+- days before counting began, when the office first ran with it: a window reaching back further is measured from there,
+  and one wholly before it is unmeasured, not zero;
+- a background suite whose end nothing told, which is given a usual length (`known` = `assumed`), and one cut off while it
+  waited in the background, which still counts by its call's times.
+
 ## What it takes
 
 - **A scope:** one office project's slug (as `inbox metrics` names it) or `all`. Everything below uses that scope.
@@ -70,7 +84,8 @@ All of it is read only, and all of it is what the office or the project already 
   requests on items, the registry's metrics, and the office runs filed under no team.
 - The registry's ids (`src/server/metrics/registry.ts`), each ending `@all` or `@<project>`: `land-min`, `land-tokens`,
   `land-cache-read`, `check-share`, `check-min-per-call:<script>`, `model-share`, `errors-per-run`, `reverts`,
-  `still-wrong-per-comment`, `changes-requested-per-item`.
+  `still-wrong-per-comment`, `changes-requested-per-item`; and `suites-per-landing` and `suite-overlap-h-per-day`, for
+  `@ai-orchestrator` only (above).
 - The landing branch's commits (`git log`), the project's pipeline records where one runs (`inbox pipeline telemetry`),
   page comments and their threads (`inbox comment`), and the project's own check logs.
 - A project's own metrics, where it keeps them: ask that project's lead for the numbers, except for a FysikLab scope,

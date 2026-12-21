@@ -2,6 +2,7 @@
 // the change bus their announcements go to, the coalesced reaction that follows a change, and the regular
 // sweep as a list of named jobs. main.ts starts it; http.ts only routes and streams what the bus says.
 
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { MIXED } from "../shared/crewtree.ts";
@@ -362,7 +363,8 @@ export function createOffice(config: OfficeConfig): Office {
   const roots = config.usageRoots ?? USAGE_ROOTS;
   const runs = new RunRecords({ db, copyPath: (id, generation) => transcripts.copyPath("claude", id, generation),
     keptSubagents: (id) => transcripts.subagentsPath("claude", id), claudeProjects: transcripts.claudeProjects,
-    piRoots: [roots.pi], officePi: join(dir, "sessions", "pi"), codexRoot: roots.codex, log });
+    piRoots: [roots.pi], officePi: join(dir, "sessions", "pi"), codexRoot: roots.codex,
+    suiteLog: join(homedir(), ".cache", "review-inbox", "test-slot", "runs.jsonl"), log });
   const metrics = new MetricsReports(db);
   // The office's own SDK sessions, each behind a keeper in <data>/sessions; the world sees them beside herdr's agents.
   const permissions = new PermissionItems(db, {

@@ -15,6 +15,7 @@ import { fail } from "../../shared/agent-protocol.ts";
 import type { MetricsReport, MetricsScope, MetricsTalk, MetricsTrailers, MetricValue } from "../../shared/types.ts";
 import { gitFiling, type Filing } from "./runs.ts";
 import { branchLandings, pipelineLandings, type Landing } from "./landings.ts";
+import { readSuites } from "./suites.ts";
 import { manualRebases } from "./rebases.ts";
 import { metric, reportIds, scriptOf, type MetricInput, type MetricRun } from "./registry.ts";
 import { PHASES, type Phase } from "./phases.ts";
@@ -197,7 +198,7 @@ export class MetricsReports {
       const project = teamProject.get(w.teamId);
       return project ? [{ project, at: w.at, ms: w.ms }] : [];
     });
-    const input: MetricInput = { runs: metricRuns, landings, comments, commentRounds, asOf, items, rebaseWaits, landed, from, to };
+    const input: MetricInput = { runs: metricRuns, landings, comments, commentRounds, asOf, items, rebaseWaits, suites: readSuites(this.db, from, to), landed, from, to };
     return { input, projects, branches, refs, metricRuns, landings, landed, comments, commentRounds, items };
   }
 

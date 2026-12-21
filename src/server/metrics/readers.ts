@@ -133,7 +133,8 @@ export function claudeLine(line: string, state: ReaderState): RunEvent[] {
       const input = obj(b.input) ?? {};
       const name = (str(b.name) ?? "").toLowerCase();
       events.push({ type: "tool_start", at, id: b.id, name, command: commandOf(input.command), background: input.run_in_background === true,
-        message: str(message.id) ?? str(entry.requestId) ?? undefined, safe: CLAUDE_SAFE.has(name), ...(name.startsWith("mcp__office__") ? { office: true } : {}) });
+        message: str(message.id) ?? str(entry.requestId) ?? undefined, safe: CLAUDE_SAFE.has(name), ...(name.startsWith("mcp__office__") ? { office: true } : {}),
+        ...(typeof entry.cwd === "string" && entry.cwd !== state.cwd ? { cwd: entry.cwd } : {}) });
     }
     return events;
   }

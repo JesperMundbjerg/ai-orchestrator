@@ -6,6 +6,7 @@
 
 import { PHASES, type Phase } from "./phases.ts";
 import { COMMENT_STAGES, stageSummary, stageTimes, type CommentRound } from "./comments.ts";
+import { overlapMs, SUITE_PROJECT, type Suite } from "./suites.ts";
 import type { CommentStage } from "../../shared/types.ts";
 
 /** One run as a metric reads it: where it is filed, and what it measured. */
@@ -36,6 +37,8 @@ export interface MetricInput {
   items: { project: string; at: number; changes: number }[] | null;
   /** Each rebase by hand a pipeline run waited on (metrics/rebases.ts), by the project of the run's team; unread when absent. */
   rebaseWaits?: { project: string; at: number; ms: number }[] | null;
+  /** The office repository's full test suites and when counting them began (suites.ts); null before the first. */
+  suites?: { since: number; suites: Suite[] } | null;
   /** The projects whose landings were read; a land metric over any other is unmeasured. */
   landed: ReadonlySet<string>;
   from: number;
@@ -179,7 +182,29 @@ const OFFICE: Family[] = [
         const minutes = rebaseMinutes(input, scope!);
         return minutes ? { value: p90(minutes), n: minutes.length } : { value: null, n: 0 };
       } }) },
+  { pattern: new RegExp(`^suites-per-landing@(${SUITE_PROJECT})$`),
+    make: ([, scope]) => ({ unit: "suites/landing", better: "lower", describe: `full test suites agents ran in ${scope}'s checkouts, per landing`,
+      compute(input) {
+        const span = suiteSpan(input);
+        const lands = landingsIn(input, scope!)?.filter((l) => span && l.at >= span.from && l.at < span.to);
+        if (!span || !lands) return { value: null, n: 0 };
+        return { value: lands.length ? input.suites!.suites.filter((s) => s.startedAt >= span.from && s.startedAt < span.to).length / lands.length : null, n: lands.length };
+      } }) },
+  { pattern: new RegExp(`^suite-overlap-h-per-day@(${SUITE_PROJECT})$`),
+    make: ([, scope]) => ({ unit: "h/day", better: "lower", describe: `hours a day with two or more of ${scope}'s full test suites running at once, waiting left out`,
+      compute(input) {
+        const span = suiteSpan(input);
+        if (!span) return { value: null, n: 0 };
+        return { value: overlapMs(input.suites!.suites, span.from, span.to) / 3_600_000 / ((span.to - span.from) / 86_400_000), n: input.suites!.suites.length };
+      } }) },
 ];
+
+/** The part of the window suites were counted in: from the first one counted, to now; null when there is none. */
+function suiteSpan(input: MetricInput): { from: number; to: number } | null {
+  if (!input.suites) return null;
+  const from = Math.max(input.from, input.suites.since), to = Math.min(input.to, input.asOf ?? input.to);
+  return to > from ? { from, to } : null;
+}
 
 /** What each comment-timing stage spans, as a metric describes it. */
 const STAGE_TEXT: Record<CommentStage, string> = {
@@ -209,7 +234,8 @@ export function reportIds(scope: string, scripts: readonly string[]): string[] {
   return [`land-min@${scope}`, `land-tokens@${scope}`, `land-cache-read@${scope}`, `check-share@${scope}`, ...scripts.map((s) => `check-min-per-call:${s}@${scope}`),
     `model-share@${scope}`, `errors-per-run@${scope}`, `reverts@${scope}`, `still-wrong-per-comment@${scope}`, `changes-requested-per-item@${scope}`,
     ...COMMENT_STAGES.map((stage) => `comment-min:${stage}@${scope}`), `comment-p90-min:whole@${scope}`, `comment-max-min:whole@${scope}`,
-    `rebase-wait-min@${scope}`, `rebase-wait-min-p90@${scope}`];
+    `rebase-wait-min@${scope}`, `rebase-wait-min-p90@${scope}`,
+    ...(scope === SUITE_PROJECT ? [`suites-per-landing@${scope}`, `suite-overlap-h-per-day@${scope}`] : [])];
 }
 
 /** A check key as an id's script part: `npm run x` and `npm x` are x; another key is kept when an id can carry it. */

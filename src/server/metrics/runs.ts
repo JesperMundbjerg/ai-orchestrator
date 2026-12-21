@@ -28,6 +28,7 @@ import { projectSlug } from "../../shared/slug.ts";
 import { claudeChild, lineReader, type Harness, type ReaderState } from "./readers.ts";
 import { runSummary, sessionEvents, type ChildRun, type RunState, type RunSummary, type Rules, type SessionRuns } from "./measure.ts";
 import { PHASES } from "./phases.ts";
+import { SUITE_PROJECT, Suites, suiteSteps, type SuiteCall, type SuiteStep } from "./suites.ts";
 
 /** How often every session is read again (after the transcript copies' own tick). */
 export const TICK_MS = 10 * 60 * 1000;
@@ -70,6 +71,8 @@ export interface RunRecordsDeps {
   officePi?: string;
   /** Codex's rollouts: `<root>/YYYY/MM/DD/rollout-…-<thread>.jsonl`. */
   codexRoot?: string;
+  /** The one-suite queue's log (scripts/lib/test-slot.ts `runs.jsonl`): the exact times of the suites it ran. */
+  suiteLog?: string;
   /** A folder's repository and rules (default: git and the repository's orchestrator.json and package.json). */
   filing?: (folder: string) => Filing | null;
   now?: () => Date;
@@ -84,6 +87,8 @@ const NO_RULES: Rules = { checks: [], scripts: [] };
 interface Carried {
   reader: Omit<ReaderState, "cwd">;
   current: RunState | null;
+  /** Full test suites whose end is still to come (suites.ts), by tool call. */
+  suites?: Record<string, SuiteCall>;
 }
 
 interface Found {
@@ -258,6 +263,8 @@ export class RunRecords {
     const carried: Carried = row?.state ? JSON.parse(String(row.state)) as Carried : { reader: {}, current: null };
     const reader: ReaderState = { ...carried.reader, cwd: null };
     const session: SessionRuns = { current: carried.current };
+    const suites = carried.suites ?? {};
+    const steps: SuiteStep[] = [];
     const read = lineReader(f.harness);
     let filing: Filing | null | undefined;
     let rules = NO_RULES;
@@ -283,6 +290,7 @@ export class RunRecords {
           if (filing === undefined && reader.cwd) { filing = this.filingOf(reader.cwd); rules = filing?.rules ?? NO_RULES; }
           if (after !== null) events = events.filter((e) => e.at > after!);
           for (const e of events) lastAt = Math.max(lastAt ?? 0, e.at);
+          for (const e of events) steps.push(...suiteSteps(suites, e, reader.cwd));
           sessionEvents(session, events, rules, (run) => closed.push(run));
         }
         bytes = position - carry.length;
@@ -307,7 +315,7 @@ export class RunRecords {
         tool_search = excluded.tool_search, office_calls = excluded.office_calls, office_failed = excluded.office_failed`);
     const firstAt = summaries.length ? Math.min(...summaries.map((s) => s.summary.startedAt)) : null;
     const model = summaries.map((s) => s.summary.model).filter(Boolean).at(-1) ?? null;
-    const state: Carried = { reader: withoutFolder(reader), current: session.current };
+    const state: Carried = { reader: withoutFolder(reader), current: session.current, ...(Object.keys(suites).length ? { suites } : {}) };
 
     this.db.exec("BEGIN");
     try {
@@ -319,6 +327,7 @@ export class RunRecords {
           last_at = COALESCE(excluded.last_at, run_sessions.last_at), generation = excluded.generation, bytes = excluded.bytes, state = excluded.state, updated_at = excluded.updated_at`)
         .run(f.key, f.harness, f.source, filing?.repo ?? null, model, firstAt, lastAt, f.generation, bytes, JSON.stringify(state), this.now().toISOString());
       this.attribute(f, filing ?? await this.folderFiling(f));
+      if ((this.db.prepare("SELECT project FROM run_sessions WHERE session_key = ?").get(f.key) as Row).project === SUITE_PROJECT) new Suites(this.db, this.deps.suiteLog ?? null).write(steps);
       this.talkOf(f.key, summaries.map((s) => s.summary.startedAt));
       this.db.exec("COMMIT");
     } catch (err) {

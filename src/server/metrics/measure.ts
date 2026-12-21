@@ -103,7 +103,7 @@ export type RunEvent =
   | { type: "agent_end"; at: number; error?: boolean }
   | { type: "shutdown"; at: number }
   | { type: "message"; at: number; usage: UsageEntry; error?: boolean }
-  | { type: "tool_start"; at: number; id: string; name: string; command: string; background: boolean; message?: string; safe?: boolean; office?: boolean }
+  | { type: "tool_start"; at: number; id: string; name: string; command: string; background: boolean; message?: string; safe?: boolean; office?: boolean; cwd?: string }
   | { type: "tool_end"; at: number; id: string; error: boolean; output: string }
   | { type: "background_done"; at: number; id: string }
   | { type: "child"; at: number; id: string };

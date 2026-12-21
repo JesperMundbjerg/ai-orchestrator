@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1100,4 +1100,19 @@ export function pipelineLandReports(db: DatabaseSync): void {
       OR (outcome = 'deferred' AND reason IS NOT NULL AND rebased IS NULL AND onto IS NULL AND checked IS NULL))
   );
   CREATE INDEX IF NOT EXISTS pipeline_land_reports_run ON pipeline_land_reports (run_id, round);`);
+}
+
+/**
+ * Append-only migration 62. The office repository's full test suites, as its agents' sessions tell them
+ * (metrics/suites.ts): when one ran, in which checkout (its folder's name) and how its end is known. Nothing else of the
+ * command or the session is kept. Counting starts with the first suite read after this; nothing is filled in from before.
+ */
+export function testSuites(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS test_suites (
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER NOT NULL,
+    checkout TEXT NOT NULL,
+    known TEXT NOT NULL CHECK (known IN ('queue', 'result', 'notice', 'assumed')),
+    PRIMARY KEY (started_at, checkout)
+  )`);
 }
