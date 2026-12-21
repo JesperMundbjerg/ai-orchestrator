@@ -71,7 +71,11 @@ export interface Connection {
 }
 
 export interface SdkRuntime {
-  person(cwd: string, harness?: SdkHarness): Promise<Person>;
+  /**
+   * Who a session runs as, for a start or for a reattach (`how`). A reattach joins the harness its keeper already runs and
+   * spawns nothing, so it never needs the harness's executable (`localPerson`).
+   */
+  person(cwd: string, harness?: SdkHarness, how?: "start" | "attach"): Promise<Person>;
   connect(record: SdkSessionRecord, how: "start" | "attach", gap: (through: number) => void): Promise<Connection>;
   query?: QueryFn;
 }
@@ -79,22 +83,38 @@ export interface SdkRuntime {
 /** Pi takes no permission rules from the person's Claude settings: its own questions are the founder's (pi-driver.ts). */
 const NO_RULES: PermissionRules = { defaultMode: null, allow: [], ask: [], deny: [], notes: [] };
 
+/** How the person's harness executables are found: `resolveClaude` and `resolvePi` (a test passes its own). */
+export interface HarnessFinders {
+  claude(env: NodeJS.ProcessEnv): Promise<string | null>;
+  pi(env: NodeJS.ProcessEnv): Promise<string | null>;
+}
+const FINDERS: HarnessFinders = { claude: (env) => resolveClaude(env), pi: (env) => resolvePi(env) };
+
+/**
+ * The person a session runs as, from the office's environment `env`: their harness, its environment, their HOME and (Claude)
+ * their permission rules. A start spawns the harness, so it needs its executable and is refused without one. A reattach
+ * joins the harness its keeper already runs and spawns nothing, so an executable that cannot be found now (Homebrew
+ * reinstalling it, an update replacing it) never keeps a live session from its office: it goes on with the bare name,
+ * which nothing runs.
+ */
+export async function localPerson(env: NodeJS.ProcessEnv, cwd: string, harness: SdkHarness = "claude", how: "start" | "attach" = "start", find: HarnessFinders = FINDERS): Promise<Person> {
+  if (harness === "pi") {
+    const executable = await find.pi(env);
+    if (!executable && how === "start") throw new AgentStartingError("no pi is installed for this person: install Pi and sign in, then start the session again");
+    const piEnvironment = piEnv(env);
+    return { executable: executable ?? "pi", env: piEnvironment, home: piEnvironment.HOME ?? homedir(), rules: NO_RULES };
+  }
+  const executable = await find.claude(env);
+  if (!executable && how === "start") throw new AgentStartingError("no claude is installed for this person: install Claude Code and sign in, then start the session again");
+  const claudeEnvironment = claudeEnv(env);
+  const home = claudeEnvironment.HOME ?? homedir();
+  return { executable: executable ?? "claude", env: claudeEnvironment, home, rules: personRules(settingsFiles(home, cwd)) };
+}
+
 /** What a session runs on in the office: the person's claude or pi (or `person`'s, in a test), each session behind a keeper of its own. */
 export function keeperRuntime(sessions: SdkSessions, person?: SdkRuntime["person"]): SdkRuntime {
   return {
-    person: person ?? (async (cwd, harness = "claude") => {
-      if (harness === "pi") {
-        const executable = await resolvePi(process.env);
-        if (!executable) throw new AgentStartingError("no pi is installed for this person: install Pi and sign in, then start the session again");
-        const env = piEnv(process.env);
-        return { executable, env, home: env.HOME ?? homedir(), rules: NO_RULES };
-      }
-      const executable = await resolveClaude(process.env);
-      if (!executable) throw new AgentStartingError("no claude is installed for this person: install Claude Code and sign in, then start the session again");
-      const env = claudeEnv(process.env);
-      const home = env.HOME ?? homedir();
-      return { executable, env, home, rules: personRules(settingsFiles(home, cwd)) };
-    }),
+    person: person ?? ((cwd, harness, how) => localPerson(process.env, cwd, harness, how)),
     async connect(record, how, gap) {
       const folder = sessions.folder(record.id);
       const keeper = how === "start" ? await launchKeeper(folder) : sessions.keeperRecord(record.id);
@@ -541,7 +561,7 @@ export class SdkSource {
       if (how === "start" && record.seat === "lead" && !(record.harness === "claude" && (start as SdkStart | null)?.tools)) {
         throw new SeatUnsupportedError("lead", "a lead runs in the office only on talk v2, with the office's tools");
       }
-      const person = await this.runtime.person(record.cwd, record.harness);
+      const person = await this.runtime.person(record.cwd, record.harness, how);
       // A harness resumes only what it has recorded: a conversation it has goes on; a new one starts; one the session was
       // opened to resume that it has no record of is refused, before anything is spawned. A reattach joins the one that runs.
       const resume = how === "start" && !!record.sessionId
