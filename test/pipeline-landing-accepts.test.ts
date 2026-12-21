@@ -15,7 +15,7 @@ const graph: PipelineGraph = { version: 1, id: "wave", label: "Bounded delivery"
   edges: [{ id: "finish", from: "checks", to: "dev" }] };
 
 /** Authors hand work to Reviewers, whose pipeline lands on dev (published to a bare origin) and never reviews. */
-function office(t: TestContext) {
+function office(t: TestContext, policy = graph) {
   const dir = tempDir(t, "landing-accepts");
   const root = join(dir, "repo"); mkdirSync(root); git(root, "init", "-q", "-b", "dev");
   writeFileSync(join(root, "src.ts"), "export const value = 1;\n"); writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "test", integrationBranch: "dev", pipeline: null }));
@@ -36,7 +36,7 @@ function office(t: TestContext) {
   const m: Messages = new Messages(db, null, () => state, () => new Date(), () => {}, { pipelines: () => gate === "wired" ? p : null });
   const p: Pipelines = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies"), landedWork: run => m.acceptLanded(run) });
   const before = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies") });
-  p.saveOverride("reviewers", { expectedRevision: 0, graph, repoRoot: root });
+  p.saveOverride("reviewers", { expectedRevision: 0, graph: policy, repoRoot: root });
 
   const handoff = (title = "Feature") => m.handoff(imani, { title, summary: "ready", clientId: `hand-${Math.random()}` }).work;
   const done = (run: PipelineRun) => p.done(clara, { runId: run.id, clientId: `done-${Math.random()}`, expectedRevision: run.revision, nodeId: "checks", notes: "Verified", evidence: [{ kind: "check", summary: "passed", command: "npm test", exitCode: 0 }] });
@@ -150,4 +150,27 @@ test("a manual accept after the landing accepted the work is the same accept, no
   // Anything else on that work says why, rather than quoting a gate.
   assert.throws(() => o.m.review(o.clara, { work: work.id, verdict: "changes", notes: "No", clientId: "late" }), { status: 409, message: /already accepted when it landed on dev/ });
   assert.throws(() => o.m.review(o.imani, { work: work.id, verdict: "accept" }), { status: 403 });
+});
+
+// A start and a gate read no run of the team but their own and those bound to the same work, which is what settles it.
+test("work whose run landed before anyone read that run is settled first: a start and a review gate on it refuse", t => {
+  const both: PipelineGraph = { ...graph, nodes: [...graph.nodes, { id: "review", label: "Accept the work", kind: "delivery", delivery: "review" }], edges: [...graph.edges, { id: "accept", from: "checks", to: "review" }] };
+  const o = office(t, both);
+  const work = o.handoff(); const bound = { id: work.id, round: work.round };
+  const first = o.commit("wave"); const landed = o.start(bound);
+  o.commit("another try"); const open = o.start(bound);
+  const gate = { runId: open.id, delivery: "review" as const, round: open.round, candidate: open.candidate.head, workId: work.id, workRound: work.round };
+  assert.equal(o.p.gate(o.clara, gate).allowed, true, "in review: the gate allows");
+
+  o.land(first);
+  const stale = { status: 409, code: "pipeline_stale_round" };
+  assert.throws(() => o.m.review(o.clara, { work: work.id, verdict: "accept", pipeline: gate, clientId: "accept" }), stale);
+  assert.equal(o.row(work.id).reviewer_id, null, "no reviewer accepted what a landing had settled");
+  const runs = () => o.db.prepare("SELECT count(*) AS n FROM pipeline_runs").get()!.n;
+  const before = runs();
+  assert.throws(() => o.p.start(o.clara, { clientId: "late", base: "origin/dev", workId: work.id, workRound: work.round }), stale);
+  assert.equal(runs(), before, "nothing was started");
+  assert.throws(() => o.p.gate(o.clara, gate), stale);
+  assert.equal(o.p.get(landed.id).state, "delivered");
+  assert.equal(o.row(work.id).state, "accepted");
 });

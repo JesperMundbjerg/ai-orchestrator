@@ -993,6 +993,9 @@ export class Pipelines {
     return evidence;
   }
   private checkWork(id: string, round: number | undefined, teamId: string, fingerprint?: string): void {
+    // Reading a run whose candidate has landed closes it and accepts its work, so the team's open runs bound to this round are
+    // read first: work a landing has settled is not in review, whether or not anyone read that run since.
+    for (const row of this.db.prepare("SELECT id FROM pipeline_runs WHERE team_id = ? AND state = 'open' AND work_id = ? AND work_round = ?").all(teamId, id, round ?? null)) this.get(String(row.id));
     const row = this.db.prepare("SELECT round, to_team_id, state FROM work WHERE id = ?").get(id);
     if (!row || row.to_team_id !== teamId) throw new InboxError(403, "only the receiving team may bind its review run");
     if (row.round !== round || row.state !== "in_review") throw new InboxError(409, "stale review work round", "pipeline_stale_round");
