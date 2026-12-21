@@ -26,7 +26,7 @@ A fictional example:
     "leaseMinutes": 45
   },
   "decisions": { "maxQuestion": 400 },
-  "checks": { "changed": "npm test", "full": "npm run typecheck && npm test" },
+  "checks": { "changed": "npm run test:changed", "full": "npm run typecheck && npm test" },
   "reviewers": { "perSlice": ["code-reviewer"], "cap": "once per slice" },
   "land": { "mode": "ff-only", "publish": "git push origin main" },
   "lanes": [
@@ -50,7 +50,7 @@ Optional scalar fields generally accept omission or `null`; provided strings mus
 | `comments.charter` | String | Metadata only; no file read or charter enforcement |
 | `comments.leaseMinutes` | Positive integer | Metadata only; no lease runner |
 | `decisions.maxQuestion` | Positive integer | Metadata only; does not impose an inbox question limit |
-| `checks` | Object mapping arbitrary names to non-empty command strings | Metadata only; commands never run |
+| `checks` | Object mapping arbitrary names to non-empty command strings. By habit `changed` is what agents run while they work (only what a change can affect) and `full` what runs once on the final commit before it lands | Metadata only; commands never run |
 | `reviewers.perSlice`, `reviewers.cap` | String list; string | Metadata only; does not start or enforce reviewers |
 | `land.mode`, `land.publish`, `land.setup` | Strings | Metadata only; commands never run |
 | `lanes` | List of lane objects, default `[]` | Joins declared lanes to observed office agents and supports lane-name messaging; a lane's `attach` argv is run for status and explicit recovery (below) |

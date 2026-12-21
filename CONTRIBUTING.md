@@ -19,7 +19,9 @@ Distribution is source-only with `private: true`; do not turn this into an npm p
 
 ## Required checks
 
-Before a PR, run all three checks above on the proposed tree. `npm test` runs the `node:test` behavior suite, not browser tests. Add a regression test for behavior changes, especially revision/delivery/ack semantics, identity, request guards and startup side effects. Change [DESIGN](docs/DESIGN.md) invariants only intentionally and explain the corresponding test.
+While you work, `npm run test:changed` runs only the tests your changes can affect: everything changed since the merge base with `review-inbox` (or `main`), with uncommitted and untracked files. It follows imports and the files tests name by path, prints which tests each changed file picked, and runs the full suite, saying why, when it cannot tell (`package.json`, a file nothing names). `-- --list` only prints; `-- --base REV` compares with another commit. A test that finds a file some other way (a path put together at run time) is not picked, so it never replaces the full suite.
+
+Before a PR, or before a commit lands, run all three checks above once on the final rebased tree. `npm test` runs the `node:test` behavior suite, not browser tests. Add a regression test for behavior changes, especially revision/delivery/ack semantics, identity, request guards and startup side effects. Change [DESIGN](docs/DESIGN.md) invariants only intentionally and explain the corresponding test.
 
 CI runs typecheck, tests and build on macOS and Linux. A passing build is not proof of browser behavior or live harness delivery. State the Node/OS versions, exact commands and actual results in your PR; distinguish a fake-session test from a real integration check. Review `npm audit`: the pinned Pi SDK currently carries a **dev-only transitive `brace-expansion` advisory**. Do not hide that release caveat or use `npm audit fix --force` without reviewing compatibility.
 
