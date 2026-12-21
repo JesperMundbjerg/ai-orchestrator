@@ -206,6 +206,8 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("GET", /^\/api\/world\/crew-tree$/, emptySchema, () => needWorld().crewTree().state()),
     route("PUT", /^\/api\/world\/crew-tree$/, validation.crewTreeSchema, (_r, b) => needWorld().crewTree().save(b)),
     // Moving agents to another harness: one, or everyone on a harness one by one; each reports its progress.
+    // The model a running session of the office's own is on, changed live (`inbox agent model NAME MODEL`).
+    route("POST", /^\/api\/world\/agent-model$/, protocol.agentModel.request, (_r, b) => needWorld().setModel(b.agent, b.model)),
     route("GET", /^\/api\/world\/switches$/, emptySchema, () => needSwitches().list()),
     route("POST", /^\/api\/world\/switches$/, protocol.switchAgent.request, (_r, b) => needSwitches().start(b.agent, b)),
     route("POST", /^\/api\/world\/switches\/all-from$/, protocol.switchAll.request, (_r, b) => needSwitches().allFrom(b.from, b)),

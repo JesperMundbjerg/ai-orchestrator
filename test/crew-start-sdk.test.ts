@@ -144,10 +144,10 @@ test("on, crew_start makes the member's worktree with no pane, starts its sessio
   const o = await office(t);
   o.inOffice();
   o.preview.on = true;
-  assert.match(o.crew.text({ tools: true }), /1\. When: .*\n.*Opus 5\.5, medium effort, in Claude Code, as a session in the office \(no terminal\)/);
+  assert.match(o.crew.text({ tools: true }), /1\. When: .*\n.*Opus 5\.6, medium effort, in Claude Code, as a session in the office \(no terminal\)/);
   // A lead with no office tools reads the same: the choice's Start line is `inbox crew start`, which follows the backend too.
   const printed = o.crew.text();
-  assert.match(printed, /\n1\. When: .*\n   Use: Opus 5\.5, medium effort, in Claude Code, as a session in the office \(no terminal\)[^\n]*\n   Start: inbox crew start --rule 1 --writes "<its globs>" "<task>"\n/);
+  assert.match(printed, /\n1\. When: .*\n   Use: Opus 5\.6, medium effort, in Claude Code, as a session in the office \(no terminal\)[^\n]*\n   Start: inbox crew start --rule 1 --writes "<its globs>" "<task>"\n/);
   assert.doesNotMatch(printed.split("\n1. When:")[1]!.split("\n2. When:")[0]!, /herdr agent start/, "no herdr command for it");
   assert.match(printed, /\nOtherwise: .*\n   Start: herdr agent start <name> --kind /, "a choice in herdr keeps herdr's command");
   assert.match(printed, /Start the member with the command shown, with `P=\$\(inbox pane\)`/);

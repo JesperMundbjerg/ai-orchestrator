@@ -28,6 +28,8 @@ export interface SessionSource {
   handleOf(harness: string, sessionId: string): string | null;
   effort?(handle: string): { current: string | null; levels: string[] } | null;
   setEffort?(handle: string, level: string): Promise<void>;
+  model?(handle: string): { current: string | null; runs: string | null } | null;
+  setModel?(handle: string, model: string): Promise<void>;
   keepEffort?(handle: string, level: string): void;
   releaseIn?(folder: string, why: string): Promise<{ released: LeftoverSession[]; left: LeftoverSession[] }>;
 }
@@ -122,6 +124,16 @@ export class AgentSources implements AgentSource {
   async setEffort(handle: string, level: string): Promise<void> {
     if (!isSession(handle) || !this.sessions.setEffort) throw new Error("its effort is changed by its own integration, not the office");
     await this.sessions.setEffort(handle, level);
+  }
+
+  // A herdr pane's model is changed in its terminal, never by the source.
+  model(handle: string): { current: string | null; runs: string | null } | null {
+    return isSession(handle) ? (this.sessions.model?.(handle) ?? null) : null;
+  }
+
+  async setModel(handle: string, model: string): Promise<void> {
+    if (!isSession(handle) || !this.sessions.setModel) throw new Error("its model is changed in its terminal, not the office");
+    await this.sessions.setModel(handle, model);
   }
 
   keepEffort(handle: string, level: string): void {

@@ -50,7 +50,7 @@ test("talk: 2 on a crew-tree choice is kept, checked, and its start command give
   const text = crew.text();
   const starts = text.split("\n").filter((l) => l.includes("Start: ")).map((l) => l.trim().slice("Start: ".length));
   const prefix = (harness: string) => `herdr agent start <name> --kind ${harness} --pane "$P" -- `;
-  assert.match(text, /Use: Opus 5\.5, high effort, in Claude Code, with the office's tools/);
+  assert.match(text, /Use: Opus 5\.6, high effort, in Claude Code, with the office's tools/);
   assert.equal(starts[2], `${prefix("claude")}--model opus --effort high`, "a choice without talk starts as today");
   assert.equal(starts[1], `${prefix("pi")}--model openai-codex/gpt-6-astra:high --inbox-talk 2`);
   const claude = shellWords(starts[0]!.slice(prefix("claude").length));

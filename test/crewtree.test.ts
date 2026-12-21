@@ -179,7 +179,7 @@ test("the printed tree is compact, numbered, and gives every leaf its exact star
   const text = crew.text();
   assert.match(text, /take the first rule whose "when" fits/);
   assert.match(text, /^1\. When: The task needs deep thinking/m);
-  assert.match(text, /^ {3}Use: Opus 5\.5, medium effort, in Claude Code\./m);
+  assert.match(text, /^ {3}Use: Opus 5\.6, medium effort, in Claude Code\./m);
   assert.match(text, /^ {3}Start: herdr agent start <name> --kind claude --pane "\$P" -- --model opus --effort medium$/m);
   assert.match(text, /^ {3}1\.1\. When: UI design with taste$/m, "a sub-rule is numbered beneath its rule, on one line");
   assert.match(text, /^ {6}Start: herdr agent start <name> --kind claude --pane "\$P" -- --model opus --effort high$/m);
@@ -320,7 +320,7 @@ test("the printed guide names the switch and prints only commands for the harnes
   const claude = text("claude");
   assert.match(claude, /^The founder's switch: Claude Code only\. Pi is switched off by the founder: every choice below already runs on Claude Code, so never start Pi/m);
   assert.deepEqual(starts(claude).map((l) => /--kind (\w+)/.exec(l)![1]), ["claude", "claude", "claude", "claude"]);
-  assert.match(claude, /^ {3}Use: Opus 5\.5, medium effort, in Claude Code\./m, "the second rule's Pi choice shows its Claude backup");
+  assert.match(claude, /^ {3}Use: Opus 5\.6, medium effort, in Claude Code\./m, "the second rule's Pi choice shows its Claude backup");
   assert.ok(!/Pi\b.*effort|--kind pi|gpt-6/.test(claude.split("\n").slice(1).join("\n").replace(/never start Pi/, "")), "no trace of the switched-off harness in the rules");
   assert.equal(starts(claude)[1], '   Start: herdr agent start <name> --kind claude --pane "$P" -- --model opus --effort medium');
 

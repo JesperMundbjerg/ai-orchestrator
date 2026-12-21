@@ -684,6 +684,12 @@ async function main(argv: string[]): Promise<void> {
       const { work } = await call<{ work: Work }>("/api/agent/review", { session: s, work: arg, verdict, notes: flags.notes, pipeline, round: flags["work-round"] ? Number(flags["work-round"]) : undefined, clientId: flags["client-id"] ?? randomUUID() });
       return console.log(`Work ${work.id} is ${work.state === "accepted" ? "accepted" : "sent back with your notes"}; whoever handed it over is told.`);
     }
+    case "agent": {
+      const [, , name, model, ...rest] = parsed.positionals;
+      if (arg !== "model" || !name || !model || rest.length) throw new Error("inbox agent model needs the agent and the model: inbox agent model NAME MODEL, such as inbox agent model Ada claude-opus-5-6");
+      const done = await call<{ agentName: string; model: string; was: string | null }>("/api/world/agent-model", { agent: name, model }, 45_000);
+      return console.log(`${done.agentName} runs on ${done.model} from its next request on, a running turn's included (was ${done.was ?? "claude's default"}). A resume or restart keeps it.`);
+    }
     case "switch":
       return switchAgents(arg);
     case "lane":

@@ -217,6 +217,10 @@ export const DETAIL: Record<string, string> = {
   inbox pipeline waiver --repo PATH --ref dev --candidate SHA --reason "why"   ask the founder to allow exactly this commit to that branch once, without a run
       --json FILE supplies an operation payload (including structured evidence); --revision N is an optimistic lock
       --client-id ID makes a lost-response retry replay-safe. Gate is preflight, not a publication receipt.`,
+  "agent": `  inbox agent model NAME MODEL    change the model a running Claude session in the office is on, without stopping it: from its
+                                  next request on, a running turn's included, and kept when it is resumed or restarted. NAME is
+                                  its office name or the name its session was started under; MODEL is a model id
+                                  (claude-opus-5-6) or claude's own alias (opus). An agent in a terminal: /model there. To another harness: inbox switch`,
   "switch": `  inbox switch NAME [--to claude|pi] [--model M] [--effort E]
                                   move an agent to the other harness: it writes a handoff, a new session takes over its
                                   name, team, role and messages, and its old pane closes; the model follows the crew guide

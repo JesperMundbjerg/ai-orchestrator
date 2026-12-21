@@ -198,6 +198,8 @@ export const usageSchema = object({ provider: oneOf(["claude", "codex"]), limits
 /** `handoff: false`: the old session is not asked; the office writes a factual handoff itself. */
 export const switchOptions = { to: optional(oneOf(["claude", "pi"])), model: optional(nonempty), effort: optional(nonempty), handoff: optional(boolean) };
 export const switchSchema = object({ agent: nonempty, ...switchOptions });
+/** `agent`: its id, its office name, or the name its session was started under. */
+export const agentModelSchema = object({ agent: nonempty, model: nonempty });
 export const switchAllSchema = object({ from: oneOf(["claude", "pi"]), ...switchOptions });
 export const emptySchema = object({});
 
@@ -312,6 +314,7 @@ export const agentOperations = {
   withdraw: post("/api/agent/withdraw", closeItemSchema, itemResponse),
   resolve: post("/api/agent/resolve", closeItemSchema, itemResponse),
   reply: post("/api/agent/item-reply", itemReplySchema, itemMessageResponse),
+  agentModel: post("/api/world/agent-model", agentModelSchema, object({ ok: boolean, agentName: text, model: text, was: nullText })),
   switchAgent: post("/api/world/switches", switchSchema, switchResponse),
   switchAll: post("/api/world/switches/all-from", switchAllSchema, object({ batchId: text, switches: list(switchResponse), skipped: list(object({ name: text, why: text })) })),
 };

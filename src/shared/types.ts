@@ -291,6 +291,11 @@ export interface AgentCapabilities extends Pick<Capabilities, "changeEffort" | "
   /** Its conversation is read and written in the office's own view: no terminal holds it. */
   conversation?: boolean;
   /**
+   * The model its running session is on is changed from the office, from its next request on (a running turn's included).
+   * `current` is the model it was started on or last changed to, null when it was given none; `models`, what to offer.
+   */
+  changeModel?: { current: string | null; models: Array<{ id: string; label: string }> };
+  /**
    * Where the founder can move its session, the same conversation going on: `office` (from its terminal, with Claude sessions
    * in the office turned on) or `terminal` (back from the office). Only while it is free does a move go ahead.
    */
@@ -650,7 +655,10 @@ export interface WorldAgent {
   helpers: Helper[];
   /** Server-selected safe projector code while reviewing; a reported helper read wins. */
   reviewExcerpt?: ReviewExcerpt | null;
-  /** The model its harness last said this session runs, to the office or in its own session file; null when it has not said. */
+  /**
+   * The model its harness last said this session runs, to the office or in its own session file; null when it has not said. A
+   * Claude session the office runs: the model claude says it runs, and one it was changed to at once; never an alias.
+   */
   model: AgentModel | null;
   capabilities?: AgentCapabilities;
   effort?: AgentEffort;
@@ -682,9 +690,9 @@ export interface EffortReport {
 
 /** A model as the harness names it: its own id, and a short label to show. */
 export interface AgentModel {
-  /** "claude-opus-5-5", or Pi's "anthropic/claude-opus-5-5". */
+  /** "claude-opus-5-6", or Pi's "anthropic/claude-opus-5-6". */
   id: string;
-  /** "Opus 5.5". */
+  /** "Opus 5.6". */
   label: string;
 }
 

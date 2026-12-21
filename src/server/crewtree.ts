@@ -17,8 +17,9 @@ const DEFAULT_FILE = fileURLToPath(new URL("./crewtree.default.json", import.met
 export const PI_MODELS_STORE = join(homedir(), ".pi/agent/models-store.json");
 
 /** The harnesses crew can run as. Anything else has no permissions set up. */
-const CLAUDE_MODELS = [
-  { id: "opus", label: "Opus 5.5" },
+export const CLAUDE_MODELS = [
+  // What the alias runs: sessions started on it are answered by claude-opus-5-6 (Claude Code 2.1.354, 2026-12-21).
+  { id: "opus", label: "Opus 5.6" },
   { id: "sonnet", label: "Sonnet 5.5" },
   { id: "haiku", label: "Haiku 5.5" },
   { id: "fable", label: "Fable 5.1" },

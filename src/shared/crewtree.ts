@@ -68,7 +68,7 @@ export interface CrewCatalog {
 
 export const BUILTIN_PRESETS = [
   { id: "balanced", name: "Balanced", description: "Strong thinking for hard tasks, quick everyday models for the rest." },
-  { id: "top-models", name: "Top models only", description: "Only Opus 5.5 and GPT-6 Astra, with the other as backup." },
+  { id: "top-models", name: "Top models only", description: "Only Opus 5.6 and GPT-6 Astra, with the other as backup." },
   { id: "thrifty", name: "Thrifty", description: "Luna high for mechanical work; Sol and Sonnet for everything else." },
   { id: "codex-only", name: "Codex only", description: "Every main choice runs an OpenAI Codex model in Pi." },
   { id: "claude-only", name: "Claude only", description: "Every main choice runs in Claude Code." },

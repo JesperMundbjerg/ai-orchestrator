@@ -93,6 +93,14 @@ export interface AgentSource {
   effort?(paneId: string): { current: string | null; levels: string[] } | null;
   /** Changes that session's effort from its next model request on, and keeps it for its next start; rejects with why not. */
   setEffort?(paneId: string, level: string): Promise<void>;
+  /**
+   * The model a running session the office runs is on, when the office can change it (a Claude session): `current` as its
+   * record names it, an alias maybe (null: its harness's default), and `runs`, the id its harness says it runs (null until
+   * it does). Null for a herdr pane, for a session not running and for any other harness.
+   */
+  model?(paneId: string): { current: string | null; runs: string | null } | null;
+  /** Changes that session's model from its next model request on, and keeps it for its next start; rejects with why not. */
+  setModel?(paneId: string, model: string): Promise<void>;
   /** The effort a session the office runs reported for itself (its own integration): kept for its next start. */
   keepEffort?(paneId: string, level: string): void;
   /** Gives a running agent the name it is addressed by: herdr's agent name. */

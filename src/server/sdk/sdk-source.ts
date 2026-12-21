@@ -37,6 +37,8 @@ import { canResume, locateTranscript, recordedUuids } from "./claude-transcript.
 import { KeeperLink, launchKeeper, readKeeperRecord } from "./keeper-client.ts";
 import type { PermissionItems } from "./permission-items.ts";
 import { projectInstructions } from "./project-instructions.ts";
+import { RunningModel } from "./running-model.ts";
+import { claudeTranscriptModel } from "../models.ts";
 import { isSessionId } from "../records/transcripts.ts";
 import type { CutAway, HookSetRef, SdkHarness, SdkSessionRecord, SdkSessions, SdkState } from "./sessions.ts";
 
@@ -231,6 +233,8 @@ interface Entry {
   person: Person;
   /** The project hooks it runs, as kept (project-hooks.ts), or null when its project commits none. */
   hooks: Hooks | null;
+  /** The model a Claude session runs, as claude says it (running-model.ts); null for another harness. */
+  running: RunningModel | null;
   /** Deliveries written and not yet taken in, by uuid. */
   receipts: Map<string, Receipt>;
   /** Resolves once the session is cut, ended or let go of: no receipt comes after that. */
@@ -250,6 +254,8 @@ export interface SdkSourceOptions {
    * how long `releaseIn` waits for those of a session it ended by its record (`leftoverMs`: its keeper's own grace included).
    */
   release?: { releaseMs?: number; pollMs?: number; leftoverMs?: number };
+  /** How long a change of model waits for claude's answer. */
+  modelMs?: number;
   log?: (line: string) => void;
   /**
    * What a session in `cwd` starts with beside the person's environment, which it never overrides: a crew worktree's dev
@@ -551,6 +557,46 @@ export class SdkSource {
     this.sessions.setEffort(entry.record.id, level);
   }
 
+  /**
+   * The model a Claude session the office runs is on: `current` as its record names it, an alias maybe (null: claude's own
+   * default), and `runs`, the id claude says it runs (null until it does). Null for any other session.
+   */
+  model(handle: string): { current: string | null; runs: string | null } | null {
+    const entry = this.entries.get(recordId(handle));
+    if (!entry || !(entry.driver instanceof ClaudeDriver) || !statusOf(entry.driver.state)) return null;
+    return { current: this.sessions.get(entry.record.id)?.model ?? null, runs: entry.running?.id ?? null };
+  }
+
+  /** What a session runs before its first reply here: one that ran while the office was away reads its transcript once. */
+  private runningModel(record: SdkSessionRecord, how: "start" | "attach", person: Person): RunningModel | null {
+    if (record.harness !== "claude") return null;
+    const transcript = how === "attach" && record.sessionId ? locateTranscript(person.home, record.cwd, record.sessionId) : null;
+    return new RunningModel(record.model, transcript ? (claudeTranscriptModel(transcript)?.id ?? null) : null);
+  }
+
+  /**
+   * From claude's next model request on, a running turn's included, and kept on the record, so a reattach reads it and a
+   * resume and a restart at login start on it. Rejects, changing nothing, when claude refuses. A claude that has not answered
+   * within the bound rejects too; should it still take the model later, the record then says so.
+   */
+  async setModel(handle: string, model: string): Promise<void> {
+    const entry = this.entries.get(recordId(handle));
+    if (!entry || !(entry.driver instanceof ClaudeDriver)) throw new InboxError(409, `${handle} has no model the office changes`);
+    const driver = entry.driver;
+    const taken = driver.setModel(model).then((done) => {
+      if (!done) throw new InboxError(409, `${handle} is not running`);
+      this.sessions.setModel(entry.record.id, model);
+      entry.running?.changed(model);
+      this.onChange();
+    }, (err: unknown) => { throw new InboxError(409, `Claude did not take the model ${model}: ${errorText(err)}`, "model_refused"); });
+    const { modelMs = 30_000 } = this.options;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_done, fail) => {
+      timer = setTimeout(() => fail(new InboxError(504, `Claude has not answered whether it takes the model ${model}; it may still take it`, "model_unanswered")), modelMs);
+    });
+    try { await Promise.race([taken, late]); } finally { clearTimeout(timer); }
+  }
+
   /** What a session's own integration reported its effort to be (Pi's office extension): kept for its next start. */
   keepEffort(handle: string, level: string): void {
     const entry = this.entries.get(recordId(handle));
@@ -616,7 +662,7 @@ export class SdkSource {
       connection = await this.runtime.connect(record, how, (through) => driver?.gap(through));
       let markGone!: () => void;
       const gone = new Promise<void>((resolve) => (markGone = resolve));
-      const entry: Entry = { record, driver: null as unknown as SessionDriver, connection, person, hooks, receipts: new Map(), gone, markGone };
+      const entry: Entry = { record, driver: null as unknown as SessionDriver, connection, person, hooks, running: this.runningModel(record, how, person), receipts: new Map(), gone, markGone };
       const made = { record, how, person, connection, resume, hooks, onEvent: (event: DriverEvent) => this.take(entry, event) };
       driver = record.harness === "pi" ? this.piDriver(made, start as PiStart | null) : this.claudeDriver(made, start as SdkStart | null);
       entry.driver = driver;
@@ -804,7 +850,12 @@ export class SdkSource {
     if (event.type === "withdrawn") return this.options.permissions?.withdrawn(entry.record.id, event.requestId, "No longer needed: the turn was stopped");
     if (event.type === "note") return this.log(`sdk: session ${entry.record.id}: ${event.text}`);
     if (event.type === "gap") return this.log(`sdk: session ${entry.record.id}: lines through ${event.through} were dropped while no office read them`);
+    if (event.type === "init") {
+      if (entry.running?.begins(event.model)) this.onChange();
+      return;
+    }
     if (event.type === "message") {
+      if (entry.running?.read(event.message as Parameters<RunningModel["read"]>[0])) this.onChange();
       if (event.message.type === "assistant" || event.message.type === "user" || event.message.type === "result") this.onConversation();
       return;
     }

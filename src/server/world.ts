@@ -21,9 +21,10 @@ import type {
   ActivityEvent, AgentConversation, AgentModel, AgentRole, EffortReport, Harness, Repository, SessionInput, SwitchesView, TeamStatus, WorldAgent, WorldState, PendingMessage, PendingReply, MessageAck,
 } from "../shared/types.ts";
 import { replyTurn } from "../shared/agent-client.ts";
+import { modelLabel } from "../shared/models.ts";
 import { Activity } from "./activity.ts";
 import { ReviewFallback } from "./review-fallback.ts";
-import type { CrewTreeStore } from "./crewtree.ts";
+import { CLAUDE_MODELS, type CrewTreeStore } from "./crewtree.ts";
 import { ADAPTER_FILE } from "./adapter.ts";
 import type { Inbox as InboxService, OfficeInputs } from "./inbox.ts";
 import type { LaneRegistration } from "./queue.ts";
@@ -99,6 +100,9 @@ export interface WorldWiring {
 
 type Row = Record<string, unknown>;
 const str = (v: unknown): string => (v == null ? "" : String(v));
+
+/** A model as `--model` takes it: claude's alias or an id, never a flag. Whether it exists is claude's to say. */
+const MODEL_ID = /^[A-Za-z0-9][\w.:@/[\]-]*$/;
 
 /** Passes one reaction may run for changes it made itself before it stops and waits for the next change. */
 const MAX_REACTION_PASSES = 20;
@@ -345,7 +349,7 @@ export class World {
     const world = agents.map(({ sessionId, ...a }): WorldAgent => {
       const row = rows.get(a.identity)!;
       sessions.set(str(row.id), sessionId);
-      const running = this.running(str(row.id), a.harness, sessionId, a.cwd);
+      const running = this.running(str(row.id), a.harness, sessionId, a.cwd, a.paneId);
       if (write && a.paneId && sessionId) {
         this.roster.recordSession(str(row.id), sessionKey(a.harness, sessionId));
         if (a.harness !== "manual") this.runs?.seen(a.harness, sessionId, { agentId: str(row.id), agentName: str(row.name), teamId: row.team_id ? str(row.team_id) : null, role: str(row.role), backend: a.paneId.startsWith("sdk:") ? "sdk" : "herdr" });
@@ -444,8 +448,11 @@ export class World {
    * The model an agent's session runs, and for a Claude session the effort its transcript says (null when it does not;
    * absent for another harness, whose own integration reports it). What the harness reported wins over its session file,
    * except where a Claude transcript is newer: a hook says the model as a session starts, a /model switch only shows there.
+   * A Claude session the office runs itself says its own (sdk/running-model.ts), which wins over both, unknown yet or not.
    */
-  private running(id: string, harness: Harness, sessionId: string | null, cwd: string | null): { model: AgentModel | null; effort?: string | null } {
+  private running(id: string, harness: Harness, sessionId: string | null, cwd: string | null, paneId: string | null): { model: AgentModel | null; effort?: string | null } {
+    const own = paneId ? this.source?.model?.(paneId) : null;
+    if (own) return { model: own.runs ? { id: own.runs, label: modelLabel(own.runs) } : null };
     const told = this.activity.told(id, sessionId);
     if (told && harness !== "claude") return { model: told.model };
     const read = this.files.reading(harness, sessionId, this.now().getTime(), cwd);
@@ -491,7 +498,33 @@ export class World {
     return session;
   }
 
-  /** Effort control, and for a session the office runs itself, its conversation view and Stop. */
+  /**
+   * Changes the model a running session the office runs is on, from its next model request on (a running turn's included),
+   * and keeps it for its next start. `ref` is the agent's id, its office name, or the name its session was started under when
+   * one session has it (as `inbox say` finds one). Resolves once claude took it; rejects with why not.
+   */
+  async setModel(ref: string, wanted: string): Promise<{ ok: true; agentName: string; model: string; was: string | null }> {
+    const model = wanted.trim();
+    if (!MODEL_ID.test(model)) throw new InboxError(400, `${JSON.stringify(wanted)} is not a model id: name one such as claude-opus-5-6, or opus`);
+    const name = ref.trim().toLowerCase();
+    const agents = this.snapshot().agents;
+    const started = (this.source?.live() ?? []).filter((l) => l.name?.trim().toLowerCase() === name);
+    const agent = agents.find((a) => a.id === ref) ?? agents.find((a) => a.name.toLowerCase() === name)
+      ?? (started.length === 1 ? agents.find((a) => a.paneId === started[0]!.paneId) : undefined);
+    if (!agent) throw new InboxError(404, `nobody called ${ref} in the office`);
+    const control = agent.capabilities?.changeModel;
+    if (!agent.paneId || !control || !this.source?.setModel) {
+      throw new InboxError(409, agent.paneId && this.source?.inOffice?.(agent.paneId)
+        ? `${agent.name}'s session has no model the office changes: only a running Claude session has`
+        : `${agent.name} does not run in the office: change its model in its own terminal (/model)`, "model_unavailable");
+    }
+    await this.source.setModel(agent.paneId, model);
+    this.invalidate();
+    this.onChange("activity");
+    return { ok: true, agentName: agent.name, model, was: agent.model?.id ?? control.current };
+  }
+
+  /** Effort control, and for a session the office runs itself, its conversation view, Stop and its model. */
   private controls(harness: Harness, sessionId: string | null, paneId: string | null, role: AgentRole, id: string, observed?: string | null): Pick<WorldAgent, "capabilities" | "effort"> {
     const now = this.now().getTime();
     const office = !!paneId && !!this.source?.inOffice?.(paneId);
@@ -501,7 +534,8 @@ export class World {
     const move = this.moves()?.offer({ harness, role, paneId, id }) ?? null;
     const capabilities = { ...view.capabilities, ...(move ? { move } : {}) };
     if (!office) return { ...view, capabilities };
-    return { ...view, capabilities: { ...capabilities, interrupt: true, conversation: true } };
+    const running = this.source?.model?.(paneId!) ?? null;
+    return { ...view, capabilities: { ...capabilities, interrupt: true, conversation: true, ...(running ? { changeModel: { current: running.current, models: CLAUDE_MODELS } } : {}) } };
   }
 
   /** The most recent part of the agent's conversation, for the office's conversation view. */

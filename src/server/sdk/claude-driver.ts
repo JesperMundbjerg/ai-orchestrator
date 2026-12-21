@@ -251,6 +251,11 @@ export class ClaudeDriver implements SessionDriver {
     }
   }
 
+  /**
+   * From the next model request on, a running turn's included (live proof, 2026-12-21: set while a tool ran, the turn's next
+   * request was the new model's). False when the session is not open. Rejects with claude's words when it refuses the model
+   * (one it does not know): the session keeps the model it had.
+   */
   async setModel(model: string): Promise<boolean> {
     if (!this.query || this.phase !== "open") return false;
     try {
@@ -258,7 +263,7 @@ export class ClaudeDriver implements SessionDriver {
       return true;
     } catch (err) {
       this.note(`model ${model} was not applied: ${errorText(err)}`);
-      return false;
+      throw new Error(errorText(err));
     }
   }
 
