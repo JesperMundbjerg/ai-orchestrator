@@ -342,7 +342,8 @@ test("the skis go on at the pair, standing, pointing straight down the run's fir
       assert.ok(Math.sign(onScreen) === key, `and it went ${key < 0 ? "left" : "right"} of where hands off would be (${onScreen.toFixed(2)} m on screen)`);
       // Then steered down the run, it skis on down to the stop.
       for (; t < 300 && !b.done; t += step) steered.pose(T + t, b, homeward(steered.run()));
-      assert.ok(b.done && Math.hypot(b.x - BOTTOM.x, b.z - BOTTOM.z) < 30, "and still stops beside the base station");
+      // (Hands off on the lower run it rolls on until the flat now, then ploughs: a little further on.)
+      assert.ok(b.done && Math.hypot(b.x - BOTTOM.x, b.z - BOTTOM.z) < 40, "and still stops beside the base station");
     }
   }
 });

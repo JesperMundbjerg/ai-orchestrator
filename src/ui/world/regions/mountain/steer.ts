@@ -67,6 +67,12 @@ export const STATION_DOWN = 6;
 export const STILL = 30;
 const STILL_FOR = 1.6;
 /**
+ * How far either side of the centreline (m) the run's end is: only there does standing still end the
+ * descent (and the bottom's plough stop it). Further out the frame's u reads "the end" for snow far
+ * below the run (its nearest centreline point), 90 m from the base station; there it stands as anywhere.
+ */
+export const ENDS = 30;
+/**
  * Arriving there hands off, it stops skating and snowploughs to a stop at PLOUGH m/s², unless it
  * is headed for the lift line, where the legs carry it on: pointing within MOUTH_AIM (radians) of
  * its mouth's middle (MOUTH_ALONG metres behind the loading point, MOUTH_ACROSS out from the line:
@@ -87,6 +93,8 @@ const NUDGE = 8, LEAD = 0.6;
  * under 8 m/s on the gentle finish: a quick skier's pace, and no cap but the air.
  */
 const G = 9.81, MU = 0.04, DRAG = 0.015;
+/** At the bottom, where the snow no longer pulls it on (by more than this, m/s²) is the flat, where hands off it ploughs to a stop. */
+const ARRIVED = 0;
 /**
  * The skis' grip: carving, their edges swing the way the eagle goes round with up to GRIP m/s²
  * sideways (0.45 g: at 7 m/s a carve turns 0.65 rad/s, at 14 m/s 0.3), losing CARVE_LOSS of that
@@ -124,6 +132,14 @@ const DIG_CLIMB = 0.3;
  */
 export const DIG_MORE = 0.5;
 const DIG_IN = 0.3;
+/**
+ * Side-stepping: stuck with a key held (slower than V_MIN), the grit eases in over GRIT_IN seconds
+ * and the slope the legs climb grows from HERRING up to SIDESTEP (rise over run) with it, slowly,
+ * the legs' push less the slope's pull: never stuck while a key is held, wherever the snow and the
+ * trees have shut it in. It eases out over GRIT_OUT once going or let go.
+ */
+export const SIDESTEP = 1.1;
+const GRIT_IN = 1, GRIT_OUT = 0.5;
 /**
  * The legs at work: while the legs are what keeps the skis going, the eagle skates: STRIDE radians
  * a second of an alternating stride, each leg's push a surge of the pull (PULSE either side of its
@@ -199,6 +215,8 @@ export interface Run {
   dig: number;
   stride: number;
   still: number;
+  /** Grit, 0 to 1: how long a key has been held while it is stuck (slower than V_MIN), eased in over GRIT_IN; the legs side-step up steeper with it (SIDESTEP). */
+  grit: number;
 }
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -345,13 +363,15 @@ export const copyRun = (from: Run, to: Run): Run => Object.assign(to, from);
  * heading `yaw`, moving at `v` along them, the view's heading `view`.
  */
 export function startAt(area: SkiArea, clock: number, x: number, z: number, yaw: number, v: number, view: number): Run {
-  const at = runAt(area, x, z, { u: 0, s: 0 });
-  return startOn(area, clock, at.u, at.s, yaw, v, view);
+  const at = runFrom(area, x, z, { u: 0, s: 0 }), r = startOn(area, clock, at.u, at.s, yaw, v, view);
+  // Exactly there: far off the run its frame folds, and (u, s) would put it somewhere else.
+  r.x = x; r.z = z;
+  return r;
 }
 /** A steered state at (u, s) in the run's frame (anywhere on the mountain, anywhere.ts), otherwise as startAt. */
 export function startOn(area: SkiArea, clock: number, u: number, s: number, yaw: number, v: number, view: number): Run {
   const p = runPoint(area, u, s), a = wrap(p.yaw - yaw);
-  return { clock, x: p.x, z: p.z, u, s, a, v, skid: 0, turn: 0, idle: 0, yaw, lean: 0, view, done: false, shoved: 0, fallen: 0, side: 1, crashes: 0, hit: -1, hitAt: -1, touch: -1, rim: false, push: 0, dig: 0, stride: 0, still: 0 };
+  return { clock, x: p.x, z: p.z, u, s, a, v, skid: 0, turn: 0, idle: 0, yaw, lean: 0, view, done: false, shoved: 0, fallen: 0, side: 1, crashes: 0, hit: -1, hitAt: -1, touch: -1, rim: false, push: 0, dig: 0, stride: 0, still: 0, grit: 0 };
 }
 
 /**
@@ -409,9 +429,10 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
   const slow = 1 - clamp(v / V_LEGS, 0, 1), hurry = 1 + HURRY * slow;
   const kick = 1 - (PULSE + (PULSE_STUCK - PULSE) * slow) * r.push * Math.cos(2 * r.stride);
   // At the bottom, hands off a while and not pointed at the lift's mouth, it has arrived: no more
-  // skating, and it snowploughs to a stop (then the descent is over, below).
-  const stopping = r.u >= U_STOP - STILL && r.idle >= STILL_FOR && !towardMouth(area, x, z, travel);
-  const climb = CLIMB + (command !== 0 || r.dig > DIG_CLIMB ? (HERRING - CLIMB) * slow : 0);
+  // skating, and it snowploughs to a stop (then the descent is over, below). Only where the snow
+  // alone no longer carries it on (the flat): on a slope down there, hands off, the hill still takes it.
+  const stopping = r.u >= U_STOP - STILL && Math.abs(r.s) < ENDS && r.idle >= STILL_FOR && snow < ARRIVED && !towardMouth(area, x, z, travel);
+  const climb = CLIMB + (command !== 0 || r.dig > DIG_CLIMB ? (HERRING - CLIMB) * slow : 0) + (command !== 0 ? (SIDESTEP - HERRING) * r.grit : 0);
   const legs = !stopping && drop >= -climb && (slip < SKID_PUSH || r.rim) ? PUSH * (1 + DIG_MORE * r.dig) * (1 - v / V_LEGS) * kick + Math.min(0, (G * drop) / norm) : -Infinity;
   const accel = stopping ? Math.min(snow, -PLOUGH) : Math.max(snow, legs);
   let pushing = legs > snow + 0.05 && v < V_LEGS;
@@ -433,9 +454,11 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
       const inx = mx / ml, inz = mz / ml, along = fx * -inz + fz * inx, down = gx * inz - gz * inx;
       const sign = Math.abs(along) > RIM_SQUARE && down * Math.sign(along) >= -CLIMB ? Math.sign(along) : down !== 0 ? Math.sign(down) : 1, tx = -inz * sign, tz = inx * sign;
       const share = Math.max(0, fx * tx + fz * tz);
-      // The skis follow the edge round, as a skier does where the snow ends.
+      // Hands off, the skis follow the edge round, as a skier does where the snow ends. With a key
+      // held the founder turns them (the edge turning them back faster than a standing turn would
+      // pin them there, a key held and nothing happening).
       const edge = Math.atan2(tx, tz);
-      yaw = wrap(yaw - clamp(wrap(yaw - edge), -RIM_TURN * H, RIM_TURN * H));
+      if (command === 0) yaw = wrap(yaw - clamp(wrap(yaw - edge), -RIM_TURN * H, RIM_TURN * H));
       let found = false;
       if (share > RIM_SQUARE) {
         nx = x + tx * share * step; nz = z + tz * share * step;
@@ -546,10 +569,12 @@ export function stepRun(area: SkiArea, from: Run, steer: number, out: Run): Run 
   r.dig += (digging - r.dig) * (1 - Math.exp(-H / (digging > r.dig ? DIG_IN : EFFORT)));
   r.stride = (r.stride + STRIDE * hurry * r.push * H) % (Math.PI * 2);
   r.still += (Number(!pushing && v < RESTING) - r.still) * (1 - Math.exp(-H / STILL_IN));
+  const gritty = command !== 0 && v < V_MIN && r.fallen <= 0 ? 1 : 0;
+  r.grit += (gritty - r.grit) * (1 - Math.exp(-H / (gritty > r.grit ? GRIT_IN : GRIT_OUT)));
   // Where it is now in the run's frame. Standing still near the bottom, hands off a while, it has
   // stopped there: the descent is over.
   const f = frameNear(area, x, z, r.u);
-  if (f.u >= U_STOP - STILL && r.idle >= STILL_FOR && v < 0.05) { v = 0; r.done = true; }
+  if (f.u >= U_STOP - STILL && Math.abs(f.s) < ENDS && r.idle >= STILL_FOR && v < 0.05) { v = 0; r.done = true; }
   // The heading holds in the world. The lean into the turn against the snow's sideways force on the
   // skis (the carve's pull, or a skid's full grip across them), and the view following the way it goes.
   r.yaw = yaw;

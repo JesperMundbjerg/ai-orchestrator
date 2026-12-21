@@ -74,6 +74,10 @@ const RUNS = [
   // Off the groomed run, in the off-piste among its trees and rocks: the careful pilot
   // (test/ski-pilot.fixture.ts) brings it back over the snow to the run, then to the lift.
   { name: "anywhere-offpiste", on: { u: 110, s: 40 }, lane: 8, pilot: true },
+  // K where it gave no skis until 2026-12-21 (founder: "whenever skiing on snow"): the open snow
+  // well left of the groomed run, and the run-out flat (it stands GRACE seconds, then skates to the lift).
+  { name: "k-open-snow", on: { u: 120, s: -40 }, lane: -12, pilot: true },
+  { name: "k-run-out", on: { u: 282, s: 0 }, lane: 0 },
   // Turned up the run with a key and let go, the eagle stands (hands off, pointed up a slope
   // steeper than the legs climb on their own: on the flat they skate it on by themselves now);
   // then the key that turns it round, and it skates free down to the lift.
@@ -116,6 +120,8 @@ try {
         await page.mouse.click(pair.x, pair.y);
       }
       await page.waitForFunction(() => window.__wilds.ski().skiing, null, { timeout: 5000 });
+      // Where K put them, and how far that was from below the eagle.
+      if (spec.on) log.k = await page.evaluate(() => { const f = window.__wilds.ski().descent?.from; return f ? { u: +f.u.toFixed(1), s: +f.s.toFixed(1), moved: +f.moved.toFixed(2) } : null; });
       const clicked = Date.now();
       let stood = spec.standFirst ? null : 0, nextShot = 0, check = { t: 0, x: 0, z: 0 }, holding = 0, hold = "d";
       for (;;) {
@@ -188,6 +194,7 @@ try {
       assert.equal(run.ended, "rode up", `${n} goes all the way into the lift line and up on a chair (${run.ended})`);
       assert.equal(run.rode?.skis, true, `${n}: riding up with the skis on`);
       assert.deepEqual(run.slowAt, [], `${n}: no unexpected slowdowns`);
+      if (n.startsWith("k-")) assert.ok(run.k && run.k.moved < 1, `${n}: K put the skis on right there (${JSON.stringify(run.k)})`);
     }
   }
 } finally {

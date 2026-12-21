@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SkiArea } from "../src/ui/world/regions/mountain/ski.ts";
-import { FALLS, INSIDE, REACH, START_LAST, skiSpot, skiable, spot, type Spot } from "../src/ui/world/regions/mountain/anywhere.ts";
+import { BASE, FALLS, INSIDE, REACH, START_LAST, skiSpot, skiableAt, spot, type Spot } from "../src/ui/world/regions/mountain/anywhere.ts";
 import { descend, descendHere, pairAt, skiing, LAND_FAR } from "../src/ui/world/regions/mountain/descent.ts";
 import { skiPose } from "../src/ui/world/regions/mountain/liftRide.ts";
 import { BOTTOM, OFF_CLOSE, OFF_OPEN, RUN_LENGTH, TOP, outerAt, snowMargin } from "../src/ui/world/regions/mountain/mountain.ts";
 import { EAGLE_R, OBSTACLES, touching } from "../src/ui/world/regions/mountain/offPiste.ts";
+import { obstaclesOf } from "../src/ui/world/regions/mountain/obstacles.ts";
 import { LIMIT, U_STOP, U_TOP, fallLine, leftAt, rightAt, runFrom, runPoint, station, type Run } from "../src/ui/world/regions/mountain/steer.ts";
 import { AREAS } from "../src/ui/world/areas.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
@@ -43,37 +44,59 @@ test("the run's frame finds any point on the run, the off-piste or above the sta
 });
 
 test("on skiable snow the skis go on right there; off it, on the nearest skiable snow within reach", () => {
+  // Skiable is any snow the skis run on (founder: "whenever skiing on snow"), clear of obstacles,
+  // the top station and the base station: the groomed run, the off-piste, the open snow either side
+  // and the run-out flat alike.
   const out = spot();
-  let on = 0, moved = 0;
+  let on = 0, moved = 0, beside = 0, flat = 0;
   for (let x = -330; x < -60; x += 4) for (let z = 140; z < 520; z += 4) {
     const r = skiSpot(area, x, z, 0, out);
     if (!r) continue;
-    assert.ok(skiable(area, r.u, r.s), `the spot for (${x}, ${z}) is skiable`);
-    assert.ok(r.u >= U_TOP && r.u <= START_LAST && r.s >= leftAt(r.u) + INSIDE - 1e-6 && r.s <= rightAt(r.u) - INSIDE + 1e-6);
-    const p = at(r.u, r.s);
-    assert.ok(Math.hypot(p.x - r.x, p.z - r.z) < 1e-6);
+    assert.ok(skiableAt(area, r.x, r.z), `the spot for (${x}, ${z}) is skiable`);
+    assert.ok(onSnow(r) && obstaclesOf(area).touching(r.x, r.z) < 0 && Math.hypot(r.x - BOTTOM.x, r.z - BOTTOM.z) >= BASE);
     assert.ok(r.moved <= REACH && Math.abs(r.moved - Math.hypot(r.x - x, r.z - z)) < 1e-9);
-    const q = { u: 0, s: 0 };
-    runFrom(area, x, z, q);
     // Where the eagle already is over skiable snow, nothing moves it.
-    if (skiable(area, q.u, q.s)) { on++; assert.ok(r.moved < 1e-3, `(${x}, ${z}) is skiable but moved ${r.moved} m`); }
-    else moved++;
+    if (skiableAt(area, x, z)) {
+      on++;
+      assert.ok(r.moved < 1e-9, `(${x}, ${z}) is skiable but moved ${r.moved} m`);
+      if (Math.abs(r.s) > LIMIT && !(r.s > 0 && r.s <= rightAt(r.u))) beside++;
+      if (r.u > START_LAST) flat++;
+    } else {
+      moved++;
+      // The nearest: nothing skiable nearer by more than the search's rings leave between them (1 m out and 1 m round).
+      for (let k = 0; k < 16; k++) {
+        const a = (k * Math.PI) / 8, d = r.moved - 1.5;
+        if (d > 0) assert.ok(!skiableAt(area, x + Math.sin(a) * d, z + Math.cos(a) * d), `(${x}, ${z}): skiable ${d.toFixed(1)} m off, on ${r.moved.toFixed(1)} m off`);
+      }
+    }
   }
-  assert.ok(on > 500 && moved > 500, `${on} on skiable snow, ${moved} moved onto it`);
+  assert.ok(on > 1500 && moved > 300 && beside > 300 && flat > 30, `${on} on skiable snow (${beside} off the groomed run and off-piste, ${flat} on the run-out flat), ${moved} moved onto it`);
 });
 
-test("mid-mountain on the groomed run the skis go on below the eagle; beside the run they go on at its edge", () => {
-  const out = spot(), p = at(120, -4);
-  const here = skiSpot(area, p.x, p.z, runPoint(area, 120, -4).yaw, out)!;
-  assert.ok(here && here.moved < 1e-3 && Math.abs(here.u - 120) < 1e-3 && Math.abs(here.s + 4) < 1e-3);
-  // In the forest 10 m past the left side: on at the side, INSIDE in.
-  const beside = at(120, -LIMIT - 10), edge = skiSpot(area, beside.x, beside.z, 0, out)!;
-  assert.ok(edge, "within reach of the run");
-  assert.ok(Math.abs(edge.s - (-LIMIT + INSIDE)) < 0.05 && Math.abs(edge.u - 120) < 0.5, `on at (${edge.u}, ${edge.s})`);
-  assert.ok(Math.abs(edge.moved - (10 + INSIDE)) < 0.5);
-  // 40 m past it: not on the mountain, no button.
-  const far = at(120, -LIMIT - 40);
-  assert.equal(skiSpot(area, far.x, far.z, 0, out), null);
+test("on the groomed run, beside it on open snow and on the run-out flat the skis go on below the eagle; off the snow, at its edge", () => {
+  const out = spot();
+  for (const [u, s] of [[120, -4], [120, -LIMIT - 10], [60, -14 - 12], [START_LAST + 5, 0], [START_LAST + 5, -10], [U_STOP + 5, -5]] as const) {
+    const p = at(u, s);
+    if (!skiableAt(area, p.x, p.z)) continue;
+    const here = skiSpot(area, p.x, p.z, runPoint(area, u, s).yaw, out)!;
+    assert.ok(here && here.moved < 1e-9 && Math.abs(here.u - u) < 1e-3 && Math.abs(here.s - s) < 1e-3, `(${u}, ${s})`);
+  }
+  assert.ok(skiableAt(area, at(120, -LIMIT - 10).x, at(120, -LIMIT - 10).z), "open snow beside the run is skiable");
+  assert.ok([-10, -5, 0, 5, 10].some((s) => skiableAt(area, at(START_LAST + 5, s).x, at(START_LAST + 5, s).z)), "the run-out flat is skiable");
+  // Off the snow (the meadow below the snow line, along the run's lower left): on at its edge.
+  let edges = 0;
+  for (let u = 150; u < U_STOP; u += 10) for (let s = -LIMIT; s > -110; s -= 2) {
+    const p = at(u, s);
+    if (onSnow(p)) continue;
+    const r = skiSpot(area, p.x, p.z, 0, out);
+    if (!r) break;
+    edges++;
+    assert.ok(snowMargin(r.x, r.z, area.groundAt(r.x, r.z), fallLine(area, r.x, r.z, FALL_LINE).slope) < INSIDE + 0.15, `on well into the snow from (${u}, ${s})`);
+    break;
+  }
+  assert.ok(edges > 3, `${edges} edges found`);
+  // Far off any snow: not on the mountain, no button.
+  assert.equal(skiSpot(area, BOTTOM.x + 60, BOTTOM.z - 60, 0, out), null);
 });
 
 test("over an obstacle the skis go on just clear of it; into the station's keep-out, just out of it", () => {
@@ -92,6 +115,7 @@ test("over an obstacle the skis go on just clear of it; into the station's keep-
 
 test("the eagle is on the mountain only near the ski area: not at the office, the lift base or the base station", () => {
   const out = spot();
+  // (The lift-base view stands on the base's meadow, 8 m from the run-out's snow: kept clear, BASE_NEAR.)
   for (const id of ["office", "front-door", "lift-base"]) {
     const place = AREAS.find((a) => a.id === id)!.place(plan);
     assert.equal(skiSpot(area, place.pos[0], place.pos[1], place.yaw, out), null, id);

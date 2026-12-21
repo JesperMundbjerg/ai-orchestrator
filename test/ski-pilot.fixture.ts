@@ -78,7 +78,7 @@ function routeOf(area: SkiArea): Route {
       if (!open[a] || done[a]) continue;
       // From a on to b: no steeper up than the legs climb (with a key held), and climbing costs.
       const d = Math.hypot(x[b]! - x[a]!, z[b]! - z[a]!), rise = (y[b]! - y[a]!) / d;
-      if (rise > HERRING * 0.75) continue;
+      if (rise > HERRING * 0.9) continue;
       const c = cost[b]! + d * (1 + 6 * Math.max(0, rise));
       if (c < cost[a]!) { cost[a] = c; next[a] = b; push(a); }
     }
@@ -151,7 +151,8 @@ export function pilot(area: SkiArea, r: Run | null, target?: (u: number) => numb
   let toward = Math.atan2(aim.x - r.x, aim.z - r.z);
   const down = runPoint(area, u, 0).yaw;
   // Off the groomed band: along the way home over the snow (round dead ends, back up out of one).
-  const home = Math.abs(r.s) > LIMIT + 1 && homeAt(area, r.x, r.z, 4, HOME);
+  // (Slow, the next cells: climbing out of a hollow the way home twists, and further on it would cut a corner up a wall.)
+  const home = Math.abs(r.s) > LIMIT + 1 && homeAt(area, r.x, r.z, r.v < 3 ? 1 : 4, HOME);
   if (home) toward = Math.atan2(HOME.x - r.x, HOME.z - r.z);
   const off = home ? Math.PI : Math.abs(r.s) > LIMIT ? 1.3 : r.v < 0.5 ? 0.35 : 0.8;
   const want = Math.max(-off, Math.min(off, wrap(down - toward)));
@@ -166,13 +167,13 @@ export function pilot(area: SkiArea, r: Run | null, target?: (u: number) => numb
     const a = want + (k % 2 ? side : -side) * Math.ceil(k / 2) * 0.24, b = k === 0 ? want : a;
     // (On the way home it may climb what the legs climb with a key held, and never heads up a
     // steeper slope at speed only to stop on it.)
-    if ((home || Math.abs(b) <= 1.4) && (careless || (clearAhead(r.x, r.z, wrap(down - b)) && openAhead(area, r.x, r.z, wrap(down - b)))) && dropAlong(area, r.x, r.z, wrap(down - b)) > (home ? -HERRING * 0.8 : steep)) { best = b; break; }
+    if ((home || Math.abs(b) <= 1.4) && (careless || (clearAhead(r.x, r.z, wrap(down - b)) && openAhead(area, r.x, r.z, wrap(down - b)))) && dropAlong(area, r.x, r.z, wrap(down - b)) > (home ? -HERRING * 0.95 : steep)) { best = b; break; }
   }
   // None so open (among trees): on the way home, the nearest the legs climb with a little room and
   // snow on, rather than up a step steeper than they climb.
   for (let k = 0; home && Number.isNaN(best) && k <= 26; k++) {
     const b = want + (k % 2 ? side : -side) * Math.ceil(k / 2) * 0.24, h = wrap(down - b);
-    if (roomAhead(area, r.x, r.z, h, 3) >= 2 && edgeMargin(area, r.x + 2 * Math.sin(h), r.z + 2 * Math.cos(h)) > 0 && dropAlong(area, r.x, r.z, h) > -HERRING * 0.8) best = b;
+    if (roomAhead(area, r.x, r.z, h, 3) >= 2 && edgeMargin(area, r.x + 2 * Math.sin(h), r.z + 2 * Math.cos(h)) > 0 && dropAlong(area, r.x, r.z, h) > -HERRING * 0.95) best = b;
   }
   if (Number.isNaN(best)) best = wrap(down - fallLine(area, r.x, r.z, FALL).yaw);
   // Nothing open ahead at speed (among trees): the heading near the one wanted with the most room before an obstacle.
@@ -187,7 +188,7 @@ export function pilot(area: SkiArea, r: Run | null, target?: (u: number) => numb
   // Slow at the snow's edge (where the white ends, below the snow line): straight back towards its
   // line if the legs can climb that (out of a hollow the snow ends in), else along the edge, the way it falls.
   const m0 = edgeMargin(area, r.x, r.z);
-  if (r.v < 2 && m0 < 0.05 && dropAlong(area, r.x, r.z, toward) > -HERRING * 0.8 && edgeMargin(area, r.x + 2 * Math.sin(toward), r.z + 2 * Math.cos(toward)) > 0) best = wrap(down - toward);
+  if (r.v < 2 && m0 < 0.05 && dropAlong(area, r.x, r.z, toward) > -HERRING * 0.95 && edgeMargin(area, r.x + 2 * Math.sin(toward), r.z + 2 * Math.cos(toward)) > 0) best = wrap(down - toward);
   else if (r.v < 2 && m0 < 0.05) {
     const mx = edgeMargin(area, r.x + 0.5, r.z) - edgeMargin(area, r.x - 0.5, r.z), mz = edgeMargin(area, r.x, r.z + 0.5) - edgeMargin(area, r.x, r.z - 0.5);
     const t1 = Math.atan2(-mz, mx), t2 = Math.atan2(mz, -mx);
@@ -204,7 +205,7 @@ export function pilot(area: SkiArea, r: Run | null, target?: (u: number) => numb
       const h = (j * Math.PI * 2) / 21;
       if (roomAhead(area, r.x, r.z, h, 4) < 3.5 || edgeMargin(area, r.x + 2 * Math.sin(h), r.z + 2 * Math.cos(h)) <= 0) continue;
       const drop = dropAlong(area, r.x, r.z, h), score = drop - 0.05 * Math.abs(wrap(h - r.yaw));
-      if (drop >= -HERRING * 0.8 && score > most) { most = score; pick = h; }
+      if (drop >= -HERRING * 0.95 && score > most) { most = score; pick = h; }
     }
     best = wrap(down - pick);
   }

@@ -585,8 +585,9 @@ async function skiAnywhereEvidence({ browser, url, out, errors, failed }) {
           log.buttonWhileSkiing = await button(page).count();
           log.pairWhileSkiing = await page.evaluate(() => window.__wilds.skis());
         }
-        // A second or so standing, hands off, to see it set off by itself; then steered on.
-        const k = r && t > 2.5 ? pilot(area, r) : 0, key = k < 0 ? "a" : k > 0 ? "d" : null;
+        // A second or so standing, hands off, to see it set off by itself; then steered on, and let go
+        // at the bottom, where hands off it stops (with no run-out brake, held keys skate it on).
+        const k = r && t > 2.5 && r.u <= U_STOP - 12 ? pilot(area, r) : 0, key = k < 0 ? "a" : k > 0 ? "d" : null;
         if (key !== held) { if (held) await page.keyboard.up(held); if (key) await page.keyboard.down(key); held = key; }
         if (r) samples.push({ t: Math.round(t * 100) / 100, key, calls: s.calls, u: r.u, s: r.s, a: r.a, v: r.v, yaw: r.yaw, fallen: r.fallen, crashes: r.crashes, done: r.done });
         if (t >= nextFrame) { await shot(page, dir, frames, "skiing", r && { t: +t.toFixed(1), u: +r.u.toFixed(1), s: +r.s.toFixed(1), v: +r.v.toFixed(2) }); nextFrame = t < 2 ? t + 0.4 : t + 1.5; }
@@ -618,8 +619,9 @@ async function skiAnywhereEvidence({ browser, url, out, errors, failed }) {
     console.log(JSON.stringify({ ...log, frames: frames.length }));
   }
 
-  // 2. High over the lift line beside the run (13 m past its left side): a real click on the button lands it on the run's edge;
-  // W takes the skis off and the button is back. At the lift base and on the lift there is none.
+  // 2. High over the open snow beside the run (13 m past its left side): a real click on the button puts the skis on right
+  // there (anywhere on the snow, founder 2026-12-21); W takes the skis off and the button is back. Over the meadow beside the
+  // lower run the button puts them on at the nearest snow. At the lift base and on the lift there is none.
   {
     const { dir, context, page } = await open("beside-the-run"), frames = [], log = {};
     try {
@@ -637,14 +639,20 @@ async function skiAnywhereEvidence({ browser, url, out, errors, failed }) {
       for (const t of [0.15, 0.35, 0.7, 1.5, 3]) { await delay(Math.max(0, t * 1000 - (Date.now() - clicked))); const s = await state(page); await shot(page, dir, frames, "landing", s.run && { t, u: +s.run.u.toFixed(1), s: +s.run.s.toFixed(1), v: +s.run.v.toFixed(2) }); }
       const s = await state(page);
       log.start = { from: s.descent.from };
-      assert.ok(Math.abs(s.descent.from.s - (leftAt(s.descent.from.u) + 1)) < 0.1, `on at the run's left side (${s.descent.from.s.toFixed(2)})`);
-      assert.ok(s.descent.from.moved > 8 && s.descent.from.moved <= REACH, `moved ${s.descent.from.moved.toFixed(1)} m onto the snow`);
+      assert.ok(s.descent.from.s < leftAt(s.descent.from.u) - 5, `on beside the run (${s.descent.from.s.toFixed(2)})`);
+      assert.ok(s.descent.from.moved < 0.05, `on right there (moved ${s.descent.from.moved.toFixed(2)} m)`);
       await page.keyboard.down("w"); await delay(150); await page.keyboard.up("w");
       await page.waitForFunction(() => !window.__wilds.ski().skiing, null, { timeout: 3000 });
       await page.waitForFunction(() => window.__wilds.skisHere().ready, null, { timeout: 5000 });
       log.buttonAfterW = await button(page).count();
       await shot(page, dir, frames, "skis-off-with-w");
       assert.equal(log.buttonAfterW, 1, "skis off on the mountain, the button is back");
+      // Over the meadow beside the lower run (below the snow line): the button, for the nearest snow.
+      await posed(page, view(230, -28, 0.55, -0.75));
+      await page.waitForFunction(() => window.__wilds.skisHere().ready, null, { timeout: 5000 });
+      log.meadow = await state(page).then((x) => ({ eagle: x.eagle, moved: x.moved }));
+      await shot(page, dir, frames, "button-over-the-meadow");
+      assert.ok(log.meadow.moved > 8 && log.meadow.moved <= REACH, `${log.meadow.moved?.toFixed(1)} m to the nearest snow`);
       // The lift base: no button; on a chair going up: none.
       await page.getByRole("button", { name: /Areas/ }).click();
       await page.getByRole("menuitem", { name: /Lift base/ }).click();
@@ -1060,7 +1068,9 @@ async function skiDownEvidence({ browser, page, url, out, read, pose, shot, summ
   assert.ok(snow > -0.01, "the skis are never under the snow");
   assert.ok(camera >= 0.5, "the camera is never in the snow");
   assert.ok(least >= 2.8, `never through a skier (${least.toFixed(2)} m)`);
-  assert.ok(checks.stoppedFromBaseStationMetres < 30, "stops at the bottom, by the base station");
+  // Let go at the bottom it ploughs only once the snow no longer pulls it on (steer.ARRIVED), so it
+  // rolls on a little further than when it ploughed anywhere below u 277: within 40 m, as test/steer.test.ts.
+  assert.ok(checks.stoppedFromBaseStationMetres < 40, `stops at the bottom, by the base station (${checks.stoppedFromBaseStationMetres.toFixed(1)} m)`);
   await delay(2500);
   screenshots.bottom = await shot("owl-arrived-at-bottom");
   await measure("bottom-after-descent");

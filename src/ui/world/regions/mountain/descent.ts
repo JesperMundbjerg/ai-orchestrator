@@ -21,7 +21,7 @@ import { inLine, intoLine, lineAt, lineUp, riding, type LineUp, type Ride } from
 import { OWL_SCALE, SKI_BACK, SKI_FRONT, SKI_GAUGE, SKI_HALF_WIDTH } from "../../owlPose.ts";
 import { BOTTOM, TOP } from "./mountain.ts";
 import type { SkiArea } from "./ski.ts";
-import { FALL, H, copyRun, runPoint, startAt, startOn, stepRun, type Run } from "./steer.ts";
+import { FALL, H, copyRun, runPoint, startAt, stepRun, type Run } from "./steer.ts";
 import type { Spot } from "./anywhere.ts";
 
 /**
@@ -56,6 +56,8 @@ export interface Descent {
   from: Spot | null;
 }
 
+/** Put on anywhere, the skis stand this many seconds more, hands off, before standing on the run-out flat takes them off. */
+export const GRACE = 3;
 /** Puts the skis on at `seconds`: the eagle steers from the pair at once. */
 export function descend(_area: SkiArea, seconds: number): Descent {
   return { since: seconds, steers: seconds, wait: 0, from: null };
@@ -146,7 +148,10 @@ export type Lap = (ride: Ride) => Riding;
  */
 export function skiing(area: SkiArea, d: Descent, lap: Lap = (ride) => riding(area, ride, { off: () => null })): Steered {
   const pair = pairAt(area), first = runPoint(area, 0, 0).yaw, f = d.from;
-  const now = f ? startOn(area, d.since, f.u, f.s, f.yaw, 0, f.yaw) : startAt(area, d.since, pair.x, pair.z, first, 0, first), was = copyRun(now, { ...now });
+  const now = f ? startAt(area, d.since, f.x, f.z, f.yaw, 0, f.yaw) : startAt(area, d.since, pair.x, pair.z, first, 0, first);
+  // Put on anywhere, on the run-out flat it stands GRACE seconds before standing still there ends the descent.
+  if (f) now.idle = -GRACE;
+  const was = copyRun(now, { ...now });
   let line: LineUp | null = null, boarded: Riding | null = null;
   const at = inLine();
   return {
