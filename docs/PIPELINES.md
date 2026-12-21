@@ -348,7 +348,7 @@ The founder's decision (2026-12-16), on Mission Control's suggestion “The crew
 
 ## Crew-only steps
 
-A step with `"by": "crew"` takes evidence only from an agent other than the team's first mate, who delegates and never builds or repairs. The first mate's own report, or evidence attached to its `done`, is refused with a message to assign a crew member:
+A step with `"by": "crew"` takes evidence only from an agent other than the team's first mate, who delegates and never builds or repairs. The first mate's own report, or evidence attached to its `done`, is refused with a message naming the crew member who has the step, or, while nobody has it, to assign one:
 
 ```bash
 /path/to/review-inbox/bin/inbox pipeline assign RUN build CREW-MEMBER     # first mate
