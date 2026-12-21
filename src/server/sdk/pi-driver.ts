@@ -15,7 +15,7 @@
 import type { PermissionAction } from "../../shared/types.ts";
 import { AgentStartingError } from "../agent-starting.ts";
 import { priorityOf, type UserInput } from "./claude-input.ts";
-import { type AnswerStore, type DriverEvent, type HarnessProcess, type HarnessSpawn, type PermissionAnswer, type PermissionRequest, type SessionDriver, spawnDirect } from "./driver.ts";
+import { accountNeeds, type AnswerStore, type DriverEvent, type HarnessProcess, type HarnessSpawn, type PermissionAnswer, type PermissionRequest, type SessionDriver, spawnDirect, USAGE_LIMIT } from "./driver.ts";
 import { piPromptBlockedOf, promptBlockedWords } from "./hook-steps.ts";
 import { PiCommandError, PiPeer } from "./pi-rpc.ts";
 import type { SdkState } from "./sessions.ts";
@@ -173,6 +173,12 @@ export class PiDriver implements SessionDriver {
   get free(): boolean {
     const state = this.state;
     return state === "idle" || state === "error";
+  }
+
+  /** A spent allowance is the usage limit; any other account error, a sign-in that failed (accountError). */
+  get stoppedWhy(): string | null {
+    if (this.state !== "error" || !this.blocked) return null;
+    return ALLOWANCE_SPENT.test(this.blocked) ? USAGE_LIMIT : accountNeeds("its sign-in failed");
   }
 
   /** Pi's own session id, once Pi has said it. */

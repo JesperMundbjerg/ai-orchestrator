@@ -517,7 +517,7 @@ export class Roster {
       let identity = base;
       // Two unnamed agents in one checkout are two people.
       for (let n = 2; out.has(identity); n++) identity = `${base}#${n}`;
-      out.set(identity, { identity, harness: a.harness, cwd: a.cwd, status: a.status, title: a.title, paneId: a.paneId, taskIds: [], sessionId: a.sessionId });
+      out.set(identity, { identity, harness: a.harness, cwd: a.cwd, status: a.status, title: a.title, paneId: a.paneId, taskIds: [], sessionId: a.sessionId, ...(a.stoppedWhy ? { stoppedWhy: a.stoppedWhy } : {}) });
     }
     const desktops = this.desktops.list();
     const desktopOf = new Map(desktops.map((d) => [`${d.harness}\0${d.sessionId}`, desktopIdentity(d.harness, d.cwd, d.sessionId)]));

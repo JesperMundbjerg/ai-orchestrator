@@ -11,6 +11,10 @@ import type { PermissionAction } from "../../shared/types.ts";
 import type { UserInput } from "./claude-input.ts";
 import type { SdkState } from "./sessions.ts";
 
+/** What the office says of a session its account stopped (a driver's `stoppedWhy`): plain words, never a harness's own code. */
+export const USAGE_LIMIT = "usage limit reached";
+export const accountNeeds = (what: string): string => `account needs attention: ${what}`;
+
 /** What a permission request shows the person. */
 export interface PermissionRequest {
   requestId: string;
@@ -65,6 +69,12 @@ export interface SessionDriver {
   readonly why: string | null;
   /** Free for the next queued delivery. */
   readonly free: boolean;
+  /**
+   * Why the session stopped on its own and waits for no answer (state "error"), in plain words: its usage limit reached,
+   * or its account needing attention. Null in any other state. It is free all the while: the next delivery is written and
+   * clears it, so a message such as "the limit is back, carry on" reaches it.
+   */
+  readonly stoppedWhy: string | null;
   open(): Promise<void>;
   /** False: not written, still the office's to deliver. */
   deliver(input: UserInput): boolean;

@@ -32,6 +32,8 @@ export interface LiveAgent {
   title: string | null;
   /** The name its backend knows it by, when it was started with one. */
   name: string | null;
+  /** Why a blocked session the office runs stopped on its own and asks nothing (a usage limit, an account to see to): WorldAgent.stoppedWhy. */
+  stoppedWhy?: string;
 }
 
 export interface AgentSource {

@@ -16,7 +16,7 @@ import type { BuildingPlan } from "./building.ts";
 import type { Vec2 } from "./spatial.ts";
 import { agentMessages, ChatMessage, Conversation, conversation, BetweenAgents, HiddenLine, teamMessages, teamWork, TellAgent, TellTeam, ThreadToggle, useStickToBottom, useThreadView, withMe, WorkRow } from "../talk/Talk.tsx";
 import { chatOrder } from "../talk/chat.ts";
-import { confirmRemove, LAMP, removable, TEAM_LAMP, teamLine } from "../talk/status.ts";
+import { agentLabel, confirmRemove, LAMP, removable, TEAM_LAMP, teamLine } from "../talk/status.ts";
 import type { Waiting } from "./WorldView.tsx";
 import { answerHeading } from "./chat.ts";
 import { agentName } from "../turn.ts";
@@ -218,7 +218,7 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
                 <CardBadge kind={w.type}>{TYPE_LABEL[w.type]}</CardBadge> {a.name} is waiting for your answer
               </button>
             ) : (
-              <button key={id} className="waiting-item" onClick={() => onAgent(id)}>{a.name} is stuck at a question: open them</button>
+              <button key={id} className="waiting-item" onClick={() => onAgent(id)}>{a.stoppedWhy ? `${a.name} stopped: ${a.stoppedWhy}. Open them` : `${a.name} is stuck at a question: open them`}</button>
             );
           })}
         </div>
@@ -241,9 +241,9 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
           {members.map((m) => (
             <li key={m.id}>
               <button className="member" onClick={() => onAgent(m.id)}>
-                <span className="lamp" style={{ background: LAMP[m.status].color }} title={LAMP[m.status].label} />
+                <span className="lamp" style={{ background: LAMP[m.status].color }} title={agentLabel(m)} />
                 <span className="member-name">{m.name}{m.role === "lead" ? <span className="muted"> · {leadTitle(team).toLowerCase()}</span> : null}</span>
-                <span className="muted member-doing">{doing(m) || LAMP[m.status].label}{m.helpers.length ? ` · ${m.helpers.length} ${m.helpers.length === 1 ? "helper" : "helpers"}` : ""}</span>
+                <span className="muted member-doing">{m.stoppedWhy ? agentLabel(m) : doing(m) || agentLabel(m)}{m.helpers.length ? ` · ${m.helpers.length} ${m.helpers.length === 1 ? "helper" : "helpers"}` : ""}</span>
               </button>
             </li>
           ))}
@@ -344,7 +344,7 @@ export function AgentPanel({ agent, world, state, waiting, asking, onConversatio
       </div>
       <div className="agent-status">
         <span className="lamp" style={{ background: LAMP[agent.status].color }} />
-        {LAMP[agent.status].label}
+        {agentLabel(agent)}
         <span className="muted">
           {" · "}{HARNESS_INFO[agent.harness].label}
           {agent.model ? <span title={agent.model.id}> · {agent.model.label}</span> : null}

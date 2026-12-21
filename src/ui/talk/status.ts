@@ -21,6 +21,11 @@ export const TEAM_LAMP: Record<TeamStatus, { color: string; label: string }> = {
   offline: { color: "#6b7280", label: "offline" },
 };
 
+/** What an agent's lamp says: why it stopped when its session stopped on its own (stoppedWhy), else its status. */
+export function agentLabel(agent: WorldAgent): string {
+  return agent.stoppedWhy ? `stopped: ${agent.stoppedWhy}` : LAMP[agent.status].label;
+}
+
 /** One line: who holds the team up when it is blocked, else how many are working. */
 export function teamLine(team: WorldTeam, agents: Map<string, WorldAgent>): { text: string; color: string } {
   const color = TEAM_LAMP[team.status].color;

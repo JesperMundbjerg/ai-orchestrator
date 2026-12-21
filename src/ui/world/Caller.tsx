@@ -2,6 +2,7 @@
 //
 //   someone waits for your answer → the same answer card as the inbox, screenshots first when it has them
 //   someone is stuck at a prompt  → who, in one line, and: let the lead handle it, or open that agent
+//   someone's session stopped     → who and why (its usage limit, its account): it asks nothing, so only open that agent
 //
 // A prompt in a terminal is answered where it is. The office cannot see what it asks (and never
 // shows the terminal), so it offers no allow or deny: pressing a key blind could approve anything.
@@ -79,6 +80,7 @@ export function CallerNote({ call, agents }: { call: Call; agents: Map<string, W
     .map((a) => {
       const own = a.id === lead.id;
       if (a.waitingOnYou) return own ? "needs your answer" : `${a.name} needs your answer`;
+      if (a.stoppedWhy) return own ? `stopped: ${a.stoppedWhy}` : `${a.name} stopped: ${a.stoppedWhy}`;
       return own ? "stuck at their own prompt" : `${a.name} is stuck at a prompt`;
     })
     .join(", ");
@@ -97,6 +99,7 @@ function said(lead: WorldAgent, stuck: WorldAgent[], waiting: Map<string, Waitin
   const who = (a: WorldAgent) => (a.id === lead.id ? "I" : a.name);
   const parts = stuck.map((a) => {
     if (waiting.has(a.id)) return `${who(a)} need${a.id === lead.id ? "" : "s"} your answer to go on`;
+    if (a.stoppedWhy) return `${who(a)} stopped: ${a.stoppedWhy}`;
     return a.id === lead.id ? "I am stuck at a prompt in my terminal" : `${a.name} is stuck at a prompt in their terminal`;
   });
   return `${parts.join(", and ")}.`;
@@ -106,8 +109,10 @@ function AtPrompt({ agent, lead, onOpen, onHandled }: { agent: WorldAgent; lead:
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const own = agent.id === lead.id;
-  // A lead who is stuck themselves cannot take a message until they are free again.
-  const leadCanHandle = !own && lead.status !== "blocked" && !lead.waitingOnYou;
+  // A lead who is stuck themselves cannot take a message until they are free again. A session that stopped on its own
+  // (stoppedWhy) has no prompt to answer: there is nothing to hand the lead.
+  const stopped = agent.stoppedWhy;
+  const leadCanHandle = !stopped && !own && lead.status !== "blocked" && !lead.waitingOnYou;
   const handOver = () => {
     setSending(true);
     api.tellAgent(lead.id, handleIt(agent)).then(onHandled, (e: Error) => (setError(e.message), setSending(false)));
@@ -115,11 +120,11 @@ function AtPrompt({ agent, lead, onOpen, onHandled }: { agent: WorldAgent; lead:
   return (
     <div className="caller-prompt">
       <div>
-        <strong>{agent.name}</strong> {own ? "is" : `(${agent.role === "lead" ? "lead" : "crew"}) is`} waiting at a question in their terminal
+        <strong>{agent.name}</strong> {own ? "" : `(${agent.role === "lead" ? "lead" : "crew"}) `}{stopped ? `stopped: ${stopped}` : "is waiting at a question in their terminal"}
         {agent.doing ? <span className="muted"> · last seen doing {agent.doing}</span> : null}
       </div>
       <div className="muted small-note">
-        {leadCanHandle ? `${lead.name} can look at it and answer it, or tell you what it needs.` : `It is answered in ${agent.name}'s terminal in herdr.`}
+        {stopped ? "It asks nothing: the next message reaches it, and it carries on with it." : leadCanHandle ? `${lead.name} can look at it and answer it, or tell you what it needs.` : `It is answered in ${agent.name}'s terminal in herdr.`}
       </div>
       <div className="row">
         {leadCanHandle ? <button className="primary small" disabled={sending} onClick={handOver}>Let {lead.name} handle it</button> : null}

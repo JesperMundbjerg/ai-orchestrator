@@ -256,7 +256,8 @@ export class SdkSource {
     for (const { record, driver } of this.entries.values()) {
       const status = statusOf(driver.state);
       if (!status) continue;
-      out.push({ paneId: `${SDK_HANDLE}${record.id}`, harness: record.harness, sessionId: null, cwd: record.cwd, status, title: null, name: record.name });
+      const stoppedWhy = status === "blocked" ? driver.stoppedWhy : null;
+      out.push({ paneId: `${SDK_HANDLE}${record.id}`, harness: record.harness, sessionId: null, cwd: record.cwd, status, title: null, name: record.name, ...(stoppedWhy ? { stoppedWhy } : {}) });
     }
     return out;
   }

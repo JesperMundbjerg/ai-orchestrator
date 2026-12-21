@@ -4,6 +4,7 @@
 
 import { resolve } from "node:path";
 import type { AdapterLane, Lane, ProjectQueue, Repository, WorldAgent, WorldState } from "../shared/types.ts";
+import { whyBlocked } from "../shared/stuck.ts";
 import { InboxError } from "./errors.ts";
 
 /**
@@ -62,7 +63,7 @@ function laneOf(lane: AdapterLane, state: WorldState, registered: ReturnType<Lan
     // Git's word for the checkout the agent stands in, which is the lane's worktree when it has one: a standing team has no path to look it up by.
     branch: agent?.branch ?? null,
     carrying: [],
-    why: !agent ? nobody(lane, registered) : status === "offline" ? `${agent.name} is not running${where}` : status === "blocked" ? `${agent.name} is stuck at a prompt` : null,
+    why: !agent ? nobody(lane, registered) : status === "offline" ? `${agent.name} is not running${where}` : status === "blocked" ? whyBlocked(agent) : null,
   };
 }
 

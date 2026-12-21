@@ -638,6 +638,12 @@ export interface WorldAgent {
   role: AgentRole;
   /** It has asked you something in the inbox and says it cannot go on until you answer. */
   waitingOnYou: boolean;
+  /**
+   * Why its session stopped on its own, in plain words the service fills ("usage limit reached", "account needs attention:
+   * billing"): it is blocked, yet asks nothing, neither you (waitingOnYou) nor at a prompt, and still takes messages, the
+   * next of which it carries on with. Absent otherwise.
+   */
+  stoppedWhy?: string;
   /** What it is doing right now, from its harness's own events: "Bash: npm test". */
   doing: string | null;
   /** Sub-agents it has running, such as reviewers. */

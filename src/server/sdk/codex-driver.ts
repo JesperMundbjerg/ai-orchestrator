@@ -27,7 +27,7 @@ import {
   type CodexUserInput,
 } from "./codex-protocol.ts";
 import { NOT_TAKEN, type RequestId, RpcPeer } from "./codex-rpc.ts";
-import { type AnswerStore, type DriverEvent, type HarnessProcess, type HarnessSpawn, type PermissionAnswer, type PermissionRequest, type SessionDriver, spawnDirect } from "./driver.ts";
+import { accountNeeds, type AnswerStore, type DriverEvent, type HarnessProcess, type HarnessSpawn, type PermissionAnswer, type PermissionRequest, type SessionDriver, spawnDirect, USAGE_LIMIT } from "./driver.ts";
 import type { SdkState } from "./sessions.ts";
 
 export interface CodexSessionSpec {
@@ -70,6 +70,13 @@ export interface CodexDriverOptions {
 export const codexTurnKey = (turnId: string): string => `codex-turn:${turnId}`;
 
 const DIFF_LIMIT = 200_000;
+/** What the office says of each of Codex's account errors (CODEX_ACCOUNT_ERRORS). */
+const CODEX_STOPPED: Readonly<Record<string, string>> = {
+  usageLimitExceeded: USAGE_LIMIT,
+  rateLimitExceeded: USAGE_LIMIT,
+  sessionBudgetExceeded: "its session budget is spent",
+  unauthorized: accountNeeds("its sign-in failed"),
+};
 const IMAGE_TYPES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 /** How many delivered or finished ids are remembered, against replays. */
 const REMEMBERED = 200;
@@ -101,6 +108,8 @@ export class CodexDriver implements SessionDriver {
   private interruptWanted = false;
   private ending = false;
   private blocked: string | null = null;
+  /** What the office says of `blocked` (stoppedWhy). */
+  private blockedAs: string | null = null;
   private reason: string | null = null;
   private closeReason: string | null = null;
   private readonly pending = new Map<string, Pending>();
@@ -152,6 +161,10 @@ export class CodexDriver implements SessionDriver {
   get free(): boolean {
     const state = this.state;
     return state === "idle" || state === "error";
+  }
+
+  get stoppedWhy(): string | null {
+    return this.state === "error" ? this.blockedAs : null;
   }
 
   /** Codex's own thread id, once the app-server has named it. */
@@ -442,7 +455,7 @@ export class CodexDriver implements SessionDriver {
 
   private statusChanged(status: CodexThreadStatus | undefined): void {
     if (!status) return;
-    if (status.type === "systemError") this.blocked = "Codex reported an error on this thread";
+    if (status.type === "systemError") this.blocked = this.blockedAs = "Codex reported an error on this thread";
     else if (status.type === "active") this.running = true;
     else if (status.type === "idle" && !this.awaiting && this.running) {
       this.running = false;
@@ -457,7 +470,10 @@ export class CodexDriver implements SessionDriver {
     if (willRetry) return this.note(`Codex retries after: ${error.message}`);
     const info = error.codexErrorInfo;
     const kind = typeof info === "string" ? info : info && typeof info === "object" ? Object.keys(info)[0] : undefined;
-    if (kind && CODEX_ACCOUNT_ERRORS.has(kind)) this.blocked = error.message || kind;
+    if (kind && CODEX_ACCOUNT_ERRORS.has(kind)) {
+      this.blocked = error.message || kind;
+      this.blockedAs = CODEX_STOPPED[kind] ?? accountNeeds(kind);
+    }
     else this.note(`a turn failed: ${error.message}`);
     this.emitState();
   }

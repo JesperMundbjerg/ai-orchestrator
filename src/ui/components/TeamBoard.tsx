@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type DragEvent } from "react";
 import { HARNESS_INFO } from "../../shared/harnesses.ts";
 import type { InboxState, StandingLane, SwitchesView, WorldAgent, WorldState, WorldTeam } from "../../shared/types.ts";
 import { api } from "../api.ts";
-import { confirmRemove, LAMP, removable, TEAM_LAMP, teamLine } from "../talk/status.ts";
+import { agentLabel, confirmRemove, LAMP, removable, TEAM_LAMP, teamLine } from "../talk/status.ts";
 import { HiddenLine, MessageRow, TellTeam, ThreadToggle, useThreadView, withMe, WorkRow } from "../talk/Talk.tsx";
 import { TellAllLeads } from "./TellAllLeads.tsx";
 import { SwitchHarness } from "./SwitchHarness.tsx";
@@ -225,10 +225,11 @@ function TeamColumn({ team, world, agents, state, over, target, run, clearError,
 
 function MemberCard({ agent, team, state, run, switches, holds }: { agent: WorldAgent; team: WorldTeam | null; state: InboxState; run: (p: Promise<unknown>) => void; switches: SwitchesView | undefined; holds?: string[] }) {
   const talk = talkMark(agent);
-  const doing = agent.doing ?? state.tasks.find((t) => agent.taskIds.includes(t.id) && t.activity)?.activity ?? agent.title ?? LAMP[agent.status].label;
+  // A session that stopped on its own says why, over whatever it was last doing.
+  const doing = agent.stoppedWhy ? agentLabel(agent) : agent.doing ?? state.tasks.find((t) => agent.taskIds.includes(t.id) && t.activity)?.activity ?? agent.title ?? agentLabel(agent);
   return (
     <li className="member card-member" draggable onDragStart={(e) => e.dataTransfer.setData("text/agent", agent.id)} title="Drag to another team">
-      <span className="lamp" style={{ background: LAMP[agent.status].color }} title={LAMP[agent.status].label} />
+      <span className="lamp" style={{ background: LAMP[agent.status].color }} title={agentLabel(agent)} />
       <span className="member-name">
         {agent.name}
         {agent.waitingOnYou ? <span className="type decide"> waits for you</span> : null}

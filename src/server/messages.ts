@@ -55,6 +55,11 @@ const REVIEWED_SHOWN = 30;
 const MAX_TEXT = 8000;
 /** An agent is free for a new prompt when it has finished its turn and is not asking anything. */
 const FREE: ReadonlySet<WorldAgent["status"]> = new Set(["idle", "done"]);
+/**
+ * Free, or blocked only because its session stopped on its own (stoppedWhy: a usage limit, an account to see to), which
+ * asks nothing and takes the next message as its harness does: "the limits are back, carry on" reaches it.
+ */
+const takesPrompt = (agent: WorldAgent): boolean => FREE.has(agent.status) || Boolean(agent.stoppedWhy);
 /** What queued up while an agent was busy is typed as one prompt; this many at most, the rest in the next. */
 const MAX_BATCHED = 50;
 /** Startup refusals are safe to retry, but a pane with nobody behind it must not wait forever. */
@@ -646,7 +651,7 @@ export class Messages {
       const agent = state.agents.find((a) => a.paneId === paneId);
       if (!agent || busy.has(agent.id)) continue;
       busy.add(agent.id);
-      if (FREE.has(agent.status)) sends.push(this.whenFree(agent, () => this.typeReply(reply, agent)));
+      if (takesPrompt(agent)) sends.push(this.whenFree(agent, () => this.typeReply(reply, agent)));
     }
     for (const [agentId, rows] of queued) {
       if (busy.has(agentId)) continue;
@@ -665,7 +670,7 @@ export class Messages {
         if (failed) this.changed();
         continue;
       }
-      if (agent?.paneId && FREE.has(agent.status)) sends.push(this.whenFree(agent, () => this.send(rows.slice(0, MAX_BATCHED), agent, state)));
+      if (agent?.paneId && takesPrompt(agent)) sends.push(this.whenFree(agent, () => this.send(rows.slice(0, MAX_BATCHED), agent, state)));
     }
     await Promise.all(sends);
     // Observe a drain immediately, even if new messages arrive before the next poll.

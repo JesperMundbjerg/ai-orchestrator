@@ -22,7 +22,7 @@ import type {
 import { AgentStartingError } from "../agent-starting.ts";
 import { MessageQueue, type UserInput, userMessage } from "./claude-input.ts";
 import { type ClaudeSessionSpec, claudeOptions } from "./claude-options.ts";
-import type { AnswerStore, DriverEvent, PermissionAnswer, PermissionRequest, SessionDriver } from "./driver.ts";
+import { accountNeeds, type AnswerStore, type DriverEvent, type PermissionAnswer, type PermissionRequest, type SessionDriver, USAGE_LIMIT } from "./driver.ts";
 import type { SdkState } from "./sessions.ts";
 
 export type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => Query;
@@ -50,15 +50,15 @@ export interface DriverOptions {
   handled?: (uuid: string) => void;
 }
 
-/** What claude reports that only the person can fix: the session is blocked on it, not cut. */
-const ACCOUNT_ERRORS = new Set([
-  "authentication_failed",
-  "oauth_org_not_allowed",
-  "account_on_hold",
-  "verification_required",
-  "billing_error",
-  "rate_limit",
-  "cloud_credential_error",
+/** What claude reports that only the person can fix, and what the office says of it: the session stops on it, not cut. */
+const ACCOUNT_ERRORS: ReadonlyMap<string, string> = new Map([
+  ["authentication_failed", accountNeeds("its sign-in failed")],
+  ["oauth_org_not_allowed", accountNeeds("its organization does not allow this sign-in")],
+  ["account_on_hold", accountNeeds("it is on hold")],
+  ["verification_required", accountNeeds("it needs verifying")],
+  ["billing_error", accountNeeds("billing")],
+  ["rate_limit", USAGE_LIMIT],
+  ["cloud_credential_error", accountNeeds("its cloud credentials")],
 ]);
 
 export const ENDING_TEXT = "This session is ending: no new tool calls.";
@@ -141,6 +141,10 @@ export class ClaudeDriver implements SessionDriver {
   get free(): boolean {
     const state = this.state;
     return state === "idle" || state === "error";
+  }
+
+  get stoppedWhy(): string | null {
+    return this.state === "error" && this.accountError ? (ACCOUNT_ERRORS.get(this.accountError) ?? null) : null;
   }
 
   /** The last of claude's error output, for diagnostics. */
