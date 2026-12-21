@@ -84,3 +84,16 @@ test("an evidence file that cannot be read is refused by name (422) and nothing 
   });
   assert.equal(p.get(run.id).revision, run.revision); assert.equal(files(), 0); assert.equal(copied(), 0);
 });
+
+test("status names the evidence kinds a step needs and those it holds, so a report missing its screenshots reads as missing", t => {
+  const { p, run, crew, shots, kept } = office(t);
+  const line = () => p.status(crew, run.id).text.split("\n").find(l => l.startsWith("visual: "))!;
+  assert.match(line(), /needs artifact, report; holds nothing \(no artifact or report yet\)/);
+  let r = p.report(crew, { runId: run.id, clientId: "only-report", expectedRevision: run.revision, nodeId: "visual", notes: "checked", evidence: [{ kind: "report", summary: "report", path: kept }] });
+  assert.match(line(), /^visual: reported .*; needs artifact, report; holds report \(no artifact yet\)/);
+  const shot = join(shots, "screen.png"); writeFileSync(shot, "synthetic screenshot\n");
+  r = p.report(crew, { runId: run.id, clientId: "shot", expectedRevision: r.revision, nodeId: "visual", notes: "checked", evidence: [{ kind: "artifact", summary: "shot", path: shot }] });
+  assert.match(line(), /; needs artifact, report; holds report, artifact(?! \(no)/);
+  p.done(crew, { runId: run.id, clientId: "done", expectedRevision: r.revision, nodeId: "visual", notes: "checked", evidence: [] });
+  assert.match(line(), /^visual: done .*; needs artifact, report; holds report, artifact/);
+});

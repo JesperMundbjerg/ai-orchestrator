@@ -164,7 +164,9 @@ export const DETAIL: Record<string, string> = {
   inbox pipeline branch RUN --base SHA [--candidate SHA] --notes "why" [--client-id ID]
   inbox pipeline abandon RUN --notes "why" [--client-id ID]
   inbox pipeline assign RUN NODE AGENT
-  inbox pipeline report RUN NODE --report FILE --notes "result"
+  inbox pipeline report RUN NODE --report FILE [--screenshot FILE (repeat) --url URL (repeat)] --notes "result"
+      --screenshot and --url add artifact evidence; each flag and its value are their own words (a list built in one
+      $VAR is one word in zsh: use an array, "\${a[@]}"); a word past RUN NODE is refused, nothing sent
   inbox pipeline done RUN NODE [--report FILE --check "command" --exit-code 0] --notes "result"
       crew: complete the step assigned to you, with its evidence (the same rules as the first mate's). The plan (run-bound),
       approvals, another member's step, and every step in a workflow with "closedBy": "lead" stay the first mate's.

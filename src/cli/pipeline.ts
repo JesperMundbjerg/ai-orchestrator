@@ -24,6 +24,12 @@ const integer = (v: unknown, name: string): number | undefined => {
 export async function pipelineCommand(args: string[], flags: Flags, session: SessionInput): Promise<void> {
   let [operation, positionalRun, node, agent] = args;
   if (!["start", "branch", "abandon", "assign", "done", "reopen", "report", "check", "status", "gate", "waiver", "telemetry"].includes(operation ?? "")) throw new Error(`${inboxCommand("pipeline")} start|branch|abandon|assign|done|reopen|report|check|status|gate|waiver|telemetry; --json FILE accepts a full operation payload`);
+  // A word past what the operation takes was once dropped unread: zsh never splits an unquoted $S, so seven
+  // `--screenshot FILE` pairs built in a loop arrived as one word, and a report went in with only its --report (2026-12-21).
+  const takes = operation === "assign" ? 3 : ["done", "report", "reopen", "check"].includes(operation!) ? 2 : 1;
+  const extra = args.slice(1 + takes);
+  if (extra.length) throw new Error(`${inboxCommand(`pipeline ${operation}`)} takes ${["RUN", "NODE", "AGENT"].slice(0, takes).join(" ")}; nothing was sent, since ${extra.map(w => JSON.stringify(w.length > 120 ? `${w.slice(0, 120)}…` : w)).join(", ")} would not be read. `
+    + `A flag inside one word (quoted, or an unquoted $VAR, which zsh never splits) is not a flag: pass each flag and its value as its own word, e.g. a=(); for f in *.png; do a+=(--screenshot "$f"); done; … "\${a[@]}"`);
   if (operation === "telemetry") {
     // Read-only, for any agent: it names no session and changes nothing.
     const query = new URLSearchParams();
