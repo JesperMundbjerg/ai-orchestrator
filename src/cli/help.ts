@@ -163,8 +163,11 @@ export const DETAIL: Record<string, string> = {
                                   its task with the Writes line as your message, in one call; prints its name, handle or pane,
                                   worktree, model and the task's thread. inbox crew shows it as the Start line of a choice that
                                   runs in the office
-  inbox crew finish NAME          once a member's work has landed: end its session or close its pane, and remove its crew
-                                  worktree, branch and port (as inbox pane finish); one in your checkout is only closed
+  inbox crew finish NAME [--force]
+                                  once a member's work has landed: end its session or close its pane, and remove its crew
+                                  worktree, branch and port (as inbox pane finish); one in your checkout is only closed. A
+                                  commit replayed onto the integration branch (rebased or cherry-picked, the same patch) has
+                                  landed. --force finishes it with commits not landed, and keeps its branch
   inbox crew revive NAME          in a revived project, bring back a finished crew member with its own conversation
   inbox crew move NAME --to TEAM  move a member of your crew (its name or its crew worktree) to another team of the same repository,
                                   with its crew worktree and dev server port: its pane, conversation, branch and uncommitted work stay
@@ -238,7 +241,8 @@ export const DETAIL: Record<string, string> = {
                                   its branch, and free its port. Refused while someone works there, while anything still runs
                                   there once its panes are closed (stop its dev server first: the office stops nothing it did
                                   not start), or while anything is uncommitted; commits not on the integration branch refuse
-                                  too, unless --force, which keeps the branch. A removal that stops part way says what is left
+                                  too (one replayed onto it, the same patch, has landed), unless --force, which keeps the
+                                  branch. A removal that stops part way says what is left
                                   and keeps the record: run it again to finish it, also for a half-removed folder whose record
                                   is gone (by its name)`,
   "cards": `  Cards: a reply, a question or a fix on a page comment may be a card that the page and the office both show.

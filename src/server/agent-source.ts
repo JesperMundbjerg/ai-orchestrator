@@ -6,6 +6,7 @@
 import type { Said } from "../shared/envelope.ts";
 import type { ConversationEntry, Harness, Presence } from "../shared/types.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
+import type { LeftoverSession } from "./sdk/sdk-source.ts";
 
 /**
  * Where a session the office runs itself is opened (`openSession`): its agent, team and worktree, its seat, and the harness's
@@ -59,6 +60,12 @@ export interface AgentSource {
   conversation?(paneId: string): { entries: ConversationEntry[]; earlier: boolean };
   /** Stops the running turn; the session stays, idle. */
   interrupt?(paneId: string): Promise<void>;
+  /**
+   * Ends what still runs of the office's own sessions in `folder` that it no longer runs (one cut when a reattach failed, its
+   * keeper and claude left running), by their records, before a finished worktree is removed; their records end with `why`.
+   * Returns those ended and those still running. The office's own sessions only: herdr has none.
+   */
+  releaseIn?(folder: string, why: string): Promise<{ released: LeftoverSession[]; left: LeftoverSession[] }>;
   /**
    * A session the office runs itself, opened and not started: its `sdk:` handle, which `startAgent` starts. The office's own
    * sessions only; herdr has none.

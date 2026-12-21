@@ -83,6 +83,14 @@ export interface SdkRuntime {
 /** Pi takes no permission rules from the person's Claude settings: its own questions are the founder's (pi-driver.ts). */
 const NO_RULES: PermissionRules = { defaultMode: null, allow: [], ask: [], deny: [], notes: [] };
 
+/** A session of the office's own that it no longer runs, which `releaseIn` ended or could not end. */
+export interface LeftoverSession {
+  handle: string;
+  agentId: string | null;
+  /** The name it was started with. */
+  name: string | null;
+}
+
 /** How the person's harness executables are found: `resolveClaude` and `resolvePi` (a test passes its own). */
 export interface HarnessFinders {
   claude(env: NodeJS.ProcessEnv): Promise<string | null>;
@@ -237,8 +245,11 @@ export interface SdkSourceOptions {
   /** How long a delivery may wait for claude's receipt. */
   receiptMs?: number;
   driver?: { wedgeMs?: number; settleMs?: number; graceMs?: number };
-  /** How long `released` waits for a session's keeper and claude to exit, before and after ending them by their record. */
-  release?: { releaseMs?: number; pollMs?: number };
+  /**
+   * How long `released` waits for a session's keeper and claude to exit, before and after ending them by their record, and
+   * how long `releaseIn` waits for those of a session it ended by its record (`leftoverMs`: its keeper's own grace included).
+   */
+  release?: { releaseMs?: number; pollMs?: number; leftoverMs?: number };
   log?: (line: string) => void;
   /**
    * What a session in `cwd` starts with beside the person's environment, which it never overrides: a crew worktree's dev
@@ -427,6 +438,36 @@ export class SdkSource {
     const ended = this.sessions.endByRecord(id);
     for (const line of [...ended.signalled, ...ended.refused]) this.log(`sdk: releasing ${line}`);
     return wait();
+  }
+
+  /**
+   * Ends what still runs of the office's own sessions in `folder` that it no longer runs: a record not ended whose keeper or
+   * claude still runs there (one cut when a reattach failed, say), as a finished worktree must. Each is ended by its record
+   * as recovery ends one (keeper.json: its pid, start time and folder verified; a pid that cannot be verified is never
+   * signalled), waited for, and its record ended (`why`); one with nothing left running is only ended. A session the office
+   * runs is `closePane`'s, and one still starting is left. Returns those ended, and those still running.
+   */
+  async releaseIn(folder: string, why: string): Promise<{ released: LeftoverSession[]; left: LeftoverSession[] }> {
+    const out: { released: LeftoverSession[]; left: LeftoverSession[] } = { released: [], left: [] };
+    const { leftoverMs = 15_000, pollMs = 100 } = this.options.release ?? {};
+    for (const r of this.sessions.live()) {
+      if (this.entries.has(r.id) || r.state === "starting" || !(r.cwd === folder || r.cwd.startsWith(`${folder}/`))) continue;
+      const which: LeftoverSession = { handle: `${SDK_HANDLE}${r.id}`, agentId: r.agentId, name: r.name };
+      if (this.sessions.quiet(r.id)) {
+        this.sessions.ended(r.id, why);
+        continue;
+      }
+      const ended = this.sessions.endByRecord(r.id);
+      for (const line of [...ended.signalled, ...ended.refused]) this.log(`sdk: releasing ${line}`);
+      let quiet = false;
+      for (const end = Date.now() + leftoverMs; !(quiet = this.sessions.quiet(r.id)) && Date.now() < end; await new Promise((done) => setTimeout(done, pollMs)));
+      if (quiet) {
+        this.sessions.ended(r.id, why);
+        out.released.push(which);
+      } else out.left.push(which);
+    }
+    if (out.released.length) this.onChange();
+    return out;
   }
 
   /** Starts the session `open` made. Anything that fails before the harness has answered (claude's initialize, Pi's state) is an AgentStartingError. */

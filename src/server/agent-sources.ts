@@ -9,6 +9,7 @@ import type { Said } from "../shared/envelope.ts";
 import type { ConversationEntry, Harness } from "../shared/types.ts";
 import type { AgentSource, LiveAgent, SessionPlace } from "./agent-source.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
+import type { LeftoverSession } from "./sdk/sdk-source.ts";
 
 /** What the composite needs of the SDK backend (sdk/sdk-source.ts SdkSource). */
 export interface SessionSource {
@@ -28,6 +29,7 @@ export interface SessionSource {
   effort?(handle: string): { current: string | null; levels: string[] } | null;
   setEffort?(handle: string, level: string): Promise<void>;
   keepEffort?(handle: string, level: string): void;
+  releaseIn?(folder: string, why: string): Promise<{ released: LeftoverSession[]; left: LeftoverSession[] }>;
 }
 
 const isSession = (handle: string): boolean => handle.startsWith("sdk:");
@@ -59,6 +61,10 @@ export class AgentSources implements AgentSource {
 
   available(): boolean {
     return this.herdr.available();
+  }
+  // Only the office's own sessions are left behind by a record; herdr's panes are closed by folder (finish-cleanup.ts).
+  async releaseIn(folder: string, why: string): Promise<{ released: LeftoverSession[]; left: LeftoverSession[] }> {
+    return this.sessions.releaseIn ? this.sessions.releaseIn(folder, why) : { released: [], left: [] };
   }
 
   live(): LiveAgent[] {

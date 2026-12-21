@@ -22,6 +22,7 @@ import { FinishCleanup, type FinishScope } from "./finish-cleanup.ts";
 import { branchExists, branchNotLanded, checkoutOf, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePort, git, gitfileRepo, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, processesIn, refName, removeCrewFolder, removeWorktreeWithGit, stopProcesses, uncommitted, unlinkDependencyLinks, unlockStaleClaude, untrack, WorktreeLocked, type Checkout } from "./worktrees.ts";
 import type { AgentSource } from "./agent-source.ts";
 import { SdkPreview } from "./sdk/preview.ts";
+import type { LeftoverSession } from "./sdk/sdk-source.ts";
 import { FIRST_MATE_CHOICE, briefArgument, briefFlags, crewMemberBrief, firstMate, resumeFlags, standingLead, type Briefs } from "./briefs.ts";
 import type { Messages } from "./messages.ts";
 import type { Pipelines } from "./pipelines/store.ts";
@@ -52,6 +53,29 @@ function gitWorktreeAdd(repoRoot: string, path: string, branch: string, base: st
 
 /** "1 commit", "2 commits"; `plural` for other forms ("1 commit is", "2 commits are"). */
 const count = (n: number, one: string, plural = `${one}s`) => `${n} ${n === 1 ? one : plural}`;
+
+/**
+ * Of the commits `tip` has that `ref` lacks by history, how many have no copy on `ref` by patch (`git cherry`'s `+`): a commit
+ * replayed onto it (rebased or cherry-picked, the same patch under another id) has landed. Both are read in the main checkout
+ * `repoRoot`, where a landing ref such as `HEAD` means its branch. A merge has no patch of its own and always counts. Null
+ * when git cannot say.
+ */
+function unlandedPatches(repoRoot: string, tip: string, ref: string): number | null {
+  try {
+    const target = git(repoRoot, ["rev-parse", "--verify", `${ref}^{commit}`]);
+    const from = git(repoRoot, ["rev-parse", "--verify", `${tip}^{commit}`]);
+    return Number(git(repoRoot, ["rev-list", "--count", "--right-only", "--cherry-pick", `${target}...${from}`]));
+  } catch {
+    return null;
+  }
+}
+
+/** `byHistory` commits not on `ref`, split by patch: those still to land, and those replayed onto it already. All unlanded when git cannot say. */
+function byPatch(repoRoot: string, tip: string | null, ref: string, byHistory: number): { ahead: number; replayed: number } {
+  if (!byHistory) return { ahead: 0, replayed: 0 };
+  const left = tip ? unlandedPatches(repoRoot, tip, ref) : null;
+  return left === null ? { ahead: byHistory, replayed: 0 } : { ahead: left, replayed: byHistory - left };
+}
 /** Processes as a finish refusal names them: each command with its pid. */
 const describeProcesses = (running: Array<{ pid: number; command: string }>) => [...new Set(running.map((p) => `${p.command} (pid ${p.pid})`))].join(", ");
 
@@ -69,9 +93,11 @@ interface CrewPlan {
   leftover: boolean;
   /** Whether it has a crew worktree record (`team_worktrees`); a leftover found by its name may have none. */
   recorded: boolean;
-  /** Uncommitted changes, and commits its landing branch lacks. */
+  /** Uncommitted changes, and commits its landing branch lacks by patch: one replayed onto it already (rebased or cherry-picked, `git cherry`'s `-`) has landed. */
   changes: number;
   ahead: number;
+  /** Commits its landing branch lacks by history whose patch is on it already: landed, and not in `ahead`. */
+  replayed: number;
   devPort: number | null;
   /** Why it must stay, with the error code; null when it can go. */
   refusal: { text: string; code: string } | null;
@@ -631,9 +657,10 @@ export class Teams {
   /**
    * A lead finishes a crew member (`crew_finish`): one in a crew worktree as `finishWorktree` does, by its worktree or
    * its name; one working in the lead's own checkout (started `shared`) by closing its pane, which leaves its work in that
-   * checkout for the team to land. Refused while it works, and never for a standing team, whose sessions are lanes.
+   * checkout for the team to land. Refused while it works, and never for a standing team, whose sessions are lanes. `force`
+   * finishes a crew worktree whose commits have not all landed, keeping its branch, as `inbox pane finish --force` does.
    */
-  async finishCrew(session: SessionInput, member: string): Promise<{ ok: true; note: string; closed: string[]; left: string[] }> {
+  async finishCrew(session: SessionInput, member: string, opts: { force?: boolean } = {}): Promise<{ ok: true; note: string; closed: string[]; left: string[] }> {
     const me = this.roster.resolve(session);
     if (!me.teamId) throw new InboxError(409, "you are on no team, so no crew member is yours to finish");
     const team = this.store.team(me.teamId);
@@ -646,8 +673,8 @@ export class Teams {
       && (a.name.toLowerCase() === wanted.toLowerCase() || (!!a.paneId && panes.has(a.paneId))));
     const top = (cwd: string | null) => (cwd ? checkoutOf(cwd)?.top ?? null : null);
     const crew = them && (team.crewWorktrees ?? []).find((c) => top(them.cwd) === c.path);
-    if (crew) return this.finishWorktree(session, crew.path);
-    if (!them || !me.cwd || top(them.cwd) === null || top(them.cwd) !== top(me.cwd)) return this.finishWorktree(session, wanted);
+    if (crew) return this.finishWorktree(session, crew.path, opts);
+    if (!them || !me.cwd || top(them.cwd) === null || top(them.cwd) !== top(me.cwd)) return this.finishWorktree(session, wanted, opts);
     if (team.standing) throw new InboxError(409, `${team.name} is a standing team: its sessions are lanes, never closed this way; recover a lane onto its replacement (lane_recover)`);
     if (them.status === "working") throw new InboxError(409, `${them.name} is working: finish it once its turn has ended and its work is committed`);
     if (!them.paneId) throw new InboxError(409, `the office sees no pane of ${them.name}'s to close`);
@@ -878,9 +905,11 @@ export class Teams {
     if (plan.refusal) throw new InboxError(409, `${name} is not finished: ${plan.refusal.text}`, plan.refusal.code);
     const cleanup = this.source?.available() ? await FinishCleanup.plan(this.source, { ...this.finishScope(team, plan.path, plan.repoRoot), worktreeOnly: true }) : null;
     if (cleanup?.refusal) throw new InboxError(409, `${name} cannot be finished: ${cleanup.refusal}`);
+    let leftovers: string[] = [];
     if (!cleanup && plan.top) {
       const office = this.officeSessionsIn(plan.top);
       if (office.length) throw new InboxError(409, `herdr is not running, so nothing in ${plan.top} is closed, and ${office.join(" and ")} ${office.length === 1 ? "works" : "work"} there in the office: nothing was removed`, "finish_running");
+      leftovers = await this.releaseLeftovers(plan.path, name, "");
       const running = await processesIn(plan.top);
       if (running.length) throw new InboxError(409, `herdr is not running, so the panes in ${plan.top} cannot be closed, and ${describeProcesses(running)} still ${running.length === 1 ? "runs" : "run"} there: nothing was removed`, "finish_running");
     }
@@ -891,6 +920,7 @@ export class Teams {
     } catch (err) {
       throw new InboxError(502, `a pane or the workspace of ${plan.path} could not be closed (${(err as Error).message}): nothing was removed`);
     }
+    if (cleanup) leftovers = await this.releaseLeftovers(plan.path, name, cleanup.summary());
     let said: string;
     try {
       said = await this.removeCrew(plan);
@@ -900,8 +930,27 @@ export class Teams {
       throw new InboxError(502, `${err.message}. ${kept}: inbox pane finish ${name} again finishes it once that is dealt with.${cleanup ? cleanup.summary() : ""}`, "finish_incomplete");
     }
     if (cleanup) await this.closeWorkspaces(team, cleanup);
-    const note = `${name} is finished: ${said}${cleanup ? cleanup.summary() : ""}`;
-    return { ok: true, note, closed: cleanup?.closed ?? [], left: cleanup?.left ?? [] };
+    const ended = leftovers.length ? ` Ended in the office: ${leftovers.join("; ")}.` : "";
+    const note = `${name} is finished: ${said}${cleanup ? cleanup.summary() : ""}${ended}`;
+    return { ok: true, note, closed: [...(cleanup?.closed ?? []), ...leftovers], left: cleanup?.left ?? [] };
+  }
+
+  /**
+   * Ends the office's own sessions left running in a crew worktree being finished that it no longer runs (one a failed
+   * reattach cut, its keeper and claude still there), by their records, before the folder goes; their records end. Returns
+   * a line for each. Refuses (`finish_running`), with the worktree, branch and port kept, while one could not be ended:
+   * its keeper or claude is not verifiably the one its record names, and the office stops nothing else.
+   */
+  private async releaseLeftovers(folder: string, name: string, summary: string): Promise<string[]> {
+    const done = await this.source?.releaseIn?.(folder, "its crew worktree was finished");
+    if (!done) return [];
+    const agents = this.state().agents;
+    const who = (s: LeftoverSession) => (s.agentId ? agents.find((a) => a.id === s.agentId)?.name : undefined) ?? s.name ?? "a session";
+    if (done.left.length) {
+      const names = done.left.map(who);
+      throw new InboxError(409, `${name} is not finished: ${names.join(" and ")}'s session, which the office no longer runs, still runs in ${folder}, and the office could not verify its keeper or claude as the one its record names, so it stopped nothing. Its worktree, branch and port are kept.${summary}`, "finish_running");
+    }
+    return done.released.map((s) => `${who(s)}'s session, which the office no longer ran though its keeper and claude still did (${s.handle})`);
   }
 
   /**
@@ -932,10 +981,10 @@ export class Teams {
     const working = this.state().agents.filter((a) => inside(a.cwd) && a.status === "working");
     const landing = this.repos.landing(checkout);
     const changes = uncommitted(checkout.top, { dependencyLinks: true });
-    const ahead = notLanded(checkout.repoRoot, checkout.top, landing.ref);
     let head: string | null = null;
     try { head = git(checkout.top, ["rev-parse", "HEAD"]); } catch { /* an unborn HEAD: nothing to compare a leftover with */ }
-    const plan: CrewPlan = { path: crew.path, top: checkout.top, repoRoot: checkout.repoRoot, branch: checkout.branch, landing, head, leftover: false, recorded: true, changes, ahead, devPort: crew.devPort, refusal: null };
+    const { ahead, replayed } = byPatch(checkout.repoRoot, head, landing.ref, notLanded(checkout.repoRoot, checkout.top, landing.ref));
+    const plan: CrewPlan = { path: crew.path, top: checkout.top, repoRoot: checkout.repoRoot, branch: checkout.branch, landing, head, leftover: false, recorded: true, changes, ahead, replayed, devPort: crew.devPort, refusal: null };
     if (working.length) plan.refusal = { text: `${working.map((a) => a.name).join(" and ")} ${working.length === 1 ? "is" : "are"} still working in it`, code: "finish_working" };
     else if (changes) plan.refusal = { text: `${count(changes, "uncommitted change")} in ${checkout.top}: commit and land ${changes === 1 ? "it" : "them"} first. Nothing was closed or removed.`, code: "finish_uncommitted" };
     else if (ahead && !force) plan.refusal = { text: `${count(ahead, "commit")} not on ${landing.name}: land ${ahead === 1 ? "it" : "them"} first, or finish it anyway with --force and keep its branch. Nothing was closed or removed.`, code: "finish_unlanded" };
@@ -951,7 +1000,7 @@ export class Teams {
    */
   private leftoverPlan(path: string, repoHint: string | null, devPort: number | null, recorded: boolean): CrewPlan {
     const repoRoot = gitfileRepo(path) ?? repoHint;
-    const plan: CrewPlan = { path, top: null, repoRoot, branch: null, landing: null, head: null, leftover: false, recorded, changes: 0, ahead: 0, devPort, refusal: null };
+    const plan: CrewPlan = { path, top: null, repoRoot, branch: null, landing: null, head: null, leftover: false, recorded, changes: 0, ahead: 0, replayed: 0, devPort, refusal: null };
     const main = repoRoot ? checkoutOf(repoRoot) : null;
     if (!repoRoot || !main) return plan;
     const landing = this.repos.landing(main);
@@ -959,7 +1008,7 @@ export class Teams {
     const place = folder.startsWith(`${main.repoName}-`) ? placeFor(repoRoot, folder.slice(main.repoName.length + 1)) : null;
     plan.landing = landing;
     plan.branch = place && place.path === path && branchExists(repoRoot, place.branch) ? place.branch : null;
-    plan.ahead = plan.branch ? branchNotLanded(repoRoot, plan.branch, landing.ref) : 0;
+    if (plan.branch) Object.assign(plan, byPatch(repoRoot, `refs/heads/${plan.branch}`, landing.ref, branchNotLanded(repoRoot, plan.branch, landing.ref)));
     if (!existsSync(path)) return plan;
     if (listsWorktree(repoRoot, path)) {
       plan.refusal = { text: `git lists ${path} as a worktree of ${repoRoot}, but it cannot be read as one: nothing was closed or removed`, code: "finish_unreadable" };
@@ -1008,12 +1057,31 @@ export class Teams {
     return `${plan.top}${plan.leftover ? ", which an earlier finish left half removed," : ""} is removed${port}.${this.crewBranchFate(plan)}`;
   }
 
-  /** Deletes a removed crew worktree's branch when every commit is on its landing branch, and says what became of it. */
+  /**
+   * Deletes a removed crew worktree's branch when every commit is on its landing branch, by history or as a replayed copy of
+   * the same patch, and says what became of it. One whose commits are only copies there is deleted once its tip is checked
+   * again, and the note gives that tip, so it can be brought back.
+   */
   private crewBranchFate(plan: CrewPlan): string {
     if (!plan.branch || !plan.repoRoot || !plan.landing) return "";
-    const deleted = !plan.ahead && deleteLandedBranch(plan.repoRoot, plan.branch, plan.landing.ref);
-    return deleted ? ` Branch ${plan.branch} is deleted: its commits are on ${plan.landing.name}.`
-      : plan.ahead ? ` Branch ${plan.branch} is kept: ${count(plan.ahead, "commit is", "commits are")} not on ${plan.landing.name} yet.` : ` Branch ${plan.branch} is kept.`;
+    if (plan.ahead) return ` Branch ${plan.branch} is kept: ${count(plan.ahead, "commit is", "commits are")} not on ${plan.landing.name} yet.`;
+    if (deleteLandedBranch(plan.repoRoot, plan.branch, plan.landing.ref)) return ` Branch ${plan.branch} is deleted: its commits are on ${plan.landing.name}.`;
+    const tip = plan.replayed ? this.deleteReplayedBranch(plan.repoRoot, plan.branch, plan.landing.ref) : null;
+    return tip
+      ? ` Branch ${plan.branch} is deleted: its ${plan.replayed === 1 ? "commit is" : `${plan.replayed} commits are`} on ${plan.landing.name} as ${plan.replayed === 1 ? "a replayed copy, the same patch" : "replayed copies, the same patches"}; its tip was ${tip} (git branch ${plan.branch} ${tip} brings it back).`
+      : ` Branch ${plan.branch} is kept.`;
+  }
+
+  /** Deletes `branch` when, checked again now, every commit on it is on `ref` by patch; its tip's short id when it did. */
+  private deleteReplayedBranch(repoRoot: string, branch: string, ref: string): string | null {
+    try {
+      const tip = git(repoRoot, ["rev-parse", "--verify", `refs/heads/${branch}^{commit}`]);
+      if (unlandedPatches(repoRoot, tip, ref) !== 0) return null;
+      git(repoRoot, ["branch", "-D", branch]);
+      return tip.slice(0, 12);
+    } catch {
+      return null;
+    }
   }
 
   /** What still works in `top` once its panes are closed, after the moment a closed pane's processes take to end. */

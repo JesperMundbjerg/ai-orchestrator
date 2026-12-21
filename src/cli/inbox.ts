@@ -650,10 +650,10 @@ async function main(argv: string[]): Promise<void> {
       }
       if (arg === "finish") {
         const member = parsed.positionals[2];
-        if (!member || parsed.positionals.length > 3) throw new Error("inbox crew finish needs the member: inbox crew finish NAME (its name or its crew worktree)");
-        return console.log((await call<{ note: string }>("/api/agent/crew/finish", { session: session(), member }, 120_000)).note);
+        if (!member || parsed.positionals.length > 3) throw new Error("inbox crew finish needs the member: inbox crew finish NAME [--force] (its name or its crew worktree)");
+        return console.log((await call<{ note: string }>("/api/agent/crew/finish", { session: session(), member, ...(flags.force === true ? { force: true } : {}) }, 120_000)).note);
       }
-      if (arg) throw new Error("inbox crew takes no word but start, finish, revive and move: inbox crew, inbox crew start --rule N --writes GLOBS \"task\", inbox crew finish NAME, inbox crew revive NAME, inbox crew move NAME --to TEAM");
+      if (arg) throw new Error("inbox crew takes no word but start, finish, revive and move: inbox crew, inbox crew start --rule N --writes GLOBS \"task\", inbox crew finish NAME [--force], inbox crew revive NAME, inbox crew move NAME --to TEAM");
       return console.log((await call<{ text: string }>("/api/agent/crew", { session: session() })).text);
     case "say": {
       if (flags.thread) {

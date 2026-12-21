@@ -163,7 +163,7 @@ export const saySchema = object({
 export const talkSchema = object({ session: sessionSchema, version: oneOf([1, 2]) });
 /** `crew_start`: a member for one task on the crew guide's rule numbered `rule` (or otherwise), owning the files `writes` names. */
 /** A lead finishes a member: its crew worktree (as `worktreeFinish`), or, for one working in the lead's checkout, its pane. */
-export const crewFinishSchema = object({ session: sessionSchema, member: nonempty });
+export const crewFinishSchema = object({ session: sessionSchema, member: nonempty, force: optional(boolean) });
 /** A lead moves a member, with its crew worktree, to another team: `member` as `crewFinish` takes it, `to` a team's name or id. */
 export const crewMoveSchema = object({ session: sessionSchema, member: nonempty, to: nonempty });
 /** The lead of a revived project brings back one of its finished crew, by name, with its own conversation. */
