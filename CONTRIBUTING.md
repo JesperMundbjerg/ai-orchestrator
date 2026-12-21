@@ -25,6 +25,12 @@ Before a PR, or before a commit lands, run all three checks above once on the fi
 
 CI runs typecheck, tests and build on macOS and Linux. A passing build is not proof of browser behavior or live harness delivery. State the Node/OS versions, exact commands and actual results in your PR; distinguish a fake-session test from a real integration check. Review `npm audit`: the pinned Pi SDK currently carries a **dev-only transitive `brace-expansion` advisory**. Do not hide that release caveat or use `npm audit fix --force` without reviewing compatibility.
 
+**One full suite at a time.** `npm test` (`scripts/test-full.ts`, `scripts/lib/test-slot.ts`) waits in one line for the whole machine, shared by every checkout, worktree and `git archive` copy, first come first served, and needs no office service. While it waits it says whose suite runs and since when, at once and every 30 seconds. Its exit code and output are those of `node --test`, with at most 7 test files at once. Ctrl-C leaves the line; a crashed or killed suite frees it by itself, and a wrapper killed alone keeps the slot until its suite has ended. A command that is cut off while it waits (agents' foreground commands are, at 10 minutes) loses its place, so agents run it in the background. A suite started inside a suite runs at once. On GitHub there is no line and no cap. The queue file and a log of each finished suite are in `~/.cache/review-inbox/test-slot/`; a line of `runs.jsonl` holds the checkout and three times, so the wait is `startedAt - queuedAt` and the run `endedAt - startedAt`. `check-min-per-call:test` in `inbox metrics` is the two together:
+
+```sh
+node -e 'const m=(a)=>a.sort((x,y)=>x-y)[a.length>>1];const r=require("fs").readFileSync(require("os").homedir()+"/.cache/review-inbox/test-slot/runs.jsonl","utf8").trim().split("\n").map(JSON.parse);const d=(a,b)=>r.map(x=>(Date.parse(x[b])-Date.parse(x[a]))/6e4);console.log(r.length,"suites; median wait",m(d("queuedAt","startedAt")).toFixed(1),"min, median run",m(d("startedAt","endedAt")).toFixed(1),"min")'
+```
+
 ## Isolated UI testing
 
 **Never start a scratch office on port 4870, in your real HOME/data directory, or against a live herdr session.** Changing `INBOX_DATA_DIR` alone does not prevent local harness session reads. Never run `restart-office` for tests: its defaults enable account polling, presence discovery and browser cleanup.

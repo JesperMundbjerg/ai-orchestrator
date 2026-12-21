@@ -15,6 +15,7 @@ Read [README](README.md) for onboarding, [CONTRIBUTING](CONTRIBUTING.md) for che
 - No model API calls and no reasoning agent in the middle. Account usage polling is a separate, explicit opt-in.
 - Change DESIGN invariants only deliberately, with a behavior test. Use `node:test` in `test/*.test.ts`; test behavior, not incidental shapes.
 - Erasable TypeScript only: Node runs sources directly. No enums, namespaces or parameter properties.
+- `npm test` waits its turn: one full suite runs at a time on this machine. Start it in the background, and never kill it for being quiet: it says who it waits for.
 - Respect concurrent file ownership; do not stage, revert or overwrite someone else's work.
 - **Scratch offices must be isolated:** temporary HOME and data directory, a free port (never `4870`), `HERDR_SOCKET_PATH=/nonexistent`, `HERDR_BIN_PATH=/usr/bin/false`, and all three integration opt-ins explicitly `0`. Never use the real `~/.review-inbox` or `restart-office` for tests. A different data directory alone does not isolate session reads.
 - Scratch verification cleanup goes through `scripts/lib/scratch-office.ts` (tracked child group and reverified identity); never `pkill`/`killall`/`pgrep -f`.

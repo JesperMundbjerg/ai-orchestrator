@@ -23,7 +23,7 @@
     "test:changed": "node scripts/test-changed.ts",
     "restart-office": "node scripts/restart-office.ts",
     "demo": "node scripts/demo.ts",
-    "test": "node --test \"test/**/*.test.ts\"",
+    "test": "node scripts/test-full.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "engines": {
