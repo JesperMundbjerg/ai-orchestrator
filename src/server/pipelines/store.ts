@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { atomic } from "../store/atomic.ts";
 import { randomUUID, createHash } from "node:crypto";
-import { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, type Stats } from "node:fs";
 import { basename, extname, join } from "node:path";
 import type { PipelineAbandonInput, PipelineArchive, PipelineAssignInput, PipelineBranchInput, PipelineDoneInput, PipelineReopenInput, PipelineEvidence, PipelineEvidenceInput, PipelineGateInput, PipelineGateReason, PipelineGateResult, PipelineGraph, PipelineLayoutInput, PipelineOverrideInput, PipelineNode, PipelinePalette, PipelineProvenance, PipelineRebase, PipelineReportInput, PipelineRun, PipelineStartInput, PipelineStartResult, PipelineStatus, PipelineStep, PipelineTeamView, PipelineTelemetryReport, PipelineValue } from "../../shared/pipeline.ts";
 import { archivedText, CHECK_OUTPUT_TAIL_MAX, nodeBinding, requiredCommands } from "../../shared/pipeline.ts";
@@ -920,9 +920,12 @@ export class Pipelines {
       ...(input.candidate ? { candidate: input.candidate } : {}), ...(input.durationMs !== undefined ? { durationMs: input.durationMs } : {}), ...(input.outputTail !== undefined ? { outputTail: input.outputTail.slice(-CHECK_OUTPUT_TAIL_MAX) } : {}), ...(input.onBase ? { onBase: true, ranOn: run.candidate.base } : {}),
       ...(input.review ? { review: input.review } : {}), ...(input.approval ? { approval: input.approval } : {}) };
     if (input.path) {
-      const original = input.path; const file = realpathSync(original); const s = lstatSync(original);
+      // A path that is gone or cannot be read is the caller's mistake, refused by name before anything is copied or kept.
+      const original = input.path; let file: string; let s: Stats;
+      try { file = realpathSync(original); s = lstatSync(original); } catch (err) { throw unreadableEvidence(original, err); }
       if (!s.isFile() || s.isSymbolicLink() || s.size > 20 * 1024 * 1024 || file.split(/[\\/]/).some(part => part.startsWith(".")) || ![".md", ".txt", ".log", ".json", ".png", ".jpg", ".jpeg", ".webp", ".pdf"].includes(extname(file).toLowerCase())) throw new InboxError(422, "attach an explicit non-dot regular evidence file of an allowed type/size");
-      const bytes = readFileSync(file); evidence.sha256 = createHash("sha256").update(bytes).digest("hex");
+      let bytes: Buffer; try { bytes = readFileSync(file); } catch (err) { throw unreadableEvidence(original, err); }
+      evidence.sha256 = createHash("sha256").update(bytes).digest("hex");
       mkdirSync(this.evidenceDir, { recursive: true }); const stored = join(this.evidenceDir, evidence.id + extname(file));
       copyFileSync(file, stored); created.push(stored); evidence.storedPath = stored; evidence.fileUrl = `/api/pipeline/evidence/${evidence.id}`;
       this.db.prepare("INSERT INTO pipeline_files (id, run_id, file, sha256) VALUES (?, ?, ?, ?)").run(evidence.id, run.id, stored, evidence.sha256);
@@ -1181,4 +1184,11 @@ export class Pipelines {
   private readonly announce = () => {
     this.changed();
   };
+}
+
+/** An evidence path that does not exist or cannot be read, refused with its name (422) rather than reaching the caller as an internal error. */
+function unreadableEvidence(path: string, err: unknown): InboxError {
+  const code = (err as { code?: unknown } | null)?.code;
+  if (code === "ENOENT" || code === "ENOTDIR") return new InboxError(422, `evidence file ${path} does not exist`, "pipeline_evidence_missing");
+  return new InboxError(422, `evidence file ${path} cannot be read${typeof code === "string" ? ` (${code})` : ""}`, "pipeline_evidence_unreadable");
 }
