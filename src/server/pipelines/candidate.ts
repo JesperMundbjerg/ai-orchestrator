@@ -98,6 +98,21 @@ function readRepository(checkout: string): Repo {
   const main = /^worktree (.+)$/m.exec(trees)?.[1];
   return { top, common, root: main ? realpathSync(main) : dirname(common) };
 }
+/**
+ * Whether one of `folders` belongs to the checkout with this top. The folder of a checkout is at its top or below it, so
+ * comparing real paths settles all but a folder further down, which may be a repository of its own: only that asks Git.
+ * `native` gives a path the case it has on disk, as Git does; plain realpathSync keeps the case it was typed in.
+ */
+export function holdsFolder(top: string, folders: string[]): boolean {
+  const below: string[] = [];
+  for (const folder of folders) {
+    let real: string;
+    try { real = realpathSync.native(folder); } catch { continue; /* gone */ }
+    if (real === top) return true;
+    if (within(top, real)) below.push(folder);
+  }
+  return below.some(folder => { try { return repository(folder).top === top; } catch (err) { rethrowPending(err); return false; } });
+}
 function ref(value: string): string {
   if (!value || value.startsWith("-") || !/^[\w/.-]+$/.test(value)) throw new InboxError(400, "pipeline references must be commit ids or simple Git refs");
   return value;

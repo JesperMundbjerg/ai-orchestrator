@@ -14,7 +14,7 @@ import { requestFingerprint } from "../fingerprint.ts";
 import { Adapters } from "../adapter.ts";
 import { activation, derive, pathProblems, policyHash, selected, topological, validateGraph, validateLayout } from "./model.ts";
 import { BUILTINS, discover, within } from "./discovery.ts";
-import { addedCommits, candidateDrift, capture, committedFingerprint, git, inRequest, inScope, isAncestor, laneCheckout, publishedBranch, repository, requirePublishedBase, sameCandidate, sameChange } from "./candidate.ts";
+import { addedCommits, candidateDrift, capture, committedFingerprint, git, holdsFolder, inRequest, inScope, isAncestor, laneCheckout, publishedBranch, repository, requirePublishedBase, sameCandidate, sameChange } from "./candidate.ts";
 import { isGitPending, outsidePass, rethrowPending, speculating } from "../gitcache.ts";
 import { founderDecision, presentedBy } from "./approval.ts";
 import { PipelineTelemetry } from "./telemetry.ts";
@@ -137,7 +137,9 @@ export class Pipelines {
   teamView(teamId: string): PipelineTeamView {
     return this.show(`team:${teamId}`, () => inScope(`team:${teamId}`, () => this.readTeamView(teamId)), { note: (view) => ({ ...view, problems: [...view.problems, READING] }) });
   }
-  private readTeamView(teamId: string): PipelineTeamView {
+  private readTeamView(teamId: string): PipelineTeamView { return { ...this.readPolicy(teamId), runs: this.list(teamId) }; }
+  /** The team's view without its runs, which cost several Git reads for every open one: all that starting a run needs. */
+  private readPolicy(teamId: string): Omit<PipelineTeamView, "runs"> {
     this.context(teamId); const config = this.config(teamId); const binding = this.binding(teamId, config);
     const problems = [...binding.problems]; let graph: PipelineGraph | null = null;
     let source: PipelineTeamView["source"] = "none";
@@ -163,7 +165,7 @@ export class Pipelines {
     problems.push(...palette.problems);
     if (graph) for (const n of graph.nodes) if (n.source && !palette.entries.some(d => d.id === n.source)) problems.push(`${n.label}: source ${n.source} is unavailable`);
     const layout = { ...(graph?.positions ?? {}), ...JSON.parse(config.layout) };
-    return { teamId, repoRoot: binding.root, source, graph, revision: config.revision, layoutRevision: config.layout_revision, policyHash: hash, layout, problems: [...new Set(problems)], protected: protectedTeam, runs: this.list(teamId) };
+    return { teamId, repoRoot: binding.root, source, graph, revision: config.revision, layoutRevision: config.layout_revision, policyHash: hash, layout, problems: [...new Set(problems)], protected: protectedTeam };
   }
   palette(teamId: string): PipelinePalette { return this.show(`palette:${teamId}`, () => this.readPalette(teamId), { memo: false }); }
   private readPalette(teamId: string): PipelinePalette {
@@ -378,19 +380,20 @@ export class Pipelines {
   start(actor: WorldAgent, input: PipelineStartInput): PipelineStartResult {
     return this.as(actor, () => this.decide(["start", actor.id, input], () => this.replay(actor, "start", input, (): PipelineStartResult => {
       if (!actor.teamId) throw new InboxError(409, "join a team before starting a pipeline");
-      this.lead(actor, actor.teamId); const view = this.teamView(actor.teamId);
+      this.lead(actor, actor.teamId);
+      // Git facts are read one after another, each with a rerun of this decision (gitcache.ts), so on a loaded machine what
+      // refuses on this checkout's own two reads comes before what reads every team folder and hashes the candidate.
+      const asked = input.checkout ?? actor.cwd;
+      if (asked) this.ownCheckout(actor.teamId, asked);
+      const view = this.readPolicy(actor.teamId);
       if (!view.graph || !view.repoRoot) throw new InboxError(409, `no usable pipeline; configure the team graph and repository first${view.problems.length ? ` (${view.problems.join("; ")})` : ""}`);
       // A run captures its integration branch here; an invalid file names none, so no new run starts on it.
       const adapter = this.adapters.read(view.repoRoot, basename(view.repoRoot));
       if (!adapter.adapter && adapter.problems.length) throw new InboxError(409, `repair orchestrator.json before starting a run: ${adapter.problems.join("; ")}`, "pipeline_adapter_invalid");
-      const checkout = input.checkout ?? actor.cwd ?? view.repoRoot;
+      const checkout = asked ?? view.repoRoot;
+      if (!asked) this.ownCheckout(actor.teamId, checkout);
+      if (repository(checkout).common !== repository(view.repoRoot).common) throw new InboxError(403, "candidate belongs to another repository");
       const candidate = capture(checkout, input.base ?? "HEAD", input.candidate ?? "HEAD");
-      if (repository(candidate.checkout).common !== repository(view.repoRoot).common) throw new InboxError(403, "candidate belongs to another repository");
-      const lane = laneCheckout(view.repoRoot, candidate.checkout);
-      if (lane) throw new InboxError(409, `${lane}'s worktree is a lane checkout, which delivers outside office runs; start the run in the team's own checkout`, "pipeline_lane_checkout");
-      const { team, state } = this.context(actor.teamId);
-      const owned = [team.path, ...team.worktrees, ...state.agents.filter(a => a.teamId === actor.teamId).map(a => a.cwd)].filter((p): p is string => Boolean(p));
-      if (!owned.some(p => { try { return repository(p).top === candidate.checkout; } catch (err) { rethrowPending(err); return false; } })) throw new InboxError(403, "use a checkout owned by this team");
       if (input.workId) this.checkWork(input.workId, input.workRound, actor.teamId, candidate.fingerprint);
       const definitions = Object.fromEntries(this.palette(actor.teamId).entries.map(d => [d.id, d.hash]));
       for (const node of view.graph.nodes) if (node.source && !Object.hasOwn(definitions, node.source)) {
@@ -400,7 +403,7 @@ export class Pipelines {
       // candidate commit and intended bytes, work round and workflow contract, still open and unarchived. Decided
       // inside this transaction, so concurrent retries make one run between them (BEGIN IMMEDIATE serializes writers).
       const same = this.sameStart(actor.teamId, candidate, input.workId ?? null, input.workRound ?? null, view.policyHash!, definitions);
-      if (same) return { ...this.get(same), note: `already started: run ${same} is open for this checkout, base ${short(candidate.base)} and candidate ${short(candidate.head)}; continue it (${action(`pipeline status ${same}`, `pipeline_status {run: ${same}}`)}), or abandon it before starting another` };
+      if (same) return { ...same, note: `already started: run ${same.id} is open for this checkout, base ${short(candidate.base)} and candidate ${short(candidate.head)}; continue it (${action(`pipeline status ${same.id}`, `pipeline_status {run: ${same.id}}`)}), or abandon it before starting another` };
       const at = this.now().toISOString();
       const run: Captured = { id: randomUUID(), teamId: actor.teamId, leadId: actor.id, graph: view.graph, policyHash: view.policyHash!, definitionHashes: definitions, revision: 0, round: 1, candidate,
         selections: {}, rationale: "", steps: view.graph.nodes.map(n => ({ nodeId: n.id, state: "inactive", assignedTo: null, completedBy: null, evidence: [], notes: "" })), state: "open", workId: input.workId ?? null, workRound: input.workRound ?? null, createdAt: at, updatedAt: at,
@@ -409,16 +412,28 @@ export class Pipelines {
       return this.persist(run);
     })));
   }
+  /** Refuses a checkout no run may start in: a lane's, or one that is not this team's. It reads Git for the checkout itself, seldom for the team's folders. */
+  private ownCheckout(teamId: string, checkout: string): void {
+    const { top, root } = repository(checkout);
+    const lane = laneCheckout(root, top);
+    if (lane) throw new InboxError(409, `${lane}'s worktree is a lane checkout, which delivers outside office runs; start the run in the team's own checkout`, "pipeline_lane_checkout");
+    const { team, state } = this.context(teamId);
+    const owned = [team.path, ...team.worktrees, ...state.agents.filter(a => a.teamId === teamId).map(a => a.cwd)].filter((p): p is string => Boolean(p));
+    if (!holdsFolder(top, owned)) throw new InboxError(403, "use a checkout owned by this team");
+  }
   /**
    * The open, unarchived run of this team already started for exactly this checkout, base, candidate commit and intended
    * bytes, work round and workflow contract (policy and source hashes), or null. A changed workflow is a new run, not a retry.
    */
-  private sameStart(teamId: string, candidate: PipelineRun["candidate"], workId: string | null, workRound: number | null, policy: string, definitions: Record<string, string | null>): string | null {
+  private sameStart(teamId: string, candidate: PipelineRun["candidate"], workId: string | null, workRound: number | null, policy: string, definitions: Record<string, string | null>): PipelineRun | null {
     for (const row of this.db.prepare("SELECT snapshot FROM pipeline_runs WHERE team_id = ? AND state = 'open' ORDER BY created_at DESC").all(teamId)) {
       const run = JSON.parse(String(row.snapshot)) as PipelineRun;
       if (run.state === "open" && !run.archived && run.candidate.checkout === candidate.checkout && run.candidate.base === candidate.base
         && run.candidate.head === candidate.head && run.candidate.fingerprint === candidate.fingerprint && (run.workId ?? null) === workId && (run.workRound ?? null) === workRound
-        && run.policyHash === policy && requestFingerprint(run.definitionHashes) === requestFingerprint(definitions)) return run.id;
+        && run.policyHash === policy && requestFingerprint(run.definitionHashes) === requestFingerprint(definitions)) {
+        const now = this.get(run.id); // Reading it closes it when its candidate has landed; then this start is a new run.
+        if (now.state === "open") return now;
+      }
     }
     return null;
   }
