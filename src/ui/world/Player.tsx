@@ -16,6 +16,7 @@ import { BOOST_OFF, boostFovKick, boostLevel, boostSpeed, boostStep, boostTop } 
 import { Jetpack } from "./jetpackMesh.tsx";
 import { travel } from "./areas.ts";
 import { along, bank, easeRates, flyInput, lowestPitch, rates, readKeys, rise, tilt } from "./flyControls.ts";
+import { cameraAngles, CAMERA_CLEAR, dipFor, dragOrbit, easeOrbit, orbit, orbiting, standBack } from "./orbit.ts";
 import { avatarById, avatarChoice, avatarFraming, avatarMotion, type AvatarId } from "./avatars/registry.ts";
 import type { Butterfly } from "./avatars/Butterfly.tsx";
 
@@ -43,16 +44,12 @@ const ARRIVING = 14;
 const SKI_PITCH = -0.32;
 const TURN_IN = 2.5;
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+/** The camera tilts down round the animal at most this far from straight down, to keep out of the ground. */
+const DIP_FLOOR = -1.45;
 /** The lowest the eagle may be here: the seabed's margin in the beach sea while its reef is mounted (regions/beach/dive.ts), else the surface or the ground. */
 const floorAt = (x: number, z: number, bounds: Rect) => diveFloor(x, z, bounds) ?? walkingHeight(x, z, bounds);
 /** The view's yaw (0 looks to -z) facing a heading in the lift's convention (atan2(dx, dz)). */
 const facing = (heading: number) => Math.atan2(Math.sin(heading), -Math.cos(heading));
-/** How far above the snow the camera would be (less 0.6 m) standing back from the owl along a view pitched so. */
-function headroom(camera: PerspectiveCamera, pitch: number, yaw: number, framing: { distance: number; drop: number }, x: number, y: number, z: number, offset: Vector3, bounds: Rect): number {
-  camera.rotation.set(pitch, -yaw, 0, "YXZ");
-  offset.set(0, -framing.drop, -framing.distance).applyQuaternion(camera.quaternion);
-  return y - offset.y - (walkingHeight(x - offset.x, z - offset.z, bounds) + 0.6);
-}
 
 /** A jump to a far place: the view fades to the sky over this long, moves, and fades back in once the land there is drawn. */
 const COVER_MS = 220;
@@ -101,8 +98,10 @@ const pitchAt = (lift: number) => LEVEL_PITCH + lift * (OVERVIEW_PITCH - LEVEL_P
  * You are the bird, just ahead of the viewpoint, flown by keys alone (flyControls.ts): up and down
  * arrows fly forward and back the way it points, W/S tilt its nose, A/D or left/right turn it (on skis
  * they steer instead), Q/E sidestep,
- * Shift flies faster, and holding B straps on a jetpack and boosts, indoors (slower, and only out through the front door) or out. Dragging still looks around, and scrolling (or pinching, or + and -) zooms.
- * The bird follows the camera, including overview lifts and panel jumps; no separate walker.
+ * Shift flies faster, and holding B straps on a jetpack and boosts, indoors (slower, and only out through the front door) or out. Scrolling (or pinching, or + and -) zooms.
+ * Dragging orbits the camera round the bird (orbit.ts): the bird keeps facing where it faced, and
+ * the camera swings back behind it once it moves on. With no orbit the camera stands just behind the
+ * bird along its heading, including overview lifts and panel jumps; no separate walker.
  * Zooming out past the widest view lifts you
  * up and tilts the view down, for an overview of the building; zooming in
  * brings you back down first. The pointer stays free, so a click still reaches the person
@@ -157,12 +156,16 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
   const jump = useRef<{ to: FlyTarget; since: number; landed: boolean } | null>(null);
   const cover = useRef(onCover);
   cover.current = onCover;
-  // Riding the chairlift: the ride last seen (to face uphill once on boarding), and scratch for the seat and the camera.
+  // Riding the chairlift: the ride last seen (to face uphill once on boarding), and scratch for the seat.
   const rode = useRef<Riding | null>(null);
-  const seat = useRef({ pose: seatPose(), offset: new Vector3() });
-  // Skiing down: the descent last seen, when it began, the run's heading last frame (the view turns
-  // with it), and how far the view is tilted down to keep the camera out of the snow.
-  const skied = useRef({ on: null as Skiing | null, since: 0, heading: 0, dip: 0, pose: skiPose() });
+  const seat = useRef({ pose: seatPose() });
+  // Skiing down: the descent last seen, when it began, and the run's heading last frame (the view's
+  // heading turns with it).
+  const skied = useRef({ on: null as Skiing | null, since: 0, heading: 0, pose: skiPose() });
+  // The camera's orbit round the bird (a drag's), its angles this frame, how far it is tilted down
+  // round the bird to keep out of the ground (eased back up), and scratch for placing both.
+  const orb = useRef(orbit());
+  const cam = useRef({ angles: { yaw: 0, pitch: 0 }, dip: 0, at: { x: 0, y: 0, z: 0 }, back: { x: 0, y: 0, z: 0 }, probe: { x: 0, y: 0, z: 0 }, head: new Quaternion(), euler: new Euler() });
   useEffect(() => () => { lift.riding = null; lift.skiing = null; }, []);
   // Switching animals on a beach seat stands it up, so the seat takes back its sunglasses (its own
   // frames finish their fall onto the seat): only the eagle wears them, and a butterfly drawn
@@ -183,13 +186,10 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     const move = (e: PointerEvent) => {
       if (!drag || !(e.buttons & 1)) return;
       const v = view.current;
-      // The view follows the pointer, as in a first-person game: drag right to turn right, drag
-      // up to look up. Zoomed in, the same drag turns less, so what is under the pointer keeps up.
-      const gain = v.fov / FOV;
-      v.yaw += (e.clientX - drag.x) * 0.004 * gain;
-      v.pitch = Math.max(-1.5, Math.min(1.0, v.pitch - (e.clientY - drag.y) * 0.003 * gain));
+      // The camera orbits round the bird, which keeps its heading: drag right to swing round to its
+      // right, drag up to look up from lower down. Zoomed in, the same drag turns less.
+      dragOrbit(orb.current, e.clientX - drag.x, e.clientY - drag.y, v.fov / FOV, v.pitch);
       drag = { x: e.clientX, y: e.clientY };
-      flight.current = null;
       stir.current();
     };
     const up = () => void (drag = null);
@@ -249,6 +249,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       const v = view.current;
       v.x = p.x; v.z = p.z; v.yaw = p.yaw; v.pitch = p.pitch ?? LEVEL_PITCH; v.lift = p.lift ?? 0; v.fov = FOV;
       flight.current = null; keyed.current.height.grounded = true; keyed.current.under = false;
+      orb.current.yaw = 0; orb.current.pitch = 0;
       // `under`: the eye's height under the beach sea over the reef's dive site, held there as after a
       // dive (the seabed's margin still its floor). Elsewhere the next frame brings it back up.
       if (p.under !== undefined) {
@@ -302,6 +303,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       v.x = j.to.pos[0]; v.z = j.to.pos[1]; v.yaw = j.to.yaw; v.lift = j.to.lift ?? 0;
       v.pitch = j.to.pitch ?? pitchAt(v.lift); v.fov = FOV;
       lift.riding = j.to.sit ?? null; lift.skiing = null;
+      orb.current.yaw = 0; orb.current.pitch = 0;
     } else if (j?.landed && (landReady(scene, v.x, v.z, bounds) || performance.now() - j.since > WAIT_MAX_MS)) {
       jump.current = null;
       cover.current?.(false);
@@ -317,8 +319,8 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       if (skiing) {
         // Skis on: look a little down the slope; the view turns to face down the run below.
         const now = performance.now() / 1000;
-        ski.since = now; ski.heading = skiing.pose(now, ski.pose).heading; ski.dip = 0;
-        v.pitch = SKI_PITCH; v.lift = 0;
+        ski.since = now; ski.heading = skiing.pose(now, ski.pose).heading;
+        v.pitch = SKI_PITCH; v.lift = 0; orb.current.yaw = 0; orb.current.pitch = 0;
       }
     }
     if (riding !== rode.current) {
@@ -327,7 +329,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
         // Just got on: face up the line, looking down a little onto the owl in its seat.
         const p = riding.seat(performance.now() / 1000, seat.current.pose);
         v.yaw = Math.atan2(Math.sin(p.yaw), -Math.cos(p.yaw)) + (benchOf(riding)?.view ?? 0);
-        v.pitch = benchOf(riding)?.pitch ?? RIDE_PITCH; v.lift = 0;
+        v.pitch = benchOf(riding)?.pitch ?? RIDE_PITCH; v.lift = 0; orb.current.yaw = 0; orb.current.pitch = 0;
       }
     }
     const hold = held.current;
@@ -437,45 +439,35 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       fog.near = (reach + 10) * (1 - blend) + 48 * blend;
       fog.far = (reach * 2 + 60) * (1 - blend) + 112 * blend;
     }
-    camera.position.set(v.x, v.eye, v.z);
-    camera.rotation.set(v.pitch, -v.yaw, 0, "YXZ");
     const lens = camera as PerspectiveCamera;
+    // Where the bird is this frame when it is on a seat or skis (else it is placed ahead of the view, below).
+    let placed: { x: number; y: number; z: number } | null = null;
     if (riding) {
-      // The owl (drawn just ahead of the camera) sits on the seat, and the camera stands back from
-      // it along the view, never inside the snow. At the top station that seat is the unload point.
-      // It sits facing the way the chair goes, its knees just past the seat's front edge and in from
-      // the chair's outer side, its round body resting on the seat.
+      // The owl sits on the seat, and the camera stands back from it (below), never inside the snow.
+      // At the top station that seat is the unload point. It sits facing the way the chair goes, its
+      // knees just past the seat's front edge and in from the chair's outer side, its round body
+      // resting on the seat.
       const p = riding.seat(performance.now() / 1000, seat.current.pose);
-      if (p.left < ARRIVING) {
-        v.pitch += (LEVEL_PITCH - v.pitch) * Math.min(1, step * 1.5);
-        camera.rotation.set(v.pitch, -v.yaw, 0, "YXZ");
-      }
-      const framing = frame(lens.fov);
-      const o = seat.current.offset.set(0, -framing.drop, -framing.distance).applyQuaternion(camera.quaternion);
+      if (p.left < ARRIVING) v.pitch += (LEVEL_PITCH - v.pitch) * Math.min(1, step * 1.5);
       seatedAt(p, hold.place);
       const at = glideOn();
       // Gliding on, its round underside passes over the snow, never through it.
       at.y = Math.max(at.y, walkingHeight(at.x, at.z, bounds) + SIT_HEIGHT * OWL_SCALE);
       hold.turn.setFromEuler(hold.euler.set(0, p.yaw + Math.PI, 0, "YXZ"));
       if (hold.spin > 0.002) hold.turn.slerp(hold.from, hold.spin);
-      v.x = at.x - o.x; v.z = at.z - o.z;
-      v.eye = Math.max(at.y - o.y, walkingHeight(v.x, v.z, bounds) + 0.6);
-      camera.position.set(v.x, v.eye, v.z);
+      placed = at;
       // At the top: off it steps, or with the skis on, it glides off onto them and steers on.
       if (p.done) { lift.riding = null; lift.skiing = riding.skiOff?.(performance.now() / 1000) ?? null; }
     } else if (skiing) {
-      // On skis, A or D held steers the descent on to now. The view turns with the skis' smoothed
-      // heading (so a drag's offset stays, and a carve doesn't whip it) and, while the owl clicks in,
-      // turns to face down the run. The owl stands on its skis on the snow and the camera stands back
-      // from it along the view; where that would be in the snow (looking back up, or on the steepest
-      // pitches), the view tilts down round the owl instead of lifting it off its skis.
+      // On skis, A or D held steers the descent on to now. The view's heading turns with the skis'
+      // smoothed heading (so a drag's orbit stays where it was round the skier, and a carve doesn't
+      // whip it) and, while the owl clicks in, turns to face down the run.
       const now = performance.now() / 1000, p = skiing.pose(now, ski.pose, steer);
       v.yaw -= wrap(p.heading - ski.heading);
       ski.heading = p.heading;
       if (now - ski.since < TURN_IN) v.yaw += wrap(facing(p.heading) - v.yaw) * Math.min(1, step * 3);
       // The owl stands on its skis facing along them and leaning into the turn with them, its middle
       // SKI_STANCE above their soles; owlPose bends its legs into the bindings on the snow.
-      const framing = frame(lens.fov), o = seat.current.offset;
       hold.turn.setFromEuler(hold.euler.set(0, p.yaw + Math.PI, -p.roll, "YXZ"));
       if (hold.spin > 0.002) hold.turn.slerp(hold.from, hold.spin);
       hold.lie.roll = p.roll; hold.lie.pitch = p.pitch; hold.lie.bank = p.bank;
@@ -485,45 +477,61 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       const at = glideOn();
       // Gliding on, its soles pass over the snow, never through it uphill.
       at.y = Math.max(at.y, walkingHeight(at.x - ux, at.z - uz, bounds) + uy);
-      let need = 0;
-      const most = Math.max(0, v.pitch + 1.45);
-      if (headroom(lens, v.pitch, v.yaw, framing, at.x, at.y, at.z, o, bounds) < 0) {
-        if (headroom(lens, v.pitch - most, v.yaw, framing, at.x, at.y, at.z, o, bounds) < 0) need = most;
-        else {
-          let lo = 0, hi = most;
-          for (let i = 0; i < 10; i++) { const mid = (lo + hi) / 2; if (headroom(lens, v.pitch - mid, v.yaw, framing, at.x, at.y, at.z, o, bounds) < 0) lo = mid; else hi = mid; }
-          need = hi;
-        }
-      }
-      // Tilt down at once, back up gently.
-      ski.dip = need > ski.dip ? need : ski.dip + (need - ski.dip) * Math.min(1, step * 2);
-      headroom(lens, v.pitch - ski.dip, v.yaw, framing, at.x, at.y, at.z, o, bounds);
-      v.x = at.x - o.x; v.z = at.z - o.z;
-      v.eye = Math.max(at.y - o.y, walkingHeight(v.x, v.z, bounds) + 0.6);
-      camera.position.set(v.x, v.eye, v.z);
+      placed = at;
       // Where the skis are this frame: the snow under their soles (above it while the owl glides on).
       const w = lift.worn;
-      w.x = at.x - ux; w.y = v.eye + o.y - uy; w.z = at.z - uz;
+      w.x = at.x - ux; w.y = at.y - uy; w.z = at.z - uz;
       w.yaw = p.yaw; w.pitch = p.pitch; w.roll = p.roll; w.bank = p.bank; w.rise = p.rise; w.heading = p.heading; w.done = p.done; w.push = p.push; w.dig = p.dig; w.stride = p.stride; w.still = p.still;
       w.scale = 1;
       // At the bottom the skis come off; in the lift line, its chair has it: up it goes, skis on.
       if (p.done) { lift.skiing = null; lift.riding = skiing.boarded?.() ?? null; }
     }
+    // Moving under its own steam (or flown to a place), the camera swings back behind the bird; still,
+    // on a seat or on skis, the orbit stays where the founder left it.
+    const o = orb.current;
+    const swinging = orbiting(o) && !riding && !skiing && Boolean(forward || strafe || thrust || f);
+    easeOrbit(o, swinging, step);
     // A slight widening while boosting, for speed; it eases with the boost itself.
     const fov = v.fov + boostFovKick(boost.current);
     const settling = Math.abs(v.eye - eye) > 0.01 || Math.abs(lens.fov - fov) > 0.01;
+    if (Math.abs(lens.fov - fov) > 0.01) {
+      lens.fov += (fov - lens.fov) * Math.min(1, step * 12);
+      lens.updateProjectionMatrix();
+    }
+
+    // The bird: on its seat or skis, or else just ahead of and below the view along its heading. The
+    // camera stands back from it along the orbited direction (with no orbit, exactly the view), tilted
+    // down round it where it would be in the ground or a water surface (under the sea, the seabed's margin), and never below.
+    const c = cam.current, framing = frame(lens.fov), ang = cameraAngles(v.yaw, v.pitch, o, c.angles);
+    const back = standBack(v.yaw, v.pitch, framing, c.back), at = c.at;
+    if (placed) {
+      at.x = placed.x; at.y = placed.y; at.z = placed.z;
+      // The view (the heading's own camera) stays just behind it, for the fog, the pace and getting off.
+      v.x = at.x - back.x; v.z = at.z - back.z;
+      v.eye = Math.max(at.y - back.y, walkingHeight(v.x, v.z, bounds) + 0.6);
+    } else {
+      at.x = v.x + back.x; at.y = v.eye + back.y; at.z = v.z + back.z;
+    }
+    const under = ctl.under && !placed;
+    const floor = (x: number, z: number) => (under ? floorAt(x, z, bounds) : walkingHeight(x, z, bounds)) + CAMERA_CLEAR;
+    const clear = (pitch: number) => { const s = standBack(ang.yaw, pitch, framing, c.probe); return at.y - s.y - floor(at.x - s.x, at.z - s.z); };
+    const need = dipFor(ang.pitch, Math.max(0, ang.pitch - DIP_FLOOR), clear);
+    // Tilt down at once, back up gently.
+    const dipping = Math.abs(need - c.dip) > 1e-3;
+    c.dip = need > c.dip ? need : c.dip + (need - c.dip) * Math.min(1, step * 2);
+    if (!dipping) c.dip = need;
+    const s = standBack(ang.yaw, ang.pitch - c.dip, framing, c.probe);
+    camera.position.set(at.x - s.x, Math.max(at.y - s.y, floor(at.x - s.x, at.z - s.z)), at.z - s.z);
+    camera.rotation.set(ang.pitch - c.dip, -ang.yaw, 0, "YXZ");
+
     const outside = away(bounds, v.x, v.z) > 4;
     pace?.outside(outside);
     const easing = (hold.sit > 0.002 && hold.sit < 0.998) || (hold.ski > 0.002 && hold.ski < 0.998);
     // Sitting on a bench is still once settled: the bench asks for its own frames while the eagle moves there.
-    const active = Boolean(forward || strafe || turn || climb || ctl.rate.yaw || ctl.rate.pitch || f || jump.current || settling || thrust || (riding && !benchOf(riding)) || skiing || easing);
+    const active = Boolean(forward || strafe || turn || climb || ctl.rate.yaw || ctl.rate.pitch || f || jump.current || settling || thrust || (riding && !benchOf(riding)) || skiing || easing || swinging || dipping);
     if (active) {
       if (outside) pace?.walkedOutside(performance.now());
       else pace?.moved(performance.now());
-    }
-    if (Math.abs(lens.fov - fov) > 0.01) {
-      lens.fov += (fov - lens.fov) * Math.min(1, step * 12);
-      lens.updateProjectionMatrix();
     }
 
     const b = beats.current;
@@ -542,14 +550,16 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     if (riding) m.rail = benchOf(riding) ? 0 : 1;
     m.skiRoll = hold.lie.roll; m.push = hold.lie.push; m.stride = hold.lie.stride; m.standStill = hold.lie.still; m.skid = hold.lie.skid; m.under = ctl.under;
     if (bird.current) {
-      const framing = frame(lens.fov), attached = Math.max(hold.sit, hold.ski);
-      // Camera-local placement is deliberate: even at full overview or a desk jump the
-      // founder is here, not a second character left on the floor. Never bob the camera.
-      bird.current.position.set(0, -framing.drop, -framing.distance).applyQuaternion(camera.quaternion).add(camera.position);
-      // On a chair or skis it turns to face the way it goes, upright, and keeps its size whatever the
-      // zoom (so zooming in looks closer); it eases back to following the view as it gets off.
-      // Flying, it rolls into a turn, its inside wing down (a roll about the view's axis).
-      bird.current.quaternion.copy(camera.quaternion).multiply(ctl.roll.setFromAxisAngle(ctl.nose, -bank(ctl.rate.yaw))).slerp(hold.turn, attached);
+      const attached = Math.max(hold.sit, hold.ski);
+      // View-local placement is deliberate: even at full overview or a desk jump the founder is
+      // here, not a second character left on the floor. Never bob the camera.
+      bird.current.position.set(at.x, at.y, at.z);
+      // It faces along its heading, whichever way the camera orbits. On a chair or skis it turns to
+      // face the way it goes, upright, and keeps its size whatever the zoom (so zooming in looks
+      // closer); it eases back to its heading as it gets off.
+      // Flying, it rolls into a turn, its inside wing down (a roll about its own nose).
+      c.head.setFromEuler(c.euler.set(v.pitch, -v.yaw, 0, "YXZ"));
+      bird.current.quaternion.copy(c.head).multiply(ctl.roll.setFromAxisAngle(ctl.nose, -bank(ctl.rate.yaw))).slerp(hold.turn, attached);
       bird.current.scale.setScalar(framing.scale + (OWL_SCALE - framing.scale) * attached);
       // Where the eagle is, for "Put on skis" (the ski area works out where they would go on).
       skisHere.eagle.x = bird.current.position.x; skisHere.eagle.z = bird.current.position.z; skisHere.eagle.yaw = facing(v.yaw); // facing() is its own inverse: view yaw to heading.

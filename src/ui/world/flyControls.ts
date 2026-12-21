@@ -1,7 +1,7 @@
 // Flying the founder's eagle by keys alone (Player.tsx), pure so the feel is tested without a
 // browser: ↑/↓ fly forward and back the way the eagle points, climb or dive included; W/S tilt
-// its nose up and down; A/D (or ←/→) turn it, and it banks into the turn; Q/E sidestep. The
-// trackpad may still look around, but nothing needs it. Nothing here allocates per frame.
+// its nose up and down; A/D (or ←/→) turn it, and it banks into the turn; Q/E sidestep. A drag
+// only swings the camera round it (orbit.ts), so nothing needs the trackpad. Nothing here allocates per frame.
 
 /** Turning, rad/s: the old Q/E rate, faster with Shift. */
 export const TURN_RATE = 1.8;
@@ -12,9 +12,9 @@ export const PITCH_RATE = 0.85;
 export const EASE = 0.18;
 /** The eagle's roll at the full turn rate, radians: it leans into turns as an eagle does. */
 export const MAX_BANK = 0.5;
-/** The keys tilt the nose no higher than this (camera pitch); a drag still reaches the view's own limit. */
+/** The keys tilt the nose no higher than this; the camera's orbit (a drag) still reaches the view's own limit. */
 export const NOSE_UP = 0.95;
-/** The view's own limits on pitch (a drag's too). */
+/** The view's own limits on pitch (the orbiting camera's too). */
 export const PITCH_MIN = -1.5;
 export const PITCH_MAX = 1.0;
 /** Climbing stops this high above the ground below, metres, so the land stays in view under the outdoor fog (48 to 112 m). */
