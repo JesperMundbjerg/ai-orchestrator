@@ -18,11 +18,12 @@ export const PI_MODELS_STORE = join(homedir(), ".pi/agent/models-store.json");
 
 /** The harnesses crew can run as. Anything else has no permissions set up. */
 export const CLAUDE_MODELS = [
-  // What the alias runs: sessions started on it are answered by claude-opus-5-6 (Claude Code 2.1.354, 2026-12-21).
+  // The version each alias runs, as real replies name it: `opus` claude-opus-5-6 (Claude Code 2.1.354, 2026-12-21), `fable`
+  // claude-fable-5-2 (2.1.334, 2026-12-12).
   { id: "opus", label: "Opus 5.6" },
   { id: "sonnet", label: "Sonnet 5.5" },
   { id: "haiku", label: "Haiku 5.5" },
-  { id: "fable", label: "Fable 5.1" },
+  { id: "fable", label: "Fable 5.2" },
 ];
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const PI_EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];

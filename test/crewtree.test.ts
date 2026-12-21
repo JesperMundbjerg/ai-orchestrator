@@ -143,7 +143,7 @@ test("the catalog holds Pi's model ids and names only, and nothing when Pi has n
   const catalog = crew.catalog();
   assert.deepEqual(catalog.harnesses.map((h) => h.id), ["claude", "pi"]);
   assert.deepEqual(catalog.harnesses[0]!.models.map((m) => m.id), ["opus", "sonnet", "haiku", "fable"]);
-  assert.equal(catalog.harnesses[0]!.models.find((m) => m.id === "fable")?.label, "Fable 5.1");
+  assert.equal(catalog.harnesses[0]!.models.find((m) => m.id === "fable")?.label, "Fable 5.2");
   assert.equal(catalog.harnesses[0]!.models.find((m) => m.id === "haiku")?.label, "Haiku 5.5", "the haiku alias starts Haiku 5.5, so the picker says so");
   assert.deepEqual(catalog.harnesses[1]!.models, [{ id: "openai-codex/gpt-6-astra", label: "GPT-6 Astra" }, { id: "openai-codex/gpt-6-sol", label: "GPT-6 Sol" }]);
   assert.ok(!JSON.stringify(crew.state()).includes("SECRET-TOKEN"));
