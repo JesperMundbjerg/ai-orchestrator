@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
+import { officeCall } from "./office-call.ts";
 
 const serve = process.argv.includes("--serve");
 const askedPort = Number(process.argv[process.argv.indexOf("--port") + 1]) || 0;
@@ -31,12 +32,8 @@ assert.notEqual(port, 4870, "never the live office's port");
 const url = `http://127.0.0.1:${port}`;
 const page = (path) => `http://localhost:3000${path}`;
 
-const call = async (method, path, body) => {
-  const res = await fetch(url + path, { method, headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
-  const out = await res.json();
-  if (!res.ok) throw new Error(`${method} ${path}: ${out.error}`);
-  return out;
-};
+// A 503 git_pending (the office still reading Git on a loaded machine) is asked again; a refusal says its status and error.
+const call = officeCall(url);
 
 let office, browser;
 try {
