@@ -5,8 +5,9 @@
  */
 export function modelLabel(id: string): string {
   const name = id.slice(id.lastIndexOf("/") + 1);
-  const claude = /^claude-([a-z]+)-(\d+)[-.](\d+)(?:-\d{8})?(\[1m\])?$/i.exec(name);
-  if (claude) return `${cap(claude[1]!)} ${claude[2]}.${claude[3]}${claude[4] ? " (1M)" : ""}`;
+  // The minor version is one or two digits, and may be missing: eight digits are the date, never a version.
+  const claude = /^claude-([a-z]+)-(\d+)(?:[-.](\d{1,2}))?(?:-\d{8})?(\[1m\])?$/i.exec(name);
+  if (claude) return `${cap(claude[1]!)} ${claude[2]}${claude[3] ? `.${claude[3]}` : ""}${claude[4] ? " (1M)" : ""}`;
   const gpt = /^gpt-(\d+(?:\.\d+)?)(.*)$/i.exec(name);
   if (gpt) {
     const [attached, ...words] = gpt[2]!.split("-");

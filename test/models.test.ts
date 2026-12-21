@@ -28,6 +28,10 @@ test("a model id reads as the specific model, not just its family", () => {
   assert.equal(modelLabel("claude-sonnet-5-5"), "Sonnet 5.5");
   assert.equal(modelLabel("claude-haiku-4-5-20251001"), "Haiku 4.5");
   assert.equal(modelLabel("claude-sonnet-5-5[1m]"), "Sonnet 5.5 (1M)");
+  assert.equal(modelLabel("claude-opus-5-6"), "Opus 5.6");
+  assert.equal(modelLabel("claude-sonnet-4-20250514"), "Sonnet 4", "a date is not a minor version");
+  assert.equal(modelLabel("claude-sonnet-4-20250514[1m]"), "Sonnet 4 (1M)");
+  assert.equal(modelLabel("claude-sonnet-4"), "Sonnet 4", "dated or not, the same label");
   assert.equal(modelLabel("anthropic/claude-opus-5-5"), "Opus 5.5");
   assert.equal(modelLabel("gpt-6"), "GPT-6");
   assert.equal(modelLabel("openai-codex/gpt-6-astra"), "GPT-6 Astra");
