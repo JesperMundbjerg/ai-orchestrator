@@ -45,6 +45,12 @@ against `pr-review:` or none), so the office cannot tell which ones the founder 
 kept these times (2026-12-21) have on dev at their `fixedAt` and are seen only by a verdict; compute what matters there
 by hand from the records below, say how, and do not add metrics or code as part of the review.
 
+Part of fixed → on dev is a pipeline run waiting for a rebase by hand: the registry's `rebase-wait-min@<scope>` (median)
+and `rebase-wait-min-p90@<scope>` (90th percentile) time it, from the rebase ask to the run's rebased round, with how
+many runs they count. The ask is the team lead's message telling the crew to rebase ("Dev moved: … Rebase …", the most
+common: 60 of 86 asks in the week to 2026-12-21), a landing its tool deferred, or the gate's "Rebase first"; the
+earliest since the run's last rebased round starts the wait.
+
 ## What it takes
 
 - **A scope:** one office project's slug (as `inbox metrics` names it) or `all`. Everything below uses that scope.
