@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { MIXED } from "../shared/crewtree.ts";
-import { AgentSources } from "./agent-sources.ts";
+import { AgentSources, cardSessions } from "./agent-sources.ts";
 import { AutoApprove } from "./autoapprove.ts";
 import { CrewTreeStore } from "./crewtree.ts";
 import { openDatabase } from "./db.ts";
@@ -30,7 +30,7 @@ import { Transcripts, type KnownSession } from "./records/transcripts.ts";
 import { RunRecords } from "./metrics/runs.ts";
 import { MetricsReports } from "./metrics/report.ts";
 import { PermissionItems } from "./sdk/permission-items.ts";
-import { SdkSource } from "./sdk/sdk-source.ts";
+import { type SdkRuntime, SdkSource } from "./sdk/sdk-source.ts";
 import { SdkSessions } from "./sdk/sessions.ts";
 import { Moves } from "./sdk/move.ts";
 import { CARRY_ON_ABOUT, resumeAtLogin } from "./sdk/login-resume.ts";
@@ -250,6 +250,8 @@ export interface OfficeConfig {
   /** The data directory: the database, attachments, the crew tree, switches and settings live here. */
   dir: string;
   startup: StartupConfig;
+  /** What the office's own sessions run on; defaults to the person's harness, each behind a keeper (sdk/sdk-source.ts). */
+  sdkRuntime?: SdkRuntime;
   /** Which herdr; defaults to the one HERDR_BIN_PATH and HERDR_SOCKET_PATH name. It is only listened to with presence discovery on. */
   herdr?: { bin: string; socketPath: string };
   /** Where the founder's Pi settings are read; defaults to Pi's own. */
@@ -324,7 +326,8 @@ export function createOffice(config: OfficeConfig): Office {
   reclaimSpace(db, log);
   // What the office has reminded whom of, and when it may again: one durable ledger for every reminder.
   const nudges = new Nudges(db);
-  const inbox = new Inbox(db, join(dir, "files"), herdr, undefined, {
+  // A card's session is a herdr pane's or one of the office's own, built below.
+  const inbox = new Inbox(db, join(dir, "files"), cardSessions(herdr, () => sdk), undefined, {
     // Presented to the project the office has the session in, or else its own worktree.
     presentationPath: (session) => {
       try {
@@ -342,6 +345,7 @@ export function createOffice(config: OfficeConfig): Office {
     },
     // A session the office runs itself, built below: its founder replies are typed in by the office, never handed to a hook.
     officeSession: (session) => sdk.handleOf(session.harness, session.sessionId),
+    servedAs: (session) => sdk.recordedAs(session.harness, session.sessionId),
   });
   const autoApprove: AutoApprove = new AutoApprove(db, inbox);
   // The plan's limits and each agent's use; near Claude's 5-hour limit the crew guide gives Pi under Mix, and near Codex's limits Claude.
@@ -375,7 +379,7 @@ export function createOffice(config: OfficeConfig): Office {
   });
   // A session in a crew worktree gets its dev server port, as herdr's pane does.
   const sdkSessions = new SdkSessions(db, join(dir, "sessions"));
-  const sdk = new SdkSource(sdkSessions, { log, permissions, sessionEnv: (cwd) => world.devEnv(cwd) });
+  const sdk: SdkSource = new SdkSource(sdkSessions, { runtime: config.sdkRuntime, log, permissions, sessionEnv: (cwd) => world.devEnv(cwd) });
   // Settings shows which project hooks each session in the office runs.
   sdkPreview.hookSets = () => sdk.hookSets();
   // Built below, once the world it reads agents from exists.

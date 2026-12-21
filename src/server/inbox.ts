@@ -24,10 +24,14 @@ import { founderDecision, presentedBy } from "./pipelines/approval.ts";
 import { threadOf } from "../shared/thread.ts";
 import { mintThread } from "./thread-ids.ts";
 
-/** Live session facts from the backend that runs a session (herdr, or the office's SDK sessions); absent sessions simply have none. */
+/**
+ * Live session facts from the backend that runs a session (herdr, or the office's SDK sessions; agent-sources.ts
+ * `cardSessions` is both); absent sessions simply have none.
+ */
 export interface PresenceSource {
   available(): boolean;
   forSession(harness: Harness, sessionId: string): Presence | null;
+  /** The session behind a pane or handle, or null; a source that knows why there is none may refuse with that. */
   resolvePane(paneId: string): { harness: Harness; sessionId: string; cwd: string | null } | null;
 }
 
@@ -93,13 +97,16 @@ export class Inbox {
   private readonly agentOf: (taskId: string) => AgentGlance | null;
   /** The handle of the office's own session (sdk/sdk-source.ts) for a binding, or null: the office types into those itself. */
   private readonly officeSession: (session: Binding) => string | null;
+  /** The handle a session the office has run itself is served under, in place of its raw id, or null for any other. */
+  private readonly servedAs: (session: Binding) => string | null;
 
-  constructor(db: DatabaseSync, filesDir: string, presence: PresenceSource, now: () => Date = () => new Date(), wiring: { presentationPath?: (session: Binding) => string | null; onSubmitted?: (itemId: string) => void; agentOf?: (taskId: string) => AgentGlance | null; officeSession?: (session: Binding) => string | null } = {}) {
+  constructor(db: DatabaseSync, filesDir: string, presence: PresenceSource, now: () => Date = () => new Date(), wiring: { presentationPath?: (session: Binding) => string | null; onSubmitted?: (itemId: string) => void; agentOf?: (taskId: string) => AgentGlance | null; officeSession?: (session: Binding) => string | null; servedAs?: (session: Binding) => string | null } = {}) {
     this.db = db;
     this.presentationPath = wiring.presentationPath ?? ((session) => session.cwd);
     this.onSubmitted = wiring.onSubmitted ?? (() => {});
     this.agentOf = wiring.agentOf ?? (() => null);
     this.officeSession = wiring.officeSession ?? (() => null);
+    this.servedAs = wiring.servedAs ?? (() => null);
     this.filesDir = filesDir;
     this.presence = presence;
     this.now = now;
@@ -131,7 +138,7 @@ export class Inbox {
 
   // ── Sessions, projects, tasks ─────────────────────────────────────────────────────────
 
-  /** A stable session identity from what the caller knows: named directly, or via its pane. */
+  /** A stable session identity from what the caller knows: named directly, or via its pane (or its handle, in the office). */
   resolveSession(input: SessionInput): Binding {
     if (input.harness && input.sessionId) {
       if (!HARNESSES.includes(input.harness)) throw new InboxError(400, `unknown harness "${input.harness}"`);
@@ -186,7 +193,7 @@ export class Inbox {
       .prepare(`INSERT INTO tasks (id, project_id, title, objective, harness, session_id, cwd, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, projectId, title, task?.objective ?? "", binding.harness, binding.sessionId, binding.cwd, now, now);
-    this.log("agent", "task.bound", { taskId: id }, { harness: binding.harness, sessionId: binding.sessionId });
+    this.log("agent", "task.bound", { taskId: id }, { harness: binding.harness, sessionId: this.servedAs(binding) ?? binding.sessionId });
     return id;
   }
 
@@ -329,7 +336,7 @@ export class Inbox {
       .run(input.activity ?? null, input.nextMilestone ?? null, input.title ?? null, this.iso(), id);
     this.log("agent", "task.activity", { taskId: id }, { activity: input.activity, nextMilestone: input.nextMilestone });
     this.onChange("task");
-    return this.task(id);
+    return this.served(this.task(id));
   }
 
   /**
@@ -681,7 +688,7 @@ export class Inbox {
       .run(next.title, next.objective, next.activity, next.nextMilestone, next.lastDecision, next.lastAcceptedMilestone, next.parked ? 1 : 0, this.iso(), taskId);
     this.log("user", patch.parked === undefined ? "task.edited" : patch.parked ? "task.parked" : "task.unparked", { taskId }, { fields: Object.keys(patch) });
     this.onChange("task");
-    return this.task(taskId);
+    return this.served(this.task(taskId));
   }
 
   setPinned(projectId: string, pinned: boolean): Project {
@@ -798,11 +805,17 @@ export class Inbox {
     return toItemMessage(row);
   }
 
-  /** A task with the office agent running it, when the office knows; a failing lookup leaves it out. */
+  /** A task as an answer shows it: a session the office has run itself is named by its handle, its raw id never served (DESIGN). */
+  private served(task: Task): Task {
+    const handle = this.servedAs(task.binding);
+    return handle ? { ...task, binding: { ...task.binding, sessionId: handle } } : task;
+  }
+
+  /** A served task with the office agent running it, when the office knows; a failing lookup leaves it out. */
   private withAgent(task: Task): Task {
     let agent: AgentGlance | null = null;
     try { agent = this.agentOf(task.id); } catch {}
-    return agent ? { ...task, agent } : task;
+    return agent ? { ...this.served(task), agent } : this.served(task);
   }
 
   evidenceFile(id: string): { path: string; name: string } | null {
@@ -877,12 +890,13 @@ export class Inbox {
 /**
  * The reply route in use is learned from how the session has collected replies. Stop and permissions follow the backend
  * that runs the session: in a herdr pane (or none the office sees) a person stops it and answers its prompts in the
- * terminal; an SDK session is stopped from the office, and its prompts become Needs-you items.
+ * terminal; an SDK session is stopped from the office, and its prompts become Needs-you items. Open conversation brings a
+ * terminal to the front, which an SDK session does not have.
  */
 export function capabilities(binding: Binding, listenerSeenAt: string | null, boundarySeenAt: string | null, presence: Presence | null, now: Date): Capabilities {
   const reply = isFresh(listenerSeenAt, now) ? "live" : boundarySeenAt ? "boundary" : "pull";
   const sdk = presence?.source === "sdk";
-  return { submit: true, reply, ack: true, openConversation: presence !== null, openPreview: true, interrupt: sdk, permissions: sdk ? "inbox" : "terminal" };
+  return { submit: true, reply, ack: true, openConversation: presence !== null && !sdk, openPreview: true, interrupt: sdk, permissions: sdk ? "inbox" : "terminal" };
 }
 
 function isFresh(at: string | null, now: Date): boolean {

@@ -25,9 +25,9 @@ test("a session in a herdr pane opens in herdr; a person stops it and answers it
   assert.deepEqual([c.openConversation, c.interrupt, c.permissions], [true, false, "terminal"]);
 });
 
-test("an SDK session opens in the office, the office can stop it, and its permission prompts come to the inbox", () => {
+test("an SDK session has no terminal to open, the office can stop it, and its permission prompts come to the inbox", () => {
   const c = capabilities(binding, null, null, seen("sdk", "sdk:6c1f"), now);
-  assert.deepEqual([c.openConversation, c.interrupt, c.permissions], [true, true, "inbox"]);
+  assert.deepEqual([c.openConversation, c.interrupt, c.permissions], [false, true, "inbox"]);
 });
 
 test("a task carries the capabilities of the backend that runs its session right now", (t) => {
@@ -42,7 +42,7 @@ test("a task carries the capabilities of the backend that runs its session right
   running.set("s1", seen("herdr", "w1:p1"));
   assert.deepEqual(glance(), [true, false, "terminal"]);
   running.set("s1", seen("sdk", "sdk:s1"));
-  assert.deepEqual(glance(), [true, true, "inbox"]);
+  assert.deepEqual(glance(), [false, true, "inbox"]);
   assert.equal(inbox.task(taskId).presence?.source, "sdk");
 });
 

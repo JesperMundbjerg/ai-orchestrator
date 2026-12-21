@@ -17,6 +17,7 @@ import type { LiveAgent, SessionPlace } from "../agent-source.ts";
 import { AgentStartingError } from "../agent-starting.ts";
 import { InboxError } from "../errors.ts";
 import { serviceUrl } from "../../shared/agent-client.ts";
+import { HARNESS_INFO } from "../../shared/harnesses.ts";
 import { INBOX_BIN } from "../../shared/pipeline-cli.ts";
 import { type AnswerStore, ClaudeDriver, type DriverEvent, type QueryFn } from "./claude-driver.ts";
 import { claudeEnv, resolveClaude } from "./claude-env.ts";
@@ -420,10 +421,39 @@ export class SdkSource {
   /** The handle of the running session on the harness's conversation `sessionId`, for a call from inside it; never served. */
   handleOf(harness: string, sessionId: string): string | null {
     for (const { record } of this.entries.values()) {
-      const r = this.sessions.get(record.id) ?? record;
-      if (r.harness === harness && r.sessionId === sessionId) return `${SDK_HANDLE}${r.id}`;
+      if (record.harness === harness && record.sessionId === sessionId) return `${SDK_HANDLE}${record.id}`;
     }
     return null;
+  }
+
+  /** The running session on a conversation as an inbox task shows it (inbox.ts PresenceSource): by its handle, never its raw id. */
+  forSession(harness: Harness, sessionId: string): Presence | null {
+    const handle = this.handleOf(harness, sessionId);
+    const a = handle ? this.live().find((s) => s.paneId === handle) : undefined;
+    return a ? { source: "sdk", paneId: a.paneId, status: a.status, name: a.name, title: a.title, seenAt: new Date().toISOString() } : null;
+  }
+
+  /**
+   * The conversation a call by this handle comes from (the office's tool server in the session sends nothing else), for the
+   * inbox to bind its cards to: the one the session's own shell reports, so both reach one task. Read from the session's
+   * record, so a card sent while a restarted office is still reattaching to the session is bound all the same. A session with
+   * nothing to bind to is refused, saying why: nothing is kept for later.
+   */
+  resolvePane(handle: string): { harness: Harness; sessionId: string; cwd: string | null } {
+    const r = this.sessions.get(recordId(handle));
+    if (!r) throw new InboxError(409, `the office runs no session ${handle}`);
+    if (r.state === "ended") throw new InboxError(409, `session ${handle} has ended in the office, so nothing can be sent from it`);
+    if (!r.sessionId) {
+      const who = HARNESS_INFO[r.harness].label;
+      throw new InboxError(409, `session ${handle} is still starting: ${who} has not named its conversation yet, so there is nothing to bind this to. Nothing was sent; send it again in a moment`, "session_unnamed");
+    }
+    return { harness: r.harness, sessionId: r.sessionId, cwd: r.cwd };
+  }
+
+  /** The handle a conversation is served under once the office has run it, still or not: its raw id never is. */
+  recordedAs(harness: string, sessionId: string): string | null {
+    const id = this.sessions.holding(harness, sessionId);
+    return id ? `${SDK_HANDLE}${id}` : null;
   }
 
   /**

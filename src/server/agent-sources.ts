@@ -9,6 +9,7 @@ import type { Said } from "../shared/envelope.ts";
 import type { ConversationEntry, Harness } from "../shared/types.ts";
 import type { AgentSource, LiveAgent, SessionPlace } from "./agent-source.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
+import type { PresenceSource } from "./inbox.ts";
 import type { LeftoverSession } from "./sdk/sdk-source.ts";
 
 /** What the composite needs of the SDK backend (sdk/sdk-source.ts SdkSource). */
@@ -35,6 +36,19 @@ export interface SessionSource {
 }
 
 const isSession = (handle: string): boolean => handle.startsWith("sdk:");
+
+/**
+ * Whose session a card comes from, for the inbox: herdr's panes and the office's own sessions as one. The office knows its
+ * own first-hand, so it is asked first, and a handle of its own never goes to herdr. `available` stays herdr's, as below.
+ * `sessions` is reached only when asked: the inbox is built before them (office.ts).
+ */
+export function cardSessions(herdr: PresenceSource, sessions: () => Pick<PresenceSource, "forSession" | "resolvePane">): PresenceSource {
+  return {
+    available: () => herdr.available(),
+    forSession: (harness, sessionId) => sessions().forSession(harness, sessionId) ?? herdr.forSession(harness, sessionId),
+    resolvePane: (handle) => (isSession(handle) ? sessions() : herdr).resolvePane(handle),
+  };
+}
 
 export class AgentSources implements AgentSource {
   private readonly herdr: AgentSource;
