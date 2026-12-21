@@ -2,35 +2,45 @@
 
 import { fileURLToPath } from "node:url";
 import { LEASE_HELP } from "./lease.ts";
-import { SOFT_CAPS } from "../shared/decision.ts";
+import { MIN_CONSEQUENCE, SOFT_CAPS } from "../shared/decision.ts";
 
 /** The improvement review's procedure, in this office's own checkout, so a lead in any repository can open it. */
 export const REVIEW_DOC = fileURLToPath(new URL("../../docs/improvement-review.md", import.meta.url));
 
 export const DETAIL: Record<string, string> = {
-  "decide": `  inbox decide  "The question?" --request "…" --option "Label: consequence" --option "…" --recommend "…"
+  "decide": `  inbox decide  "The question?" --request "…" --context "…" --option "Label: explanation" --option "…" --recommend "…"
   inbox decide  "The open question?" --request "…"        (no options: the founder answers in words)
       common: --request "what you need"  --context "…"  --screenshot FILE (repeat)  --video FILE (repeat)  --url URL (repeat)
+              --caption "what it shows" (after a --screenshot, --video or --url)
               --key KEY (resubmitting a key revises that item)  --task "task name"  --nonblocking | --blocking
               --json FILE|-   (a full SubmitInput item; flags override)
 
-  Write a decision the way an engineer asks a colleague, and state four things so the founder can judge
-  whether it is worth it: what the change is, why, the gain (measured where you can: the baseline and how
-  much it saves) and the architecture (does it simplify or complicate the code, and what new risks).
-  The title is the question; --context carries those four, short and labelled (What / Why / Gain / Architecture);
-  --request says what you need and what happens if nobody answers; the recommendation is your pick and why. For example:
+  The founder answers from the card alone: they have not read your notes, your brief or the code. Write so
+  someone who knows the product but not your work can choose. Use plain words; define a term the first time
+  or leave it out. No file paths, commit hashes, run or item ids, or team jargon in the title, request or
+  options (the office warns you about the ones it can spot).
+
+    title      the question itself.
+    --request  what you need, and what happens if nobody answers.
+    --context  what the founder needs to know to choose, in a few plain sentences that state four things so the founder can judge
+               whether it is worth it: what the change is, why, the gain (with numbers where you have them: today's
+               figure and the expected one) and the architecture (does it make the product simpler, or add risk).
+               Labelling them What / Why / Gain / Architecture is fine. It is shown open on the card, above the options.
+    --option   "Label: explanation". The explanation, at least ${MIN_CONSEQUENCE} characters, says what changes, what the
+               founder gets, what it costs or risks, and whether it can be undone. Shorter is refused.
+    --recommend  your pick and why, starting with its label.
 
     inbox decide "Should the tutor cover the slider or push it aside?" \\
       --request "I need this to finish the isotope step. Until you answer I'll keep it docked." \\
-      --context "What: tutor overlays the stage or the stage narrows. Why: on a laptop the overlay hides the slider students must drag. Gain: slider visible at 1280px, hidden today (3 of 5 test students missed it). Architecture: docked drops the overlay positioning code (-40 lines); overlay keeps it and adds a z-index risk." \\
-      --option "Overlay: tutor covers the right third; slider hidden while it talks" \\
-      --option "Docked: the stage narrows; everything stays visible" \\
+      --context "What: tutor overlays the stage, or the stage narrows beside it. Why: on a laptop the overlay hides the slider students must drag. Gain: the slider stays visible at laptop size; today 3 of 5 test students missed it. Architecture: docked is simpler (less layout code); overlay keeps a risk of covering other controls." \\
+      --option "Overlay: the tutor sits over the right third of the lesson. Nothing moves, but the slider is hidden while the tutor talks. Easy to switch later." \\
+      --option "Docked: the lesson narrows while the tutor talks, so everything stays visible. The lesson is a little smaller on a laptop. Easy to switch later." \\
       --recommend "Docked, because the lesson depends on the slider staying in view"
 
   Options are optional. Give two or more when the choice is between things you can name; give none
-  for an open question that needs words, such as a held question with no fixed answers. The founder
-  then answers in a text box and you get "Answer: <their text>". One option is refused (that is not a
-  choice), and --recommend needs options, since it picks one. Resubmit with the same --key to revise either kind.
+  for an open question that needs words. The founder then answers in a text box and you get
+  "Answer: <their text>". One option is refused (that is not a choice), and --recommend needs options,
+  since it picks one. Resubmit with the same --key to revise either kind.
 
     inbox decide "Which lesson should the demo open on?" --request "I need it to finish the landing page; until you answer I'll use the pendulum." --key comment:42
 

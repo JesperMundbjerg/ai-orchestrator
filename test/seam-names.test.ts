@@ -34,7 +34,7 @@ test("a task carries the capabilities of the backend that runs its session right
   const running = new Map<string, Presence>();
   const presence: PresenceSource = { available: () => true, forSession: (_h, id) => running.get(id) ?? null, resolvePane: () => null };
   const { inbox } = tempOffice(t, { presence, now: () => now });
-  const submission: SubmitInput = { session: binding, project: { name: "seam", root: "/repo" }, task: { title: "Seam" }, item: { type: "decide", title: "Which?", options: ["A", "B"] } };
+  const submission: SubmitInput = { session: binding, project: { name: "seam", root: "/repo" }, task: { title: "Seam" }, item: { type: "decide", title: "Which?", options: ["A: what changes, what you get, what it costs, and whether it can be undone", "B: what changes, what you get, what it costs, and whether it can be undone"] } };
   const { taskId } = inbox.submit(submission);
   const glance = () => { const { capabilities: c } = inbox.task(taskId); return [c.openConversation, c.interrupt, c.permissions]; };
 

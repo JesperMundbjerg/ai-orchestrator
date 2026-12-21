@@ -28,7 +28,7 @@ const other: SessionInput = { harness: "claude", sessionId: "uuid-other", cwd: "
 function submission(item: Partial<SubmitInput["item"]> = {}, session = alma): SubmitInput {
   return {
     session, project: { name: "lantern", root: "/repo" }, task: { title: "Search" },
-    item: { type: "decide", key: "search-panel", title: "Where should the search panel sit?", options: ["Overlay: keep the editor wide", "Docked: keep every control visible"], ...item },
+    item: { type: "decide", key: "search-panel", title: "Where should the search panel sit?", options: ["Overlay: keep the editor wide (this explanation is long enough for the founder to choose from the card alone)", "Docked: keep every control visible (this explanation is long enough for the founder to choose from the card alone)"], ...item },
   };
 }
 
@@ -103,7 +103,7 @@ test("a new revision answers the founder's message; a failed one is the founder'
   assert.equal(inbox.detail(itemId).thread.turn, "agent");
 
   later();
-  inbox.submit(submission({ options: ["Overlay: keep the editor wide", "Docked: keep every control visible", "Drawer: slides in from the right"] }));
+  inbox.submit(submission({ options: ["Overlay: keep the editor wide (this explanation is long enough for the founder to choose from the card alone)", "Docked: keep every control visible (this explanation is long enough for the founder to choose from the card alone)", "Drawer: slides in from the right (this explanation is long enough for the founder to choose from the card alone)"] }));
   thread = inbox.detail(itemId).thread;
   assert.equal(thread.turn, "founder", "the revision is the agent's answer");
   assert.equal(inbox.reply(asked.id).state, "stale");

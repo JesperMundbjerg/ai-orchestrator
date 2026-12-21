@@ -40,7 +40,7 @@ try {
   const submit = async (lead, key, title, type = "decide") => (await post("/api/agent/items", {
     session: { harness: "manual", sessionId: lead },
     project: { name: "Lantern", root: join(home, "lantern") }, task: { title: lead, objective: "Prepare the release" },
-    item: { key, type, title, request: "Tell me what you think.", context: "Checked on desktop.", options: [{ id: "a", label: "Yes" }, { id: "b", label: "No" }] },
+    item: { key, type, title, request: "Tell me what you think.", context: "Checked on desktop.", options: [{ id: "a", label: "Yes", consequence: "what changes, what you get, what it costs, and whether it can be undone" }, { id: "b", label: "No", consequence: "what changes, what you get, what it costs, and whether it can be undone" }] },
   })).itemId;
   // Clara's two questions sandwich Agnes's; Clara is first in line, so hers come first, then Agnes's, then Emil's.
   const first = await submit("Clara", "c1", "Which colour for the door?");

@@ -57,7 +57,7 @@ try {
     key: "star", type: "decide", title: "Where should the star sit in the orbit drawing?",
     request: "The drawing puts the star in the centre; Kepler's first law puts it at a focus. I need this before I redraw chapter 3.",
     context: "Checked on desktop and phone.",
-    options: [{ id: "a", label: "At a focus", consequence: "True to Kepler; the orbit looks lopsided at first" }, { id: "b", label: "In the centre", consequence: "Rounder and calmer, but wrong" }],
+    options: [{ id: "a", label: "At a focus", consequence: "True to Kepler; the orbit looks lopsided at first (this explanation is long enough for the founder to choose from the card alone)" }, { id: "b", label: "In the centre", consequence: "Rounder and calmer, but wrong (this explanation is long enough for the founder to choose from the card alone)" }],
     recommendation: "At a focus: the lesson is about Kepler's first law.",
     evidence: [{ kind: "image", path: join(assets, "orbit-centre.png"), caption: "Now: the star in the centre" }, { kind: "image", path: join(assets, "orbit-focus.png"), caption: "Proposed: the star at a focus" }],
   });
@@ -164,7 +164,7 @@ try {
   small.on("pageerror", (e) => errors.push(e.message));
   const fresh = await submit({
     key: "label", type: "decide", title: "How should the focus be labelled?", request: "A letter or a word on the drawing.",
-    options: [{ id: "a", label: "F", consequence: "Short, as in the textbook" }, { id: "b", label: "Focus", consequence: "Clearer for a first read" }],
+    options: [{ id: "a", label: "F", consequence: "Short, as in the textbook (this explanation is long enough for the founder to choose from the card alone)" }, { id: "b", label: "Focus", consequence: "Clearer for a first read (this explanation is long enough for the founder to choose from the card alone)" }],
     recommendation: "F", evidence: [{ kind: "image", path: join(assets, "orbit-focus.png"), caption: "Where the label goes" }],
   });
   await small.goto(`${url}/#/needs?item=${fresh}`);

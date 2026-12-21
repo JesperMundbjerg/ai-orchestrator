@@ -7,7 +7,7 @@
 import { Type, type Static, type TObject } from "typebox";
 import Value from "typebox/value";
 import { AgentClientError, type AgentClient, type AgentRequest } from "./agent-client.ts";
-import { SOFT_CAPS } from "./decision.ts";
+import { consequenceProblem, MIN_CONSEQUENCE, SOFT_CAPS } from "./decision.ts";
 import { COMMENT_ID, type PageComment, type PageCommentThread } from "./pagecomments.ts";
 import { pageUrlProblem, parsePage } from "./pages.ts";
 import type { PipelineEvidenceInput, PipelineRun, PipelineStatus } from "./pipeline.ts";
@@ -171,11 +171,12 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
   tool({
     name: "decide", roles: ["lead"], core: ["lead"],
-    description: "Ask the founder a material product or scope question. Never blocks: the answer comes later as an authority=founder turn; keep working on what does not depend on it.",
+    description: "Ask the founder a material product or scope question. They answer from the card alone: plain words, internal names defined or left out. Never blocks: the answer comes later as an authority=founder turn; keep working on what does not depend on it.",
     parameters: Type.Object({
       key: str("stable id (a-z, 0-9, -); the same key revises it"), question: str(`the question itself, under ${SOFT_CAPS.title} characters`),
       what: str("the change"), why: str(), gain: str("expected, against a baseline"), architecture: str("simpler or not; new risks"),
-      options: Type.Optional(Type.Array(Type.Object({ label: Type.String(), consequence: Type.String() }), { description: "two or three, or none for an open question" })),
+      if_unanswered: opt("what happens if nobody answers"),
+      options: Type.Optional(Type.Array(Type.Object({ label: Type.String(), consequence: Type.String({ description: `${MIN_CONSEQUENCE}+ characters: what changes, what the founder gets, cost or risk, undoable or not` }) }), { description: "two or three, or none for an open question" })),
       recommend: opt("label: why"),
     }),
     async run(a, context) {
@@ -183,9 +184,12 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
       title(a.question);
       if (a.options?.length === 1) refuse("options: give two or three, or none for an open question answered in words");
       if (a.recommend && !a.options?.length) refuse("recommend needs options to recommend one of");
+      const unexplained = consequenceProblem(a.options ?? []);
+      if (unexplained) refuse(unexplained);
       return submit(context, {
         type: "decide", key: a.key, title: a.question, blocking: false,
         context: `What: ${a.what}\nWhy: ${a.why}\nGain: ${a.gain}\nArchitecture: ${a.architecture}`,
+        ...(a.if_unanswered ? { request: a.if_unanswered } : {}),
         ...(a.options?.length ? { options: a.options.map((o) => ({ label: o.label, consequence: o.consequence })) } : {}),
         ...(a.recommend ? { recommendation: a.recommend } : {}),
       });

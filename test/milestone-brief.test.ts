@@ -89,8 +89,8 @@ test("a revision of an old milestone without fixed still works; one that gives f
 test("decide and try keep their rules: long context is accepted and fixed is ignored", () => {
   const { inbox } = setup();
   const long = "A long, detailed context. ".repeat(40);
-  const decide = inbox.submit(milestone({ key: "d", context: long, fixed: "Not for decisions.", options: ["A: one", "B: two"] }, "decide"));
-  const twin = inbox.submit(milestone({ key: "d", context: long, fixed: "Not for decisions.", options: ["A: one", "B: two"] }, "decide"));
+  const decide = inbox.submit(milestone({ key: "d", context: long, fixed: "Not for decisions.", options: ["A: one (this explanation is long enough for the founder to choose from the card alone)", "B: two (this explanation is long enough for the founder to choose from the card alone)"] }, "decide"));
+  const twin = inbox.submit(milestone({ key: "d", context: long, fixed: "Not for decisions.", options: ["A: one (this explanation is long enough for the founder to choose from the card alone)", "B: two (this explanation is long enough for the founder to choose from the card alone)"] }, "decide"));
   assert.equal(twin.changed, false);
   assert.equal(inbox.item(decide.itemId).fixed, "");
   assert.equal(inbox.item(decide.itemId).context, long.trim());
@@ -98,7 +98,7 @@ test("decide and try keep their rules: long context is accepted and fixed is ign
   const attempt = inbox.submit(milestone({ key: "t", context: long, preview: "http://localhost:3000/" }, "try"));
   assert.equal(inbox.item(attempt.itemId).context, long.trim());
   assert.throws(() => inbox.submit(milestone({ key: "t2", context: long }, "try")), /preview url or pages/);
-  assert.throws(() => inbox.submit(milestone({ key: "d2", options: ["only one"] }, "decide")), /one option/);
+  assert.throws(() => inbox.submit(milestone({ key: "d2", options: ["only one: what changes, what you get, what it costs, and whether it can be undone"] }, "decide")), /one option/);
 });
 
 test("the pipeline snapshot the office appends to a lead's context does not count against it", () => {
@@ -112,7 +112,7 @@ test("the pipeline snapshot the office appends to a lead's context does not coun
 test("migration 20 adds fixed to a copy of an existing database and keeps every item and revision", () => {
   const { dir, db, inbox } = setup("inbox.sqlite");
   const old = inbox.submit(milestone({ key: "old", fixed: "Placeholder." }));
-  inbox.submit(milestone({ key: "decided", options: ["A: one", "B: two"], context: "Why." }, "decide"));
+  inbox.submit(milestone({ key: "decided", options: ["A: one (this explanation is long enough for the founder to choose from the card alone)", "B: two (this explanation is long enough for the founder to choose from the card alone)"], context: "Why." }, "decide"));
   inbox.submit(milestone({ key: "again", fixed: "Another one." }));
   db.prepare("UPDATE items SET context = ? WHERE id = ?").run("Long old context. ".repeat(40), old.itemId);
   // Take the column away and rewind: the database as it was at migration 19.

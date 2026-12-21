@@ -16,6 +16,7 @@ import {
   type SessionInput, type SubmitInput, type SubmitResult, type Task,
 } from "../shared/types.ts";
 import { MAX_PAGES, pageUrlProblem, parsePage } from "../shared/pages.ts";
+import { consequenceProblem } from "../shared/decision.ts";
 import { Uploads } from "./uploads.ts";
 import { presentedPoint, recordPresented } from "./unpresented.ts";
 import { requestFingerprint } from "./fingerprint.ts";
@@ -202,6 +203,8 @@ export class Inbox {
     if (raw.type === "decide" && fields.options.length === 1) {
       throw new InboxError(400, "a decision with one option is not a choice: give two or more options, or none for an open question the user answers in words");
     }
+    const unexplained = raw.type === "decide" ? consequenceProblem(fields.options) : null;
+    if (unexplained) throw new InboxError(400, unexplained);
     if (raw.type === "decide" && !fields.options.length && fields.recommendation) {
       throw new InboxError(400, "a recommendation picks one of the options: give options, or drop it for an open question");
     }

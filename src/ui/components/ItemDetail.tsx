@@ -13,6 +13,7 @@ import { Respond } from "./Respond.tsx";
 import { VideoEvidence } from "./VideoEvidence.tsx";
 import { decisionAnswer } from "./decision.ts";
 import { agentName } from "../turn.ts";
+import "./ItemDetail.css";
 
 type Tab = "context" | "screenshots" | "pages" | "history";
 
@@ -53,6 +54,9 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
   // A marker for agent messages you have not seen yet, on the card itself.
   const unread = detail.thread.unread ? <span className="unread-pill" title={`${agentName(task)} wrote on this; you have not seen it yet`}>{detail.thread.unread === 1 ? "1 new" : `${detail.thread.unread} new`} from {agentName(task)}</span> : null;
 
+  // A resolved or withdrawn item takes no answer (the service refuses each, even a message): no buttons that would fail.
+  const closed = item.state === "resolved" || item.state === "withdrawn";
+
   if (item.type === "decide") {
     const answer = decisionAnswer(detail);
     const collapsed = answer !== null && !expandedAnswer;
@@ -67,11 +71,13 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
             <header className="decision-head">
               <p className="decision-asker"><CardBadge kind="decide">{TYPE_LABEL.decide}</CardBadge> {project.name} · {task.agent?.name ?? task.presence?.name ?? task.presence?.title ?? task.title}{unread}</p>
               <h2 id={`question-${item.id}`} tabIndex={-1}>{item.title}</h2>
-              {item.request ? <p className="decision-request" title={item.request}>{item.request}</p> : null}
+              {item.request ? <Prose text={item.request} className="decision-request" /> : null}
             </header>
+            <DecisionContext context={item.context} />
             <CardMedia items={media} label={`What ${agentName(task)} shows with this question`} />
+            <CardDocuments evidence={evidence.filter((e) => e.revision === item.revision && (e.kind === "document" || e.kind === "url"))} />
             <ItemConversation detail={detail}>
-              {(sending) => <Respond key={item.revision} detail={detail} {...sending} onNext={onNext} onDone={onDone ?? onNext ?? undefined} othersWaiting={othersWaiting} onOpenPreview={() => (setDetailsOpen(true), setTab("pages"))} onAnswered={() => { setDetailsOpen(false); setExpandedAnswer(false); onAnswered?.(); }} />}
+              {(sending) => closed ? <ClosedNote detail={detail} onNext={onNext} /> : <Respond key={item.revision} detail={detail} {...sending} onNext={onNext} onDone={onDone ?? onNext ?? undefined} othersWaiting={othersWaiting} onOpenPreview={() => (setDetailsOpen(true), setTab("pages"))} onAnswered={() => { setDetailsOpen(false); setExpandedAnswer(false); onAnswered?.(); }} />}
             </ItemConversation>
             {answer !== null ? <button className="link small" onClick={() => setExpandedAnswer(false)}>Collapse answer</button> : null}
           </>
@@ -84,13 +90,12 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
             </div>
             {openError ? <p className="warn">{openError}</p> : null}
             <p className="muted small-note">Revision {item.revision} · {ago(item.updatedAt)} · {item.blocking ? "The agent is waiting on this" : "The agent carries on meanwhile"}</p>
-            <p className="muted small-note">{item.request}</p>
             <p className="route-note">{DELIVERY_LABEL[task.capabilities.reply]}.</p>
             <div className="tabs" role="tablist">
               {tabs.map((t) => <button key={t.id} role="tab" aria-selected={activeTab === t.id} className={activeTab === t.id ? "tab on" : "tab"} onClick={() => setTab(t.id)}>{t.label}</button>)}
             </div>
             <div className="tab-body">
-              {activeTab === "context" ? <ContextTab detail={detail} /> : null}
+              {activeTab === "context" ? <ContextTab detail={detail} contextShown /> : null}
               {activeTab === "screenshots" ? <EvidenceTab evidence={elsewhere} revision={item.revision} /> : null}
               {activeTab === "pages" ? <PageWalk itemId={item.id} pages={item.pages} viewport={item.preview?.viewport ?? null} setup={item.preview?.setup ?? ""} /> : null}
               {activeTab === "history" ? <HistoryTab detail={detail} /> : null}
@@ -145,12 +150,26 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
 
       <ItemConversation detail={detail}>
         {(sending) => {
-          const bar = <Respond key={item.revision} detail={detail} {...sending} onNext={onNext} onDone={onDone ?? onNext ?? undefined} othersWaiting={othersWaiting} onOpenPreview={() => setTab("pages")} />;
+          const bar = closed ? <ClosedNote detail={detail} onNext={onNext} /> : <Respond key={item.revision} detail={detail} {...sending} onNext={onNext} onDone={onDone ?? onNext ?? undefined} othersWaiting={othersWaiting} onOpenPreview={() => setTab("pages")} />;
           return replyBar === undefined ? bar : replyBar ? createPortal(bar, replyBar) : null;
         }}
       </ItemConversation>
       <p className="route-note">{DELIVERY_LABEL[task.capabilities.reply]}.</p>
     </article>
+  );
+}
+
+/** In place of the answer bar on an item that takes no more answers: why, and the way on. */
+function ClosedNote({ detail: { item, replies }, onNext }: { detail: ItemDetail; onNext: (() => void) | null }) {
+  const settled = replies.some((r) => r.action === "settled" && r.revision === item.revision);
+  const why = item.state === "withdrawn" ? "The agent withdrew this, so it takes no answer."
+    : settled ? "Settled by your verdicts on the page comments it presents; nothing here needs you."
+    : "This is handled; nothing here needs you.";
+  return (
+    <footer className="respond answered closed-note">
+      <p className="muted small-note">{why}</p>
+      {onNext ? <div className="row"><button className="primary small" onClick={onNext}>Next needing you <kbd>n</kbd></button></div> : null}
+    </footer>
   );
 }
 
@@ -165,10 +184,45 @@ function MilestoneSummary({ item }: { item: ItemDetail["item"] }) {
   );
 }
 
-function ContextTab({ detail: { item, task } }: { detail: ItemDetail }) {
+/**
+ * A decision's context, open above its options: what the founder needs to know to answer, never behind a disclosure.
+ * Each paragraph is kept as written, line by line; a line that starts with a short label ("Why:") shows the label bold.
+ */
+export function DecisionContext({ context }: { context: string }) {
+  if (!context.trim()) return null;
+  return (
+    <section className="decision-context" aria-label="What you need to know">
+      {context.trim().split(/\n{2,}/).map((paragraph, i) => (
+        <p key={i}>
+          {paragraph.split("\n").map((line, j) => {
+            const label = /^([A-Z][\w ]{0,23}):\s+(.*)$/s.exec(line);
+            return <span key={j} className="decision-context-line">{label ? <><strong>{label[1]}:</strong> {label[2]}</> : line}</span>;
+          })}
+        </p>
+      ))}
+    </section>
+  );
+}
+
+/** A decision's attached documents and links, each with its caption, on the card itself (images and videos are CardMedia). */
+function CardDocuments({ evidence }: { evidence: Evidence[] }) {
+  if (!evidence.length) return null;
+  return (
+    <ul className="card-documents" aria-label="Attached documents">
+      {evidence.map((e) => (
+        <li key={e.id}>
+          <a href={e.href} target="_blank" rel="noreferrer">{e.caption || (e.kind === "url" ? e.href : "Open the attached document")}</a>
+          {e.caption && e.kind === "url" ? <span className="muted">{e.href}</span> : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ContextTab({ detail: { item, task }, contextShown = false }: { detail: ItemDetail; contextShown?: boolean }) {
   return (
     <div className="context">
-      {item.context && !item.fixed ? <Prose text={item.context} /> : null}
+      {item.context && !item.fixed && !contextShown ? <Prose text={item.context} /> : null}
       {item.check ? (
         <div className="callout">
           <div className="callout-label">What to try</div>
@@ -321,9 +375,9 @@ const EVENT_TEXT: Record<string, (d: Record<string, unknown>) => string> = {
   "item.settled_by_markers": (d) => `Settled by your verdicts: you verified every marker it presents (${Array.isArray(d.markers) ? d.markers.join(", ") : ""}); not an Accept`,
 };
 
-function Prose({ text }: { text: string }) {
+function Prose({ text, className }: { text: string; className?: string }) {
   return (
-    <div className="prose">
+    <div className={className ? `prose ${className}` : "prose"}>
       {text.split(/\n{2,}/).map((p, i) => (
         <p key={i}>{p}</p>
       ))}

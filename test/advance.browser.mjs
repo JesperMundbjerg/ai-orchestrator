@@ -39,7 +39,7 @@ try {
     project: { name: "Lantern", root: join(home, "lantern") }, task: { title: lead, objective: "Prepare the release" },
     item: { key, request: "Tell me what you think.", context: "Checked on desktop.", ...item },
   })).itemId;
-  const options = [{ id: "a", label: "Overlay", consequence: "Cover part of the note." }, { id: "b", label: "Docked", consequence: "Keep every control visible." }];
+  const options = [{ id: "a", label: "Overlay", consequence: "Cover part of the note. (this explanation is long enough for the founder to choose from the card alone)" }, { id: "b", label: "Docked", consequence: "Keep every control visible. (this explanation is long enough for the founder to choose from the card alone)" }];
   const ids = {};
   ids.m1 = await submit("Clara", "m1", { type: "milestone", fixed: "Fixed.", title: "Launch cut one" });
   ids.t1 = await submit("Agnes", "t1", { type: "try", title: "Try notebook one", check: "Search for a note.", preview: { url, viewport: "desktop" } });

@@ -24,7 +24,7 @@ function decision(extra: Partial<SubmitInput["item"]> = {}): SubmitInput {
     session: voice,
     project: { name: "lantern", root: "/repo" },
     task: { title: "Voice teacher" },
-    item: { type: "decide", title: "When should the teacher stop talking?", options: ["Immediately: cut mid-word", "At the sentence end: smoother"], ...extra },
+    item: { type: "decide", title: "When should the teacher stop talking?", options: ["Immediately: cut mid-word (this explanation is long enough for the founder to choose from the card alone)", "At the sentence end: smoother (this explanation is long enough for the founder to choose from the card alone)"], ...extra },
   };
 }
 
@@ -71,7 +71,7 @@ test("an answer to an old revision is refused, and a queued one goes stale when 
   const { inbox } = setup();
   const { itemId } = inbox.submit(decision());
   const queued = inbox.answer(itemId, { revision: 1, action: "discuss", text: "What about a fade?" });
-  inbox.submit(decision({ options: ["Immediately", "Fade out over 300 ms", "At the sentence end"] }));
+  inbox.submit(decision({ options: ["Immediately: what changes, what you get, what it costs, and whether it can be undone", "Fade out over 300 ms: what changes, what you get, what it costs, and whether it can be undone", "At the sentence end: what changes, what you get, what it costs, and whether it can be undone"] }));
   assert.equal(inbox.reply(queued.id).state, "stale");
   assert.equal(inbox.item(itemId).state, "needs_attention");
   assert.deepEqual(inbox.pendingReplies(voice, "pull"), []);
@@ -214,7 +214,7 @@ test("an open question needs words, and a decision with options cannot be answer
 
 test("exactly one option is refused, and a recommendation needs options", () => {
   const { inbox } = setup();
-  assert.throws(() => inbox.submit(decision({ options: ["Only this"] })), /one option.*two or more.*none for an open question/);
+  assert.throws(() => inbox.submit(decision({ options: ["Only this: what changes, what you get, what it costs, and whether it can be undone"] })), /one option.*two or more.*none for an open question/);
   assert.throws(() => inbox.submit(openQuestion({ recommendation: "The pendulum" })), /recommendation needs|recommendation picks/);
   assert.equal(inbox.state().items.length, 0);
   inbox.submit(decision({ recommendation: "Immediately" })); // with options, a recommendation is fine
@@ -234,7 +234,7 @@ test("an open question is revised by its key: the same text changes nothing, new
   inbox.answer(first.itemId, { revision: 2, action: "answer", text: "The isotopes" });
 
   // Giving it options later revises the same item into an ordinary decision.
-  const third = inbox.submit(openQuestion({ options: ["Pendulum: short", "Isotopes: long"] }));
+  const third = inbox.submit(openQuestion({ options: ["Pendulum: short (this explanation is long enough for the founder to choose from the card alone)", "Isotopes: long (this explanation is long enough for the founder to choose from the card alone)"] }));
   assert.equal(third.itemId, first.itemId);
   assert.equal(third.revision, 3);
   assert.equal(inbox.item(first.itemId).options.length, 2);

@@ -198,13 +198,7 @@ async function submit(type: ItemType, title: string | undefined): Promise<void> 
   const base = flags.json ? (JSON.parse(readFileSync(flags.json === "-" ? 0 : flags.json, "utf8")) as Partial<SubmitInput["item"]>) : {};
   const itemTitle = title ?? base.title;
   if (!itemTitle) throw new Error(`inbox ${type} needs a title`);
-  const evidence: EvidenceInput[] = [
-    ...(base.evidence ?? []),
-    ...order.filter((f) => f.name === "screenshot" || f.name === "video").map((f) => ({
-      path: resolve(f.value!), ...(f.name === "video" ? { kind: "video" as const } : {}),
-    })),
-    ...(flags.url ?? []).map((url) => ({ url })),
-  ];
+  const evidence: EvidenceInput[] = [...(base.evidence ?? []), ...attachmentsFrom(order)];
   const context = [flags.context ?? base.context, flags.limitations && `Known limitations: ${flags.limitations}`].filter(Boolean).join("\n\n");
   const item: SubmitInput["item"] = {
     ...base,
@@ -244,6 +238,26 @@ async function submit(type: ItemType, title: string | undefined): Promise<void> 
 export function markersLine(markers: readonly string[]): string {
   const ids = [...new Set(markers)];
   return `It presents ${ids.length === 1 ? "marker" : "markers"} ${ids.join(", ")}: once the founder has verified ${ids.length === 1 ? "it" : "every one"}, it leaves their queue on its own and you get a settled reply.`;
+}
+
+/**
+ * --screenshot FILE, --video FILE and --url URL in the order given, each with the --caption that follows it: the caption
+ * shows under the attachment on the founder's card. Files come before links, as they always have.
+ */
+export function attachmentsFrom(given: FlagOrder): EvidenceInput[] {
+  const files: EvidenceInput[] = [];
+  const links: EvidenceInput[] = [];
+  let last: EvidenceInput | null = null;
+  for (const f of given) {
+    if (!f.value) continue;
+    if (f.name === "screenshot" || f.name === "video") files.push(last = { path: resolve(f.value), ...(f.name === "video" ? { kind: "video" as const } : {}) });
+    else if (f.name === "url") links.push(last = { url: f.value });
+    else if (f.name === "caption") {
+      if (!last || last.caption !== undefined) throw new Error("--caption names the --screenshot, --video or --url just before it");
+      last.caption = f.value;
+    }
+  }
+  return [...files, ...links];
 }
 
 /** --page "Label=URL" [--look "…"], repeated: each --look says what to look at on the page before it. */

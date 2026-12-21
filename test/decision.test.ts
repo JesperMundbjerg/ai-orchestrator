@@ -26,7 +26,7 @@ test("a decision over the soft caps gets a hint for each, and the inbox still ta
   const result = inbox.submit({
     session: { harness: "pi", sessionId: "/sessions/long.jsonl", cwd: "/repo" },
     project: { name: "lantern", root: "/repo" },
-    item: { type: "decide", title, request, options: ["Yes: ship it", "No: wait"] },
+    item: { type: "decide", title, request, options: ["Yes: ship it (this explanation is long enough for the founder to choose from the card alone)", "No: wait (this explanation is long enough for the founder to choose from the card alone)"] },
   });
   const item = inbox.state().items.find((i) => i.id === result.itemId);
   assert.equal(item?.title, title);

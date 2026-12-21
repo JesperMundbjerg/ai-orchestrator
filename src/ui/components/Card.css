@@ -22,6 +22,9 @@
 
 .card-options { grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); }
 .card-options .option { min-width: 0; overflow-wrap: anywhere; }
+/* An option's explanation is what the founder chooses by: full, in the text colour, never cut short. */
+.card-options .option-consequence { color: var(--text); line-height: 1.5; white-space: pre-line; }
+.card-options .option.recommended .option-reason { line-height: 1.45; }
 .options.settled { list-style: none; margin: 0; padding: 0; }
 .options.settled .option { opacity: 0.7; }
 .options.settled .option.chosen { opacity: 1; border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }

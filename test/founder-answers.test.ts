@@ -64,7 +64,7 @@ async function office(t: TestContext) {
 
 const submission = (session: SessionInput, item: Partial<SubmitInput["item"]>): SubmitInput => ({
   session, project: { name: "lantern", root: "/repo" }, task: { title: "Search" },
-  item: { type: "decide", key: "search-panel", title: "Where should the search panel sit?", options: ["Overlay: keep the editor wide", "Docked: keep every control visible"], ...item },
+  item: { type: "decide", key: "search-panel", title: "Where should the search panel sit?", options: ["Overlay: keep the editor wide (this explanation is long enough for the founder to choose from the card alone)", "Docked: keep every control visible (this explanation is long enough for the founder to choose from the card alone)"], ...item },
 });
 
 const V1_TAIL = /authorizes only what it says|Submit a new item|inbox reply|\/bin\//;
@@ -73,7 +73,7 @@ test("a founder's answer reaches a session on talk v2 as one typed turn, the ite
   const o = await office(t);
   const decision = o.inbox.submit(submission(alma, {}));
   const cut = o.inbox.submit(submission(alma, { type: "milestone", key: "cut", title: "The cut is ready", fixed: "Fixed the search.", options: undefined }));
-  o.inbox.submit(submission(emil, { key: "prior", title: "Which prior?", options: ["Flat: simple", "Informative: faster"] }));
+  o.inbox.submit(submission(emil, { key: "prior", title: "Which prior?", options: ["Flat: simple (this explanation is long enough for the founder to choose from the card alone)", "Informative: faster (this explanation is long enough for the founder to choose from the card alone)"] }));
 
   // Nobody in the office reads v2: replies are today's, untouched.
   o.inbox.answer(decision.itemId, { revision: 1, action: "choose", choice: "b", text: "Docked, and keep it narrow." });

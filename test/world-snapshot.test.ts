@@ -141,7 +141,7 @@ test("a task nobody runs shows its session offline for two weeks, or while it wa
   const o = office(t);
   const post = (sessionId: string, title: string, type: "milestone" | "decide") => o.inbox.submit({
     session: { harness: "claude", sessionId, cwd: o.cwd(sessionId) },
-    item: type === "milestone" ? { type, title, fixed: "Fixed." } : { type, title, options: ["One", "Two"] },
+    item: type === "milestone" ? { type, title, fixed: "Fixed." } : { type, title, options: ["One: what changes, what you get, what it costs, and whether it can be undone", "Two: what changes, what you get, what it costs, and whether it can be undone"] },
   });
   const accepted = (sessionId: string, title: string) => {
     const { itemId, revision } = post(sessionId, title, "milestone");
@@ -163,7 +163,7 @@ test("a task nobody runs shows its session offline for two weeks, or while it wa
 
 test("the office reads the same floor from the inbox's lean query as from its whole state", (t) => {
   const o = office(t);
-  o.inbox.submit({ session: { harness: "claude", sessionId: "s1", cwd: o.cwd("one") }, item: { type: "decide", title: "Which way?", options: ["One", "Two"] } });
+  o.inbox.submit({ session: { harness: "claude", sessionId: "s1", cwd: o.cwd("one") }, item: { type: "decide", title: "Which way?", options: ["One: what changes, what you get, what it costs, and whether it can be undone", "Two: what changes, what you get, what it costs, and whether it can be undone"] } });
   o.inbox.submit({ session: { harness: "codex", sessionId: "away", cwd: o.cwd("away") }, item: { type: "milestone", title: "Shipped", fixed: "Fixed." } });
   o.world.reconcile();
   const lean = new World(o.db, o.herdr.source, () => o.inbox.officeInputs(), () => new Date("2026-11-20T09:00:00Z"));

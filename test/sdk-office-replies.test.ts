@@ -40,7 +40,7 @@ function setup(t: { after: (fn: () => void) => void }) {
   };
   const world = new World(db, source, () => inbox.state(), now, undefined, { replies: inbox });
   const ask = (session: SessionInput, title: string) => {
-    const { itemId } = inbox.submit({ session, item: { type: "decide", title, options: ["One: first", "Two: second"] } });
+    const { itemId } = inbox.submit({ session, item: { type: "decide", title, options: ["One: first (this explanation is long enough for the founder to choose from the card alone)", "Two: second (this explanation is long enough for the founder to choose from the card alone)"] } });
     return { itemId, reply: inbox.answer(itemId, { revision: 1, action: "choose", choice: "a", text: "The first, please." }) };
   };
   const at = (status: LiveAgent["status"]) => void (live = [{ paneId: ADA, harness: "claude", sessionId: ada.sessionId!, cwd: ada.cwd!, status, title: null, name: "Ada" }]);

@@ -1,0 +1,16 @@
+/* A decision card is answered from the card alone (ItemDetail.tsx): its request reads in full, its context is open
+   above the options as plain prose, and its documents carry their captions. Old items render the same way. */
+.decision-card .decision-request { white-space: normal; overflow: visible; text-overflow: clip; color: var(--text); font-size: 15px; line-height: 1.5; }
+.decision-card .decision-request p { margin: 0 0 6px; }
+.decision-card .decision-request p:last-child { margin-bottom: 0; }
+
+.decision-context { font-size: 14px; line-height: 1.55; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; overflow-wrap: anywhere; }
+.decision-context p { margin: 0 0 8px; }
+.decision-context p:last-child { margin-bottom: 0; }
+.decision-context-line { display: block; }
+.decision-context strong { font-weight: 600; }
+
+.card-documents { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; }
+.card-documents li { display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.card-documents li::before { content: none; }
+.card-documents .muted { font-size: 12px; }

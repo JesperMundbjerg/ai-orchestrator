@@ -20,7 +20,7 @@ const ask = (key = "which", over: Partial<SubmitInput["item"]> = {}): SubmitInpu
   session: { harness: "pi", sessionId: "/sessions/a.jsonl", cwd: "/repo/a" },
   project: { name: "a", root: "/repo/a" },
   task: { title: "a task" },
-  item: { key, type: "decide", title: `${key}?`, options: ["Left: short", "Right: long"], ...over },
+  item: { key, type: "decide", title: `${key}?`, options: ["Left: short (this explanation is long enough for the founder to choose from the card alone)", "Right: long (this explanation is long enough for the founder to choose from the card alone)"], ...over },
 });
 const unparkedReasons = (inbox: Inbox) => (inbox as unknown as { db: { prepare(s: string): { all(): Array<{ detail: string }> } } }).db
   .prepare("SELECT detail FROM events WHERE kind = 'task.unparked'").all().map((r) => JSON.parse(r.detail).reason);

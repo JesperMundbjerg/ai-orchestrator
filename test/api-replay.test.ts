@@ -45,7 +45,7 @@ test("answer ids bind the item, revision, action, choice, text and images across
   const f = fixture();
   try {
     const session = { harness: "manual" as const, sessionId: "s" };
-    const item = (key: string) => f.inbox.submit({ session, item: { type: "decide", key, title: key, options: ["One", "Two"] } }).itemId;
+    const item = (key: string) => f.inbox.submit({ session, item: { type: "decide", key, title: key, options: ["One: what changes, what you get, what it costs, and whether it can be undone", "Two: what changes, what you get, what it costs, and whether it can be undone"] } }).itemId;
     const a = item("A");
     const b = item("B");
     const input = { id: "answer-1", revision: 1, action: "choose" as const, choice: "a", text: "One" };

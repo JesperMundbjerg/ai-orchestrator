@@ -6,6 +6,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
 import { frameAllowed, inlineProblem, ownAppPage } from "../shared/pages.ts";
+import { internalNames } from "../shared/decision.ts";
 import type { AgentModel, PageCheck, SessionInput, SubmitInput } from "../shared/types.ts";
 import {
   agentOperations as protocol, emptySchema, ValidationError, type Schema, type ApiErrorBody,
@@ -81,7 +82,11 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     const bind = run || opts.markers ? (r: { itemId: string; revision: number }) => { run?.(r); opts.markers?.link(r.itemId, r.revision, markers); } : undefined;
     const result = inbox.submit(snapshot ? { ...body, item: { ...body.item, context: [body.item.context, snapshot].filter(Boolean).join("\n\n") } } : body, bind);
     const origin = `http://${req.headers.host ?? "localhost"}`;
-    const warnings = inbox.item(result.itemId).pages.map((p) => inlineProblem(p.url, origin)).filter((w): w is string => w !== null);
+    const warnings = [
+      ...inbox.item(result.itemId).pages.map((p) => inlineProblem(p.url, origin)).filter((w): w is string => w !== null),
+      // A decision is answered from its card alone: names the founder never sees defined are said to the agent, never refused.
+      ...(body.item?.type === "decide" ? internalNames(body.item) : []),
+    ];
     return warnings.length ? { ...result, warnings } : result;
   };
 

@@ -20,8 +20,8 @@ function oldDatabase(t: TestContext, mode: "off" | "approve_all" | "qa") {
   const file = join(dir, "inbox.sqlite");
   const db = openDatabase(file);
   const inbox = new Inbox(db, join(dir, "files"), noPresence);
-  const delivered = inbox.submit({ session, item: { type: "decide", title: "Docked or overlay?", options: ["Docked", "Overlay"] } }).itemId;
-  const queued = inbox.submit({ session, item: { type: "decide", title: "Wide or narrow?", options: ["Wide", "Narrow"] } }).itemId;
+  const delivered = inbox.submit({ session, item: { type: "decide", title: "Docked or overlay?", options: ["Docked: what changes, what you get, what it costs, and whether it can be undone", "Overlay: what changes, what you get, what it costs, and whether it can be undone"] } }).itemId;
+  const queued = inbox.submit({ session, item: { type: "decide", title: "Wide or narrow?", options: ["Wide: what changes, what you get, what it costs, and whether it can be undone", "Narrow: what changes, what you get, what it costs, and whether it can be undone"] } }).itemId;
   const founder = inbox.submit({ session, item: { type: "milestone", fixed: "Fixed.", title: "Ready" } }).itemId;
   restoreOldSchema(db, mode);
   // An automatic answer the agent already has, one still waiting to be sent, and the founder's own.

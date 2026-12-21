@@ -50,7 +50,7 @@ function office(t: Tmp, file = ":memory:") {
     herdrUp: (value: boolean) => void (up = value),
     /** A session outside herdr that posted a question to the inbox: an offline agent the office draws for its task. */
     asker: (sessionId: string, cwd: string) => {
-      inbox.submit({ session: { harness: "pi", sessionId, cwd }, item: { type: "decide", title: `Which way, ${sessionId}?`, options: ["A", "B"], blocking: true } });
+      inbox.submit({ session: { harness: "pi", sessionId, cwd }, item: { type: "decide", title: `Which way, ${sessionId}?`, options: ["A: what changes, what you get, what it costs, and whether it can be undone", "B: what changes, what you get, what it costs, and whether it can be undone"], blocking: true } });
       return world.state().agents.find((a) => a.identity === `pi:${cwd}`)!;
     },
     record: (id: string) => db.prepare("SELECT removed, team_id, left_team_at FROM world_agents WHERE id = ?").get(id) as { removed: number; team_id: string | null; left_team_at: string | null },
@@ -220,7 +220,7 @@ test("migration 37 lets go, once, of the leads of teams that are gone and of the
     old.prepare("INSERT INTO nudges (key, target, stage) VALUES (?, ?, 1)").run(`lead:${team}`, target);
   }
   // Sessions the office draws for their task or as a desktop session, and one it no longer draws.
-  const ask = (sessionId: string, cwd: string) => inbox.submit({ session: { harness: "pi", sessionId, cwd }, item: { type: "decide", title: `Which way, ${sessionId}?`, options: ["A", "B"] } }).taskId;
+  const ask = (sessionId: string, cwd: string) => inbox.submit({ session: { harness: "pi", sessionId, cwd }, item: { type: "decide", title: `Which way, ${sessionId}?`, options: ["A: what changes, what you get, what it costs, and whether it can be undone", "B: what changes, what you get, what it costs, and whether it can be undone"] } }).taskId;
   ask("s-here", here);
   ask("s-gone", join(dir, "gone-worktree"));
   agent("asker-gone", `pi:${join(dir, "gone-worktree")}`, "Keola");

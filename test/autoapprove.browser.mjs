@@ -46,8 +46,8 @@ try {
   await start();
   const milestone = await submit("milestone", { type: "milestone", fixed: "Fixed.", title: "Release is ready", context: "The checks passed; accept this increment." });
   const preview = await submit("try", { type: "try", title: "Try the release", preview: "http://localhost:3000", check: "Check the release preview." });
-  const decide = await submit("decision", { type: "decide", title: "Where should search sit?", options: ["Docked: keep the draft visible", "Overlay: keep the width"], recommendation: "Docked, because the draft should stay visible" });
-  const manual = await submit("manual", { type: "decide", title: "Which release day?", options: ["Monday", "Friday"] });
+  const decide = await submit("decision", { type: "decide", title: "Where should search sit?", options: ["Docked: keep the draft visible (this explanation is long enough for the founder to choose from the card alone)", "Overlay: keep the width (this explanation is long enough for the founder to choose from the card alone)"], recommendation: "Docked, because the draft should stay visible" });
+  const manual = await submit("manual", { type: "decide", title: "Which release day?", options: ["Monday: what changes, what you get, what it costs, and whether it can be undone", "Friday: what changes, what you get, what it costs, and whether it can be undone"] });
   const question = await submit("open", { type: "decide", title: "What should we do next?", request: "There is no safe default here." });
   browser = await chromium.launch({ headless: true });
   let page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });

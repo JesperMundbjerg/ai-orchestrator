@@ -25,7 +25,7 @@ function ask(name: string, extra: Partial<SubmitInput["item"]> = {}, root?: stri
     session: session(name, root),
     project: { name: root ? "shared" : name, root: root ?? `/repo/${name}` },
     task: { title: `${name} task` },
-    item: { type: "decide", title: `${name}: which way?`, options: ["Left: short", "Right: long"], ...extra },
+    item: { type: "decide", title: `${name}: which way?`, options: ["Left: short (this explanation is long enough for the founder to choose from the card alone)", "Right: long (this explanation is long enough for the founder to choose from the card alone)"], ...extra },
   };
 }
 

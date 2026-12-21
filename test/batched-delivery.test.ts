@@ -135,7 +135,7 @@ test("when the combined prompt fails they all fail together, and Retry sends the
 test("the founder's answer to something the agent asked is typed first, as its own prompt, then the messages together", async () => {
   const o = setup();
   o.setStatus("idle");
-  const { itemId } = o.inbox.submit({ session: ida, item: { type: "decide", title: "Which prior?", options: ["Flat: simple", "Informative: faster"] } });
+  const { itemId } = o.inbox.submit({ session: ida, item: { type: "decide", title: "Which prior?", options: ["Flat: simple (this explanation is long enough for the founder to choose from the card alone)", "Informative: faster (this explanation is long enough for the founder to choose from the card alone)"] } });
   o.inbox.answer(itemId, { revision: 1, action: "choose", choice: "a", text: "Flat." });
   const target = o.agent("ida");
   o.world.messages.tell(target.id, { text: "First note" });

@@ -604,7 +604,7 @@ test("a lead waiting on your answer in the inbox blocks the team", async () => {
   const { inbox, world, setLive } = setup();
   setLive([lane("p1", "/lead", "s1", "working"), lane("p2", "/crew", "s2", "working")]);
   await seat(world, ["/lead", "/crew"]);
-  inbox.submit({ session: { harness: "pi", sessionId: "s1" }, item: { type: "decide", title: "Which way?", options: ["A", "B"], blocking: true } });
+  inbox.submit({ session: { harness: "pi", sessionId: "s1" }, item: { type: "decide", title: "Which way?", options: ["A: what changes, what you get, what it costs, and whether it can be undone", "B: what changes, what you get, what it costs, and whether it can be undone"], blocking: true } });
   const { teams, agents } = world.state();
   assert.equal(teams[0]!.status, "blocked");
   assert.deepEqual(teams[0]!.blockedBy, [agents.find((a) => a.cwd === "/lead")!.id]);

@@ -55,7 +55,7 @@ try {
     await delay(100);
   }
   // Clara leads Mission Control; three Claude crew sessions appear in its crew worktrees.
-  const post = (sessionId, cwd, title) => call("POST", "/api/agent/items", { session: { harness: "claude", sessionId, cwd }, project: { name: "lantern" }, item: { type: "decide", title, options: ["Yes", "No"], blocking: false } });
+  const post = (sessionId, cwd, title) => call("POST", "/api/agent/items", { session: { harness: "claude", sessionId, cwd }, project: { name: "lantern" }, item: { type: "decide", title, options: ["Yes: what changes, what you get, what it costs, and whether it can be undone", "No: what changes, what you get, what it costs, and whether it can be undone"], blocking: false } });
   await post("s-clara", clara, "Dispatch the next comment?");
   const mc = await call("POST", "/api/world/teams", { name: "Mission Control", standing: true, purpose: "Dispatch review comments to the crew lanes" });
   let world = await call("GET", "/api/world");

@@ -61,7 +61,7 @@ test("arguments the model can fix are refused as results, before anything reache
     ["milestone", { title: "Map", context: "why", fixed: "what", screenshots: ["shot.png"] }, /screenshots: "shot.png" is not an absolute path/],
     ["try", { title: "Map", preview: "not a url" }, /preview: not a URL/],
     ["decide", { key: "Map Choice!", question: "Which map?", what: "a", why: "b", gain: "c", architecture: "d" }, /key "Map Choice!"/],
-    ["decide", { key: "map", question: "Which map?", what: "a", why: "b", gain: "c", architecture: "d", options: [{ label: "A", consequence: "a" }] }, /two or three/],
+    ["decide", { key: "map", question: "Which map?", what: "a", why: "b", gain: "c", architecture: "d", options: [{ label: "A", consequence: "a (this explanation is long enough for the founder to choose from the card alone)" }] }, /two or three/],
     ["say", { to: "Alma", thread: "t12345678", text: "hi" }, /not both/],
     ["say", { text: "hi" }, /needs to .* or thread/],
     ["say", { to: "Alma" }, /^text: is required$/],
@@ -186,7 +186,7 @@ test("against a real office: say starts and answers threads, items reach the fou
 
   const decided = parsed(await runTool(tool("decide"), {
     key: "map-source", question: "Which map source?", what: "Swap the tiles", why: "The old ones lag", gain: "2x faster pan", architecture: "Same; one dependency",
-    options: [{ label: "OSM", consequence: "free, slower" }, { label: "Mapbox", consequence: "paid, faster" }], recommend: "OSM: free is enough",
+    options: [{ label: "OSM", consequence: "free, slower (this explanation is long enough for the founder to choose from the card alone)" }, { label: "Mapbox", consequence: "paid, faster (this explanation is long enough for the founder to choose from the card alone)" }], recommend: "OSM: free is enough",
   }, as("build-lead")));
   assert.equal(decided.state, "open");
   const item = inbox.item(String(decided.item));
@@ -195,7 +195,7 @@ test("against a real office: say starts and answers threads, items reach the fou
   assert.match(item.context ?? "", /^What: Swap the tiles\nWhy: The old ones lag\nGain: 2x faster pan\nArchitecture: Same; one dependency$/);
   const again = parsed(await runTool(tool("decide"), {
     key: "map-source", question: "Which map source?", what: "Swap the tiles", why: "The old ones lag", gain: "2x faster pan", architecture: "Same; one dependency",
-    options: [{ label: "OSM", consequence: "free, slower" }, { label: "Mapbox", consequence: "paid, faster" }], recommend: "OSM: free is enough",
+    options: [{ label: "OSM", consequence: "free, slower (this explanation is long enough for the founder to choose from the card alone)" }, { label: "Mapbox", consequence: "paid, faster (this explanation is long enough for the founder to choose from the card alone)" }], recommend: "OSM: free is enough",
   }, as("build-lead")));
   assert.deepEqual([again.item, again.state], [decided.item, "unchanged"]);
   const shown = parsed(await runTool(tool("milestone"), { title: "Map pans smoothly", context: "It lagged.", fixed: "Tiles are cached.", pages: ["Map=http://localhost:3000/map"] }, as("build-lead")));

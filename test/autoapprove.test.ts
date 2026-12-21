@@ -24,7 +24,7 @@ function setup(t: TestContext) {
   const submit = (item: SubmitInput["item"]) => inbox.submit({ session, item });
   return { db, inbox, auto, submit, dir };
 }
-const choices = ["Docked: draft stays visible", "Overlay: draft stays wide"];
+const choices = ["Docked: draft stays visible (this explanation is long enough for the founder to choose from the card alone)", "Overlay: draft stays wide (this explanation is long enough for the founder to choose from the card alone)"];
 
 for (const type of ["milestone", "try"] as const) {
   test(`Approve all accepts ${type}, marks history/text and keeps normal delivery/acks`, (t) => {
@@ -113,7 +113,7 @@ test("open questions, unrecommended, unrecognised and ambiguous recommendations 
     { type: "decide" as const, title: "What next?" },
     { type: "decide" as const, title: "Pick?", options: choices },
     { type: "decide" as const, title: "Vague?", options: choices, recommendation: "I like the idea of Docked" },
-    { type: "decide" as const, title: "Ambiguous?", options: ["Docked", "Docked editor"], recommendation: "Docked editor because it fits" },
+    { type: "decide" as const, title: "Ambiguous?", options: ["Docked: what changes, what you get, what it costs, and whether it can be undone", "Docked editor: what changes, what you get, what it costs, and whether it can be undone"], recommendation: "Docked editor because it fits" },
     { type: "decide" as const, title: "An article?", options: choices, recommendation: "A good outcome would keep the draft" },
   ]) {
     const { itemId } = submit(item);

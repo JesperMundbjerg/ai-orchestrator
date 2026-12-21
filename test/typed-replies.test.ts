@@ -41,7 +41,7 @@ function setup(clock = { t: Date.parse("2026-09-30T10:00:00Z") }) {
     createWorktree: none, startAgent: none, closePane: none, removeWorktree: none,
   };
   const world = new World(db, source, () => inbox.state(), now, undefined, { replies: inbox });
-  const { itemId } = inbox.submit({ session: emil, item: { type: "decide", title: "Which prior for the dark energy fit?", options: ["Flat: simple", "Informative: faster"] } });
+  const { itemId } = inbox.submit({ session: emil, item: { type: "decide", title: "Which prior for the dark energy fit?", options: ["Flat: simple (this explanation is long enough for the founder to choose from the card alone)", "Informative: faster (this explanation is long enough for the founder to choose from the card alone)"] } });
   const reply = inbox.answer(itemId, { revision: 1, action: "choose", choice: "a", text: "Flat, and note it in the paper." });
   const at = (status: LiveAgent["status"], sessionId: string | null = emil.sessionId!) =>
     void (live = [{ paneId: "w3:p1", harness: "claude", sessionId, cwd: emil.cwd!, status, title: null, name: null }]);
@@ -167,7 +167,7 @@ test("a reply overtaken by a new revision while it is typed stays stale", async 
   hold(new Promise((r) => (release = r)));
   at("idle");
   const typing = world.react();
-  inbox.submit({ session: emil, item: { type: "decide", title: "Which prior for the dark energy fit?", options: ["Flat: simple", "Informative: faster", "Both: compare"] } });
+  inbox.submit({ session: emil, item: { type: "decide", title: "Which prior for the dark energy fit?", options: ["Flat: simple (this explanation is long enough for the founder to choose from the card alone)", "Informative: faster (this explanation is long enough for the founder to choose from the card alone)", "Both: compare (this explanation is long enough for the founder to choose from the card alone)"] } });
   release();
   await typing;
   assert.equal(inbox.reply(reply.id).state, "stale");

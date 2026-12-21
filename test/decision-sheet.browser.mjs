@@ -33,10 +33,10 @@ try {
     assert.ok(response.ok, await response.clone().text());
     return response.json();
   };
-  const options = [{ id: "a", label: "Overlay", consequence: "Keep the editor wide; cover part of the note." }, { id: "b", label: "Docked", consequence: "Narrow the editor; keep every control visible." }];
+  const options = [{ id: "a", label: "Overlay", consequence: "Keep the editor wide; cover part of the note. (this explanation is long enough for the founder to choose from the card alone)" }, { id: "b", label: "Docked", consequence: "Narrow the editor; keep every control visible. (this explanation is long enough for the founder to choose from the card alone)" }];
   const submissions = [
     { title: "Where should the search panel sit?", lead: "Clara", project: "Lantern", options, recommendation: "Docked, because writers need to see the note." },
-    { title: "Should sound start off?", lead: "Clara", project: "Lantern", options: [{ id: "a", label: "Sound off", consequence: "Writers choose when to listen." }, { id: "b", label: "Sound on", consequence: "Narration starts immediately." }] },
+    { title: "Should sound start off?", lead: "Clara", project: "Lantern", options: [{ id: "a", label: "Sound off", consequence: "Writers choose when to listen. (this explanation is long enough for the founder to choose from the card alone)" }, { id: "b", label: "Sound on", consequence: "Narration starts immediately. (this explanation is long enough for the founder to choose from the card alone)" }] },
     { title: "How should uncertain receipts be handled?", lead: "Agnes", project: "Accounts", options },
     { title: "What should the video closing line say?", lead: "Theo", project: "Motion video", options: [] },
   ].map(({ lead, project, ...item }, index) => ({

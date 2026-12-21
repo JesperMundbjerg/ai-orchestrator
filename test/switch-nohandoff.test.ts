@@ -98,7 +98,7 @@ test("--no-handoff never prompts the old pane: the office writes a factual hando
   const team = await world.createTeam({ name: "Mission Control", standing: true });
   const einstein = world.state().agents.find((a) => a.paneId === "old1")!;
   world.updateAgent(einstein.id, { teamId: team.id, role: "member" });
-  inbox.submit({ session: { harness: "pi", sessionId: transcripts[0]!, cwd: repo }, item: { type: "decide", title: "Which footer copy?", request: "Pick one", options: ["A", "B"] } });
+  inbox.submit({ session: { harness: "pi", sessionId: transcripts[0]!, cwd: repo }, item: { type: "decide", title: "Which footer copy?", request: "Pick one", options: ["A: what changes, what you get, what it costs, and whether it can be undone", "B: what changes, what you get, what it costs, and whether it can be undone"] } });
   world.messages.tell(einstein.id, { text: "please also fix the footer" });
   assert.equal(world.agent(einstein.id).taskIds.length, 1, "the item is einstein's");
   const role = world.agent(einstein.id).role;
