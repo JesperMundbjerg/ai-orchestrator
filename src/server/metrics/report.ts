@@ -15,6 +15,7 @@ import { fail } from "../../shared/agent-protocol.ts";
 import type { MetricsReport, MetricsScope, MetricsTalk, MetricsTrailers, MetricValue } from "../../shared/types.ts";
 import { gitFiling, type Filing } from "./runs.ts";
 import { branchLandings, pipelineLandings, type Landing } from "./landings.ts";
+import { manualRebases } from "./rebases.ts";
 import { metric, reportIds, scriptOf, type MetricInput, type MetricRun } from "./registry.ts";
 import { PHASES, type Phase } from "./phases.ts";
 import { commentTiming, readCommentRounds } from "./comments.ts";
@@ -191,7 +192,12 @@ export class MetricsReports {
     // Comment timing: every round started in the window, open ones measured to now when the window reaches past it.
     const commentRounds = readCommentRounds(this.db, from, to, teamProject);
     const asOf = Math.min(to, (this.deps.now ?? (() => new Date()))().getTime());
-    const input: MetricInput = { runs: metricRuns, landings, comments, commentRounds, asOf, items, landed, from, to };
+    // Each rebase by hand a pipeline run waited on, by the project of its team.
+    const rebaseWaits = manualRebases(this.db).flatMap((w) => {
+      const project = teamProject.get(w.teamId);
+      return project ? [{ project, at: w.at, ms: w.ms }] : [];
+    });
+    const input: MetricInput = { runs: metricRuns, landings, comments, commentRounds, asOf, items, rebaseWaits, landed, from, to };
     return { input, projects, branches, refs, metricRuns, landings, landed, comments, commentRounds, items };
   }
 

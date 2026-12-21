@@ -201,6 +201,9 @@ export const DETAIL: Record<string, string> = {
       with report|done ... --check "command" --exit-code N --on-base, then the candidate's run with the same N
   inbox pipeline status [RUN]
   inbox pipeline gate --operation push|pr|merge|land|publish --repo PATH --ref REF --candidate SHA --run RUN [--round N]
+  inbox pipeline land RUN --candidate SHA (--rebased SHA --onto SHA [--checked "COMMAND"] | --deferred CLASS)
+      a landing tool's report: it landed a copy of the run's candidate rebased onto onto (and ran COMMAND on it), or deferred (run-pinned, rebase-conflict, …);
+      the office records a copy only when it is the same change, and delivers the run as it once it is on origin/dev and every step is done
   inbox pipeline telemetry [RUN] [--team TEAM --kind gate|integration|publication|lease|attempt --since ISO --limit N]
       read-only JSON: gate results (refusals too), re-base/re-pin/re-branch, publication pending/resolved, capture leases/attempts,
       founder decision waits, and coverageStartedAt (logged kinds before it are not measured)
@@ -308,7 +311,7 @@ export const HELP = `inbox — review items and the office, from any shell. Deta
   ask the founder  decide "Q?" --request … --option …   try "Title" --preview URL   milestone "Title" --context … --fixed … --screenshot FILE
   answers          replies [--ack]  ack ID  reply KEY "text"  messages  withdraw KEY  resolve KEY  activity "doing now"
   the office       team [--brief]  crew  hello  say NAME|founder "text"  handoff  review  unlanded  switch  lane  comment  cards  pane  metrics
-  pipeline         pipeline start|branch|abandon|assign|report|done|reopen|check|status|gate|telemetry|waiver  lease  surface-check
+  pipeline         pipeline start|branch|abandon|assign|report|done|reopen|check|status|gate|land|telemetry|waiver  lease  surface-check
   hooks            hook claude|codex  statusline
 
 Session: CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID or HERDR_PANE_ID, or --harness H --session ID (inbox help session). Service: INBOX_URL.`;

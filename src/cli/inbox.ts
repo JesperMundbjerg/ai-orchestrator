@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { openPane } from "./pane.ts";
-import { pipelineCommand, deliveryBinding, telemetryLogCommand } from "./pipeline.ts";
+import { pipelineCommand, deliveryBinding, telemetryLogCommand, landReportCommand } from "./pipeline.ts";
 import { installHooksCommand } from "./pipeline-hooks.ts";
 import { detailFor, HELP, topicNames } from "./help.ts";
 import { leaseArgs, leaseCommand } from "./lease.ts";
@@ -541,6 +541,8 @@ async function statusline(): Promise<void> {
 
 async function main(argv: string[]): Promise<void> {
   if (argv[0] === "pipeline" && argv[1] === "install-hooks") return installHooksCommand(argv.slice(2));
+  // A landing tool's report on a run's candidate: its flags are its own.
+  if (argv[0] === "pipeline" && argv[1] === "land") return landReportCommand(argv.slice(2), (harness, sessionId) => { flags = { harness, session: sessionId } as Flags; return session(); });
   // Fire-and-forget: parsed on its own so no flag, session or office problem ever fails the caller.
   if (argv[0] === "pipeline" && argv[1] === "telemetry" && argv[2] === "log") return telemetryLogCommand(argv.slice(3), (harness, sessionId) => { flags = { harness, session: sessionId } as Flags; return session(); });
   // Its flags are its own (--json is a switch here, a file elsewhere), and it needs no session.

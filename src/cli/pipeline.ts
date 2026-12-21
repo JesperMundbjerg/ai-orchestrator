@@ -138,6 +138,27 @@ export async function deliveryBinding(session: SessionInput, runId: string | und
   return { runId, delivery, round: integer(options.round, "round") ?? run.round, candidate: options.candidate ?? run.candidate.head, ...(options.node ? { nodeId: options.node } : {}) };
 }
 
+const LAND_OPTIONS = { candidate: { type: "string" }, rebased: { type: "string" }, onto: { type: "string" }, checked: { type: "string" }, deferred: { type: "string" }, harness: { type: "string" }, session: { type: "string" } } as const;
+export const LAND_USAGE = "inbox pipeline land RUN --candidate SHA (--rebased SHA --onto SHA [--checked \"COMMAND\"] | --deferred CLASS)";
+/**
+ * inbox pipeline land: a landing tool tells the office what it did with a run's candidate, named by its full commit id.
+ * `--rebased SHA --onto SHA`: it landed that copy, made by rebasing the candidate onto `onto`; the office records it only
+ * when it finds it the same change, and delivers the run as that copy once it is published and every step is done.
+ * `--checked COMMAND`: the check the tool ran on the copy, which the run's history names beside the candidate's checks.
+ * `--deferred CLASS`: it deferred the landing (run-pinned, rebase-conflict, …). Prints the office's note; a refusal fails.
+ */
+export async function landReportCommand(argv: string[], sessionFor: (harness?: string, sessionId?: string) => SessionInput): Promise<void> {
+  const { values, positionals } = parseArgs({ args: argv, options: LAND_OPTIONS, strict: true, allowPositionals: true });
+  const [runId, ...extra] = positionals;
+  if (!runId || extra.length || !values.candidate || (values.deferred === undefined) === (values.rebased === undefined && values.onto === undefined)
+    || (values.deferred !== undefined && values.checked !== undefined)) throw new Error(LAND_USAGE);
+  const body = values.deferred !== undefined
+    ? { runId, candidate: values.candidate, outcome: "deferred", reason: values.deferred }
+    : { runId, candidate: values.candidate, outcome: "rebased", rebased: values.rebased, onto: values.onto, ...(values.checked !== undefined ? { checked: values.checked } : {}) };
+  const result = await call<PipelineRun & { note: string }>("/api/agent/pipeline/land", { ...body, session: sessionFor(values.harness, values.session) });
+  console.log(JSON.stringify({ runId: result.id, state: result.state, ...(result.landed ? { landed: result.landed } : {}), note: result.note }));
+}
+
 /** How long a report may take before the CLI gives up on it; a capture or delivery never waits longer. */
 export const TELEMETRY_LOG_TIMEOUT_MS = 2000;
 const LOG_OPTIONS = { kind: { type: "string" }, action: { type: "string" }, lease: { type: "string" }, holder: { type: "string" }, run: { type: "string" }, resource: { type: "string" },

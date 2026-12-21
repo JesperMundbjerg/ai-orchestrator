@@ -120,7 +120,7 @@ The pre-push hook checks **every protected remote ref in Git's actual stdin**, u
 
 A dev run closes by itself when its exact candidate is **published**, observed on the next read of the run (Runs, status, the gate, any edit); there is no watcher, and neither a gate allow nor an agent's report counts, since the push can still fail. On each read of an open, unarchived run with an active dev boundary, the office asks Git, read-only, in the run's repository:
 
-- Is the candidate commit reachable from the published integration branch (`dev`, or the adapter's `integrationBranch`)? That is `refs/remotes/origin/dev`, which a push updates only on success; a local `dev` with unpushed merges does not count. In a repository with no remotes at all, the local `dev` is the published branch, except while the candidate's own checkout has `dev` checked out: commits there are its work, not a delivery.
+- Is the candidate commit, or a rebased copy of it the office recorded (below), reachable from the published integration branch (`dev`, or the adapter's `integrationBranch`)? That is `refs/remotes/origin/dev`, which a push updates only on success; a local `dev` with unpushed merges does not count. In a repository with no remotes at all, the local `dev` is the published branch, except while the candidate's own checkout has `dev` checked out: commits there are its work, not a delivery.
 - Does that commit hold exactly the pinned intended bytes? The fingerprint is recomputed from the commit's Git objects, so a pin that included uncommitted bytes never matches, and the check holds after the candidate checkout has moved on.
 - Is everything the dev boundary requires done for that candidate (branch selections, path scope and every active step, judged by the same evidence evaluator as the gate, with the evidence counted as fresh because the published commit is the pinned one)?
 
@@ -131,6 +131,23 @@ Then the run becomes `delivered`, records `landed: { ref, tip, at }` (the ref an
 - **Archived or abandoned runs** are kept as recorded and never close this way.
 
 Tests: `test/pipeline-landing.test.ts`.
+
+### Delivered as a rebased copy
+
+When another fix lands first, the candidate is behind dev and the gate refuses it (`candidate_behind`). A landing tool may rebase it itself, in a throwaway checkout of the same repository, when the rebase is conflict-free, publish the copy, and tell the office (the founder's decision on card 1452e7ce, 2026-12-21):
+
+```sh
+inbox pipeline land RUN --candidate <pinned head> --rebased <the copy> --onto <what it was rebased onto> [--checked "npm run typecheck"]
+inbox pipeline land RUN --candidate <pinned head> --deferred <class>   # it did not land, e.g. run-pinned, rebase-conflict
+```
+
+Full commit ids only, sent from a session of the run's team. The office then judges the copy itself and records it only if it is the **same change**: the run's current round, base and candidate, a candidate that holds its pinned bytes, a copy on top of `onto`, and `git patch-id --verbatim` of `onto..copy` (plus paths, statuses and modes) equal to that of `base..candidate`. That is the comparison a re-base by hand uses to carry the founder's approval over (`sameChange`), so the two never disagree. Anything else, such as a conflict resolved by an edit, a copy with no change left, a copy not on top of `onto`, or an older candidate, is refused, records nothing and leaves the run as it was: rebase by hand, `pipeline branch`, and do the stale steps again.
+
+A recorded copy delivers the run once it is on the published branch and every step is done for the candidate. The round does not move, and the steps done for the candidate count for its copy as they stand, checks included, with the landing tool's own check of the merged tree (`--checked`) standing in for them. The run's history then shows a re-base entry “delivered as a rebased copy: origin/dev holds <copy>, which its landing tool made by rebasing the candidate <head> onto <onto>… The steps' checks (npm test) ran on the pinned candidate <head>; the landing tool's npm run typecheck ran on the rebased commit <copy>”, the run has `landed.rebased: {candidate, commit, onto}`, and the briefing says “delivered: on origin/dev at <copy>, as a rebased copy <copy> of <head> onto <onto>”. A copy recorded before it is published waits for it. A copy recorded for an earlier round delivers nothing.
+
+A deferral changes nothing in the run. Like the gate's first `candidate_behind` refusal, or a lead's message telling the crew to rebase (“Dev moved: … Rebase before your next report”, which counts for each of the team's open runs), it starts the wait the office measures until the run's next re-base: `rebase-wait-min@<project>` (median minutes) and `rebase-wait-min-p90@<project>` (the tail), each with its count, in `inbox metrics`. That shows the rebase by hand that copies save.
+
+Tests: `test/rebased-run.test.ts`.
 
 ## Lane delivery outside runs
 

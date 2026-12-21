@@ -173,6 +173,7 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("GET", /^\/api\/pipeline\/telemetry$/, emptySchema, (r) => needWorld().pipelines.telemetry.read(telemetryQuery(new URL(r.url ?? "/", "http://localhost").searchParams))),
     route("POST", /^\/api\/agent\/pipeline\/telemetry\/log$/, telemetryReportSchema, (_r, b) => needWorld().pipelines.reportTelemetry(needWorld().resolve(b.session), b)),
     route("POST", /^\/api\/agent\/pipeline\/gate$/, pipelineSchemas.gate, (_r, b) => needWorld().pipelines.gate(needWorld().resolve(b.session), b)),
+    route("POST", /^\/api\/agent\/pipeline\/land$/, pipelineSchemas.land, (_r, b) => needWorld().pipelines.landReport(needWorld().resolve(b.session), b)),
     // Founder-only exact-SHA repair waivers: the request becomes one inbox decision; the gate answers a delivery that names no run.
     route("POST", /^\/api\/agent\/pipeline\/waiver$/, waiverSchemas.request, (_r, b) => needWorld().waivers.request(needWorld().resolve(b.session), b)),
     route("POST", /^\/api\/agent\/pipeline\/waiver\/gate$/, waiverSchemas.gate, (_r, b) => needWorld().waivers.gate(needWorld().resolve(b.session), b)),

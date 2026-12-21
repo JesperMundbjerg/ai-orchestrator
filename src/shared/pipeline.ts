@@ -276,8 +276,18 @@ export interface PipelineRebaseCarry {
   fromRound?: number;
   text: string;
 }
+/**
+ * A run's candidate as a landing tool rebased it and the office found it to be the same change: `commit`, made by
+ * rebasing `candidate` onto `onto`, has the patch identity `candidate` has over the run's base. `checked`: the check the
+ * landing tool said it ran on `commit` (such as `npm run typecheck`), when it named one.
+ */
+export interface PipelineRebasedCopy { candidate: string; commit: string; onto: string; checked?: string }
 export interface PipelineRebase {
   oldBase: string; newBase: string; notes: string; byAgentId: string; at: string;
+  /** Set on the entry that records a delivery as a rebased copy: no re-base of the run, which stays at its round. */
+  delivered?: PipelineRebasedCopy & { ref: string;
+    /** The checks the run's steps counted, each run on the pinned candidate, not on `commit` (which only `checked` saw). */
+    stepChecks: string[] };
   approval?: PipelineRebaseCarry & { items: { itemId: string; revision: number }[] };
   evidence?: PipelineRebaseCarry & { steps: { nodeId: string; evidenceIds: { from: string; to: string }[]; done: boolean }[] };
 }
@@ -327,8 +337,9 @@ export interface PipelineRun {
   steps: PipelineStep[];
   state: "open" | "delivered" | "abandoned";
   /** A dev run's delivery, observed rather than claimed: its exact candidate was on this published
-   * branch ref (`refs/remotes/origin/dev`, or the local branch in a repository with no remotes) at `tip`. */
-  landed?: { ref: string; tip: string; at: string };
+   * branch ref (`refs/remotes/origin/dev`, or the local branch in a repository with no remotes) at `tip`,
+   * or, with `rebased`, the copy a landing tool made of it by rebasing it, the same change, was. */
+  landed?: { ref: string; tip: string; at: string; rebased?: PipelineRebasedCopy };
   /** Terminal closure, without deleting the candidate, graph or evidence. */
   abandonment?: { notes: string; byAgentId: string; at: string };
   /** Append-only re-base history, retained with evidence even after closure. */
@@ -412,6 +423,12 @@ export interface PipelineBranchInput {
   /** Explicitly refresh intended bytes after implementation; old completions become stale. */
   candidate?: string;
 }
+/**
+ * What a landing tool tells the office about a run's candidate it was asked to land (`POST /api/agent/pipeline/land`,
+ * `inbox pipeline land`): it landed a copy rebased onto `onto` (`rebased`), or it deferred, for `reason` (its class).
+ * A report authorizes nothing: the office records a rebased copy only once it has found it the same change itself.
+ */
+export type PipelineLandReportInput = { runId: string; candidate: string } & ({ outcome: "rebased"; rebased: string; onto: string; checked?: string } | { outcome: "deferred"; reason: string });
 export interface PipelineAbandonInput {
   runId: string; clientId: string; notes: string;
 }

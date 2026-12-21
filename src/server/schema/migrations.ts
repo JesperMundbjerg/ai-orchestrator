@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1072,4 +1072,32 @@ export function pageCommentTiming(db: DatabaseSync): void {
   db.exec(`INSERT OR IGNORE INTO page_comment_timing (comment_id, round, on_dev_at)
     SELECT c.id, 1 + (SELECT COUNT(*) FROM page_comment_entries e WHERE e.comment_id = c.id AND e.kind = 'verdict' AND e.verdict = 'still-wrong'), c.fixed_at
     FROM page_comments c WHERE c.status = 'fixed' AND c.landing_branch IS NOT NULL AND c.fixed_at IS NOT NULL`);
+}
+
+/**
+ * Append-only migration 61. What a landing tool told the office about a pipeline run's candidate (`POST /api/agent/pipeline/land`): it landed a
+ * rebased copy (`rebased`, made by rebasing the candidate onto `onto`), or it deferred the landing (`reason`, its class).
+ * A rebased row is written only once the office has itself found the copy to be the same change (`patch`, the
+ * candidate's patch identity) at that round, base and candidate, with `checked`, the check the tool says it ran on the
+ * copy; the run is delivered as that copy only once it is on the published integration branch. A deferral starts the manual rebase the office measures until the rebased round.
+ */
+export function pipelineLandReports(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS pipeline_land_reports (
+    id INTEGER PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES pipeline_runs(id),
+    round INTEGER NOT NULL,
+    base TEXT NOT NULL,
+    candidate TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('rebased', 'deferred')),
+    rebased TEXT,
+    onto TEXT,
+    patch TEXT,
+    checked TEXT,
+    reason TEXT,
+    agent_id TEXT NOT NULL,
+    at TEXT NOT NULL,
+    CHECK ((outcome = 'rebased' AND rebased IS NOT NULL AND onto IS NOT NULL AND patch IS NOT NULL AND reason IS NULL)
+      OR (outcome = 'deferred' AND reason IS NOT NULL AND rebased IS NULL AND onto IS NULL AND checked IS NULL))
+  );
+  CREATE INDEX IF NOT EXISTS pipeline_land_reports_run ON pipeline_land_reports (run_id, round);`);
 }

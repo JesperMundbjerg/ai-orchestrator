@@ -1,6 +1,6 @@
 // Pipeline HTTP decoders stay beside the domain. Additions to existing requests remain optional.
 import { object, optional, text, boolean, nonempty, positiveInteger, number, list, record, refine, oneOf, sessionSchema, fail, handoffSchema, reviewSchema, submitSchema, type Schema, type SessionInput } from "../../shared/agent-protocol.ts";
-import type { PipelineAbandonInput, PipelineAgentRequest, PipelineAssignInput, PipelineBranchInput, PipelineDoneInput, PipelineEvidenceInput, PipelineGateInput, PipelineLayoutInput, PipelineOverrideInput, PipelineReopenInput, PipelineReportInput, PipelineStartInput, PipelineTelemetryQuery, PipelineTelemetryReport, PipelineStatusInput } from "../../shared/pipeline.ts";
+import type { PipelineAbandonInput, PipelineAgentRequest, PipelineAssignInput, PipelineBranchInput, PipelineDoneInput, PipelineEvidenceInput, PipelineGateInput, PipelineLandReportInput, PipelineLayoutInput, PipelineOverrideInput, PipelineReopenInput, PipelineReportInput, PipelineStartInput, PipelineTelemetryQuery, PipelineTelemetryReport, PipelineStatusInput } from "../../shared/pipeline.ts";
 import { CHECK_OUTPUT_TAIL_MAX } from "../../shared/pipeline.ts";
 import type { WaiverGateInput, WaiverRequestInput } from "../../shared/waiver.ts";
 import { validateGraph, validateLayout } from "./model.ts";
@@ -19,6 +19,12 @@ export const gateSchema: Schema<PipelineGateInput> = object({ runId: nonempty, d
   operation: optional(oneOf(["push", "pr", "merge", "land", "publish"])), repo: optional(nonempty), ref: optional(nonempty) });
 const deliveryOptions = { operation: optional(oneOf(["push", "pr", "merge", "land", "publish"])), repo: optional(nonempty), ref: optional(nonempty) };
 const edit = { session: sessionSchema, runId: nonempty, clientId: nonempty, expectedRevision: positiveInteger };
+/** A full commit id (SHA-1 or SHA-256), as a landing tool names the commits it worked on. */
+const commitId = refine(nonempty, (v, p) => { if (!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(v)) fail(p, "must be a full commit id (40 or 64 lowercase hex digits)"); });
+/** The check a landing tool ran on its rebased copy, as one line (`npm run typecheck`). */
+const landCheck = refine(nonempty, (v, p) => { if (v.length > 200 || /[\r\n]/.test(v)) fail(p, "must be one line of at most 200 characters"); });
+/** A landing tool's class for a deferral, such as run-pinned, rebase-conflict, patch-differs or dev-moved. */
+const landReason = refine(nonempty, (v, p) => { if (!/^[a-z0-9][a-z0-9_.-]{0,63}$/.test(v)) fail(p, "must be a lowercase class of at most 64 characters (a-z 0-9 _ . -)"); });
 export const pipelineSchemas = {
   start: object({ session: sessionSchema, clientId: nonempty, checkout: optional(nonempty), base: optional(nonempty), candidate: optional(nonempty), workId: optional(nonempty), workRound: optional(positiveInteger) }) as Schema<PipelineAgentRequest<PipelineStartInput>>,
   branch: refine(object({ ...edit, expectedRevision: optional(positiveInteger), selections: values, rationale: nonempty, base: optional(nonempty), candidate: optional(nonempty) }), (v, p) => {
@@ -30,6 +36,12 @@ export const pipelineSchemas = {
   reopen: object({ ...edit, nodeId: nonempty, notes: nonempty }) as Schema<PipelineAgentRequest<PipelineReopenInput>>,
   done: object({ ...edit, nodeId: nonempty, evidence: list(evidence), notes: nonempty, evidenceIds: optional(list(nonempty)) }) as Schema<PipelineAgentRequest<PipelineDoneInput>>,
   status: object({ session: sessionSchema, runId: optional(nonempty) }) as Schema<PipelineAgentRequest<PipelineStatusInput>>,
+  land: refine(object({ session: sessionSchema, runId: nonempty, candidate: commitId, outcome: oneOf(["rebased", "deferred"]), rebased: optional(commitId), onto: optional(commitId), checked: optional(landCheck), reason: optional(landReason) }), (v, p) => {
+    if (v.outcome === "rebased" && (!v.rebased || !v.onto)) fail(p, "a rebased landing names the copy (rebased) and what it was rebased onto (onto)");
+    if (v.outcome === "rebased" && v.reason !== undefined) fail(`${p}.reason`, "only a deferral has a reason");
+    if (v.outcome === "deferred" && !v.reason) fail(`${p}.reason`, "a deferral names its reason (its class, such as run-pinned or rebase-conflict)");
+    if (v.outcome === "deferred" && (v.rebased !== undefined || v.onto !== undefined || v.checked !== undefined)) fail(p, "a deferral landed no copy: no rebased, onto or checked");
+  }) as Schema<PipelineAgentRequest<PipelineLandReportInput>>,
   gate: object({ session: sessionSchema, runId: nonempty, delivery: oneOf(["handoff", "review", "dev"]), round: positiveInteger, candidate: nonempty, workId: optional(nonempty), workRound: optional(positiveInteger), nodeId: optional(nonempty), ...deliveryOptions }) as Schema<PipelineAgentRequest<PipelineGateInput>>,
 };
 export const waiverSchemas = {

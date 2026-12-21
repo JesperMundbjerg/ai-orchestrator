@@ -3,7 +3,7 @@ import { atomic } from "../store/atomic.ts";
 import { randomUUID, createHash } from "node:crypto";
 import { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, type Stats } from "node:fs";
 import { basename, extname, join } from "node:path";
-import type { PipelineAbandonInput, PipelineArchive, PipelineAssignInput, PipelineBranchInput, PipelineDoneInput, PipelineReopenInput, PipelineEvidence, PipelineEvidenceInput, PipelineGateInput, PipelineGateReason, PipelineGateResult, PipelineGraph, PipelineLayoutInput, PipelineOverrideInput, PipelineNode, PipelinePalette, PipelineProvenance, PipelineRebase, PipelineReportInput, PipelineRun, PipelineStartInput, PipelineStartResult, PipelineStatus, PipelineStep, PipelineTeamView, PipelineTelemetryReport, PipelineValue } from "../../shared/pipeline.ts";
+import type { PipelineAbandonInput, PipelineArchive, PipelineAssignInput, PipelineBranchInput, PipelineDoneInput, PipelineReopenInput, PipelineEvidence, PipelineEvidenceInput, PipelineGateInput, PipelineGateReason, PipelineGateResult, PipelineGraph, PipelineLayoutInput, PipelineOverrideInput, PipelineNode, PipelinePalette, PipelineProvenance, PipelineRebase, PipelineRebasedCopy, PipelineLandReportInput, PipelineReportInput, PipelineRun, PipelineStartInput, PipelineStartResult, PipelineStatus, PipelineStep, PipelineTeamView, PipelineTelemetryReport, PipelineValue } from "../../shared/pipeline.ts";
 import { archivedText, CHECK_OUTPUT_TAIL_MAX, nodeBinding, requiredCommands } from "../../shared/pipeline.ts";
 import { inboxCommand } from "../../shared/pipeline-cli.ts";
 import { action, talking, voiced } from "./voice.ts";
@@ -14,7 +14,7 @@ import { requestFingerprint } from "../fingerprint.ts";
 import { Adapters } from "../adapter.ts";
 import { activation, derive, pathProblems, policyHash, selected, topological, validateGraph, validateLayout } from "./model.ts";
 import { BUILTINS, discover, within } from "./discovery.ts";
-import { addedCommits, candidateDrift, capture, committedFingerprint, inRequest, inScope, isAncestor, laneCheckout, patchIdentity, publishedBranch, repository, requirePublishedBase, sameCandidate } from "./candidate.ts";
+import { addedCommits, candidateDrift, capture, committedFingerprint, git, inRequest, inScope, isAncestor, laneCheckout, publishedBranch, repository, requirePublishedBase, sameCandidate, sameChange } from "./candidate.ts";
 import { isGitPending, outsidePass, rethrowPending, speculating } from "../gitcache.ts";
 import { founderDecision, presentedBy } from "./approval.ts";
 import { PipelineTelemetry } from "./telemetry.ts";
@@ -22,6 +22,18 @@ import { notAssignee, sameSession, type Named } from "./assignee.ts";
 import { packReceipt, unpackReceipt } from "./receipts.ts";
 
 const short = (sha = "") => sha.slice(0, 10);
+/** A published ref as people say it: `origin/dev`, or `dev`. */
+const branchName = (ref: string) => ref.replace(/^refs\/(remotes|heads)\//, "");
+/**
+ * The run's history line for a delivery as a rebased copy: both commits, why the steps done for the candidate count, and
+ * which tree each check ran on: the steps' on the pinned candidate, the landing tool's (when it named one) on the copy.
+ */
+const rebasedText = (copy: PipelineRebasedCopy, ref: string, stepChecks: string[]) => `delivered as a rebased copy: ${branchName(ref)} holds ${short(copy.commit)}, which its landing tool made by rebasing the candidate ${short(copy.candidate)} onto ${short(copy.onto)}. The office found it the same change (the patch identity of ${short(copy.onto)}..${short(copy.commit)} is the candidate's over its base), so what was done for ${short(copy.candidate)} counts for the copy. ${stepChecks.length ? `The steps' checks (${stepChecks.join(", ")}) ran on the pinned candidate ${short(copy.candidate)}` : `No step ran a check`}; ${copy.checked ? `the landing tool's ${copy.checked} ran on the rebased commit ${short(copy.commit)}` : `the landing tool named no check of the rebased commit ${short(copy.commit)}`}`;
+/** The checks the run's done steps count (their commands, else summaries): this round's, recorded for the pinned candidate. */
+const checksOf = (run: PipelineRun) => [...new Set(run.steps.filter(s => s.state === "done").flatMap(s => s.evidence)
+  .filter(e => e.kind === "check" && !e.onBase && e.round === run.round && (e.candidate ?? run.candidate.head) === run.candidate.head).map(e => e.command ?? e.summary))];
+/** Where a run landed: its published branch ref and tip, and, when it landed as a rebased copy, that copy and who reported it. */
+type Landed = { ref: string; tip: string; rebased?: PipelineRebasedCopy; reportedBy?: string };
 /** A refusal thrown rather than returned, as a telemetry reason code. */
 const thrownCode = (err: unknown): string => err instanceof InboxError ? err.code ?? `http_${err.status}` : "error";
 /** How an agent re-pins a run to the checkout's committed work; named by absolute path, since a cold pane may lack `inbox` on its PATH. */
@@ -204,7 +216,9 @@ export class Pipelines {
     const drift = run.state === "delivered" || run.archived ? null : candidateDrift(run.candidate);
     this.project(run, !drift, drift);
     const dev = landed && run.steps.find(s => run.graph.nodes.find(n => n.id === s.nodeId)?.delivery === "dev" && s.state !== "inactive");
-    if (dev) dev.problems = [`candidate ${short(run.candidate.head)} is already on ${landed.ref.replace(/^refs\/(remotes|heads)\//, "")}, but this run's steps are not all done for it: it got there another way (a waiver or another run), or its evidence changed since. Abandon this run, saying which.`];
+    if (dev) dev.problems = [landed.rebased
+      ? `a rebased copy ${short(landed.rebased.commit)} of candidate ${short(run.candidate.head)} is already on ${branchName(landed.ref)}, but this run's steps are not all done for the candidate. Finish them and the run is delivered as that copy, or abandon it, saying why.`
+      : `candidate ${short(run.candidate.head)} is already on ${branchName(landed.ref)}, but this run's steps are not all done for it: it got there another way (a waiver or another run), or its evidence changed since. Abandon this run, saying which.`];
     return run;
   }
   /**
@@ -212,35 +226,53 @@ export class Pipelines {
    * its commit, holding exactly the pinned intended bytes, reachable from that branch. A gate allow or an
    * agent's word is never proof, since the push can still fail; only the published ref is.
    */
-  private landing(run: PipelineRun): { ref: string; tip: string } | null {
-    if (run.state !== "open" || run.archived) return null;
-    const { active } = activation(run.graph, this.values(run));
-    if (!run.graph.nodes.some(n => n.kind === "delivery" && n.delivery === "dev" && active.has(n.id))) return null;
+  private landing(run: PipelineRun): Landed | null {
+    if (run.state !== "open" || run.archived || !this.devBoundary(run)) return null;
     const { repoRoot, base, head, fingerprint } = run.candidate;
     try {
       const branch = this.integrationBranch(run);
       const target = !branch || ["main", "master"].includes(branch) ? null : publishedBranch(repoRoot, branch, run.candidate.checkout);
       // A candidate with nothing past its base (a run pinned before its work) has delivered nothing.
-      if (!target || isAncestor(repoRoot, head, base) || !isAncestor(repoRoot, head, target.tip)) return null;
-      return committedFingerprint(repoRoot, run.candidate) === fingerprint ? target : null;
+      if (!target || isAncestor(repoRoot, head, base)) return null;
+      let landed: Landed | null = isAncestor(repoRoot, head, target.tip) ? target : null;
+      // Or a copy its landing tool rebased, which the office found to be the same change at this round, base and candidate.
+      if (!landed) for (const copy of this.rebasedCopies(run)) {
+        if (isAncestor(repoRoot, copy.commit, target.tip)) { landed = { ...target, rebased: { candidate: head, commit: copy.commit, onto: copy.onto, ...(copy.checked ? { checked: copy.checked } : {}) }, reportedBy: copy.agentId }; break; }
+      }
+      return landed && committedFingerprint(repoRoot, run.candidate) === fingerprint ? landed : null;
     } catch (err) { rethrowPending(err); return null; }
   }
+  private devBoundary(run: PipelineRun): boolean {
+    const { active } = activation(run.graph, this.values(run));
+    return run.graph.nodes.some(n => n.kind === "delivery" && n.delivery === "dev" && active.has(n.id));
+  }
+  /** The rebased copies of this run's current candidate (round, base and candidate) the office recorded, newest first. */
+  private rebasedCopies(run: PipelineRun): { commit: string; onto: string; checked: string | null; agentId: string }[] {
+    return this.db.prepare(`SELECT rebased, onto, checked, agent_id FROM pipeline_land_reports WHERE run_id = ? AND round = ? AND base = ? AND candidate = ? AND outcome = 'rebased' ORDER BY id DESC`)
+      .all(run.id, run.round, run.candidate.base, run.candidate.head).map(r => ({ commit: String(r.rebased), onto: String(r.onto), checked: r.checked == null ? null : String(r.checked), agentId: String(r.agent_id) }));
+  }
   /** Closes a run whose candidate landed, unless it changed since it was read. */
-  private deliver(seen: PipelineRun, landed: { ref: string; tip: string }): PipelineRun {
+  private deliver(seen: PipelineRun, landed: Landed): PipelineRun {
     const closed = this.atomic(() => {
       const run = this.raw(seen.id);
       if (run.state !== "open" || run.archived || run.revision !== seen.revision) return false;
       const at = this.now().toISOString();
-      run.state = "delivered"; run.landed = { ...landed, at }; run.revision++; run.updatedAt = at;
+      const { ref, tip, rebased } = landed;
+      run.state = "delivered"; run.landed = { ref, tip, at, ...(rebased ? { rebased } : {}) }; run.revision++; run.updatedAt = at;
+      // Delivered as a rebased copy: the run's history says so, naming both commits. The run keeps its round and base.
+      if (rebased) {
+        const stepChecks = checksOf(seen);
+        (run.rebases ??= []).push({ oldBase: run.candidate.base, newBase: rebased.onto, notes: rebasedText(rebased, ref, stepChecks), byAgentId: landed.reportedBy ?? "office", at, delivered: { ...rebased, ref, stepChecks } });
+      }
       this.db.prepare("UPDATE pipeline_runs SET snapshot = ? WHERE id = ?").run(JSON.stringify(run), run.id);
       this.db.prepare("INSERT INTO events (at, actor, task_id, item_id, kind, detail) VALUES (?, 'office', NULL, NULL, 'pipeline.landed', ?)")
-        .run(at, JSON.stringify({ runId: run.id, round: run.round, candidate: run.candidate.head, ...landed }));
+        .run(at, JSON.stringify({ runId: run.id, round: run.round, candidate: run.candidate.head, ref, tip, ...(rebased ? { rebased: rebased.commit, onto: rebased.onto } : {}) }));
       // The landing and the acceptance of the work it was bound to are one commit; a failed acceptance never keeps a run open,
       // since `reconcileLanded` finds it again.
       this.acceptLanded(run);
       return true;
     });
-    if (closed) this.telemetry.note("publication", seen.id, seen.teamId, { how: "landed", candidate: seen.candidate.head, ref: landed.ref, tip: landed.tip });
+    if (closed) this.telemetry.note("publication", seen.id, seen.teamId, { how: "landed", candidate: seen.candidate.head, ref: landed.ref, tip: landed.tip, ...(landed.rebased ? { rebased: landed.rebased.commit } : {}) });
     return this.get(seen.id);
   }
   private acceptLanded(run: PipelineRun): boolean {
@@ -477,11 +509,9 @@ export class Pipelines {
       if (reports.length) reported.push({ was, node, reports, done: Boolean(was.completedBy) && reports.length === was.evidence.length });
     }
     if (!accepted.length && !reported.length) return;
-    const before = patchIdentity(prior.candidate.checkout, prior.candidate.base, prior.candidate.head);
-    const after = patchIdentity(run.candidate.checkout, run.candidate.base, run.candidate.head);
-    const same = before !== null && before === after;
-    if (accepted.length) this.carryApprovals(prior, run, rebase, accepted, { before, after, same });
-    if (reported.length) this.carryReports(prior, run, rebase, reported, { before, after, same });
+    const change = sameChange(prior.candidate.checkout, prior.candidate, run.candidate, run.candidate.checkout);
+    if (accepted.length) this.carryApprovals(prior, run, rebase, accepted, change);
+    if (reported.length) this.carryReports(prior, run, rebase, reported, change);
   }
   /**
    * A founder acceptance that counted for the run's previous candidate carries to the re-based one only when the
@@ -942,6 +972,63 @@ export class Pipelines {
     if (binding && fingerprint && binding.fingerprint !== fingerprint) throw new InboxError(409, "review candidate differs from the handed-over candidate", "pipeline_stale_candidate");
   }
   /** Every result is noted as telemetry, refusals included; the note never changes, delays or fails the result. */
+  /**
+   * What the run's landing tool did with its candidate (`POST /api/agent/pipeline/land`): it landed a copy rebased onto
+   * `onto`, or it deferred. A report authorizes nothing. A rebased copy is recorded only when the office finds it the same
+   * change as the candidate (`sameChange`, the rule a re-base's carry-over uses) at the run's round and base; the run is
+   * then delivered as that copy once it is on the published integration branch and every step is done for the candidate
+   * (`landing`). Anything else is refused and leaves the run as it was. A deferral is recorded, to time the rebase by hand.
+   */
+  landReport(actor: WorldAgent, input: PipelineLandReportInput): PipelineRun & { note: string } {
+    return this.as(actor, () => this.decide(["land", actor.id, input], () => this.reportLand(actor, input)));
+  }
+  private reportLand(actor: WorldAgent, input: PipelineLandReportInput): PipelineRun & { note: string } {
+    // A candidate already on the branch closes its run first.
+    if (this.landing(this.raw(input.runId))) this.get(input.runId);
+    const run = this.unarchived(this.raw(input.runId));
+    if (actor.teamId !== run.teamId) throw new InboxError(403, "only this team's members report how its runs were landed");
+    if (run.state !== "open") throw new InboxError(409, `pipeline run is already ${run.state}`, "run_closed");
+    if (!this.devBoundary(run)) throw new InboxError(409, "this run has no active dev boundary, so nothing of it is landed", "no_boundary");
+    const { base, head } = run.candidate;
+    if (input.candidate !== head) throw new InboxError(409, `the landing was of ${short(input.candidate)}, but this run's candidate is ${short(head)} (round ${run.round}); nothing recorded`, "pipeline_stale_candidate");
+    const at = this.now().toISOString();
+    const row = (outcome: string, fields: { rebased?: string; onto?: string; patch?: string; checked?: string; reason?: string }) => this.atomic(() => this.db.prepare(`INSERT INTO pipeline_land_reports
+      (run_id, round, base, candidate, outcome, rebased, onto, patch, checked, reason, agent_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(run.id, run.round, base, head, outcome, fields.rebased ?? null, fields.onto ?? null, fields.patch ?? null, fields.checked ?? null, fields.reason ?? null, actor.id, at));
+    if (input.outcome === "deferred") {
+      row("deferred", { reason: input.reason });
+      return { ...this.get(run.id), note: `recorded: the landing of ${short(head)} was deferred (${input.reason}). The office times the rebase by hand from now until the run's rebased round.` };
+    }
+    const copy = this.copyOf(run, input.rebased, input.onto);
+    if ("problem" in copy) {
+      const onto = `origin/${this.integrationBranch(run) ?? "dev"}`;
+      throw new InboxError(409, `not recorded: ${copy.problem}. The run is delivered only as its exact candidate, as before: rebase it onto ${onto}, move the run with ${action(`pipeline branch ${run.id} --base ${onto} --candidate HEAD --notes "rebased onto ${onto}"`, `pipeline_run branch {run: ${run.id}, base: ${onto}, candidate: HEAD, notes}`)} and do its stale steps again`, "pipeline_rebased_differs");
+    }
+    // Recorded once per copy: a repeated report of the same copy changes nothing.
+    if (!this.rebasedCopies(run).some(c => c.commit === input.rebased && c.onto === input.onto)) row("rebased", { rebased: input.rebased, onto: input.onto, patch: copy.patch, ...(input.checked ? { checked: input.checked } : {}) });
+    const after = this.get(run.id);
+    const branch = this.integrationBranch(run) ?? "the integration branch";
+    return { ...after, note: after.state === "delivered" && after.landed?.rebased
+      ? `delivered as the rebased copy ${short(input.rebased)} of ${short(head)}: the same change, on ${branchName(after.landed.ref)}`
+      : `recorded: ${short(input.rebased)} is the same change as the candidate ${short(head)}. The run is delivered as that copy once it is on origin/${branch} (or ${branch} with no remote) and every step is done for the candidate.` };
+  }
+  /** The patch identity a landing tool's rebased copy shares with the run's candidate, or why it is not that candidate's copy. */
+  private copyOf(run: PipelineRun, commit: string, onto: string): { patch: string } | { problem: string } {
+    const { repoRoot, base, head, fingerprint } = run.candidate;
+    try {
+      for (const sha of [commit, onto]) git(repoRoot, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
+    } catch (err) { rethrowPending(err); return { problem: `${short(commit)} or ${short(onto)} is not a commit in ${repoRoot}` }; }
+    try {
+      if (isAncestor(repoRoot, head, base)) return { problem: `the candidate ${short(head)} has nothing past its base ${short(base)}` };
+      if (committedFingerprint(repoRoot, run.candidate) !== fingerprint) return { problem: `the candidate ${short(head)} was pinned with uncommitted bytes, which no rebased commit carries` };
+      if (commit === onto || !isAncestor(repoRoot, onto, commit)) return { problem: `${short(commit)} is not a commit on top of ${short(onto)}` };
+      const change = sameChange(repoRoot, { base, head }, { base: onto, head: commit });
+      if (change.same) return { patch: change.before! };
+      return { problem: change.before && change.after
+        ? `${short(commit)} is not the same change as the candidate: the patch identity of ${short(onto)}..${short(commit)} differs from that of ${short(base)}..${short(head)}`
+        : `the office could not compare ${short(commit)} with the candidate (Git gave no patch identity), and an unknown is never the same` };
+    } catch (err) { rethrowPending(err); return { problem: `Git could not read ${short(commit)} against the candidate ${short(head)}` }; }
+  }
   gate(actor: WorldAgent, input: PipelineGateInput): PipelineGateResult { return this.as(actor, () => this.decide(["gate", actor.id, input], () => this.readGate(actor, input), true)); }
   private readGate(actor: WorldAgent, input: PipelineGateInput): PipelineGateResult {
     const codes: PipelineGateReason[] = [];
@@ -1140,7 +1227,7 @@ export class Pipelines {
       : `Do your assigned step, then complete it with its evidence: ${action("pipeline done RUN NODE --report FILE --notes \"result\"", "pipeline_step done")} (or ${action("pipeline check RUN NODE --complete", "pipeline_step check with complete")} for a check). The plan, approvals, branches, re-pins and delivery are your first mate's.`;
     return [`Pipeline: ${view.graph?.label ?? "unavailable"} (${view.source}, policy ${view.policyHash?.slice(0, 12) ?? "missing"}). ${role}`,
       ...view.problems, ...(run && view.policyHash !== run.policyHash ? [`Run ${run.id} decides by the workflow it started with: ${run.graph.label}, policy ${run.policyHash.slice(0, 12)}.`] : []),
-      ...(run ? [`Run ${run.id} (${run.state}${run.abandonment ? `: ${run.abandonment.notes}` : ""}${run.landed ? `: on ${run.landed.ref.replace(/^refs\/(remotes|heads)\//, "")} at ${short(run.landed.tip)}` : ""}${run.archived ? `; archived: ${archivedText(run.archived)}, never delivered from here` : ""}), revision ${run.revision}, round ${run.round}, base ${run.candidate.base}, candidate ${run.candidate.head}. Branches: ${JSON.stringify(run.selections)}.${this.derivedText(run)}`, ...(run.rebases ?? []).map((r: Rebase) => `Re-base ${r.oldBase} → ${r.newBase}: ${r.notes} (by ${r.byAgentId}, ${r.at}).${r.approval ? ` ${r.approval.text[0]!.toUpperCase()}${r.approval.text.slice(1)}.` : ""}${r.evidence ? ` ${r.evidence.text[0]!.toUpperCase()}${r.evidence.text.slice(1)}.` : ""}`), ...run.steps.filter(s => s.state !== "inactive").map(s => `${s.nodeId}: ${s.state} [${nodeBinding(run.graph.nodes.find(n => n.id === s.nodeId)!)}-bound]${s.assignedTo ? ` (${s.assignedTo})` : ""}; ${this.holding(run, s)}${s.state === "done" ? this.named(run, s.nodeId) : this.needs(run, s.nodeId, s.state)}${this.closure(run, s)}${s.baselineFailures?.length ? `; fails as on base, not a pass: ${s.baselineFailures.join("; ")}` : ""}`)] : [talking() === 2 && !isLead ? "No run is open: your first mate starts one." : `Start a bounded wave: ${action("pipeline start --base BASE --candidate HEAD", "pipeline_run start {base, candidate: HEAD}")}`]),
+      ...(run ? [`Run ${run.id} (${run.state}${run.abandonment ? `: ${run.abandonment.notes}` : ""}${run.landed ? `: on ${branchName(run.landed.ref)} at ${short(run.landed.tip)}${run.landed.rebased ? `, as a rebased copy ${short(run.landed.rebased.commit)} of ${short(run.landed.rebased.candidate)} onto ${short(run.landed.rebased.onto)}` : ""}` : ""}${run.archived ? `; archived: ${archivedText(run.archived)}, never delivered from here` : ""}), revision ${run.revision}, round ${run.round}, base ${run.candidate.base}, candidate ${run.candidate.head}. Branches: ${JSON.stringify(run.selections)}.${this.derivedText(run)}`, ...(run.rebases ?? []).map((r: Rebase) => `Re-base ${r.oldBase} → ${r.newBase}: ${r.notes} (by ${r.byAgentId}, ${r.at}).${r.approval ? ` ${r.approval.text[0]!.toUpperCase()}${r.approval.text.slice(1)}.` : ""}${r.evidence ? ` ${r.evidence.text[0]!.toUpperCase()}${r.evidence.text.slice(1)}.` : ""}`), ...run.steps.filter(s => s.state !== "inactive").map(s => `${s.nodeId}: ${s.state} [${nodeBinding(run.graph.nodes.find(n => n.id === s.nodeId)!)}-bound]${s.assignedTo ? ` (${s.assignedTo})` : ""}; ${this.holding(run, s)}${s.state === "done" ? this.named(run, s.nodeId) : this.needs(run, s.nodeId, s.state)}${this.closure(run, s)}${s.baselineFailures?.length ? `; fails as on base, not a pass: ${s.baselineFailures.join("; ")}` : ""}`)] : [talking() === 2 && !isLead ? "No run is open: your first mate starts one." : `Start a bounded wave: ${action("pipeline start --base BASE --candidate HEAD", "pipeline_run start {base, candidate: HEAD}")}`]),
       `${talking() === 2 ? `Tools: pipeline_status, pipeline_step (report, done, check)${isLead ? ", pipeline_run (start, branch, assign, reopen, abandon)" : ""}; the gate runs by itself before a push or a landing` : `Commands: ${inboxCommand("pipeline start|branch|abandon|assign|done|reopen|report|check|status|gate")}`}. No model is called; a gate allow is preflight, never a publication receipt.`].join("\n");
   }
   /** Values the run's changed paths set (path rules with `set`) and why, for the briefing; empty when none. */

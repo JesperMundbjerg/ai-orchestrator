@@ -188,6 +188,17 @@ export function patchIdentity(cwd: string, base: string, head: string): string |
     return `${id}:${createHash("sha256").update(modes.join("\n")).digest("hex").slice(0, 16)}`;
   } catch (err) { rethrowPending(err); return null; }
 }
+/**
+ * Whether `to` is the same change as `from` in a new place: both `base..head` diffs have one `patchIdentity`, and Git could
+ * compute it for each. The one comparison behind every "same change" the office decides, so a re-base's carry-over
+ * (`Pipelines.carryOver`) and a delivery as a rebased copy (`Pipelines.landReport`) never judge one pair differently.
+ * `cwdTo` reads `to` where `from` is read elsewhere (another checkout of the same repository).
+ */
+export function sameChange(cwd: string, from: { base: string; head: string }, to: { base: string; head: string }, cwdTo = cwd): { before: string | null; after: string | null; same: boolean } {
+  const before = patchIdentity(cwd, from.base, from.head);
+  const after = patchIdentity(cwdTo, to.base, to.head);
+  return { before, after, same: before !== null && before === after };
+}
 /** Each commit of `base..head`, oldest first, with its `patchIdentity`; or why not: a merge, an empty commit (no patch to identify), or a commit Git cannot identify. */
 function commitIdentities(cwd: string, base: string, head: string): Array<{ commit: string; identity: string }> | { why: string } {
   const listed = git(cwd, ["rev-list", "--reverse", "--parents", `${ref(base)}..${ref(head)}`]).split("\n").filter(Boolean);

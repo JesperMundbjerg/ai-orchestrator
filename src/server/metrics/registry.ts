@@ -34,6 +34,8 @@ export interface MetricInput {
   asOf?: number;
   /** Each item an agent of a project put to the founder, with how many times the founder asked for changes. */
   items: { project: string; at: number; changes: number }[] | null;
+  /** Each rebase by hand a pipeline run waited on (metrics/rebases.ts), by the project of the run's team; unread when absent. */
+  rebaseWaits?: { project: string; at: number; ms: number }[] | null;
   /** The projects whose landings were read; a land metric over any other is unmeasured. */
   landed: ReadonlySet<string>;
   from: number;
@@ -66,6 +68,14 @@ function landingsIn(input: MetricInput, scope: string): { project: string; at: n
   if (!input.landings || (scope !== "all" && !input.landed.has(scope))) return null;
   return inWindow(input.landings.filter((l) => inScope(scope)(l.project)), input.from, input.to);
 }
+/** The rebase waits in scope, asked for in the window, in minutes, sorted; null when none were read. */
+function rebaseMinutes(input: MetricInput, scope: string): number[] | null {
+  if (!input.rebaseWaits) return null;
+  return inWindow(input.rebaseWaits.filter((w) => inScope(scope)(w.project)), input.from, input.to).map((w) => w.ms / 60_000).sort((a, b) => a - b);
+}
+/** The median of sorted values (the mean of the middle two when even), and the nearest-rank 90th percentile. */
+const median = (v: number[]) => (v.length ? (v.length % 2 ? v[(v.length - 1) / 2]! : (v[v.length / 2 - 1]! + v[v.length / 2]!) / 2) : null);
+const p90 = (v: number[]) => (v.length ? v[Math.ceil(0.9 * v.length) - 1]! : null);
 /** A stored check key for a script name: `npm run x`, the `npm x` shorthand, or the key itself (pytest, a project's own command). */
 const checkKeys = (script: string) => [`npm run ${script}`, `npm ${script}`, script];
 
@@ -157,6 +167,18 @@ const OFFICE: Family[] = [
         const mine = inWindow(input.items.filter((i) => inScope(scope!)(i.project)), input.from, input.to);
         return { value: mine.length ? sum(mine.map((i) => i.changes)) / mine.length : null, n: mine.length };
       } }) },
+  { pattern: new RegExp(`^rebase-wait-min${SCOPE}`),
+    make: ([, scope]) => ({ unit: "min", better: "lower", describe: `median minutes a ${scope} pipeline run waited for a rebase by hand: from a deferred landing or the gate's "Rebase first" to its rebased round`,
+      compute(input) {
+        const minutes = rebaseMinutes(input, scope!);
+        return minutes ? { value: median(minutes), n: minutes.length } : { value: null, n: 0 };
+      } }) },
+  { pattern: new RegExp(`^rebase-wait-min-p90${SCOPE}`),
+    make: ([, scope]) => ({ unit: "min", better: "lower", describe: `the tail (90th percentile) of minutes a ${scope} pipeline run waited for a rebase by hand`,
+      compute(input) {
+        const minutes = rebaseMinutes(input, scope!);
+        return minutes ? { value: p90(minutes), n: minutes.length } : { value: null, n: 0 };
+      } }) },
 ];
 
 /** What each comment-timing stage spans, as a metric describes it. */
@@ -186,7 +208,8 @@ export function metric(id: string): Metric | null {
 export function reportIds(scope: string, scripts: readonly string[]): string[] {
   return [`land-min@${scope}`, `land-tokens@${scope}`, `land-cache-read@${scope}`, `check-share@${scope}`, ...scripts.map((s) => `check-min-per-call:${s}@${scope}`),
     `model-share@${scope}`, `errors-per-run@${scope}`, `reverts@${scope}`, `still-wrong-per-comment@${scope}`, `changes-requested-per-item@${scope}`,
-    ...COMMENT_STAGES.map((stage) => `comment-min:${stage}@${scope}`), `comment-p90-min:whole@${scope}`, `comment-max-min:whole@${scope}`];
+    ...COMMENT_STAGES.map((stage) => `comment-min:${stage}@${scope}`), `comment-p90-min:whole@${scope}`, `comment-max-min:whole@${scope}`,
+    `rebase-wait-min@${scope}`, `rebase-wait-min-p90@${scope}`];
 }
 
 /** A check key as an id's script part: `npm run x` and `npm x` are x; another key is kept when an id can carry it. */
