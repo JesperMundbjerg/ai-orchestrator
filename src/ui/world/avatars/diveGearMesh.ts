@@ -15,7 +15,7 @@ import {
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { dive } from "../regions/beach/dive.ts";
 import {
-  BUBBLES, EXHALE_S, GEAR_SIZE, HOSE_SEGMENTS, HOSE_SIDES, PER_BREATH, bubbleAt, exhaling, fit, hosePoint, wet, maskFit, rnd, stepWear, tankFit, wantGear, type P3,
+  BUBBLES, EXHALE_S, EXHAUST_SPEED, GEAR_SIZE, HOSE_SEGMENTS, HOSE_SIDES, PER_BREATH, bubbleAt, carry, exhaling, exhaustPush, fit, hosePoint, wet, maskFit, rnd, stepWear, tankFit, wantGear, type P3,
 } from "./diveGear.ts";
 
 export type GearAnimal = "eagle" | "butterfly";
@@ -133,7 +133,7 @@ export function diveGear(animal: GearAnimal): DiveGear {
   let mask: Piece | null = null, tank: Piece | null = null;
   let warmed = false, worn = 0, clock = 0, next = 0, puffs = 0, slot = 0;
   const hosePoints = [new Vector3(), new Vector3(), new Vector3(), new Vector3()] as [Vector3, Vector3, Vector3, Vector3];
-  const rest = { hose: [new Vector3(), new Vector3(), new Vector3(), new Vector3()], exhaust: new Vector3(), radius: 0.005 };
+  const rest = { hose: [new Vector3(), new Vector3(), new Vector3(), new Vector3()], exhaust: [new Vector3(), new Vector3()] as [Vector3, Vector3], push: [new Vector3(), new Vector3()] as [Vector3, Vector3], radius: 0.005 };
   const m = new Matrix4(), m2 = new Matrix4(), at = new Vector3(), scale = new Vector3(), q = new Quaternion(), one = new Vector3(1, 1, 1);
   const mf = fit(), tf = fit();
 
@@ -169,7 +169,7 @@ export function diveGear(animal: GearAnimal): DiveGear {
   bubbles.visible = false;
   for (let i = 0; i < BUBBLES; i++) bubbles.setMatrixAt(i, ZERO);
   group.add(bubbles);
-  const born = new Float32Array(BUBBLES).fill(-1e9), origin = new Float32Array(BUBBLES * 3), size = new Float32Array(BUBBLES), seed = new Float32Array(BUBBLES);
+  const born = new Float32Array(BUBBLES).fill(-1e9), origin = new Float32Array(BUBBLES * 3), drift = new Float32Array(BUBBLES * 2), size = new Float32Array(BUBBLES), seed = new Float32Array(BUBBLES);
   const b = { x: 0, y: 0, z: 0, w: 0 };
 
   const attach = (model: Model) => {
@@ -185,7 +185,8 @@ export function diveGear(animal: GearAnimal): DiveGear {
     mask = take("mask");
     tank = take("tank");
     for (let i = 0; i < 4; i++) rest.hose[i]!.copy(model.points.get(`${animal}_hose_${i}`) ?? rest.hose[i]!);
-    rest.exhaust.copy(model.points.get(`${animal}_exhaust`) ?? rest.exhaust);
+    for (let i = 0; i < 2; i++) rest.exhaust[i]!.copy(model.points.get(`${animal}_exhaust_${i}`) ?? rest.exhaust[i]!);
+    exhaustPush(rest.exhaust, model.points.get(`${animal}_mouthpiece_0`) ?? rest.exhaust[0]!, model.points.get(`${animal}_mouthpiece_1`) ?? rest.exhaust[1]!, rest.push);
     rest.radius = model.radius.get(animal) ?? rest.radius;
   };
 
@@ -256,25 +257,30 @@ export function diveGear(animal: GearAnimal): DiveGear {
         scale.setFromMatrixScale(head);
         drawHose(rest.radius * scale.x * Math.min(mf.scale, tf.scale));
       }
-      // Bubbles: while worn under the water, each breath out sends a burst from the exhaust tee.
+      // Bubbles: while worn under the water, each breath out sends a burst from the exhaust tee's two ports at the mouthpiece
+      // (the mask's frame this frame, at the mouth). They are born there in the world and left behind as the animal swims on.
       const water = dive.site?.water ?? Infinity;
       if (mask && under && worn > 0.6 && exhaling(clock)) {
         if (clock >= next) {
           puffs++;
           next = clock + (EXHALE_S / PER_BREATH) * (0.5 + rnd(puffs + 5));
-          point.copy(rest.exhaust).applyMatrix4(mask.root.matrix);
           scale.setFromMatrixScale(head);
-          const i = slot = (slot + 1) % BUBBLES, r = rnd(puffs);
-          born[i] = clock;
-          origin[i * 3] = point.x; origin[i * 3 + 1] = point.y; origin[i * 3 + 2] = point.z;
-          // Mostly small bubbles, now and then a big one (metres, with the animal's drawn size).
-          size[i] = (0.003 + 0.01 * r * r) * Math.max(0.5, scale.x);
-          seed[i] = rnd(puffs + 17);
+          for (let k = 0; k < 2; k++) {
+            carry(mask.root.matrix.elements, rest.exhaust[k]!, point);
+            const i = slot = (slot + 1) % BUBBLES, r = rnd(puffs * 2 + k), push = at.copy(rest.push[k]!).transformDirection(mask.root.matrix);
+            born[i] = clock;
+            origin[i * 3] = point.x; origin[i * 3 + 1] = point.y; origin[i * 3 + 2] = point.z;
+            // Mostly small bubbles, now and then a big one (metres, with the animal's drawn size); the push is the port's, a little uneven.
+            size[i] = (0.004 + 0.011 * r * r) * Math.max(0.5, scale.x);
+            seed[i] = rnd(puffs * 2 + k + 17);
+            const v = EXHAUST_SPEED * Math.max(0.5, scale.x) * (0.6 + 0.8 * rnd(puffs * 2 + k + 41));
+            drift[i * 2] = push.x * v; drift[i * 2 + 1] = push.z * v;
+          }
         }
       } else next = 0;
       let any = false;
       for (let i = 0; i < BUBBLES; i++) {
-        bubbleAt(origin[i * 3]!, origin[i * 3 + 1]!, origin[i * 3 + 2]!, size[i]!, seed[i]!, clock - born[i]!, water, b);
+        bubbleAt(origin[i * 3]!, origin[i * 3 + 1]!, origin[i * 3 + 2]!, size[i]!, seed[i]!, clock - born[i]!, water, b, drift[i * 2]!, drift[i * 2 + 1]!);
         if (b.w <= 0.0005) { bubbles.setMatrixAt(i, ZERO); continue; }
         any = true;
         bubbles.setMatrixAt(i, m.compose(at.set(b.x, b.y, b.z), q, one.setScalar(b.w)));

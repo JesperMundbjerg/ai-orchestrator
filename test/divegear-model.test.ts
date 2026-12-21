@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BEAT_DOWN, BEAT_UP, BASK_S, FORE_HINGE, HIND_HINGE } from "../src/ui/world/avatars/butterflyPose.ts";
-import { DIVE_GEAR_BUDGET } from "../src/ui/world/avatars/diveGear.ts";
+import { Euler, Matrix4, Quaternion, Vector3 } from "three";
+import { DIVE_GEAR_BUDGET, carry, type P3 } from "../src/ui/world/avatars/diveGear.ts";
 import { accessor, readGlb, type Glb } from "./eagle.fixture.ts";
 
 // The committed dive gear (src/ui/world/models/divegear.glb), as scripts/blender/divegear.py builds
@@ -52,7 +53,7 @@ test("its materials: see-through glass, and one palette material for metal, sili
 
 test("every point the runtime reads is there: the hose's path, its width, the exhaust and the pivots", () => {
   for (const animal of ANIMALS) {
-    for (const name of ["hose_0", "hose_1", "hose_2", "hose_3", "exhaust", "mask_pivot", "tank_pivot"]) assert.ok(node(`${animal}_${name}`)?.translation, `${animal}_${name}`);
+    for (const name of ["hose_0", "hose_1", "hose_2", "hose_3", "exhaust_0", "exhaust_1", "mouthpiece_0", "mouthpiece_1", "mask_pivot", "tank_pivot"]) assert.ok(node(`${animal}_${name}`)?.translation, `${animal}_${name}`);
     const r = node(`${animal}_hose_0`)!.extras?.hose_radius;
     assert.ok(typeof r === "number" && r > 0 && r < 0.01, `${animal}'s hose radius ${r}`);
     // The hose runs from the regulator at the mouth (in front, low) back to the first stage on the back.
@@ -143,6 +144,48 @@ test("every piece sits on its animal, never inside it: the mask on the face, the
       }
       assert.ok(near > 100, `${animal}'s ${piece} lies on the skin (${near} vertices near it)`);
       assert.equal(inside, 0, `${animal}'s ${piece}: ${inside} vertices inside the skin (worst ${worst.toFixed(4)})`);
+    }
+  }
+});
+
+/** The distance from p to the segment ab. */
+function toSegment(p: V, a: V, b: V): number {
+  const ab = sub(b, a), t = Math.max(0, Math.min(1, dot(sub(p, a), ab) / dot(ab, ab)));
+  return Math.hypot(...sub(p, [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t]));
+}
+const point = (name: string): V => node(name)!.translation as V;
+
+test("the bubbles leave at the mouth: two ports, one each side of the regulator's mouthpiece, within 2 cm of it; the mouthpiece's bite is on the beak / mouth parts", () => {
+  const skins = { eagle: skin("eagle.glb", ["eagle_feathers", "eagle_eyes"]), butterfly: skin("butterfly.glb", ["butterfly_body"]) };
+  for (const animal of ANIMALS) {
+    const ports = [point(`${animal}_exhaust_0`), point(`${animal}_exhaust_1`)], leaves = point(`${animal}_mouthpiece_0`), bite = point(`${animal}_mouthpiece_1`);
+    for (const [i, p] of ports.entries()) assert.ok(toSegment(p, leaves, bite) <= 0.02, `${animal}: port ${i} is ${toSegment(p, leaves, bite).toFixed(4)} from the mouthpiece`);
+    assert.ok(Math.hypot(...sub(ports[0]!, ports[1]!)) > 0.01, `${animal}: the two ports are apart (one each side)`);
+    // The bite lies on the animal's own beak / mouth, not off in the air or in the body.
+    const d = skins[animal](...bite);
+    assert.ok(d !== null && Math.abs(d) < 0.006, `${animal}: the mouthpiece's bite is ${d?.toFixed(4)} from its skin`);
+    // And nowhere near the tank or the back.
+    const back = point(`${animal}_tank_pivot`);
+    for (const p of ports) assert.ok(Math.hypot(...sub(p, back)) > 0.15, `${animal}: the ports are far from the tank`);
+  }
+});
+
+test("worn, at any pose, a bubble is born at the mouthpiece: the ports carried by the head's frame stay within 2 cm of it", () => {
+  const q = new Quaternion(), m = new Matrix4();
+  for (const animal of ANIMALS) {
+    const ports = [point(`${animal}_exhaust_0`), point(`${animal}_exhaust_1`)], leaves = point(`${animal}_mouthpiece_0`), bite = point(`${animal}_mouthpiece_1`);
+    for (let i = 0; i < 24; i++) {
+      // Any head frame: turned and tilted anywhere, anywhere in the world, the animal's drawn size 0.5 to 1.5.
+      const s = 0.5 + (i % 3) * 0.5;
+      m.compose(new Vector3(i * 37 - 400, -3 - i, i * 11 - 90), q.setFromEuler(new Euler(i * 0.7, i * 1.9, i * 0.3, "YXZ")), new Vector3(s, s, s));
+      const to = (p: V): P3 => carry(m.elements, { x: p[0], y: p[1], z: p[2] }, { x: 0, y: 0, z: 0 });
+      const a = to(leaves), b = to(bite);
+      for (const port of ports) {
+        const p = to(port);
+        const t = Math.max(0, Math.min(1, ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y) + (p.z - a.z) * (b.z - a.z)) / ((b.x - a.x) ** 2 + (b.y - a.y) ** 2 + (b.z - a.z) ** 2)));
+        const d = Math.hypot(p.x - (a.x + (b.x - a.x) * t), p.y - (a.y + (b.y - a.y) * t), p.z - (a.z + (b.z - a.z) * t));
+        assert.ok(d <= 0.02 * s + 1e-9, `${animal} at ${s}x: ${d.toFixed(4)} m from the mouthpiece`);
+      }
     }
   }
 });

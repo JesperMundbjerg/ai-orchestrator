@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   wet, BREATH_S, BUBBLE_LIFE_S, EXHALE_S, LOAD_NEAR, MASK_TRAVEL, POP_BAND, SHOWN_FROM, TANK_TRAVEL, WEAR_OFF_S, WEAR_ON_S,
-  bubbleAt, exhaling, hosePoint, maskFit, stepWear, tankFit, wantGear, type P3,
+  bubbleAt, exhaling, exhaustPush, hosePoint, maskFit, stepWear, tankFit, wantGear, EXHAUST_DRAG, EXHAUST_SPEED, type P3,
 } from "../src/ui/world/avatars/diveGear.ts";
 
 // The dive gear's maths (avatars/diveGear.ts): worn only under the beach sea, on quickly as the
@@ -114,6 +114,27 @@ test("bubbles leave on the breath out, rise, wobble, swell and are gone at the s
   assert.equal(b.w, 0, "gone after its life, deep down");
   bubbleAt(0, -3, 0, 0.01, 0.3, -0.1, water, b);
   assert.equal(b.w, 0, "not yet born");
+});
+
+test("each port's bubbles leave out to its own side and forward, away from the face, level, and the water soon stops them", () => {
+  // The model's frame: -z ahead, +x right. Two ports either side of a mouthpiece that runs from the housing (z -0.51) back to its bite (z -0.5).
+  const ports: [P3, P3] = [{ x: 0.02, y: 0.12, z: -0.52 }, { x: 0.04, y: 0.12, z: -0.5 }];
+  const out: [P3, P3] = [{ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }];
+  exhaustPush(ports, { x: 0.03, y: 0.13, z: -0.51 }, { x: 0.03, y: 0.14, z: -0.5 }, out);
+  for (const p of out) { assert.ok(Math.abs(Math.hypot(p.x, p.y, p.z) - 1) < 1e-9, "a unit vector"); assert.equal(p.y, 0, "level"); assert.ok(p.z < 0, "forward, away from the face"); }
+  assert.ok(out[0].x < 0 && out[1].x > 0, "each out to its own side");
+  const b = { x: 0, y: 0, z: 0, w: 0 }, still = { x: 0, y: 0, z: 0, w: 0 };
+  let far = 0;
+  for (let age = 0; age < 3; age += 1 / 60) {
+    bubbleAt(1, -3, 2, 0.01, 0.3, age, 0, b, 0.3, -0.1);
+    bubbleAt(1, -3, 2, 0.01, 0.3, age, 0, still);
+    assert.equal(b.y, still.y, "the push does not change how it rises");
+    far = Math.max(far, Math.hypot(b.x - still.x, b.z - still.z));
+  }
+  assert.ok(Math.abs(far - Math.hypot(0.3, 0.1) / EXHAUST_DRAG) < 0.01, `it ends ${far.toFixed(3)} m out, a push of 0.3 m/s over the drag`);
+  assert.ok(EXHAUST_SPEED / EXHAUST_DRAG < 0.2, "a hand's breadth, not a jet");
+  bubbleAt(1, -3, 2, 0.01, 0.3, 0, 0, b, 0.3, -0.1);
+  assert.ok(Math.hypot(b.x - 1, b.z - 2) < 1e-9 && b.y === -3, "at its port to begin with");
 });
 
 test("the gear follows the animal's head through the surface, not the camera above it", () => {

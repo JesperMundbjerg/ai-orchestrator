@@ -95,11 +95,13 @@ export function hosePoint(points: readonly [P3, P3, P3, P3], t: number, out: P3)
 // ------------------------------------------------------------------ the regulator's bubbles
 
 /** Bubbles alive at once (one instanced draw). */
-export const BUBBLES = 28;
+export const BUBBLES = 48;
 /** One breath: breathing in (no bubbles), then out through the regulator's exhaust tee. */
 export const BREATH_S = 4.2, EXHALE_S = 1.5;
-/** Bubbles per breath out. */
+/** Puffs per breath out: each sends a bubble from each of the tee's two ports (22 bubbles a breath). */
 export const PER_BREATH = 11;
+/** How fast an exhaust bubble leaves its port, sideways and forward (m/s, the animal's own size 1), and how fast that dies away in the water (1/s). */
+export const EXHAUST_SPEED = 0.3, EXHAUST_DRAG = 2.2;
 /** The longest a bubble lives (seconds) if it has not reached the surface by then. */
 export const BUBBLE_LIFE_S = 7;
 /** Bubbles shrink away over this last stretch below the surface (metres), and are gone at it. */
@@ -111,19 +113,58 @@ export const exhaling = (seconds: number) => ((seconds % BREATH_S) + BREATH_S) %
 /** A fixed pseudo-random 0..1 for an integer, the same every run. */
 export const rnd = (n: number) => { const s = Math.sin(n * 91.7 + 47.3) * 43758.5453; return s - Math.floor(s); };
 
+/** A column-major 4 × 4 matrix (three.js's `elements`), for the one point the bubbles are born at. */
+export type Mat4 = ArrayLike<number>;
+
+/** `p` carried by the matrix `m`, into `out`: where a point of the model's rest frame is in the world. */
+export function carry(m: Mat4, p: P3, out: P3): P3 {
+  const x = p.x, y = p.y, z = p.z;
+  out.x = m[0]! * x + m[4]! * y + m[8]! * z + m[12]!;
+  out.y = m[1]! * x + m[5]! * y + m[9]! * z + m[13]!;
+  out.z = m[2]! * x + m[6]! * y + m[10]! * z + m[14]!;
+  return out;
+}
+
+/**
+ * Which way a bubble leaves each of the tee's two ports, in the model's rest frame, into `out`
+ * (unit vectors): out to its own side and forward, away from the face (from the mouthpiece's bite
+ * towards where it leaves the housing), so the bubbles clear the beak and the mask rather than
+ * climbing through them. Real exhaust tees do the same.
+ */
+export function exhaustPush(ports: readonly [P3, P3], leaves: P3, bite: P3, out: [P3, P3]): [P3, P3] {
+  const mid = { x: (ports[0].x + ports[1].x) / 2, y: (ports[0].y + ports[1].y) / 2, z: (ports[0].z + ports[1].z) / 2 };
+  let fx = leaves.x - bite.x, fz = leaves.z - bite.z;
+  const fl = Math.hypot(fx, fz) || 1;
+  fx /= fl; fz /= fl;
+  for (let k = 0; k < 2; k++) {
+    const a = ports[k]!;
+    // Sideways: from the tee's middle out along the port's side (level), then forward.
+    let sx = a.x - mid.x, sz = a.z - mid.z;
+    const sl = Math.hypot(sx, sz) || 1;
+    sx /= sl; sz /= sl;
+    let x = 0.6 * sx + 0.8 * fx, z = 0.6 * sz + 0.8 * fz;
+    const l = Math.hypot(x, z) || 1;
+    x /= l; z /= l;
+    out[k]!.x = x; out[k]!.y = 0; out[k]!.z = z;
+  }
+  return out;
+}
+
 /**
  * Where a bubble is `age` seconds after leaving the exhaust at (x0, y0, z0), and its radius, into
  * `out` (w the radius, 0 once gone): it rises at a speed that grows with its size (and a little as
  * it rises and swells), wobbling sideways in a small spiral, swelling as the pressure drops, and
- * shrinks away in the last POP_BAND below the water's surface `water`, gone at it.
+ * shrinks away in the last POP_BAND below the water's surface `water`, gone at it. It leaves its
+ * port with a sideways push (vx, vz, m/s) that the water soon takes away (EXHAUST_DRAG).
  */
-export function bubbleAt(x0: number, y0: number, z0: number, size: number, seed: number, age: number, water: number, out: P3 & { w: number }): P3 & { w: number } {
+export function bubbleAt(x0: number, y0: number, z0: number, size: number, seed: number, age: number, water: number, out: P3 & { w: number }, vx = 0, vz = 0): P3 & { w: number } {
   const rise = (0.32 + 9 * size) * age + 0.05 * age * age;
   const spin = seed * 6.283 + age * (5 + 3 * seed);
   const wobble = Math.min(1, age * 3) * (0.012 + 0.6 * size);
-  out.x = x0 + Math.cos(spin) * wobble;
+  const push = age > 0 ? (1 - Math.exp(-age * EXHAUST_DRAG)) / EXHAUST_DRAG : 0;
+  out.x = x0 + vx * push + Math.cos(spin) * wobble;
   out.y = Math.min(y0 + rise, water);
-  out.z = z0 + Math.sin(spin) * wobble;
+  out.z = z0 + vz * push + Math.sin(spin) * wobble;
   const swell = 1 + 0.08 * rise;
   const below = water - out.y;
   const pop = below >= POP_BAND ? 1 : Math.max(0, below / POP_BAND);

@@ -24,8 +24,10 @@
 #                   left shoulder, cam bands and the BCD's back panel and harness bands.
 #   empties         <animal>_hose_0..3 (0 and 1 on the head, 2 and 3 on the body: the live hose's
 #                   path from the second stage to the first stage, drawn by the runtime so it bends
-#                   with the neck), <animal>_exhaust (head: where the bubbles leave), <animal>_mask_pivot
-#                   and <animal>_tank_pivot (where each piece grows from as it goes on).
+#                   with the neck), <animal>_exhaust_0 and _1 (head: the tee's two ports, where
+#                   the bubbles leave, one each side), <animal>_mouthpiece_0 and _1 (head: the
+#                   mouthpiece from the housing to its bite at the mouth), <animal>_mask_pivot and
+#                   <animal>_tank_pivot (where each piece grows from as it goes on).
 #
 # Two materials, one draw call each per piece: the glass, and everything else on a 32 px palette
 # (colour, roughness, metalness per swatch), so aluminium, chrome, silicone, webbing and the yellow
@@ -513,7 +515,8 @@ def build_regulator(b, skin, fit):
     """
     The second stage at the mouth: a round housing with a ribbed purge cover, the exhaust tee under
     it, the mouthpiece into the mouth and the hose's swivel and nut on the right. Returns the hose's
-    first two points (its end at the housing, then out along its bend restrictor) and the exhaust.
+    first two points (its end at the housing, then out along its bend restrictor), the exhaust tee's two ports and
+    the mouthpiece (where it leaves the housing, and its bite flange at the mouth).
     """
     k = fit["k"]
     c, face = fit["reg"], norm(fit["reg_face"])
@@ -534,10 +537,13 @@ def build_regulator(b, skin, fit):
         ang = math.pi * 2 * j / 6
         d = s * math.cos(ang) + t * math.sin(ang)
         sweep(b, [c + face * 0.62 * r + d * 0.14 * r, c + face * 0.6 * r + d * 0.5 * r], circle(0.045 * r, 4), "rubber", lift=None)
-    # The exhaust tee: a wide, flat moustache under the housing.
-    tee = [c - s * (0.85 * r) + t * (x * r) + face * 0.05 * r for x in (-1.05, -0.6, 0.0, 0.6, 1.05)]
-    tee = [p - s * (0.18 * r) * (abs(i - 2) / 2) ** 2 for i, p in enumerate(tee)]
+    # The exhaust tee: a short, flat moustache tucked under the housing's back, right by the mouthpiece (as on a real
+    # second stage, where the tee sits under the diaphragm beside the bite), its two ports at its ends: the bubbles
+    # of each breath leave from them, one on each side.
+    tee = [c + face * (-0.45 * r) - s * (0.72 * r) + t * (x * r) for x in (-0.55, -0.33, 0.0, 0.33, 0.55)]
+    tee = [p - s * (0.08 * r) * (abs(i - 2) / 2) ** 2 for i, p in enumerate(tee)]
     sweep(b, catmull(tee, 3), [(x * r, y * r) for (x, y) in rounded_rect(0.34, 0.5, 0.12, 2)], "rubber", up=[face] * 13)
+    ports = [tee[0] - face * (0.1 * r), tee[4] - face * (0.1 * r)]
     # The mouthpiece: a short silicone tube from the housing's back into the mouth, its bite flange at the end.
     back = c - face * 0.5 * r
     path = catmull([back, lerp(back, mouth, 0.55) + s * 0.02 * r, mouth], 4)
@@ -550,8 +556,7 @@ def build_regulator(b, skin, fit):
     lathe(b, [(0, 0), (0.28 * r, 0), (0.28 * r, 0.35 * r), (0.34 * r, 0.35 * r), (0.34 * r, 0.62 * r), (0.26 * r, 0.62 * r), (0.26 * r, 0.62 * r), (0.24 * r, 1.05 * r), (0.0, 1.05 * r)],
           ["plastic", "chrome", "chrome", "chrome", "chrome", "rubber", "rubber", "rubber"], 12, origin=a, axis=side, hint=s)
     hose0 = a + side * 1.05 * r
-    exhaust = c - s * 1.0 * r + face * 0.05 * r
-    return hose0, side, exhaust
+    return hose0, side, ports, back, mouth
 
 
 # ------------------------------------------------------------------ the tank
@@ -869,7 +874,7 @@ def main():
         name = fit["name"]
         mask = Builder()
         build_mask(mask, skin, fit)
-        hose0, inlet_dir, exhaust = build_regulator(mask, skin, fit)
+        hose0, inlet_dir, ports, bite_back, bite = build_regulator(mask, skin, fit)
         tank = Builder()
         hose3, port_dir, pivot = build_tank(tank, skin, fit)
         mo = make_object(f"{name}_mask", mask, [glass, gear])
@@ -882,7 +887,11 @@ def main():
         empty(f"{name}_hose_1", fit["hose_mid_head"])
         empty(f"{name}_hose_2", fit["hose_mid_body"])
         empty(f"{name}_hose_3", hose3)
-        empty(f"{name}_exhaust", exhaust)
+        # Where the bubbles leave (the tee's two ports, one each side of the mouthpiece) and the mouthpiece they leave beside.
+        empty(f"{name}_exhaust_0", ports[0])
+        empty(f"{name}_exhaust_1", ports[1])
+        empty(f"{name}_mouthpiece_0", bite_back)
+        empty(f"{name}_mouthpiece_1", bite)
         lens_centre = fit["eye"] + norm(fit["normal"]) * fit["gap"]
         empty(f"{name}_mask_pivot", v3(0.0, lens_centre[1], lens_centre[2]))
         empty(f"{name}_tank_pivot", pivot)
