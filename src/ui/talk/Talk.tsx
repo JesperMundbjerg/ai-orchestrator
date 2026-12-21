@@ -220,15 +220,25 @@ export function ChatMessage({ message, agents }: { message: Message; agents: Map
 /**
  * A scrolled chat that rests at its newest line: it opens at the bottom, follows new messages and
  * pictures loading while it is there, and stays put when scrolled up to read. Sending your own
- * message brings it back down. `reset` (the agent or team shown) starts again at the bottom.
+ * message brings it back down. A scroll that comes with a size change (the window narrowed, a phone turned) is
+ * the browser's, not yours, and does not count as scrolling up. `reset` (the agent or team shown) starts again at the bottom.
  */
 export function useStickToBottom(reset: string, newest: Message | undefined) {
   const box = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
+  const size = useRef("");
+  /** Whether the box or what is in it changed size since last asked. */
+  const resized = (el: HTMLElement) => {
+    const before = size.current;
+    size.current = `${el.clientWidth} ${el.clientHeight} ${el.scrollHeight}`;
+    return size.current !== before;
+  };
   const pin = () => {
     const el = box.current;
-    if (el && stuck.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    resized(el);
+    if (stuck.current) el.scrollTop = el.scrollHeight;
   };
   useLayoutEffect(() => {
     stuck.current = true;
@@ -241,7 +251,9 @@ export function useStickToBottom(reset: string, newest: Message | undefined) {
   useEffect(() => {
     const el = box.current;
     if (!el) return;
-    const onScroll = () => void (stuck.current = atBottom(el));
+    const onScroll = () => {
+      if (!resized(el)) stuck.current = atBottom(el);
+    };
     el.addEventListener("scroll", onScroll, { passive: true });
     // Content growing (a message, a picture, page comments loading above) or the box shrinking (a longer draft).
     const watch = new ResizeObserver(pin);

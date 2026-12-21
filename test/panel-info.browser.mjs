@@ -120,6 +120,18 @@ try {
   assert.equal(await panel.locator("button.member").count(), 14);
   await apart("team, desktop");
   await shot("1-team-desktop");
+  // The window narrowed and widened again with the panel open: a chat at its newest message stays there, and one
+  // scrolled up to read is not pulled down.
+  const gap = async () => { const c = await look(chat); return c.whole - c.top - c.shown; };
+  for (const [what, resize] of [["narrowed", phone], ["widened", async () => { await wide(); await delay(400); }], ["narrowed again", phone]]) {
+    await resize();
+    assert.ok(await gap() <= 2, `team, ${what}: the chat still rests at its newest message (${await gap()} px off)`);
+  }
+  await chat.evaluate((el) => { el.scrollTop = 300; });
+  await delay(200);
+  await wide();
+  await delay(400);
+  assert.ok(await gap() > 300, `team, widened while reading further up: the chat is not pulled down (${await gap()} px from the newest)`);
   await openMember("Ada");
   const status = panel.locator(".agent-status");
   assert.match(await status.innerText(), /Opus 5\.6 · medium effort/);
