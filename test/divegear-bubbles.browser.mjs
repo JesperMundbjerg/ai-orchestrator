@@ -5,8 +5,9 @@
 // For the eagle and then the butterfly, posed under the beach sea (?wildsMeasure `under`): close side, front and three-quarter frames
 // of the mouth at the moment of a breath out (an extra camera in the animal's frame, rendered once and read back), the distance from
 // each fresh bubble to the regulator's mouthpiece, then a short clip held still and one swimming fast (the bubbles left behind in the water).
-// Then the founder's own chase camera (the real game camera, zoomed in on the animal), still and swimming: stills with the reef's own
-// "eagle's bubbles" trail (Underwater.ts, born around the avatar's body) shown and hidden, and a clip of each with it hidden.
+// Then the founder's own chase camera (the real game camera, zoomed in on the animal), still and swimming: a still and a clip of each.
+// (The reef used to draw an ambient "eagle's bubbles" trail born around the avatar's body, which read as bubbles leaving the tank; it
+// is gone, and the check asserts no mesh of that name exists.)
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -174,9 +175,8 @@ try {
       await clip("still", 90, 1);
       await pose({ x: SITE.x - 4, z: SITE.z + 14, yaw: 0.4, pitch: -0.12, under: -3.2 }, 1500);
       await clip("swimming", 90, 3, { start: () => page.keyboard.down("ArrowUp"), stop: () => page.keyboard.up("ArrowUp") });
-      // The chase camera: the real game camera, zoomed in (the wheel), a breath out's burst; the reef's trail shown, then hidden.
-      const trail = (visible) => page.evaluate((v) => { const t = window.__store().getState().scene.getObjectByName("Beach reef \u2014 eagle's bubbles"); if (t) t.visible = v; return !!t; }, visible);
-      r.hasReefTrail = await trail(true);
+      // The chase camera: the real game camera, zoomed in (the wheel), a breath out's burst.
+      r.hasReefTrail = await page.evaluate(() => !!window.__store().getState().scene.getObjectByName("Beach reef \u2014 eagle's bubbles"));
       const shoot = async (name) => { await writeFile(join(out, `${animal}-chase-${name}.jpg`), await page.screenshot({ type: "jpeg", quality: 90 })); };
       const chaseClip = async (name, frames, hold) => {
         const dir = join(out, `${animal}-chase-${name}-frames`);
@@ -196,12 +196,9 @@ try {
       await page.mouse.move(640, 360);
       for (let i = 0; i < 5; i++) { await page.mouse.wheel(0, -400); await delay(120); }
       await delay(1500);
-      for (const shown of [true, false]) {
-        await trail(shown);
-        await atBreath(500);
-        await shoot(`still-trail-${shown ? "on" : "off"}`);
-      }
-      await trail(false);
+      assert.equal(r.hasReefTrail, false, "no ambient trail of bubbles round the avatar (the reef's \"eagle's bubbles\")");
+      await atBreath(500);
+      await shoot("still");
       await chaseClip("still", 60, false);
       await pose({ x: SITE.x - 4, z: SITE.z + 14, yaw: 0.4, pitch: -0.3, under: -3.2 }, 1500);
       await page.mouse.move(640, 360);
@@ -209,9 +206,8 @@ try {
       await page.keyboard.down("ArrowUp");
       await delay(1200);
       r.swimming = [await page.evaluate(() => window.__where())];
-      await shoot("swimming-trail-off");
+      await shoot("swimming");
       r.swimming.push(await page.evaluate(() => window.__where()));
-      await trail(true); await delay(300); await shoot("swimming-trail-on"); await trail(false);
       await page.keyboard.up("ArrowUp");
       await pose({ x: SITE.x - 4, z: SITE.z + 14, yaw: 0.4, pitch: -0.3, under: -3.2 }, 1500);
       await page.mouse.move(640, 360);

@@ -21,18 +21,18 @@ import { FISH, FISH_CAPS, FISH_TRIANGLES, fishGroups, FORMS, newSwim, SPECIES, s
 import { fishMaterial } from "./fishMaterial.ts";
 import { fishGeometry } from "./fishShape.ts";
 import { CAPS, KINDS, layoutReef, PALETTE, rand, type Kind, type Piece } from "./reef.ts";
-import { buildUnderwater, BUBBLES, SHAFTS, TRAIL } from "./Underwater.ts";
+import { buildUnderwater, BUBBLES, SHAFTS } from "./Underwater.ts";
 import { reefMaterial, reefUniforms, type Motion } from "./UnderwaterShaders.ts";
 
 /** The fish at full capacity: every species' mesh, each fish at its most triangles (fishShape.ts, tested). */
 const FISH_DRAWN = SPECIES.reduce((n, s) => n + FISH_CAPS[s] * FISH_TRIANGLES[s], 0);
 /**
  * What the reef draws at most (regions/cost.ts, everything in view at once): one call per kind of
- * piece, one per species of fish, the seabed overlay, and the underwater view's surface, shafts, two
- * bubble meshes and tint. The beach region adds it to its own budget. Measured by
+ * piece, one per species of fish, the seabed overlay, and the underwater view's surface, shafts, the
+ * bubble mesh and tint. The beach region adds it to its own budget. Measured by
  * test/beach-reef.browser.mjs.
  */
-export const REEF_BUDGET = { calls: 17 + SPECIES.length, triangles: 160000 + FISH_DRAWN, instances: Object.values(CAPS).reduce((n, c) => n + c, 0) + FISH + SHAFTS + BUBBLES + TRAIL };
+export const REEF_BUDGET = { calls: 16 + SPECIES.length, triangles: 160000 + FISH_DRAWN, instances: Object.values(CAPS).reduce((n, c) => n + c, 0) + FISH + SHAFTS + BUBBLES };
 
 /** The office's plan rectangle when none is given: the reef lies far from the office, where only the meadow's hills matter. */
 const NO_OFFICE: Rect = { minX: -20, maxX: 20, minZ: -20, maxZ: 20 };
@@ -434,7 +434,7 @@ export function Reef({ centre, radius, water, active, office = NO_OFFICE, floor 
   }, [scene, camera, site, uniforms, floor, officeKey]);
 
   // Scratch for the frame: nothing allocated per frame.
-  const tick = useRef({ awake: false, under: false, warmed: false, warming: false, swim: newSwim(), e: new Object3D(), bird: { x: 0, y: 0, z: 0 }, ahead: new Vector3() });
+  const tick = useRef({ awake: false, under: false, warmed: false, warming: false, swim: newSwim(), e: new Object3D() });
   useFrame(() => {
     const t = tick.current, b = built.current, eye = camera.position;
     if (!b) return;
@@ -462,10 +462,7 @@ export function Reef({ centre, radius, water, active, office = NO_OFFICE, floor 
     uniforms.uCaustic.value = under ? Math.min(1, (water - eye.y) / 0.6 + 0.3) : 0;
     b.under.group.visible = under;
     if (under) {
-      // The eagle is drawn ahead of the eye; its bubbles trail from about there.
-      t.ahead.set(0, -0.6, -3.2).applyQuaternion(camera.quaternion).add(eye);
-      t.bird.x = t.ahead.x; t.bird.y = t.ahead.y; t.bird.z = t.ahead.z;
-      b.under.under(water - eye.y, t.bird);
+      b.under.under(water - eye.y);
     } else if (t.under) b.under.surface();
     t.under = under;
     // The fish, relative to the reef's centre: place, turn (heading, then pitch, then roll into turns), size, beat.

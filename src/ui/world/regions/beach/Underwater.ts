@@ -11,10 +11,9 @@ import { rand, type Plan } from "./reef.ts";
 import { waterFog } from "./dive.ts";
 import { CAUSTIC_GLSL, type ReefUniforms } from "./UnderwaterShaders.ts";
 
-/** Shafts of light round the eye, and bubbles rising from the reef and trailing the eagle. */
+/** Shafts of light round the eye, and bubbles rising from the reef's vents (the diver's own come from its regulator, avatars/diveGear.ts). */
 export const SHAFTS = 18;
 export const BUBBLES = 56;
-export const TRAIL = 14;
 
 const FOG_GLSL = /* glsl */ `
 uniform vec3 fogColor;
@@ -30,8 +29,8 @@ export interface Underwater {
   group: Group;
   /** The seabed overlay (sand patches and caustics), drawn with the reef. */
   seabed: Mesh;
-  /** A frame under the water: the fog for this depth, the bird's trail of bubbles at `bird`. */
-  under(depth: number, bird: { x: number; y: number; z: number }): void;
+  /** A frame under the water: the fog for this depth. */
+  under(depth: number): void;
   /** Surfacing (or the reef going to sleep): the scene's fog and background back exactly as they were. */
   surface(): void;
   dispose(): void;
@@ -162,28 +161,20 @@ export function buildUnderwater(scene: Scene, camera: Camera, centre: Plan, radi
   shafts.frustumCulled = false;
   group.add(shafts);
 
-  // Bubbles: from vents among the reef (relative to its centre) rising to the surface, wobbling;
-  // and a short trail from the eagle. All in the vertex shader: nothing to update but the time and the bird.
+  // Bubbles: from vents among the reef (relative to its centre) rising to the surface, wobbling.
+  // All in the vertex shader: nothing to update but the time.
   const bubbleGeometry = own(new IcosahedronGeometry(1, 1));
-  const bubbleMaterial = (trail: boolean) => own(new ShaderMaterial({
-    uniforms: { ...uniforms, ...fogUniforms, uBird: { value: [0, 0, 0] }, uBase: { value: 0 } },
+  const bubbleMaterial = () => own(new ShaderMaterial({
+    uniforms: { ...uniforms, ...fogUniforms, uBase: { value: 0 } },
     transparent: true, depthWrite: false, blending: AdditiveBlending,
     vertexShader: /* glsl */ `
       uniform float uTime;
       uniform float uWater;
-      uniform vec3 uBird;
       attribute vec4 aSeed;
       varying float vRim;
       varying float vDist;
       varying float vLife;
       void main() {
-        ${trail ? `
-        float rise = 2.2;
-        float life = fract(uTime * (0.55 + aSeed.z * 0.4) + aSeed.w);
-        vec3 origin = uBird + vec3((aSeed.x - 0.5) * 0.5, -0.2, (aSeed.y - 0.5) * 0.5);
-        vec3 at = origin + vec3(sin(uTime * 3.0 + aSeed.x * 20.0) * 0.06, life * rise, cos(uTime * 2.6 + aSeed.y * 20.0) * 0.06);
-        at.y = min(at.y, uWater - 0.05);
-        float size = 0.025 + aSeed.z * 0.035;` : `
         float base = aSeed.y;
         float span = uWater - base;
         float life = fract(uTime * (0.07 + aSeed.z * 0.06) + aSeed.w);
@@ -191,7 +182,7 @@ export function buildUnderwater(scene: Scene, camera: Camera, centre: Plan, radi
         vec3 at = vec3(origin.x, base + life * span, origin.z);
         at.x += sin(uTime * 2.2 + aSeed.x * 30.0 + life * 9.0) * 0.12 * life;
         at.z += cos(uTime * 1.9 + aSeed.x * 17.0 + life * 7.0) * 0.12 * life;
-        float size = (0.03 + aSeed.z * 0.05) * (1.0 + life * 0.8);`}
+        float size = (0.03 + aSeed.z * 0.05) * (1.0 + life * 0.8);
         vLife = life;
         vec3 world = at + position * size;
         vec3 n = normalize(position);
@@ -219,7 +210,7 @@ export function buildUnderwater(scene: Scene, camera: Camera, centre: Plan, radi
   const ventGeometry = own(bubbleGeometry.clone());
   const ventAt = (i: number) => vents[i % Math.max(1, vents.length)] ?? centre;
   ventGeometry.setAttribute("aSeed", bubbleSeeds(BUBBLES, 81, (i) => { const v = ventAt(i); return floor(v.x, v.z) + 0.2; }));
-  const ventBubbles = new InstancedMesh(ventGeometry, bubbleMaterial(false), BUBBLES);
+  const ventBubbles = new InstancedMesh(ventGeometry, bubbleMaterial(), BUBBLES);
   ventBubbles.name = "Beach reef — bubbles";
   ventBubbles.frustumCulled = false;
   for (let i = 0; i < BUBBLES; i++) {
@@ -230,13 +221,6 @@ export function buildUnderwater(scene: Scene, camera: Camera, centre: Plan, radi
     m[i * 16 + 12] = v.x - centre.x + (rand(i, 9, 82) - 0.5) * 0.3; m[i * 16 + 13] = 0; m[i * 16 + 14] = v.z - centre.z + (rand(i, 10, 82) - 0.5) * 0.3;
   }
   group.add(ventBubbles);
-  const trailGeometry = own(bubbleGeometry.clone());
-  trailGeometry.setAttribute("aSeed", bubbleSeeds(TRAIL, 91, (i) => rand(i, 2, 91)));
-  const trailMaterial = bubbleMaterial(true);
-  const trail = new InstancedMesh(trailGeometry, trailMaterial, TRAIL);
-  trail.name = "Beach reef — eagle's bubbles";
-  trail.frustumCulled = false;
-  group.add(trail);
 
   // The tint: a full-screen multiply that takes the red out, darker below and at the edges.
   const tintGeometry = own(new PlaneGeometry(2, 2));
@@ -328,11 +312,10 @@ export function buildUnderwater(scene: Scene, camera: Camera, centre: Plan, radi
   const mine = new Color();
   const keptColor = new Color();
   let kept: Kept | null = null;
-  const bird = trailMaterial.uniforms.uBird!.value as number[];
 
   return {
     group, seabed,
-    under(depth, at) {
+    under(depth) {
       const fog = scene.fog instanceof Fog ? scene.fog : null;
       if (!kept) {
         // Kept by value (the colours) and by reference (the background object), to put back exactly.
@@ -345,7 +328,6 @@ export function buildUnderwater(scene: Scene, camera: Camera, centre: Plan, radi
       scene.background = mine;
       fogUniforms.fogColor.value.copy(mine); fogUniforms.fogNear.value = water3.near; fogUniforms.fogFar.value = water3.far;
       tintMaterial.uniforms.uDepth!.value = depth;
-      bird[0] = at.x; bird[1] = at.y; bird[2] = at.z;
       void camera;
     },
     surface() {
@@ -356,7 +338,7 @@ export function buildUnderwater(scene: Scene, camera: Camera, centre: Plan, radi
     },
     dispose() {
       this.surface();
-      ventBubbles.dispose(); trail.dispose(); shafts.dispose();
+      ventBubbles.dispose(); shafts.dispose();
       for (const d of disposables) d.dispose();
     },
   };
