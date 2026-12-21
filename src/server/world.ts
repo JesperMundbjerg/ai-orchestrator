@@ -306,8 +306,9 @@ export class World {
   private versionQuery: StatementSync | null = null;
 
   /**
-   * What the snapshot depends on, read cheaply: the change counters of the database, presence, office changes, and the
-   * adapter files of the repositories it showed (edited by hand, with nothing else changing).
+   * What the snapshot depends on, read cheaply: the change counters of the database, presence (with the model each session
+   * the office runs is on), office changes, and the adapter files of the repositories it showed (edited by hand, with
+   * nothing else changing).
    */
   private memoKey(repositories: readonly Repository[]): string {
     this.changesQuery ??= this.db.prepare("SELECT total_changes() AS n");
@@ -315,7 +316,7 @@ export class World {
     const changes = (this.changesQuery.get() as Row).n;
     const version = (this.versionQuery.get() as Row).data_version;
     const live = this.source?.live() ?? [];
-    const presence = live.map((a) => `${a.paneId}\0${a.harness}\0${a.sessionId}\0${a.cwd}\0${a.status}\0${a.name}\0${a.title}`).join("\n");
+    const presence = live.map((a) => `${a.paneId}\0${a.harness}\0${a.sessionId}\0${a.cwd}\0${a.status}\0${a.name}\0${a.title}\0${this.source?.model?.(a.paneId)?.runs ?? ""}`).join("\n");
     const hidden = [...this.hiddenPanes()].join(",");
     const adapters = repositories.map((r) => {
       const stat = statSync(join(r.root, ADAPTER_FILE), { throwIfNoEntry: false });

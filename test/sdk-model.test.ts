@@ -109,8 +109,8 @@ test("the office shows the model a session of its own really runs, by id and ver
   const settle = () => new Promise((done) => setTimeout(done, 30));
   assert.equal(shown(), null, "started on opus, and claude has not said which that is");
   o.claude.latest().emit(init("claude-opus-5-5") as never);
-  await until(() => shown() !== null, "claude to say the model it begins the turn on");
-  assert.deepEqual(shown(), { id: "claude-opus-5-5", label: "Opus 5.5" });
+  await settle();
+  assert.deepEqual(shown(), { id: "claude-opus-5-5", label: "Opus 5.5" }, "claude says the model it begins the turn on, and the office just read is not shown again");
 
   o.reply("claude-opus-5-5", "m1");
   assert.equal((await o.world.setModel("Ada", OPUS)).was, "claude-opus-5-5", "what it ran, not the alias on its record");
