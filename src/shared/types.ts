@@ -650,7 +650,7 @@ export interface WorldAgent {
   helpers: Helper[];
   /** Server-selected safe projector code while reviewing; a reported helper read wins. */
   reviewExcerpt?: ReviewExcerpt | null;
-  /** The model its harness last reported for this session; null when it has not said. */
+  /** The model its harness last said this session runs, to the office or in its own session file; null when it has not said. */
   model: AgentModel | null;
   capabilities?: AgentCapabilities;
   effort?: AgentEffort;
@@ -665,7 +665,11 @@ export interface WorldAgent {
   talk?: 2;
 }
 
-/** Reported level stays separate from a requested change until the session acknowledges it. */
+/**
+ * Reported level stays separate from a requested change until the session acknowledges it. A Claude session in a terminal
+ * only shows one, read from its transcript: the level its latest reply ran at, null once a /model switch or a restart may
+ * have changed it, until the next reply.
+ */
 export interface AgentEffort {
   current: string | null;
   request: { id: string; level: string; state: "pending" | "confirmed" | "failed"; error?: string } | null;

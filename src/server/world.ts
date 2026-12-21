@@ -34,7 +34,7 @@ import { sessionKey } from "./db.ts";
 import { Messages } from "./messages.ts";
 import { Pipelines } from "./pipelines/store.ts";
 import { Waivers } from "./pipelines/waiver.ts";
-import { SessionFiles } from "./models.ts";
+import { sameModel, SessionFiles } from "./models.ts";
 import { PaneNames } from "./panenames.ts";
 import type { Usage } from "./usage.ts";
 import { EFFORT_TIMEOUT_MS, Efforts } from "./effort.ts";
@@ -139,6 +139,8 @@ export class World {
   readonly unlanded: Unlanded;
   /** Desktop sessions listening live at the last look, so the board redraws when one starts or stops. */
   private liveDesktops = "";
+  /** The model and effort each agent ran on at the last reaction; null before the first. */
+  private runsOn: string | null = null;
   readonly messages: Messages;
   readonly pipelines: Pipelines;
   /** Founder-only exact-SHA repair waivers; the service wires in the inbox. */
@@ -343,6 +345,7 @@ export class World {
     const world = agents.map(({ sessionId, ...a }): WorldAgent => {
       const row = rows.get(a.identity)!;
       sessions.set(str(row.id), sessionId);
+      const running = this.running(str(row.id), a.harness, sessionId, a.cwd);
       if (write && a.paneId && sessionId) {
         this.roster.recordSession(str(row.id), sessionKey(a.harness, sessionId));
         if (a.harness !== "manual") this.runs?.seen(a.harness, sessionId, { agentId: str(row.id), agentName: str(row.name), teamId: row.team_id ? str(row.team_id) : null, role: str(row.role), backend: a.paneId.startsWith("sdk:") ? "sdk" : "herdr" });
@@ -357,10 +360,9 @@ export class World {
         role: str(row.role) as AgentRole,
         waitingOnYou: a.taskIds.some((t) => waitedOn.has(t)),
         ...this.activityOf(str(row.id), a.status),
-        // What the harness reported wins; its own session file is the fallback, read lazily.
-        model: this.activity.modelOf(str(row.id), sessionId) ?? this.files.modelOf(a.harness, sessionId, this.now().getTime(), a.cwd),
+        model: running.model,
         sessionName: this.activity.sessionNameOf(str(row.id), sessionId),
-        ...this.controls(a.harness, sessionId, a.paneId, str(row.role) as AgentRole, str(row.id)),
+        ...this.controls(a.harness, sessionId, a.paneId, str(row.role) as AgentRole, str(row.id), running.effort),
         ran: Boolean(row.ran_at),
         ...(Number(row.talk) === 2 ? { talk: 2 as const } : {}),
       };
@@ -399,9 +401,9 @@ export class World {
   /**
    * What an agent's harness reports it doing, the model it runs and its session's name. An unknown session is
    * ignored rather than an error, since a hook must never get in an agent's way. `modelFor` is
-   * asked for the model when the caller has to read it from somewhere, given the one known now.
+   * asked for the model when the caller has to read it from somewhere, given the one known now, and says when it was written.
    */
-  report(session: SessionInput, events: ActivityEvent[], helperId: string | null = null, modelFor?: (known: AgentModel | null) => AgentModel | null): { ok: boolean } {
+  report(session: SessionInput, events: ActivityEvent[], helperId: string | null = null, modelFor?: (known: AgentModel | null) => { model: AgentModel; at: number | null } | null): { ok: boolean } {
     if (!events.length && !helperId && !modelFor) return { ok: true };
     let agent: Pick<WorldAgent, "id" | "cwd">;
     try {
@@ -414,8 +416,9 @@ export class World {
     let changed = false;
     for (const e of events) changed = this.activity.record(agent.id, e, now, agent.cwd) || changed;
     const sessionId = session.sessionId ?? null;
-    const model = events.findLast((e) => e.kind === "model")?.model ?? modelFor?.(this.activity.modelOf(agent.id, sessionId)) ?? null;
-    if (model?.id && model.label) changed = this.activity.setModel(agent.id, sessionId, model) || changed;
+    const said = events.findLast((e) => e.kind === "model")?.model;
+    const { model, at } = (said ? { model: said, at: now } : modelFor?.(this.activity.told(agent.id, sessionId)?.model ?? null)) ?? { model: null, at: null };
+    if (model?.id && model.label) changed = this.activity.setModel(agent.id, sessionId, model, at ?? now) || changed;
     const named = events.findLast((e) => e.kind === "session_name");
     if (named) changed = this.activity.setSessionName(agent.id, sessionId, typeof named.sessionName === "string" ? named.sessionName : null) || changed;
     if (sessionId && session.harness) for (const e of events) {
@@ -435,6 +438,22 @@ export class World {
       this.activityTimer.unref?.();
     }
     return { ok: true };
+  }
+
+  /**
+   * The model an agent's session runs, and for a Claude session the effort its transcript says (null when it does not;
+   * absent for another harness, whose own integration reports it). What the harness reported wins over its session file,
+   * except where a Claude transcript is newer: a hook says the model as a session starts, a /model switch only shows there.
+   */
+  private running(id: string, harness: Harness, sessionId: string | null, cwd: string | null): { model: AgentModel | null; effort?: string | null } {
+    const told = this.activity.told(id, sessionId);
+    if (told && harness !== "claude") return { model: told.model };
+    const read = this.files.reading(harness, sessionId, this.now().getTime(), cwd);
+    const same = !!told && !!read.model && sameModel(told.model, read.model);
+    const model = told && (same || read.at === null || read.at <= told.at) ? told.model : read.model;
+    if (harness !== "claude" || !sessionId) return { model };
+    // The level is the one its reply ran at, on the model it ran on: another model has its own.
+    return { model, effort: model && read.model && sameModel(model, read.model) ? read.effort : null };
   }
 
   setEffort(agentId: string, level: unknown) {
@@ -473,10 +492,10 @@ export class World {
   }
 
   /** Effort control, and for a session the office runs itself, its conversation view and Stop. */
-  private controls(harness: Harness, sessionId: string | null, paneId: string | null, role: AgentRole, id: string): Pick<WorldAgent, "capabilities" | "effort"> {
+  private controls(harness: Harness, sessionId: string | null, paneId: string | null, role: AgentRole, id: string, observed?: string | null): Pick<WorldAgent, "capabilities" | "effort"> {
     const now = this.now().getTime();
     const office = !!paneId && !!this.source?.inOffice?.(paneId);
-    const found = this.efforts.view(harness, office ? this.officeEffort(harness, paneId!, now) : sessionId, now);
+    const found = office ? this.efforts.view(harness, this.officeEffort(harness, paneId!, now), now) : this.efforts.view(harness, sessionId, now, observed);
     // An office session with nothing to say yet (still starting) has no control, not a terminal command's reason for none.
     const view = office && !found.effort ? { capabilities: {} } : found;
     const move = this.moves()?.offer({ harness, role, paneId, id }) ?? null;
@@ -619,9 +638,13 @@ export class World {
     const liveDesktops = this.desktops.listeningKey();
     const presence = liveDesktops !== this.liveDesktops;
     this.liveDesktops = liveDesktops;
+    // An idle agent's /model switch is only in its transcript, and calls nothing: redraw when what the agents run on changed.
+    const runsOn = state.agents.map((a) => `${a.id} ${a.model?.id} ${a.effort?.current}`).join("\n");
+    const switched = this.runsOn !== null && runsOn !== this.runsOn;
+    this.runsOn = runsOn;
     let unlanded = false;
     try { unlanded = this.unlanded.tick(state, this.now().getTime()); } catch (err) { console.error(`unlanded work: ${(err as Error).message}`); }
-    if (changed || stalled || unlanded || presence) this.onChange("activity"); // redraw only; do not recursively react
+    if (changed || stalled || unlanded || presence || switched) this.onChange("activity"); // redraw only; do not recursively react
     const notices = this.becameBlocked(state, this.now().getTime());
     const agents = new Map(state.agents.map((a) => [a.id, a]));
     await Promise.all([

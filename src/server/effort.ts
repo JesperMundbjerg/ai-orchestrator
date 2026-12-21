@@ -6,7 +6,8 @@ import { InboxError } from "./errors.ts";
 interface SessionEffort { value: AgentEffort; levels: string[]; seen: number; requested: number }
 const FRESH = 15_000;
 export const EFFORT_TIMEOUT_MS = 30_000;
-const level = (v: unknown): v is string => typeof v === "string" && /^[a-z][a-z0-9_-]{0,23}$/.test(v);
+export const isEffortLevel = (v: unknown): v is string => typeof v === "string" && /^[a-z][a-z0-9_-]{0,23}$/.test(v);
+const level = isEffortLevel;
 
 export class Efforts {
   private sessions = new Map<string, SessionEffort>();
@@ -59,9 +60,17 @@ export class Efforts {
     if (error) request.error = error.slice(0, 2000);
   }
 
-  view(harness: Harness, session: string | null, now: number): { capabilities: Pick<Capabilities, "changeEffort" | "effortUnavailable">; effort?: AgentEffort } {
+  /**
+   * `observed` is the level read from the session's own transcript (a Claude session in a terminal; null when it does not
+   * say): shown, and never a control. No integration reports for such a session, so what the office held before it moved
+   * to a terminal is not said for it any more.
+   */
+  view(harness: Harness, session: string | null, now: number, observed?: string | null): { capabilities: Pick<Capabilities, "changeEffort" | "effortUnavailable">; effort?: AgentEffort } {
     const entry = session ? this.sessions.get(this.key(harness, session)) : undefined;
-    if (!entry) return { capabilities: harness === "claude" ? { effortUnavailable: "Effort control unavailable: the installed command also changes your defaults, not just this session." } : {} };
+    if (!entry || (observed !== undefined && now - entry.seen >= FRESH)) return {
+      capabilities: harness === "claude" ? { effortUnavailable: "Effort control unavailable: the installed command also changes your defaults, not just this session." } : {},
+      ...(observed !== undefined ? { effort: { current: observed, request: null } } : {}),
+    };
     this.expire(entry, now);
     return {
       capabilities: now - entry.seen < FRESH ? { changeEffort: { levels: entry.levels } } : { effortUnavailable: "Effort integration disconnected" },

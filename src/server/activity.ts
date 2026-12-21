@@ -5,7 +5,7 @@
 import { basename } from "node:path";
 import { modelLabel } from "../shared/models.ts";
 import type { ActivityEvent, AgentModel, Helper } from "../shared/types.ts";
-import { claudeTranscriptModel } from "./models.ts";
+import { claudeTranscript } from "./models.ts";
 import { isReviewHelper } from "../shared/review.ts";
 import { reviewExcerpt } from "./review-excerpt.ts";
 
@@ -18,8 +18,8 @@ const PI_HELPER_TOOLS = new Set(["agent", "agents"]);
 
 interface Doing { text: string; at: number }
 interface Running extends Helper { seen: number }
-/** A model is told per session: a new session in the same checkout has not said which it runs. */
-interface Told { sessionId: string | null; model: AgentModel }
+/** A model is told per session: a new session in the same checkout has not said which it runs. `at` is when the harness said so, in ms. */
+interface Told { sessionId: string | null; model: AgentModel; at: number }
 /** A session's name is told per session too: another session in the same checkout is not called by it. */
 interface Named { sessionId: string | null; name: string }
 
@@ -29,18 +29,19 @@ export class Activity {
   private models = new Map<string, Told>();
   private names = new Map<string, Named>();
 
-  /** Records the model a session reports; true when it changed. */
-  setModel(agentId: string, sessionId: string | null, model: AgentModel): boolean {
+  /** Records the model a session reports, unless it said another later than `at`; true when it changed. */
+  setModel(agentId: string, sessionId: string | null, model: AgentModel, at: number): boolean {
     const before = this.models.get(agentId);
-    this.models.set(agentId, { sessionId, model });
+    if (before && before.sessionId === sessionId && at < before.at) return false;
+    this.models.set(agentId, { sessionId, model, at });
     return before?.sessionId !== sessionId || before.model.id !== model.id || before.model.label !== model.label;
   }
 
-  /** The model last reported, unless it was told by another session than the one running now. */
-  modelOf(agentId: string, sessionId: string | null): AgentModel | null {
+  /** The model last reported and when, unless it was told by another session than the one running now. */
+  told(agentId: string, sessionId: string | null): { model: AgentModel; at: number } | null {
     const told = this.models.get(agentId);
     if (!told || (told.sessionId && sessionId && told.sessionId !== sessionId)) return null;
-    return told.model;
+    return { model: told.model, at: told.at };
   }
 
   /** Records the name a session reports (none clears it); true when it changed. */
@@ -184,10 +185,11 @@ export function claudeHookEvents(hook: Record<string, unknown>): { events: Activ
 
 /**
  * The model a Claude Code session runs, as Claude Code itself records it: the hook input's
- * `model` when it carries one, else the model of the latest reply in its transcript. Null when
- * neither says, so nothing is guessed.
+ * `model` when it carries one, else what its transcript says last, with when that was written
+ * (null: now). Null when neither says, so nothing is guessed.
  */
-export function claudeModel(hook: Record<string, unknown>): AgentModel | null {
-  if (typeof hook.model === "string" && hook.model) return { id: hook.model, label: modelLabel(hook.model) };
-  return typeof hook.transcript_path === "string" ? claudeTranscriptModel(hook.transcript_path) : null;
+export function claudeModel(hook: Record<string, unknown>): { model: AgentModel; at: number | null } | null {
+  if (typeof hook.model === "string" && hook.model) return { model: { id: hook.model, label: modelLabel(hook.model) }, at: null };
+  const { model, at } = typeof hook.transcript_path === "string" ? claudeTranscript(hook.transcript_path) : { model: null, at: null };
+  return model && { model, at };
 }
