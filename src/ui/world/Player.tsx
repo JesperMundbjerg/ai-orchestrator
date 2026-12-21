@@ -17,6 +17,7 @@ import { Jetpack } from "./jetpackMesh.tsx";
 import { travel } from "./areas.ts";
 import { along, bank, easeRates, flyInput, lowestPitch, rates, readKeys, rise, tilt } from "./flyControls.ts";
 import { cameraAngles, CAMERA_CLEAR, dipFor, dragOrbit, easeOrbit, orbit, orbiting, standBack } from "./orbit.ts";
+import { dolly, easeZoom, liftZoom, wheelFactor, ZOOM_KEY, zoomBy } from "./zoom.ts";
 import { avatarById, avatarChoice, avatarFraming, avatarMotion, type AvatarId } from "./avatars/registry.ts";
 import type { Butterfly } from "./avatars/Butterfly.tsx";
 
@@ -28,11 +29,8 @@ const DRAWERS: Partial<Record<AvatarId, LazyExoticComponent<typeof Butterfly>>> 
 const EYE = FLIGHT_HEIGHT + 0.55;
 const WALK = 4.2;
 const RUN = 9;
+/** The lens's field of view, kept whatever the zoom (a boost widens it a little). */
 const FOV = 62;
-const FOV_MIN = 18;
-const FOV_MAX = 80;
-/** Looking down on the whole building from above, at full lift. */
-const OVERVIEW_PITCH = -1.35;
 const LEVEL_PITCH = -0.12;
 /** Getting on a chair or the skis from up to this far away, the owl glides there (eased); further, it is put there. */
 const GLIDE_FAR = 12;
@@ -79,9 +77,9 @@ function landReady(scene: Object3D, x: number, z: number, bounds: Rect): boolean
 export interface FlyTarget {
   pos: Vec2;
   yaw: number;
-  /** How far up towards the overview, 0 (eye height, the default) to 1. */
+  /** How far out to zoom the camera on arrival, as the old overview lift: 0 (the usual distance) to 1 (the furthest, zoom.liftZoom). The animal stays where it is put. */
   lift?: number;
-  /** How far down to look on arrival; by default, what the lift gives. */
+  /** How far down to look on arrival; by default level. */
   pitch?: number;
   /** A place in the Areas menu: far away, the eagle jumps there behind a fade instead of flying. */
   jumpIfFar?: boolean;
@@ -91,9 +89,6 @@ export interface FlyTarget {
   sit?: Riding;
 }
 
-/** How far down you look at a lift: level on the floor, steeply down from the top. */
-const pitchAt = (lift: number) => LEVEL_PITCH + lift * (OVERVIEW_PITCH - LEVEL_PITCH);
-
 /**
  * You are the bird, just ahead of the viewpoint, flown by keys alone (flyControls.ts): up and down
  * arrows fly forward and back the way it points, W/S tilt its nose, A/D or left/right turn it (on skis
@@ -101,10 +96,10 @@ const pitchAt = (lift: number) => LEVEL_PITCH + lift * (OVERVIEW_PITCH - LEVEL_P
  * Shift flies faster, and holding B straps on a jetpack and boosts, indoors (slower, and only out through the front door) or out. Scrolling (or pinching, or + and -) zooms.
  * Dragging orbits the camera round the bird (orbit.ts): the bird keeps facing where it faced, and
  * the camera swings back behind it once it moves on. With no orbit the camera stands just behind the
- * bird along its heading, including overview lifts and panel jumps; no separate walker.
- * Zooming out past the widest view lifts you
- * up and tilts the view down, for an overview of the building; zooming in
- * brings you back down first. The pointer stays free, so a click still reaches the person
+ * bird along its heading, including panel jumps; no separate walker.
+ * Zooming moves only the camera (zoom.ts): nearer to or further from the bird along the line it looks
+ * at it on, from a close-up out to an overview of the building (drag down to look from above). The
+ * bird never moves, lifts or tilts for it. The pointer stays free, so a click still reaches the person
  * under it.
  */
 export function Player({ bounds, outline, door, start, fly, onCover }: { bounds: Rect; outline: Rect; door: { x: number; width: number }; start: FlyTarget; fly: FlyTarget | null; onCover?: (covered: boolean) => void }) {
@@ -119,10 +114,10 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     else pace?.moved(performance.now());
     invalidate();
   };
-  // High enough that the whole floor fits below you.
-  const top = Math.max(18, (bounds.maxX - bounds.minX) * 0.72);
-  const lifted = start.lift ?? 0;
-  const view = useRef({ yaw: start.yaw, pitch: pitchAt(lifted), x: start.pos[0], z: start.pos[1], fov: FOV, lift: lifted, eye: EYE + lifted * (top - EYE) });
+  // `zoom`: how many times its usual framing distance the camera is asked to stand back from the bird
+  // (zoom.ts); `shown`, the distance drawn this frame, easing towards it.
+  const zoomed = liftZoom(start.lift);
+  const view = useRef({ yaw: start.yaw, pitch: start.pitch ?? LEVEL_PITCH, x: start.pos[0], z: start.pos[1], zoom: zoomed, shown: zoomed, eye: EYE });
   const keys = useRef(new Set<string>());
   const bird = useRef<Group>(null);
   // The founder's animal (avatars/registry.ts): switched in place from the Avatar menu, its framing
@@ -151,7 +146,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
   // Keyboard flight: the keys read this frame, the eased turn and tilt, the way the keys move it, its height, and the roll for its bank.
   // `under`: dived below the surface of the beach sea (regions/beach/dive.ts), until it comes up again.
   const keyed = useRef({ input: flyInput(), rate: rates(), dir: { x: 0, y: 0, z: 0 }, height: { alt: 0, grounded: true }, sinking: 0, roll: new Quaternion(), nose: new Vector3(0, 0, 1), under: false });
-  const flight = useRef<{ from: { x: number; z: number; yaw: number; lift: number }; to: FlyTarget; t: number } | null>(null);
+  const flight = useRef<{ from: { x: number; z: number; yaw: number; zoom: number }; to: FlyTarget; t: number } | null>(null);
   // A jump to a far place: covering until `since` + COVER_MS, then there and waiting for the land.
   const jump = useRef<{ to: FlyTarget; since: number; landed: boolean } | null>(null);
   const cover = useRef(onCover);
@@ -165,7 +160,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
   // The camera's orbit round the bird (a drag's), its angles this frame, how far it is tilted down
   // round the bird to keep out of the ground (eased back up), and scratch for placing both.
   const orb = useRef(orbit());
-  const cam = useRef({ angles: { yaw: 0, pitch: 0 }, dip: 0, at: { x: 0, y: 0, z: 0 }, back: { x: 0, y: 0, z: 0 }, probe: { x: 0, y: 0, z: 0 }, head: new Quaternion(), euler: new Euler() });
+  const cam = useRef({ angles: { yaw: 0, pitch: 0 }, dip: 0, dolly: { distance: 0, drop: 0, scale: 0 }, at: { x: 0, y: 0, z: 0 }, back: { x: 0, y: 0, z: 0 }, probe: { x: 0, y: 0, z: 0 }, head: new Quaternion(), euler: new Euler() });
   useEffect(() => () => { lift.riding = null; lift.skiing = null; }, []);
   // Switching animals on a beach seat stands it up, so the seat takes back its sunglasses (its own
   // frames finish their fall onto the seat): only the eagle wears them, and a butterfly drawn
@@ -187,38 +182,30 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       if (!drag || !(e.buttons & 1)) return;
       const v = view.current;
       // The camera orbits round the bird, which keeps its heading: drag right to swing round to its
-      // right, drag up to look up from lower down. Zoomed in, the same drag turns less.
-      dragOrbit(orb.current, e.clientX - drag.x, e.clientY - drag.y, v.fov / FOV, v.pitch);
+      // right, drag up to look up from lower down (drag down to look on the building from above).
+      dragOrbit(orb.current, e.clientX - drag.x, e.clientY - drag.y, 1, v.pitch);
       drag = { x: e.clientX, y: e.clientY };
       stir.current();
     };
     const up = () => void (drag = null);
+    // Zooming changes only how far the camera stands back from the bird; the bird stays put.
     const zoom = (factor: number) => {
       const v = view.current;
+      v.zoom = zoomBy(v.zoom, factor);
       stir.current();
-      const lifting = factor > 1 ? v.fov >= FOV_MAX - 0.01 : v.lift > 0;
-      if (!lifting) {
-        v.fov = Math.max(FOV_MIN, Math.min(FOV_MAX, v.fov * factor));
-        return;
-      }
-      const lift = Math.max(0, Math.min(1, v.lift + Math.log(factor) * 2.2));
-      // Tilt down as you rise, in step with it, so what you looked at stays in view.
-      v.pitch += (lift - v.lift) * (OVERVIEW_PITCH - LEVEL_PITCH);
-      v.pitch = Math.max(-1.5, Math.min(1.0, v.pitch));
-      v.lift = lift;
     };
     // A trackpad pinch arrives as a wheel event with ctrlKey and small deltas.
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
-      zoom(Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)));
+      zoom(wheelFactor(e.deltaY, e.ctrlKey));
     };
     const typing = (e: KeyboardEvent) => (e.target as HTMLElement).closest("input, textarea, select, [contenteditable]");
     const keydown = (e: KeyboardEvent) => {
       if (typing(e) || e.metaKey || e.ctrlKey) return;
       keys.current.add(e.code);
       stir.current();
-      if (e.code === "Equal" || e.code === "NumpadAdd") zoom(1 / 1.2);
-      if (e.code === "Minus" || e.code === "NumpadSubtract") zoom(1.2);
+      if (e.code === "Equal" || e.code === "NumpadAdd") zoom(1 / ZOOM_KEY);
+      if (e.code === "Minus" || e.code === "NumpadSubtract") zoom(ZOOM_KEY);
       if (e.code.startsWith("Arrow")) e.preventDefault();
     };
     const keyup = (e: KeyboardEvent) => keys.current.delete(e.code);
@@ -247,13 +234,13 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     const pose = (event: Event) => {
       const p = (event as CustomEvent<{ x: number; z: number; yaw: number; pitch?: number; lift?: number; under?: number }>).detail;
       const v = view.current;
-      v.x = p.x; v.z = p.z; v.yaw = p.yaw; v.pitch = p.pitch ?? LEVEL_PITCH; v.lift = p.lift ?? 0; v.fov = FOV;
+      v.x = p.x; v.z = p.z; v.yaw = p.yaw; v.pitch = p.pitch ?? LEVEL_PITCH; v.zoom = v.shown = liftZoom(p.lift);
       flight.current = null; keyed.current.height.grounded = true; keyed.current.under = false;
       orb.current.yaw = 0; orb.current.pitch = 0;
       // `under`: the eye's height under the beach sea over the reef's dive site, held there as after a
       // dive (the seabed's margin still its floor). Elsewhere the next frame brings it back up.
       if (p.under !== undefined) {
-        keyed.current.height.alt = p.under; keyed.current.height.grounded = false; keyed.current.under = true; v.lift = 0; v.eye = p.under;
+        keyed.current.height.alt = p.under; keyed.current.height.grounded = false; keyed.current.under = true; v.eye = p.under;
       }
       stir.current();
     };
@@ -270,7 +257,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     } else {
       // Any other jump to a place, such as a lead coming over, cuts a jump short: it flies from here.
       if (jump.current) { jump.current = null; cover.current?.(false); }
-      flight.current = { from: { x: v.x, z: v.z, yaw: v.yaw, lift: v.lift }, to, t: 0 };
+      flight.current = { from: { x: v.x, z: v.z, yaw: v.yaw, zoom: v.zoom }, to, t: 0 };
     }
     stir.current();
   };
@@ -295,13 +282,13 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     input.turn = turn;
     if (forward || sideways || turn || climb || boosting) flight.current = null;
     // A jump: once the view is covered, it is there, off the lift or its skis, facing the place's way
-    // at the usual zoom; it is shown again once the land there is drawn.
+    // at the place's zoom (the usual one unless it gives one); it is shown again once the land there is drawn.
     const j = jump.current;
     let landed = false;
     if (j && !j.landed && performance.now() - j.since >= COVER_MS) {
       j.landed = landed = true; j.since = performance.now();
-      v.x = j.to.pos[0]; v.z = j.to.pos[1]; v.yaw = j.to.yaw; v.lift = j.to.lift ?? 0;
-      v.pitch = j.to.pitch ?? pitchAt(v.lift); v.fov = FOV;
+      v.x = j.to.pos[0]; v.z = j.to.pos[1]; v.yaw = j.to.yaw; v.zoom = v.shown = liftZoom(j.to.lift);
+      v.pitch = j.to.pitch ?? LEVEL_PITCH;
       lift.riding = j.to.sit ?? null; lift.skiing = null;
       orb.current.yaw = 0; orb.current.pitch = 0;
     } else if (j?.landed && (landReady(scene, v.x, v.z, bounds) || performance.now() - j.since > WAIT_MAX_MS)) {
@@ -320,7 +307,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
         // Skis on: look a little down the slope; the view turns to face down the run below.
         const now = performance.now() / 1000;
         ski.since = now; ski.heading = skiing.pose(now, ski.pose).heading;
-        v.pitch = SKI_PITCH; v.lift = 0; orb.current.yaw = 0; orb.current.pitch = 0;
+        v.pitch = SKI_PITCH; orb.current.yaw = 0; orb.current.pitch = 0;
       }
     }
     if (riding !== rode.current) {
@@ -329,7 +316,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
         // Just got on: face up the line, looking down a little onto the owl in its seat.
         const p = riding.seat(performance.now() / 1000, seat.current.pose);
         v.yaw = Math.atan2(Math.sin(p.yaw), -Math.cos(p.yaw)) + (benchOf(riding)?.view ?? 0);
-        v.pitch = benchOf(riding)?.pitch ?? RIDE_PITCH; v.lift = 0; orb.current.yaw = 0; orb.current.pitch = 0;
+        v.pitch = benchOf(riding)?.pitch ?? RIDE_PITCH; orb.current.yaw = 0; orb.current.pitch = 0;
       }
     }
     const hold = held.current;
@@ -381,9 +368,9 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       while (dyaw > Math.PI) dyaw -= Math.PI * 2;
       while (dyaw < -Math.PI) dyaw += Math.PI * 2;
       v.yaw = f.from.yaw + dyaw * e;
-      const raise = f.to.lift ?? 0;
-      v.lift = f.from.lift + (raise - f.from.lift) * e;
-      v.pitch += ((f.to.pitch ?? pitchAt(raise)) - v.pitch) * Math.min(1, step * 4);
+      // A place that gives a zoom brings the camera there on the way; otherwise the zoom is kept.
+      if (f.to.lift !== undefined) v.zoom = f.from.zoom * (liftZoom(f.to.lift) / f.from.zoom) ** e;
+      v.pitch += ((f.to.pitch ?? LEVEL_PITCH) - v.pitch) * Math.min(1, step * 4);
       if (f.t >= 1) { flight.current = null; if (f.to.sit) lift.riding = f.to.sit; }
     } else if (riding || skiing) {
       // Placed after the camera's turn below, so the owl stays on its seat or skis whichever way you look.
@@ -394,8 +381,8 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       const base = !steered ? 0 : k.has("ShiftLeft") || k.has("ShiftRight") ? RUN : WALK;
       // Indoors the boost tops out lower, rising smoothly to the full boost past the front wall.
       const speed = (thrust ? boostSpeed(base, boost.current, boostTop(away(outline, v.x, v.z))) : base) * step;
-      // Along the nose, climbing or diving as it points above or below the level view (the overview's tilt is level).
-      const d = along(v.yaw, v.pitch - pitchAt(v.lift), ahead, strafe, ctl.dir);
+      // Along the nose, climbing or diving as it points above or below the level view.
+      const d = along(v.yaw, v.pitch - LEVEL_PITCH, ahead, strafe, ctl.dir);
       const x = v.x + d.x * speed, z = v.z + d.z * speed;
       dy = d.y * speed;
       if (thrust && v.eye < WALL_H) {
@@ -419,7 +406,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     // Boosting, also read the ground ahead, so the owl climbs before a slope rather than into it.
     if (thrust) { const ax = v.x + Math.sin(v.yaw) * 8 * boost.current, az = v.z - Math.cos(v.yaw) * 8 * boost.current; ground = Math.max(ground, diving ? floorAt(ax, az, bounds) : walkingHeight(ax, az, bounds)); }
     // On the ground the eagle follows it; in the air it holds its height (flyControls.rise). Its own
-    // climb or dive moves the view at once; only the ground and the overview lift are eased.
+    // climb or dive moves the view at once; only the ground is eased.
     if (f || riding || skiing || landed) h.grounded = true;
     // Resting on the surface and nosing down into the beach sea, it leaves the surface and holds its depth.
     else if (diving && dy < 0 && h.alt > ground + EYE) h.grounded = false;
@@ -427,7 +414,7 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     ctl.under = diving && h.alt < surface + EYE - 0.001;
     const flew = h.grounded ? 0 : h.alt - was;
     ctl.sinking = step > 0 ? -flew / step : 0;
-    const eye = h.alt + v.lift * (top - EYE);
+    const eye = h.alt;
     v.eye = landed ? eye : v.eye + flew + (eye - v.eye - flew) * Math.min(1, step * 8);
     // Never trail far below: at boost speed a steep climb outruns the easing and would sink the view
     // into the hillside. Walking and Shift lag this far only on the steepest rock, if at all.
@@ -436,8 +423,10 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     if (fog) {
       const reach = Math.max(...[bounds.minX, bounds.maxX].flatMap((x) => [bounds.minZ, bounds.maxZ].map((z) => Math.hypot(x, z)))) + 2;
       const blend = Math.min(1, away(bounds, v.x, v.z) / 20);
-      fog.near = (reach + 10) * (1 - blend) + 48 * blend;
-      fog.far = (reach * 2 + 60) * (1 - blend) + 112 * blend;
+      // Zoomed out, the fog stands back with the camera, so the bird and what is round it stay clear.
+      const out = frame(FOV).distance * (v.shown - 1);
+      fog.near = (reach + 10) * (1 - blend) + 48 * blend + Math.max(0, out);
+      fog.far = (reach * 2 + 60) * (1 - blend) + 112 * blend + Math.max(0, out);
     }
     const lens = camera as PerspectiveCamera;
     // Where the bird is this frame when it is on a seat or skis (else it is placed ahead of the view, below).
@@ -492,15 +481,19 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     const swinging = orbiting(o) && !riding && !skiing && Boolean(forward || strafe || thrust || f);
     easeOrbit(o, swinging, step);
     // A slight widening while boosting, for speed; it eases with the boost itself.
-    const fov = v.fov + boostFovKick(boost.current);
-    const settling = Math.abs(v.eye - eye) > 0.01 || Math.abs(lens.fov - fov) > 0.01;
+    const fov = FOV + boostFovKick(boost.current);
+    // The camera's distance eases to the zoom asked for.
+    const dollying = v.shown !== v.zoom;
+    v.shown = easeZoom(v.shown, v.zoom, step);
+    const settling = Math.abs(v.eye - eye) > 0.01 || Math.abs(lens.fov - fov) > 0.01 || dollying;
     if (Math.abs(lens.fov - fov) > 0.01) {
       lens.fov += (fov - lens.fov) * Math.min(1, step * 12);
       lens.updateProjectionMatrix();
     }
 
-    // The bird: on its seat or skis, or else just ahead of and below the view along its heading. The
-    // camera stands back from it along the orbited direction (with no orbit, exactly the view), tilted
+    // The bird: on its seat or skis, or else just ahead of and below the view along its heading (at the
+    // usual framing, whatever the zoom). The camera stands back from it along the orbited direction
+    // (with no orbit, exactly the view) by the zoomed framing, tilted
     // down round it where it would be in the ground or a water surface (under the sea, the seabed's margin), and never below.
     const c = cam.current, framing = frame(lens.fov), ang = cameraAngles(v.yaw, v.pitch, o, c.angles);
     const back = standBack(v.yaw, v.pitch, framing, c.back), at = c.at;
@@ -514,13 +507,14 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     }
     const under = ctl.under && !placed;
     const floor = (x: number, z: number) => (under ? floorAt(x, z, bounds) : walkingHeight(x, z, bounds)) + CAMERA_CLEAR;
-    const clear = (pitch: number) => { const s = standBack(ang.yaw, pitch, framing, c.probe); return at.y - s.y - floor(at.x - s.x, at.z - s.z); };
+    const zoomed = dolly(framing, v.shown, c.dolly);
+    const clear = (pitch: number) => { const s = standBack(ang.yaw, pitch, zoomed, c.probe); return at.y - s.y - floor(at.x - s.x, at.z - s.z); };
     const need = dipFor(ang.pitch, Math.max(0, ang.pitch - DIP_FLOOR), clear);
     // Tilt down at once, back up gently.
     const dipping = Math.abs(need - c.dip) > 1e-3;
     c.dip = need > c.dip ? need : c.dip + (need - c.dip) * Math.min(1, step * 2);
     if (!dipping) c.dip = need;
-    const s = standBack(ang.yaw, ang.pitch - c.dip, framing, c.probe);
+    const s = standBack(ang.yaw, ang.pitch - c.dip, zoomed, c.probe);
     camera.position.set(at.x - s.x, Math.max(at.y - s.y, floor(at.x - s.x, at.z - s.z)), at.z - s.z);
     camera.rotation.set(ang.pitch - c.dip, -ang.yaw, 0, "YXZ");
 
@@ -551,12 +545,12 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
     m.skiRoll = hold.lie.roll; m.push = hold.lie.push; m.stride = hold.lie.stride; m.standStill = hold.lie.still; m.skid = hold.lie.skid; m.under = ctl.under;
     if (bird.current) {
       const attached = Math.max(hold.sit, hold.ski);
-      // View-local placement is deliberate: even at full overview or a desk jump the founder is
+      // View-local placement is deliberate: even zoomed out to the overview or after a desk jump the founder is
       // here, not a second character left on the floor. Never bob the camera.
       bird.current.position.set(at.x, at.y, at.z);
       // It faces along its heading, whichever way the camera orbits. On a chair or skis it turns to
-      // face the way it goes, upright, and keeps its size whatever the zoom (so zooming in looks
-      // closer); it eases back to its heading as it gets off.
+      // face the way it goes, upright, at the size it has on a seat; it eases back to its heading as it
+      // gets off. Its size never changes with the zoom (only a boost's slight widening shrinks it to match).
       // Flying, it rolls into a turn, its inside wing down (a roll about its own nose).
       c.head.setFromEuler(c.euler.set(v.pitch, -v.yaw, 0, "YXZ"));
       bird.current.quaternion.copy(c.head).multiply(ctl.roll.setFromAxisAngle(ctl.nose, -bank(ctl.rate.yaw))).slerp(hold.turn, attached);
