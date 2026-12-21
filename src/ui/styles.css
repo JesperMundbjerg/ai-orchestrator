@@ -764,11 +764,25 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 
 /* ── Chat panels ──────────────────────────────────────────────────────────────────
    The team and agent panels read like a messaging app: the header stays on top, the
-   message box is pinned at the bottom, and everything between scrolls, resting at the
-   newest message. Details (members, page comments, handed-over work) are scrolled up to. */
-.world-panel.chat-panel { overflow: hidden; }
-.world-panel.agent > .chat-scroll {
-  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+   message box is pinned at the bottom, and between them the details (members, page comments,
+   effort, project) and the chat each scroll on their own, the chat resting at its newest message. */
+.world-panel.chat-panel { overflow: hidden; --room: calc(100dvh - 136px); }
+/* Short of room, the chat gives way first, down to its floor; then the details do. A chat of some
+   length keeps a quarter of the panel and holds the details to a third; under a short one, or while a
+   page comment's conversation with its field is open in them, the details may take more. */
+.world-panel.agent > .panel-info { flex: 0 1 auto; min-height: 0; max-height: calc(var(--room) * 0.6); border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
+.world-panel.agent:not(:has(> .comment-talking)) > .panel-info:has(~ .chat-scroll .chat > :nth-child(4)) { max-height: calc(var(--room) * 0.34); }
+.panel-info > * { flex-shrink: 0; }
+.world-panel.agent > .chat-scroll { flex: 1 1000 auto; min-height: 120px; }
+.world-panel.agent:not(:has(> .comment-talking)) > .chat-scroll:has(.chat > :nth-child(4)) { min-height: calc(var(--room) * 0.25); }
+.world-panel.agent > .chat-scroll:has(> .chat-scroll-body:empty) { display: none; }
+/* Many questions waiting, or a tall request, leave the chat its room too. */
+.chat-panel > .agent-waiting { max-height: calc(var(--room) * 0.3); overflow-y: auto; overscroll-behavior: contain; }
+.agent-waiting > * { flex-shrink: 0; }
+/* A window too low for all of it (a phone on its side): the panel scrolls, so nothing is out of reach. */
+@media (max-height: 560px) { .world-panel.chat-panel { overflow-y: auto; } }
+.world-panel.agent > .chat-scroll, .world-panel.agent > .panel-info {
+  overflow-y: auto; overscroll-behavior: contain;
   /* Room for focus rings and bubble shadows without clipping them at the scroll edge. */
   margin: 0 -6px; padding: 0 6px 2px;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { HARNESS_INFO } from "../../shared/harnesses.ts";
 import type { InboxState, ItemDetail, PermissionItem, WorldAgent, WorldState, WorldTeam } from "../../shared/types.ts";
 import { api } from "../api.ts";
@@ -25,6 +25,7 @@ import { stallLine } from "../components/StalledTeams.tsx";
 import { PageCommentsSection } from "../components/PageComments.tsx";
 import { MoveAgent } from "../components/MoveAgent.tsx";
 import { talkMark } from "../talkMark.ts";
+import { runsOn } from "./panelModel.ts";
 import { leaseLine, type LeaseView } from "../../shared/leases.ts";
 
 /** The project list: where each stands, open one, start a project, change or finish one. */
@@ -183,16 +184,13 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
   const talk = chatOrder(view === "me" ? said.filter(withMe) : said, 30);
   const between = said.filter((m) => !withMe(m)).length;
   const leases = useLeaseLines(team.id, world);
-  // The page comment whose conversation is open: the chat stops pulling the panel down to its newest message while it is
-  // (the founder's own moves on the comment reach the lead as messages here), and while it has a field that field is the
-  // panel's one field, so the message box gives way.
+  // The page comment whose conversation is open: while it has a field that field is the panel's one field, so the
+  // message box gives way.
   const [talking, setTalking] = useState<{ team: string; id: string } | null>(null);
   const onComment = talking?.team === team.id ? talking.id : null;
   const [commentField, setCommentField] = useState(false);
   const toComment = !!onComment && commentField;
-  const newest = useRef(talk.at(-1));
-  if (!onComment) newest.current = talk.at(-1);
-  const scroll = useStickToBottom(team.id, newest.current);
+  const scroll = useStickToBottom(team.id, talk.at(-1));
 
   return (
     <aside className="world-panel agent chat-panel">
@@ -224,10 +222,9 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
         </div>
       ) : null}
 
-      {/* Everything between the header and the message box scrolls, resting at the newest message:
-          members, page comments and handed-over work are what you scroll up to. */}
-      <div className="chat-scroll" ref={scroll.box}>
-      <div className="chat-scroll-body" ref={scroll.body}>
+      {/* Two scroll areas: the team's own (members, page comments, handed-over work) stays in reach however long the
+          chat under it is, and the chat rests at its newest message. */}
+      <div key={team.id} className="panel-info" role="group" aria-label={`About ${team.name}`}>
       {leases.map((line) => <p key={line} className="muted small-note">{line}</p>)}
       {team.stalled ? <p className="warn small-note">{stallLine(team.stalled)}.</p> : null}
       {!!team.unpresentedCommits && <p className="muted small-note">{team.unpresentedCommits} {team.unpresentedCommits === 1 ? "commit" : "commits"} not shown to you yet</p>}
@@ -262,6 +259,9 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
         </div>
       ) : null}
 
+      </div>
+      <div className="chat-scroll" ref={scroll.box}>
+      <div className="chat-scroll-body" ref={scroll.body}>
       {said.length ? (
         <>
           <div className="thread-head">
@@ -322,6 +322,7 @@ export function AgentPanel({ agent, world, state, waiting, asking, onConversatio
   // A lead record nothing ever ran behind, whose place and name this running agent can take.
   const lead = team ? world.agents.find((a) => a.teamId === team.id && a.role === "lead") : undefined;
   const talk = talkMark(agent);
+  const runs = runsOn(agent);
   const stranded = lead && lead.id !== agent.id && lead.status === "offline" && !lead.ran && agent.status !== "offline" ? lead : null;
   const rename = () => {
     if (name.trim() && name.trim() !== agent.name) void run(api.updateAgent(agent.id, { name: name.trim() }));
@@ -347,7 +348,8 @@ export function AgentPanel({ agent, world, state, waiting, asking, onConversatio
         {agentLabel(agent)}
         <span className="muted">
           {" · "}{HARNESS_INFO[agent.harness].label}
-          {agent.model ? <span title={agent.model.id}> · {agent.model.label}</span> : null}
+          <span title={agent.model?.id}> · {runs.model}</span>
+          <span> · {runs.effort}</span>
           {talk ? <span className="talk-mark" title={talk.title}> · {talk.label}</span> : null}
           {agent.project ? ` · ${agent.project}` : ""}
         </span>
@@ -365,9 +367,8 @@ export function AgentPanel({ agent, world, state, waiting, asking, onConversatio
         </div>
       ) : null}
 
-      {/* As in the team panel: the details scroll up out of the way, the chat rests above the message box. */}
-      <div className="chat-scroll" ref={scroll.box}>
-      <div className="chat-scroll-body" ref={scroll.body}>
+      {/* As in the team panel: the details and the chat scroll on their own, the chat resting above the message box. */}
+      <div key={agent.id} className="panel-info" role="group" aria-label={`About ${agent.name}`}>
       {agentUse ? <div className="muted small-note usage-line">{agentUse}</div> : null}
       <Effort key={agent.id} agent={agent} />
       <SwitchHarness key={`switch-${agent.id}`} agent={agent} switches={world.switches} />
@@ -416,8 +417,11 @@ export function AgentPanel({ agent, world, state, waiting, asking, onConversatio
         <MoveAgent agent={agent} onError={setError} />
         {removable(agent) ? <button className="ghost small danger" onClick={() => confirmRemove(agent) && void run(api.removeAgent(agent.id).then(onClose))}>Remove from the office</button> : null}
       </div>
+      </div>
       {error ? <div className="warn warn-dismiss">{error}<button className="ghost small" onClick={() => setError(null)}>OK</button></div> : null}
 
+      <div className="chat-scroll" ref={scroll.box}>
+      <div className="chat-scroll-body" ref={scroll.body}>
       <BetweenAgents messages={said} agents={agents} />
       {agent.doing ? <div className="agent-doing">{agent.doing}</div> : null}
       <Conversation agent={agent} messages={thread} between={said.length} onOpenItem={onAnswer} />
