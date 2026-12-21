@@ -9,8 +9,12 @@ It investigates how well and how cheaply the office's work goes, from the eviden
 decisions without inventing measurements. It is analysis, not repair: it implements nothing, queues nothing and plans
 nothing unless the founder asks for that afterwards.
 
-Generalised from FysikLab's `.claude/skills/improvement-review/SKILL.md` (space-shuttle, 2026-12-15), which keeps running
-for FysikLab unchanged. This is a document a lead reads, not a skill installed anywhere: no settings, hooks or files in
+Generalised from FysikLab's `.claude/skills/improvement-review/SKILL.md` (space-shuttle, 2026-12-15), which keeps
+running for FysikLab unchanged. This is a document a lead reads. The founder can also start it as `/improvement-review
+SCOPE [question]`: a project skill in this repository only (`.claude/skills/improvement-review/SKILL.md`: Claude Code
+finds it in a terminal here, and the office hands it to the crew sessions it runs here as `project:improvement-review`,
+while a lead it runs keeps its seat's tools), which takes its arguments as the scope and question and sends the lead
+here. Only the founder invokes it (`disable-model-invocation`); there are no settings, hooks or files for it in
 `~/.claude`, `~/.pi` or `~/.codex`. `inbox help improvement-review` points here.
 
 ## What it takes

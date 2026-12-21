@@ -269,7 +269,8 @@ The service is INBOX_URL (default http://127.0.0.1:4870).`,
   "improvement-review": `  The improvement review: how a lead investigates the office's efficiency and quality from its own records
   (inbox metrics, --measure-trailers, the landing branch) and presents at most three findings to the founder as one item.
   A lead runs it only when the founder asks for one in their own words: never on a schedule or as a step of anything
-  else, and nothing in the office starts it. Read it in full before you start:
+  else, and nothing in the office starts it. In this repository the founder can start it as /improvement-review SCOPE
+  [question] (a project skill that sends you here). Read it in full before you start:
     ${REVIEW_DOC}`,
 };
 
