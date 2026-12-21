@@ -21,6 +21,9 @@ const NOTE: Record<string, { paper: string; ink: string }> = {
   offline: { paper: "#d5d9de", ink: "#39414b" },
 };
 
+/** How far the face stands in front of the frame's front, in metres. */
+export const FACE_LIFT = 0.012;
+
 /** A corkboard `width` by `height` (twice as wide as tall), its face towards +z; the frame stands proud of it. */
 export function CorkBoard({ board, width, position }: { board: Board; width: number; position: [number, number, number] }) {
   const key = JSON.stringify(board);
@@ -34,9 +37,12 @@ export function CorkBoard({ board, width, position }: { board: Board; width: num
         <boxGeometry args={[width + rim * 2, height + rim * 2, 0.08]} />
         <meshStandardMaterial color="#8a5a36" roughness={0.7} />
       </mesh>
-      <mesh position={[0, 0, 0.041]}>
+      {/* The face stands FACE_LIFT proud of the frame's front (0.04) and is pulled towards the eye in the depth
+          buffer, which gets coarser with distance (24 bits over 0.1–160 m is ~4 mm at 80 m): 1 mm apart, the two
+          fought over every pixel as the camera moved, and the frame's brown flickered through the name. */}
+      <mesh position={[0, 0, 0.04 + FACE_LIFT]}>
         <planeGeometry args={[width, height]} />
-        <meshBasicMaterial map={texture} toneMapped={false} />
+        <meshBasicMaterial map={texture} toneMapped={false} polygonOffset polygonOffsetFactor={-2} polygonOffsetUnits={-8} />
       </mesh>
     </group>
   );
