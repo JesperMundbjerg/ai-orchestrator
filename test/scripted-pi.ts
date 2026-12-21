@@ -20,6 +20,11 @@ export interface PiScript {
   ignoresEndOfInput?: boolean;
   /** Pi refuses a prompt with these words before it takes it in (its own check of the sign-in, say), as its RPC answers one. */
   refusePrompt?: string;
+  /**
+   * An extension's `input` handler takes the prompt (`handled`): Pi answers the prompt, starts no run and records nothing,
+   * and the extension writes these lines (its notify, say). Null leaves the prompt to Pi.
+   */
+  handles?: (message: string) => object[] | null;
 }
 
 export interface Sent {
@@ -172,6 +177,11 @@ export class ScriptedPi {
       case "prompt": {
         const message = String(m.message);
         if (this.script.refusePrompt) return this.refuse(m, this.script.refusePrompt);
+        const handled = this.script.handles?.(message);
+        if (handled) {
+          for (const line of handled) this.write(line);
+          return this.respond(m);
+        }
         if (this.streaming) {
           if (m.streamingBehavior !== "steer" && m.streamingBehavior !== "followUp") return this.refuse(m, "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.");
           this.steers.push(message);

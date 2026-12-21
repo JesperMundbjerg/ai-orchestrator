@@ -4,6 +4,7 @@
 // Pi's own entries, ids or fields. A delivery's mark (`[Review inbox delivery: <id>]`) is the office's own bookkeeping and
 // is left out; Pi's system, custom and summary entries are too. A branch Pi left (its /tree) shows where it was written.
 
+import { closeSync, openSync, readSync } from "node:fs";
 import type { ConversationEntry } from "../../shared/types.ts";
 import { type ConversationOptions, readTail, toolSummary, turns } from "./claude-conversation.ts";
 
@@ -12,6 +13,8 @@ const MAX_ENTRIES = 400;
 const TEXT_CHARS = 20_000;
 const RESULT_CHARS = 4_000;
 const MARK = /^\[Review inbox delivery: [^\]\s]+\]\n/;
+/** Enough of a session file for its header line. */
+const HEADER_BYTES = 64 * 1024;
 
 /** The conversation in a Pi session file; `earlier` says the session said more before what is served. */
 export function readPiConversation(path: string | null, options: ConversationOptions = {}): { entries: ConversationEntry[]; earlier: boolean } {
@@ -32,6 +35,24 @@ export function readPiConversation(path: string | null, options: ConversationOpt
   }
   const max = options.maxEntries ?? MAX_ENTRIES;
   return { entries: entries.slice(-max), earlier: tail.cut || entries.length > max };
+}
+
+/** Pi's own id for the session in the file at `path` (its first line, the `session` header), or null if there is none. */
+export function piSessionId(path: string | null): string | null {
+  if (!path) return null;
+  let fd: number | null = null;
+  try {
+    fd = openSync(path, "r");
+    const buf = Buffer.alloc(HEADER_BYTES);
+    const read = readSync(fd, buf, 0, HEADER_BYTES, 0);
+    const first = buf.subarray(0, read).toString("utf8").split("\n", 1)[0] ?? "";
+    const raw = JSON.parse(first) as { type?: unknown; id?: unknown };
+    return raw.type === "session" && typeof raw.id === "string" && raw.id ? raw.id : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
 }
 
 /** Whether Pi recorded the delivery `uuid` as a user message: a receipt lost with a cut does not make a delivery fail. */

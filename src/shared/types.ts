@@ -328,7 +328,7 @@ export interface SdkPreviewState {
 
 /**
  * Why a hook committed in the project's `.claude/settings.json` is not run in a session in the office: another event than
- * PreToolUse or PostToolUse, a hook type other than `command`, no command, the installer's pipeline entry (the office runs
+ * PreToolUse, PostToolUse, UserPromptSubmit, Stop or SessionEnd, a hook type other than `command`, no command, the installer's pipeline entry (the office runs
  * that guard itself), a command over 8,192 characters, a matcher that is no regular expression, a time limit not between
  * 1 s and 10 min, more than 64 hooks, a file over 1 MiB, a project file the commit does not hold (it would run the working
  * copy's), an import the commit does not hold or outside the project, or a package import its kept copy cannot reach.

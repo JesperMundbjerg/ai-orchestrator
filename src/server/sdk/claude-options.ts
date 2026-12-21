@@ -9,6 +9,7 @@
 import type { AgentDefinition, CanUseTool, EffortLevel, HookCallback, McpServerConfig, Options } from "@anthropic-ai/claude-agent-sdk";
 import type { PermissionRules } from "./claude-permissions.ts";
 import { GUARD_TIMEOUT_MS } from "./pipeline-guard.ts";
+import type { ClaudeProjectHooks } from "./project-hooks.ts";
 import { type ProjectInstructions, projectInstructionsText } from "./project-instructions.ts";
 
 /** What a session is: from the talk lane's catalogue of shapes. */
@@ -48,9 +49,9 @@ export interface ClaudeSessionSpec {
   guard?: HookCallback;
   /**
    * The project's own hooks (`project-hooks.ts`): before and after each call, each waited for as long as its longest hook
-   * may run, a failed or cut callback refusing the call.
+   * may run, a failed or cut callback refusing the call; and at each prompt and stop when the set runs hooks there.
    */
-  projectHooks?: { pre: HookCallback; post: HookCallback; preTimeout: number; postTimeout: number };
+  projectHooks?: ClaudeProjectHooks;
   /**
    * The project's own skills and subagents (`project-skills.ts`): the local plugin the office staged for the session, and
    * the gate asked before each Skill call.
@@ -64,6 +65,20 @@ export interface SessionCallbacks {
   /** The safe stop's gate: refuses every tool call while the session ends. */
   gate: HookCallback;
   stderr?: (data: string) => void;
+  /**
+   * A project hook blocked a prompt (its text, and the words it is refused with): claude takes in nothing then, so no
+   * receipt comes for the delivery that carried it.
+   */
+  promptBlocked?: (prompt: string, why: string) => void;
+}
+
+/** The project's prompt hook, telling the driver of a prompt it blocked. */
+function promptHook(hook: HookCallback, blocked: SessionCallbacks["promptBlocked"]): HookCallback {
+  return async (input, id, options) => {
+    const out = await hook(input, id, options);
+    if (blocked && input.hook_event_name === "UserPromptSubmit" && "decision" in out && out.decision === "block") blocked(input.prompt, out.reason ?? "");
+    return out;
+  };
 }
 
 /**
@@ -147,6 +162,10 @@ export function claudeOptions(spec: ClaudeSessionSpec, callbacks: SessionCallbac
         { hooks: [callbacks.gate], timeout: GATE_HOOK_TIMEOUT_SECONDS },
       ],
       ...(spec.projectHooks ? { PostToolUse: [{ hooks: [spec.projectHooks.post], timeout: spec.projectHooks.postTimeout }] } : {}),
+      // Once per prompt claude takes in, and once per stop (seen live: claude 2.1.353 runs neither for a stop hook's own
+      // feedback); a cut callback lets the turn go on, as a failed hook there does in Claude Code.
+      ...(spec.projectHooks?.prompt ? { UserPromptSubmit: [{ hooks: [promptHook(spec.projectHooks.prompt, callbacks.promptBlocked)], timeout: spec.projectHooks.promptTimeout }] } : {}),
+      ...(spec.projectHooks?.stop ? { Stop: [{ hooks: [spec.projectHooks.stop], timeout: spec.projectHooks.stopTimeout }] } : {}),
     },
     ...(spec.model ? { model: spec.model } : {}),
     ...(spec.effort ? { effort: spec.effort } : {}),

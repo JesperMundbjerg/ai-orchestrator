@@ -44,7 +44,7 @@ export function SdkPreviewSetting({ tick }: { tick: number }) {
 }
 
 const NOT_RUN: Record<HookNotRunWhy, string> = {
-  event: "another event than before or after a call",
+  event: "an event the office does not run: only before and after a call, at a prompt, at a stop and at the session's end",
   type: "not a command hook",
   "no-command": "no command",
   "office-guard": "the pipeline guard's entry: the office runs that guard itself",
@@ -58,14 +58,25 @@ const NOT_RUN: Record<HookNotRunWhy, string> = {
   package: "it imports a package its kept copy cannot reach",
 };
 
+/** When a kept hook runs, in the founder's words. */
+function hookWhen(hook: SessionHookSet["runs"][number]): string {
+  if (hook.event === "PreToolUse") return `Before ${hook.matcher || "every call"}`;
+  if (hook.event === "PostToolUse") return `After ${hook.matcher || "every call"}`;
+  if (hook.event === "UserPromptSubmit") return "At each prompt";
+  if (hook.event === "Stop") return "At each stop";
+  if (hook.event === "SessionEnd") return `At the session’s end${hook.matcher ? ` (${hook.matcher})` : ""}`;
+  return hook.event;
+}
+
 /** Which project hooks each session in the office runs: the commit they were kept from, each hook, each kept file. */
 function HookSets({ sets }: { sets: SessionHookSet[] }) {
   return (
     <div className="sdk-hook-sets">
       <h3>Project hooks in these sessions</h3>
       <p className="muted small-note">
-        A session here runs the before- and after-call hooks committed in its project’s .claude/settings.json at the main
-        checkout’s commit, as a terminal there would, from a copy kept when it started: an edit in its worktree changes none.
+        A session here runs the hooks committed in its project’s .claude/settings.json at the main checkout’s commit (before
+        and after each call, at each prompt and stop, and at its end), as a terminal there would, from a copy kept when it
+        started: an edit in its worktree changes none.
       </p>
       {sets.map((set, i) => (
         <details key={`${set.agent}-${set.fingerprint}-${i}`}>
@@ -77,7 +88,7 @@ function HookSets({ sets }: { sets: SessionHookSet[] }) {
           <ul className="sdk-hook-list">
             {set.runs.map((hook, n) => (
               <li key={`run-${n}`}>
-                <span className="muted">{hook.event === "PreToolUse" ? "Before" : "After"} {hook.matcher ? hook.matcher : "every call"}, {hook.timeout} s:</span> <code>{hook.command}</code>
+                <span className="muted">{hookWhen(hook)}, {hook.timeout} s:</span> <code>{hook.command}</code>
               </li>
             ))}
             {set.files.map((file) => (

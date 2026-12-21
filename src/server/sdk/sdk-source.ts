@@ -21,12 +21,12 @@ import { INBOX_BIN } from "../../shared/pipeline-cli.ts";
 import { type AnswerStore, ClaudeDriver, type DriverEvent, type QueryFn } from "./claude-driver.ts";
 import { claudeEnv, resolveClaude } from "./claude-env.ts";
 import type { SessionDriver } from "./driver.ts";
-import { piRecorded, readPiConversation } from "./pi-conversation.ts";
+import { piRecorded, piSessionId, readPiConversation } from "./pi-conversation.ts";
 import { PiDriver, type PiSessionSpec } from "./pi-driver.ts";
 import { piEnv, resolvePi } from "./pi-env.ts";
 import { PI_LEVELS, piOfficeArgs, type PiStart, piStart } from "./pi-start.ts";
 import { claudeGuard, pipelineGuard } from "./pipeline-guard.ts";
-import { claudeProjectHooks, keepHookSet, keptHookSet, readHookSet, runsAny, shownSet } from "./project-hooks.ts";
+import { claudeProjectHooks, keepHookSet, keptHookSet, readHookSet, runsAny, sessionEndHooks, shownSet } from "./project-hooks.ts";
 import { piSkillArgs, projectSkillGate, projectSkills, stageProjectPlugin } from "./project-skills.ts";
 import { PI_HOOK_SET_ENV } from "./hook-steps.ts";
 import type { ClaudeSessionSpec } from "./claude-options.ts";
@@ -637,7 +637,7 @@ export class SdkSource {
       // Registered again on a reattach, as the lead's policy is: claude asks the office that serves it now.
       ...(guard ? { guard: claudeGuard(guard, env) } : {}),
       // The project's own hooks, from the set the session runs: registered again on a reattach, as the guard is.
-      ...(made.hooks?.runs ? { projectHooks: claudeProjectHooks("error" in made.hooks.loaded ? made.hooks.loaded : made.hooks.loaded.runs, env, record.cwd) } : {}),
+      ...(made.hooks?.runs ? { projectHooks: claudeProjectHooks("error" in made.hooks.loaded ? made.hooks.loaded : made.hooks.loaded.runs, env, record.cwd, (line) => this.log(`${SDK_HANDLE}${record.id}: ${line}`)) } : {}),
       // Its gate is registered again on a reattach, as the guard is; the plugin is what the running claude loaded.
       ...(skills ? { projectSkills: { plugin: skills, gate: projectSkillGate(skills) } } : {}),
     };
@@ -765,9 +765,29 @@ export class SdkSource {
     if (event.state === "ended") {
       this.sessions.ended(entry.record.id, event.reason);
       this.entries.delete(entry.record.id);
+      this.sessionEnd(entry).catch((err) => this.log(`${SDK_HANDLE}${entry.record.id}: the project's hooks at the session's end did not run: ${errorText(err)}`));
     } else this.sessions.setState(entry.record.id, toRecordState(event.state), event.reason);
     if (event.state === "cut") this.entries.delete(entry.record.id);
     this.onChange();
+  }
+
+  /**
+   * The project's hooks at the session's end, run by the office once it has ended (project-hooks.ts `sessionEndHooks`), on
+   * Claude Code's wire with the session's own id: claude's transcript beside it, Pi's id from its session file. Not for a
+   * cut session, which may yet be revived, as Claude Code runs none when it is killed. Nothing waits on them.
+   */
+  private async sessionEnd(entry: Entry): Promise<void> {
+    const { record, hooks, person } = entry;
+    if (!hooks || "error" in hooks.loaded) return;
+    const runs = hooks.loaded.runs;
+    if (!runs.hooks.some((hook) => hook.event === "SessionEnd")) return;
+    const report = (line: string) => this.log(`${SDK_HANDLE}${record.id}: ${line}`);
+    const pi = record.harness === "pi";
+    const sessionId = pi ? piSessionId(record.sessionId) : record.sessionId;
+    if (!sessionId) return report("the project's hooks at the session's end did not run: the session has no id");
+    const transcriptPath = pi ? null : locateTranscript(person.home, record.cwd, sessionId);
+    const env = { ...this.sessionEnv(record.cwd), ...person.env, INBOX_URL: serviceUrl() };
+    await sessionEndHooks(runs, { sessionId, cwd: record.cwd, ...(transcriptPath ? { transcriptPath } : {}) }, env, report);
   }
 
   /** Whether the harness recorded the message (claude under its uuid, Pi with its mark): a receipt lost with a cut does not make a delivery fail. */

@@ -1,18 +1,25 @@
-// The project's own hooks at each call of a session the office runs (DESIGN "A session the office runs keeps its project's
-// hooks"): Claude Code's hook wire on every harness, each hook run from the kept copy of the main checkout's committed set
-// (project-hooks.ts), never from a working copy. Before a call any stop wins over an ask, `allow` skips nothing later, and a
-// hook that cannot start, whose copy is gone or that runs past its limit stops the call; after a call a block or an
-// unfinished hook fails its result. Adapted from infinitary @97945c37 (src/core/hooks/hookWire.ts, hookRunner.ts and
-// hookStep.ts; MIT © 2026 Infinitary Labs, Inc., THIRD_PARTY_NOTICES.md): no organization hooks, no Windows shell, no ACP.
-// Only node's own modules: the Pi extension (pi-project-hooks.ts) loads this inside pi.
+// The project's own hooks at each call and turn of a session the office runs (DESIGN "A session the office runs keeps its
+// project's hooks"): Claude Code's hook wire on every harness, each hook run from the kept copy of the main checkout's
+// committed set (project-hooks.ts), never from a working copy. Before a call any stop wins over an ask, `allow` skips nothing
+// later, and a hook that cannot start, whose copy is gone or that runs past its limit stops the call; after a call a block or
+// an unfinished hook fails its result. At a prompt a hook may add context or block it, at a stop ask the turn to go on, and
+// at the session's end it only runs: there a hook that does not finish, or exits otherwise, is reported and the turn goes on,
+// as in Claude Code. Adapted from infinitary @97945c37 (src/core/hooks/hookWire.ts, hookRunner.ts and hookStep.ts; MIT ©
+// 2026 Infinitary Labs, Inc., THIRD_PARTY_NOTICES.md): no organization hooks, no Windows shell, no ACP; infinitary runs no
+// turn events. Only node's own modules: the Pi extension (pi-project-hooks.ts) loads this inside pi.
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
-export const HOOK_EVENTS = ["PreToolUse", "PostToolUse"] as const;
+export const HOOK_EVENTS = ["PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionEnd"] as const;
 export type HookEvent = (typeof HOOK_EVENTS)[number];
+/** The events at a session's turns rather than its calls. */
+export type TurnEvent = Exclude<HookEvent, "PreToolUse" | "PostToolUse">;
+
+/** The reason a session the office runs ends with, as Claude Code names a session's end it has no other word for. */
+export const SESSION_END_REASON = "other";
 
 /** A run of a hook's command line as committed, or a file it names, by its path in the repository (kept in the set's tree). */
 export type HookPart = string | { file: string };
@@ -129,8 +136,8 @@ export function matches(matcher: string, tool: string): boolean {
   try { return new RegExp(matcher).test(tool); } catch { return false; }
 }
 
-/** What a hook reads on its standard input. */
-export function hookInput(input: { event: HookEvent; call: WireCall; cwd: string; sessionId: string; transcriptPath?: string; response?: unknown }): Json {
+/** What a hook reads on its standard input before or after a call. */
+export function hookInput(input: { event: "PreToolUse" | "PostToolUse"; call: WireCall; cwd: string; sessionId: string; transcriptPath?: string; response?: unknown }): Json {
   return {
     session_id: input.sessionId,
     ...(input.transcriptPath ? { transcript_path: input.transcriptPath } : {}),
@@ -368,4 +375,143 @@ export function afterWords(after: PostHooks): string | undefined {
 /** The longest any hook of a set may run, in seconds: the set runs at once, so the callback waits that long. */
 export function longest(runs: HookRuns, event: HookEvent): number {
   return Math.max(0, ...runs.hooks.filter((hook) => hook.event === event).map((hook) => hook.timeout));
+}
+
+/** Whether a set runs any hook of an event. */
+export function runsAt(runs: HookRuns, event: HookEvent): boolean {
+  return runs.hooks.some((hook) => hook.event === event);
+}
+
+/** A turn event's hook input as Claude Code gives it: the session, where it runs, the event, and the event's own fields. */
+export function turnInput(event: TurnEvent, session: { sessionId: string; cwd: string; transcriptPath?: string }, fields: Json): Json {
+  return { session_id: session.sessionId, ...(session.transcriptPath ? { transcript_path: session.transcriptPath } : {}), cwd: session.cwd, hook_event_name: event, ...fields };
+}
+
+export type PromptAnswer =
+  | { kind: "none" }
+  | { kind: "context" | "block"; words: string }
+  /** Another non-zero exit, or it did not finish: the prompt goes on, and the hook's words are reported. */
+  | { kind: "note"; words: string };
+
+/**
+ * A hook's answer at a prompt, as Claude Code reads it: exit 2, `decision: block` or `continue: false` blocks the prompt; its
+ * `additionalContext`, or plain output that is not JSON, reaches the model with the prompt.
+ */
+export function promptAnswer(end: HookEnd): PromptAnswer {
+  if (!end.ran) return { kind: "note", words: unfinished(end) };
+  if (end.code === 2) return { kind: "block", words: said({ stdout: "", stderr: end.stderr }) };
+  if (end.code !== 0) return { kind: "note", words: said(end) };
+  const out = parsed(end.stdout);
+  if (!out) return end.stdout.trim() ? { kind: "context", words: end.stdout.trim() } : { kind: "none" };
+  if (out.continue === false) return { kind: "block", words: str(out.stopReason) ?? str(out.reason) ?? NO_REASON };
+  if (out.decision === "block") return { kind: "block", words: str(out.reason) ?? NO_REASON };
+  const context = str(record(out.hookSpecificOutput).additionalContext);
+  return context ? { kind: "context", words: context } : { kind: "none" };
+}
+
+export type StopAnswer =
+  | { kind: "none" }
+  /** Exit 2 or `decision: block`: the turn goes on, the model reading these words. */
+  | { kind: "go-on"; words: string }
+  /** `additionalContext`: feedback the turn goes on with. */
+  | { kind: "context"; words: string }
+  /** `continue: false`: the session stops, whatever another hook asked. */
+  | { kind: "halt"; words: string }
+  | { kind: "note"; words: string };
+
+/** A hook's answer at a stop, as Claude Code reads it. */
+export function stopAnswer(end: HookEnd): StopAnswer {
+  if (!end.ran) return { kind: "note", words: unfinished(end) };
+  if (end.code === 2) return { kind: "go-on", words: said({ stdout: "", stderr: end.stderr }) };
+  if (end.code !== 0) return { kind: "note", words: said(end) };
+  const out = parsed(end.stdout);
+  if (!out) return { kind: "none" };
+  if (out.continue === false) return { kind: "halt", words: str(out.stopReason) ?? "" };
+  if (out.decision === "block") return { kind: "go-on", words: str(out.reason) ?? NO_REASON };
+  const context = str(record(out.hookSpecificOutput).additionalContext);
+  return context ? { kind: "context", words: context } : { kind: "none" };
+}
+
+/**
+ * The hooks of a turn event the set runs. Claude Code reads no matcher at a prompt or a stop, so each runs at every one; at
+ * a session's end the matcher is read against its reason.
+ */
+function hooksAt(runs: HookRuns, event: TurnEvent, reason = ""): KeptHook[] {
+  return runs.hooks.filter((hook) => hook.event === event && (event !== "SessionEnd" || matches(hook.matcher, reason)));
+}
+
+/** Runs every hook of a turn event at once with the same input, each with its answer. */
+async function runTurn<A>(runs: HookRuns, event: TurnEvent, input: Json, context: Omit<HookContext, "tree">, answer: (end: HookEnd) => A, reason?: string): Promise<{ hook: KeptHook; answer: A }[]> {
+  const set = hooksAt(runs, event, reason);
+  return Promise.all(set.map(async (hook) => ({ hook, answer: answer(await runHook(hook, input, { ...context, tree: runs.tree })) })));
+}
+
+const noted = (answers: { hook: KeptHook; answer: { kind: string; words?: string } }[]) =>
+  answers.flatMap(({ hook, answer }) => (answer.kind === "note" ? [`${named(hook)}: ${answer.words}`] : []));
+
+export interface PromptHooks {
+  /** Why the prompt is blocked: every blocking hook's words. */
+  block?: string;
+  /** What reaches the model with the prompt, each hook's own. */
+  context: string[];
+  /** Hooks that did not finish or exited otherwise: reported, the prompt goes on. */
+  notes: string[];
+}
+
+/** Runs the set's hooks at a prompt. `input` is Claude Code's UserPromptSubmit input (`turnInput`). */
+export async function atPrompt(runs: HookRuns, input: Json, context: Omit<HookContext, "tree">): Promise<PromptHooks> {
+  const answers = await runTurn(runs, "UserPromptSubmit", input, context, promptAnswer);
+  const blocks = answers.filter(({ answer }) => answer.kind === "block");
+  return {
+    ...(blocks.length ? { block: blocks.map(({ hook, answer }) => `${named(hook)}: ${"words" in answer ? answer.words : ""}`).join("\n") } : {}),
+    context: answers.flatMap(({ answer }) => (answer.kind === "context" ? [answer.words] : [])),
+    notes: noted(answers),
+  };
+}
+
+export interface StopHooks {
+  /** A hook said the session stops (`continue: false`), with its words if any: nothing goes on. */
+  halt?: string;
+  /** Every hook's words asking the turn to go on. */
+  goOn?: string;
+  context: string[];
+  notes: string[];
+}
+
+/** Runs the set's hooks at a stop. `input` is Claude Code's Stop input (`turnInput`). */
+export async function atStop(runs: HookRuns, input: Json, context: Omit<HookContext, "tree">): Promise<StopHooks> {
+  const answers = await runTurn(runs, "Stop", input, context, stopAnswer);
+  const halts = answers.filter(({ answer }) => answer.kind === "halt");
+  const goOn = answers.filter(({ answer }) => answer.kind === "go-on");
+  return {
+    ...(halts.length ? { halt: halts.map(({ answer }) => ("words" in answer ? answer.words : "")).filter(Boolean).join("\n") } : {}),
+    ...(goOn.length ? { goOn: goOn.map(({ answer }) => ("words" in answer ? answer.words : "")).join("\n") } : {}),
+    context: answers.flatMap(({ answer }) => (answer.kind === "context" ? [answer.words] : [])),
+    notes: noted(answers),
+  };
+}
+
+/** Runs the set's hooks at a session's end, whose answers change nothing: what is reported of hooks that did not finish or exited otherwise. */
+export async function atEnd(runs: HookRuns, input: Json, context: Omit<HookContext, "tree">, reason: string): Promise<string[]> {
+  const answers = await runTurn(runs, "SessionEnd", input, context, (end): { kind: string; words?: string } => {
+    if (!end.ran) return { kind: "note", words: unfinished(end) };
+    return end.code === 0 ? { kind: "none" } : { kind: "note", words: said(end) };
+  }, reason);
+  return noted(answers);
+}
+
+/** The words a prompt a project hook blocked is refused with. */
+export const promptBlockedWords = (block: string) => `A project hook blocked this prompt:\n${block}`;
+
+/**
+ * What the office's Pi extension says when a project hook blocked one of the office's deliveries, so the session's driver
+ * refuses that delivery at once with the hook's words rather than waiting for a receipt that cannot come.
+ */
+export const piPromptBlocked = (uuid: string, block: string) => `A project hook blocked the office's delivery ${uuid}:\n${block}`;
+const PI_PROMPT_BLOCKED = /^A project hook blocked the office's delivery ([^\s:]+):\n([\s\S]*)$/;
+
+/** The delivery a project hook blocked, from what the office's Pi extension said, or null. */
+export function piPromptBlockedOf(message: string): { uuid: string; block: string } | null {
+  const m = PI_PROMPT_BLOCKED.exec(message);
+  return m ? { uuid: m[1]!, block: m[2]! } : null;
 }

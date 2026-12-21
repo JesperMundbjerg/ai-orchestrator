@@ -64,6 +64,8 @@ const ACCOUNT_ERRORS = new Set([
 export const ENDING_TEXT = "This session is ending: no new tool calls.";
 export const DENIED_TEXT = "The person denied this.";
 const WITHDRAWN_TEXT = "No longer needed.";
+/** Deliveries kept by text until taken in: more than a session ever has written and not yet taken in. */
+const WRITTEN_KEPT = 200;
 
 interface Pending {
   request: PermissionRequest;
@@ -95,6 +97,8 @@ export class ClaudeDriver implements SessionDriver {
   /** Answers given, by request id: a request asked again (a reattach redelivers it) gets the same answer, never a new item. */
   private readonly answered: AnswerStore;
   private readonly receipts = new Set<string>();
+  /** Deliveries written and not yet taken in, by uuid, with their text: a project hook that blocks a prompt names its text. */
+  private readonly written = new Map<string, string>();
   /** Tool calls the turn began and has no result for yet; a subagent's run inside its call. */
   private readonly executing = new Set<string>();
   private settleWaiters: (() => void)[] = [];
@@ -153,7 +157,7 @@ export class ClaudeDriver implements SessionDriver {
   async open(): Promise<void> {
     if (this.query || this.phase !== "starting") throw new Error("this session was already opened");
     const create = this.options.query ?? (await sdkQuery());
-    const options = claudeOptions(this.spec, { canUseTool: this.canUseTool, gate: this.gate, stderr: (data) => this.keepStderr(data) });
+    const options = claudeOptions(this.spec, { canUseTool: this.canUseTool, gate: this.gate, stderr: (data) => this.keepStderr(data), promptBlocked: (prompt, why) => this.promptBlocked(prompt, why) });
     let query: Query;
     try {
       query = create({ prompt: this.input, options });
@@ -194,6 +198,10 @@ export class ClaudeDriver implements SessionDriver {
     const steer = message.priority === "next" || message.priority === "now";
     if (!this.free && !(steer && (this.running || this.awaiting))) return false;
     if (!this.input.push(message)) return false;
+    if (message.uuid) {
+      this.written.set(message.uuid, input.text);
+      if (this.written.size > WRITTEN_KEPT) this.written.delete(this.written.keys().next().value!);
+    }
     this.accountError = null;
     if (input.shouldQuery !== false && !this.running) this.awaiting = true;
     this.emitState();
@@ -379,6 +387,7 @@ export class ClaudeDriver implements SessionDriver {
     }
     if (message.type === "user" && "isReplay" in message && message.isReplay === true) {
       const uuid = message.uuid;
+      if (uuid) this.written.delete(uuid);
       if (uuid && !this.receipts.has(uuid)) {
         this.receipts.add(uuid);
         this.emit({ type: "receipt", uuid });
@@ -411,6 +420,22 @@ export class ClaudeDriver implements SessionDriver {
       this.turnOver();
       this.handledThrough(message.uuid);
     }
+  }
+
+  /**
+   * A project hook blocked a prompt: claude takes nothing in, replays nothing and records nothing (seen live: claude 2.1.353
+   * ended the turn with no replay), so the delivery that carried it, the oldest written with its text, is refused at once
+   * with the hook's words; never given again, as Claude Code drops a prompt its hook blocks.
+   */
+  private promptBlocked(prompt: string, why: string): void {
+    const text = prompt.trim();
+    for (const [uuid, written] of this.written) {
+      if (written.trim() !== text) continue;
+      this.written.delete(uuid);
+      this.emit({ type: "refused", uuid, why: why || "a project hook blocked it", later: false });
+      return;
+    }
+    this.note(`a project hook blocked a prompt that was none of the office's deliveries: ${why}`);
   }
 
   private handledThrough(uuid: string | undefined): void {

@@ -16,6 +16,7 @@ import type { PermissionAction } from "../../shared/types.ts";
 import { AgentStartingError } from "../agent-starting.ts";
 import { priorityOf, type UserInput } from "./claude-input.ts";
 import { type AnswerStore, type DriverEvent, type HarnessProcess, type HarnessSpawn, type PermissionAnswer, type PermissionRequest, type SessionDriver, spawnDirect } from "./driver.ts";
+import { piPromptBlockedOf, promptBlockedWords } from "./hook-steps.ts";
 import { PiCommandError, PiPeer } from "./pi-rpc.ts";
 import type { SdkState } from "./sessions.ts";
 
@@ -481,9 +482,24 @@ export class PiDriver implements SessionDriver {
       return;
     }
     if (request.method === "notify" && (request.notifyType === "warning" || request.notifyType === "error") && typeof request.message === "string") {
+      const blocked = piPromptBlockedOf(request.message);
+      if (blocked) return this.promptBlocked(blocked.uuid, blocked.block);
       this.note(`pi: ${request.message}`);
     }
     // setStatus, setWidget, setTitle, set_editor_text: a terminal's furniture; nothing to answer.
+  }
+
+  /**
+   * A project hook blocked one of the office's deliveries (pi-project-hooks.ts): Pi dropped it, so no receipt or run comes
+   * for it. It is refused at once with the hook's words and never given again, as Claude Code drops a prompt its hook
+   * blocks; a session that waited for its run is free again.
+   */
+  private promptBlocked(uuid: string, block: string): void {
+    if (this.receipted.has(uuid)) return;
+    this.queued.delete(uuid);
+    if (!this.running) this.awaiting = false;
+    this.emit({ type: "refused", uuid, why: promptBlockedWords(block), later: false });
+    this.emitState();
   }
 
   private asked(dialogId: string, title: string, message: string, timeout: unknown): void {
