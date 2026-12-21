@@ -44,7 +44,7 @@ export function SdkPreviewSetting({ tick }: { tick: number }) {
 }
 
 const NOT_RUN: Record<HookNotRunWhy, string> = {
-  event: "an event the office does not run: only before and after a call, at a prompt, at a stop and at the session's end",
+  event: "an event the office does not run: only before and after a call, after a failed call, at a prompt, at a stop, at a child agent’s stop, at a failed turn and at the session’s end",
   type: "not a command hook",
   "no-command": "no command",
   "office-guard": "the pipeline guard's entry: the office runs that guard itself",
@@ -62,8 +62,11 @@ const NOT_RUN: Record<HookNotRunWhy, string> = {
 function hookWhen(hook: SessionHookSet["runs"][number]): string {
   if (hook.event === "PreToolUse") return `Before ${hook.matcher || "every call"}`;
   if (hook.event === "PostToolUse") return `After ${hook.matcher || "every call"}`;
+  if (hook.event === "PostToolUseFailure") return `After ${hook.matcher || "every call"} fails`;
   if (hook.event === "UserPromptSubmit") return "At each prompt";
   if (hook.event === "Stop") return "At each stop";
+  if (hook.event === "SubagentStop") return `At each child agent’s stop${hook.matcher ? ` (${hook.matcher})` : ""}`;
+  if (hook.event === "StopFailure") return `When a turn fails${hook.matcher ? ` (${hook.matcher})` : ""}`;
   if (hook.event === "SessionEnd") return `At the session’s end${hook.matcher ? ` (${hook.matcher})` : ""}`;
   return hook.event;
 }
@@ -75,8 +78,8 @@ function HookSets({ sets }: { sets: SessionHookSet[] }) {
       <h3>Project hooks in these sessions</h3>
       <p className="muted small-note">
         A session here runs the hooks committed in its project’s .claude/settings.json at the main checkout’s commit (before
-        and after each call, at each prompt and stop, and at its end), as a terminal there would, from a copy kept when it
-        started: an edit in its worktree changes none.
+        and after each call, after a failed call, at each prompt and stop, at a child agent’s stop, at a failed turn and at
+        its end), as a terminal there would, from a copy kept when it started: an edit in its worktree changes none.
       </p>
       {sets.map((set, i) => (
         <details key={`${set.agent}-${set.fingerprint}-${i}`}>

@@ -2,9 +2,10 @@
 // project's hooks"): Claude Code's hook wire on every harness, each hook run from the kept copy of the main checkout's
 // committed set (project-hooks.ts), never from a working copy. Before a call any stop wins over an ask, `allow` skips nothing
 // later, and a hook that cannot start, whose copy is gone or that runs past its limit stops the call; after a call a block or
-// an unfinished hook fails its result. At a prompt a hook may add context or block it, at a stop ask the turn to go on, and
-// at the session's end it only runs: there a hook that does not finish, or exits otherwise, is reported and the turn goes on,
-// as in Claude Code. Adapted from infinitary @97945c37 (src/core/hooks/hookWire.ts, hookRunner.ts and hookStep.ts; MIT ©
+// an unfinished hook fails its result, and after a call that failed a hook may only add words. At a prompt a hook may add
+// context or block it, at a stop (the session's or a child agent's) ask the turn to go on, and at a turn that failed or the
+// session's end it only runs: there a hook that does not finish, or exits otherwise, is reported and the turn goes on, as in
+// Claude Code. Adapted from infinitary @97945c37 (src/core/hooks/hookWire.ts, hookRunner.ts and hookStep.ts; MIT ©
 // 2026 Infinitary Labs, Inc., THIRD_PARTY_NOTICES.md): no organization hooks, no Windows shell, no ACP; infinitary runs no
 // turn events. Only node's own modules: the Pi extension (pi-project-hooks.ts) loads this inside pi.
 
@@ -13,10 +14,12 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
-export const HOOK_EVENTS = ["PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionEnd"] as const;
+export const HOOK_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "Stop", "SubagentStop", "StopFailure", "SessionEnd"] as const;
 export type HookEvent = (typeof HOOK_EVENTS)[number];
+/** The events at a session's calls, each matched against the call's tool. */
+export type CallEvent = "PreToolUse" | "PostToolUse" | "PostToolUseFailure";
 /** The events at a session's turns rather than its calls. */
-export type TurnEvent = Exclude<HookEvent, "PreToolUse" | "PostToolUse">;
+export type TurnEvent = Exclude<HookEvent, CallEvent>;
 
 /** The reason a session the office runs ends with, as Claude Code names a session's end it has no other word for. */
 export const SESSION_END_REASON = "other";
@@ -136,16 +139,23 @@ export function matches(matcher: string, tool: string): boolean {
   try { return new RegExp(matcher).test(tool); } catch { return false; }
 }
 
-/** What a hook reads on its standard input before or after a call. */
-export function hookInput(input: { event: "PreToolUse" | "PostToolUse"; call: WireCall; cwd: string; sessionId: string; transcriptPath?: string; response?: unknown }): Json {
+/**
+ * What a hook reads on its standard input at a call: the call's id (`tool_use_id`, which pairs a call's start with its end),
+ * and after it what it answered, or the error it failed with. `own` is the harness's own input for the event when it speaks
+ * Claude Code's wire (claude's, with a child agent's `agent_id`), kept whole beneath these fields.
+ */
+export function hookInput(input: { event: CallEvent; call: WireCall; cwd: string; sessionId: string; transcriptPath?: string; toolUseId?: string; response?: unknown; error?: string; own?: Json }): Json {
   return {
+    ...(input.own ?? {}),
     session_id: input.sessionId,
     ...(input.transcriptPath ? { transcript_path: input.transcriptPath } : {}),
     cwd: input.cwd,
     hook_event_name: input.event,
     tool_name: input.call.tool,
     tool_input: input.call.input,
+    ...(input.toolUseId ? { tool_use_id: input.toolUseId } : {}),
     ...(input.event === "PostToolUse" ? { tool_response: input.response ?? {} } : {}),
+    ...(input.event === "PostToolUseFailure" ? { error: input.error ?? "" } : {}),
   };
 }
 
@@ -209,6 +219,18 @@ export function postAnswer(end: HookEnd): PostAnswer {
   if (!out) return { kind: "none" };
   const context = str(record(out.hookSpecificOutput).additionalContext);
   if (out.continue === false || out.decision === "block") return { kind: "block", words: str(out.reason) ?? str(out.stopReason) ?? NO_REASON, ...(context ? { context } : {}) };
+  return context ? { kind: "context", words: context } : { kind: "none" };
+}
+
+/**
+ * A hook's answer after a call that failed: the call has failed already, so nothing blocks; exit 2's error output, or
+ * `additionalContext`, reaches the model with the error, and another exit, or a hook that did not finish, is said.
+ */
+export function failureAnswer(end: HookEnd): PostAnswer {
+  if (!end.ran) return { kind: "note", words: unfinished(end) };
+  if (end.code === 2) return { kind: "context", words: said({ stdout: "", stderr: end.stderr }) };
+  if (end.code !== 0) return { kind: "note", words: said(end) };
+  const context = str(record(parsed(end.stdout)?.hookSpecificOutput).additionalContext);
   return context ? { kind: "context", words: context } : { kind: "none" };
 }
 
@@ -302,6 +324,10 @@ export interface HookCall {
   input: unknown;
   sessionId: string;
   transcriptPath?: string;
+  /** The call's own id: claude's `tool_use_id`, Pi's `toolCallId`. */
+  toolUseId?: string;
+  /** claude's own input for the event, which already is Claude Code's wire. */
+  own?: Json;
   officeTools?: ReadonlySet<string>;
   signal?: AbortSignal;
 }
@@ -321,8 +347,17 @@ export interface PostHooks {
 /** A hook's name in what the session reads: its command, cut. */
 const named = (hook: KeptHook) => (hook.command.length > 80 ? `${hook.command.slice(0, 77)}...` : hook.command);
 
-function covering(runs: HookRuns, event: HookEvent, tool: string): KeptHook[] {
+function covering(runs: HookRuns, event: CallEvent, tool: string): KeptHook[] {
   return runs.hooks.filter((hook) => hook.event === event && matches(hook.matcher, tool));
+}
+
+/** What a hook reads at one call, and where it runs. */
+function atCall(call: HookCall, wire: WireCall, event: CallEvent, env: HookContext["env"], after: { response?: unknown; error?: string } = {}) {
+  const input = hookInput({
+    event, call: wire, cwd: call.cwd, sessionId: call.sessionId, ...after,
+    ...(call.transcriptPath ? { transcriptPath: call.transcriptPath } : {}), ...(call.toolUseId ? { toolUseId: call.toolUseId } : {}), ...(call.own ? { own: call.own } : {}),
+  });
+  return { input, context: { cwd: call.cwd, env, ...(call.projectDir ? { projectDir: call.projectDir } : {}), ...(call.signal ? { signal: call.signal } : {}) } };
 }
 
 /** Runs every hook before a call that covers it, at once, as Claude Code runs a set. */
@@ -330,9 +365,8 @@ export async function beforeCall(runs: HookRuns, call: HookCall, env: HookContex
   const wire = wireCall(call.harness, call.cwd, call.tool, call.input, call.officeTools);
   const set = covering(runs, "PreToolUse", wire.tool);
   if (set.length === 0) return { notes: [] };
-  const input = hookInput({ event: "PreToolUse", call: wire, cwd: call.cwd, sessionId: call.sessionId, ...(call.transcriptPath ? { transcriptPath: call.transcriptPath } : {}) });
-  const context = { tree: runs.tree, cwd: call.cwd, env, ...(call.projectDir ? { projectDir: call.projectDir } : {}), ...(call.signal ? { signal: call.signal } : {}) };
-  const answers = await Promise.all(set.map(async (hook) => ({ hook, answer: preAnswer(await runHook(hook, input, context)) })));
+  const { input, context } = atCall(call, wire, "PreToolUse", env);
+  const answers = await Promise.all(set.map(async (hook) => ({ hook, answer: preAnswer(await runHook(hook, input, { ...context, tree: runs.tree })) })));
   const notes = answers.flatMap(({ hook, answer }) => (answer.kind === "note" ? [`${named(hook)}: ${answer.words}`] : []));
   const stops = answers.filter(({ answer }) => answer.kind === "deny" || answer.kind === "failed");
   const asks = answers.filter(({ answer }) => answer.kind === "ask");
@@ -347,13 +381,28 @@ export async function afterCall(runs: HookRuns, call: HookCall, response: unknow
   const wire = wireCall(call.harness, call.cwd, call.tool, call.input, call.officeTools);
   const set = covering(runs, "PostToolUse", wire.tool);
   if (set.length === 0) return { context: [], notes: [] };
-  const input = hookInput({ event: "PostToolUse", call: wire, cwd: call.cwd, sessionId: call.sessionId, response, ...(call.transcriptPath ? { transcriptPath: call.transcriptPath } : {}) });
-  const context = { tree: runs.tree, cwd: call.cwd, env, ...(call.projectDir ? { projectDir: call.projectDir } : {}), ...(call.signal ? { signal: call.signal } : {}) };
-  const answers = await Promise.all(set.map(async (hook) => ({ hook, answer: postAnswer(await runHook(hook, input, context)) })));
+  const { input, context } = atCall(call, wire, "PostToolUse", env, { response });
+  const answers = await Promise.all(set.map(async (hook) => ({ hook, answer: postAnswer(await runHook(hook, input, { ...context, tree: runs.tree })) })));
   const failed = answers.filter(({ answer }) => answer.kind === "block" || answer.kind === "failed");
   return {
     ...(failed.length ? { fail: failed.map(({ hook, answer }) => `${named(hook)}: ${"words" in answer ? answer.words : ""}`).join("\n") } : {}),
     context: answers.flatMap(({ answer }) => (answer.kind === "context" ? [answer.words] : "context" in answer && answer.context ? [answer.context] : [])),
+    notes: answers.flatMap(({ hook, answer }) => (answer.kind === "note" ? [`${named(hook)}: ${answer.words}`] : [])),
+  };
+}
+
+/**
+ * Runs every hook after a call that failed that covers it, with the error it failed with, as Claude Code runs
+ * `PostToolUseFailure` in place of `PostToolUse`: what they add reaches the model with the error; none fails it again.
+ */
+export async function afterFailure(runs: HookRuns, call: HookCall, error: string, env: HookContext["env"]): Promise<PostHooks> {
+  const wire = wireCall(call.harness, call.cwd, call.tool, call.input, call.officeTools);
+  const set = covering(runs, "PostToolUseFailure", wire.tool);
+  if (set.length === 0) return { context: [], notes: [] };
+  const { input, context } = atCall(call, wire, "PostToolUseFailure", env, { error });
+  const answers = await Promise.all(set.map(async (hook) => ({ hook, answer: failureAnswer(await runHook(hook, input, { ...context, tree: runs.tree })) })));
+  return {
+    context: answers.flatMap(({ answer }) => (answer.kind === "context" ? [answer.words] : [])),
     notes: answers.flatMap(({ hook, answer }) => (answer.kind === "note" ? [`${named(hook)}: ${answer.words}`] : [])),
   };
 }
@@ -433,16 +482,26 @@ export function stopAnswer(end: HookEnd): StopAnswer {
 }
 
 /**
- * The hooks of a turn event the set runs. Claude Code reads no matcher at a prompt or a stop, so each runs at every one; at
- * a session's end the matcher is read against its reason.
+ * What a turn event's matcher is read against, as Claude Code reads it: a child agent's type at its stop, the error's kind
+ * at a turn that failed, the reason at a session's end. Claude Code reads no matcher at a prompt or a stop, so each hook runs
+ * at every one.
  */
-function hooksAt(runs: HookRuns, event: TurnEvent, reason = ""): KeptHook[] {
-  return runs.hooks.filter((hook) => hook.event === event && (event !== "SessionEnd" || matches(hook.matcher, reason)));
+function matchedBy(event: TurnEvent, input: Json): string | null {
+  if (event === "SubagentStop") return str(input.agent_type) ?? "";
+  if (event === "StopFailure") return str(input.error) ?? "";
+  if (event === "SessionEnd") return str(input.reason) ?? "";
+  return null;
+}
+
+/** The hooks of a turn event the set runs for this input. */
+function hooksAt(runs: HookRuns, event: TurnEvent, input: Json): KeptHook[] {
+  const query = matchedBy(event, input);
+  return runs.hooks.filter((hook) => hook.event === event && (query === null || matches(hook.matcher, query)));
 }
 
 /** Runs every hook of a turn event at once with the same input, each with its answer. */
-async function runTurn<A>(runs: HookRuns, event: TurnEvent, input: Json, context: Omit<HookContext, "tree">, answer: (end: HookEnd) => A, reason?: string): Promise<{ hook: KeptHook; answer: A }[]> {
-  const set = hooksAt(runs, event, reason);
+async function runTurn<A>(runs: HookRuns, event: TurnEvent, input: Json, context: Omit<HookContext, "tree">, answer: (end: HookEnd) => A): Promise<{ hook: KeptHook; answer: A }[]> {
+  const set = hooksAt(runs, event, input);
   return Promise.all(set.map(async (hook) => ({ hook, answer: answer(await runHook(hook, input, { ...context, tree: runs.tree })) })));
 }
 
@@ -478,9 +537,12 @@ export interface StopHooks {
   notes: string[];
 }
 
-/** Runs the set's hooks at a stop. `input` is Claude Code's Stop input (`turnInput`). */
-export async function atStop(runs: HookRuns, input: Json, context: Omit<HookContext, "tree">): Promise<StopHooks> {
-  const answers = await runTurn(runs, "Stop", input, context, stopAnswer);
+/**
+ * Runs the set's hooks at a stop: the session's (`Stop`) or a child agent's (`SubagentStop`, matched against its type), each
+ * as Claude Code reads it, the turn or the child going on when a hook asks. `input` is Claude Code's input for the event.
+ */
+export async function atStop(runs: HookRuns, input: Json, context: Omit<HookContext, "tree">, event: "Stop" | "SubagentStop" = "Stop"): Promise<StopHooks> {
+  const answers = await runTurn(runs, event, input, context, stopAnswer);
   const halts = answers.filter(({ answer }) => answer.kind === "halt");
   const goOn = answers.filter(({ answer }) => answer.kind === "go-on");
   return {
@@ -491,14 +553,21 @@ export async function atStop(runs: HookRuns, input: Json, context: Omit<HookCont
   };
 }
 
-/** Runs the set's hooks at a session's end, whose answers change nothing: what is reported of hooks that did not finish or exited otherwise. */
-export async function atEnd(runs: HookRuns, input: Json, context: Omit<HookContext, "tree">, reason: string): Promise<string[]> {
-  const answers = await runTurn(runs, "SessionEnd", input, context, (end): { kind: string; words?: string } => {
+/**
+ * Runs the set's hooks at a turn that failed (`StopFailure`, matched against the error's kind) or at a session's end
+ * (`SessionEnd`, against its reason), whose answers change nothing, as in Claude Code: what is reported of hooks that did not
+ * finish or exited otherwise. `input` is Claude Code's input for the event.
+ */
+export async function atEnd(runs: HookRuns, input: Json, context: Omit<HookContext, "tree">, event: "StopFailure" | "SessionEnd" = "SessionEnd"): Promise<string[]> {
+  const answers = await runTurn(runs, event, input, context, (end): { kind: string; words?: string } => {
     if (!end.ran) return { kind: "note", words: unfinished(end) };
     return end.code === 0 ? { kind: "none" } : { kind: "note", words: said(end) };
-  }, reason);
+  });
   return noted(answers);
 }
+
+/** How a turn Pi ended on an error is named to a hook: Pi says only its error's words, so its kind is Claude Code's `unknown`. */
+export const PI_STOP_FAILURE = "unknown";
 
 /** The words a prompt a project hook blocked is refused with. */
 export const promptBlockedWords = (block: string) => `A project hook blocked this prompt:\n${block}`;

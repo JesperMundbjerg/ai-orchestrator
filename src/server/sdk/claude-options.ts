@@ -49,7 +49,8 @@ export interface ClaudeSessionSpec {
   guard?: HookCallback;
   /**
    * The project's own hooks (`project-hooks.ts`): before and after each call, each waited for as long as its longest hook
-   * may run, a failed or cut callback refusing the call; and at each prompt and stop when the set runs hooks there.
+   * may run, a failed or cut callback refusing the call; and after a call that failed, at each prompt, at each stop (the
+   * session's and a child agent's) and at a turn that failed, when the set runs hooks there.
    */
   projectHooks?: ClaudeProjectHooks;
   /**
@@ -166,6 +167,10 @@ export function claudeOptions(spec: ClaudeSessionSpec, callbacks: SessionCallbac
       // feedback); a cut callback lets the turn go on, as a failed hook there does in Claude Code.
       ...(spec.projectHooks?.prompt ? { UserPromptSubmit: [{ hooks: [promptHook(spec.projectHooks.prompt, callbacks.promptBlocked)], timeout: spec.projectHooks.promptTimeout }] } : {}),
       ...(spec.projectHooks?.stop ? { Stop: [{ hooks: [spec.projectHooks.stop], timeout: spec.projectHooks.stopTimeout }] } : {}),
+      // No matcher on any: the office reads each kept hook's against the call's tool, the child's type or the error's kind.
+      ...(spec.projectHooks?.failure ? { PostToolUseFailure: [{ hooks: [spec.projectHooks.failure], timeout: spec.projectHooks.failureTimeout }] } : {}),
+      ...(spec.projectHooks?.childStop ? { SubagentStop: [{ hooks: [spec.projectHooks.childStop], timeout: spec.projectHooks.childStopTimeout }] } : {}),
+      ...(spec.projectHooks?.turnFailed ? { StopFailure: [{ hooks: [spec.projectHooks.turnFailed], timeout: spec.projectHooks.turnFailedTimeout }] } : {}),
     },
     ...(spec.model ? { model: spec.model } : {}),
     ...(spec.effort ? { effort: spec.effort } : {}),

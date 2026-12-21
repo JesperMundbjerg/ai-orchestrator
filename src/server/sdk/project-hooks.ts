@@ -1,7 +1,8 @@
 // The project's own hooks in a session the office runs (DESIGN "A session the office runs keeps its project's hooks"). Such
-// a session loads no project settings, so the office runs the project's `PreToolUse`, `PostToolUse`, `UserPromptSubmit`,
-// `Stop` and `SessionEnd` command hooks itself (hook-steps.ts), as Claude Code's wire has them, on every harness: Claude
-// through the SDK's own callbacks, Pi through the office's extension (pi-project-hooks.ts), and a session's end by the
+// a session loads no project settings, so the office runs the project's `PreToolUse`, `PostToolUse`, `PostToolUseFailure`,
+// `UserPromptSubmit`, `Stop`, `SubagentStop`, `StopFailure` and `SessionEnd` command hooks itself (hook-steps.ts), as Claude
+// Code's wire has them, on every harness: Claude through the SDK's own callbacks, Pi through the office's extension
+// (pi-project-hooks.ts) where Pi has the event (it has no child agents, so no `SubagentStop`), and a session's end by the
 // office once it has ended (`sessionEndHooks`). They are read from the main checkout's committed
 // `.claude/settings.json` at its HEAD, which is what a terminal there runs, so no hook waits on anyone's approval; never from
 // a working copy. Each file a hook's command names in the project, and each file such a script imports, is kept from that
@@ -22,7 +23,7 @@ import type { HookNotRunWhy, SessionHookSet } from "../../shared/types.ts";
 import { checkoutOf } from "../worktrees.ts";
 import type { HookSetRef } from "./sessions.ts";
 import {
-  afterCall, afterWords, atEnd, atPrompt, atStop, beforeCall, beforeWords, fingerprintOf, HOOK_EVENTS, type HookEvent, type HookPart, type HookRuns, type KeptFile,
+  afterCall, afterFailure, afterWords, atEnd, atPrompt, atStop, beforeCall, beforeWords, fingerprintOf, HOOK_EVENTS, type HookEvent, type HookPart, type HookRuns, type KeptFile,
   type KeptHook, type KeptSet, loadRuns, longest, type NotRunHook, promptBlockedWords, runsAt, SESSION_END_REASON, SET_FILE, sha256, TREE, turnInput,
 } from "./hook-steps.ts";
 
@@ -302,16 +303,25 @@ export function keptHookSet(root: string, ref: HookSetRef): ReturnType<typeof lo
 
 const REFUSED = "Refused: the project's hooks for this session cannot run";
 
-/** Claude's callbacks for the project's hooks; `prompt` and `stop` only when the set runs hooks there. */
+/** Claude's callbacks for the project's hooks; each but `pre` and `post` only when the set runs hooks at its event. */
 export interface ClaudeProjectHooks {
   pre: HookCallback;
   post: HookCallback;
   preTimeout: number;
   postTimeout: number;
+  /** After a call that failed (`PostToolUseFailure`). */
+  failure?: HookCallback;
+  failureTimeout?: number;
   prompt?: HookCallback;
   promptTimeout?: number;
   stop?: HookCallback;
   stopTimeout?: number;
+  /** At a child agent's stop (`SubagentStop`). */
+  childStop?: HookCallback;
+  childStopTimeout?: number;
+  /** At a turn that failed on an API error (`StopFailure`). */
+  turnFailed?: HookCallback;
+  turnFailedTimeout?: number;
 }
 
 /** What the founder sees of hooks that did not finish or exited otherwise at a turn: claude shows it, never the model. */
@@ -319,16 +329,17 @@ const shownNotes = (where: string, notes: readonly string[]): { systemMessage?: 
   notes.length ? { systemMessage: notes.map((note) => `A project hook ${where} did not run cleanly: ${note}`).join("\n") } : {};
 
 /**
- * Claude's callbacks for the project's hooks: before each call (a stop or an ask taken), after it (a failed result), at each
- * prompt (context added, or the prompt blocked) and at each stop (the turn asked to go on). What does not run cleanly at a
- * prompt or a stop is reported to `report` and shown to the founder, and the turn goes on, as in Claude Code. A set that
- * cannot run refuses every call as before and runs nothing at a turn.
+ * Claude's callbacks for the project's hooks, each handed claude's own input for its event: before each call (a stop or an
+ * ask taken), after it (a failed result), after a call that failed (words added to its error), at each prompt (context
+ * added, or the prompt blocked), at each stop, the session's or a child agent's (the turn or the child asked to go on), and
+ * at a turn that failed (only run). What does not run cleanly at a turn is reported to `report` and shown to the founder,
+ * and the turn goes on, as in Claude Code. A set that cannot run refuses every call as before and runs nothing at a turn.
  */
 export function claudeProjectHooks(runs: HookRuns | { error: string }, env: Record<string, string | undefined>, projectDir: string, report: (line: string) => void = () => {}): ClaudeProjectHooks {
   const pre: HookCallback = async (input, _id, { signal }): Promise<HookJSONOutput> => {
     if (input.hook_event_name !== "PreToolUse") return {};
     if ("error" in runs) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `${REFUSED}: ${runs.error}. Ask your lead; the office must start this session again.` } };
-    const before = await beforeCall(runs, { harness: "claude", cwd: input.cwd || projectDir, projectDir, tool: input.tool_name, input: input.tool_input, sessionId: input.session_id, transcriptPath: input.transcript_path, signal }, env);
+    const before = await beforeCall(runs, { harness: "claude", cwd: input.cwd || projectDir, projectDir, tool: input.tool_name, input: input.tool_input, sessionId: input.session_id, transcriptPath: input.transcript_path, own: { ...input }, signal }, env);
     const notes = beforeWords(before.notes);
     if (!before.stop) return notes ? { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: notes } } : {};
     const reason = `${before.stop.answer === "deny" ? "A project hook stopped this call" : "A project hook asks before this call"}:\n${before.stop.words}`;
@@ -336,13 +347,22 @@ export function claudeProjectHooks(runs: HookRuns | { error: string }, env: Reco
   };
   const post: HookCallback = async (input, _id, { signal }): Promise<HookJSONOutput> => {
     if (input.hook_event_name !== "PostToolUse" || "error" in runs) return {};
-    const after = await afterCall(runs, { harness: "claude", cwd: input.cwd || projectDir, projectDir, tool: input.tool_name, input: input.tool_input, sessionId: input.session_id, transcriptPath: input.transcript_path, signal }, input.tool_response, env);
+    const after = await afterCall(runs, { harness: "claude", cwd: input.cwd || projectDir, projectDir, tool: input.tool_name, input: input.tool_input, sessionId: input.session_id, transcriptPath: input.transcript_path, own: { ...input }, signal }, input.tool_response, env);
     const words = afterWords(after);
     if (!words) return {};
     return after.fail ? { decision: "block", reason: words } : { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: words } };
   };
   const ok = "error" in runs ? null : runs;
   const hooks: ClaudeProjectHooks = { pre, post, preTimeout: (ok ? longest(ok, "PreToolUse") : 0) + 5, postTimeout: (ok ? longest(ok, "PostToolUse") : 0) + 5 };
+  if (ok && runsAt(ok, "PostToolUseFailure")) {
+    hooks.failure = async (input, _id, { signal }): Promise<HookJSONOutput> => {
+      if (input.hook_event_name !== "PostToolUseFailure") return {};
+      const after = await afterFailure(ok, { harness: "claude", cwd: input.cwd || projectDir, projectDir, tool: input.tool_name, input: input.tool_input, sessionId: input.session_id, transcriptPath: input.transcript_path, own: { ...input }, signal }, input.error, env);
+      const words = afterWords(after);
+      return words ? { hookSpecificOutput: { hookEventName: "PostToolUseFailure", additionalContext: words } } : {};
+    };
+    hooks.failureTimeout = longest(ok, "PostToolUseFailure") + 5;
+  }
   if (ok && runsAt(ok, "UserPromptSubmit")) {
     hooks.prompt = async (input, _id, { signal }): Promise<HookJSONOutput> => {
       if (input.hook_event_name !== "UserPromptSubmit") return {};
@@ -355,18 +375,33 @@ export function claudeProjectHooks(runs: HookRuns | { error: string }, env: Reco
     };
     hooks.promptTimeout = longest(ok, "UserPromptSubmit") + 5;
   }
+  // The session's stop and a child agent's are read alike: a hook may ask the turn, or the child, to go on.
+  const stopping = (event: "Stop" | "SubagentStop", where: string, shownWhere: string): HookCallback => async (input, _id, { signal }): Promise<HookJSONOutput> => {
+    if (input.hook_event_name !== event || !ok) return {};
+    const at = await atStop(ok, { ...input }, { cwd: input.cwd || projectDir, projectDir, env, signal }, event);
+    for (const note of at.notes) report(`a project hook ${where} did not run cleanly: ${note}`);
+    const shown = shownNotes(shownWhere, at.notes);
+    if (at.halt !== undefined) return { continue: false, ...(at.halt ? { stopReason: at.halt } : {}), ...shown };
+    const context = at.context.length ? { hookSpecificOutput: { hookEventName: event, additionalContext: at.context.join("\n\n") } } : {};
+    if (at.goOn) return { decision: "block", reason: at.goOn, ...context, ...shown };
+    return { ...context, ...shown };
+  };
   if (ok && runsAt(ok, "Stop")) {
-    hooks.stop = async (input, _id, { signal }): Promise<HookJSONOutput> => {
-      if (input.hook_event_name !== "Stop") return {};
-      const at = await atStop(ok, { ...input }, { cwd: input.cwd || projectDir, projectDir, env, signal });
-      for (const note of at.notes) report(`a project hook at a stop did not run cleanly: ${note}`);
-      const shown = shownNotes("at this stop", at.notes);
-      if (at.halt !== undefined) return { continue: false, ...(at.halt ? { stopReason: at.halt } : {}), ...shown };
-      const context = at.context.length ? { hookSpecificOutput: { hookEventName: "Stop" as const, additionalContext: at.context.join("\n\n") } } : {};
-      if (at.goOn) return { decision: "block", reason: at.goOn, ...context, ...shown };
-      return { ...context, ...shown };
-    };
+    hooks.stop = stopping("Stop", "at a stop", "at this stop");
     hooks.stopTimeout = longest(ok, "Stop") + 5;
+  }
+  if (ok && runsAt(ok, "SubagentStop")) {
+    hooks.childStop = stopping("SubagentStop", "at a child agent's stop", "at this child agent's stop");
+    hooks.childStopTimeout = longest(ok, "SubagentStop") + 5;
+  }
+  if (ok && runsAt(ok, "StopFailure")) {
+    // Claude Code reads nothing a hook answers here; what does not run cleanly is reported.
+    hooks.turnFailed = async (input, _id, { signal }): Promise<HookJSONOutput> => {
+      if (input.hook_event_name !== "StopFailure") return {};
+      for (const note of await atEnd(ok, { ...input }, { cwd: input.cwd || projectDir, projectDir, env, signal }, "StopFailure")) report(`a project hook at a turn that failed did not run cleanly: ${note}`);
+      return {};
+    };
+    hooks.turnFailedTimeout = longest(ok, "StopFailure") + 5;
   }
   return hooks;
 }
@@ -381,7 +416,7 @@ export async function sessionEndHooks(runs: HookRuns, session: { sessionId: stri
   if (!runsAt(runs, "SessionEnd")) return;
   try {
     const input = turnInput("SessionEnd", session, { reason: SESSION_END_REASON });
-    for (const note of await atEnd(runs, input, { cwd: session.cwd, projectDir: session.cwd, env }, SESSION_END_REASON)) report(`a project hook at the session's end did not run cleanly: ${note}`);
+    for (const note of await atEnd(runs, input, { cwd: session.cwd, projectDir: session.cwd, env })) report(`a project hook at the session's end did not run cleanly: ${note}`);
   } catch (err) {
     report(`the project's hooks at the session's end did not run: ${err instanceof Error ? err.message : String(err)}`);
   }

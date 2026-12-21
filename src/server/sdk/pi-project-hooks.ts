@@ -2,17 +2,21 @@
 // its own (pi-start.ts), which runs the set the office kept for the session (named by REVIEW_INBOX_HOOK_SET) at each call
 // and turn, on Claude Code's wire (hook-steps.ts): before a call (`tool_call`), a stop refuses it and an ask goes to the
 // founder as Needs you (the office's confirm), and after it (`tool_result`) a failed result becomes an error carrying the
-// hook's words. At each prompt (`input`, once per prompt, steer or follow-up) a hook's context is added after the prompt,
-// the office's delivery mark kept first, and a block drops the prompt and tells the office which delivery it was (its
-// driver refuses it with the hook's words). At a run's end (`agent_end`, which Pi waits for) a hook that asks the turn to go
+// hook's words; a call that failed (an error result: Pi gives a call its hooks refused no result) runs `PostToolUseFailure`
+// in place of `PostToolUse`, as Claude Code does, with the error's words, and what it adds follows the error. Each call is
+// named by Pi's own id (`tool_use_id`). At each prompt (`input`, once per prompt, steer or follow-up) a hook's context is
+// added after the prompt, the office's delivery mark kept first, and a block drops the prompt and tells the office which
+// delivery it was (its driver refuses it with the hook's words). At a run's end (`agent_end`, which Pi waits for) a hook that asks the turn to go
 // on is answered once the run has settled, with `Stop hook feedback`, as claude does: Pi cannot keep a run from ending in
-// place. A run stopped or failed runs no stop hook, as in Claude Code. A set that cannot be read back, or whose kept copies
-// changed, refuses every call and runs nothing at a turn. The session's end is the office's to run (sdk-source.ts). Loaded
-// inside pi: only node's modules, the hook steps and the office's tool names.
+// place. A run stopped or failed runs no stop hook, as in Claude Code; a turn whose last run failed on an error runs
+// `StopFailure` once Pi has settled, past its own retries, with the error's words (its kind is `unknown`: Pi names none). Pi
+// has no child agents, so no `SubagentStop`. A set that cannot be read back, or whose kept copies changed, refuses every call
+// and runs nothing at a turn. The session's end is the office's to run (sdk-source.ts). Loaded inside pi: only node's
+// modules, the hook steps and the office's tool names.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { OFFICE_TOOLS } from "../../shared/office-tools.ts";
-import { afterCall, afterWords, atPrompt, atStop, beforeCall, beforeWords, loadRuns, PI_HOOK_SET_ENV, piPromptBlocked, runsAt, turnInput } from "./hook-steps.ts";
+import { afterCall, afterFailure, afterWords, atEnd, atPrompt, atStop, beforeCall, beforeWords, loadRuns, PI_HOOK_SET_ENV, PI_STOP_FAILURE, piPromptBlocked, runsAt, turnInput } from "./hook-steps.ts";
 
 type Content = { type: string; text?: string }[];
 
@@ -32,7 +36,7 @@ export default function projectHooks(pi: ExtensionAPI): void {
   const env = process.env as Record<string, string | undefined>;
   pi.on("tool_call", async (event, ctx) => {
     if ("error" in loaded) return { block: true, reason: `Refused: the project's hooks for this session cannot run: ${loaded.error}. Ask your lead; the office must start this session again.` };
-    const call = { harness: "pi" as const, cwd: ctx.cwd, tool: event.toolName, input: event.input, sessionId: ctx.sessionManager.getSessionId(), officeTools, ...(ctx.signal ? { signal: ctx.signal } : {}) };
+    const call = { harness: "pi" as const, cwd: ctx.cwd, tool: event.toolName, input: event.input, sessionId: ctx.sessionManager.getSessionId(), toolUseId: event.toolCallId, officeTools, ...(ctx.signal ? { signal: ctx.signal } : {}) };
     const before = await beforeCall(loaded.runs, call, env);
     if (before.notes.length) notes.set(event.toolCallId, before.notes);
     if (!before.stop) return undefined;
@@ -44,8 +48,10 @@ export default function projectHooks(pi: ExtensionAPI): void {
     const said = notes.get(event.toolCallId) ?? [];
     notes.delete(event.toolCallId);
     if ("error" in loaded) return undefined;
-    const call = { harness: "pi" as const, cwd: ctx.cwd, tool: event.toolName, input: event.input, sessionId: ctx.sessionManager.getSessionId(), officeTools, ...(ctx.signal ? { signal: ctx.signal } : {}) };
-    const after = await afterCall(loaded.runs, call, { content: event.content, details: event.details, isError: event.isError }, env);
+    const call = { harness: "pi" as const, cwd: ctx.cwd, tool: event.toolName, input: event.input, sessionId: ctx.sessionManager.getSessionId(), toolUseId: event.toolCallId, officeTools, ...(ctx.signal ? { signal: ctx.signal } : {}) };
+    const after = event.isError
+      ? await afterFailure(loaded.runs, call, textOf(event.content as Content), env)
+      : await afterCall(loaded.runs, call, { content: event.content, details: event.details, isError: event.isError }, env);
     const words = [beforeWords(said), afterWords(after)].filter(Boolean).join("\n");
     if (!words) return undefined;
     return { content: [...(event.content as Content), { type: "text", text: words }] as typeof event.content, ...(after.fail ? { isError: true } : {}) };
@@ -59,6 +65,8 @@ export default function projectHooks(pi: ExtensionAPI): void {
   const feedback = new Set<string>();
   let fromFeedback = false;
   let goOn: string | null = null;
+  /** How the run Pi last ended stopped: a turn whose last run failed runs its `StopFailure` hooks once Pi settles. */
+  let lastEnd: ReturnType<typeof lastAssistant> = null;
   pi.on("input", async (event, ctx) => {
     // A stop hook's feedback is no prompt of the person's: claude runs no prompt hook for it either.
     if (event.source === "extension" && feedback.delete(event.text)) {
@@ -81,8 +89,9 @@ export default function projectHooks(pi: ExtensionAPI): void {
   pi.on("agent_end", async (event, ctx) => {
     const active = fromFeedback;
     fromFeedback = false;
-    if (!runsAt(runs, "Stop")) return;
     const last = lastAssistant(event.messages);
+    lastEnd = last;
+    if (!runsAt(runs, "Stop")) return;
     if (last?.stopReason === "aborted" || last?.stopReason === "error") return;
     const input = turnInput("Stop", { sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd }, { stop_hook_active: active, ...(last?.text ? { last_assistant_message: last.text } : {}) });
     const signal = ctx.signal;
@@ -97,7 +106,15 @@ export default function projectHooks(pi: ExtensionAPI): void {
     const words = [...(at.goOn ? [`${STOP_FEEDBACK}${at.goOn}`] : []), ...at.context];
     if (words.length) goOn = words.join("\n\n");
   });
-  pi.on("agent_settled", (_event, ctx) => {
+  pi.on("agent_settled", async (_event, ctx) => {
+    const ended = lastEnd;
+    lastEnd = null;
+    // Pi retries an error it can and recovers from an overflow before it settles: an error still last failed the turn.
+    if (ended?.stopReason === "error" && runsAt(runs, "StopFailure")) {
+      const fields = { error: PI_STOP_FAILURE, ...(ended.error ? { error_details: ended.error } : {}), ...(ended.text ? { last_assistant_message: ended.text } : {}) };
+      const input = turnInput("StopFailure", { sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd }, fields);
+      said(ctx, await atEnd(runs, input, { cwd: ctx.cwd, env }, "StopFailure"), "at a turn that failed");
+    }
     if (goOn === null) return;
     const text = goOn;
     goOn = null;
@@ -107,13 +124,17 @@ export default function projectHooks(pi: ExtensionAPI): void {
   });
 }
 
-/** The run's last assistant message: how it stopped, and its text. */
-function lastAssistant(messages: readonly unknown[]): { stopReason: unknown; text: string } | null {
+/** The words of a message's or a result's text parts. */
+function textOf(content: unknown): string {
+  return (Array.isArray(content) ? (content as Content) : []).filter((part) => part?.type === "text" && typeof part.text === "string").map((part) => part.text).join("\n");
+}
+
+/** The run's last assistant message: how it stopped, its text, and the error it ended on. */
+function lastAssistant(messages: readonly unknown[]): { stopReason: unknown; text: string; error: string } | null {
   for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i] as { role?: unknown; stopReason?: unknown; content?: unknown };
+    const m = messages[i] as { role?: unknown; stopReason?: unknown; content?: unknown; errorMessage?: unknown };
     if (m?.role !== "assistant") continue;
-    const content = Array.isArray(m.content) ? (m.content as Content) : [];
-    return { stopReason: m.stopReason, text: content.filter((part) => part?.type === "text" && typeof part.text === "string").map((part) => part.text).join("\n") };
+    return { stopReason: m.stopReason, text: textOf(m.content), error: typeof m.errorMessage === "string" ? m.errorMessage : "" };
   }
   return null;
 }
