@@ -138,7 +138,8 @@ export class Pipelines {
     return this.show(`team:${teamId}`, () => inScope(`team:${teamId}`, () => this.readTeamView(teamId)), { note: (view) => ({ ...view, problems: [...view.problems, READING] }) });
   }
   private readTeamView(teamId: string): PipelineTeamView { return { ...this.readPolicy(teamId), runs: this.list(teamId) }; }
-  /** The team's view without its runs, which cost several Git reads for every open one: all that starting a run needs. */
+  /** The team's view without its runs, which cost several Git reads for every open one: all that starting a run and deciding a delivery need. */
+  private policy(teamId: string): Omit<PipelineTeamView, "runs"> { return inScope(`policy:${teamId}`, () => this.readPolicy(teamId)); }
   private readPolicy(teamId: string): Omit<PipelineTeamView, "runs"> {
     this.context(teamId); const config = this.config(teamId); const binding = this.binding(teamId, config);
     const problems = [...binding.problems]; let graph: PipelineGraph | null = null;
@@ -385,7 +386,7 @@ export class Pipelines {
       // refuses on this checkout's own two reads comes before what reads every team folder and hashes the candidate.
       const asked = input.checkout ?? actor.cwd;
       if (asked) this.ownCheckout(actor.teamId, asked);
-      const view = this.readPolicy(actor.teamId);
+      const view = this.policy(actor.teamId);
       if (!view.graph || !view.repoRoot) throw new InboxError(409, `no usable pipeline; configure the team graph and repository first${view.problems.length ? ` (${view.problems.join("; ")})` : ""}`);
       // A run captures its integration branch here; an invalid file names none, so no new run starts on it.
       const adapter = this.adapters.read(view.repoRoot, basename(view.repoRoot));
@@ -1095,7 +1096,7 @@ export class Pipelines {
     } catch (err) { rethrowPending(err); refuse("candidate_unavailable", "committed dev candidate is unavailable"); }
     // Only a Git delivery would turn a behind candidate into another commit; a readiness preflight names no operation.
     if (input.delivery === "dev" && run.state === "open" && input.operation && ["land", "publish", "push"].includes(input.operation)) { const behind = this.behind(run); if (behind) refuse("candidate_behind", behind); }
-    const view = this.teamView(run.teamId);
+    const view = this.policy(run.teamId);
     // The run decides by the graph it copied at start (run.graph): an invalid edit of its own repository's file does not stop it.
     // A pipeline missing for any other reason still does: no repository, the founder's reset (no longer protected), or a team
     // rebound to another repository, whatever that repository's file says.
@@ -1187,7 +1188,7 @@ export class Pipelines {
   }
   private deliverable(actor: WorldAgent, delivery: "handoff" | "review", input?: PipelineGateInput): PipelineRun | null {
     if (!actor.teamId) return null;
-    const view = this.teamView(actor.teamId);
+    const view = this.policy(actor.teamId);
     if (!view.protected) return null;
     // Refusals before the gate runs are gate results too; the gate notes its own.
     const before = (code: string, err: InboxError) => { this.noteGate(actor, { ...input, delivery }, "refused", [{ code }], [err.message]); return err; };
