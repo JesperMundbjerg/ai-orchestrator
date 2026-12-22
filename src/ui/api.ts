@@ -1,5 +1,5 @@
 import type { CrewTreeUpdate, CrewTreeState } from "../shared/crewtree.ts";
-import type { AgentConversation, AgentMoved, LaunchAgentState, SdkPreviewState, AgentSwitch, AllLeadsResult, PermissionAnswerGiven, PermissionItem, FinishedProjectView, InboxState, Item, ItemDetail, MachineState, PageCheck, Project, Reply, ReplyAction, ReviveResult, StandingLane, TranscriptHoldings, TranscriptPurgeResult, Task, Message, Team, WorldAgent, WorldState } from "../shared/types.ts";
+import type { AgentConversation, AgentMoved, LaunchAgentState, ProjectServerState, SdkPreviewState, AgentSwitch, AllLeadsResult, PermissionAnswerGiven, PermissionItem, FinishedProjectView, InboxState, Item, ItemDetail, MachineState, PageCheck, Project, Reply, ReplyAction, ReviveResult, StandingLane, TranscriptHoldings, TranscriptPurgeResult, Task, Message, Team, WorldAgent, WorldState } from "../shared/types.ts";
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
@@ -62,6 +62,8 @@ export const api = {
   setSdkPreview: (enabled: boolean) => request<SdkPreviewState>("POST", "/api/settings/sdk-preview", { enabled }),
   launchAgent: () => request<LaunchAgentState>("GET", "/api/settings/launchagent"),
   setLaunchAgent: (on: boolean) => request<LaunchAgentState>("POST", "/api/settings/launchagent", { on }),
+  projectServers: () => request<ProjectServerState[]>("GET", "/api/settings/project-servers"),
+  projectServer: (project: string, action: "install" | "remove" | "restart") => request<ProjectServerState | null>("POST", `/api/settings/project-servers/${project}`, { action }),
   tellAgent: (agentId: string, text: string, images: string[] = []) => request<Message>("POST", `/api/world/agents/${agentId}/messages`, { text, images, clientId: crypto.randomUUID() }),
   crewTree: () => request<CrewTreeState>("GET", "/api/world/crew-tree"),
   saveCrewTree: (tree: CrewTreeUpdate) => request<CrewTreeState>("PUT", "/api/world/crew-tree", tree),

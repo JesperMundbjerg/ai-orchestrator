@@ -550,7 +550,19 @@ span.lead-toggle { border-radius: 6px; justify-self: start; }
 .sdk-hook-list { margin: 6px 0 4px 18px; padding: 0; }
 .sdk-hook-list li { margin: 3px 0; }
 .sdk-hook-list code { overflow-wrap: anywhere; }
-.launch-agent code { overflow-wrap: anywhere; }
+.launch-agent code, .project-servers code { overflow-wrap: anywhere; }
+.project-server { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 12px 16px; margin-top: 12px; display: grid; gap: 10px; }
+.project-server h3, .project-server p { margin: 0; }
+.project-server .row { align-items: center; }
+.server-status { font-size: 13px; padding: 2px 9px; border-radius: 999px; background: var(--panel-2); color: var(--muted); }
+.server-status.is-running { background: var(--accent-soft); color: var(--ok); }
+.server-status.is-failing { color: var(--warn); outline: 1px solid currentColor; }
+.server-runs { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; }
+.server-runs dt { color: var(--muted); }
+.server-runs dd { margin: 0; }
+.server-differs { border-left: 3px solid var(--milestone); padding-left: 10px; overflow-wrap: anywhere; }
+.server-differs ul { margin: 4px 0 0; padding-left: 18px; }
+.project-server pre { margin: 6px 0 0; padding: 10px; background: var(--panel-2); border-radius: 8px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .transcript-copy { align-items: flex-start; gap: 12px; }
 .team-activity h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 10px; }
 @media (max-width: 900px) { .team-activity { grid-template-columns: 1fr; } }

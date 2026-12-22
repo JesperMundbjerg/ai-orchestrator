@@ -1,4 +1,5 @@
 import { LaunchAgentSetting } from "./LaunchAgentSetting.tsx";
+import { ProjectServersSetting } from "./ProjectServersSetting.tsx";
 import { SdkPreviewSetting } from "./SdkPreviewSetting.tsx";
 import { TranscriptCopies } from "./TranscriptCopies.tsx";
 
@@ -15,6 +16,7 @@ export function Settings({ tick }: { tick: number }) {
       <SdkPreviewSetting tick={tick} />
       <TranscriptCopies tick={tick} />
       <LaunchAgentSetting tick={tick} />
+      <ProjectServersSetting tick={tick} />
     </main>
   );
 }

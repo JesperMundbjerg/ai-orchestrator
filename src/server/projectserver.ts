@@ -140,7 +140,7 @@ export class ProjectServers {
     const code = Number(/^\s*last exit code = (\d+)/m.exec(job!.output)?.[1] ?? 0);
     const killed = /^\s*last terminating signal = (.+)$/m.exec(job!.output)?.[1];
     if (code || killed) return { ...base, status: "failing", why: `It ended ${killed ? `by a signal (${killed})` : `with exit code ${code}`} and nothing answers on port ${port}. It tries again every ${THROTTLE_SECONDS} seconds.` };
-    return { ...base, status: "starting", why: `Nothing answers on port ${port} yet.` };
+    return { ...base, status: "starting", why: `It has been started, and nothing answers on port ${port} yet. That can take a moment.` };
   }
 
   /** `inbox server`: the server of the repository the caller works in, and no other; anyone on a team may ask, its lead may restart. */

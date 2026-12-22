@@ -27,9 +27,9 @@ export function LaunchAgentSetting({ tick }: { tick: number }) {
     return () => { live = false; };
   }, [tick]);
   if (!state?.mac) return null;
-  const toggle = () => {
+  const set = (on: boolean) => {
     setBusy(true);
-    api.setLaunchAgent(!state.installed).then((next) => (setState(next), setError(null)), (e: Error) => setError(e.message)).finally(() => setBusy(false));
+    api.setLaunchAgent(on).then((next) => (setState(next), setError(null)), (e: Error) => setError(e.message)).finally(() => setBusy(false));
   };
   return (
     <section className="settings-section launch-agent">
@@ -48,11 +48,17 @@ export function LaunchAgentSetting({ tick }: { tick: number }) {
       </p>
       <div className="row">
         <button type="button" className={`auto-approve-toggle small${state.installed ? " is-on" : ""}`} role="switch" aria-checked={state.installed}
-          aria-label="Start the office at login" disabled={busy || !state.offered} onClick={toggle}>
+          aria-label="Start the office at login" disabled={busy || !state.offered} onClick={() => set(!state.installed)}>
           <span className="auto-approve-dot" aria-hidden="true" /> {state.installed ? "Installed" : "Off"}
         </button>
       </div>
       <p className="small-note">{state.offered ? now(state) : `Not offered here: ${state.refused}.`}</p>
+      {state.older ? (
+        <div className="row">
+          <p className="warn">This is an older form: {state.older}. Install again writes the file over; it takes effect at the office's next restart or your next login, and the running office and its sessions are not touched.</p>
+          <button type="button" className="ghost small" disabled={busy || !state.offered} onClick={() => set(true)}>Install again</button>
+        </div>
+      ) : null}
       {error ? <p className="warn">{error}</p> : null}
     </section>
   );
