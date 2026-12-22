@@ -14,12 +14,13 @@ import type { HookCallback, HookInput } from "@anthropic-ai/claude-agent-sdk";
 import { briefFlags, firstMate, standingLead } from "../src/server/briefs.ts";
 import { openDatabase } from "../src/server/db.ts";
 import { leadBrief, leadPrefixV2 } from "../src/server/leadrole.ts";
+import { encodeClaudeProjectDir } from "../src/server/records/transcripts.ts";
 import { readKeeperRecord } from "../src/server/sdk/keeper-client.ts";
 import { keeperRuntime, type Person, SdkSource, SeatUnsupportedError } from "../src/server/sdk/sdk-source.ts";
 import { SdkSessions } from "../src/server/sdk/sessions.ts";
-import { DYNAMIC_BOUNDARY, leadPrompt } from "../src/server/seats.ts";
+import { DYNAMIC_BOUNDARY, STARTED_COMMANDS, leadPrompt } from "../src/server/seats.ts";
 import { officeToolsFlags } from "../src/server/talkflags.ts";
-import { LEAD_TOOLS, RESEARCH_AGENT, TINY_LINES, editsInside, leadHook, leadPolicy, teamCommands } from "../src/shared/lead-seat.ts";
+import { LEAD_COMMANDS, LEAD_TOOLS, RESEARCH_AGENT, TINY_LINES, editsInside, leadHook, leadPolicy, teamCommands } from "../src/shared/lead-seat.ts";
 import { OFFICE_TOOLS } from "../src/shared/office-tools.ts";
 import { git } from "./helpers.ts";
 import { alive, until } from "./keeper-helpers.ts";
@@ -81,13 +82,44 @@ test("a lead's shell runs one listed command: git for landing, the checks and it
   assert.deepEqual(teamCommands(null), []);
 });
 
+test("a refused command names what the seat does run, the project's own included, where a project adds its land command, and that crew cannot land", () => {
+  const why = (command: string, extra?: string[], now?: () => string[]) => {
+    const v = leadPolicy("Bash", { command }, CHECKOUT, extra, now);
+    assert.equal(v.allow, false, command);
+    return (v as { reason: string }).reason;
+  };
+  const named = why("node land.mjs dev", ["npm run lint", "bin/land"]);
+  for (const command of [...LEAD_COMMANDS, "npm run lint", "bin/land"]) assert.ok(named.includes(command), command);
+  assert.match(named, /land\.publish in orchestrator\.json/);
+  assert.match(named, /Never hand landing to crew: only the run's lead can deliver/);
+  assert.doesNotMatch(named, /started before/, "nothing in the file would allow it");
+  assert.match(why("node land.mjs dev"), /this project lists none of its own/);
+
+  // The project's file lists it now, and did not when the session started: said, and still refused.
+  const added = why("bin/land dev", ["npm run lint"], () => ["npm run lint", "bin/land"]);
+  assert.match(added, /started before its project's orchestrator\.json allowed this command/);
+  assert.match(added, /Ask the founder to move it to its terminal and back to the office/);
+  assert.match(added, /only the run's lead can deliver/);
+
+  // The file is read again only to word such a refusal.
+  let reads = 0;
+  const now = () => { reads++; return ["bin/land"]; };
+  assert.equal(leadPolicy("Bash", { command: "git status" }, CHECKOUT, [], now).allow, true);
+  assert.equal(leadPolicy("Write", { file_path: inside }, CHECKOUT, [], now).allow, false);
+  assert.match(why("bin/land dev && git push", [], now), /One command at a time/);
+  assert.equal(reads, 0);
+  why("bin/land dev", [], now);
+  assert.equal(reads, 1);
+});
+
 test("the office's tools run as called (their side effects are keyed on claude's tool_use id), and the hook decides only refusals", async () => {
   assert.deepEqual(leadPolicy("mcp__office__say", { thread: "t1", text: "hi" }, CHECKOUT), { allow: true }, "no input is rewritten");
   const hook = leadHook(CHECKOUT, ["bin/land"]);
   const ask = (tool_name: string, tool_input: Record<string, unknown>) =>
     hook({ hook_event_name: "PreToolUse", tool_name, tool_input, tool_use_id: "toolu_1", session_id: "s", transcript_path: "/x", cwd: "/x" } as HookInput, "toolu_1", { signal: new AbortController().signal });
+  const refused = leadPolicy("Bash", { command: "touch probe" }, CHECKOUT, ["bin/land"]) as { reason: string };
   assert.deepEqual(await ask("Bash", { command: "touch probe" }), {
-    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "A lead runs only the checks and git for landing; delegate anything else." },
+    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refused.reason },
   });
   assert.deepEqual(await ask("Bash", { command: "bin/land dev" }), {}, "no decision: the seat's own rules (dontAsk, allowedTools) still decide");
   assert.deepEqual(await ask("mcp__office__say", { text: "hi" }), {});
@@ -133,15 +165,41 @@ function office(t: TestContext) {
   const rules = { defaultMode: "acceptEdits" as const, allow: ["Bash(rm:*)"], ask: [], deny: ["Bash(curl:*)"], notes: [] };
   const person = (): Person => ({ executable: "/nonexistent/claude", env: { HOME: root, PATH: "/usr/bin:/bin" }, home: root, rules });
   const claude = scriptedClaude(answering());
-  const sessions = new SdkSessions(db, join(root, "sessions"));
-  const sdk = new SdkSource(sessions, {
-    runtime: { person: async () => person(), connect: async () => ({ detach: () => {} }), query: claude.query },
-    receiptMs: 2000,
-    driver: { wedgeMs: 500, settleMs: 50, graceMs: 500 },
-    release: { releaseMs: 50, pollMs: 5 },
-  });
-  t.after(() => sdk.stop());
-  return { repo, sessions, claude, sdk };
+  // The one process the office sees is a stand-in keeper, for the sessions `restart` reattaches.
+  const START = "Thu Dec 17 10:00:00 2026";
+  let kept = "";
+  const sessions = new SdkSessions(db, join(root, "sessions"), { processes: {
+    start: (pid) => (kept && pid === 4242 ? START : null),
+    pgid: (pid) => (kept && pid === 4242 ? pid : null),
+    command: (pid) => (kept && pid === 4242 ? `node keeper.ts --dir ${kept}` : null),
+    signal: () => { throw new Error("nothing is signalled"); },
+  } });
+  const logged: string[] = [];
+  const source = () => {
+    const made = new SdkSource(sessions, {
+      runtime: { person: async () => person(), connect: async () => ({ detach: () => {} }), query: claude.query },
+      receiptMs: 2000,
+      driver: { wedgeMs: 500, settleMs: 50, graceMs: 500 },
+      release: { releaseMs: 50, pollMs: 5 },
+      log: (line) => { logged.push(line); },
+    });
+    t.after(() => made.stop());
+    return made;
+  };
+  const o = {
+    repo, home: root, sessions, claude, logged, sdk: source(),
+    /** The office goes and another comes back, to the session `handle`, whose keeper still runs. */
+    async restart(handle: string) {
+      o.sdk.stop();
+      kept = sessions.folder(handle.slice(4));
+      writeFileSync(join(kept, "keeper.json"), JSON.stringify({ v: 1, keeper: "test", token: "t", pid: 4242, pgid: 4242, start: START, socket: "/nonexistent", harness: null, exit: null }));
+      const before = claude.attachments.length;
+      o.sdk = source();
+      await o.sdk.start();
+      assert.deepEqual([o.sdk.live().map((l) => l.paneId), claude.attachments.length], [[handle], before + 1], "reattached");
+    },
+  };
+  return o;
 }
 
 const BRIEF = `You run the project "Orbit". ${firstMate(leadBrief("Orbit", false, { text: "", path: "" }, [], 2), 2)}`;
@@ -174,6 +232,96 @@ test("a lead started in the office on talk v2 runs in its seat: its prompt parts
   const edit = (file_path: string) => (policy!.hooks[0] as HookCallback)({ hook_event_name: "PreToolUse", tool_name: "Edit", tool_input: { file_path, old_string: "a", new_string: "b" } } as HookInput, "toolu_2", { signal: new AbortController().signal });
   assert.deepEqual(await edit(join(o.repo, "orchestrator.json")), {}, "an edit in the checkout it was started in");
   assert.equal(((await edit(join(dirname(o.repo), "elsewhere.ts"))) as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision, "deny", "none outside it");
+});
+
+/** Starts a lead in its seat; with `sessionId`, on the conversation claude has under it, as a move back into the office does. */
+async function startLead(o: ReturnType<typeof office>, sessionId?: string) {
+  const handle = o.sdk.open(o.repo, { seat: "lead", ...(sessionId ? { sessionId } : {}) });
+  await o.sdk.startAgent(handle, "lead-orbit", "claude", ["--model", "opus", ...briefFlags("claude", o.repo, BRIEF, 2)]);
+  return handle;
+}
+
+/** What the policy hook the latest claude was given says to a command: null when it gives no decision. */
+async function told(o: ReturnType<typeof office>, command: string): Promise<string | null> {
+  const hook = o.claude.latest().options.hooks!.PreToolUse![0]!.hooks[0] as HookCallback;
+  const out = await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } } as HookInput, "toolu_1", { signal: new AbortController().signal });
+  const said = (out as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } }).hookSpecificOutput;
+  if (!said) return null;
+  assert.equal(said.permissionDecision, "deny");
+  return said.permissionDecisionReason!;
+}
+
+const lists = (o: ReturnType<typeof office>, publish: string) =>
+  writeFileSync(join(o.repo, "orchestrator.json"), JSON.stringify({ checks: { changed: "npm run lint && npm test" }, land: { publish } }));
+const STARTED_BEFORE = /started before its project's orchestrator\.json allowed this command/;
+
+test("a land command added to orchestrator.json while a lead runs stays refused, said as such, and runs once the founder has moved it out and back", async (t) => {
+  const o = office(t);
+  const first = await startLead(o);
+  assert.match((await told(o, "bin/land dev"))!, /this project's own: npm run lint, git push origin main\. A project adds its land command as land\.publish/);
+
+  lists(o, "bin/land");
+  assert.match((await told(o, "bin/land dev"))!, STARTED_BEFORE);
+  assert.match((await told(o, "touch probe"))!, /A lead's seat runs only/, "one the file does not list is refused as before");
+  assert.equal(await told(o, "npm run lint"), null, "what it started with still runs");
+
+  // The same conversation, started again in the office: a resume.
+  const conversation = o.sessions.get(first.slice(4))!.sessionId!;
+  await o.sdk.closePane(first);
+  const transcripts = join(o.home, ".claude", "projects", encodeClaudeProjectDir(o.repo));
+  mkdirSync(transcripts, { recursive: true });
+  writeFileSync(join(transcripts, `${conversation}.jsonl`), `${JSON.stringify({ type: "user", sessionId: conversation })}\n`);
+  const moved = await startLead(o, conversation);
+  assert.equal(o.claude.latest().options.resume, conversation);
+  assert.equal(await told(o, "bin/land dev"), null);
+  assert.ok(o.claude.latest().options.allowedTools?.includes("Bash(bin/land:*)"));
+
+  // And it is this start's commands a later office finds.
+  await o.restart(moved);
+  assert.equal(await told(o, "bin/land dev"), null);
+});
+
+test("after an office restart a lead's seat still decides by the commands its claude was started with, so it says why a newer one is refused", async (t) => {
+  const o = office(t);
+  const handle = await startLead(o);
+  const allowed = o.claude.latest().options.allowedTools!;
+  assert.ok(allowed.includes("Bash(npm run lint:*)") && !allowed.includes("Bash(bin/land:*)"));
+
+  lists(o, "bin/land");
+  for (const restart of ["first", "second"]) {
+    await o.restart(handle);
+    assert.match((await told(o, "bin/land dev"))!, STARTED_BEFORE, `${restart} restart: claude would refuse it, so the seat says why`);
+    for (const command of ["npm run lint", "git push origin main", "git status"]) assert.equal(await told(o, command), null, command);
+    const other = (await told(o, "touch probe"))!;
+    assert.ok(other.includes("this project's own: npm run lint, git push origin main.") && !other.includes("bin/land"), "it names what the seat runs, not what the file lists since");
+  }
+});
+
+test("a lead whose started commands were not kept, or cannot be read, still starts and reattaches, and goes by what the project lists now", async (t) => {
+  const o = office(t);
+  const handle = await startLead(o);
+  const file = join(o.sessions.folder(handle.slice(4)), STARTED_COMMANDS);
+  lists(o, "bin/land");
+  for (const [what, spoil] of [
+    ["missing", () => rmSync(file)],
+    ["cut short", () => writeFileSync(file, '["npm run li')],
+    ["not a list of commands", () => writeFileSync(file, '{"commands":[1]}')],
+    ["not a list of words", () => writeFileSync(file, "[1]")],
+  ] as const) {
+    spoil();
+    await o.restart(handle);
+    assert.equal(await told(o, "bin/land dev"), null, `${what}: claude itself decides, as before`);
+    assert.match((await told(o, "touch probe"))!, /A lead's seat runs only/, what);
+  }
+
+  // A folder that cannot take the file costs the session nothing but the explanation.
+  const other = o.sdk.open(o.repo, { seat: "lead" });
+  mkdirSync(join(o.sessions.folder(other.slice(4)), STARTED_COMMANDS));
+  await o.sdk.startAgent(other, "lead-atlas", "claude", ["--model", "opus", ...briefFlags("claude", o.repo, BRIEF, 2)]);
+  assert.ok(o.sdk.live().some((l) => l.paneId === other));
+  assert.equal(await told(o, "bin/land dev"), null);
+  assert.match((await told(o, "touch probe"))!, /A lead's seat runs only/);
+  assert.ok(o.logged.some((line) => line.includes(other) && /were not kept/.test(line)), "and the log says so");
 });
 
 test("a lead in the office runs only on talk v2: started without the office's tools it is refused, and nothing runs", async (t) => {

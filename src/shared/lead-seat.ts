@@ -138,11 +138,27 @@ const runs = (words: readonly string[], command: string) => {
   return own.length > 0 && own.every((w, i) => words[i] === w);
 };
 
+/** Landing is the lead's: said with every refused command, since a lead told only to delegate handed its landing to crew. */
+const LANDING = "Never hand landing to crew: only the run's lead can deliver.";
+
+/**
+ * Why a command the seat does not list is refused, and what the lead can do about it. `now` reads the project's commands
+ * as its orchestrator.json has them now: one listed there since the session started is still refused, because a session
+ * keeps the commands it started with.
+ */
+function unlisted(words: readonly string[], extra: readonly string[], now: () => readonly string[]): string {
+  if (now().some((c) => runs(words, c))) {
+    return `This session started before its project's orchestrator.json allowed this command, and a session keeps the commands it started with. Ask the founder to move it to its terminal and back to the office; then the command runs. ${LANDING}`;
+  }
+  const own = extra.length ? `and this project's own: ${extra.join(", ")}` : "and this project lists none of its own";
+  return `A lead's seat runs only ${LEAD_COMMANDS.join(", ")}, ${own}. A project adds its land command as land.publish in orchestrator.json. Delegate other work. ${LANDING}`;
+}
+
 /**
  * The policy, as a pure function: a tool's name and input in, a verdict out. `cwd` is the lead's checkout, `extra` the
- * team's own commands.
+ * team's own commands as the session started with them. `now` reads them again, only to word a refusal: it never allows.
  */
-export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: string, extra: readonly string[] = []): LeadVerdict {
+export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: string, extra: readonly string[] = [], now: () => readonly string[] = () => []): LeadVerdict {
   if (tool === "Agent" || tool === "Task") {
     return input.subagent_type === "research" ? { allow: true }
       : { allow: false, reason: "Only the research subagent (read-only) works for a lead; delegate anything else to crew." };
@@ -162,7 +178,7 @@ export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: st
     const words = singleCommandWords(String(input.command ?? "").trim());
     if (!words) return { allow: false, reason: "One command at a time, with no chaining, pipes, redirection, substitution or expansion outside quotes." };
     const ok = [...LEAD_COMMANDS, ...extra].some((c) => runs(words, c));
-    return ok ? { allow: true } : { allow: false, reason: "A lead runs only the checks and git for landing; delegate anything else." };
+    return ok ? { allow: true } : { allow: false, reason: unlisted(words, extra, now) };
   }
   return { allow: true };
 }
@@ -171,10 +187,10 @@ export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: st
  * The policy as a PreToolUse hook: a refusal denies the call with its reason; anything else gives no decision, so the
  * seat's own rules (`dontAsk`, `allowedTools`) still decide. Registered with no matcher and to fail closed (the host).
  */
-export function leadHook(cwd: string, extra: readonly string[] = []): HookCallback {
+export function leadHook(cwd: string, extra: readonly string[] = [], now?: () => readonly string[]): HookCallback {
   return async (hookInput) => {
     if (hookInput.hook_event_name !== "PreToolUse") return {};
-    const v = leadPolicy(hookInput.tool_name, (hookInput.tool_input ?? {}) as Record<string, unknown>, cwd, extra);
+    const v = leadPolicy(hookInput.tool_name, (hookInput.tool_input ?? {}) as Record<string, unknown>, cwd, extra, now);
     if (v.allow) return {};
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: v.reason } };
   };

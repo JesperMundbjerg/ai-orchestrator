@@ -30,8 +30,8 @@ import { claudeGuard, pipelineGuard } from "./pipeline-guard.ts";
 import { claudeProjectHooks, keepHookSet, keptHookSet, readHookSet, runsAny, sessionEndHooks, shownSet } from "./project-hooks.ts";
 import { piSkillArgs, projectSkillGate, projectSkills, stageProjectPlugin } from "./project-skills.ts";
 import { PI_HOOK_SET_ENV } from "./hook-steps.ts";
-import type { ClaudeSessionSpec } from "./claude-options.ts";
-import { crewShape, leadShape } from "../seats.ts";
+import type { ClaudeSessionSpec, SessionShape } from "./claude-options.ts";
+import { commandsAt, crewShape, keepCommands, keptCommands, leadShape, type SeatInput } from "../seats.ts";
 import { type PermissionRules, personRules, settingsFiles } from "./claude-permissions.ts";
 import { readConversation } from "./claude-conversation.ts";
 import { canResume, locateTranscript, recordedUuids } from "./claude-transcript.ts";
@@ -767,7 +767,7 @@ export class SdkSource {
     const skills = record.seat === "lead" ? null : this.projectPlugin(record, how);
     const spec: ClaudeSessionSpec = {
       // On a reattach a lead's shape is made again, so claude registers its policy hook with this office.
-      shape: record.seat === "lead" ? leadShape(seat) : crewShape(seat),
+      shape: record.seat === "lead" ? this.leadSeat(record, how, seat) : crewShape(seat),
       cwd: record.cwd,
       executable: person.executable,
       env,
@@ -792,6 +792,24 @@ export class SdkSource {
       handled: connection.handled ? (uuid) => connection.handled!(uuid) : undefined,
       ...this.options.driver,
     });
+  }
+
+  /**
+   * A lead's shape. Its claude keeps the allowed commands it was started with, so a start keeps them in the session's folder
+   * and a reattach decides by those: the policy never passes a command claude itself then refuses. When they cannot be
+   * read, a reattach goes by what the project lists now; not being able to keep them never costs a start.
+   */
+  private leadSeat(record: SdkSessionRecord, how: "start" | "attach", seat: SeatInput): SessionShape {
+    const folder = this.sessions.folder(record.id);
+    const now = commandsAt(record.cwd);
+    if (how === "attach") return leadShape(seat, keptCommands(folder) ?? now(), now);
+    const commands = now();
+    try {
+      keepCommands(folder, commands);
+    } catch (err) {
+      this.log(`${SDK_HANDLE}${record.id}: the commands its seat started with were not kept: ${errorText(err)}`);
+    }
+    return leadShape(seat, commands, now);
   }
 
   /**

@@ -5,6 +5,8 @@
 //     parts: what every lead is told (the same bytes for every team), the SDK's cache boundary, then the team's part, so
 //     every team's lead shares one cacheable prefix. It runs only on talk v2: its office tools are its only way to talk,
 //     since its shell runs no `inbox` command.
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { Adapters } from "./adapter.ts";
 import { briefArgument } from "./briefs.ts";
 import { leadPrefixV2 } from "./leadrole.ts";
@@ -40,22 +42,47 @@ export function leadPrompt(append: string, prefix: string | null = leadPrefixV2(
   return rest ? [prefix, DYNAMIC_BOUNDARY, rest] : [prefix];
 }
 
-/** The commands of the team working at `cwd` from its repository's orchestrator.json (checks, land), read now. */
 const adapters = new Adapters();
-function commandsAt(cwd: string): string[] {
+
+/**
+ * Reads the commands of the team working at `cwd` from its repository's orchestrator.json (checks, land), as the file is
+ * at each call. The checkout is looked up once, so a later call runs no git.
+ */
+export function commandsAt(cwd: string): () => string[] {
   const checkout = checkoutOf(cwd);
-  return checkout ? teamCommands(adapters.read(checkout.repoRoot, checkout.repoName).adapter) : [];
+  return () => (checkout ? teamCommands(adapters.read(checkout.repoRoot, checkout.repoName).adapter) : []);
 }
 
-/** A lead's seat: its prompt parts, its tools and research agent, `dontAsk` with only these allowed, and the policy hook. */
-export function leadShape(input: SeatInput, commands: readonly string[] = commandsAt(input.cwd)): SessionShape {
+/** In a lead session's own folder: the project's commands its claude was started with. */
+export const STARTED_COMMANDS = "started-commands.json";
+
+/** Keeps them at a start: claude's allowed list is on its command line, so a reattach cannot change it or ask for it. */
+export function keepCommands(folder: string, commands: readonly string[]): void {
+  writeFileSync(join(folder, STARTED_COMMANDS), JSON.stringify(commands), { mode: 0o600 });
+}
+
+/** The commands kept in `folder`, or null when none can be read: a session started before they were kept. */
+export function keptCommands(folder: string): string[] | null {
+  try {
+    const kept: unknown = JSON.parse(readFileSync(join(folder, STARTED_COMMANDS), "utf8"));
+    return Array.isArray(kept) && kept.every((c) => typeof c === "string") ? kept : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A lead's seat: its prompt parts, its tools and research agent, `dontAsk` with only these allowed, and the policy hook.
+ * `commands` are the project's own that its claude was started with; `now` reads them as the project lists them now.
+ */
+export function leadShape(input: SeatInput, commands: readonly string[], now: () => readonly string[]): SessionShape {
   return {
     seat: "lead",
     systemPrompt: { parts: leadPrompt(input.append) },
     tools: LEAD_TOOLS,
     agents: { research: RESEARCH_AGENT },
     allowedTools: leadAllowedTools(input.officeTools, commands),
-    policy: leadHook(input.cwd, commands),
+    policy: leadHook(input.cwd, commands, now),
   };
 }
 
