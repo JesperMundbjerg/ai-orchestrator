@@ -861,11 +861,11 @@ export class SdkSource {
     // This office's address, so its own commands in the session (and the guard's gate) reach the office that runs it.
     const env = { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env, INBOX_URL: serviceUrl() };
     const guard = pipelineGuard(record.cwd).claude;
-    // The project's skills and subagents, for crew: a lead's tools are the office's lead shape.
-    const skills = record.seat === "lead" ? null : this.projectPlugin(record, how);
+    // The project's skills, and for crew its subagents: a lead's one subagent is the office's own.
+    const skills = this.projectPlugin(record, how);
     const spec: ClaudeSessionSpec = {
       // On a reattach a lead's shape is made again, so claude registers its policy hook with this office.
-      shape: record.seat === "lead" ? this.leadSeat(record, how, seat) : crewShape(seat),
+      shape: record.seat === "lead" ? this.leadSeat(record, how, { ...seat, skills: !!skills }) : crewShape(seat),
       cwd: record.cwd,
       executable: person.executable,
       env,
@@ -881,7 +881,7 @@ export class SdkSource {
       // The project's own hooks, from the set the session runs: registered again on a reattach, as the guard is.
       ...(made.hooks?.runs ? { projectHooks: claudeProjectHooks("error" in made.hooks.loaded ? made.hooks.loaded : made.hooks.loaded.runs, env, record.cwd, (line) => this.log(`${SDK_HANDLE}${record.id}: ${line}`)) } : {}),
       // Its gate is registered again on a reattach, as the guard is; the plugin is what the running claude loaded.
-      ...(skills ? { projectSkills: { plugin: skills, gate: projectSkillGate(skills) } } : {}),
+      ...(skills ? { projectSkills: { plugin: skills, gate: projectSkillGate(skills, record.seat === "lead" ? "lead" : "crew") } } : {}),
     };
     return new ClaudeDriver(spec, made.onEvent, {
       query: this.runtime.query,
@@ -932,7 +932,7 @@ export class SdkSource {
 
   /** The checkout's skills and subagents a session is handed, what is not handed to it said in the log. */
   private checkedSkills(record: SdkSessionRecord) {
-    const found = projectSkills(record.cwd);
+    const found = projectSkills(record.cwd, record.seat === "lead" ? "lead" : "crew");
     for (const r of found.refused) this.log(`${SDK_HANDLE}${record.id}: the project's ${r.kind} ${r.name} is not handed to the session: ${r.why}`);
     return found;
   }

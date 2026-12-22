@@ -79,6 +79,12 @@ export function skillRefusal(text: string): string | null {
   return null;
 }
 
+/** Why a skill any crew member may use is not handed to a lead: it would run in a subagent, and a lead has only the research one. */
+export function leadSkillRefusal(text: string): string | null {
+  const keys = frontmatter(text);
+  return skillRefusal(text) ?? (keys.has("context") || keys.has("agent") ? "it runs in a subagent of its own, and only the research subagent works for a lead" : null);
+}
+
 /** Why a subagent is not handed to a session. */
 export function agentRefusal(text: string): string | null {
   const keys = frontmatter(text);
@@ -86,8 +92,8 @@ export function agentRefusal(text: string): string | null {
   return null;
 }
 
-/** The checkout's skills (a folder holding a SKILL.md, the first skill folder holding a name winning) and subagents, checked. */
-export function projectSkills(cwd: string): ProjectSkills {
+/** The checkout's skills (a folder holding a SKILL.md, the first skill folder holding a name winning) and subagents, checked. A lead gets the skills only. */
+export function projectSkills(cwd: string, seat: "crew" | "lead" = "crew"): ProjectSkills {
   const out: ProjectSkills = { skills: [], agents: [], refused: [] };
   const seen = new Set<string>();
   for (const root of PROJECT_SKILL_DIRS.map((d) => join(cwd, d))) {
@@ -97,11 +103,13 @@ export function projectSkills(cwd: string): ProjectSkills {
       const text = read(join(dir, "SKILL.md"));
       if (text === null) continue;
       seen.add(name);
-      const why = skillRefusal(text);
+      const why = seat === "lead" ? leadSkillRefusal(text) : skillRefusal(text);
       if (why) out.refused.push({ kind: "skill", name, why });
       else out.skills.push({ name, dir });
     }
   }
+  // A lead's one subagent is the office's own.
+  if (seat === "lead") return out;
   for (const entry of entries(join(cwd, PROJECT_AGENTS_DIR))) {
     if (entry.startsWith(".") || !entry.endsWith(".md")) continue;
     const file = join(cwd, PROJECT_AGENTS_DIR, entry);
@@ -151,26 +159,28 @@ export function piSkillArgs(found: ProjectSkills): string[] {
 }
 
 const REFUSED = "This skill of the project's now has a part that acts by itself (hooks, allowed-tools or a command run as it loads), which the office does not hand a session, so it was not loaded.";
+const NOT_THE_PROJECTS = "A lead uses only its project's own skills, as the office hands them, and this is not one of them.";
 const UNCHECKED = "A skill of the project's staged for this session now has a part that acts by itself, and this call names no skill the office could check, so it was not loaded.";
 
 /**
  * Asked before each Skill call (PreToolUse, matcher Skill): a staged skill reads as it does now through its link, so one
  * edited since the start to act by itself is refused. Fails closed: while any staged skill would be refused, a call
- * naming none of them is refused too, since claude may know a skill by a name this misses.
+ * naming none of them is refused too, since claude may know a skill by a name this misses. A lead's call must name one of
+ * them: claude has skills of its own, and a lead's seat is not theirs to widen.
  */
-export function projectSkillGate(plugin: string): HookCallback {
+export function projectSkillGate(plugin: string, seat: "crew" | "lead" = "crew"): HookCallback {
   return async (input) => {
     if (input.hook_event_name !== "PreToolUse" || input.tool_name !== "Skill") return {};
     const staged = entries(join(plugin, "skills")).map((folder) => {
       const text = read(join(plugin, "skills", folder, "SKILL.md")) ?? "";
       const named = frontmatter(text).get("name")?.replace(/^["']|["']$/g, "");
-      return { names: [folder, ...(named ? [named] : [])], refused: skillRefusal(text) !== null };
+      return { names: [folder, ...(named ? [named] : [])], refused: (seat === "lead" ? leadSkillRefusal(text) : skillRefusal(text)) !== null };
     });
-    if (!staged.some((s) => s.refused)) return {};
+    if (seat === "crew" && !staged.some((s) => s.refused)) return {};
     const asked = (input.tool_input as { skill?: unknown } | undefined)?.skill;
     const name = typeof asked === "string" ? (asked.replace(/^\//, "").split(":").at(-1) ?? "") : "";
     const matched = staged.filter((s) => s.names.includes(name));
-    const reason = !matched.length ? UNCHECKED : matched.some((s) => s.refused) ? REFUSED : null;
+    const reason = !matched.length ? (seat === "lead" ? NOT_THE_PROJECTS : UNCHECKED) : matched.some((s) => s.refused) ? REFUSED : null;
     return reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {};
   };
 }

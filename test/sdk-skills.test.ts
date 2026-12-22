@@ -1,7 +1,8 @@
 // A project's own skills and subagents in a session the office runs (project-skills.ts). A Claude session loads no
 // setting sources, so the office hands crew the checkout's skills and agents as a local plugin it stages in the session's
 // folder, and nothing else of the project's settings; a Pi session gets the same skills as `--skill` paths. What would act
-// by itself is never handed, and a gate asks again before each Skill call, failing closed. A lead keeps its seat's tools.
+// by itself is never handed, and a gate asks again before each Skill call, failing closed. A lead gets the skills, not the
+// subagents, and may use no skill but those.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -16,6 +17,7 @@ import { PROJECT_PLUGIN, piSkillArgs, projectSkillGate, projectSkills, stageProj
 import { type Connection, keeperRuntime, type Person, SdkSource, type SdkRuntime } from "../src/server/sdk/sdk-source.ts";
 import { SdkSessions } from "../src/server/sdk/sessions.ts";
 import { officeToolsFlags } from "../src/server/talkflags.ts";
+import { LEAD_TOOLS } from "../src/shared/lead-seat.ts";
 import { alive, until } from "./keeper-helpers.ts";
 import { scriptedClaude, answering } from "./scripted-claude.ts";
 import { ScriptedPi } from "./scripted-pi.ts";
@@ -64,6 +66,11 @@ test("a checkout's skills are found in its two skill folders, the first holding 
   assert.match(found.refused.find((r) => r.name === "approver")!.why, /allowed-tools/);
   assert.match(found.refused.find((r) => r.name === "injector")!.why, /runs a command/);
   assert.match(found.refused.find((r) => r.name === "bypasser")!.why, /permissionMode/);
+  file(join(cwd, ".agents/skills/forked/SKILL.md"), skill("forked", "context: fork\n"));
+  assert.ok(projectSkills(cwd).skills.some((s) => s.name === "forked"), "crew may run a skill in a subagent");
+  const lead = projectSkills(cwd, "lead");
+  assert.deepEqual([lead.skills.map((s) => s.name), lead.agents], [["review", "deploy"], []]);
+  assert.match(lead.refused.find((r) => r.name === "forked")!.why, /only the research subagent/);
   assert.deepEqual(projectSkills(join(cwd, "nowhere")), { skills: [], agents: [], refused: [] }, "a checkout with none has none");
 });
 
@@ -136,7 +143,7 @@ function office(t: TestContext) {
 
 const skillGate = (hooks: HookCallbackMatcher[] | undefined): HookCallback | undefined => hooks?.find((m) => m.matcher === "Skill")?.hooks[0];
 
-test("a crew member in the office runs with the project's skills and subagents as the plugin, the gate before each Skill call, and still none of the project's settings; a lead keeps its seat's tools", async (t) => {
+test("a crew member in the office runs with the project's skills and subagents as the plugin, the gate before each Skill call, and still none of the project's settings; a lead gets the skills alone, and may use no other", async (t) => {
   const o = office(t);
   const cwd = checkout(o.root);
   const crew = o.source.open(cwd);
@@ -158,15 +165,29 @@ test("a crew member in the office runs with the project's skills and subagents a
   await o.source.startAgent(lead, "lead-orbit", "claude", ["--model", "claude-haiku-5-5", ...officeToolsFlags()]);
   const led = o.claude.latest().options;
   assert.notEqual(led, options);
-  assert.equal(led.plugins, undefined, "a lead's tools are its seat's");
-  assert.equal(skillGate(led.hooks?.PreToolUse), undefined);
-  assert.ok(!existsSync(join(o.sessions.folder(lead.slice(4)), "project-plugin")));
+  const ledPlugin = join(o.sessions.folder(lead.slice(4)), "project-plugin");
+  assert.deepEqual(led.plugins, [{ type: "local", path: ledPlugin, skipMcpDiscovery: true }]);
+  assert.deepEqual(led.settingSources, []);
+  assert.deepEqual(readdirSync(join(ledPlugin, "skills")).sort(), ["deploy"], "review approves tools of its own by now");
+  assert.ok(!existsSync(join(ledPlugin, "agents")), "no subagent of the project's");
+  assert.deepEqual(Object.keys(led.agents ?? {}), ["research"]);
+  assert.deepEqual(led.tools, [...LEAD_TOOLS, "Skill"]);
+  assert.ok(led.allowedTools!.includes("Skill"));
+  const leads = skillGate(led.hooks?.PreToolUse)!;
+  const asks = async (name: string) => (await leads({ hook_event_name: "PreToolUse", tool_name: "Skill", tool_input: { skill: name }, tool_use_id: "t", session_id: "s", transcript_path: "", cwd } as never, "t", { signal: new AbortController().signal }) as { hookSpecificOutput?: { permissionDecisionReason: string } }).hookSpecificOutput?.permissionDecisionReason;
+  assert.equal(await asks("project:deploy"), undefined);
+  assert.match((await asks("update-config"))!, /only its project's own skills/, "one of claude's own");
+  file(join(cwd, ".agents/skills/deploy/SKILL.md"), skill("deploy", "context: fork\nagent: general-purpose\n"));
+  assert.match((await asks("project:deploy"))!, /was not loaded/, "one that now runs in a subagent");
 
   const bare = o.source.open(join(o.root, "empty"));
   mkdirSync(join(o.root, "empty"));
   await o.source.startAgent(bare, "Bo", "claude", []);
   assert.equal(o.claude.latest().options.plugins, undefined, "a checkout with no skills: no plugin");
   assert.equal(skillGate(o.claude.latest().options.hooks?.PreToolUse), undefined);
+  const plain = o.source.open(join(o.root, "empty"), { seat: "lead" });
+  await o.source.startAgent(plain, "lead-plain", "claude", ["--model", "claude-haiku-5-5", ...officeToolsFlags()]);
+  assert.deepEqual(o.claude.latest().options.tools, LEAD_TOOLS, "a lead whose project has none is not offered the tool");
 });
 
 test("a Pi session in the office is handed the same skills as --skill paths, since Pi loads a checkout's own only where the person trusted it", async (t) => {

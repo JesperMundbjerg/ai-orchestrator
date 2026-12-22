@@ -27,6 +27,8 @@ export interface SeatInput {
   append: string;
   /** The office's tools it may call (`mcp__office…`); none on talk v1. */
   officeTools: readonly string[];
+  /** Its project's skills are staged for it (project-skills.ts). */
+  skills?: boolean;
 }
 
 /**
@@ -53,6 +55,9 @@ export function commandsAt(cwd: string): () => string[] {
   const checkout = checkoutOf(cwd);
   return () => (checkout ? teamCommands(adapters.read(checkout.repoRoot, checkout.repoName).adapter) : []);
 }
+
+/** Offered to a lead only with its project's skills staged for it; which ones it may use is the skill gate's (project-skills.ts). */
+const SKILL_TOOL = "Skill";
 
 /** In a lead session's own folder: the reading git commands, the office's own for a lead and the project's own that its claude was started with. */
 export const STARTED_COMMANDS = "started-commands.json";
@@ -84,9 +89,9 @@ export function leadShape(input: SeatInput, commands: readonly string[], now: ()
   return {
     seat: "lead",
     systemPrompt: { parts: leadPrompt(input.append) },
-    tools: LEAD_TOOLS,
+    tools: input.skills ? [...LEAD_TOOLS, SKILL_TOOL] : LEAD_TOOLS,
     agents: { research: RESEARCH_AGENT },
-    allowedTools: leadAllowedTools(input.officeTools, commands),
+    allowedTools: [...leadAllowedTools(input.officeTools, commands), ...(input.skills ? [SKILL_TOOL] : [])],
     policy: leadHook(input.cwd, commands, now, lacks),
     env: LEAD_ENV,
   };
