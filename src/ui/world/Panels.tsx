@@ -240,7 +240,7 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
               <button className="member" onClick={() => onAgent(m.id)}>
                 <span className="lamp" style={{ background: LAMP[m.status].color }} title={agentLabel(m)} />
                 <span className="member-name">{m.name}{m.role === "lead" ? <span className="muted"> · {leadTitle(team).toLowerCase()}</span> : null}</span>
-                <span className="muted member-doing">{m.stoppedWhy ? agentLabel(m) : doing(m) || agentLabel(m)}{m.helpers.length ? ` · ${m.helpers.length} ${m.helpers.length === 1 ? "helper" : "helpers"}` : ""}</span>
+                <span className="muted member-doing">{m.stoppedWhy || m.terminalAsks ? agentLabel(m) : doing(m) || agentLabel(m)}{m.helpers.length ? ` · ${m.helpers.length} ${m.helpers.length === 1 ? "helper" : "helpers"}` : ""}</span>
               </button>
             </li>
           ))}

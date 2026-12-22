@@ -202,6 +202,12 @@ export class Herdr implements PresenceSource, AgentSource {
     return stdout;
   }
 
+  /** The last lines that stand in the pane, without colours and rules, as a person would read them. */
+  async screen(paneId: string, last = 10): Promise<string[]> {
+    return (await this.readVisible(paneId)).replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").split("\n")
+      .map((l) => l.replace(/\p{Cc}/gu, "").replace(/\s+/g, " ").trim().slice(0, 160)).filter((l) => /[\p{L}\p{N}]/u.test(l)).slice(-last);
+  }
+
   /** Fresh pre-claim guard: --until working checks uptake AFTER typing, not permission to type.
    * Reconcile the same presence used by the office; a cached idle snapshot is insufficient. */
   async canPrompt(paneId: string): Promise<boolean> {

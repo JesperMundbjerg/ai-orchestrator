@@ -21,8 +21,9 @@ export const TEAM_LAMP: Record<TeamStatus, { color: string; label: string }> = {
   offline: { color: "#6b7280", label: "offline" },
 };
 
-/** What an agent's lamp says: why it stopped when its session stopped on its own (stoppedWhy), else its status. */
+/** What an agent's lamp says: what its restart waits at in its terminal, why its session stopped on its own (stoppedWhy), else its status. */
 export function agentLabel(agent: WorldAgent): string {
+  if (agent.terminalAsks) return `its restart waits for you in its terminal (herdr pane ${agent.terminalAsks.pane})${agent.terminalAsks.lines.length ? `: ${agent.terminalAsks.lines.slice(-6).join(" / ")}` : ""}`;
   return agent.stoppedWhy ? `stopped: ${agent.stoppedWhy}` : LAMP[agent.status].label;
 }
 

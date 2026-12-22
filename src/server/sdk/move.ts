@@ -8,11 +8,13 @@
 // Before its first move a lead on today's talk is restarted on v2 in its terminal (`restart`), which gives it the office's
 // tools and changes nothing else; the same call takes it back. What is said to it meanwhile waits until its new session
 // reads the version it was started on.
+// A new session that asks something in its terminal instead of getting ready is left there, unanswered (`Waiting`): the
+// office starts nothing beside it, says what stands there, and finishes the restart once a person has answered.
 // A restart the office itself was stopped in is picked up by the next office from a mark on disk (`unfinished`).
 // The same composition starts again in the office a session a reboot cut (`resumeCut`, for login-resume.ts).
 
 import { basename } from "node:path";
-import type { AgentMoved, AgentRestarted, Harness, SessionInput, WorldAgent } from "../../shared/types.ts";
+import type { AgentMoved, AgentRestarted, Harness, SessionInput, TerminalAsks, WorldAgent } from "../../shared/types.ts";
 import type { LiveAgent, SessionPlace } from "../agent-source.ts";
 import { briefFlags, hookSettings, resumeFlags } from "../briefs.ts";
 import { carriedEffort } from "../crewtree.ts";
@@ -37,6 +39,8 @@ export interface MoveTerminal {
   canPrompt?(paneId: string): Promise<boolean>;
   /** What its claude still runs in the background, or null when that cannot be told. */
   workIn?(paneId: string): Promise<string[] | null>;
+  /** The last lines that stand in the pane. */
+  screen?(paneId: string): Promise<string[]>;
 }
 
 /** What a move needs of the office's SDK sessions (sdk-source.ts). */
@@ -83,6 +87,12 @@ export interface MoveOptions {
   typing?: (agentId: string) => boolean;
   /** How long a restarted session's tools may take to answer the office. */
   readsMs?: number;
+  /** How long a started session must stay free before it counts as ready: a question may come a moment after its prompt. */
+  steadyMs?: number;
+  /** How often a session that asks something in its terminal is looked at. */
+  askedMs?: number;
+  /** How a restart that waited at such a question ended, for the founder. */
+  tell?: (said: { agentId: string; title: string; body: string }) => void;
   /** The mark of a restart under way, on disk (restart-mark.ts). */
   marks?: RestartMarks;
   /** Whether any process on this Mac has the conversation (restart-mark.ts conversationRuns). */
@@ -121,16 +131,22 @@ const SDK = "sdk:";
 /** A pane a stopped office opened longer ago than this may be the founder's by now: it is not closed. */
 const PANE_OURS_MS = 10 * 60_000;
 
+/** A restarted session is there and not ready: it asks something in its terminal, or herdr cannot tell what it does. */
+class Waiting extends Error {}
+
+/** A session's pane now: free, asking (herdr: blocked), there but neither, gone, or not to be told. */
+type PaneState = "free" | "asks" | "busy" | "gone" | "unknown";
+
 export class Moves {
   private o: Required<Omit<MoveOptions, "terminal">> & { terminal: MoveTerminal | null };
   private moving = new Set<string>();
   /** The one restart under way: whose it is, its conversation, and its new pane once there is one. */
-  private underway: { agentId: string; sessionId: string | null; pane: string | null; mark: RestartMark | null } | null = null;
+  private underway: { agentId: string; sessionId: string | null; pane: string | null; mark: RestartMark | null; asks?: TerminalAsks } | null = null;
   /** The office is stopping: a restart goes no further, and its mark stays for the next office. */
   private stopped = false;
 
   constructor(options: MoveOptions) {
-    this.o = { changed: () => {}, held: () => new Set(), lowered: () => {}, talk: () => 1, brief: () => null, known: () => null, crewWorktree: () => true, setTalk: () => {}, marks: { read: () => null, write: () => {}, clear: () => {} }, runs: async () => ({ unsure: "this office cannot tell" }), booted: () => 0, quietMs: 10_000, typing: () => false, readsMs: 60_000, goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
+    this.o = { changed: () => {}, held: () => new Set(), lowered: () => {}, talk: () => 1, brief: () => null, known: () => null, crewWorktree: () => true, setTalk: () => {}, marks: { read: () => null, write: () => {}, clear: () => {} }, runs: async () => ({ unsure: "this office cannot tell" }), booted: () => 0, quietMs: 10_000, typing: () => false, readsMs: 60_000, steadyMs: 2_000, askedMs: 1_000, tell: () => {}, goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
   }
 
   /** Where the founder can move `agent` (its capability): what can be read without the disk. Whether it is free is the move's check. */
@@ -161,6 +177,7 @@ export class Moves {
     if (agent.harness !== "claude" || agent.role !== "lead" || !agent.paneId || agent.paneId.startsWith(SDK) || !this.o.terminal?.available()) return null;
     const live = this.o.terminal.live().find((l) => l.paneId === agent.paneId);
     if (!live?.name || !live.sessionId || !live.cwd) return null;
+    if (this.asking(agent.id)) return null;
     if (this.o.talk(agent.id) === 2) return 1;
     return this.o.preview() ? 2 : null;
   }
@@ -170,6 +187,11 @@ export class Moves {
     const r = this.underway;
     if (!r) return null;
     return (r.sessionId && session.sessionId === r.sessionId) || (r.pane && session.paneId === r.pane) ? r.agentId : null;
+  }
+
+  /** What the agent's session stands at in its terminal, while its restart waits for a person to answer there. */
+  asking(agentId: string): TerminalAsks | null {
+    return this.underway?.agentId === agentId ? this.underway.asks ?? null : null;
   }
 
   /** Agents whose messages wait: the one being restarted. */
@@ -182,11 +204,13 @@ export class Moves {
    * with the office's tools and v2's brief, on 1 as before. One at a time, on the founder's word. Its messages are held from
    * before the first check until the new session reads the version it was started on, so each is typed once and in that
    * version's form. Everything that can refuse is asked before the pane closes. A session that does not start, or whose
-   * tools never answer, is ended and the conversation is resumed on the version it had.
+   * tools never answer, is ended and the conversation is resumed on the version it had. One that asks something in its
+   * terminal, on either way, is left there: refused with what stands in the pane, and finished once it is answered.
    */
   async restart(agentId: string, talk: 1 | 2): Promise<AgentRestarted> {
     const agent = this.o.agents().find((a) => a.id === agentId);
     if (!agent) throw new InboxError(404, "no such agent");
+    if (this.underway?.asks && this.underway.agentId === agentId) throw this.asksRefusal(agent.name, this.underway.asks);
     if (this.underway) throw new InboxError(409, `${this.o.agents().find((a) => a.id === this.underway!.agentId)?.name ?? "a lead"} is being restarted; one at a time`);
     if (this.moving.has(agentId)) throw new InboxError(409, `${agent.name} is being moved already`);
     this.moving.add(agentId);
@@ -194,7 +218,7 @@ export class Moves {
     try {
       return await this.restartOn(agent, talk);
     } finally {
-      this.over(agentId);
+      if (!this.underway?.asks) this.over(agentId);
     }
   }
 
@@ -241,23 +265,43 @@ export class Moves {
       const byHand = "The office started nothing. Claude keeps the conversation: once nothing runs it, `claude --resume` in its checkout picks it up.";
       const cut = `The office stopped while ${name} was being restarted`;
       const state = agent ? await this.whereNow(mark) : { unsure: "the office no longer knows it" };
+      if (state === "runs" && mark.pane && mark.on) {
+        const at = this.placeOfMark(agent!, mark);
+        try {
+          await this.ready(at, mark.pane, mark.on, null);
+        } catch (err) {
+          if (err instanceof Waiting) {
+            const asks = await this.waitsAt(at, mark.on);
+            return said("waits in its terminal", `${cut}, and since then its session is not ready. ${this.standsThere(asks)}`);
+          }
+          // It is free, but its tools say nothing: left as it is, as below.
+        }
+      }
       if (state === "runs") return said("runs after a cut restart", `${cut}. Its conversation runs, so nothing was started. Its panel shows which talk version it reads now.`);
       if (state !== "no") return said("may not be running", `${cut}, and the office is not sure that nothing runs its conversation: ${state.unsure}. ${byHand}`);
       if (mark.tried) return said("is not running", `${cut}, and again while it was being resumed. ${byHand}`);
-      const at = placed({ agent: agent!, name: mark.name, cwd: mark.cwd, sessionId: mark.sessionId, model: mark.model, effort: mark.effort });
+      const at = this.placeOfMark(agent!, mark);
       try {
         this.goOn();
         this.mark({ tried: true });
         await this.endRestarted(name);
         await this.startOn(at, mark.was);
       } catch (err) {
+        if (err instanceof Waiting) {
+          const asks = await this.waitsAt(at, mark.was);
+          return said("waits in its terminal", `${cut}. The office resumed it as it was before, and its session is not ready. ${this.standsThere(asks)}`);
+        }
         return said("is not running", `${cut}, and it could not be resumed (${(err as Error).message}). Claude keeps the conversation: once nothing runs it, \`claude --resume\` in its checkout picks it up.`);
       }
       this.sayLowered(at);
       return said("runs again as before", `${cut}. The office resumed it in its terminal, in the same conversation and as it was before, so it was not restarted: ask again when it suits.`);
     } finally {
-      this.over(mark.agentId);
+      if (!this.underway?.asks) this.over(mark.agentId);
     }
+  }
+
+  private placeOfMark(agent: KnownAgent, mark: RestartMark): Place {
+    return placed({ agent, name: mark.name, cwd: mark.cwd, sessionId: mark.sessionId, model: mark.model, effort: mark.effort });
   }
 
   /** Whether a marked conversation runs somewhere now: sure only once nothing has been seen of it for a while. */
@@ -321,8 +365,11 @@ export class Moves {
     try {
       await this.startOn(at, talk);
     } catch (err) {
+      if (err instanceof Waiting) throw this.asksRefusal(agent.name, await this.waitsAt(at, talk));
       const why = (err as Error).message;
-      const back = await this.endRestarted(agent.name).then(() => this.startOn(at, was)).then(() => null, (e: Error) => e.message);
+      const failed = await this.endRestarted(agent.name).then(() => this.startOn(at, was)).then(() => null, (e: Error) => e);
+      if (failed instanceof Waiting) throw this.asksRefusal(agent.name, await this.waitsAt(at, was), `was not restarted (${why}), and the office resumed it as it was before. It `);
+      const back = failed?.message ?? null;
       if (back === null) throw new InboxError(502, `${agent.name} was not restarted (${why}), so it runs in its terminal as before, in the same conversation`);
       throw this.stranded(agent, `was not restarted (${why}), nor as it was (${back})`);
     }
@@ -340,12 +387,120 @@ export class Moves {
     this.o.setTalk(at.agent.id, 1);
     const pane = await terminal.openPane(at.cwd, null, at.agent.name);
     this.underway!.pane = pane;
-    this.mark({ pane });
+    this.mark({ pane, on: talk });
     this.goOn();
-    await terminal.startAgent(pane, at.name, "claude", [...this.args(at, talk), ...resumeFlags(at.sessionId)]);
-    if (talk === 1) return;
-    for (const end = Date.now() + this.o.readsMs; this.goOn(), this.o.talk(at.agent.id) !== 2; await this.o.sleep(this.o.pollMs)) {
-      if (Date.now() > end) throw new Error(`the office's tools did not answer within ${Math.round(this.o.readsMs / 1000)} s`);
+    const failed = await terminal.startAgent(pane, at.name, "claude", [...this.args(at, talk), ...resumeFlags(at.sessionId)]).then(() => null, (err: Error) => err);
+    await this.ready(at, pane, talk, failed);
+  }
+
+  /** The pane as herdr shows it now. Told by its state, never by the words that stand there: those change with claude. */
+  private async paneState(pane: string): Promise<PaneState> {
+    const terminal = this.o.terminal!;
+    try { await terminal.refresh?.(); } catch { return "unknown"; }
+    if (!terminal.available()) return "unknown";
+    const live = terminal.live().find((l) => l.paneId === pane);
+    if (live) return FREE.has(live.status) ? "free" : live.status === "blocked" ? "asks" : "busy";
+    // Not shown as an agent, but its claude may be in front there all the same.
+    return (await terminal.workIn?.(pane).catch(() => null)) ? "busy" : "gone";
+  }
+
+  /**
+   * Waits until a started session is ready: free for a while, and on 2 with its tools joined. Throws `Waiting` when it asks
+   * something, or is still there and not free at the end; any other failure means that it may be ended.
+   */
+  private async ready(at: Place, pane: string, talk: 1 | 2, failed: Error | null): Promise<void> {
+    let free: number | null = null;
+    let asked = 0;
+    for (const end = Date.now() + this.o.readsMs; ; await this.o.sleep(this.o.pollMs)) {
+      this.goOn();
+      const state = await this.paneState(pane);
+      this.goOn();
+      const joined = talk === 1 || this.o.talk(at.agent.id) === 2;
+      free = state === "free" ? free ?? Date.now() : null;
+      // Twice in a row, so a passing look at a screen being drawn is not taken for a question.
+      asked = state === "asks" ? asked + 1 : 0;
+      if (asked > 1) throw new Waiting();
+      if (free !== null && joined && Date.now() - free >= this.o.steadyMs) return;
+      if (state === "gone" && failed) throw failed;
+      if (Date.now() <= end || (free !== null && joined)) continue;
+      if (state === "free") throw new Error(`the office's tools did not answer within ${Math.round(this.o.readsMs / 1000)} s`);
+      if (state === "gone") throw new Error("herdr does not show it running");
+      throw new Waiting();
+    }
+  }
+
+  /** From here the restart waits for a person: says what stands in the pane, and looks on until it is over. */
+  private async waitsAt(at: Place, talk: 1 | 2): Promise<TerminalAsks> {
+    const asks = await this.standing(this.underway!.pane!);
+    this.underway!.asks = asks;
+    this.o.changed();
+    void this.follow(at, talk).catch((err: Error) => this.ended(at, "may not be running", `Its restart waited at a question in its terminal, and then failed: ${err.message}. Look at its terminal.`));
+    return asks;
+  }
+
+  private async standing(pane: string): Promise<TerminalAsks> {
+    return { pane, lines: (await this.o.terminal!.screen?.(pane).catch(() => [])) ?? [] };
+  }
+
+  private standsThere(asks: TerminalAsks): string {
+    return [
+      `It seems to ask something in its terminal (herdr pane ${asks.pane}), which the office never answers for you.`,
+      asks.lines.length ? `There it says:\n${asks.lines.join("\n")}\nThat` : "What it says could not be read. It",
+      "has to be answered there, and then the restart finishes by itself. What is said to it waits until then, and nothing else was started on its conversation.",
+    ].join(" ");
+  }
+
+  private asksRefusal(name: string, asks: TerminalAsks, before = ""): InboxError {
+    return new InboxError(409, `${name} ${before}is not ready yet. ${this.standsThere(asks)}`, "terminal_asks");
+  }
+
+  /** A restart that waited is over: the mark goes, what waited is typed, and the founder is told how it ended. */
+  private ended(at: Place, how: string, body: string): void {
+    if (this.stopped) return;
+    this.over(at.agent.id);
+    this.o.tell({ agentId: at.agent.id, title: `${at.agent.name} ${how}`, body });
+  }
+
+  /**
+   * Looks on while a restarted session waits at a question, for as long as that takes. Once it is free it is taken as any
+   * started session is; one whose tools then stay silent goes back to the version it had, unless someone uses it or it is on
+   * that version already. One that is gone was closed there by a person, so it is not started again.
+   */
+  private async follow(at: Place, talk: 1 | 2): Promise<void> {
+    const terminal = this.o.terminal!;
+    let gone = 0;
+    for (;;) {
+      await this.o.sleep(this.o.askedMs);
+      if (this.stopped) return;
+      const underway = this.underway!;
+      const pane = underway.pane!;
+      const state = await this.paneState(pane);
+      if (this.stopped) return;
+      gone = state === "gone" ? gone + 1 : 0;
+      if (gone > 2) return this.ended(at, "is not running", "Its session was closed at the question in its terminal, so its restart ended there. The office started nothing. Claude keeps the conversation: `claude --resume` in its checkout picks it up.");
+      if (state === "asks" || state === "busy") {
+        const asks = await this.standing(pane);
+        if (JSON.stringify(asks) !== JSON.stringify(underway.asks)) { underway.asks = asks; this.o.changed(); }
+      }
+      if (state !== "free") continue;
+      try {
+        await this.ready(at, pane, talk, null);
+      } catch (err) {
+        if (this.stopped) return;
+        if (err instanceof Waiting) continue;
+        const was = underway.mark!.was;
+        // Its own pane, but someone may be typing there now, or it may work: then it is looked at again.
+        const work = await terminal.workIn?.(pane).catch(() => null);
+        if (!work || work.length || !(await terminal.canPrompt?.(pane))) continue;
+        if (talk === was) return this.ended(at, "runs, but its tools are silent", `The question was answered and it runs in its terminal, but ${(err as Error).message}. Restart it without them if it stays so.`);
+        const back = await this.endRestarted(at.agent.name).then(() => this.startOn(at, was)).then(() => null, (e: Error) => e);
+        if (this.stopped) return;
+        if (back instanceof Waiting) { talk = was; underway.asks = await this.standing(underway.pane!); this.o.changed(); continue; }
+        if (back) return this.ended(at, "is not running", `The question was answered, but ${(err as Error).message}, and it could not be resumed as it was (${back.message}). Claude keeps the conversation: once nothing runs it, \`claude --resume\` in its checkout picks it up.`);
+        return this.ended(at, "runs again as before", `The question was answered, but ${(err as Error).message}. So the office resumed it in its terminal as it was before, in the same conversation.`);
+      }
+      this.sayLowered(at);
+      return this.ended(at, talk === 2 ? "runs with the office's tools" : "runs without the office's tools", "The question in its terminal was answered, and its restart is done: the same conversation, and what was said to it meanwhile is on its way.");
     }
   }
 

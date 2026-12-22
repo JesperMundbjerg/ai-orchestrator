@@ -416,7 +416,11 @@ export function createOffice(config: OfficeConfig): Office {
     ...switchWiring(() => switches),
     moves: () => moves,
   });
-  moves = new Moves({ terminal: herdr, office: sdk, agents: () => world.snapshot().agents, known: (id) => world.agentRecord(id), crewWorktree: (teamId, path) => existsSync(path) && !!world.snapshot().teams.find((t) => t.id === teamId)?.crewWorktrees?.some((c) => c.path === path), preview: () => sdkPreview.enabled(), held: () => switches.heldAgents(), talk: (id) => world.messages.talkOf(id), brief: (id, cwd, talk) => world.leadStartFor(id, cwd, talk), setTalk: (id, talk) => void world.messages.setTalk({ id }, talk), typing: (id) => world.messages.typing(id), changed: () => world.onChange("world"), lowered: (agent, how) => lowered.add(agent.id, how), marks: restartMarks(dir), runs: (sessionId, cwd) => conversationRuns(sessionId, cwd, homedir()), booted: () => Date.now() - uptime() * 1000 });
+  const tellRestart = (said: { agentId: string; title: string; body: string }) => {
+    world.messages.founderNotices.record(said.title, said.body, [said.agentId], Date.now());
+    world.onChange("world");
+  };
+  moves = new Moves({ terminal: herdr, office: sdk, agents: () => world.snapshot().agents, known: (id) => world.agentRecord(id), crewWorktree: (teamId, path) => existsSync(path) && !!world.snapshot().teams.find((t) => t.id === teamId)?.crewWorktrees?.some((c) => c.path === path), preview: () => sdkPreview.enabled(), held: () => switches.heldAgents(), talk: (id) => world.messages.talkOf(id), brief: (id, cwd, talk) => world.leadStartFor(id, cwd, talk), setTalk: (id, talk) => void world.messages.setTalk({ id }, talk), typing: (id) => world.messages.typing(id), changed: () => world.onChange("world"), lowered: (agent, how) => lowered.add(agent.id, how), tell: (said) => tellRestart(said), marks: restartMarks(dir), runs: (sessionId, cwd) => conversationRuns(sessionId, cwd, homedir()), booted: () => Date.now() - uptime() * 1000 });
   // Office requests and timers never wait on a git process (gitcache.ts); a refreshed fact redraws the office.
   configureGit({ nonblocking: true, changed: () => world.onChange("activity") });
   // A project that declares a lane-routing override gets its standing lanes' harness written there: by the founder's switch, and by the Pi pause.
@@ -535,9 +539,7 @@ export function createOffice(config: OfficeConfig): Office {
       })).catch((err: Error) => log(`sdk: ${err.message}`));
       // Before anything is typed: a lead whose restart the last office was stopped in has its messages held from here.
       const unfinished = moves.unfinished().then((said) => {
-        if (!said) return;
-        world.messages.founderNotices.record(said.title, said.body, [said.agentId], Date.now());
-        world.onChange("world");
+        if (said) tellRestart(said);
       }).catch((err: Error) => log(`lead restart: ${err.message}`));
       lowered.gather(Promise.all([recovered, unfinished]).then(() => {}));
       const resumed = switches.resume().catch((err: Error) => log(`switches: ${err.message}`));

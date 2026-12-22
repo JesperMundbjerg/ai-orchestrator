@@ -372,6 +372,12 @@ export interface AgentMoved {
   runs: "office" | "terminal";
 }
 
+/** What a session waits at in its terminal, as the terminal shows it. */
+export interface TerminalAsks {
+  pane: string;
+  lines: string[];
+}
+
 /** A restart that went ahead: the lead's session runs in its terminal, in the same conversation, on this talk version. */
 export interface AgentRestarted {
   agentId: string;
@@ -662,6 +668,11 @@ export interface WorldAgent {
    * next of which it carries on with. Absent otherwise.
    */
   stoppedWhy?: string;
+  /**
+   * Its restart stands still because its session asks something in its terminal, or is not ready there: which pane, and the
+   * last lines that stand in it, as they are. Only a person answers; until then what is said to it waits. Absent otherwise.
+   */
+  terminalAsks?: TerminalAsks;
   /** What it is doing right now, from its harness's own events: "Bash: npm test". */
   doing: string | null;
   /** Sub-agents it has running, such as reviewers. */

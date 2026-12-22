@@ -20,6 +20,8 @@ export interface RestartMark {
   talk: 1 | 2;
   /** Its new pane, once there is one. */
   pane: string | null;
+  /** The talk version the session in that pane was started on: the one it goes to, or on the way back the one it had. */
+  on?: 1 | 2;
   /** When the restart began (ms since the epoch). */
   at: number;
   /** An office has resumed it from this mark already: none does so again. */

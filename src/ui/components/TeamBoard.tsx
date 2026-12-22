@@ -226,7 +226,7 @@ function TeamColumn({ team, world, agents, state, over, target, run, clearError,
 function MemberCard({ agent, team, state, run, switches, holds }: { agent: WorldAgent; team: WorldTeam | null; state: InboxState; run: (p: Promise<unknown>) => void; switches: SwitchesView | undefined; holds?: string[] }) {
   const talk = talkMark(agent);
   // A session that stopped on its own says why, over whatever it was last doing.
-  const doing = agent.stoppedWhy ? agentLabel(agent) : agent.doing ?? state.tasks.find((t) => agent.taskIds.includes(t.id) && t.activity)?.activity ?? agent.title ?? agentLabel(agent);
+  const doing = agent.stoppedWhy || agent.terminalAsks ? agentLabel(agent) : agent.doing ?? state.tasks.find((t) => agent.taskIds.includes(t.id) && t.activity)?.activity ?? agent.title ?? agentLabel(agent);
   return (
     <li className="member card-member" draggable onDragStart={(e) => e.dataTransfer.setData("text/agent", agent.id)} title="Drag to another team">
       <span className="lamp" style={{ background: LAMP[agent.status].color }} title={agentLabel(agent)} />

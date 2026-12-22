@@ -20,6 +20,7 @@ import { Switches } from "../src/server/switch.ts";
 import { officeToolsFlags } from "../src/server/talkflags.ts";
 import { World } from "../src/server/world.ts";
 import { restartButton } from "../src/ui/move.ts";
+import { agentLabel } from "../src/ui/talk/status.ts";
 import { listenMade, tempOffice } from "./helpers.ts";
 
 const SID = "6f1c2b9e-0d3a-4c51-9a7e-2b8f4d0e1a33";
@@ -46,7 +47,7 @@ async function office(t: TestContext, extra: Partial<MoveOptions> = {}) {
   const typed: Array<{ pane: string; talk: 1 | 2; text: string }> = [];
   const wrong: string[] = [];
   /** What the next starts do; `at` runs at each stage of a restart. */
-  const does = { fails: [] as Array<"start" | "tools" | null>, delay: async () => {}, at: async (_stage: string) => {}, work: [] as string[] | null, closeFails: false, taking: null as Promise<void> | null };
+  const does = { fails: [] as Array<"start" | "tools" | null>, delay: async () => {}, at: async (_stage: string) => {}, work: [] as string[] | null, asks: [] as boolean[], closeFails: false, taking: null as Promise<void> | null };
   const stage = async (name: string) => { calls.push(name); await does.at(name); await does.delay(); };
   const none = async () => { throw new Error("not in this test"); };
   const herdr: AgentSource & NonNullable<MoveOptions["terminal"]> = {
@@ -56,7 +57,14 @@ async function office(t: TestContext, extra: Partial<MoveOptions> = {}) {
       ...panes.filter((p) => p.shown && p.running).map((p): LiveAgent => ({ paneId: p.id, harness: "claude", sessionId: SID, cwd, status: p.status, title: null, name: "lead-orbit" })),
     ],
     canPrompt: async (id) => { await does.delay(); return id === "p-crew" || panes.find((p) => p.id === id)?.status === "idle"; },
-    workIn: async () => { await stage("work"); return does.work; },
+    // A pane herdr shows no agent in is asked too: whether a claude is in front there.
+    workIn: async (id) => {
+      const pane = panes.find((p) => p.id === id);
+      if (pane && !pane.shown) return pane.running ? [] : null;
+      await stage("work");
+      return does.work;
+    },
+    screen: async (id) => screens.get(id) ?? [],
     prompt: async (id, text) => {
       if (id === "p-crew") return;
       const pane = panes.find((p) => p.id === id);
@@ -79,8 +87,10 @@ async function office(t: TestContext, extra: Partial<MoveOptions> = {}) {
       pane.running = true;
       started.push(args);
       const fails = does.fails.shift();
+      const asks = does.asks.shift();
       await stage("start");
-      if (fails === "start") throw new Error("herdr gave up waiting");
+      if (fails === "start") { pane.running = false; throw new Error("herdr gave up waiting"); }
+      if (asks) { pane.status = "blocked"; pane.shown = true; screens.set(id, ["Something new?", "❯ 1. One", "2. Two"]); await stage("asks"); return; }
       // Claude lists its tools before herdr shows the session: the office must know it all the same.
       if (pane.talk === 2 && fails !== "tools") world.messages.setTalk(world.resolve(session(cwd)), 2);
       await stage("started");
@@ -94,6 +104,15 @@ async function office(t: TestContext, extra: Partial<MoveOptions> = {}) {
     },
   };
   const started: string[][] = [];
+  const screens = new Map<string, string[]>();
+  const told: Array<{ agentId: string; title: string; body: string }> = [];
+  /** A person answers the question in the pane: its claude is ready, and its tools join when it has any (`tools`). */
+  const answer = (id: string, tools = true) => {
+    const pane = panes.find((p) => p.id === id)!;
+    pane.status = "idle";
+    screens.delete(id);
+    if (pane.talk === 2 && tools) world.messages.setTalk(world.resolve(session(cwd)), 2);
+  };
   let moves!: Moves;
   const preview = { on: true };
   const world = new World(db, herdr, () => inbox.state(), undefined, undefined, { replies: inbox, moves: () => moves });
@@ -109,11 +128,12 @@ async function office(t: TestContext, extra: Partial<MoveOptions> = {}) {
     agents: () => world.state().agents.map((a) => (a.role === "lead" ? { ...a, ...model } as typeof a : a)),
     preview: () => preview.on, held: () => switching, talk: (id) => world.messages.talkOf(id), setTalk: (id, talk) => void world.messages.setTalk({ id }, talk),
     typing: (id) => world.messages.typing(id), brief: (_id, _cwd, talk) => `Brief on v${talk}.`,
-    changed: () => { world.invalidate(); void world.react(); }, readsMs: 60, goneMs: 200, pollMs: 1, quietMs: 5, booted: () => boot.at,
+    changed: () => { world.invalidate(); void world.react(); }, readsMs: 60, steadyMs: 0, askedMs: 1, tell: (said) => void told.push(said), goneMs: 200, pollMs: 1, quietMs: 5, booted: () => boot.at,
     marks: { read: () => (disk.mark ? { ...disk.mark } : null), write: (m) => { calls.push("mark"); disk.mark = { ...m }; }, clear: () => { disk.mark = null; } },
     runs: () => runs.says(), ...extra,
   });
   moves = newMoves();
+  t.after(() => moves.stop());
   /** The office that ran is gone, and a new one starts on the same disk. */
   const nextOffice = () => { moves = newMoves(); return moves.unfinished(); };
   const team = await world.createTeam({ name: "Orbit", standing: true });
@@ -137,7 +157,7 @@ async function office(t: TestContext, extra: Partial<MoveOptions> = {}) {
     for (const x of typed) assert.match(x.text, x.talk === 2 ? /^<office / : /^\[(?:office|Review inbox)/, `v${x.talk} in ${x.pane}: ${x.text.slice(0, 60)}`);
     assert.equal(db.prepare("SELECT count(*) AS n FROM message_deliveries WHERE agent_id = ? AND state != 'delivered'").get(id)!.n, 0);
   };
-  return { get moves() { return moves; }, nextOffice, disk, runs, boot, cwd, db, inbox, world, panes, calls, typed, started, does, preview, recorded, switching, model, id, lead, say, settle };
+  return { screens, told, answer, get moves() { return moves; }, nextOffice, disk, runs, boot, cwd, db, inbox, world, panes, calls, typed, started, does, preview, recorded, switching, model, id, lead, say, settle };
 }
 
 test("a lead is restarted with the office's tools and v2's brief, and back without: the same conversation, name, model and effort", async (t) => {
@@ -399,6 +419,8 @@ test("a restart the office was stopped in whose lead runs after all is left alon
     const o = await office(t);
     await goneAt(o, stage, 2, "killed");
     const starts = o.started.length;
+    // herdr shows the new one a moment later.
+    setTimeout(() => { for (const p of o.panes) if (p.running) p.shown = true; }, 25);
     const said = await o.nextOffice();
     assert.match(said!.title, /runs after a cut restart/, stage);
     assert.equal(o.started.length, starts);
@@ -501,3 +523,130 @@ test("whether a conversation runs: a command that names it, a claude that says i
   assert.equal(await ask([" 44 node /Users/me/.claude/hooks/guard.mjs"], cwd), "no", "a hook is no claude");
   assert.ok(typeof await conversationRuns(SID, cwd, dir, { list: async () => { throw new Error("no ps"); }, cwd: async () => null }) === "object");
 });
+
+/** Until `check` holds. */
+const until = async (what: string, check: () => boolean) => { for (let i = 0; !check(); i++) { assert.ok(i < 2000, `waited for ${what}`); await wait(1); } };
+/** While its session asks: one process, nothing typed, nothing closed or started beside it, and its row says what stands there. */
+async function stands(o: Awaited<ReturnType<typeof office>>, pane: string) {
+  const [starts, typed, calls] = [o.started.length, o.typed.length, o.calls.length];
+  o.say();
+  for (let i = 0; i < 8; i++) { await o.world.react(); await wait(2); }
+  assert.deepEqual([o.started.length, o.typed.length], [starts, typed]);
+  assert.ok(!o.calls.slice(calls).some((c) => /^(close|open|start)/.test(c)), "nothing closed, opened or started");
+  assert.equal(o.panes.filter((p) => p.running).length, 1);
+  assert.ok(o.disk.mark, "the mark stays");
+  o.world.invalidate();
+  assert.deepEqual([o.lead().status, o.lead().terminalAsks], ["blocked", { pane, lines: ["Something new?", "❯ 1. One", "2. Two"] }]);
+  assert.match(agentLabel(o.lead()), /waits for you in its terminal \(herdr pane .*Something new\? \/ ❯ 1\. One/);
+}
+
+test("a session that asks something on its way to v2 is left there and told; answered, the restart finishes by itself", async (t) => {
+  const o = await office(t);
+  o.does.asks = [true];
+  await assert.rejects(o.moves.restart(o.id, 2), (err) => refusal(409, /not ready yet.*herdr pane p-1.*never answers for you.*Something new\?\n❯ 1\. One/s)(err) && (err as InboxError).code === "terminal_asks");
+  await stands(o, "p-1");
+  await assert.rejects(o.moves.restart(o.id, 2), refusal(409, /Something new/), "asked again meanwhile: the same");
+  const crew = o.world.state().agents.find((a) => a.role !== "lead")!;
+  await assert.rejects(o.moves.restart(crew.id, 2), refusal(409, /is being restarted; one at a time/));
+  o.answer("p-1");
+  await until("the restart to finish", () => o.told.length > 0);
+  assert.match(o.told[0]!.title, /runs with the office's tools/);
+  await o.settle();
+  assert.deepEqual([o.disk.mark, o.world.messages.talkOf(o.id), o.lead().terminalAsks, o.started.length, [...o.moves.holding()]], [null, 2, undefined, 1, []]);
+});
+
+test("one that asks on the way back is left there too, and what was said is typed in v1's form", async (t) => {
+  const o = await office(t);
+  // To v2 its claude does not start; resumed as it was, it asks.
+  o.does.fails = ["start"];
+  o.does.asks = [false, true];
+  await assert.rejects(o.moves.restart(o.id, 2), refusal(409, /was not restarted \(herdr gave up waiting\), and the office resumed it as it was before.*Something new/s));
+  await stands(o, "p-2");
+  o.answer("p-2");
+  await until("the restart to finish", () => o.told.length > 0);
+  assert.match(o.told[0]!.title, /runs without the office's tools/);
+  await o.settle();
+  assert.ok(o.typed.every((x) => x.talk === 1));
+  // And on the way from v2 to v1.
+  const p = await office(t);
+  await p.moves.restart(p.id, 2);
+  p.does.asks = [true];
+  await assert.rejects(p.moves.restart(p.id, 1), refusal(409, /Something new/));
+  await stands(p, "p-2");
+  p.answer("p-2");
+  await until("the restart to finish", () => p.told.length > 0);
+  await p.settle();
+  assert.equal(p.world.messages.talkOf(p.id), 1);
+});
+
+test("a question that comes after its tools joined is a question all the same, and one herdr cannot read too", async (t) => {
+  const o = await office(t);
+  o.does.at = async (stage) => { if (stage === "started") o.panes.at(-1)!.status = "blocked"; };
+  await assert.rejects(o.moves.restart(o.id, 2), refusal(409, /not ready yet.*could not be read/s));
+  o.does.at = async () => {};
+  o.answer("p-1");
+  await until("the restart to finish", () => o.told.length > 0);
+  await o.settle();
+  const p = await office(t);
+  p.does.fails = ["tools"];
+  p.does.at = async (stage) => { if (stage === "started") p.panes.at(-1)!.status = "unknown"; };
+  await assert.rejects(p.moves.restart(p.id, 2), refusal(409, /not ready yet/));
+  assert.equal(p.panes.filter((x) => x.running).length, 1);
+  p.answer("p-1");
+  await until("the restart to finish", () => p.told.length > 0);
+  assert.match(p.told[0]!.title, /with the office's tools/);
+});
+
+test("answered, but its tools stay silent: it goes back as it was once nobody uses it; closed at the question: nothing is started", async (t) => {
+  const o = await office(t);
+  o.does.asks = [true];
+  await assert.rejects(o.moves.restart(o.id, 2), refusal(409, /Something new/));
+  o.does.work = ["npm (pid 7)"];
+  o.answer("p-1", false);
+  await wait(120);
+  assert.deepEqual([o.started.length, o.told.length], [1, 0], "a command runs there: it is left");
+  o.does.work = [];
+  await until("the way back", () => o.told.length > 0);
+  assert.match(o.told[0]!.title, /runs again as before/);
+  assert.deepEqual([o.started.length, o.panes.filter((p) => p.running).length, o.world.messages.talkOf(o.id)], [2, 1, 1]);
+
+  const p = await office(t);
+  p.does.asks = [true];
+  await assert.rejects(p.moves.restart(p.id, 2), refusal(409, /Something new/));
+  p.panes.at(-1)!.running = p.panes.at(-1)!.shown = false;
+  await until("its end", () => p.told.length > 0);
+  assert.match(p.told[0]!.title, /is not running/);
+  assert.deepEqual([p.started.length, p.disk.mark, [...p.moves.holding()]], [1, null, []]);
+});
+
+for (const [way, to] of [["on its way to v2", 2], ["resumed as it was by the next office", 1]] as const) {
+  test(`an office that stops while a lead asks something ${way}: the next one waits at the same question, starts nothing, and finishes it`, async (t) => {
+    const o = await office(t);
+    if (to === 2) {
+      o.does.asks = [true];
+      await assert.rejects(o.moves.restart(o.id, 2), refusal(409, /Something new/));
+    } else {
+      await goneAt(o, "open", 2, "killed");
+      o.does.asks = [true];
+      const said = await o.nextOffice();
+      assert.match(said!.title, /waits in its terminal/);
+      assert.match(said!.body, /resumed it as it was before.*Something new/s);
+    }
+    const pane = o.panes.at(-1)!.id;
+    await stands(o, pane);
+    o.moves.stop();
+    await wait(5);
+    assert.ok(o.disk.mark, "the mark outlives the office");
+    const starts = o.started.length;
+    const again = await o.nextOffice();
+    assert.match(again!.title, /waits in its terminal/);
+    assert.match(again!.body, /Something new/);
+    await stands(o, pane);
+    o.answer(pane);
+    await until("the restart to finish", () => o.told.length > 0);
+    assert.match(o.told[0]!.title, to === 2 ? /with the office's tools/ : /without the office's tools/);
+    await o.settle();
+    assert.deepEqual([o.started.length, o.disk.mark, o.world.messages.talkOf(o.id)], [starts, null, to]);
+    assert.ok(o.typed.every((x) => x.talk === to));
+  });
+}

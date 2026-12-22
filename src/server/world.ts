@@ -18,7 +18,7 @@ import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import type {
-  ActivityEvent, AgentConversation, AgentModel, AgentRole, EffortReport, Harness, Repository, SessionInput, SwitchesView, TeamStatus, WorldAgent, WorldState, PendingMessage, PendingReply, MessageAck,
+  ActivityEvent, AgentConversation, AgentModel, AgentRole, EffortReport, Harness, Repository, SessionInput, SwitchesView, TeamStatus, TerminalAsks, WorldAgent, WorldState, PendingMessage, PendingReply, MessageAck,
 } from "../shared/types.ts";
 import { replyTurn } from "../shared/agent-client.ts";
 import { modelLabel } from "../shared/models.ts";
@@ -99,7 +99,7 @@ export interface WorldWiring {
   /** The office's run records (metrics/runs.ts): a session is filed under the agent and team it is first seen running as. */
   runs?: Pick<RunRecords, "seen">;
   /** Where the founder can move an agent's session, its terminal or the office (sdk/move.ts; built after World, so read when drawn). */
-  moves?: () => { offer(agent: Pick<WorldAgent, "harness" | "role" | "paneId" | "id">): "office" | "terminal" | null; bringBack?(handle: string): Promise<string>; offerRestart?(agent: Pick<WorldAgent, "harness" | "role" | "paneId" | "id">): 1 | 2 | null; restarting?(session: SessionInput): string | null; holding?(): ReadonlySet<string> } | null;
+  moves?: () => { offer(agent: Pick<WorldAgent, "harness" | "role" | "paneId" | "id">): "office" | "terminal" | null; bringBack?(handle: string): Promise<string>; offerRestart?(agent: Pick<WorldAgent, "harness" | "role" | "paneId" | "id">): 1 | 2 | null; restarting?(session: SessionInput): string | null; holding?(): ReadonlySet<string>; asking?(agentId: string): TerminalAsks | null } | null;
 }
 
 type Row = Record<string, unknown>;
@@ -366,8 +366,11 @@ export class World {
         this.roster.recordSession(str(row.id), sessionKey(a.harness, sessionId));
         if (a.harness !== "manual") this.runs?.seen(a.harness, sessionId, { agentId: str(row.id), agentName: str(row.name), teamId: row.team_id ? str(row.team_id) : null, role: str(row.role), backend: a.paneId.startsWith("sdk:") ? "sdk" : "herdr" });
       }
+      // A restart that waits at a question in the terminal: nothing but an answer there takes it on, whatever herdr shows.
+      const terminalAsks = this.moves()?.asking?.(str(row.id)) ?? null;
       return {
         ...a,
+        ...(terminalAsks ? { status: "blocked" as const, terminalAsks } : {}),
         id: str(row.id),
         name: str(row.name),
         project: (a.cwd ? this.repos.checkout(a.cwd)?.repoName : null) ?? projectOfTask.get(a.taskIds[0] ?? "") ?? null,
