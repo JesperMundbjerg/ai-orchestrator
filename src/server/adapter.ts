@@ -9,12 +9,13 @@
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { HARNESSES, type AdapterLane, type DevServer, type Harness, type MainServer, type ProjectAdapter } from "../shared/types.ts";
+import { singleCommandWords } from "../shared/lead-seat.ts";
 import { projectSlug } from "../shared/slug.ts";
 import { validateGraph } from "./pipelines/model.ts";
 
 export const ADAPTER_FILE = "orchestrator.json";
 
-const KNOWN = ["project", "integrationBranch", "preview", "comments", "decisions", "checks", "reviewers", "land", "lanes", "pipeline", "laneRouting", "devServer", "mainServer"];
+const KNOWN = ["project", "integrationBranch", "preview", "comments", "decisions", "checks", "reviewers", "land", "lanes", "pipeline", "laneRouting", "devServer", "mainServer", "leadCommands"];
 
 type Json = Record<string, unknown>;
 
@@ -128,6 +129,13 @@ export function parseAdapter(text: string, repoRoot: string, repoName: string): 
     if (value) checks[tier] = value;
   }
 
+  // One that would run more than one command is said and left out: a lead's seat refuses it anyway.
+  const leadCommands = c.strings(top.leadCommands, "leadCommands").map((s) => s.trim().replace(/\s+/g, " ")).filter((command) => {
+    if (singleCommandWords(command)) return true;
+    ignored.push(`${ADAPTER_FILE}: leadCommands: "${command}" is not one plain command (no chaining, pipes, redirection or expansion), so it is left out`);
+    return false;
+  });
+
   const lanes: AdapterLane[] = [];
   if (top.lanes !== undefined && !Array.isArray(top.lanes)) c.errors.push("lanes must be a list");
   for (const [i, entry] of (Array.isArray(top.lanes) ? top.lanes : []).entries()) {
@@ -172,6 +180,7 @@ export function parseAdapter(text: string, repoRoot: string, repoName: string): 
     checks,
     reviewers: reviewers && { perSlice: c.strings(reviewers.perSlice, "reviewers.perSlice"), cap: c.string(reviewers.cap, "reviewers.cap") },
     land: land && { mode: c.string(land.mode, "land.mode"), publish: c.string(land.publish, "land.publish"), setup: c.string(land.setup, "land.setup") },
+    ...(top.leadCommands !== undefined ? { leadCommands } : {}),
     lanes,
     ...(top.pipeline !== undefined ? { pipeline: pipeline ?? null } : {}),
     ...(top.devServer !== undefined ? { devServer: devServer(c, top.devServer) } : {}),

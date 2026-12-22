@@ -33,7 +33,7 @@ import { claudeProjectHooks, keepHookSet, keptHookSet, readHookSet, runsAny, ses
 import { piSkillArgs, projectSkillGate, projectSkills, stageProjectPlugin } from "./project-skills.ts";
 import { PI_HOOK_SET_ENV } from "./hook-steps.ts";
 import type { ClaudeSessionSpec, SessionShape } from "./claude-options.ts";
-import { commandsAt, crewShape, keepCommands, keptCommands, keptReads, leadShape, type SeatInput } from "../seats.ts";
+import { commandsAt, crewShape, keepCommands, keptCommands, keptLacks, leadShape, type SeatInput } from "../seats.ts";
 import { type PermissionRules, personRules, settingsFiles } from "./claude-permissions.ts";
 import { readConversation } from "./claude-conversation.ts";
 import { canResume, locateTranscript, recordedUuids } from "./claude-transcript.ts";
@@ -904,7 +904,7 @@ export class SdkSource {
     const commands = now();
     if (how === "attach") {
       const kept = keptCommands(folder);
-      return leadShape(seat, kept?.filter((c) => commands.includes(c)) ?? commands, now, keptReads(kept));
+      return leadShape(seat, kept?.filter((c) => commands.includes(c)) ?? commands, now, keptLacks(kept));
     }
     try {
       keepCommands(folder, commands);

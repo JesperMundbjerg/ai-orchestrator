@@ -1,12 +1,14 @@
 // A lead's seat (agent-talk DESIGN D5, §3.5, build step 14): what a lead's tool surface allows, decided by plain code in
 // a PreToolUse hook, never by the model. Its tools are exactly the founder's lead rule (DELEGATION_RULE): it delegates
-// everything, with four exceptions:
+// everything, with five exceptions:
 //   - read-only research by a subagent: only the office's `research` agent, whose own tools are Read, Grep and Glob;
 //   - a tiny mechanical change: Edit (no Write), at most TINY_LINES lines a side, no replace_all, of a file in its own
 //     checkout (links followed) and never its git metadata, whose config and hooks name commands git runs;
 //   - landing and the checks: Bash runs one listed command only (git for landing, the checks, and the team's own check
-//     and land commands from its orchestrator.json), read as one program's words with quotes respected: no chaining,
+//     and land commands and leadCommands from its orchestrator.json), read as one program's words with quotes respected: no chaining,
 //     pipes, redirection, substitution or expansion outside quotes;
+//   - its repository's own server (orchestrator.json mainServer): what it does, and a restart, by two exact commands;
+//     and the office's surface-check of a crew member's commit;
 //   - looking at the repository and its other worktrees: git commands judged flag by flag so they only read (git-reads.ts).
 // It is a role fence, not a sandbox: what a listed command runs is the repository's own (its package scripts, its hooks).
 // The office's tools run as they are: their side effects are keyed on Claude's tool_use id, which `inbox mcp` reads
@@ -18,6 +20,7 @@ import { realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { AgentDefinition, HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import { GIT_READS, GIT_READS_SAID, gitRead } from "./git-reads.ts";
+import { INBOX_BIN } from "./pipeline-cli.ts";
 import type { ProjectAdapter } from "./types.ts";
 
 /** The most lines a lead's own Edit may replace or write, a side. */
@@ -36,6 +39,16 @@ export const LEAD_COMMANDS: readonly string[] = [
   "git status", "git diff", "git log", "git show", "git fetch", "git add", "git commit", "git merge", "git rebase", "git push",
   "npm run typecheck", "npm test", "npm run build",
 ];
+
+/**
+ * The office's commands a lead may run, each exactly as it stands with nothing after it: the state of its repository's own
+ * server, and a restart of it, which the office takes from that repository's lead only. By full path: a session need not
+ * have `inbox` on its search path.
+ */
+export const LEAD_INBOX: readonly string[] = [`${INBOX_BIN} server status`, `${INBOX_BIN} server restart`];
+
+/** The office's check of a commit against its crew member's Writes line, which a lead makes before it lands one: it reads, and takes arguments. */
+export const SURFACE_CHECK = `${INBOX_BIN} surface-check`;
 
 /**
  * What a lead's session has in its environment: git leaves out what it would only do by the way under a lock. A status
@@ -118,19 +131,19 @@ export function editsInside(cwd: string, path: string): boolean {
 }
 
 /**
- * The team's own commands, from its orchestrator.json: each check (by tier) and the land command's `publish` and
- * `setup`, a check written as `a && b` split into its commands. One that would still chain is left out, since the
+ * The team's own commands, from its orchestrator.json: each check (by tier), the land command's `publish` and `setup`,
+ * and its `leadCommands` (which are neither a check nor landing), a check written as `a && b` split into its commands. One that would still chain is left out, since the
  * policy refuses it anyway.
  */
-export function teamCommands(adapter: Pick<ProjectAdapter, "checks" | "land"> | null): string[] {
+export function teamCommands(adapter: Pick<ProjectAdapter, "checks" | "land" | "leadCommands"> | null): string[] {
   if (!adapter) return [];
   const declared = [...Object.values(adapter.checks ?? {}), adapter.land?.publish, adapter.land?.setup];
-  const out = declared.flatMap((c) => (typeof c === "string" ? c.split("&&") : [])).map((c) => c.trim().replace(/\s+/g, " "));
+  const out = declared.flatMap((c) => (typeof c === "string" ? c.split("&&") : [])).concat(adapter.leadCommands ?? []).map((c) => c.trim().replace(/\s+/g, " "));
   return [...new Set(out.filter((c) => c && singleCommandWords(c) && !LEAD_COMMANDS.includes(c)))];
 }
 
 /** The same commands as permission rules, for `allowedTools` under `dontAsk` (anything else is refused there too). */
-export const leadBashRules = (extra: readonly string[] = []): string[] => [...LEAD_COMMANDS, ...GIT_READS, ...extra].map((c) => `Bash(${c}:*)`);
+export const leadBashRules = (extra: readonly string[] = []): string[] => [...[...LEAD_COMMANDS, ...GIT_READS, SURFACE_CHECK, ...extra].map((c) => `Bash(${c}:*)`), ...LEAD_INBOX.map((c) => `Bash(${c})`)];
 
 /** Every tool a lead's seat names as allowed: its built-in tools with the shell narrowed to its commands, and the office's tools. */
 export const leadAllowedTools = (officeTools: readonly string[], extra: readonly string[] = []): string[] =>
@@ -163,15 +176,16 @@ function unlisted(words: readonly string[], extra: readonly string[], now: () =>
     return `${STARTED_BEFORE("its project's orchestrator.json")} ${LANDING}`;
   }
   const own = extra.length ? `and this project's own: ${extra.join(", ")}` : "and this project lists none of its own";
-  return `A lead's seat runs only ${LEAD_COMMANDS.join(", ")}; ${GIT_READS_SAID}; ${own}. A project adds its land command as land.publish in orchestrator.json. Delegate other work. ${LANDING}`;
+  return `A lead's seat runs only ${LEAD_COMMANDS.join(", ")}; ${GIT_READS_SAID}; ${LEAD_INBOX.join(" and ")}, with nothing after them; ${SURFACE_CHECK}; ${own}. A project adds its land command as land.publish in orchestrator.json, and other commands for its lead under leadCommands there. Delegate other work. ${LANDING}`;
 }
 
 /**
  * The policy, as a pure function: a tool's name and input in, a verdict out. `cwd` is the lead's checkout, `extra` the
  * team's own commands as the session started with them. `now` reads them again, only to word a refusal: it never allows.
- * `reads` is whether the session's claude was started with the reading git commands.
+ * `lacks` is what the session's claude was started without, of what the office itself lists for a lead now: a `LEAD_INBOX`
+ * command, or `git -C` for the reading git commands.
  */
-export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: string, extra: readonly string[] = [], now: () => readonly string[] = () => [], reads = true): LeadVerdict {
+export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: string, extra: readonly string[] = [], now: () => readonly string[] = () => [], lacks: readonly string[] = []): LeadVerdict {
   if (tool === "Agent" || tool === "Task") {
     return input.subagent_type === "research" ? { allow: true }
       : { allow: false, reason: "Only the research subagent (read-only) works for a lead; delegate anything else to crew." };
@@ -191,8 +205,10 @@ export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: st
     const words = singleCommandWords(String(input.command ?? "").trim());
     if (!words) return { allow: false, reason: "One command at a time, with no chaining, pipes, redirection, substitution or expansion outside quotes." };
     if ([...LEAD_COMMANDS, ...extra].some((c) => runs(words, c))) return { allow: true };
+    const inbox = LEAD_INBOX.find((c) => runs(words, c) && words.length === singleCommandWords(c)!.length) ?? (runs(words, SURFACE_CHECK) ? SURFACE_CHECK : undefined);
+    if (inbox) return lacks.includes(inbox) ? { allow: false, reason: STARTED_BEFORE("the office") } : { allow: true };
     const read = gitRead(words, cwd);
-    if (read?.allow && !reads) return { allow: false, reason: STARTED_BEFORE("the office") };
+    if (read?.allow && lacks.includes("git -C")) return { allow: false, reason: STARTED_BEFORE("the office") };
     return read ?? { allow: false, reason: unlisted(words, extra, now) };
   }
   return { allow: true };
@@ -202,10 +218,10 @@ export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: st
  * The policy as a PreToolUse hook: a refusal denies the call with its reason; anything else gives no decision, so the
  * seat's own rules (`dontAsk`, `allowedTools`) still decide. Registered with no matcher and to fail closed (the host).
  */
-export function leadHook(cwd: string, extra: readonly string[] = [], now?: () => readonly string[], reads?: boolean): HookCallback {
+export function leadHook(cwd: string, extra: readonly string[] = [], now?: () => readonly string[], lacks?: readonly string[]): HookCallback {
   return async (hookInput) => {
     if (hookInput.hook_event_name !== "PreToolUse") return {};
-    const v = leadPolicy(hookInput.tool_name, (hookInput.tool_input ?? {}) as Record<string, unknown>, cwd, extra, now, reads);
+    const v = leadPolicy(hookInput.tool_name, (hookInput.tool_input ?? {}) as Record<string, unknown>, cwd, extra, now, lacks);
     if (v.allow) return {};
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: v.reason } };
   };

@@ -5,7 +5,7 @@
 // Claude is the scripted stand-in (and the fake claude through a real keeper for the restart): no model.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -20,7 +20,8 @@ import { keeperRuntime, type Person, SdkSource, SeatUnsupportedError } from "../
 import { SdkSessions } from "../src/server/sdk/sessions.ts";
 import { DYNAMIC_BOUNDARY, STARTED_COMMANDS, leadPrompt } from "../src/server/seats.ts";
 import { officeToolsFlags } from "../src/server/talkflags.ts";
-import { LEAD_COMMANDS, LEAD_TOOLS, RESEARCH_AGENT, TINY_LINES, editsInside, leadHook, leadPolicy, teamCommands } from "../src/shared/lead-seat.ts";
+import { toolPhase } from "../src/server/metrics/phases.ts";
+import { LEAD_COMMANDS, LEAD_INBOX, LEAD_TOOLS, SURFACE_CHECK, RESEARCH_AGENT, TINY_LINES, editsInside, leadHook, leadPolicy, teamCommands } from "../src/shared/lead-seat.ts";
 import { OFFICE_TOOLS } from "../src/shared/office-tools.ts";
 import { git } from "./helpers.ts";
 import { alive, until } from "./keeper-helpers.ts";
@@ -80,6 +81,40 @@ test("a lead's shell runs one listed command: git for landing, the checks and it
   assert.deepEqual(teamCommands({ checks: { changed: "npm run lint && npm test", full: "make check | tee log" }, land: { mode: "ff-only", publish: "git push origin main", setup: null } }),
     ["npm run lint", "git push origin main"], "a check split at &&, the office's own left out, a chained one dropped, land's publish kept");
   assert.deepEqual(teamCommands(null), []);
+  assert.deepEqual(teamCommands({ checks: { full: "npm run lint" }, land: null, leadCommands: ["npm run picture --", "npm run lint", "git status", "make a && make b"] }), ["npm run lint", "npm run picture --"],
+    "its leadCommands beside them: none twice, none of the office's own, none chained");
+});
+
+test("a lead may ask after its repository's own server and restart it, by those two exact commands and nothing after them", () => {
+  const [status, restart] = LEAD_INBOX;
+  assert.match(status!, /^\/.*\/bin\/inbox server status$/);
+  assert.match(restart!, /^\/.*\/bin\/inbox server restart$/);
+  for (const ok of [status!, restart!]) assert.equal(allowed("Bash", { command: ok }), true, ok);
+  const bin = status!.split(" ")[0]!;
+  for (const no of [`${status} --log`, `${restart} other`, `${restart}; rm x`, `${bin} server`, `${bin} server install`, `${bin} server remove`, `${bin} say Clara hi`, bin, "inbox server restart", "./bin/inbox server restart"]) {
+    assert.equal(allowed("Bash", { command: no }), false, no);
+  }
+});
+
+test("a lead checks a crew member's commit against its Writes line, with the globs in quotes", () => {
+  assert.match(SURFACE_CHECK, /^\/.*\/bin\/inbox surface-check$/);
+  assert.equal(allowed("Bash", { command: `${SURFACE_CHECK} --writes "src/a/**,test/a*" --base abc1234 --commit def5678` }), true);
+  assert.equal(allowed("Bash", { command: `${SURFACE_CHECK} --base abc > f` }), false);
+  // Its words are git's too: none of them may become a flag of git's, which could write a file.
+  const run = (...args: string[]) => spawnSync(SURFACE_CHECK.split(" ")[0]!, ["surface-check", "--writes", "**", ...args], { encoding: "utf8", cwd: CHECKOUT, env: { ...process.env, INBOX_URL: "http://127.0.0.1:1" } });
+  for (const args of [["--base=--output=stray"], ["--base", "HEAD", "--commit=--output=stray"]]) {
+    const r = run(...args);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /takes a commit, not/);
+  }
+});
+
+test("a project's own command for its lead runs with an address in quotes, and is no check in the measurements", () => {
+  const picture = "npm --prefix app run -s picture --";
+  const command = `${picture} "http://localhost:3000/lesson?beat=3&view=wide"`;
+  assert.equal(allowed("Bash", { command }, [picture]), true);
+  assert.equal(allowed("Bash", { command: `${picture} http://localhost:3000/lesson?beat=3&view=wide` }, [picture]), false, "outside quotes the & would start a second command");
+  assert.equal(toolPhase("Bash", command, []), "applyMs");
 });
 
 test("a refused command names what the seat does run, the project's own included, where a project adds its land command, and that crew cannot land", () => {
@@ -331,11 +366,15 @@ test("a lead started before the reading git commands were on its claude's list i
   await o.restart(handle);
   assert.equal(await told(o, "git merge-base HEAD main"), null);
   assert.equal(await told(o, `git -C ${o.repo} log --oneline`), null);
+  for (const command of LEAD_INBOX) {
+    assert.ok(o.claude.latest().options.allowedTools!.includes(`Bash(${command})`), "claude's own list has it whole, with nothing after it");
+    assert.equal(await told(o, command), null);
+  }
 
   // As an office from before kept them: the project's own only.
   writeFileSync(join(o.sessions.folder(handle.slice(4)), STARTED_COMMANDS), JSON.stringify(["npm run lint"]));
   await o.restart(handle);
-  for (const command of ["git merge-base HEAD main", `git -C ${o.repo} log --oneline`]) assert.match((await told(o, command))!, /started before the office allowed this command.*Ask the founder to move it/, command);
+  for (const command of ["git merge-base HEAD main", `git -C ${o.repo} log --oneline`, ...LEAD_INBOX, SURFACE_CHECK]) assert.match((await told(o, command))!, /started before the office allowed this command.*Ask the founder to move it/, command);
   assert.match((await told(o, "git ls-remote --upload-pack=x origin"))!, /not one of the flags/, "one no session may run is refused as such");
   for (const command of ["git status", "npm run lint"]) assert.equal(await told(o, command), null, command);
 });

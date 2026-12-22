@@ -813,6 +813,8 @@ export interface ProjectAdapter {
   checks: Record<string, string>;
   reviewers: { perSlice: string[]; cap: string | null } | null;
   land: { mode: string | null; publish: string | null; setup: string | null } | null;
+  /** Commands its lead may run in the office that are neither a check nor landing; present only when the file names some. */
+  leadCommands?: string[];
   /** The project's standing agents, by the names its own tools use. */
   lanes: AdapterLane[];
   /** How its dev server takes a port, so each crew worktree gets one of its own; present only when the file names one. */

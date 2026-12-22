@@ -754,6 +754,8 @@ function surfaceCheck(): void {
   const globs = parseWrites(flags.writes ?? []);
   if (!globs.length || !flags.base) throw new Error('inbox surface-check needs the write surface and the base: inbox surface-check --writes "GLOB,GLOB" --base SHA [--commit SHA]');
   const commit = flags.commit ?? "HEAD";
+  // A word that starts with a dash would reach git as a flag, and one of git's writes a file.
+  for (const [flag, value] of [["--base", flags.base], ["--commit", commit]] as const) if (value.startsWith("-")) throw new Error(`${flag} takes a commit, not "${value}"`);
   const diff = execFileSync("git", ["diff", "--name-status", "-z", "-M", `${flags.base}..${commit}`, "--"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   const files = changedFiles(diff);
   const stray = strayFiles(files, globs);

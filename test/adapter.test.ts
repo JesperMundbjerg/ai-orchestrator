@@ -60,6 +60,16 @@ test("an invalid adapter is not half-used: every problem is reported and nothing
   }
 });
 
+test("leadCommands are read as plain commands; one that would run more than one is said and left out, the rest of the file used", () => {
+  const { adapter, problems } = parseAdapter(JSON.stringify({ project: "lantern", leadCommands: [" npm run  picture -- ", "make a && make b", "echo $HOME"] }), ROOT, "x");
+  assert.deepEqual(adapter?.leadCommands, ["npm run picture --"]);
+  assert.deepEqual(adapter?.checks, {});
+  assert.equal(problems.length, 2);
+  for (const [i, command] of ["make a && make b", "echo $HOME"].entries()) assert.ok(problems[i]!.startsWith(`orchestrator.json: leadCommands: "${command}" is not one plain command`), problems[i]);
+  assert.equal(parseAdapter(JSON.stringify({ project: "lantern" }), ROOT, "x").adapter?.leadCommands, undefined);
+  assert.match(parseAdapter(JSON.stringify({ project: "lantern", leadCommands: "npm test" }), ROOT, "x").problems[0]!, /leadCommands must be a list of strings/);
+});
+
 test("a key the service does not know is reported but the rest is used", () => {
   const { adapter, problems } = parseAdapter(JSON.stringify({ project: "lantern", lane: [] }), ROOT, "x");
   assert.equal(adapter?.project, "lantern");

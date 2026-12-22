@@ -12,7 +12,7 @@ import { briefArgument } from "./briefs.ts";
 import { leadPrefixV2 } from "./leadrole.ts";
 import type { SessionShape } from "./sdk/claude-options.ts";
 import { checkoutOf } from "./worktrees.ts";
-import { LEAD_ENV, LEAD_TOOLS, RESEARCH_AGENT, leadAllowedTools, leadHook, teamCommands } from "../shared/lead-seat.ts";
+import { LEAD_ENV, LEAD_TOOLS, RESEARCH_AGENT, leadAllowedTools, leadHook, LEAD_INBOX, SURFACE_CHECK, teamCommands } from "../shared/lead-seat.ts";
 import { GIT_READS } from "../shared/git-reads.ts";
 
 /**
@@ -46,7 +46,7 @@ export function leadPrompt(append: string, prefix: string | null = leadPrefixV2(
 const adapters = new Adapters();
 
 /**
- * Reads the commands of the team working at `cwd` from its repository's orchestrator.json (checks, land), as the file is
+ * Reads the commands of the team working at `cwd` from its repository's orchestrator.json (checks, land, leadCommands), as the file is
  * at each call. The checkout is looked up once, so a later call runs no git.
  */
 export function commandsAt(cwd: string): () => string[] {
@@ -54,12 +54,12 @@ export function commandsAt(cwd: string): () => string[] {
   return () => (checkout ? teamCommands(adapters.read(checkout.repoRoot, checkout.repoName).adapter) : []);
 }
 
-/** In a lead session's own folder: the reading git commands and the project's own that its claude was started with. */
+/** In a lead session's own folder: the reading git commands, the office's own for a lead and the project's own that its claude was started with. */
 export const STARTED_COMMANDS = "started-commands.json";
 
 /** Keeps them at a start: claude's allowed list is on its command line, so a reattach cannot change it or ask for it. */
 export function keepCommands(folder: string, commands: readonly string[]): void {
-  writeFileSync(join(folder, STARTED_COMMANDS), JSON.stringify([...GIT_READS, ...commands]), { mode: 0o600 });
+  writeFileSync(join(folder, STARTED_COMMANDS), JSON.stringify([...GIT_READS, ...LEAD_INBOX, SURFACE_CHECK, ...commands]), { mode: 0o600 });
 }
 
 /** The commands kept in `folder`, or null when none can be read: a session started before they were kept. */
@@ -72,22 +72,22 @@ export function keptCommands(folder: string): string[] | null {
   }
 }
 
-/** Whether a claude started with `kept` may run the reading git commands: one from before they were on its list may not. */
-export const keptReads = (kept: readonly string[] | null): boolean => !kept || kept.includes("git -C");
+/** Of what the office lists for every lead now, what a claude started with `kept` lacks: it was started before that was listed. */
+export const keptLacks = (kept: readonly string[] | null): string[] => (kept ? ["git -C", ...LEAD_INBOX, SURFACE_CHECK].filter((c) => !kept.includes(c)) : []);
 
 /**
  * A lead's seat: its prompt parts, its tools and research agent, `dontAsk` with only these allowed, and the policy hook.
  * `commands` are the project's own that the seat runs; `now` reads them as the project lists them now.
- * `reads` is whether its claude was started with the reading git commands.
+ * `lacks` is what the office lists for every lead now that its claude was started without (`keptLacks`).
  */
-export function leadShape(input: SeatInput, commands: readonly string[], now: () => readonly string[], reads = true): SessionShape {
+export function leadShape(input: SeatInput, commands: readonly string[], now: () => readonly string[], lacks: readonly string[] = []): SessionShape {
   return {
     seat: "lead",
     systemPrompt: { parts: leadPrompt(input.append) },
     tools: LEAD_TOOLS,
     agents: { research: RESEARCH_AGENT },
     allowedTools: leadAllowedTools(input.officeTools, commands),
-    policy: leadHook(input.cwd, commands, now, reads),
+    policy: leadHook(input.cwd, commands, now, lacks),
     env: LEAD_ENV,
   };
 }
