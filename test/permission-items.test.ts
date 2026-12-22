@@ -115,6 +115,21 @@ test("an item is withdrawn when moot: the turn stopped, or the session ended; an
   assert.throws(() => o.source.answerPermission("perm-nope", { answer: "allow" }), code(404, /no such/));
 });
 
+test("a questionnaire is no item: it is refused at once; one put to the founder before that rule leaves when claude asks it again", async (t) => {
+  const o = office(t);
+  const handle = await started(o);
+  const refused = await o.claude.latest().ask("AskUserQuestion", { questions: [] }).result;
+  assert.equal(refused.behavior, "deny");
+  assert.deepEqual(o.items.list(), []);
+  assert.notEqual(o.source.live()[0]!.status, "blocked", "the agent waits on nobody");
+
+  // As an earlier office left it: waiting in Needs you, and asked again on the reattach.
+  o.items.asked(handle.slice("sdk:".length), o.root, { requestId: "req-old", toolUseId: "toolu_old", toolName: "AskUserQuestion", input: { questions: [] }, title: null, displayName: null, description: null, decisionReason: null, blockedPath: null, mcpServer: null, subagent: null, forSession: false });
+  assert.equal(o.items.list()[0]!.state, "waiting");
+  assert.equal((await o.claude.latest().ask("AskUserQuestion", { questions: [] }, { requestId: "req-old" }).result).behavior, "deny");
+  assert.deepEqual(o.items.list().map((i) => [i.state, i.withdrawnWhy]), [["withdrawn", "The office no longer takes questionnaires: the agent was told to ask through the office"]]);
+});
+
 test("after an office restart, a request claude asks again is the same item; one already answered is answered again, not asked", async (t) => {
   const root = folder(t);
   const db = openDatabase(join(root, "office.sqlite"));

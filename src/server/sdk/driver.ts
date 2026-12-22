@@ -46,7 +46,8 @@ export type DriverEvent =
   /** A delivery the harness did not take in, and will not: no receipt comes. `later`: it may once the session is free (the office keeps it). */
   | { type: "refused"; uuid: string; why: string; later: boolean }
   | { type: "permission"; request: PermissionRequest }
-  | { type: "withdrawn"; requestId: string }
+  /** `why` where it is not that the turn was stopped. */
+  | { type: "withdrawn"; requestId: string; why?: string }
   | { type: "message"; message: SDKMessage }
   /** The session said or did something (a harness with no SDK messages): an open conversation view reads it again. */
   | { type: "conversation" }

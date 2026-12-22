@@ -8,7 +8,7 @@ import { test } from "node:test";
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { Said } from "../src/shared/envelope.ts";
 import { AgentStartingError } from "../src/server/agent-starting.ts";
-import { ClaudeDriver, DENIED_TEXT, type DriverEvent, type DriverOptions, ENDING_TEXT } from "../src/server/sdk/claude-driver.ts";
+import { ClaudeDriver, DENIED_TEXT, QUESTION_TEXT, QUESTION_WITHDRAWN, type DriverEvent, type DriverOptions, ENDING_TEXT } from "../src/server/sdk/claude-driver.ts";
 import type { ClaudeSessionSpec } from "../src/server/sdk/claude-options.ts";
 import { answering, assistantError, type ClaudeScript, init, replay, scriptedClaude, state, toolResult, toolUse } from "./scripted-claude.ts";
 
@@ -204,6 +204,21 @@ test("permissions: allow, deny with the person's note, allow for this session on
   assert.deepEqual(await again.result, { behavior: "allow" });
   assert.equal(of("permission").length, 5, "an answered request asked again is answered the same, with no new item");
   assert.ok(states().includes("needs-you"));
+  await driver.end();
+});
+
+test("a questionnaire is refused at once: nobody is asked, the turn goes on, and claude is told where to ask instead", async () => {
+  const { fake, driver, states, of } = session();
+  await driver.open();
+  const questions = [{ question: "Which one?", header: "Which", options: [{ label: "A", description: "a" }, { label: "B", description: "b" }], multiSelect: false }];
+  const asked = fake.latest().ask("AskUserQuestion", { questions }, { requestId: "req-q" });
+  const answer = await Promise.race([asked.result, tick().then(() => tick()).then(() => "still waiting")]);
+  assert.deepEqual(answer, { behavior: "deny", message: QUESTION_TEXT });
+  assert.equal(of("permission").length, 0, "no item for the founder");
+  assert.ok(!states().includes("needs-you"), "the session never waits on it");
+  assert.match(QUESTION_TEXT, /crew write to their lead/);
+  // One that a claude started before this rule had already put to the founder leaves Needs you when it is asked again.
+  assert.deepEqual(of("withdrawn").map((e) => [e.requestId, e.why]), [["req-q", QUESTION_WITHDRAWN]]);
   await driver.end();
 });
 

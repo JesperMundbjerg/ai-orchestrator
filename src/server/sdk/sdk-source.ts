@@ -1000,7 +1000,7 @@ export class SdkSource {
       this.options.permissions?.asked(entry.record.id, entry.record.cwd, event.request);
       return;
     }
-    if (event.type === "withdrawn") return this.options.permissions?.withdrawn(entry.record.id, event.requestId, "No longer needed: the turn was stopped");
+    if (event.type === "withdrawn") return this.options.permissions?.withdrawn(entry.record.id, event.requestId, event.why ?? "No longer needed: the turn was stopped");
     if (event.type === "note") return this.log(`sdk: session ${entry.record.id}: ${event.text}`);
     if (event.type === "gap") return this.log(`sdk: session ${entry.record.id}: lines through ${event.through} were dropped while no office read them`);
     if (event.type === "init") {

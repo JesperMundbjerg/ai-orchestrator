@@ -106,6 +106,15 @@ test("crew get the office's tool servers allowed, resume by id when asked, and t
   assert.equal(options.permissionMode, undefined, "no mode of the person's: claude's own default");
 });
 
+test("no seat is offered claude's questionnaire: not crew, not a lead, not one whose shape disallows something else too", () => {
+  const lead = { seat: "lead" as const, systemPrompt: { parts: ["Lead prompt."] }, tools: ["Read"], allowedTools: ["Read"] };
+  assert.deepEqual(claudeOptions(spec(), callbacks).disallowedTools, ["AskUserQuestion"]);
+  assert.deepEqual(claudeOptions(spec({ shape: lead }), callbacks).disallowedTools, ["AskUserQuestion"]);
+  assert.deepEqual(claudeOptions(spec({ session: { resume: "s-0" } }), callbacks).disallowedTools, ["AskUserQuestion"], "a resumed one neither");
+  const shape = { ...spec().shape, disallowedTools: ["WebSearch", "AskUserQuestion"] };
+  assert.deepEqual(claudeOptions(spec({ shape }), callbacks).disallowedTools, ["AskUserQuestion", "WebSearch"]);
+});
+
 test("a resumed conversation is sent its prompt as composed now; a new one lets claude record it", () => {
   // Claude records a conversation's prompt on its first request and, unless told not to, sends that record on every
   // resume, so a session revived or moved into the office with a new seat or brief would run on its first one.

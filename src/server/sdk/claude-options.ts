@@ -12,6 +12,16 @@ import { GUARD_TIMEOUT_MS } from "./pipeline-guard.ts";
 import type { ClaudeProjectHooks } from "./project-hooks.ts";
 import { type ProjectInstructions, projectInstructionsText } from "./project-instructions.ts";
 
+/** Claude's questionnaire to the person at its terminal. */
+export const QUESTIONNAIRE = "AskUserQuestion";
+
+/**
+ * What no session the office runs is offered, crew or lead, nor any subagent of theirs. Nobody sits at such a session, so a
+ * questionnaire would stop it; it asks through the office. A claude that was started before this rule, and still has the
+ * tool, is refused by the driver (`canUseTool`).
+ */
+export const NEVER_OFFERED: readonly string[] = [QUESTIONNAIRE];
+
 /** What a session is: from the talk lane's catalogue of shapes. */
 export interface SessionShape {
   /** `crew` runs by the person's rules; `lead` asks for nothing (`dontAsk`), runs only `allowedTools`, and takes only the person's deny rules. */
@@ -22,6 +32,7 @@ export interface SessionShape {
   tools?: readonly string[];
   agents?: Readonly<Record<string, AgentDefinition>>;
   allowedTools?: readonly string[];
+  /** Beside `NEVER_OFFERED`. */
   disallowedTools?: readonly string[];
   /** A PreToolUse policy that keeps the seat narrow. Registered to fail closed (`onFailure: 'block'`). */
   policy?: HookCallback;
@@ -145,7 +156,7 @@ export function claudeOptions(spec: ClaudeSessionSpec, callbacks: SessionCallbac
     systemPrompt: systemPrompt(spec),
     ...(shape.tools ? { tools: [...shape.tools] } : {}),
     ...(shape.agents ? { agents: { ...shape.agents } } : {}),
-    ...(shape.disallowedTools ? { disallowedTools: [...shape.disallowedTools] } : {}),
+    disallowedTools: [...new Set([...NEVER_OFFERED, ...(shape.disallowedTools ?? [])])],
     ...permissions(spec),
     // The inline settings are permission rules only (never env or credentials), so the command line, which other users
     // of the machine can read, shows nothing secret. Kept on argv, as the live proof ran it: over stdin (`initialize`)

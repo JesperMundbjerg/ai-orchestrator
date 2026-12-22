@@ -21,7 +21,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import { AgentStartingError } from "../agent-starting.ts";
 import { MessageQueue, type UserInput, userMessage } from "./claude-input.ts";
-import { type ClaudeSessionSpec, claudeOptions } from "./claude-options.ts";
+import { type ClaudeSessionSpec, claudeOptions, QUESTIONNAIRE } from "./claude-options.ts";
 import { accountNeeds, type AnswerStore, type DriverEvent, type PermissionAnswer, type PermissionRequest, type SessionDriver, USAGE_LIMIT } from "./driver.ts";
 import type { SdkState } from "./sessions.ts";
 
@@ -63,6 +63,10 @@ const ACCOUNT_ERRORS: ReadonlyMap<string, string> = new Map([
 
 export const ENDING_TEXT = "This session is ending: no new tool calls.";
 export const DENIED_TEXT = "The person denied this.";
+/** What claude reads when it calls its questionnaire all the same (QUESTIONNAIRE): who to ask, and how. */
+export const QUESTION_TEXT = "Nobody sits at this session, so a questionnaire here is never answered. Ask through the office instead: crew write to their lead, a lead puts a decision to the founder, and a subagent returns the question to the agent that started it. Carry on with whatever does not depend on the answer.";
+/** What the founder reads on one that was already before them. */
+export const QUESTION_WITHDRAWN = "The office no longer takes questionnaires: the agent was told to ask through the office";
 const WITHDRAWN_TEXT = "No longer needed.";
 /** Deliveries kept by text until taken in: more than a session ever has written and not yet taken in. */
 const WRITTEN_KEPT = 200;
@@ -320,6 +324,10 @@ export class ClaudeDriver implements SessionDriver {
     const given = this.answered.get(requestId);
     if (given) return Promise.resolve(given);
     if (this.ending) return Promise.resolve({ behavior: "deny", message: ENDING_TEXT });
+    if (toolName === QUESTIONNAIRE) {
+      this.emit({ type: "withdrawn", requestId, why: QUESTION_WITHDRAWN });
+      return Promise.resolve({ behavior: "deny", message: QUESTION_TEXT });
+    }
     return new Promise<PermissionResult>((resolve) => {
       const waiting = this.pending.get(requestId);
       if (waiting) {
