@@ -109,6 +109,8 @@ export const GUARD_HOOK_TIMEOUT_SECONDS = Math.max(GUARD_TIMEOUT_MS / 1000 + 5, 
 /**
  * The safe stop's gate answers at once. Short, so a callback lost to an office restart costs the call a moment, not a
  * wait; a gate that fails lets the call run (it only matters while the session ends, and `end()` interrupts after).
+ * On purpose the one hook here without `onFailure: 'block'`: it guards nothing the others do not, and with it every call
+ * waiting on it as the office restarts would be refused, in every session.
  */
 const GATE_HOOK_TIMEOUT_SECONDS = 30;
 
