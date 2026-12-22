@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { BrowserQueue, PLACES, holders, processes, sample, takeAway, unlimited, type Process, type Table, type Ticket } from "../scripts/lib/browser-slot.ts";
+import { BrowserQueue, PLACES, holders, processes, sample, setUp, takeAway, unlimited, type Process, type Table, type Ticket } from "../scripts/lib/browser-slot.ts";
 
 const CLI = join(import.meta.dirname, "..", "scripts", "browser-limit.ts");
 const SHELL = "chromium_headless_shell-1/chrome-headless-shell-mac-arm64/chrome-headless-shell";
@@ -18,7 +18,7 @@ const { NODE_TEST_CONTEXT: _, ...ENV } = process.env;
 function trial(t: TestContext) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "browser-slot-")));
   const root = join(dir, "limit"); const source = join(dir, "real"); const opened = join(dir, "opened");
-  const children: ChildProcess[] = [];
+  const children: ChildProcess[] = []; const said: { stderr: string }[] = [];
   mkdirSync(dirname(join(source, SHELL)), { recursive: true });
   writeFileSync(opened, "");
   writeFileSync(join(source, SHELL), `#!/bin/sh\necho "$$ $*" >> '${opened}'\nwhile read -r line <&3; do case "$line" in exit*) exit "\${line#exit }";; *) echo "heard $line" >&4;; esac; done\n`);
@@ -37,13 +37,13 @@ function trial(t: TestContext) {
   const run = (name: string, count = 1, child?: string) => {
     const p = spawn(process.execPath, [CLI, "run", "--", process.execPath, script, name, String(count), ...(child ? [child] : [])], { cwd: dir, env: { ...ENV, BROWSER_LIMIT_FOLDER: root, BROWSER_LIMIT_SOURCE: source }, stdio: ["pipe", "pipe", "pipe"] });
     children.push(p); p.stdin.on("error", () => {});
-    const out = { stdout: "", stderr: "" };
+    const out = { stdout: "", stderr: "" }; said.push(out);
     p.stdout.on("data", (d) => { out.stdout += d; }); p.stderr.on("data", (d) => { out.stderr += d; });
     const exit = new Promise<number | string>((done) => p.on("exit", (c, s) => done(c ?? s!)));
     return { child: p, out, exit, tell: (line: string) => p.stdin.write(`${line}\n`), launcher: (label: string) => Number(new RegExp(`launcher ${label} (\\d+)`).exec(out.stdout)?.[1]) };
   };
   const names = () => readFileSync(opened, "utf8").split("\n").filter(Boolean).map((l) => l.split(" ")[1]!);
-  const until = async (what: string, ok: () => boolean) => { for (let i = 0; i < 1200; i++) { if (ok()) return; await delay(50); } assert.fail(`never: ${what}; opened ${names().join(" ")}`); };
+  const until = async (what: string, ok: () => boolean) => { for (let i = 0; i < 1200; i++) { if (ok()) return; await delay(50); } assert.fail(`never: ${what}; opened ${names().join(" ")}; said ${said.map((x) => x.stderr).join(" | ")}`); };
   const queue = <T>(read: (q: BrowserQueue, table: Table) => T): T => { const q = new BrowserQueue(root); try { return read(q, processes()); } finally { q.close(); } };
   const waiting = () => queue((q, table) => q.tickets(table).filter((x) => x.started_at === null).length);
   /** Four scripts with a browser each: every place is taken. */
@@ -51,6 +51,8 @@ function trial(t: TestContext) {
   t.after(async () => {
     for (const c of children) c.stdin!.write("quit 0\n");
     await Promise.all(children.map((c) => (c.exitCode !== null || c.signalCode !== null ? null : new Promise((done) => { c.on("exit", done); setTimeout(() => c.kill("SIGKILL"), 5000).unref(); }))));
+    // A stand-in that outlives its script is ended here.
+    if (existsSync(join(root, "queue.sqlite"))) try { for (const x of queue((q, table) => q.tickets(table))) process.kill(x.browser, "SIGKILL"); } catch { /* ended, or the queue is broken on purpose */ }
     rmSync(dir, { recursive: true, force: true });
   });
   return { dir, root, source, opened, script, run, names, until, queue, waiting, fill };
@@ -111,6 +113,19 @@ test("a script killed with -9 while it waits leaves no launcher behind, and nobo
   assert.ok(!o.names().includes("e1"));
 });
 
+test("a browser that outlives its killed script keeps its place, and a waiter is told", async (t) => {
+  const o = trial(t);
+  // This one, like a full Chrome, does not end with its script's pipes.
+  writeFileSync(join(o.source, SHELL), `#!/bin/sh\necho "$$ $*" >> '${o.opened}'\nexec sleep 40\n`);
+  const [a] = await o.fill(); const browser = a!.launcher("a1");
+  process.kill(processes().get(browser)!.ppid, "SIGKILL");
+  const e = o.run("e");
+  await o.until("e is told", () => e.out.stderr.includes(`(its script is gone, browser pid ${browser} is left over)`));
+  assert.ok(processes().has(browser) && !o.names().includes("e1"));
+  process.kill(browser, "SIGKILL");
+  await o.until("e opens", () => o.names().includes("e1"));
+});
+
 test("a queue that cannot be used lets the browser start, says so in the script's output and writes it down", async (t) => {
   const o = trial(t); const a = o.run("a");
   await o.until("it opens", () => o.names().length === 1);
@@ -130,6 +145,13 @@ test("remove takes the folder away, but not under a running script and never a f
   assert.match(takeAway(o.root), /^removed /);
   assert.deepEqual([existsSync(o.root), existsSync(join(o.source, SHELL))], [false, true]);
   assert.throws(() => takeAway(o.source), /not a browser limit's folder/);
+});
+
+test("the folder is made even while another run is just making it, but never in a folder that holds something else", (t) => {
+  const o = trial(t);
+  mkdirSync(o.root); writeFileSync(join(o.root, "browser-limit.json.123"), "");
+  assert.equal(setUp(o.root, o.source, CLI).real.length, 1);
+  assert.throws(() => setUp(o.source, o.source, CLI), /holds something else/);
 });
 
 test("measuring counts from the processes: helpers are no browsers, and a browser without a place is seen", () => {

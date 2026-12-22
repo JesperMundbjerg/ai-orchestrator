@@ -162,7 +162,8 @@ function put(file: string, text: string, mode = 0o600): void {
 /** Makes or refreshes the trial's folder. Answers the programs it stands in for and the browser folders it leaves out. */
 export function setUp(root: string, source: string, cli: string): { real: string[]; left: string[] } {
   const f = folder(root); const real: string[] = []; const left: string[] = [];
-  if (existsSync(root) && readdirSync(root).length && !existsSync(join(root, MARK))) throw new Error(`${root} holds something else`);
+  // Another run may be making it right now: its mark is there under a passing name first.
+  if (existsSync(root) && !readdirSync(root).every((n) => n.startsWith(MARK)) && !existsSync(join(root, MARK))) throw new Error(`${root} holds something else`);
   put(join(root, MARK), `${JSON.stringify({ source })}\n`);
   for (const name of readdirSync(source).filter((n) => /-\d+$/.test(n)).sort()) {
     const kind = name.replace(/-\d+$/, "");
@@ -201,9 +202,12 @@ export function nameOf(command: string, cwd: string): string {
   return `${basename(file ?? command.split(/\s+/)[0] ?? "a script")} in ${basename(cwd)}`;
 }
 
-function waiting(t: Ticket, all: readonly Ticket[]): string {
+/** A full Chrome lives on when its script is killed, and keeps its place. It is not stopped, but whoever waits must see it. */
+function who(table: Table, h: Ticket): string { return lives(table, h.script, h.script_start) ? h.name : `${h.name} (its script is gone, browser pid ${h.browser} is left over)`; }
+
+function waiting(table: Table, t: Ticket, all: readonly Ticket[]): string {
   const ahead = all.filter((o) => o.started_at === null && o.n < t.n).length;
-  return `waiting for a browser place, not hanging: at most ${PLACES} scripts have one open at once. ${t.name} waits since ${clock(t.queued_at)} (${lasted(Date.now() - t.queued_at)}), ${ahead} ahead of it. Open: ${holders(all).map((h) => `${h.name} since ${clock(h.started_at!)} (${lasted(Date.now() - h.started_at!)})`).join("; ") || "changing hands"}`;
+  return `waiting for a browser place, not hanging: at most ${PLACES} scripts have one open at once. ${t.name} waits since ${clock(t.queued_at)} (${lasted(Date.now() - t.queued_at)}), ${ahead} ahead of it. Open: ${holders(all).map((h) => `${who(table, h)} since ${clock(h.started_at!)} (${lasted(Date.now() - h.started_at!)})`).join("; ") || "changing hands"}`;
 }
 
 /** The launcher's step: waits for a place and answers the launcher's exit code. Every other end of it means "without the limit". */
@@ -226,7 +230,7 @@ export async function step(root: string, browser: number, script: number, o: { p
           return START;
         }
         // Playwright shows this only when the launch fails (or with DEBUG=pw:browser); `run` prints it for the script.
-        if (Date.now() - said >= (o.remindMs ?? 60_000)) { said = Date.now(); const all = queue.tickets(table); console.error(`browser limit: ${waiting(all.find((t) => t.n === n)!, all)}`); }
+        if (Date.now() - said >= (o.remindMs ?? 60_000)) { said = Date.now(); const all = queue.tickets(table); console.error(`browser limit: ${waiting(table, all.find((t) => t.n === n)!, all)}`); }
         failing = 0;
       } catch (err) {
         failing ||= Date.now();
@@ -262,7 +266,7 @@ export function speak(root: string, run: number, say: (line: string) => void, o:
         for (const t of tickets.filter((t) => t.run === run)) {
           const last = said.get(t.n);
           if (t.started_at !== null) { if (last) say(`${t.name} has its place after ${lasted(t.started_at - t.queued_at)}`); said.delete(t.n); }
-          else if (!last || Date.now() - last >= (o.remindMs ?? 60_000)) { said.set(t.n, Date.now()); say(waiting(t, tickets)); }
+          else if (!last || Date.now() - last >= (o.remindMs ?? 60_000)) { said.set(t.n, Date.now()); say(waiting(table, t, tickets)); }
         }
       } finally { queue.close(); }
       broken = false;
@@ -279,7 +283,7 @@ export function status(root: string): string {
     const browsers = (h: Ticket) => all.filter((t) => t.started_at !== null && ownerOf(t) === ownerOf(h)).length;
     return [
       `${open.length} of ${PLACES} places taken, ${all.filter((t) => t.started_at !== null).length} browsers open, ${all.filter((t) => t.started_at === null).length} waiting`,
-      ...open.map((h) => `  open     ${h.name} (pid ${h.owner}), ${browsers(h)} browser(s), since ${clock(h.started_at!)} (${lasted(Date.now() - h.started_at!)})`),
+      ...open.map((h) => `  open     ${who(table, h)} (pid ${h.owner}), ${browsers(h)} browser(s), since ${clock(h.started_at!)} (${lasted(Date.now() - h.started_at!)})`),
       ...all.filter((t) => t.started_at === null).map((t) => `  waiting  ${t.name} (pid ${t.script}), since ${clock(t.queued_at)} (${lasted(Date.now() - t.queued_at)})`),
       ...(lost.length ? [`${lost.length} browser(s) started WITHOUT the limit, the last at ${clock(lost.at(-1)!.at)}`] : []),
     ].join("\n");
