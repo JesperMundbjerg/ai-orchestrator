@@ -2,11 +2,21 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { KEEPER_FILES, type OpenFrame } from "../src/keeper/protocol.ts";
 import { Conn, alive, gone, inLine, startKeeper, until } from "./keeper-helpers.ts";
 
 // The keeper against a fake harness (keeper-helpers.ts). Every process a test starts is stopped by the pid it recorded.
+// A test waits for what it needs, never a fixed time: a loaded machine is slow to start even the harness.
+
+/** The keeper has kept line `seq`. It writes each line to out.jsonl in the step that also drops what no longer fits. */
+const kept = (dir: string, seq: number) =>
+  until(() => readFileSync(join(dir, KEEPER_FILES.out), "utf8").split("\n").some((l) => l.startsWith(`${seq} `)), `the keeper to keep line ${seq}`, 30_000);
+
+/** The keeper has handled every frame sent on `c` so far: it takes them in order, and refuses this one without passing it on. */
+async function handled(c: Conn): Promise<void> {
+  c.send({ in: "\n" });
+  await c.find((f) => f.error, "the refusal of a frame sent last", 30_000);
+}
 
 test("a new session: the keeper starts the harness with exactly the office's environment, numbers its lines and records who it is", async (t) => {
   const k = await startKeeper(t);
@@ -44,10 +54,10 @@ test("the session outlives the office's connection, and the next connection gets
   await a.find((f) => f.seq === 1, "line 1");
   a.send({ ack: 1 });
   a.send(inLine({ later: 150, then: { while: "away" } }));
-  await delay(30);
+  await handled(a);
   a.close();
   await a.closed;
-  await delay(300);
+  await kept(k.dir, 2);
   const harnessPid = k.record().harness!.pid;
   assert.ok(alive(harnessPid), "the harness kept running without the office");
 
@@ -73,9 +83,9 @@ test("a full ring drops the oldest unacknowledged lines and says so", async (t) 
   const a = await Conn.open(k.socket, { v: 1, token: k.token, start: k.spec });
   await a.find((f) => f.hello, "hello");
   a.send(inLine({ later: 150, then: { burst: 100, size: 40 } }));
-  await delay(30);
+  await handled(a);
   a.close();
-  await delay(500);
+  await kept(k.dir, 100);
 
   const b = await Conn.open(k.socket, { v: 1, token: k.token, attach: { from: 1 } });
   const hello = (await b.find((f) => f.hello, "hello")).hello;
@@ -99,7 +109,7 @@ test("lines dropped while an office read them are no gap once it acknowledges pa
   a.send(inLine({ burst: 100, size: 40 }));
   await a.find((f) => f.seq === 100, "every line, read as it came");
   a.send({ ack: 100 });
-  await delay(50);
+  await handled(a);
   a.close();
 
   // The office that comes next asks from the start, as one does that knows nothing; it has lost nothing.
@@ -177,7 +187,9 @@ test("lines split on \\n only: U+2028 and U+2029 stay inside a line, and a chara
   const whole = Buffer.from(`${JSON.stringify({ t: "é€" })}\n`);
   const cut = whole.indexOf(Buffer.from("€")) + 1; // inside the euro sign's three bytes
   a.send(inLine({ rawHex: whole.subarray(0, cut).toString("hex") }));
-  await delay(100);
+  // Written after the first half, so once it is here the halves reach the keeper apart.
+  a.send(inLine({ err: "half\n" }));
+  await a.find((f) => f.err, "the harness to have written the first half", 30_000);
   a.send(inLine({ rawHex: whole.subarray(cut).toString("hex") }));
   assert.equal((await a.find((f) => f.seq === 2, "line 2")).out, JSON.stringify({ t: "é€" }));
 
