@@ -113,6 +113,25 @@ test("a card sent with the office's tools is bound to the session behind the han
   assert.deepEqual(agents.map((a) => [a.paneId, a.taskIds]), [[o.handle, [task.id]]], "the running agent has the task: nobody offline is drawn for it");
 });
 
+test("opening the conversation of a session the office runs is refused in plain words, and herdr is never asked for a pane it does not have", async (t) => {
+  const o = await office(t);
+  await (await o.tools())("milestone", { title: "Orbit drawn", context: "Asked for on the page.", fixed: "The orbit is on the page.", key: "orbit" });
+  const asked: string[] = [];
+  o.herdr.openConversation = async (paneId) => { asked.push(paneId); };
+  const open = async () => o.send("POST", `/api/tasks/${(await o.get<InboxState>("/api/state")).tasks[0]!.id}/open`, {});
+
+  const running = await open();
+  assert.equal(running.status, 409);
+  assert.match(running.body.error, /the office runs this session itself, so it has no terminal/);
+
+  await o.sdk.closePane(o.handle);
+  await until(() => o.sdk.live().length === 0, "the session to have ended");
+  const ended = await open();
+  assert.equal(ended.status, 409);
+  assert.match(ended.body.error, /not open in herdr/);
+  assert.deepEqual(asked, []);
+});
+
 test("the founder's answer to a card sent by handle is typed into that session, once, from the founder", async (t) => {
   const o = await office(t);
   const { item } = await (await o.tools())("decide", { key: "units", question: "Which units?", what: "The height's label.", why: "Asked for.", gain: "Readers can compare.", architecture: "No change.", options: OPTIONS });

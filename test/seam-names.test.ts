@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { chmodSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Herdr } from "../src/server/herdr.ts";
+import { createInboxServer } from "../src/server/http.ts";
 import { capabilities, type PresenceSource } from "../src/server/inbox.ts";
 import { taskResponse, ValidationError } from "../src/shared/agent-protocol.ts";
 import type { Harness, Presence, SubmitInput } from "../src/shared/types.ts";
-import { tempDir, tempOffice } from "./helpers.ts";
+import { closeServer, listenMade, tempDir, tempOffice } from "./helpers.ts";
 
 // The seam names one backend or the other (a herdr pane or an SDK session), and the service derives what the UI may do
 // from it: Open conversation, Stop and where permission prompts are answered. The UI branches on these, never on the backend.
@@ -80,6 +81,25 @@ test("herdr opens a conversation by focusing its pane, as before", async (t) => 
   chmodSync(bin, 0o755);
   await new Herdr(bin, join(dir, "none.sock")).openConversation("w4:p2");
   assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)), [["agent", "focus", "w4:p2"]]);
+});
+
+test("the service brings a session's pane to the front when herdr runs it, and refuses when nothing does", async (t) => {
+  let pane: Presence | null = seen("herdr", "w4:p2");
+  const presence: PresenceSource = { available: () => true, forSession: () => pane, resolvePane: () => null };
+  const { inbox } = tempOffice(t, { presence, now: () => now });
+  const { taskId } = inbox.submit({ session: binding, item: { type: "milestone", title: "Seam", fixed: "Drawn." } });
+  const herdr = new Herdr("/usr/bin/false", "/nonexistent");
+  const focused: string[] = [];
+  herdr.openConversation = async (paneId) => { focused.push(paneId); };
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, herdr, { port, staticDir: null }));
+  t.after(() => closeServer(server));
+  const open = () => fetch(`http://127.0.0.1:${port}/api/tasks/${taskId}/open`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+
+  assert.equal((await open()).status, 200);
+  assert.deepEqual(focused, ["w4:p2"]);
+  pane = null;
+  assert.equal((await open()).status, 409);
+  assert.deepEqual(focused, ["w4:p2"], "herdr is not asked again");
 });
 
 test("the UI branches on capabilities, never on the backend that runs a session", () => {

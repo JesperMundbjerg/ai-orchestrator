@@ -117,9 +117,11 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("POST", /^\/api\/replies\/([\w-]+)\/retry$/, emptySchema, (_r, _b, [id]) => inbox.retry(id!)),
     route("PATCH", /^\/api\/tasks\/([\w-]+)$/, validation.taskPatchSchema, (_r, b, [id]) => inbox.updateTask(id!, pickTaskPatch(b))),
     route("POST", /^\/api\/tasks\/([\w-]+)\/open$/, emptySchema, async (_r, _b, [id]) => {
-      const task = inbox.task(id!);
-      if (!herdr || !task.presence) throw new InboxError(409, "this session is not open in herdr, so it cannot be brought to the front");
-      await herdr.openConversation(task.presence.paneId);
+      const { capabilities, presence } = inbox.task(id!);
+      // The office's own handle means nothing to herdr, so the capability decides, as it does for the button.
+      if (presence && !capabilities.openConversation) throw new InboxError(409, "the office runs this session itself, so it has no terminal to bring to the front");
+      if (!herdr || !presence) throw new InboxError(409, "this session is not open in herdr, so it cannot be brought to the front");
+      await herdr.openConversation(presence.paneId);
       return { ok: true };
     }),
     route("POST", /^\/api\/projects\/([\w-]+)\/pin$/, validation.pinSchema, (_r, b, [id]) => inbox.setPinned(id!, b.pinned)),
