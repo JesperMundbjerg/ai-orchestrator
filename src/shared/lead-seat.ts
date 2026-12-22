@@ -56,8 +56,11 @@ export const SURFACE_CHECK = `${INBOX_BIN} surface-check`;
  */
 export const LEAD_ENV: Readonly<Record<string, string>> = { GIT_OPTIONAL_LOCKS: "0" };
 
-/** A lead's built-in tools: reads, the research subagent, a tiny Edit and the landing shell. No Write. */
-export const LEAD_TOOLS: readonly string[] = ["Read", "Grep", "Glob", "Agent", "Edit", "Bash"];
+/**
+ * A lead's built-in tools: reads, the research subagent, a tiny Edit, the landing shell, and stopping a command that shell
+ * runs in the background (claude's TaskStop reaches only what its own session started). No Write.
+ */
+export const LEAD_TOOLS: readonly string[] = ["Read", "Grep", "Glob", "Agent", "Edit", "Bash", "TaskStop"];
 
 /** Outside quotes, what could run a second program, redirect, substitute or expand: a command holding one is refused. */
 const SHELL_OPERATORS = ";&|<>()$`\\\n\r";

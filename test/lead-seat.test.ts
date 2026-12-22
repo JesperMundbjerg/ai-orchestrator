@@ -250,6 +250,7 @@ test("a lead started in the office on talk v2 runs in its seat: its prompt parts
   assert.deepEqual([parts.length, parts[0], parts[1]], [3, leadPrefixV2(), DYNAMIC_BOUNDARY], "no coding preset: the shared prefix, with its own lines, then the boundary");
   assert.match(parts[2]!, /^You run the project "Orbit"\. You are the project's first mate/, "then the team's part");
   assert.deepEqual(options.tools, LEAD_TOOLS);
+  assert.ok(options.tools!.includes("TaskStop") && options.allowedTools!.includes("TaskStop"), "it stops what its own shell runs in the background");
   assert.deepEqual(Object.keys(options.agents ?? {}), ["research"]);
   assert.deepEqual([options.env?.GIT_OPTIONAL_LOCKS, options.env?.HOME], ["0", o.home], "its git takes no lock it can do without, in the environment every session gets");
   assert.equal(options.permissionMode, "dontAsk", "it is asked nothing: what is not allowed is refused");
