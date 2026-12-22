@@ -11,7 +11,7 @@ import { removeCopy } from "./checks.ts";
 import { contains, gitIn, short, Stop, subject, tipOf } from "./git.ts";
 import { liveness } from "./live.ts";
 import { endGroup, Worker, type LandConfig } from "./run.ts";
-import { LandStore, spawnNoted, type Request, type Run } from "./store.ts";
+import { LandStore, LOCKS, spawnNoted, type Request, type Run } from "./store.ts";
 
 export const USAGE = `npm run land -- SHA [SHA ...] [--writes "GLOB,GLOB"] [--flaky TESTFILE] [--alone]
     lands exactly these commits, in this order: checks them on a clean copy, fast-forwards, pushes, restarts the office when needed
@@ -152,7 +152,7 @@ async function stop(c: LandConfig, store: LandStore, id: string | undefined, pri
 async function status(c: LandConfig, store: LandStore, print: (line: string) => void): Promise<number> {
   const git = gitIn(c.main);
   const live = store.live();
-  for (const r of live) print(`Running: ${r.id} from ${basename(r.folder)}, at step "${r.step}" since ${clock(r.step_at)}${r.holds_lock ? ", holding the landing lock" : ""}\n  ${typed(JSON.parse(r.request) as Request)}\n  log: ${r.log}`);
+  for (const r of live) print(`Running: ${r.id} from ${basename(r.folder)}, at step "${r.step}" since ${clock(r.step_at)}${(Object.values(LOCKS).filter((l) => r.holds_lock & l.bit).map((l) => `, holding ${l.what}`)).join("")}\n  ${typed(JSON.parse(r.request) as Request)}\n  log: ${r.log}`);
   if (!live.length) print("Nothing is running.");
   const last = store.last(c.here);
   if (last && !live.some((r) => r.id === last.id)) print(`\nLast from this checkout: ${last.id}: ${typed(JSON.parse(last.request) as Request)}${ending(last)}`);

@@ -8,7 +8,7 @@ import { changedFiles, strayFiles } from "../../../src/shared/surface.ts";
 import { cleanCopy, packagesThatDiffer, readSuite, removeCopy, runTo } from "./checks.ts";
 import { checkoutProblem, contains, gitIn, replay, short, Stop, subject, tipOf, type Git, type Replay } from "./git.ts";
 import { backupIfMigrating, liveness, quietNow, type Live } from "./live.ts";
-import { alive, groupAlive, LandLock, spawnNoted, type FlakyPass, type LandStore, type Request, type Run } from "./store.ts";
+import { alive, groupAlive, LandLock, LOCKS, type LockName, spawnNoted, type FlakyPass, type LandStore, type Request, type Run } from "./store.ts";
 
 export interface LandConfig {
   /** The main checkout, which the office runs from. */
@@ -44,7 +44,7 @@ export class Worker {
   private readonly run: Run;
   private readonly request: Request;
   private readonly git: Git;
-  private readonly lock: LandLock;
+  private readonly locks: Record<LockName, LandLock>;
   private readonly say: (line: string) => void;
   private copy: string | null = null;
   private notes: string[] = [];
@@ -53,7 +53,7 @@ export class Worker {
     this.c = c; this.store = store; this.run = run; this.say = say;
     this.request = JSON.parse(run.request) as Request;
     this.git = gitIn(c.main);
-    this.lock = new LandLock(c.state);
+    this.locks = { landing: new LandLock(c.state, "landing"), checkout: new LandLock(c.state, "checkout") };
   }
 
   /** All of it. What it answers is the run's result, and 0 only when everything asked for is so. */
@@ -64,7 +64,8 @@ export class Worker {
     const part = (name: string, yes: boolean, why: string) => { ok &&= yes; lines.push(`${name}: ${yes ? "yes" : "NO"}, ${why}`); };
     let reached = false;
     try {
-      await this.takeLock();
+      // A restart alone waits for no landing: only the main checkout has to stand still for it.
+      if (mode !== "restart") await this.take("landing");
       let tip: string;
       if (mode === "land") {
         tip = await this.land();
@@ -78,7 +79,7 @@ export class Worker {
         part("pushed", pushed.ok, pushed.why);
         if (!pushed.ok) lines.push("  Later: npm run land -- push");
       }
-      this.freeLock();
+      this.free("landing");
       if (mode !== "push") {
         let live: { ok: boolean; why: string };
         try { live = await this.goLive(); } catch (err) { if (err instanceof Stopped) throw err; live = { ok: false, why: (err as Error).message }; }
@@ -93,7 +94,7 @@ export class Worker {
       lines.push(sure ? `STOPPED, nothing changed: ${(err as Error).message}` : `STOPPED: ${(err as Error).message}\n  Where it stands: npm run land`);
     } finally {
       if (this.copy) { removeCopy(this.copy); this.store.copy(this.run.id, null); }
-      this.freeLock();
+      this.free("checkout"); this.free("landing");
     }
     return { code: ok ? 0 : 1, result: [...lines, ...this.notes.map((n) => `note: ${n}`)].join("\n") };
   }
@@ -104,30 +105,30 @@ export class Worker {
 
   private step(name: string): void { this.store.step(this.run.id, name); this.say(name); }
 
-  // --- the lock
+  // --- the locks
 
-  /** Waits for the lock and for whatever a killed holder left running. Answers whether it had to wait. */
-  private async takeLock(): Promise<boolean> {
+  /** Waits for a lock and for whatever a killed holder of it left running. Answers whether it had to wait. */
+  private async take(name: LockName): Promise<boolean> {
     const from = Date.now(); let said = 0; let last = ""; let waited = false;
-    this.store.step(this.run.id, "waiting for the landing lock");
+    this.store.step(this.run.id, `waiting for ${LOCKS[name].what}`);
     const wait = async (who: string) => {
       waited = true;
       if (Date.now() - from >= this.c.times.lockLimit) throw new Stop(`waited ${minutes(Date.now() - from)} for ${who}`);
       if (who !== last || Date.now() - said >= this.c.times.lockSay) { this.say(`waiting: ${who}; ${minutes(Date.now() - from)} so far, at most ${minutes(this.c.times.lockLimit)}`); said = Date.now(); last = who; }
       await sleep(this.c.times.lockPoll);
     };
-    while (!this.lock.tryTake()) {
-      const holder = this.store.live().find((r) => r.holds_lock);
-      await wait(holder ? `${holder.folder} is landing, at step "${holder.step}" since ${clock(holder.step_at)}` : "another landing holds the lock");
+    while (!this.locks[name].tryTake()) {
+      const holder = this.store.live().find((r) => r.holds_lock & LOCKS[name].bit);
+      await wait(holder ? `${holder.folder} ${name === "landing" ? "is landing" : "holds the main checkout"}, at step "${holder.step}" since ${clock(holder.step_at)}` : `another run holds ${LOCKS[name].what}`);
     }
-    this.store.holdsLock(this.run.id, true);
-    for (let left = this.store.leftovers(); left.length; left = this.store.leftovers()) await wait(`the ${left[0]!.child_what} of a landing that was cut off (pid ${left[0]!.child_pid}) is still running`);
-    // Its tests may outlive a worker killed alone: then its copy waits for a later run.
-    for (const r of this.store.leftCopies()) if (r.pid === null || !groupAlive(r.pid)) { removeCopy(r.copy!); this.store.copy(r.id, null); }
+    this.store.holdsLock(this.run.id, name, true);
+    if (name === "checkout") for (let left = this.store.leftovers(); left.length; left = this.store.leftovers()) await wait(`the ${left[0]!.child_what} of a landing that was cut off (pid ${left[0]!.child_pid}) is still running`);
+    // A landing's tests may outlive a worker killed alone: then its copy waits for a later run.
+    else for (const r of this.store.leftCopies()) if (r.pid === null || !groupAlive(r.pid)) { removeCopy(r.copy!); this.store.copy(r.id, null); }
     return waited;
   }
 
-  private freeLock(): void { this.store.holdsLock(this.run.id, false); this.lock.free(); }
+  private free(name: LockName): void { this.store.holdsLock(this.run.id, name, false); this.locks[name].free(); }
 
   /** Runs a command that must not be cut in the middle: in a group of its own, on the record, so a kill here does not reach it. */
   private async whole(what: string, command: readonly string[], log: string): Promise<{ code: number; output: string }> {
@@ -264,6 +265,12 @@ export class Worker {
 
   /** The fast-forward, by full SHA; false when the branch moved since the replay. */
   private async forward(onto: string, r: Replay, flaky: FlakyPass | null): Promise<boolean> {
+    await this.take("checkout");
+    try { return await this.merge(onto, r, flaky); } finally { this.free("checkout"); }
+  }
+
+  /** With the main checkout's lock held, so no office is being built from the files that change. */
+  private async merge(onto: string, r: Replay, flaky: FlakyPass | null): Promise<boolean> {
     this.step(`fast-forward to ${short(r.tip)}`);
     // launchd starts a crashed office by itself on whatever code is there, so the backup comes before the code does.
     const kept = await backupIfMigrating(this.c.database, this.copy!, join(this.c.state, "backups"));
@@ -302,7 +309,7 @@ export class Worker {
     return liveness(this.git, { main: this.c.main, branch: this.c.branch, tip: tipOf(this.git, this.c.branch), office: this.c.office, answers: this.c.answers });
   }
 
-  /** Waits for quiet without the lock, then takes it for the restart alone. Two that wait become one: the second finds it live. */
+  /** Waits for quiet without a lock, then takes the main checkout's for the restart alone. Two that wait become one: the second finds it live. */
   private async goLive(): Promise<{ ok: boolean; why: string }> {
     const { times } = this.c;
     const from = Date.now(); let said = ""; let warned = 0; let downSince: number | null = null;
@@ -314,8 +321,8 @@ export class Worker {
       // A moment without an office may be someone else's restart.
       if (live.down) {
         if (downSince === null) { downSince = Date.now(); await sleep(times.down); continue; }
-        await this.takeLock();
-        try { return await this.restart(); } finally { this.freeLock(); }
+        await this.take("checkout");
+        try { return await this.restart(); } finally { this.free("checkout"); }
       }
       downSince = null;
       const quiet = quietNow(this.c.database, times.quiet);
@@ -328,7 +335,7 @@ export class Worker {
         continue;
       }
       // Having waited for the lock, everything is looked at again.
-      if (await this.takeLock()) { this.freeLock(); continue; }
+      if (await this.take("checkout")) { this.free("checkout"); continue; }
       try {
         await this.warnLeads(); warned++;
         await sleep(times.warn);
@@ -336,7 +343,7 @@ export class Worker {
         if (still.quiet) return await this.restart();
         this.say(`not quiet any more: ${still.why}`);
         if (warned === 2) return { ok: false, why: `twice not quiet after the warning (${still.why}), so the office was not restarted; ${live.why}` };
-      } finally { this.freeLock(); }
+      } finally { this.free("checkout"); }
     }
   }
 
@@ -350,7 +357,7 @@ export class Worker {
     if (missed.length) this.notes.push(`not sure the warning reached ${missed.join(", ")}`);
   }
 
-  /** With the lock held. */
+  /** With the main checkout's lock held. */
   private async restart(): Promise<{ ok: boolean; why: string }> {
     const before = await this.look();
     if (before.live) return { ok: true, why: before.why };

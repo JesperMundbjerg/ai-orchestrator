@@ -1,6 +1,6 @@
 // What `npm run land` remembers, in the repository's shared git folder (`.git/land/`), so every worktree sees it and none
-// commits it. Two SQLite files: `lock.sqlite`, whose write lock IS the landing lock (the system frees it when its process
-// dies, however it dies), and `land.sqlite`, the records. Records only add what git and the running office cannot tell.
+// commits it. `land.sqlite` has the records. `lock.sqlite` and `checkout.sqlite` are locks: the write lock on each IS the
+// lock (the system frees it when its process dies, however it dies). Records only add what git and the running office cannot tell.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -20,7 +20,9 @@ export interface Request {
 export interface Run {
   id: string; key: string; request: string; folder: string; log: string;
   pid: number | null; pid_start: number | null;
-  step: string; step_at: number; holds_lock: number;
+  step: string; step_at: number;
+  /** The locks it holds, as the sum of their `LOCKS` bits. */
+  holds_lock: number;
   /** 1 once it may no longer be stopped; `stopping` is 1 once it was asked to stop. Neither is set after the other. */
   past: number; stopping: number;
   /** A child in a process group of its own, which goes on when the worker is killed. */
@@ -105,7 +107,10 @@ export class LandStore {
 
   worker(id: string, pid: number): void { this.db.prepare("UPDATE runs SET pid = ?, pid_start = ? WHERE id = ?").run(pid, startOf(pid), id); }
   step(id: string, step: string): void { this.db.prepare("UPDATE runs SET step = ?, step_at = ? WHERE id = ?").run(step, Date.now(), id); }
-  holdsLock(id: string, holds: boolean): void { this.db.prepare("UPDATE runs SET holds_lock = ? WHERE id = ?").run(holds ? 1 : 0, id); }
+  holdsLock(id: string, lock: LockName, holds: boolean): void {
+    const { bit } = LOCKS[lock];
+    this.db.prepare(`UPDATE runs SET holds_lock = ${holds ? "holds_lock | ?" : "holds_lock & ~?"} WHERE id = ?`).run(bit, id);
+  }
   copy(id: string, copy: string | null): void { this.db.prepare("UPDATE runs SET copy = ? WHERE id = ?").run(copy, id); }
   end(id: string, code: number, result: string): void {
     this.db.prepare("UPDATE runs SET ended_at = ?, code = ?, result = ?, holds_lock = 0 WHERE id = ? AND ended_at IS NULL").run(Date.now(), code, result, id);
@@ -153,11 +158,22 @@ export class LandStore {
   }
 }
 
-/** The landing lock: a write lock held open on a file nothing is written to. */
+/**
+ * Two locks. `landing` is one landing at a time, from its replay to its push. `checkout` is the main checkout staying as
+ * it is: a landing takes it for its fast-forward alone, a restart for the restart, so a restart waits for no landing's
+ * tests and never builds from files that move. A landing takes `landing` first; a restart never takes it.
+ */
+export const LOCKS = {
+  landing: { bit: 1, file: "lock.sqlite", what: "the landing lock" },
+  checkout: { bit: 2, file: "checkout.sqlite", what: "the main checkout" },
+} as const;
+export type LockName = keyof typeof LOCKS;
+
+/** One lock: a write lock held open on a file nothing is written to. */
 export class LandLock {
   private db: DatabaseSync | null = null;
   private readonly file: string;
-  constructor(dir: string) { this.file = join(dir, "lock.sqlite"); }
+  constructor(dir: string, name: LockName) { this.file = join(dir, LOCKS[name].file); }
   tryTake(): boolean {
     const db = new DatabaseSync(this.file);
     try {

@@ -273,6 +273,37 @@ describe("npm run land", { concurrency: 4 }, () => {
     assert.equal(r.code, 0, r.out); assert.equal(s.count("restart"), 1); assert.match(r.out, /live: yes/);
   });
 
+  test("a restart goes ahead while another landing tests, and that landing lands after it", async (t) => {
+    const s = new Scratch(t); s.goLive(); s.put("hold-test");
+    const other = join(s.dir, "other"); s.git(s.main, "worktree", "add", "-q", "-b", "other", other);
+    const landing = s.start(other, s.commit(other, "slow", { "docs/slow.md": "s\n" }));
+    await s.until("tests run", () => s.count("test") === 1);
+    s.commit(s.main, "by hand", { "src/ui/p.ts": "p\n" });
+    const r = await s.land("restart");
+    assert.equal(r.code, 0, r.out); assert.match(r.out, /live: yes/); assert.equal(s.count("restart"), 1);
+    assert.equal(s.count("test"), 1, "the landing was still testing");
+    s.drop("hold-test");
+    assert.equal((await landing.said).code, 0, landing.out());
+    assert.equal(s.git(s.main, "log", "-2", "--format=%s"), "slow\nby hand");
+  });
+
+  test("a fast-forward waits for a restart under way: the office is never built from files that move", async (t) => {
+    const s = new Scratch(t); s.goLive(); s.put("hold-restart");
+    const other = join(s.dir, "other"); s.git(s.main, "worktree", "add", "-q", "-b", "other", other);
+    s.commit(s.main, "by hand", { "src/ui/p.ts": "p\n" }); const built = s.tip();
+    const restart = s.start(s.lead, "restart");
+    await s.until("restart runs", () => s.count("restart") === 1);
+    const landing = s.start(other, s.commit(other, "next", { "docs/n.md": "n\n" }));
+    await s.until("the landing waits", () => /waiting: .*\/lead holds the main checkout, at step "restart, with a build" since/.test(landing.out()));
+    assert.equal(s.count("test"), 1, "its checks are done"); assert.equal(s.tip(), built);
+    s.drop("hold-restart");
+    const r = await restart.said;
+    assert.equal(r.code, 0, r.out);
+    assert.equal(JSON.parse(readFileSync(join(s.main, "dist/built-from.json"), "utf8")).sha, built);
+    assert.equal((await landing.said).code, 0, landing.out());
+    assert.equal(s.git(s.main, "log", "-1", "--format=%s"), "next");
+  });
+
   test("a second lead waits, told who holds the lock, at which step and since when; past the limit it stops", async (t) => {
     const s = new Scratch(t); s.goLive(); s.put("hold-test");
     const other = join(s.dir, "other"); s.git(s.main, "worktree", "add", "-q", "-b", "other", other);

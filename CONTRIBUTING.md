@@ -40,7 +40,7 @@ node -e 'const m=(a)=>a.sort((x,y)=>x-y)[a.length>>1];const r=require("fs").read
 3. On a clean copy of the replayed commit it runs typecheck and build together, then `npm test` in its queue. What passed for a SHA is not run again.
 4. It fast-forwards `review-inbox` by full SHA, only when the main checkout is clean and the branch has not moved; when it moved, it replays and checks again.
 5. It pushes that SHA to `origin main`, never forced, and asks the remote. The lock is free from here.
-6. It restarts the office, only when the running server or the built pages differ from what landed. It waits at most 30 minutes for quiet (no pipeline moved for 3 minutes, no land slot held), warns every other lead whose team is working, waits 45 seconds and looks again. An office that is down is started at once.
+6. It restarts the office, only when the running server or the built pages differ from what landed. It waits at most 30 minutes for quiet (no pipeline moved for 3 minutes, no land slot held), warns every other lead whose team is working, waits 45 seconds and looks again. An office that is down is started at once. A restart waits for no other landing's checks: it holds a second lock, on the main checkout, which a landing takes only for its fast-forward, so the office is never built from files that move.
 
 It ends with **landed**, **pushed** and **live**, each yes or no with its reason, and exit code 0 only when all are yes. Live means the server and the pages: `restart-office -- --build` writes the commit into `dist/built-from.json`, and any other build of the main checkout removes that file, so its pages count as unknown.
 
