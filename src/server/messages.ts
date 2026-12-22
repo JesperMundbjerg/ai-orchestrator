@@ -1031,10 +1031,12 @@ function turnV2(message: Said, agent: WorldAgent, state: WorldState, work: Work 
   switch (message.kind) {
     case "instruction":
       return said({ by: "founder" }, message.pageComment ? "comment" : "instruction", text);
-    case "message":
+    case "message": {
       // An office notice is typed about what it is, as its v2 line where it has one; today's text where it has none.
       if (message.fromOffice) return said(saidOf(message, message.notice?.about), "notice", message.notice?.text ?? text);
-      return said(saidOf(message), "message", text);
+      const turn = said(saidOf(message), "message", text);
+      return message.fyi ? { ...turn, envelope: { ...turn.envelope, fyi: true } } : turn;
+    }
     case "handoff": {
       const round = work && work.round > 1 ? ` (round ${work.round}, after changes)` : "";
       const others = state.agents.filter((a) => a.teamId === message.teamId && a.id !== agent.id).map((a) => a.name);

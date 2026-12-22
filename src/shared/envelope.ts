@@ -55,6 +55,8 @@ export interface Envelope {
   event?: string;
   status?: string;
   attempt?: string;
+  /** Its sender said nobody needs to act on it (`say` with `fyi`). Only then is it set, and only then does the tag say it. */
+  fyi?: true;
   /** A queued turn in a batch: minutes since it was said. */
   ageMin?: number;
 }
@@ -141,6 +143,7 @@ export function tagLine(e: Envelope): string {
     ...(e.rev !== undefined ? [`rev=${Math.trunc(e.rev)}`] : []),
     ...(e.choice !== undefined ? [`choice=${value(e.choice)}`] : []),
     ...(e.about !== undefined ? [`about=${value(e.about)}`] : []),
+    ...(e.fyi ? ["fyi=yes"] : []),
     ...(e.ageMin ? [`age=${Math.trunc(e.ageMin)}m`] : []),
   ];
   return `<office ${parts.join(" ")}>`;

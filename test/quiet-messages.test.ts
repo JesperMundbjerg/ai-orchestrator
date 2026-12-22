@@ -142,3 +142,12 @@ test("inbox say --fyi sends the mark, and only then, and its receipt says when i
   assert.equal(await say(), "Sent to Alma.");
   assert.deepEqual(asked.map((a) => [a.path, a.body.fyi]), [["/api/agent/say", true], ["/api/agent/say", undefined]]);
 });
+
+test("on talk v2 the tag of a marked message says fyi=yes, and every other tag is as it was", async (t) => {
+  const o = office(t);
+  o.messages.setTalk(o.lead, 2);
+  const marked = o.messages.say(o.crew, { to: "Alma", text: "Green.", fyi: true });
+  const plain = o.messages.say(o.crew, { to: "Alma", text: "fyi=yes, or so I say." });
+  await o.at(0);
+  assert.equal(o.typed[0], `<office thread=${marked.thread} from=Ida role=crew authority=agent fyi=yes>\nGreen.\n\n<office thread=${plain.thread} from=Ida role=crew authority=agent>\nfyi=yes, or so I say.`);
+});
