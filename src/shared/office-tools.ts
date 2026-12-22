@@ -357,7 +357,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
     }),
     async run(a, context) {
       const notes = a.notes?.trim() ?? "";
-      if (a.action !== "check" && !notes) refuse("notes are empty");
+      if (a.action !== "check" && !notes) refuse(`notes are empty: ${a.action} needs notes, what you did and its result (only check writes its own)`);
       absolute("report_file", a.report_file === undefined ? undefined : [a.report_file]);
       const status = await context.request<PipelineStatus>("POST", "/api/agent/pipeline/status", { session: context.session, runId: a.run });
       if (!status.run) refuse(`no pipeline run ${a.run}: pipeline_status lists yours`);
@@ -411,7 +411,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
         const selections: Record<string, string | boolean> = {};
         for (const pair of a.select ?? []) {
           const split = pair.indexOf("=");
-          if (split < 1) refuse(`select "${pair}" is not field=value`);
+          if (split < 1) refuse(`select "${pair}" is not field=value, such as visible=true: a branch without it names each field to choose and its values`);
           const value = pair.slice(split + 1);
           selections[pair.slice(0, split)] = value === "true" ? true : value === "false" ? false : value;
         }

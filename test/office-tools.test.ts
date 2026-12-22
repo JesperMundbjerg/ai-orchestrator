@@ -354,7 +354,7 @@ test("pipeline_step check runs the step's named commands where the session's com
   assert.match(String(unchecked.refused), /not the run's candidate/);
   const { check: _none, ...shell } = context;
   assert.match(String(parsed(await runTool(tool("pipeline_step"), { run: "r1", node: "test", action: "check" }, shell)).refused), /cannot run a command here/);
-  assert.match(String(parsed(await runTool(tool("pipeline_step"), { run: "r1", node: "test", action: "report" }, context)).refused), /notes are empty/, "report and done still need notes");
+  assert.match(String(parsed(await runTool(tool("pipeline_step"), { run: "r1", node: "test", action: "report" }, context)).refused), /notes are empty: report needs notes/, "report and done still need notes");
 });
 
 test("pipeline_run carries a lead's run actions to the endpoints the CLI uses: start, branch with typed choices, a re-base without a revision, assign by name on the lead's team, reopen and abandon with why", async () => {

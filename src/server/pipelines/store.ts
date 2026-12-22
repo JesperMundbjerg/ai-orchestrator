@@ -3,7 +3,7 @@ import { atomic } from "../store/atomic.ts";
 import { randomUUID, createHash } from "node:crypto";
 import { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, type Stats } from "node:fs";
 import { basename, extname, join } from "node:path";
-import type { PipelineAbandonInput, PipelineArchive, PipelineAssignInput, PipelineBranchInput, PipelineDoneInput, PipelineReopenInput, PipelineEvidence, PipelineEvidenceInput, PipelineGateInput, PipelineGateReason, PipelineGateResult, PipelineGraph, PipelineLayoutInput, PipelineOverrideInput, PipelineNode, PipelinePalette, PipelineProvenance, PipelineRebase, PipelineRebasedCopy, PipelineLandReportInput, PipelineReportInput, PipelineRun, PipelineStartInput, PipelineStartResult, PipelineStatus, PipelineStep, PipelineTeamView, PipelineTelemetryReport, PipelineValue } from "../../shared/pipeline.ts";
+import type { PipelineAbandonInput, PipelineArchive, PipelineAssignInput, PipelineBranchInput, PipelineDoneInput, PipelineReopenInput, PipelineEvidence, PipelineEvidenceInput, PipelineEvidenceKind, PipelineGateInput, PipelineGateReason, PipelineGateResult, PipelineGraph, PipelineLayoutInput, PipelineOverrideInput, PipelineNode, PipelinePalette, PipelineProvenance, PipelineRebase, PipelineRebasedCopy, PipelineLandReportInput, PipelineReportInput, PipelineRun, PipelineStartInput, PipelineStartResult, PipelineStatus, PipelineStep, PipelineTeamView, PipelineTelemetryReport, PipelineValue } from "../../shared/pipeline.ts";
 import { archivedText, CHECK_OUTPUT_TAIL_MAX, nodeBinding, requiredCommands } from "../../shared/pipeline.ts";
 import { inboxCommand } from "../../shared/pipeline-cli.ts";
 import { action, readerId, talking, voiced } from "./voice.ts";
@@ -902,7 +902,8 @@ export class Pipelines {
         if (delta && (!endorsed.some(e => e.kind === "report" && e.carriedFrom?.mode === "delta-review") || !endorsed.some(e => e.kind === "report" && !e.carriedFrom)))
           throw new InboxError(409, `${node.label} (${node.id}) is a delta review: done needs the review carried from round ${delta.fromRound} and a report filed in this round on ${short(delta.from)}..${short(delta.to)} (${delta.commits} added commit${delta.commits === 1 ? "" : "s"}); ${this.deltaAsk(run, node.id, delta)}`, "pipeline_delta_review");
         // A base record only explains a candidate failure; the candidate itself must be checked.
-        if ((node.evidence ?? []).some(kind => !endorsed.some(e => e.kind === kind && !e.onBase))) throw new InboxError(409, "required evidence is missing or stale", "pipeline_evidence_required");
+        const missing = (node.evidence ?? []).filter(kind => !endorsed.some(e => e.kind === kind && !e.onBase));
+        if (missing.length) throw new InboxError(409, `required evidence is missing or stale: ${this.missingEvidence(run, node, missing, offered, lead)}`, "pipeline_evidence_required");
         // A step the first mate reopened is not closed again by its crew on the evidence it was reopened over.
         const reopened = step.reopened;
         if (!lead && reopened && !endorsed.some(e => !reopened.evidenceIds.includes(e.id)))
@@ -989,6 +990,26 @@ export class Pipelines {
     return this.world().teams.some(t => t.id === run.teamId) ? this.context(run.teamId).lead?.id ?? null : run.leadId;
   }
   /** The CLI line that runs a node's required command(s) in the candidate's checkout and records the evidence. */
+  /** Each kind of evidence a step still lacks: why the latest one filed does not count, if one was, and how to give it. */
+  private missingEvidence(run: PipelineRun, node: PipelineNode, missing: PipelineEvidenceKind[], offered: PipelineEvidence[], lead: boolean): string {
+    const done = `pipeline done ${run.id} ${node.id}`;
+    const json = (evidence: string) => `${inboxCommand(`${done} --notes "result" --json FILE`)}, FILE holding {"evidence": [${evidence}]}`;
+    const how: Record<PipelineEvidenceKind, () => string> = {
+      report: () => action(`${done} --report FILE --notes "result"`, `pipeline_step done {run: ${run.id}, node: ${node.id}, report_file, notes}`),
+      check: () => requiredCommands(node).length ? this.checkCommand(run, node) : inboxCommand(`${done} --check "command" --exit-code 0 --notes "result"`),
+      artifact: () => inboxCommand(`${done} --screenshot FILE --notes "result"`) + " (or --url URL)",
+      review: () => json('{"kind": "review", "summary": "…", "review": {"workId": "WORK", "round": N}}'),
+      approval: () => json('{"kind": "approval", "summary": "…", "approval": {"itemId": "ITEM", "revision": N}}'),
+      pin: () => repin(run.id),
+    };
+    // The first mate's own evidence never counts for crew work: it is told who files it, not how it would.
+    const crews = lead && node.by === "crew" ? `; it is crew work: ${this.crewHas(run, node.id) ?? `hand it to a crew member (${assignStep(run.id, node.id)})`}` : null;
+    return `${node.label} (${node.id}) needs ${missing.map(kind => {
+      const filed = offered.findLast(e => e.kind === kind && !e.onBase);
+      const why = filed ? this.evidenceProblem(run, node, filed, true, offered) : null;
+      return `${kind} evidence${why ? ` (the latest does not count: ${why})` : ""}${crews === null ? `: ${how[kind]()}` : ""}`;
+    }).join("; ")}${crews ?? ""}`;
+  }
   private checkCommand(run: PipelineRun, node: PipelineNode): string { return action(`pipeline check ${run.id} ${node.id}`, `pipeline_step check {run: ${run.id}, node: ${node.id}}`); }
   /**
    * Why check evidence cannot count for a node that names its command(s), apart from its exit code, or null:

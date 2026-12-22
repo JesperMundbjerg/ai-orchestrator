@@ -1,5 +1,5 @@
 // Pure pipeline validation and activation. Nothing here executes repository instructions.
-import type { PipelineGraph, PipelineLayout, PipelineMatch, PipelineNode, PipelinePathRule, PipelineSet, PipelineValue } from "../../shared/pipeline.ts";
+import type { PipelineField, PipelineGraph, PipelineLayout, PipelineMatch, PipelineNode, PipelinePathRule, PipelineSet, PipelineValue } from "../../shared/pipeline.ts";
 import { nodeBinding, orphanFieldProblems } from "../../shared/pipeline.ts";
 import { InboxError } from "../errors.ts";
 import { requestFingerprint } from "../fingerprint.ts";
@@ -183,9 +183,11 @@ export function topological(g: PipelineGraph): string[] {
   return result;
 }
 export function policyHash(g: PipelineGraph): string { const { positions: _positions, ...policy } = g; return requestFingerprint(policy); }
+/** How a field is chosen, as `select` takes it: `visible=true|false`, `kind=fix|new-lesson`. */
+const choices = (f: PipelineField): string => `${f.id}=${f.type === "boolean" ? "true|false" : f.options!.join("|")}`;
 export function selected(g: PipelineGraph, values: Record<string, PipelineValue>): string[] {
   const problems: string[] = [];
-  for (const key of Object.keys(values)) if (!g.fields.some(f => f.id === key)) problems.push(`unknown selection ${key}`);
+  for (const key of Object.keys(values)) if (!g.fields.some(f => f.id === key)) problems.push(`unknown selection ${key}${g.fields.length ? `: the fields are ${g.fields.map(f => f.id).join(", ")}` : ""}`);
   const required = new Set<string>(); const active = new Set([g.entry]);
   for (const key of topological(g)) {
     if (!active.has(key)) continue;
@@ -206,7 +208,7 @@ export function selected(g: PipelineGraph, values: Record<string, PipelineValue>
     if (rule.when) { required.add(rule.when.field); if (values[rule.when.field] !== rule.when.equals) continue; }
     if (rule.require) required.add(rule.require.field);
   }
-  for (const f of g.fields) if ((required.has(f.id) || Object.hasOwn(values, f.id)) && (f.type === "boolean" ? typeof values[f.id] !== "boolean" : !f.options!.includes(values[f.id] as string))) problems.push(`select ${f.label}`);
+  for (const f of g.fields) if ((required.has(f.id) || Object.hasOwn(values, f.id)) && (f.type === "boolean" ? typeof values[f.id] !== "boolean" : !f.options!.includes(values[f.id] as string))) problems.push(`select ${f.label}: ${choices(f)}`);
   return problems;
 }
 export function activation(g: PipelineGraph, values: Record<string, PipelineValue>): { active: Set<string>; edges: Set<string> } {

@@ -30,7 +30,7 @@ test("set: a matching change derives the field, which activates its step; no mat
   assert.deepEqual(selected(g, da.values), [], "the condition reads the derived value");
   const none = derive(g, {}, ["messages/en/common.json", "messages/da.json", "messages/da/x.test.ts"]);
   assert.deepEqual(none, { values: {}, derived: [], kept: [], conflicts: [] }, "a sibling prefix or an excepted path sets nothing");
-  assert.deepEqual(selected(g, none.values), ["select Danish"]);
+  assert.deepEqual(selected(g, none.values), ["select Danish: danish=true|false"]);
   assert.deepEqual(derive(g, { danish: false }, ["src/app.ts"]).values, { danish: false }, "no match keeps the lead's own selection");
 });
 
@@ -291,7 +291,7 @@ test("otherwise: without the opt-in nothing changes; a weaker selection against 
   const plain: PipelinePathRule = { ...SHARED, set: { field: "shared", equals: true } };
   const g = validateGraph(sharedGraph(plain));
   assert.deepEqual(derive(g, {}, ["messages/da/common.json"]), { values: {}, derived: [], kept: [], conflicts: [] });
-  assert.deepEqual(selected(g, {}), ["select Shared"]);
+  assert.deepEqual(selected(g, {}), ["select Shared: shared=true|false"]);
   // The default can be the stricter value too: then the lead may not select a weaker one where no rule matched.
   const strict = validateGraph(sharedGraph({ prefixes: ["messages"], set: { field: "shared", equals: false, otherwise: true }, message: "copy-only changes stay local" }));
   assert.deepEqual(derive(strict, {}, ["lib/a.ts"]).values, { shared: true });

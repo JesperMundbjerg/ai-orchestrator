@@ -24,10 +24,10 @@ const graph: PipelineGraph = { version: 1, id: "wave", label: "Bounded delivery"
   edges: [{ id: "e1", from: "plan", to: "build" }, { id: "e2", from: "build", to: "test" }, { id: "e3", from: "test", to: "deliver" }] };
 
 /** A team with first mate Clara and crew Gal and Ada; `talk` is each one's talk protocol version, changed at will. */
-function office(t: TestContext) {
+function office(t: TestContext, pipeline: PipelineGraph = graph) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "office-voice-"))); const root = join(dir, "repo");
   mkdirSync(root); git(root, "init", "-q", "-b", "dev");
-  writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "test", integrationBranch: "dev", pipeline: graph }));
+  writeFileSync(join(root, "orchestrator.json"), JSON.stringify({ project: "test", integrationBranch: "dev", pipeline }));
   git(root, "add", "."); git(root, "commit", "-qm", "base");
   const db = openDatabase(join(dir, "office.sqlite"));
   const agent = (id: string, name: string, role: "lead" | "member") =>
@@ -108,6 +108,28 @@ test("a refusal names the reader's tool, and the same agent moving to v2 reads t
   assert.ok(problems().some((p) => p.includes(`refresh the pin: pipeline_run branch {run: ${run.id}, candidate: HEAD, notes}`)), problems().join("\n"));
   o.talk.set(o.lead.id, 1);
   assert.ok(problems().some((p) => p.includes(`refresh the pin: ${inboxCommand(`pipeline branch ${run.id} --candidate HEAD --notes "why"`)}`)), problems().join("\n"));
+});
+
+test("a step completed without its evidence is refused naming each missing kind and how to give it: the reader's tool, or the command where no tool takes it", (t) => {
+  const shown: PipelineGraph = { ...graph, entry: "show", nodes: [{ id: "show", label: "Show the change", kind: "step", source: "builtin:work", evidence: ["report", "check", "artifact"] }, graph.nodes.at(-1)!],
+    edges: [{ id: "e", from: "show", to: "deliver" }] };
+  const o = office(t, shown);
+  const run = o.p.start(o.lead, { clientId: "start" });
+  const missing = () => o.refusal(() => o.p.done(o.lead, { ...o.edit(run), nodeId: "show", notes: "done", evidence: [{ kind: "check", summary: "ran", command: "npm test", exitCode: 0 }] }));
+  const picture = `artifact evidence: ${inboxCommand(`pipeline done ${run.id} show --screenshot FILE --notes "result"`)} (or --url URL)`;
+  assert.equal(missing().message, `required evidence is missing or stale: Show the change (show) needs report evidence: ${inboxCommand(`pipeline done ${run.id} show --report FILE --notes "result"`)}; ${picture}`);
+  assert.equal(missing().code, "pipeline_evidence_required");
+  o.talk.set(o.lead.id, 2);
+  assert.ok(missing().message.endsWith(`needs report evidence: pipeline_step done {run: ${run.id}, node: show, report_file, notes}; ${picture}`), missing().message);
+});
+
+test("crew work completed with no report tells the first mate who files it, not how to file its own", (t) => {
+  const o = office(t);
+  const run = o.planned();
+  const missing = () => o.refusal(() => o.p.done(o.lead, { ...o.edit(run), nodeId: "build", notes: "done", evidence: [] })).message;
+  assert.match(missing(), /Crew builds \(build\) needs report evidence; it is crew work: hand it to a crew member/);
+  o.p.assign(o.lead, { ...o.edit(run), nodeId: "build", agentId: o.gal.id });
+  assert.match(missing(), /it is crew work: Gal \(gal000000001\) has it$/);
 });
 
 test("a refusal that asks the first mate to act is in the first mate's words, whatever the reader's", (t) => {

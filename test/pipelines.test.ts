@@ -330,7 +330,7 @@ test("guard-only fields remain valid and required selections for every modeled r
     else g.pathRules = [{ prefixes: ["src.ts"], message: "Flag needed", ...(reader === "pathWhen" ? { when: match, only: true } : { require: match }) }];
     assert.deepEqual(orphanFieldProblems(g), []);
     assert.equal(validateGraph(g).fields.length, 1);
-    assert.deepEqual(selected(g, {}), ["select Lead flag"]);
+    assert.deepEqual(selected(g, {}), ["select Lead flag: flag=true|false"]);
     assert.deepEqual(selected(g, { flag: true }), []);
   }
 });
@@ -342,7 +342,7 @@ test("saved orphan fields load after restart but are not required choices in new
   f.reopen(); const view = f.p.teamView("authors");
   assert.equal(view.source, "team"); assert.equal(view.graph!.fields[0]!.id, "deletedBranch"); assert.deepEqual(view.problems, []);
   assert.deepEqual(selected(view.graph!, {}), []);
-  assert.deepEqual(selected(view.graph!, { unknown: true }), ["unknown selection unknown"]);
+  assert.deepEqual(selected(view.graph!, { unknown: true }), ["unknown selection unknown: the fields are deletedBranch"]);
   let run = f.start(); const snapshot = JSON.stringify(run.graph);
   f.reopen(); run = f.p.branch(f.lead, { runId: run.id, clientId: "legacy-branch", expectedRevision: run.revision, selections: {}, rationale: "No visible conditions" });
   run = f.done(run); assert.equal(f.p.gate(f.lead, f.gate(run)).allowed, true);
@@ -351,7 +351,7 @@ test("saved orphan fields load after restart but are not required choices in new
   const conditional = graph(); conditional.fields = [{ id: "visible", label: "Visible branch", type: "boolean" }, ...legacy.fields];
   conditional.entry = "choose"; conditional.nodes.unshift({ id: "choose", label: "Visible branch", kind: "condition", field: "visible" });
   conditional.edges.unshift({ id: "yes", from: "choose", to: "checks", port: "true" }, { id: "no", from: "choose", to: "deliver", port: "false" });
-  assert.deepEqual(selected(conditional, {}), ["select Visible branch"]);
+  assert.deepEqual(selected(conditional, {}), ["select Visible branch: visible=true|false"]);
   assert.deepEqual(selected(conditional, { visible: true }), []);
 });
 
@@ -379,7 +379,7 @@ for (const mismatch of ["both", "round", "fingerprint"] as const) test(`stale-on
   assert.equal(run.steps[0]!.completedBy, null); assert.equal(run.steps[0]!.evidence.length, 1);
   assert.match(f.p.status(f.lead, run.id).text, /checks: stale/);
   assert.equal(f.p.gate(f.lead, f.gate(run)).allowed, false);
-  assert.throws(endorse, /required evidence is missing or stale/);
+  assert.throws(endorse, /required evidence is missing or stale: .* needs report evidence \(the latest does not count: recorded for an earlier round[^)]*\): .*pipeline done .* checks --report FILE/);
   assert.throws(() => f.done(run, "final"), /step is inactive, blocked/);
   run = report(); assert.deepEqual(run.steps.map(s => s.state), ["reported", "stale", "blocked"]);
   assert.throws(() => f.done(run, "final"), /step is inactive, blocked/);
@@ -401,7 +401,7 @@ test("FysikLab default preserves mandatory authoring/framework scopes and the di
   const g = validateGraph(JSON.parse(copy).pipeline);
   assert.deepEqual(orphanFieldProblems(g), []);
   assert.deepEqual(parseAdapter(copy, "/tmp/fysiklab-copy", "fysiklab").problems, []);
-  assert.ok(selected(g, {}).includes("select Additional architecture scope not already covered?"));
+  assert.ok(selected(g, {}).some(p => p.startsWith("select Additional architecture scope not already covered?: ")));
   assert.equal(g.nodes.length, 92); assert.equal(g.edges.length, 177);
   const choices = Object.fromEntries(g.fields.map(f => [f.id, f.type === "boolean" ? false : f.options![0]!]));
   let active = activation(g, { ...choices, kind: "framework" }).active; assert.ok(active.has("frameworkArchitecture"));

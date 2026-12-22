@@ -23,17 +23,17 @@ test("FysikLab existing-lesson requires only active readers; inactive supplied c
   assert.deepEqual(selected(graph, extra), []);
   assert.deepEqual(activation(graph, extra).active, before);
   assert.equal(before.has("chapter"), false);
-  assert.ok(selected(graph, { ...existing, kind: "new-lesson" }).includes("select New content target"));
-  assert.ok(selected(graph, { ...existing, kind: "new-lesson", target: "new-chapter" }).includes("select Explicitly named chapter design critics"));
-  assert.ok(selected(graph, { ...existing, kind: "new-lesson", target: "new-step" }).includes("select Written step spec already banked?"));
-  assert.ok(selected(graph, { ...existing, scientific: undefined } as unknown as Record<string, string | boolean>).includes("select Scientific scope not already covered?"));
+  assert.ok(selected(graph, { ...existing, kind: "new-lesson" }).some(p => p === `select New content target: target=${graph.fields.find(f => f.id === "target")!.options!.join("|")}`), "names the field and its values");
+  assert.ok(selected(graph, { ...existing, kind: "new-lesson", target: "new-chapter" }).some(p => p.startsWith("select Explicitly named chapter design critics: ")));
+  assert.ok(selected(graph, { ...existing, kind: "new-lesson", target: "new-step" }).some(p => p.startsWith("select Written step spec already banked?: ")));
+  assert.ok(selected(graph, { ...existing, scientific: undefined } as unknown as Record<string, string | boolean>).some(p => p.startsWith("select Scientific scope not already covered?: ")));
 });
 
 test("unresolved active conditions and guards require their inputs, not inactive downstream fields", () => {
-  assert.deepEqual(selected(graph, {}), ["select Primary work kind", "select Additional architecture scope not already covered?", "select Final user-visible change?"]);
+  assert.deepEqual(selected(graph, {}).map(p => p.slice(0, p.indexOf(": "))), ["select Primary work kind", "select Additional architecture scope not already covered?", "select Final user-visible change?"]);
   const missingGlb = { ...existing }; delete (missingGlb as Partial<typeof existing>).glb;
-  assert.ok(selected(graph, missingGlb).includes("select Runtime GLB integration?"));
-  assert.ok(selected(graph, { ...existing, target: "invalid" }).includes("select New content target"), "supplied inactive values still have declared types/options");
+  assert.ok(selected(graph, missingGlb).some(p => p.startsWith("select Runtime GLB integration?: ")));
+  assert.ok(selected(graph, { ...existing, target: "invalid" }).some(p => p.startsWith("select New content target: ")), "supplied inactive values still have declared types/options");
 });
 
 test("an existing open FysikLab snapshot accepts corrected active-only selections without restarting", t => {
