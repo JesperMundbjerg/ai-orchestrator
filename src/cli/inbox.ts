@@ -451,7 +451,7 @@ function laneLine(l: StandingLane): string {
 export function serverText(s: ProjectServerState): string {
   const runs = s.installed ?? s.declared;
   return [
-    `${s.project}'s server: ${s.status === "off" ? "not installed; the founder installs it in Settings" : s.status}${runs ? ` (\`${runs.command}\` in ${runs.folder}, port ${runs.port})` : ""}`,
+    `The server of ${s.project}: ${s.status === "off" ? "not installed; the founder installs it in Settings" : s.status}${runs ? ` (\`${runs.command}\` in ${runs.folder}, port ${runs.port})` : ""}`,
     ...(s.busy ? [`Under way: ${s.busy}. Ask again with inbox server status.`] : []),
     ...(s.why ? [s.why] : []), ...(s.error ? [s.error] : []), ...(s.refused ? [`This office does not run it: ${s.refused}.`] : []),
     ...(s.differs.length ? ["Declared otherwise since it was installed; the founder installs again to change it:", ...s.differs.map((d) => `  ${d}`)] : []),

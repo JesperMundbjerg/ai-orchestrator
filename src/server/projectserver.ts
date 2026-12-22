@@ -70,8 +70,6 @@ export interface ProjectServersOptions {
   holders?: (port: number) => Promise<Listener[]>;
   /** The main checkout of the repository a folder is in. */
   rootOf?: (folder: string) => string | null;
-  /** Something changed that the office's pages show. */
-  onChange?: () => void;
   /** How often launchd is asked while something is waited for, and how long an answer waits for a quick end. */
   pollMs?: number;
   answerMs?: number;
@@ -88,7 +86,7 @@ export class ProjectServers {
   constructor(options: ProjectServersOptions) {
     this.o = {
       home: homedir(), uid: userInfo().uid, execPath: process.execPath, runner: RUNNER, launchctl: systemLaunchctl,
-      holders: portHolders, rootOf: (folder) => checkoutOf(folder)?.repoRoot ?? null, onChange: () => {}, pollMs: 250, answerMs: 2_000, ...options,
+      holders: portHolders, rootOf: (folder) => checkoutOf(folder)?.repoRoot ?? null, pollMs: 250, answerMs: 2_000, ...options,
     };
   }
 
@@ -243,7 +241,7 @@ export class ProjectServers {
     const done = work().catch((err: unknown) => {
       failed = err;
       this.errors.set(project, `${action} did not work: ${err instanceof Error ? err.message : String(err)}`);
-    }).finally(() => { this.busy.delete(project); this.o.onChange(); });
+    }).finally(() => { this.busy.delete(project); });
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([done, new Promise((wait) => { timer = setTimeout(wait, this.o.answerMs); })]);
     clearTimeout(timer);

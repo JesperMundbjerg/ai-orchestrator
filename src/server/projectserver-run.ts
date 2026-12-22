@@ -56,7 +56,7 @@ const signal = (pid: number, name: NodeJS.Signals) => { try { process.kill(pid, 
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 async function main(): Promise<void> {
-  const { values } = parseArgs({ options: { folder: { type: "string" }, command: { type: "string" }, port: { type: "string" }, env: { type: "string" }, log: { type: "string" } } });
+  const { values } = parseArgs({ options: { folder: { type: "string" }, command: { type: "string" }, port: { type: "string" }, env: { type: "string" }, log: { type: "string" }, "stop-ms": { type: "string" } } });
   const { folder, command, env: name, log: file } = values;
   const port = Number(values.port);
   if (!folder || !command || !name || !file || !port) throw new Error("a project's server needs --folder, --command, --port, --env and --log");
@@ -66,12 +66,14 @@ async function main(): Promise<void> {
   let ending: Promise<never> | null = null;
 
   const end = (code: number): Promise<never> => ending ??= (async () => {
-    const until = Date.now() + STOP_MS;
+    const until = Date.now() + (Number(values["stop-ms"]) || STOP_MS);
     const left = async () => [...new Set([...(await group()), ...(child && child.exitCode === null && child.signalCode === null ? [child.pid!] : [])])];
     for (const pid of await left()) signal(pid, "SIGTERM");
     let rest = await left();
     while (rest.length && Date.now() < until) { await pause(100); rest = await left(); }
     for (const pid of rest) signal(pid, "SIGKILL");
+    // Gone, not only told: launchd may start the next one at once, and it needs the port.
+    for (let i = 0; i < 30 && (await left()).length; i++) await pause(100);
     say(rest.length ? `stopped; ${rest.length} of its processes had to be killed` : "stopped");
     process.exit(code);
   })();

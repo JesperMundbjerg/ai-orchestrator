@@ -59,12 +59,11 @@ function office(t: TestContext, over: Partial<ConstructorParameters<typeof Proje
   };
   const server: MainServer = { folder: join(root, "app"), command: 'npm run dev -- --title "a & b"', port: 3000, env: "LAB_PORT" };
   const projects = [{ project: "lab", root, server }];
-  let changes = 0;
   const servers = new ProjectServers({
     dataDir: join(dir, "data"), home, uid: 501, execPath: "/node", runner: "/office/run.ts", refusal: () => null, projects: () => projects, launchctl,
-    holders: async () => [...mac.others, ...(mac.pid && mac.up ? [{ pid: mac.pid + 1000, group: mac.pid, command: "node", folder: root }] : [])], onChange: () => { changes++; }, pollMs: 5, answerMs: 1_000, ...over,
+    holders: async () => [...mac.others, ...(mac.pid && mac.up ? [{ pid: mac.pid + 1000, group: mac.pid, command: "node", folder: root }] : [])], pollMs: 5, answerMs: 1_000, ...over,
   });
-  return { dir, root, home, servers, projects, server, mac, calls, file: join(home, "Library", "LaunchAgents", `${serverLabel("lab")}.plist`), changes: () => changes };
+  return { dir, root, home, servers, projects, server, mac, calls, file: join(home, "Library", "LaunchAgents", `${serverLabel("lab")}.plist`) };
 }
 const NODE: Listener = { pid: 77, group: 70, command: "node", folder: "/elsewhere" };
 
@@ -167,7 +166,6 @@ test("one thing at a time: while one is under way another is refused, the answer
   o.mac.others = [NODE]; // taken in the moment between the old one and the new
   while ((await o.servers.state("lab")).busy) await new Promise((r) => setTimeout(r, 5));
   assert.match((await o.servers.state("lab")).error!, /install did not work: .*port 3000 is taken by node/);
-  assert.equal(o.changes(), 2);
 });
 
 test("an office that is not the live one installs, removes and restarts nothing, and asks launchd nothing", async (t) => {
@@ -181,9 +179,9 @@ test("an office that is not the live one installs, removes and restarts nothing,
 const freePort = () => new Promise<number>((done) => { const s = createServer().listen(0, () => { const { port } = s.address() as { port: number }; s.close(() => done(port)); }); });
 const until = async (check: () => boolean, what: string) => { for (const end = Date.now() + 30_000; !check();) { if (Date.now() > end) assert.fail(`waited for ${what}`); await new Promise((r) => setTimeout(r, 50)); } };
 /** The runner as launchd starts it: leading its own process group. */
-function runner(t: TestContext, dir: string, command: string, port: number) {
+function runner(t: TestContext, dir: string, command: string, port: number, stopMs?: number) {
   const log = join(dir, "server.log");
-  const child = spawn(process.execPath, [RUNNER, `--folder=${dir}`, `--command=${command}`, `--port=${port}`, "--env=LAB_PORT", `--log=${log}`], { detached: true, stdio: "ignore", env: { HOME: dir, SHELL: "/bin/sh", PATH: "/usr/bin:/bin" } });
+  const child = spawn(process.execPath, [RUNNER, `--folder=${dir}`, `--command=${command}`, `--port=${port}`, "--env=LAB_PORT", `--log=${log}`, ...(stopMs ? [`--stop-ms=${stopMs}`] : [])], { detached: true, stdio: "ignore", env: { HOME: dir, SHELL: "/bin/sh", PATH: "/usr/bin:/bin" } });
   const ended = new Promise<number | null>((done) => child.once("exit", (code) => done(code)));
   t.after(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* it ended */ } });
   return { child, ended, text: () => existsSync(log) ? readFileSync(log, "utf8") : "" };
@@ -204,6 +202,20 @@ test("the runner gives the command the port and a usable path, and a stop ends a
   assert.throws(() => process.kill(pid, 0), "nothing it started is left");
   assert.equal(existsSync(join(dir, "closed")), true, "it closed by itself");
   assert.match(run.text(), /told to stop\n[\s\S]*server: stopped\n/);
+});
+
+test("what will not end is killed, at any depth, and is gone before the runner ends", { skip: process.platform !== "darwin" }, async (t) => {
+  const dir = tempDir(t, "projectserver-run");
+  // As a launcher that kills only its own child: the server is one level further down, and takes no stop.
+  writeFileSync(join(dir, "deep.mjs"), `process.on("SIGTERM", () => {}); console.log("deep", process.pid); setInterval(() => {}, 1e6);`);
+  writeFileSync(join(dir, "launch.mjs"), `import { spawn } from "node:child_process"; spawn("/bin/sh", ["-c", "node deep.mjs; true"], { stdio: "inherit" }); process.on("SIGTERM", () => process.exit(0));`);
+  const run = runner(t, dir, "exec node launch.mjs", await freePort(), 500);
+  await until(() => /deep \d+/.test(run.text()), "the server");
+  const deep = Number(/deep (\d+)/.exec(run.text())![1]);
+  run.child.kill("SIGTERM");
+  assert.equal(await run.ended, 0);
+  assert.throws(() => process.kill(deep, 0), "nothing it started is left");
+  assert.match(run.text(), /1 of its processes had to be killed/);
 });
 
 test("the runner names what has the port and ends without starting the command; a command's own end is the runner's", { skip: process.platform !== "darwin" }, async (t) => {
@@ -255,7 +267,7 @@ test("Settings installs from the office's own page only; a lead asks for the ser
   assert.equal((await ask("POST", `${settings}/lab`, { action: "install" }, `http://127.0.0.1:${port}`)).body.status, "running");
   assert.equal((await ask("GET", settings)).body[0].installed.port, 3000);
   const seen = (await lead("status")).body;
-  assert.match(serverText(seen), /^lab's server: running \(`npm run dev/);
+  assert.match(serverText(seen), /^The server of lab: running \(`npm run dev/);
   assert.equal((await lead("restart")).body.status, "running");
   assert.equal(o.calls.at(-1), "kill SIGTERM gui/501/local.review-inbox.server.lab");
   actor.role = "member";

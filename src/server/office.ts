@@ -38,6 +38,7 @@ import { Moves } from "./sdk/move.ts";
 import { CARRY_ON_ABOUT, leaveCut, resumeAtLogin, type StayedDown, stayedDownText } from "./sdk/login-resume.ts";
 import { SdkPreview } from "./sdk/preview.ts";
 import { Awake, LaunchAgent } from "./launchagent.ts";
+import { ProjectServers } from "./projectserver.ts";
 
 /** Why something changed, as the services say it and the board's event stream carries it. */
 export type ChangeReason =
@@ -284,6 +285,8 @@ export interface Office {
   moves: Moves;
   /** The office's LaunchAgent, the founder's to install from Settings (launchagent.ts); absent when not configured. */
   launchAgent: LaunchAgent | undefined;
+  /** The projects' own servers, the founder's to install from Settings (projectserver.ts); offered where the LaunchAgent is. */
+  projectServers: ProjectServers | undefined;
   inbox: Inbox;
   autoApprove: AutoApprove;
   world: World;
@@ -359,6 +362,8 @@ export function createOffice(config: OfficeConfig): Office {
   const launchAgent = config.launchAgent
     ? new LaunchAgent({ dataDir: dir, port: config.launchAgent.port, startedByAgent: config.launchAgent.startedByAgent, awake: () => awake?.holding() ?? false })
     : undefined;
+  const projectServers = launchAgent && new ProjectServers({ dataDir: dir, refusal: () => launchAgent.refusal(),
+    projects: () => world.snapshot().repositories.flatMap(({ root, adapter }) => adapter?.mainServer ? [{ project: adapter.project, root, server: adapter.mainServer }] : []) });
   const crew = new CrewTreeStore(dir, { piStore: config.piStore, pause: () => usage.crewPause(), office: () => sdkPreview.enabled() });
   crew.seed();
   // Standing lanes whose project declares an attach command: checked when read, recovered only when you ask.
@@ -496,7 +501,7 @@ export function createOffice(config: OfficeConfig): Office {
 
   const guarded = (name: string, fn: () => void) => { try { fn(); } catch (err) { log(`${name}: ${(err as Error).message}`); } };
   return {
-    dir, db, herdr, sdk, permissions, sdkPreview, moves, launchAgent, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, markers, transcripts, metrics, nudges, stalls, bus, sweeps,
+    dir, db, herdr, sdk, permissions, sdkPreview, moves, launchAgent, projectServers, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, markers, transcripts, metrics, nudges, stalls, bus, sweeps,
     start() {
       connection.begin();
       void stalls?.start().catch((err: Error) => log(`stall watch: ${err.message}`));
