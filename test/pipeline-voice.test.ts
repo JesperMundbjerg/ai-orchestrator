@@ -121,6 +121,16 @@ test("a step completed without its evidence is refused naming each missing kind 
   assert.equal(missing().code, "pipeline_evidence_required");
   o.talk.set(o.lead.id, 2);
   assert.ok(missing().message.endsWith(`needs report evidence: pipeline_step done {run: ${run.id}, node: show, report_file, notes}; ${picture}`), missing().message);
+
+  // In its lead seat in the office a first mate runs no command: a crew member files it, and its tool completes the step.
+  (o.lead as { paneId: string }).paneId = "sdk:1";
+  const filed = `to file it with ${inboxCommand(`pipeline report ${run.id} show --screenshot FILE --notes "result"`)} (or --url URL), then complete the step with pipeline_step done {run: ${run.id}, node: show, notes}`;
+  assert.ok(missing().message.endsWith(`artifact evidence: your office tools cannot file it, so hand the step to a crew member (pipeline_run assign {run: ${run.id}, node: show, agent}) ${filed}`), missing().message);
+  o.p.assign(o.lead, { ...o.edit(run), nodeId: "show", agentId: o.gal.id });
+  assert.ok(missing().message.endsWith(`so ask the crew member who has the step (Gal (${o.gal.id}) has it) ${filed}`), missing().message);
+  // What it says works: the crew member's report of each kind, endorsed by the first mate's done with none of its own.
+  o.p.report(o.gal, { ...o.edit(run), nodeId: "show", notes: "shown", evidence: [{ kind: "artifact", summary: "shown", url: "https://example.invalid/shot" }, { kind: "check", summary: "ran", command: "npm test", exitCode: 0 }, ...o.evidence("report")] });
+  assert.equal(o.p.done(o.lead, { ...o.edit(run), nodeId: "show", notes: "done", evidence: [] }).steps.find((s) => s.nodeId === "show")!.state, "done");
 });
 
 test("crew work completed with no report tells the first mate who files it, not how to file its own", (t) => {

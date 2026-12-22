@@ -9,6 +9,7 @@ import { inboxCommand } from "../../shared/pipeline-cli.ts";
 import { action, readerId, talking, voiced } from "./voice.ts";
 import type { Team, WorldAgent, WorldState } from "../../shared/types.ts";
 import { InboxError } from "../errors.ts";
+import { isSdkHandle } from "../sdk/sdk-source.ts";
 import { dataDir } from "../db.ts";
 import { requestFingerprint } from "../fingerprint.ts";
 import { Adapters } from "../adapter.ts";
@@ -903,7 +904,7 @@ export class Pipelines {
           throw new InboxError(409, `${node.label} (${node.id}) is a delta review: done needs the review carried from round ${delta.fromRound} and a report filed in this round on ${short(delta.from)}..${short(delta.to)} (${delta.commits} added commit${delta.commits === 1 ? "" : "s"}); ${this.deltaAsk(run, node.id, delta)}`, "pipeline_delta_review");
         // A base record only explains a candidate failure; the candidate itself must be checked.
         const missing = (node.evidence ?? []).filter(kind => !endorsed.some(e => e.kind === kind && !e.onBase));
-        if (missing.length) throw new InboxError(409, `required evidence is missing or stale: ${this.missingEvidence(run, node, missing, offered, lead)}`, "pipeline_evidence_required");
+        if (missing.length) throw new InboxError(409, `required evidence is missing or stale: ${this.missingEvidence(run, node, missing, offered, actor, lead)}`, "pipeline_evidence_required");
         // A step the first mate reopened is not closed again by its crew on the evidence it was reopened over.
         const reopened = step.reopened;
         if (!lead && reopened && !endorsed.some(e => !reopened.evidenceIds.includes(e.id)))
@@ -991,19 +992,25 @@ export class Pipelines {
   }
   /** The CLI line that runs a node's required command(s) in the candidate's checkout and records the evidence. */
   /** Each kind of evidence a step still lacks: why the latest one filed does not count, if one was, and how to give it. */
-  private missingEvidence(run: PipelineRun, node: PipelineNode, missing: PipelineEvidenceKind[], offered: PipelineEvidence[], lead: boolean): string {
+  private missingEvidence(run: PipelineRun, node: PipelineNode, missing: PipelineEvidenceKind[], offered: PipelineEvidence[], actor: WorldAgent, lead: boolean): string {
     const done = `pipeline done ${run.id} ${node.id}`;
-    const json = (evidence: string) => `${inboxCommand(`${done} --notes "result" --json FILE`)}, FILE holding {"evidence": [${evidence}]}`;
+    // A first mate in its lead seat in the office runs no inbox command: evidence no tool takes is a crew member's to file, and the first mate completes on it.
+    const seated = lead && !!actor.paneId && isSdkHandle(actor.paneId);
+    const has = this.crewHas(run, node.id);
+    const command = (flags: string, note = "") => seated
+      ? `your office tools cannot file it, so ${has ? `ask the crew member who has the step (${has})` : `hand the step to a crew member (${assignStep(run.id, node.id)})`} to file it with ${inboxCommand(`pipeline report ${run.id} ${node.id} ${flags} --notes "result"`)}${note}, then complete the step with pipeline_step done {run: ${run.id}, node: ${node.id}, notes}`
+      : `${inboxCommand(`${done} ${flags} --notes "result"`)}${note}`;
+    const json = (evidence: string) => command("--json FILE", `, FILE holding {"evidence": [${evidence}]}`);
     const how: Record<PipelineEvidenceKind, () => string> = {
       report: () => action(`${done} --report FILE --notes "result"`, `pipeline_step done {run: ${run.id}, node: ${node.id}, report_file, notes}`),
-      check: () => requiredCommands(node).length ? this.checkCommand(run, node) : inboxCommand(`${done} --check "command" --exit-code 0 --notes "result"`),
-      artifact: () => inboxCommand(`${done} --screenshot FILE --notes "result"`) + " (or --url URL)",
+      check: () => requiredCommands(node).length ? this.checkCommand(run, node) : command('--check "command" --exit-code 0'),
+      artifact: () => command("--screenshot FILE", " (or --url URL)"),
       review: () => json('{"kind": "review", "summary": "…", "review": {"workId": "WORK", "round": N}}'),
       approval: () => json('{"kind": "approval", "summary": "…", "approval": {"itemId": "ITEM", "revision": N}}'),
       pin: () => repin(run.id),
     };
     // The first mate's own evidence never counts for crew work: it is told who files it, not how it would.
-    const crews = lead && node.by === "crew" ? `; it is crew work: ${this.crewHas(run, node.id) ?? `hand it to a crew member (${assignStep(run.id, node.id)})`}` : null;
+    const crews = lead && node.by === "crew" ? `; it is crew work: ${has ?? `hand it to a crew member (${assignStep(run.id, node.id)})`}` : null;
     return `${node.label} (${node.id}) needs ${missing.map(kind => {
       const filed = offered.findLast(e => e.kind === kind && !e.onBase);
       const why = filed ? this.evidenceProblem(run, node, filed, true, offered) : null;
