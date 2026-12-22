@@ -96,7 +96,7 @@ try {
     await tab.goto(`${url}/#/world`);
     await tab.locator(".world-top").waitFor({ timeout: 30_000 });
     await tab.getByText("Cosmology").first().click();
-    await tab.getByText("Page comments").first().waitFor();
+    await tab.locator(".section-label", { hasText: "Page comments" }).waitFor();
   };
   // The office in three tabs, each with the team's panel open.
   for (let i = 0; i < 3; i++) {

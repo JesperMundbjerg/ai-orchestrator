@@ -77,7 +77,7 @@ try {
   // Office: the team's panel, its page comments.
   await officePage.locator(".world-top").waitFor({ timeout: 30_000 });
   await officePage.getByText("Cosmology").first().click();
-  await officePage.getByText("Page comments").first().waitFor();
+  await officePage.locator(".section-label", { hasText: "Page comments" }).waitFor();
   const officeItem = (text) => officePage.locator("li.order").filter({ hasText: text }).first();
   const bugItem = officeItem("races around nothing");
   await bugItem.waitFor();
@@ -245,7 +245,7 @@ try {
     await officeSmall.goto(`${url}/#/world`);
     await officeSmall.locator(".world-top").waitFor({ timeout: 30_000 });
     await officeSmall.locator(".team-name", { hasText: "Cosmology" }).first().click();
-    await officeSmall.getByText("Page comments").first().waitFor();
+    await officeSmall.locator(".section-label", { hasText: "Page comments" }).waitFor();
     await officeSmall.setViewportSize({ width: 390, height: 844 });
     const row = officeSmall.locator("li.order").filter({ hasText: "On a phone the orbit label" }).first();
     await row.locator("details.comment-thread[open]").waitFor();

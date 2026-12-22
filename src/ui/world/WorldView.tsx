@@ -5,6 +5,7 @@ import type { InboxState, ItemType, UsageMeter, WorldAgent, WorldState, WorldTea
 import type { Ticks } from "../changes.ts";
 import { api } from "../api.ts";
 import { AutoApproveToggle } from "../components/AutoApproveToggle.tsx";
+import { CommentsQueueButton } from "../components/CommentsQueue.tsx";
 import { useItemDetail, usePermissions } from "../hooks.ts";
 import { waitingFor } from "../permissions.ts";
 import { needsYou } from "../queue.ts";
@@ -231,6 +232,7 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide, onConversation }
         </div>
         <button className="ghost small" onClick={() => goTo(areaById("front-door")!)} title="Face the open door, then walk into the wilds">Front door ↗</button>
         <AreasMenu onGo={goTo} disabled={covered} />
+        <CommentsQueueButton />
         {entries.length ? (
           <button className="primary small" onClick={() => setAnswering(entries[0]!.item.id)}>
             {queue.length} in line · answer the first

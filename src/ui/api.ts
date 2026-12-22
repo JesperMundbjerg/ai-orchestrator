@@ -24,6 +24,8 @@ export const api = {
   snooze: (itemId: string, until: Date) => request<Item>("POST", `/api/items/${itemId}/snooze`, { until: until.toISOString() }),
   resolve: (itemId: string) => request<Item>("POST", `/api/items/${itemId}/resolve`, {}),
   checkPage: (itemId: string, index: number) => request<PageCheck>("GET", `/api/items/${itemId}/pages/${index}/check`),
+  /** Whether the page a comment is on answers and lets the office frame it. */
+  checkCommentPage: (id: string) => request<PageCheck>("GET", `/api/page-comments/${id}/page-check`),
   retry: (replyId: string) => request<Reply>("POST", `/api/replies/${replyId}/retry`, {}),
   /** You saw the agent's messages on an item: its unread marker goes. */
   seen: (itemId: string) => request<{ seen: number }>("POST", `/api/items/${itemId}/seen`, {}),

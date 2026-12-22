@@ -117,6 +117,15 @@ export function markerMoves(c: Pick<PageComment, "status" | "editable" | "choice
 }
 
 /**
+ * Whether a comment waits on the founder: it is their turn, and they can act on it here. A draft is theirs too, but it has
+ * not been sent, so nothing about it waits. The team panel opens these by itself and the queue counts them. The awaiting
+ * list (shared/awaiting.ts) answers another question, what holds back a release, and leaves out a first question.
+ */
+export function waitsOnFounder(c: PageComment): boolean {
+  return markerMoves(c).open && markerTurn(c).who === "founder";
+}
+
+/**
  * Whether the founder's verdict took a comment out of his hands, from the state it had to the one it has now: done (his
  * OK, Looks right, or withdrawn), or sent back to the team from a fix, decline or answer he was to check (Still wrong,
  * Still unclear, Fix it after all). Wherever he gave it, the page or the office, the conversation that waited on him

@@ -105,7 +105,7 @@ try {
       await view.goto(`${url}/#/world`);
       await view.locator(".world-top").waitFor();
       await view.getByText("Orbits").first().click().catch(() => {});
-      await view.getByText("Page comments").waitFor();
+      await view.locator(".section-label", { hasText: "Page comments" }).waitFor();
       // A conversation opens by itself on the founder's turn (a fix to check); the others open on a click. One is open
       // at a time, and its field is the panel's one field: the team's message box gives way while it is open.
       const openConversation = async (r) => { if (!(await r.locator("details.comment-thread[open]").count())) await r.locator("summary", { hasText: "Conversation" }).click(); };

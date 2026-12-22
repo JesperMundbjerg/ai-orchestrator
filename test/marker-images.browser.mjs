@@ -155,7 +155,7 @@ try {
   // ── The office's team panel ─────────────────────────────────────────────────────────────────────────────────────────
   await officePage.locator(".world-top").waitFor({ timeout: 30_000 });
   await officePage.getByText("Cosmology").first().click();
-  await officePage.getByText("Page comments").first().waitFor();
+  await officePage.locator(".section-label", { hasText: "Page comments" }).waitFor();
   const row = officePage.locator("li.order").filter({ hasText: "races around nothing" }).first();
   if (!(await row.locator("details.comment-thread[open]").count())) await row.locator("summary", { hasText: "Conversation" }).click();
   // The page's images show in the office's thread too.
@@ -252,7 +252,7 @@ try {
     await officeSmall.goto(`${url}/#/world`);
     await officeSmall.locator(".world-top").waitFor({ timeout: 30_000 });
     await officeSmall.locator(".team-name", { hasText: "Cosmology" }).first().click();
-    await officeSmall.getByText("Page comments").first().waitFor();
+    await officeSmall.locator(".section-label", { hasText: "Page comments" }).waitFor();
     await officeSmall.setViewportSize({ width: 390, height: 844 });
     const row3 = officeSmall.locator("li.order").filter({ hasText: "The orbit label covers the planet." }).first();
     await row3.locator("details.comment-thread[open]").waitFor();

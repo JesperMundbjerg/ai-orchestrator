@@ -1,0 +1,62 @@
+/* The comments queue (CommentsQueue.tsx): the list with the open conversation on the left, its page on the right, in the
+   office's palette and the pipeline editor's dialog shape. Rows, conversation and page bar reuse the shared classes
+   (.order-meta, .say, .walk-*); what is here is only the queue's own frame. */
+.cq-count { margin-left: 6px; min-width: 18px; padding: 0 6px; border-radius: 9px; background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 650; line-height: 18px; text-align: center; }
+
+.comments-queue { width: 98vw; height: 96dvh; max-width: none; max-height: none; padding: 0; border: 1px solid var(--control-line); border-radius: var(--garden-radius); background: var(--panel); color: var(--text); box-shadow: var(--shadow); overflow: hidden; }
+.comments-queue[open] { display: flex; flex-direction: column; }
+.comments-queue::backdrop { background: #17241899; }
+.comments-queue [hidden] { display: none; }
+.cq-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 10px 18px; border-bottom: 1px solid var(--line); }
+.cq-head h2 { margin: 0; font-size: 19px; letter-spacing: -.02em; }
+.cq-head h2:focus-visible { outline-offset: 4px; }
+.cq-switch { display: flex; gap: 4px; }
+.cq-switch button { text-align: center; }
+.cq-switch button[aria-pressed=true] { background: var(--accent-soft); border-color: var(--accent); }
+
+.cq-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(340px, 440px) minmax(0, 1fr); }
+.cq-list { min-height: 0; overflow: auto; padding: 0 14px 18px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.cq-list > * { flex: none; }
+.cq-list > h3.section-label { margin: 0; padding: 14px 4px 2px; font-weight: 600; }
+.cq-done { margin-top: 12px; }
+.cq-done > summary { cursor: pointer; padding: 4px; font-size: 13px; }
+.cq-done > .cq-row { margin-top: 6px; }
+
+.cq-row { border: 1px solid var(--line); border-radius: var(--note-radius); background: var(--paper); min-width: 0; }
+.cq-row.open { border-color: var(--accent); }
+.cq-pick { display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 8px 11px; border: 0; border-radius: inherit; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.cq-pick:hover { background: var(--panel-2); }
+/* The open one says what it is about for as long as its conversation scrolls under it. */
+.cq-row.open > .cq-pick { position: sticky; top: 0; z-index: 1; background: var(--paper); border-bottom: 1px solid var(--line); border-radius: 4px 8px 0 0; }
+.cq-where { display: flex; align-items: baseline; gap: 7px; font-size: 12.5px; min-width: 0; }
+.cq-where > .muted { flex: none; margin-left: auto; font-size: 12px; }
+.cq-team { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 7px; border-radius: 9px; background: var(--accent-soft); color: var(--accent); font-weight: 600; font-size: 12px; }
+.cq-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cq-text { font-size: 13.5px; line-height: 1.4; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.cq-row.open .cq-text { -webkit-line-clamp: 1; font-weight: 600; }
+.cq-turn { font-size: 12.5px; color: var(--muted); }
+.cq-turn.founder { color: var(--milestone); font-weight: 600; }
+.cq-talk { margin: 0; padding: 8px 11px 11px; }
+.cq-talk > .comment-composer { margin-bottom: 8px; }
+.cq-talk .comment-moves > button:not(.primary) { min-height: 32px; padding: 5px 12px; border: 1px solid var(--control-line); border-radius: 9px 12px 9px 12px; background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+.cq-talk .comment-moves > button:not(.primary):hover:not(:disabled) { background: var(--panel-2); }
+.cq-talk .comment-moves > button:disabled { opacity: 0.55; cursor: default; }
+.cq-talk .say > .card-media { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); max-width: 320px; margin-top: 4px; }
+.cq-talk .say > .card-media .shot img { max-height: 90px; }
+
+.cq-page { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px 14px 14px; }
+.cq-page a { color: var(--accent); }
+.cq-stage { flex: 1; min-height: 0; position: relative; display: flex; }
+.cq-frame { flex: 1; width: 100%; height: 100%; }
+.cq-none { align-self: center; justify-self: center; margin: 0; padding: 20px; }
+
+/* The comment and its page take turns (NARROW in CommentsQueue.tsx). */
+@media (max-width: 900px) {
+  .comments-queue { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
+  .cq-head { padding: 8px 12px; }
+  .cq-switch { order: 1; flex-basis: 100%; }
+  .cq-switch > button { flex: 1; }
+  .cq-body { grid-template-columns: minmax(0, 1fr); }
+  .cq-list { border-right: 0; padding: 0 10px 14px; }
+  .cq-page { padding: 8px; }
+}

@@ -150,7 +150,7 @@ try {
   await officePage.goto(`${url}/#/world`);
   await officePage.locator(".world-top").waitFor();
   await officePage.getByText("Dispatch").first().click().catch(() => {});
-  await officePage.getByText("Page comments").waitFor();
+  await officePage.locator(".section-label", { hasText: "Page comments" }).waitFor();
   const shownInOffice = await officePage.getByText("The chart needs axis labels", { exact: false }).count();
   assert.ok(shownInOffice >= 2, "in the team's thread and in its page-comment queue");
   const row = officePage.locator("li.order", { hasText: "The chart needs axis labels" });
