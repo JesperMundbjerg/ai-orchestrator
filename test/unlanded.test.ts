@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -91,13 +91,13 @@ async function scene() {
 
 const ids = (m: { deliveries: Array<{ agentId: string }> }) => m.deliveries.map((d) => d.agentId);
 
-test("an idle agent with uncommitted changes is told once, after five minutes", async () => {
+test("an idle agent with uncommitted changes is told once, after fifteen minutes", async () => {
   const s = await scene();
   writeFileSync(join(s.lane, "b.txt"), "b\n");
   await s.at(0);
-  await s.at(4);
-  assert.equal(s.said().length, 0, "not before five minutes of idleness");
-  await s.at(5);
+  await s.at(14);
+  assert.equal(s.said().length, 0, "not before fifteen minutes of idleness");
+  await s.at(15);
   const [nudge, ...more] = s.said();
   assert.equal(more.length, 0);
   assert.deepEqual(ids(nudge!), [s.crew.id], "only the agent whose checkout it is");
@@ -106,8 +106,8 @@ test("an idle agent with uncommitted changes is told once, after five minutes", 
   assert.match(nudge!.text, /branch lane-b/);
   assert.match(nudge!.text, /not on dev/);
   assert.match(nudge!.text, /the way your team lands work/, "without a merge instruction");
-  await s.at(8);
-  await s.at(12);
+  await s.at(17);
+  await s.at(19);
   assert.equal(s.said().length, 1, "never again for the same state");
 });
 
@@ -136,7 +136,7 @@ test("a linked node_modules and Finder's .DS_Store are not unlanded work: the wa
   mkdirSync(join(folder.lane, "node_modules"));
   writeFileSync(join(folder.lane, "node_modules", "x.js"), "x\n");
   await folder.at(0);
-  await folder.at(5);
+  await folder.at(15);
   assert.match(folder.said()[0]?.text ?? "", /1 uncommitted file/, "a node_modules folder that is not a link is not passed over");
 });
 
@@ -148,7 +148,7 @@ test("an idle agent with commits not on the landing branch is told, even when th
   // In the main checkout and the local dev, but not published on origin/dev: not landed.
   git(s.root, "branch", "-f", "dev", "lane-b");
   await s.at(0);
-  await s.at(5);
+  await s.at(15);
   const [nudge] = s.said();
   assert.ok(nudge, "told");
   assert.match(nudge!.text, /1 commit not on dev/);
@@ -164,10 +164,10 @@ test("an agent that is working or has nothing unlanded is never told", async () 
   assert.equal(s.said().length, 0, "working");
   s.set("idle");
   await s.at(91);
-  await s.at(95);
+  await s.at(105);
   assert.equal(s.said().length, 0, "the idle clock started when it stopped working, not before");
-  await s.at(96);
-  assert.equal(s.said().length, 1, "five minutes after it went idle");
+  await s.at(106);
+  assert.equal(s.said().length, 1, "fifteen minutes after it went idle");
 
   const clean = await scene();
   await clean.at(0);
@@ -180,31 +180,31 @@ test("an agent seen working restarts the idle clocks but is not told again about
   const s = await scene();
   writeFileSync(join(s.lane, "b.txt"), "b\n");
   await s.at(0);
-  await s.at(5);
+  await s.at(15);
   assert.equal(s.said().length, 1);
   s.set("working");
-  await s.at(10);
+  await s.at(17);
   s.set("idle");
-  await s.at(11);
-  await s.at(14);
+  await s.at(18);
+  await s.at(20);
   assert.equal(s.said().length, 1, "same state, same stage: said once");
-  await s.at(25);
-  assert.equal(s.said(/^Unlanded work on your team/).length, 0, "the lead's fifteen minutes run from when it went idle again");
-  await s.at(26);
+  await s.at(22);
+  assert.equal(s.said(/^Unlanded work on your team/).length, 0, "the lead's five minutes run from when it went idle again");
+  await s.at(23);
   assert.equal(s.said(/^Unlanded work on your team/).length, 1);
 });
 
-test("unlanded work still there fifteen minutes after the nudge goes to the lead, and after an hour to the founder, once each", async () => {
+test("unlanded work still there five minutes after the nudge goes to the lead, and after an hour to the founder, once each", async () => {
   const s = await scene();
   writeFileSync(join(s.lane, "b.txt"), "b\n");
   git(s.lane, "add", ".");
   git(s.lane, "commit", "-qm", "b");
   writeFileSync(join(s.lane, "c.txt"), "c\n");
   await s.at(0);
-  await s.at(5);
+  await s.at(15);
   assert.equal(s.said().length, 1);
   await s.at(19);
-  assert.equal(s.said(/^Unlanded work on your team/).length, 0, "not before fifteen minutes after the nudge");
+  assert.equal(s.said(/^Unlanded work on your team/).length, 0, "not before five minutes after the nudge");
   await s.at(20);
   const [toLead, ...more] = s.said(/^Unlanded work on your team/);
   assert.equal(more.length, 0);
@@ -213,9 +213,9 @@ test("unlanded work still there fifteen minutes after the nudge goes to the lead
   assert.ok(toLead!.text.includes(s.lane), "and the checkout");
   assert.match(toLead!.text, /1 uncommitted file and 1 commit not on dev/);
   assert.equal(s.toFounder().length, 0);
-  await s.at(64);
+  await s.at(74);
   assert.equal(s.toFounder().length, 0, "the founder hears after an hour");
-  await s.at(65);
+  await s.at(75);
   const [line, ...rest] = s.toFounder();
   assert.equal(rest.length, 0);
   assert.ok(!line!.text.includes("\n"), "one line");
@@ -232,15 +232,15 @@ test("any change to the state starts over: a new commit, landing it, cleaning it
   const s = await scene();
   writeFileSync(join(s.lane, "b.txt"), "b\n");
   await s.at(0);
-  await s.at(5);
+  await s.at(15);
   assert.equal(s.said().length, 1);
-  // A new commit is a new state: its own nudge after five idle minutes, and the lead's clock starts over.
+  // A new commit is a new state: its own nudge at once, being idle that long already, and the lead's clock starts over.
   git(s.lane, "add", ".");
   git(s.lane, "commit", "-qm", "b");
   await s.at(18);
   await s.at(20);
   assert.equal(s.said(/^Unlanded work on your team/).length, 0, "the old state's escalation does not carry over");
-  await s.at(23);
+  await s.at(22);
   assert.equal(s.said().length, 2, "told about the new state");
   // More edits of an already dirty file are a change too.
   writeFileSync(join(s.lane, "b.txt"), "b changed\n");
@@ -262,17 +262,17 @@ test("what was said survives a restart: nothing is said twice, and escalation go
   const s = await scene();
   writeFileSync(join(s.lane, "b.txt"), "b\n");
   await s.at(0);
-  await s.at(5);
+  await s.at(15);
   assert.equal(s.said().length, 1);
   // The service restarts: a new office on the same database, which has to observe idleness afresh.
   const again = office(s.db, s.clock);
   again.setLive(s.live());
   const watch = async (minutes: number) => { s.clock.now = T0 + minutes * MIN; await again.world.react(); };
-  await watch(6);
-  await watch(12);
+  await watch(16);
+  await watch(20);
   assert.equal(again.world.messages.list().filter((m) => m.fromOffice && /^Unlanded work/.test(m.text)).length, 1, "no second nudge");
   await watch(21);
-  assert.equal(again.world.messages.list().filter((m) => /^Unlanded work on your team/.test(m.text)).length, 1, "the lead, fifteen minutes after the restart began watching");
+  assert.equal(again.world.messages.list().filter((m) => /^Unlanded work on your team/.test(m.text)).length, 1, "the lead, five minutes after the restart began watching");
   // A second restart repeats neither.
   const third = office(s.db, s.clock);
   third.setLive(s.live());
@@ -307,7 +307,7 @@ test("the team's merge instruction, text and file, is in the nudge and in every 
   assert.equal(s.world.state().teams[0]!.mergeInstructionProblem, null);
   writeFileSync(join(s.lane, "b.txt"), "b\n");
   await s.at(0);
-  await s.at(5);
+  await s.at(15);
   const [nudge] = s.said();
   assert.match(nudge!.text, /merge instruction:\nLand with land <checkout> <sha>\./);
   assert.match(nudge!.text, /--- begin merge instruction ---\nRun `land <checkout> <sha>` from the main checkout\.\n--- end merge instruction ---/);
@@ -343,7 +343,7 @@ test("the merge instruction file is delivered as written: commands in it are not
   assert.ok(crew.includes("Land with land <checkout> <sha>, then tell inbox say founder."), "the founder's file is as written");
   assert.ok(crew.includes(`${bin} say`), "the rest of the brief still names a runnable command");
   await s.at(0);
-  await s.at(5);
+  await s.at(15);
   const nudge = s.said().find((m) => ids(m).includes(s.crew.id));
   assert.ok(nudge!.text.includes("then tell inbox say founder."), "the nudge delivers it as written too");
 });
@@ -359,7 +359,7 @@ test("the office lists agents with unlanded work for the team panel", async () =
     agentId: s.crew.id, agentName: s.crew.name, teamId: s.team.id, checkout: s.lane, branch: "lane-b", landing: "dev",
     uncommitted: 1, ahead: 1, since: new Date(T0 + MIN).toISOString(), stage: "watching",
   }]);
-  await s.at(6);
+  await s.at(16);
   assert.equal(s.world.state().unlanded![0]!.stage, "agent");
   assert.equal(s.world.state().unlanded![0]!.since, new Date(T0 + MIN).toISOString(), "since the state was first seen");
 });
@@ -397,7 +397,7 @@ function direct(over: Partial<UnlandedDeps> = {}) {
 test("an open pipeline run is named in the nudge, with its next step", () => {
   const d = direct({ runs: () => [{ id: "run-7", head: "abcdef0123456789", next: "verify (ready)" }] });
   d.watch.tick(d.state(), T0);
-  d.watch.tick(d.state(), T0 + 5 * MIN);
+  d.watch.tick(d.state(), T0 + 15 * MIN);
   const nudge = d.told.find((t) => t.to === "ada")!;
   assert.match(nudge.text, /Pipeline run run-7 \(candidate abcdef0; next step: verify \(ready\)\) is open with the candidate not delivered\./);
 });
@@ -410,7 +410,7 @@ test("an agent being switched to another harness is left alone", () => {
   assert.deepEqual(d.told, []);
   switching = new Set();
   d.watch.tick(d.state(), T0 + 31 * MIN);
-  d.watch.tick(d.state(), T0 + 36 * MIN);
+  d.watch.tick(d.state(), T0 + 46 * MIN);
   assert.equal(d.told.length, 1);
 });
 
@@ -419,10 +419,10 @@ test("the state is read again before anything is said: an agent that started wor
   const d = direct({ state: () => ({ agents: fresh ?? d.agents, teams: [{ id: "t1", name: "Atoms" }], unlanded: [] }) as unknown as WorldState });
   d.watch.tick(d.state(), T0);
   fresh = [d.agent("ada", "working"), d.agent("lee", "idle", { cwd: d.atoms, role: "lead" })];
-  d.watch.tick({ agents: d.agents, teams: [{ id: "t1", name: "Atoms" }], unlanded: [] } as unknown as WorldState, T0 + 5 * MIN);
+  d.watch.tick({ agents: d.agents, teams: [{ id: "t1", name: "Atoms" }], unlanded: [] } as unknown as WorldState, T0 + 15 * MIN);
   assert.deepEqual(d.told, [], "the polled state said idle, the fresh one said working");
   fresh = null;
-  d.watch.tick(d.state(), T0 + 6 * MIN);
+  d.watch.tick(d.state(), T0 + 16 * MIN);
   assert.equal(d.told.length, 1, "told once it is idle again");
 });
 
@@ -430,12 +430,12 @@ test("when the unlanded agent is the lead, only the founder is escalated to", ()
   const d = direct();
   d.setAgents([d.agent("lee", "idle", { cwd: d.lane, role: "lead" }), d.agent("ada", "working", { cwd: d.atoms })]);
   d.watch.tick(d.state(), T0);
-  d.watch.tick(d.state(), T0 + 5 * MIN);
+  d.watch.tick(d.state(), T0 + 15 * MIN);
   assert.deepEqual(d.told.map((t) => t.to), ["lee"]);
   assert.match(d.told[0]!.text, /inbox say founder/, "a lead says why to the founder");
   d.watch.tick(d.state(), T0 + 20 * MIN);
   assert.equal(d.told.length, 1, "nobody else to tell");
-  d.watch.tick(d.state(), T0 + 65 * MIN);
+  d.watch.tick(d.state(), T0 + 75 * MIN);
   assert.equal(d.founder.length, 1);
   assert.doesNotMatch(d.founder[0]!, /was told/);
 });
@@ -456,6 +456,17 @@ test("an agent that waits on the founder's answer is not nagged, but its lead he
   // Answered and idle again: the agent is told as usual; the lead's stage for this state is already done.
   d.setAgents([d.agent("ada", "idle"), d.agent("lee", "idle", { cwd: d.atoms, role: "lead" })]);
   d.watch.tick(d.state(), T0 + 301 * MIN);
-  d.watch.tick(d.state(), T0 + 306 * MIN);
+  d.watch.tick(d.state(), T0 + 316 * MIN);
   assert.deepEqual(d.told.map((t) => t.to), ["lee", "ada"]);
+});
+
+test("silent at 14 minutes, the agent at 15 and its lead at 20, also while a dev server it started runs on in its folder and never ends", (t) => {
+  const d = direct();
+  const server = spawn("/bin/sleep", ["600"], { cwd: d.lane, stdio: "ignore" });
+  t.after(() => server.kill());
+  d.setAgents([d.agent("ada", "idle"), d.agent("lee", "idle", { cwd: d.atoms, role: "lead" })]);
+  const at = (minutes: number) => { d.watch.tick(d.state(), T0 + minutes * MIN); return d.told.map((t) => t.to); };
+  assert.deepEqual([at(0), at(14)], [[], []]);
+  assert.deepEqual([at(15), at(19)], [["ada"], ["ada"]]);
+  assert.deepEqual([at(20), at(60)], [["ada", "lee"], ["ada", "lee"]]);
 });

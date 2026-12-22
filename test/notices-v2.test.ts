@@ -68,7 +68,7 @@ test("a whole idle team with unshown work: one line naming milestone, decide and
   const run = async (talk: 1 | 2) => {
     const p = project(t, talk);
     await p.world.react();
-    p.advance(5 * MINUTE);
+    p.advance(15 * MINUTE);
     await p.world.react();
     assert.equal(p.prompts.length, 1, "the reminders and the unlanded-work nudge, typed as one batch");
     return { typed: p.prompts[0]!, stored: p.reminders() };

@@ -44,11 +44,11 @@ function scene(initial: string | null = `--- begin merge instruction ---\n${"Run
   const open = () => new Unlanded(db, deps);
   const watch = open();
   let n = 0;
-  /** Changes what is uncommitted (a new state), then idles five minutes so the agent is told about it. */
+  /** Changes what is uncommitted (a new state), then idles fifteen minutes so the agent is told about it. */
   const nudge = (w: Unlanded, at: number) => {
     writeFileSync(join(lane, `file-${++n}.txt`), "x\n");
     w.tick(state(), T0 + at * MIN);
-    w.tick(state(), T0 + (at + 5) * MIN);
+    w.tick(state(), T0 + (at + 15) * MIN);
     return told[told.length - 1]!.text;
   };
   return { watch, open, nudge, told, setMerge: (m: string | null) => void (merge = m), lane };

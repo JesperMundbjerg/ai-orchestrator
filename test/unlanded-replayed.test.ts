@@ -57,7 +57,7 @@ function team(t: TestContext) {
     git(root, "cherry-pick", sha);
   };
   /** Ticks through the agent's, the lead's and the founder's stages. */
-  const through = () => { for (const m of [0, 5, 20, 65]) watch.tick(state, T0 + m * MIN); };
+  const through = () => { for (const m of [0, 15, 20, 75]) watch.tick(state, T0 + m * MIN); };
   return { root, lane, watch, state, told, founder, commit, replay, through };
 }
 

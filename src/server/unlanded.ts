@@ -5,8 +5,8 @@
 // presence only, no model; polled, sampled at most every few seconds, rechecked before anything is
 // sent, and the history of what was said survives a service restart, so nothing is said twice.
 //
-//   idle N1 (5 min), state unlanded      -> the agent(s) idle there, once
-//   same state, N2 (15 min) after that  -> the team's lead, once
+//   idle N1 (15 min), state unlanded      -> the agent(s) idle there, once
+//   same state, N2 (5 min) after that  -> the team's lead, once
 //   same state, N3 (60 min) after that  -> the founder, once, in one line
 //
 // A state is the checkout's head plus a fingerprint of what is uncommitted. Any change to it, landing
@@ -55,7 +55,7 @@ export interface UnlandedTiming {
   sampleMs: number;
 }
 
-export const DEFAULT_TIMING: UnlandedTiming = { agentAfterMs: 5 * MINUTE, leadAfterMs: 15 * MINUTE, founderAfterMs: 60 * MINUTE, sampleMs: 20_000 };
+export const DEFAULT_TIMING: UnlandedTiming = { agentAfterMs: 15 * MINUTE, leadAfterMs: 5 * MINUTE, founderAfterMs: 60 * MINUTE, sampleMs: 20_000 };
 
 /** An open pipeline run whose candidate is in the checkout, for the nudge to name. */
 export interface OpenRun {

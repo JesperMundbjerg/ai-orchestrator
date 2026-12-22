@@ -88,7 +88,7 @@ test("a hold stops every stage for that state; the lead hears the reason once wh
   assert.equal(answer.held!.reason, "a snapshot that lands from the main checkout", "one line");
   assert.equal(answer.held!.by, s.crew.name);
   assert.equal(answer.checkout, s.lane);
-  for (const m of [5, 20, 60]) await s.at(m);
+  for (const m of [15, 20, 60]) await s.at(m);
   assert.equal(s.said(/^Unlanded work/).length, 0, "nobody is told while it is young");
   for (const m of [61, 65, 300, 1000]) await s.at(m);
   assert.equal(s.said().length, 0, "the agent is not told");
@@ -105,9 +105,9 @@ test("a hold placed after the agent was told also stops the lead and the founder
   const s = await scene();
   writeFileSync(join(s.lane, "b.txt"), "b\n");
   await s.at(0);
-  await s.at(5);
+  await s.at(15);
   assert.equal(s.said().length, 1);
-  s.hold(s.crew, "must not land", 6);
+  s.hold(s.crew, "must not land", 16);
   await s.at(21);
   await s.at(70);
   await s.at(400);
@@ -153,9 +153,9 @@ test("any change to the state ends the hold and the clocks start over", async ()
   assert.equal(s.world.state().unlanded![0]!.held, undefined, "not held any more");
   assert.equal(s.said().length, 1, "told about the new state");
   assert.equal(s.said(leadMsgs).length, 0);
-  await s.at(45);
+  await s.at(35);
   assert.equal(s.said(leadMsgs).length, 0, "the lead's clock runs from the new nudge");
-  await s.at(46);
+  await s.at(36);
   assert.equal(s.said(leadMsgs).length, 1);
   assert.equal(s.said(heldMsgs).length, 0, "nothing is said of the hold that is over");
   // A new commit ends a hold just as well.
@@ -179,17 +179,17 @@ test("releasing a hold restores the escalation, with the clocks starting again",
   const s = await scene();
   writeFileSync(join(s.lane, "b.txt"), "b\n");
   await s.at(0);
-  await s.at(5);
+  await s.at(15);
   assert.equal(s.said().length, 1);
-  s.hold(s.crew, "snapshot", 6);
+  s.hold(s.crew, "snapshot", 16);
   await s.at(100);
   assert.equal(s.said(leadMsgs).length, 0);
   s.release(s.crew, 100);
   assert.equal(s.world.state().unlanded![0]!.held, undefined);
   await s.at(101);
-  await s.at(114);
-  assert.equal(s.said(leadMsgs).length, 0, "fifteen minutes from the release");
-  await s.at(115);
+  await s.at(104);
+  assert.equal(s.said(leadMsgs).length, 0, "five minutes from the release");
+  await s.at(105);
   assert.equal(s.said(leadMsgs).length, 1, "the lead is told");
   await s.at(159);
   assert.equal(s.toFounder(/left unlanded work/).length, 0);
@@ -198,27 +198,27 @@ test("releasing a hold restores the escalation, with the clocks starting again",
   assert.equal(s.said().length, 1, "the agent is not told twice about one state");
 });
 
-test("a release before anyone was told starts the agent's five minutes from the release", async () => {
+test("a release before anyone was told starts the agent's fifteen minutes from the release", async () => {
   const s = await scene();
   writeFileSync(join(s.lane, "b.txt"), "b\n");
   await s.at(0);
   s.hold(s.crew, "snapshot", 1);
   await s.at(60);
   s.release(s.crew, 60);
-  await s.at(64);
+  await s.at(74);
   assert.equal(s.said().length, 0);
-  await s.at(65);
+  await s.at(75);
   const [nudge] = s.said();
   assert.ok(nudge, "told");
-  assert.match(nudge!.text, /idle for 65 minutes/, "how long it really has been idle");
-  assert.throws(() => s.release(s.crew, 66), (e: unknown) => e instanceof InboxError && e.code === "unlanded_not_held");
+  assert.match(nudge!.text, /idle for 75 minutes/, "how long it really has been idle");
+  assert.throws(() => s.release(s.crew, 76), (e: unknown) => e instanceof InboxError && e.code === "unlanded_not_held");
 });
 
 test("the nudge tells the agent how to hold, and the lead's message does too", async () => {
   const s = await scene();
   writeFileSync(join(s.lane, "b.txt"), "b\n");
   await s.at(0);
-  await s.at(5);
+  await s.at(15);
   assert.match(s.said()[0]!.text, /bin\/inbox unlanded hold "why"/);
   assert.ok(s.said()[0]!.text.includes(`(${s.lead.name} is told the reason once if it still waits after an hour; nothing more is sent about this state)`));
   await s.at(20);
@@ -297,10 +297,10 @@ test("the list is the caller's team's: watched and held entries, with how far ea
   writeFileSync(join(s.lane, "b.txt"), "b\n");
   writeFileSync(join(s.other, "x.txt"), "x\n");
   await s.at(0);
-  await s.at(5);
+  await s.at(15);
   const mine = s.world.unlanded.answer(s.fresh(s.crew));
   assert.deepEqual(mine.items.map((i) => [i.checkout, i.stage]), [[s.lane, "agent"]], "the other team's is not listed");
-  s.hold(s.crew, "snapshot", 6);
+  s.hold(s.crew, "snapshot", 16);
   const held = s.world.unlanded.answer(s.fresh(s.lead));
   assert.equal(held.items[0]!.held!.reason, "snapshot");
   assert.equal(held.items[0]!.stage, "agent", "how far it had got is kept");
