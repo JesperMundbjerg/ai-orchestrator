@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1132,4 +1132,15 @@ export function sdkSessionCutTry(db: DatabaseSync): void {
  */
 export function messageFyi(db: DatabaseSync): void {
   addColumn(db, "messages", "fyi", "INTEGER NOT NULL DEFAULT 0 CHECK (fyi IN (0, 1))");
+}
+
+/**
+ * Append-only migration 65: how far into a page comment's conversation the office has shown it to an agent who was about to
+ * call it fixed (pagecomments.ts unread): the entry `n`, so the same words are shown once and never refuse twice.
+ */
+export function commentReads(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS page_comment_reads (
+    agent_id TEXT NOT NULL, comment_id TEXT NOT NULL REFERENCES page_comments(id), n INTEGER NOT NULL,
+    PRIMARY KEY (agent_id, comment_id)
+  )`);
 }
