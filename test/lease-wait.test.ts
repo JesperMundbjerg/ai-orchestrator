@@ -48,6 +48,13 @@ test("polls every 2 s for the first minute, then every 5 s", async () => {
   assert.equal(f.sleeps.reduce((a, b) => a + b, 0), 90_000);
 });
 
+test("the first poll comes at once: the office learns that somebody waits here before the lease can pass on", async () => {
+  const f = fake();
+  const at: number[] = [];
+  await waitForLease(answer("queued"), async () => { at.push(f.elapsed()); return answer(at.length < 3 ? "queued" : "held"); }, 60, f.env);
+  assert.deepEqual(at, [0, POLL_FAST_MS, 2 * POLL_FAST_MS]);
+});
+
 test("no wait asked, or already held, does not poll", async () => {
   const f = fake();
   const never = async () => { throw new Error("polled"); };
@@ -83,10 +90,10 @@ test("a refusal (4xx) ends the wait at once with its error", async () => {
     const f = fake();
     let polls = 0;
     await assert.rejects(
-      waitForLease(answer("queued"), async () => { polls++; throw http(status); }, 1800, f.env),
+      waitForLease(answer("queued"), async () => { if (++polls === 1) return answer("queued"); throw http(status); }, 1800, f.env),
       (err: unknown) => err instanceof AgentClientError && err.status === status,
     );
-    assert.equal(polls, 1);
+    assert.equal(polls, 2);
     assert.equal(f.elapsed(), POLL_FAST_MS);
   }
 });

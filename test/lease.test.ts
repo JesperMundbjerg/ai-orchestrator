@@ -7,14 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openDatabase } from "../src/server/db.ts";
-import { GONE_MS, Leases, type LeaseOffice } from "../src/server/leases.ts";
+import { COLLECT_MS, GONE_MS, Leases, type LeaseOffice } from "../src/server/leases.ts";
 import { leaseSchemas } from "../src/server/leases-protocol.ts";
 import { migrateCaptureLeases, migrateLeaseCapacity } from "../src/server/schema/migrations.ts";
 import { PipelineTelemetry } from "../src/server/pipelines/telemetry.ts";
 import { LEASE_KINDS, leaseLine } from "../src/shared/leases.ts";
 import { LEASE_HELP } from "../src/cli/lease.ts";
 import type { Team, WorldAgent } from "../src/shared/types.ts";
-import { git } from "./helpers.ts";
+import { git, waitFor } from "./helpers.ts";
 
 const GRANTED = "Capture lease granted: go ahead; release with inbox lease release capture";
 
@@ -687,6 +687,100 @@ test("land is FIFO: the next in line is granted and told, in land's words", () =
     assert.ok(s.o.notices.find((n) => n.to === "cy")!.text.startsWith(LAND_GRANTED));
     assert.equal(s.leases.status(s.who("jens"), land).holder?.name, "Cy");
   } finally { s.done(); }
+});
+
+// 2026-12-22: "lease granted … yours for 45 min" reached a session after the landing it had waited for was over.
+test("a waiter whose own --wait is still asking is not told of its grant; one that is gone without collecting it is, once", () => {
+  const s = setup();
+  const land = { resource: "land" as const };
+  const told = (id: string) => s.o.notices.filter((n) => n.to === id).map((n) => n.text);
+  /** Its --wait asks again, every 5 s for `ms`. */
+  const asks = (id: string, ms = 0) => { let r = s.leases.acquire(s.who(id), land); for (let t = 0; t < ms; t += 5000) { s.clock.advance(5000); r = s.leases.acquire(s.who(id), land); } return r; };
+  try {
+    s.leases.acquire(s.who("ada"), land); s.leases.acquire(s.who("bo"), land); s.leases.acquire(s.who("cy"), land);
+    asks("bo", 60_000);
+    // Released: Bo's next ask answers that it holds it, and nothing is ever sent.
+    s.leases.release(s.who("ada"), land);
+    s.clock.advance(5000);
+    assert.equal(asks("bo").you.state, "held");
+    s.clock.advance(COLLECT_MS + 60_000); s.leases.sweep();
+    assert.deepEqual(told("bo"), []);
+    // Cy asked, too, and its --wait is killed 10 s before the lease is free. A look at the lease collects nothing.
+    asks("cy"); s.clock.advance(10_000); s.leases.release(s.who("bo"), land);
+    assert.equal(s.leases.status(s.who("cy"), land).you.state, "held");
+    s.clock.advance(COLLECT_MS - 1); s.leases.sweep(); assert.deepEqual(told("cy"), [], "it may still be asking");
+    s.clock.advance(1); s.leases.sweep(); s.leases.sweep();
+    assert.equal(told("cy").length, 1); assert.ok(told("cy")[0]!.startsWith(LAND_GRANTED), told("cy")[0]);
+    s.clock.advance(5 * 60_000); s.leases.sweep(); assert.equal(told("cy").length, 1);
+  } finally { s.done(); }
+});
+
+test("a waiter that has not asked again lately is told at once, and an uncollected grant that is over is not announced", () => {
+  const s = setup();
+  const land = { resource: "land" as const };
+  const told = (id: string) => s.o.notices.filter((n) => n.to === id).map((n) => n.text);
+  try {
+    // Bo's --wait ended well before the lease was free: as without --wait.
+    s.leases.acquire(s.who("ada"), land); s.leases.acquire(s.who("bo"), land); s.leases.acquire(s.who("bo"), land);
+    s.clock.advance(COLLECT_MS + 1); s.leases.release(s.who("ada"), land);
+    assert.equal(told("bo").length, 1); assert.ok(told("bo")[0]!.startsWith(LAND_GRANTED));
+    // Cy's grant is uncollected when the lead takes it back: Cy hears that, never the grant.
+    s.leases.acquire(s.who("cy"), land); s.leases.acquire(s.who("cy"), land); s.leases.release(s.who("bo"), land);
+    s.leases.revoke(s.who("jens"), { ...land, reason: "freeze" });
+    s.clock.advance(COLLECT_MS); s.leases.sweep(); s.leases.status(s.who("jens"), land);
+    assert.equal(told("cy").length, 1); assert.match(told("cy")[0]!, /^Jens revoked your land lease/);
+    // A renewal is an answer too.
+    s.leases.acquire(s.who("ada"), land); s.leases.acquire(s.who("cy"), land); s.leases.acquire(s.who("cy"), land); s.leases.release(s.who("ada"), land);
+    s.leases.renew(s.who("cy"), land); s.clock.advance(COLLECT_MS); s.leases.sweep();
+    assert.equal(told("cy").length, 1);
+  } finally { s.done(); }
+});
+
+test("the ask that itself passes the lease on collects it, also after an office restart or a refused request in between", () => {
+  const s = setup("lease.sqlite");
+  const land = { resource: "land" as const };
+  try {
+    s.leases.acquire(s.who("ada"), land); s.leases.acquire(s.who("bo"), land);
+    const leases = new Leases(s.db, s.port, s.clock.now); // the restarted office
+    s.clock.advance(44 * 60_000); assert.equal(leases.acquire(s.who("bo"), land).you.state, "queued");
+    s.clock.advance(60_000);
+    // Cy's refused release found Ada's hold expired and undid that with everything else.
+    assert.throws(() => leases.release(s.who("cy"), land), /only the holder can release/);
+    assert.equal(leases.acquire(s.who("bo"), land).you.state, "held");
+    s.clock.advance(COLLECT_MS); leases.sweep();
+    assert.deepEqual(s.o.notices.filter((n) => n.to === "bo"), []);
+    assert.equal(s.o.notices.filter((n) => n.to === "ada" && /expired after 45 min/.test(n.text)).length, 1);
+  } finally { s.done(); }
+});
+
+test("a --wait whose caller was killed only looks from then on, so the office still tells the agent", async () => {
+  const asked: string[] = []; let state = "queued";
+  const server = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => { raw += c; });
+    req.on("end", () => {
+      const action = req.url!.split("/").at(-1)! as "acquire" | "status";
+      leaseSchemas[action].parse(JSON.parse(raw)); // as the office decodes it: a field too many is refused
+      asked.push(action);
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ you: { state, position: null, leaseId: "cl_1" }, text: state }));
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const port = (server.address() as { port: number }).port;
+  // A shell that starts the wait and stays, as a land script does, until it is killed outright.
+  const caller = spawn("sh", ["-c", `"${process.execPath}" bin/inbox lease acquire land --reason "worktree-sync land: x" --wait 60 --harness claude --session s1; echo done`], { env: { ...process.env, INBOX_URL: `http://127.0.0.1:${port}` }, stdio: ["ignore", "pipe", "ignore"] });
+  const closed = new Promise<void>((done) => caller.stdout.on("close", () => done())); // the wait itself has ended, not only the shell
+  caller.stdout.resume();
+  try {
+    await waitFor(() => asked.length >= 2, { ms: 60_000, what: "the wait to ask twice" });
+    assert.deepEqual([...new Set(asked)], ["acquire"]);
+    caller.kill("SIGKILL");
+    await waitFor(() => asked.includes("status"), { ms: 60_000, what: "the orphaned wait to look" });
+    const from = asked.indexOf("status"); state = "held";
+    await closed;
+    assert.deepEqual([...new Set(asked.slice(from))], ["status"], "it never asks again");
+  } finally { caller.kill("SIGKILL"); state = "held"; server.close(); }
 });
 
 test("land's hold limit defaults to 45 min and capture's to 30; each expires on its own and the lead sets them apart", () => {

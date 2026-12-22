@@ -5,7 +5,8 @@
 // enforces it on a push or a gate. Each is mutual exclusion, not a port, and the two never touch.
 // Its capacity is how many agents may hold it at once (1 unless the lead raises it). Whoever asks
 // while every slot is taken joins a FIFO queue and gets an answer at once; when a slot frees, the
-// office tells the next in line through the ordinary delivery path. Each hold has its own expiry,
+// office tells the next in line through the ordinary delivery path, unless its own `--wait` is still
+// asking and collects it. Each hold has its own expiry,
 // renewal and release; lowering the capacity never revokes a holder, it only stops granting until
 // the holders are below it. A hold expires
 // after the project's limit (holder and lead are told), a holder whose pane is gone for good loses
@@ -25,13 +26,22 @@ import { repository } from "./pipelines/candidate.ts";
 
 /** A holder or waiter the office sees without a pane this long (while herdr answers) is gone for good. */
 export const GONE_MS = 5 * 60_000;
+/**
+ * A waiter that asked again this recently is still asking (`inbox lease acquire --wait`), and a grant it has not collected
+ * this long after is told to the agent like any other. `--wait` asks every 5 s at the slowest and gives one request 5 s,
+ * so two lost answers in a row still count as waiting. The 30 s tick sends what is due, so a waiter that is gone without
+ * collecting its grant is told of it 30 to 60 s after.
+ */
+export const COLLECT_MS = 30_000;
 /** A path's repository is looked up again after this long. */
 const REPO_CACHE_MS = 5 * 60_000;
 
 type Repo = { common: string; root: string; top: string };
 type Row = Record<string, unknown>;
 type Who = { leaseId: string; agentId: string; name: string; runId: string | null; runTeamId: string | null; reason: string | null };
-type Effects = { notices: Array<[string, string]>; notes: Array<{ runId: string | null; teamId: string | null; detail: Record<string, unknown> }>; changed: boolean };
+type Effects = { notices: Array<[string, string]>; uncollected: Uncollected[]; collected: string[]; notes: Array<{ runId: string | null; teamId: string | null; detail: Record<string, unknown> }>; changed: boolean };
+/** A grant the waiter's own --wait is expected to collect; `text` is what the agent is told when nothing does by `due`. */
+type Uncollected = { leaseId: string; agentId: string; text: string; due: number };
 type Place = { repo: string; root: string; resource: LeaseResource };
 type Office = { agents: WorldAgent[]; teams: Team[] };
 /** The answer to a release that named `ifReasonPrefix`: `released` says whether it did (false changes nothing). */
@@ -67,6 +77,10 @@ export class Leases {
   private now: () => Date;
   private offlineSince = new Map<string, number>();
   private repos = new Map<string, { at: number; repo: Repo | null }>();
+  // Both by lease id and in memory: after a restart a live --wait asks again within seconds. A waiter that died with its
+  // grant uncollected right before one is not told, and its hold then ends as any unused one does, by its limit.
+  private askedAgain = new Map<string, number>();
+  private uncollected = new Map<string, Uncollected>();
   onChange: () => void = () => {};
 
   constructor(db: DatabaseSync, office: LeaseOffice, now: () => Date = () => new Date()) {
@@ -80,10 +94,14 @@ export class Leases {
     const state = this.office.state();
     const place = this.place(actor, input);
     const run = input.run ? this.runFor(actor, input.run) : null;
+    // Asking again is what --wait does and one acquire does not, so it says somebody is there to hear the answer.
+    const inLine = this.entry(place, actor.id);
+    if (inLine) this.askedAgain.set(str(inLine.lease_id), this.now().getTime());
     return this.op(state, place, (fx) => {
       const lease = this.lease(place);
       const held = this.holderRow(place, actor.id);
       const waiting = held ? undefined : this.entry(place, actor.id);
+      if (held) fx.collected.push(str(held.lease_id));
       if (held || waiting) return this.rename(fx, place, held ? "capture_lease_holders" : "capture_lease_queue", (held ?? waiting)!, input.reason);
       const who: Who = { leaseId: `cl_${randomUUID()}`, agentId: actor.id, name: actor.name, runId: run?.id ?? null, runTeamId: run?.teamId ?? null, reason: input.reason?.trim() || null };
       const at = this.now().toISOString();
@@ -156,6 +174,7 @@ export class Leases {
       if (!mine) this.notHolder(place, actor, "renew");
       const expiresAt = new Date(this.now().getTime() + this.holdMs(this.lease(place))).toISOString();
       this.db.prepare("UPDATE capture_lease_holders SET expires_at = ? WHERE seq = ?").run(expiresAt, Number(mine!.seq));
+      fx.collected.push(str(mine!.lease_id));
       this.note(fx, place, "renew", this.who(mine!), { expiresAt });
     }, actor);
   }
@@ -246,15 +265,17 @@ export class Leases {
       .map((r) => ({ repo: str(r.repo), root: str(r.root), resource: str(r.resource) as LeaseResource }));
     if (!places.length) return;
     const state = this.office.state();
-    const fx: Effects = { notices: [], notes: [], changed: false };
+    const fx = this.effects();
     atomic(this.db, () => { for (const p of places) this.sweepOne(fx, p, state); }, { onCommit: () => this.apply(fx) });
   }
 
   // ---------------------------------------------------------------------------------------------
 
+  private effects(): Effects { return { notices: [], uncollected: [], collected: [], notes: [], changed: false }; }
+
   /** One transaction: this lease's sweep, the change, and the answer; effects only after the commit. */
   private op(state: Office, place: Place, change: (fx: Effects) => void, actor: WorldAgent): LeaseResult {
-    const fx: Effects = { notices: [], notes: [], changed: false };
+    const fx = this.effects();
     const out = atomic(this.db, () => {
       this.sweepOne(fx, place, state);
       change(fx);
@@ -265,15 +286,26 @@ export class Leases {
 
   /** Never throws: a failing telemetry write or notice leaves the committed lease as it is. */
   private apply(fx: Effects): void {
+    for (const u of fx.uncollected) this.uncollected.set(u.leaseId, u);
+    for (const id of fx.collected) this.uncollected.delete(id);
     for (const n of fx.notes) {
       try { this.office.telemetry?.note("lease", n.runId, n.teamId, n.detail); } catch { /* telemetry never blocks a lease */ }
     }
-    for (const [agentId, text] of fx.notices) {
+    for (const [agentId, text] of [...fx.notices, ...this.leftUncollected()]) {
       try { this.office.notify(agentId, text); } catch (err) { console.error(`lease notice: ${(err as Error).message}`); }
     }
     if (fx.changed || fx.notes.length || fx.notices.length) {
       try { this.onChange(); } catch { /* only a redraw */ }
     }
+  }
+
+  /** The grants nobody collected in COLLECT_MS, for their agents, while the hold is still theirs; each is told once. */
+  private leftUncollected(): Array<[string, string]> {
+    const at = this.now().getTime();
+    for (const [id, asked] of this.askedAgain) if (at - asked > COLLECT_MS) this.askedAgain.delete(id);
+    const due = [...this.uncollected.values()].filter((u) => u.due <= at);
+    for (const u of due) this.uncollected.delete(u.leaseId);
+    return due.filter((u) => this.db.prepare("SELECT 1 FROM capture_lease_holders WHERE lease_id = ?").get(u.leaseId)).map((u) => [u.agentId, u.text]);
   }
 
   private sweepOne(fx: Effects, place: Place, state: Office): void {
@@ -310,7 +342,7 @@ export class Leases {
     return at - since >= GONE_MS;
   }
 
-  /** Grants the first in line while a slot is free, telling each; returns who got one, in order. */
+  /** Grants the first in line while a slot is free, telling each whose own --wait is not still asking; returns who got one, in order. */
   private fill(fx: Effects, place: Place): Who[] {
     const granted: Who[] = [];
     for (;;) {
@@ -353,7 +385,10 @@ export class Leases {
       const capacity = this.capacityOf(lease);
       const slots = capacity > 1 ? ` (${this.holders(place).length} of ${capacity} slots in use)` : "";
       const kind = LEASE_KINDS[place.resource];
-      fx.notices.push([who.agentId, `${kind.label} lease granted: go ahead; release with inbox lease release ${place.resource}. It is ${this.project(place)}'s ${capacity > 1 ? `${kind.thing}, open to ${capacity} holders at once` : `one ${kind.thing}`} (${kind.does}), yours for ${minutes} min until ${clock(expiresAt)}${who.runId ? ` for run ${who.runId}` : ""}${slots}; extend with inbox lease renew ${place.resource}.`]);
+      const text = `${kind.label} lease granted: go ahead; release with inbox lease release ${place.resource}. It is ${this.project(place)}'s ${capacity > 1 ? `${kind.thing}, open to ${capacity} holders at once` : `one ${kind.thing}`} (${kind.does}), yours for ${minutes} min until ${clock(expiresAt)}${who.runId ? ` for run ${who.runId}` : ""}${slots}; extend with inbox lease renew ${place.resource}.`;
+      const asked = this.askedAgain.get(who.leaseId);
+      if (asked !== undefined && now.getTime() - asked <= COLLECT_MS) fx.uncollected.push({ leaseId: who.leaseId, agentId: who.agentId, text, due: now.getTime() + COLLECT_MS });
+      else fx.notices.push([who.agentId, text]);
     }
   }
 

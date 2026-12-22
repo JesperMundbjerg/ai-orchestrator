@@ -20,7 +20,8 @@ export const LEASE_HELP = `  RESOURCE is one of ${LEASE_RESOURCES.join(", ")}; e
                                   join the queue and the office tells you when it is yours. Exits 0 when you hold it, 3 while
                                   you wait in line. --wait SEC keeps asking until you hold it or SEC seconds pass (at most
                                   7200 = 2 h; more is capped, and it says so). A slow or restarting office does not end the
-                                  wait; a refusal (not your team, unknown run) does
+                                  wait; a refusal (not your team, unknown run) does. The office does not also tell you of a
+                                  grant your --wait collects; if nothing collects it, you are told within a minute
   inbox lease release RESOURCE [--if-reason-prefix TEXT]
                                   done: the next in line gets your slot and is told. With --if-reason-prefix it releases only
                                   when your hold's reason starts with TEXT (case-sensitive, exactly as typed, a trailing space
@@ -81,7 +82,13 @@ export async function leaseCommand(argv: string[], session: (harness?: string, s
   }
   let result = await call<LeaseResult>(`/api/agent/lease/${action}`, body);
   if (action === "acquire" && flags.wait) {
-    const waited = await waitForLease(result, () => call<LeaseResult>("/api/agent/lease/acquire", body), waitSeconds(flags.wait, (line) => console.error(line)));
+    // Asking again tells the office that somebody here will hear the grant, so it does not also tell the agent. Once the
+    // process that started this wait is gone (a land killed outright) nobody may: from then on it only looks (status keeps
+    // the place in line), and the office tells the agent as if it had not waited.
+    const caller = process.ppid;
+    const look = { session: body.session, resource, repo: body.repo };
+    const ask = () => process.ppid === caller ? call<LeaseResult>("/api/agent/lease/acquire", body) : call<LeaseResult>("/api/agent/lease/status", look);
+    const waited = await waitForLease(result, ask, waitSeconds(flags.wait, (line) => console.error(line)));
     result = waited.result;
     if (waited.polls) console.error(`inbox lease: waited ${formatWaited(waited.waitedMs)}; ${result.you.state === "held" ? "you hold it now" : "still in line"}.`);
   }
@@ -117,7 +124,7 @@ export function isTransient(err: unknown): boolean {
 /**
  * Keep asking (`poll` is the idempotent re-acquire) while `first` says queued, until held or `waitSeconds` pass.
  * A transient failure is logged once per streak and the wait goes on; any other error ends it at once.
- * The last poll is at the deadline.
+ * The first poll comes at once, so the office knows from the start that somebody waits here; the last is at the deadline.
  */
 export async function waitForLease(first: LeaseResult, poll: () => Promise<LeaseResult>, waitSeconds: number, env: WaitEnv = realEnv): Promise<{ result: LeaseResult; waitedMs: number; polls: number }> {
   const start = env.now();
@@ -127,7 +134,7 @@ export async function waitForLease(first: LeaseResult, poll: () => Promise<Lease
   let failing = false;
   while (result.you.state === "queued" && env.now() < until) {
     const elapsed = env.now() - start;
-    await env.sleep(Math.min(elapsed < POLL_SLOW_AFTER_MS ? POLL_FAST_MS : POLL_SLOW_MS, Math.max(until - env.now(), 0)));
+    if (polls) await env.sleep(Math.min(elapsed < POLL_SLOW_AFTER_MS ? POLL_FAST_MS : POLL_SLOW_MS, Math.max(until - env.now(), 0)));
     polls++;
     try {
       result = await poll();
