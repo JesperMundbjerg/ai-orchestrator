@@ -450,10 +450,16 @@ export class SdkSource {
     return { harness: r.harness, sessionId: r.sessionId, cwd: r.cwd };
   }
 
-  /** The handle a conversation is served under once the office has run it, still or not: its raw id never is. */
-  recordedAs(harness: string, sessionId: string): string | null {
-    const id = this.sessions.holding(harness, sessionId);
-    return id ? `${SDK_HANDLE}${id}` : null;
+  /**
+   * The handle a conversation is served under once the office has run it, still or not: its raw id never is. The records are
+   * read once for all that one answer names.
+   */
+  servedHandles(): (session: { harness: string; sessionId: string }) => string | null {
+    const holders = this.sessions.holders();
+    return (session) => {
+      const id = holders.get(`${session.harness}\0${session.sessionId}`);
+      return id ? `${SDK_HANDLE}${id}` : null;
+    };
   }
 
   /**

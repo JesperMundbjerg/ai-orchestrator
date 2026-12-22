@@ -77,6 +77,8 @@ export type OfficeInputs = Pick<InboxState, "projects" | "tasks"> & {
   talk?: ItemTalk[];
 };
 
+type ServedHandles = (session: Binding) => string | null;
+
 /** How many lines of item conversation the office timelines get: the newest, both sides together. */
 const ITEM_TALK_SHOWN = 200;
 
@@ -97,16 +99,16 @@ export class Inbox {
   private readonly agentOf: (taskId: string) => AgentGlance | null;
   /** The handle of the office's own session (sdk/sdk-source.ts) for a binding, or null: the office types into those itself. */
   private readonly officeSession: (session: Binding) => string | null;
-  /** The handle a session the office has run itself is served under, in place of its raw id, or null for any other. */
-  private readonly servedAs: (session: Binding) => string | null;
+  /** Read once per answer: the handle a session the office has run itself is served under, in place of its raw id; null for any other. */
+  private readonly servedHandles: () => ServedHandles;
 
-  constructor(db: DatabaseSync, filesDir: string, presence: PresenceSource, now: () => Date = () => new Date(), wiring: { presentationPath?: (session: Binding) => string | null; onSubmitted?: (itemId: string) => void; agentOf?: (taskId: string) => AgentGlance | null; officeSession?: (session: Binding) => string | null; servedAs?: (session: Binding) => string | null } = {}) {
+  constructor(db: DatabaseSync, filesDir: string, presence: PresenceSource, now: () => Date = () => new Date(), wiring: { presentationPath?: (session: Binding) => string | null; onSubmitted?: (itemId: string) => void; agentOf?: (taskId: string) => AgentGlance | null; officeSession?: (session: Binding) => string | null; servedHandles?: () => ServedHandles } = {}) {
     this.db = db;
     this.presentationPath = wiring.presentationPath ?? ((session) => session.cwd);
     this.onSubmitted = wiring.onSubmitted ?? (() => {});
     this.agentOf = wiring.agentOf ?? (() => null);
     this.officeSession = wiring.officeSession ?? (() => null);
-    this.servedAs = wiring.servedAs ?? (() => null);
+    this.servedHandles = wiring.servedHandles ?? (() => () => null);
     this.filesDir = filesDir;
     this.presence = presence;
     this.now = now;
@@ -193,7 +195,7 @@ export class Inbox {
       .prepare(`INSERT INTO tasks (id, project_id, title, objective, harness, session_id, cwd, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, projectId, title, task?.objective ?? "", binding.harness, binding.sessionId, binding.cwd, now, now);
-    this.log("agent", "task.bound", { taskId: id }, { harness: binding.harness, sessionId: this.servedAs(binding) ?? binding.sessionId });
+    this.log("agent", "task.bound", { taskId: id }, { harness: binding.harness, sessionId: this.servedHandles()(binding) ?? binding.sessionId });
     return id;
   }
 
@@ -726,7 +728,8 @@ export class Inbox {
         thread: threadOf(item, replies, messages),
       };
     });
-    return { projects, tasks: tasks.map((t) => this.withAgent(t)), items, herdr: this.presence.available() ? "connected" : "unavailable" };
+    const handles = this.servedHandles();
+    return { projects, tasks: tasks.map((t) => this.withAgent(t, handles)), items, herdr: this.presence.available() ? "connected" : "unavailable" };
   }
 
   /**
@@ -806,16 +809,17 @@ export class Inbox {
   }
 
   /** A task as an answer shows it: a session the office has run itself is named by its handle, its raw id never served (DESIGN). */
-  private served(task: Task): Task {
-    const handle = this.servedAs(task.binding);
+  private served(task: Task, handles = this.servedHandles()): Task {
+    const handle = handles(task.binding);
     return handle ? { ...task, binding: { ...task.binding, sessionId: handle } } : task;
   }
 
   /** A served task with the office agent running it, when the office knows; a failing lookup leaves it out. */
-  private withAgent(task: Task): Task {
+  private withAgent(task: Task, handles = this.servedHandles()): Task {
     let agent: AgentGlance | null = null;
     try { agent = this.agentOf(task.id); } catch {}
-    return agent ? { ...this.served(task), agent } : this.served(task);
+    const shown = this.served(task, handles);
+    return agent ? { ...shown, agent } : shown;
   }
 
   evidenceFile(id: string): { path: string; name: string } | null {

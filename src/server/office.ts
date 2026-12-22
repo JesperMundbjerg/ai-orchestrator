@@ -345,7 +345,7 @@ export function createOffice(config: OfficeConfig): Office {
     },
     // A session the office runs itself, built below: its founder replies are typed in by the office, never handed to a hook.
     officeSession: (session) => sdk.handleOf(session.harness, session.sessionId),
-    servedAs: (session) => sdk.recordedAs(session.harness, session.sessionId),
+    servedHandles: () => sdk.servedHandles(),
   });
   const autoApprove: AutoApprove = new AutoApprove(db, inbox);
   // The plan's limits and each agent's use; near Claude's 5-hour limit the crew guide gives Pi under Mix, and near Codex's limits Claude.

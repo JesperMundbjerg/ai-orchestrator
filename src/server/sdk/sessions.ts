@@ -232,10 +232,10 @@ export class SdkSessions {
     return row ? toRecord(row) : null;
   }
 
-  /** The newest session that holds or held the conversation `sessionId`, ended or not. */
-  holding(harness: string, sessionId: string): string | null {
-    const row = this.db.prepare("SELECT id FROM sdk_sessions WHERE harness = ? AND session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(harness, sessionId);
-    return row ? String(row.id) : null;
+  /** Which session holds or last held each conversation, ended or not: `<harness>\0<session id>` to the newest record's id. */
+  holders(): Map<string, string> {
+    const rows = this.db.prepare("SELECT id, harness, session_id FROM sdk_sessions WHERE session_id IS NOT NULL ORDER BY created_at, rowid").all();
+    return new Map(rows.map((r) => [`${r.harness}\0${r.session_id}`, String(r.id)]));
   }
 
   /** The latest session the office ran for `agentId`, ended or not. */
