@@ -175,7 +175,7 @@ Reinstall takes lanes from the current adapter only, because a lane is a permiss
 inbox pipeline branch RUN --base SHA [--candidate SHA] --notes "Merged published dev; only our wave remains" --client-id rebase-wave-1
 ```
 
-Only the team's **current first mate** may re-base an open run. The new base must already be reachable from a remote-tracking `dev` ref (or the adapter's `integrationBranch`) in the run repository, and must be an ancestor of the checked-out candidate. Fetch that branch and merge it into the team's checkout first. A local integration branch alone is not proof of publication; unpublished own work cannot be hidden as the base. The office does not fetch, merge or change Git refs. Omitted `--candidate` captures the checkout's current HEAD, including intended dirty/untracked bytes.
+Only the team's **current first mate** may re-base an open run (a crew member may only [move the pin over commits it added](#moving-the-pin-yourself-crew)). The new base must already be reachable from a remote-tracking `dev` ref (or the adapter's `integrationBranch`) in the run repository, and must be an ancestor of the checked-out candidate. Fetch that branch and merge it into the team's checkout first. A local integration branch alone is not proof of publication; unpublished own work cannot be hidden as the base. The office does not fetch, merge or change Git refs. Omitted `--candidate` captures the checkout's current HEAD, including intended dirty/untracked bytes.
 
 Changed paths and the intended-bytes fingerprint are recomputed against the new base **before** judging path guards. The fingerprint covers the wave's changed paths, final bytes/modes and deletions, not unrelated upstream bytes or commit metadata. Previously reviewed paths remain in the fingerprint when a published base absorbs them, while path guards use the actual remaining diff. Evidence is never rewritten to fit a new fingerprint. Unchanged reviewed bytes retain evidence and completions; changed/expanded scope starts a new round and leaves old evidence stale, exactly like a re-pin. Changed selections still clear completions. Legacy whole-tree snapshots stay readable; their first explicit re-base conservatively requires fresh evidence because their historical scoped bytes were not recorded separately.
 
@@ -201,7 +201,7 @@ Most new rounds are a repair commit added on top of commits that did not change.
 
 Mind the trade-off: on a crew step, the carried log lets the step be completed (by its assignee or the first mate) over the added commits without anyone reporting on them. That suits a build or repair log; it does not suit a review, so declare `delta-review` on review steps instead.
 
-On a re-pin (`inbox pipeline branch RUN --candidate HEAD`) or re-base that starts a new round with the same selections, the office lists both ranges' commits, oldest first. If every commit of the old `base..head` has the same patch identity as the commit at its place at the start of the new `base..head` (the base may have moved, as in a clean rebase), and both pins hold only committed bytes, the step's counted reports are copied to the new round, marked with the round and the added range. The step is then **reported**: complete it with `inbox pipeline done RUN build --notes "…"`; nothing is re-filed. When no commit was added (a clean rebase of the same commits), a step its reports completed stays **done**. Status and the briefing say "reports carried from round N (only commits were added: X..Y, k)". A rewritten, dropped or reordered commit, a merge, an empty commit, uncommitted bytes, a run pinned before its work (no commits to have reported on), or a comparison Git cannot make carries nothing, and the event `pipeline.evidence.rewritten` says why. Only a candidate-bound step whose evidence is reports alone may declare it; checks, artifacts, visual captures, reviews and approvals never carry this way.
+On a re-pin (`inbox pipeline branch RUN --candidate HEAD`, by the first mate or by [the crew member who added the commits](#moving-the-pin-yourself-crew)) or re-base that starts a new round with the same selections, the office lists both ranges' commits, oldest first. If every commit of the old `base..head` has the same patch identity as the commit at its place at the start of the new `base..head` (the base may have moved, as in a clean rebase), and both pins hold only committed bytes, the step's counted reports are copied to the new round, marked with the round and the added range. The step is then **reported**: complete it with `inbox pipeline done RUN build --notes "…"`; nothing is re-filed. When no commit was added (a clean rebase of the same commits), a step its reports completed stays **done**. Status and the briefing say "reports carried from round N (only commits were added: X..Y, k)". A rewritten, dropped or reordered commit, a merge, an empty commit, uncommitted bytes, a run pinned before its work (no commits to have reported on), or a comparison Git cannot make carries nothing, and the event `pipeline.evidence.rewritten` says why. Only a candidate-bound step whose evidence is reports alone may declare it; checks, artifacts, visual captures, reviews and approvals never carry this way.
 
 ### A review of unchanged commits carries; only the added commits are reviewed
 
@@ -273,7 +273,7 @@ A bookkeeping step that only says "the final candidate is pinned" needs no filin
 { "id": "pin", "label": "Pin the final candidate", "kind": "step", "source": "builtin:work", "evidence": ["pin"] }
 ```
 
-The call that pins the candidate (`inbox pipeline start`, or `inbox pipeline branch RUN --candidate HEAD` / `--base …`) completes it with the office's own `pin` record, naming exactly that commit. It is done for that candidate only: once the checkout moves on without a re-pin it is stale like any candidate-bound step, and the next pin completes it again. Until the steps before it are done it shows as blocked, so the steps after it (the checks) still wait for the build and repairs. An agent cannot file a `pin` record. Graph validation allows `pin` only alone, on a candidate-bound step without `by`, `carry` or `command`. A run keeps the graph it started with, so the declaration applies to runs started after the graph has it.
+The call that pins the candidate (`inbox pipeline start`, or `inbox pipeline branch RUN --candidate HEAD` / `--base …`) completes it with the office's own `pin` record, naming exactly that commit, whoever made that call. It is done for that candidate only: once the checkout moves on without a re-pin it is stale like any candidate-bound step, and the next pin completes it again. Until the steps before it are done it shows as blocked, so the steps after it (the checks) still wait for the build and repairs. An agent cannot file a `pin` record. Graph validation allows `pin` only alone, on a candidate-bound step without `by`, `carry` or `command`. A run keeps the graph it started with, so the declaration applies to runs started after the graph has it.
 
 ## A run in flight survives an invalid edit of orchestrator.json
 
@@ -327,7 +327,7 @@ The founder's decision (2026-12-16), on Mission Control's suggestion “The crew
 ```
 
 - **Whose step.** Only the assignee (or its resumed session, exactly as for `report`); another member's step or an unassigned one is refused with who holds it and the `assign` line the first mate runs. The rule is the assignment rather than `by: "crew"`: assigning is how the first mate delegates a step, and `report` already required it. `by: "crew"` still says only whose evidence counts (never the first mate's own), so a crew step needs an assignee either way.
-- **What stays the first mate's.** The plan (a run-bound step), approvals (the founder's acceptance, endorsed by the first mate), starting a run, selecting branches and conditions, re-pins and re-bases, assigning, reopening, abandoning and delivery, and every waiver. A refused `done` names the first mate and the `report` line, so the crew member reports instead.
+- **What stays the first mate's.** The plan (a run-bound step), approvals (the founder's acceptance, endorsed by the first mate), starting a run, selecting branches and conditions, re-bases and every re-pin but one (below), assigning, reopening, abandoning and delivery, and every waiver. A refused `done` names the first mate and the `report` line, so the crew member reports instead.
 - **The evidence is as strict as before.** The same evaluator judges a crew member's `done` and the first mate's: intended bytes and round, the candidate binding, required artifacts and commands, fresh checks, delta reviews, provenance. Only who may close changed.
 - **Recorded.** `completedBy` names who completed each step; `inbox pipeline status` says `completed by NAME (ID)` (with `first mate` for the lead) and Runs says “Completed by …”.
 - **The first mate can still complete any step**, and can reopen one:
@@ -359,13 +359,40 @@ A step with `"by": "crew"` takes evidence only from an agent other than the team
 
 Graphs without `by` keep working as before. The pipeline editor offers “Evidence comes from: Crew only” on steps and defaults new Assigned-work steps to it.
 
+### Moving the pin yourself (crew)
+
+The founder, 2026-12-22: a crew member had committed a fix on top of the pinned candidate, every step then refused its report, and the refusal named a command only the first mate could run. So whoever builds may move the pin over its own added commits, from its shell and in the checkout the run is pinned in:
+
+```bash
+/path/to/review-inbox/bin/inbox pipeline branch RUN --candidate HEAD --notes "the empty-list case"
+```
+
+The office moves it only when all of this holds; each condition is refused on its own, saying which one failed:
+
+| Condition | Otherwise |
+|---|---|
+| You are the assignee (or its resumed session) of an active step that adds commits to the candidate. The graph says which: `by: "crew"`, candidate-bound and `"carry": "added-commits"`, the declaration of a build or repair log. A review, a check or a crew step without it gives no say over the pin | 403 `pipeline_lead_required` |
+| The call only moves the pin: `--candidate`, without `--base` or `--select` | 403 `pipeline_lead_required` |
+| You work in the checkout the run is pinned in, or a folder of it (real paths are compared, so a link to it is it). Another worktree is another checkout, even one inside that folder | 409 `pipeline_pin_checkout` |
+| The candidate is that checkout's own HEAD | 409 `pipeline_stale_candidate` |
+| Nothing there is uncommitted or untracked | 409 `pipeline_pin_uncommitted` |
+| The new commit builds on the pinned one: nothing amended, rebased or dropped | 409 `pipeline_pin_rewritten`, or `pipeline_pin_no_commits` when there is no new commit |
+| No merge among the added commits | 409 `pipeline_pin_merge` |
+| The added paths need no branch choice, and leave every active step active and waiting for what it waited for. Paths that add a step are fine | 422 `pipeline_branch_conflict`, 409 `pipeline_pin_scope` |
+
+What follows is what follows the first mate's re-pin: changed bytes start a new round, declared build logs carry as reported, a delta review is asked about the added commits only, and a founder's approval of the earlier bytes no longer counts. The first mate's words on the run's branches stay as they were. When the pin is there already (another crew member moved it first), nothing changes and the answer says so.
+
+The run keeps every move of its pin on the same base (`pins`: from, to, round, who, why, when, and for a crew member's how many commits); status and the briefing show the latest, and the first mate gets one office notice: who, the old and new commit, how many commits.
+
+A text about a moved checkout names what its reader can do: the holder of such a step this command (after committing, when files are loose), other crew “ask your first mate NAME (ID) to pin <full commit>”, the first mate its own re-pin. An amend, a rebase, a merge, a new base or a branch choice is still the first mate's: ask for it with the full commit.
+
 ## On talk v2: the office's tools
 
 A session on talk protocol v2 runs the pipeline through the office's tools, which carry the same calls as `inbox pipeline` to the same routes: `pipeline_status`; `pipeline_step` report, done or check (check runs the step's named commands where the session's tools are served, as `inbox pipeline check` does); and for the first mate `pipeline_run` start, branch, assign, reopen or abandon. The gate stays with the hooks: it runs by itself before a push or a landing.
 
 Anyone starts on v2 on a team with a pipeline: its lead (in herdr or as a session the office runs), the members `crew_start` starts, and a session started by hand. A session's tools follow its seat, so one appointed first mate gets `pipeline_run`, and a team that gains a pipeline gives its sessions the pipeline tools.
 
-What the office says about a run speaks its reader's protocol (`src/server/pipelines/voice.ts`): to a session on v2 its briefing, `pipeline_status` and every refusal name the tool call to make (`pipeline_step check {run: R, node: test}`, `pipeline_run assign {run: R, node: build, agent}`), never a command, and list only its seat's tools; to everyone else, the founder's own views included, they read exactly as before. A refusal that asks the first mate to act (“ask your first mate to reassign it to you: …”) is in the first mate's words, whoever reads it.
+What the office says about a run speaks its reader's protocol (`src/server/pipelines/voice.ts`): to a session on v2 its briefing, `pipeline_status` and every refusal name the tool call to make (`pipeline_step check {run: R, node: test}`, `pipeline_run assign {run: R, node: build, agent}`), never a command, and list only its seat's tools. One command is left: a crew seat has no tool that moves the pin, so the crew member who may move it reads the shell command above. To everyone else, the founder's own views included, they read exactly as before. A refusal that asks the first mate to act (“ask your first mate to reassign it to you: …”) is in the first mate's words, whoever reads it.
 
 ## Starting a run twice
 

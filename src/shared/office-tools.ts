@@ -368,7 +368,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
       if (a.action === "check") {
         if (!context.check) refuse("this session's tools cannot run a command here: record the check with report or done");
         try {
-          checked = await context.check!(run, a.node, { how: "pipeline_step check {run, node}", refresh: `pipeline_run branch {run: ${run.id}, candidate: HEAD}` });
+          checked = await context.check!(run, a.node, { how: "pipeline_step check {run, node}", refresh: status.repin ?? `pipeline_run branch {run: ${run.id}, candidate: HEAD}` });
         } catch (err) { refuse(err instanceof Error ? err.message : String(err)); }
         // A failing run is still recorded (as evidence that does not count); only a full pass may complete the step.
         action = a.complete && !checked!.failed ? "done" : "report";

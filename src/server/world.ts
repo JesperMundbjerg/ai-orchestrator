@@ -228,7 +228,7 @@ export class World {
       nudges: this.nudges,
     });
     this.paneNames = new PaneNames({ claimName: (id, name) => this.roster.claimName(id, name), renamePane: source?.renamePane?.bind(source), registered: () => this.messages.laneRegistration, now: () => this.now().getTime() });
-    this.pipelines = new Pipelines(db, () => this.snapshot(), { now, changed: () => this.onChange("world"), landedWork: (run) => this.messages.acceptLanded(run), talkOf: (id) => this.messages.talkOf(id) });
+    this.pipelines = new Pipelines(db, () => this.snapshot(), { now, changed: () => this.onChange("world"), landedWork: (run) => this.messages.acceptLanded(run), talkOf: (id) => this.messages.talkOf(id), notice: (id, text) => this.messages.notice(id, text, { about: "pipeline" }) });
     this.waivers = new Waivers(db, () => this.state(), now, { inbox: wiring.decisions, changed: () => this.onChange("world") });
     this.unlanded = new Unlanded(db, {
       state: () => this.snapshot(),

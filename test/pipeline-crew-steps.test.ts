@@ -101,9 +101,12 @@ test("a crew member is refused on another member's step, an unassigned step, the
   err = o.refusal(() => o.p.done(o.ada, { runId: run.id, clientId: "approve", expectedRevision: o.fresh(run).revision, nodeId: "approve", notes: "approved", evidence: [] }));
   assert.equal(err.code, "pipeline_lead_required"); assert.match(err.message, /endorses a founder approval, which only the first mate completes/);
   // Everything that is not closing one's own step stays the first mate's.
-  const lead = (fn: () => unknown) => { const e = o.refusal(fn); assert.equal(e.code, "pipeline_lead_required", e.message); assert.match(e.message, /^Only the current first mate can start a run, select branches or re-pin, assign or reopen steps, abandon a run or deliver; a crew member reports and completes only the step assigned to it/); };
-  lead(() => o.p.branch(o.gal, { runId: run.id, clientId: "sel", expectedRevision: o.fresh(run).revision, selections: {}, rationale: "mine" }));
-  lead(() => o.p.branch(o.gal, { runId: run.id, clientId: "pin", expectedRevision: o.fresh(run).revision, selections: {}, rationale: "re-pin", candidate: "HEAD" }));
+  const lead = (fn: () => unknown) => { const e = o.refusal(fn); assert.equal(e.code, "pipeline_lead_required", e.message); assert.match(e.message, /^Only the current first mate can start a run, select branches, re-base or re-pin, assign or reopen steps, abandon a run or deliver; a crew member reports and completes only the step assigned to it/); };
+  err = o.refusal(() => o.p.branch(o.gal, { runId: run.id, clientId: "sel", expectedRevision: o.fresh(run).revision, selections: {}, rationale: "mine" }));
+  assert.equal(err.code, "pipeline_lead_required"); assert.match(err.message, /^Only the current first mate can select a run's branches: .* Ask your first mate Clara \(lead00000001\)\.$/);
+  // Its build does not declare that it adds commits, so the pin is the first mate's too (test/pipeline-crew-pin.test.ts has the crew's own case).
+  err = o.refusal(() => o.p.branch(o.gal, { runId: run.id, clientId: "pin", expectedRevision: o.fresh(run).revision, selections: {}, rationale: "re-pin", candidate: "HEAD" }));
+  assert.equal(err.code, "pipeline_lead_required"); assert.match(err.message, /^The pin is the first mate's to move, .*this run has no such step active\. Ask your first mate Clara \(lead00000001\) to pin [0-9a-f]{40}\.$/);
   lead(() => o.p.assign(o.gal, { runId: run.id, clientId: "take", expectedRevision: o.fresh(run).revision, nodeId: "approve", agentId: o.gal.id }));
   lead(() => o.p.reopen(o.gal, { runId: run.id, clientId: "undo", expectedRevision: o.fresh(run).revision, nodeId: "review", notes: "redo" }));
   lead(() => o.p.abandon(o.gal, { runId: run.id, clientId: "drop", notes: "no" }));

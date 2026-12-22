@@ -9,13 +9,16 @@ import { inboxCommand } from "../../shared/pipeline-cli.ts";
  * for byte. Carried by the async call chain, so a decision re-run in the background while Git facts are read keeps
  * its reader. Adapted from infinitary's served words (`src/core/axi/appToolWords.ts`).
  */
-const reader = new AsyncLocalStorage<1 | 2>();
+const reader = new AsyncLocalStorage<{ talk: 1 | 2; id?: string }>();
 
-/** Runs `work` answering a reader on `talk`. */
-export const voiced = <T>(talk: 1 | 2, work: () => T): T => reader.run(talk, work);
+/** Runs `work` answering a reader on `talk`; `id` is the agent it answers, when the office knows it as one. */
+export const voiced = <T>(talk: 1 | 2, work: () => T, id?: string): T => reader.run({ talk, ...(id === undefined ? {} : { id }) }, work);
 
 /** The talk version of whoever the pipeline is answering now: 1 when no one in particular. */
-export const talking = (): 1 | 2 => reader.getStore() ?? 1;
+export const talking = (): 1 | 2 => reader.getStore()?.talk ?? 1;
+
+/** The agent the pipeline is answering now, for words that depend on what that agent may do; undefined for the founder's views. */
+export const readerId = (): string | undefined => reader.getStore()?.id;
 
 /** An action named for the reader: `inbox <cli>` on talk v1, exactly as before, or its office tool call on v2. */
 export const action = (cli: string, tool: string): string => talking() === 2 ? tool : inboxCommand(cli);

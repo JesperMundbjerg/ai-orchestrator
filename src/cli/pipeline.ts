@@ -67,7 +67,7 @@ export async function pipelineCommand(args: string[], flags: Flags, session: Ses
     // The office never runs a command: this process does, in the candidate's checkout, and submits what happened.
     const nodeId = flags.node ?? node ?? payload.nodeId as string | undefined;
     const { commands, evidence, failed } = await runChecks(run!, nodeId, {
-      how: inboxCommand("pipeline check RUN NODE [--complete] --notes \"result\""), refresh: inboxCommand(`pipeline branch ${run!.id} --candidate HEAD --notes "why"`),
+      how: inboxCommand("pipeline check RUN NODE [--complete] --notes \"result\""), refresh: status!.repin ?? inboxCommand(`pipeline branch ${run!.id} --candidate HEAD --notes "why"`),
     }, { log: line => console.error(line), echo: chunk => process.stderr.write(chunk) });
     payload.evidence = [...(payload.evidence as unknown[] ?? []), ...evidence];
     flags.notes ??= payload.notes as string | undefined ?? `Ran ${commands.join("; ")} at ${run!.candidate.head.slice(0, 10)}`;

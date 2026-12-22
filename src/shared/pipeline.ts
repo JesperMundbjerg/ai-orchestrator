@@ -291,6 +291,15 @@ export interface PipelineRebase {
   approval?: PipelineRebaseCarry & { items: { itemId: string; revision: number }[] };
   evidence?: PipelineRebaseCarry & { steps: { nodeId: string; evidenceIds: { from: string; to: string }[]; done: boolean }[] };
 }
+/**
+ * One move of the run's pin on the same base (`pipeline branch RUN --candidate …`; a re-base is in `rebases`): who, from
+ * and to which commit, the round it left the run in, and why.
+ */
+export interface PipelinePinMove {
+  from: string; to: string; round: number; byAgentId: string; notes: string; at: string;
+  /** Set when a crew member moved it, which only ever adds commits on top: how many. */
+  commits?: number;
+}
 export interface PipelineStep {
   nodeId: string;
   state: "inactive" | "blocked" | "ready" | "reported" | "done" | "stale";
@@ -344,6 +353,8 @@ export interface PipelineRun {
   abandonment?: { notes: string; byAgentId: string; at: string };
   /** Append-only re-base history, retained with evidence even after closure. */
   rebases?: PipelineRebase[];
+  /** Append-only history of the pin's moves on one base, recorded from the version that let crew move it. */
+  pins?: PipelinePinMove[];
   /** What this run put in front of the founder, and work it handed over, at which round and
    * selection scope. An approval or review verdict authorizes only that run, round, scope and
    * intended bytes. Runs recorded before this field rely on the binding's run and bytes alone. */
@@ -455,7 +466,14 @@ export type PipelineStartResult = PipelineRun & { note?: string };
 /** POST /api/agent/pipeline/:start|branch|abandon|assign|done|report|status|gate */
 export type PipelineAgentRequest<T> = T & { session: SessionInput };
 export interface PipelineStatusInput { runId?: string }
-export interface PipelineStatus { team: PipelineTeamView; run: PipelineRun | null; text: string }
+export interface PipelineStatus {
+  team: PipelineTeamView; run: PipelineRun | null; text: string;
+  /**
+   * For a crew member, while the run's checkout is not as it was pinned: how THEY get the pin moved (the command, when it
+   * is theirs to move, else whom to ask and for which commit). Absent for the first mate, who re-pins as always.
+   */
+  repin?: string;
+}
 
 /** One gate refusal reason, as a stable code; `node` names the step it concerns, if any. */
 export interface PipelineGateReason { code: string; node?: string }

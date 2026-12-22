@@ -1,6 +1,6 @@
 // Pure pipeline validation and activation. Nothing here executes repository instructions.
-import type { PipelineGraph, PipelineLayout, PipelineMatch, PipelinePathRule, PipelineSet, PipelineValue } from "../../shared/pipeline.ts";
-import { orphanFieldProblems } from "../../shared/pipeline.ts";
+import type { PipelineGraph, PipelineLayout, PipelineMatch, PipelineNode, PipelinePathRule, PipelineSet, PipelineValue } from "../../shared/pipeline.ts";
+import { nodeBinding, orphanFieldProblems } from "../../shared/pipeline.ts";
 import { InboxError } from "../errors.ts";
 import { requestFingerprint } from "../fingerprint.ts";
 
@@ -252,15 +252,30 @@ export function prerequisites(g: PipelineGraph, values: Record<string, PipelineV
   return before;
 }
 /**
- * Whether `values` is at least as strict as `narrower`: every node `narrower` activates is active, with at least the same
- * prerequisites over active edges (a node-scoped review gate collects them that way), and exactly the same delivery
- * boundaries are active (an extra boundary, such as dev beside handoff, is a new way to deliver, not more work).
+ * Where `values` is less strict than `narrower`, in words; empty when it is at least as strict: every node `narrower`
+ * activates is active, with at least the same prerequisites over active edges (a node-scoped review gate collects them that
+ * way), and exactly the same delivery boundaries are active (an extra boundary, such as dev beside handoff, is a new way to
+ * deliver, not more work).
  */
-const covers = (g: PipelineGraph, values: Record<string, PipelineValue>, narrower: Record<string, PipelineValue>) => {
+export function weaker(g: PipelineGraph, values: Record<string, PipelineValue>, narrower: Record<string, PipelineValue>): string[] {
   const mine = prerequisites(g, values), theirs = prerequisites(g, narrower);
-  const deliveries = (active: Map<string, Set<string>>) => g.nodes.filter(n => n.kind === "delivery" && active.has(n.id)).map(n => n.id).join("\0");
-  return [...theirs].every(([id, needs]) => mine.has(id) && [...needs].every(p => mine.get(id)!.has(p))) && deliveries(mine) === deliveries(theirs);
-};
+  const name = (id: string) => `${g.nodes.find(n => n.id === id)?.label ?? id} (${id})`;
+  const found: string[] = [];
+  for (const [id, needs] of theirs) {
+    if (!mine.has(id)) { found.push(`${name(id)} would drop out`); continue; }
+    const freed = [...needs].filter(p => !mine.get(id)!.has(p) && mine.has(p));
+    if (freed.length) found.push(`${name(id)} would no longer wait for ${freed.map(name).join(", ")}`);
+  }
+  for (const n of g.nodes) if (n.kind === "delivery" && mine.has(n.id) && !theirs.has(n.id)) found.push(`${name(n.id)} would become a way to deliver`);
+  return found;
+}
+const covers = (g: PipelineGraph, values: Record<string, PipelineValue>, narrower: Record<string, PipelineValue>) => !weaker(g, values, narrower).length;
+/**
+ * Whether a step's work is adding commits to the candidate, by the graph's own word and never by the step's name or source:
+ * a crew step whose reports the graph lets stand over commits added on top (`carry: "added-commits"`, for a build or repair
+ * log). A review never declares it (it declares `delta-review`), and a check or a step with artifacts cannot.
+ */
+export const addsCommits = (n: PipelineNode): boolean => n.kind === "step" && n.by === "crew" && n.carry === "added-commits" && nodeBinding(n) === "candidate";
 /**
  * One pass of the `set` rules in order. An explicit selection holds its field unless `wins(field)`, in which case the rule's
  * value replaces it (used only to build the world a differing selection is compared with). Nothing is judged here.

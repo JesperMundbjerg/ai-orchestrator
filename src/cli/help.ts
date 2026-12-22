@@ -192,6 +192,9 @@ export const DETAIL: Record<string, string> = {
       crew: complete the step assigned to you, with its evidence (the same rules as the first mate's). The plan (run-bound),
       approvals, another member's step, and every step in a workflow with "closedBy": "lead" stay the first mate's.
       first mate: complete any step, or endorse a crew report; start, branch, assign, reopen, abandon and delivery are yours
+      crew with an active build or repair step (by crew, carry added-commits) may move the pin over the commits they added,
+      with branch RUN --candidate HEAD --notes "why" in the checkout the run is pinned in: a clean checkout, and only
+      ordinary commits on top of the pinned one (no amend, rebase or merge)
   inbox pipeline reopen RUN NODE --notes "why"            first mate: undo a completion; its crew must bring new evidence to close it again
   inbox pipeline check RUN NODE [--complete] [--notes "result"]
       for a step that names its required command(s): runs each in the run's candidate checkout (this process, never the office),

@@ -6,15 +6,15 @@ import { basename, extname, join } from "node:path";
 import type { PipelineAbandonInput, PipelineArchive, PipelineAssignInput, PipelineBranchInput, PipelineDoneInput, PipelineReopenInput, PipelineEvidence, PipelineEvidenceInput, PipelineGateInput, PipelineGateReason, PipelineGateResult, PipelineGraph, PipelineLayoutInput, PipelineOverrideInput, PipelineNode, PipelinePalette, PipelineProvenance, PipelineRebase, PipelineRebasedCopy, PipelineLandReportInput, PipelineReportInput, PipelineRun, PipelineStartInput, PipelineStartResult, PipelineStatus, PipelineStep, PipelineTeamView, PipelineTelemetryReport, PipelineValue } from "../../shared/pipeline.ts";
 import { archivedText, CHECK_OUTPUT_TAIL_MAX, nodeBinding, requiredCommands } from "../../shared/pipeline.ts";
 import { inboxCommand } from "../../shared/pipeline-cli.ts";
-import { action, talking, voiced } from "./voice.ts";
+import { action, readerId, talking, voiced } from "./voice.ts";
 import type { Team, WorldAgent, WorldState } from "../../shared/types.ts";
 import { InboxError } from "../errors.ts";
 import { dataDir } from "../db.ts";
 import { requestFingerprint } from "../fingerprint.ts";
 import { Adapters } from "../adapter.ts";
-import { activation, derive, pathProblems, policyHash, selected, topological, validateGraph, validateLayout } from "./model.ts";
+import { activation, addsCommits, derive, pathProblems, policyHash, selected, topological, validateGraph, validateLayout, weaker } from "./model.ts";
 import { BUILTINS, discover, within } from "./discovery.ts";
-import { addedCommits, candidateDrift, capture, committedFingerprint, git, holdsFolder, inRequest, inScope, isAncestor, laneCheckout, publishedBranch, repository, requirePublishedBase, sameCandidate, sameChange } from "./candidate.ts";
+import { addedCommits, candidateDrift, capture, commitsOnTop, committedFingerprint, git, holdsFolder, inRequest, inScope, isAncestor, laneCheckout, publishedBranch, repository, requirePublishedBase, sameCandidate, sameChange } from "./candidate.ts";
 import { isGitPending, outsidePass, rethrowPending, speculating } from "../gitcache.ts";
 import { founderDecision, presentedBy } from "./approval.ts";
 import { PipelineTelemetry } from "./telemetry.ts";
@@ -38,6 +38,10 @@ type Landed = { ref: string; tip: string; rebased?: PipelineRebasedCopy; reporte
 const thrownCode = (err: unknown): string => err instanceof InboxError ? err.code ?? `http_${err.status}` : "error";
 /** How an agent re-pins a run to the checkout's committed work; named by absolute path, since a cold pane may lack `inbox` on its PATH. */
 const repin = (runId: string) => action(`pipeline branch ${runId} --candidate HEAD --notes "why"`, `pipeline_run branch {run: ${runId}, candidate: HEAD, notes}`);
+/** A crew member's own move of the pin. The command on either talk version: no tool of a crew seat moves it. */
+const crewRepin = (runId: string) => inboxCommand(`pipeline branch ${runId} --candidate HEAD --notes "why"`);
+/** Refused only because the checkout holds bytes no commit has: committing them is all that is missing. */
+const UNCOMMITTED = "pipeline_pin_uncommitted";
 const reportStep = (runId: string, nodeId: string, notes = `"result"`) => action(`pipeline report ${runId} ${nodeId} --report FILE --notes ${notes}`, `pipeline_step report {run: ${runId}, node: ${nodeId}, report_file, notes${notes === `"result"` ? "" : `: ${notes}`}}`);
 const assignStep = (runId: string, nodeId: string) => action(`pipeline assign ${runId} ${nodeId} AGENT`, `pipeline_run assign {run: ${runId}, node: ${nodeId}, agent}`);
 const quoted = (commands: string[]) => commands.map(c => `\`${c}\``).join(", ");
@@ -77,12 +81,14 @@ export class Pipelines {
   private landedWork: (run: PipelineRun) => boolean;
   /** An agent's talk protocol version (Messages.talkOf): what its words for an action are (voice.ts). */
   private talkOf: (agentId: string) => 1 | 2;
-  /** The office's world as the pass running now worked it out (`pass`), or null between passes. */
-  private seen: { state?: WorldState } | null = null;
-  constructor(db: DatabaseSync, world: () => WorldState, options: { evidenceDir?: string; now?: () => Date; changed?: () => void; landedWork?: (run: PipelineRun) => boolean; talkOf?: (agentId: string) => 1 | 2 } = {}) {
+  /** An office notice to one agent, sent inside the caller's transaction (Messages.notice). The first mate is told of a pin a crew member moved. */
+  private notice: (agentId: string, text: string) => void;
+  /** What the pass running now worked out (`pass`), or null between passes: the office's world, and how a reader gets a run's pin moved. */
+  private seen: { state?: WorldState; repin?: Map<string, string | null> } | null = null;
+  constructor(db: DatabaseSync, world: () => WorldState, options: { evidenceDir?: string; now?: () => Date; changed?: () => void; landedWork?: (run: PipelineRun) => boolean; talkOf?: (agentId: string) => 1 | 2; notice?: (agentId: string, text: string) => void } = {}) {
     this.db = db; this.world = () => inScope("world", () => this.seen ? (this.seen.state ??= outsidePass(world)) : outsidePass(world)); this.evidenceDir = options.evidenceDir ?? join(dataDir(), "pipeline-evidence");
     this.now = options.now ?? (() => new Date()); this.changed = options.changed ?? (() => {}); this.landedWork = options.landedWork ?? (() => false);
-    this.talkOf = options.talkOf ?? (() => 1);
+    this.talkOf = options.talkOf ?? (() => 1); this.notice = options.notice ?? (() => {});
     this.telemetry = new PipelineTelemetry(db, this.now);
     // A decision re-run in the background only to find its Git facts (gitcache.ts) notes nothing.
     const note = this.telemetry.note.bind(this.telemetry);
@@ -90,7 +96,9 @@ export class Pipelines {
   }
   /** Answers `who` in their talk protocol's words (voice.ts); with no one named, in the words already chosen. */
   private as<T>(who: WorldAgent | string | undefined, fn: () => T): T {
-    return who === undefined ? fn() : voiced(this.talkOf(typeof who === "string" ? who : who.id), fn);
+    if (who === undefined) return fn();
+    const id = typeof who === "string" ? who : who.id;
+    return voiced(this.talkOf(id), fn, id);
   }
   /** A request that decides: Git facts read since it was first asked, or a retryable refusal (inRequest). */
   private decide<T>(question: unknown[], fn: () => T, memo = false): T {
@@ -120,7 +128,7 @@ export class Pipelines {
     return { team, state, lead: state.agents.find(a => a.teamId === teamId && a.role === "lead") ?? null };
   }
   private lead(actor: WorldAgent, teamId: string): void {
-    if (this.context(teamId).lead?.id !== actor.id) throw new InboxError(403, "Only the current first mate can start a run, select branches or re-pin, assign or reopen steps, abandon a run or deliver; a crew member reports and completes only the step assigned to it. Ask your lead.", "pipeline_lead_required");
+    if (this.context(teamId).lead?.id !== actor.id) throw new InboxError(403, "Only the current first mate can start a run, select branches, re-base or re-pin, assign or reopen steps, abandon a run or deliver; a crew member reports and completes only the step assigned to it, and moves the pin only over commits it added to a build or repair step. Ask your lead.", "pipeline_lead_required");
   }
   private config(teamId: string): Config {
     this.db.prepare("INSERT OR IGNORE INTO team_pipelines (team_id) VALUES (?)").run(teamId);
@@ -305,7 +313,7 @@ export class Pipelines {
       if (!active.has(key)) { step.state = "inactive"; continue; }
       // The gate and done() judge evidence with this same evaluator, so Runs never shows done when delivery would refuse.
       const problem = (e: PipelineEvidence) => this.evidenceProblem(run, node, e, fresh);
-      const unpinned = nodeBinding(node) === "candidate" && !fresh ? [`the checkout no longer matches the pinned candidate${drift ? ` (${drift})` : ""}; check the candidate out there again, or refresh the pin: ${repin(run.id)}`] : [];
+      const unpinned = nodeBinding(node) === "candidate" && !fresh ? [`the checkout no longer matches the pinned candidate${drift ? ` (${drift})` : ""}; check the candidate out there again, or ${this.refresh(run)}`] : [];
       delete step.problems; delete step.baselineFailures;
       const failures = step.evidence.filter(e => e.kind === "check" && !e.onBase && e.exitCode !== 0 && !problem(e))
         .map(e => `\`${e.command?.trim()}\` exit ${e.exitCode} (base ${short(run.candidate.base)})`);
@@ -448,22 +456,27 @@ export class Pipelines {
     if (expectedRevision !== undefined && run.revision !== expectedRevision) throw new InboxError(409, `run changed; refresh status before editing: ${action("pipeline status", "pipeline_status")}`, "pipeline_revision_conflict");
     return run;
   }
-  branch(actor: WorldAgent, input: PipelineBranchInput): PipelineRun { return this.as(actor, () => this.decide(["branch", actor.id, input], () => this.edit(actor, input))); }
-  private edit(actor: WorldAgent, input: PipelineBranchInput): PipelineRun {
-    // A former first mate may not retrieve an earlier re-base receipt.
-    this.lead(actor, this.unarchived(this.raw(input.runId)).teamId);
+  branch(actor: WorldAgent, input: PipelineBranchInput): PipelineRun & { note?: string } { return this.as(actor, () => this.decide(["branch", actor.id, input], () => this.edit(actor, input))); }
+  private edit(actor: WorldAgent, input: PipelineBranchInput): PipelineRun & { note?: string } {
+    const asked = this.unarchived(this.raw(input.runId));
+    // The team's crew may only move the pin over commits they added (crewPin); everything else here is the first mate's.
+    const crew = actor.teamId === asked.teamId && this.context(asked.teamId).lead?.id !== actor.id;
+    // Asked before the receipt is looked up: a former first mate may not retrieve an earlier re-base receipt.
+    if (crew) this.crewAsks(actor, asked, input); else this.lead(actor, asked.teamId);
     let changed: { before: PipelineRun; after: PipelineRun; rebase: Rebase | null; added: AddedCarry | null } | null = null;
     const result = this.replay(actor, "branch", input, () => {
       if (!input.base && input.expectedRevision === undefined) throw new InboxError(400, "branch edit needs expectedRevision");
-      const run = this.editable(actor, input.runId, input.expectedRevision);
-      if (!input.rationale.trim()) throw new InboxError(400, "record why these branches apply");
+      const run = this.editable(actor, input.runId, input.expectedRevision, !crew);
+      if (!input.rationale.trim()) throw new InboxError(400, crew ? "record what the added commits do" : "record why these branches apply");
+      const moved = crew ? this.crewPin(actor, run, input.candidate) : null;
+      if (crew && !moved) return { ...this.get(run.id), note: `already pinned at ${short(run.candidate.head)}, the commit checked out in ${run.candidate.checkout}: nothing to move` };
       const choices = { ...run.selections, ...input.selections };
       const prior = structuredClone(run); let rebase: Rebase | null = null;
       if (input.candidate || input.base) {
         // Publication can remove already-reviewed paths from base..HEAD without changing their
         // bytes. Keep those paths in the evidence contract, so real changes still invalidate it.
         const priorPaths = run.candidate.fingerprintPaths ?? (input.base && run.candidate.fingerprintVersion === 2 ? run.candidate.changedPaths : undefined);
-        const next = capture(run.candidate.checkout, input.base ?? run.candidate.base, input.candidate ?? "HEAD", input.base ? 2 : run.candidate.fingerprintVersion ?? 1, priorPaths);
+        const next = moved?.next ?? capture(run.candidate.checkout, input.base ?? run.candidate.base, input.candidate ?? "HEAD", input.base ? 2 : run.candidate.fingerprintVersion ?? 1, priorPaths);
         if (input.base) {
           const branch = this.integrationBranch(run);
           if (!branch) throw new InboxError(422, `this run's integration branch is unknown while orchestrator.json is invalid: ${this.adapters.read(run.candidate.repoRoot, basename(run.candidate.repoRoot)).problems.join("; ")}`, "pipeline_branch_unknown");
@@ -478,6 +491,8 @@ export class Pipelines {
           run.round++;
           for (const s of run.steps) if (nodeBinding(run.graph.nodes.find(n => n.id === s.nodeId)!) !== "run") s.completedBy = null;
         }
+        if (!rebase && (next.head !== run.candidate.head || next.fingerprint !== run.candidate.fingerprint)) (run.pins ??= []).push({ from: run.candidate.head, to: next.head, round: run.round, byAgentId: actor.id,
+          notes: input.rationale.trim(), at: this.now().toISOString(), ...(moved ? { commits: moved.commits } : {}) });
         run.candidate = next;
       }
       // Selections are judged with what the (new) changed paths set, by the same evaluator the gate uses.
@@ -498,12 +513,106 @@ export class Pipelines {
       // Cheap rounds: a re-pin or re-base that only added commits carries what the graph declares for it.
       const added = !rescoped && run.round !== prior.round && run.candidate.head !== prior.candidate.head ? this.carryAdded(prior, run) : null;
       const before = this.raw(run.id);
-      run.selections = choices; run.rationale = input.rationale;
-      const after = this.persist(run); changed = { before, after, rebase, added }; return after;
+      // The rationale is why the branches apply: the first mate's words, which a crew member's move leaves (its own are in `pins`).
+      run.selections = choices; if (!crew) run.rationale = input.rationale;
+      const after = this.persist(run); changed = { before, after, rebase, added };
+      if (moved) this.tellPinMoved(actor, prior, after, moved.commits);
+      return after;
     });
     // Noted once the edit committed; a replayed request changed nothing and notes nothing.
     if (changed) this.integration(actor, changed);
     return result;
+  }
+  /** What of a branch call a crew member may ask at all: the pin, on this run, for a step that adds commits to it. */
+  private crewAsks(actor: WorldAgent, run: PipelineRun, input: PipelineBranchInput): void {
+    const theirs = input.base ? "re-base a run" : Object.keys(input.selections).length || !input.candidate ? "select a run's branches" : null;
+    if (theirs) throw new InboxError(403, `Only the current first mate can ${theirs}: a crew member moves the pin alone, over commits it added, with --candidate HEAD and neither --base nor --select. Ask ${this.firstMate(run)}.`, "pipeline_lead_required");
+    this.pinHolder(actor, run);
+  }
+  /** Refuses a crew member with no active step of this run that adds commits to its candidate (`addsCommits`, read from the graph). */
+  private pinHolder(actor: WorldAgent, run: PipelineRun): void {
+    const { active } = activation(run.graph, this.values(run));
+    const adding = run.graph.nodes.filter(n => active.has(n.id) && addsCommits(n));
+    if (adding.some(n => this.holds(actor, run.steps.find(s => s.nodeId === n.id)!))) return;
+    throw new InboxError(403, `The pin is the first mate's to move, except for the crew member who holds a step that adds commits to the candidate (by crew, "carry": "added-commits"); ${adding.length
+      ? `here that is ${adding.map(n => `${n.label} (${n.id})`).join(", ")}, and none is assigned to you, ${actor.name} (${actor.id})` : "this run has no such step active"}. ${this.askToPin(run)}.`, "pipeline_lead_required");
+  }
+  /** Whether a step is assigned to this agent, or to the very session it runs now under an earlier agent id. */
+  private holds(actor: WorldAgent, step: PipelineStep): boolean {
+    return step.assignedTo === actor.id || (step.assignedTo !== null && sameSession(this.sessionHeld(step), this.liveSessionOf(actor)));
+  }
+  /**
+   * The candidate a crew member may move this run's pin to, with how many commits it adds; null when the pin is there
+   * already; or a refusal naming the condition that fails. The pin is the first mate's word on what is delivered, and this
+   * moves it only where nothing is decided: whoever holds a step that adds commits (`addsCommits`), working in the run's own
+   * checkout with everything committed, has added ordinary commits on top of the pinned one, and the new paths leave every
+   * active step standing. The same round, carry and approval rules follow as when the first mate re-pins (`edit`). The words
+   * a crew member reads about a moved checkout ask this too (`howToRepin`), so they never offer what is then refused.
+   */
+  private crewPin(actor: WorldAgent, run: PipelineRun, candidate = "HEAD"): { next: PipelineRun["candidate"]; commits: number } | null {
+    this.pinHolder(actor, run);
+    const { checkout, base, head, fingerprint, fingerprintVersion, fingerprintPaths } = run.candidate;
+    const refuse = (status: number, code: string, why: string, at?: string) => new InboxError(status, `${why}. ${this.askToPin(run, at)}.`, code);
+    if (!actor.cwd || !holdsFolder(checkout, [actor.cwd])) throw refuse(409, "pipeline_pin_checkout", `This run is pinned in ${checkout}, and ${actor.cwd ? `you work in ${actor.cwd}` : "the office does not know which folder you work in"}: the pin would move to what is checked out there, not to your commits`);
+    const next = capture(checkout, base, candidate, fingerprintVersion ?? 1, fingerprintPaths);
+    if (next.head === head && next.fingerprint === fingerprint) return null;
+    const loose = capture(checkout, next.head, next.head).changedPaths;
+    if (loose.length) throw new InboxError(409, `${checkout} holds uncommitted or untracked files, which only the first mate may pin: ${loose.slice(0, 5).join(", ")}${loose.length > 5 ? ` and ${loose.length - 5} more` : ""}. Commit what belongs to your step (never sweep up unrelated changes), then move the pin with ${crewRepin(run.id)}.`, UNCOMMITTED);
+    if (next.head === head) throw refuse(409, "pipeline_pin_no_commits", `The pin at ${short(head)} held uncommitted bytes that are no longer there, and no commit was added on top of it`, next.head);
+    const added = commitsOnTop(checkout, head, next.head);
+    if (!added) throw refuse(409, "pipeline_pin_rewritten", `${short(next.head)} does not build on the pinned ${short(head)}: commits were amended, rebased or dropped, or another branch is checked out`, next.head);
+    if (added.merge) throw refuse(409, "pipeline_pin_merge", `${short(added.merge)}, added since the pinned ${short(head)}, is a merge: a crew member moves the pin over ordinary commits only`, next.head);
+    const values = this.values({ ...run, candidate: next });
+    const problems = [...selected(run.graph, values), ...pathProblems(run.graph, run.selections, next.changedPaths)];
+    if (problems.length) throw refuse(422, "pipeline_branch_conflict", `The added commits need a branch choice, which is the first mate's: ${problems.join("; ")}`, next.head);
+    const lost = weaker(run.graph, values, this.values(run));
+    if (lost.length) throw refuse(409, "pipeline_pin_scope", `The added commits change what the run's paths ask for: ${lost.join("; ")}`, next.head);
+    return { next, commits: added.commits };
+  }
+  /** The first mate as a crew member's refusal names them. */
+  private firstMate(run: PipelineRun): string {
+    const id = this.leadOf(run); const lead = id ? this.whoIs(id) : null;
+    return lead ? `your first mate ${lead.name} (${lead.id})` : "this team's first mate";
+  }
+  /** Whom a crew member asks to move the pin, and to which commit: the one checked out where the run is pinned, by its full id. */
+  private askToPin(run: PipelineRun, head?: string): string {
+    let at = head;
+    if (!at) try { at = git(run.candidate.checkout, ["rev-parse", "HEAD"]); } catch (err) { rethrowPending(err); /* the checkout is gone: the refusal says so */ }
+    return `Ask ${this.firstMate(run)} to pin ${at ?? "the candidate again"}`;
+  }
+  /**
+   * How a crew member gets this run's pin moved to what is checked out now: the command when `crewPin` would take it, what
+   * to do first when only uncommitted bytes stand in the way, else whom to ask. Null for the first mate and for the
+   * founder's own views, which read today's text. Worked out once per pass: a drifted run says it for every piece of evidence.
+   */
+  private howToRepin(run: PipelineRun): string | null {
+    const id = readerId();
+    if (id === undefined || run.state !== "open" || run.archived) return null;
+    const known = this.seen ? this.seen.repin ??= new Map() : new Map<string, string | null>();
+    const key = JSON.stringify([id, run.id, run.revision, run.candidate.head, run.candidate.fingerprint]);
+    if (known.has(key)) return known.get(key)!;
+    const reader = this.world().agents.find(a => a.id === id);
+    let way: string | null = null;
+    if (reader && reader.teamId === run.teamId && this.leadOf(run) !== id) {
+      const ask = () => this.askToPin(run).replace(/^Ask/, "ask");
+      try { way = this.crewPin(reader, run) ? `move the pin yourself: ${crewRepin(run.id)}` : ask(); }
+      catch (err) {
+        rethrowPending(err);
+        way = err instanceof InboxError && err.code === UNCOMMITTED ? `commit your changes there first, then move the pin yourself: ${crewRepin(run.id)}` : ask();
+      }
+    }
+    known.set(key, way);
+    return way;
+  }
+  /** How this reader refreshes the pin, in a sentence: `own` is the first mate's text. */
+  private refresh(run: PipelineRun, own = `refresh the pin: ${repin(run.id)}`): string { return this.howToRepin(run) ?? own; }
+  /** One line to the first mate, in the transaction that moved the pin, so they are told exactly when it moved. A notice that cannot be written never undoes the move. */
+  private tellPinMoved(actor: WorldAgent, before: PipelineRun, after: PipelineRun, commits: number): void {
+    const lead = this.leadOf(after);
+    if (!lead) return;
+    try {
+      atomic(this.db, () => this.notice(lead, `${actor.name} (${actor.id}) moved the pin of run ${after.id} from ${short(before.candidate.head)} to ${short(after.candidate.head)}: ${commits} commit${commits === 1 ? "" : "s"} added, ${after.round === before.round ? `still round ${after.round}` : `now round ${after.round}`}.`));
+    } catch (err) { console.error(`office pin notice: ${err instanceof Error ? err.message : String(err)}`); }
   }
   /**
    * Rebase first: what counted for the run's previous candidate carries to the re-based one only when the change is
@@ -766,11 +875,11 @@ export class Pipelines {
       if (!["ready", "reported", "stale"].includes(status.state)) throw refuse(`${node.label} (${node.id}) is ${status.state}`);
       if (blocked) throw refuse(`${node.label} (${node.id}) waits on an active step before it that is not done`);
       const drift = nodeBinding(node) === "candidate" ? candidateDrift(run.candidate) : null;
-      if (drift) throw refuse(`${drift}; check the candidate out there again, or refresh the pin: ${repin(run.id)}`);
+      if (drift) throw refuse(`${drift}; check the candidate out there again, or ${this.refresh(run)}`);
       if (!lead && step.assignedTo !== actor.id) {
         // The same harness session under a new agent id (a resumed session, a new herdr name) is still the assignee:
         // only on an exact harness + session id match, never on name or checkout. The step moves to the new id.
-        const held = step.assignedSession ?? (step.assignedTo ? this.sessionOf(step.assignedTo) : null);
+        const held = this.sessionHeld(step);
         if (!step.assignedTo || !sameSession(held, this.liveSessionOf(actor))) throw this.as(live.leadId ?? undefined, () => notAssignee(run.id, node, actor, step.assignedTo ? this.whoIs(step.assignedTo) : null, live.leadId ? this.whoIs(live.leadId) : null, done ? "complete" : "report"));
         carried = { nodeId: node.id, from: step.assignedTo, to: actor.id, recordedAt: step.assignedSession ? "assignment" : "agent" };
         step.assignedTo = actor.id; step.assignedSession = held;
@@ -804,6 +913,10 @@ export class Pipelines {
     }); if (speculating()) discard();
     if (carried) this.telemetry.note("assignee", recorded.id, recorded.teamId, { how: "same-session", ...carried });
     return recorded; } catch (err) { for (const file of created) try { unlinkSync(file); } catch { /* transaction rolled back; cleanup only our copied files */ } throw err; }
+  }
+  /** The session a step was assigned to: as recorded at its assignment, else its assignee's as last seen. */
+  private sessionHeld(step: PipelineStep): string | null {
+    return step.assignedSession ?? (step.assignedTo ? this.sessionOf(step.assignedTo) : null);
   }
   /** The harness session key the office last saw an agent id run in a live pane (world_agent_sessions), or null. */
   private sessionOf(agentId: string): string | null {
@@ -899,9 +1012,9 @@ export class Pipelines {
    * decision, a review's provenance and attachments.
    */
   private evidenceProblem(run: PipelineRun, node: PipelineNode, evidence: PipelineEvidence, fresh: boolean, siblings = this.siblings(run, node)): string | null {
-    if (nodeBinding(node) === "candidate" && !fresh) return `the checkout no longer matches the pinned candidate; refresh the pin: ${repin(run.id)}`;
+    if (nodeBinding(node) === "candidate" && !fresh) return `the checkout no longer matches the pinned candidate; ${this.refresh(run)}`;
     if (!this.currentEvidence(run, node, evidence)) return "recorded for an earlier round, selection scope or intended bytes";
-    if (evidence.kind === "pin" && evidence.candidate !== run.candidate.head) return `pinned ${short(evidence.candidate)}, not the run's current candidate ${short(run.candidate.head)}; ${repin(run.id)} pins it`;
+    if (evidence.kind === "pin" && evidence.candidate !== run.candidate.head) return `pinned ${short(evidence.candidate)}, not the run's current candidate ${short(run.candidate.head)}; ${this.refresh(run, `${repin(run.id)} pins it`)}`;
     if (evidence.onBase && evidence.ranOn !== run.candidate.base) return `\`${evidence.command}\` was recorded on base ${short(evidence.ranOn)}, not this run's base ${short(run.candidate.base)}`;
     if (evidence.kind === "check" && requiredCommands(node).length) {
       const wrong = this.commandProblem(run, node, evidence);
@@ -963,7 +1076,7 @@ export class Pipelines {
     this.db.prepare("UPDATE pipeline_runs SET snapshot = ? WHERE id = ?").run(JSON.stringify(run), runId);
   }
   private evidence(actor: WorldAgent, run: PipelineRun, input: PipelineEvidenceInput, created: string[], node?: PipelineNode): PipelineEvidence {
-    if (input.kind === "pin") throw new InboxError(422, `pin evidence is written by the office when start or branch pins the candidate; pin it with ${repin(run.id)}`, "pipeline_pin_by_office");
+    if (input.kind === "pin") throw new InboxError(422, `pin evidence is written by the office when start or branch pins the candidate; ${this.refresh(run, `pin it with ${repin(run.id)}`)}`, "pipeline_pin_by_office");
     if (!input.summary?.trim() || !["report", "check", "artifact", "review", "approval"].includes(input.kind)) throw new InboxError(422, "evidence needs a kind and non-empty summary");
     if (node && nodeBinding(node) === "run" && !["report", "artifact"].includes(input.kind)) throw new InboxError(422, "run-bound planning accepts reports/artifacts only; checks, reviews and approvals need candidate binding");
     // A nonzero exit is recorded as-is; it counts only beside a base record of the same failure (evidenceProblem).
@@ -1239,7 +1352,8 @@ export class Pipelines {
     const team = this.teamView(actor.teamId); const run = runId ? this.get(runId) : team.runs.find(r => r.state === "open" && !r.archived) ?? null;
     // An archived run belongs to no team any more; its record is readable, never actionable.
     if (run && run.teamId !== actor.teamId && !run.archived) throw new InboxError(403, "this run belongs to another team");
-    return { team, run, text: this.brief(actor.teamId, actor.id, run) };
+    const way = run?.state === "open" && !run.archived && candidateDrift(run.candidate) ? this.howToRepin(run) : null;
+    return { team, run, text: this.brief(actor.teamId, actor.id, run), ...(way ? { repin: way } : {}) };
   }
   /** The pipeline part of a lead's start brief, before the office knows the lead as an agent: in the talk protocol it starts on. */
   leadBrief(teamId: string, talk: 1 | 2): string { return voiced(talk, () => this.brief(teamId)); }
@@ -1256,11 +1370,24 @@ export class Pipelines {
       ? (leadCloses ? "You own this pipeline: select branches, assign/start crew, collect evidence and mark steps done. Only you may deliver."
         : `You own this pipeline: plan, select branches, assign/start crew and deliver. Crew complete the steps assigned to them; you complete the plan and approvals, may complete any step, and reopen one with ${action("pipeline reopen RUN NODE --notes \"why\"", "pipeline_run reopen")}. Only you may deliver.`)
       : leadCloses ? `Do your assigned step and use ${action("pipeline report RUN NODE --report FILE --notes \"result\"", "pipeline_step report")}; only your first mate may complete steps or deliver.`
-      : `Do your assigned step, then complete it with its evidence: ${action("pipeline done RUN NODE --report FILE --notes \"result\"", "pipeline_step done")} (or ${action("pipeline check RUN NODE --complete", "pipeline_step check with complete")} for a check). The plan, approvals, branches, re-pins and delivery are your first mate's.`;
+      : `Do your assigned step, then complete it with its evidence: ${action("pipeline done RUN NODE --report FILE --notes \"result\"", "pipeline_step done")} (or ${action("pipeline check RUN NODE --complete", "pipeline_step check with complete")} for a check). ${this.pinRole(run, actorId)}`;
     return [`Pipeline: ${view.graph?.label ?? "unavailable"} (${view.source}, policy ${view.policyHash?.slice(0, 12) ?? "missing"}). ${role}`,
       ...view.problems, ...(run && view.policyHash !== run.policyHash ? [`Run ${run.id} decides by the workflow it started with: ${run.graph.label}, policy ${run.policyHash.slice(0, 12)}.`] : []),
-      ...(run ? [`Run ${run.id} (${run.state}${run.abandonment ? `: ${run.abandonment.notes}` : ""}${run.landed ? `: on ${branchName(run.landed.ref)} at ${short(run.landed.tip)}${run.landed.rebased ? `, as a rebased copy ${short(run.landed.rebased.commit)} of ${short(run.landed.rebased.candidate)} onto ${short(run.landed.rebased.onto)}` : ""}` : ""}${run.archived ? `; archived: ${archivedText(run.archived)}, never delivered from here` : ""}), revision ${run.revision}, round ${run.round}, base ${run.candidate.base}, candidate ${run.candidate.head}. Branches: ${JSON.stringify(run.selections)}.${this.derivedText(run)}`, ...(run.rebases ?? []).map((r: Rebase) => `Re-base ${r.oldBase} → ${r.newBase}: ${r.notes} (by ${r.byAgentId}, ${r.at}).${r.approval ? ` ${r.approval.text[0]!.toUpperCase()}${r.approval.text.slice(1)}.` : ""}${r.evidence ? ` ${r.evidence.text[0]!.toUpperCase()}${r.evidence.text.slice(1)}.` : ""}`), ...run.steps.filter(s => s.state !== "inactive").map(s => `${s.nodeId}: ${s.state} [${nodeBinding(run.graph.nodes.find(n => n.id === s.nodeId)!)}-bound]${s.assignedTo ? ` (${s.assignedTo})` : ""}; ${this.holding(run, s)}${s.state === "done" ? this.named(run, s.nodeId) : this.needs(run, s.nodeId, s.state)}${this.closure(run, s)}${s.baselineFailures?.length ? `; fails as on base, not a pass: ${s.baselineFailures.join("; ")}` : ""}`)] : [talking() === 2 && !isLead ? "No run is open: your first mate starts one." : `Start a bounded wave: ${action("pipeline start --base BASE --candidate HEAD", "pipeline_run start {base, candidate: HEAD}")}`]),
+      ...(run ? [`Run ${run.id} (${run.state}${run.abandonment ? `: ${run.abandonment.notes}` : ""}${run.landed ? `: on ${branchName(run.landed.ref)} at ${short(run.landed.tip)}${run.landed.rebased ? `, as a rebased copy ${short(run.landed.rebased.commit)} of ${short(run.landed.rebased.candidate)} onto ${short(run.landed.rebased.onto)}` : ""}` : ""}${run.archived ? `; archived: ${archivedText(run.archived)}, never delivered from here` : ""}), revision ${run.revision}, round ${run.round}, base ${run.candidate.base}, candidate ${run.candidate.head}. Branches: ${JSON.stringify(run.selections)}.${this.derivedText(run)}`, ...(run.rebases ?? []).map((r: Rebase) => `Re-base ${r.oldBase} → ${r.newBase}: ${r.notes} (by ${r.byAgentId}, ${r.at}).${r.approval ? ` ${r.approval.text[0]!.toUpperCase()}${r.approval.text.slice(1)}.` : ""}${r.evidence ? ` ${r.evidence.text[0]!.toUpperCase()}${r.evidence.text.slice(1)}.` : ""}`), ...this.pinText(run), ...run.steps.filter(s => s.state !== "inactive").map(s => `${s.nodeId}: ${s.state} [${nodeBinding(run.graph.nodes.find(n => n.id === s.nodeId)!)}-bound]${s.assignedTo ? ` (${s.assignedTo})` : ""}; ${this.holding(run, s)}${s.state === "done" ? this.named(run, s.nodeId) : this.needs(run, s.nodeId, s.state)}${this.closure(run, s)}${s.baselineFailures?.length ? `; fails as on base, not a pass: ${s.baselineFailures.join("; ")}` : ""}`)] : [talking() === 2 && !isLead ? "No run is open: your first mate starts one." : `Start a bounded wave: ${action("pipeline start --base BASE --candidate HEAD", "pipeline_run start {base, candidate: HEAD}")}`]),
       `${talking() === 2 ? `Tools: pipeline_status, pipeline_step (report, done, check)${isLead ? ", pipeline_run (start, branch, assign, reopen, abandon)" : ""}; the gate runs by itself before a push or a landing` : `Commands: ${inboxCommand("pipeline start|branch|abandon|assign|done|reopen|report|check|status|gate")}`}. No model is called; a gate allow is preflight, never a publication receipt.`].join("\n");
+  }
+  /** What a crew member's briefing leaves to the first mate: the pin too, unless this reader holds a step that adds commits. */
+  private pinRole(run: PipelineRun | null, actorId: string): string {
+    const reader = run?.state === "open" && !run.archived ? this.world().agents.find(a => a.id === actorId && a.teamId === run.teamId) : undefined;
+    let holds = false;
+    if (run && reader) try { this.pinHolder(reader, run); holds = true; } catch (err) { rethrowPending(err); }
+    return holds ? `Once you have committed on top of the pinned candidate, move the pin yourself: ${crewRepin(run!.id)}. The plan, approvals, branches, re-bases and delivery are your first mate's.`
+      : "The plan, approvals, branches, re-pins and delivery are your first mate's.";
+  }
+  /** Who last moved the pin on this base, for the briefing; empty when nobody did. */
+  private pinText(run: PipelineRun): string[] {
+    const last = run.pins?.at(-1);
+    return last ? [`Pin moved ${short(last.from)} → ${short(last.to)}${last.commits ? ` (${last.commits} commit${last.commits === 1 ? "" : "s"} added)` : ""}: ${last.notes} (by ${this.whoIs(last.byAgentId).name}, ${last.byAgentId}, ${last.at}).`] : [];
   }
   /** Values the run's changed paths set (path rules with `set`) and why, for the briefing; empty when none. */
   private derivedText(run: PipelineRun): string {
@@ -1283,7 +1410,7 @@ export class Pipelines {
   private needs(run: PipelineRun, nodeId: string, state: string): string {
     const node = run.graph.nodes.find(n => n.id === nodeId); const commands = node ? requiredCommands(node) : [];
     // A pin step has no crew, carry or command (graph validation): the pin is all it needs.
-    if (node?.evidence?.includes("pin")) return state === "blocked" ? "" : `; done by the pin itself: ${repin(run.id)}`;
+    if (node?.evidence?.includes("pin")) return state === "blocked" ? "" : `; done by the pin itself: ${this.refresh(run, repin(run.id))}`;
     const leadCloses = run.graph.closedBy === "lead"; const has = node?.by === "crew" && state !== "reported" ? this.crewHas(run, nodeId) : null;
     const crew = node?.by !== "crew" || state === "reported" ? ""
       : has ? `; crew work: ${has}: they ${leadCloses ? "report it" : "report and complete it"} ${state === "blocked" ? "once the steps before it are done" : "next"}${leadCloses ? ", and the first mate then completes it" : ""}`

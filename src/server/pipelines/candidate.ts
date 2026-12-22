@@ -251,6 +251,12 @@ export function addedCommits(cwd: string, old: PipelineCandidate, next: Pipeline
     return { old: before.map(c => c.commit), next: after.map(c => c.commit) };
   } catch (err) { rethrowPending(err); return { why: "Git could not compare the two ranges" }; }
 }
+/** How `to` sits on `from`: how many commits were added on top and the first merge among them, or null when `to` does not build on `from`. */
+export function commitsOnTop(cwd: string, from: string, to: string): { commits: number; merge: string | null } | null {
+  if (!isAncestor(cwd, from, to)) return null;
+  const listed = git(cwd, ["rev-list", "--reverse", "--parents", `${ref(from)}..${ref(to)}`]).split("\n").filter(Boolean).map(line => line.split(" "));
+  return { commits: listed.length, merge: listed.find(([, ...parents]) => parents.length !== 1)?.[0] ?? null };
+}
 export function isAncestor(cwd: string, ancestor: string, descendant: string): boolean {
   try { git(cwd, ["merge-base", "--is-ancestor", ancestor, descendant]); return true; } catch (err) { rethrowPending(err); return false; }
 }
