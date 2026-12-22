@@ -8,6 +8,7 @@
 
 import type { AgentDefinition, CanUseTool, EffortLevel, HookCallback, McpServerConfig, Options } from "@anthropic-ai/claude-agent-sdk";
 import type { PermissionRules } from "./claude-permissions.ts";
+import { OFFICE_AWAY_SECONDS } from "./hook-steps.ts";
 import { GUARD_TIMEOUT_MS } from "./pipeline-guard.ts";
 import type { ClaudeProjectHooks } from "./project-hooks.ts";
 import { type ProjectInstructions, projectInstructionsText } from "./project-instructions.ts";
@@ -98,14 +99,12 @@ function promptHook(hook: HookCallback, blocked: SessionCallbacks["promptBlocked
 /**
  * How long claude waits on the policy hook, in seconds. A hook that times out counts as a failure, which this hook's
  * `onFailure: 'block'` turns into a refused call (seen live: a timed-out hook blocked the call). The office answers it at
- * once, so the limit only counts while no office is there. Long, because a returning office ends the wait at once (seen
- * live: claude is told to retry the call), and because two refusals can make claude end its turn, with nothing to wake it
- * again: an office slow to restart should not cost a lead its turn.
+ * once, so the limit only counts while no office is there.
  */
-export const POLICY_HOOK_TIMEOUT_SECONDS = 180;
+export const POLICY_HOOK_TIMEOUT_SECONDS = OFFICE_AWAY_SECONDS;
 
-/** The pipeline guard may ask the office's gate (`GUARD_TIMEOUT_MS`); claude waits a little longer, then refuses the call. */
-export const GUARD_HOOK_TIMEOUT_SECONDS = GUARD_TIMEOUT_MS / 1000 + 5;
+/** The pipeline guard may ask the office's gate, which ends it at `GUARD_TIMEOUT_MS`; claude waits longer, for an office that is away. */
+export const GUARD_HOOK_TIMEOUT_SECONDS = Math.max(GUARD_TIMEOUT_MS / 1000 + 5, OFFICE_AWAY_SECONDS);
 
 /**
  * The safe stop's gate answers at once. Short, so a callback lost to an office restart costs the call a moment, not a

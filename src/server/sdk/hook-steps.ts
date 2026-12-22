@@ -421,6 +421,14 @@ export function afterWords(after: PostHooks): string | undefined {
   return lines.length ? lines.join("\n") : undefined;
 }
 
+/**
+ * How long claude waits, in seconds, for the office to answer a hook that refuses the call when it fails, whatever the hook
+ * itself may take: the office ends a hung one at the hook's own limit, so this one only counts while no office is there.
+ * Long, because a returning office ends the wait at once (seen live: claude is told to retry the call), and because two
+ * refusals can make claude end its turn, with nothing to wake it again: an office slow to restart should not cost a turn.
+ */
+export const OFFICE_AWAY_SECONDS = 180;
+
 /** The longest any hook of a set may run, in seconds: the set runs at once, so the callback waits that long. */
 export function longest(runs: HookRuns, event: HookEvent): number {
   return Math.max(0, ...runs.hooks.filter((hook) => hook.event === event).map((hook) => hook.timeout));

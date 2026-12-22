@@ -129,6 +129,29 @@ test("a guard that cannot answer refuses the call; one that allows is not taken 
   assert.equal(pipelineGuard(repo).claude, join(repo, LAUNCHER), "the same place with the installer's mark is");
 });
 
+test("a guard that hangs while the office is there is ended at its own 45 s, however long claude would wait", { timeout: 30_000 }, async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "guard-hung-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const launcher = join(dir, "hung.sh");
+  const pidFile = join(dir, "pid");
+  writeFileSync(launcher, `#!/bin/sh\n# ${PIPELINE_GUARD_MARK}\necho $$ > '${pidFile}.new'; mv '${pidFile}.new' '${pidFile}'\nexec sleep 120\n`);
+  const running = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const wait = async (ok: () => boolean) => { while (!ok()) await new Promise((r) => setImmediate(r)); };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let answer: HookJSONOutput | null = null;
+  void ask(claudeGuard(launcher, { PATH: "/usr/bin:/bin" }), call(dir, { command: "git push origin HEAD:main" })).then((out) => (answer = out));
+  await wait(() => existsSync(pidFile));
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  t.mock.timers.tick(44_999);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(answer, null);
+  assert.ok(running(pid));
+  t.mock.timers.tick(1);
+  await wait(() => answer !== null);
+  assert.match(refusal(answer!) ?? "", /no answer in 45 s/);
+  await wait(() => !running(pid));
+});
+
 test("claude registers the guard on every call ahead of the session's own hooks, failing closed", () => {
   const guard = (async () => ({})) as HookCallback;
   const gate = (async () => ({})) as HookCallback;
@@ -144,7 +167,7 @@ test("claude registers the guard on every call ahead of the session's own hooks,
   const options = claudeOptions({ ...spec, guard }, { canUseTool: async () => ({ behavior: "allow" as const }), gate });
   const [first, second] = options.hooks?.PreToolUse ?? [];
   assert.deepEqual(first, { hooks: [guard], timeout: GUARD_HOOK_TIMEOUT_SECONDS, onFailure: "block" });
-  assert.ok(GUARD_HOOK_TIMEOUT_SECONDS > 45, "longer than the guard's own wait");
+  assert.equal(GUARD_HOOK_TIMEOUT_SECONDS, 180, "claude waits out an office that is slow to restart");
   assert.equal(second?.hooks[0], gate);
   assert.equal(claudeOptions(spec, { canUseTool: async () => ({ behavior: "allow" as const }), gate }).hooks?.PreToolUse?.[0]?.hooks[0], gate, "no guard where the project has none");
 });

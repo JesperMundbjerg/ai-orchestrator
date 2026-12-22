@@ -24,7 +24,7 @@ import { checkoutOf } from "../worktrees.ts";
 import type { HookSetRef } from "./sessions.ts";
 import {
   afterCall, afterFailure, afterWords, atEnd, atPrompt, atStop, beforeCall, beforeWords, fingerprintOf, HOOK_EVENTS, type HookEvent, type HookPart, type HookRuns, type KeptFile,
-  type KeptHook, type KeptSet, loadRuns, longest, type NotRunHook, promptBlockedWords, runsAt, SESSION_END_REASON, SET_FILE, sha256, TREE, turnInput,
+  type KeptHook, type KeptSet, loadRuns, longest, type NotRunHook, OFFICE_AWAY_SECONDS, promptBlockedWords, runsAt, SESSION_END_REASON, SET_FILE, sha256, TREE, turnInput,
 } from "./hook-steps.ts";
 
 export const HOOK_TIMEOUT_DEFAULT_SECONDS = 60;
@@ -307,6 +307,7 @@ const REFUSED = "Refused: the project's hooks for this session cannot run";
 export interface ClaudeProjectHooks {
   pre: HookCallback;
   post: HookCallback;
+  /** How long claude waits for `pre`: longer than any hook may run, and long enough for an office that is away. */
   preTimeout: number;
   postTimeout: number;
   /** After a call that failed (`PostToolUseFailure`). */
@@ -353,7 +354,7 @@ export function claudeProjectHooks(runs: HookRuns | { error: string }, env: Reco
     return after.fail ? { decision: "block", reason: words } : { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: words } };
   };
   const ok = "error" in runs ? null : runs;
-  const hooks: ClaudeProjectHooks = { pre, post, preTimeout: (ok ? longest(ok, "PreToolUse") : 0) + 5, postTimeout: (ok ? longest(ok, "PostToolUse") : 0) + 5 };
+  const hooks: ClaudeProjectHooks = { pre, post, preTimeout: Math.max((ok ? longest(ok, "PreToolUse") : 0) + 5, OFFICE_AWAY_SECONDS), postTimeout: (ok ? longest(ok, "PostToolUse") : 0) + 5 };
   if (ok && runsAt(ok, "PostToolUseFailure")) {
     hooks.failure = async (input, _id, { signal }): Promise<HookJSONOutput> => {
       if (input.hook_event_name !== "PostToolUseFailure") return {};

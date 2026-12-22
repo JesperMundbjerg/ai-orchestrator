@@ -142,7 +142,7 @@ test("a session's project hooks are the main checkout's committed ones, kept fro
   assert.match(String(specific(out).permissionDecisionReason), /A project hook stopped this call:[\s\S]*no pushes from here/);
   assert.deepEqual(p.logged().at(-1), { cwd: join(p.wt, "sub"), projectDir: p.wt, tool: "Bash", command: "git push origin HEAD:dev", session: "raw-session-1" },
     "it runs where the call runs, with the session's worktree as its project folder and the session's own id");
-  assert.equal(hooks.preTimeout, 15, "claude waits as long as the longest hook before a call may run, and a little more");
+  assert.equal(hooks.preTimeout, 180, "claude waits out an office that is slow to restart");
 });
 
 test("before a call a stop is taken, an ask goes on to the founder, an allow skips nothing and another exit is said; after it, a block fails the result", { timeout: 30_000 }, async (t) => {
@@ -177,6 +177,11 @@ test("a hook that cannot finish stops the call, a stop wins over an ask, and a k
   const late = await runHook(hook("sleep 5", 1), {}, { tree: p.root, cwd: p.wt, env });
   assert.deepEqual(late, { ran: false, why: "timeout", detail: "1 seconds" });
   assert.ok(Date.now() - started < 3000, "it is killed at its limit");
+  const hung = claudeProjectHooks(runs(hook("exec sleep 30", 1)), env, p.wt);
+  const from = Date.now();
+  assert.equal(specific(await ask(hung.pre, pre(p.wt, { command: "ls" }))).permissionDecision, "deny", "one that hangs stops the call");
+  assert.ok(Date.now() - from < 10_000 && hung.preTimeout === 180, "at its own limit, not at the longer one claude waits");
+  assert.equal(claudeProjectHooks(runs(hook("true", 600)), env, p.wt).preTimeout, 605, "a hook that may run longer is waited for");
   assert.equal((await runHook(hook("/nonexistent/guard"), {}, { tree: p.root, cwd: p.wt, env })).ran, false, "a program that is not there did not run");
   const cut = new AbortController();
   cut.abort();
