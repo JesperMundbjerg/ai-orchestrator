@@ -187,6 +187,7 @@ export class RunRecords {
         this.log(`run records: a ${f.harness} session could not be read: ${(err as Error).message}`);
       }
     }
+    this.talkFound();
     if (read) this.log(`run records: ${read} of ${found.length} sessions read on`);
   }
 
@@ -256,7 +257,7 @@ export class RunRecords {
     if (size === bytes && row?.state) {
       // Nothing new to read; a record the office wrote since (a finished project's, an SDK session's) may still file it.
       const had = str(row.attributed_by) as FiledBy | null;
-      if (!had || STRENGTH[had] < STRENGTH.sdk || row.project == null || row.team_id == null) this.attribute(f, await this.folderFiling(f));
+      if (!had || STRENGTH[had] < STRENGTH.sdk || row.agent_id == null || row.project == null || row.team_id == null) this.attribute(f, await this.folderFiling(f));
       return false;
     }
 
@@ -349,6 +350,17 @@ export class RunRecords {
     const talk = Number(row.talk) === 2 ? 2 : 1;
     const write = this.db.prepare("UPDATE runs SET talk = MAX(COALESCE(talk, 0), ?) WHERE session_key = ? AND started_at = ?");
     for (const at of startedAt) write.run(talk, key, at);
+  }
+
+  /**
+   * Runs measured before their session was filed under an agent get the talk version once it is, stored ones included. Only
+   * what is known: an agent's talk is that of its latest session, so an earlier session's runs keep none, as do a session
+   * with no agent and runs measured before the talk trial's counts (migration 58). A run that has one is never changed.
+   */
+  private talkFound(): void {
+    this.db.exec(`UPDATE runs SET talk = (SELECT CASE WHEN w.talk = 2 THEN 2 ELSE 1 END FROM run_sessions s JOIN world_agents w ON w.id = s.agent_id WHERE s.session_key = runs.session_key)
+      WHERE talk IS NULL AND office_calls IS NOT NULL AND session_key IN (SELECT s.session_key FROM run_sessions s JOIN world_agents w ON w.id = s.agent_id
+        WHERE NOT EXISTS (SELECT 1 FROM run_sessions later WHERE later.agent_id = s.agent_id AND later.session_key <> s.session_key AND (later.first_at IS NULL OR later.first_at > s.first_at)))`);
   }
 
   /**

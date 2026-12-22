@@ -384,6 +384,40 @@ test("a run counts its ToolSearch calls, the office's tool calls and the failed 
   assert.deepEqual([piRun.tool_search, piRun.office_calls, piRun.office_failed, piRun.talk], [0, 1, 1, null]);
 });
 
+test("a stored run without a talk version gets its agent's once its session is given one, with nothing new to read; what is not known stays unknown", async (t) => {
+  const { db, cwd, projects, runs, rows, clock, register } = setup(t);
+  register("t1", "Agent office", "/work/lab");
+  const session = (n: number, start: number) => {
+    const id = `${ID.slice(0, -1)}${n}`;
+    db.prepare("INSERT INTO sdk_sessions (id, harness, seat, session_id, team_id, cwd, state, created_at, updated_at) VALUES (?, 'claude', 'crew', ?, 't1', ?, 'ended', ?, ?)").run(`s${n}`, id, cwd, at(start), at(start));
+    writeFileSync(join(projects, encodeClaudeProjectDir(cwd), `${id}.jsonl`), claudeTurn(start, cwd, n));
+  };
+  const [older, latest, nobody] = [1, 2, 3];
+  session(older, 0); session(latest, 1000); session(nobody, 2000);
+  const talks = () => rows().map((r) => r.talk);
+  await runs.sweep();
+  assert.deepEqual(talks(), [null, null, null], "no session names an agent yet");
+
+  db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at, talk) VALUES ('a1', 'i1', 'Samba', 't1', 'member', ?, 2)").run(at(0));
+  db.prepare("UPDATE sdk_sessions SET agent_id = 'a1' WHERE id IN ('s1', 's2')").run();
+  clock.ms += TICK_MS;
+  await runs.sweep();
+  assert.deepEqual(talks(), [null, 2, null], "the agent's talk is its latest session's; its earlier session's is not known, nor is a session with no agent");
+
+  // A session filed at first sight is not filed again, and still gets it; a run from before the counts does not.
+  runs.seen("claude", `${ID.slice(0, -1)}${nobody}`, { agentId: "a2", agentName: "Vera", teamId: "t1", role: "member", backend: "herdr" });
+  db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES ('a2', 'i2', 'Vera', 't1', 'member', ?)").run(at(0));
+  db.prepare("UPDATE runs SET office_calls = NULL WHERE talk IS NULL AND started_at > ?").run(T0 + 1500_000);
+  clock.ms += TICK_MS;
+  await runs.sweep();
+  assert.deepEqual(talks(), [null, 2, null]);
+  db.prepare("UPDATE runs SET office_calls = 0 WHERE office_calls IS NULL").run();
+  db.prepare("UPDATE world_agents SET talk = NULL WHERE id = 'a1'").run();
+  clock.ms += TICK_MS;
+  await runs.sweep();
+  assert.deepEqual(talks(), [null, 2, 1], "a run that has its talk version keeps it");
+});
+
 test("a session's subagent files are copied beside its copy, kept up, measured from the copy once Claude sweeps them, and purged with it", async (t) => {
   const { cwd, source, copy, runs, rows, projects, transcripts } = setup(t);
   writeFileSync(source, jl(
