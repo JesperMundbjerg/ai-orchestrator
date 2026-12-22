@@ -2,18 +2,19 @@
 // checks, reviewers, landing rules, where its pages are served and its standing lanes. The service
 // reads it and runs nothing from it but a lane's own `attach` argv (standing.ts); `laneRouting` is
 // read by lanerouting.ts, which writes the override it names; `devServer` gives the port range the
-// office hands crew worktrees their dev server ports from (teams.ts). A missing file
+// office hands crew worktrees their dev server ports from (teams.ts); `mainServer` is the main checkout's one server, which
+// launchd runs once the founder installs it (projectserver.ts). A missing file
 // is fine; an invalid one is reported rather than half-used, and the file is read again whenever it changes.
 
 import { readFileSync, statSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
-import { HARNESSES, type AdapterLane, type DevServer, type Harness, type ProjectAdapter } from "../shared/types.ts";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { HARNESSES, type AdapterLane, type DevServer, type Harness, type MainServer, type ProjectAdapter } from "../shared/types.ts";
 import { projectSlug } from "../shared/slug.ts";
 import { validateGraph } from "./pipelines/model.ts";
 
 export const ADAPTER_FILE = "orchestrator.json";
 
-const KNOWN = ["project", "integrationBranch", "preview", "comments", "decisions", "checks", "reviewers", "land", "lanes", "pipeline", "laneRouting", "devServer"];
+const KNOWN = ["project", "integrationBranch", "preview", "comments", "decisions", "checks", "reviewers", "land", "lanes", "pipeline", "laneRouting", "devServer", "mainServer"];
 
 type Json = Record<string, unknown>;
 
@@ -73,6 +74,24 @@ function devServer(c: Check, v: unknown): DevServer | null {
   const env = c.string(o.env, "devServer.env") ?? "PORT";
   if (!ENV_NAME.test(env) || env === "PATH") c.errors.push(`devServer.env must be an environment variable name other than PATH: "${env}"`);
   return { ports: [ports[0], ports[1]], env, command: c.string(o.command, "devServer.command") };
+}
+
+/** `mainServer`: the main checkout's own server: a folder inside the checkout, a one-line command, its port and the variable it gets it in. */
+function mainServer(c: Check, v: unknown, repoRoot: string): MainServer | null {
+  const o = c.object(v, "mainServer");
+  if (!o) return null;
+  const before = c.errors.length;
+  const folder = resolve(repoRoot, c.string(o.folder, "mainServer.folder") ?? ".");
+  const inside = relative(repoRoot, folder);
+  if (inside === ".." || inside.startsWith("../") || isAbsolute(inside)) c.errors.push("mainServer.folder must be inside the main checkout");
+  const command = c.string(o.command, "mainServer.command");
+  if (!command) c.errors.push("mainServer needs a command");
+  else if (/[\0-\x1f\x7f]/.test(command)) c.errors.push("mainServer.command must be one line");
+  const port = o.port;
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1024 || port > 65535) c.errors.push("mainServer.port must be a whole number from 1024 to 65535");
+  const env = c.string(o.env, "mainServer.env") ?? "PORT";
+  if (!ENV_NAME.test(env) || env === "PATH") c.errors.push(`mainServer.env must be an environment variable name other than PATH: "${env}"`);
+  return c.errors.length > before ? null : { folder, command: command!, port: port as number, env };
 }
 
 /**
@@ -156,6 +175,7 @@ export function parseAdapter(text: string, repoRoot: string, repoName: string): 
     lanes,
     ...(top.pipeline !== undefined ? { pipeline: pipeline ?? null } : {}),
     ...(top.devServer !== undefined ? { devServer: devServer(c, top.devServer) } : {}),
+    ...(top.mainServer !== undefined ? { mainServer: mainServer(c, top.mainServer, repoRoot) } : {}),
   };
   if (c.errors.length) return { adapter: null, problems: c.errors.map((e) => `${ADAPTER_FILE}: ${e}`) };
   return { adapter, problems: ignored };

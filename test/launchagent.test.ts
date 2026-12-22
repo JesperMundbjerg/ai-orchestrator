@@ -7,11 +7,11 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInboxServer } from "../src/server/http.ts";
 import {
-  agentEnv, agentFile, atLogin, Awake, fromLaunchAgent, LABEL, LaunchAgent, mergeSearchPath, officePlist, readShellPath, runPid, switchedOff,
+  agentEnv, agentFile, atLogin, Awake, fromLaunchAgent, LABEL, LaunchAgent, mergeSearchPath, officePlist, plistArgs, readShellPath, runPid, stableNode, switchedOff,
   type Launchctl, type LaunchctlResult,
 } from "../src/server/launchagent.ts";
 import { FOUNDER_INTEGRATIONS, restartPlan } from "../scripts/restart-office.ts";
@@ -71,6 +71,31 @@ test("the job's file runs the office from this checkout at login and after a fai
     writeFileSync(file, text);
     assert.match(execFileSync("/usr/bin/plutil", ["-lint", file], { encoding: "utf8" }), /OK/, "a property list launchd can read");
   }
+});
+
+test("the file names node by the path a Homebrew upgrade keeps, only when that is this very node; an installed file that names one version is said to be older, and installing again writes it over without touching the running office", async (t) => {
+  const brew = tempDir(t, "launchagent-brew");
+  const version = (v: string) => join(brew, "Cellar", "node@24", v, "bin", "node");
+  for (const v of ["24.21.0", "24.22.0"]) { mkdirSync(join(version(v), ".."), { recursive: true }); writeFileSync(version(v), v); }
+  const kept = join(brew, "opt", "node@24", "bin", "node");
+  assert.equal(stableNode(version("24.21.0")), version("24.21.0"), "no such path: as it is");
+  mkdirSync(join(brew, "opt"));
+  symlinkSync(join(brew, "Cellar", "node@24", "24.21.0"), join(brew, "opt", "node@24"));
+  assert.equal(stableNode(version("24.21.0")), kept);
+  assert.equal(stableNode(version("24.22.0")), version("24.22.0"), "another version stands there: as it is");
+  assert.equal(stableNode("/usr/local/bin/node"), "/usr/local/bin/node");
+
+  const { agent, calls } = liveOffice(t, { execPath: version("24.21.0"), pid: 4242 }, { print: PRINT(4242) });
+  await agent.install();
+  assert.equal(plistArgs(readFileSync(agent.file, "utf8"))[0], kept);
+  assert.equal((await agent.state()).older, undefined);
+  writeFileSync(agent.file, readFileSync(agent.file, "utf8").replace(kept, version("24.21.0")));
+  assert.match((await agent.state()).older ?? "", /names one version of node .* a Homebrew upgrade can remove/);
+  assert.equal((await agent.install()).older, undefined);
+  writeFileSync(agent.file, readFileSync(agent.file, "utf8").replace(kept, version("24.20.0")));
+  assert.match((await agent.state()).older ?? "", /names a node that is gone/);
+  assert.deepEqual([...new Set(calls.map(([verb]) => verb))], ["print"], "launchd is only asked; the office it runs is neither stopped nor started");
+  rmSync(brew, { recursive: true });
 });
 
 test("only the live office offers it: a scratch office, another HOME or port, no opt-in or not a Mac is refused, writes nothing and asks launchd nothing", async (t) => {

@@ -323,6 +323,8 @@ export interface LaunchAgentState {
   switchedOff: boolean;
   /** The office keeps the Mac from idle sleep now, while an agent works. */
   awake: boolean;
+  /** Why the installed file should be written again (it names a node an upgrade may remove); absent when it is as installing writes it. */
+  older?: string;
 }
 
 /** Claude sessions in the office (Settings, a preview, off by default): only while it is on can a session move into the office. */
@@ -804,6 +806,7 @@ export interface ProjectAdapter {
   lanes: AdapterLane[];
   /** How its dev server takes a port, so each crew worktree gets one of its own; present only when the file names one. */
   devServer?: DevServer | null;
+  mainServer?: MainServer | null;
 }
 
 /** One of a project's standing lanes as the office sees it: the adapter's name joined to an agent. */
@@ -850,6 +853,56 @@ export interface DevServer {
   /** The environment variable the dev server reads its port from. */
   env: string;
   command: string | null;
+}
+
+/**
+ * The one server a repository runs from its main checkout (orchestrator.json `mainServer`). The founder can have the Mac run
+ * it: installed from Settings as its own LaunchAgent (server/projectserver.ts), it runs whether the office does or not.
+ */
+export interface MainServer {
+  /** Where the command runs, absolute, inside the main checkout. */
+  folder: string;
+  /** What starts it: one line for /bin/sh. */
+  command: string;
+  port: number;
+  /** The environment variable the command gets the port in. */
+  env: string;
+}
+
+/** Who listens on a port: `folder` is where it runs, when that can be read. */
+export interface PortHolder { pid: number; command: string; folder: string | null }
+
+/** A project's server as launchd runs it, for Settings and `inbox server`. */
+export interface ProjectServerState {
+  project: string;
+  /** The repository's main checkout; null when only the installed file is left of the project. */
+  root: string | null;
+  /** Why this office installs none (a scratch office); absent when it does. */
+  refused?: string;
+  /** What orchestrator.json declares now, and the whole file installing it would write. */
+  declared: MainServer | null;
+  plist: string | null;
+  /** What was installed: it runs until the founder installs again, whatever the declaration says since. */
+  installed: MainServer | null;
+  file: string;
+  /** What an install now would change of the installed one, a line each. */
+  differs: string[];
+  /**
+   * `off`: not installed. `stopped`: installed, but launchd does not hold it. `starting`: it runs, or runs again in a moment,
+   * and nothing answers on the port yet. `failing`: it ended with an error, or something else has the port.
+   */
+  status: "off" | "stopped" | "starting" | "running" | "failing";
+  /** The status in a sentence, when it needs one. */
+  why?: string;
+  /** Something other than this server listens on its port. */
+  heldBy?: PortHolder;
+  /** What the office is doing to it now; anything else asked meanwhile is refused. */
+  busy?: "install" | "remove" | "restart";
+  /** Why the last of those did not work. */
+  error?: string;
+  logFile: string;
+  /** The log's last lines. */
+  log: string[];
 }
 
 /** What making a crew worktree answers (`inbox pane`, `inbox team checkout`). */

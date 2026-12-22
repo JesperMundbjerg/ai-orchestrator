@@ -82,6 +82,12 @@ const xml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").
  * it and every agent's builds under it); its output appended to the data folder's office.log, as restart-office does.
  */
 export function officePlist(o: { execPath: string; root: string; log: string; env: Readonly<Record<string, string>> }): string {
+  return jobPlist({ label: LABEL, args: [o.execPath, join(o.root, "src", "server", "main.ts")], folder: o.root, log: o.log, env: o.env,
+    keep: ["\t<dict>", "\t\t<key>SuccessfulExit</key>", "\t\t<false/>", "\t</dict>"] });
+}
+
+/** A per-user job's file: `keep` is its KeepAlive value, `more` further keys, both as lines. */
+export function jobPlist(o: { label: string; args: readonly string[]; folder: string; log: string; env: Readonly<Record<string, string>>; keep: readonly string[]; more?: readonly string[] }): string {
   const env = Object.entries(o.env).sort(([a], [b]) => a.localeCompare(b));
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -89,23 +95,20 @@ export function officePlist(o: { execPath: string; root: string; log: string; en
     '<plist version="1.0">',
     "<dict>",
     "\t<key>Label</key>",
-    `\t<string>${xml(LABEL)}</string>`,
+    `\t<string>${xml(o.label)}</string>`,
     "\t<key>ProgramArguments</key>",
     "\t<array>",
-    `\t\t<string>${xml(o.execPath)}</string>`,
-    `\t\t<string>${xml(join(o.root, "src", "server", "main.ts"))}</string>`,
+    ...o.args.map((arg) => `\t\t<string>${xml(arg)}</string>`),
     "\t</array>",
     "\t<key>WorkingDirectory</key>",
-    `\t<string>${xml(o.root)}</string>`,
+    `\t<string>${xml(o.folder)}</string>`,
     "\t<key>LimitLoadToSessionType</key>",
     "\t<string>Aqua</string>",
     "\t<key>RunAtLoad</key>",
     "\t<true/>",
     "\t<key>KeepAlive</key>",
-    "\t<dict>",
-    "\t\t<key>SuccessfulExit</key>",
-    "\t\t<false/>",
-    "\t</dict>",
+    ...o.keep,
+    ...(o.more ?? []),
     "\t<key>ProcessType</key>",
     "\t<string>Interactive</string>",
     "\t<key>StandardOutPath</key>",
@@ -120,6 +123,24 @@ export function officePlist(o: { execPath: string; root: string; log: string; en
     "</plist>",
     "",
   ].join("\n");
+}
+
+/** The program and arguments of a job's file as `jobPlist` writes them. */
+export function plistArgs(text: string): string[] {
+  const list = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(text)?.[1] ?? "";
+  return [...list.matchAll(/<string>([\s\S]*?)<\/string>/g)]
+    .map((m) => m[1]!.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"));
+}
+
+/**
+ * A path to this node that outlives an upgrade: Homebrew keeps each version in Cellar/<formula>/<version> and removes old
+ * ones, while opt/<formula> is always the current one. Taken only when it is there and is this very node now; else as it is.
+ */
+export function stableNode(execPath: string): string {
+  const cellar = /^(.*)\/Cellar\/([^/]+)\/[^/]+\/(.+)$/.exec(execPath);
+  if (!cellar) return execPath;
+  const kept = join(cellar[1]!, "opt", cellar[2]!, cellar[3]!);
+  try { return realpathSync(kept) === realpathSync(execPath) ? kept : execPath; } catch { return execPath; }
 }
 
 /** What the job's file gives the office: where it is, the opt-in, launchd's mark, and the office's own settings as `env` has them. */
@@ -328,6 +349,12 @@ export class LaunchAgent {
       mac: o.platform === "darwin", offered: refused === null, ...(refused ? { refused } : {}), file: this.file, installed,
       loaded: false, runsThis: false, switchedOff: false, awake: o.awake(),
     };
+    if (installed && !refused) {
+      const node = plistArgs(readFileSync(this.file, "utf8"))[0];
+      const now = stableNode(o.execPath);
+      if (node && node !== now && !existsSync(node)) base.older = `the installed file names a node that is gone (${node}), so it cannot start the office`;
+      else if (node && node !== now && stableNode(node) !== node) base.older = `the installed file names one version of node (${node}), which a Homebrew upgrade can remove, and then the office does not start at login`;
+    }
     // launchd is asked only by the live office, and only once there is something of it to ask about.
     if (refused || !(installed || o.startedByAgent)) return base;
     const job = await o.launchctl(["print", jobOf(o.uid)]);
@@ -341,7 +368,7 @@ export class LaunchAgent {
     const refused = this.refusal();
     if (refused) throw new InboxError(409, `not installed: ${refused}`);
     const o = this.o;
-    const text = officePlist({ execPath: o.execPath, root: o.root, log: join(o.dataDir, "office.log"), env: agentEnv(o.env, { port: o.port, dataDir: o.dataDir }) });
+    const text = officePlist({ execPath: stableNode(o.execPath), root: o.root, log: join(o.dataDir, "office.log"), env: agentEnv(o.env, { port: o.port, dataDir: o.dataDir }) });
     mkdirSync(dirname(this.file), { recursive: true });
     const aside = `${this.file}.${o.pid}.tmp`;
     writeFileSync(aside, text, { mode: 0o600 });
