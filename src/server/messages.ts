@@ -69,20 +69,39 @@ const STARTUP_WAIT_MS = 3 * 60_000;
  * It is what one message may hold, so a pane is given no more at once than a single long message always gave it.
  */
 const BATCH_CHARS = MAX_TEXT;
+/**
+ * How long a message that needs no action waits for the agent's next turn before it starts one itself: under the 10
+ * minutes after which the founder is told that messages wait undelivered (undelivered.ts).
+ */
+const QUIET_MS = 9 * 60_000;
 /** What an entry's own heading or tag line adds to its text, about. */
 const ENTRY_HEAD_CHARS = 150;
 
 /**
- * Which of an agent's waiting messages go in its next prompt, oldest first. Nothing is ever shortened: an agent that got
- * a message's first line only did not know there was more, nor did its sender. The founder's own always go now, however
- * many characters; the others while there is room, up to the first that does not fit, so none overtakes an older one.
+ * Whether a message needs no action, so it starts no turn of its own: a crew member's progress report that asks nothing
+ * and needs nothing. Only what the sender marked counts, never the wording; all else, and always the founder's, does.
  */
-function nextBatch(rows: Row[]): Row[] {
+function needsNoAction(row: Row): boolean {
+  if (!row.from_agent_id || !row.report) return false;
+  const report = JSON.parse(str(row.report)) as CrewReport;
+  return report.status === "progress" && !report.questions && !report.needsOutside;
+}
+
+/**
+ * Which of an agent's waiting messages go in its next prompt, oldest first; none while all that waits needs no action
+ * and has not waited QUIET_MS since it was said. Nothing is ever shortened: an agent that got a message's first line
+ * only did not know there was more, nor did its sender. The founder's own always go now, however many characters; then
+ * what needs action, then the rest, each while there is room, up to the first that does not fit, so within its kind none
+ * overtakes an older one.
+ */
+function nextBatch(rows: Row[], at: number): Row[] {
   const founders = (row: Row): boolean => !row.from_agent_id && !row.from_office;
+  const quiet = new Set(rows.filter((row) => needsNoAction(row) && at - Date.parse(str(row.created_at)) < QUIET_MS));
+  if (quiet.size === rows.length) return [];
   const size = (row: Row): number => str(row.text).length + ENTRY_HEAD_CHARS;
   const now = new Set(rows.filter(founders).slice(0, MAX_BATCHED));
   let room = BATCH_CHARS - [...now].reduce((sum, row) => sum + size(row), 0);
-  for (const row of rows) {
+  for (const row of [...rows.filter((r) => !quiet.has(r)), ...quiet]) {
     if (founders(row)) continue;
     if (now.size >= MAX_BATCHED || (now.size && size(row) > room)) break;
     now.add(row);
@@ -714,8 +733,8 @@ export class Messages {
         continue;
       }
       if (agent?.paneId && takesPrompt(agent)) {
-        const batch = nextBatch(rows);
-        sends.push(this.whenFree(agent, () => this.send(batch, agent, state, rows.length - batch.length)));
+        const batch = nextBatch(rows, this.now().getTime());
+        if (batch.length) sends.push(this.whenFree(agent, () => this.send(batch, agent, state, rows.length - batch.length)));
       }
     }
     await Promise.all(sends);
