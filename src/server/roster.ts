@@ -419,10 +419,19 @@ export class Roster {
   }
 
   /**
+   * Refuses a call from a session the office has not picked up again since it started: by its folder or its task it could
+   * be taken for someone else, and it is not unknown. Nothing was decided, so the same call may be sent again.
+   */
+  private known(session: SessionInput): void {
+    if (this.source?.pickingUp?.(session)) throw new InboxError(503, "the office has just started and is still picking up its sessions, this one too: try again in a few seconds", "office_starting");
+  }
+
+  /**
    * Which agent in the office a calling session is: by its herdr pane, by the session herdr
    * reports running, by harness and checkout, or by the inbox task it posted from.
    */
   resolve(session: SessionInput): WorldAgent {
+    this.known(session);
     const state = this.state();
     const restarted = this.restarting(session);
     const own = restarted && state.agents.find((a) => a.id === restarted);
@@ -497,6 +506,7 @@ export class Roster {
     if (!session.harness || !session.sessionId || !session.cwd || !isAbsolute(session.cwd)) {
       throw new InboxError(400, "hello needs the session's harness, session id and full working folder", "invalid_request");
     }
+    this.known(session);
     const cwd = at ?? session.cwd;
     if (!this.desktops.find(session)) {
       // A session herdr runs is already known by its pane; hello leaves it as it is.

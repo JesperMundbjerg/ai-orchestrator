@@ -11,7 +11,7 @@ import { connect, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { HARNESSES, type Harness, type Presence } from "../shared/types.ts";
+import { HARNESSES, type Harness, type Presence, type SessionInput } from "../shared/types.ts";
 import type { PresenceSource } from "./inbox.ts";
 import type { AgentSource, LiveAgent } from "./agent-source.ts";
 import { StaleWorking } from "./stale.ts";
@@ -65,6 +65,7 @@ export class Herdr implements PresenceSource, AgentSource {
   private queuedPanes: () => ReadonlySet<string>;
   private stale = new StaleWorking();
   private refreshing: Promise<void> | null = null;
+  private unanswered = false;
   private promptChecks = new Map<string, Promise<boolean>>();
   private now: () => number;
   private promptKillMs: number;
@@ -79,13 +80,20 @@ export class Herdr implements PresenceSource, AgentSource {
   }
 
   start(): void {
+    this.unanswered = true;
     const tick = async () => {
       await this.refresh();
+      this.unanswered = false;
       this.subscribe();
       this.timer = setTimeout(tick, this.events?.live ? SUBSCRIBED_POLL_MS : POLL_MS);
       this.timer.unref();
     };
     void tick();
+  }
+
+  /** Started, and herdr has not said yet who runs: a call from one of its panes is from someone the office cannot name. */
+  pickingUp(session: SessionInput): boolean {
+    return this.unanswered && !!session.paneId && !session.paneId.startsWith("sdk:");
   }
 
   stop(): void {

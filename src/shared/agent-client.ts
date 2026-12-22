@@ -65,11 +65,13 @@ const hasClientId = (body: unknown) => typeof (body as { clientId?: unknown } | 
 export const SAY_UNANSWERED = "the office did not answer in time. Your message may have arrived; check before sending it again";
 /** A read or a `say` that timed out is tried once more with at least this long, as a loaded office answers late rather than not at all. */
 const RETRY_TIMEOUT_MS = 15_000;
-/** Nothing was decided or written on a `git_pending` answer, so any call (a write too) is asked again, the same body and clientId. */
+/** The office cannot answer yet: it is still reading the checkout from Git, or, just started, picking up its sessions. */
+const PENDING = new Set(["git_pending", "office_starting"]);
+/** Nothing was decided or written on such an answer, so any call (a write too) is asked again, the same body and clientId. */
 const GIT_PENDING_RETRY_MS = 2_000;
 /** 12 s, so the retries end inside an older install's 15 s harness hook. */
 const GIT_PENDING_BUDGET_MS = 12_000;
-const gitPendingAnswer = (err: unknown) => err instanceof AgentClientError && err.kind === "http" && err.status === 503 && err.code === "git_pending";
+const pendingAnswer = (err: unknown) => err instanceof AgentClientError && err.kind === "http" && err.status === 503 && PENDING.has(err.code);
 /** Waits ms, or rejects at once when the caller cancels. */
 function pause(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((done, fail) => {
@@ -155,7 +157,7 @@ function transport(options: AgentClientOptions) {
       try { return await once(method, path, body, request, responseSchema, ms); }
       catch (err) {
         // A cold office cache: ask again shortly; past the budget the office's own message is the answer.
-        if (!gitPendingAnswer(err) || Date.now() + retryMs > until) throw err;
+        if (!pendingAnswer(err) || Date.now() + retryMs > until) throw err;
         await pause(retryMs, request.signal);
       }
     }

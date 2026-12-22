@@ -6,7 +6,7 @@
 // is not answering it cannot, for herdr's agents: nothing may be failed as gone or let go then, whatever the SDK sessions do.
 
 import type { Said } from "../shared/envelope.ts";
-import type { ConversationEntry, Harness } from "../shared/types.ts";
+import type { ConversationEntry, Harness, SessionInput } from "../shared/types.ts";
 import type { AgentSource, CutSession, LiveAgent, SessionPlace } from "./agent-source.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
 import type { PresenceSource } from "./inbox.ts";
@@ -36,6 +36,7 @@ export interface SessionSource {
   knownAs?(handle: string, agentId: string): void;
   cutSessions?(): CutSession[];
   endCut?(handle: string, why: string): Promise<boolean>;
+  pickingUp?(session: SessionInput): boolean;
 }
 
 const isSession = (handle: string): boolean => handle.startsWith("sdk:");
@@ -143,6 +144,10 @@ export class AgentSources implements AgentSource {
 
   handleOf(harness: string, sessionId: string): string | null {
     return this.sessions.handleOf(harness, sessionId);
+  }
+
+  pickingUp(session: SessionInput): boolean {
+    return !!this.sessions.pickingUp?.(session) || !!this.herdr.pickingUp?.(session);
   }
 
   // A herdr pane's effort is its integration's to report and change (effort.ts), never the source's.

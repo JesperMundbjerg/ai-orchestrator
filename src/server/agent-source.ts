@@ -4,7 +4,7 @@
 // Types only; world.ts re-exports them, so the modules that name an agent source import it from here without importing the world.
 
 import type { Said } from "../shared/envelope.ts";
-import type { ConversationEntry, Harness, Presence } from "../shared/types.ts";
+import type { ConversationEntry, Harness, Presence, SessionInput } from "../shared/types.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
 import type { LeftoverSession } from "./sdk/sdk-source.ts";
 
@@ -131,6 +131,11 @@ export interface AgentSource {
   openPane?(cwd: string, beside: string | null, label: string, env?: Record<string, string>): Promise<string>;
   /** Starts an agent in a pane. One stopped at a question while starting still counts: it is there, waiting on you. */
   startAgent(paneId: string, name: string, harness: Harness, args: string[]): Promise<void>;
+  /**
+   * The office has just started and does not yet know whether this caller's session runs: it is still reattaching to it, or
+   * herdr has not given its first answer. Until then nobody may take the caller for someone else, or for nobody.
+   */
+  pickingUp?(session: SessionInput): boolean;
   /** Reads the agent list again now, rather than waiting for the next change or poll. */
   refresh?(): Promise<void>;
   closePane(paneId: string): Promise<void>;

@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { EffortLevel, McpStdioServerConfig, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import type { Said } from "../../shared/envelope.ts";
-import type { ConversationEntry, Harness, PermissionAnswerGiven, PermissionItem, Presence, SessionHookSet } from "../../shared/types.ts";
+import type { ConversationEntry, Harness, PermissionAnswerGiven, PermissionItem, Presence, SessionHookSet, SessionInput } from "../../shared/types.ts";
 import type { CutSession, LiveAgent, SessionPlace } from "../agent-source.ts";
 import { AgentStartingError } from "../agent-starting.ts";
 import { carriedEffort } from "../crewtree.ts";
@@ -288,6 +288,8 @@ export class SdkSource {
   private readonly runtime: SdkRuntime;
   private readonly options: SdkSourceOptions;
   private readonly entries = new Map<string, Entry>();
+  /** Sessions a start found running and has not joined yet (`pickingUp`). */
+  private readonly reattaching = new Map<string, SdkSessionRecord>();
   /** Records opened to resume a given conversation: their start is refused when claude has no record of it. */
   private readonly resumeOnly = new Set<string>();
   private readonly memory = new Map<string, Map<string, unknown>>();
@@ -438,6 +440,14 @@ export class SdkSource {
       if (record.harness === harness && record.sessionId === sessionId) return `${SDK_HANDLE}${record.id}`;
     }
     return null;
+  }
+
+  /** A session on record whose claude runs, which this office has not joined yet: a restart takes them one after another. */
+  pickingUp(session: SessionInput): boolean {
+    for (const r of this.reattaching.values()) {
+      if (session.paneId === `${SDK_HANDLE}${r.id}` || (!!session.sessionId && r.harness === session.harness && r.sessionId === session.sessionId)) return true;
+    }
+    return false;
   }
 
   /** The running session on a conversation as an inbox task shows it (inbox.ts PresenceSource): by its handle, never its raw id. */
@@ -759,8 +769,9 @@ export class SdkSource {
     const found = this.sessions.recover();
     for (const line of [...found.signalled, ...found.refused]) this.log(`sdk: ${line}`);
     for (const record of [...found.cut, ...found.ended]) this.options.permissions?.sessionGone(record.id, "the session stopped while the office was away");
+    for (const record of found.running) this.reattaching.set(record.id, record);
     for (const record of found.running) {
-      await this.run(record, "attach", null).catch((err: unknown) => {
+      await this.run(record, "attach", null).finally(() => this.reattaching.delete(record.id)).catch((err: unknown) => {
         this.sessions.setState(record.id, "cut", `could not reattach: ${errorText(err)}`);
         this.options.permissions?.sessionGone(record.id, "the session could not be reattached");
         this.log(`sdk: session ${record.id} could not be reattached: ${errorText(err)}`);
