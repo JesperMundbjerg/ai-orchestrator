@@ -223,10 +223,12 @@ export const DETAIL: Record<string, string> = {
   "agent": `  inbox agent model NAME MODEL    change the model a running Claude session in the office is on, without stopping it: from its
                                   next request on, a running turn's included, and kept when it is resumed or restarted. NAME is
                                   its office name or the name its session was started under; MODEL is a model id
-                                  (claude-opus-5-6) or claude's own alias (opus). An agent in a terminal: /model there. To another harness: inbox switch`,
+                                  (claude-opus-5-6) or claude's own alias (opus). An agent in a terminal: /model there. To another harness: inbox switch.
+                                  A session above the highest effort MODEL may run at comes down to it with the change`,
   "switch": `  inbox switch NAME [--to claude|pi] [--model M] [--effort E]
                                   move an agent to the other harness: it writes a handoff, a new session takes over its
-                                  name, team, role and messages, and its old pane closes; the model follows the crew guide
+                                  name, team, role and messages, and its old pane closes; the model follows the crew guide;
+                                  an effort above the highest its model may run at (inbox crew says it) is refused
   inbox switch --all-from pi      the same for every running agent on that harness, one by one
   inbox switch NAME --no-handoff  the same, for an agent that cannot answer (its model is unavailable): the old session is not
                                   asked; the office writes a factual handoff (checkout, git state, old transcript, open items,

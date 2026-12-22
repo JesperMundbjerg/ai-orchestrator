@@ -25,8 +25,8 @@ import { mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSwitch, Harness, SwitchOffer, SwitchStep, SwitchesView, WorldAgent } from "../shared/types.ts";
 import { HARNESS_INFO } from "../shared/harnesses.ts";
-import { DEFAULT_LEAD, MIXED, defaultBackup, type CrewChoice, type CrewRule, type CrewTree } from "../shared/crewtree.ts";
-import { startedChoice, startFlags } from "./crewtree.ts";
+import { DEFAULT_LEAD, MIXED, allowedEffort, defaultBackup, effortRefusal, type CrewChoice, type CrewRule, type CrewTree } from "../shared/crewtree.ts";
+import { CLAUDE_MODELS, startedChoice, startFlags } from "./crewtree.ts";
 import { InboxError } from "./errors.ts";
 import { AgentStartingError } from "./agent-starting.ts";
 import { codeOf, paneMissing } from "./upstream/herdr-refusal.ts";
@@ -270,8 +270,12 @@ export class Switches {
     }
     if (opts.effort !== undefined && opts.effort !== null && opts.effort !== "") {
       if (typeof opts.effort !== "string" || !/^[a-z]{1,16}$/.test(opts.effort)) throw new InboxError(400, "an effort is a word such as high");
+      const above = effortRefusal(CLAUDE_MODELS, choice.model, opts.effort);
+      if (above) throw new InboxError(400, above);
       choice.effort = opts.effort;
     }
+    // The guide's level was for the guide's model: one named here may have a lower highest.
+    choice.effort = allowedEffort(CLAUDE_MODELS, choice.model, choice.effort);
     return choice;
   }
 

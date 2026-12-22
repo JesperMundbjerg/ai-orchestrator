@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { MIXED, modelOptions, newRuleId, validateCrewTree, type CrewCatalog, type CrewChoice, type CrewRule, type CrewTree, type CrewTreeState } from "../../shared/crewtree.ts";
+import { MIXED, effortsFor, modelOptions, withAllowedEffort, newRuleId, validateCrewTree, type CrewCatalog, type CrewChoice, type CrewRule, type CrewTree, type CrewTreeState } from "../../shared/crewtree.ts";
 import { api } from "../api.ts";
 import { TALK_LABEL, talkSwitch, withTalk } from "../crewChoice.ts";
 import "./CrewGuide.css";
@@ -296,15 +296,17 @@ function Pair({ value, catalog, mode, office, lead, errors, onChange }: { value:
 /** Harness, model and effort, each from the catalog the service supplies; `avoid` leaves one harness out of the choices. */
 function Picker({ title, off, value, avoid, catalog, office, lead, errors, onChange }: { title: string; off: boolean; value: CrewChoice; avoid?: string; catalog: CrewCatalog; office?: boolean | null; lead?: boolean; errors: (field: string) => string | undefined; onChange: (c: CrewChoice) => void }) {
   const harness = catalog.harnesses.find((h) => h.id === value.harness);
+  // What the service's catalog lets this model run at: a level above its highest is never offered.
+  const efforts = effortsFor(catalog, value.harness, value.model);
   const setHarness = (id: string) => {
     const h = catalog.harnesses.find((x) => x.id === id)!;
-    onChange({
+    onChange(withAllowedEffort(catalog, {
       harness: id,
       model: h.models[0]?.id ?? "",
       effort: h.efforts.includes(value.effort) ? value.effort : h.efforts.find((e) => e === "medium") ?? h.efforts[0] ?? "",
       ...(value.talk ? { talk: value.talk } : {}),
       ...(value.backend && (lead ? h.officeLead : h.office) ? { backend: value.backend } : {}),
-    });
+    }));
   };
   const inOffice = value.backend === "sdk";
   // Offered where the service runs sessions in the office and this harness can run there; kept visible while set, so it can be cleared.
@@ -329,7 +331,7 @@ function Picker({ title, off, value, avoid, catalog, office, lead, errors, onCha
         {harness && !harness.models.length ? (
           <input value={value.model} placeholder="model id" onChange={(e) => onChange({ ...value, model: e.target.value })} />
         ) : (
-          <select value={value.model} onChange={(e) => onChange({ ...value, model: e.target.value })} title={value.model}>
+          <select value={value.model} onChange={(e) => onChange(withAllowedEffort(catalog, { ...value, model: e.target.value }))} title={value.model}>
             {value.model ? null : <option value="">Choose a model</option>}
             {modelOptions(catalog, value).map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
           </select>
@@ -339,8 +341,8 @@ function Picker({ title, off, value, avoid, catalog, office, lead, errors, onCha
       <label className="field">
         <span>Effort</span>
         <select value={value.effort} onChange={(e) => onChange({ ...value, effort: e.target.value })}>
-          {harness?.efforts.includes(value.effort) ? null : <option value={value.effort}>{value.effort || "Choose"}</option>}
-          {harness?.efforts.map((e) => <option key={e} value={e}>{e}</option>)}
+          {efforts.includes(value.effort) ? null : <option value={value.effort}>{value.effort || "Choose"}</option>}
+          {efforts.map((e) => <option key={e} value={e}>{e}</option>)}
         </select>
         {errors("effort") ? <em className="crew-error">{errors("effort")}</em> : null}
       </label>

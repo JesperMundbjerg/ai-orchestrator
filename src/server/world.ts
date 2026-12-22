@@ -25,6 +25,7 @@ import { modelLabel } from "../shared/models.ts";
 import { Activity } from "./activity.ts";
 import { ReviewFallback } from "./review-fallback.ts";
 import { CLAUDE_MODELS, type CrewTreeStore } from "./crewtree.ts";
+import { effortAllowed, effortRefusal } from "../shared/crewtree.ts";
 import { ADAPTER_FILE } from "./adapter.ts";
 import type { Inbox as InboxService, OfficeInputs } from "./inbox.ts";
 import type { LaneRegistration } from "./queue.ts";
@@ -367,7 +368,7 @@ export class World {
         ...this.activityOf(str(row.id), a.status),
         model: running.model,
         sessionName: this.activity.sessionNameOf(str(row.id), sessionId),
-        ...this.controls(a.harness, sessionId, a.paneId, str(row.role) as AgentRole, str(row.id), running.effort),
+        ...this.controls(a.harness, sessionId, a.paneId, str(row.role) as AgentRole, str(row.id), running.model?.id ?? null, running.effort),
         ran: Boolean(row.ran_at),
         ...(Number(row.talk) === 2 ? { talk: 2 as const } : {}),
       };
@@ -470,6 +471,8 @@ export class World {
     const office = !!agent?.paneId && !!this.source?.inOffice?.(agent.paneId);
     const sessionId = !agent ? null : office ? this.officeEffort(agent.harness, agent.paneId!, now) : (this.roster.join(this.inbox().tasks).find((a) => a.identity === agent.identity)?.sessionId ?? null);
     if (!agent?.paneId || !sessionId || !agent.capabilities?.changeEffort) throw new InboxError(409, "this agent has no session-only effort control");
+    const above = typeof level === "string" ? effortRefusal(CLAUDE_MODELS, agent.model?.id ?? agent.capabilities.changeModel?.current, level) : null;
+    if (above) throw new InboxError(400, above);
     const result = this.efforts.request(agent.harness, sessionId, level, now);
     // The office holds this session's effort: it changes it itself, and the session's answer settles the request.
     if (office && this.source?.effort?.(agent.paneId) && this.source.setEffort) {
@@ -502,9 +505,10 @@ export class World {
   /**
    * Changes the model a running session the office runs is on, from its next model request on (a running turn's included),
    * and keeps it for its next start. `ref` is the agent's id, its office name, or the name its session was started under when
-   * one session has it (as `inbox say` finds one). Resolves once claude took it; rejects with why not.
+   * one session has it (as `inbox say` finds one). A session above the model's highest effort is brought down to it, and
+   * `effort` says to what. Resolves once claude took it; rejects with why not.
    */
-  async setModel(ref: string, wanted: string): Promise<{ ok: true; agentName: string; model: string; was: string | null }> {
+  async setModel(ref: string, wanted: string): Promise<{ ok: true; agentName: string; model: string; was: string | null; effort?: string }> {
     const model = wanted.trim();
     if (!MODEL_ID.test(model)) throw new InboxError(400, `${JSON.stringify(wanted)} is not a model id: name one such as claude-opus-5-6, or opus`);
     const name = ref.trim().toLowerCase();
@@ -519,24 +523,28 @@ export class World {
         ? `${agent.name}'s session has no model the office changes: only a running Claude session has`
         : `${agent.name} does not run in the office: change its model in its own terminal (/model)`, "model_unavailable");
     }
+    const before = this.source.effort?.(agent.paneId)?.current ?? null;
     await this.source.setModel(agent.paneId, model);
+    const after = this.source.effort?.(agent.paneId)?.current ?? null;
     this.invalidate();
     this.onChange("activity");
-    return { ok: true, agentName: agent.name, model, was: agent.model?.id ?? control.current };
+    return { ok: true, agentName: agent.name, model, was: agent.model?.id ?? control.current, ...(after && after !== before ? { effort: after } : {}) };
   }
 
   /** Effort control, and for a session the office runs itself, its conversation view, Stop and its model. */
-  private controls(harness: Harness, sessionId: string | null, paneId: string | null, role: AgentRole, id: string, observed?: string | null): Pick<WorldAgent, "capabilities" | "effort"> {
+  private controls(harness: Harness, sessionId: string | null, paneId: string | null, role: AgentRole, id: string, model: string | null, observed?: string | null): Pick<WorldAgent, "capabilities" | "effort"> {
     const now = this.now().getTime();
     const office = !!paneId && !!this.source?.inOffice?.(paneId);
     const found = office ? this.efforts.view(harness, this.officeEffort(harness, paneId!, now), now) : this.efforts.view(harness, sessionId, now, observed);
     // An office session with nothing to say yet (still starting) has no control, not a terminal command's reason for none.
     const view = office && !found.effort ? { capabilities: {} } : found;
     const move = this.moves()?.offer({ harness, role, paneId, id }) ?? null;
-    const capabilities = { ...view.capabilities, ...(move ? { move } : {}) };
+    const running = office ? (this.source?.model?.(paneId!) ?? null) : null;
+    // Only the levels its model may run at are offered (crewtree.ts CLAUDE_MODELS).
+    const levels = view.capabilities.changeEffort?.levels.filter((e) => effortAllowed(CLAUDE_MODELS, model ?? running?.current, e));
+    const capabilities = { ...view.capabilities, ...(levels ? { changeEffort: { levels } } : {}), ...(move ? { move } : {}) };
     if (!office) return { ...view, capabilities };
-    const running = this.source?.model?.(paneId!) ?? null;
-    return { ...view, capabilities: { ...capabilities, interrupt: true, conversation: true, ...(running ? { changeModel: { current: running.current, models: CLAUDE_MODELS } } : {}) } };
+    return { ...view, capabilities: { ...capabilities, interrupt: true, conversation: true, ...(running ? { changeModel: { current: running.current, models: CLAUDE_MODELS.map(({ id, label }) => ({ id, label })) } } : {}) } };
   }
 
   /** The most recent part of the agent's conversation, for the office's conversation view. */

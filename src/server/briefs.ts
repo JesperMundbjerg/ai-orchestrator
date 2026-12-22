@@ -8,8 +8,8 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { CrewWorktree, Harness, SessionInput, TalkSeat, Team, TeamBrief, TeamFeature, WorldAgent, WorldState } from "../shared/types.ts";
 import { serviceUrl } from "../shared/agent-client.ts";
-import { DEFAULT_LEAD, type CrewChoice } from "../shared/crewtree.ts";
-import type { CrewTreeStore } from "./crewtree.ts";
+import { DEFAULT_LEAD, effortRule, type CrewChoice } from "../shared/crewtree.ts";
+import { CLAUDE_MODELS, type CrewTreeStore } from "./crewtree.ts";
 import { INBOX_BIN, inboxCommand } from "../shared/pipeline-cli.ts";
 import { withInboxPath } from "./inboxtext.ts";
 import { talkFlags, tomlString } from "./talkflags.ts";
@@ -249,13 +249,13 @@ export class Briefs {
   /**
    * What a lead is told when it starts, for every start the office causes or sees: the founder's delegation rule,
    * the office's lead protocol (with its standing part for a standing team), then its team's own part (text and
-   * role file, read now), which adds to the protocol, and how the team lands work. The only place this is composed:
+   * role file, read now), which adds to the protocol, the founder's rule on a model's effort, and how the team lands work. The only place this is composed:
    * a new lead's system prompt, a takeover brief (switch.ts), `inbox team` and the notice sent to someone made lead
    * all take it from here.
    */
   leadStart(team: Team, members: ReadonlyArray<Pick<WorldAgent, "cwd" | "role">> = [], talk: 1 | 2 = 1): string {
     const own = { text: team.leadRole ?? "", path: team.leadRolePath ?? "" };
-    return [leadBrief(team.name, team.standing, own, this.roleRoots(team, members), talk), this.mergeStart(team, members, true)].filter(Boolean).join("\n");
+    return [leadBrief(team.name, team.standing, own, this.roleRoots(team, members), talk), effortRule(CLAUDE_MODELS), this.mergeStart(team, members, true)].filter(Boolean).join("\n");
   }
 
   /**

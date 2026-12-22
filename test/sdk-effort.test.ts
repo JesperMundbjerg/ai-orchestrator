@@ -67,7 +67,8 @@ test("a Claude session the office runs has its effort changed from the panel: cl
   const record = () => sessions.get(handle.slice(4))!;
   const lines = () => readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
 
-  assert.deepEqual(ada().capabilities?.changeEffort, { levels: ["low", "medium", "high", "xhigh", "max"] }, "the levels the crew guide offers for Claude");
+  assert.deepEqual(ada().capabilities?.changeEffort, { levels: ["low", "medium", "high"] }, "the levels the crew guide offers for Opus 5.6");
+  assert.throws(() => world.setEffort(ada().id, "xhigh"), /Opus 5\.6 runs at high effort at most/);
   assert.equal(ada().capabilities?.effortUnavailable, undefined, "not a terminal's reason for none");
   assert.equal(ada().effort?.current, "high", "the level it was started at");
   clock += 60_000;
@@ -85,9 +86,9 @@ test("a Claude session the office runs has its effort changed from the panel: cl
   assert.throws(() => world.setEffort(ada().id, "ultra"), /unsupported effort level/);
 
   writeFileSync(refuse, "");
-  world.setEffort(ada().id, "max");
+  world.setEffort(ada().id, "medium");
   await until(() => ada().effort?.request?.state === "failed", "claude's refusal to settle the request");
-  assert.match(ada().effort?.request?.error ?? "", /Claude did not take effort max/);
+  assert.match(ada().effort?.request?.error ?? "", /Claude did not take effort medium/);
   assert.equal(ada().effort?.current, "low", "it runs at the level it had");
   assert.equal(record().effort, "low");
 });

@@ -16,7 +16,7 @@ import { INBOX_BIN } from "../src/shared/pipeline-cli.ts";
 import type { InboxState, ItemDetail, PendingReply, SubmitInput, Task } from "../src/shared/types.ts";
 import { closeServer, listenMade, tempDir } from "./helpers.ts";
 import { until } from "./keeper-helpers.ts";
-import { scriptedClaude, state } from "./scripted-claude.ts";
+import { init, scriptedClaude, state } from "./scripted-claude.ts";
 
 const RULES = { defaultMode: null, allow: [], ask: [], deny: [], notes: [] };
 const OPTIONS = [
@@ -223,4 +223,15 @@ test("a session that ended sends no more cards by its handle, and its task still
   await o.get("/api/state");
   await o.get("/api/world");
   assert.ok(!JSON.stringify(o.db.prepare("SELECT detail FROM events").all()).includes(o.raw), "nor is it in the history");
+});
+
+test("a session of the office's own found running Opus 5.6 above high is brought down, and its lead is told by the office, not the founder", async (t) => {
+  const o = await office(t);
+  const id = o.sdk.live()[0]!.paneId.slice(4);
+  o.db.prepare("UPDATE sdk_sessions SET effort = 'max' WHERE id = ?").run(id);
+  o.claude.latest().emit(init("claude-opus-5-6"));
+  await until(() => o.world.messages.list().some((m) => /Now at high effort, not max as before \(Opus 5\.6 runs at high at most\): /.test(m.text)), "the office's notice to the lead");
+  const said = o.world.messages.list().filter((m) => /brought down the effort/.test(m.text));
+  assert.equal(said.length, 1);
+  assert.deepEqual(said[0]!.deliveries.map((d) => d.agentId), [o.ada().id]);
 });

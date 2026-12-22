@@ -314,7 +314,7 @@ export const agentOperations = {
   withdraw: post("/api/agent/withdraw", closeItemSchema, itemResponse),
   resolve: post("/api/agent/resolve", closeItemSchema, itemResponse),
   reply: post("/api/agent/item-reply", itemReplySchema, itemMessageResponse),
-  agentModel: post("/api/world/agent-model", agentModelSchema, object({ ok: boolean, agentName: text, model: text, was: nullText })),
+  agentModel: post("/api/world/agent-model", agentModelSchema, object({ ok: boolean, agentName: text, model: text, was: nullText, effort: optional(text) })),
   switchAgent: post("/api/world/switches", switchSchema, switchResponse),
   switchAll: post("/api/world/switches/all-from", switchAllSchema, object({ batchId: text, switches: list(switchResponse), skipped: list(object({ name: text, why: text })) })),
 };

@@ -192,6 +192,18 @@ test("an offline agent skips the handoff and starts beside its lead", async () =
   assert.deepEqual([after.name, after.harness, after.teamId, after.paneId], [member.name, "claude", member.teamId, "new1"]);
 });
 
+test("a switch refuses a level above the model's highest, and one that only names the model starts it at a level it may run at", async () => {
+  const h = fakeHerdr();
+  const { world, switches } = office(undefined, h);
+  h.setLive([agent("p1", "/one", "pi", "one")]);
+  const id = world.state().agents.find((a) => a.paneId === "p1")!.id;
+  for (const model of ["opus", "claude-opus-5-6"]) for (const effort of ["xhigh", "max"]) {
+    assert.throws(() => switches.start(id, { to: "claude", model, effort }), new RegExp(`Opus 5\\.6 runs at high effort at most, on every team, so not at ${effort}: choose high or lower`));
+  }
+  assert.deepEqual(h.events, [], "nothing started");
+  assert.equal(switches.start(id, { to: "claude", model: "fable", effort: "xhigh" }).effort, "xhigh", "another model has no limit");
+});
+
 test("no handoff in time, or a harness that will not start: the agent is left as it was", async () => {
   const h = fakeHerdr();
   const { world, switches } = office(undefined, h, "mixed", { handoffMs: 40 });

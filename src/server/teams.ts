@@ -11,7 +11,7 @@ import type { CrewStarted, CrewWorktree, CrewWorktreeMade, FinishedProjectView, 
 import { parseWrites } from "../shared/surface.ts";
 import type { CrewChoice } from "../shared/crewtree.ts";
 import { CrewWrites } from "./crewwrites.ts";
-import { startFlags, type CrewTreeStore } from "./crewtree.ts";
+import { carriedEffort, startFlags, type CrewTreeStore } from "./crewtree.ts";
 import { talkFlags, talkOf } from "./talkflags.ts";
 import { withInboxPath } from "./inboxtext.ts";
 import { InboxError } from "./errors.ts";
@@ -1584,7 +1584,9 @@ export class Teams {
     let resumed = false;
     const cwd = (() => { try { return realpathSync(path); } catch { return path; } })();
     const slug = `lead-${place.slug}`.slice(0, 32).replace(/-+$/, "");
-    const flags = lead?.model && lead.effort ? ["--model", lead.model, "--effort", lead.effort] : startFlags(this.crew?.lead() ?? FIRST_MATE_CHOICE);
+    // Its level then, brought down when its model may no longer run at it.
+    const level = carriedEffort(lead?.model ?? null, lead?.effort ?? null);
+    const flags = lead?.model && level.effort ? ["--model", lead.model, "--effort", level.effort] : startFlags(this.crew?.lead() ?? FIRST_MATE_CHOICE);
     let leadHandle = paneId;
     let office = "";
     if (!lead) why = "no lead was recorded";
@@ -1636,7 +1638,7 @@ export class Teams {
       note = resumed ? revivedNote(p, where, landed, now) : `This project, ${p.name}, is revived; its lead's conversation could not come back (${why}).`;
     }
     await this.kickoff(team, leadHandle, note);
-    const how = resumed ? `its lead's conversation is resumed${leadHandle !== paneId ? " in the office" : ""}` : `its lead starts fresh with a handoff (${why})`;
+    const how = resumed ? `its lead's conversation is resumed${leadHandle !== paneId ? " in the office" : ""}${level.said ? `, ${level.said}` : ""}` : `its lead starts fresh with a handoff (${why})`;
     return { ok: true, team: this.store.team(team.id), resumed, note: `${p.name} is revived as ${name} in ${path} on ${place.branch}, from ${landing}; ${how}.${office}` };
   }
 
@@ -1673,7 +1675,8 @@ export class Teams {
     if (shared && !me.cwd) throw new InboxError(409, `${s.name} worked in the project's own checkout, and the office does not know yours`);
     if (shared && !inOffice && !this.source.openPane) throw new InboxError(409, `${s.name} worked in the project's own checkout, and this herdr cannot open a pane in yours`);
     const name = this.freeAgentName(s.name);
-    const flags = s.model && s.effort ? ["--model", s.model, "--effort", s.effort] : s.model ? ["--model", s.model] : [];
+    const level = carriedEffort(s.model, s.effort);
+    const flags = s.model && level.effort ? ["--model", s.model, "--effort", level.effort] : s.model ? ["--model", s.model] : [];
     const brief = crewMemberBrief(team.name, me.name, 1);
     // Its old crew worktree's name again when it is free.
     const repoRoot = me.cwd ? this.repos.checkout(me.cwd)?.repoRoot ?? null : null;
@@ -1729,7 +1732,7 @@ export class Teams {
     const where = handle.startsWith("sdk:") ? "in the office" : "in a terminal";
     return {
       ok: true, name, inOffice: handle.startsWith("sdk:"), path: cwd, branch: worktree?.branch ?? null,
-      note: `${s.name} is back ${where} as ${name}, with its own conversation, ${worktree ? `in a new crew worktree ${cwd} on ${worktree.branch}` : `in your checkout ${cwd}`}; give it its task with say.${office}`,
+      note: `${s.name} is back ${where} as ${name}, with its own conversation, ${worktree ? `in a new crew worktree ${cwd} on ${worktree.branch}` : `in your checkout ${cwd}`}; give it its task with say.${level.said ? ` It runs ${level.said}.` : ""}${office}`,
     };
   }
 

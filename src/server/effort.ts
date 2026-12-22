@@ -1,6 +1,6 @@
 // Session-only control. No terminal commands: a live integration advertises and applies it.
 import { randomUUID } from "node:crypto";
-import type { AgentEffort, Capabilities, EffortReport, Harness } from "../shared/types.ts";
+import type { AgentEffort, Capabilities, EffortReport, Harness, WorldAgent } from "../shared/types.ts";
 import { InboxError } from "./errors.ts";
 
 interface SessionEffort { value: AgentEffort; levels: string[]; seen: number; requested: number }
@@ -8,6 +8,62 @@ const FRESH = 15_000;
 export const EFFORT_TIMEOUT_MS = 30_000;
 export const isEffortLevel = (v: unknown): v is string => typeof v === "string" && /^[a-z][a-z0-9_-]{0,23}$/.test(v);
 const level = isEffortLevel;
+
+/**
+ * Tells a lead which of its team the office itself brought down to their model's highest effort (crewtree.ts
+ * `carriedEffort`), itself included. Those within `waitMs` of each other go in one line, and so do all an office restart
+ * finds (`gather`), however long its sessions take to come back. Never said again for a session that stays as it was brought down: its record has the new level.
+ */
+export class LoweredEfforts {
+  private waiting = new Map<string, string>();
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private gathering = false;
+  private readonly o: { agents: () => Pick<WorldAgent, "id" | "name" | "teamId" | "role" | "paneId">[]; tell: (leadId: string, text: string) => void; log: (line: string) => void; waitMs?: number };
+  constructor(o: LoweredEfforts["o"]) { this.o = o; }
+
+  /** `who`: the agent's id, or the handle of its session. `how`: "at high effort, not max as before (…)". */
+  add(who: string, how: string): void {
+    this.waiting.set(who, how);
+    this.wait();
+  }
+
+  /** Keeps what comes until `work` (the office's own start) is done. */
+  gather(work: Promise<unknown>): void {
+    this.gathering = true;
+    const done = () => { this.gathering = false; this.wait(); };
+    work.then(done, done);
+  }
+
+  private wait(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    if (this.gathering || !this.waiting.size) return;
+    this.timer = setTimeout(() => this.flush(), this.o.waitMs ?? 2_000);
+    this.timer.unref();
+  }
+
+  /** Says what waits now: at the end of the wait, and as the office stops. */
+  flush(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    const waiting = [...this.waiting];
+    this.waiting.clear();
+    if (!waiting.length) return;
+    const agents = this.o.agents();
+    const byLead = new Map<string, Map<string, string[]>>();
+    for (const [id, how] of waiting) {
+      const agent = agents.find((a) => a.id === id || a.paneId === id);
+      const lead = agent?.role === "lead" ? agent : agent?.teamId ? agents.find((a) => a.teamId === agent.teamId && a.role === "lead") : undefined;
+      if (!agent || !lead) { this.o.log(`effort: ${agent?.name ?? id} runs ${how}; it has no lead to tell`); continue; }
+      const hows = byLead.get(lead.id) ?? new Map<string, string[]>();
+      hows.set(how, [...(hows.get(how) ?? []), agent.name]);
+      byLead.set(lead.id, hows);
+    }
+    for (const [lead, hows] of byLead) {
+      this.o.tell(lead, `The office brought down the effort on your team; nothing to do. ${[...hows].map(([how, names]) => `Now ${how}: ${names.join(", ")}.`).join(" ")}`);
+    }
+  }
+}
 
 export class Efforts {
   private sessions = new Map<string, SessionEffort>();

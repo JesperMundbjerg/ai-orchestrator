@@ -187,6 +187,28 @@ test("reviving resumes the lead's own conversation from the office's copy, in a 
   for (const secret of [LEAD, CREW, copy.path]) assert.ok(!JSON.stringify(after).includes(secret), "the view keeps tokens and paths to itself");
 });
 
+test("a revived lead and crew member that ran Opus 5.6 above high come back at high, and it is said; another model keeps its level", async (t) => {
+  const s = setup(t);
+  const set = (id: string, model: string, effort: string) => s.db.prepare("UPDATE finished_sessions SET model = ?, effort = ? WHERE agent_id = ?").run(model, effort, id);
+  const { team, lead, crew } = await finished(s);
+  set(lead.id, "claude-opus-5-6", "xhigh");
+  set(crew.id, "claude-opus-5-6", "max");
+  const flags = () => { const a = s.f.started.at(-1)!.args; return [a[a.indexOf("--model") + 1], a[a.indexOf("--effort") + 1]]; };
+  const result = await s.world.revive(team.id);
+  assert.deepEqual(flags(), ["claude-opus-5-6", "high"]);
+  assert.match(result.note, /its lead's conversation is resumed, at high effort, not xhigh as before \(Opus 5\.6 runs at high at most\)/);
+  s.world.invalidate();
+  const by = { harness: "claude" as const, sessionId: LEAD, paneId: s.f.started[0]!.paneId, cwd: result.team.path! };
+  assert.match((await s.world.reviveCrew(by, crew.name)).note, /It runs at high effort, not max as before/);
+  assert.deepEqual(flags(), ["claude-opus-5-6", "high"]);
+
+  const other = setup(t);
+  const done = await finished(other);
+  other.db.prepare("UPDATE finished_sessions SET model = 'claude-fable-5-2', effort = 'xhigh' WHERE agent_id = ?").run(done.lead.id);
+  assert.doesNotMatch((await other.world.revive(done.team.id)).note, /effort/);
+  assert.ok(other.f.started[0]!.args.join(" ").includes("--model claude-fable-5-2 --effort xhigh"));
+});
+
 test("a lead whose transcript is gone starts fresh, with a handoff built from the records", async (t) => {
   const s = setup(t);
   const { atoms, f, world, transcript, transcripts } = s;

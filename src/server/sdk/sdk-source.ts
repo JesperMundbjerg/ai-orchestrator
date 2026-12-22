@@ -15,6 +15,7 @@ import type { Said } from "../../shared/envelope.ts";
 import type { ConversationEntry, Harness, PermissionAnswerGiven, PermissionItem, Presence, SessionHookSet } from "../../shared/types.ts";
 import type { LiveAgent, SessionPlace } from "../agent-source.ts";
 import { AgentStartingError } from "../agent-starting.ts";
+import { carriedEffort } from "../crewtree.ts";
 import { InboxError } from "../errors.ts";
 import { serviceUrl } from "../../shared/agent-client.ts";
 import { HARNESS_INFO } from "../../shared/harnesses.ts";
@@ -255,6 +256,8 @@ export interface SdkSourceOptions {
    * how long `releaseIn` waits for those of a session it ended by its record (`leftoverMs`: its keeper's own grace included).
    */
   release?: { releaseMs?: number; pollMs?: number; leftoverMs?: number };
+  /** A running session was brought down to its model's highest effort by the office itself, asked by nobody: said once (`how`: "at high effort, …"). */
+  lowered?: (handle: string, how: string) => void;
   /** How long a change of model waits for claude's answer. */
   modelMs?: number;
   log?: (line: string) => void;
@@ -614,23 +617,63 @@ export class SdkSource {
    * From claude's next model request on, a running turn's included, and kept on the record, so a reattach reads it and a
    * resume and a restart at login start on it. Rejects, changing nothing, when claude refuses. A claude that has not answered
    * within the bound rejects too; should it still take the model later, the record then says so.
+   *
+   * A session above the new model's highest effort is brought down to it first, so no request of the new model runs above
+   * it, and back up when claude refuses the model. Going back to another model later leaves it at the lower level.
    */
   async setModel(handle: string, model: string): Promise<void> {
     const entry = this.entries.get(recordId(handle));
     if (!entry || !(entry.driver instanceof ClaudeDriver)) throw new InboxError(409, `${handle} has no model the office changes`);
     const driver = entry.driver;
-    const taken = driver.setModel(model).then((done) => {
+    const before = this.sessions.get(entry.record.id)?.effort ?? null;
+    const { effort, said } = carriedEffort(model, before);
+    const lower = async () => {
+      if (said && !(await driver.setEffort(effort as EffortLevel))) throw new InboxError(409, `Claude did not take effort ${effort}, the most ${model} may run at, so its model was not changed`);
+    };
+    const change = () => driver.setModel(model).then(async (done) => {
       if (!done) throw new InboxError(409, `${handle} is not running`);
+      if (said) this.sessions.setEffort(entry.record.id, effort!);
       this.sessions.setModel(entry.record.id, model);
       entry.running?.changed(model);
       this.onChange();
-    }, (err: unknown) => { throw new InboxError(409, `Claude did not take the model ${model}: ${errorText(err)}`, "model_refused"); });
+    }, async (err: unknown) => {
+      if (said) await driver.setEffort(before as EffortLevel);
+      throw new InboxError(409, `Claude did not take the model ${model}: ${errorText(err)}`, "model_refused");
+    });
+    const taken = said ? lower().then(change) : change();
     const { modelMs = 30_000 } = this.options;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_done, fail) => {
       timer = setTimeout(() => fail(new InboxError(504, `Claude has not answered whether it takes the model ${model}; it may still take it`, "model_unanswered")), modelMs);
     });
     try { await Promise.race([taken, late]); } finally { clearTimeout(timer); }
+  }
+
+  /**
+   * Brings a running Claude session down to its model's highest effort when it is above: one started before the rule that
+   * the office reattaches, or one whose model claude only named once it ran (none given, or claude's `default`).
+   */
+  private holdEffort(entry: Entry): void {
+    this.lowerEffort(entry).catch((err: unknown) => this.log(`sdk: session ${entry.record.id}: its effort could not be looked at: ${errorText(err)}`));
+  }
+
+  private async lowerEffort(entry: Entry): Promise<void> {
+    const record = this.sessions.get(entry.record.id);
+    if (!record || !(entry.driver instanceof ClaudeDriver)) return;
+    const { effort, said } = carriedEffort(entry.running?.id ?? record.model, record.effort);
+    if (!said) return;
+    if (!(await entry.driver.setEffort(effort as EffortLevel))) return this.log(`sdk: session ${record.id} is above its model's highest effort, and claude did not take ${effort}`);
+    // Two looks at once bring it down once.
+    if (this.sessions.get(record.id)?.effort !== record.effort) return;
+    this.sessions.setEffort(record.id, effort!);
+    this.options.lowered?.(`${SDK_HANDLE}${record.id}`, said);
+    this.onChange();
+  }
+
+  /** The model claude says it runs was another than the one shown. */
+  private modelLearnt(entry: Entry): void {
+    this.onChange();
+    this.holdEffort(entry);
   }
 
   /** What a session's own integration reported its effort to be (Pi's office extension): kept for its next start. */
@@ -707,6 +750,7 @@ export class SdkSource {
       connection.started?.();
       this.entries.set(record.id, entry);
       this.sessions.setState(record.id, toRecordState(driver.state), driver.why);
+      this.holdEffort(entry);
       this.onChange();
     } catch (err) {
       connection?.detach();
@@ -906,11 +950,11 @@ export class SdkSource {
     if (event.type === "note") return this.log(`sdk: session ${entry.record.id}: ${event.text}`);
     if (event.type === "gap") return this.log(`sdk: session ${entry.record.id}: lines through ${event.through} were dropped while no office read them`);
     if (event.type === "init") {
-      if (entry.running?.begins(event.model)) this.onChange();
+      if (entry.running?.begins(event.model)) this.modelLearnt(entry);
       return;
     }
     if (event.type === "message") {
-      if (entry.running?.read(event.message as Parameters<RunningModel["read"]>[0])) this.onChange();
+      if (entry.running?.read(event.message as Parameters<RunningModel["read"]>[0])) this.modelLearnt(entry);
       if (event.message.type === "assistant" || event.message.type === "user" || event.message.type === "result") this.onConversation();
       return;
     }

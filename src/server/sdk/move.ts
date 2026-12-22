@@ -10,6 +10,7 @@
 import type { AgentMoved, Harness, WorldAgent } from "../../shared/types.ts";
 import type { LiveAgent, SessionPlace } from "../agent-source.ts";
 import { briefFlags, hookSettings, resumeFlags } from "../briefs.ts";
+import { carriedEffort } from "../crewtree.ts";
 import { InboxError } from "../errors.ts";
 import { talkFlags } from "../talkflags.ts";
 import type { SdkSessionRecord } from "./sessions.ts";
@@ -52,6 +53,8 @@ export interface MoveOptions {
   talk?: (agentId: string) => 1 | 2;
   /** A lead's brief as the office composes it now for its checkout (briefs.ts leadStartFor), or null when it leads no team. */
   brief?: (agentId: string, cwd: string) => string | null;
+  /** A session started again at a lower effort than it ran at, since its model may not run at that one: said once (`how`: "at high effort, …"). */
+  lowered?: (agent: WorldAgent, how: string) => void;
   /** How long a closed pane may take to be gone from herdr. */
   goneMs?: number;
   pollMs?: number;
@@ -65,7 +68,15 @@ interface Place {
   cwd: string;
   sessionId: string;
   model: string | null;
+  /** The level it starts again at: the one it ran at, or its model's highest when that was above it (`lowered` says so). */
   effort: string | null;
+  lowered: string | null;
+}
+
+/** The place with its level as its model may run at it now. */
+function placed(at: Omit<Place, "lowered">): Place {
+  const { effort, said } = carriedEffort(at.model, at.effort);
+  return { ...at, effort, lowered: said };
 }
 
 const SDK = "sdk:";
@@ -75,7 +86,7 @@ export class Moves {
   private moving = new Set<string>();
 
   constructor(options: MoveOptions) {
-    this.o = { changed: () => {}, held: () => new Set(), talk: () => 1, brief: () => null, goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
+    this.o = { changed: () => {}, held: () => new Set(), lowered: () => {}, talk: () => 1, brief: () => null, goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
   }
 
   /** Where the founder can move `agent` (its capability): what can be read without the disk. Whether it is free is the move's check. */
@@ -118,7 +129,7 @@ export class Moves {
     if (!terminal?.available()) throw new InboxError(409, "herdr is not running, so the office cannot reach its terminal");
     const live = terminal.live().find((l) => l.paneId === pane);
     if (!live?.name || !live.sessionId || !live.cwd) throw new InboxError(409, `${agent.name} was not started by name in herdr, so the office cannot carry its session over`);
-    const at: Place = { agent, name: live.name, cwd: live.cwd, sessionId: live.sessionId, model: agent.model?.id ?? null, effort: agent.effort?.current ?? null };
+    const at = placed({ agent, name: live.name, cwd: live.cwd, sessionId: live.sessionId, model: agent.model?.id ?? null, effort: agent.effort?.current ?? null });
     if (!(await this.o.office.recorded(at.cwd, at.sessionId))) throw new InboxError(409, `claude has no record of ${agent.name}'s conversation yet, so the office cannot resume it`);
     const args = this.args(at);
 
@@ -132,6 +143,7 @@ export class Moves {
     }
     try {
       await this.o.office.startAgent(handle, at.name, "claude", args);
+      this.sayLowered(at);
       return { agentId: agent.id, runs: "office" };
     } catch (err) {
       const why = (err as Error).message;
@@ -150,7 +162,7 @@ export class Moves {
     if (!terminal?.available()) throw new InboxError(409, "herdr is not running, so there is no terminal to move to");
     const held = this.o.office.session(handle);
     if (!held?.sessionId || !held.name) throw new InboxError(409, `the office has no conversation of ${agent.name}'s to carry over`);
-    const at: Place = { agent, name: held.name, cwd: held.cwd, sessionId: held.sessionId, model: held.model, effort: held.effort };
+    const at = placed({ agent, name: held.name, cwd: held.cwd, sessionId: held.sessionId, model: held.model, effort: held.effort });
     this.args(at); // a lead whose brief cannot be composed is refused here, before its session ends
     // Its running calls finish and its claude exits; only then may a terminal resume the conversation.
     await this.o.office.closePane(handle);
@@ -183,7 +195,7 @@ export class Moves {
     if (this.o.held().has(agent.id)) throw new InboxError(409, `${agent.name} is being switched to another harness`);
     if (agent.paneId) throw new InboxError(409, `${agent.name} runs already (${agent.paneId.startsWith(SDK) ? "in the office" : "in a terminal"})`);
     if (record.harness === "claude" && !(await this.o.office.recorded(record.cwd, record.sessionId))) throw new InboxError(409, `claude has no record of ${agent.name}'s conversation`);
-    const at: Place = { agent, name: record.name, cwd: record.cwd, sessionId: record.sessionId, model: record.model, effort: record.effort };
+    const at = placed({ agent, name: record.name, cwd: record.cwd, sessionId: record.sessionId, model: record.model, effort: record.effort });
     const args = record.harness === "pi"
       ? [...(at.model ? ["--model", at.effort ? `${at.model}:${at.effort}` : at.model] : []), ...talkFlags("pi", this.o.talk(agent.id))]
       : this.args(at);
@@ -196,6 +208,7 @@ export class Moves {
         await this.o.office.closePane(handle).catch(() => {});
         throw err;
       }
+      this.sayLowered(at);
       return handle;
     } finally {
       this.moving.delete(agent.id);
@@ -233,6 +246,7 @@ export class Moves {
     const terminal = this.o.terminal!;
     const pane = await terminal.openPane(at.cwd, null, at.agent.name);
     await terminal.startAgent(pane, at.name, "claude", [...this.args(at), ...resumeFlags(at.sessionId)]);
+    this.sayLowered(at);
   }
 
   /** Where the office's session of it opens: on its conversation, as its agent, in its seat. */
@@ -243,10 +257,15 @@ export class Moves {
   private async startOffice(at: Place): Promise<void> {
     const handle = this.o.office.open(at.cwd, this.placeOf(at));
     await this.o.office.startAgent(handle, at.name, "claude", this.args(at));
+    this.sayLowered(at);
+  }
+
+  private sayLowered(at: Place): void {
+    if (at.lowered) this.o.lowered(at.agent, at.lowered);
   }
 
   /**
-   * Model and effort as it last ran, then the settings a session started without a brief gets (briefs.ts hookSettings: the
+   * Model and effort as it last ran (no higher than the model may run at now), then the settings a session started without a brief gets (briefs.ts hookSettings: the
    * office's hook and status line, and the office-tag rules as its appended prompt). The office takes the prompt and leaves
    * the settings, which only a terminal's claude reads. A session on talk v2 gets the office's tools instead of the tag
    * rules (talkflags.ts), whose instructions say v2's rules, in the office and in a terminal alike. A lead (only on v2) gets

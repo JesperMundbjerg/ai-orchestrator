@@ -52,12 +52,20 @@ export interface CrewTree {
   lead: CrewLead;
 }
 
+/** A model as the catalog lists it, with the founder's rule on its effort when there is one. */
+export interface CrewModel {
+  id: string;
+  label: string;
+  /** The highest effort it may run at, on any team (absent: none), with the full ids that rule holds for beside `id`. */
+  effort?: { max: string; usual: string; ids: string[] };
+}
+
 /** What can be picked: harnesses with their models and efforts, as data for a generic editor. */
 export interface CrewCatalog {
   harnesses: Array<{
     id: string;
     label: string;
-    models: Array<{ id: string; label: string }>;
+    models: CrewModel[];
     efforts: string[];
     /** It can run as a session the office runs itself (a choice's `backend`). */
     office?: boolean;
@@ -101,7 +109,7 @@ export interface CrewTreeState {
   catalog: CrewCatalog;
   /** Where the tree is kept, for anyone who prefers to edit the file. */
   file: string;
-  /** Said when the file on disk could not be used and the default is shown instead. */
+  /** Said when the file on disk could not be used and the default is shown instead, or when a level in it was brought down. */
   problem: string | null;
 }
 
@@ -114,6 +122,75 @@ export interface CrewProblem {
 export const MAX_DEPTH = 4;
 export const MAX_RULES = 60;
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/;
+
+/** Every effort a harness names, weakest first: what "above" means for a model's highest. */
+const EFFORT_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/** A model's name without what does not change which model it is: provider, context size, date, a dot for a dash. */
+const bareModel = (id: string) => id.toLowerCase().split("/").pop()!.replace(/:.*$/, "").replace(/\[1m\]$/, "").replace(/-\d{8}$/, "").replaceAll(".", "-");
+
+/** The rule on `model`'s effort, whether it is named by alias (`opus`) or full id, on any harness; null when it has none. */
+export function effortLimit(models: readonly CrewModel[], model: string | null | undefined): { label: string; max: string; usual: string } | null {
+  if (!model) return null;
+  const bare = bareModel(model);
+  const found = models.find((m) => m.effort && [m.id, ...m.effort.ids].some((id) => bareModel(id) === bare));
+  return found ? { label: found.label, max: found.effort!.max, usual: found.effort!.usual } : null;
+}
+
+/** Whether `model` may run at `effort`: the one place that is decided, for the service and the UI. */
+export function effortAllowed(models: readonly CrewModel[], model: string | null | undefined, effort: string): boolean {
+  const limit = effortLimit(models, model);
+  return !limit || EFFORT_ORDER.indexOf(effort) <= EFFORT_ORDER.indexOf(limit.max);
+}
+
+/** `effort` as `model` may run at it: brought down to its highest when above, else as it is. */
+export function allowedEffort(models: readonly CrewModel[], model: string | null | undefined, effort: string): string {
+  return effortAllowed(models, model, effort) ? effort : effortLimit(models, model)!.max;
+}
+
+/** Why a level someone asked for is refused, or null when it is not. */
+export function effortRefusal(models: readonly CrewModel[], model: string | null | undefined, effort: string): string | null {
+  if (effortAllowed(models, model, effort)) return null;
+  const { label, max } = effortLimit(models, model)!;
+  return `${label} runs at ${max} effort at most, on every team, so not at ${effort}: choose ${max} or lower`;
+}
+
+/** Every model of the catalog: a model with a rule on its effort keeps it on whichever harness runs it. */
+export const catalogModels = (catalog: CrewCatalog): CrewModel[] => catalog.harnesses.flatMap((h) => h.models);
+
+/** The levels to offer for a model on a harness. */
+export const effortsFor = (catalog: CrewCatalog, harness: string, model: string): string[] =>
+  (catalog.harnesses.find((h) => h.id === harness)?.efforts ?? []).filter((e) => effortAllowed(catalogModels(catalog), model, e));
+
+/** A choice at a level its model may run at. */
+export const withAllowedEffort = <C extends CrewChoice>(catalog: CrewCatalog, c: C): C => ({ ...c, effort: allowedEffort(catalogModels(catalog), c.model, c.effort) });
+
+/**
+ * A guide read from its file with every level above its model's highest brought down, and where: a file edited by hand, or
+ * saved before the rule, keeps working. What is not a choice is left for validation to refuse.
+ */
+export function lowerGuideEfforts(input: unknown, catalog: CrewCatalog): { guide: unknown; lowered: string[] } {
+  const models = catalogModels(catalog);
+  const lowered = new Set<string>();
+  const walk = (x: unknown): unknown => {
+    if (Array.isArray(x)) return x.map(walk);
+    if (!x || typeof x !== "object") return x;
+    const out: Record<string, unknown> = Object.fromEntries(Object.entries(x).map(([k, v]) => [k, walk(v)]));
+    if (typeof out.harness !== "string" || typeof out.model !== "string" || typeof out.effort !== "string") return out;
+    // A word that is no level at all is validation's to refuse, not a level to bring down.
+    if (!EFFORT_ORDER.includes(out.effort) || effortAllowed(models, out.model, out.effort)) return out;
+    const { label, max } = effortLimit(models, out.model)!;
+    lowered.add(`${label} from ${out.effort} to ${max}`);
+    return { ...out, effort: max };
+  };
+  return { guide: walk(input), lowered: [...lowered] };
+}
+
+/** The founder's rule as every lead is told it, from the same data the office holds to; "" when no model has one. */
+export function effortRule(models: readonly CrewModel[]): string {
+  return models.filter((m) => m.effort).map((m) =>
+    `${m.label} runs on ${m.effort!.usual} effort in most cases, on ${m.effort!.max} when the work needs it, and never above ${m.effort!.max}: this holds for every agent on your team, those you start by hand and subagents included.`).join(" ");
+}
 
 /**
  * What the model picker offers for a choice: the catalog's models for its harness, and the chosen
@@ -240,6 +317,10 @@ export function validateCrewTree(input: unknown, catalog: CrewCatalog): CrewProb
     if (!harness) return add(`${path}.harness`, `harness must be one of ${catalog.harnesses.map((h) => h.id).join(", ")}`);
     if (typeof x.model !== "string" || !MODEL.test(x.model)) add(`${path}.model`, "pick a model (letters, digits, . _ / - only)");
     if (typeof x.effort !== "string" || !harness.efforts.includes(x.effort)) add(`${path}.effort`, `effort for ${harness.label} must be one of ${harness.efforts.join(", ")}`);
+    else {
+      const above = effortRefusal(catalogModels(catalog), typeof x.model === "string" ? x.model : null, x.effort);
+      if (above) add(`${path}.effort`, above);
+    }
     if (x.talk !== undefined && x.talk !== 2) add(`${path}.talk`, "talk is 2 (the office's tools) or left out");
     if (x.backend === undefined) return;
     if (x.backend !== "sdk") add(`${path}.backend`, "backend is sdk (a session the office runs) or left out (a terminal)");

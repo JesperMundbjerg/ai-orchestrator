@@ -10,6 +10,7 @@ import { AgentSources, cardSessions } from "./agent-sources.ts";
 import { AutoApprove } from "./autoapprove.ts";
 import { CrewTreeStore } from "./crewtree.ts";
 import { openDatabase } from "./db.ts";
+import { LoweredEfforts } from "./effort.ts";
 import { configureGit } from "./gitcache.ts";
 import { Herdr } from "./herdr.ts";
 import { Inbox } from "./inbox.ts";
@@ -379,7 +380,10 @@ export function createOffice(config: OfficeConfig): Office {
   });
   // A session in a crew worktree gets its dev server port, as herdr's pane does.
   const sdkSessions = new SdkSessions(db, join(dir, "sessions"));
-  const sdk: SdkSource = new SdkSource(sdkSessions, { runtime: config.sdkRuntime, log, permissions, sessionEnv: (cwd) => world.devEnv(cwd) });
+  const sdk: SdkSource = new SdkSource(sdkSessions, { runtime: config.sdkRuntime, log, permissions, sessionEnv: (cwd) => world.devEnv(cwd),
+    lowered: (handle, how) => lowered.add(handle, how) });
+  // A level the office itself brought down is told to the agent's lead, one line per team (effort.ts).
+  const lowered = new LoweredEfforts({ agents: () => world.snapshot().agents, tell: (lead, text) => void world.messages.notice(lead, text, { about: "effort" }), log });
   // Settings shows which project hooks each session in the office runs.
   sdkPreview.hookSets = () => sdk.hookSets();
   // Built below, once the world it reads agents from exists.
@@ -404,7 +408,7 @@ export function createOffice(config: OfficeConfig): Office {
     ...switchWiring(() => switches),
     moves: () => moves,
   });
-  moves = new Moves({ terminal: herdr, office: sdk, agents: () => world.snapshot().agents, preview: () => sdkPreview.enabled(), held: () => switches.heldAgents(), talk: (id) => world.messages.talkOf(id), brief: (id, cwd) => world.leadStartFor(id, cwd, 2), changed: () => world.onChange("world") });
+  moves = new Moves({ terminal: herdr, office: sdk, agents: () => world.snapshot().agents, preview: () => sdkPreview.enabled(), held: () => switches.heldAgents(), talk: (id) => world.messages.talkOf(id), brief: (id, cwd) => world.leadStartFor(id, cwd, 2), changed: () => world.onChange("world"), lowered: (agent, how) => lowered.add(agent.id, how) });
   // Office requests and timers never wait on a git process (gitcache.ts); a refreshed fact redraws the office.
   configureGit({ nonblocking: true, changed: () => world.onChange("activity") });
   // A project that declares a lane-routing override gets its standing lanes' harness written there: by the founder's switch, and by the Pi pause.
@@ -504,6 +508,7 @@ export function createOffice(config: OfficeConfig): Office {
         founder: (title, body, agentIds) => { world.messages.founderNotices.record(title, body, agentIds, Date.now()); world.onChange("world"); },
         log,
       }) : null).catch((err: Error) => log(`sdk: ${err.message}`));
+      lowered.gather(recovered);
       const resumed = switches.resume().catch((err: Error) => log(`switches: ${err.message}`));
       awake?.update(working());
       guarded("lane routing", syncLaneRouting);
@@ -512,6 +517,7 @@ export function createOffice(config: OfficeConfig): Office {
       return Promise.all([reading, recovered, resumed]).then(() => {});
     },
     stop() {
+      lowered.flush();
       sweeps.stop();
       usage.stop();
       herdr.stop();

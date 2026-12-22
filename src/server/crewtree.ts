@@ -9,18 +9,23 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { modelLabel } from "../shared/models.ts";
-import { BUILTIN_PRESETS, MIXED, effectiveChoice, effectiveLead, upgradeCrewGuide, validateCrewGuide, validateCrewTree, type CrewGuideDocument, type CrewCatalog, type CrewChoice, type CrewRule, type CrewTree, type CrewTreeState, type CrewTreeUpdate } from "../shared/crewtree.ts";
+import { BUILTIN_PRESETS, MIXED, allowedEffort, effectiveChoice, effectiveLead, effortLimit, effortRule, lowerGuideEfforts, type CrewModel, upgradeCrewGuide, validateCrewGuide, validateCrewTree, type CrewGuideDocument, type CrewCatalog, type CrewChoice, type CrewRule, type CrewTree, type CrewTreeState, type CrewTreeUpdate } from "../shared/crewtree.ts";
 import { InboxError } from "./errors.ts";
 import { talkFlags, talkOf } from "./talkflags.ts";
 
 const DEFAULT_FILE = fileURLToPath(new URL("./crewtree.default.json", import.meta.url));
 export const PI_MODELS_STORE = join(homedir(), ".pi/agent/models-store.json");
 
-/** The harnesses crew can run as. Anything else has no permissions set up. */
-export const CLAUDE_MODELS = [
+/**
+ * What crew can run in Claude Code, and the founder's rule on a model's effort (2026-12-22): the one place it is set.
+ * **When `opus` moves on to a later Opus**, the label changes here, and the new full id goes first in `effort.ids`, the old
+ * ones kept behind it, so neither loses the limit; a test fails while the label and the first id name different versions
+ * (test/effort-limit.test.ts). Lift the rule, or give a model one, by changing `effort` here only.
+ */
+export const CLAUDE_MODELS: CrewModel[] = [
   // The version each alias runs, as real replies name it: `opus` claude-opus-5-6 (Claude Code 2.1.354, 2026-12-21), `fable`
   // claude-fable-5-2 (2.1.334, 2026-12-12).
-  { id: "opus", label: "Opus 5.6" },
+  { id: "opus", label: "Opus 5.6", effort: { max: "high", usual: "medium", ids: ["claude-opus-5-6"] } },
   { id: "sonnet", label: "Sonnet 5.5" },
   { id: "haiku", label: "Haiku 5.5" },
   { id: "fable", label: "Fable 5.2" },
@@ -51,6 +56,16 @@ export function crewCatalog(piStore = PI_MODELS_STORE): CrewCatalog {
       { id: "pi", label: "Pi", models: piModels(piStore), efforts: PI_EFFORTS, office: true },
     ],
   };
+}
+
+/**
+ * A level carried over from before (a move, a resume, a revival, a reattach) as its model may run at it, with what to say
+ * when it was brought down (`said`, null when it was not). One a person asks for is refused instead (`effortRefusal`).
+ */
+export function carriedEffort(model: string | null, effort: string | null): { effort: string | null; said: string | null } {
+  const now = effort && allowedEffort(CLAUDE_MODELS, model, effort);
+  if (now === effort) return { effort, said: null };
+  return { effort: now, said: `at ${now} effort, not ${effort} as before (${effortLimit(CLAUDE_MODELS, model)!.label} runs at ${now} at most)` };
 }
 
 /** A choice's own fields and nothing else. */
@@ -158,12 +173,13 @@ export class CrewTreeStore {
     return { version: 2, mode: MIXED, activePreset: "balanced", copies: [{ id: "my-guide", name: "My guide", tree: builtinCrewTrees().balanced! }] };
   }
 
-  private readDocument(): CrewGuideDocument {
+  /** The guide on disk, and the levels in it that were above their model's highest, brought down as it is read. */
+  private readDocument(): { document: CrewGuideDocument; lowered: string[] } {
     this.seed();
-    const document = upgradeCrewGuide(JSON.parse(readFileSync(this.file, "utf8")));
+    const { guide: document, lowered } = lowerGuideEfforts(upgradeCrewGuide(JSON.parse(readFileSync(this.file, "utf8"))), this.catalog());
     const problems = validateCrewGuide(document, this.catalog());
     if (problems.length) throw new Error(problems.map((p) => `${p.path}: ${p.message}`).join("; "));
-    return document as CrewGuideDocument;
+    return { document: document as CrewGuideDocument, lowered };
   }
 
   private present(document: CrewGuideDocument, problem: string | null): CrewTreeState {
@@ -193,7 +209,8 @@ export class CrewTreeStore {
    */
   state(): CrewTreeState {
     try {
-      return this.present(this.readDocument(), null);
+      const { document, lowered } = this.readDocument();
+      return this.present(document, lowered.length ? `The guide's file has levels above what a model may run at, brought down as it is read: ${lowered.join("; ")}. Saving the guide writes them so.` : null);
     } catch (err) {
       const problem = err instanceof SyntaxError ? `not valid JSON (${err.message})` : (err as Error).message;
       return this.present(this.defaults(), `${this.file} cannot be used, so the default tree stands in for it: ${problem}`);
@@ -203,7 +220,7 @@ export class CrewTreeStore {
   save(input: unknown): CrewTreeState {
     // Never replace a damaged original with the fallback shown by state().
     let document: CrewGuideDocument;
-    try { document = this.readDocument(); }
+    try { document = this.readDocument().document; }
     catch (err) { throw new InboxError(422, `The crew tree was not saved; repair the existing file first: ${(err as Error).message}`); }
     const update = input as CrewTreeUpdate;
     const refuse = (message: string): never => { throw new InboxError(422, `The crew tree was not saved: ${message}`); };
@@ -300,9 +317,13 @@ export function startedChoice(c: CrewChoice, catalog: CrewCatalog, office: boole
   return inOffice ? { ...rest, backend } : rest;
 }
 
-/** The words after `--` on `herdr agent start`: the harness's own flags for this model and effort. */
+/**
+ * The words after `--` on `herdr agent start`: the harness's own flags for this model and effort. Never above the model's
+ * highest: what comes here was refused or brought down before, but for a switch queued before the rule.
+ */
 export function startFlags(c: CrewChoice): string[] {
-  return c.harness === "pi" ? ["--model", `${c.model}:${c.effort}`] : ["--model", c.model, "--effort", c.effort];
+  const effort = allowedEffort(CLAUDE_MODELS, c.model, c.effort);
+  return c.harness === "pi" ? ["--model", `${c.model}:${effort}`] : ["--model", c.model, "--effort", effort];
 }
 /** A word as a shell reads it: as written when it needs no quoting, so today's commands are unchanged. */
 const shellWord = (s: string) => /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`;
@@ -371,7 +392,7 @@ export function crewText(tree: CrewTree, catalog: CrewCatalog, problem: string |
       ...(shown.herdr ? ["Start the member with the command shown, with `P=$(inbox pane)` (a worktree of its own from the branch work lands on, with its own dev server port; `inbox pane --shared` only to share your checkout) and a unique lowercase <name>."] : []),
       ...(shown.office ? [`${shown.herdr ? "A Start line that is \`inbox crew start\`" : "Each Start line here is \`inbox crew start\`, which"} starts the member as a session in the office in one call: a worktree of its own (\`--slug <name>\` names it; \`--shared\` only to share your checkout), its session, and its task with the Writes line, so no \`inbox pane\` or \`herdr agent prompt\` for it; it prints the member's name.`] : []),
     ];
-  lines.push(`Crew guide (the founder's decision tree; they edit it, so read it again before each crew member): take the first rule whose "when" fits the task. A rule with sub-rules is a question that narrows further; its own choice applies when none of its sub-rules fits. ${how.join(" ")} Never any other harness or model.`);
+  lines.push(`Crew guide (the founder's decision tree; they edit it, so read it again before each crew member): take the first rule whose "when" fits the task. A rule with sub-rules is a question that narrows further; its own choice applies when none of its sub-rules fits. ${how.join(" ")} Never any other harness or model. ${effortRule(CLAUDE_MODELS)}`);
   if (problem) lines.push(`Note: ${problem}`);
   lines.push(...rules);
   return lines.join("\n");

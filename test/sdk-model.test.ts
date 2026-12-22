@@ -36,8 +36,11 @@ const RULES = { defaultMode: null, allow: [], ask: [], deny: [], notes: [] };
 const SID = "6f1c2b9e-0d3a-4c51-9a7e-2b8f4d0e1a33";
 const OPUS = "claude-opus-5-6";
 
+/** The levels claude was asked for while it ran. */
+const efforts = (o: { claude: ReturnType<typeof scriptedClaude> }) => o.claude.latest().flagSettings.map((x) => (x as { effortLevel?: string }).effortLevel);
+
 /** An office on the scripted claude, with one agent in a terminal (Bob) and one session of its own (Ada), mid-turn. */
-async function office(t: TestContext) {
+async function office(t: TestContext, start = ["--model", "opus", "--effort", "medium"]) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "sm-")));
   const home = join(root, "home");
   const cwd = join(root, "repo");
@@ -49,6 +52,7 @@ async function office(t: TestContext) {
   const db = openDatabase(":memory:");
   const sessions = new SdkSessions(db, join(root, "s"));
   const claude = scriptedClaude();
+  const lowered: string[] = [];
   // What claude says to a change of model: taken, refused in its own words, or no answer yet.
   const answer = { how: "takes" as "takes" | "refuses" | "hangs", release: () => {} };
   const query: QueryFn = (input) => {
@@ -64,6 +68,7 @@ async function office(t: TestContext) {
   const sdk = new SdkSource(sessions, {
     runtime: { person: async () => person, connect: async () => ({ detach: () => {} }), query },
     receiptMs: 2000, driver: { wedgeMs: 500, settleMs: 50, graceMs: 500 }, release: { releaseMs: 20, pollMs: 5 }, modelMs: 200,
+    lowered: (at, how) => void lowered.push(`${at === handle ? "Ada" : at} ${how}`),
   });
   const bob: LiveAgent = { paneId: "p1", harness: "claude", sessionId: "s-bob", cwd, status: "idle", title: null, name: "bob-pane" };
   const herdr = { available: () => true, live: () => [bob], prompt: async () => {}, notify: async () => {} } as unknown as AgentSource;
@@ -72,7 +77,7 @@ async function office(t: TestContext) {
   t.after(() => { sdk.stop(); db.close(); rmSync(root, { recursive: true, force: true }); });
 
   const handle = sdk.open(cwd, { sessionId: SID });
-  await sdk.startAgent(handle, "lungjoin", "claude", ["--model", "opus", "--effort", "medium"]);
+  await sdk.startAgent(handle, "lungjoin", "claude", start);
   claude.latest().emit(state("running"));
   await until(() => sdk.live()[0]?.status === "working", "Ada's turn to run");
   const ada = () => world.state().agents.find((a) => a.paneId === handle)!;
@@ -83,7 +88,7 @@ async function office(t: TestContext) {
   /** A reply's message, as claude streams one per block: from `model`, in the reply `id`; a subagent's names its parent call. */
   const reply = (model: string, id: string, parent: string | null = null) =>
     claude.latest().emit({ type: "assistant", message: { id, model, role: "assistant", content: [{ type: "text", text: "…" }] }, parent_tool_use_id: parent, session_id: SID, uuid: randomUUID() } as never);
-  return { reply, root, cwd, db, sessions, claude, answer, sdk, inbox, world, handle, ada, record };
+  return { reply, root, cwd, db, sessions, claude, answer, sdk, inbox, world, handle, ada, record, lowered };
 }
 
 test("a running session's model is changed mid-turn, by its office name, its session's name or its id, in the same claude, and its record keeps it", async (t) => {
@@ -101,6 +106,65 @@ test("a running session's model is changed mid-turn, by its office name, its ses
 
   assert.deepEqual(await o.world.setModel("lungjoin", "sonnet"), { ok: true, agentName: "Ada", model: "sonnet", was: OPUS }, "by the name its session was started under");
   assert.equal((await o.world.setModel(o.ada().id, "claude-haiku-5-5")).was, "sonnet", "by id");
+});
+
+test("a session above Opus 5.6's highest effort is brought down before it changes to Opus, by alias or id, and says so; back up when claude refuses the model", async (t) => {
+  for (const to of ["opus", OPUS]) {
+    const o = await office(t, ["--model", "fable", "--effort", "xhigh"]);
+    assert.ok(o.ada().capabilities?.changeEffort?.levels.includes("max"), "Fable has no limit");
+    o.answer.how = "refuses";
+    await assert.rejects(o.world.setModel("Ada", to), /did not take the model/);
+    assert.deepEqual(efforts(o), ["high", "xhigh"], "down first, and back since it stays on Fable");
+    assert.deepEqual([o.record().model, o.record().effort], ["fable", "xhigh"]);
+
+    o.answer.how = "takes";
+    assert.deepEqual(await o.world.setModel("Ada", to), { ok: true, agentName: "Ada", model: to, was: "fable", effort: "high" });
+    assert.deepEqual(efforts(o), ["high", "xhigh", "high"]);
+    assert.deepEqual([o.record().model, o.record().effort], [to, "high"], "its next start is at high too");
+    assert.deepEqual(o.ada().capabilities?.changeEffort?.levels, ["low", "medium", "high"], "nothing above is offered now");
+    assert.throws(() => o.world.setEffort(o.ada().id, "max"), /Opus 5\.6 runs at high effort at most, on every team, so not at max: choose high or lower/);
+    assert.deepEqual(o.lowered, [], "whoever asked for the model is told in the answer");
+  }
+});
+
+test("a session whose model claude only names as it runs is brought down when that is Opus 5.6, said once", async (t) => {
+  const o = await office(t, ["--effort", "max"]);
+  assert.deepEqual(efforts(o), [], "its model is not known yet");
+  o.claude.latest().emit(init(OPUS) as never);
+  await until(() => o.record().effort === "high", "it to be brought down");
+  o.reply(OPUS, "m1");
+  await new Promise((done) => setTimeout(done, 30));
+  assert.deepEqual(efforts(o), ["high"]);
+  assert.deepEqual(o.lowered, ["Ada at high effort, not max as before (Opus 5.6 runs at high at most)"]);
+});
+
+test("a session from before the rule, running Opus 5.6 at xhigh, is brought down when the next office reattaches it, and one cut resumes at high", async (t) => {
+  const o = await office(t);
+  o.sessions.setEffort(o.record().id, "xhigh");
+  o.sdk.stop();
+  const said: string[] = [];
+  const next = new SdkSource(o.sessions, { runtime: { person: async () => ({ executable: "/nonexistent/claude", env: { HOME: join(o.root, "home"), PATH: "/usr/bin:/bin" }, home: join(o.root, "home"), rules: RULES }), connect: async () => ({ detach: () => {} }), query: o.claude.query }, lowered: (_s, how) => void said.push(how) });
+  t.after(() => next.stop());
+  o.sessions.recover = () => ({ running: [o.record()], cut: [], ended: [], signalled: [], refused: [], away: [] }) as never;
+  await next.start();
+  await until(() => o.record().effort === "high", "the reattached session to be brought down");
+  assert.deepEqual(efforts(o), ["high"], "in the claude that runs");
+  assert.equal(said.length, 1);
+  next.stop();
+  await next.start();
+  await new Promise((done) => setTimeout(done, 30));
+  assert.equal(said.length, 1, "nothing more to say at the restart after that");
+
+  // Cut at a level from before, as a reboot leaves it.
+  o.sessions.setEffort(o.record().id, "max");
+  o.claude.latest().fail(new Error("claude crashed"));
+  await until(() => o.record().state === "cut", "the session to be cut");
+  const agent = { id: "a1", name: "Ada", harness: "claude", role: "member", status: "offline", paneId: null, teamId: null, model: null } as unknown as WorldAgent;
+  o.db.prepare("UPDATE sdk_sessions SET agent_id = 'a1' WHERE id = ?").run(o.handle.slice(4));
+  const moved: string[] = [];
+  await new Moves({ terminal: null, office: next, agents: () => [agent], preview: () => false, lowered: (a, how) => void moved.push(`${a.name} ${how}`) }).resumeCut(o.record());
+  assert.equal(o.claude.latest().options.effort, "high");
+  assert.deepEqual(moved, ["Ada at high effort, not max as before (Opus 5.6 runs at high at most)"]);
 });
 
 test("the office shows the model a session of its own really runs, by id and version: never its alias, a changed one at once, and whatever its replies come from", async (t) => {
@@ -218,6 +282,11 @@ test("inbox agent model NAME MODEL changes it through the office and says what i
   const done = await inbox("agent", "model", "Ada", OPUS);
   assert.deepEqual([done.code, o.record().model], [0, OPUS], done.out);
   assert.match(done.out, /^Ada runs on claude-opus-5-6 from its next request on, a running turn's included \(was opus\)\./);
+  await o.world.setModel("Ada", "fable");
+  o.world.setEffort(o.ada().id, "max");
+  await until(() => o.record().effort === "max", "Fable at max");
+  const down = await inbox("agent", "model", "Ada", "opus");
+  assert.match(down.out, /Its effort came down to high, the highest that model may run at\./, down.out);
   o.answer.how = "refuses";
   const refused = await inbox("agent", "model", "Ada", "claude-opus-9-9");
   assert.equal(refused.code, 1);
@@ -277,7 +346,7 @@ test("through a real keeper, a session whose model was changed is reattached by 
 
 test("the crew guide names the version claude's opus runs", () => {
   const models = crewCatalog("/nonexistent").harnesses.find((h) => h.id === "claude")!.models;
-  assert.deepEqual(models.filter((m) => /opus/.test(m.id)), [{ id: "opus", label: "Opus 5.6" }]);
+  assert.deepEqual(models.filter((m) => /opus/.test(m.id)).map((m) => [m.id, m.label]), [["opus", "Opus 5.6"]]);
 });
 
 function startOf(pid: number): string | null {
