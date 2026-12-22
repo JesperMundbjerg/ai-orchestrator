@@ -22,7 +22,13 @@ const THROTTLE_SECONDS = 30;
 const EXIT_SECONDS = 25;
 const LOG_LINES = 12;
 
-export const serverLabel = (project: string): string => `${PREFIX}${project}`;
+const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+/** The name, once it is safe as a file's name. orchestrator.json's reader is stricter already; no path here relies on that. */
+function plainName(project: string): string {
+  if (!PLAIN_NAME.test(project)) throw new InboxError(400, `a project's server needs a project name of letters, digits, dots, dashes and underscores that starts with a letter or digit: ${JSON.stringify(project)}`);
+  return project;
+}
+export const serverLabel = (project: string): string => `${PREFIX}${plainName(project)}`;
 
 /** The job's file: the runner with what the project declared, at login and again after any end, exit 0 too (a stopped server may say 0). */
 export function serverPlist(o: { project: string; server: MainServer; execPath: string; runner: string; log: string }): string {
@@ -91,7 +97,7 @@ export class ProjectServers {
   }
 
   private file(project: string): string { return join(this.o.home, "Library", "LaunchAgents", `${serverLabel(project)}.plist`); }
-  private log(project: string): string { return join(this.o.dataDir, "servers", `${project}.log`); }
+  private log(project: string): string { return join(this.o.dataDir, "servers", `${plainName(project)}.log`); }
   private job(project: string): string { return `gui/${this.o.uid}/${serverLabel(project)}`; }
   private plist(p: ServerProject): string {
     return serverPlist({ project: p.project, server: p.server, execPath: stableNode(this.o.execPath), runner: this.o.runner, log: this.log(p.project) });
@@ -104,7 +110,10 @@ export class ProjectServers {
   async list(): Promise<ProjectServerState[]> {
     const names = new Set(this.o.projects().map((p) => p.project));
     const folder = join(this.o.home, "Library", "LaunchAgents");
-    if (existsSync(folder)) for (const file of readdirSync(folder)) if (file.startsWith(PREFIX) && file.endsWith(".plist")) names.add(file.slice(PREFIX.length, -".plist".length));
+    if (existsSync(folder)) for (const file of readdirSync(folder)) {
+      const name = file.startsWith(PREFIX) && file.endsWith(".plist") ? file.slice(PREFIX.length, -".plist".length) : "";
+      if (PLAIN_NAME.test(name)) names.add(name); // Any other file is not one the office wrote.
+    }
     return Promise.all([...names].sort().map((name) => this.state(name)));
   }
 

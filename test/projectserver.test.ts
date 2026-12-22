@@ -4,7 +4,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,6 +36,30 @@ test("mainServer: a folder in the main checkout, a one-line command, a port and 
     assert.equal(adapter, null);
     assert.match(problems.join("; "), why);
   }
+});
+
+const UNSAFE = ["../../evil", "a/b", "..", ".hidden", "-x", "_x", "a b", "a\nb", "lab\n", "", "é"];
+test("a project's name that could lead a path elsewhere is refused where it is declared, and again before any path is made", async (t) => {
+  for (const project of UNSAFE) {
+    const { adapter, problems } = parseAdapter(JSON.stringify({ project, mainServer: { command: "npm run dev", port: 3000 } }), "/repo", "lab");
+    if (project.trim() === "lab") continue; // The reader trims it to a plain name.
+    assert.equal(adapter, null, JSON.stringify(project));
+    assert.match(problems.join("; "), /project must be/);
+  }
+  const o = office(t);
+  mkdirSync(join(o.home, "Library", "LaunchAgents"), { recursive: true });
+  const all = () => readdirSync(o.dir, { recursive: true }).sort();
+  const before = all();
+  for (const project of UNSAFE) {
+    o.projects[0] = { ...o.projects[0]!, project };
+    for (const action of ["install", "remove", "restart", "state"] as const) await assert.rejects(o.servers[action](project), refuses(400, /starts with a letter or digit/), `${action} ${JSON.stringify(project)}`);
+  }
+  assert.deepEqual([all(), o.calls], [before, []], "nothing is written and launchd is asked nothing");
+  for (const project of ["lab", "Lab_2.x-y", "9"]) assert.equal(serverLabel(project), `local.review-inbox.server.${project}`);
+  // A stray file with such a name does not stop the list.
+  o.projects.length = 0;
+  writeFileSync(join(o.home, "Library", "LaunchAgents", "local.review-inbox.server..x.plist"), "");
+  assert.deepEqual(await o.servers.list(), []);
 });
 
 /** launchd as this needs it: one job that runs under a new pid each time it is started, and a port the job listens on. */
