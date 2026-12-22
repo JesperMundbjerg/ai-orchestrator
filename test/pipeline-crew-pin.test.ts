@@ -71,7 +71,7 @@ function office(t: TestContext, options: { path?: string } = {}) {
   db.prepare("INSERT INTO teams (id, name, standing, created_at) VALUES ('crew', 'crew', 1, 'now')").run();
   for (const a of state.agents) db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES (?, ?, ?, ?, ?, 'now')").run(a.id, a.identity, a.name, a.teamId, a.role);
   const told: { to: string; text: string }[] = []; const talk = new Map<string, 1 | 2>();
-  const p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies"), talkOf: (id) => talk.get(id) ?? 1, notice: (to, text) => { told.push({ to, text }); } });
+  const p = new Pipelines(db, () => state, { evidenceDir: join(dir, "copies"), talkOf: (id) => talk.get(id) ?? 1, notice: (to, text) => { if (/moved the pin/.test(text)) told.push({ to, text }); } }); // whose turn it is: pipeline-turns.test.ts
   let n = 0;
   const fresh = (run: PipelineRun) => p.get(run.id);
   const edit = (run: PipelineRun) => ({ runId: run.id, clientId: `c-${++n}`, expectedRevision: fresh(run).revision });

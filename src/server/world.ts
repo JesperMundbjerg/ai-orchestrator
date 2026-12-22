@@ -233,7 +233,7 @@ export class World {
       restarting: (session) => this.moves()?.restarting?.(session) ?? null,
     });
     this.paneNames = new PaneNames({ claimName: (id, name) => this.roster.claimName(id, name), renamePane: source?.renamePane?.bind(source), registered: () => this.messages.laneRegistration, now: () => this.now().getTime() });
-    this.pipelines = new Pipelines(db, () => this.snapshot(), { now, changed: () => this.onChange("world"), landedWork: (run) => this.messages.acceptLanded(run), talkOf: (id) => this.messages.talkOf(id), notice: (id, text) => this.messages.notice(id, text, { about: "pipeline" }) });
+    this.pipelines = new Pipelines(db, () => this.snapshot(), { now, changed: () => this.onChange("world"), landedWork: (run) => this.messages.acceptLanded(run), talkOf: (id) => this.messages.talkOf(id), notice: (id, text) => this.messages.notice(id, text, { about: "pipeline" }), withdraw: (messageId) => this.messages.withdraw(messageId) });
     this.waivers = new Waivers(db, () => this.state(), now, { inbox: wiring.decisions, changed: () => this.onChange("world") });
     this.unlanded = new Unlanded(db, {
       state: () => this.snapshot(),

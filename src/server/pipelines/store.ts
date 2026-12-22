@@ -62,6 +62,14 @@ type AddedCarry = { carried: boolean; fromRound: number; steps: { nodeId: string
  * in the run snapshot beside the shared shape. A run started before it was captured has none.
  */
 type Captured = PipelineRun & { integrationBranch?: string };
+/**
+ * Whose turn the office has said it is, stored in the run snapshot beside the shared shape: by step (`LAND` for the
+ * run's landing), who was told, at which round, and the message, which is taken back when the step closes before it is
+ * typed. An entry stands for one opening of its step and goes when the step is no longer open. No `message`: the one
+ * whose turn it is did it themselves, or it was open already when the office began to say so.
+ */
+type Told = PipelineRun & { told?: Record<string, { to: string; round: number; message?: string }> };
+const LAND = "land:";
 /** Added to what a view shows while some of its Git facts are still being read (gitcache.ts). */
 const READING = "Some Git facts are still being read (the machine is busy): until they are, a step may show as stale or the repository as unavailable. Ask again in a few seconds.";
 type Config = { team_id: string; repo_root: string | null; graph: string | null; layout: string; revision: number; layout_revision: number; protected: number; observed_hash: string | null };
@@ -83,13 +91,15 @@ export class Pipelines {
   /** An agent's talk protocol version (Messages.talkOf): what its words for an action are (voice.ts). */
   private talkOf: (agentId: string) => 1 | 2;
   /** An office notice to one agent, sent inside the caller's transaction (Messages.notice). The first mate is told of a pin a crew member moved. */
-  private notice: (agentId: string, text: string) => void;
+  private notice: (agentId: string, text: string) => { id: string } | void;
+  /** Takes back a notice not typed yet (Messages.withdraw). */
+  private withdraw: (messageId: string) => void;
   /** What the pass running now worked out (`pass`), or null between passes: the office's world, and how a reader gets a run's pin moved. */
   private seen: { state?: WorldState; repin?: Map<string, string | null> } | null = null;
-  constructor(db: DatabaseSync, world: () => WorldState, options: { evidenceDir?: string; now?: () => Date; changed?: () => void; landedWork?: (run: PipelineRun) => boolean; talkOf?: (agentId: string) => 1 | 2; notice?: (agentId: string, text: string) => void } = {}) {
+  constructor(db: DatabaseSync, world: () => WorldState, options: { evidenceDir?: string; now?: () => Date; changed?: () => void; landedWork?: (run: PipelineRun) => boolean; talkOf?: (agentId: string) => 1 | 2; notice?: (agentId: string, text: string) => { id: string } | void; withdraw?: (messageId: string) => void } = {}) {
     this.db = db; this.world = () => inScope("world", () => this.seen ? (this.seen.state ??= outsidePass(world)) : outsidePass(world)); this.evidenceDir = options.evidenceDir ?? join(dataDir(), "pipeline-evidence");
     this.now = options.now ?? (() => new Date()); this.changed = options.changed ?? (() => {}); this.landedWork = options.landedWork ?? (() => false);
-    this.talkOf = options.talkOf ?? (() => 1); this.notice = options.notice ?? (() => {});
+    this.talkOf = options.talkOf ?? (() => 1); this.notice = options.notice ?? (() => {}); this.withdraw = options.withdraw ?? (() => {});
     this.telemetry = new PipelineTelemetry(db, this.now);
     // A decision re-run in the background only to find its Git facts (gitcache.ts) notes nothing.
     const note = this.telemetry.note.bind(this.telemetry);
@@ -271,6 +281,7 @@ export class Pipelines {
       const at = this.now().toISOString();
       const { ref, tip, rebased } = landed;
       run.state = "delivered"; run.landed = { ref, tip, at, ...(rebased ? { rebased } : {}) }; run.revision++; run.updatedAt = at;
+      this.tellTurns(run);
       // Delivered as a rebased copy: the run's history says so, naming both commits. The run keeps its round and base.
       if (rebased) {
         const stepChecks = checksOf(seen);
@@ -339,11 +350,73 @@ export class Pipelines {
   list(teamId: string): PipelineRun[] {
     return this.db.prepare("SELECT id FROM pipeline_runs WHERE ledger_team_id = ? ORDER BY created_at DESC LIMIT 30").all(teamId).map(r => this.get(String(r.id)));
   }
-  private persist(run: PipelineRun): PipelineRun {
+  private persist(run: PipelineRun, actor?: WorldAgent): PipelineRun {
     run.updatedAt = this.now().toISOString(); run.revision++;
+    this.tellTurns(run, actor);
     this.db.prepare("INSERT INTO pipeline_runs (id, team_id, ledger_team_id, snapshot, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET snapshot = excluded.snapshot")
       .run(run.id, run.teamId, run.teamId, JSON.stringify(run), run.createdAt);
     return this.get(run.id);
+  }
+  /**
+   * Says whose turn it is, in the transaction that opened it (the founder's "Do both", 22 Dec: about 15% of all messages
+   * were agents handing a turn on): the assignee of each step that opened, the first mate for one nobody has, and the
+   * first mate once when every step before the landing is done. Each opening once, whoever acted never of its own act,
+   * and a message that still waits is taken back when its step closed or changed hands. A failure never undoes the change.
+   */
+  private tellTurns(run: Told, actor?: WorldAgent): void {
+    const before = run.told;
+    try {
+      atomic(this.db, () => {
+        const now = run.state === "open" && !run.archived ? this.turns(run) : new Map<string, { to: string; again: boolean }>();
+        const stored = this.db.prepare("SELECT snapshot FROM pipeline_runs WHERE id = ?").get(run.id);
+        // A run from before the office said this: what was open already is not news.
+        const told: NonNullable<Told["told"]> = structuredClone(before ?? (stored ? Object.fromEntries([...this.turns(JSON.parse(String(stored.snapshot)) as Told)].map(([key, turn]) => [key, { to: turn.to, round: run.round }])) : {}));
+        for (const [key, entry] of Object.entries(told)) {
+          const turn = now.get(key);
+          if (turn && turn.to === entry.to && !(turn.again && entry.round < run.round)) continue;
+          if (entry.message) this.withdraw(entry.message);
+          delete told[key];
+        }
+        for (const [key, { to }] of now) {
+          if (told[key]) continue;
+          const message = to === actor?.id ? undefined : this.as(to, () => this.notice(to, this.turnText(run, key, to)))?.id;
+          told[key] = { to, round: run.round, ...(message ? { message } : {}) };
+        }
+        run.told = told;
+      });
+    } catch (err) { rethrowPending(err); run.told = before; console.error(`office turn notice: ${err instanceof Error ? err.message : String(err)}`); }
+  }
+  /**
+   * The turns open in this run, by step. Judged on the recorded evidence alone: a checkout that is being edited for a moment
+   * closes nothing. `again`: the step holds evidence from before, so a new round opens it anew for whoever has it.
+   */
+  private turns(run: Told): Map<string, { to: string; again: boolean }> {
+    const seen = structuredClone(run); const open = new Map<string, { to: string; again: boolean }>();
+    this.project(seen, true);
+    const lead = this.leadOf(run); const { active, edges } = activation(run.graph, this.values(run));
+    const kind = (id: string) => run.graph.nodes.find(n => n.id === id)!;
+    for (const step of seen.steps) {
+      const node = kind(step.nodeId);
+      if (!active.has(node.id) || !["step", "approval"].includes(node.kind) || this.pinStep(run, node.id) || !["ready", "reported", "stale"].includes(step.state)) continue;
+      if (run.graph.edges.some(e => e.to === node.id && edges.has(e.id) && seen.steps.find(s => s.nodeId === e.from)?.state !== "done")) continue;
+      const to = step.assignedTo ?? lead;
+      if (to) open.set(node.id, { to, again: step.state === "stale" });
+    }
+    const waits = seen.steps.some(s => s.state !== "inactive" && s.state !== "done" && kind(s.nodeId).kind !== "delivery");
+    if (lead && !waits && seen.steps.some(s => s.state === "ready" && kind(s.nodeId).kind === "delivery") && !selected(run.graph, this.values(run)).length
+      && !pathProblems(run.graph, run.selections, run.candidate.changedPaths).length) open.set(LAND, { to: lead, again: false });
+    return open;
+  }
+  /** One line in the reader's own words: what is theirs now, in which run, and how to go on. */
+  private turnText(run: PipelineRun, key: string, to: string): string {
+    const at = `run ${run.id} (candidate ${short(run.candidate.head)}, round ${run.round})`;
+    const look = action(`pipeline status ${run.id}`, `pipeline_status {run: ${run.id}}`);
+    if (key === LAND) return `Ready to land: every step before the landing is done in ${at}. ${look}`;
+    const step = run.steps.find(s => s.nodeId === key)!; const node = run.graph.nodes.find(n => n.id === key)!;
+    const name = `${node.label} (${node.id})`;
+    const reopened = step.reopened && !step.completedBy ? ` ${this.whoIs(step.reopened.byAgentId).name} reopened it: ${step.reopened.notes}` : "";
+    if (step.assignedTo === to || node.by !== "crew") return `Your turn: ${name} is open in ${at}.${reopened} ${look}`;
+    return `${name} is open in ${at}, and nobody has it: ${assignStep(run.id, key)}.${reopened}`;
   }
   /**
    * Called as a team goes, before its record is deleted. Its runs, files and bindings stay, marked
@@ -419,7 +492,7 @@ export class Pipelines {
         selections: {}, rationale: "", steps: view.graph.nodes.map(n => ({ nodeId: n.id, state: "inactive", assignedTo: null, completedBy: null, evidence: [], notes: "" })), state: "open", workId: input.workId ?? null, workRound: input.workRound ?? null, createdAt: at, updatedAt: at,
         integrationBranch: adapter.adapter?.integrationBranch ?? "dev" };
       this.pinned(run, actor, "start");
-      return this.persist(run);
+      return this.persist(run, actor);
     })));
   }
   /** Refuses a checkout no run may start in: a lane's, or one that is not this team's. It reads Git for the checkout itself, seldom for the team's folders. */
@@ -516,7 +589,7 @@ export class Pipelines {
       const before = this.raw(run.id);
       // The rationale is why the branches apply: the first mate's words, which a crew member's move leaves (its own are in `pins`).
       run.selections = choices; if (!crew) run.rationale = input.rationale;
-      const after = this.persist(run); changed = { before, after, rebase, added };
+      const after = this.persist(run, actor); changed = { before, after, rebase, added };
       if (moved) this.tellPinMoved(actor, prior, after, moved.commits);
       return after;
     });
@@ -804,7 +877,7 @@ export class Pipelines {
       if (!input.notes?.trim()) throw new InboxError(400, "record why this run will not be delivered");
       run.state = "abandoned";
       run.abandonment = { notes: input.notes.trim(), byAgentId: actor.id, at: this.now().toISOString() };
-      closed = true; return this.persist(run);
+      closed = true; return this.persist(run, actor);
     });
     if (closed) this.telemetry.note("publication", result.id, result.teamId, { how: "abandoned" });
     return result;
@@ -814,7 +887,7 @@ export class Pipelines {
       const run = this.editable(actor, input.runId, input.expectedRevision); const step = run.steps.find(s => s.nodeId === input.nodeId);
       if (!step) throw new InboxError(404, "no such pipeline step");
       if (!this.context(run.teamId).state.agents.some(a => a.id === input.agentId && a.teamId === run.teamId)) throw new InboxError(403, "assign a member of this team");
-      step.assignedTo = input.agentId; step.assignedSession = this.sessionOf(input.agentId); return this.persist(run);
+      step.assignedTo = input.agentId; step.assignedSession = this.sessionOf(input.agentId); return this.persist(run, actor);
     })));
   }
   /**
@@ -832,7 +905,7 @@ export class Pipelines {
       if (!step.completedBy) throw new InboxError(409, `${node.label} (${node.id}) is not completed; there is nothing to reopen`, "pipeline_not_done");
       if (!input.notes?.trim()) throw new InboxError(400, "record why the step is reopened");
       step.reopened = { byAgentId: actor.id, at: this.now().toISOString(), notes: input.notes.trim(), completedBy: step.completedBy, evidenceIds: step.evidence.map(e => e.id) };
-      step.completedBy = null; return this.persist(run);
+      step.completedBy = null; return this.persist(run, actor);
     })));
   }
   /**
@@ -911,7 +984,7 @@ export class Pipelines {
           throw new InboxError(409, `${node.label} (${node.id}) was reopened by ${this.whoIs(reopened.byAgentId).name} (${reopened.byAgentId}): ${reopened.notes}. Complete it with evidence filed since (${reportStep(run.id, node.id)} first, or attach it to done); only the first mate completes it as it stands.`, "pipeline_reopened");
         step.evidence = endorsed; step.completedBy = actor.id;
       } else step.evidence.push(...additions);
-      step.notes = input.notes; return this.persist(run);
+      step.notes = input.notes; return this.persist(run, actor);
     }); if (speculating()) discard();
     if (carried) this.telemetry.note("assignee", recorded.id, recorded.teamId, { how: "same-session", ...carried });
     return recorded; } catch (err) { for (const file of created) try { unlinkSync(file); } catch { /* transaction rolled back; cleanup only our copied files */ } throw err; }

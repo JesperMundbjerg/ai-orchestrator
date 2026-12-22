@@ -306,6 +306,19 @@ export class Messages {
     return this.store("message", null, null, text(body), null, [agentId], undefined, false, [], true, false, undefined, undefined, v2);
   }
 
+  /** Takes back an office notice nobody was given yet, as if it was never written: what it said is no longer so. One being typed, or arrived, stays. */
+  withdraw(messageId: string): boolean {
+    return this.atomic(() => {
+      const waits = this.db.prepare(`SELECT 1 FROM messages m WHERE m.id = ? AND m.from_office = 1 AND m.to_founder = 0
+        AND EXISTS (SELECT 1 FROM message_deliveries d WHERE d.message_id = m.id)
+        AND NOT EXISTS (SELECT 1 FROM message_deliveries d WHERE d.message_id = m.id AND (d.state != 'queued' OR d.claim_transport IS NOT NULL))`).get(messageId);
+      if (!waits) return false;
+      this.db.prepare("DELETE FROM message_deliveries WHERE message_id = ?").run(messageId);
+      this.db.prepare("DELETE FROM messages WHERE id = ?").run(messageId);
+      return true;
+    });
+  }
+
   /** The images you attached, each a stored upload. */
   private images(ids: unknown): string[] {
     if (ids === undefined || ids === null || (Array.isArray(ids) && !ids.length)) return [];
