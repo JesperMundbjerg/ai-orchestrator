@@ -133,19 +133,26 @@ const GENERATED_HEADER = /^\/\/ review-inbox-pipeline-guard-v\d+\n\/\/ GENERATED
 
 /** Small shell lexer, not a shell evaluator. Literal argv and compound commands only.
  * Indirection/aliases are outside this guardrail's threat model. Never execute input. */
-export function shellWords(command: string): string[][] {
-  const parts: string[][] = []; let words: string[] = []; let word = ""; let started = false; let q = "";
+export function shellWords(command: string): string[][] { return shellSegments(command).map((s) => s.words); }
+/** The same segments, each with the index of its first word inside a shell comment (its length without one). The words
+ * of a comment stay, so a boundary is never missed; only what must be a real argument leaves them out. */
+function shellSegments(command: string): { words: string[]; comment: number }[] {
+  const parts: { words: string[]; comment: number }[] = []; let words: string[] = []; let word = ""; let started = false; let q = "";
+  let commented = false; let comment = Infinity;
   const flush = () => { if (started) words.push(word); word = ""; started = false; };
+  const end = () => { flush(); if (words.length) parts.push({ words, comment: Math.min(comment, words.length) }); words = []; comment = commented ? 0 : Infinity; };
   for (let i = 0; i < command.length; i++) {
     const c = command[i]!;
     if (c === "\\" && q !== "'") { word += command[++i] ?? ""; started = true; continue; }
     if (q) { if (c === q) q = ""; else word += c; started = true; continue; }
     if (c === "'" || c === '"') { q = c; started = true; continue; }
-    if (";&|\n()".includes(c)) { flush(); if (words.length) parts.push(words); words = []; continue; }
+    if (c === "\n") commented = false;
+    if (";&|\n()".includes(c)) { end(); continue; }
     if (/\s/.test(c)) { flush(); continue; }
+    if (c === "#" && !started && !commented) { commented = true; comment = words.length; }
     word += c; started = true;
   }
-  flush(); if (words.length) parts.push(words);
+  end();
   return parts;
 }
 function option(words: string[], ...names: string[]): string | undefined {
@@ -165,6 +172,22 @@ function inlineRun(words: string[]): { run: string | undefined; round: string | 
   }
   return { run, round };
 }
+/** A land command's own `--run ID` / `--run=ID`, for a caller that cannot put a variable in front (a lead's seat in the
+ * office), and its arguments without it, so the checkout and the SHA are found wherever it stands. Only a whole word
+ * counts: not one inside a quoted text, in a comment (from `end`), or right after another `--option`, whose value it is. */
+function landRun(args: string[], end: number): { args: string[]; run: string | undefined } {
+  const rest: string[] = []; const runs: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i]!;
+    const value = i > 0 && /^--[^=]+$/.test(args[i - 1]!) && args[i - 1] !== "--run";
+    if (i >= end || value || (word !== "--run" && !word.startsWith("--run="))) { rest.push(word); continue; }
+    if (word !== "--run") { runs.push(word.slice(6)); continue; }
+    if (++i >= end || args[i]!.startsWith("--")) throw new Error("--run needs a run id");
+    runs.push(args[i]!);
+  }
+  if (runs.length > 1) throw new Error("--run is given more than once; name one run");
+  return { args: rest, run: runs[0] };
+}
 function sha(repo: string, rev: string): string {
   if (!rev || rev.startsWith("-")) throw new Error("Protected delivery needs a pinned candidate SHA");
   // The hook reads the command before any shell runs it, so `$(git rev-parse HEAD)`, backticks and `$VAR` reach
@@ -178,7 +201,8 @@ function sha(repo: string, rev: string): string {
 /** Find literal boundaries, resolving cd / git -C and branch switches without changing Git. */
 export function commandBoundaries(command: string, cwd: string, config: HookConfig): Boundary[] {
   const boundaries: Boundary[] = []; let repo = cwd; let branch = maybeGit(repo, "symbolic-ref", "--quiet", "HEAD");
-  for (let words of shellWords(command)) {
+  for (const segment of shellSegments(command)) {
+    let words = segment.words;
     // Only this segment's prefix names a run: it must not leak to other segments of a compound command.
     const prefix = words; let skip = 0;
     while (words[skip] && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[skip]!) || ["env", "command", "sudo"].includes(words[skip]!))) skip++;
@@ -187,7 +211,7 @@ export function commandBoundaries(command: string, cwd: string, config: HookConf
     if (words[0] === "cd" && words[1]) { repo = resolve(repo, words[1]); branch = maybeGit(repo, "symbolic-ref", "--quiet", "HEAD"); continue; }
     const add = (operation: Operation, ref: string, rev: string, at = repo, checkout = at) => {
       if (!protectedRef(config, ref)) return;
-      if (config.deliveryMode !== "autonomous" && ((named.run !== undefined && !/^[A-Za-z0-9._-]+$/.test(named.run)) || (named.round !== undefined && !/^[0-9]+$/.test(named.round)))) throw new Error("INBOX_PIPELINE_RUN / INBOX_PIPELINE_ROUND in the command must be literal values (a run id and a number), not shell expansions");
+      if (config.deliveryMode !== "autonomous" && ((named.run !== undefined && !/^[A-Za-z0-9._-]+$/.test(named.run)) || (named.round !== undefined && !/^[0-9]+$/.test(named.round)))) throw new Error("INBOX_PIPELINE_RUN / INBOX_PIPELINE_ROUND in the command must be literal values (a run id and a number), not shell expansions; so must --run");
       boundaries.push({ repo: at, operation, ref: refName(ref), candidate: sha(at, rev), checkout, ...named });
     };
     if (basename(words[0]!) === "git") {
@@ -264,16 +288,22 @@ export function commandBoundaries(command: string, cwd: string, config: HookConf
       const prefix = shellWords(guarded.command)[0]!;
       // Script paths may be absolute (FysikLab calls the main checkout's script).
       if (prefix.every((p, i) => words[i] === p || (p.includes("/") && basename(words[i] ?? "") === basename(p)))) {
-        const rev = guarded.candidateArgument === undefined ? (guarded.operation === "publish" ? refName(guarded.ref) : "HEAD") : words[prefix.length + guarded.candidateArgument];
+        let args = words.slice(prefix.length);
+        if (guarded.operation === "land") {
+          const own = landRun(args, segment.comment - skip - prefix.length);
+          if (own.run !== undefined && named.run !== undefined && own.run !== named.run) throw new Error(`--run names ${own.run || "nothing"} but INBOX_PIPELINE_RUN names ${named.run || "nothing"}; name one run`);
+          args = own.args; named.run = own.run ?? named.run;
+        }
+        const rev = guarded.candidateArgument === undefined ? (guarded.operation === "publish" ? refName(guarded.ref) : "HEAD") : args[guarded.candidateArgument];
         if (!rev) throw new Error(`Guarded ${guarded.operation} needs a pinned candidate`);
-        const checkout = guarded.checkoutArgument === undefined ? "." : words[prefix.length + guarded.checkoutArgument];
+        const checkout = guarded.checkoutArgument === undefined ? "." : args[guarded.checkoutArgument];
         if (!checkout) throw new Error(`Guarded ${guarded.operation} needs its candidate checkout`);
         // A bare name is a linked worktree's directory name, as FysikLab's worktree-sync names its checkouts
         // (`land space-shuttle-ekg <sha>`); resolved against the repo it named a directory that does not exist.
         const path = resolve(repo, checkout);
-        const named = existsSync(path) || /[\\/]/.test(checkout) ? [] : maybeGit(repo, "worktree", "list", "--porcelain").split("\n")
+        const linked = existsSync(path) || /[\\/]/.test(checkout) ? [] : maybeGit(repo, "worktree", "list", "--porcelain").split("\n")
           .filter((line) => line.startsWith("worktree ")).map((line) => line.slice(9)).filter((dir) => basename(dir) === checkout);
-        add(guarded.operation, guarded.ref, rev, repo, named.length === 1 ? named[0]! : path);
+        add(guarded.operation, guarded.ref, rev, repo, linked.length === 1 ? linked[0]! : path);
       }
     }
   }
@@ -295,7 +325,10 @@ function gate(boundary: Boundary, config: HookConfig, identity: Json): string | 
   if (result.status === 0 && !result.error) return null;
   if (result.status === 1) {
     const reason = result.stderr?.trim() || result.stdout?.trim() || "Protected delivery refused by the office pipeline gate.";
-    const hint = run ? "" : `\nName the run in the guarded command itself: prefix it with INBOX_PIPELINE_RUN=<run> (and INBOX_PIPELINE_ROUND=<n> if the gate needs a round), e.g. INBOX_PIPELINE_RUN=<run> ${boundary.operation === "push" ? "git push …" : "node …/worktree-sync.mjs land …"}. A separate export or an earlier command segment does not carry over.`;
+    const prefixed = (example: string) => `prefix it with INBOX_PIPELINE_RUN=<run> (and INBOX_PIPELINE_ROUND=<n> if the gate needs a round), e.g. INBOX_PIPELINE_RUN=<run> ${example}. A separate export or an earlier command segment does not carry over.`;
+    const hint = run ? "" : `\nName the run in the guarded command itself: ${boundary.operation === "land"
+      ? `add --run <run> after the SHA, e.g. node …/worktree-sync.mjs land CHECKOUT SHA --run <run>. This is the form for a lead in the office, whose commands take no variable in front. In a shell you can instead ${prefixed("node …/worktree-sync.mjs land …")}`
+      : prefixed(boundary.operation === "push" ? "git push …" : "node …/worktree-sync.mjs land …")}`;
     return `${reason}${hint}\nIf the office is unavailable: Restart the office and retry; editing, tests and local commits remain available.`;
   }
   return `${OUTAGE}${result.stderr?.trim() ? `\n${result.stderr.trim()}` : ""}`;
@@ -500,7 +533,7 @@ function mergeSettings(path: string, command: string, remove: boolean, original:
  * session's cwd (Pi), so every worktree of a clone shares one ignored install.
  * Node's erasable-TS loader makes toString() builtin-only JavaScript here. */
 function toolEntrypoint(config: HookConfig, pi: boolean): string {
-  const parser = [git, maybeGit, refName, protectedRef, quote, shellWords, option, inlineRun, sha, commandBoundaries, mainCheckout].map(fn => fn.toString()).join("\n");
+  const parser = [git, maybeGit, refName, protectedRef, quote, shellWords, shellSegments, option, inlineRun, landRun, sha, commandBoundaries, mainCheckout].map(fn => fn.toString()).join("\n");
   const policy = { marker: config.marker, protectedRefs: config.protectedRefs, guardedCommands: config.guardedCommands, deliveryMode: config.deliveryMode ?? "office" };
   const types = pi ? `type Config = { deliveryMode?: 'office' | 'autonomous'; marker: string; protectedRefs: string[]; guardedCommands: { command: string; operation: string; ref: string; candidateArgument?: number; checkoutArgument?: number }[]; inboxCommand?: string[]; lanes?: { name: string; checkout: string }[]; policyPaths?: string[] };
 type Input = { tool_input?: { command?: string | string[]; cmd?: string | string[]; cwd?: string; workdir?: string }; input?: Input['tool_input']; cwd?: string; session_id?: string };

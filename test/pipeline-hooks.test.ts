@@ -208,6 +208,60 @@ test("the guarded command names its own run: inline and env-prefixed, process en
   assert.doesNotMatch(r.reason!, /prefix it with INBOX_PIPELINE_RUN/);
 });
 
+test("a land command names its run with --run, wherever it stands, and nothing else on the line does", (t) => {
+  const s = scratch(t);
+  const names = ["INBOX_PIPELINE_RUN", "INBOX_PIPELINE_ROUND", "SCRATCH_GATE_EXIT"];
+  const before = names.map((n) => process.env[n]);
+  t.after(() => names.forEach((n, i) => { if (before[i] === undefined) delete process.env[n]; else process.env[n] = before[i]; }));
+  names.forEach((n) => delete process.env[n]);
+  const script = "node .claude/hooks/worktree-sync.mjs land"; const at = `'${s.repo}'`; const c = s.candidate;
+  const config = { ...s.config, guardedCommands: [{ command: script, operation: "land" as const, ref: "dev", checkoutArgument: 0, candidateArgument: 1 }] };
+  const gated = (command: string) => {
+    const seen = s.readCalls().length; const reason = guardTool(config, { tool_input: { command } }, s.repo, "claude", "scratch-session");
+    return { reason, calls: s.readCalls().slice(seen) };
+  };
+  const value = (args: string[], name: string) => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+
+  for (const command of [`${script} ${at} ${c} --run r1`, `${script} ${at} ${c} --run=r1`, `${script} --run r1 ${at} ${c}`, `${script} ${at} --run=r1 ${c}`,
+    `${script} ${at} ${c} --comment c1 --note 'what changed' --run "r1"`, `INBOX_PIPELINE_RUN=r1 ${script} ${at} ${c} --run r1`, `${script} ${at} ${c} --run r1 # --run r2`]) {
+    const r = gated(command); assert.equal(r.reason, null, command); assert.equal(r.calls.length, 1, command);
+    assert.equal(value(r.calls[0]!, "--run"), "r1", command); assert.equal(value(r.calls[0]!, "--candidate"), c, command);
+    assert.equal(commandBoundaries(command, s.repo, config)[0]!.checkout, s.repo, command);
+  }
+  // As with the variable in front: it wins over the harness's own environment and does not borrow that run's round.
+  process.env.INBOX_PIPELINE_RUN = "from-env"; process.env.INBOX_PIPELINE_ROUND = "7";
+  let r = gated(`${script} ${at} ${c} --run r1`); assert.equal(value(r.calls[0]!, "--run"), "r1"); assert.equal(value(r.calls[0]!, "--round"), undefined);
+  r = gated(`INBOX_PIPELINE_ROUND=4 ${script} ${at} ${c} --run r1`); assert.equal(value(r.calls[0]!, "--round"), "4");
+  delete process.env.INBOX_PIPELINE_RUN; delete process.env.INBOX_PIPELINE_ROUND;
+
+  // Refused before the office is asked.
+  for (const [command, why] of [
+    [`INBOX_PIPELINE_RUN=r2 ${script} ${at} ${c} --run r1`, /--run names r1 but INBOX_PIPELINE_RUN names r2/],
+    [`INBOX_PIPELINE_RUN= ${script} ${at} ${c} --run r1`, /name one run/],
+    [`${script} ${at} ${c} --run r1 --run r1`, /more than once/], [`${script} --run=r1 ${at} ${c} --run r2`, /more than once/],
+    [`${script} ${at} ${c} --run`, /needs a run id/], [`${script} ${at} ${c} --run --comment c1`, /needs a run id/], [`${script} ${at} ${c} --run # r1`, /needs a run id/],
+    [`${script} ${at} ${c} --run=`, /literal values/], [`${script} ${at} ${c} --run $RUN`, /literal values/], [`${script} ${at} ${c} --run $(cat run)`, /literal values/], [`${script} ${at} ${c} --run 'r1 r2'`, /literal values/],
+  ] as const) {
+    r = gated(command); assert.match(r.reason ?? "", why, command); assert.equal(r.calls.length, 0, command);
+  }
+
+  // Not the land command's own argument: the office is asked with no run.
+  for (const command of [`${script} ${at} ${c} --comment c1 --note 'lands with --run r1'`, `${script} ${at} ${c} --note '--run=r1'`, `${script} ${at} ${c} # --run r1`, `${script} ${at} ${c} #; --run r1`,
+    `echo --run r1; ${script} ${at} ${c}`, `${script} ${at} ${c} && echo --run r1`, `${script} ${at} ${c} | tee --run=r1`]) {
+    r = gated(command); assert.equal(r.calls.length, 1, command); assert.equal(value(r.calls[0]!, "--run"), undefined, command);
+  }
+  // Each land on the line has its own; a push takes none.
+  r = gated(`${script} ${at} ${c} --run r1 && ${script} ${at} ${c}; ${script} ${at} ${c} --run=r3`);
+  assert.deepEqual(r.calls.map((call) => value(call, "--run")), ["r1", undefined, "r3"]);
+  r = gated("git push origin HEAD:dev --run r1"); assert.equal(value(r.calls[0]!, "--run"), undefined);
+
+  // The refusal without a run names the form that works in the office, for land only.
+  process.env.SCRATCH_GATE_EXIT = "1";
+  assert.match(gated(`${script} ${at} ${c}`).reason!, /land CHECKOUT SHA --run <run>[^]*INBOX_PIPELINE_RUN=<run>/);
+  assert.doesNotMatch(gated("git push origin HEAD:dev").reason!, /--run/);
+  assert.doesNotMatch(gated(`${script} ${at} ${c} --run r1`).reason!, /Name the run/);
+});
+
 test("a candidate SHA written as a shell expansion is still refused, and the reason says to paste the literal SHA", (t) => {
   const s = scratch(t);
   const land = "node .claude/hooks/worktree-sync.mjs land";
@@ -605,6 +659,8 @@ test("installed guards call the real office CLI gate end to end in a scratch rep
   assert.deepEqual(await hook(`node .claude/hooks/worktree-sync.mjs land '${s.repo}' ${sha}`), {});
   denial(await hook(`node .claude/hooks/worktree-sync.mjs land '${s.repo}' ${sha}`, { run: "" }), /name the pipeline run/);
   assert.deepEqual(await hook(`INBOX_PIPELINE_RUN=${run.id} node .claude/hooks/worktree-sync.mjs land '${s.repo}' ${sha}`, { run: "" }), {}, "the Emil case: run only inline on land");
+  assert.deepEqual(await hook(`node .claude/hooks/worktree-sync.mjs land '${s.repo}' ${sha} --run ${run.id}`, { run: "" }), {}, "a lead in the office: no variable in front, the run as --run");
+  denial(await hook(`node .claude/hooks/worktree-sync.mjs land '${s.repo}' ${sha} --run not-a-run`, { run: "" }), /not-a-run|not found|No such/i);
   const push = await exec("git", ["push", "origin", "HEAD:dev"], undefined, { INBOX_PIPELINE_RUN: run.id }); assert.equal(push.code, 0, push.stderr);
   assert.equal(spawnSync("git", ["--git-dir", remote, "rev-parse", "refs/heads/dev"], { encoding: "utf8" }).stdout.trim(), sha);
   assert.equal(world.pipelines.get(run.id).state, "open", "an allowed Git push is not a pipeline delivery receipt");
@@ -791,6 +847,7 @@ test("outside a declared lane checkout a missing run is never permission; a lane
   // A lane checkout never delivers a run, and never someone else's commit.
   const fix = s.commit(s.einstein, "app/fix.ts", "fixed");
   let r = s.land(s.einstein, fix, "INBOX_PIPELINE_RUN=r1 "); assert.match(r.reason!, /lane checkout/); assert.equal(r.calls.length, 0);
+  r = s.land(s.einstein, `${fix} --run r1`); assert.match(r.reason!, /lane checkout/); assert.equal(r.calls.length, 0);
   r = s.land(s.einstein, work); assert.match(r.reason!, /not checked out in lane einstein/); assert.equal(r.calls.length, 0);
   // Unresolvable checkouts and a publish of an unrecorded commit ask the office.
   assert.equal(s.land(join(s.root, "missing"), work).calls.length, 1);
