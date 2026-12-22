@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1124,4 +1124,12 @@ export function testSuites(db: DatabaseSync): void {
 export function sdkSessionCutTry(db: DatabaseSync): void {
   addColumn(db, "sdk_sessions", "cut_try", "TEXT CHECK (cut_try IN ('open', 'done'))");
   db.exec("UPDATE sdk_sessions SET cut_try = 'done' WHERE state = 'cut'");
+}
+
+/**
+ * Append-only migration 64: a message its sender marked as one nobody needs to act on (`inbox say --fyi`), which starts no
+ * turn of its own (messages.ts needsNoAction). 0 for every message before it, and for one that says nothing about it.
+ */
+export function messageFyi(db: DatabaseSync): void {
+  addColumn(db, "messages", "fyi", "INTEGER NOT NULL DEFAULT 0 CHECK (fyi IN (0, 1))");
 }
