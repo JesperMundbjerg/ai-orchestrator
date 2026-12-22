@@ -225,6 +225,8 @@ const LEDGER: Entry[] = [
   { v1: "Its `--context` says in a few plain sentences", home: "tool:decide", says: "expected, against a baseline" },
   { v1: "The answer comes on the same id", home: "brief", says: "its answer comes on the same id, for whoever has it" },
   { v1: "has every rule for comments", office: "the comment tool's own words and refusals carry its rules" },
+  { v1: "to an `inbox say` nobody needs to act on", home: "brief", says: "Mark a message nobody needs to act on with fyi (say)" },
+  { v1: "The office itself tells whose turn it is in a run", home: "brief", says: "The office itself tells whose turn it is in a run and when the run is ready to land: do not write that" },
   // A standing team
   { v1: "You work from the main checkout", home: "brief", says: "You work from the main checkout and read only" },
   { v1: "never commit, review diffs or run tests", home: "brief", says: "never commit, review diffs or run tests, builds or checks yourself" },

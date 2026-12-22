@@ -106,6 +106,7 @@ const OPTIONS = {
   ack: { type: "boolean" },
   interim: { type: "boolean" },
   settles: { type: "boolean" },
+  fyi: { type: "boolean" },
   brief: { type: "boolean" },
   verbose: { type: "boolean" },
   thread: { type: "string" },
@@ -176,7 +177,7 @@ export function teamText(brief: TeamBrief, wantBrief: boolean): string {
 }
 
 /** The answer to `inbox say`: one short line, with the long explanation of a queued message only under --verbose. */
-export function sayAnswer(message: Pick<Message, "toFounder" | "deliveries">, to: string, verbose: boolean): string {
+export function sayAnswer(message: Pick<Message, "toFounder" | "deliveries" | "fyi">, to: string, verbose: boolean): string {
   if (message.toFounder && message.deliveries.length) return `Sent on ${to}, and shown to the founder.`;
   if (message.toFounder) return verbose ? "Shown to the founder: it shows in your panel in the office." : "Shown to the founder.";
   const offline = [...new Set(message.deliveries.flatMap((d) => d.offline ?? []))];
@@ -184,6 +185,7 @@ export function sayAnswer(message: Pick<Message, "toFounder" | "deliveries">, to
     const queued = `Queued: ${offline.join(" and ")} ${offline.length === 1 ? "is" : "are"} offline.`;
     return verbose ? `${queued} It waits until they are back. If it holds you up for long, the founder is asked to make someone else lead, unless the lead works from a desktop session, which is never replaced.` : queued;
   }
+  if (message.fyi) return `Sent to ${to}, to read with their next turn, or within 9 minutes.`;
   const sent = `Sent to ${to}.`;
   return verbose ? `${sent} It is typed into their terminal once they are free (${message.deliveries.length} ${message.deliveries.length === 1 ? "agent" : "agents"}).` : sent;
 }
@@ -673,14 +675,14 @@ async function main(argv: string[]): Promise<void> {
       if (flags.thread) {
         const [, text] = parsed.positionals;
         if (!text || parsed.positionals.length > 2) throw new Error('inbox say --thread needs the thread and only the text: inbox say --thread T "text"');
-        const message = await call<Message | ItemMessage>("/api/agent/say", { session: session(), thread: flags.thread, text, clientId: randomUUID() });
+        const message = await call<Message | ItemMessage>("/api/agent/say", { session: session(), thread: flags.thread, text, ...(flags.fyi ? { fyi: true } : {}), clientId: randomUUID() });
         // A founder item's thread (talk v2) is answered on the item.
         console.log("itemId" in message ? itemAnswer(message) : sayAnswer(message, `thread ${flags.thread}`, flags.verbose === true));
         return;
       }
       const [, to, text] = parsed.positionals;
       if (!to || !text) throw new Error('inbox say needs a name and the text: inbox say NAME "text"');
-      const message = await call<Message>("/api/agent/say", { session: session(), to, text, clientId: randomUUID() });
+      const message = await call<Message>("/api/agent/say", { session: session(), to, text, ...(flags.fyi ? { fyi: true } : {}), clientId: randomUUID() });
       console.log(sayAnswer(message, to, flags.verbose === true));
       return;
     }

@@ -177,7 +177,8 @@ export const DETAIL: Record<string, string> = {
                                   as they are; it reports to that team's lead from now on, and it and that lead are told`,
   "say": `  inbox say NAME "text"           message an agent, project, team or a project's lane by name; it arrives when they are free
   inbox say founder "text"        answer the founder in a sentence or two; shown beside you in the office
-  inbox say --thread T "text"     answer on a thread: only those you talked with on it get it`,
+  inbox say --thread T "text"     answer on a thread: only those you talked with on it get it
+      --fyi                       nobody needs to act on it: it starts no turn, and is read with the next one or within 9 minutes`,
   "handoff": `  inbox handoff "Title" --summary "what was done, where, how to check it" [--to TEAM]
   inbox handoff --work ID --summary "what changed"      hand it over again after changes
   inbox review ID accept|changes --notes "…"            your team's verdict on work handed to it

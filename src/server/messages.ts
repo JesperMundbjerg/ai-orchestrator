@@ -77,12 +77,17 @@ const QUIET_MS = 9 * 60_000;
 /** What an entry's own heading or tag line adds to its text, about. */
 const ENTRY_HEAD_CHARS = 150;
 
+/** Why `fyi` is refused on words for the founder. */
+export const FYI_TO_FOUNDER = "fyi is for agents: words for the founder are only shown, and start no turn";
+
 /**
- * Whether a message needs no action, so it starts no turn of its own: a crew member's progress report that asks nothing
- * and needs nothing. Only what the sender marked counts, never the wording; all else, and always the founder's, does.
+ * Whether a message needs no action, so it starts no turn of its own: one its sender marked `fyi`, or a crew member's
+ * progress report that asks nothing and needs nothing. Only what the sender marked counts, never the wording; all else, and always the founder's, does.
  */
 function needsNoAction(row: Row): boolean {
-  if (!row.from_agent_id || !row.report) return false;
+  if (!row.from_agent_id) return false;
+  if (Number(row.fyi) === 1) return true;
+  if (!row.report) return false;
   const report = JSON.parse(str(row.report)) as CrewReport;
   return report.status === "progress" && !report.questions && !report.needsOutside;
 }
@@ -374,18 +379,22 @@ export class Messages {
    * One agent to another agent or a team, named as the office shows it, or its answer to you; or, with `thread`, an
    * answer on a thread, which goes only to those the sender has talked with on it.
    */
-  say(from: WorldAgent, input: { to?: string; thread?: string; text?: string; clientId?: string }): Message {
+  say(from: WorldAgent, input: { to?: string; thread?: string; text?: string; fyi?: boolean; clientId?: string }): Message {
     const name = input.to?.trim().toLowerCase();
     const thread = input.thread?.trim();
-    const replay = replayRequest("say", from.id, thread ? `thread:${thread}` : name ?? null, { text: input.text?.trim() ?? "" }, input.clientId);
+    const replay = replayRequest("say", from.id, thread ? `thread:${thread}` : name ?? null, { text: input.text?.trim() ?? "", ...(input.fyi ? { fyi: true } : {}) }, input.clientId);
     const repeat = this.byClientId(replay);
     if (repeat) return repeat;
     const body = text(input.text);
     if (thread && name) throw new InboxError(400, "say it to a name or on a thread, not both");
-    if (thread) return this.onThread(from, thread, body, replay);
+    if (thread) return this.onThread(from, thread, body, replay, input.fyi === true);
     if (!name) throw new InboxError(400, "say who the message is for: an agent's name or a team's");
     // Shown to you in the office; it is not a question for the inbox and nobody's terminal gets it.
-    if (name === FOUNDER) return this.store("message", from.id, null, body, null, [], replay, true);
+    if (name === FOUNDER) {
+      if (input.fyi) throw new InboxError(400, FYI_TO_FOUNDER);
+      return this.store("message", from.id, null, body, null, [], replay, true);
+    }
+    const send = (teamId: string | null, ids: string[]) => told(this.store("message", from.id, teamId, body, null, ids, replay, false, [], false, false, undefined, undefined, undefined, undefined, input.fyi === true));
     const state = this.world();
     const agent = state.agents.find((a) => a.name.toLowerCase() === name);
     // The sender is told at once when whoever it is for is offline, rather than reading "busy" later.
@@ -393,10 +402,10 @@ export class Messages {
     const told = (message: Message) => this.blind() ? message : withOffline([message], state.agents, state.teams)[0]!;
     if (agent) {
       if (agent.id === from.id) throw new InboxError(400, "that is you");
-      return told(this.store("message", from.id, null, body, null, [agent.id], replay));
+      return send(null, [agent.id]);
     }
     const team = state.teams.find((t) => t.name.toLowerCase() === name);
-    if (team) return told(this.store("message", from.id, team.id, body, null, recipients(state, team, from.id), replay));
+    if (team) return send(team.id, recipients(state, team, from.id));
     // A project's lane by the name its own tools use: `inbox say einstein`.
     const lane = laneRecipient(state, from, name, this.laneRegistration);
     // Last, a running agent by the name herdr started it with (`herdr agent start kepler …`), when only one has it.
@@ -404,7 +413,7 @@ export class Messages {
     const to = lane ?? herdr;
     if (!to) throw new InboxError(404, `nobody called ${input.to} in the office: see who is there with \`inbox team\``);
     if (to.id === from.id) throw new InboxError(400, "that is you");
-    return told(this.store("message", from.id, null, body, null, [to.id], replay));
+    return send(null, [to.id]);
   }
 
   /**
@@ -443,7 +452,7 @@ export class Messages {
    * whoever it addressed there (the founder included). So answers on a broadcast go back to its sender, never to the
    * others it reached. The answer's standing is still the sender's own, from membership, whatever the thread holds.
    */
-  private onThread(from: WorldAgent, thread: string, body: string, replay: Replay): Message {
+  private onThread(from: WorldAgent, thread: string, body: string, replay: Replay, fyi: boolean): Message {
     const rows = this.db.prepare("SELECT id, from_agent_id, to_founder, from_office FROM messages WHERE thread_id = ?").all(thread) as Row[];
     if (!rows.length) throw new InboxError(404, `no thread ${thread}: answer on the thread of a message you received, or say to a name`);
     const ids = rows.map((r) => str(r.id));
@@ -473,7 +482,8 @@ export class Messages {
     const agents = [...others].filter((id) => id !== from.id && state.agents.some((a) => a.id === id));
     const founder = others.has(FOUNDER_SIDE);
     if (!agents.length && !founder) throw new InboxError(409, `nobody you talked with on thread ${thread} is in the office now: say to a name`);
-    const message = this.store("message", from.id, null, body, null, agents, replay, founder, [], false, false, thread);
+    if (fyi && founder) throw new InboxError(400, FYI_TO_FOUNDER);
+    const message = this.store("message", from.id, null, body, null, agents, replay, founder, [], false, false, thread, undefined, undefined, undefined, fyi);
     return this.blind() || !agents.length ? message : withOffline([message], state.agents, state.teams)[0]!;
   }
 
@@ -869,10 +879,10 @@ export class Messages {
     return this.commentHolds.session(agent.harness, agent.paneId ? this.source?.live().find((l) => l.paneId === agent.paneId)?.sessionId : null);
   }
 
-  private store(kind: MessageKind, fromAgentId: string | null, teamId: string | null, body: string, workId: string | null, to: string[], replay?: Replay, toFounder = false, images: string[] = [], fromOffice = false, allLeads = false, thread?: string, report?: CrewReport, notice?: OfficeNotice, comments?: CommentFacts[]): Message {
+  private store(kind: MessageKind, fromAgentId: string | null, teamId: string | null, body: string, workId: string | null, to: string[], replay?: Replay, toFounder = false, images: string[] = [], fromOffice = false, allLeads = false, thread?: string, report?: CrewReport, notice?: OfficeNotice, comments?: CommentFacts[], fyi = false): Message {
     const at = this.now().toISOString();
     const deliveries = (ids: string[]): Delivery[] => ids.map((agentId) => ({ agentId, state: "queued", error: null, updatedAt: at }));
-    const message: Message = { id: randomUUID(), kind, fromAgentId, teamId, text: body, images, workId, createdAt: at, deliveries: deliveries(to), toFounder, fromOffice, allLeads, thread: thread ?? this.mintThread(), ...(report ? { report } : {}), ...(notice ? { notice } : {}) };
+    const message: Message = { id: randomUUID(), kind, fromAgentId, teamId, text: body, images, workId, createdAt: at, deliveries: deliveries(to), toFounder, fromOffice, allLeads, thread: thread ?? this.mintThread(), ...(report ? { report } : {}), ...(notice ? { notice } : {}), ...(fyi ? { fyi } : {}) };
     return this.atomic(() => {
       this.insert(message, replay, comments);
       try {
@@ -907,10 +917,10 @@ export class Messages {
 
   /** Inserts inside the use-case transaction, including replay identity and the work-round result. */
   private insert(m: Message, replay?: Replay, comments?: CommentFacts[]): void {
-    this.db.prepare("INSERT INTO messages (id, kind, from_agent_id, team_id, text, work_id, client_id, created_at, to_founder, images, from_office, all_leads, replay_scope, replay_fingerprint, replay_work, thread_id, report, notice, comment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    this.db.prepare("INSERT INTO messages (id, kind, from_agent_id, team_id, text, work_id, client_id, created_at, to_founder, images, from_office, all_leads, replay_scope, replay_fingerprint, replay_work, thread_id, report, notice, comment, fyi) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(m.id, m.kind, m.fromAgentId, m.teamId, m.text, m.workId, replay?.clientId ?? null, m.createdAt, m.toFounder ? 1 : 0, m.images.length ? JSON.stringify(m.images) : null, m.fromOffice ? 1 : 0, m.allLeads ? 1 : 0,
         replay?.scope ?? null, replay?.fingerprint ?? null, m.workId ? JSON.stringify(this.workById(m.workId)) : null, m.thread ?? this.mintThread(), m.report ? JSON.stringify(m.report) : null, m.notice ? JSON.stringify(m.notice) : null,
-        comments ? JSON.stringify(comments) : null);
+        comments ? JSON.stringify(comments) : null, m.fyi ? 1 : 0);
     for (const d of m.deliveries) {
       this.db.prepare("INSERT INTO message_deliveries (message_id, agent_id, state, updated_at) VALUES (?, ?, 'queued', ?)").run(m.id, d.agentId, d.updatedAt);
     }
@@ -1155,7 +1165,7 @@ function describe(message: Said, agent: WorldAgent, state: WorldState, work: Wor
       if (message.fromOffice) return { ...plain, from: "office", label: "office notice", notice: true, body: said };
       if (!message.fromAgentId) return { ...plain, from: FOUNDER, label: FOUNDER, reply: sayTo(FOUNDER), body: said };
       const to = message.teamId && team ? ` → ${teamName}` : "";
-      return { ...plain, from: `${who}${to}`, label: `${label}${to}`, agent: true, reply: sayTo(from?.name ?? ""), body: withInboxPath(message.text) };
+      return { ...plain, from: `${who}${to}`, label: `${label}${to}`, notes: message.fyi ? ["nobody needs to act on it"] : [], agent: true, reply: sayTo(from?.name ?? ""), body: withInboxPath(message.text) };
     }
     case "handoff": {
       const id = work?.id ?? message.workId ?? "";
@@ -1209,6 +1219,7 @@ function toMessage(r: Row, deliveries: Delivery[]): Message {
     fromOffice: Number(r.from_office) === 1,
     allLeads: Number(r.all_leads) === 1,
     ...(r.thread_id ? { thread: str(r.thread_id) } : {}),
+    ...(Number(r.fyi) === 1 ? { fyi: true } : {}),
     ...(r.report ? { report: JSON.parse(str(r.report)) as CrewReport } : {}),
     ...(r.notice ? { notice: JSON.parse(str(r.notice)) as OfficeNotice } : {}),
   };

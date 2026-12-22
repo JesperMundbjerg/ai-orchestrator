@@ -2,6 +2,7 @@
 // evidence files and the built UI. It binds to loopback; mutations must be JSON from this
 // origin, which keeps unrelated websites (and DNS-rebinding hosts) from driving it.
 
+import { FYI_TO_FOUNDER } from "./messages.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
@@ -280,6 +281,7 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("POST", /^\/api\/agent\/say$/, protocol.say.request, (_r, b) => {
       // On a founder item's thread, saying is answering on the item, as `inbox reply` does.
       if (b.thread && inbox.isItemThread(b.thread)) {
+        if (b.fyi) throw new InboxError(400, FYI_TO_FOUNDER);
         return inbox.replyOnItem(b.session, { item: b.thread, text: b.text, clientId: b.clientId, interim: b.interim, settles: b.settles });
       }
       if (b.interim || b.settles) throw new InboxError(400, "interim and settles are for answering on a founder item: say on the thread= of its turn");

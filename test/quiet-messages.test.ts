@@ -1,6 +1,10 @@
 // A message that needs no action starts no turn of its own: it comes with the next one, or after 9 minutes.
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { promisify } from "node:util";
 import { openDatabase } from "../src/server/db.ts";
 import { Messages } from "../src/server/messages.ts";
 import type { AgentSource } from "../src/server/world.ts";
@@ -90,4 +94,51 @@ test("long reports that need nothing never keep a question out of the next promp
   assert.equal(o.typed.length, 1, "what is left waits as before");
   await o.at(9);
   assert.match(o.typed[1]!, /Report 2\./);
+});
+
+test("a message marked fyi waits like a quiet report, says so when typed, and goes with an unmarked one", async (t) => {
+  const o = office(t);
+  const sent = o.messages.say(o.crew, { to: "Alma", text: "Tests are green.", fyi: true });
+  assert.equal(sent.fyi, true, "the sender's receipt has the mark");
+  await o.at(8.9);
+  assert.equal(o.typed.length, 0);
+  await o.at(9);
+  assert.match(o.typed[0]!, /nobody needs to act on it[^\n]*\]\nTests are green\.$/);
+
+  o.messages.say(o.crew, { thread: sent.thread, text: "Still green.", fyi: true });
+  await o.at(10);
+  assert.equal(o.typed.length, 1, "also on a thread");
+  o.messages.tell("Alma", { text: "Stop." });
+  await o.at(11);
+  assert.equal(o.typed.length, 2);
+  assert.match(o.typed[1]!, /Still green\.[\s\S]*Stop\./);
+});
+
+test("the same words with and without the mark are two different requests, and words for the founder take no mark", (t) => {
+  const o = office(t);
+  o.messages.say(o.crew, { to: "Alma", text: "Green.", clientId: "one" });
+  assert.throws(() => o.messages.say(o.crew, { to: "Alma", text: "Green.", clientId: "one", fyi: true }));
+  assert.throws(() => o.messages.say(o.crew, { to: "founder", text: "Green.", fyi: true }), /fyi is for agents/);
+  const told = o.messages.say(o.crew, { to: "founder", text: "Green." });
+  assert.throws(() => o.messages.say(o.crew, { thread: told.thread, text: "Still.", fyi: true }), /fyi is for agents/);
+});
+
+test("inbox say --fyi sends the mark, and only then, and its receipt says when it is read", async (t) => {
+  const asked: Array<{ path?: string; body: Record<string, unknown> }> = [];
+  const service = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw) as Record<string, unknown>;
+    asked.push({ path: req.url, body });
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ id: "m1", kind: "message", fromAgentId: "Ida", teamId: null, text: "Green.", images: [], workId: null, createdAt: "", toFounder: false,
+      deliveries: [{ agentId: "Alma", state: "queued", error: null, updatedAt: "" }], ...(body.fyi ? { fyi: true } : {}) }));
+  });
+  await new Promise<void>((done) => service.listen(0, "127.0.0.1", done));
+  t.after(() => service.close());
+  const env = { PATH: process.env.PATH, HOME: "/nonexistent", INBOX_URL: `http://127.0.0.1:${(service.address() as AddressInfo).port}`, HERDR_SOCKET_PATH: "/nonexistent", HERDR_BIN_PATH: "/usr/bin/false" };
+  const say = async (...args: string[]) => (await promisify(execFile)(process.execPath, ["bin/inbox", "say", "Alma", "Green.", "--harness", "pi", "--session", "test-session", ...args], { env })).stdout.trim();
+  assert.equal(await say("--fyi"), "Sent to Alma, to read with their next turn, or within 9 minutes.");
+  assert.equal(await say(), "Sent to Alma.");
+  assert.deepEqual(asked.map((a) => [a.path, a.body.fyi]), [["/api/agent/say", true], ["/api/agent/say", undefined]]);
 });

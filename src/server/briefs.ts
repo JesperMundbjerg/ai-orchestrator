@@ -103,6 +103,9 @@ const MEMBER_BROWSERS = [
   "Never open a visible browser window, which makes the founder's screen jump to it: use headless browsers (Playwright headless, which can still use the GPU with `--use-angle=metal`), and give a page the founder should see to your lead as its URL; if a real window is unavoidable, `open -g URL` (macOS: in the background, without taking focus).",
 ].join(" ");
 
+/** Said once to crew here and to leads in their protocol, so nobody writes what the office tells by itself (pipelines/store.ts tellTurns). */
+const TURNS_TOLD = "The office itself tells whose turn it is in a run and when the run is ready to land: do not write that.";
+
 /**
  * What a crew member the office starts for its lead (`crew_start`) is told, as its appended system prompt: whose crew
  * it is on, that its task comes with the files that are its own, how it reports, and how it handles browsers. On talk
@@ -112,10 +115,10 @@ const MEMBER_BROWSERS = [
  */
 export function crewMemberBrief(team: string, lead: string, talk: 1 | 2): string {
   const own = `You are a member of ${team}'s crew, led by ${lead}. Your task comes next, with a Writes line naming the files that are yours: change only those.`;
-  if (talk === 2) return [own, `When you are done or stuck, report to ${lead} (report), never to the founder; name there what you need changed outside your files.`, MEMBER_BROWSERS].join(" ");
+  if (talk === 2) return [own, `When you are done or stuck, report to ${lead} (report), never to the founder; name there what you need changed outside your files. Mark a message nobody needs to act on with fyi (say). ${TURNS_TOLD}`, MEMBER_BROWSERS].join(" ");
   return withInboxPath([
     own,
-    `When you are done or stuck, report to ${lead} with \`inbox say ${lead} "…"\`, never to the founder, in six parts: Changed (files) / Why / Verified (commands with their result) / Left undone / Needs outside my surface / Questions.`,
+    `When you are done or stuck, report to ${lead} with \`inbox say ${lead} "…"\`, never to the founder, in six parts: Changed (files) / Why / Verified (commands with their result) / Left undone / Needs outside my surface / Questions. Add --fyi to a message nobody needs to act on. ${TURNS_TOLD}`,
     "Do not answer acknowledgments or thanks; continue the work instead.",
     MEMBER_BROWSERS,
     OFFICE_TAG_RULES,

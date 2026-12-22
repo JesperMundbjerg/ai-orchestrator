@@ -157,7 +157,7 @@ export const worktreeFinishSchema = object({ session: sessionSchema, worktree: n
 export const desktopTeamSchema = object({ session: sessionSchema, name: nonempty, purpose: optional(text) });
 export const saySchema = object({
   session: sessionSchema, to: optional(nonempty), thread: optional(nonempty), text: nonempty, clientId: optional(nonempty),
-  interim: optional(boolean), settles: optional(boolean),
+  interim: optional(boolean), settles: optional(boolean), fyi: optional(boolean),
 });
 /** A session says which talk protocol it reads (`inbox mcp` says 2 once it serves the office's tools). */
 export const talkSchema = object({ session: sessionSchema, version: oneOf([1, 2]) });
@@ -251,7 +251,7 @@ export const taskResponse: Schema<Task> = object({
 export const messageResponse: Schema<Message> = object({
   id: text, kind: oneOf(MESSAGE_KINDS), fromAgentId: nullText, teamId: nullText, text, images: strings,
   workId: nullText, createdAt: text, deliveries: list(object({ agentId: text, state: oneOf(DELIVERY_STATES), error: nullText, updatedAt: text })),
-  toFounder: boolean, fromOffice: optional(boolean), aboutAgentIds: optional(strings), allLeads: optional(boolean), thread: optional(text),
+  toFounder: boolean, fromOffice: optional(boolean), aboutAgentIds: optional(strings), allLeads: optional(boolean), thread: optional(text), fyi: optional(boolean),
   report: optional(object({
     status: oneOf(REPORT_STATUSES), changed: strings, why: text, verified: strings,
     leftUndone: optional(text), needsOutside: optional(text), questions: optional(text), commit: optional(text),

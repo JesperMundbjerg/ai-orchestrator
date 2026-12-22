@@ -50,6 +50,9 @@ Its `--context` says in a few plain sentences what the change is, why, what it g
 makes the product simpler or adds risk. The answer comes on the same id: pass it to whoever has the comment.
 `inbox comment --help` has every rule for comments.
 
+**Fewer messages.** Add `--fyi` to an `inbox say` nobody needs to act on: it starts no turn, and is read with the next
+one. The office itself tells whose turn it is in a run and when the run is ready to land: do not write that.
+
 ## A standing team
 
 **You read only.** You work from the main checkout and, beyond the rule's two exceptions (read-only research by your

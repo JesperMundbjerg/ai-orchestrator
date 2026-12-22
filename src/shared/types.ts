@@ -1076,6 +1076,8 @@ export interface Message {
    * always set by the office, absent only on messages built elsewhere.
    */
   thread?: string;
+  /** Its sender said nobody needs to act on it (`say` with `fyi`): it comes with the next turn, and starts none for 9 minutes. */
+  fyi?: boolean;
   /** A crew member's report to its lead (`report`), as its fields; `text` is the same report as the lead reads it. */
   report?: CrewReport;
   /** An office notice: what it is about, and, where it has one, its line for a session on talk v2 (`text` is today's). */
