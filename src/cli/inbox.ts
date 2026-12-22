@@ -65,7 +65,9 @@ The rules:
   - fixed is refused while newer word about the comment, the founder's or your lead's, waits unread for you. The refusal
     is that word, whole. Read it, and give the same command again if your work still answers it. A script that lands a
     comment's fix asks first with unread, before it lands.
-  - A comment is closed once fixed, declined, answered or withdrawn; marking it differently then is refused.`;
+  - A comment is closed once fixed, declined, answered or withdrawn; marking it differently then is refused. Only the
+    team's lead can set a fixed one back, until the founder has judged it: inbox comment working ID --note "why". The
+    founder reads the reason on the comment as the lead's word.`;
 
 const OPTIONS = {
   option: { type: "string", multiple: true },

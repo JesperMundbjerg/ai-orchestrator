@@ -716,6 +716,7 @@ export class PageComments {
       const commitSame = input.commit === undefined || [current.commit, current.commit?.slice(0, input.commit.length)].includes(input.commit.toLowerCase());
       const same = current.status === input.status && (note ?? current.note) === current.note && (input.url ?? current.openUrl) === current.openUrl && commitSame;
       if (same) return current;
+      if (current.status === "fixed" && input.status === "working") return this.setBack(current, note, input);
       throw Object.assign(new InboxError(409, `comment ${id} is already ${current.status}`), { code: "comment_closed" });
     }
     if (current.editable) throw Object.assign(new InboxError(409, `comment ${id} has not reached the team yet`), { code: "comment_not_delivered" });
@@ -761,6 +762,27 @@ export class PageComments {
       if (status === "fixed" && landing?.[1]) this.onDev(id, at);
     }, { onCommit: () => this.emit(id) });
     if (landing) this.watchLandings();
+    return this.get(id);
+  }
+
+  /**
+   * The lead of the comment's team takes back that it is fixed: working again, with its fix cleared as a still-wrong verdict
+   * clears it, and the lead's reason on the conversation as the lead's own word, never as a verdict of the founder's. Not
+   * one the founder has judged: verified is theirs, and only their still wrong reopens it.
+   */
+  private setBack(current: PageComment, reason: string | null, input: { explain?: string; url?: string; commit?: string; session?: SessionInput; card?: CardInput }): PageComment {
+    const { id } = current;
+    const lead = input.session ? this.office.resolve?.(input.session) : undefined;
+    if (!lead || lead.role !== "lead" || lead.teamId !== current.teamId) throw Object.assign(new InboxError(409, `comment ${id} is already fixed; only its team's lead can set it back to working`), { code: "comment_closed" });
+    if (current.verification !== null) throw Object.assign(new InboxError(409, `comment ${id} is closed: the founder has judged it (${current.verification}), and only the founder reopens it`), { code: "comment_closed" });
+    if (!reason) throw Object.assign(new InboxError(400, `say why it is not fixed yet; the founder reads it on the comment: inbox comment working ${id} --note "why"`), { code: "note_required" });
+    if (input.explain?.trim() || input.url || input.commit || input.card) throw new InboxError(400, "setting a fixed comment back takes only its reason (note)");
+    const at = this.now().toISOString();
+    atomic(this.db, () => {
+      this.append(id, { kind: "reply", from: "team", by: lead.name, text: reason, at });
+      this.db.prepare(`UPDATE page_comments SET status = 'working', note = ?, commit_sha = NULL, fixed_url = NULL, fixed_at = NULL, by_name = ?,
+        landing_commit = NULL, landing_branch = NULL, landing_repo = NULL, released_at = NULL, release_note = NULL, updated_at = ? WHERE id = ?`).run(reason, lead.name, at, id);
+    }, { onCommit: () => this.emit(id) });
     return this.get(id);
   }
 
