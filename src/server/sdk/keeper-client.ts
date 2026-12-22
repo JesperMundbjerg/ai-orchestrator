@@ -25,13 +25,20 @@ export function readKeeperRecord(folder: string): KeeperRecord | null {
   }
 }
 
+/** How long a new keeper has to listen. A Mac under heavy load takes many seconds to start a process. */
+const LISTEN_MS = 20_000;
+/** Between two looks at most this much counts as waiting: any more, and the office itself stood still. */
+const LOOK_COUNTS_MS = 500;
+
 /**
  * Starts a keeper for a session folder, detached from the office (its own process group, its output to `keeper.log`), and
  * resolves with its record once it listens. It waits for a start frame; one that never comes ends it on its own.
+ * Time in which the office stood still is not the keeper's, and the last thing before giving up is always a look: a
+ * keeper that listens is never stopped for being late. One that does not listen in time is stopped, and that is said.
  */
-export async function launchKeeper(folder: string, opts: { args?: readonly string[]; waitMs?: number } = {}): Promise<KeeperRecord> {
+export async function launchKeeper(folder: string, opts: { args?: readonly string[]; waitMs?: number; script?: string } = {}): Promise<KeeperRecord> {
   const log = openSync(join(folder, "keeper.log"), "a", 0o600);
-  const child = spawn(process.execPath, [KEEPER_SCRIPT, "--dir", folder, ...(opts.args ?? [])], {
+  const child = spawn(process.execPath, [opts.script ?? KEEPER_SCRIPT, "--dir", folder, ...(opts.args ?? [])], {
     detached: true,
     stdio: ["ignore", log, log],
     // The keeper passes the harness exactly the environment it is given; for itself it needs only a path to `ps`.
@@ -41,12 +48,15 @@ export async function launchKeeper(folder: string, opts: { args?: readonly strin
   child.unref();
   let exited: number | null | undefined;
   child.once("exit", (code) => (exited = code));
-  const deadline = Date.now() + (opts.waitMs ?? 5000);
-  while (Date.now() < deadline) {
+  const waitMs = opts.waitMs ?? LISTEN_MS;
+  let waited = 0;
+  for (;;) {
     const record = readKeeperRecord(folder);
     if (record && record.pid === child.pid && existsSync(record.socket)) return record;
-    if (exited !== undefined) break;
+    if (exited !== undefined || waited >= waitMs) break;
+    const slept = performance.now();
     await new Promise((resolve) => setTimeout(resolve, 10));
+    waited += Math.min(performance.now() - slept, LOOK_COUNTS_MS);
   }
   if (exited === undefined && child.pid) process.kill(child.pid, "SIGTERM");
   let tail = "";
