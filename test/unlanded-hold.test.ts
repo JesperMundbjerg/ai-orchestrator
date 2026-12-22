@@ -78,9 +78,9 @@ async function scene() {
 }
 
 const leadMsgs = /^Unlanded work on your team/;
-const heldNotice = /held unlanded/;
+const heldMsgs = /^Unlanded work on hold on your team/;
 
-test("a hold stops the agent, lead and founder stages for that state, and the founder hears the reason once", async () => {
+test("a hold stops every stage for that state; the lead hears the reason once when it still waits after an hour, and the founder nothing", async () => {
   const s = await scene();
   writeFileSync(join(s.lane, "b.txt"), "b\n");
   await s.at(0);
@@ -88,14 +88,16 @@ test("a hold stops the agent, lead and founder stages for that state, and the fo
   assert.equal(answer.held!.reason, "a snapshot that lands from the main checkout", "one line");
   assert.equal(answer.held!.by, s.crew.name);
   assert.equal(answer.checkout, s.lane);
-  for (const m of [5, 20, 65, 300, 1000]) await s.at(m);
+  for (const m of [5, 20, 60]) await s.at(m);
+  assert.equal(s.said(/^Unlanded work/).length, 0, "nobody is told while it is young");
+  for (const m of [61, 65, 300, 1000]) await s.at(m);
   assert.equal(s.said().length, 0, "the agent is not told");
-  assert.equal(s.said(leadMsgs).length, 0, "nor its lead");
-  assert.equal(s.toFounder(/left unlanded work/).length, 0, "nor the founder, by the hour");
-  const [notice, ...more] = s.toFounder(heldNotice);
+  assert.equal(s.said(leadMsgs).length, 0, "nor its lead as of work left behind");
+  const [told, ...more] = s.said(heldMsgs);
   assert.equal(more.length, 0, "the reason once");
-  assert.equal(notice!.text, `${s.team.name}: ${s.lane} held unlanded: a snapshot that lands from the main checkout`);
-  assert.ok(!notice!.text.includes("\n"), "one line");
+  assert.deepEqual(told!.deliveries.map((d) => d.agentId), [s.lead.id]);
+  assert.match(told!.text, new RegExp(`${s.lane} .*still holds 1 uncommitted file, not on dev, held by ${s.crew.name} for 60 minutes: a snapshot that lands from the main checkout\\n`));
+  assert.equal(s.toFounder(/./).length, 0, "and the founder nothing");
   assert.equal(s.world.state().unlanded![0]!.held!.reason, "a snapshot that lands from the main checkout");
 });
 
@@ -114,17 +116,28 @@ test("a hold placed after the agent was told also stops the lead and the founder
   assert.equal(s.said().length, 1, "no second nudge either");
 });
 
-test("holding again with the same reason says nothing more; another reason is told as the new reason", async () => {
+test("holding again with the same reason says nothing more; another reason is told an hour later, and a lead is never told of its own", async () => {
   const s = await scene();
   writeFileSync(join(s.lane, "b.txt"), "b\n");
   await s.at(0);
   s.hold(s.crew, "snapshot", 1);
   s.hold(s.crew, "snapshot", 2);
   s.hold(s.lead, "snapshot", 3, s.lane);
-  assert.equal(s.toFounder(heldNotice).length, 1);
-  s.hold(s.lead, "a different reason", 4, s.lane);
-  assert.equal(s.toFounder(heldNotice).length, 2);
-  assert.ok(s.toFounder(heldNotice).some((m) => /held unlanded: a different reason$/.test(m.text)), "the new reason is told");
+  await s.at(62);
+  assert.equal(s.said(heldMsgs).length, 1);
+  s.hold(s.crew, "snapshot", 63);
+  await s.at(200);
+  assert.equal(s.said(heldMsgs).length, 1, "the same reason is not told again");
+  s.hold(s.crew, "a different reason", 201, s.lane);
+  await s.at(260);
+  assert.equal(s.said(heldMsgs).length, 1);
+  await s.at(261);
+  assert.equal(s.said(heldMsgs).length, 2);
+  assert.ok(s.said(heldMsgs).some((m) => /: a different reason\n/.test(m.text)), "the new reason is told");
+  s.hold(s.lead, "the lead's own", 262, s.lane);
+  await s.at(1000);
+  assert.equal(s.said(heldMsgs).length, 2, "a lead is not told of its own hold");
+  assert.equal(s.toFounder(/./).length, 0);
 });
 
 test("any change to the state ends the hold and the clocks start over", async () => {
@@ -144,10 +157,9 @@ test("any change to the state ends the hold and the clocks start over", async ()
   assert.equal(s.said(leadMsgs).length, 0, "the lead's clock runs from the new nudge");
   await s.at(46);
   assert.equal(s.said(leadMsgs).length, 1);
-  assert.equal(s.toFounder(heldNotice).length, 1, "the old reason is not repeated");
+  assert.equal(s.said(heldMsgs).length, 0, "nothing is said of the hold that is over");
   // A new commit ends a hold just as well.
   s.hold(s.crew, "again", 50);
-  assert.equal(s.toFounder(heldNotice).length, 2);
   git(s.lane, "add", ".");
   git(s.lane, "commit", "-qm", "b");
   await s.at(51);
@@ -208,7 +220,7 @@ test("the nudge tells the agent how to hold, and the lead's message does too", a
   await s.at(0);
   await s.at(5);
   assert.match(s.said()[0]!.text, /bin\/inbox unlanded hold "why"/);
-  assert.match(s.said()[0]!.text, /the founder is told the reason once/i);
+  assert.ok(s.said()[0]!.text.includes(`(${s.lead.name} is told the reason once if it still waits after an hour; nothing more is sent about this state)`));
   await s.at(20);
   assert.ok(s.said(leadMsgs)[0]!.text.includes(`unlanded hold "why" --path ${s.lane}`));
 });
@@ -227,8 +239,15 @@ test("a hold survives a restart of the service, and a working agent's held check
   for (const m of [200, 400]) { s.clock.now = T0 + m * MIN; await again.world.react(); }
   s.set("idle");
   again.setLive(s.live());
-  for (const m of [401, 410, 500]) { s.clock.now = T0 + m * MIN; await again.world.react(); }
-  assert.equal(again.world.messages.list().filter((m) => m.fromOffice && /^Unlanded work/.test(m.text)).length, 0);
+  const told = () => again.world.messages.list().filter((m) => m.fromOffice && /^Unlanded work/.test(m.text));
+  for (const m of [401, 410, 460]) { s.clock.now = T0 + m * MIN; await again.world.react(); }
+  assert.equal(told().length, 0, "the hour counts from when the work was left alone");
+  s.clock.now = T0 + 461 * MIN; await again.world.react();
+  assert.equal(told().length, 1);
+  const third = office(s.db, s.clock);
+  third.setLive(s.live());
+  for (const m of [462, 530, 600]) { s.clock.now = T0 + m * MIN; await third.world.react(); }
+  assert.equal(told().length, 1, "once, also over a restart");
   assert.equal(again.world.state().unlanded![0]!.held!.reason, "snapshot");
 });
 
@@ -242,7 +261,7 @@ test("who may hold: an agent working there, or the lead of the team whose worktr
   s.world.updateAgent(s.stranger.id, { role: "lead" });
   refused(() => s.hold(s.stranger, "not mine", 1, s.lane));
   refused(() => s.release(s.stranger, 1, s.lane));
-  assert.equal(s.toFounder(heldNotice).length, 0, "a refusal says nothing");
+  assert.equal(s.world.state().unlanded!.filter((u) => u.held).length, 0, "a refusal holds nothing");
   // A member of the team who does not work there may not either: only its lead.
   writeFileSync(join(s.other, "x.txt"), "x\n");
   refused(() => s.hold(s.crew, "not mine", 1, s.other));
@@ -252,10 +271,9 @@ test("who may hold: an agent working there, or the lead of the team whose worktr
   assert.equal(s.fresh(s.crew).cwd, s.lane);
   s.release(s.crew, 3);
   s.hold(s.crew, "by the agent", 4);
-  assert.equal(s.toFounder(heldNotice).length, 2);
+  assert.equal(s.world.unlanded.answer(s.fresh(s.crew), s.lane).held!.by, s.crew.name);
   // An agent that works in a worktree may hold it, whatever team it is on.
-  s.hold(s.stranger, "my own", 5, s.other);
-  assert.ok(s.toFounder(heldNotice).some((m) => m.text === `${s.them.name}: ${s.other} held unlanded: my own`), "named for the team whose worktree it is");
+  assert.equal(s.hold(s.stranger, "my own", 5, s.other).held!.reason, "my own");
 });
 
 test("only unlanded work in a watched worktree can be held, with a reason", async () => {
@@ -272,7 +290,6 @@ test("only unlanded work in a watched worktree can be held, with a reason", asyn
   const main = s.world.state().agents.find((a) => a.cwd === s.root)!;
   writeFileSync(join(s.root, "scratch.txt"), "x\n");
   code(() => s.hold(main, "main checkout", 1), 409, "unlanded_main");
-  assert.equal(s.toFounder(heldNotice).length, 0);
 });
 
 test("the list is the caller's team's: watched and held entries, with how far each has been told", async () => {

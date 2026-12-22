@@ -380,7 +380,7 @@ async function unlandedCommand(sub: string | undefined, reason: string | undefin
   if (action === "hold" && !reason?.trim()) throw new Error('inbox unlanded hold needs the reason, in one line: inbox unlanded hold "why it must not land yet" [--path DIR]');
   const path = resolve(flags.path ?? process.cwd());
   const out = await call<UnlandedAnswer>("/api/agent/unlanded", { session: session(), action, ...(action === "hold" ? { reason } : {}), ...(action === "list" ? {} : { path }) });
-  if (action === "hold") console.log(`On hold: ${out.checkout}\n  ${out.held?.reason}\nThe founder is told this once. Nobody is told more about this state until a commit or an edit changes it, or you run inbox unlanded release.`);
+  if (action === "hold") console.log(`On hold: ${out.checkout}\n  ${out.held?.reason}\nShown in the team panel and in inbox unlanded; your lead is told once if it still waits after an hour. Nobody is told more about this state until a commit or an edit changes it, or you run inbox unlanded release.`);
   if (action === "release") console.log(`Released: ${out.checkout}. The reminders go on, their clocks starting again now.`);
   const byCheckout = new Map<string, UnlandedWork[]>();
   for (const w of out.items) byCheckout.set(w.checkout, [...(byCheckout.get(w.checkout) ?? []), w]);

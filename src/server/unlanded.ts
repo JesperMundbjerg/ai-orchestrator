@@ -15,8 +15,9 @@
 // state. The main checkout is not watched: only worktrees made beside it, which is where agents work.
 //
 // An agent, or the lead of the team whose worktree it is, may put the watch on hold for the state as it is
-// now, with a reason (`inbox unlanded hold "why"`): the founder is told the reason once, and nothing more
-// is said to anyone about that state. A hold is only ever on one state: any change to it ends the hold and
+// now, with a reason (`inbox unlanded hold "why"`): it is shown in the team panel and in `inbox unlanded`,
+// and the team's lead is told the reason once if the same state still waits an hour later (never of its own hold). The
+// founder is sent nothing (22 Dec: 125 such notes in two days). A hold is only ever on one state: any change to it ends the hold and
 // starts over, and so does releasing it (`inbox unlanded release`), which restarts the clocks.
 //
 // The setting that says how to land is the team's merge instruction (unlanded-merge.ts).
@@ -24,7 +25,7 @@
 // What was said is in the nudge ledger (nudges.ts), one episode per state: `unlanded:<checkout>` is the chain,
 // stage 1 the agent, 2 the lead (target "" when the lead was passed over), 3 the founder, its next_at the time the
 // next stage is due counted from the agent being told; `unlanded-waiting:<checkout>` is the lead told while the
-// agent waits on the founder. A new state resolves both; unlanded_watch keeps only the state, its hold and release.
+// agent waits on the founder; `unlanded-held:<checkout>` is the lead told of a hold. A new state resolves all three; unlanded_watch keeps only the state, its hold and release.
 
 import type { DatabaseSync } from "node:sqlite";
 import { atomic } from "./store/atomic.ts";
@@ -89,7 +90,7 @@ interface Row {
   resume_at: number | null;
 }
 
-/** The longest hold reason; it is one line in the founder's notices and the team panel. */
+/** The longest hold reason; it is one line in the team panel. */
 export const HOLD_REASON_MAX_CHARS = 300;
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -145,6 +146,7 @@ export class Unlanded {
   private over(top: string, now: number): void {
     this.nudges.resolve(`unlanded:${top}`, now);
     this.nudges.resolve(`unlanded-waiting:${top}`, now);
+    this.nudges.resolve(`unlanded-held:${top}`, now);
   }
 
   private begin(top: string, key: string, now: number): Row {
@@ -295,8 +297,9 @@ export class Unlanded {
       const team = state.teams.find((t) => here.some((a) => a.teamId === t.id)) ?? null;
       const lead = team ? state.agents.find((a) => a.teamId === team.id && a.role === "lead") ?? null : null;
       const idleSince = this.idle.get(top)!;
-      // A state on hold is listed, and nothing is said about it to anyone.
-      if (row.hold_reason == null) row = this.escalate({ top, checkout, here, held, team, lead, sample, row, since: Math.max(idleSince, row.resume_at ?? 0), idleSince }, now) ?? row;
+      // A state on hold is listed; only its lead is told, once, when it still waits after an hour.
+      if (row.hold_reason != null) this.stillHeld(top, checkout, lead, sample, row, idleSince, now);
+      else row = this.escalate({ top, checkout, here, held, team, lead, sample, row, since: Math.max(idleSince, row.resume_at ?? 0), idleSince }, now) ?? row;
       next.push(...here.map((a) => this.entry(a, top, sample, row)));
     }
     // A checkout that is gone leaves nothing to say. One a team holds missing (teamstore.ts) may come back as it was: its
@@ -311,6 +314,17 @@ export class Unlanded {
     const changed = JSON.stringify(next) !== JSON.stringify(this.current);
     this.current = next;
     return changed;
+  }
+
+  /** Tells the lead once of a hold it did not place itself, when the same state has waited `founderAfterMs` and nobody works there. */
+  private stillHeld(top: string, checkout: Checkout, lead: WorldAgent | null, sample: Sample, row: Row, idleSince: number, now: number): void {
+    if (!lead || row.hold_by === lead.name || this.nudges.open(`unlanded-held:${top}`)) return;
+    if (now - Math.max(row.held_at ?? 0, idleSince) < this.timing.founderAfterMs) return;
+    const fresh = this.sample(checkout, now, true);
+    const latest = this.deps.state();
+    if (!fresh || fresh.key !== sample.key || !this.idleIn(latest, top, this.deps.switching(latest))) return;
+    this.nudges.say(`unlanded-held:${top}`, { target: lead.id, stage: 1, at: now, cooldownMs: null });
+    this.deps.tell(lead.id, withInboxPath(`Unlanded work on hold on your team: ${top} (branch ${fresh.branch ?? "detached"}) still holds ${what(fresh)}, held by ${row.hold_by || "an agent"} for ${Math.floor((now - (row.held_at ?? now)) / MINUTE)} minutes: ${row.hold_reason}\nNothing more is sent about this state. To have the reminders go on: ${inboxCommand(`unlanded release --path ${top}`)}.`));
   }
 
   /** Says what is due for this state, one stage at a time and each once. Returns the row as it is after. */
@@ -349,7 +363,7 @@ export class Unlanded {
         const how = !merge ? `Commit it and land it on ${fresh.landing} the way your team lands work.`
           : inline ? `Commit it and land it now with ${team}'s merge instruction:\n${merge}`
           : `Commit it and land it with your team's merge instruction (${where2 ? `${where2}; also ` : ""}${inboxCommand("team --brief")}).`;
-        return `Unlanded work: you have been idle for ${minutes(now - c.idleSince)} minutes and ${where} holds ${what(fresh)}.${run} ${how}\nIf it must not land yet: ${hold} (the founder is told the reason once; nothing more is sent about this state). To ask instead: inbox say ${who} "…".`;
+        return `Unlanded work: you have been idle for ${minutes(now - c.idleSince)} minutes and ${where} holds ${what(fresh)}.${run} ${how}\nIf it must not land yet: ${hold} (${who === "founder" ? "" : `${who} is told the reason once if it still waits after an hour; `}nothing more is sent about this state). To ask instead: inbox say ${who} "…".`;
       };
       for (const a of here) {
         // An unreadable merge file is a problem to repeat, not something to point at.
@@ -429,16 +443,16 @@ export class Unlanded {
   }
 
   /**
-   * Puts the reminders for this worktree's state on hold, with a reason: the founder is told it once (one office
-   * notice line), and the agent, the lead and the founder hear nothing more about this state. A different
+   * Puts the reminders for this worktree's state on hold, with a reason: the agent and the founder hear nothing
+   * more about this state, and the lead only once, when it still waits after an hour (stillHeld). A different
    * state, from any change to the head or to what is uncommitted, ends the hold. Holding again with the same
-   * reason changes nothing and says nothing; with another reason it replaces it and tells the founder that.
+   * reason changes nothing; with another reason it replaces it, and the hour starts again.
    */
   hold(me: WorldAgent, reason: string, path: string | undefined, now = Date.now()): UnlandedAnswer {
     const why = String(reason ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim();
     if (!why) throw new InboxError(400, 'say why it must wait: inbox unlanded hold "why"', "unlanded_reason");
     if (Array.from(why).length > HOLD_REASON_MAX_CHARS) throw new InboxError(400, `the reason is one line of at most ${HOLD_REASON_MAX_CHARS} characters`, "unlanded_reason");
-    const { top, checkout, team } = this.target(me, path);
+    const { top, checkout } = this.target(me, path);
     const sample = this.sample(checkout, now, true, true);
     if (!sample) throw new InboxError(409, `git cannot say what ${top} holds right now`, "unlanded_unreadable");
     if (!sample.uncommitted && !sample.ahead) throw new InboxError(409, `${top} holds nothing unlanded, so there is nothing to hold`, "unlanded_nothing");
@@ -447,8 +461,7 @@ export class Unlanded {
       if (!row || row.state_key !== sample.key) row = this.begin(top, sample.key, now);
       if (row.hold_reason === why) return;
       this.db.prepare("UPDATE unlanded_watch SET hold_reason = ?, hold_by = ?, held_at = ?, resume_at = NULL WHERE checkout = ?").run(why, me.name, now, top);
-      const whose = team?.name ?? this.deps.state().teams.find((t) => t.id === me.teamId)?.name ?? me.name;
-      this.deps.tellFounder(`${whose}: ${top} held unlanded: ${why}`, [me.id], now);
+      this.nudges.resolve(`unlanded-held:${top}`, now);
     });
     this.refresh(top, checkout, now);
     return this.answer(me, top);
@@ -460,6 +473,7 @@ export class Unlanded {
     const row = this.row(top);
     if (!row || row.hold_reason == null) throw new InboxError(409, `nothing is on hold in ${top}`, "unlanded_not_held");
     this.db.prepare("UPDATE unlanded_watch SET hold_reason = NULL, hold_by = NULL, held_at = NULL, resume_at = ? WHERE checkout = ?").run(now, top);
+    this.nudges.resolve(`unlanded-held:${top}`, now);
     this.refresh(top, checkout, now);
     return this.answer(me, top);
   }

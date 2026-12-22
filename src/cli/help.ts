@@ -151,8 +151,9 @@ export const DETAIL: Record<string, string> = {
   "unlanded": `  inbox unlanded                  the unlanded work the office watches or holds for your team: where, how much, how far it has told
   inbox unlanded hold "why" [--path DIR]
                                   for work that must not land yet (a snapshot that lands from elsewhere, say): hold the reminders for
-                                  the worktree's state as it is now (default: your own worktree). The founder is told the reason once as
-                                  one notice line; nobody is told more about it until a commit or an edit changes the state
+                                  the worktree's state as it is now (default: your own worktree). The reason is shown in the team
+                                  panel, and the lead is told it once if the state still waits after an hour; nobody is told more about
+                                  it until a commit or an edit changes the state
   inbox unlanded release [--path DIR]
                                   end the hold: the reminders go on, their clocks starting again now
                                   (your own worktree, or any worktree of the team you lead)`,
