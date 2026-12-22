@@ -796,14 +796,15 @@ export class SdkSource {
 
   /**
    * A lead's shape. Its claude keeps the allowed commands it was started with, so a start keeps them in the session's folder
-   * and a reattach decides by those: the policy never passes a command claude itself then refuses. When they cannot be
-   * read, a reattach goes by what the project lists now; not being able to keep them never costs a start.
+   * and a reattach decides by those the project still lists: the policy never passes a command claude itself then refuses,
+   * and a command the project removed is refused. When they cannot be read, a reattach goes by what the project lists now;
+   * not being able to keep them never costs a start.
    */
   private leadSeat(record: SdkSessionRecord, how: "start" | "attach", seat: SeatInput): SessionShape {
     const folder = this.sessions.folder(record.id);
     const now = commandsAt(record.cwd);
-    if (how === "attach") return leadShape(seat, keptCommands(folder) ?? now(), now);
     const commands = now();
+    if (how === "attach") return leadShape(seat, keptCommands(folder)?.filter((c) => commands.includes(c)) ?? commands, now);
     try {
       keepCommands(folder, commands);
     } catch (err) {

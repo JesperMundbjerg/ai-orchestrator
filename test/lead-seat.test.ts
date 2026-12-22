@@ -251,8 +251,8 @@ async function told(o: ReturnType<typeof office>, command: string): Promise<stri
   return said.permissionDecisionReason!;
 }
 
-const lists = (o: ReturnType<typeof office>, publish: string) =>
-  writeFileSync(join(o.repo, "orchestrator.json"), JSON.stringify({ checks: { changed: "npm run lint && npm test" }, land: { publish } }));
+const lists = (o: ReturnType<typeof office>, publish: string, changed = "npm run lint && npm test") =>
+  writeFileSync(join(o.repo, "orchestrator.json"), JSON.stringify({ checks: { changed }, land: { publish } }));
 const STARTED_BEFORE = /started before its project's orchestrator\.json allowed this command/;
 
 test("a land command added to orchestrator.json while a lead runs stays refused, said as such, and runs once the founder has moved it out and back", async (t) => {
@@ -293,8 +293,34 @@ test("after an office restart a lead's seat still decides by the commands its cl
     assert.match((await told(o, "bin/land dev"))!, STARTED_BEFORE, `${restart} restart: claude would refuse it, so the seat says why`);
     for (const command of ["npm run lint", "git push origin main", "git status"]) assert.equal(await told(o, command), null, command);
     const other = (await told(o, "touch probe"))!;
-    assert.ok(other.includes("this project's own: npm run lint, git push origin main.") && !other.includes("bin/land"), "it names what the seat runs, not what the file lists since");
+    assert.ok(other.includes("this project's own: npm run lint.") && !other.includes("bin/land"), "it names what the seat runs, not what the file lists since");
   }
+});
+
+test("a command the project removed while a lead runs is refused after an office restart, and runs again once it is listed again", async (t) => {
+  const o = office(t);
+  lists(o, "bin/land", "npm run lint && npm run check");
+  const handle = await startLead(o);
+  for (const command of ["npm run lint", "npm run check", "bin/land dev"]) assert.equal(await told(o, command), null, command);
+
+  // One check is gone from the file, another is new to it.
+  lists(o, "bin/land", "npm run check && npm run fresh");
+  await o.restart(handle);
+  const removed = (await told(o, "npm run lint"))!;
+  assert.match(removed, /A lead's seat runs only/);
+  assert.ok(removed.includes("this project's own: npm run check, bin/land."), "what it started with and the project still lists");
+  assert.match((await told(o, "npm run fresh"))!, STARTED_BEFORE);
+  for (const command of ["npm run check", "bin/land dev"]) assert.equal(await told(o, command), null, command);
+
+  lists(o, "bin/land", "npm run lint");
+  await o.restart(handle);
+  assert.equal(await told(o, "npm run lint"), null, "claude was started with it");
+
+  // A project that lists nothing any more leaves the seat the office's own commands.
+  rmSync(join(o.repo, "orchestrator.json"));
+  await o.restart(handle);
+  for (const command of ["npm run lint", "bin/land dev"]) assert.match((await told(o, command))!, /this project lists none of its own/, command);
+  assert.equal(await told(o, "git status"), null);
 });
 
 test("a lead whose started commands were not kept, or cannot be read, still starts and reattaches, and goes by what the project lists now", async (t) => {

@@ -50,9 +50,9 @@ Optional scalar fields generally accept omission or `null`; provided strings mus
 | `comments.charter` | String | Metadata only; no file read or charter enforcement |
 | `comments.leaseMinutes` | Positive integer | Metadata only; no lease runner |
 | `decisions.maxQuestion` | Positive integer | Metadata only; does not impose an inbox question limit |
-| `checks` | Object mapping arbitrary names to non-empty command strings. By habit `changed` is what agents run while they work (only what a change can affect) and `full` what runs once on the final commit before it lands | Metadata only; commands never run |
+| `checks` | Object mapping arbitrary names to non-empty command strings. By habit `changed` is what agents run while they work (only what a change can affect) and `full` what runs once on the final commit before it lands | The office itself never runs them. They also decide what a lead's seat in the office may run: these commands, one written `a && b` as its two, and nothing else of the project's ([DESIGN](DESIGN.md)) |
 | `reviewers.perSlice`, `reviewers.cap` | String list; string | Metadata only; does not start or enforce reviewers |
-| `land.mode`, `land.publish`, `land.setup` | Strings | Metadata only; commands never run |
+| `land.mode`, `land.publish`, `land.setup` | Strings | The office itself never runs them. `land.publish` and `land.setup` also decide what a lead's seat in the office may run, as `checks` do; a command added here reaches a lead at its next start. `land.mode` is metadata only |
 | `lanes` | List of lane objects, default `[]` | Joins declared lanes to observed office agents and supports lane-name messaging; a lane's `attach` argv is run for status and explicit recovery (below) |
 | `laneRouting.override`, `laneRouting.tracked` | Paths; `override` required when `laneRouting` is given | Opt-in: the office becomes the only writer of the untracked `override`, routing standing lanes there on the founder's switch and the Pi pause; `tracked` is only read (below) |
 

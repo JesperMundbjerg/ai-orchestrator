@@ -73,7 +73,7 @@ export function keptCommands(folder: string): string[] | null {
 
 /**
  * A lead's seat: its prompt parts, its tools and research agent, `dontAsk` with only these allowed, and the policy hook.
- * `commands` are the project's own that its claude was started with; `now` reads them as the project lists them now.
+ * `commands` are the project's own that the seat runs; `now` reads them as the project lists them now.
  */
 export function leadShape(input: SeatInput, commands: readonly string[], now: () => readonly string[]): SessionShape {
   return {

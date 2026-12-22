@@ -49,7 +49,8 @@ async function running(t: TestContext) {
       if (k && alive(k.pid) && k.start === startOf(k.pid)) process.kill(k.pid, "SIGKILL");
     }
     db.close();
-    rmSync(root, { recursive: true, force: true });
+    // The keeper just killed may still be writing its last file here.
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const env = { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, FAKE_CLAUDE_LOG: join(root, "claude.log") };
   const installed = async (): Promise<Person> => ({ executable: FAKE_CLAUDE, env, home, rules: RULES });
