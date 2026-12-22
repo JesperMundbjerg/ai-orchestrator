@@ -509,6 +509,12 @@ export function normalizeOriginPattern(value: string): string | null {
   return v;
 }
 
+/** The address a comment is looked at on: where its fix shows if the team said so, else where it was written; only ever http(s). */
+export function commentAddress(c: { openUrl: string | null; page: { url?: string } }): string | null {
+  for (const url of [c.openUrl, c.page.url]) if (url && URL.canParse(url) && /^https?:$/.test(new URL(url).protocol)) return url;
+  return null;
+}
+
 /**
  * Is a message's origin (a browser's `event.origin`, exactly `scheme://host[:port]`) on the
  * allowlist? `*` matches any port, including none. Anything else — `null`, paths, other

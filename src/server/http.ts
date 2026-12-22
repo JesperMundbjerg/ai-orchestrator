@@ -39,7 +39,7 @@ import type { SdkSource } from "./sdk/sdk-source.ts";
 import type { Moves } from "./sdk/move.ts";
 import type { SdkPreview } from "./sdk/preview.ts";
 import type { LaunchAgent } from "./launchagent.ts";
-import { COMMENT_ID, commentEvent, parsePathFilter, parseVerificationFilter } from "../shared/pagecomments.ts";
+import { COMMENT_ID, commentAddress, commentEvent, pageOriginAllowed, parsePathFilter, parseVerificationFilter } from "../shared/pagecomments.ts";
 import { pipelineSchemas, waiverSchemas, overrideSchema, layoutSchema, deliveryHandoffSchema, deliveryReviewSchema, pipelineSubmitSchema, telemetryQuery, telemetryReportSchema } from "./pipelines/protocol.ts";
 import { connect, type ChangeBus } from "./office.ts";
 import type { MarkerMilestones } from "./markers.ts";
@@ -224,6 +224,7 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("POST", /^\/api\/page-comments\/teams\/([\w-]+)\/comments$/, pageCommentSchema, (_r, b, [id]) => needPageComments().enqueue(id!, b)),
     route("GET", /^\/api\/page-comments$/, emptySchema, (r) => needPageComments().list(commentFilter(r))),
     route("GET", /^\/api\/page-comments\/(pc-[0-9a-f]+)$/, emptySchema, (_r, _b, [id]) => needPageComments().thread(id!)),
+    route("GET", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/page-check$/, emptySchema, (r, _b, [id]) => checkCommentPage(needPageComments(), id!, `http://${r.headers.host ?? "localhost"}`)),
     route("POST", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/status$/, commentStatusSchema, (_r, b, [id]) => needPageComments().setStatus(id!, b)),
     route("POST", /^\/api\/page-comments\/teams\/([\w-]+)\/groups$/, pageCommentGroupSchema, (_r, b, [id]) => needPageComments().enqueueGroup(id!, b)),
     route("POST", /^\/api\/page-comments\/groups\/(pg-[0-9a-f]+)\/send$/, emptySchema, (_r, _b, [id]) => needPageComments().sendGroup(id!)),
@@ -548,11 +549,44 @@ function pickTaskPatch(b: Record<string, unknown>) {
  * and false for the inbox's own app (`own`), which shows a card instead of itself.
  */
 async function checkPreview(url: string | undefined, officeOrigin?: string): Promise<PageCheck> {
-  const checkedAt = new Date().toISOString();
   if (!url) throw new InboxError(404, "this item has no such page");
+  return checkPage(url, officeOrigin, 4000);
+}
+
+/** How long a commented page may take to answer: a dev server may build it first. */
+const COMMENT_PAGE_MS = 10_000;
+
+/**
+ * The same for the page a comment is on. Only the address kept on that comment is fetched, and only on an origin the
+ * founder takes page comments from. A redirect is followed from one such address to the next; one that leaves them is
+ * not: the check then ends on the redirect itself (its 3xx status), as a page that is not framed.
+ */
+async function checkCommentPage(comments: PageComments, id: string, officeOrigin: string): Promise<PageCheck> {
+  const url = commentAddress(comments.get(id));
+  if (!url) throw new InboxError(404, "this comment came without a page address");
+  const { origins } = comments.origins();
+  const allowed = (at: string) => pageOriginAllowed(new URL(at).origin, origins);
+  if (!allowed(url)) throw Object.assign(new InboxError(403, `the office takes no page comments from ${new URL(url).origin}`), { code: "origin_not_allowed" });
+  return checkPage(url, officeOrigin, COMMENT_PAGE_MS, allowed);
+}
+
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+
+/** Redirects are followed only with `allowed`, at most five, each to an address it takes. */
+async function checkPage(start: string, officeOrigin: string | undefined, ms: number, allowed?: (url: string) => boolean): Promise<PageCheck> {
+  const checkedAt = new Date().toISOString();
+  const signal = AbortSignal.timeout(ms);
   try {
-    const res = await fetch(url, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(4000) });
+    let url = start;
+    let res = await fetch(url, { method: "GET", redirect: "manual", signal });
     await res.body?.cancel();
+    for (let hops = 0; allowed && REDIRECTS.has(res.status) && res.headers.has("location"); hops++) {
+      const next = new URL(res.headers.get("location")!, url).href;
+      if (hops === 5 || !allowed(next)) return { reachable: true, status: res.status, framable: false, own: false, checkedAt };
+      url = next;
+      res = await fetch(url, { method: "GET", redirect: "manual", signal });
+      await res.body?.cancel();
+    }
     const headers = { xFrameOptions: res.headers.get("x-frame-options"), csp: res.headers.get("content-security-policy") };
     const own = officeOrigin ? ownAppPage(url, officeOrigin) : false;
     const framable = officeOrigin ? !own && frameAllowed(headers, new URL(url).origin, officeOrigin) : null;
