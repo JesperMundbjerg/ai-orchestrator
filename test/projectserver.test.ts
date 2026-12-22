@@ -10,9 +10,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseAdapter } from "../src/server/adapter.ts";
 import type { LaunchctlResult } from "../src/server/launchagent.ts";
-import type { Listener } from "../src/server/portholder.ts";
+import { portListeners, type Listener } from "../src/server/portholder.ts";
 import { installedServer, ProjectServers, serverLabel, serverPlist } from "../src/server/projectserver.ts";
-import { CappedLog } from "../src/server/projectserver-run.ts";
+import { CappedLog, LOOKS, PortWatch } from "../src/server/projectserver-run.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import type { World } from "../src/server/world.ts";
 import { serverText } from "../src/cli/inbox.ts";
@@ -203,9 +203,9 @@ test("an office that is not the live one installs, removes and restarts nothing,
 const freePort = () => new Promise<number>((done) => { const s = createServer().listen(0, () => { const { port } = s.address() as { port: number }; s.close(() => done(port)); }); });
 const until = async (check: () => boolean, what: string) => { for (const end = Date.now() + 30_000; !check();) { if (Date.now() > end) assert.fail(`waited for ${what}`); await new Promise((r) => setTimeout(r, 50)); } };
 /** The runner as launchd starts it: leading its own process group. */
-function runner(t: TestContext, dir: string, command: string, port: number, stopMs?: number) {
+function runner(t: TestContext, dir: string, command: string, port: number, stopMs?: number, lookMs?: number) {
   const log = join(dir, "server.log");
-  const child = spawn(process.execPath, [RUNNER, `--folder=${dir}`, `--command=${command}`, `--port=${port}`, "--env=LAB_PORT", `--log=${log}`, ...(stopMs ? [`--stop-ms=${stopMs}`] : [])], { detached: true, stdio: "ignore", env: { HOME: dir, SHELL: "/bin/sh", PATH: "/usr/bin:/bin" } });
+  const child = spawn(process.execPath, [RUNNER, `--folder=${dir}`, `--command=${command}`, `--port=${port}`, "--env=LAB_PORT", `--log=${log}`, ...(stopMs ? [`--stop-ms=${stopMs}`] : []), ...(lookMs ? [`--look-ms=${lookMs}`] : [])], { detached: true, stdio: "ignore", env: { HOME: dir, SHELL: "/bin/sh", PATH: "/usr/bin:/bin" } });
   const ended = new Promise<number | null>((done) => child.once("exit", (code) => done(code)));
   t.after(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* it ended */ } });
   return { child, ended, text: () => existsSync(log) ? readFileSync(log, "utf8") : "" };
@@ -254,6 +254,53 @@ test("the runner names what has the port and ends without starting the command; 
   const failed = runner(t, dir, "echo broken >&2; exit 3", await freePort());
   assert.equal(await failed.ended, 3);
   assert.match(failed.text(), /broken\n[\s\S]*ended by itself \(exit 3\)/);
+});
+
+test("a server that dies under a launcher that lives on is ended, to be started again; a start slower than all the looks is left alone", { skip: process.platform !== "darwin" }, async (t) => {
+  const dir = tempDir(t, "projectserver-run");
+  writeFileSync(join(dir, "serve.mjs"), `import { createServer } from "node:http"; import { existsSync } from "node:fs";
+    setTimeout(() => createServer().listen(Number(process.env.LAB_PORT), () => console.log("up")), 3000);
+    setInterval(() => { if (existsSync("die")) process.exit(1); }, 20);`);
+  writeFileSync(join(dir, "launch.mjs"), `import { spawn } from "node:child_process"; console.log("launcher", process.pid);
+    spawn(process.execPath, ["serve.mjs"], { stdio: "inherit" }).on("exit", () => console.log("the server died")); setInterval(() => {}, 1e6);`);
+  const port = await freePort();
+  const run = runner(t, dir, "exec node launch.mjs", port, 2_000, 50);
+  // It has to be seen listening once before its death means anything.
+  await until(() => run.text().includes(`server: listening on port ${port}`), "the slow start");
+  assert.equal(run.child.exitCode, null);
+  writeFileSync(join(dir, "die"), "");
+  assert.equal(await run.ended, 69);
+  assert.match(run.text(), /the server died\n[\s\S]*nothing of it has listened on port \d+ for 8 looks in a row[\s\S]*server: stopped\n/);
+  assert.throws(() => process.kill(Number(/launcher (\d+)/.exec(run.text())![1]), 0), "the launcher is ended too");
+});
+
+test("only looks that finished count, in a row, and someone else on the port is not the server", () => {
+  const own: Listener = { pid: 11, group: 10, command: "node", folder: null };
+  const looks = (watch: PortWatch, found: Listener[] | null, times: number) => Array.from({ length: times }, () => watch.gone(found));
+  const never = (all: boolean[]) => assert.ok(!all.includes(true));
+  const watch = new PortWatch(10);
+  never(looks(watch, [], 50)); never(looks(watch, [NODE], 50));
+  never([watch.gone([NODE, own]), ...looks(watch, [], LOOKS - 1), watch.gone([own]), ...looks(watch, [], LOOKS - 1), ...looks(watch, null, 50)]);
+  assert.equal(watch.gone([NODE]), true, "the last of the row, though someone else listens");
+});
+
+test("a look at the port that did not finish is not known, never nobody: an install is refused, and Settings doesn't say nothing answers", async (t) => {
+  const dir = tempDir(t, "portholder");
+  const as = (name: string, body: string) => { const file = join(dir, name); writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 }); return file; };
+  assert.deepEqual(await portListeners(3000, as("nobody", "exit 1")), []);
+  assert.deepEqual(await portListeners(3000, as("some", "printf 'p7\\ng5\\ncnode\\n'; exit 1")), [{ pid: 7, group: 5, command: "node", folder: null }]);
+  assert.equal(await portListeners(3000, as("broken", "echo cannot >&2; exit 1")), null);
+  assert.equal(await portListeners(3000, as("slow", "printf 'p7\\n'; exec sleep 5"), 200), null);
+  assert.equal(await portListeners(3000, join(dir, "missing")), null);
+  if (process.platform === "darwin") assert.deepEqual(await portListeners(await freePort()), [], "the real one, on a free port");
+
+  let known = false;
+  const o = office(t, { holders: async () => known ? [] : null });
+  await assert.rejects(o.servers.install("lab"), refuses(503, /too busy to say whether port 3000 is free/));
+  assert.deepEqual([existsSync(o.file), o.calls], [false, []]);
+  known = true; await o.servers.install("lab"); known = false;
+  const state = await o.servers.state("lab");
+  assert.equal(state.status, "starting"); assert.match(state.why!, /too busy to say whether it answers/);
 });
 
 test("the log keeps its limit: past it the file becomes the one before, and there are never more than the two", (t) => {

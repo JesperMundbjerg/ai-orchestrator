@@ -73,7 +73,7 @@ export interface ProjectServersOptions {
   execPath?: string;
   runner?: string;
   launchctl?: Launchctl;
-  holders?: (port: number) => Promise<Listener[]>;
+  holders?: (port: number) => Promise<Listener[] | null>;
   /** The main checkout of the repository a folder is in. */
   rootOf?: (folder: string) => string | null;
   /** How often launchd is asked while something is waited for, and how long an answer waits for a quick end. */
@@ -135,7 +135,8 @@ export class ProjectServers {
     // launchd is asked only by the live office, as for the office's own job.
     if (refused) return base;
     const port = was?.port ?? declared?.server.port;
-    const [job, holders] = await Promise.all([there ? o.launchctl(["print", this.job(project)]) : null, port ? o.holders(port) : []]);
+    const [job, seen] = await Promise.all([there ? o.launchctl(["print", this.job(project)]) : null, port ? o.holders(port) : []]);
+    const holders = seen ?? [];
     const pid = job?.ok ? runPid(job.output) : null;
     const other = holders.find((h) => !pid || h.group !== pid);
     const held = other ? { heldBy: { pid: other.pid, command: other.command, folder: other.folder } } : {};
@@ -146,9 +147,10 @@ export class ProjectServers {
     }
     if (pid && holders.some((h) => h.group === pid)) return { ...base, status: "running" };
     if (other) return { ...base, ...held, status: "failing", why: `Port ${port} is taken by ${said(other)}. It tries again every ${THROTTLE_SECONDS} seconds and stops nothing.` };
+    if (!seen && pid) return { ...base, status: "starting", why: `It has been started. The Mac was too busy to say whether it answers on port ${port}.` };
     const code = Number(/^\s*last exit code = (\d+)/m.exec(job!.output)?.[1] ?? 0);
     const killed = /^\s*last terminating signal = (.+)$/m.exec(job!.output)?.[1];
-    if (code || killed) return { ...base, status: "failing", why: `It ended ${killed ? `by a signal (${killed})` : `with exit code ${code}`} and nothing answers on port ${port}. It tries again every ${THROTTLE_SECONDS} seconds.` };
+    if (code || killed) return { ...base, status: "failing", why: `It ended ${killed ? `by a signal (${killed})` : `with exit code ${code}`}${seen ? ` and nothing answers on port ${port}` : ""}. It tries again every ${THROTTLE_SECONDS} seconds.` };
     return { ...base, status: "starting", why: `It has been started, and nothing answers on port ${port} yet. That can take a moment.` };
   }
 
@@ -182,13 +184,16 @@ export class ProjectServers {
       const text = this.plist(declared);
       const job = await this.o.launchctl(["print", this.job(project)]);
       const pid = job.ok ? runPid(job.output) : null;
-      const free = async (own: number | null) => {
-        const other = (await this.o.holders(port)).find((h) => !own || h.group !== own);
+      const free = async (own: number | null, letGo = false) => {
+        const seen = await this.o.holders(port);
+        // Not known is not free. Once the old one is let go it no longer refuses: the runner looks again before it starts anything.
+        if (!seen && !letGo) throw new InboxError(503, `not installed: the Mac was too busy to say whether port ${port} is free. Try again in a moment`);
+        const other = seen?.find((h) => !own || h.group !== own);
         if (other) throw new InboxError(409, `not installed: port ${port} is taken by ${said(other)}. Stop it first; the office stops nothing it did not start`);
       };
       await free(pid);
       return async () => {
-        if (job.ok) { await this.letGo(project); await free(null); }
+        if (job.ok) { await this.letGo(project); await free(null, true); }
         const file = this.file(project);
         mkdirSync(dirname(file), { recursive: true });
         mkdirSync(dirname(this.log(project)), { recursive: true });

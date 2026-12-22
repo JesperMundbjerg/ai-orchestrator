@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 import { installerDirs, mergeSearchPath, readShellPath, shellPath } from "./launchagent.ts";
-import { portHolders, said } from "./portholder.ts";
+import { portHolders, portListeners, said, type Listener } from "./portholder.ts";
 
 /** The log's limit: past it the file becomes `<log>.1`, replacing the one before. */
 export const LOG_BYTES = 5 * 1024 * 1024;
@@ -19,6 +19,31 @@ const SHELL_MS = 10_000;
 export const STOP_MS = 18_000;
 /** Something else has the port (sysexits' EX_TEMPFAIL). */
 const PORT_TAKEN = 75;
+/** The command lives on, but nothing of it listens any more (EX_UNAVAILABLE). */
+const GONE = 69;
+/** The pause between two looks at the port, and how many in a row must find none of the server's own processes there. */
+const LOOK_MS = 15_000;
+export const LOOKS = 8;
+
+/**
+ * Notices a server that died under a launcher that did not. Only after it has listened once, so a start may take as long as
+ * it takes. It counts looks, not time: a Mac that slept two minutes looked once. A look that did not finish (null) says
+ * nothing; someone else's process on the port is not the server's.
+ */
+export class PortWatch {
+  /** Whether it has listened since it was started. */
+  listened = false;
+  private without = 0;
+  private readonly group: number;
+  constructor(group: number) { this.group = group; }
+  /** Whether the server is gone, by this look. */
+  gone(found: readonly Listener[] | null): boolean {
+    if (!found) return false;
+    if (found.some((listener) => listener.group === this.group)) { this.listened = true; this.without = 0; }
+    else if (this.listened) this.without++;
+    return this.without >= LOOKS;
+  }
+}
 
 export class CappedLog {
   private size: number;
@@ -56,7 +81,7 @@ const signal = (pid: number, name: NodeJS.Signals) => { try { process.kill(pid, 
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 async function main(): Promise<void> {
-  const { values } = parseArgs({ options: { folder: { type: "string" }, command: { type: "string" }, port: { type: "string" }, env: { type: "string" }, log: { type: "string" }, "stop-ms": { type: "string" } } });
+  const { values } = parseArgs({ options: { folder: { type: "string" }, command: { type: "string" }, port: { type: "string" }, env: { type: "string" }, log: { type: "string" }, "stop-ms": { type: "string" }, "look-ms": { type: "string" } } });
   const { folder, command, env: name, log: file } = values;
   const port = Number(values.port);
   if (!folder || !command || !name || !file || !port) throw new Error("a project's server needs --folder, --command, --port, --env and --log");
@@ -81,8 +106,11 @@ async function main(): Promise<void> {
 
   const found = await shellPath(process.env, (env, mode) => readShellPath(env, mode, SHELL_MS));
   const path = mergeSearchPath(found.entries, process.env.PATH, [...installerDirs(process.env.HOME?.trim() || homedir()), dirname(process.execPath)]);
-  const [holder] = await portHolders(port);
+  let holders = await portHolders(port);
+  for (let i = 0; !holders && !ending && i < 2; i++) { await pause(1_000); holders = await portHolders(port); }
   if (ending) return;
+  if (!holders) say(`the Mac was too busy to say whether port ${port} is free; starting all the same`);
+  const holder = holders?.[0];
   if (holder) {
     say(`port ${port} is taken by ${said(holder)}; trying again shortly`);
     process.exit(PORT_TAKEN);
@@ -94,6 +122,17 @@ async function main(): Promise<void> {
   child.stderr!.on("data", (data: Buffer) => log.write(data));
   child.on("error", (err) => { if (!ending) say(`could not start: ${err.message}`); void end(1); });
   child.on("exit", (code, by) => { if (!ending) say(`the command ended by itself (${by ?? `exit ${code}`})`); void end(code ?? 1); });
+  const watch = new PortWatch(process.pid);
+  while (!ending) {
+    await pause(Number(values["look-ms"]) || LOOK_MS);
+    if (ending) return;
+    const before = watch.listened;
+    const gone = watch.gone(await portListeners(port));
+    if (watch.listened && !before) say(`listening on port ${port}`);
+    if (!gone || ending) continue;
+    say(`the command still runs, but nothing of it has listened on port ${port} for ${LOOKS} looks in a row; ending it, so that it is started again`);
+    void end(GONE);
+  }
 }
 
 if (import.meta.main) await main();
