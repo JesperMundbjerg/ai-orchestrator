@@ -99,7 +99,7 @@ export interface WorldWiring {
   /** The office's run records (metrics/runs.ts): a session is filed under the agent and team it is first seen running as. */
   runs?: Pick<RunRecords, "seen">;
   /** Where the founder can move an agent's session, its terminal or the office (sdk/move.ts; built after World, so read when drawn). */
-  moves?: () => { offer(agent: Pick<WorldAgent, "harness" | "role" | "paneId" | "id">): "office" | "terminal" | null; bringBack?(handle: string): Promise<string> } | null;
+  moves?: () => { offer(agent: Pick<WorldAgent, "harness" | "role" | "paneId" | "id">): "office" | "terminal" | null; bringBack?(handle: string): Promise<string>; offerRestart?(agent: Pick<WorldAgent, "harness" | "role" | "paneId" | "id">): 1 | 2 | null; restarting?(session: SessionInput): string | null; holding?(): ReadonlySet<string> } | null;
 }
 
 type Row = Record<string, unknown>;
@@ -220,7 +220,7 @@ export class World {
       laneRegistration: wiring.laneRegistration,
       pipelines: () => this.pipelines,
       goneAfterMs: PANE_RECORD_LIFE_MS,
-      held: wiring.held,
+      held: () => new Set([...(wiring.held?.() ?? []), ...(this.moves()?.holding?.() ?? [])]),
       nudges: this.nudges,
       transcript: (sessionId) => this.files.transcript("claude", sessionId),
     });
@@ -230,6 +230,7 @@ export class World {
       state: () => this.state(), snapshot: () => this.snapshot(), onChange: (reason) => this.onChange(reason), invalidate: ticked,
       announceLead: (id) => this.briefs.announceLead(id),
       nudges: this.nudges,
+      restarting: (session) => this.moves()?.restarting?.(session) ?? null,
     });
     this.paneNames = new PaneNames({ claimName: (id, name) => this.roster.claimName(id, name), renamePane: source?.renamePane?.bind(source), registered: () => this.messages.laneRegistration, now: () => this.now().getTime() });
     this.pipelines = new Pipelines(db, () => this.snapshot(), { now, changed: () => this.onChange("world"), landedWork: (run) => this.messages.acceptLanded(run), talkOf: (id) => this.messages.talkOf(id), notice: (id, text) => this.messages.notice(id, text, { about: "pipeline" }) });
@@ -548,10 +549,11 @@ export class World {
     // An office session with nothing to say yet (still starting) has no control, not a terminal command's reason for none.
     const view = office && !found.effort ? { capabilities: {} } : found;
     const move = this.moves()?.offer({ harness, role, paneId, id }) ?? null;
+    const restartTalk = this.moves()?.offerRestart?.({ harness, role, paneId, id }) ?? null;
     const running = office ? (this.source?.model?.(paneId!) ?? null) : null;
     // Only the levels its model may run at are offered (crewtree.ts CLAUDE_MODELS).
     const levels = view.capabilities.changeEffort?.levels.filter((e) => effortAllowed(CLAUDE_MODELS, model ?? running?.current, e));
-    const capabilities = { ...view.capabilities, ...(levels ? { changeEffort: { levels } } : {}), ...(move ? { move } : {}) };
+    const capabilities = { ...view.capabilities, ...(levels ? { changeEffort: { levels } } : {}), ...(move ? { move } : {}), ...(restartTalk ? { restartTalk } : {}) };
     if (!office) return { ...view, capabilities };
     return { ...view, capabilities: { ...capabilities, interrupt: true, conversation: true, ...(running ? { changeModel: { current: running.current, models: CLAUDE_MODELS.map(({ id, label }) => ({ id, label })) } } : {}) } };
   }

@@ -415,7 +415,7 @@ export function createOffice(config: OfficeConfig): Office {
     ...switchWiring(() => switches),
     moves: () => moves,
   });
-  moves = new Moves({ terminal: herdr, office: sdk, agents: () => world.snapshot().agents, known: (id) => world.agentRecord(id), crewWorktree: (teamId, path) => existsSync(path) && !!world.snapshot().teams.find((t) => t.id === teamId)?.crewWorktrees?.some((c) => c.path === path), preview: () => sdkPreview.enabled(), held: () => switches.heldAgents(), talk: (id) => world.messages.talkOf(id), brief: (id, cwd) => world.leadStartFor(id, cwd, 2), changed: () => world.onChange("world"), lowered: (agent, how) => lowered.add(agent.id, how) });
+  moves = new Moves({ terminal: herdr, office: sdk, agents: () => world.snapshot().agents, known: (id) => world.agentRecord(id), crewWorktree: (teamId, path) => existsSync(path) && !!world.snapshot().teams.find((t) => t.id === teamId)?.crewWorktrees?.some((c) => c.path === path), preview: () => sdkPreview.enabled(), held: () => switches.heldAgents(), talk: (id) => world.messages.talkOf(id), brief: (id, cwd, talk) => world.leadStartFor(id, cwd, talk), setTalk: (id, talk) => void world.messages.setTalk({ id }, talk), typing: (id) => world.messages.typing(id), changed: () => world.onChange("world"), lowered: (agent, how) => lowered.add(agent.id, how) });
   // Office requests and timers never wait on a git process (gitcache.ts); a refreshed fact redraws the office.
   configureGit({ nonblocking: true, changed: () => world.onChange("activity") });
   // A project that declares a lane-routing override gets its standing lanes' harness written there: by the founder's switch, and by the Pi pause.

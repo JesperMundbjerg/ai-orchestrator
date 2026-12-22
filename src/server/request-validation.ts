@@ -37,6 +37,7 @@ export const allLeadsSchema = object({
 export const agentPatchSchema = object({ name: maybeText, teamId: optional(nullable(text)), role: optional(oneOf(["lead", "member"])), takeName: optional(boolean) });
 export const setEffortSchema = object({ level: nonempty });
 export const moveAgentSchema = object({ to: oneOf(["office", "terminal"]) });
+export const restartTalkSchema = object({ talk: oneOf([1, 2]) });
 export const sdkPreviewSchema = object({ enabled: boolean });
 export const launchAgentSchema = object({ on: boolean });
 export const projectServerSchema = object({ action: oneOf(["install", "remove", "restart"]) });

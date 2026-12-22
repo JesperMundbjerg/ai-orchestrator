@@ -25,3 +25,27 @@ export function moveButton(agent: Pick<WorldAgent, "name" | "status" | "capabili
     enabled,
   };
 }
+
+export interface RestartButton {
+  talk: 1 | 2;
+  label: string;
+  title: string;
+  enabled: boolean;
+}
+
+/** The button that restarts a lead in its terminal with the office's tools, or without them again, from its capability. */
+export function restartButton(agent: Pick<WorldAgent, "name" | "status" | "capabilities">): RestartButton | null {
+  const talk = agent.capabilities?.restartTalk;
+  if (!talk) return null;
+  const enabled = agent.status === "idle" || agent.status === "done";
+  return {
+    talk,
+    label: talk === 2 ? "Restart with the office's tools" : "Restart without the office's tools",
+    title: !enabled
+      ? `${agent.name} is busy: restart it once it is idle`
+      : talk === 2
+        ? "Its terminal pane closes and the same conversation goes on in a new pane, with the office's tools: what it needs before it can move to the office"
+        : "Its terminal pane closes and the same conversation goes on in a new pane, talking through the inbox command as before",
+    enabled,
+  };
+}

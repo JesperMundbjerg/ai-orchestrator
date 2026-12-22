@@ -19,6 +19,7 @@ import { AgentStartingError } from "./agent-starting.ts";
 import { nextSplit, type PaneRect } from "../shared/panes.ts";
 import { paneEnvArgs } from "../shared/shellpath.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
+import { backgroundWork } from "./background-work.ts";
 import { herdrError } from "../shared/herdr-error.ts";
 import { AGENT_NOT_READY, classifyHerdrRefusal, codeOf, herdrErrorCode, HerdrCallError } from "./upstream/herdr-refusal.ts";
 import { HerdrEventFrames, readHerdrEvent } from "./upstream/herdr-events.ts";
@@ -302,6 +303,15 @@ export class Herdr implements PresenceSource, AgentSource {
 
   async closePane(paneId: string): Promise<void> {
     await this.call(["pane", "close", paneId]);
+  }
+
+  /** What the claude in this pane still runs in the background (background-work.ts); null when no claude is found in front there. */
+  async workIn(paneId: string): Promise<string[] | null> {
+    const { process_info: info } = await this.call<{ process_info: { foreground_processes?: Array<{ pid: number; argv0?: string }> } }>(["pane", "process-info", "--pane", paneId]);
+    const claude = info.foreground_processes?.find((p) => /(?:^|\/)claude$/.test(p.argv0 ?? ""));
+    if (!claude) return null;
+    const { stdout } = await run("ps", ["-axo", "pid=,ppid=,command="], { timeout: 5000, maxBuffer: 16_000_000 });
+    return backgroundWork(stdout, claude.pid);
   }
 
   /** Every pane herdr has, shells included: `agent list` shows only the agents. */

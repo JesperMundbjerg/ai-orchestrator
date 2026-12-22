@@ -1,5 +1,5 @@
 import type { CrewTreeUpdate, CrewTreeState } from "../shared/crewtree.ts";
-import type { AgentConversation, AgentMoved, LaunchAgentState, ProjectServerState, SdkPreviewState, AgentSwitch, AllLeadsResult, PermissionAnswerGiven, PermissionItem, FinishedProjectView, InboxState, Item, ItemDetail, MachineState, PageCheck, Project, Reply, ReplyAction, ReviveResult, StandingLane, TranscriptHoldings, TranscriptPurgeResult, Task, Message, Team, WorldAgent, WorldState } from "../shared/types.ts";
+import type { AgentConversation, AgentMoved, AgentRestarted, LaunchAgentState, ProjectServerState, SdkPreviewState, AgentSwitch, AllLeadsResult, PermissionAnswerGiven, PermissionItem, FinishedProjectView, InboxState, Item, ItemDetail, MachineState, PageCheck, Project, Reply, ReplyAction, ReviveResult, StandingLane, TranscriptHoldings, TranscriptPurgeResult, Task, Message, Team, WorldAgent, WorldState } from "../shared/types.ts";
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
@@ -58,6 +58,7 @@ export const api = {
   conversation: (agentId: string) => request<AgentConversation>("GET", `/api/world/agents/${agentId}/conversation`),
   interruptAgent: (agentId: string) => request<{ ok: true }>("POST", `/api/world/agents/${agentId}/interrupt`, {}),
   moveAgent: (agentId: string, to: "office" | "terminal") => request<AgentMoved>("POST", `/api/world/agents/${agentId}/move`, { to }),
+  restartTalk: (agentId: string, talk: 1 | 2) => request<AgentRestarted>("POST", `/api/world/agents/${agentId}/talk`, { talk }),
   sdkPreview: () => request<SdkPreviewState>("GET", "/api/settings/sdk-preview"),
   setSdkPreview: (enabled: boolean) => request<SdkPreviewState>("POST", "/api/settings/sdk-preview", { enabled }),
   launchAgent: () => request<LaunchAgentState>("GET", "/api/settings/launchagent"),

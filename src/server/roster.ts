@@ -64,6 +64,8 @@ export interface RosterDeps {
   announceLead: (agentId: string) => void;
   /** The office's reminder ledger: who was told they lead each team (`lead:<team>`). */
   nudges: Nudges;
+  /** The agent whose session the office is restarting, when this is that session (sdk/move.ts): herdr may not show it yet. */
+  restarting?: (session: SessionInput) => string | null;
 }
 
 export class Roster {
@@ -83,6 +85,7 @@ export class Roster {
   private invalidate: () => void;
   private announceLead: (agentId: string) => void;
   private nudges: Nudges;
+  private restarting: NonNullable<RosterDeps["restarting"]>;
 
   constructor(db: DatabaseSync, deps: RosterDeps) {
     this.db = db;
@@ -101,6 +104,7 @@ export class Roster {
     this.invalidate = deps.invalidate;
     this.announceLead = deps.announceLead;
     this.nudges = deps.nudges;
+    this.restarting = deps.restarting ?? (() => null);
   }
 
   /**
@@ -420,6 +424,9 @@ export class Roster {
    */
   resolve(session: SessionInput): WorldAgent {
     const state = this.state();
+    const restarted = this.restarting(session);
+    const own = restarted && state.agents.find((a) => a.id === restarted);
+    if (own) return own;
     const live = this.source?.live() ?? [];
     const pane = this.paneOf(session, live);
     const task = this.inbox().tasks.find((t) => t.binding.harness === session.harness && t.binding.sessionId === session.sessionId);

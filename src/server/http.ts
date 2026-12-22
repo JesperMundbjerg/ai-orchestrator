@@ -212,6 +212,8 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("POST", /^\/api\/world\/agents\/([\w-]+)\/interrupt$/, emptySchema, (_r, _b, [id]) => needWorld().interrupt(id!)),
     // Its session moved between its terminal and the office, the same conversation going on.
     route("POST", /^\/api\/world\/agents\/([\w-]+)\/move$/, validation.moveAgentSchema, (_r, b, [id]) => needMoves().move(id!, b.to)),
+    // Restarts a lead in its terminal on the other talk version, before its move into the office or as the way back.
+    route("POST", /^\/api\/world\/agents\/([\w-]+)\/talk$/, validation.restartTalkSchema, (_r, b, [id]) => needMoves().restart(id!, b.talk)),
     // The founder's crew tree: which harness and model a lead picks for each crew member.
     route("GET", /^\/api\/world\/crew-tree$/, emptySchema, () => needWorld().crewTree().state()),
     route("PUT", /^\/api\/world\/crew-tree$/, validation.crewTreeSchema, (_r, b) => needWorld().crewTree().save(b)),
@@ -253,6 +255,8 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("POST", /^\/api\/agent\/items$/, pipelineSubmitSchema, (r, b) => submitWithWarnings(r, b)),
     route("POST", /^\/api\/agent\/activity$/, protocol.activity.request, (_r, b) => inbox.activity(b)),
     route("POST", /^\/api\/agent\/replies$/, protocol.replies.request, (_r, b) => {
+      // A session being restarted on another talk version collects nothing: what waits is typed once it reads that version.
+      if (opts.moves?.restarting(b.session)) return [];
       const replies = inbox.pendingReplies(b.session, b.mode ?? "pull");
       return world ? world.withTurns(b.session, replies) : replies;
     }),

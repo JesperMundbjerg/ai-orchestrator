@@ -1,0 +1,336 @@
+// Restarting a lead in its terminal on another talk version (src/server/sdk/move.ts `restart`): the same conversation in a
+// new pane, with the office's tools and v2's brief or as before, which a lead needs before its first move into the office.
+// Hardest here: what is said to it meanwhile waits, and is typed once, in the form of the session that takes it. The World,
+// its messages and the inbox are real; herdr is a fake whose panes know which version their claude was started on, and whose
+// claude says v2 as `inbox mcp` does, when it first lists its tools. No process, no model.
+
+import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import type { AgentSource, LiveAgent } from "../src/server/agent-source.ts";
+import { backgroundWork } from "../src/server/background-work.ts";
+import { briefFlags } from "../src/server/briefs.ts";
+import { InboxError } from "../src/server/errors.ts";
+import { createInboxServer } from "../src/server/http.ts";
+import type { PresenceSource } from "../src/server/inbox.ts";
+import { Moves, type MoveOffice, type MoveOptions } from "../src/server/sdk/move.ts";
+import { Switches } from "../src/server/switch.ts";
+import { officeToolsFlags } from "../src/server/talkflags.ts";
+import { World } from "../src/server/world.ts";
+import { restartButton } from "../src/ui/move.ts";
+import { listenMade, tempOffice } from "./helpers.ts";
+
+const SID = "6f1c2b9e-0d3a-4c51-9a7e-2b8f4d0e1a33";
+const session = (cwd: string) => ({ harness: "claude" as const, sessionId: SID, cwd });
+const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const refusal = (status: number, text: RegExp) => (err: unknown) => err instanceof InboxError && err.status === status && text.test(err.message);
+
+interface Pane { id: string; talk: 1 | 2; status: LiveAgent["status"]; shown: boolean; running: boolean }
+
+async function office(t: TestContext, extra: Partial<MoveOptions> = {}) {
+  const panes: Pane[] = [{ id: "p-0", talk: 1, status: "idle", shown: true, running: true }];
+  const presence: PresenceSource = {
+    available: () => true,
+    forSession: (_h, sessionId) => {
+      const p = panes.find((x) => x.shown && x.running);
+      return p && sessionId === SID ? { source: "herdr", paneId: p.id, status: p.status, name: null, title: null, seenAt: "" } : null;
+    },
+    resolvePane: () => null,
+  };
+  const { dir, db, inbox } = tempOffice(t, { prefix: "talk-restart", presence });
+  const cwd = join(dir, "orbit");
+  mkdirSync(cwd);
+  const calls: string[] = [];
+  const typed: Array<{ pane: string; talk: 1 | 2; text: string }> = [];
+  const wrong: string[] = [];
+  /** What the next starts do; `at` runs at each stage of a restart. */
+  const does = { fails: [] as Array<"start" | "tools" | null>, delay: async () => {}, at: async (_stage: string) => {}, work: [] as string[] | null, closeFails: false, taking: null as Promise<void> | null };
+  const stage = async (name: string) => { calls.push(name); await does.at(name); await does.delay(); };
+  const none = async () => { throw new Error("not in this test"); };
+  const herdr: AgentSource & NonNullable<MoveOptions["terminal"]> = {
+    available: () => true,
+    live: () => [
+      { paneId: "p-crew", harness: "claude", sessionId: "crew", cwd: join(dir, "crew"), status: "idle", title: null, name: "crew" },
+      ...panes.filter((p) => p.shown && p.running).map((p): LiveAgent => ({ paneId: p.id, harness: "claude", sessionId: SID, cwd, status: p.status, title: null, name: "lead-orbit" })),
+    ],
+    canPrompt: async (id) => { await does.delay(); return id === "p-crew" || panes.find((p) => p.id === id)?.status === "idle"; },
+    workIn: async () => { await stage("work"); return does.work; },
+    prompt: async (id, text) => {
+      if (id === "p-crew") return;
+      const pane = panes.find((p) => p.id === id);
+      if (!pane?.running) { wrong.push(`typed into ${id}, which runs nothing`); throw new Error("no such pane"); }
+      if (does.taking) await does.taking;
+      if (!pane.running) { wrong.push(`${id} closed while it was typed into`); throw new Error("the pane is gone"); }
+      typed.push({ pane: id, talk: pane.talk, text });
+      pane.status = "working";
+      await does.delay();
+      setTimeout(() => (pane.status = "idle"), 1);
+    },
+    notify: async () => {},
+    createWorktree: none, removeWorktree: none,
+    openPane: async () => { await stage("open"); panes.push({ id: `p-${panes.length}`, talk: 1, status: "idle", shown: false, running: false }); return panes.at(-1)!.id; },
+    startAgent: async (id, name, _harness, args) => {
+      assert.equal(name, "lead-orbit");
+      if (panes.some((p) => p.running)) wrong.push("two processes on one conversation");
+      const pane = panes.find((p) => p.id === id)!;
+      pane.talk = args.includes("--mcp-config") ? 2 : 1;
+      pane.running = true;
+      started.push(args);
+      const fails = does.fails.shift();
+      await stage("start");
+      if (fails === "start") throw new Error("herdr gave up waiting");
+      // Claude lists its tools before herdr shows the session: the office must know it all the same.
+      if (pane.talk === 2 && fails !== "tools") world.messages.setTalk(world.resolve(session(cwd)), 2);
+      await stage("started");
+      pane.shown = true;
+    },
+    closePane: async (id) => {
+      await stage(`close ${id}`);
+      if (does.closeFails) throw new Error("herdr: no");
+      const pane = panes.find((p) => p.id === id)!;
+      pane.running = pane.shown = false;
+    },
+  };
+  const started: string[][] = [];
+  let moves!: Moves;
+  const preview = { on: true };
+  const world = new World(db, herdr, () => inbox.state(), undefined, undefined, { replies: inbox, moves: () => moves });
+  const recorded = { yes: true };
+  const switching = new Set<string>();
+  const model: { model: unknown; effort: unknown } = { model: { id: "claude-opus-5-6" }, effort: { current: "medium" } };
+  moves = new Moves({
+    terminal: herdr, office: { recorded: async () => recorded.yes } as unknown as MoveOffice,
+    agents: () => world.state().agents.map((a) => (a.role === "lead" ? { ...a, ...model } as typeof a : a)),
+    preview: () => preview.on, held: () => switching, talk: (id) => world.messages.talkOf(id), setTalk: (id, talk) => void world.messages.setTalk({ id }, talk),
+    typing: (id) => world.messages.typing(id), brief: (_id, _cwd, talk) => `Brief on v${talk}.`,
+    changed: () => { world.invalidate(); void world.react(); }, readsMs: 60, goneMs: 200, pollMs: 1, ...extra,
+  });
+  const team = await world.createTeam({ name: "Orbit", standing: true });
+  const at = (pane: string) => world.state().agents.find((a) => a.paneId === pane)!;
+  const id = at("p-0").id;
+  world.updateAgent(id, { teamId: team.id, role: "lead" });
+  world.updateAgent(at("p-crew").id, { teamId: team.id, role: "member" });
+  const lead = () => world.state().agents.find((a) => a.id === id)!;
+  let said = 0;
+  /** One more message to the lead, its text a word of its own. */
+  const say = () => { const word = `word${++said}x`; world.messages.say(at("p-crew"), { to: lead().name, text: word }); return word; };
+  /** Everything said was typed once, in the form of the session that took it, with nothing left waiting. */
+  const settle = async () => {
+    for (let i = 0; i < 400; i++) {
+      await world.react();
+      await wait(1);
+      if (!db.prepare("SELECT 1 FROM message_deliveries WHERE agent_id = ? AND state IN ('queued', 'sending') UNION ALL SELECT 1 FROM replies WHERE state = 'queued'").get(id)) break;
+    }
+    assert.deepEqual(wrong, []);
+    for (let n = 1; n <= said; n++) assert.equal(typed.filter((x) => x.text.includes(`word${n}x`)).length, 1, `word${n}x typed once`);
+    for (const x of typed) assert.match(x.text, x.talk === 2 ? /^<office / : /^\[(?:office|Review inbox)/, `v${x.talk} in ${x.pane}: ${x.text.slice(0, 60)}`);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM message_deliveries WHERE agent_id = ? AND state != 'delivered'").get(id)!.n, 0);
+  };
+  return { cwd, db, inbox, world, moves, panes, calls, typed, started, does, preview, recorded, switching, model, id, lead, say, settle };
+}
+
+test("a lead is restarted with the office's tools and v2's brief, and back without: the same conversation, name, model and effort", async (t) => {
+  const o = await office(t);
+  assert.equal(o.lead().capabilities?.restartTalk, 2);
+  assert.equal(o.lead().capabilities?.move, undefined, "no move into the office before");
+  assert.deepEqual(await o.moves.restart(o.id, 2), { agentId: o.id, talk: 2 });
+  assert.deepEqual(o.calls, ["work", "close p-0", "open", "start", "started"]);
+  const same = ["--model", "claude-opus-5-6", "--effort", "medium"];
+  const resumed = ["--resume", SID, "--system-prompt-snapshot", "off"];
+  assert.deepEqual(o.started[0], [...same, ...briefFlags("claude", o.cwd, "Brief on v2.", 2), ...resumed]);
+  assert.ok(officeToolsFlags().every((f) => o.started[0]!.includes(f)));
+  assert.deepEqual([o.lead().id, o.lead().role, o.lead().paneId, o.world.messages.talkOf(o.id)], [o.id, "lead", "p-1", 2]);
+  assert.deepEqual([o.lead().capabilities?.restartTalk, o.lead().capabilities?.move], [1, "office"], "the way back, and the way on");
+
+  o.preview.on = false;
+  o.world.invalidate();
+  assert.equal(o.lead().capabilities?.restartTalk, 1, "the way back does not hang on the setting");
+  assert.deepEqual(await o.moves.restart(o.id, 1), { agentId: o.id, talk: 1 });
+  assert.deepEqual(o.started[1], [...same, ...briefFlags("claude", o.cwd, "Brief on v1.", 1), ...resumed]);
+  assert.ok(!o.started[1]!.includes("--mcp-config"));
+  assert.deepEqual([o.lead().paneId, o.world.messages.talkOf(o.id), o.lead().capabilities?.restartTalk], ["p-2", 1, undefined]);
+});
+
+for (const [what, from, to, fails] of [
+  ["to v2", 1, 2, []], ["back to v1", 2, 1, []],
+  ["to v2, which does not start", 1, 2, ["start"]], ["to v2, whose tools never answer", 1, 2, ["tools"]], ["back to v1, which does not start", 2, 1, ["start"]],
+] as const) {
+  test(`what is said at any stage of a restart ${what} waits and is typed once, in the form of the session that takes it`, async (t) => {
+    const o = await office(t);
+    if (from === 2) await o.moves.restart(o.id, 2);
+    const item = o.inbox.submit({ session: session(o.cwd), item: { type: "milestone", fixed: "Fixed.", title: "Look at this" } });
+    o.say();
+    await o.settle();
+    const before = o.typed.length;
+    o.does.fails = [...fails];
+    let answered = false;
+    o.does.at = async (stage) => {
+      o.say();
+      // The founder answers in the middle, and the new session's own hook asks for answers as it starts.
+      if (stage === "open" && !answered) { answered = true; o.inbox.answer(item.itemId, { revision: 1, action: "accept", text: "Goodwork." }); }
+      assert.equal(o.moves.restarting(session(o.cwd)), o.id);
+      assert.deepEqual(o.world.collectMessages(session(o.cwd), "boundary"), [], "nor is anything handed over");
+      await o.world.react();
+      assert.equal(o.typed.length, before, `${stage}: nothing is typed`);
+    };
+    const done = o.moves.restart(o.id, to);
+    if (fails.length) await assert.rejects(done, refusal(502, /was not restarted \(.*\), so it runs in its terminal as before, in the same conversation/));
+    else await done;
+    o.does.at = async () => {};
+    o.say();
+    await o.settle();
+    const now = fails.length ? from : to;
+    assert.ok(o.typed.slice(before).every((x) => x.talk === now));
+    assert.equal(o.typed.filter((x) => x.text.includes("Goodwork.")).length, 1, "the founder's answer too");
+    assert.equal(o.world.messages.talkOf(o.id), now);
+    assert.equal(o.panes.filter((p) => p.running).length, 1);
+    assert.equal(o.moves.restarting(session(o.cwd)), null);
+  });
+}
+
+test("messages at random moments while the lead goes to v2 and back, some starts failing: each typed once, in the right form", async (t) => {
+  // A generator of its own, so a failure is the same one the next time.
+  let seed = 20261222;
+  const random = () => ((seed = (seed * 48271) % 2147483647) / 2147483647);
+  const o = await office(t, { readsMs: 15 });
+  o.does.delay = () => wait(random() * 3);
+  let on = true;
+  const talkers = [0, 1].map(async () => {
+    while (on) {
+      if (random() < 0.5) o.say();
+      void o.world.react();
+      await wait(random() * 4);
+    }
+  });
+  let went = 0;
+  let failed = 0;
+  let busy = 0;
+  for (let i = 0; i < 60 || went < 12; i++) {
+    assert.ok(i < 600, `only ${went} restarts went through`);
+    o.does.fails = random() < 0.3 ? [random() < 0.5 ? "start" : "tools"] : [];
+    try {
+      await o.moves.restart(o.id, o.world.messages.talkOf(o.id) === 2 ? 1 : 2);
+      went++;
+    } catch (err) {
+      const { status, message } = err as InboxError;
+      if (status === 409) { assert.match(message, /is working|is typing/); busy++; } else { assert.match(message, /as before/); failed++; }
+    }
+    await wait(random() * 5);
+  }
+  on = false;
+  await Promise.all(talkers);
+  o.does.delay = async () => {};
+  await o.settle();
+  t.diagnostic(`${went} restarts, ${failed} that came back, ${busy} refused while it worked, ${o.typed.length} turns typed`);
+  assert.ok(failed > 0 && busy > 0);
+});
+
+test("a message on its way into the pane, which herdr still shows as free, refuses the restart and arrives once", async (t) => {
+  const o = await office(t);
+  let arrive!: () => void;
+  o.does.taking = new Promise((r) => (arrive = r));
+  o.say();
+  const typing = o.world.react();
+  for (let i = 0; i < 200 && !o.world.messages.typing(o.id); i++) await wait(1);
+  await assert.rejects(o.moves.restart(o.id, 2), refusal(409, /is working/));
+  arrive();
+  await typing;
+  o.does.taking = null;
+  await o.settle();
+  assert.deepEqual([o.typed.length, o.started.length], [1, 0]);
+});
+
+test("everything that can refuse is asked before the pane closes", async (t) => {
+  const o = await office(t);
+  const no = async (talk: 1 | 2, why: RegExp, change: () => void, back: () => void) => {
+    change();
+    o.world.invalidate();
+    await assert.rejects(o.moves.restart(o.id, talk), refusal(409, why));
+    back();
+    assert.ok(!o.calls.some((c) => c.startsWith("close")) && o.started.length === 0, `${why}: its terminal untouched`);
+    assert.deepEqual([...o.moves.holding()], [], "and its messages go on");
+  };
+  const nothing = () => {};
+  await no(2, /turn them on in Settings/, () => (o.preview.on = false), () => (o.preview.on = true));
+  await no(1, /without the office's tools already/, nothing, nothing);
+  await no(2, /is working/, () => (o.panes[0]!.status = "working"), () => (o.panes[0]!.status = "idle"));
+  await no(2, /waiting on you/, () => (o.panes[0]!.status = "blocked"), () => (o.panes[0]!.status = "idle"));
+  await no(2, /switched to another harness/, () => o.switching.add(o.id), () => o.switching.clear());
+  await no(2, /no record of/, () => (o.recorded.yes = false), () => (o.recorded.yes = true));
+  await no(2, /does not know which effort/, () => (o.model.effort = undefined), () => (o.model.effort = { current: "medium" }));
+  await no(2, /does not know which model/, () => (o.model.model = null), () => (o.model.model = { id: "claude-opus-5-6" }));
+  await no(2, /still runs npm \(pid 7\), which would stop with its pane/, () => (o.does.work = ["npm (pid 7)"]), () => (o.does.work = []));
+  await no(2, /cannot see what .* runs in the background/, () => (o.does.work = null), () => (o.does.work = []));
+  // It takes up a prompt of the founder's own after the first checks.
+  await no(2, /is working/, () => (o.does.at = async () => void (o.panes[0]!.status = "working")), () => { o.does.at = async () => {}; o.panes[0]!.status = "idle"; });
+  await assert.rejects(o.moves.restart("nobody", 2), refusal(404, /no such agent/));
+  await assert.rejects(o.moves.restart(o.world.state().agents.find((a) => a.role !== "lead")!.id, 2), refusal(409, /is not a lead on Claude/));
+
+  o.does.closeFails = true;
+  await assert.rejects(o.moves.restart(o.id, 2), refusal(502, /it stays in its terminal/));
+  assert.equal(o.started.length, 0);
+  assert.equal(o.world.messages.talkOf(o.id), 1);
+});
+
+test("one restart at a time, no switch meanwhile, and Opus above high comes down to high", async (t) => {
+  const o = await office(t);
+  o.model.effort = { current: "max" };
+  let second: Promise<unknown> | undefined;
+  const switches = new Switches(o.db, o.world, null, o.cwd);
+  o.does.at = async (stage) => {
+    if (stage !== "open") return;
+    assert.throws(() => switches.start(o.id), refusal(409, /is being restarted; switch it once that is done/));
+    second = assert.rejects(o.moves.restart(o.world.state().agents.find((a) => a.role !== "lead")!.id, 2), refusal(409, /is being restarted; one at a time/));
+  };
+  await o.moves.restart(o.id, 2);
+  await second;
+  assert.ok(second);
+  assert.deepEqual(o.started[0]!.slice(0, 4), ["--model", "claude-opus-5-6", "--effort", "high"]);
+});
+
+test("over HTTP: the restart, and a session being restarted is handed none of the founder's answers", async (t) => {
+  const o = await office(t);
+  const { server, port } = await listenMade((port) => createInboxServer(o.inbox, null, { port, staticDir: null, world: o.world, moves: o.moves }));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const post = async (path: string, body: unknown) => {
+    const r = await fetch(`http://localhost:${port}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    return [r.status, await r.json()] as [number, unknown];
+  };
+  const { itemId } = o.inbox.submit({ session: session(o.cwd), item: { type: "milestone", fixed: "Fixed.", title: "Look at this" } });
+  let asked: [number, unknown] | undefined;
+  o.does.at = async (stage) => {
+    if (stage === "open") o.inbox.answer(itemId, { revision: 1, action: "accept", text: "Goodwork." });
+    if (stage === "started") asked = await post("/api/agent/replies", { session: session(o.cwd), mode: "boundary" });
+  };
+  assert.equal((await post(`/api/world/agents/${o.id}/talk`, { talk: 3 }))[0], 400);
+  assert.deepEqual(await post(`/api/world/agents/${o.id}/talk`, { talk: 2 }), [200, { agentId: o.id, talk: 2 }]);
+  assert.deepEqual(asked, [200, []]);
+  await o.settle();
+  assert.equal(o.typed.filter((x) => x.talk === 2 && x.text.includes("Goodwork.")).length, 1);
+});
+
+test("what a claude runs in the background is told from what it keeps for itself, and is never shown as typed", () => {
+  const table = [
+    " 100     1 claude --resume x",
+    " 201   100 caffeinate -i -t 300",
+    " 202   100 node /x/ai-orchestrator/bin/inbox statusline",
+    " 203   100 node /x/ai-orchestrator/bin/inbox mcp",
+    ` 204   100 /bin/sh -c exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & wait $watcher sh /opt/homebrew/bin/git -c protocol.ext.allow=never cat-file --batch`,
+    ` 205   100 osascript -e tell application "Terminal" to name of current settings of front window`,
+    " 206   204 /opt/homebrew/bin/git -c protocol.ext.allow=never cat-file --batch",
+    " 301   100 /bin/zsh -c source /x/.claude/shell-snapshots/snapshot-zsh-a.sh 2>/dev/null || true && eval 'TOKEN=hunter2 ./serve'",
+    " 302   100 npm run dev",
+    " 303   301 ./serve",
+    " 304   999 npm run other",
+  ].join("\n");
+  assert.deepEqual(backgroundWork(table, 100), ["a shell command (pid 301)", "npm (pid 302)"]);
+  assert.deepEqual(backgroundWork(table, 5), []);
+});
+
+test("the restart button follows the capability alone, and is enabled only while the lead is free", () => {
+  const lead = (over: object) => ({ name: "Ada", status: "idle" as const, capabilities: {}, ...over });
+  assert.equal(restartButton(lead({})), null);
+  assert.deepEqual([restartButton(lead({ capabilities: { restartTalk: 2 } }))?.label, restartButton(lead({ capabilities: { restartTalk: 1 } }))?.label], ["Restart with the office's tools", "Restart without the office's tools"]);
+  assert.equal(restartButton(lead({ status: "working", capabilities: { restartTalk: 2 } }))?.enabled, false);
+});

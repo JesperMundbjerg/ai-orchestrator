@@ -282,6 +282,7 @@ export class Switches {
   private refusal(agent: WorldAgent, to: Harness): string | null {
     if (!SWITCHABLE.includes(agent.harness)) return `${agent.name} runs on ${label(agent.harness)}; only ${SWITCHABLE.map(label).join(" and ")} agents can be switched`;
     if (agent.harness === to) return `${agent.name} already runs on ${label(to)}`;
+    if (this.world.messages.held().has(agent.id) && !this.held.has(agent.id)) return `${agent.name} is being restarted; switch it once that is done`;
     // Its old pane closes, which would cut a project's standing lane off.
     const held = this.world.standingGuard(agent);
     if (held) return held;

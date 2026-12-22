@@ -300,6 +300,11 @@ export interface AgentCapabilities extends Pick<Capabilities, "changeEffort" | "
    * in the office turned on) or `terminal` (back from the office). Only while it is free does a move go ahead.
    */
   move?: "office" | "terminal";
+  /**
+   * The talk version the founder can restart a lead's session on, in its terminal, the same conversation going on: 2 gives
+   * it the office's tools, which a move into the office needs; 1 takes them away again.
+   */
+  restartTalk?: 1 | 2;
 }
 
 /**
@@ -365,6 +370,12 @@ export interface SessionHookSet {
 export interface AgentMoved {
   agentId: string;
   runs: "office" | "terminal";
+}
+
+/** A restart that went ahead: the lead's session runs in its terminal, in the same conversation, on this talk version. */
+export interface AgentRestarted {
+  agentId: string;
+  talk: 1 | 2;
 }
 
 /** One line of an agent's conversation in the office's conversation view, rendered from its harness's own record. */

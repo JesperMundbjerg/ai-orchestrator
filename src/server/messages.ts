@@ -102,7 +102,7 @@ export class Messages {
   private get pipelines(): Pipelines | null { return this.wiredPipelines(); }
   /** How long an agent not running (nor holding a task) may be unseen before what waits for it fails as gone; null: only removed agents. */
   private readonly goneAfterMs: number | null;
-  /** Agents being switched to another harness: what waits for them is held until the new session has its brief. */
+  /** Agents being switched to another harness or restarted on another talk version: what waits for them is held until the new session has its brief. */
   readonly held: () => ReadonlySet<string>;
   /** Agents a reply is being typed into; like a message being sent, it keeps them busy. */
   private typingTo = new Set<string>();
@@ -547,6 +547,11 @@ export class Messages {
     });
   }
 
+  /** Whether something is being typed into the agent now: whether it arrived is not known yet. */
+  typing(agentId: string): boolean {
+    return this.typingTo.has(agentId) || !!this.db.prepare("SELECT 1 FROM message_deliveries WHERE agent_id = ? AND state = 'sending' LIMIT 1").get(agentId);
+  }
+
   /** The talk protocol the agent's session reads: 2 once it said so (`POST /api/agent/talk`), else today's 1. */
   talkOf(agentId: string): 1 | 2 {
     const row = this.db.prepare("SELECT talk FROM world_agents WHERE id = ?").get(agentId) as { talk?: unknown } | undefined;
@@ -554,7 +559,7 @@ export class Messages {
   }
 
   /** `POST /api/agent/talk`: the session reads this protocol from now on; what waits for it is typed in it too. */
-  setTalk(agent: WorldAgent, version: 1 | 2): { agentId: string; talk: 1 | 2 } {
+  setTalk(agent: Pick<WorldAgent, "id">, version: 1 | 2): { agentId: string; talk: 1 | 2 } {
     this.db.prepare("UPDATE world_agents SET talk = ? WHERE id = ?").run(version === 2 ? 2 : null, agent.id);
     return { agentId: agent.id, talk: this.talkOf(agent.id) };
   }
@@ -681,8 +686,7 @@ export class Messages {
    * The guard may await I/O, so recheck per-agent reservations and switch holds afterwards. */
   private async whenFree(agent: WorldAgent, send: () => Promise<void>): Promise<void> {
     if (this.source?.canPrompt && !await this.source.canPrompt(agent.paneId!)) return;
-    if (this.typingTo.has(agent.id) || this.held().has(agent.id)
-      || this.db.prepare("SELECT 1 FROM message_deliveries WHERE agent_id = ? AND state = 'sending' LIMIT 1").get(agent.id)) return;
+    if (this.held().has(agent.id) || this.typing(agent.id)) return;
     await send();
   }
 

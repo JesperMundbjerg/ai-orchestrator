@@ -5,10 +5,13 @@
 // failed move leaves the agent running as it was. A move goes ahead only while the agent is free, and into the office only
 // with the preview on (sdk/preview.ts). A lead moves only on talk v2: in the office it runs in its seat (seats.ts), which
 // talks only through the office's tools and takes its prompt from the lead's brief, so its brief goes with it both ways.
+// Before its first move a lead on today's talk is restarted on v2 in its terminal (`restart`), which gives it the office's
+// tools and changes nothing else; the same call takes it back. What is said to it meanwhile waits until its new session
+// reads the version it was started on.
 // The same composition starts again in the office a session a reboot cut (`resumeCut`, for login-resume.ts).
 
 import { basename } from "node:path";
-import type { AgentMoved, Harness, WorldAgent } from "../../shared/types.ts";
+import type { AgentMoved, AgentRestarted, Harness, SessionInput, WorldAgent } from "../../shared/types.ts";
 import type { LiveAgent, SessionPlace } from "../agent-source.ts";
 import { briefFlags, hookSettings, resumeFlags } from "../briefs.ts";
 import { carriedEffort } from "../crewtree.ts";
@@ -28,6 +31,10 @@ export interface MoveTerminal {
   openPane(cwd: string, beside: string | null, label: string): Promise<string>;
   startAgent(paneId: string, name: string, harness: Harness, args: string[]): Promise<void>;
   closePane(paneId: string): Promise<void>;
+  /** Whether the agent there is free, asked of herdr now. */
+  canPrompt?(paneId: string): Promise<boolean>;
+  /** What its claude still runs in the background, or null when that cannot be told. */
+  workIn?(paneId: string): Promise<string[] | null>;
 }
 
 /** What a move needs of the office's SDK sessions (sdk-source.ts). */
@@ -67,7 +74,13 @@ export interface MoveOptions {
   /** The talk protocol the agent reads (messages.ts talkOf): a session on v2 keeps the office's tools wherever it moves. */
   talk?: (agentId: string) => 1 | 2;
   /** A lead's brief as the office composes it now for its checkout (briefs.ts leadStartFor), or null when it leads no team. */
-  brief?: (agentId: string, cwd: string) => string | null;
+  brief?: (agentId: string, cwd: string, talk: 1 | 2) => string | null;
+  /** Keeps the talk version the agent's session reads (messages.ts setTalk). */
+  setTalk?: (agentId: string, talk: 1 | 2) => void;
+  /** Whether the office is typing something into the agent now. */
+  typing?: (agentId: string) => boolean;
+  /** How long a restarted session's tools may take to answer the office. */
+  readsMs?: number;
   /** A session started again at a lower effort than it ran at, since its model may not run at that one: said once (`how`: "at high effort, …"). */
   lowered?: (agent: KnownAgent, how: string) => void;
   /** How long a closed pane may take to be gone from herdr. */
@@ -99,9 +112,11 @@ const SDK = "sdk:";
 export class Moves {
   private o: Required<Omit<MoveOptions, "terminal">> & { terminal: MoveTerminal | null };
   private moving = new Set<string>();
+  /** The one restart under way: whose it is, its conversation, and its new pane once there is one. */
+  private underway: { agentId: string; sessionId: string | null; pane: string | null } | null = null;
 
   constructor(options: MoveOptions) {
-    this.o = { changed: () => {}, held: () => new Set(), lowered: () => {}, talk: () => 1, brief: () => null, known: () => null, crewWorktree: () => true, goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
+    this.o = { changed: () => {}, held: () => new Set(), lowered: () => {}, talk: () => 1, brief: () => null, known: () => null, crewWorktree: () => true, setTalk: () => {}, typing: () => false, readsMs: 60_000, goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
   }
 
   /** Where the founder can move `agent` (its capability): what can be read without the disk. Whether it is free is the move's check. */
@@ -127,12 +142,123 @@ export class Moves {
     }
   }
 
+  /** The talk version the founder can restart this lead on in its terminal, or null: v2 only with sessions in the office turned on, the way back always. */
+  offerRestart(agent: Pick<WorldAgent, "harness" | "role" | "paneId" | "id">): 1 | 2 | null {
+    if (agent.harness !== "claude" || agent.role !== "lead" || !agent.paneId || agent.paneId.startsWith(SDK) || !this.o.terminal?.available()) return null;
+    const live = this.o.terminal.live().find((l) => l.paneId === agent.paneId);
+    if (!live?.name || !live.sessionId || !live.cwd) return null;
+    if (this.o.talk(agent.id) === 2) return 1;
+    return this.o.preview() ? 2 : null;
+  }
+
+  /** The agent being restarted, when `session` is its session, by its conversation or its new pane. */
+  restarting(session: SessionInput): string | null {
+    const r = this.underway;
+    if (!r) return null;
+    return (r.sessionId && session.sessionId === r.sessionId) || (r.pane && session.paneId === r.pane) ? r.agentId : null;
+  }
+
+  /** Agents whose messages wait: the one being restarted. */
+  holding(): ReadonlySet<string> {
+    return new Set(this.underway ? [this.underway.agentId] : []);
+  }
+
+  /**
+   * Restarts a lead in its terminal on another talk version, its conversation, name, checkout, model and effort kept: on 2
+   * with the office's tools and v2's brief, on 1 as before. One at a time, on the founder's word. Its messages are held from
+   * before the first check until the new session reads the version it was started on, so each is typed once and in that
+   * version's form. Everything that can refuse is asked before the pane closes. A session that does not start, or whose
+   * tools never answer, is ended and the conversation is resumed on the version it had.
+   */
+  async restart(agentId: string, talk: 1 | 2): Promise<AgentRestarted> {
+    const agent = this.o.agents().find((a) => a.id === agentId);
+    if (!agent) throw new InboxError(404, "no such agent");
+    if (this.underway) throw new InboxError(409, `${this.o.agents().find((a) => a.id === this.underway!.agentId)?.name ?? "a lead"} is being restarted; one at a time`);
+    if (this.moving.has(agentId)) throw new InboxError(409, `${agent.name} is being moved already`);
+    this.moving.add(agentId);
+    this.underway = { agentId, sessionId: null, pane: null };
+    try {
+      return await this.restartOn(agent, talk);
+    } finally {
+      this.moving.delete(agentId);
+      this.underway = null;
+      this.o.changed();
+    }
+  }
+
+  private async restartOn(agent: WorldAgent, talk: 1 | 2): Promise<AgentRestarted> {
+    const was = this.o.talk(agent.id);
+    const terminal = this.o.terminal;
+    if (agent.harness !== "claude" || agent.role !== "lead") throw new InboxError(409, `${agent.name} is not a lead on Claude; only such a lead is restarted on another talk version`);
+    if (agent.paneId?.startsWith(SDK)) throw new InboxError(409, `${agent.name} runs in the office, where a lead talks only through the office's tools: move it to its terminal first`);
+    if (was === talk) throw new InboxError(409, `${agent.name} ${talk === 2 ? "has the office's tools already" : "runs without the office's tools already"}`);
+    if (talk === 2 && !this.o.preview()) throw new InboxError(409, "Claude sessions in the office are off: turn them on in Settings first");
+    if (!agent.paneId) throw new InboxError(409, `${agent.name} is not running`);
+    this.refuseBusy(agent);
+    if (!terminal?.available() || !terminal.canPrompt || !terminal.workIn) throw new InboxError(409, "herdr is not running, so the office cannot reach its terminal");
+    const pane = agent.paneId;
+    const live = terminal.live().find((l) => l.paneId === pane);
+    if (!live?.name || !live.sessionId || !live.cwd) throw new InboxError(409, `${agent.name} was not started by name in herdr, so the office cannot carry its session over`);
+    if (!agent.model?.id || !agent.effort?.current) throw new InboxError(409, `the office does not know which ${agent.model?.id ? "effort" : "model"} ${agent.name} runs at, so it could not start it again the same`);
+    const at = placed({ agent, name: live.name, cwd: live.cwd, sessionId: live.sessionId, model: agent.model.id, effort: agent.effort.current });
+    this.underway!.sessionId = at.sessionId;
+    // Both briefs: the one it goes to, and the one it comes back on when that fails.
+    this.args(at, talk);
+    this.args(at, was);
+    if (!(await this.o.office.recorded(at.cwd, at.sessionId))) throw new InboxError(409, `claude has no record of ${agent.name}'s conversation yet, so it could not be resumed`);
+    const work = await terminal.workIn(pane).catch(() => null);
+    if (!work) throw new InboxError(409, `the office cannot see what ${agent.name}'s session runs in the background, so it was not restarted`);
+    if (work.length) throw new InboxError(409, `${agent.name}'s session still runs ${work.join(", ")}, which would stop with its pane: let it finish or stop it first`);
+    // Last, and nothing is awaited between these and the pane's close: a message typed a moment ago shows here.
+    const free = await terminal.canPrompt(pane);
+    if (!free || this.o.typing(agent.id)) throw new InboxError(409, `${agent.name} is working; restart it once it is idle`);
+    if (this.o.held().has(agent.id)) throw new InboxError(409, `${agent.name} is being switched to another harness`);
+    await this.closeTerminal(pane, agent.name);
+    try {
+      await this.startOn(at, talk);
+    } catch (err) {
+      const why = (err as Error).message;
+      const back = await this.endRestarted(agent.name).then(() => this.startOn(at, was)).then(() => null, (e: Error) => e.message);
+      if (back === null) throw new InboxError(502, `${agent.name} was not restarted (${why}), so it runs in its terminal as before, in the same conversation`);
+      throw this.stranded(agent, `was not restarted (${why}), nor as it was (${back})`);
+    }
+    this.sayLowered(at);
+    return { agentId: agent.id, talk };
+  }
+
+  /**
+   * Starts the conversation in a new pane on `talk`. The record says v1 until the session says otherwise, which its tools do
+   * when claude first lists them: until then it is not known to have any.
+   */
+  private async startOn(at: Place, talk: 1 | 2): Promise<void> {
+    const terminal = this.o.terminal!;
+    this.o.setTalk(at.agent.id, 1);
+    const pane = await terminal.openPane(at.cwd, null, at.agent.name);
+    this.underway!.pane = pane;
+    await terminal.startAgent(pane, at.name, "claude", [...this.args(at, talk), ...resumeFlags(at.sessionId)]);
+    if (talk === 1) return;
+    for (const end = Date.now() + this.o.readsMs; this.o.talk(at.agent.id) !== 2; await this.o.sleep(this.o.pollMs)) {
+      if (Date.now() > end) throw new Error(`the office's tools did not answer within ${Math.round(this.o.readsMs / 1000)} s`);
+    }
+  }
+
+  /** Ends what a failed restart started, so nothing holds the conversation when it is resumed. */
+  private async endRestarted(name: string): Promise<void> {
+    const pane = this.underway!.pane;
+    this.underway!.pane = null;
+    if (pane) await this.closeTerminal(pane, name);
+  }
+
+  private refuseBusy(agent: WorldAgent): void {
+    if (this.o.held().has(agent.id)) throw new InboxError(409, `${agent.name} is being switched to another harness; move it once that is done`);
+    if (!FREE.has(agent.status)) throw new InboxError(409, `${agent.name} is ${agent.status === "blocked" ? "waiting on you" : "working"}; move it once it is idle`);
+  }
+
   private refuseCommon(agent: WorldAgent): void {
     if (agent.harness !== "claude") throw new InboxError(409, `${agent.name} runs ${agent.harness}; only a Claude session moves between its terminal and the office, for now`);
     if (agent.role === "lead" && this.o.talk(agent.id) !== 2) throw new InboxError(409, `${agent.name} is a lead on today's talk; a lead moves only on talk v2, since in the office it talks only through the office's tools`);
     if (!agent.paneId) throw new InboxError(409, `${agent.name} is not running`);
-    if (this.o.held().has(agent.id)) throw new InboxError(409, `${agent.name} is being switched to another harness; move it once that is done`);
-    if (!FREE.has(agent.status)) throw new InboxError(409, `${agent.name} is ${agent.status === "blocked" ? "waiting on you" : "working"}; move it once it is idle`);
+    this.refuseBusy(agent);
   }
 
   private async toOffice(agent: WorldAgent): Promise<AgentMoved> {
@@ -310,17 +436,16 @@ export class Moves {
    * Model and effort as it last ran (no higher than the model may run at now), then the settings a session started without a brief gets (briefs.ts hookSettings: the
    * office's hook and status line, and the office-tag rules as its appended prompt). The office takes the prompt and leaves
    * the settings, which only a terminal's claude reads. A session on talk v2 gets the office's tools instead of the tag
-   * rules (talkflags.ts), whose instructions say v2's rules, in the office and in a terminal alike. A lead (only on v2) gets
+   * rules (talkflags.ts), whose instructions say v2's rules, in the office and in a terminal alike. A lead gets
    * its brief as composed now, as a lead's start does (briefFlags): its seat's prompt in the office, its rule in a terminal.
    * A lead whose brief the office cannot compose is not moved.
    */
-  private args(at: Place): string[] {
-    const talk = this.o.talk(at.agent.id);
+  private args(at: Place, talk = this.o.talk(at.agent.id)): string[] {
     const model = [...(at.model ? ["--model", at.model] : []), ...(at.effort && EFFORTS.has(at.effort) ? ["--effort", at.effort] : [])];
     if (at.agent.role === "lead") {
-      const brief = this.o.brief(at.agent.id, at.cwd);
+      const brief = this.o.brief(at.agent.id, at.cwd, talk);
       if (!brief) throw new InboxError(409, `the office cannot compose ${at.agent.name}'s lead brief (it leads no team it knows), so it was not moved`);
-      return [...model, ...briefFlags("claude", at.cwd, brief, 2)];
+      return [...model, ...briefFlags("claude", at.cwd, brief, talk)];
     }
     return [...model, ...hookSettings(at.cwd, talk === 2 ? "" : undefined), ...talkFlags("claude", talk)];
   }

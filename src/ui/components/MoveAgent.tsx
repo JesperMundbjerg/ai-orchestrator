@@ -1,20 +1,32 @@
 import { useState } from "react";
 import type { WorldAgent } from "../../shared/types.ts";
 import { api } from "../api.ts";
-import { moveButton } from "../move.ts";
+import { moveButton, restartButton } from "../move.ts";
 
-/** Moves the agent's session between its terminal and the office, the same conversation going on; a failed move says where it runs now. */
+/**
+ * Moves the agent's session between its terminal and the office, or restarts a lead in its terminal with or without the
+ * office's tools, the same conversation going on; one that fails says where the session runs now.
+ */
 export function MoveAgent({ agent, onError, className = "ghost small" }: { agent: WorldAgent; onError: (message: string | null) => void; className?: string }) {
-  const [moving, setMoving] = useState(false);
-  const button = moveButton(agent);
-  if (!button) return null;
-  const move = () => {
-    setMoving(true);
-    api.moveAgent(agent.id, button.to).then(() => onError(null), (e: Error) => onError(e.message)).finally(() => setMoving(false));
+  const [running, setRunning] = useState<"move" | "restart" | null>(null);
+  const move = moveButton(agent);
+  const restart = restartButton(agent);
+  const go = (what: "move" | "restart", call: Promise<unknown>) => {
+    setRunning(what);
+    call.then(() => onError(null), (e: Error) => onError(e.message)).finally(() => setRunning(null));
   };
   return (
-    <button className={className} onClick={move} disabled={moving || !button.enabled} title={button.title}>
-      {moving ? "Moving…" : button.label}
-    </button>
+    <>
+      {move && (
+        <button className={className} onClick={() => go("move", api.moveAgent(agent.id, move.to))} disabled={!!running || !move.enabled} title={move.title}>
+          {running === "move" ? "Moving…" : move.label}
+        </button>
+      )}
+      {restart && (
+        <button className={className} onClick={() => go("restart", api.restartTalk(agent.id, restart.talk))} disabled={!!running || !restart.enabled} title={restart.title}>
+          {running === "restart" ? "Restarting…" : restart.label}
+        </button>
+      )}
+    </>
   );
 }
