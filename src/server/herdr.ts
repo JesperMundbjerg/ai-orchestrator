@@ -11,6 +11,7 @@ import { connect, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { PICKING_UP_MS } from "./agent-starting.ts";
 import { HARNESSES, type Harness, type Presence, type SessionInput } from "../shared/types.ts";
 import type { PresenceSource } from "./inbox.ts";
 import type { AgentSource, LiveAgent } from "./agent-source.ts";
@@ -65,7 +66,8 @@ export class Herdr implements PresenceSource, AgentSource {
   private queuedPanes: () => ReadonlySet<string>;
   private stale = new StaleWorking();
   private refreshing: Promise<void> | null = null;
-  private unanswered = false;
+  /** Until when a call from a pane may be told to try again; 0 once herdr has answered. */
+  private pickingUpUntil = 0;
   private promptChecks = new Map<string, Promise<boolean>>();
   private now: () => number;
   private promptKillMs: number;
@@ -80,10 +82,10 @@ export class Herdr implements PresenceSource, AgentSource {
   }
 
   start(): void {
-    this.unanswered = true;
+    this.pickingUpUntil = this.now() + PICKING_UP_MS;
     const tick = async () => {
       await this.refresh();
-      this.unanswered = false;
+      this.pickingUpUntil = 0;
       this.subscribe();
       this.timer = setTimeout(tick, this.events?.live ? SUBSCRIBED_POLL_MS : POLL_MS);
       this.timer.unref();
@@ -91,9 +93,9 @@ export class Herdr implements PresenceSource, AgentSource {
     void tick();
   }
 
-  /** Started, and herdr has not said yet who runs: a call from one of its panes is from someone the office cannot name. */
+  /** Started a moment ago, and herdr has not said yet who runs: a call from one of its panes is from someone the office cannot name. */
   pickingUp(session: SessionInput): boolean {
-    return this.unanswered && !!session.paneId && !session.paneId.startsWith("sdk:");
+    return this.now() < this.pickingUpUntil && !!session.paneId && !session.paneId.startsWith("sdk:");
   }
 
   stop(): void {

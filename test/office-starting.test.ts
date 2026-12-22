@@ -38,7 +38,7 @@ test("a session on record is being picked up until the new office has joined it;
   let join_ = () => {};
   const held = new Promise<void>((r) => (join_ = r));
   const slow: SdkRuntime = { ...runtime, connect: async (...args) => { await held; return runtime.connect(...args); } };
-  const office = (rt: SdkRuntime) => new SdkSource(sessions, { runtime: rt, receiptMs: 5000, driver: { wedgeMs: 3000, graceMs: 3000 } });
+  const office = (rt: SdkRuntime, pickingUpMs?: number) => new SdkSource(sessions, { runtime: rt, ...(pickingUpMs === undefined ? {} : { pickingUpMs }), receiptMs: 5000, driver: { wedgeMs: 3000, graceMs: 3000 } });
   const first = office(runtime);
   const handle = first.open(cwd);
   const second = office(slow);
@@ -53,6 +53,12 @@ test("a session on record is being picked up until the new office has joined it;
   const other: SessionInput = { harness: "claude", sessionId: "someone-else", cwd };
   assert.equal(first.pickingUp(own), false);
   first.stop();
+
+  // One whose reattach hangs: only for a while is its caller told to try again.
+  const hangs = office({ ...runtime, connect: () => new Promise<never>(() => {}) }, 150);
+  void hangs.start();
+  assert.equal(hangs.pickingUp(own), true);
+  await until(() => !hangs.pickingUp(own), "the office to stop saying so");
 
   const started = second.start();
   assert.equal(second.pickingUp(own), true, "from the first moment: the office answers calls only after this");
@@ -111,4 +117,24 @@ test("until herdr has first answered, a call from one of its panes is told so to
   writeFileSync(join(dir, "may"), "");
   await until(() => !herdr.pickingUp(pane), "herdr's first answer");
   assert.equal(both.pickingUp(pane), false);
+});
+
+test("a herdr that never answers holds its panes' calls up for 30 seconds after the office's start, not longer; one that is not there, until it is known", async (t) => {
+  const { dir } = tempOffice(t, { prefix: "herdr-never" });
+  const silent = join(dir, "herdr");
+  writeFileSync(silent, "#!/bin/sh\nexec sleep 3\n", { mode: 0o755 });
+  let now = 1_000_000;
+  const herdr = new Herdr(silent, join(dir, "no.sock"), () => now);
+  t.after(() => herdr.stop());
+  const pane: SessionInput = { harness: "claude", sessionId: "s", cwd: dir, paneId: "w1:p1" };
+  herdr.start();
+  assert.equal(herdr.pickingUp(pane), true);
+  now += 29_000;
+  assert.equal(herdr.pickingUp(pane), true);
+  now += 1_000;
+  assert.equal(herdr.pickingUp(pane), false);
+  const gone = new Herdr(join(dir, "no-such-herdr"), join(dir, "no.sock"));
+  t.after(() => gone.stop());
+  gone.start();
+  await until(() => !gone.pickingUp(pane), "a herdr that cannot be run to count as an answer");
 });

@@ -14,7 +14,7 @@ import type { EffortLevel, McpStdioServerConfig, PermissionResult } from "@anthr
 import type { Said } from "../../shared/envelope.ts";
 import type { ConversationEntry, Harness, PermissionAnswerGiven, PermissionItem, Presence, SessionHookSet, SessionInput } from "../../shared/types.ts";
 import type { CutSession, LiveAgent, SessionPlace } from "../agent-source.ts";
-import { AgentStartingError } from "../agent-starting.ts";
+import { AgentStartingError, PICKING_UP_MS } from "../agent-starting.ts";
 import { carriedEffort } from "../crewtree.ts";
 import { InboxError } from "../errors.ts";
 import { within } from "../teamstore.ts";
@@ -277,6 +277,8 @@ export interface SdkSourceOptions {
    * server port, as herdr's pane gets it. Read at each start, so a restart, a move or a revive gets it too.
    */
   sessionEnv?: (cwd: string) => Record<string, string>;
+  /** How long after `start` a call from a session not joined yet is told to try again (PICKING_UP_MS). */
+  pickingUpMs?: number;
 }
 
 export class SdkSource {
@@ -290,6 +292,7 @@ export class SdkSource {
   private readonly entries = new Map<string, Entry>();
   /** Sessions a start found running and has not joined yet (`pickingUp`). */
   private readonly reattaching = new Map<string, SdkSessionRecord>();
+  private pickingUpUntil = 0;
   /** Records opened to resume a given conversation: their start is refused when claude has no record of it. */
   private readonly resumeOnly = new Set<string>();
   private readonly memory = new Map<string, Map<string, unknown>>();
@@ -444,6 +447,7 @@ export class SdkSource {
 
   /** A session on record whose claude runs, which this office has not joined yet: a restart takes them one after another. */
   pickingUp(session: SessionInput): boolean {
+    if (Date.now() >= this.pickingUpUntil) return false;
     for (const r of this.reattaching.values()) {
       if (session.paneId === `${SDK_HANDLE}${r.id}` || (!!session.sessionId && r.harness === session.harness && r.sessionId === session.sessionId)) return true;
     }
@@ -770,6 +774,7 @@ export class SdkSource {
     for (const line of [...found.signalled, ...found.refused]) this.log(`sdk: ${line}`);
     for (const record of [...found.cut, ...found.ended]) this.options.permissions?.sessionGone(record.id, "the session stopped while the office was away");
     for (const record of found.running) this.reattaching.set(record.id, record);
+    this.pickingUpUntil = Date.now() + (this.options.pickingUpMs ?? PICKING_UP_MS);
     for (const record of found.running) {
       await this.run(record, "attach", null).finally(() => this.reattaching.delete(record.id)).catch((err: unknown) => {
         this.sessions.setState(record.id, "cut", `could not reattach: ${errorText(err)}`);
