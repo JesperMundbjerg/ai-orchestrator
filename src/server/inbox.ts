@@ -16,7 +16,7 @@ import {
   type SessionInput, type SubmitInput, type SubmitResult, type Task,
 } from "../shared/types.ts";
 import { MAX_PAGES, pageUrlProblem, parsePage } from "../shared/pages.ts";
-import { consequenceProblem } from "../shared/decision.ts";
+import { consequenceProblem, MILESTONE_LIMIT } from "../shared/decision.ts";
 import { Uploads } from "./uploads.ts";
 import { presentedPoint, recordPresented } from "./unpresented.ts";
 import { requestFingerprint } from "./fingerprint.ts";
@@ -958,8 +958,6 @@ function normalizeItem(raw: SubmitInput["item"]): Omit<Item, "id" | "taskId" | "
   };
 }
 
-/** The most characters a new milestone's context and its `fixed` may each have. */
-export const MILESTONE_LIMIT = 280;
 const LONG_DETAIL = "move detail into the screenshots or pages, or leave it out";
 
 /** The pipeline gate appends its run snapshot to a lead's context (http.ts); it is the office's line, not the lead's. */

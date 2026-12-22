@@ -7,7 +7,7 @@
 import { Type, type Static, type TObject } from "typebox";
 import Value from "typebox/value";
 import { AgentClientError, type AgentClient, type AgentRequest } from "./agent-client.ts";
-import { consequenceProblem, MIN_CONSEQUENCE, SOFT_CAPS } from "./decision.ts";
+import { consequenceProblem, MILESTONE_LIMIT, MIN_CONSEQUENCE, SOFT_CAPS } from "./decision.ts";
 import { COMMENT_ID, type PageComment, type PageCommentThread } from "./pagecomments.ts";
 import { pageUrlProblem, parsePage } from "./pages.ts";
 import type { PipelineEvidenceInput, PipelineRun, PipelineStatus } from "./pipeline.ts";
@@ -98,9 +98,11 @@ const str = (description?: string) => Type.String(description ? { description } 
 const opt = (description?: string) => Type.Optional(str(description));
 const paths = (description = "absolute paths") => Type.Optional(Type.Array(Type.String(), { description }));
 
+/** What a tool says of a title, from the number `title` refuses by. */
+const TITLE_LIMIT = `at most ${SOFT_CAPS.title} characters`;
 function title(text: string): void {
   if (!text.trim()) refuse("title is empty");
-  if (text.length > SOFT_CAPS.title) refuse(`title is ${text.length} characters; keep it under ${SOFT_CAPS.title}, the rest goes in context`);
+  if (text.length > SOFT_CAPS.title) refuse(`title is ${text.length} characters; the limit is ${SOFT_CAPS.title}, the rest goes in context`);
 }
 function key(value: string | undefined): void {
   if (value !== undefined && !ITEM_KEY.test(value)) refuse(`key "${value}" must be 2 to 64 of a-z, 0-9 and -, starting with a letter or digit`);
@@ -173,7 +175,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
     name: "decide", roles: ["lead"], core: ["lead"],
     description: "Ask the founder a material product or scope question. They answer from the card alone: plain words, internal names defined or left out. Never blocks: the answer comes later as an authority=founder turn; keep working on what does not depend on it.",
     parameters: Type.Object({
-      key: str("stable id (a-z, 0-9, -); the same key revises it"), question: str(`the question itself, under ${SOFT_CAPS.title} characters`),
+      key: str("stable id (a-z, 0-9, -); the same key revises it"), question: str(`the question itself, ${TITLE_LIMIT}`),
       what: str("the change"), why: str(), gain: str("expected, against a baseline"), architecture: str("simpler or not; new risks"),
       if_unanswered: opt("what happens if nobody answers"),
       options: Type.Optional(Type.Array(Type.Object({ label: Type.String(), consequence: Type.String({ description: `${MIN_CONSEQUENCE}+ characters: what changes, what the founder gets, cost or risk, undoable or not` }) }), { description: "two or three, or none for an open question" })),
@@ -197,9 +199,9 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
   tool({
     name: "milestone", roles: ["lead"], core: ["lead"],
-    description: "Show the founder a finished, checked visible step, as soon as it is done. context (why) and fixed (what changed): a sentence or two each.",
+    description: `Show the founder a finished, checked visible step, as soon as it is done. context (why) and fixed (what changed): a sentence or two each, at most ${MILESTONE_LIMIT} characters.`,
     parameters: Type.Object({
-      title: str(), context: str(), fixed: str(), screenshots: paths(), pages: Type.Optional(Type.Array(Type.String(), { description: "Label=URL" })),
+      title: str(TITLE_LIMIT), context: str(), fixed: str(), screenshots: paths(), pages: Type.Optional(Type.Array(Type.String(), { description: "Label=URL" })),
       video: opt("absolute path"), key: opt("revises an earlier one"),
       markers: Type.Optional(Type.Array(Type.String(), { description: "your team's page comment ids (pc-…) it presents; all verified settles it" })),
     }),

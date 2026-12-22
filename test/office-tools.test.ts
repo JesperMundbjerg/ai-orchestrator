@@ -5,11 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
-import { Inbox } from "../src/server/inbox.ts";
+import { Inbox, InboxError } from "../src/server/inbox.ts";
 import { World, type LiveAgent } from "../src/server/world.ts";
 import { createAgentClient, createAgentRequest } from "../src/shared/agent-client.ts";
-import { OFFICE_TOOLS, TEAM_FEATURES, runTool, toolsFor, type ToolContext } from "../src/shared/office-tools.ts";
-import type { SessionInput } from "../src/shared/types.ts";
+import { OFFICE_TOOLS, TEAM_FEATURES, runTool, servedTool, toolsFor, type ToolContext } from "../src/shared/office-tools.ts";
+import type { SessionInput, SubmitInput } from "../src/shared/types.ts";
 import { listenMade, noPresence } from "./helpers.ts";
 
 // The office's tools (agent-talk DESIGN §3.2): who gets which, what is refused as a result, and that each handler reaches
@@ -76,6 +76,60 @@ test("arguments the model can fix are refused as results, before anything reache
     assert.match(String(parsed(out).refused), why, `${name} ${JSON.stringify(args)}`);
   }
   assert.deepEqual(calls, []);
+});
+
+/** The number a tool's served words state (`says` captures it), read as the model reads it. */
+function stated(name: string, where: "description" | string, says: RegExp): number {
+  const served = servedTool(tool(name), "lead");
+  const words = where === "description" ? served.description
+    : where.split(".").reduce<Record<string, unknown>>((at, step) => at[step] as Record<string, unknown>, served.inputSchema as unknown as Record<string, unknown>).description;
+  const found = says.exec(String(words));
+  assert.ok(found, `${name} ${where} states its limit: "${String(words)}"`);
+  return Number(found[1]);
+}
+
+test("the limits a tool states are the ones the office enforces: the stated number goes in, one past it is refused", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tool-limits-"));
+  const db = openDatabase(":memory:");
+  const inbox = new Inbox(db, join(dir, "files"), noPresence);
+  // The office's own inbox answers the submissions, so its rule is what refuses, not a stand-in for it.
+  const fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+    try {
+      return new Response(JSON.stringify(inbox.submit(JSON.parse(String(init?.body)) as SubmitInput)), { status: 200 });
+    } catch (err) {
+      if (!(err instanceof InboxError)) throw err;
+      return new Response(JSON.stringify({ error: err.message }), { status: err.status });
+    }
+  }) as typeof globalThis.fetch;
+  const session: SessionInput = { harness: "pi", sessionId: "ida", cwd: "/repo/ida" };
+  const options = { baseUrl: "http://office.test", fetch, session, gitPendingBudgetMs: 0 };
+  const context: ToolContext = { client: createAgentClient(options), request: createAgentRequest(options), session, callId: "toolu_01" };
+
+  const x = (n: number) => "x".repeat(n);
+  const most = /at most (\d+) characters/;
+  const milestone = { title: "Map", context: "why", fixed: "what" };
+  const decide = { key: "map", question: "Which map?", what: "a", why: "b", gain: "c", architecture: "d" };
+  const option = (n: number) => ({ label: "A", consequence: x(n) });
+  const cases: Array<[string, string, RegExp, (n: number) => Record<string, unknown>, past: 1 | -1]> = [
+    ["milestone", "description", most, (n) => ({ ...milestone, context: x(n) }), 1],
+    ["milestone", "description", most, (n) => ({ ...milestone, fixed: x(n) }), 1],
+    ["milestone", "properties.title", most, (n) => ({ ...milestone, title: x(n) }), 1],
+    ["decide", "properties.question", most, (n) => ({ ...decide, question: x(n) }), 1],
+    ["decide", "properties.options.items.properties.consequence", /(\d+)\+ characters/, (n) => ({ ...decide, options: [option(n), { ...option(n), label: "B" }] }), -1],
+  ];
+  try {
+    for (const [name, where, says, args, past] of cases) {
+      const limit = stated(name, where, says);
+      const fits = await runTool(tool(name), args(limit), context);
+      assert.equal(fits.isError, undefined, `${name} takes the ${limit} its ${where} states: ${fits.text}`);
+      const over = await runTool(tool(name), args(limit + past), context);
+      assert.equal(over.isError, true, `${name} refuses ${limit + past} (${where})`);
+      assert.match(String(parsed(over).refused), new RegExp(`${limit + past} characters.*\\b${limit}\\b`), `${name}'s refusal names the same limit`);
+    }
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the office's own refusal is a refused result, and an office out of reach an error, never a throw", async () => {

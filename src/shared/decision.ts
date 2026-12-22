@@ -32,6 +32,9 @@ export function firstSentence(text: string): string {
  */
 export const MIN_CONSEQUENCE = 50;
 
+/** The most characters a new milestone's context and its `fixed` may each have. */
+export const MILESTONE_LIMIT = 280;
+
 /** Why a decision's options are refused for a missing or too short explanation, or null when each has one. */
 export function consequenceProblem(options: ReadonlyArray<{ label: string; consequence?: string | null }>): string | null {
   for (const o of options) {

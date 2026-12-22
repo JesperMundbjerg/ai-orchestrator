@@ -7,7 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
-import { Inbox, InboxError, MILESTONE_LIMIT } from "../src/server/inbox.ts";
+import { Inbox, InboxError } from "../src/server/inbox.ts";
+import reviewInbox from "../integrations/pi/review-inbox.ts";
+import { DETAIL } from "../src/cli/help.ts";
+import { MILESTONE_LIMIT } from "../src/shared/decision.ts";
 import type { SubmitInput } from "../src/shared/types.ts";
 import { listenMade, noPresence } from "./helpers.ts";
 
@@ -55,6 +58,16 @@ test("a context or fixed over the limit is refused with the limit, the length an
   // Exactly the limit is fine, and it counts characters rather than bytes.
   inbox.submit(milestone({ context: "é".repeat(MILESTONE_LIMIT), fixed: "😀".repeat(MILESTONE_LIMIT) }));
   assert.equal(inbox.state().items.length, 1);
+});
+
+test("inbox help milestone and Pi's review_submit tool state the limit the office enforces, each time they name it", () => {
+  const stated = (words: string) => [...words.matchAll(/at most (\d+) characters/g)].map((m) => Number(m[1]));
+  assert.deepEqual(stated(DETAIL.milestone!), [MILESTONE_LIMIT]);
+  const tools: Array<{ name: string; description: string; parameters: unknown }> = [];
+  reviewInbox({ on() {}, registerTool: (tool: (typeof tools)[number]) => { tools.push(tool); } } as unknown as Parameters<typeof reviewInbox>[0]);
+  const { description, parameters } = tools.find((t) => t.name === "review_submit")!;
+  const { context, fixed } = (parameters as { properties: Record<string, { description: string }> }).properties;
+  assert.deepEqual([description, context!.description, fixed!.description].map(stated), [[MILESTONE_LIMIT], [MILESTONE_LIMIT], [MILESTONE_LIMIT]]);
 });
 
 test("a new milestone without fixed is refused", () => {

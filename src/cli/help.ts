@@ -2,7 +2,7 @@
 
 import { fileURLToPath } from "node:url";
 import { LEASE_HELP } from "./lease.ts";
-import { MIN_CONSEQUENCE, SOFT_CAPS } from "../shared/decision.ts";
+import { MILESTONE_LIMIT, MIN_CONSEQUENCE, SOFT_CAPS } from "../shared/decision.ts";
 
 /** The improvement review's procedure, in this office's own checkout, so a lead in any repository can open it. */
 export const REVIEW_DOC = fileURLToPath(new URL("../../docs/improvement-review.md", import.meta.url));
@@ -86,7 +86,7 @@ export const DETAIL: Record<string, string> = {
 
   A milestone is read in seconds, so keep it short: the context says why (one or two sentences), --fixed says
   what was fixed or changed (one or two plain sentences), and the screenshots, pages or video carry everything else.
-  Each is at most 280 characters, --fixed is required, and a longer one is refused: move detail into the
+  Each is at most ${MILESTONE_LIMIT} characters, --fixed is required, and a longer one is refused: move detail into the
   screenshots or pages, or leave it out. For example:
 
     inbox milestone "Camera stations share one framing" \\
