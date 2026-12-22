@@ -617,6 +617,8 @@ button.link { background: none; border: 0; padding: 0; font: inherit; color: var
   position: fixed; top: 64px; left: 50%; transform: translateX(-50%); width: min(560px, calc(100% - 32px)); margin: 0; z-index: 5;
   box-shadow: 0 6px 24px rgba(16, 24, 40, 0.14); backdrop-filter: blur(8px);
 }
+.machine-warning.floating > strong { display: block; padding-right: 24px; }
+.machine-warning .machine-hide { position: absolute; top: 2px; right: 2px; width: 28px; height: 28px; padding: 0; display: grid; place-items: center; border-color: transparent; font-size: 18px; line-height: 1; }
 .warn-dismiss { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
 
 /* The crew guide: the decision tree leads follow when choosing a crew member's model. */
