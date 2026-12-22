@@ -1,10 +1,8 @@
 import { useEffect, useState } from "react";
-import { onOfficeServer, ownAppPage, pageName } from "../../shared/pages.ts";
+import { ownAppPage, pageName } from "../../shared/pages.ts";
 import type { Page, PageCheck, Preview } from "../../shared/types.ts";
 import { api } from "../api.ts";
-
-/** How long a page may take to load before you are offered the tab instead. */
-const SLOW_MS = 12_000;
+import { OpenInTab, PageLoading, pageProblem, pageSandbox, SLOW_MS, UNCHECKED } from "./PageFallback.tsx";
 
 /**
  * The pages an agent lined up, one live frame at a time: Previous and Next (or ← →) step
@@ -27,9 +25,7 @@ export function PageWalk({ itemId, pages, viewport, setup }: { itemId: string; p
     setSlow(false);
     const timer = setTimeout(() => setSlow(true), SLOW_MS);
     // The frame waits for the check, so a page that refuses framing never flashes a broken box.
-    // If the check itself fails, the frame is tried anyway.
-    const unknown: PageCheck = { reachable: true, status: null, framable: null, own: false, checkedAt: "" };
-    if (!checks[index]) api.checkPage(itemId, index).then((c) => setChecks((all) => ({ ...all, [index]: c })), () => setChecks((all) => ({ ...all, [index]: unknown })));
+    if (!checks[index]) api.checkPage(itemId, index).then((c) => setChecks((all) => ({ ...all, [index]: c })), () => setChecks((all) => ({ ...all, [index]: UNCHECKED })));
     return () => clearTimeout(timer);
   }, [itemId, index, page.url]);
 
@@ -48,18 +44,11 @@ export function PageWalk({ itemId, pages, viewport, setup }: { itemId: string; p
     return () => removeEventListener("keydown", onKey, { capture: true });
   }, [pages.length]);
 
-  const open = (
-    <a href={page.url} target="_blank" rel="noreferrer">Open in a new tab ↗</a>
-  );
+  const open = <OpenInTab url={page.url} />;
   // The inbox's own app is not shown inside itself (its frame has no same-origin rights, so it
   // would stay blank): a card says so at once, without waiting for the check.
   const ownApp = check?.own || ownAppPage(page.url, location.origin);
-  const problem = !check ? null
-    : !check.reachable ? `This page is not answering${check.status ? ` (${check.status})` : ""}; the server may be stopped.`
-    : check.framable === false ? "This page does not allow being shown inside another page."
-    : null;
-  // A page the office serves itself (an upload, a file) gets no same-origin rights, so it cannot reach the office.
-  const ownOrigin = onOfficeServer(page.url, location.origin);
+  const problem = check ? pageProblem(check) : null;
 
   return (
     <div className="walk">
@@ -86,13 +75,13 @@ export function PageWalk({ itemId, pages, viewport, setup }: { itemId: string; p
         <p className="walk-fallback">{problem} {open}</p>
       ) : (
         <div className={`walk-stage ${viewport ?? "desktop"}`}>
-          {!loaded ? <p className="walk-fallback over">{slow ? <>This page has not loaded yet. {open}</> : "Loading the page…"}</p> : null}
+          {!loaded ? <PageLoading slow={slow} open={open} /> : null}
           <iframe
             key={`${index}:${page.url}`}
             className={`frame ${viewport ?? "desktop"}`}
             src={page.url}
             title={pageName(page)}
-            sandbox={`allow-scripts allow-forms allow-popups allow-modals allow-downloads${ownOrigin ? "" : " allow-same-origin"}`}
+            sandbox={pageSandbox(page.url)}
             onLoad={() => setLoaded(true)}
           />
         </div>
