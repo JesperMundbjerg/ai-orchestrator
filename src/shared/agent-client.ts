@@ -35,7 +35,7 @@ export interface AgentClientOptions {
   session?: SessionInput;
   fetch?: typeof fetch;
   timeoutMs?: number;
-  /** The limit of the one retry a read that timed out gets; at least three times the first limit. */
+  /** The limit of the one retry a read or a `say` that timed out gets; at least three times the first limit. */
   retryTimeoutMs?: number;
   /** A 503 `git_pending` (the office is still reading the checkout from Git) is asked again this often, in ms. */
   gitPendingRetryMs?: number;
@@ -56,9 +56,14 @@ function errorDetails(v: unknown): FieldProblem[] | undefined {
   if (!Array.isArray(v) || !v.every((d) => d && typeof d === "object" && typeof d.path === "string" && typeof d.message === "string")) return undefined;
   return v.map((d) => ({ path: d.path, message: d.message }));
 }
-/** Calls that only read: a GET, and the two POSTs that fetch the caller's brief and the crew. Only these are ever retried. */
+/** Calls that only read: a GET, and the two POSTs that fetch the caller's brief and the crew. After a timeout only these and a `say` are asked again. */
 const READ_ONLY_POSTS = new Set(["/api/agent/team", "/api/agent/crew"]);
-/** A read that timed out is tried once more with at least this long, as a loaded office answers late rather than not at all. */
+/** A message with a client id is stored once however often it is sent (server/messages.ts byClientId, inbox.ts replyOnItem). */
+const SAY = "/api/agent/say";
+const hasClientId = (body: unknown) => typeof (body as { clientId?: unknown } | null)?.clientId === "string" && (body as { clientId: string }).clientId !== "";
+/** What a `say` nobody answered is: neither sent nor failed, and sent again in a new call it could arrive twice. */
+export const SAY_UNANSWERED = "the office did not answer in time. Your message may have arrived; check before sending it again";
+/** A read or a `say` that timed out is tried once more with at least this long, as a loaded office answers late rather than not at all. */
 const RETRY_TIMEOUT_MS = 15_000;
 /** Nothing was decided or written on a `git_pending` answer, so any call (a write too) is asked again, the same body and clientId. */
 const GIT_PENDING_RETRY_MS = 2_000;
@@ -122,12 +127,22 @@ function transport(options: AgentClientOptions) {
     try {
       return await attempt(method, path, body, request, responseSchema, ms);
     } catch (err) {
-      // Never for a write: it may have been done. A read that timed out is asked once more, with longer.
-      const readOnly = method === "GET" || (method === "POST" && READ_ONLY_POSTS.has(path));
-      if (readOnly && err instanceof AgentClientError && err.kind === "timeout" && !request.signal?.aborted) {
-        return attempt(method, path, body, request, responseSchema, Math.max(options.retryTimeoutMs ?? RETRY_TIMEOUT_MS, ms * 3));
+      // A read that timed out is asked once more, with longer. Never a write, it may have been done; except a `say` with a
+      // client id: the same body again gets the message the first one stored, or stores it now.
+      if (!(err instanceof AgentClientError) || err.kind !== "timeout") throw err;
+      const say = method === "POST" && path === SAY;
+      const again = method === "GET" || (method === "POST" && READ_ONLY_POSTS.has(path)) || (say && hasClientId(body));
+      let last = err;
+      if (again && !request.signal?.aborted) {
+        try { return await attempt(method, path, body, request, responseSchema, Math.max(options.retryTimeoutMs ?? RETRY_TIMEOUT_MS, ms * 3)); }
+        catch (second) {
+          // An answer the office gave, a refusal too, is the answer. Without one, the first may still have been stored.
+          if (!say || !(second instanceof AgentClientError) || second.status !== undefined) throw second;
+          last = second;
+        }
       }
-      throw err;
+      if (!say) throw last;
+      throw new AgentClientError(SAY_UNANSWERED, { kind: last.kind, code: "say_unanswered", cause: last });
     }
   };
   const retryMs = options.gitPendingRetryMs ?? GIT_PENDING_RETRY_MS;

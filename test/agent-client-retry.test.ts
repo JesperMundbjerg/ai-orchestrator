@@ -48,6 +48,62 @@ test("a write is never retried: it may already have been done", async () => {
   assert.equal(calls.length, 1);
 });
 
+const session = { harness: "claude" as const, sessionId: "s1", cwd: "/work" };
+const message = (body: { clientId: string; text: string }) => ({
+  id: `m-${body.clientId}`, kind: "message", fromAgentId: "a1", teamId: null, text: body.text, images: [], workId: null,
+  createdAt: "2026-12-22T17:00:00.000Z", deliveries: [], toFounder: false,
+});
+
+/** An office that stores each message by its client id, and answers a `say` only from the `from`th request on. */
+function slowOffice(from: number) {
+  const stored = new Map<string, string>();
+  const ids: string[] = [];
+  const fetch = (async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body)) as { clientId: string; text: string };
+    ids.push(body.clientId);
+    if (!stored.has(body.clientId)) stored.set(body.clientId, body.text);
+    if (ids.length < from) await new Promise<void>((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true }));
+    return new Response(JSON.stringify(message(body)), { status: 200 });
+  }) as unknown as typeof globalThis.fetch;
+  return { stored, ids, fetch };
+}
+
+test("a say that times out is sent once more under the same client id, so it is stored once and answered", async () => {
+  const { stored, ids, fetch } = slowOffice(2);
+  const client = createAgentClient({ fetch, baseUrl: "http://office.test", timeoutMs: 30, session });
+  const said = await client.say({ to: "Clara", text: "Landed.", clientId: "one" });
+  assert.equal(said.id, "m-one");
+  assert.deepEqual([ids, stored.size], [["one", "one"], 1]);
+});
+
+test("a say the office never answers says it may have arrived, after one retry; the same text in a new call is a new message", async () => {
+  const { stored, ids, fetch } = slowOffice(4);
+  const client = createAgentClient({ fetch, baseUrl: "http://office.test", timeoutMs: 20, retryTimeoutMs: 60, session });
+  await assert.rejects(client.say({ to: "Clara", text: "Landed.", clientId: "one" }), (err: AgentClientError) =>
+    err.kind === "timeout" && /may have arrived; check before sending it again/.test(err.message));
+  assert.deepEqual(ids, ["one", "one"]);
+  await client.say({ to: "Clara", text: "Landed.", clientId: "two" });
+  assert.deepEqual([...stored.keys()], ["one", "two"]);
+});
+
+test("a say whose retry the office refuses, or cannot be reached for, is told apart; one without an id is not retried", async () => {
+  const office = (second: () => Response) => {
+    let calls = 0;
+    const fetch = (async (_url: string, init: RequestInit) => {
+      if (++calls > 1) return second();
+      return await new Promise<Response>((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true }));
+    }) as unknown as typeof globalThis.fetch;
+    return { client: createAgentClient({ fetch, baseUrl: "http://office.test", timeoutMs: 20, session }), calls: () => calls };
+  };
+  const refused = office(() => new Response(JSON.stringify({ error: "nobody called Clra in the office" }), { status: 404 }));
+  await assert.rejects(refused.client.say({ to: "Clra", text: "hi", clientId: "one" }), /nobody called Clra/);
+  const gone = office(() => { throw new TypeError("fetch failed"); });
+  await assert.rejects(gone.client.say({ to: "Clara", text: "hi", clientId: "one" }), (err: AgentClientError) => err.kind === "transport" && /may have arrived/.test(err.message));
+  const bare = office(() => new Response("{}"));
+  await assert.rejects(bare.client.say({ to: "Clara", text: "hi" }), /may have arrived/);
+  assert.equal(bare.calls(), 1);
+});
+
 test("a cancelled read and a refused read are not retried", async () => {
   let calls = 0;
   const refusing = (async () => { calls++; return new Response(JSON.stringify({ error: "no" }), { status: 404 }); }) as unknown as typeof globalThis.fetch;
@@ -72,7 +128,6 @@ function coldCache(pending: number) {
   }) as unknown as typeof globalThis.fetch;
   return { calls, fetch };
 }
-const session = { harness: "claude" as const, sessionId: "s1", cwd: "/work" };
 
 test("a git_pending answer is asked again, a write too, with the same body, until the office answers", async () => {
   const { calls, fetch } = coldCache(2);
