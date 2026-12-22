@@ -37,7 +37,7 @@ export interface AgentClientOptions {
   timeoutMs?: number;
   /** The limit of the one retry a read or a `say` that timed out gets; at least three times the first limit. */
   retryTimeoutMs?: number;
-  /** A 503 `git_pending` (the office is still reading the checkout from Git) is asked again this often, in ms. */
+  /** A 503 `git_pending` (the office is still reading the checkout from Git) is asked again this often, in ms; sooner at first. */
   gitPendingRetryMs?: number;
   /** ...for at most this long in all, in ms; then the office's own message is the error. */
   gitPendingBudgetMs?: number;
@@ -69,6 +69,8 @@ const RETRY_TIMEOUT_MS = 15_000;
 const PENDING = new Set(["git_pending", "office_starting"]);
 /** Nothing was decided or written on such an answer, so any call (a write too) is asked again, the same body and clientId. */
 const GIT_PENDING_RETRY_MS = 2_000;
+/** The first tries come sooner, each wait twice the last: the office often misses its own short wait by a few ms, and the guard on every push must not sleep 2 s for that. */
+const GIT_PENDING_FIRST_MS = 125;
 /** 12 s, so the retries end inside an older install's 15 s harness hook. */
 const GIT_PENDING_BUDGET_MS = 12_000;
 const pendingAnswer = (err: unknown) => err instanceof AgentClientError && err.kind === "http" && err.status === 503 && PENDING.has(err.code);
@@ -153,12 +155,14 @@ function transport(options: AgentClientOptions) {
     const ms = request.timeoutMs ?? timeoutMs;
     if (!Number.isSafeInteger(ms) || ms < 0) throw new AgentClientError("timeoutMs: must be a non-negative integer", { kind: "validation", code: "invalid_request" });
     const until = Date.now() + budgetMs;
+    let wait = Math.min(GIT_PENDING_FIRST_MS, retryMs);
     for (;;) {
       try { return await once(method, path, body, request, responseSchema, ms); }
       catch (err) {
         // A cold office cache: ask again shortly; past the budget the office's own message is the answer.
-        if (!pendingAnswer(err) || Date.now() + retryMs > until) throw err;
-        await pause(retryMs, request.signal);
+        if (!pendingAnswer(err) || Date.now() + wait > until) throw err;
+        await pause(wait, request.signal);
+        wait = Math.min(wait * 2, retryMs);
       }
     }
   };

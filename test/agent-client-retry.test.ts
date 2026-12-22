@@ -139,6 +139,14 @@ test("a git_pending answer is asked again, a write too, with the same body, unti
   assert.ok(calls[1]!.at - calls[0]!.at >= 15, "the retries are spaced, not a busy loop");
 });
 
+test("left to itself the client asks again soon at first and then ever later: the guard on every push does not sleep 2 s for a few ms", async () => {
+  const { calls, fetch } = coldCache(3);
+  await createAgentClient({ fetch, baseUrl: "http://office.test", session }).submit({ item: { type: "milestone", fixed: "Fixed.", title: "Done" } });
+  const waits = calls.slice(1).map((c, i) => c.at - calls[i]!.at);
+  assert.equal(waits.length, 3);
+  assert.ok(waits[0]! < 1000 && waits[1]! >= 200 && waits[2]! >= 400, `waited ${waits.join(", ")} ms`);
+});
+
 test("past the budget, the office's own git_pending message is the error", async () => {
   const { calls, fetch } = coldCache(Infinity);
   const started = Date.now();
