@@ -93,6 +93,7 @@ export const commentReplySchema = refine(object({ text: optional(text), images: 
   if (b.card && !b.session) fail(at(p, "card"), "only the team posts cards (with its session)");
 });
 export const commentReleaseSchema = object({ note: optional(text) });
+export const commentUnreadSchema = object({ session: commentSession });
 export const pageOriginsSchema = object({ origins: list(text) });
 /** The page the founder has open (the page widget's report): its full url. */
 export const commentSeenSchema = object({ url: nonempty });
@@ -136,6 +137,9 @@ interface Office {
   instruct(teamId: string, input: { text?: string; images?: string[]; clientId?: string; comments?: CommentFacts[] }): Message;
   message(id: string): Message;
   resolve?(session: SessionInput): WorldAgent;
+  /** What waits unread for an agent about a comment, given to it by asking, and when it was last told of the comment (Messages). */
+  takeUnread?(agent: WorldAgent, comment: string, leads: ReadonlySet<string>, all: boolean): string | null;
+  lastToldOf?(agentId: string, comment: string, leads: ReadonlySet<string>): string | null;
   /** What an upload id is, image or video, or null when there is no such upload: a card's media must exist (uploads.ts). */
   media?(id: string): "image" | "video" | null;
 }
@@ -736,6 +740,10 @@ export class PageComments {
         else landing = [null, found.branch, null];
       } else landing = null;
     }
+    if (input.status === "fixed" && input.session) {
+      const { unread } = this.unread(id, { session: input.session });
+      if (unread) throw Object.assign(new InboxError(409, `comment ${id} is not marked: there was newer word about it that you had not read. Here it is, whole; it is not sent again. If your work still answers it, give the same command again; if not, do what it says first.\n\n${unread}`), { code: "comment_unread" });
+    }
     const at = this.now().toISOString();
     const explain = input.explain?.trim() ? input.explain.trim() : null;
     if (explain && explain.length > EXPLAIN_MAX) throw Object.assign(new InboxError(400, `--explain is ${explain.length} characters; keep it to ${EXPLAIN_MAX} or fewer`), { code: "explain_too_long" });
@@ -754,6 +762,38 @@ export class PageComments {
     }, { onCommit: () => this.emit(id) });
     if (landing) this.watchLandings();
     return this.get(id);
+  }
+
+  /**
+   * The newer word about a comment that whoever is about to call it done has not read, whole, or null. Asking gives it: it
+   * counts as delivered and as read, so the next call finds only what came since. For the founder's own words and the
+   * lead's, tied to the comment by what the office knows, never by the wording: messages that wait for the agent, and the
+   * founder's entries on the comment since it was last told of it. When its lead has written on the comment since then and
+   * has messages waiting for it, those come too, whether or not they name the comment. The lead itself is sent every word of
+   * the founder's on the comment, so for it only messages count.
+   */
+  unread(id: string, input: { session: SessionInput }): { unread: string | null } {
+    const comment = this.get(id);
+    const { resolve, takeUnread, lastToldOf } = this.office;
+    if (!resolve || !takeUnread || !lastToldOf) return { unread: null };
+    const agent = resolve(input.session);
+    const leads = new Set(this.office.state().agents.filter((a) => a.role === "lead" && a.id !== agent.id && (a.teamId === comment.teamId || a.teamId === agent.teamId)).map((a) => a.id));
+    if (agent.role === "lead" && agent.teamId === comment.teamId) return { unread: takeUnread(agent, id, leads, false) };
+    return atomic(this.db, () => {
+      const { entries } = this.thread(id);
+      const read = Number((this.db.prepare("SELECT n FROM page_comment_reads WHERE agent_id = ? AND comment_id = ?").get(agent.id, id) as Row | undefined)?.n ?? 0);
+      const own = entries.filter((e) => e.kind === "fix" && e.by === agent.name).at(-1)?.n ?? 0;
+      const told = lastToldOf(agent.id, id, leads) ?? "";
+      const newer = entries.filter((e) => e.n > Math.max(1, read, own) && e.at > told);
+      const leadNames = new Set(this.office.state().agents.filter((a) => leads.has(a.id)).map((a) => a.name));
+      const byLead = newer.filter((e) => e.from === "team" && e.by !== null && leadNames.has(e.by));
+      const messages = takeUnread(agent, id, leads, byLead.length > 0);
+      const shown = newer.filter((e) => e.from === "founder" || (messages !== null && byLead.includes(e)));
+      const last = entries.at(-1)?.n ?? 0;
+      if (last > read) this.db.prepare("INSERT INTO page_comment_reads (agent_id, comment_id, n) VALUES (?, ?, ?) ON CONFLICT (agent_id, comment_id) DO UPDATE SET n = excluded.n").run(agent.id, id, last);
+      const said = shown.map((e) => `On comment ${id}, ${e.from === "founder" ? "the founder" : e.by}${e.verdict ? ` (${e.verdict})` : ""} at ${e.at}:\n${e.text || "(images only)"}${e.images.length ? `\n(${e.images.length} image${e.images.length === 1 ? "" : "s"}: inbox comment show ${id})` : ""}`);
+      return { unread: [...said, ...(messages ? [messages] : [])].join("\n\n") || null };
+    });
   }
 
   /**

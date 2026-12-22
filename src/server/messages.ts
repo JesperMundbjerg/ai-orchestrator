@@ -614,6 +614,42 @@ export class Messages {
     });
   }
 
+  /**
+   * What waits unread for an agent about a page comment, given to it here and so delivered: never typed as well. Only the
+   * founder's words and its lead's (`leads`) count, tied to the comment by what the office knows: the comment's id on the
+   * message or whole in its text, or a thread that carries it. `all` takes everything of the lead's that waits. The text
+   * is what the agent would have been typed, whole; null when nothing waits.
+   */
+  takeUnread(agent: WorldAgent, comment: string, leads: ReadonlySet<string>, all: boolean): string | null {
+    const about = this.aboutComment(comment);
+    const rows = (this.db.prepare("SELECT m.* FROM message_deliveries d JOIN messages m ON m.id = d.message_id WHERE d.agent_id = ? AND d.state = 'queued' ORDER BY m.rowid").all(agent.id) as Row[])
+      .filter((row) => leads.has(str(row.from_agent_id)) ? all || about(row) : !row.from_agent_id && !row.from_office && about(row));
+    if (!rows.length) return null;
+    return this.atomic(() => {
+      const take = this.db.prepare("UPDATE message_deliveries SET state = 'delivered', error = NULL, updated_at = ? WHERE message_id = ? AND agent_id = ? AND state = 'queued'");
+      const at = this.now().toISOString();
+      const taken = rows.filter((row) => Number(take.run(at, str(row.id), agent.id).changes) > 0);
+      return taken.length ? this.combined(taken.map(toSaid), agent, this.world(), 0) : null;
+    });
+  }
+
+  /** When the newest message about the comment that the founder or its lead sent the agent, and that arrived, was said; null without one. */
+  lastToldOf(agentId: string, comment: string, leads: ReadonlySet<string>): string | null {
+    const about = this.aboutComment(comment);
+    const rows = this.db.prepare("SELECT m.* FROM message_deliveries d JOIN messages m ON m.id = d.message_id WHERE d.agent_id = ? AND d.state = 'delivered' AND m.from_office = 0 ORDER BY m.rowid DESC").all(agentId) as Row[];
+    return opt(rows.find((row) => (!row.from_agent_id || leads.has(str(row.from_agent_id))) && about(row))?.created_at);
+  }
+
+  /** Whether a stored message belongs to a page comment: its id is on it or whole in its text, or its thread has a message like that. */
+  private aboutComment(comment: string): (row: Row) => boolean {
+    const id = new RegExp(`${comment}(?![0-9a-f])`);
+    const names = (row: Row): boolean => [row.text, row.comment, row.client_id].some((v) => typeof v === "string" && id.test(v));
+    const like = `%${comment}%`;
+    const threads = new Set((this.db.prepare("SELECT thread_id, text, comment, client_id FROM messages WHERE thread_id IS NOT NULL AND (text LIKE ? OR comment LIKE ? OR client_id LIKE ?)").all(like, like, like) as Row[])
+      .filter(names).map((row) => str(row.thread_id)));
+    return (row) => names(row) || threads.has(str(row.thread_id));
+  }
+
   /** Whether something is being typed into the agent now: whether it arrived is not known yet. */
   typing(agentId: string): boolean {
     return this.typingTo.has(agentId) || !!this.db.prepare("SELECT 1 FROM message_deliveries WHERE agent_id = ? AND state = 'sending' LIMIT 1").get(agentId);

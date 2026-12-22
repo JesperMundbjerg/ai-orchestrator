@@ -36,6 +36,7 @@ export const COMMENT_HELP = `inbox comment — close the loop on a page comment 
     ${ASK_EXAMPLE}
   inbox comment reply ID "text" [--image FILE]...  add to the comment's conversation; its status does not move
   inbox comment show ID           its status and its whole conversation, oldest first
+  inbox comment unread ID         newer word about it that you have not read, whole; exits 3 when there was some
 
 ${detailFor("cards")}
 
@@ -61,6 +62,9 @@ The rules:
   - The page that sent a comment is told of each status. It may edit or withdraw the comment: an edit or a
     withdrawal reaches you as a follow-up message on the same id; a withdrawal means stop work on it.
   - If the founder finds a fix still wrong, the same comment reopens (working) with their note; fix it again.
+  - fixed is refused while newer word about the comment, the founder's or your lead's, waits unread for you. The refusal
+    is that word, whole. Read it, and give the same command again if your work still answers it. A script that lands a
+    comment's fix asks first with unread, before it lands.
   - A comment is closed once fixed, declined, answered or withdrawn; marking it differently then is refused.`;
 
 const OPTIONS = {
@@ -784,6 +788,15 @@ async function commentCommand(sub: string | undefined, id: string | undefined, q
   // In a herdr pane the pane says who this is even before herdr has seen the harness's session id; without it the office
   // falls back to the checkout, which a crew member may share with its lead (the entry would then name the lead).
   if (s && !s.paneId && process.env.HERDR_PANE_ID && !(flags.harness && flags.session)) s = { ...s, paneId: process.env.HERDR_PANE_ID };
+  if (sub === "unread") {
+    if (!s) return;
+    const { unread } = await call<{ unread: string | null }>(`/api/page-comments/${encodeURIComponent(id)}/unread`, { session: s });
+    if (!unread) return console.log(`Nothing unread about ${id}.`);
+    console.log(`Newer word about ${id} that you had not read; it is not sent again:\n\n${unread}`);
+    // Its own code: a script must tell unread word from an office it could not ask (1).
+    process.exitCode = 3;
+    return;
+  }
   if (sub === "ask") {
     if (!question?.trim()) throw new Error(`say what to ask, stating what, why, gain and architecture, for example:\n  ${ASK_EXAMPLE.replace("ID", id)}`);
     const card = await commentCard("ask");
