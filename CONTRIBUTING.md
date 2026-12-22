@@ -31,6 +31,25 @@ CI runs typecheck, tests and build on macOS and Linux. A passing build is not pr
 node -e 'const m=(a)=>a.sort((x,y)=>x-y)[a.length>>1];const r=require("fs").readFileSync(require("os").homedir()+"/.cache/review-inbox/test-slot/runs.jsonl","utf8").trim().split("\n").map(JSON.parse);const d=(a,b)=>r.map(x=>(Date.parse(x[b])-Date.parse(x[a]))/6e4);console.log(r.length,"suites; median wait",m(d("queuedAt","startedAt")).toFixed(1),"min, median run",m(d("startedAt","endedAt")).toFixed(1),"min")'
 ```
 
+## Landing (maintainers)
+
+`npm run land -- SHA [SHA ...]` lands exactly those commits on `review-inbox`, in that order, from any worktree of the repository. Run it in the background: the checks take a quarter of an hour. Its steps:
+
+1. It takes the landing lock, one for the repository. A second landing waits, saying who holds it, at which step and since when, for at most 60 minutes. A killed landing keeps no lock.
+2. It replays the commits onto `review-inbox` with author, date and message kept, touching no branch or worktree, and prints a range-diff. A conflict, a merge commit, a commit that changes nothing or an unlanded commit below that is not named (`--alone` allows it) stops it. `--writes "GLOB,GLOB"` first checks that the commits stay inside a write surface.
+3. On a clean copy of the replayed commit it runs typecheck and build together, then `npm test` in its queue. What passed for a SHA is not run again.
+4. It fast-forwards `review-inbox` by full SHA, only when the main checkout is clean and the branch has not moved; when it moved, it replays and checks again.
+5. It pushes that SHA to `origin main`, never forced, and asks the remote. The lock is free from here.
+6. It restarts the office, only when the running server or the built pages differ from what landed. It waits at most 30 minutes for quiet (no pipeline moved for 3 minutes, no land slot held), warns every other lead whose team is working, waits 45 seconds and looks again. An office that is down is started at once.
+
+It ends with **landed**, **pushed** and **live**, each yes or no with its reason, and exit code 0 only when all are yes. Live means the server and the pages: `restart-office -- --build` writes the commit into `dist/built-from.json`, and any other build of the main checkout removes that file, so its pages count as unknown.
+
+- `npm run land` shows where things stand and changes nothing. `npm run land -- restart` and `npm run land -- push` do that step alone.
+- `npm run land -- stop` ends a landing that has not reached its fast-forward; after that it refuses and says what is left.
+- The landing runs apart from the command, so it goes on when the command is cut off; the same command joins it, or goes on where it ended.
+- `--flaky TESTFILE` reruns that one file alone, once, when nothing else failed. The result names the test that failed first, and says so when the landing before needed it for the same file.
+- Before code with a database migration lands, and again before the restart, it backs up the database and checks the copy; a backup that fails stops it. The records, logs and the last three backups are in `.git/land/`. The backups hold the whole inbox: never share them.
+
 ## Isolated UI testing
 
 **Never start a scratch office on port 4870, in your real HOME/data directory, or against a live herdr session.** Changing `INBOX_DATA_DIR` alone does not prevent local harness session reads. Never run `restart-office` for tests: its defaults enable account polling, presence discovery and browser cleanup.

@@ -21,6 +21,7 @@
     "dev": "node scripts/dev.ts",
     "build": "vite build",
     "test:changed": "node scripts/test-changed.ts",
+    "land": "node scripts/land.ts",
     "restart-office": "node scripts/restart-office.ts",
     "demo": "node scripts/demo.ts",
     "test": "node scripts/test-full.ts",

@@ -9,10 +9,11 @@
 // running either way: their keepers are their own process groups.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BUILT_FROM } from "./lib/land/live.ts";
 import { agentFile, jobOf, LIVE_PORT, parseEnvFile, RUN_ENV, runPid, systemLaunchctl, type Launchctl } from "../src/server/launchagent.ts";
 
 export { parseEnvFile };
@@ -84,7 +85,7 @@ const run = (cmd: string, args: string[]) => {
     return "";
   }
 };
-const listener = (port: number) => Number(run("lsof", ["-ti", `tcp:${port}`, "-sTCP:LISTEN"]).split("\n")[0]) || null;
+export const listener = (port: number) => Number(run("lsof", ["-ti", `tcp:${port}`, "-sTCP:LISTEN"]).split("\n")[0]) || null;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function until(ok: () => boolean | Promise<boolean>, ms: number): Promise<boolean> {
@@ -92,13 +93,27 @@ async function until(ok: () => boolean | Promise<boolean>, ms: number): Promise<
   return false;
 }
 
-const answers = async (port: number) => {
+export const answers = async (port: number) => {
   try {
     return (await fetch(`http://127.0.0.1:${port}/api/world`)).status === 200;
   } catch {
     return false;
   }
 };
+
+/** The checkout's commit and whether its files are that commit's; null outside git. */
+export function checkoutAt(root: string): { sha: string; clean: boolean } | null {
+  const sha = run("git", ["-C", root, "rev-parse", "HEAD"]);
+  if (!sha) return null;
+  const status = spawnSync("git", ["-C", root, "status", "--porcelain"], { encoding: "utf8" });
+  return { sha, clean: status.status === 0 && !status.stdout.trim() };
+}
+
+/** Says in dist which commit its pages were built from; `clean` false when the files were not that commit's all through. */
+export function recordBuild(root: string, before: ReturnType<typeof checkoutAt>): void {
+  const after = checkoutAt(root);
+  if (before && after) writeFileSync(join(root, "dist", BUILT_FROM), `${JSON.stringify({ sha: after.sha, clean: before.clean && after.clean && before.sha === after.sha })}\n`);
+}
 
 /**
  * launchd's side of a restart: whether its job is loaded and which pid runs it. Only for the live office (its port and data
@@ -138,8 +153,10 @@ async function main(launchctl: Launchctl = systemLaunchctl): Promise<string> {
   mkdirSync(dir, { recursive: true });
   const log = openSync(logFile, "a");
   if (process.argv.includes("--build")) {
+    const before = checkoutAt(root);
     const built = spawnSync(process.execPath, [join(root, "node_modules/vite/bin/vite.js"), "build"], { cwd: root, stdio: ["ignore", log, log] });
     if (built.status !== 0) throw new Error(`The build failed; the office was left running. See ${logFile}.`);
+    recordBuild(root, before);
   }
 
   if (plan.stopListener && pid) {
