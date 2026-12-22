@@ -252,6 +252,8 @@ test("a lead started in the office on talk v2 runs in its seat: its prompt parts
   assert.deepEqual(options.tools, LEAD_TOOLS);
   assert.ok(options.tools!.includes("TaskStop") && options.allowedTools!.includes("TaskStop"), "it stops what its own shell runs in the background");
   assert.deepEqual(Object.keys(options.agents ?? {}), ["research"]);
+  assert.equal(options.env?.BASH_MAX_TIMEOUT_MS, "43200000", "a command that asks may run 12 hours");
+  assert.equal(options.env?.BASH_DEFAULT_TIMEOUT_MS, undefined, "one that does not ask keeps claude's own limit");
   assert.deepEqual([options.env?.GIT_OPTIONAL_LOCKS, options.env?.HOME], ["0", o.home], "its git takes no lock it can do without, in the environment every session gets");
   assert.equal(options.permissionMode, "dontAsk", "it is asked nothing: what is not allowed is refused");
   assert.deepEqual(options.settings, { permissions: { deny: ["Bash(curl:*)"] } }, "only the person's deny rules; their allow and mode never widen it");
@@ -419,6 +421,7 @@ test("a lead in the office runs only on talk v2: started without the office's to
   await o.sdk.startAgent(crew, "Ada", "claude", ["--model", "opus", "--append-system-prompt", "Brief.", ...officeToolsFlags()]);
   const options = o.claude.latest().options;
   assert.equal(options.env?.GIT_OPTIONAL_LOCKS, undefined);
+  assert.equal(options.env?.BASH_MAX_TIMEOUT_MS, "43200000", "crew too");
   assert.deepEqual([options.systemPrompt, options.tools, options.agents, options.hooks?.PreToolUse?.length], [{ type: "preset", preset: "claude_code", append: "Brief." }, undefined, undefined, 1], "a crew member keeps the coding shape");
 });
 

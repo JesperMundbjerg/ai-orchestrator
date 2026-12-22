@@ -45,6 +45,13 @@ import { claudeTranscriptModel } from "../models.ts";
 import { isSessionId } from "../records/transcripts.ts";
 import type { CutAway, HookSetRef, SdkHarness, SdkSessionRecord, SdkSessions, SdkState } from "./sessions.ts";
 
+/**
+ * The longest a Claude session may let one command run, when it asks: 12 hours, for a dev server that serves a day's work.
+ * Claude stops a background command in a session nobody sits at after 30 minutes unless the call asks for longer, and
+ * takes no more than 2 hours unless this says so; its own defaults stay. The person's own value wins.
+ */
+const LONGEST_COMMAND_MS = String(12 * 60 * 60_000);
+
 export const SDK_HANDLE = "sdk:";
 export const isSdkHandle = (handle: string): boolean => handle.startsWith(SDK_HANDLE);
 const recordId = (handle: string): string => handle.slice(SDK_HANDLE.length);
@@ -859,7 +866,7 @@ export class SdkSource {
     const tools = start?.tools ?? null;
     const seat = { cwd: record.cwd, append: start?.append ?? "", officeTools: tools?.allowed ?? [] };
     // This office's address, so its own commands in the session (and the guard's gate) reach the office that runs it.
-    const env = { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env, INBOX_URL: serviceUrl() };
+    const env = { BASH_MAX_TIMEOUT_MS: LONGEST_COMMAND_MS, ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env, INBOX_URL: serviceUrl() };
     const guard = pipelineGuard(record.cwd).claude;
     // The project's skills, and for crew its subagents: a lead's one subagent is the office's own.
     const skills = this.projectPlugin(record, how);
