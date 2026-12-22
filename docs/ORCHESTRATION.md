@@ -46,6 +46,7 @@ Optional scalar fields generally accept omission or `null`; provided strings mus
 | `integrationBranch` | String | Where work lands: crew worktrees are made from it, and finishing and the unlanded watch compare against it (`origin/<branch>` when that ref exists, else the local branch; never fetched; the main checkout's branch when absent). No landing operation |
 | `preview.base` | String starting with an http(s) address | Descriptive metadata; a crew worktree's dev server address takes its scheme and host with the worktree's port; no preview server startup |
 | `devServer.ports`, `devServer.env`, `devServer.command` | `[first, last]` integers 1024–65535; variable name, default `PORT`; string | Each crew worktree is handed a port of its own from the range, passed in `env` (below); `command` is only shown, never run |
+| `mainServer.folder`, `mainServer.command`, `mainServer.port`, `mainServer.env` | Folder inside the main checkout, default `.`; one-line command, required; integer 1024–65535, required; variable name, default `PORT` | The main checkout's own server. Nothing runs until the founder installs it in Settings; then the Mac runs `command` in `folder` with the port in `env`, as its own LaunchAgent |
 | `comments.kinds`, `comments.anchor` | Lists of non-empty strings | Metadata only; no comments API or anchor filtering |
 | `comments.charter` | String | Metadata only; no file read or charter enforcement |
 | `comments.leaseMinutes` | Positive integer | Metadata only; no lease runner |
@@ -71,6 +72,8 @@ starts or stops the dev server: whoever works there runs `command` on the port g
 is finished (finishing is refused, `finish_running`, naming each command and pid, while anything still runs in its folder). The repository's dev server has to read its port from `env`: one that reads it only from
 a file does not see it. With every port held or busy, making a crew worktree is refused (409 `no_dev_port`) and nothing
 is made. Without `devServer`, crew worktrees get no port.
+`devServer` is for crew worktrees only: the main checkout's one server is `mainServer`, and what was installed keeps
+running as it was until it is installed again, whatever `orchestrator.json` says since.
 
 ## A standing lane's attach command
 
