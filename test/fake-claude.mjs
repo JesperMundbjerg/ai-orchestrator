@@ -10,6 +10,8 @@
 //   crash <code>      exit at once with that code
 //   run <command>     ask for Bash with that command; allowed, record the call and its result, as claude does
 //   edit              ask for an Edit of notes.md in its folder; allowed, make it and record the call
+//   background <ms> [ask]  end the turn, and that much later, idle, begin one nobody sent, as claude does when a command it
+//                     left in the background ends; with ask, that turn asks for Bash first
 //   anything else     echoed back
 // A message the office delivered starts with its header (`[office · …]` or `<office …>`): the verb is the first word after it.
 // It logs what it reads and writes to $FAKE_CLAUDE_LOG (JSON lines), when set.
@@ -129,7 +131,20 @@ async function begin(message) {
     for (let i = 0; i < Number(a); i++) assistant(`${i} ${"x".repeat(Number(b))}`);
     return finish();
   }
+  if (verb === "background") setTimeout(() => void wake(b === "ask"), Number(a));
   assistant(`echo: ${text}`);
+  finish();
+}
+
+/** A turn of claude's own: its message has a uuid the office never sent. */
+async function wake(asks) {
+  const message = { type: "user", message: { role: "user", content: "<task-notification>the command ended</task-notification>" }, parent_tool_use_id: null, uuid: randomUUID() };
+  if (replays) out({ ...message, isReplay: true, session_id: sessionId });
+  record({ type: "user", uuid: message.uuid, message: message.message });
+  state("running");
+  turn = { end: () => {} };
+  const answer = asks ? await ask("Bash") : null;
+  assistant(`woken${answer ? `: ${answer.behavior}` : ""}`);
   finish();
 }
 

@@ -153,6 +153,52 @@ test("the office gone with a permission waiting: the new office gets the same re
   await b.driver.end();
 });
 
+test("claude woken by a background command while no office is there: the next office gets that turn once, and is free after it", async (t) => {
+  const p = place(t);
+  const folder = p.folder("s");
+  const record = await launchKeeper(folder);
+  const a = await hold(p, record, "start");
+  assert.ok(a.driver.deliver(say("background 500")));
+  await until(() => a.texts().includes("echo: background 500") && a.driver.state === "idle", "the turn that leaves a command behind");
+  a.link.detach();
+  // The keeper has the woken turn whole before any office comes.
+  await until(() => /"woken"[\s\S]*"state":"idle"/.test(readFileSync(join(folder, "out.jsonl"), "utf8")), "the woken turn, with no office");
+  assert.ok(!a.texts().includes("woken"));
+
+  const b = await hold(p, record, "attach");
+  await until(() => b.texts().includes("woken") && b.driver.state === "idle", "the woken turn in the new office");
+  // It ended before this office came, so the session is idle from the start: only what it said is new.
+  const after = say("after");
+  assert.ok(b.driver.deliver(after), "the session takes the next message");
+  await until(() => b.texts().includes("echo: after") && b.driver.state === "idle", "the next turn");
+  assert.deepEqual(b.texts(), ["woken", "echo: after"], "once, and in order");
+  b.link.detach();
+
+  const c = await hold(p, record, "attach");
+  await sleep(150);
+  assert.deepEqual(c.texts(), [], "a third office does not get it again");
+  assert.equal(p.lines().filter((l) => l.started).length, 1, "one claude process throughout");
+  await c.driver.end();
+});
+
+test("the turn claude woke to asks for permission while no office is there: the next office gets the request once, and its answer finishes it", async (t) => {
+  const p = place(t);
+  const folder = p.folder("s");
+  const record = await launchKeeper(folder);
+  const a = await hold(p, record, "start");
+  assert.ok(a.driver.deliver(say("background 500 ask")));
+  await until(() => a.texts().length === 1 && a.driver.state === "idle", "the turn that leaves a command behind");
+  a.link.detach();
+  await until(() => readFileSync(join(folder, "out.jsonl"), "utf8").includes("can_use_tool"), "the request, with no office");
+
+  const b = await hold(p, record, "attach");
+  await until(() => b.permissions().length > 0 && b.driver.state === "needs-you", "the request in the new office");
+  assert.equal(b.driver.answer(b.permissions()[0]!.requestId, { allow: true }), "answered");
+  await until(() => b.texts().includes("woken: allow") && b.driver.state === "idle", "the woken turn to finish");
+  assert.equal(b.permissions().length, 1);
+  await b.driver.end();
+});
+
 test("an answer lost with the office is given again from the answer store: no second item", async (t) => {
   const p = place(t);
   const record = await launchKeeper(p.folder("s"));
