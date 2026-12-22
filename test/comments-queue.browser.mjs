@@ -5,7 +5,7 @@
 // office shows on the framed page and one given on the framed page takes the comment off the office's list, neither with a
 // reload; the next one waiting opens; one frame, kept from comment to comment on the same page and gone when the queue
 // closes; the office's 3D draws nothing while the queue is open; a page that keeps grabbing the keyboard does not get it
-// while the founder writes; what is half written survives; a page that cannot be shown says why; a narrow window takes turns between comment and page.
+// while the founder writes; what is half written survives; a page that opens comments itself is asked to, by link or message; a page that cannot be shown says why; a narrow window takes turns between comment and page.
 // Scratch office: own free ports, temporary HOME and data, no herdr, no integrations, headless only. Screenshots go to
 // EVIDENCE_DIR (default: a temporary folder). BROWSER_CHANNEL=chrome runs the installed Chrome, whose frames follow the
 // focus policy; Playwright's own Chromium does not know it and tests the fallback.
@@ -55,6 +55,19 @@ const api = async (method, path, body) => {
   return json;
 };
 
+// A page that opens comments itself (pageTalk.ts), as FysikLab does: it notes each one, takes the link's out of its address
+// and then says it is ready, late with ?wait. `mute` answers nothing, `refuse` answers no.
+const TALKS = `<!doctype html><title>Talking page</title><h1>Talks</h1><script>
+  window.opened = []; const office = location.ancestorOrigins[0], q = new URLSearchParams(location.search);
+  if (q.has("comment")) { opened.push("link " + q.get("comment")); q.delete("comment"); history.replaceState(null, "", location.pathname + "?" + q + location.hash); }
+  addEventListener("message", (e) => {
+    if (e.source !== parent || e.origin !== office || e.data?.type !== "office-queue:open" || e.data.version !== 1) return;
+    opened.push("message " + e.data.id);
+    if (!window.mute) parent.postMessage({ type: "office-queue:opened", version: 1, id: e.data.id, ok: !window.refuse }, office);
+  });
+  setTimeout(() => parent.postMessage({ type: "office-queue:ready", version: 1 }, office), q.has("wait") ? 2500 : 50);
+</script>`;
+
 let office, lesson, plain, browser;
 const errors = [];
 try {
@@ -70,6 +83,7 @@ try {
   plain = createHttp((req, res) => {
     const grabs = req.url.startsWith("/grabs");
     if (req.url === "/away") { res.writeHead(307, { location: "http://elsewhere.invalid/" }); return res.end(); }
+    if (req.url.startsWith("/talks")) { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }); return res.end(TALKS); }
     if (req.url === "/refuses") res.setHeader("x-frame-options", "DENY");
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     res.end(`<!doctype html><title>${grabs ? "Grabbing page" : "Quiet page"}</title><body style="font:16px system-ui;padding:20px"><h1>${grabs ? "This page keeps taking the keyboard" : "A quiet page"}</h1><p id="two">Part two</p><input id="own" aria-label="The page's own field">
@@ -232,7 +246,7 @@ try {
   await row("D").locator("textarea").fill("The distances.");
   await page.keyboard.press("Enter");
   await says({ open: "E", frames: 1, focus: "E:TEXTAREA" }, "D answered");
-  await until(() => loads.at(-1) === `${plainOrigin}/grabs`, "E's page loads");
+  await until(() => loads.at(-1) === `${plainOrigin}/grabs?comment=${M.E}`, "E's page loads");
   await dialog.locator(".cq-stage .walk-fallback").waitFor({ state: "detached" });
 
   // 8. That page takes the keyboard every 60 ms. Where the browser follows the frame's focus policy (Chrome), every key of
@@ -264,7 +278,7 @@ try {
   if (policy) assert.equal(later, "Now my words stay here.");
   console.log(`  a page that grabs the keyboard (${policy ? "focus policy" : "no focus policy"}): ${first.length} of 23 keys, ${justAfter.length} of 25 straight after a click in the page, ${later.length} of 23 later`);
   const kept = await field.inputValue();
-  const own = await page.frames().find((f) => f.url().endsWith("/grabs")).evaluate(() => document.getElementById("own").value);
+  const own = await page.frames().find((f) => f.url().includes("/grabs")).evaluate(() => document.getElementById("own").value);
   assert.ok(own.includes("in the page"), `what was typed in the page: ${own}`);
   await field.click();
   assert.equal(await field.inputValue(), kept);
@@ -301,6 +315,51 @@ try {
   await until(async () => (await page.locator(".cq-done .cq-row").count()) === 5, "the done ones");
   await shot(page, "08-nothing-waits.png");
 
+  // A page that opens comments itself: the first by its link, the next ones by message, without a load.
+  // It has an origin of its own, as such a page answers for every comment on its origin.
+  const talksOrigin = `http://127.0.0.1:${plainPort}`;
+  const talks = async (text, address) => comment(teamId, text, `${talksOrigin}${address}`);
+  const [one, two, late, last] = [await talks("O · one", "/talks?step=1"), await talks("P · two", "/talks?step=2#x"), await talks("Q · late", "/talks?wait=1#a"), await talks("R · later", "/talks?wait=1#b")];
+  const pick = (id) => page.locator(`#cq-${id} .cq-pick`).click();
+  const talking = () => page.frames().find((f) => f.url().includes("/talks"));
+  const opened = (want, what) => until(async () => { const got = await talking().evaluate(() => window.opened); return JSON.stringify(got) === JSON.stringify(want) || Promise.reject(new Error(JSON.stringify(got))); }, what);
+  const before = loads.length;
+  await pick(one);
+  await opened([`link ${one}`], "the link names the comment");
+  assert.equal(loads.at(-1), `${talksOrigin}/talks?step=1&comment=${one}`);
+  assert.equal(await dialog.locator(".cq-page .walk-open a").getAttribute("href"), loads.at(-1), "so does the new tab");
+  await delay(400); // it has said it is ready
+  await pick(two);
+  await opened([`link ${one}`, `message ${two}`], "the next one by message");
+  await talking().evaluate(() => { window.refuse = true; });
+  await pick(one);
+  await opened([`link ${one}`, `message ${two}`, `message ${one}`], "one the page has not");
+  await delay(5_600);
+  assert.equal(loads.length, before + 1, "a no does not load the page again");
+  // No answer: the link is loaded after a while. An answer from another window than the page's is none.
+  await talking().evaluate(() => { window.mute = true; });
+  await pick(two);
+  await page.evaluate((id) => window.postMessage({ type: "office-queue:opened", version: 1, id, ok: true }, location.origin), two);
+  // The request leaves out the #part; the page has it.
+  const again = `${talksOrigin}/talks?step=2&comment=${two}`;
+  await until(() => loads.length === before + 2 || Promise.reject(new Error(loads.slice(before).join(" "))), "the link after no answer", 12_000);
+  assert.equal(loads.at(-1).replace(/#.*/, ""), again);
+  await opened([`link ${two}`], "opened by the link");
+  assert.equal(await talking().evaluate(() => location.hash), "#x");
+  // Chosen before the page is ready: moved within the page at once, opened when it is.
+  await pick(M.C);
+  await until(() => lessonFrame(), "another origin's page in between");
+  await pick(late);
+  await opened([`link ${late}`], "the late page's link");
+  await pick(last);
+  await opened([`link ${late}`, `message ${last}`], "opened once it is ready");
+  // One that is done is only shown.
+  await api("POST", `/api/page-comments/${one}/withdraw`, {});
+  if (!(await page.locator(".cq-done").evaluate((d) => d.open))) await page.locator(".cq-done > summary").click();
+  await pick(one);
+  await until(() => loads.at(-1) === `${talksOrigin}/talks?step=1`, "a done one names no comment");
+  for (const id of [two, late, last]) await api("POST", `/api/page-comments/${id}/withdraw`, {});
+
   // A page that cannot be shown says why, with its link, and the frame goes on with the next one that can.
   const cannot = {
     [await comment(teamId, "H · refuses", `${plainOrigin}/refuses`)]: "This page does not allow being shown inside another page.",
@@ -317,7 +376,7 @@ try {
   }
   await shot(page, "12-page-not-shown.png");
   await page.locator(`#cq-${quiet} .cq-pick`).click();
-  await until(() => loads.at(-1) === `${plainOrigin}/quiet` && page.locator("dialog.comments-queue iframe").count(), "the next page shows");
+  await until(() => loads.at(-1) === `${plainOrigin}/quiet?comment=${quiet}` && page.locator("dialog.comments-queue iframe").count(), "the next page shows");
   assert.ok(!loads.some((l) => /elsewhere|away|refuses/.test(l)), `none of those was loaded: ${loads}`);
   for (const id of [...Object.keys(cannot), quiet]) await api("POST", `/api/page-comments/${id}/withdraw`, {});
   await dialog.getByRole("button", { name: "Close" }).click();

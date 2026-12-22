@@ -16,6 +16,7 @@ import { World, type LiveAgent } from "../src/server/world.ts";
 import { COMMENT_STATES, commentAddress, commentState, PAGE_COMMENT_STATUSES, type PageComment } from "../src/shared/pagecomments.ts";
 import { reasonOf } from "../src/ui/changes.ts";
 import { leftFounder, nextWaiting, pageMove, queueSections } from "../src/ui/components/queueOrder.ts";
+import { openMessage, pageSays, withComment } from "../src/ui/components/pageTalk.ts";
 import { waitsOnFounder } from "../src/ui/markerThread.ts";
 import { listenMade, noPresence, waitFor } from "./helpers.ts";
 
@@ -171,6 +172,23 @@ test("the frame stays on a page from comment to comment: only another page loads
   assert.deepEqual(pageMove(at, `${PAGE}/lab?step=3#a`), { kind: "page", url: `${PAGE}/lab?step=3#a` });
   assert.deepEqual(pageMove(at, `${PAGE}/other`), { kind: "page", url: `${PAGE}/other` });
   assert.deepEqual(pageMove(at, "http://localhost:3001/lab?step=2#a"), { kind: "frame", url: "http://localhost:3001/lab?step=2#a" });
+});
+
+test("a link names the comment and leaves the rest of the address as it was", () => {
+  const id = "pc-0a1b";
+  assert.equal(withComment(`${PAGE}/lab`, id), `${PAGE}/lab?comment=${id}`);
+  assert.equal(withComment(`${PAGE}/lab?step=a%2Fb+c#part?x`, id), `${PAGE}/lab?step=a%2Fb+c&comment=${id}#part?x`);
+  assert.equal(withComment(`${PAGE}/lab?#`, id), `${PAGE}/lab?comment=${id}#`);
+  assert.equal(withComment(`${PAGE}/lab?comment=pc-99&step=2`, id), `${PAGE}/lab?comment=${id}&step=2`, "another comment's link");
+  assert.equal(withComment(`${PAGE}/lab?comment=hello`, id), `${PAGE}/lab?comment=hello`, "the page's own parameter");
+  assert.equal(withComment(`${PAGE}/lab`, null), `${PAGE}/lab`);
+});
+
+test("only the page's two messages, whole and of version 1, are taken", () => {
+  assert.deepEqual(openMessage("pc-1"), { type: "office-queue:open", version: 1, id: "pc-1" });
+  assert.deepEqual(pageSays({ type: "office-queue:ready", version: 1 }), { says: "ready" });
+  assert.deepEqual(pageSays({ type: "office-queue:opened", version: 1, id: "pc-1", ok: false }), { says: "opened", id: "pc-1", ok: false });
+  for (const other of [null, "office-queue:ready", { type: "office-queue:ready" }, { type: "office-queue:ready", version: 2 }, { type: "office-queue:opened", version: 1, id: "pc-1" }, { type: "office-queue:opened", version: 1, ok: true }, { type: "office-comment:ready", version: 1 }]) assert.equal(pageSays(other), null, JSON.stringify(other));
 });
 
 test("each move, by the founder on either side or by a team, is told on the office's change stream, and the list read again has it", async () => {

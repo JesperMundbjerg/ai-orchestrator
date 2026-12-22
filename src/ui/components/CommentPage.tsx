@@ -4,6 +4,7 @@ import { ownAppPage } from "../../shared/pages.ts";
 import type { PageCheck } from "../../shared/types.ts";
 import { api } from "../api.ts";
 import { OpenInTab, PageLoading, pageProblem, pageSandbox, SLOW_MS, UNCHECKED } from "./PageFallback.tsx";
+import { OPEN_MS, openMessage, pageSays, withComment } from "./pageTalk.ts";
 import { pageMove } from "./queueOrder.ts";
 
 /**
@@ -85,13 +86,25 @@ function commentPageProblem(check: PageCheck): string | null {
  * A page is checked before it loads, as an item's pages are, so one that is down or refuses to be framed says so. Only
  * pages of the origins the founder allows page comments from are shown (`origins`, null while they load); any other
  * address, and the office itself, is offered as a link.
+ *
+ * A page that takes part (pageTalk.ts) also opens the comment itself: by the link it is loaded with, and once it said it is
+ * ready by a message, which takes it to any comment of its own without a load. Without an answer in time the link is
+ * loaded; a no is an answer, and the page stays. A comment that is done has nothing to open there, so it is only shown.
  */
-export function CommentPage({ id, url, name, origins, hidden }: { id: string; url: string | null; name: string; origins: readonly string[] | null; hidden: boolean }) {
+export function CommentPage({ id, done, url, name, origins, hidden }: { id: string; done: boolean; url: string | null; name: string; origins: readonly string[] | null; hidden: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
   /** The address the frame was last sent to. */
   const at = useRef<string | null>(null);
   /** The newest check asked for; an older one's answer no longer counts. */
   const asked = useRef(0);
+  /** The comment the address still names, which a move within the page has to keep. */
+  const named = useRef<string | null>(null);
+  /** The origin the page said it is ready from; null until it does, for each load anew. */
+  const ready = useRef<string | null>(null);
+  /** The comment the page was last asked to open, by link or message. */
+  const wanted = useRef<string | null>(null);
+  /** The `open` still without an answer. */
+  const pending = useRef<{ id: string; src: string; timer: ReturnType<typeof setTimeout> } | null>(null);
   const [mounted, setMounted] = useState<{ src: string; n: number } | null>(null);
   const [checking, setChecking] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -103,8 +116,14 @@ export function CommentPage({ id, url, name, origins, hidden }: { id: string; ur
   const allowed = !!url && !!origins && pageOriginAllowed(new URL(url).origin, origins);
   const show = url && allowed && !own ? url : null;
 
-  const mount = (src: string) => { at.current = src; setMounted((m) => ({ src, n: (m?.n ?? 0) + 1 })); };
+  const settled = () => { clearTimeout(pending.current?.timer); pending.current = null; };
+  /** The address as it is loaded: it names the comment, unless that is done. */
+  const link = (src: string) => withComment(src, done ? null : id);
+  /** A page starts loading: what the one before it said no longer counts. */
+  const loads = (src: string) => { at.current = src; named.current = wanted.current = done ? null : id; ready.current = null; };
+  const mount = (src: string) => { loads(src); setMounted((m) => ({ src: link(src), n: (m?.n ?? 0) + 1 })); };
   const load = (src: string, go: () => void) => {
+    settled();
     const n = ++asked.current;
     setProblem(null);
     setChecking(true);
@@ -114,27 +133,61 @@ export function CommentPage({ id, url, name, origins, hidden }: { id: string; ur
       setChecking(false);
       const found = commentPageProblem(check);
       setProblem(found);
-      if (found) { at.current = null; setMounted(null); return; }
+      if (found) { at.current = null; ready.current = null; setMounted(null); return; }
       setLoaded(false);
-      at.current = src;
       go();
     });
   };
+  /** Asks the page, which said it is ready, to open the comment. */
+  const ask = (src: string) => {
+    settled();
+    wanted.current = id;
+    pending.current = { id, src, timer: setTimeout(() => load(src, () => mount(src)), OPEN_MS) };
+    frame.current!.contentWindow!.postMessage(openMessage(id), ready.current!);
+  };
   useEffect(() => {
+    settled();
     const move = show ? pageMove(at.current, show) : null;
-    if (show && (move!.kind === "frame" || !frame.current)) return load(show, () => mount(show));
-    if (show && move!.kind === "page") {
+    if (show && (move!.kind === "frame" || !frame.current?.contentWindow)) return load(show, () => mount(show));
+    if (show && move!.kind === "page" && (done || !ready.current)) {
       // Replaced, not added: the browser's Back stays the office's.
-      return load(show, () => (frame.current?.contentWindow ? frame.current.contentWindow.location.replace(move!.url) : mount(show)));
+      return load(show, () => {
+        const inside = frame.current?.contentWindow;
+        if (!inside) return mount(show);
+        loads(show);
+        inside.location.replace(link(show));
+      });
     }
     // Nothing to load, so a check still under way is for a page no longer wanted.
     asked.current++;
     setChecking(false);
     setProblem(null);
-    if (!show) { at.current = null; setMounted(null); return; }
-    if (move!.kind === "part") { at.current = show; frame.current!.contentWindow?.location.replace(move!.url); }
-  }, [show]);
-  useEffect(() => () => { asked.current++; }, []);
+    if (!show) { at.current = null; ready.current = null; setMounted(null); return; }
+    if (ready.current && !done) return ask(show);
+    if (move!.kind === "part") { at.current = show; frame.current!.contentWindow!.location.replace(withComment(move!.url, named.current)); }
+  }, [show, id]);
+
+  // The page's side, heard only from the frame's own window on an allowed origin.
+  const hear = useRef((_: MessageEvent) => {});
+  hear.current = (e) => {
+    if (!frame.current || e.source !== frame.current.contentWindow || !origins || !pageOriginAllowed(e.origin, origins)) return;
+    const said = pageSays(e.data);
+    if (said?.says === "ready") {
+      ready.current = e.origin;
+      // Such a page takes the comment out of its address once it is open.
+      named.current = null;
+      // Another comment was chosen while the page was loading.
+      if (show && !done && !checking && wanted.current !== id) ask(show);
+    } else if (said && pending.current?.id === said.id) {
+      if (said.ok) at.current = pending.current.src;
+      settled();
+    }
+  };
+  useEffect(() => {
+    const on = (e: MessageEvent) => hear.current(e);
+    addEventListener("message", on);
+    return () => { removeEventListener("message", on); asked.current++; settled(); };
+  }, []);
   const waiting = !!show && !problem && (checking || !loaded);
   useEffect(() => {
     setSlow(false);
@@ -143,7 +196,7 @@ export function CommentPage({ id, url, name, origins, hidden }: { id: string; ur
     return () => clearTimeout(timer);
   }, [waiting, show]);
 
-  const open = url ? <OpenInTab url={url} /> : null;
+  const open = url ? <OpenInTab url={show ? link(url) : url} /> : null;
   return (
     <section className="cq-page" aria-label="The page" hidden={hidden}>
       <div className="walk-bar">

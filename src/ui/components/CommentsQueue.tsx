@@ -204,7 +204,7 @@ function CommentsQueue({ todo, onClose }: { todo: Comments; onClose: () => void 
           </details>
         </div>
         {shown ? (
-          showPage || pageSeen ? <CommentPage id={shown.id} url={commentAddress(shown)} name={pageLine(shown)} origins={origins} hidden={!showPage} /> : null
+          showPage || pageSeen ? <CommentPage id={shown.id} done={shown.state === "done"} url={commentAddress(shown)} name={pageLine(shown)} origins={origins} hidden={!showPage} /> : null
         ) : <p className="cq-none muted" hidden={narrow}>Choose a comment to see its page here.</p>}
       </div>
     </dialog>,
