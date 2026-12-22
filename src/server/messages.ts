@@ -52,7 +52,7 @@ const WITH_FOUNDER_SHOWN = 200;
 /** How agents address you: `inbox say founder "…"`. No agent can be named this. */
 export const FOUNDER = "founder";
 const REVIEWED_SHOWN = 30;
-const MAX_TEXT = 8000;
+export const MAX_TEXT = 8000;
 /** An agent is free for a new prompt when it has finished its turn and is not asking anything. */
 const FREE: ReadonlySet<WorldAgent["status"]> = new Set(["idle", "done"]);
 /**

@@ -115,6 +115,14 @@ export const EXPLAIN_MAX = 6000;
 export const MAX_ATTEMPTS = 3;
 const FINAL: ReadonlySet<PageCommentStatus> = new Set(CLOSED_COMMENT_STATUSES);
 const TEXT_MAX = 6000;
+/** The team's words with a status (an answer, why not, what it works on) or in a question. */
+const NOTE_MAX = 2000;
+
+/** The team's words whole, or refused with the limit: cut, the founder would read half of them and nobody would know. */
+function whole(words: string, what: string): string {
+  if (words.length <= NOTE_MAX) return words;
+  throw Object.assign(new InboxError(400, `${what} is ${words.length} characters; keep it to ${NOTE_MAX} or fewer. The rest can go before it in a reply (up to ${TEXT_MAX})`), { code: "note_too_long" });
+}
 /** How often a comment waiting for its fix to reach the integration branch is looked at (gitcache answers it, never a fetch). */
 export const LANDING_POLL_MS = 3_000;
 
@@ -355,7 +363,7 @@ export class PageComments {
     const current = this.get(id);
     if (FINAL.has(current.status)) throw Object.assign(new InboxError(409, `comment ${id} is already ${current.status}`), { code: "comment_closed" });
     if (current.editable) throw Object.assign(new InboxError(409, `comment ${id} has not reached the team yet`), { code: "comment_not_delivered" });
-    const question = input.question.trim().slice(0, 2000);
+    const question = whole(input.question.trim(), "the question");
     if (current.status === "asked" && current.question === question) return current;
     // A question may be a card (marker cards): a title, images and videos, and options for the founder to choose. On a
     // comment of kind "plan" every question is a plan card.
@@ -698,7 +706,8 @@ export class PageComments {
     const by = input.session && this.office.resolve ? this.office.resolve(input.session).name : null;
     // A fixed note is one line (whitespace collapsed); other notes keep their lines.
     const trimmed = input.status === "fixed" ? input.note?.replace(/\s+/g, " ").trim() : input.note?.trim();
-    const note = trimmed ? trimmed.slice(0, 2000) : null;
+    // A fixed note has its own, shorter limit below.
+    const note = !trimmed ? null : input.status === "fixed" ? trimmed : whole(trimmed, input.status === "answered" ? "the answer" : "the note");
     if (FINAL.has(current.status)) {
       const commitSame = input.commit === undefined || [current.commit, current.commit?.slice(0, input.commit.length)].includes(input.commit.toLowerCase());
       const same = current.status === input.status && (note ?? current.note) === current.note && (input.url ?? current.openUrl) === current.openUrl && commitSame;

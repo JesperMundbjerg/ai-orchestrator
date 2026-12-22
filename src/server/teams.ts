@@ -26,7 +26,7 @@ import { checkSecrets, keepIgnored, keptText, muchKept, type Kept, type Leaving 
 import { SdkPreview } from "./sdk/preview.ts";
 import type { LeftoverSession } from "./sdk/sdk-source.ts";
 import { FIRST_MATE_CHOICE, briefArgument, briefFlags, crewMemberBrief, firstMate, resumeFlags, standingLead, type Briefs } from "./briefs.ts";
-import type { Messages } from "./messages.ts";
+import { MAX_TEXT, type Messages } from "./messages.ts";
 import type { Pipelines } from "./pipelines/store.ts";
 import type { Repositories } from "./repositories.ts";
 import type { Roster } from "./roster.ts";
@@ -604,6 +604,9 @@ export class Teams {
     if (!task) throw new InboxError(400, "give the member its task");
     const writes = parseWrites(input.writes);
     if (!writes.length) throw new InboxError(400, "name the files that are this member's own, as globs (writes: [\"src/server/leases*.ts\", \"test/lease*\"]), so its work lands beside the others'");
+    // Said before anything is made: refused after the start, the member would run with nothing to do.
+    const given = `${task}\n\nWrites: ${writes.join(", ")}`;
+    if (given.length > MAX_TEXT) throw new InboxError(413, `the task with its Writes line is ${given.length} characters; keep it to ${MAX_TEXT} or fewer and send the rest in a message once the member runs: nothing was started`, "task_too_long");
     if (input.shared && input.slug) throw new InboxError(400, "slug names a worktree of its own, and shared starts the member in your checkout: pick one");
     if (input.shared && team.standing) throw new InboxError(400, "a standing team's main checkout takes no edits: start the member in a worktree of its own (leave shared out)");
     const choice = this.crew.choice(input.rule);
@@ -658,7 +661,7 @@ export class Teams {
     if (talk === 2) this.messages.setTalk(member, 2);
     // Kept with the commit its checkout is at now, so its done report's commit is checked against them (crewwrites.ts).
     this.crewWrites.record(member.id, writes, cwd);
-    const thread = this.giveTask(me, member, `${task}\n\nWrites: ${writes.join(", ")}`);
+    const thread = this.giveTask(me, member, given);
     return { name, paneId, harness, model: choice.model, effort: choice.effort, talk, worktree, thread };
   }
 

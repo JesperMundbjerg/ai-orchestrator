@@ -34,6 +34,18 @@ test("answered is something the fixer may set, and is closed like declined", () 
   assert.ok(CLOSED_COMMENT_STATUSES.includes("answered"));
 });
 
+test("the team's words are taken whole or refused with the limit, never cut: an answer, a decline, a note while working, a question", () => {
+  const { comments, id } = setup();
+  const tooLong = (what: string) => (err: Error & { code?: string }) => err.code === "note_too_long" && err.message.startsWith(`${what} is 2001 characters; keep it to 2000 or fewer`);
+  const long = "y".repeat(2001);
+  assert.throws(() => comments.setStatus(id, { status: "answered", note: long }), tooLong("the answer"));
+  assert.throws(() => comments.setStatus(id, { status: "declined", note: long }), tooLong("the note"));
+  assert.throws(() => comments.setStatus(id, { status: "working", note: long }), tooLong("the note"));
+  assert.throws(() => comments.ask(id, { question: long }), tooLong("the question"));
+  assert.equal(comments.thread(id).entries.length, 1, "nothing was written");
+  assert.equal(comments.setStatus(id, { status: "answered", note: ` ${long.slice(1)} ` }).note?.length, 2000, "2,000 fit, spaces around it aside");
+});
+
 test("answered closes the comment with the note as the answer, no commit, and tells the page", () => {
   const { comments, id } = setup();
   const heard: Array<[string, string | null]> = [];

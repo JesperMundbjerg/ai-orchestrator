@@ -161,6 +161,7 @@ test("crew_start refuses, with nothing made, a rule the guide does not number, a
   };
   await refused(o.lead, { task: "x", rule: "7", writes: ["a"] }, 400, /no rule 7: pick one it numbers \(1, 2, 3, otherwise\)/);
   await refused(o.lead, { task: "x", rule: "1", writes: [] }, 400, /name the files that are this member's own/);
+  await refused(o.lead, { task: "x".repeat(8000), rule: "1", writes: ["a"] }, 413, /is 8011 characters; keep it to 8000 or fewer .*nothing was started/);
   await refused(o.lead, { task: "x", rule: "1", writes: ["a"], shared: true, slug: "s" }, 400, /pick one/);
   o.save((tree) => ({ ...tree, rules: [{ id: "which", when: "Something narrower", children: [{ ...tree.rules[0]!, id: "inner" }] }, ...tree.rules.slice(1)] }));
   await refused(o.lead, { task: "x", rule: "1", writes: ["a"] }, 400, /rule 1 only asks further: pick the one of its sub-rules that fits \(1\.1\)/);
