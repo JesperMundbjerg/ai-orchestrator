@@ -227,7 +227,7 @@ test("a lead started in the office on talk v2 runs in its seat: its prompt parts
   assert.deepEqual(options.mcpServers?.office?.type === "sdk" ? null : (options.mcpServers?.office as { args: string[] }).args, ["mcp", "--handle", handle]);
 
   const policy = options.hooks?.PreToolUse?.[0];
-  assert.deepEqual([policy?.matcher, policy?.timeout, policy?.onFailure], [undefined, 30, "block"], "every tool, and a cut callback refuses the call");
+  assert.deepEqual([policy?.matcher, policy?.timeout, policy?.onFailure], [undefined, 180, "block"], "every tool, a slow restart waited out, and a cut callback refuses the call");
   const ask = (command: string) => (policy!.hooks[0] as HookCallback)({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } } as HookInput, "toolu_1", { signal: new AbortController().signal });
   assert.equal(((await ask("touch probe")) as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision, "deny");
   assert.deepEqual(await ask("npm run lint --fix"), {}, "the team's own check runs");

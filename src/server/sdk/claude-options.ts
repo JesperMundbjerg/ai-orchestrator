@@ -97,10 +97,12 @@ function promptHook(hook: HookCallback, blocked: SessionCallbacks["promptBlocked
 
 /**
  * How long claude waits on the policy hook, in seconds. A hook that times out counts as a failure, which this hook's
- * `onFailure: 'block'` turns into a refused call (seen live: a timed-out hook blocked the call); short, so an office restart
- * that cuts the callback costs a retry, not a wait.
+ * `onFailure: 'block'` turns into a refused call (seen live: a timed-out hook blocked the call). The office answers it at
+ * once, so the limit only counts while no office is there. Long, because a returning office ends the wait at once (seen
+ * live: claude is told to retry the call), and because two refusals can make claude end its turn, with nothing to wake it
+ * again: an office slow to restart should not cost a lead its turn.
  */
-export const POLICY_HOOK_TIMEOUT_SECONDS = 30;
+export const POLICY_HOOK_TIMEOUT_SECONDS = 180;
 
 /** The pipeline guard may ask the office's gate (`GUARD_TIMEOUT_MS`); claude waits a little longer, then refuses the call. */
 export const GUARD_HOOK_TIMEOUT_SECONDS = GUARD_TIMEOUT_MS / 1000 + 5;
