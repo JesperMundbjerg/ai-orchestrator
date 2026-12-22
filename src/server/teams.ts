@@ -22,7 +22,7 @@ import { ROLE_PATH_MAX_CHARS, ROLE_TEXT_MAX_CHARS } from "./leadrole.ts";
 import { FinishCleanup, type FinishScope } from "./finish-cleanup.ts";
 import { branchExists, branchNotLanded, checkoutOf, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePort, git, gitfileRepo, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, processesIn, refName, removeCrewFolder, removeWorktreeWithGit, stopProcesses, uncommitted, unlinkDependencyLinks, unlockStaleClaude, untrack, WorktreeLocked, type Checkout } from "./worktrees.ts";
 import type { AgentSource, CutSession } from "./agent-source.ts";
-import { checkSecrets, keepIgnored, keptText, muchKept, type Kept } from "./leftovers.ts";
+import { checkSecrets, keepIgnored, keptText, muchKept, type Kept, type Leaving } from "./leftovers.ts";
 import { SdkPreview } from "./sdk/preview.ts";
 import type { LeftoverSession } from "./sdk/sdk-source.ts";
 import { FIRST_MATE_CHOICE, briefArgument, briefFlags, crewMemberBrief, firstMate, resumeFlags, standingLead, type Briefs } from "./briefs.ts";
@@ -950,7 +950,7 @@ export class Teams {
     }
     const name = basename(plan.path);
     if (plan.refusal) throw new InboxError(409, `${name} is not finished: ${plan.refusal.text}`, plan.refusal.code);
-    if (plan.top && plan.repoRoot) await checkSecrets({ repoRoot: plan.repoRoot, top: plan.top, head: plan.leftover ? plan.head : null });
+    if (plan.top && plan.repoRoot) await checkSecrets(this.leaving(plan.repoRoot, plan.top, plan.leftover ? plan.head : null));
     const cleanup = this.source?.available() ? await FinishCleanup.plan(this.source, { ...this.finishScope(team, plan.path, plan.repoRoot), worktreeOnly: true }) : null;
     if (cleanup?.refusal) throw new InboxError(409, `${name} cannot be finished: ${cleanup.refusal}`);
     let leftovers: string[] = [];
@@ -1041,6 +1041,12 @@ export class Teams {
     return plan;
   }
 
+  /** A worktree about to go, with the name its project gives the dev server port, as the check of its `.env*` files needs it. */
+  private leaving(repoRoot: string, top: string, head: string | null = null): Leaving {
+    const main = this.repos.checkout(repoRoot);
+    return { repoRoot, top, head, portName: (main && this.repos.devServer(main)?.env) ?? null };
+  }
+
   /**
    * A crew worktree's folder that is no checkout: gone (`top` null: its record, git's entry for it and its landed branch are
    * what is left to go), or left half removed by a removal git stopped part way (`leftover`: git no longer lists it, its
@@ -1099,7 +1105,7 @@ export class Teams {
     }
     let kept: Kept | null = null;
     try {
-      kept = await keepIgnored({ repoRoot: plan.repoRoot, top: plan.top, head: plan.leftover ? plan.head : null }, this.leftovers, { team, branch: plan.branch, at: this.now() });
+      kept = await keepIgnored(this.leaving(plan.repoRoot, plan.top, plan.leftover ? plan.head : null), this.leftovers, { team, branch: plan.branch, at: this.now() });
       if (!plan.leftover) unlinkDependencyLinks(plan.top);
       await removeCrewFolder(plan.repoRoot, plan.top, plan.head ?? "HEAD");
     } catch (err) {
@@ -1350,8 +1356,8 @@ export class Teams {
     const ahead = notLanded(checkout.repoRoot, checkout.top, landing.ref);
     const crewUnlanded = crew.filter((c) => c.changes || (c.ahead && !opts.force));
     if (changes || (ahead && !opts.force) || crewUnlanded.length) this.refuseUnlanded(team, checkout, (cwd) => inside(cwd) || inCrew(cwd), landing.name, changes, ahead, crewUnlanded);
-    for (const c of crew) if (c.top && c.repoRoot) await checkSecrets({ repoRoot: c.repoRoot, top: c.top, head: c.leftover ? c.head : null });
-    if (checkout.linked) await checkSecrets({ repoRoot: checkout.repoRoot, top: checkout.top });
+    for (const c of crew) if (c.top && c.repoRoot) await checkSecrets(this.leaving(c.repoRoot, c.top, c.leftover ? c.head : null));
+    if (checkout.linked) await checkSecrets(this.leaving(checkout.repoRoot, checkout.top));
     if (!this.source?.available()) throw new InboxError(409, `herdr closes the project's agents and removes its worktree, and herdr is not running: nothing was closed or removed, and ${team.name}'s panes and workspaces stay as they are`);
     // The team's own worktree and its crew worktrees are the only folders whose panes are the team's by place; a main checkout is shared.
     const top = checkout.linked ? checkout.top : null;
@@ -1388,7 +1394,7 @@ export class Teams {
         const left = await processesIn(checkout.top);
         await stopProcesses(left);
         stopped = [...new Set(left.map((p) => p.command))];
-        kept = await keepIgnored({ repoRoot: checkout.repoRoot, top: checkout.top }, this.leftovers, { team: team.name, branch: checkout.branch, at: this.now() })
+        kept = await keepIgnored(this.leaving(checkout.repoRoot, checkout.top), this.leftovers, { team: team.name, branch: checkout.branch, at: this.now() })
           .catch((err: Error) => { throw new InboxError(err instanceof InboxError ? err.status : 502, `${team.name} is not finished, though its panes are closed: ${err.message}`, err instanceof InboxError ? err.code : "finish_incomplete"); });
         halfway = await this.removeOwnWorktree(checkout).catch((err: Error) => { throw new Error(`${err.message}${kept ? `. ${keptText(kept)}` : ""}`); });
       }
@@ -1460,7 +1466,7 @@ export class Teams {
       try {
         const cleanup = this.source?.available() ? await FinishCleanup.plan(this.source, { ...this.finishScope(team, plan.path, plan.repoRoot), worktreeOnly: true }) : null;
         if (cleanup?.refusal) { keep(`${cleanup.refusal}.`); continue; }
-        if (plan.top && plan.repoRoot) await checkSecrets({ repoRoot: plan.repoRoot, top: plan.top, head: plan.leftover ? plan.head : null });
+        if (plan.top && plan.repoRoot) await checkSecrets(this.leaving(plan.repoRoot, plan.top, plan.leftover ? plan.head : null));
         if (!cleanup && plan.top && (this.officeSessionsIn(plan.top).length || (await processesIn(plan.top)).length)) { keep("herdr is not running, and something still runs in it."); continue; }
         await cleanup?.closePanes();
         await cleanup?.closeOwnWorkspaces();

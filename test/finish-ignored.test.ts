@@ -8,18 +8,20 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { basename, dirname, join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
+import { checkSecrets, type Leaving } from "../src/server/leftovers.ts";
 import type { PaneInfo } from "../src/server/finish-cleanup.ts";
 import { World, type AgentSource } from "../src/server/world.ts";
 import { git, noPresence, tempDir } from "./helpers.ts";
 
 const IGNORE = "verify-out/\nnode_modules/\n.next/\nbuild\n*.tsbuildinfo\n.env*\n.saves.json\nout-link\n";
 
-async function office(t: TestContext) {
+async function office(t: TestContext, project?: object) {
   const dir = realpathSync(tempDir(t, "finish-ignored-"));
   const root = join(dir, "repo");
   git(dir, "init", "-q", "-b", "main", root);
   writeFileSync(join(root, ".gitignore"), IGNORE);
   writeFileSync(join(root, "a.txt"), "a\n");
+  if (project) writeFileSync(join(root, "orchestrator.json"), JSON.stringify(project));
   git(root, "add", ".");
   git(root, "commit", "-qm", "init");
   const closed: string[] = [];
@@ -55,7 +57,7 @@ async function office(t: TestContext) {
   return { dir, root, world, team, lead, kept, crew, finish, shell, closed };
 }
 
-const put = (top: string, path: string, text = "x") => { mkdirSync(dirname(join(top, path)), { recursive: true }); writeFileSync(join(top, path), text); };
+const put = (top: string, path: string, text: string | Buffer = "x") => { mkdirSync(dirname(join(top, path)), { recursive: true }); writeFileSync(join(top, path), text); };
 const mode = (path: string) => (statSync(path).mode & 0o777).toString(8);
 
 test("finishing a crew worktree moves what git ignores to a folder of its own, paths kept, lists it and says so; build output goes", async (t) => {
@@ -105,7 +107,7 @@ test("nothing worth keeping makes no folder; the same worktree finished again on
   assert.match((await o.finish("lens")).note, /The office keeps 16 bytes from 3 finished worktrees/);
 });
 
-test("an .env file that is not the main checkout's refuses before anything is moved, by name only, also with --force and inside an ignored folder; the main checkout's own goes and is never moved", async (t) => {
+test("an .env file with a setting of its own refuses before anything is moved, never saying a value, also with --force and inside an ignored folder; the main checkout's own goes and is never moved", async (t) => {
   const o = await office(t);
   const top = await o.crew("lens");
   put(top, "app/.env.local", "SECRET=hunter2");
@@ -114,23 +116,78 @@ test("an .env file that is not the main checkout's refuses before anything is mo
   const refused = (names: RegExp) => assert.rejects(o.finish("lens", { force: true }), (err: { code?: string; message: string }) => {
     assert.equal(err.code, "finish_env");
     assert.match(err.message, names);
-    assert.doesNotMatch(err.message, /hunter2|SECRET/);
+    assert.doesNotMatch(err.message, /hunter/);
     assert.deepEqual(o.closed, [], "asked before anything is closed");
     return true;
   });
-  await refused(/^app\/\.env\.local in /);
+  await refused(/^app\/\.env\.local \(SECRET\) in /);
   put(o.root, "app/.env.local", "SECRET=hunter3");
-  await refused(/not the same as in the main checkout/);
+  await refused(/^app\/\.env\.local \(SECRET\) in .*not the same in the main checkout's file/);
   assert.ok(existsSync(join(top, "verify-out/a.txt")) && !existsSync(o.kept), "nothing moved");
   put(o.root, "app/.env.local", "SECRET=hunter2");
   put(top, "verify-out/.env", "SECRET=hunter2");
-  await refused(/^verify-out\/\.env in /);
+  await refused(/^verify-out\/\.env \(SECRET\) in /);
   put(o.root, "verify-out/.env", "SECRET=hunter2");
   await o.finish("lens");
   assert.equal(o.closed.length, 1);
   assert.ok(!existsSync(top));
   assert.deepEqual(readdirSync(join(o.kept, "2026-12-22-repo-lens/files")), ["verify-out"]);
   assert.deepEqual(readdirSync(join(o.kept, "2026-12-22-repo-lens/files/verify-out")), ["a.txt"]);
+});
+
+/** What the check says of a worktree's `.env` beside the main checkout's: the names it refuses by, or null when it may go. */
+async function judged(leaving: Leaving, here: string | Buffer, main: string | Buffer | null): Promise<string | null> {
+  put(leaving.top, ".env", here);
+  if (main === null) rmSync(join(leaving.repoRoot, ".env"), { force: true });
+  else put(leaving.repoRoot, ".env", main);
+  try {
+    await checkSecrets(leaving);
+    return null;
+  } catch (err) {
+    const { code, message } = err as { code?: string; message: string };
+    assert.equal(code, "finish_env");
+    assert.doesNotMatch(message, /hunter/);
+    return /^\.env \((.*?)\) in /.exec(message)![1]!;
+  }
+}
+
+test("an .env file whose every line the main checkout's has, the project's own dev server port aside, goes with the worktree; the rest is named, never shown", async (t) => {
+  const o = await office(t);
+  const at = { repoRoot: o.root, top: await o.crew("lens"), portName: "SITE_PORT" };
+  const main = "# keys\nSECRET=hunter2\nOTHER=hunter3\nSITE_PORT=3000\n";
+  for (const [here, names] of [
+    ["# keys\nSECRET=hunter2\nOTHER=hunter3\nSITE_PORT=43100\n", null],
+    ["OTHER=hunter3\r\n\r\n  \nSECRET=hunter2", null],
+    ["export SITE_PORT = 43100", null],
+    ["", null],
+    ["SITE_PORT=hunter", "SITE_PORT"],
+    ["SITE_PORT=43100 # hunter", "SITE_PORT"],
+    ["PORT=43100", "PORT"],
+    ["SITE_PORT_2=43100", "SITE_PORT_2"],
+    ["SECRET=hunter9\nSECRET=hunter8\nNEW=hunter\nOTHER=hunter3", "SECRET, NEW"],
+    ["# OLD=hunter\nSECRET=hunter2\nhunter", "line 1, line 3"],
+    // Parts of a value that look like settings: inside quotes, and the end of an unquoted key.
+    ['KEY="hunter\nhunterA=hunter\nend"\nLAST=hunter', "KEY, line 2, line 3, LAST"],
+    ["KEY=hunter\nhunterQab3=\nhunterQab3==", "KEY, line 2, line 3"],
+    ["A=1\nB=1\nC=1\nD=1\nE=1\nF=1\nG=1\nH=1\nI=1", "A, B, C, D, E, F, G, H and 1 more"],
+  ] as const) assert.equal(await judged(at, here, main), names, JSON.stringify(here));
+  assert.equal(await judged(at, "SITE_PORT=43100\n", null), null, "the port alone, and no such file in the main checkout");
+  assert.equal(await judged(at, "SECRET=hunter2\n", null), "SECRET");
+  assert.equal(await judged(at, Buffer.from("SECRET=hunter\u00e9", "latin1"), Buffer.from("SECRET=hunter\u00e8", "latin1")), "SECRET", "bytes that are no text still count");
+  assert.equal(await judged({ ...at, portName: null }, "https://hunter/?a=1", main), "line 1", "with no port named, a line that is no setting is not taken for one");
+});
+
+test("a finish lets go the port its project's orchestrator.json names, and no other project's", async (t) => {
+  const named = await office(t, { devServer: { ports: [43100, 43139], env: "SITE_PORT" } });
+  const top = await named.crew("lens");
+  put(named.root, ".env", "SITE_PORT=3000");
+  put(top, ".env", "SITE_PORT=43100");
+  await named.finish("lens");
+  assert.ok(!existsSync(top) && !existsSync(named.kept), "gone with the worktree, and kept nowhere");
+
+  const none = await office(t);
+  put(await none.crew("lens"), ".env", "SITE_PORT=43100");
+  await assert.rejects(none.finish("lens"), /^InboxError: \.env \(SITE_PORT\) in |^Error: \.env \(SITE_PORT\) in /);
 });
 
 test("a move that fails stops the finish before anything is removed, and finishing again completes it", async (t) => {

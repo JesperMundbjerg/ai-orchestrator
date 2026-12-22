@@ -2,10 +2,10 @@
 // folder and exist nowhere else, and removing a worktree would take them without a word. So before one goes, its ignored
 // entries are moved, not copied, to `<data>/team-leftovers/DATE-WORKTREE/files`, with their paths kept, beside a list of
 // them (`kept.json`). Known build output stays, to be deleted with the folder. An `.env*` file may hold secrets, so it is
-// never moved: one that is byte for byte the main checkout's goes with the worktree, any other refuses the finish by name,
-// before anything closes. The office deletes nothing from team-leftovers.
+// never moved: one whose every line the main checkout's has too, the dev server port aside, goes with the worktree; any other
+// refuses the finish, naming the settings that differ, before anything closes. The office deletes nothing from team-leftovers.
 
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 import { InboxError } from "./errors.ts";
@@ -33,6 +33,8 @@ export interface Leaving {
   repoRoot: string;
   top: string;
   head?: string | null;
+  /** The variable the project's dev server port is in (orchestrator.json `devServer`): the office gives each worktree its own. */
+  portName?: string | null;
 }
 
 export interface Kept {
@@ -53,15 +55,49 @@ function built(entry: string): boolean {
 
 const secret = (path: string): boolean => basename(path).startsWith(".env");
 
-/** Whether removing this `.env*` file loses nothing: the main checkout has the same bytes at the same path, or it is a link to a file outside the worktree. */
-function sameInMain({ repoRoot, top }: Leaving, path: string): boolean {
+/** A line that sets something: its name (one too long to be a setting's is none) and what follows the `=`. */
+const SETTING = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]{0,63})\s*=\s*(.*)$/;
+
+/**
+ * The lines of an `.env*` file by what may be said of them: a setting's name, or null for a line that is none or could be
+ * part of a value. A name is never taken from inside a quoted value of several lines, nor from `text=` and `text==` with
+ * nothing after, which is how a key or a certificate written over several lines ends.
+ */
+function settings(text: string): { line: string; name: string | null }[] {
+  let open = "";
+  return text.split(/\r?\n/).map((line) => {
+    if (open) {
+      if (line.includes(open)) open = "";
+      return { line, name: null };
+    }
+    const [, name, value] = SETTING.exec(line) ?? [];
+    if (!name || !value || value.startsWith("=")) return { line, name: null };
+    const quote = /^["'`]/.exec(value)?.[0];
+    if (quote && !value.slice(1).includes(quote)) open = quote;
+    return { line, name };
+  });
+}
+
+/**
+ * What would be lost with this `.env*` file, by name and never by value: null for nothing, which is when it is a link to a
+ * file outside the worktree, or each of its non-empty lines is also in the main checkout's file at the same path or sets
+ * the dev server port the office gave the worktree. Settings the main checkout's has besides do not matter.
+ */
+function lost({ repoRoot, top, portName }: Leaving, path: string): string | null {
   const here = join(top, path);
+  // Byte for byte: latin1 gives every byte a character of its own.
+  const read = (file: string) => settings(readFileSync(file, "latin1"));
   try {
-    if (lstatSync(here).isSymbolicLink() && !`${realpathSync(here)}${sep}`.startsWith(`${realpathSync(top)}${sep}`)) return true;
-    const main = join(repoRoot, path);
-    return statSync(main).size === statSync(here).size && readFileSync(main).equals(readFileSync(here));
+    if (lstatSync(here).isSymbolicLink() && !`${realpathSync(here)}${sep}`.startsWith(`${realpathSync(top)}${sep}`)) return null;
+    const main = new Set(existsSync(join(repoRoot, path)) ? read(join(repoRoot, path)).map((s) => s.line) : []);
+    const own = read(here).flatMap(({ line, name }, i) => {
+      const port = name !== null && name === portName && /=\s*\d+\s*$/.test(line);
+      return !line.trim() || main.has(line) || port ? [] : [name ?? `line ${i + 1}`];
+    });
+    const said = [...new Set(own)];
+    return said.length ? `${said.slice(0, 8).join(", ")}${said.length > 8 ? ` and ${said.length - 8} more` : ""}` : null;
   } catch {
-    return false;
+    return "it cannot be read";
   }
 }
 
@@ -95,13 +131,13 @@ async function ignored(leaving: Leaving): Promise<{ entries: Entry[]; secrets: s
 }
 
 function refuseSecrets(leaving: Leaving, secrets: string[]): void {
-  const own = secrets.filter((path) => !sameInMain(leaving, path));
+  const own = secrets.flatMap((path) => { const what = lost(leaving, path); return what ? [`${path} (${what})`] : []; });
   if (!own.length) return;
   const one = own.length === 1;
-  throw new InboxError(409, `${own.join(", ")} in ${leaving.top} ${one ? "is" : "are"} ignored by git and not the same as in the main checkout, or not there at all. ${one ? "It" : "They"} may hold secrets, so the office neither deletes nor moves ${one ? "it" : "them"}: put what is needed in the main checkout or somewhere safe, delete ${one ? "it" : "them"} here, then finish again. Nothing was removed.`, "finish_env");
+  throw new InboxError(409, `${own.join(", ")} in ${leaving.top}: git ignores ${one ? "this file" : "these files"}, and what is named here is not the same in the main checkout's file, or not there at all. It may be secret, so the office neither deletes nor moves it: put what is needed in the main checkout or somewhere safe, delete ${one ? "the file" : "the files"} here, then finish again. Nothing was removed.`, "finish_env");
 }
 
-/** Refuses (`finish_env`) while the worktree holds an `.env*` file of its own: asked before anything is closed. */
+/** Refuses (`finish_env`) while the worktree holds an `.env*` file with something of its own: asked before anything is closed. */
 export async function checkSecrets(leaving: Leaving): Promise<void> {
   refuseSecrets(leaving, (await ignored(leaving)).secrets);
 }
@@ -125,7 +161,7 @@ export async function keepIgnored(leaving: Leaving, root: string | null, about: 
   const moved: Entry[] = [];
   try {
     for (const entry of entries) {
-      // The main checkout's own copy inside a kept folder: it is never moved, and nothing is lost with it.
+      // An `.env*` file inside a kept folder is never moved, and nothing is lost with it: that was asked above.
       for (const path of secrets) if (path.startsWith(`${entry.path}/`)) unlinkSync(join(leaving.top, path));
       const to = join(folder, "files", entry.path);
       mkdirSync(dirname(to), { recursive: true, mode: 0o700 });

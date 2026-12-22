@@ -258,8 +258,9 @@ export const DETAIL: Record<string, string> = {
                                   too (one replayed onto it, the same patch, has landed), unless --force, which keeps the
                                   branch. Files git ignores there are moved, not deleted, to the office's team-leftovers
                                   folder, and the note says how many, how big and where; build output (node_modules, .next,
-                                  dist, build, coverage, caches) goes with the folder. An .env file that is not the main
-                                  checkout's refuses the finish, by name. A removal that stops part way says what is left
+                                  dist, build, coverage, caches) goes with the folder. An .env file with a setting
+                                  the main checkout's lacks or has otherwise refuses the finish, by the setting's name (the
+                                  worktree's own dev server port does not count). A removal that stops part way says what is left
                                   and keeps the record: run it again to finish it, also for a half-removed folder whose record
                                   is gone (by its name)`,
   "cards": `  Cards: a reply, a question or a fix on a page comment may be a card that the page and the office both show.
