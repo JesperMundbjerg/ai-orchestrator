@@ -341,6 +341,19 @@ describe("npm run land", { concurrency: 4 }, () => {
     assert.equal((await on.said).code, 0);
   });
 
+  test("a stopped run is told as stopped even when its worker is gone before the stop could write it down", async (t) => {
+    const s = new Scratch(t); s.goLive(); const before = s.tip(); s.put("hold-test");
+    const run = s.start(s.lead, s.commit(s.lead, "one", { "src/b.ts": "b\n" }));
+    await s.until("tests run", () => s.count("test") === 1);
+    // What `stop` does first, cut off there.
+    const db = new DatabaseSync(join(s.main, ".git/land/land.sqlite"));
+    try { db.exec("PRAGMA busy_timeout = 10000"); db.exec("UPDATE runs SET stopping = 1"); } finally { db.close(); }
+    process.kill(-s.runs()[0]!.pid!, "SIGKILL");
+    const said = await run.said;
+    assert.equal(said.code, 1); assert.match(said.out, /stopped as asked at step "npm test/); assert.doesNotMatch(said.out, /CUT OFF/);
+    assert.match((await s.land()).out, /stopped as asked/); assert.equal(s.tip(), before);
+  });
+
   test("never quiet: landed and pushed, not live, and restart alone finishes it", async (t) => {
     const s = new Scratch(t); s.goLive();
     s.sql(`INSERT INTO capture_lease_holders VALUES ('land', 'Cy', '2999-01-01T00:00:00.000Z')`);

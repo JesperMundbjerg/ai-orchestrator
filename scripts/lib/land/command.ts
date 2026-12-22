@@ -118,9 +118,14 @@ async function follow(store: LandStore, id: string, print: (line: string) => voi
   } finally { closeSync(file); }
 }
 
+const stoppedAt = (run: Run) => `stopped as asked at step "${run.step}"; nothing changed`;
+
 function ending(run: Run): string {
   if (run.ended_at !== null) return `\n${run.result}`;
-  return `\nCUT OFF at step "${run.step}"${run.stopping ? ", as asked" : ""}. To go on from there: ${typed(JSON.parse(run.request) as Request)}`;
+  // Asked to stop, and gone before `stop` wrote its end down (or `stop` was cut off itself). No run is asked past its
+  // fast-forward, and none passes it once asked, so it is the same end.
+  if (run.stopping) return `\n${stoppedAt(run)}`;
+  return `\nCUT OFF at step "${run.step}". To go on from there: ${typed(JSON.parse(run.request) as Request)}`;
 }
 
 async function stop(c: LandConfig, store: LandStore, id: string | undefined, print: (line: string) => void): Promise<number> {
@@ -144,7 +149,7 @@ async function stop(c: LandConfig, store: LandStore, id: string | undefined, pri
   if (!gone) { print(`${run.id} was asked to stop, but something of its process group ${run.pid} still runs.`); return 1; }
   const now = store.run(run.id)!;
   if (now.copy) { removeCopy(now.copy); store.copy(now.id, null); }
-  store.end(run.id, 1, `stopped as asked at step "${now.step}"; nothing changed`);
+  store.end(run.id, 1, stoppedAt(now));
   print(`Stopped ${run.id} at step "${now.step}". Nothing was landed, pushed or restarted by it. Checks that passed are kept.`);
   return 0;
 }
