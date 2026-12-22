@@ -88,8 +88,8 @@ function commentPageProblem(check: PageCheck): string | null {
  * address, and the office itself, is offered as a link.
  *
  * A page that takes part (pageTalk.ts) also opens the comment itself: by the link it is loaded with, and once it said it is
- * ready by a message, which takes it to any comment of its own without a load. Without an answer in time the link is
- * loaded; a no is an answer, and the page stays. A comment that is done has nothing to open there, so it is only shown.
+ * ready by a message, which takes it to any comment of its own without a load. Without an answer in time, or
+ * on a no, the link is loaded, so the comment before it never stays open beside this one. A comment that is done has nothing to open there, so it is only shown.
  */
 export function CommentPage({ id, done, url, name, origins, hidden }: { id: string; done: boolean; url: string | null; name: string; origins: readonly string[] | null; hidden: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
@@ -179,7 +179,11 @@ export function CommentPage({ id, done, url, name, origins, hidden }: { id: stri
       // Another comment was chosen while the page was loading.
       if (show && !done && !checking && wanted.current !== id) ask(show);
     } else if (said && pending.current?.id === said.id) {
-      if (said.ok) at.current = pending.current.src;
+      const { src } = pending.current;
+      // A no: the page still shows the comment before it, and may be another page than this comment's. The link takes it
+      // there; loaded with it, the page is not asked for the same comment again.
+      if (!said.ok) return load(src, () => mount(src));
+      at.current = src;
       settled();
     }
   };

@@ -3,7 +3,8 @@
 // origin may take part, and one that never says it is ready is shown as before. Pure, so it is tested without a browser.
 //   page → office  {type: "office-queue:ready", version: 1}              once per load, when its comments are there
 //   office → page  {type: "office-queue:open", version: 1, id}
-//   page → office  {type: "office-queue:opened", version: 1, id, ok}     ok false: done, unknown, or a newer one came first
+//   page → office  {type: "office-queue:opened", version: 1, id, ok}     ok false: done, unknown, or a newer one came first;
+//                                                                      if it is still the one wanted, its link is loaded
 
 const VERSION = 1;
 

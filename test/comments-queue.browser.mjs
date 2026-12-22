@@ -56,14 +56,19 @@ const api = async (method, path, body) => {
 };
 
 // A page that opens comments itself (pageTalk.ts), as FysikLab does: it notes each one, takes the link's out of its address
-// and then says it is ready, late with ?wait. `mute` answers nothing, `refuse` answers no.
-const TALKS = `<!doctype html><title>Talking page</title><h1>Talks</h1><script>
-  window.opened = []; const office = location.ancestorOrigins[0], q = new URLSearchParams(location.search);
-  if (q.has("comment")) { opened.push("link " + q.get("comment")); q.delete("comment"); history.replaceState(null, "", location.pathname + "?" + q + location.hash); }
+// and then says it is ready, late with ?wait. `talk` is the conversation it shows. It knows every comment but `unknown`,
+// which it answers with no; `mute` answers nothing.
+const unknown = [];
+const TALKS = () => `<!doctype html><title>Talking page</title><h1>Talks</h1><script>
+  window.opened = []; window.talk = null; window.unknown = ${JSON.stringify(unknown)}; const office = location.ancestorOrigins[0], q = new URLSearchParams(location.search);
+  if (q.has("comment")) { opened.push("link " + q.get("comment")); if (!unknown.includes(q.get("comment"))) talk = q.get("comment"); q.delete("comment"); history.replaceState(null, "", location.pathname + "?" + q + location.hash); }
   addEventListener("message", (e) => {
     if (e.source !== parent || e.origin !== office || e.data?.type !== "office-queue:open" || e.data.version !== 1) return;
     opened.push("message " + e.data.id);
-    if (!window.mute) parent.postMessage({ type: "office-queue:opened", version: 1, id: e.data.id, ok: !window.refuse }, office);
+    const ok = !unknown.includes(e.data.id);
+    if (window.mute) return;
+    if (ok) talk = e.data.id;
+    parent.postMessage({ type: "office-queue:opened", version: 1, id: e.data.id, ok }, office);
   });
   setTimeout(() => parent.postMessage({ type: "office-queue:ready", version: 1 }, office), q.has("wait") ? 2500 : 50);
 </script>`;
@@ -83,7 +88,7 @@ try {
   plain = createHttp((req, res) => {
     const grabs = req.url.startsWith("/grabs");
     if (req.url === "/away") { res.writeHead(307, { location: "http://elsewhere.invalid/" }); return res.end(); }
-    if (req.url.startsWith("/talks")) { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }); return res.end(TALKS); }
+    if (req.url.startsWith("/talks")) { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }); return res.end(TALKS()); }
     if (req.url === "/refuses") res.setHeader("x-frame-options", "DENY");
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     res.end(`<!doctype html><title>${grabs ? "Grabbing page" : "Quiet page"}</title><body style="font:16px system-ui;padding:20px"><h1>${grabs ? "This page keeps taking the keyboard" : "A quiet page"}</h1><p id="two">Part two</p><input id="own" aria-label="The page's own field">
@@ -331,18 +336,29 @@ try {
   await delay(400); // it has said it is ready
   await pick(two);
   await opened([`link ${one}`, `message ${two}`], "the next one by message");
-  await talking().evaluate(() => { window.refuse = true; });
+  const showing = () => talking().evaluate(() => window.talk);
+  assert.equal(await showing(), two);
+  // A no: its link is loaded, once, and the conversation before it is gone.
+  unknown.push(one);
+  await talking().evaluate((id) => { window.unknown.push(id); }, one);
   await pick(one);
-  await opened([`link ${one}`, `message ${two}`, `message ${one}`], "one the page has not");
+  await until(() => loads.length === before + 2, "the link after a no", 4_000);
+  await opened([`link ${one}`], "named by the link");
+  assert.equal(await showing(), null, "the conversation before it is gone");
   await delay(5_600);
-  assert.equal(loads.length, before + 1, "a no does not load the page again");
+  await opened([`link ${one}`], "not asked for it again");
+  assert.equal(loads.length, before + 2, "exactly one load for a no");
   // No answer: the link is loaded after a while. An answer from another window than the page's is none.
   await talking().evaluate(() => { window.mute = true; });
   await pick(two);
   await page.evaluate((id) => window.postMessage({ type: "office-queue:opened", version: 1, id, ok: true }, location.origin), two);
+  // Nor does a late no for the comment chosen before it do anything.
+  await talking().evaluate((id) => parent.postMessage({ type: "office-queue:opened", version: 1, id, ok: false }, location.ancestorOrigins[0]), one);
+  await delay(1_000);
+  assert.equal(loads.length, before + 2, "a no for an overtaken comment");
   // The request leaves out the #part; the page has it.
   const again = `${talksOrigin}/talks?step=2&comment=${two}`;
-  await until(() => loads.length === before + 2 || Promise.reject(new Error(loads.slice(before).join(" "))), "the link after no answer", 12_000);
+  await until(() => loads.length === before + 3 || Promise.reject(new Error(loads.slice(before).join(" "))), "the link after no answer", 12_000);
   assert.equal(loads.at(-1).replace(/#.*/, ""), again);
   await opened([`link ${two}`], "opened by the link");
   assert.equal(await talking().evaluate(() => location.hash), "#x");
