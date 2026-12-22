@@ -80,6 +80,12 @@ const ENTRY_HEAD_CHARS = 150;
 /** Why `fyi` is refused on words for the founder. */
 export const FYI_TO_FOUNDER = "fyi is for agents: words for the founder are only shown, and start no turn";
 
+/** Why `urgent` is refused from anyone but a lead, and to anyone but its own crew. */
+export const URGENT_TO_CREW = "urgent is a lead's word to its own crew: say it without urgent, and it comes when they are free";
+
+/** Whether a message may go into a running turn: the founder's own words, and what a lead marked urgent. */
+const goesIn = (row: Row): boolean => (!row.from_agent_id && !row.from_office) || Number(row.urgent) === 1;
+
 /**
  * Whether a message needs no action, so it starts no turn of its own: one its sender marked `fyi`, or a crew member's
  * progress report that asks nothing and needs nothing. Only what the sender marked counts, never the wording; all else, and always the founder's, does.
@@ -155,6 +161,8 @@ export class Messages {
   readonly held: () => ReadonlySet<string>;
   /** Agents a reply is being typed into; like a message being sent, it keeps them busy. */
   private typingTo = new Set<string>();
+  /** Messages in running turns this office follows to their end, by their hand-over (`handed`). */
+  private following = new Set<string>();
   private waiting = new WaitingMessages();
   private loops: MessageLoops;
   readonly founderNotices: OfficeNotices;
@@ -257,8 +265,8 @@ export class Messages {
     this.undelivered = new Undelivered(db, FREE, nudges);
     // This service owns all sends. On startup, a persisted claim has no sender left to
     // settle it and must not reserve its agent forever. It may already have been typed:
-    // fail visibly, never acknowledge it or requeue it automatically.
-    this.db.prepare("UPDATE message_deliveries SET state = 'failed', error = ?, updated_at = ? WHERE state = 'sending'")
+    // fail visibly, never acknowledge it or requeue it automatically. One in a running turn is followed on (`follow`).
+    this.db.prepare(`UPDATE message_deliveries SET state = 'failed', error = ?, handed = NULL, updated_at = ? WHERE state = 'sending'${source?.taken ? " AND handed IS NULL" : ""}`)
       .run("The office restarted: delivery was not confirmed; it may have arrived. Retry may send it twice.", this.now().toISOString());
   }
 
@@ -379,27 +387,33 @@ export class Messages {
    * One agent to another agent or a team, named as the office shows it, or its answer to you; or, with `thread`, an
    * answer on a thread, which goes only to those the sender has talked with on it.
    */
-  say(from: WorldAgent, input: { to?: string; thread?: string; text?: string; fyi?: boolean; clientId?: string }): Message {
+  say(from: WorldAgent, input: { to?: string; thread?: string; text?: string; fyi?: boolean; urgent?: boolean; clientId?: string }): Message {
     const name = input.to?.trim().toLowerCase();
     const thread = input.thread?.trim();
-    const replay = replayRequest("say", from.id, thread ? `thread:${thread}` : name ?? null, { text: input.text?.trim() ?? "", ...(input.fyi ? { fyi: true } : {}) }, input.clientId);
+    const replay = replayRequest("say", from.id, thread ? `thread:${thread}` : name ?? null, { text: input.text?.trim() ?? "", ...(input.fyi ? { fyi: true } : {}), ...(input.urgent ? { urgent: true } : {}) }, input.clientId);
     const repeat = this.byClientId(replay);
     if (repeat) return repeat;
     const body = text(input.text);
     if (thread && name) throw new InboxError(400, "say it to a name or on a thread, not both");
-    if (thread) return this.onThread(from, thread, body, replay, input.fyi === true);
+    if (input.urgent && input.fyi) throw new InboxError(400, "a message is urgent or needs no action, not both");
+    const mark = input.urgent ? "urgent" : input.fyi ? "fyi" : null;
+    if (thread) return this.onThread(from, thread, body, replay, mark);
     if (!name) throw new InboxError(400, "say who the message is for: an agent's name or a team's");
     // Shown to you in the office; it is not a question for the inbox and nobody's terminal gets it.
     if (name === FOUNDER) {
       if (input.fyi) throw new InboxError(400, FYI_TO_FOUNDER);
+      if (input.urgent) throw new InboxError(400, URGENT_TO_CREW);
       return this.store("message", from.id, null, body, null, [], replay, true);
     }
-    const send = (teamId: string | null, ids: string[]) => told(this.store("message", from.id, teamId, body, null, ids, replay, false, [], false, false, undefined, undefined, undefined, undefined, input.fyi === true));
     const state = this.world();
+    const send = (teamId: string | null, ids: string[]) => {
+      if (input.urgent) ownCrew(state, from, ids);
+      return told(this.store("message", from.id, teamId, body, null, ids, replay, false, [], false, false, undefined, undefined, undefined, undefined, mark));
+    };
     const agent = state.agents.find((a) => a.name.toLowerCase() === name);
     // The sender is told at once when whoever it is for is offline, rather than reading "busy" later.
     // While herdr does not answer nobody can be called offline, so nothing is said about it.
-    const told = (message: Message) => this.blind() ? message : withOffline([message], state.agents, state.teams)[0]!;
+    const told = (message: Message) => this.waits(this.blind() ? message : withOffline([message], state.agents, state.teams)[0]!, state);
     if (agent) {
       if (agent.id === from.id) throw new InboxError(400, "that is you");
       return send(null, [agent.id]);
@@ -452,7 +466,7 @@ export class Messages {
    * whoever it addressed there (the founder included). So answers on a broadcast go back to its sender, never to the
    * others it reached. The answer's standing is still the sender's own, from membership, whatever the thread holds.
    */
-  private onThread(from: WorldAgent, thread: string, body: string, replay: Replay, fyi: boolean): Message {
+  private onThread(from: WorldAgent, thread: string, body: string, replay: Replay, mark: Mark): Message {
     const rows = this.db.prepare("SELECT id, from_agent_id, to_founder, from_office FROM messages WHERE thread_id = ?").all(thread) as Row[];
     if (!rows.length) throw new InboxError(404, `no thread ${thread}: answer on the thread of a message you received, or say to a name`);
     const ids = rows.map((r) => str(r.id));
@@ -482,9 +496,23 @@ export class Messages {
     const agents = [...others].filter((id) => id !== from.id && state.agents.some((a) => a.id === id));
     const founder = others.has(FOUNDER_SIDE);
     if (!agents.length && !founder) throw new InboxError(409, `nobody you talked with on thread ${thread} is in the office now: say to a name`);
-    if (fyi && founder) throw new InboxError(400, FYI_TO_FOUNDER);
-    const message = this.store("message", from.id, null, body, null, agents, replay, founder, [], false, false, thread, undefined, undefined, undefined, fyi);
-    return this.blind() || !agents.length ? message : withOffline([message], state.agents, state.teams)[0]!;
+    if (mark === "fyi" && founder) throw new InboxError(400, FYI_TO_FOUNDER);
+    if (mark === "urgent") {
+      if (founder) throw new InboxError(400, URGENT_TO_CREW);
+      ownCrew(state, from, agents);
+    }
+    const message = this.store("message", from.id, null, body, null, agents, replay, founder, [], false, false, thread, undefined, undefined, undefined, mark);
+    return this.waits(this.blind() || !agents.length ? message : withOffline([message], state.agents, state.teams)[0]!, state);
+  }
+
+  /** An urgent message to someone who works in a terminal waits for the end of the turn, and its sender hears so at once. */
+  private waits(message: Message, state: WorldState): Message {
+    if (!message.urgent) return message;
+    return { ...message, deliveries: message.deliveries.map((d) => {
+      const agent = state.agents.find((a) => a.id === d.agentId);
+      if (d.state !== "queued" || !agent?.paneId || takesPrompt(agent) || this.source?.inOffice?.(agent.paneId)) return d;
+      return { ...d, waits: `${agent.name} works in a terminal: this waits for the end of the turn` };
+    }) };
   }
 
   /** A new thread's id, never one a message or a founder item already uses. */
@@ -759,12 +787,13 @@ export class Messages {
   async deliver(state: WorldState): Promise<void> {
     const agents = new Map(state.agents.map((a) => [a.id, a]));
     const pending = this.db
-      .prepare("SELECT d.agent_id, d.state, d.claim_transport, d.updated_at AS queued_at, m.* FROM message_deliveries d JOIN messages m ON m.id = d.message_id WHERE d.state IN ('queued', 'sending') ORDER BY m.rowid")
+      .prepare("SELECT d.agent_id, d.state, d.claim_transport, d.handed, d.updated_at AS queued_at, m.* FROM message_deliveries d JOIN messages m ON m.id = d.message_id WHERE d.state IN ('queued', 'sending') ORDER BY m.rowid")
       .all() as Row[];
     const busy = new Set<string>([...this.typingTo, ...this.held()]);
     const queued = new Map<string, Row[]>();
     for (const row of pending) {
       const agentId = str(row.agent_id);
+      if (row.state === "sending" && row.handed) void this.follow(str(row.handed));
       if (row.state === "sending") busy.add(agentId);
       // Handed to a session's integration: it is that session's to acknowledge, never typed as well.
       else if (row.claim_transport === "integration") continue;
@@ -797,6 +826,9 @@ export class Messages {
       if (agent?.paneId && takesPrompt(agent)) {
         const batch = nextBatch(rows, this.now().getTime());
         if (batch.length) sends.push(this.whenFree(agent, () => this.send(batch, agent, state, rows.length - batch.length)));
+      } else if (agent?.paneId && this.source?.canSteer?.(agent.paneId)) {
+        const batch = nextBatch(rows.filter(goesIn), this.now().getTime());
+        if (batch.length) this.handOver(batch, agent, state, rows.length - batch.length);
       }
     }
     await Promise.all(sends);
@@ -830,6 +862,56 @@ export class Messages {
       this.typingTo.delete(agent.id);
     }
     this.replies!.typed(reply.deliveryId, error);
+  }
+
+  /**
+   * Writes the founder's words, or a lead's urgent ones, into a turn that runs (sessions the office runs only). They stay
+   * `sending`, on their way, for as long as the turn needs to read them, and `follow` says how it ended. Nothing awaits it: a
+   * tool call may take many minutes, and the office goes on.
+   */
+  private handOver(rows: Row[], agent: WorldAgent, state: WorldState, waiting: number): void {
+    const uuid = randomUUID();
+    const handed = `${agent.paneId} ${uuid}`;
+    const claim = this.db.prepare("UPDATE message_deliveries SET state = 'sending', handed = ?, updated_at = ? WHERE message_id = ? AND agent_id = ? AND state = 'queued' AND claim_transport IS NULL");
+    const claimed = rows.filter((row) => claim.run(handed, this.now().toISOString(), str(row.id), agent.id).changes > 0);
+    const messages = claimed.map(toSaid);
+    if (!messages.length) return;
+    let written = false;
+    try {
+      written = this.source!.steer!(agent.paneId!, this.combined(messages, agent, state, waiting), saidBy(messages), uuid);
+    } finally {
+      if (!written) {
+        const back = this.db.prepare("UPDATE message_deliveries SET state = 'queued', handed = NULL, updated_at = ? WHERE message_id = ? AND agent_id = ? AND handed = ?");
+        for (const row of claimed) back.run(str(row.queued_at), str(row.id), agent.id, handed);
+      }
+    }
+    if (!written) return;
+    this.undelivered.drained();
+    this.changed(true);
+    void this.follow(handed);
+  }
+
+  /**
+   * Follows what was written into a running turn to its end, also what an office before this one wrote. While the turn runs
+   * it is on its way, never failed, so Retry cannot send it twice. It arrived when the harness said so or the conversation's
+   * record has it, whichever is seen first; it is given again only when the session is over it and the record has nothing.
+   */
+  private async follow(handed: string): Promise<void> {
+    if (this.following.has(handed) || !this.source?.taken) return;
+    this.following.add(handed);
+    try {
+      const [handle, uuid] = handed.split(" ") as [string, string];
+      const end = await this.source.taken(handle, uuid);
+      if (!end) return;
+      const [to, error] = end.taken ? ["delivered", null] : end.again ? ["queued", null] : ["failed", `Not confirmed: ${end.why}`];
+      const done = this.db.prepare("UPDATE message_deliveries SET state = ?, error = ?, handed = NULL, updated_at = ? WHERE handed = ? AND state = 'sending'")
+        .run(to!, error!, this.now().toISOString(), handed);
+      if (done.changes) this.changed();
+    } catch (err) {
+      console.error(`a message in a running turn could not be followed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      this.following.delete(handed);
+    }
   }
 
   private startupExpired(row: Row): boolean {
@@ -931,10 +1013,10 @@ export class Messages {
     return this.commentHolds.session(agent.harness, agent.paneId ? this.source?.live().find((l) => l.paneId === agent.paneId)?.sessionId : null);
   }
 
-  private store(kind: MessageKind, fromAgentId: string | null, teamId: string | null, body: string, workId: string | null, to: string[], replay?: Replay, toFounder = false, images: string[] = [], fromOffice = false, allLeads = false, thread?: string, report?: CrewReport, notice?: OfficeNotice, comments?: CommentFacts[], fyi = false): Message {
+  private store(kind: MessageKind, fromAgentId: string | null, teamId: string | null, body: string, workId: string | null, to: string[], replay?: Replay, toFounder = false, images: string[] = [], fromOffice = false, allLeads = false, thread?: string, report?: CrewReport, notice?: OfficeNotice, comments?: CommentFacts[], mark: Mark = null): Message {
     const at = this.now().toISOString();
     const deliveries = (ids: string[]): Delivery[] => ids.map((agentId) => ({ agentId, state: "queued", error: null, updatedAt: at }));
-    const message: Message = { id: randomUUID(), kind, fromAgentId, teamId, text: body, images, workId, createdAt: at, deliveries: deliveries(to), toFounder, fromOffice, allLeads, thread: thread ?? this.mintThread(), ...(report ? { report } : {}), ...(notice ? { notice } : {}), ...(fyi ? { fyi } : {}) };
+    const message: Message = { id: randomUUID(), kind, fromAgentId, teamId, text: body, images, workId, createdAt: at, deliveries: deliveries(to), toFounder, fromOffice, allLeads, thread: thread ?? this.mintThread(), ...(report ? { report } : {}), ...(notice ? { notice } : {}), ...(mark ? { [mark]: true } : {}) };
     return this.atomic(() => {
       this.insert(message, replay, comments);
       try {
@@ -969,10 +1051,10 @@ export class Messages {
 
   /** Inserts inside the use-case transaction, including replay identity and the work-round result. */
   private insert(m: Message, replay?: Replay, comments?: CommentFacts[]): void {
-    this.db.prepare("INSERT INTO messages (id, kind, from_agent_id, team_id, text, work_id, client_id, created_at, to_founder, images, from_office, all_leads, replay_scope, replay_fingerprint, replay_work, thread_id, report, notice, comment, fyi) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    this.db.prepare("INSERT INTO messages (id, kind, from_agent_id, team_id, text, work_id, client_id, created_at, to_founder, images, from_office, all_leads, replay_scope, replay_fingerprint, replay_work, thread_id, report, notice, comment, fyi, urgent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(m.id, m.kind, m.fromAgentId, m.teamId, m.text, m.workId, replay?.clientId ?? null, m.createdAt, m.toFounder ? 1 : 0, m.images.length ? JSON.stringify(m.images) : null, m.fromOffice ? 1 : 0, m.allLeads ? 1 : 0,
         replay?.scope ?? null, replay?.fingerprint ?? null, m.workId ? JSON.stringify(this.workById(m.workId)) : null, m.thread ?? this.mintThread(), m.report ? JSON.stringify(m.report) : null, m.notice ? JSON.stringify(m.notice) : null,
-        comments ? JSON.stringify(comments) : null, m.fyi ? 1 : 0);
+        comments ? JSON.stringify(comments) : null, m.fyi ? 1 : 0, m.urgent ? 1 : 0);
     for (const d of m.deliveries) {
       this.db.prepare("INSERT INTO message_deliveries (message_id, agent_id, state, updated_at) VALUES (?, ?, 'queued', ?)").run(m.id, d.agentId, d.updatedAt);
     }
@@ -1032,6 +1114,15 @@ function teamOf(state: WorldState, id: string): Team {
   return team;
 }
 
+/** The mark a sender may put on a message. */
+type Mark = "fyi" | "urgent" | null;
+
+/** Refuses the urgent mark unless `from` leads the team that everyone it is for is in. */
+function ownCrew(state: WorldState, from: WorldAgent, ids: string[]): void {
+  const own = from.role === "lead" && from.teamId !== null && ids.every((id) => state.agents.find((a) => a.id === id)?.teamId === from.teamId);
+  if (!own) throw new InboxError(400, URGENT_TO_CREW);
+}
+
 /**
  * Who hears something said to a team: its lead, who divides the work, or, when the lead is the
  * one speaking, its crew (the running ones, or all of them when none is running).
@@ -1087,7 +1178,7 @@ function turnV2(message: Said, agent: WorldAgent, state: WorldState, work: Work 
       // An office notice is typed about what it is, as its v2 line where it has one; today's text where it has none.
       if (message.fromOffice) return said(saidOf(message, message.notice?.about), "notice", message.notice?.text ?? text);
       const turn = said(saidOf(message), "message", text);
-      return message.fyi ? { ...turn, envelope: { ...turn.envelope, fyi: true } } : turn;
+      return message.fyi || message.urgent ? { ...turn, envelope: { ...turn.envelope, ...(message.fyi ? { fyi: true } : { urgent: true }) } } : turn;
     }
     case "handoff": {
       const round = work && work.round > 1 ? ` (round ${work.round}, after changes)` : "";
@@ -1219,7 +1310,7 @@ function describe(message: Said, agent: WorldAgent, state: WorldState, work: Wor
       if (message.fromOffice) return { ...plain, from: "office", label: "office notice", notice: true, body: said };
       if (!message.fromAgentId) return { ...plain, from: FOUNDER, label: FOUNDER, reply: sayTo(FOUNDER), body: said };
       const to = message.teamId && team ? ` → ${teamName}` : "";
-      return { ...plain, from: `${who}${to}`, label: `${label}${to}`, notes: message.fyi ? ["nobody needs to act on it"] : [], agent: true, reply: sayTo(from?.name ?? ""), body: withInboxPath(message.text) };
+      return { ...plain, from: `${who}${to}`, label: `${label}${to}`, notes: message.fyi ? ["nobody needs to act on it"] : message.urgent ? ["urgent"] : [], agent: true, reply: sayTo(from?.name ?? ""), body: withInboxPath(message.text) };
     }
     case "handoff": {
       const id = work?.id ?? message.workId ?? "";
@@ -1274,6 +1365,7 @@ function toMessage(r: Row, deliveries: Delivery[]): Message {
     allLeads: Number(r.all_leads) === 1,
     ...(r.thread_id ? { thread: str(r.thread_id) } : {}),
     ...(Number(r.fyi) === 1 ? { fyi: true } : {}),
+    ...(Number(r.urgent) === 1 ? { urgent: true } : {}),
     ...(r.report ? { report: JSON.parse(str(r.report)) as CrewReport } : {}),
     ...(r.notice ? { notice: JSON.parse(str(r.notice)) as OfficeNotice } : {}),
   };
@@ -1297,7 +1389,8 @@ export function reportText(r: CrewReport): string {
 function toDelivery(d: Row, now: number): Delivery {
   const claimed = opt(d.claimed_at);
   const uncertain = str(d.state) === "queued" && d.claim_transport === "integration" && claimed !== null && now - Date.parse(claimed) > ACK_GRACE_MS;
-  return { agentId: str(d.agent_id), state: str(d.state) as DeliveryState, error: uncertain ? "picked up by the session but not confirmed" : opt(d.error), updatedAt: str(d.updated_at) };
+  return { agentId: str(d.agent_id), state: str(d.state) as DeliveryState, error: uncertain ? "picked up by the session but not confirmed" : opt(d.error), updatedAt: str(d.updated_at),
+    ...(d.state === "sending" && d.handed ? { onItsWay: true } : {}) };
 }
 
 function toWork(r: Row): Work {

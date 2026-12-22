@@ -2,7 +2,7 @@
 // panel and the board both show.
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { ItemTalk, Message, MessageKind, WorkState, Work, WorldAgent, WorldState, WorldTeam } from "../../shared/types.ts";
+import type { Delivery, ItemTalk, Message, MessageKind, WorkState, Work, WorldAgent, WorldState, WorldTeam } from "../../shared/types.ts";
 import { api } from "../api.ts";
 import { leftBeforeArrival } from "../../shared/delivery.ts";
 import { ago } from "../format.ts";
@@ -16,6 +16,9 @@ import { replyDid } from "../itemThread.ts";
 import { agentTurn } from "../turn.ts";
 
 const DELIVERY_LABEL = { queued: "waiting until free", sending: "typing…", delivered: "took it up", failed: "not delivered" } as const;
+/** A message in the running turn is on its way until that turn reads it. */
+const deliveryStep = (d: Delivery | undefined) => (d?.onItsWay ? "on-its-way" : d?.state ?? null);
+const deliveryLabel = (d: Delivery): string => (d.onItsWay ? "on its way" : DELIVERY_LABEL[d.state]);
 
 /** Between the sender and the people it went to: "Karl hands over to Agnes". */
 const VERB: Record<MessageKind, string> = { instruction: "to", message: "to", handoff: "hands over to", review: "reviewed the work of" };
@@ -174,7 +177,7 @@ function Deliveries({ message, agents, onError }: { message: Message; agents: Ma
     <div className="order-meta">
       {message.deliveries.map((d) => (
         <span key={d.agentId} className={`delivery ${d.state}`} title={d.error ?? undefined}>
-          {agents.get(d.agentId)?.name ?? "someone"}: {leftBeforeArrival(d, agents.get(d.agentId)) ? "left before it arrived" : DELIVERY_LABEL[d.state]}
+          {agents.get(d.agentId)?.name ?? "someone"}: {leftBeforeArrival(d, agents.get(d.agentId)) ? "left before it arrived" : deliveryLabel(d)}
           {d.state === "failed" && !leftBeforeArrival(d, agents.get(d.agentId)) ? (
             <button className="ghost small" onClick={() => void api.retryDelivery(message.id, d.agentId).catch((e: Error) => onError(e.message))}>Retry</button>
           ) : null}
@@ -342,7 +345,7 @@ export function Conversation({ agent, messages, between, onOpenItem }: { agent: 
   const mine = Boolean(newest && !newest.fromAgentId);
   const delivery = !newest || !mine ? null
     : newest.onItem?.reply ? (newest.onItem.reply.state === "delivered" ? "item-delivered" : newest.onItem.reply.state === "failed" ? "item-failed" : newest.onItem.reply.state === "stale" ? null : "item-queued")
-    : newest.deliveries.find((d) => d.agentId === agent.id)?.state ?? null;
+    : deliveryStep(newest.deliveries.find((d) => d.agentId === agent.id));
   const turn = newest && !(mine && newest.onItem?.reply?.state === "stale") ? agentTurn(agent.name, { name: agent.name, status: agent.status, doing: agent.doing }, { mine, delivery, at: newest.createdAt }) : null;
   return (
     <>
@@ -363,7 +366,7 @@ export function Conversation({ agent, messages, between, onOpenItem }: { agent: 
             <div className="say-head">
               {mine ? "You" : <>{side === "office" ? "The office" : agent.name} <span className="for-you">{side === "office" ? "notice to you" : "to you"}</span></>}
               {m.allLeads ? " · All-leads broadcast" : m.kind === "instruction" ? " to the project" : ""} · {ago(m.createdAt)}
-              {delivery && delivery.state !== "delivered" ? ` · ${leftBeforeArrival(delivery, agent) ? "left before it arrived" : DELIVERY_LABEL[delivery.state]}` : ""}
+              {delivery && delivery.state !== "delivered" ? ` · ${leftBeforeArrival(delivery, agent) ? "left before it arrived" : deliveryLabel(delivery)}` : ""}
               {delivery?.state === "failed" && !leftBeforeArrival(delivery, agent) ? <button className="ghost small" onClick={() => void api.retryDelivery(m.id, agent.id).catch((e: Error) => setError(e.message))}>Retry</button> : null}
             </div>
             {m.text ? <div className="say-text">{m.text}</div> : null}

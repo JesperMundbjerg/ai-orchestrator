@@ -119,6 +119,8 @@ export class PiDriver implements SessionDriver {
   private running = false;
   /** A prompt was sent and its run has not begun. */
   private awaiting = false;
+  /** Pi is making its conversation shorter, during a run too. */
+  private compacting = false;
   private stopping: Stopping | null = null;
   private ending = false;
   private blocked: string | null = null;
@@ -173,6 +175,10 @@ export class PiDriver implements SessionDriver {
   get free(): boolean {
     const state = this.state;
     return state === "idle" || state === "error";
+  }
+
+  get steerable(): boolean {
+    return this.state === "working" && this.running && !this.compacting;
   }
 
   /** A spent allowance is the usage limit; any other account error, a sign-in that failed (accountError). */
@@ -431,7 +437,11 @@ export class PiDriver implements SessionDriver {
       case "message_end":
         this.messageEnded(e.message as PiMessage | undefined);
         return;
+      case "compaction_start":
+        this.compacting = true;
+        return;
       case "compaction_end":
+        this.compacting = false;
         // A failed compaction has no result: Pi gives undefined, which its JSON line leaves out (its docs say null).
         if (e.result == null && e.aborted !== true && typeof e.errorMessage === "string") this.failed(e.errorMessage, "compaction failed");
         this.emit({ type: "conversation" });
@@ -458,6 +468,7 @@ export class PiDriver implements SessionDriver {
 
   private runSettled(): void {
     this.running = false;
+    this.compacting = false;
     this.awaiting = false;
     this.executing.clear();
     this.wakeSettled();

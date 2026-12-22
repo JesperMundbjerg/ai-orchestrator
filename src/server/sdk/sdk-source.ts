@@ -6,7 +6,7 @@
 // reattaches every session whose keeper still runs. Nothing here starts a session by itself: until a start path chooses
 // this backend (the crew-tree rule, a later step), it has none, and the office is as it was.
 
-import { randomUUID } from "node:crypto";
+import { randomUUID, type UUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -37,6 +37,7 @@ import { commandsAt, crewShape, keepCommands, keptCommands, keptLacks, leadShape
 import { type PermissionRules, personRules, settingsFiles } from "./claude-permissions.ts";
 import { readConversation } from "./claude-conversation.ts";
 import { canResume, locateTranscript, recordedUuids } from "./claude-transcript.ts";
+import { follow, type Look, RecordWatch, type Taken } from "./taken.ts";
 import { KeeperLink, launchKeeper, readKeeperRecord } from "./keeper-client.ts";
 import type { PermissionItems } from "./permission-items.ts";
 import { projectInstructions } from "./project-instructions.ts";
@@ -261,6 +262,8 @@ export interface SdkSourceOptions {
   permissions?: PermissionItems;
   /** How long a delivery may wait for claude's receipt. */
   receiptMs?: number;
+  /** How often a message in a running turn is looked for, and how long after a session went its record is still awaited. */
+  taken?: { everyMs?: number; goneMs?: number };
   driver?: { wedgeMs?: number; settleMs?: number; graceMs?: number };
   /**
    * How long `released` waits for a session's keeper and claude to exit, before and after ending them by their record, and
@@ -293,6 +296,9 @@ export class SdkSource {
   /** Sessions a start found running and has not joined yet (`pickingUp`). */
   private readonly reattaching = new Map<string, SdkSessionRecord>();
   private pickingUpUntil = 0;
+  /** Messages written into running turns, by uuid: what the harness said of each, and who waits to hear it. */
+  private readonly steered = new Map<string, { said: Taken | null; heard: () => void }>();
+  private halted = false;
   /** Records opened to resume a given conversation: their start is refused when claude has no record of it. */
   private readonly resumeOnly = new Set<string>();
   private readonly memory = new Map<string, Map<string, unknown>>();
@@ -355,6 +361,65 @@ export class SdkSource {
     if (outcome === "taken" || this.arrived(entry, uuid)) return;
     if (outcome === "gone") throw new AgentStartingError(`${entry.record.name ?? handle} stopped before taking the message in`);
     throw new Error(`${entry.record.name ?? handle} did not take the message in within ${Math.round((this.options.receiptMs ?? 60_000) / 1000)} s`);
+  }
+
+  /** A turn runs that an urgent message can go into now. */
+  canSteer(handle: string): boolean {
+    return this.entries.get(recordId(handle))?.driver.steerable ?? false;
+  }
+
+  /**
+   * Writes a message into the running turn, for the agent to read when the tool calls that run have ended. Nothing is
+   * interrupted. False: not written, still the office's. Whether it was taken in is `taken`'s to say.
+   */
+  steer(handle: string, text: string, said: Said, uuid: string): boolean {
+    const entry = this.entries.get(recordId(handle));
+    if (!entry?.driver.steerable) return false;
+    this.steered.set(uuid, { said: null, heard: () => {} });
+    if (entry.driver.deliver({ uuid: uuid as UUID, text, said, priority: "next" })) return true;
+    this.steered.delete(uuid);
+    return false;
+  }
+
+  /**
+   * How a message `steer` wrote ended, also one an earlier office wrote: the session outlives the office, and its record
+   * is on disk. Null when this office stops first.
+   */
+  async taken(handle: string, uuid: string): Promise<Taken | null> {
+    const id = recordId(handle);
+    const letter = this.steered.get(uuid) ?? { said: null, heard: () => {} };
+    this.steered.set(uuid, letter);
+    const watch = new RecordWatch(uuid);
+    const recorded = async (record: SdkSessionRecord): Promise<boolean> => {
+      if (!record.sessionId) return false;
+      if (record.harness === "pi") return piRecorded(record.sessionId, uuid);
+      const home = (this.entries.get(id)?.person ?? await this.runtime.person(record.cwd)).home;
+      return watch.look(locateTranscript(home, record.cwd, record.sessionId));
+    };
+    const look = async (): Promise<Look> => {
+      const record = this.sessions.get(id);
+      if (!record) return { said: letter.said ?? { taken: false, again: false, why: "the office has no record of the session it was given to; it may have arrived" }, recorded: false, session: "gone" };
+      const session = record.state === "cut" || record.state === "ended" ? "gone" : this.entries.get(id)?.driver.free ? "free" : "running";
+      return { said: letter.said, recorded: await recorded(record), session };
+    };
+    const pause = (ms: number) => new Promise<void>((resolve) => {
+      if (letter.said) return resolve();
+      const timer = setTimeout(resolve, ms);
+      timer.unref();
+      letter.heard = () => { clearTimeout(timer); resolve(); };
+    });
+    try {
+      return await follow({ look, pause, halted: () => this.halted, ...this.options.taken, freeMs: this.options.receiptMs });
+    } finally {
+      this.steered.delete(uuid);
+    }
+  }
+
+  private heard(uuid: string, said: Taken): void {
+    const letter = this.steered.get(uuid);
+    if (!letter) return;
+    letter.said ??= said;
+    letter.heard();
   }
 
   /**
@@ -787,6 +852,8 @@ export class SdkSource {
 
   /** The office goes: every session stays with its keeper, for the next office to reattach. */
   stop(): void {
+    this.halted = true;
+    for (const letter of this.steered.values()) letter.heard();
     for (const entry of this.entries.values()) {
       entry.connection.detach();
       entry.markGone();
@@ -1015,10 +1082,12 @@ export class SdkSource {
   private take(entry: Entry, event: DriverEvent): void {
     if (event.type === "receipt") {
       entry.receipts.get(event.uuid)?.taken();
+      this.heard(event.uuid, { taken: true });
       return;
     }
     if (event.type === "refused") {
       entry.receipts.get(event.uuid)?.refused({ why: event.why, later: event.later });
+      this.heard(event.uuid, { taken: false, again: event.later, why: event.why });
       return;
     }
     // Asks come before the session is registered too: a reattach's redelivered requests arrive while it opens.

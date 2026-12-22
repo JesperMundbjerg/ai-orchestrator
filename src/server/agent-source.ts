@@ -7,6 +7,7 @@ import type { Said } from "../shared/envelope.ts";
 import type { ConversationEntry, Harness, Presence, SessionInput } from "../shared/types.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
 import type { LeftoverSession } from "./sdk/sdk-source.ts";
+import type { Taken } from "./sdk/taken.ts";
 
 /**
  * Where a session the office runs itself is opened (`openSession`): its agent, team and worktree, its seat, and the harness's
@@ -58,6 +59,12 @@ export interface AgentSource {
    * on to the harness (the founder's words as the human's, an agent's as a peer's); herdr types text and has no use for it.
    */
   prompt(paneId: string, text: string, said?: Said): Promise<void>;
+  /** A turn runs there that an urgent message can go into now. The office's own sessions only: a terminal's agent hears at its turn's end. */
+  canSteer?(paneId: string): boolean;
+  /** Writes a message into the running turn, interrupting nothing; false: not written. `uuid` names it for `taken`. */
+  steer?(paneId: string, text: string, said: Said, uuid: string): boolean;
+  /** How a message `steer` wrote ended, also before a restart of the office; null when the office stops first. */
+  taken?(paneId: string, uuid: string): Promise<Taken | null>;
   /** Tells you something, wherever you are working. */
   notify(title: string, body: string): Promise<void>;
   /** Brings the agent's conversation to the front: herdr focuses its pane. */

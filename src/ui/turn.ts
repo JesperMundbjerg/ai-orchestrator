@@ -78,13 +78,14 @@ export function itemTurn({ item, task, replies, messages = [], thread }: { item:
  * Whose move a conversation with an agent waits on: your newest line (an office message or a reply on an item) and
  * how far it got, or the agent's newest answer.
  */
-export function agentTurn(name: string, agent: AgentGlance | null, newest: { mine: boolean; delivery: DeliveryState | "item-queued" | "item-delivered" | "item-failed" | null; at: string } | null, now = Date.now()): TurnLine | null {
+export function agentTurn(name: string, agent: AgentGlance | null, newest: { mine: boolean; delivery: DeliveryState | "on-its-way" | "item-queued" | "item-delivered" | "item-failed" | null; at: string } | null, now = Date.now()): TurnLine | null {
   if (!newest) return null;
   const doing = doingNow(agent);
   if (!newest.mine) return { text: join(`${name} answered ${ago(newest.at, now)}`, "Your turn"), tone: "you" };
   switch (newest.delivery) {
     case "failed": case "item-failed": return { text: `Not delivered to ${name} · Your move: retry or write again`, tone: "warn" };
     case "queued": case "item-queued": return { text: join(`Sent · not with ${name} yet`, doing), tone: "them" };
+    case "on-its-way": return { text: join(`On its way · ${name} reads it when the running step ends`, doing), tone: "them" };
     case "sending": return { text: join(`Sent · typing it to ${name}`, doing), tone: "them" };
     default:
       if (doing?.startsWith("working")) return { text: join(`Sent · ${name} took it up`, doing), tone: "them" };

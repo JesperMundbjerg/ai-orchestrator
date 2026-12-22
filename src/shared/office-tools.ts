@@ -132,17 +132,18 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
       interim: Type.Optional(Type.Boolean({ description: "on a founder item: progress, your answer still owed" })),
       settles: Type.Optional(Type.Boolean({ description: "on a decision: the founder's words decided it" })),
       fyi: Type.Optional(Type.Boolean({ description: "nobody needs to act on it" })),
+      urgent: Type.Optional(Type.Boolean({ description: "lead to crew: read mid-turn" })),
     }),
-    async run({ to, thread, text, interim, settles, fyi }, context) {
+    async run({ to, thread, text, interim, settles, fyi, urgent }, context) {
       if (to !== undefined && thread !== undefined) refuse("say to a name or on a thread, not both");
       if (to === undefined && thread === undefined) refuse("say needs to (a name, a team or founder) or thread (the turn you answer)");
       if (!text.trim()) refuse("text is empty");
       if ((interim || settles) && thread === undefined) refuse("interim and settles answer on a founder item: say on the thread= of its turn");
-      const flags = { ...(interim ? { interim } : {}), ...(settles ? { settles } : {}), ...(fyi ? { fyi } : {}) };
+      const flags = { ...(interim ? { interim } : {}), ...(settles ? { settles } : {}), ...(fyi ? { fyi } : {}), ...(urgent ? { urgent } : {}) };
       const m = await context.client.say({ ...(to !== undefined ? { to } : { thread }), text, ...flags, clientId: clientId(context) });
       // On a founder item's thread the answer is on the item, where the founder reads it.
       if ("itemId" in m) return receipt({ message: m.id, thread, item: m.kind === "interim" ? "progress" : m.settles ? "settled" : "answered" });
-      return receipt({ message: m.id, thread: m.thread, founder: m.toFounder || undefined, reached: m.deliveries.length });
+      return receipt({ message: m.id, thread: m.thread, founder: m.toFounder || undefined, reached: m.deliveries.length, waits: urgent ? m.deliveries.flatMap((d) => d.waits ?? []).join("; ") || undefined : undefined });
     },
   }),
   tool({
@@ -178,7 +179,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
     parameters: Type.Object({
       key: str("stable id (a-z, 0-9, -); the same key revises it"), question: str(`the question itself, ${TITLE_LIMIT}`),
       what: str("the change"), why: str(), gain: str("expected, against a baseline"), architecture: str("simpler or not; new risks"),
-      if_unanswered: opt("what happens if nobody answers"),
+      if_unanswered: opt(),
       options: Type.Optional(Type.Array(Type.Object({ label: Type.String(), consequence: Type.String({ description: `${MIN_CONSEQUENCE}+ characters: what changes, what the founder gets, cost or risk, undoable or not` }) }), { description: "two or three, or none for an open question" })),
       recommend: opt("label: why"),
     }),
@@ -314,7 +315,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   tool({
     name: "crew_revive", roles: ["lead"], core: [],
     description: "Bring back a member in its conversation: one a restart cut, or in a revived project one finished.",
-    parameters: Type.Object({ member: str("its name") }),
+    parameters: Type.Object({ member: str() }),
     async run(a, context) {
       const back = await context.client.crewRevive({ member: a.member }, { timeoutMs: 120_000 });
       return receipt({ name: back.name, note: back.note });

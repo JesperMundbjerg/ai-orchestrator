@@ -70,6 +70,8 @@ export interface SessionDriver {
   readonly why: string | null;
   /** Free for the next queued delivery. */
   readonly free: boolean;
+  /** A turn runs that an urgent message can go into: nothing is asked of the person, stopped, ended or compacted. */
+  readonly steerable: boolean;
   /**
    * Why the session stopped on its own and waits for no answer (state "error"), in plain words: its usage limit reached,
    * or its account needing attention. Null in any other state. It is free all the while: the next delivery is written and

@@ -51,7 +51,9 @@ makes the product simpler or adds risk. The answer comes on the same id: pass it
 `inbox comment --help` has every rule for comments.
 
 **Fewer messages.** Add `--fyi` to an `inbox say` nobody needs to act on: it starts no turn, and is read with the next
-one. The office itself tells whose turn it is in a run and when the run is ready to land: do not write that.
+one. When a member at work must stop or was told something wrong, add `--urgent`: it goes into the running turn, unless
+the member works in a terminal, which the answer says. New work is never urgent. The office itself tells whose turn it
+is in a run and when the run is ready to land: do not write that.
 
 ## A standing team
 

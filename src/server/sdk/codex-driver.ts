@@ -158,6 +158,10 @@ export class CodexDriver implements SessionDriver {
     return this.state === "error" ? this.blocked : this.reason;
   }
 
+  get steerable(): boolean {
+    return this.state === "working" && this.running && !!this.turnId;
+  }
+
   get free(): boolean {
     const state = this.state;
     return state === "idle" || state === "error";

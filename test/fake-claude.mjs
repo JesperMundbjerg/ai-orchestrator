@@ -14,6 +14,8 @@
 //                     left in the background ends; with ask, that turn asks for Bash first
 //   anything else     echoed back
 // A message the office delivered starts with its header (`[office · …]` or `<office …>`): the verb is the first word after it.
+// With $FAKE_CLAUDE_READS_AT_END a message written into a running turn is read when the turn's work ends, as claude reads one
+// when its tool calls have ended: recorded as an attachment that names it, and not replayed (whether claude does is not known).
 // It logs what it reads and writes to $FAKE_CLAUDE_LOG (JSON lines), when set.
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -48,6 +50,7 @@ const respond = (request_id, response) => out({ type: "control_response", respon
 let turn = null; // { end(reason) }
 const pendingAsks = new Map(); // request_id -> { request, resolve }
 const queue = [];
+const unread = []; // written into the running turn, not read yet
 let inited = false;
 
 function assistant(text) {
@@ -57,6 +60,7 @@ function assistant(text) {
 }
 
 function finish(subtype = "success") {
+  for (const m of unread.splice(0)) record({ type: "attachment", uuid: randomUUID(), attachment: { type: "queued_command", commandMode: "prompt", source_uuid: m.uuid, prompt: m.message.content } });
   out({ type: "result", subtype, is_error: subtype !== "success", result: "", num_turns: 1, session_id: sessionId, uuid: randomUUID() });
   state("idle");
   turn = null;
@@ -210,6 +214,7 @@ function handle(message) {
   if (message.type === "user") {
     note({ user: message.uuid });
     if (turn && message.priority === "later") queue.push(message);
+    else if (turn && process.env.FAKE_CLAUDE_READS_AT_END) unread.push(message);
     else if (turn) {
       if (replays) out({ ...message, isReplay: true, session_id: sessionId });
       record({ type: "user", uuid: message.uuid, message: message.message });

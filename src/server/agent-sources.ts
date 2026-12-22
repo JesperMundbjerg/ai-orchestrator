@@ -11,12 +11,16 @@ import type { AgentSource, CutSession, LiveAgent, SessionPlace } from "./agent-s
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
 import type { PresenceSource } from "./inbox.ts";
 import type { LeftoverSession } from "./sdk/sdk-source.ts";
+import type { Taken } from "./sdk/taken.ts";
 
 /** What the composite needs of the SDK backend (sdk/sdk-source.ts SdkSource). */
 export interface SessionSource {
   live(): LiveAgent[];
   canPrompt(handle: string): Promise<boolean>;
   prompt(handle: string, text: string, said?: Said): Promise<void>;
+  canSteer?(handle: string): boolean;
+  steer?(handle: string, text: string, said: Said, uuid: string): boolean;
+  taken?(handle: string, uuid: string): Promise<Taken | null>;
   startAgent(handle: string, name: string, harness: Harness, args: string[]): Promise<void>;
   closePane(handle: string): Promise<void>;
   rename(handle: string, name: string): Promise<void>;
@@ -110,6 +114,18 @@ export class AgentSources implements AgentSource {
 
   prompt(handle: string, text: string, said?: Said): Promise<void> {
     return isSession(handle) ? this.sessions.prompt(handle, text, said) : this.herdr.prompt(handle, text, said);
+  }
+
+  canSteer(handle: string): boolean {
+    return isSession(handle) && (this.sessions.canSteer?.(handle) ?? false);
+  }
+
+  steer(handle: string, text: string, said: Said, uuid: string): boolean {
+    return isSession(handle) && (this.sessions.steer?.(handle, text, said, uuid) ?? false);
+  }
+
+  async taken(handle: string, uuid: string): Promise<Taken | null> {
+    return isSession(handle) && this.sessions.taken ? this.sessions.taken(handle, uuid) : null;
   }
 
   // An SDK session is held by the office; herdr's agents are held by their panes, unless herdr says otherwise.

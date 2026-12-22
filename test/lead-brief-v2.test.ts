@@ -226,6 +226,8 @@ const LEDGER: Entry[] = [
   { v1: "The answer comes on the same id", home: "brief", says: "its answer comes on the same id, for whoever has it" },
   { v1: "has every rule for comments", office: "the comment tool's own words and refusals carry its rules" },
   { v1: "to an `inbox say` nobody needs to act on", home: "brief", says: "Mark a message nobody needs to act on with fyi (say)" },
+  { v1: "must stop or was told something wrong", home: "brief", says: "mark that urgent (say)" },
+  { v1: "New work is never urgent", home: "brief", says: "New work is never urgent" },
   { v1: "The office itself tells whose turn it is in a run", home: "brief", says: "The office itself tells whose turn it is in a run and when the run is ready to land: do not write that" },
   // A standing team
   { v1: "You work from the main checkout", home: "brief", says: "You work from the main checkout and read only" },

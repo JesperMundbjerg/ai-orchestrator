@@ -43,7 +43,10 @@ export function canResume(home: string, cwd: string, sessionId: string): boolean
   return locateTranscript(home, cwd, sessionId) !== null;
 }
 
-/** Which of these message uuids claude recorded: a prompt is recorded under the uuid it was sent with. */
+/**
+ * Which of these message uuids claude recorded: a prompt is recorded under the uuid it was sent with, and one read in the
+ * middle of a turn as an attachment that names it `source_uuid`.
+ */
 export function recordedUuids(path: string | null, uuids: Iterable<string>): Set<string> {
   const found = new Set<string>();
   if (!path) return found;
@@ -53,7 +56,7 @@ export function recordedUuids(path: string | null, uuids: Iterable<string>): Set
   } catch {
     return found;
   }
-  for (const uuid of uuids) if (text.includes(`"uuid":"${uuid}"`)) found.add(uuid);
+  for (const uuid of uuids) if (text.includes(`"uuid":"${uuid}"`) || text.includes(`"source_uuid":"${uuid}"`)) found.add(uuid);
   return found;
 }
 

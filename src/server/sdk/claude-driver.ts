@@ -92,6 +92,8 @@ export class ClaudeDriver implements SessionDriver {
   /** A prompt was written and its turn has not begun. */
   private awaiting = false;
   private statesSeen = false;
+  /** Claude is making its conversation shorter: a message written now could be left out of what it goes on with. */
+  private compacting = false;
   private stopping: Stopping | null = null;
   private ending = false;
   private accountError: string | null = null;
@@ -145,6 +147,10 @@ export class ClaudeDriver implements SessionDriver {
   get free(): boolean {
     const state = this.state;
     return state === "idle" || state === "error";
+  }
+
+  get steerable(): boolean {
+    return this.state === "working" && this.running && !this.compacting;
   }
 
   get stoppedWhy(): string | null {
@@ -390,6 +396,10 @@ export class ClaudeDriver implements SessionDriver {
       if (message.permissionMode !== asked) this.note(`claude runs in permission mode ${message.permissionMode}; it was asked for ${asked}`);
       return;
     }
+    if (message.type === "system" && message.subtype === "status") {
+      this.compacting = message.status === "compacting";
+      return;
+    }
     if (message.type === "system" && message.subtype === "session_state_changed") {
       this.statesSeen = true;
       if (message.state === "running") {
@@ -467,6 +477,7 @@ export class ClaudeDriver implements SessionDriver {
   /** The turn is over: nothing it began still runs, nothing it asked still waits, an interrupt of it has landed. */
   private turnOver(): void {
     this.running = false;
+    this.compacting = false;
     this.awaiting = false;
     this.executing.clear();
     this.wakeSettled();

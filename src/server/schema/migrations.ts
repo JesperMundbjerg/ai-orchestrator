@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads, messageUrgent];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1143,4 +1143,14 @@ export function commentReads(db: DatabaseSync): void {
     agent_id TEXT NOT NULL, comment_id TEXT NOT NULL REFERENCES page_comments(id), n INTEGER NOT NULL,
     PRIMARY KEY (agent_id, comment_id)
   )`);
+}
+
+/**
+ * Append-only migration 66: a lead's message to its own crew marked urgent (`inbox say --urgent`), which may go into a running
+ * turn; and the hand-over of a delivery written into one (`<session handle> <uuid>`), set while it is `sending`, by which an
+ * office that starts again follows it to its end instead of failing it. No older message or delivery has either.
+ */
+export function messageUrgent(db: DatabaseSync): void {
+  addColumn(db, "messages", "urgent", "INTEGER NOT NULL DEFAULT 0 CHECK (urgent IN (0, 1))");
+  addColumn(db, "message_deliveries", "handed", "TEXT");
 }
