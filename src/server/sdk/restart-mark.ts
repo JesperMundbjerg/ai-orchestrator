@@ -1,0 +1,116 @@
+// The mark a lead's restart leaves on disk from before its pane closes until it is over (move.ts `restart`), so an office
+// that stops in that minute does not leave the lead not running: the next one finds it and resumes the lead, once. And how
+// the office tells whether a conversation still runs anywhere on this Mac, which must be sure before it is resumed: two
+// processes on one conversation would each write their own half of it.
+import { execFile } from "node:child_process";
+import { readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { within } from "../teamstore.ts";
+
+export interface RestartMark {
+  agentId: string;
+  /** The session as it ran before: what it is resumed as. */
+  name: string;
+  cwd: string;
+  sessionId: string;
+  model: string | null;
+  effort: string | null;
+  /** The talk version it ran on, and the one it was being restarted on. */
+  was: 1 | 2;
+  talk: 1 | 2;
+  /** Its new pane, once there is one. */
+  pane: string | null;
+  /** When the restart began (ms since the epoch). */
+  at: number;
+  /** An office has resumed it from this mark already: none does so again. */
+  tried?: boolean;
+}
+
+export interface RestartMarks {
+  read(): RestartMark | null;
+  write(mark: RestartMark): void;
+  clear(): void;
+}
+
+export function restartMarks(dir: string): RestartMarks {
+  const path = join(dir, "lead-restart.json");
+  return {
+    read() {
+      try {
+        const mark = JSON.parse(readFileSync(path, "utf8")) as RestartMark;
+        return mark && typeof mark.agentId === "string" && typeof mark.sessionId === "string" && typeof mark.cwd === "string" && typeof mark.name === "string" ? mark : null;
+      } catch {
+        return null;
+      }
+    },
+    write(mark) {
+      writeFileSync(`${path}.new`, JSON.stringify(mark), { mode: 0o600 });
+      renameSync(`${path}.new`, path);
+    },
+    clear: () => rmSync(path, { force: true }),
+  };
+}
+
+/** What the Mac says of its processes, as the reading below needs it; injected in tests. */
+export interface Processes {
+  /** `ps -axo pid=,command=`. */
+  list(): Promise<string>;
+  /** The working folder of a process, or null when it cannot be read. */
+  cwd(pid: number): Promise<string | null>;
+}
+
+const out = (command: string, args: string[]) => new Promise<string>((resolve, reject) => {
+  execFile(command, args, { encoding: "utf8", timeout: 10_000, maxBuffer: 20_000_000 }, (err, stdout) => (err && !stdout ? reject(err) : resolve(String(stdout ?? ""))));
+});
+
+export const PROCESSES: Processes = {
+  list: () => out("ps", ["-axo", "pid=,command="]),
+  cwd: async (pid) => /^n(.+)$/m.exec(await out("lsof", ["-a", "-d", "cwd", "-p", String(pid), "-F", "n"]).catch(() => ""))?.[1] ?? null,
+};
+
+/** Whether a command line is a claude itself: by its name, or its installed file. */
+function isClaude(command: string): boolean {
+  const program = command.split(/ -{1,2}[a-z]/, 1)[0]!.trim();
+  return basename(program) === "claude" || /\/claude\/versions\/[^/]+$/.test(program);
+}
+
+/** Which conversation the claude with this pid says it has, in the file it keeps of itself while it runs. */
+function saysOf(home: string): Map<number, string> {
+  const said = new Map<number, string>();
+  const folder = join(home, ".claude", "sessions");
+  let names: string[] = [];
+  try { names = readdirSync(folder); } catch { /* none kept */ }
+  for (const name of names) {
+    if (!/^\d+\.json$/.test(name)) continue;
+    try {
+      const one = JSON.parse(readFileSync(join(folder, name), "utf8")) as { pid?: unknown; sessionId?: unknown };
+      if (typeof one.pid === "number" && typeof one.sessionId === "string") said.set(one.pid, one.sessionId);
+    } catch { /* being written, or not one of these */ }
+  }
+  return said;
+}
+
+const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
+
+/**
+ * Whether a process on this Mac has the conversation: "runs", "no", or why it cannot be told. It runs when a command line
+ * names it or a claude says it has it. A claude that says nothing about itself may have it when it works in the checkout.
+ */
+export async function conversationRuns(sessionId: string, cwd: string, home: string, processes: Processes = PROCESSES): Promise<"runs" | "no" | { unsure: string }> {
+  let table: string;
+  try { table = await processes.list(); } catch { return { unsure: "the Mac's list of processes could not be read" }; }
+  const rows = table.split("\n").flatMap((line) => {
+    const [, pid, command] = /^\s*(\d+)\s+(.+)$/.exec(line) ?? [];
+    return pid && command ? [{ pid: Number(pid), command }] : [];
+  });
+  if (!rows.length) return { unsure: "the Mac's list of processes could not be read" };
+  if (rows.some((r) => r.command.includes(sessionId))) return "runs";
+  const said = saysOf(home);
+  const claudes = rows.filter((r) => isClaude(r.command));
+  if (claudes.some((r) => said.get(r.pid) === sessionId)) return "runs";
+  for (const { pid } of claudes.filter((r) => !said.has(r.pid))) {
+    const folder = await processes.cwd(pid);
+    if (!folder || within(real(folder), real(cwd))) return { unsure: `a claude (pid ${pid}) runs ${folder ? "in its checkout" : "where the office cannot see"}, and which conversation it has cannot be told` };
+  }
+  return "no";
+}

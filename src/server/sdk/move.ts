@@ -8,6 +8,7 @@
 // Before its first move a lead on today's talk is restarted on v2 in its terminal (`restart`), which gives it the office's
 // tools and changes nothing else; the same call takes it back. What is said to it meanwhile waits until its new session
 // reads the version it was started on.
+// A restart the office itself was stopped in is picked up by the next office from a mark on disk (`unfinished`).
 // The same composition starts again in the office a session a reboot cut (`resumeCut`, for login-resume.ts).
 
 import { basename } from "node:path";
@@ -18,6 +19,7 @@ import { carriedEffort } from "../crewtree.ts";
 import { InboxError } from "../errors.ts";
 import { within } from "../teamstore.ts";
 import { talkFlags } from "../talkflags.ts";
+import type { RestartMark, RestartMarks } from "./restart-mark.ts";
 import type { CutTry, SdkSessionRecord } from "./sessions.ts";
 
 const FREE: ReadonlySet<string> = new Set(["idle", "done"]);
@@ -81,6 +83,14 @@ export interface MoveOptions {
   typing?: (agentId: string) => boolean;
   /** How long a restarted session's tools may take to answer the office. */
   readsMs?: number;
+  /** The mark of a restart under way, on disk (restart-mark.ts). */
+  marks?: RestartMarks;
+  /** Whether any process on this Mac has the conversation (restart-mark.ts conversationRuns). */
+  runs?: (sessionId: string, cwd: string) => Promise<"runs" | "no" | { unsure: string }>;
+  /** When this Mac started (ms since the epoch). */
+  booted?: () => number;
+  /** How long nothing may be seen of a conversation before the office takes it that nothing runs it. */
+  quietMs?: number;
   /** A session started again at a lower effort than it ran at, since its model may not run at that one: said once (`how`: "at high effort, …"). */
   lowered?: (agent: KnownAgent, how: string) => void;
   /** How long a closed pane may take to be gone from herdr. */
@@ -108,15 +118,19 @@ function placed(at: Omit<Place, "lowered">): Place {
 }
 
 const SDK = "sdk:";
+/** A pane a stopped office opened longer ago than this may be the founder's by now: it is not closed. */
+const PANE_OURS_MS = 10 * 60_000;
 
 export class Moves {
   private o: Required<Omit<MoveOptions, "terminal">> & { terminal: MoveTerminal | null };
   private moving = new Set<string>();
   /** The one restart under way: whose it is, its conversation, and its new pane once there is one. */
-  private underway: { agentId: string; sessionId: string | null; pane: string | null } | null = null;
+  private underway: { agentId: string; sessionId: string | null; pane: string | null; mark: RestartMark | null } | null = null;
+  /** The office is stopping: a restart goes no further, and its mark stays for the next office. */
+  private stopped = false;
 
   constructor(options: MoveOptions) {
-    this.o = { changed: () => {}, held: () => new Set(), lowered: () => {}, talk: () => 1, brief: () => null, known: () => null, crewWorktree: () => true, setTalk: () => {}, typing: () => false, readsMs: 60_000, goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
+    this.o = { changed: () => {}, held: () => new Set(), lowered: () => {}, talk: () => 1, brief: () => null, known: () => null, crewWorktree: () => true, setTalk: () => {}, marks: { read: () => null, write: () => {}, clear: () => {} }, runs: async () => ({ unsure: "this office cannot tell" }), booted: () => 0, quietMs: 10_000, typing: () => false, readsMs: 60_000, goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
   }
 
   /** Where the founder can move `agent` (its capability): what can be read without the disk. Whether it is free is the move's check. */
@@ -176,14 +190,102 @@ export class Moves {
     if (this.underway) throw new InboxError(409, `${this.o.agents().find((a) => a.id === this.underway!.agentId)?.name ?? "a lead"} is being restarted; one at a time`);
     if (this.moving.has(agentId)) throw new InboxError(409, `${agent.name} is being moved already`);
     this.moving.add(agentId);
-    this.underway = { agentId, sessionId: null, pane: null };
+    this.underway = { agentId, sessionId: null, pane: null, mark: null };
     try {
       return await this.restartOn(agent, talk);
     } finally {
-      this.moving.delete(agentId);
-      this.underway = null;
-      this.o.changed();
+      this.over(agentId);
     }
+  }
+
+  /** The office stops: from now on nothing more is closed or started for a restart under way. */
+  stop(): void {
+    this.stopped = true;
+  }
+
+  private goOn(): void {
+    if (this.stopped) throw new Error("the office is stopping");
+  }
+
+  /** A restart is over, however it ended; one the office's own stop cut keeps its mark. */
+  private over(agentId: string): void {
+    if (this.stopped) return;
+    if (this.underway?.mark) this.o.marks.clear();
+    this.moving.delete(agentId);
+    this.underway = null;
+    this.o.changed();
+  }
+
+  private mark(more: Partial<RestartMark>): void {
+    const underway = this.underway!;
+    underway.mark = { ...underway.mark!, ...more };
+    this.o.marks.write(underway.mark);
+  }
+
+  /**
+   * At the office's start: a restart the last office was stopped in. Its lead's messages wait from this call on. When the
+   * office is sure nothing runs the conversation, it resumes the lead as it was before the restart, once; otherwise it
+   * starts nothing. Resolves with what the founder is told, or null when there was no such restart.
+   */
+  async unfinished(): Promise<{ agentId: string; title: string; body: string } | null> {
+    const mark = this.o.marks.read();
+    if (!mark) return null;
+    this.underway = { agentId: mark.agentId, sessionId: mark.sessionId, pane: mark.pane, mark };
+    this.moving.add(mark.agentId);
+    try {
+      const listed = this.o.agents().find((a) => a.id === mark.agentId);
+      const kept = listed ? null : this.o.known(mark.agentId);
+      const agent: KnownAgent | null = listed ?? (kept ? { ...kept, paneId: null } : null);
+      const name = agent?.name ?? mark.name;
+      const said = (how: string, body: string) => ({ agentId: mark.agentId, title: `${name} ${how}`, body });
+      const byHand = "The office started nothing. Claude keeps the conversation: once nothing runs it, `claude --resume` in its checkout picks it up.";
+      const cut = `The office stopped while ${name} was being restarted`;
+      const state = agent ? await this.whereNow(mark) : { unsure: "the office no longer knows it" };
+      if (state === "runs") return said("runs after a cut restart", `${cut}. Its conversation runs, so nothing was started. Its panel shows which talk version it reads now.`);
+      if (state !== "no") return said("may not be running", `${cut}, and the office is not sure that nothing runs its conversation: ${state.unsure}. ${byHand}`);
+      if (mark.tried) return said("is not running", `${cut}, and again while it was being resumed. ${byHand}`);
+      const at = placed({ agent: agent!, name: mark.name, cwd: mark.cwd, sessionId: mark.sessionId, model: mark.model, effort: mark.effort });
+      try {
+        this.goOn();
+        this.mark({ tried: true });
+        await this.endRestarted(name);
+        await this.startOn(at, mark.was);
+      } catch (err) {
+        return said("is not running", `${cut}, and it could not be resumed (${(err as Error).message}). Claude keeps the conversation: once nothing runs it, \`claude --resume\` in its checkout picks it up.`);
+      }
+      this.sayLowered(at);
+      return said("runs again as before", `${cut}. The office resumed it in its terminal, in the same conversation and as it was before, so it was not restarted: ask again when it suits.`);
+    } finally {
+      this.over(mark.agentId);
+    }
+  }
+
+  /** Whether a marked conversation runs somewhere now: sure only once nothing has been seen of it for a while. */
+  private async whereNow(mark: RestartMark): Promise<"runs" | "no" | { unsure: string }> {
+    // After a restart of the Mac, herdr brings its own sessions back, in its own time.
+    if (this.o.booted() > mark.at) return { unsure: "the Mac has restarted since, and herdr may bring it back itself" };
+    const terminal = this.o.terminal;
+    for (const end = Date.now() + this.o.goneMs; !terminal?.available(); await this.o.sleep(this.o.pollMs)) {
+      if (!terminal || Date.now() > end) return { unsure: "herdr is not answering" };
+    }
+    const look = async (): Promise<"runs" | "no" | { unsure: string }> => {
+      try { await terminal!.refresh?.(); } catch { return { unsure: "herdr is not answering" }; }
+      if (!terminal!.available()) return { unsure: "herdr is not answering" };
+      if (terminal!.live().some((l) => l.sessionId === mark.sessionId)) return "runs";
+      return this.o.runs(mark.sessionId, mark.cwd);
+    };
+    // Twice: herdr may still be closing the old pane, or starting claude in the new one.
+    const first = await look();
+    await this.o.sleep(this.o.quietMs);
+    const then = await look();
+    if (then !== "no") return then;
+    if (first !== "no") {
+      await this.o.sleep(this.o.quietMs);
+      const last = await look();
+      if (last !== "no") return last;
+    }
+    if (mark.pane && Date.now() - mark.at > PANE_OURS_MS) return { unsure: "the terminal it was to run in has been open for a while, and someone may be using it" };
+    return "no";
   }
 
   private async restartOn(agent: WorldAgent, talk: 1 | 2): Promise<AgentRestarted> {
@@ -213,6 +315,8 @@ export class Moves {
     const free = await terminal.canPrompt(pane);
     if (!free || this.o.typing(agent.id)) throw new InboxError(409, `${agent.name} is working; restart it once it is idle`);
     if (this.o.held().has(agent.id)) throw new InboxError(409, `${agent.name} is being switched to another harness`);
+    this.goOn();
+    this.mark({ agentId: agent.id, name: at.name, cwd: at.cwd, sessionId: at.sessionId, model: at.model, effort: at.effort, was, talk, pane: null, at: Date.now() });
     await this.closeTerminal(pane, agent.name);
     try {
       await this.startOn(at, talk);
@@ -232,12 +336,15 @@ export class Moves {
    */
   private async startOn(at: Place, talk: 1 | 2): Promise<void> {
     const terminal = this.o.terminal!;
+    this.goOn();
     this.o.setTalk(at.agent.id, 1);
     const pane = await terminal.openPane(at.cwd, null, at.agent.name);
     this.underway!.pane = pane;
+    this.mark({ pane });
+    this.goOn();
     await terminal.startAgent(pane, at.name, "claude", [...this.args(at, talk), ...resumeFlags(at.sessionId)]);
     if (talk === 1) return;
-    for (const end = Date.now() + this.o.readsMs; this.o.talk(at.agent.id) !== 2; await this.o.sleep(this.o.pollMs)) {
+    for (const end = Date.now() + this.o.readsMs; this.goOn(), this.o.talk(at.agent.id) !== 2; await this.o.sleep(this.o.pollMs)) {
       if (Date.now() > end) throw new Error(`the office's tools did not answer within ${Math.round(this.o.readsMs / 1000)} s`);
     }
   }
@@ -245,6 +352,7 @@ export class Moves {
   /** Ends what a failed restart started, so nothing holds the conversation when it is resumed. */
   private async endRestarted(name: string): Promise<void> {
     const pane = this.underway!.pane;
+    this.goOn();
     this.underway!.pane = null;
     if (pane) await this.closeTerminal(pane, name);
   }

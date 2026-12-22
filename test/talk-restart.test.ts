@@ -5,7 +5,7 @@
 // claude says v2 as `inbox mcp` does, when it first lists its tools. No process, no model.
 
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { AgentSource, LiveAgent } from "../src/server/agent-source.ts";
@@ -15,6 +15,7 @@ import { InboxError } from "../src/server/errors.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import type { PresenceSource } from "../src/server/inbox.ts";
 import { Moves, type MoveOffice, type MoveOptions } from "../src/server/sdk/move.ts";
+import { conversationRuns, type RestartMark, restartMarks } from "../src/server/sdk/restart-mark.ts";
 import { Switches } from "../src/server/switch.ts";
 import { officeToolsFlags } from "../src/server/talkflags.ts";
 import { World } from "../src/server/world.ts";
@@ -99,13 +100,22 @@ async function office(t: TestContext, extra: Partial<MoveOptions> = {}) {
   const recorded = { yes: true };
   const switching = new Set<string>();
   const model: { model: unknown; effort: unknown } = { model: { id: "claude-opus-5-6" }, effort: { current: "medium" } };
-  moves = new Moves({
+  // The mark on disk, as the next office finds it; and whether a process has the conversation, herdr showing it or not.
+  const disk = { mark: null as RestartMark | null };
+  const runs = { says: async (): Promise<"runs" | "no" | { unsure: string }> => (panes.some((p) => p.running) ? "runs" : "no") };
+  const boot = { at: 0 };
+  const newMoves = () => new Moves({
     terminal: herdr, office: { recorded: async () => recorded.yes } as unknown as MoveOffice,
     agents: () => world.state().agents.map((a) => (a.role === "lead" ? { ...a, ...model } as typeof a : a)),
     preview: () => preview.on, held: () => switching, talk: (id) => world.messages.talkOf(id), setTalk: (id, talk) => void world.messages.setTalk({ id }, talk),
     typing: (id) => world.messages.typing(id), brief: (_id, _cwd, talk) => `Brief on v${talk}.`,
-    changed: () => { world.invalidate(); void world.react(); }, readsMs: 60, goneMs: 200, pollMs: 1, ...extra,
+    changed: () => { world.invalidate(); void world.react(); }, readsMs: 60, goneMs: 200, pollMs: 1, quietMs: 5, booted: () => boot.at,
+    marks: { read: () => (disk.mark ? { ...disk.mark } : null), write: (m) => { calls.push("mark"); disk.mark = { ...m }; }, clear: () => { disk.mark = null; } },
+    runs: () => runs.says(), ...extra,
   });
+  moves = newMoves();
+  /** The office that ran is gone, and a new one starts on the same disk. */
+  const nextOffice = () => { moves = newMoves(); return moves.unfinished(); };
   const team = await world.createTeam({ name: "Orbit", standing: true });
   const at = (pane: string) => world.state().agents.find((a) => a.paneId === pane)!;
   const id = at("p-0").id;
@@ -127,7 +137,7 @@ async function office(t: TestContext, extra: Partial<MoveOptions> = {}) {
     for (const x of typed) assert.match(x.text, x.talk === 2 ? /^<office / : /^\[(?:office|Review inbox)/, `v${x.talk} in ${x.pane}: ${x.text.slice(0, 60)}`);
     assert.equal(db.prepare("SELECT count(*) AS n FROM message_deliveries WHERE agent_id = ? AND state != 'delivered'").get(id)!.n, 0);
   };
-  return { cwd, db, inbox, world, moves, panes, calls, typed, started, does, preview, recorded, switching, model, id, lead, say, settle };
+  return { get moves() { return moves; }, nextOffice, disk, runs, boot, cwd, db, inbox, world, panes, calls, typed, started, does, preview, recorded, switching, model, id, lead, say, settle };
 }
 
 test("a lead is restarted with the office's tools and v2's brief, and back without: the same conversation, name, model and effort", async (t) => {
@@ -135,7 +145,7 @@ test("a lead is restarted with the office's tools and v2's brief, and back witho
   assert.equal(o.lead().capabilities?.restartTalk, 2);
   assert.equal(o.lead().capabilities?.move, undefined, "no move into the office before");
   assert.deepEqual(await o.moves.restart(o.id, 2), { agentId: o.id, talk: 2 });
-  assert.deepEqual(o.calls, ["work", "close p-0", "open", "start", "started"]);
+  assert.deepEqual(o.calls, ["work", "mark", "close p-0", "open", "mark", "start", "started"]);
   const same = ["--model", "claude-opus-5-6", "--effort", "medium"];
   const resumed = ["--resume", SID, "--system-prompt-snapshot", "off"];
   assert.deepEqual(o.started[0], [...same, ...briefFlags("claude", o.cwd, "Brief on v2.", 2), ...resumed]);
@@ -333,4 +343,161 @@ test("the restart button follows the capability alone, and is enabled only while
   assert.equal(restartButton(lead({})), null);
   assert.deepEqual([restartButton(lead({ capabilities: { restartTalk: 2 } }))?.label, restartButton(lead({ capabilities: { restartTalk: 1 } }))?.label], ["Restart with the office's tools", "Restart without the office's tools"]);
   assert.equal(restartButton(lead({ status: "working", capabilities: { restartTalk: 2 } }))?.enabled, false);
+});
+
+/** The office is gone at `stage` of a restart to `to`: killed (its restart stops where it stands), or stopped in order. */
+async function goneAt(o: Awaited<ReturnType<typeof office>>, stage: string, to: 1 | 2, how: "killed" | "stopped"): Promise<void> {
+  let reached = () => {};
+  const there = new Promise<void>((r) => (reached = r));
+  o.does.at = async (at) => {
+    if (at !== stage) return;
+    reached();
+    if (how === "killed") await new Promise(() => {});
+    o.moves.stop();
+  };
+  const restart = o.moves.restart(o.id, to).then(() => {}, () => {});
+  await there;
+  if (how === "stopped") await restart;
+  o.does.at = async () => {};
+}
+
+for (const to of [2, 1] as const) {
+  for (const how of ["killed", "stopped"] as const) {
+    for (const stage of ["open", "start"] as const) {
+      test(`the office ${how} at "${stage}" while a lead goes to v${to}: the next one resumes it once, as it was, and what was said is typed once`, async (t) => {
+        const o = await office(t);
+        const was = to === 2 ? 1 : 2;
+        if (was === 2) await o.moves.restart(o.id, 2);
+        await goneAt(o, stage, to, how);
+        assert.equal(o.disk.mark?.sessionId, SID);
+        // Killed before herdr was asked to start it: nothing runs. Stopped in order: herdr had the request, or it was never made.
+        for (const p of o.panes) if (how === "killed") p.running = p.shown = false;
+        if (how === "stopped" && stage === "start") o.panes.at(-1)!.running = o.panes.at(-1)!.shown = false;
+        const starts = o.started.length;
+        o.say();
+        const next = o.nextOffice();
+        assert.equal(o.moves.restarting(session(o.cwd)), o.id, "its messages wait from the first moment");
+        await assert.rejects(o.moves.restart(o.id, to), refusal(409, /is being restarted; one at a time/));
+        const said = await next;
+        assert.match(said!.title, /runs again as before/);
+        assert.equal(o.started.length, starts + 1);
+        assert.deepEqual(o.started.at(-1), ["--model", "claude-opus-5-6", "--effort", "medium", ...briefFlags("claude", o.cwd, `Brief on v${was}.`, was), "--resume", SID, "--system-prompt-snapshot", "off"]);
+        assert.equal(o.world.messages.talkOf(o.id), was);
+        assert.equal(o.disk.mark, null);
+        assert.equal(await o.nextOffice(), null, "once");
+        o.say();
+        await o.settle();
+        assert.equal(o.panes.filter((p) => p.running).length, 1);
+      });
+    }
+  }
+}
+
+test("a restart the office was stopped in whose lead runs after all is left alone, and told", async (t) => {
+  // Its old pane was never closed; and the new one started, which herdr does not show yet, only the Mac's processes.
+  for (const stage of ["close p-0", "started"]) {
+    const o = await office(t);
+    await goneAt(o, stage, 2, "killed");
+    const starts = o.started.length;
+    const said = await o.nextOffice();
+    assert.match(said!.title, /runs after a cut restart/, stage);
+    assert.equal(o.started.length, starts);
+    assert.equal(o.disk.mark, null);
+    assert.equal(o.panes.filter((p) => p.running).length, 1);
+  }
+});
+
+test("a pane still closing, or a claude still starting, is waited for before the office is sure", async (t) => {
+  const closing = await office(t);
+  await goneAt(closing, "close p-0", 2, "killed");
+  let looks = 0;
+  closing.runs.says = async () => { if (++looks === 1) { closing.panes[0]!.running = closing.panes[0]!.shown = false; return "runs"; } return "no"; };
+  closing.panes[0]!.shown = false;
+  assert.match((await closing.nextOffice())!.title, /runs again as before/);
+  assert.equal(looks, 3, "two looks in a row that see nothing");
+
+  const starting = await office(t);
+  await goneAt(starting, "start", 2, "killed");
+  const pane = starting.panes.at(-1)!;
+  pane.running = false;
+  let seen = 0;
+  starting.runs.says = async () => { if (++seen === 1) { pane.running = pane.shown = true; return "no"; } return "runs"; };
+  const starts = starting.started.length;
+  assert.match((await starting.nextOffice())!.title, /runs after a cut restart/);
+  assert.equal(starting.started.length, starts, "never two on one conversation");
+});
+
+test("when the office cannot be sure nothing runs the conversation it starts nothing, and says so", async (t) => {
+  const unsure: Array<[string, (o: Awaited<ReturnType<typeof office>>) => void, RegExp]> = [
+    ["a claude it cannot tell", (o) => { o.runs.says = async () => ({ unsure: "a claude (pid 7) runs in its checkout" }); }, /a claude \(pid 7\) runs in its checkout/],
+    ["the Mac restarted since", (o) => { o.boot.at = Date.now() + 1; }, /the Mac has restarted since/],
+    ["its new pane is old", (o) => { o.disk.mark!.at -= 60 * 60_000; }, /someone may be using it/],
+  ];
+  for (const [what, make, says] of unsure) {
+    const o = await office(t);
+    await goneAt(o, "start", 2, "killed");
+    for (const p of o.panes) p.running = p.shown = false;
+    make(o);
+    const calls = o.calls.length;
+    const said = await o.nextOffice();
+    assert.match(said!.title, /may not be running/, what);
+    assert.match(said!.body, says);
+    assert.match(said!.body, /claude --resume/);
+    assert.deepEqual(o.calls.slice(calls), [], "nothing closed, opened or started");
+    assert.equal(o.disk.mark, null);
+  }
+});
+
+test("an office stopped while it resumes such a lead leaves it to no third try", async (t) => {
+  const o = await office(t);
+  await goneAt(o, "open", 2, "killed");
+  let reached = () => {};
+  const there = new Promise<void>((r) => (reached = r));
+  o.does.at = async (at) => { if (at === "open") { reached(); await new Promise(() => {}); } };
+  void o.nextOffice();
+  await there;
+  o.does.at = async () => {};
+  const starts = o.started.length;
+  assert.match((await o.nextOffice())!.title, /is not running/);
+  assert.equal(o.started.length, starts);
+  assert.equal(o.disk.mark, null);
+});
+
+test("a mark that cannot be written refuses the restart before the pane closes; one that ends leaves none", async (t) => {
+  const o = await office(t, { marks: { read: () => null, write: () => { throw new Error("disk full"); }, clear: () => {} } });
+  await assert.rejects(o.moves.restart(o.id, 2), /disk full/);
+  assert.ok(!o.calls.some((c) => c.startsWith("close")));
+  const p = await office(t);
+  p.does.fails = ["start"];
+  await assert.rejects(p.moves.restart(p.id, 2));
+  assert.equal(p.disk.mark, null);
+  const marks = restartMarks(p.cwd);
+  assert.equal(marks.read(), null);
+  const mark: RestartMark = { agentId: "a", name: "n", cwd: "/c", sessionId: SID, model: null, effort: null, was: 1, talk: 2, pane: null, at: 5 };
+  marks.write(mark);
+  assert.deepEqual(marks.read(), mark);
+  marks.clear();
+  assert.equal(marks.read(), null);
+});
+
+test("whether a conversation runs: a command that names it, a claude that says it, or a silent claude in its checkout, which leaves it unsure", async (t) => {
+  const { dir } = tempOffice(t, { prefix: "conversation-runs" });
+  const cwd = join(dir, "orbit");
+  mkdirSync(cwd);
+  mkdirSync(join(dir, ".claude", "sessions"), { recursive: true });
+  const says = (pid: number, sessionId: string) => writeFileSync(join(dir, ".claude", "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId }));
+  const ask = (rows: string[], folder: string | null = "/elsewhere") => conversationRuns(SID, cwd, dir, { list: async () => ["    1 /sbin/launchd", ...rows].join("\n"), cwd: async () => folder });
+  assert.equal(await ask([]), "no");
+  assert.equal(await ask([` 40 claude --model opus --resume ${SID}`]), "runs");
+  says(41, SID);
+  assert.equal(await ask([" 41 claude --resume"]), "runs");
+  assert.equal(await ask([]), "no", "what a claude that is gone said does not count");
+  assert.equal(await ask([" 41 /usr/bin/vim notes"]), "no", "nor does its number, taken by another program");
+  says(42, "another-conversation");
+  assert.equal(await ask([" 42 claude"], cwd), "no", "a claude in the checkout on another conversation");
+  assert.equal(await ask([" 43 claude"]), "no", "a silent one elsewhere");
+  assert.match((await ask([" 43 /Users/me/.local/share/claude/versions/2.1.355 --print"], join(cwd, "src")) as { unsure: string }).unsure, /pid 43\) runs in its checkout/);
+  assert.match((await ask([" 43 claude"], null) as { unsure: string }).unsure, /where the office cannot see/);
+  assert.equal(await ask([" 44 node /Users/me/.claude/hooks/guard.mjs"], cwd), "no", "a hook is no claude");
+  assert.ok(typeof await conversationRuns(SID, cwd, dir, { list: async () => { throw new Error("no ps"); }, cwd: async () => null }) === "object");
 });
