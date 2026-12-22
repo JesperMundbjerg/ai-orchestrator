@@ -12,7 +12,8 @@ import { briefArgument } from "./briefs.ts";
 import { leadPrefixV2 } from "./leadrole.ts";
 import type { SessionShape } from "./sdk/claude-options.ts";
 import { checkoutOf } from "./worktrees.ts";
-import { LEAD_TOOLS, RESEARCH_AGENT, leadAllowedTools, leadHook, teamCommands } from "../shared/lead-seat.ts";
+import { LEAD_ENV, LEAD_TOOLS, RESEARCH_AGENT, leadAllowedTools, leadHook, teamCommands } from "../shared/lead-seat.ts";
+import { GIT_READS } from "../shared/git-reads.ts";
 
 /**
  * The SDK's `SYSTEM_PROMPT_DYNAMIC_BOUNDARY`: written here so this module does not load the SDK while sessions in the
@@ -53,12 +54,12 @@ export function commandsAt(cwd: string): () => string[] {
   return () => (checkout ? teamCommands(adapters.read(checkout.repoRoot, checkout.repoName).adapter) : []);
 }
 
-/** In a lead session's own folder: the project's commands its claude was started with. */
+/** In a lead session's own folder: the reading git commands and the project's own that its claude was started with. */
 export const STARTED_COMMANDS = "started-commands.json";
 
 /** Keeps them at a start: claude's allowed list is on its command line, so a reattach cannot change it or ask for it. */
 export function keepCommands(folder: string, commands: readonly string[]): void {
-  writeFileSync(join(folder, STARTED_COMMANDS), JSON.stringify(commands), { mode: 0o600 });
+  writeFileSync(join(folder, STARTED_COMMANDS), JSON.stringify([...GIT_READS, ...commands]), { mode: 0o600 });
 }
 
 /** The commands kept in `folder`, or null when none can be read: a session started before they were kept. */
@@ -71,18 +72,23 @@ export function keptCommands(folder: string): string[] | null {
   }
 }
 
+/** Whether a claude started with `kept` may run the reading git commands: one from before they were on its list may not. */
+export const keptReads = (kept: readonly string[] | null): boolean => !kept || kept.includes("git -C");
+
 /**
  * A lead's seat: its prompt parts, its tools and research agent, `dontAsk` with only these allowed, and the policy hook.
  * `commands` are the project's own that the seat runs; `now` reads them as the project lists them now.
+ * `reads` is whether its claude was started with the reading git commands.
  */
-export function leadShape(input: SeatInput, commands: readonly string[], now: () => readonly string[]): SessionShape {
+export function leadShape(input: SeatInput, commands: readonly string[], now: () => readonly string[], reads = true): SessionShape {
   return {
     seat: "lead",
     systemPrompt: { parts: leadPrompt(input.append) },
     tools: LEAD_TOOLS,
     agents: { research: RESEARCH_AGENT },
     allowedTools: leadAllowedTools(input.officeTools, commands),
-    policy: leadHook(input.cwd, commands, now),
+    policy: leadHook(input.cwd, commands, now, reads),
+    env: LEAD_ENV,
   };
 }
 

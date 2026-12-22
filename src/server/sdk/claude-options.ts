@@ -36,6 +36,8 @@ export interface SessionShape {
   disallowedTools?: readonly string[];
   /** A PreToolUse policy that keeps the seat narrow. Registered to fail closed (`onFailure: 'block'`). */
   policy?: HookCallback;
+  /** Added to the session's environment. */
+  env?: Readonly<Record<string, string>>;
 }
 
 export interface ClaudeSessionSpec {
@@ -147,7 +149,7 @@ export function claudeOptions(spec: ClaudeSessionSpec, callbacks: SessionCallbac
   return {
     cwd: spec.cwd,
     pathToClaudeCodeExecutable: spec.executable,
-    env: { ...spec.env },
+    env: { ...spec.env, ...shape.env },
     // None of the person's settings, hooks, plugins, servers or memory: the shape and the rules above are the session's.
     // The project's settings neither: its skills and subagents come as the plugin the office staged, with nothing else.
     settingSources: [],

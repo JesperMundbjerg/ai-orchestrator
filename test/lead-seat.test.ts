@@ -90,6 +90,7 @@ test("a refused command names what the seat does run, the project's own included
   };
   const named = why("node land.mjs dev", ["npm run lint", "bin/land"]);
   for (const command of [...LEAD_COMMANDS, "npm run lint", "bin/land"]) assert.ok(named.includes(command), command);
+  for (const command of ["git merge-base", "git ls-remote", "git worktree list", "git -C PATH"]) assert.ok(named.includes(command), command);
   assert.match(named, /land\.publish in orchestrator\.json/);
   assert.match(named, /Never hand landing to crew: only the run's lead can deliver/);
   assert.doesNotMatch(named, /started before/, "nothing in the file would allow it");
@@ -215,13 +216,14 @@ test("a lead started in the office on talk v2 runs in its seat: its prompt parts
   assert.match(parts[2]!, /^You run the project "Orbit"\. You are the project's first mate/, "then the team's part");
   assert.deepEqual(options.tools, LEAD_TOOLS);
   assert.deepEqual(Object.keys(options.agents ?? {}), ["research"]);
+  assert.deepEqual([options.env?.GIT_OPTIONAL_LOCKS, options.env?.HOME], ["0", o.home], "its git takes no lock it can do without, in the environment every session gets");
   assert.equal(options.permissionMode, "dontAsk", "it is asked nothing: what is not allowed is refused");
   assert.deepEqual(options.settings, { permissions: { deny: ["Bash(curl:*)"] } }, "only the person's deny rules; their allow and mode never widen it");
-  for (const rule of ["Read", "Grep", "Glob", "Agent", "Edit", "Bash(git status:*)", "Bash(npm test:*)", "Bash(npm run lint:*)", "Bash(git push origin main:*)", "mcp__office"]) {
+  for (const rule of ["Read", "Grep", "Glob", "Agent", "Edit", "Bash(git status:*)", "Bash(npm test:*)", "Bash(npm run lint:*)", "Bash(git push origin main:*)", "Bash(git merge-base:*)", "Bash(git worktree list:*)", "Bash(git -C:*)", "mcp__office"]) {
     assert.ok(options.allowedTools?.includes(rule), rule);
   }
   for (const tool of OFFICE_TOOLS.filter((x) => x.roles.includes("lead"))) assert.ok(options.allowedTools?.includes(`mcp__office__${tool.name}`), tool.name);
-  for (const rule of ["Bash", "Write", "Bash(rm:*)"]) assert.ok(!options.allowedTools?.includes(rule), `not ${rule}`);
+  for (const rule of ["Bash", "Write", "Bash(rm:*)", "Bash(git:*)", "Bash(git worktree:*)"]) assert.ok(!options.allowedTools?.includes(rule), `not ${rule}`);
   assert.deepEqual(options.mcpServers?.office?.type === "sdk" ? null : (options.mcpServers?.office as { args: string[] }).args, ["mcp", "--handle", handle]);
 
   const policy = options.hooks?.PreToolUse?.[0];
@@ -323,6 +325,21 @@ test("a command the project removed while a lead runs is refused after an office
   assert.equal(await told(o, "git status"), null);
 });
 
+test("a lead started before the reading git commands were on its claude's list is told so after an office restart, and one started since runs them", async (t) => {
+  const o = office(t);
+  const handle = await startLead(o);
+  await o.restart(handle);
+  assert.equal(await told(o, "git merge-base HEAD main"), null);
+  assert.equal(await told(o, `git -C ${o.repo} log --oneline`), null);
+
+  // As an office from before kept them: the project's own only.
+  writeFileSync(join(o.sessions.folder(handle.slice(4)), STARTED_COMMANDS), JSON.stringify(["npm run lint"]));
+  await o.restart(handle);
+  for (const command of ["git merge-base HEAD main", `git -C ${o.repo} log --oneline`]) assert.match((await told(o, command))!, /started before the office allowed this command.*Ask the founder to move it/, command);
+  assert.match((await told(o, "git ls-remote --upload-pack=x origin"))!, /not one of the flags/, "one no session may run is refused as such");
+  for (const command of ["git status", "npm run lint"]) assert.equal(await told(o, command), null, command);
+});
+
 test("a lead whose started commands were not kept, or cannot be read, still starts and reattaches, and goes by what the project lists now", async (t) => {
   const o = office(t);
   const handle = await startLead(o);
@@ -361,6 +378,7 @@ test("a lead in the office runs only on talk v2: started without the office's to
   const crew = o.sdk.open(o.repo);
   await o.sdk.startAgent(crew, "Ada", "claude", ["--model", "opus", "--append-system-prompt", "Brief.", ...officeToolsFlags()]);
   const options = o.claude.latest().options;
+  assert.equal(options.env?.GIT_OPTIONAL_LOCKS, undefined);
   assert.deepEqual([options.systemPrompt, options.tools, options.agents, options.hooks?.PreToolUse?.length], [{ type: "preset", preset: "claude_code", append: "Brief." }, undefined, undefined, 1], "a crew member keeps the coding shape");
 });
 

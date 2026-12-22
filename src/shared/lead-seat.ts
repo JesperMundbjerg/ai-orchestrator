@@ -1,12 +1,13 @@
 // A lead's seat (agent-talk DESIGN D5, §3.5, build step 14): what a lead's tool surface allows, decided by plain code in
 // a PreToolUse hook, never by the model. Its tools are exactly the founder's lead rule (DELEGATION_RULE): it delegates
-// everything, with three exceptions:
+// everything, with four exceptions:
 //   - read-only research by a subagent: only the office's `research` agent, whose own tools are Read, Grep and Glob;
 //   - a tiny mechanical change: Edit (no Write), at most TINY_LINES lines a side, no replace_all, of a file in its own
 //     checkout (links followed) and never its git metadata, whose config and hooks name commands git runs;
 //   - landing and the checks: Bash runs one listed command only (git for landing, the checks, and the team's own check
 //     and land commands from its orchestrator.json), read as one program's words with quotes respected: no chaining,
-//     pipes, redirection, substitution or expansion outside quotes.
+//     pipes, redirection, substitution or expansion outside quotes;
+//   - looking at the repository and its other worktrees: git commands judged flag by flag so they only read (git-reads.ts).
 // It is a role fence, not a sandbox: what a listed command runs is the repository's own (its package scripts, its hooks).
 // The office's tools run as they are: their side effects are keyed on Claude's tool_use id, which `inbox mcp` reads
 // from each call's `_meta` (src/cli/mcp.ts), so no input is rewritten here. `dontAsk` with `allowedTools` (the host,
@@ -16,6 +17,7 @@
 import { realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { AgentDefinition, HookCallback } from "@anthropic-ai/claude-agent-sdk";
+import { GIT_READS, GIT_READS_SAID, gitRead } from "./git-reads.ts";
 import type { ProjectAdapter } from "./types.ts";
 
 /** The most lines a lead's own Edit may replace or write, a side. */
@@ -34,6 +36,12 @@ export const LEAD_COMMANDS: readonly string[] = [
   "git status", "git diff", "git log", "git show", "git fetch", "git add", "git commit", "git merge", "git rebase", "git push",
   "npm run typecheck", "npm test", "npm run build",
 ];
+
+/**
+ * What a lead's session has in its environment: git leaves out what it would only do by the way under a lock. A status
+ * otherwise refreshes the worktree's index, and a crew member's commit there fails while that holds the lock.
+ */
+export const LEAD_ENV: Readonly<Record<string, string>> = { GIT_OPTIONAL_LOCKS: "0" };
 
 /** A lead's built-in tools: reads, the research subagent, a tiny Edit and the landing shell. No Write. */
 export const LEAD_TOOLS: readonly string[] = ["Read", "Grep", "Glob", "Agent", "Edit", "Bash"];
@@ -122,7 +130,7 @@ export function teamCommands(adapter: Pick<ProjectAdapter, "checks" | "land"> | 
 }
 
 /** The same commands as permission rules, for `allowedTools` under `dontAsk` (anything else is refused there too). */
-export const leadBashRules = (extra: readonly string[] = []): string[] => [...LEAD_COMMANDS, ...extra].map((c) => `Bash(${c}:*)`);
+export const leadBashRules = (extra: readonly string[] = []): string[] => [...LEAD_COMMANDS, ...GIT_READS, ...extra].map((c) => `Bash(${c}:*)`);
 
 /** Every tool a lead's seat names as allowed: its built-in tools with the shell narrowed to its commands, and the office's tools. */
 export const leadAllowedTools = (officeTools: readonly string[], extra: readonly string[] = []): string[] =>
@@ -141,6 +149,10 @@ const runs = (words: readonly string[], command: string) => {
 /** Landing is the lead's: said with every refused command, since a lead told only to delegate handed its landing to crew. */
 const LANDING = "Never hand landing to crew: only the run's lead can deliver.";
 
+/** Said when what a session's claude was started with lacks a command it could run now. */
+const STARTED_BEFORE = (what: string) =>
+  `This session started before ${what} allowed this command, and a session keeps the commands it started with. Ask the founder to move it to its terminal and back to the office; then the command runs.`;
+
 /**
  * Why a command the seat does not list is refused, and what the lead can do about it. `now` reads the project's commands
  * as its orchestrator.json has them now: one listed there since the session started is still refused, because a session
@@ -148,17 +160,18 @@ const LANDING = "Never hand landing to crew: only the run's lead can deliver.";
  */
 function unlisted(words: readonly string[], extra: readonly string[], now: () => readonly string[]): string {
   if (now().some((c) => runs(words, c))) {
-    return `This session started before its project's orchestrator.json allowed this command, and a session keeps the commands it started with. Ask the founder to move it to its terminal and back to the office; then the command runs. ${LANDING}`;
+    return `${STARTED_BEFORE("its project's orchestrator.json")} ${LANDING}`;
   }
   const own = extra.length ? `and this project's own: ${extra.join(", ")}` : "and this project lists none of its own";
-  return `A lead's seat runs only ${LEAD_COMMANDS.join(", ")}, ${own}. A project adds its land command as land.publish in orchestrator.json. Delegate other work. ${LANDING}`;
+  return `A lead's seat runs only ${LEAD_COMMANDS.join(", ")}; ${GIT_READS_SAID}; ${own}. A project adds its land command as land.publish in orchestrator.json. Delegate other work. ${LANDING}`;
 }
 
 /**
  * The policy, as a pure function: a tool's name and input in, a verdict out. `cwd` is the lead's checkout, `extra` the
  * team's own commands as the session started with them. `now` reads them again, only to word a refusal: it never allows.
+ * `reads` is whether the session's claude was started with the reading git commands.
  */
-export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: string, extra: readonly string[] = [], now: () => readonly string[] = () => []): LeadVerdict {
+export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: string, extra: readonly string[] = [], now: () => readonly string[] = () => [], reads = true): LeadVerdict {
   if (tool === "Agent" || tool === "Task") {
     return input.subagent_type === "research" ? { allow: true }
       : { allow: false, reason: "Only the research subagent (read-only) works for a lead; delegate anything else to crew." };
@@ -177,8 +190,10 @@ export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: st
   if (tool === "Bash") {
     const words = singleCommandWords(String(input.command ?? "").trim());
     if (!words) return { allow: false, reason: "One command at a time, with no chaining, pipes, redirection, substitution or expansion outside quotes." };
-    const ok = [...LEAD_COMMANDS, ...extra].some((c) => runs(words, c));
-    return ok ? { allow: true } : { allow: false, reason: unlisted(words, extra, now) };
+    if ([...LEAD_COMMANDS, ...extra].some((c) => runs(words, c))) return { allow: true };
+    const read = gitRead(words, cwd);
+    if (read?.allow && !reads) return { allow: false, reason: STARTED_BEFORE("the office") };
+    return read ?? { allow: false, reason: unlisted(words, extra, now) };
   }
   return { allow: true };
 }
@@ -187,10 +202,10 @@ export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: st
  * The policy as a PreToolUse hook: a refusal denies the call with its reason; anything else gives no decision, so the
  * seat's own rules (`dontAsk`, `allowedTools`) still decide. Registered with no matcher and to fail closed (the host).
  */
-export function leadHook(cwd: string, extra: readonly string[] = [], now?: () => readonly string[]): HookCallback {
+export function leadHook(cwd: string, extra: readonly string[] = [], now?: () => readonly string[], reads?: boolean): HookCallback {
   return async (hookInput) => {
     if (hookInput.hook_event_name !== "PreToolUse") return {};
-    const v = leadPolicy(hookInput.tool_name, (hookInput.tool_input ?? {}) as Record<string, unknown>, cwd, extra, now);
+    const v = leadPolicy(hookInput.tool_name, (hookInput.tool_input ?? {}) as Record<string, unknown>, cwd, extra, now, reads);
     if (v.allow) return {};
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: v.reason } };
   };
