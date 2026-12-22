@@ -451,6 +451,8 @@ export function createOffice(config: OfficeConfig): Office {
     resolve: (session) => world.resolve({ ...session, cwd: session.cwd ?? undefined }),
     takeUnread: (agent, comment, leads, all) => world.messages.takeUnread(agent, comment, leads, all),
     lastToldOf: (agentId, comment, leads) => world.messages.lastToldOf(agentId, comment, leads),
+    toldSince: (agentId, comment, leads, since) => world.messages.toldSince(agentId, comment, leads, since),
+    notice: (agentId, text, v2) => void world.messages.notice(agentId, text, { about: "comment", text: v2 }),
     // A card's images and videos are uploads (uploads.ts): one the office does not hold is refused.
     media: (id) => inbox.uploads.media(id)?.kind ?? null,
   }, join(dir, "page-comments.json"));

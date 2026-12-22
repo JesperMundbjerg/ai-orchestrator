@@ -22,7 +22,7 @@ function commit(cwd: string, file: string): string {
 }
 
 /** A clone on dev with a bare origin, and an office whose one team works in it (or in no repository at all). */
-function setup(options: { repo?: boolean } = {}) {
+function setup(options: { repo?: boolean; crew?: boolean } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "inbox-landing-")));
   const origin = join(dir, "origin.git");
   const checkout = join(dir, "checkout");
@@ -32,17 +32,23 @@ function setup(options: { repo?: boolean } = {}) {
   commit(checkout, "base.txt");
   git(checkout, "push", "-q", "origin", "dev");
   const team = { id: "t1", name: "Cosmology", path: options.repo === false ? null : checkout, worktrees: [] };
-  const state = { teams: [team], agents: [{ id: "a1", teamId: "t1", role: "lead", cwd: options.repo === false ? null : checkout, name: "Lead", status: "idle" }] } as unknown as WorldState;
+  const state = { teams: [team], agents: [{ id: "a1", teamId: "t1", role: "lead", cwd: options.repo === false ? null : checkout, name: "Lead", status: "idle" }, ...(options.crew ? [{ id: "hal", teamId: "t1", role: "member", cwd: null, name: "Hal", status: "idle" }] : [])] } as unknown as WorldState;
   const db = openDatabase(":memory:");
+  const notices: Array<{ to: string; text: string }> = [];
+  const told = { since: false };
   const comments = new PageComments(db, {
     state: () => state,
+    ...(options.crew ? {
+      resolve: (s) => state.agents.find((a) => a.id === s.sessionId)!, takeUnread: () => null, lastToldOf: () => null,
+      toldSince: () => told.since, notice: (to, text) => void notices.push({ to, text }),
+    } : {}),
     instruct: () => ({ id: "m1" }) as Message,
     message: () => ({ id: "m1", deliveries: [{ state: "delivered", agentId: "a1" }] }) as unknown as Message,
   }, join(dir, "page-comments.json"), () => new Date(), { landingPollMs: 0 });
   const sent = comments.enqueue("t1", { text: "The orbit label is wrong." });
   comments.sync();
   assert.equal(comments.get(sent.id).status, "delivered");
-  return { checkout, comments, id: sent.id };
+  return { checkout, comments, id: sent.id, state, notices, told };
 }
 
 test("a fix committed off the integration branch stays working, waiting for dev, and turns fixed once it is merged and pushed", () => {
@@ -132,4 +138,60 @@ test("with the office's non-blocking git, the landing is read in the background 
     configureGit({ nonblocking: false, waitMs: 150 });
     resetGitCache();
   }
+});
+
+/** Hal marks a fix whose commit is not on dev yet; `land` puts it there. */
+function marked() {
+  const o = setup({ crew: true });
+  git(o.checkout, "checkout", "-q", "-b", "fix");
+  const sha = commit(o.checkout, "fix.txt");
+  const as = (id: string) => ({ harness: "claude" as const, sessionId: id });
+  const fix = () => o.comments.setStatus(o.id, { status: "fixed", commit: sha, note: "Relabelled", session: as("hal") });
+  assert.deepEqual(fix().landing, { commit: sha, branch: "dev" });
+  const land = () => { git(o.checkout, "push", "-q", "origin", "fix:dev"); resetGitCache(); return o.comments.checkLandings(); };
+  return { ...o, as, fix, land, sha };
+}
+
+test("a fix that waits for dev does not turn fixed by itself over a newer word: it stays working, its fixer is told with the word, and marks it again", () => {
+  const o = marked();
+  o.comments.reply(o.id, { text: "Both must be five times as large." });
+  assert.equal(o.land(), 0, "nothing waits for the branch any more");
+  const c = o.comments.get(o.id);
+  assert.deepEqual([c.status, c.landing, c.fixedAt], ["working", null, null]);
+  assert.equal(o.notices.length, 1);
+  assert.equal(o.notices[0]!.to, "hal");
+  assert.match(o.notices[0]!.text, /is on dev, but the comment is not marked fixed[\s\S]*the founder at [^\n]*:\nBoth must be five times as large\.[\s\S]*inbox comment fixed/);
+  o.comments.checkLandings();
+  assert.equal(o.notices.length, 1, "told once");
+  assert.equal(o.fix().status, "fixed", "the word was given, so the same call marks it");
+});
+
+test("the lead's word counts too, as an entry or a message; with no newer word the fix turns fixed as before", () => {
+  const entry = marked();
+  entry.comments.reply(entry.id, { text: "Wait with this one.", session: entry.as("a1") });
+  entry.land();
+  assert.equal(entry.comments.get(entry.id).status, "working");
+  assert.match(entry.notices[0]!.text, /Lead at [^\n]*:\nWait with this one\./);
+
+  const message = marked();
+  message.told.since = true;
+  message.land();
+  assert.equal(message.comments.get(message.id).status, "working");
+  assert.match(message.notices[0]!.text, /It is a message to you, delivered as always/);
+
+  const own = marked();
+  own.comments.reply(own.id, { text: "Landing now.", session: own.as("hal") });
+  own.land();
+  assert.equal(own.comments.get(own.id).status, "fixed", "the fixer's own reply is no newer word");
+  assert.equal(own.notices.length, 0);
+});
+
+test("when whoever marked it is away, the team's lead is told", () => {
+  const o = marked();
+  o.comments.reply(o.id, { text: "One more thing." });
+  o.state.agents.find((a) => a.id === "hal")!.status = "offline";
+  o.land();
+  assert.equal(o.comments.get(o.id).status, "working");
+  assert.deepEqual(o.notices.map((n) => n.to), ["a1"]);
+  assert.match(o.notices[0]!.text, /^Hal's fix/);
 });

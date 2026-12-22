@@ -196,3 +196,21 @@ test("inbox comment unread prints the word and exits 3, and 0 when there is none
   unread = null;
   assert.deepEqual(await run(), { code: 0, out: "Nothing unread about pc-0123456789.\n" });
 });
+
+test("a word sent about the comment after a moment is known, read or not; one before it, or about something else, is not", async (t) => {
+  const o = await office(t);
+  const leads = new Set(["Sam"]);
+  const since = () => o.messages.toldSince("Hal", o.id, leads, mark);
+  let mark = new Date(START + 1.5 * 60_000).toISOString();
+  assert.equal(since(), false, "the handover came before");
+  o.messages.say(o.sam, { to: "Hal", text: "Lunch is at noon." });
+  o.messages.say(o.zoe, { to: "Hal", text: `I like ${o.id}.` });
+  assert.equal(since(), false);
+  o.messages.say(o.sam, { to: "Hal", text: `Wait with ${o.id}.` });
+  assert.equal(since(), true);
+  o.hal.status = "idle";
+  await o.deliver();
+  assert.equal(since(), true, "also once it is read");
+  mark = new Date(START + 60 * 60_000).toISOString();
+  assert.equal(since(), false);
+});

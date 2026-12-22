@@ -140,6 +140,9 @@ interface Office {
   /** What waits unread for an agent about a comment, given to it by asking, and when it was last told of the comment (Messages). */
   takeUnread?(agent: WorldAgent, comment: string, leads: ReadonlySet<string>, all: boolean): string | null;
   lastToldOf?(agentId: string, comment: string, leads: ReadonlySet<string>): string | null;
+  /** Whether the founder or its lead sent the agent anything about the comment after `since`; and an office notice to an agent, with its v2 line. */
+  toldSince?(agentId: string, comment: string, leads: ReadonlySet<string>, since: string): boolean;
+  notice?(agentId: string, text: string, v2: string): void;
   /** What an upload id is, image or video, or null when there is no such upload: a card's media must exist (uploads.ts). */
   media?(id: string): "image" | "video" | null;
 }
@@ -799,7 +802,7 @@ export class PageComments {
     const { resolve, takeUnread, lastToldOf } = this.office;
     if (!resolve || !takeUnread || !lastToldOf) return { unread: null };
     const agent = resolve(input.session);
-    const leads = new Set(this.office.state().agents.filter((a) => a.role === "lead" && a.id !== agent.id && (a.teamId === comment.teamId || a.teamId === agent.teamId)).map((a) => a.id));
+    const leads = this.leadsOver(agent, comment.teamId);
     if (agent.role === "lead" && agent.teamId === comment.teamId) return { unread: takeUnread(agent, id, leads, false) };
     return atomic(this.db, () => {
       const { entries } = this.thread(id);
@@ -811,11 +814,59 @@ export class PageComments {
       const byLead = newer.filter((e) => e.from === "team" && e.by !== null && leadNames.has(e.by));
       const messages = takeUnread(agent, id, leads, byLead.length > 0);
       const shown = newer.filter((e) => e.from === "founder" || byLead.includes(e));
-      const last = entries.at(-1)?.n ?? 0;
-      if (last > read) this.db.prepare("INSERT INTO page_comment_reads (agent_id, comment_id, n) VALUES (?, ?, ?) ON CONFLICT (agent_id, comment_id) DO UPDATE SET n = excluded.n").run(agent.id, id, last);
-      const said = shown.map((e) => `On comment ${id}, ${e.from === "founder" ? "the founder" : e.by}${e.verdict ? ` (${e.verdict})` : ""} at ${e.at}:\n${e.text || "(images only)"}${e.images.length ? `\n(${e.images.length} image${e.images.length === 1 ? "" : "s"}: inbox comment show ${id})` : ""}`);
+      this.shownTo(agent.id, id, entries.at(-1)?.n ?? 0);
+      const said = shown.map((e) => entryWords(id, e));
       return { unread: [...said, ...(messages ? [messages] : [])].join("\n\n") || null };
     });
+  }
+
+  /** The leads whose word on a comment of `teamId` binds the agent: its own and the comment's, never itself. */
+  private leadsOver(agent: WorldAgent, teamId: string): Set<string> {
+    return new Set(this.office.state().agents.filter((a) => a.role === "lead" && a.id !== agent.id && (a.teamId === teamId || a.teamId === agent.teamId)).map((a) => a.id));
+  }
+
+  /** The agent has been shown the comment's conversation up to entry `n`. */
+  private shownTo(agentId: string, id: string, n: number): void {
+    this.db.prepare("INSERT INTO page_comment_reads (agent_id, comment_id, n) VALUES (?, ?, ?) ON CONFLICT (agent_id, comment_id) DO UPDATE SET n = max(n, excluded.n)").run(agentId, id, n);
+  }
+
+  /**
+   * A fix that waited for its commit, now on the branch, over a word that came after the mark: the founder or the lead wrote
+   * on the comment, or sent its fixer a message about it, read or not. It does not turn fixed by itself. It stays
+   * working, and whoever marked it (the team's lead when they are away) is told why, with the new entries whole; a message
+   * keeps its own delivery and standing. The same fixed call marks it when the work still answers. True when it was stopped.
+   */
+  private overtaken(id: string, commit: string, branch: string): boolean {
+    const { toldSince, notice } = this.office;
+    if (!toldSince || !notice) return false;
+    const comment = this.get(id);
+    const { agents } = this.office.state();
+    const fixer = agents.find((a) => a.name === comment.by);
+    const lead = agents.find((a) => a.teamId === comment.teamId && a.role === "lead");
+    const { entries } = this.thread(id);
+    const mark = entries.filter((e) => e.kind === "fix").at(-1);
+    if (!fixer || !mark) return false;
+    const leads = this.leadsOver(fixer, comment.teamId);
+    const leadNames = new Set(agents.filter((a) => leads.has(a.id)).map((a) => a.name));
+    const newer = entries.filter((e) => e.n > mark.n && (e.from === "founder" || (e.by !== null && leadNames.has(e.by))));
+    const messages = toldSince(fixer.id, id, leads, mark.at);
+    if (!newer.length && !messages) return false;
+    const to = fixer.status === "offline" ? lead : fixer;
+    if (!to) return false;
+    const by = to.id === fixer.id ? "Your fix" : `${fixer.name}'s fix`;
+    const why = [
+      `${by} of page comment ${id} (${commit.slice(0, 10)}) is on ${branch}, but the comment is not marked fixed: newer word about it came after the mark. It stays working.`,
+      ...newer.map((e) => entryWords(id, e)),
+      ...(messages ? [`${newer.length ? "There is also" : "It is"} a message ${to.id === fixer.id ? "to you" : `to ${fixer.name}`}, delivered as always.`] : []),
+    ].join("\n\n");
+    return atomic(this.db, () => {
+      const stopped = this.db.prepare(`UPDATE page_comments SET landing_commit = NULL, landing_branch = NULL, landing_repo = NULL, updated_at = ?
+        WHERE id = ? AND status = 'working' AND landing_commit = ?`).run(this.now().toISOString(), id, commit);
+      if (!Number(stopped.changes)) return true;
+      if (to.id === fixer.id) this.shownTo(fixer.id, id, entries.at(-1)!.n);
+      notice(to.id, `${why}\n\nIf the work still answers it: inbox comment fixed ${id} --commit ${commit} --note "how it was fixed". If not, do what it says first.`, `${why}\n\nIf the work still answers it, mark it again (comment, fixed). If not, do what it says first.`);
+      return true;
+    }, { onCommit: () => this.emit(id) });
   }
 
   /**
@@ -906,6 +957,7 @@ export class PageComments {
         try { landed = read(); } catch { continue; }
       }
       if (!landed) continue;
+      if (this.overtaken(str(row.id), str(row.landing_commit), target.branch)) { waiting--; continue; }
       const flippedAt = this.now().toISOString();
       // landing_branch stays: a fixed comment's branch is where its commit was found (fixedOn).
       atomic(this.db, () => {
@@ -1194,6 +1246,13 @@ export class PageComments {
       createdAt: str(r.created_at), updatedAt: str(r.updated_at),
     };
   }
+}
+
+/** One entry of a comment's conversation as the office shows it to an agent who has not read it: who, when, and its words, whole. */
+function entryWords(id: string, e: ThreadEntry): string {
+  const who = e.from === "founder" ? "the founder" : e.by;
+  const images = e.images.length ? `\n(${e.images.length} image${e.images.length === 1 ? "" : "s"}: inbox comment show ${id})` : "";
+  return `On comment ${id}, ${who}${e.verdict ? ` (${e.verdict})` : ""} at ${e.at}:\n${e.text || "(images only)"}${images}`;
 }
 
 const newGroupId = () => `pg-${randomBytes(5).toString("hex")}`;

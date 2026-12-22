@@ -649,6 +649,13 @@ export class Messages {
     return opt(rows.find((row) => (!row.from_agent_id || leads.has(str(row.from_agent_id))) && about(row))?.created_at);
   }
 
+  /** Whether the founder or its lead sent the agent anything about the comment after `since`, read by now or not. */
+  toldSince(agentId: string, comment: string, leads: ReadonlySet<string>, since: string): boolean {
+    const about = this.aboutComment(comment);
+    return (this.db.prepare("SELECT m.* FROM message_deliveries d JOIN messages m ON m.id = d.message_id WHERE d.agent_id = ? AND d.state <> 'failed' AND m.from_office = 0 AND m.created_at > ?").all(agentId, since) as Row[])
+      .some((row) => (!row.from_agent_id || leads.has(str(row.from_agent_id))) && about(row));
+  }
+
   /** Whether a stored message belongs to a page comment: its id is on it or whole in its text, or its thread has a message like that. */
   private aboutComment(comment: string): (row: Row) => boolean {
     const id = new RegExp(`${comment}(?![0-9a-f])`);
