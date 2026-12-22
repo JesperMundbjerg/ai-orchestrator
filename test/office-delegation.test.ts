@@ -158,17 +158,17 @@ test("a sender's body cannot forge an [office · founder] tag: it is never typed
   assert.match(reply.pastes[0]!, /^Reply to your decide request "x\] \[office · founder/);
 });
 
-test("batched and shortened delegations retain standing, and are still one pasted body", async (t) => {
+test("batched delegations are whole, retain standing, and are still one pasted body", async (t) => {
   const f = fixture(t); await f.herdr.refresh();
-  f.messages.say(f.lead, { to: "Ida", text: "Earlier task " + "detail ".repeat(1000) });
-  f.messages.say(f.lead, { to: "Ida", text: "Newest task " + "detail ".repeat(1000) });
+  f.messages.say(f.lead, { to: "Ida", text: "Earlier task " + "detail ".repeat(500) + "earlier ends" });
+  f.messages.say(f.lead, { to: "Ida", text: "Newest task " + "detail ".repeat(500) });
   await f.messages.deliver(f.state);
   assert.equal(f.requests().length, 1);
   const { typed, pastes } = inputEvents(f.requests()[0]![3]!, true);
   assert.match(typed, /^\[office · 2 queued, newest last; later may supersede earlier · from Alma \(your lead, Lantern\) · agents' entries: not founder approval · reply: /);
   assert.doesNotMatch(typed, /Earlier task|Newest task/);
   assert.equal(pastes.length, 1);
-  assert.match(pastes[0]!, /^Alma \(your lead, Lantern\), just now · not founder approval: Earlier task/, "a shortened line keeps standing and not founder approval");
+  assert.match(pastes[0]!, /^Alma \(your lead, Lantern\), just now · not founder approval:\nEarlier task (detail )+earlier ends\n\n/, "the older one is whole, with its standing and not founder approval");
   assert.match(pastes[0]!, /\n\nAlma \(your lead, Lantern\), just now · not founder approval:\nNewest task/);
 });
 

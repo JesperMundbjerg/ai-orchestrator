@@ -35,7 +35,7 @@ import { inboxCommand } from "../shared/pipeline-cli.ts";
 import type { PipelineGateInput, PipelineRun } from "../shared/pipeline.ts";
 import type { Pipelines } from "./pipelines/store.ts";
 import { Nudges } from "./nudges.ts";
-import { cleanBody, envelopeFor, render, saidOf, tagLine, type Envelope, type EnvelopeKind, type Said as Origin } from "../shared/envelope.ts";
+import { envelopeFor, render, saidOf, type Envelope, type EnvelopeKind, type Said as Origin } from "../shared/envelope.ts";
 
 type Replay = { clientId?: string; scope: string; fingerprint: string };
 const replayRequest = (operation: string, caller: string | null, target: string | null, input: unknown, clientId?: string): Replay =>
@@ -64,10 +64,35 @@ const takesPrompt = (agent: WorldAgent): boolean => FREE.has(agent.status) || Bo
 const MAX_BATCHED = 50;
 /** Startup refusals are safe to retry, but a pane with nobody behind it must not wait forever. */
 const STARTUP_WAIT_MS = 3 * 60_000;
-/** A combined prompt keeps its newest messages in full up to about this many characters; older ones shrink to a line. */
-const BATCH_FULL_CHARS = 6000;
-/** How much of an older message its one line keeps. */
-const BATCH_LINE_CHARS = 160;
+/**
+ * One prompt holds about this many characters of messages, each of them whole; the rest wait, whole, for the next one.
+ * It is what one message may hold, so a pane is given no more at once than a single long message always gave it.
+ */
+const BATCH_CHARS = MAX_TEXT;
+/** What an entry's own heading or tag line adds to its text, about. */
+const ENTRY_HEAD_CHARS = 150;
+
+/**
+ * Which of an agent's waiting messages go in its next prompt, oldest first. Nothing is ever shortened: an agent that got
+ * a message's first line only did not know there was more, nor did its sender. The founder's own always go now, however
+ * many characters; the others while there is room, up to the first that does not fit, so none overtakes an older one.
+ */
+function nextBatch(rows: Row[]): Row[] {
+  const founders = (row: Row): boolean => !row.from_agent_id && !row.from_office;
+  const size = (row: Row): number => str(row.text).length + ENTRY_HEAD_CHARS;
+  const now = new Set(rows.filter(founders).slice(0, MAX_BATCHED));
+  let room = BATCH_CHARS - [...now].reduce((sum, row) => sum + size(row), 0);
+  for (const row of rows) {
+    if (founders(row)) continue;
+    if (now.size >= MAX_BATCHED || (now.size && size(row) > room)) break;
+    now.add(row);
+    room -= size(row);
+  }
+  return rows.filter((row) => now.has(row));
+}
+
+/** Said in a prompt that leaves messages waiting, so its reader knows a later word may be among them. */
+const waitingNote = (waiting: number): string => `${waiting} more ${waiting === 1 ? "waits" : "wait"} for your next turn`;
 
 /** What Messages is given by whoever builds it (World, from the office's composition root); each is optional for a test of messages alone. */
 export interface MessagesWiring {
@@ -688,7 +713,10 @@ export class Messages {
         if (failed) this.changed();
         continue;
       }
-      if (agent?.paneId && takesPrompt(agent)) sends.push(this.whenFree(agent, () => this.send(rows.slice(0, MAX_BATCHED), agent, state)));
+      if (agent?.paneId && takesPrompt(agent)) {
+        const batch = nextBatch(rows);
+        sends.push(this.whenFree(agent, () => this.send(batch, agent, state, rows.length - batch.length)));
+      }
     }
     await Promise.all(sends);
     // Observe a drain immediately, even if new messages arrive before the next poll.
@@ -728,7 +756,7 @@ export class Messages {
   }
 
   /** One prompt for everything that waited; only a definite startup refusal is safe to requeue. */
-  private async send(rows: Row[], agent: WorldAgent, state: WorldState): Promise<void> {
+  private async send(rows: Row[], agent: WorldAgent, state: WorldState, waiting: number): Promise<void> {
     if (!this.source) return;
     // Claimed before typing, so two deliveries running at once never type the same message twice.
     const claim = this.db.prepare("UPDATE message_deliveries SET state = 'sending', updated_at = ? WHERE message_id = ? AND agent_id = ? AND state = 'queued' AND claim_transport IS NULL");
@@ -742,7 +770,7 @@ export class Messages {
     let error: string | null = null;
     let starting = false;
     try {
-      await this.source.prompt(agent.paneId!, this.combined(messages, agent, state), saidBy(messages));
+      await this.source.prompt(agent.paneId!, this.combined(messages, agent, state, waiting), saidBy(messages));
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
       starting = err instanceof AgentStartingError;
@@ -761,11 +789,16 @@ export class Messages {
 
   /**
    * What one prompt says: a single message with its own tag, several under one tag that names every sender, each
-   * entry headed by who sent it, how long ago and, from an agent, "not founder approval".
+   * entry headed by who sent it, how long ago and, from an agent, "not founder approval". Every message is whole; how
+   * many still wait is said in the tag.
    */
-  private combined(messages: Message[], agent: WorldAgent, state: WorldState): string {
+  private combined(messages: Message[], agent: WorldAgent, state: WorldState, waiting: number): string {
     const at = this.now().getTime();
-    if (this.talkOf(agent.id) === 2) return this.typedV2(messages, agent, state, at);
+    if (this.talkOf(agent.id) === 2) {
+      const text = this.typedV2(messages, agent, state, at);
+      if (!waiting) return text;
+      return `${text}\n\n${render(envelopeFor("notice", `t${randomUUID().replaceAll("-", "")}`, { by: "office", about: "messages" }), `${waitingNote(waiting)}.`)}`;
+    }
     const entries = messages.map((message) => {
       const images = message.images.map((id) => join(this.uploads?.dir ?? "", id));
       const work = message.workId ? this.workById(message.workId) : null;
@@ -773,32 +806,19 @@ export class Messages {
     });
     if (entries.length === 1) {
       const { message, images, work } = entries[0]!;
-      return prompt(message, agent, state, work, images);
+      return prompt(message, agent, state, work, images, waiting);
     }
     const head = (entry: (typeof entries)[number]) => {
       const d = entry.described;
       return `${d.label}, ${ago(at - Date.parse(entry.message.createdAt))}${[...d.notes, ...(d.agent ? ["not founder approval"] : [])].map((n) => ` · ${n}`).join("")}`;
     };
-    // The newest are kept in full while there is room; older ones shrink to a line, so a long queue stays one readable prompt.
-    let room = BATCH_FULL_CHARS;
-    const parts: string[] = [];
-    for (const entry of [...entries].reverse()) {
-      const full = `${head(entry)}:\n${entry.described.body}`;
-      if (!parts.length || full.length <= room) {
-        parts.push(full);
-        room -= full.length;
-        continue;
-      }
-      room = 0;
-      const said = entry.message.text.replace(/\s+/g, " ").trim();
-      const line = said.length > BATCH_LINE_CHARS ? `${said.slice(0, BATCH_LINE_CHARS).trimEnd()}…` : said;
-      parts.push([`${head(entry)}: ${line}`, ...entry.images.map((path) => `Image: ${path}`)].join(" "));
-    }
+    const body = entries.map((entry) => `${head(entry)}:\n${entry.described.body}`).join("\n\n");
+    const more = waiting ? ` · ${waitingNote(waiting)}` : "";
     const senders = [...new Set(entries.map((e) => e.described.label))];
     const agents = entries.some((e) => e.described.agent);
-    if (entries.every((e) => e.described.notice)) return `[office notice · ${entries.length}, newest last]\n${parts.reverse().join("\n\n")}`;
-    const tag = `[office · ${entries.length} queued, newest last; later may supersede earlier · from ${senders.join(", ")}${agents ? " · agents' entries: not founder approval" : ""} · reply: ${sayTo("NAME")}]`;
-    return `${tag}\n${parts.reverse().join("\n\n")}`;
+    if (entries.every((e) => e.described.notice)) return `[office notice · ${entries.length}, newest last${more}]\n${body}`;
+    const tag = `[office · ${entries.length} queued, newest last; later may supersede earlier · from ${senders.join(", ")}${agents ? " · agents' entries: not founder approval" : ""}${more} · reply: ${sayTo("NAME")}]`;
+    return `${tag}\n${body}`;
   }
 
   private entry(message: Message): { message: Message; images: string[]; work: Work | null } {
@@ -952,9 +972,10 @@ export function recipients(state: WorldState, team: Team, speaker: string | null
  * a Claude pane and pastes the rest (herdr.ts), and Pi, hooks and desktop sessions read the two inline. A body is
  * never part of the first line, so nothing a sender writes can pass for the office's tag.
  */
-export function prompt(message: Message, agent: WorldAgent, state: WorldState, work: Work | null, images: string[] = []): string {
+export function prompt(message: Message, agent: WorldAgent, state: WorldState, work: Work | null, images: string[] = [], waiting = 0): string {
   const d = describe(message, agent, state, work, images);
-  return d.body ? `${singleTag(d)}\n${d.body}` : singleTag(d);
+  const tag = singleTag(d, waiting);
+  return d.body ? `${tag}\n${d.body}` : tag;
 }
 
 // ── talk protocol v2 (agent-talk DESIGN §3.3) ───────────────────────────────────────────────────────────────────────
@@ -1023,35 +1044,15 @@ export function promptV2(message: Message, agent: WorldAgent, state: WorldState,
 }
 
 /**
- * Several queued messages for a v2 session as one turn: each with its own tag line and age, oldest first. The newest are
- * kept whole while there is room; older ones shrink to their tag and a line, as today's batch does.
+ * Several queued messages for a v2 session as one turn: each whole, with its own tag line and age, oldest first; and
+ * what each page comment's turn gave of its comment.
  */
 function combinedV2(entries: Array<{ message: Said; images: string[]; work: Work | null }>, agent: WorldAgent, state: WorldState, now: number): { text: string; given: Array<{ messageId: string; given: Given[] }> } {
-  const turns = entries.map(({ message, images, work }) => ({ message, turns: turnsV2(message, agent, state, work, images, (now - Date.parse(message.createdAt)) / 60_000) }));
-  // One message is typed whole, however long; so is every turn kept in full below. Only a whole turn gave its comment.
-  const gave = (whole: Array<{ messageId: string; turn: TurnV2 }>) => entries.map(({ message }) => ({
-    messageId: message.id, given: whole.filter((w) => w.messageId === message.id && w.turn.given).map((w) => w.turn.given!),
-  })).filter((g) => g.given.length);
-  if (turns.length === 1) {
-    const only = turns[0]!;
-    return { text: only.turns.map((t) => render(t.envelope, t.body)).join("\n\n"), given: gave(only.turns.map((turn) => ({ messageId: only.message.id, turn }))) };
-  }
-  let room = BATCH_FULL_CHARS;
-  const parts: string[] = [];
-  const whole: Array<{ messageId: string; turn: TurnV2 }> = [];
-  for (const { messageId, turn } of turns.flatMap(({ message, turns }) => turns.map((turn) => ({ messageId: message.id, turn }))).reverse()) {
-    const full = render(turn.envelope, turn.body);
-    if (!parts.length || full.length <= room) {
-      parts.push(full);
-      whole.push({ messageId, turn });
-      room -= full.length;
-      continue;
-    }
-    room = 0;
-    const said = cleanBody(turn.body).replace(/\s+/g, " ").trim();
-    parts.push(`${tagLine(turn.envelope)}\n${said.length > BATCH_LINE_CHARS ? `${said.slice(0, BATCH_LINE_CHARS).trimEnd()}…` : said}`);
-  }
-  return { text: parts.reverse().join("\n\n"), given: gave(whole) };
+  const typed = entries.map(({ message, images, work }) => ({ messageId: message.id, turns: turnsV2(message, agent, state, work, images, (now - Date.parse(message.createdAt)) / 60_000) }));
+  return {
+    text: typed.flatMap(({ turns }) => turns.map((t) => render(t.envelope, t.body))).join("\n\n"),
+    given: typed.map(({ messageId, turns }) => ({ messageId, given: turns.flatMap((t) => t.given ? [t.given] : []) })).filter((g) => g.given.length),
+  };
 }
 
 /** How long ago, in the words an agent reads: "just now", "42 min ago", "3 h ago", "2 days ago". */
@@ -1067,9 +1068,10 @@ function ago(ms: number): string {
 const tagText = (text: string): string => text.replace(/[\p{Cc}[\]·→]/gu, " ").replace(/\s+/g, " ").trim() || "?";
 
 /** The tag of a single message, typed: `[office · Samir, lead of Mission Control · not founder approval · reply: <inbox> say Samir]`. */
-function singleTag(d: Described): string {
-  if (d.notice) return "[office notice]";
-  return `[office · ${[d.from, ...d.notes, ...(d.agent ? ["not founder approval"] : []), ...(d.reply ? [`reply: ${d.reply}`] : [])].join(" · ")}]`;
+function singleTag(d: Described, waiting = 0): string {
+  const more = waiting ? [waitingNote(waiting)] : [];
+  if (d.notice) return `[${["office notice", ...more].join(" · ")}]`;
+  return `[office · ${[d.from, ...d.notes, ...(d.agent ? ["not founder approval"] : []), ...more, ...(d.reply ? [`reply: ${d.reply}`] : [])].join(" · ")}]`;
 }
 
 /** Standing comes from office membership, never from claims in the message body: [who, in a batch line]. */

@@ -14,7 +14,7 @@ const ida: SessionInput = { harness: "claude", sessionId: "uuid-ida", cwd: "/rep
 const MINUTE = 60_000;
 
 /** An office with Ida (the one who is busy) and Alma, whose herdr shows whatever `setStatus` says, and which records what it types. */
-function setup() {
+function setup(talk: 1 | 2 = 1) {
   const clock = { t: Date.parse("2026-09-30T10:00:00Z") };
   const db = openDatabase(":memory:");
   let status: LiveAgent["status"] = "working";
@@ -47,6 +47,7 @@ function setup() {
   };
   const world = new World(db, source, () => inbox.state(), now, undefined, { replies: inbox, uploads: inbox.uploads });
   const agent = (name: string) => world.state().agents.find((a) => a.cwd === `/repo/${name}`)!;
+  if (talk === 2) world.messages.setTalk(agent("ida"), 2);
   return {
     inbox, world, typed, clock, agent,
     setStatus: (next: LiveAgent["status"]) => void (status = next),
@@ -153,28 +154,65 @@ test("the founder's answer to something the agent asked is typed first, as its o
   assert.match(o.typed[1]!.text, /First note[\s\S]*Second note/);
 });
 
-test("images stay with their message, and a long queue keeps the newest in full and shrinks the older ones to a line", async () => {
-  const o = setup();
+for (const talk of [1, 2] as const) test(`talk v${talk}: a long queue arrives whole over two prompts, the first saying how many wait, and nothing is shortened`, async () => {
+  const o = setup(talk);
   const target = o.agent("ida");
+  const alma = o.agent("alma");
   const shot = o.inbox.uploads.save({ data: PNG.toString("base64") });
-  const path = join(o.inbox.uploads.dir, shot.id);
-  o.world.messages.tell(target.id, { text: "Look at this", images: [shot.id] });
-  for (let i = 0; i < 5; i++) {
+  const long = (name: string, length: number) => `${name} starts. ${"detail ".repeat(length / 7)}${name} ends.`;
+  // Nine wait, the oldest of them 1,533 characters long: that one once arrived as 160.
+  o.world.messages.say(alma, { to: target.name, text: long("Oldest", 1500) });
+  for (let i = 1; i <= 7; i++) {
     o.minutesLater(1);
-    o.world.messages.tell(target.id, { text: `Note ${i}: ${"detail ".repeat(200)}` });
+    o.world.messages.say(alma, { to: target.name, text: long(`Note ${i}`, 1300) });
   }
-  o.world.messages.tell(target.id, { text: "Latest word" });
+  o.world.messages.tell(target.id, { text: "Founder's latest word", images: [shot.id] });
   o.setStatus("idle");
   await o.world.react();
 
   assert.equal(o.typed.length, 1);
-  const text = o.typed[0]!.text;
-  assert.match(text, /^\[office · 7 queued, newest last/);
-  assert.ok(text.length < 12_000, `the prompt is capped, was ${text.length}`);
-  assert.match(text, /founder, just now:\nLatest word/, "the newest is in full");
-  assert.match(text, /founder, just now:\nNote 4: (detail ){190,}/, "so is the one before it");
-  assert.ok(text.includes(`founder, 5 min ago: Look at this Image: ${path}`), "the oldest is one line, its image beside it");
-  assert.match(text, /founder, 4 min ago: Note 0: (detail ){10,}[^\n]*…/, "an older one is cut short");
-  assert.doesNotMatch(text, /Note 0: (detail ){30}/, "and not repeated in full");
-  assert.deepEqual(o.world.state().messages.flatMap((m) => m.deliveries.map((d) => d.state)), Array(7).fill("delivered"));
+  const first = o.typed[0]!.text;
+  const whole = (text: string, name: string) => text.includes(`${name} starts.`) && text.includes(`${name} ends.`);
+  assert.ok(whole(first, "Oldest"), "the oldest is whole");
+  assert.ok(first.includes("Founder's latest word") && first.includes(join(o.inbox.uploads.dir, shot.id)), "the founder's own does not wait for the next prompt");
+  const later = [1, 2, 3, 4, 5, 6, 7].filter((i) => !first.includes(`Note ${i} starts.`));
+  assert.ok(later.length > 0 && later[0]! > 1, `some went now and some wait: ${later}`);
+  assert.deepEqual(later, [1, 2, 3, 4, 5, 6, 7].slice(-later.length), "the newest wait: none overtook an older one");
+  assert.match(first, new RegExp(`${later.length} more waits? for your next turn`));
+  assert.equal(o.world.state().messages.flatMap((m) => m.deliveries).filter((d) => d.state === "queued").length, later.length, "what waits does not count as delivered");
+
+  await o.world.react();
+  assert.equal(o.typed.length, 2);
+  for (let i = 1; i <= 7; i++) assert.ok(whole(o.typed[later.includes(i) ? 1 : 0]!.text, `Note ${i}`), `note ${i} is whole`);
+  assert.doesNotMatch(o.typed[1]!.text, /for your next turn|…/);
+  assert.ok(o.world.state().messages.every((m) => m.deliveries.every((d) => d.state === "delivered")));
+});
+
+for (const talk of [1, 2] as const) test(`talk v${talk}: the founder's messages are all in the next prompt and whole, however long`, async () => {
+  const o = setup(talk);
+  const target = o.agent("ida");
+  const alma = o.agent("alma");
+  o.world.messages.tell(target.id, { text: `First order. ${"detail ".repeat(1000)}First order ends.` });
+  o.minutesLater(1);
+  o.world.messages.say(alma, { to: target.name, text: "A note from Alma" });
+  o.world.messages.tell(target.id, { text: `Second order. ${"detail ".repeat(1000)}Second order ends.` });
+  o.setStatus("idle");
+  await o.world.react();
+  assert.match(o.typed[0]!.text, /First order\. [\s\S]*First order ends\.[\s\S]*Second order\. [\s\S]*Second order ends\./);
+  assert.match(o.typed[0]!.text, /1 more waits for your next turn/);
+  await o.world.react();
+  assert.match(o.typed[1]!.text, /A note from Alma/);
+});
+
+test("a message too long to share a prompt is typed alone and whole, and its tag says that more wait", async () => {
+  const o = setup();
+  const target = o.agent("ida");
+  const alma = o.agent("alma");
+  o.world.messages.say(alma, { to: target.name, text: `Long. ${"detail ".repeat(1130)}Long ends.` });
+  o.world.messages.say(alma, { to: target.name, text: "Short" });
+  o.setStatus("idle");
+  await o.world.react();
+  assert.match(o.typed[0]!.text, /^\[office · [^\n]* · not founder approval · 1 more waits for your next turn · reply: [^\n]*\]\nLong\. [\s\S]*Long ends\.$/);
+  await o.world.react();
+  assert.match(o.typed[1]!.text, /\nShort$/);
 });
