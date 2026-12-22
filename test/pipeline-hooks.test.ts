@@ -10,6 +10,7 @@ import { Inbox } from "../src/server/inbox.ts";
 import { World, type LiveAgent } from "../src/server/world.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { commandBoundaries, guardPrePush, guardTool, HARNESS_COMMANDS, installHooks, stableNode, type HookConfig } from "../src/cli/pipeline-hooks.ts";
+import { configureGit, resetGitCache } from "../src/server/gitcache.ts";
 import { git, gitTemplate, listenMade, noPresence, tempDir } from "./helpers.ts";
 
 // Harness commands are run here with this process's environment; a surrounding Claude session's project is not theirs.
@@ -593,11 +594,11 @@ test("autonomous installed fallbacks never let main writes through when the runn
   assert.equal(await handler({ input: { command: "git status" } }, ctx), undefined);
 });
 
-// Budget: ~25 gated hook/CLI calls, each answered by the in-process office, whose pipeline capture runs
-// ~30 synchronous `git` spawns per call (~800 per test; it was ~2600 before a request read the repository once).
-// That is ~17 s idle and ~35 s on a loaded machine. The time is git spawn cost, not waiting (no sleeps, polls or
-// retries), so it scales with machine load; the limit is slack for a suite sharing the CPU, not a target.
+// ~30 gated hook/CLI calls, each two or three node starts and a few `git` reads. The office reads git as the live one does
+// (configureGit nonblocking), so a slow git makes it answer "ask again", never hold every other request behind it; and
+// calls that change nothing run a few at a time. What is left scales with the machine's load; the limit is slack for that.
 test("installed guards call the real office CLI gate end to end in a scratch repo", { timeout: 120000 }, async (t) => {
+  resetGitCache(); configureGit({ nonblocking: true }); t.after(() => { configureGit({ nonblocking: false }); resetGitCache(); });
   const s = scratch(t); const home = join(s.root, "office-home"); mkdirSync(home);
   const keys = ["HOME", "INBOX_DATA_DIR", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH", "INBOX_CODEX_ACCOUNT_POLLING", "INBOX_PRESENCE_DISCOVERY", "INBOX_BROWSER_CLEANUP"];
   const saved = keys.map(k => process.env[k]);
@@ -643,39 +644,50 @@ test("installed guards call the real office CLI gate end to end in a scratch rep
   denial(await hook("git push origin HEAD:dev"), /checks: ready/);
   const done = await cli(["done", run.id, "checks", "--check", "git rev-parse HEAD", "--exit-code", "0", "--notes", "Scratch checks pass at the exact candidate"]); assert.equal(done.code, 0, done.stderr);
   const cliGate = await cli(["gate", "--operation", "push", "--repo", s.repo, "--ref", "refs/heads/dev", "--candidate", sha, "--run", run.id]); assert.equal(cliGate.code, 0, cliGate.stderr); assert.equal(JSON.parse(cliGate.stdout).allowed, true);
-  assert.deepEqual(await hook("git push origin HEAD:dev"), {});
-  denial(await hook("git push origin HEAD:dev", { run: "" }), /name the pipeline run[^]*prefix it with INBOX_PIPELINE_RUN=<run>/);
-  assert.deepEqual(await hook(`INBOX_PIPELINE_RUN=${run.id} git push origin HEAD:dev`, { run: "" }), {}, "inline run, no run in the harness env");
-  assert.deepEqual(await hook(`INBOX_PIPELINE_RUN=${run.id} git push origin HEAD:dev`, { run: "", round: "2" }), {}, "an env round is not paired with a different inline run");
-  denial(await hook(`INBOX_PIPELINE_RUN=${run.id} INBOX_PIPELINE_ROUND=2 git push origin HEAD:dev`, { run: "" }), /stale run round/);
-  denial(await hook(`INBOX_PIPELINE_RUN=${run.id} git push origin HEAD:main && git push origin HEAD:dev`, { run: "" }), /ref is not/);
-  denial(await hook("git push origin HEAD:dev", { session: "scratch-crew" }), /first mate/);
-  denial(await hook("git push origin HEAD:main"), /ref is not/);
-  denial(await hook("gh pr create --base main"), /release\/PR\/merge/);
-  denial(await hook("git push origin HEAD:dev", { round: "2" }), /stale run round/);
   const other = join(s.root, "other-repository"); assert.equal(spawnSync("git", ["clone", s.repo, other]).status, 0);
-  denial(await hook("git push origin HEAD:dev", { cwd: other }), /repository does not match/);
-  denial(await hook(`git push origin ${s.candidate}:dev`), /stale candidate/);
-  assert.deepEqual(await hook(`node .claude/hooks/worktree-sync.mjs land '${s.repo}' ${sha}`), {});
-  denial(await hook(`node .claude/hooks/worktree-sync.mjs land '${s.repo}' ${sha}`, { run: "" }), /name the pipeline run/);
-  assert.deepEqual(await hook(`INBOX_PIPELINE_RUN=${run.id} node .claude/hooks/worktree-sync.mjs land '${s.repo}' ${sha}`, { run: "" }), {}, "the Emil case: run only inline on land");
-  assert.deepEqual(await hook(`node .claude/hooks/worktree-sync.mjs land '${s.repo}' ${sha} --run ${run.id}`, { run: "" }), {}, "a lead in the office: no variable in front, the run as --run");
-  denial(await hook(`node .claude/hooks/worktree-sync.mjs land '${s.repo}' ${sha} --run not-a-run`, { run: "" }), /not-a-run|not found|No such/i);
+  const allowed = async (command: string, options: Parameters<typeof hook>[1] = {}, why?: string) => assert.deepEqual(await hook(command, options), {}, why ?? command);
+  const denied = async (reason: RegExp, command: string, options: Parameters<typeof hook>[1] = {}) => denial(await hook(command, options), reason);
+  const inline = `INBOX_PIPELINE_RUN=${run.id}`; const land = `node .claude/hooks/worktree-sync.mjs land '${s.repo}' ${sha}`;
+  // None of these changes the run or the repository, so their order is nothing; six at a time.
+  const questions = [
+    () => allowed("git push origin HEAD:dev"),
+    () => denied(/name the pipeline run[^]*prefix it with INBOX_PIPELINE_RUN=<run>/, "git push origin HEAD:dev", { run: "" }),
+    () => allowed(`${inline} git push origin HEAD:dev`, { run: "" }, "inline run, no run in the harness env"),
+    () => allowed(`${inline} git push origin HEAD:dev`, { run: "", round: "2" }, "an env round is not paired with a different inline run"),
+    () => denied(/stale run round/, `${inline} INBOX_PIPELINE_ROUND=2 git push origin HEAD:dev`, { run: "" }),
+    () => denied(/ref is not/, `${inline} git push origin HEAD:main && git push origin HEAD:dev`, { run: "" }),
+    () => denied(/first mate/, "git push origin HEAD:dev", { session: "scratch-crew" }),
+    () => denied(/ref is not/, "git push origin HEAD:main"),
+    () => denied(/release\/PR\/merge/, "gh pr create --base main"),
+    () => denied(/stale run round/, "git push origin HEAD:dev", { round: "2" }),
+    () => denied(/repository does not match/, "git push origin HEAD:dev", { cwd: other }),
+    () => denied(/stale candidate/, `git push origin ${s.candidate}:dev`),
+    () => allowed(land),
+    () => denied(/name the pipeline run/, land, { run: "" }),
+    () => allowed(`${inline} ${land}`, { run: "" }, "the Emil case: run only inline on land"),
+    () => allowed(`${land} --run ${run.id}`, { run: "" }, "a lead in the office: no variable in front, the run as --run"),
+    () => denied(/not-a-run|not found|No such/i, `${land} --run not-a-run`, { run: "" }),
+  ];
+  await Promise.all(Array.from({ length: 6 }, async () => { for (let ask = questions.shift(); ask; ask = questions.shift()) await ask(); }));
   const push = await exec("git", ["push", "origin", "HEAD:dev"], undefined, { INBOX_PIPELINE_RUN: run.id }); assert.equal(push.code, 0, push.stderr);
   assert.equal(spawnSync("git", ["--git-dir", remote, "rev-parse", "refs/heads/dev"], { encoding: "utf8" }).stdout.trim(), sha);
   assert.equal(world.pipelines.get(run.id).state, "open", "an allowed Git push is not a pipeline delivery receipt");
   s.git("branch", "-f", "dev", sha);
-  assert.deepEqual(await hook("node .claude/hooks/worktree-sync.mjs publish"), {});
-  const stalePush = await exec("git", ["push", "--force", "origin", `${s.candidate}:dev`], undefined, { INBOX_PIPELINE_RUN: run.id }); assert.notEqual(stalePush.code, 0); assert.match(stalePush.stderr, /stale candidate/);
+  await Promise.all([
+    allowed("node .claude/hooks/worktree-sync.mjs publish"),
+    exec("git", ["push", "--force", "origin", `${s.candidate}:dev`], undefined, { INBOX_PIPELINE_RUN: run.id }).then((stalePush) => { assert.notEqual(stalePush.code, 0); assert.match(stalePush.stderr, /stale candidate/); }),
+  ]);
   writeFileSync(join(s.repo, "file"), "Changed bytes invalidate the gate");
   denial(await hook("git push origin HEAD:dev"), /stale candidate|commit intended bytes/);
   s.git("checkout", "--", "file");
   assert.deepEqual(await hook("git push origin HEAD:dev"), {});
   await close();
-  denial(await hook("git push origin HEAD:dev"), /Restart the office and retry/);
-  assert.deepEqual(await hook("npm test && git push origin HEAD:offline-feature"), {});
-  const feature = await exec("git", ["push", "origin", "HEAD:offline-feature"]); assert.equal(feature.code, 0, feature.stderr);
-  const protectedPush = await exec("git", ["push", "origin", "HEAD:main"], undefined, { INBOX_PIPELINE_RUN: run.id }); assert.notEqual(protectedPush.code, 0); assert.match(protectedPush.stderr, /Restart the office and retry/);
+  await Promise.all([
+    denied(/Restart the office and retry/, "git push origin HEAD:dev"),
+    allowed("npm test && git push origin HEAD:offline-feature"),
+    exec("git", ["push", "origin", "HEAD:offline-feature"]).then((feature) => assert.equal(feature.code, 0, feature.stderr)),
+    exec("git", ["push", "origin", "HEAD:main"], undefined, { INBOX_PIPELINE_RUN: run.id }).then((protectedPush) => { assert.notEqual(protectedPush.code, 0); assert.match(protectedPush.stderr, /Restart the office and retry/); }),
+  ]);
   assert.equal(spawnSync("git", ["--git-dir", remote, "rev-parse", "refs/heads/dev"], { encoding: "utf8" }).stdout.trim(), sha);
 });
 
