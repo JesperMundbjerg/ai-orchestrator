@@ -14,7 +14,8 @@ import { homedir, userInfo } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BUILT_FROM } from "./lib/land/live.ts";
-import { agentFile, jobOf, LIVE_PORT, parseEnvFile, RUN_ENV, runPid, systemLaunchctl, type Launchctl } from "../src/server/launchagent.ts";
+import { CLAUDE_ENV_KEEP } from "../src/server/sdk/claude-env.ts";
+import { agentFile, jobOf, LIVE_PORT, OFFICE_KEYS, OPT_IN, parseEnvFile, RUN_ENV, runPid, systemLaunchctl, type Launchctl } from "../src/server/launchagent.ts";
 
 export { parseEnvFile };
 
@@ -68,6 +69,17 @@ export function chooseSettings(sources: { env: Record<string, string | undefined
     else missing.push(key);
   }
   return { settings, missing };
+}
+
+/**
+ * The environment of an office started here rather than by launchd: what any program needs, the office's own settings, and
+ * office.env. Nothing else of the shell it was typed in: an agent's shell names its session, its pane and a token of its
+ * harness, which would then be the office's and reach the programs it starts (herdr, git, a lane's attach command).
+ */
+export function officeEnv(env: Record<string, string | undefined>, file: Record<string, string>, settings: Partial<Settings>): Record<string, string> {
+  const own: Record<string, string> = {};
+  for (const key of [...CLAUDE_ENV_KEEP, ...OFFICE_KEYS, OPT_IN, "INBOX_PORT", "INBOX_DATA_DIR"]) if (env[key] !== undefined) own[key] = env[key];
+  return { ...FOUNDER_INTEGRATIONS, ...file, ...own, ...settings };
 }
 
 /** Whether a process's command line is the office: node running src/server/main.ts (relative or absolute). */
@@ -187,7 +199,7 @@ async function main(launchctl: Launchctl = systemLaunchctl): Promise<string> {
     if (missing.length) throw new Error(`launchd refused the LaunchAgent (${refused}), and the office cannot start without it: ${missing.join(" and ")} not set. Put ${missing.map((k) => `${k}=…`).join(" and ")} in ${envFile}.`);
   }
 
-  const child = spawn(process.execPath, ["src/server/main.ts"], { cwd: root, env: { ...FOUNDER_INTEGRATIONS, ...file, ...process.env, ...settings }, detached: true, stdio: ["ignore", log, log] });
+  const child = spawn(process.execPath, ["src/server/main.ts"], { cwd: root, env: officeEnv(process.env, file, settings), detached: true, stdio: ["ignore", log, log] });
   let exited: number | null | undefined;
   child.on("exit", (code) => (exited = code));
   const up = await until(async () => exited !== undefined || (await answers(port)), 15_000);
