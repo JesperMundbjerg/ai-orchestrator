@@ -7,16 +7,17 @@
 // this backend (the crew-tree rule, a later step), it has none, and the office is as it was.
 
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { EffortLevel, McpStdioServerConfig, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import type { Said } from "../../shared/envelope.ts";
 import type { ConversationEntry, Harness, PermissionAnswerGiven, PermissionItem, Presence, SessionHookSet } from "../../shared/types.ts";
-import type { LiveAgent, SessionPlace } from "../agent-source.ts";
+import type { CutSession, LiveAgent, SessionPlace } from "../agent-source.ts";
 import { AgentStartingError } from "../agent-starting.ts";
 import { carriedEffort } from "../crewtree.ts";
 import { InboxError } from "../errors.ts";
+import { within } from "../teamstore.ts";
 import { serviceUrl } from "../../shared/agent-client.ts";
 import { HARNESS_INFO } from "../../shared/harnesses.ts";
 import { INBOX_BIN } from "../../shared/pipeline-cli.ts";
@@ -228,6 +229,9 @@ export function statusOf(state: SdkState): Presence["status"] | null {
   return "working";
 }
 
+/** A claude being ended may write its transcript this long after its keeper's last word; later than that, another one wrote it. */
+const CARRIED_ON_MS = 60_000;
+
 interface Entry {
   record: SdkSessionRecord;
   driver: SessionDriver;
@@ -362,7 +366,7 @@ export class SdkSource {
     }
     // A new Pi session is named by Pi (its session file, `named`) once it runs.
     const sessionId = place.sessionId ?? (harness === "claude" ? randomUUID() : null);
-    const record = this.sessions.open({ harness, sessionId, cwd, seat, agentId: place.agentId, teamId: place.teamId, worktree: place.worktree });
+    const record = this.sessions.open({ harness, sessionId, cwd, seat, agentId: place.agentId, teamId: place.teamId, worktree: place.worktree, cutTry: place.cutTry });
     if (place.sessionId !== undefined) this.resumeOnly.add(record.id);
     return `${SDK_HANDLE}${record.id}`;
   }
@@ -515,6 +519,55 @@ export class SdkSource {
     return out;
   }
 
+  /** The agent a running session is, once the office knows it: kept on its record, which a crew member's start writes before its agent exists. */
+  knownAs(handle: string, agentId: string): void {
+    const entry = this.entries.get(recordId(handle));
+    if (!entry || entry.record.agentId) return;
+    this.sessions.agentKnown(entry.record.id, agentId);
+    entry.record = { ...entry.record, agentId };
+  }
+
+  /** The cut sessions nothing has started again, newest first. */
+  cutSessions(): CutSession[] {
+    return this.sessions.live().filter((r) => r.state === "cut" && !this.entries.has(r.id)).reverse()
+      .map((r) => ({ handle: `${SDK_HANDLE}${r.id}`, name: r.name, agentId: r.agentId, cwd: r.cwd, worktree: r.worktree }));
+  }
+
+  cutRecord(handle: string): SdkSessionRecord | null {
+    const record = this.sessions.get(recordId(handle));
+    return record?.state === "cut" && !this.entries.has(record.id) ? record : null;
+  }
+
+  /** Ends a cut session's record; what may still run of it (a failed reattach leaves its keeper) is ended first, by its record. */
+  async endCut(handle: string, why: string): Promise<boolean> {
+    const id = recordId(handle);
+    if (this.sessions.get(id)?.state !== "cut" || !(await this.released(handle))) return false;
+    this.sessions.ended(id, why);
+    return true;
+  }
+
+  /** A start of a cut session failed: its new record is the cut one, for its lead to bring back. */
+  leftCut(handle: string, why: string, was: SdkSessionRecord): void {
+    this.sessions.leftCut(recordId(handle), why, was);
+  }
+
+  /**
+   * Why a cut session must not start again, by what the office itself keeps, or null: something of its conversation still
+   * runs, its transcript was written after everything the office ran on it had ended (another claude carried it on), a later
+   * session is the one its agent left, or another agent's later session has its worktree. Read just before it is opened.
+   */
+  async heldBack(record: SdkSessionRecord): Promise<string | null> {
+    const same = this.sessions.onConversation(record.harness, record.sessionId!);
+    if (same.some((r) => this.entries.has(r.id) || r.state === "starting" || !this.sessions.quiet(r.id))) return "its conversation still runs in the office";
+    const ran = Math.max(...same.map((r) => this.sessions.lastRan(r.id) ?? 0));
+    const path = record.harness === "pi" ? record.sessionId : locateTranscript((await this.runtime.person(record.cwd)).home, record.cwd, record.sessionId!);
+    const written = path ? (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0) : 0;
+    if (ran && written > ran + CARRIED_ON_MS) return "its conversation went on somewhere else after it was cut";
+    if (record.agentId && this.sessions.lastFor(record.agentId)?.id !== record.id) return "it ran another session after this one";
+    const after = record.worktree ? this.sessions.live().find((r) => r.id !== record.id && r.agentId !== record.agentId && r.createdAt > record.createdAt && within(r.cwd, record.worktree!)) : undefined;
+    return after ? `${after.name ?? "another member"} was started in its worktree after it` : null;
+  }
+
   /** Starts the session `open` made. Anything that fails before the harness has answered (claude's initialize, Pi's state) is an AgentStartingError. */
   async startAgent(handle: string, name: string, harness: Harness, args: string[]): Promise<void> {
     const id = recordId(handle);
@@ -544,6 +597,7 @@ export class SdkSource {
       if (this.sessions.get(id)?.state === "starting") this.sessions.ended(id, "closed before it started");
       return;
     }
+    this.sessions.ending(id);
     await entry.driver.end();
     this.sessions.ended(id);
     this.entries.delete(id);

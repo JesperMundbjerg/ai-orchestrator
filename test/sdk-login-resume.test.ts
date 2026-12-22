@@ -16,7 +16,7 @@ import { InboxError } from "../src/server/errors.ts";
 import { createOffice } from "../src/server/office.ts";
 import { readKeeperRecord } from "../src/server/sdk/keeper-client.ts";
 import { CARRY_ON_TEXT, type LoginResumeOptions, resumeAtLogin } from "../src/server/sdk/login-resume.ts";
-import { Moves, type MoveOffice } from "../src/server/sdk/move.ts";
+import { Moves, type MoveOffice, type MoveTerminal } from "../src/server/sdk/move.ts";
 import { keeperRuntime, type Person, SdkSource } from "../src/server/sdk/sdk-source.ts";
 import { type CutAway, type Processes, type SdkSessionRecord, SdkSessions } from "../src/server/sdk/sessions.ts";
 import { officeToolsFlags } from "../src/server/talkflags.ts";
@@ -136,7 +136,7 @@ test("at login, a session a reboot cut starts again in the office on its convers
 const record = (over: Partial<SdkSessionRecord> = {}): SdkSessionRecord => ({
   id: "0000000000000001", harness: "claude", name: "Ada", seat: "crew", sessionId: SID, agentId: "a1", teamId: "t1", cwd: "/w", worktree: null,
   model: "claude-haiku-5-5", effort: "low", keeperPid: 100, keeperStart: null, harnessPid: 101, harnessPgid: 101, harnessStart: null,
-  state: "cut", error: null, createdAt: "", updatedAt: "", endedAt: null, hooks: null, carryOns: 0, ...over,
+  state: "cut", error: null, createdAt: "", updatedAt: "", endedAt: null, hooks: null, carryOns: 0, cutTry: "open", ...over,
 });
 
 test("at login: one whose harness exited by itself stays cut, an idle one starts without a word, one that cannot start is named with why, and nothing cut says nothing", async () => {
@@ -231,6 +231,39 @@ test("a cut session starts again as it ran, composed now: a Claude crew member w
   behaviour.recorded = false;
   await refused(record(), /claude has no record of Ada's conversation/);
   behaviour.recorded = true;
+
+  // A crew member the office lists no more, by its record; its crew worktree, and whoever else has its conversation or folder.
+  const tree = { worktree: "/w", agentId: "k1", name: "Kit" };
+  let heldBack: string | null = null;
+  const herdr = { up: true, sessions: [] as string[] };
+  let team: string | null = "t1";
+  let there = true;
+  const terminal = { available: () => herdr.up, live: () => herdr.sessions.map((sessionId) => ({ sessionId })) } as unknown as MoveTerminal;
+  const crew = new Moves({ terminal, office: { ...office, heldBack: async () => heldBack }, agents: () => agents, preview: () => false, known: (id) => (id === "k1" ? { id, name: "Kit", role: "member", teamId: team } : null), crewWorktree: () => there });
+  assert.match(await crew.resumeCut(record(tree), { byHand: true }), /^sdk:/);
+  assert.deepEqual(opened.at(-1), { cwd: "/w", place: { sessionId: SID, agentId: "k1", teamId: "t1", worktree: "/w" } }, "in its crew worktree");
+  const no = async (why: RegExp, how: { byHand?: boolean } = {}) => {
+    const before = opened.length;
+    await assert.rejects(crew.resumeCut(record(tree), how), (err: InboxError) => err.status === 409 && why.test(err.message));
+    assert.equal(opened.length, before, `nothing opened: ${why}`);
+  };
+  herdr.sessions = [SID];
+  await no(/Kit's conversation runs in a terminal/);
+  herdr.sessions = [];
+  herdr.up = false;
+  await no(/herdr is not answering/, { byHand: true });
+  assert.match(await crew.resumeCut(record(tree)), /^sdk:/, "at login herdr may not be up yet");
+  heldBack = "its conversation went on somewhere else after it was cut";
+  await no(/went on somewhere else/);
+  heldBack = null;
+  team = null;
+  await no(/Kit is on no team any more/);
+  team = "t1";
+  there = false;
+  await no(/its worktree w is gone or no longer its team's/);
+  there = true;
+  agents = [...agents, agent({ id: "n1", name: "Nia", status: "idle", paneId: "p-nia", cwd: "/w/src" })];
+  await no(/Nia works in its worktree w now/);
 
   behaviour.startFails = true;
   await assert.rejects(moves.resumeCut(record()), /claude did not start/);

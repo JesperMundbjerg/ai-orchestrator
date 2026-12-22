@@ -168,7 +168,8 @@ export const DETAIL: Record<string, string> = {
                                   worktree, branch and port (as inbox pane finish); one in your checkout is only closed. A
                                   commit replayed onto the integration branch (rebased or cherry-picked, the same patch) has
                                   landed. --force finishes it with commits not landed, and keeps its branch
-  inbox crew revive NAME          in a revived project, bring back a finished crew member with its own conversation
+  inbox crew revive NAME          bring back a crew member of yours that a restart cut, as it ran, with its own conversation; in a
+                                  revived project, also a finished one
   inbox crew move NAME --to TEAM  move a member of your crew (its name or its crew worktree) to another team of the same repository,
                                   with its crew worktree and dev server port: its pane, conversation, branch and uncommitted work stay
                                   as they are; it reports to that team's lead from now on, and it and that lead are told`,

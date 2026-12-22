@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1115,4 +1115,13 @@ export function testSuites(db: DatabaseSync): void {
     known TEXT NOT NULL CHECK (known IN ('queue', 'result', 'notice', 'assumed')),
     PRIMARY KEY (started_at, checkout)
   )`);
+}
+
+/**
+ * Append-only migration 63: a cut session's one automatic start again (sdk/sessions.ts CutTry): `open` until a start at login
+ * has had it, then `done`. Every session already cut counts as having had it, since its work may have gone to someone else.
+ */
+export function sdkSessionCutTry(db: DatabaseSync): void {
+  addColumn(db, "sdk_sessions", "cut_try", "TEXT CHECK (cut_try IN ('open', 'done'))");
+  db.exec("UPDATE sdk_sessions SET cut_try = 'done' WHERE state = 'cut'");
 }

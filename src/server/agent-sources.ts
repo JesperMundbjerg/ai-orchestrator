@@ -7,7 +7,7 @@
 
 import type { Said } from "../shared/envelope.ts";
 import type { ConversationEntry, Harness } from "../shared/types.ts";
-import type { AgentSource, LiveAgent, SessionPlace } from "./agent-source.ts";
+import type { AgentSource, CutSession, LiveAgent, SessionPlace } from "./agent-source.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
 import type { PresenceSource } from "./inbox.ts";
 import type { LeftoverSession } from "./sdk/sdk-source.ts";
@@ -33,6 +33,9 @@ export interface SessionSource {
   setModel?(handle: string, model: string): Promise<void>;
   keepEffort?(handle: string, level: string): void;
   releaseIn?(folder: string, why: string): Promise<{ released: LeftoverSession[]; left: LeftoverSession[] }>;
+  knownAs?(handle: string, agentId: string): void;
+  cutSessions?(): CutSession[];
+  endCut?(handle: string, why: string): Promise<boolean>;
 }
 
 const isSession = (handle: string): boolean => handle.startsWith("sdk:");
@@ -81,6 +84,18 @@ export class AgentSources implements AgentSource {
   // Only the office's own sessions are left behind by a record; herdr's panes are closed by folder (finish-cleanup.ts).
   async releaseIn(folder: string, why: string): Promise<{ released: LeftoverSession[]; left: LeftoverSession[] }> {
     return this.sessions.releaseIn ? this.sessions.releaseIn(folder, why) : { released: [], left: [] };
+  }
+
+  knownAs(handle: string, agentId: string): void {
+    if (isSession(handle)) this.sessions.knownAs?.(handle, agentId);
+  }
+
+  cutSessions(): CutSession[] {
+    return this.sessions.cutSessions?.() ?? [];
+  }
+
+  async endCut(handle: string, why: string): Promise<boolean> {
+    return isSession(handle) && !!this.sessions.endCut && this.sessions.endCut(handle, why);
   }
 
   live(): LiveAgent[] {

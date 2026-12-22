@@ -20,6 +20,17 @@ export interface SessionPlace {
   /** The harness it runs (claude when left out); `startAgent` must name the same. */
   harness?: Harness;
   sessionId?: string;
+  /** It starts a cut session again, and whether that is its automatic try (`open`) or its lead's asking (`done`): sessions.ts CutTry. */
+  cutTry?: "open" | "done";
+}
+
+/** A session of the office's own that a restart or a lost keeper cut, and nothing has started again. */
+export interface CutSession {
+  handle: string;
+  name: string | null;
+  agentId: string | null;
+  cwd: string;
+  worktree: string | null;
 }
 
 /** An agent a backend reports as running. */
@@ -66,6 +77,12 @@ export interface AgentSource {
    * Returns those ended and those still running. The office's own sessions only: herdr has none.
    */
   releaseIn?(folder: string, why: string): Promise<{ released: LeftoverSession[]; left: LeftoverSession[] }>;
+  /** Tells the office's own session which agent it is, once known; one already told keeps its agent. herdr has no such record. */
+  knownAs?(paneId: string, agentId: string): void;
+  /** The office's own sessions that are cut, newest first. herdr has none. */
+  cutSessions?(): CutSession[];
+  /** Ends a cut session's record, so nothing starts it again; false while its keeper or harness still runs and could not be ended. */
+  endCut?(handle: string, why: string): Promise<boolean>;
   /**
    * A session the office runs itself, opened and not started: its `sdk:` handle, which `startAgent` starts. The office's own
    * sessions only; herdr has none.

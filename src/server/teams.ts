@@ -21,7 +21,7 @@ import { MERGE_PATH_MAX_CHARS, MERGE_TEXT_MAX_CHARS } from "./unlanded-merge.ts"
 import { ROLE_PATH_MAX_CHARS, ROLE_TEXT_MAX_CHARS } from "./leadrole.ts";
 import { FinishCleanup, type FinishScope } from "./finish-cleanup.ts";
 import { branchExists, branchNotLanded, checkoutOf, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePort, git, gitfileRepo, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, processesIn, refName, removeCrewFolder, removeWorktreeWithGit, stopProcesses, uncommitted, unlinkDependencyLinks, unlockStaleClaude, untrack, WorktreeLocked, type Checkout } from "./worktrees.ts";
-import type { AgentSource } from "./agent-source.ts";
+import type { AgentSource, CutSession } from "./agent-source.ts";
 import { SdkPreview } from "./sdk/preview.ts";
 import type { LeftoverSession } from "./sdk/sdk-source.ts";
 import { FIRST_MATE_CHOICE, briefArgument, briefFlags, crewMemberBrief, firstMate, resumeFlags, standingLead, type Briefs } from "./briefs.ts";
@@ -128,6 +128,15 @@ export interface TeamsDeps {
   desktops?: () => DesktopSession[];
   /** The office's transcript copies, which a revive restores a lead's conversation from (records/transcripts.ts). */
   transcripts?: Transcripts | null;
+  /** Starts a cut session of the office's own again, asked by its lead, with every check a login makes (sdk/move.ts bringBack). */
+  bringBack?: (handle: string) => Promise<string>;
+}
+
+/** A crew member whose session was cut and not started again: its agent's record, offline and so maybe not listed. */
+interface CutMember {
+  session: CutSession;
+  id: string;
+  name: string;
 }
 
 /** What moving a crew member to another team answers (`Teams.moveCrew`): who moved, with which crew worktree, from where to where, and who was told. */
@@ -173,6 +182,7 @@ export class Teams {
   private desktops: () => DesktopSession[];
   private transcripts: Transcripts | null;
   private crewWrites: CrewWrites;
+  private bringBack: TeamsDeps["bringBack"];
 
   constructor(db: DatabaseSync, deps: TeamsDeps) {
     this.db = db;
@@ -191,6 +201,7 @@ export class Teams {
     this.finished = deps.finished ?? null;
     this.desktops = deps.desktops ?? (() => []);
     this.transcripts = deps.transcripts ?? null;
+    this.bringBack = deps.bringBack;
     this.crewWrites = new CrewWrites(db, deps.now);
   }
 
@@ -661,7 +672,9 @@ export class Teams {
    * A lead finishes a crew member (`crew_finish`): one in a crew worktree as `finishWorktree` does, by its worktree or
    * its name; one working in the lead's own checkout (started `shared`) by closing its pane, which leaves its work in that
    * checkout for the team to land. Refused while it works, and never for a standing team, whose sessions are lanes. `force`
-   * finishes a crew worktree whose commits have not all landed, keeping its branch, as `inbox pane finish --force` does.
+   * finishes a crew worktree whose commits have not all landed, keeping its branch, as `inbox pane finish --force` does. One
+   * whose session was cut is finished the same way, found by its record since the office lists no offline crew: its
+   * session's record ends with it, so nothing starts it again.
    */
   async finishCrew(session: SessionInput, member: string, opts: { force?: boolean } = {}): Promise<{ ok: true; note: string; closed: string[]; left: string[] }> {
     const me = this.roster.resolve(session);
@@ -677,6 +690,14 @@ export class Teams {
     const top = (cwd: string | null) => (cwd ? checkoutOf(cwd)?.top ?? null : null);
     const crew = them && (team.crewWorktrees ?? []).find((c) => top(them.cwd) === c.path);
     if (crew) return this.finishWorktree(session, crew.path, opts);
+    const cut = them?.paneId ? null : this.cutMember(team, wanted);
+    if (cut) {
+      const own = (team.crewWorktrees ?? []).find((c) => within(cut.session.cwd, c.path));
+      if (own) return this.finishWorktree(session, own.path, opts);
+      if (!(await this.source?.endCut?.(cut.session.handle, `${team.name}'s lead finished it`))) throw new InboxError(409, `${cut.name} is not finished: what is left of its session still runs, and the office could not end it`, "finish_running");
+      this.onChange("world");
+      return { ok: true, note: `${cut.name}, whose session a restart had cut, is closed: the office does not start it again.`, closed: [cut.session.handle], left: [] };
+    }
     if (!them || !me.cwd || top(them.cwd) === null || top(them.cwd) !== top(me.cwd)) return this.finishWorktree(session, wanted, opts);
     if (team.standing) throw new InboxError(409, `${team.name} is a standing team: its sessions are lanes, never closed this way; recover a lane onto its replacement (lane_recover)`);
     if (them.status === "working") throw new InboxError(409, `${them.name} is working: finish it once its turn has ended and its work is committed`);
@@ -685,6 +706,22 @@ export class Teams {
     const pane = them.paneId;
     await this.source.closePane(pane).catch((err: Error) => { throw new InboxError(502, `herdr could not close ${them.name}'s pane ${pane}: ${err.message}`); });
     return { ok: true, note: `${them.name}'s pane ${pane} is closed. It worked in your checkout, so whatever it left there is yours to land.`, closed: [pane], left: [] };
+  }
+
+  /** A member of the team's crew whose session is cut, by its office name, the name it was started under or its crew worktree. */
+  private cutMember(team: Team, wanted: string): CutMember | null {
+    const key = wanted.trim().toLowerCase();
+    if (!key) return null;
+    const repoRoot = this.repos.repoOf(team);
+    for (const session of this.source?.cutSessions?.() ?? []) {
+      if (!session.agentId) continue;
+      const row = this.db.prepare("SELECT id, name FROM world_agents WHERE id = ? AND team_id = ? AND role <> 'lead' AND removed = 0").get(session.agentId, team.id) as Row | undefined;
+      if (!row) continue;
+      const tree = session.worktree;
+      const names = [str(row.name), session.name ?? "", ...(tree ? [tree, basename(tree)] : [])].map((n) => n.toLowerCase());
+      if (names.includes(key) || (!!tree && !!repoRoot && placeFor(repoRoot, wanted.trim())?.path === tree)) return { session, id: str(row.id), name: str(row.name) };
+    }
+    return null;
   }
 
   /**
@@ -909,6 +946,8 @@ export class Teams {
     const cleanup = this.source?.available() ? await FinishCleanup.plan(this.source, { ...this.finishScope(team, plan.path, plan.repoRoot), worktreeOnly: true }) : null;
     if (cleanup?.refusal) throw new InboxError(409, `${name} cannot be finished: ${cleanup.refusal}`);
     let leftovers: string[] = [];
+    // Its folder is gone already: only the records of the sessions that worked in it are left to end.
+    if (!cleanup && !plan.top) leftovers = await this.releaseLeftovers(plan.path, name, "");
     if (!cleanup && plan.top) {
       const office = this.officeSessionsIn(plan.top);
       if (office.length) throw new InboxError(409, `herdr is not running, so nothing in ${plan.top} is closed, and ${office.join(" and ")} ${office.length === 1 ? "works" : "work"} there in the office: nothing was removed`, "finish_running");
@@ -1650,14 +1689,24 @@ export class Teams {
    * preview on it runs as the office's own session (a crew seat), else `claude --resume` in a herdr pane. Refused, with
    * nothing made, when the member did not run Claude, its transcript is gone (start a fresh member instead), or its
    * conversation already runs somewhere. Its first message is a note from the records.
+   *
+   * In any project, a member of the lead's own crew whose session a restart cut comes back first: the same agent on its
+   * conversation, in its own worktree, with every check a login makes (`bringBackCut`).
    */
   async reviveCrew(session: SessionInput, member: string): Promise<CrewRevived> {
     const me = this.roster.resolve(session);
     if (!me.teamId) throw new InboxError(409, "you are on no team, so no finished crew is yours to bring back");
     const team = this.store.team(me.teamId);
     if (me.role !== "lead") throw new InboxError(403, `only ${team.name}'s lead brings back its crew: ask your lead`);
+    const cut = this.cutMember(team, member);
+    if (cut) return this.bringBackCut(cut);
     const p = this.finished?.ids().map((id) => this.finished!.project(id)).find((x) => x?.revivedTeamId === team.id) ?? null;
-    if (!p) throw new InboxError(404, `${team.name} is not a revived project, so it has no finished crew to bring back: start a member with crew_start`, "not_revived");
+    if (!p) {
+      const key = member.trim().toLowerCase();
+      const up = this.state().agents.find((a) => a.teamId === team.id && a.role !== "lead" && a.name.toLowerCase() === key && a.paneId);
+      if (up) throw new InboxError(409, `${up.name} runs already`, "already_back");
+      throw new InboxError(404, `${member.trim()} is not one of ${team.name}'s crew that a restart cut, and ${team.name} is not a revived project, so it has no finished crew to bring back: start a member with crew_start`, "not_revived");
+    }
     const crew = p.sessions.filter((x) => x.agentId !== p.leadAgentId);
     const wanted = member.trim().toLowerCase();
     const s = crew.find((x) => x.name.toLowerCase() === wanted);
@@ -1734,6 +1783,21 @@ export class Teams {
       ok: true, name, inOffice: handle.startsWith("sdk:"), path: cwd, branch: worktree?.branch ?? null,
       note: `${s.name} is back ${where} as ${name}, with its own conversation, ${worktree ? `in a new crew worktree ${cwd} on ${worktree.branch}` : `in your checkout ${cwd}`}; give it its task with say.${level.said ? ` It runs ${level.said}.` : ""}${office}`,
     };
+  }
+
+  /** A cut member started again as it ran, at its lead's asking. It is told nothing: what it does next is its lead's to say. */
+  private async bringBackCut(cut: CutMember): Promise<CrewRevived> {
+    if (!this.bringBack) throw new InboxError(409, "this office runs no sessions itself, so it has none to start again");
+    try {
+      await this.bringBack(cut.session.handle);
+    } catch (err) {
+      const why = (err as Error).message;
+      throw new InboxError(err instanceof InboxError ? err.status : 502, `${cut.name} was not brought back: ${why}`, err instanceof InboxError ? err.code : undefined);
+    }
+    this.onChange("world");
+    const path = cut.session.cwd;
+    const branch = checkoutOf(path)?.branch ?? null;
+    return { ok: true, name: cut.name, inOffice: true, path, branch, note: `${cut.name} is back in the office with its own conversation, in ${path}${branch ? ` on ${branch}` : ""}. It may have been cut during a turn, and it has been told nothing: say what it should do.` };
   }
 
   /** Whether the office runs Claude sessions itself: the founder's preview switch (sdk/preview.ts), off by default. */

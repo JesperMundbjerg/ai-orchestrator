@@ -9,7 +9,7 @@
 
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { KEEPER_FILES, type KeeperRecord } from "../../keeper/protocol.ts";
@@ -52,7 +52,15 @@ export interface SdkSessionRecord {
   hooks: HookSetRef | null;
   /** Times in a row the office told it to carry on a turn a restart cut, no turn of its ending since (migration 57). */
   carryOns: number;
+  /** Its one automatic start again after a cut: still to come, or had (migration 63). Null for a session not cut. */
+  cutTry: CutTry | null;
 }
+
+/**
+ * `open`: a cut the next start at login tries once. `done`: that try was had, or a check said no; only its lead brings it back.
+ * On a session that still runs, `done` says the office is ending it.
+ */
+export type CutTry = "open" | "done";
 
 /** A live record recovery found cut: what it was doing, and whether its harness ended on its own rather than by a signal. */
 export interface CutAway {
@@ -80,7 +88,12 @@ export interface OpenInput {
   worktree?: string | null;
   model?: string | null;
   effort?: string | null;
+  /** It starts a cut session again: kept until its keeper runs, so an office that stops before then finds it cut, not never started. */
+  cutTry?: CutTry | null;
 }
+
+/** What claude exits with when a signal ends it and it catches it (128 + SIGHUP, SIGINT, SIGTERM): a shutdown reached it before its keeper. */
+const SIGNALLED_CODES: ReadonlySet<number> = new Set([129, 130, 143]);
 
 /** What the office asks of the OS about a process. Injected, so tests never signal a process they did not start. */
 export interface Processes {
@@ -165,9 +178,9 @@ export class SdkSessions {
   open(input: OpenInput): SdkSessionRecord {
     const id = randomBytes(8).toString("hex");
     const at = this.now().toISOString();
-    this.db.prepare(`INSERT INTO sdk_sessions (id, harness, name, seat, session_id, agent_id, team_id, cwd, worktree, model, effort, state, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?)`).run(id, input.harness, input.name ?? null, input.seat ?? "crew", input.sessionId, input.agentId ?? null,
-      input.teamId ?? null, input.cwd, input.worktree ?? null, input.model ?? null, input.effort ?? null, at, at);
+    this.db.prepare(`INSERT INTO sdk_sessions (id, harness, name, seat, session_id, agent_id, team_id, cwd, worktree, model, effort, cut_try, state, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?)`).run(id, input.harness, input.name ?? null, input.seat ?? "crew", input.sessionId, input.agentId ?? null,
+      input.teamId ?? null, input.cwd, input.worktree ?? null, input.model ?? null, input.effort ?? null, input.cutTry ?? null, at, at);
     const folder = this.folder(id);
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     chmodSync(folder, 0o700);
@@ -176,8 +189,49 @@ export class SdkSessions {
 
   /** What the keeper wrote about itself and its harness (keeper.json), once it runs. */
   keeperStarted(id: string, k: Pick<KeeperRecord, "pid" | "start" | "harness">): void {
-    this.db.prepare(`UPDATE sdk_sessions SET keeper_pid = ?, keeper_start = ?, harness_pid = ?, harness_pgid = ?, harness_start = ?, updated_at = ?
+    this.db.prepare(`UPDATE sdk_sessions SET keeper_pid = ?, keeper_start = ?, harness_pid = ?, harness_pgid = ?, harness_start = ?, cut_try = NULL, updated_at = ?
       WHERE id = ? AND state <> 'ended'`).run(k.pid, k.start, k.harness?.pid ?? null, k.harness?.pgid ?? null, k.harness?.start ?? null, this.now().toISOString(), id);
+  }
+
+  /** Whose session it is, once the office knows: a crew member's record is written before its agent exists. Never changed after. */
+  agentKnown(id: string, agentId: string): void {
+    this.db.prepare("UPDATE sdk_sessions SET agent_id = ? WHERE id = ? AND agent_id IS NULL").run(agentId, id);
+  }
+
+  /** Every record, ended or not, that names no agent yet. */
+  unknown(): SdkSessionRecord[] {
+    return this.db.prepare("SELECT * FROM sdk_sessions WHERE agent_id IS NULL ORDER BY created_at, id").all().map(toRecord);
+  }
+
+  /** The cut session had its automatic try, or was refused it: from now on only its lead brings it back. */
+  tried(id: string): void {
+    this.db.prepare("UPDATE sdk_sessions SET cut_try = 'done' WHERE id = ? AND state = 'cut'").run(id);
+  }
+
+  /** The office is about to end this session itself: should it stop before that is done, nothing starts the session again. */
+  ending(id: string): void {
+    this.db.prepare("UPDATE sdk_sessions SET cut_try = 'done' WHERE id = ? AND state <> 'ended'").run(id);
+  }
+
+  /** A start of a cut session failed: its record is the cut one now (the one before it made way), its automatic try had. What the start did not get to write is as it `was`. */
+  leftCut(id: string, why: string, was: Pick<SdkSessionRecord, "name" | "model" | "effort">): void {
+    this.db.prepare(`UPDATE sdk_sessions SET state = 'cut', cut_try = 'done', name = COALESCE(name, ?), model = COALESCE(model, ?), effort = COALESCE(effort, ?),
+      error = ?, ended_at = NULL, updated_at = ? WHERE id = ?`).run(was.name, was.model, was.effort, why, this.now().toISOString(), id);
+  }
+
+  /** Every record of one conversation, ended or not. */
+  onConversation(harness: SdkHarness, sessionId: string): SdkSessionRecord[] {
+    return this.db.prepare("SELECT * FROM sdk_sessions WHERE harness = ? AND session_id = ? ORDER BY created_at, rowid").all(harness, sessionId).map(toRecord);
+  }
+
+  /** When something of the session last ran, by what its keeper left in its folder (its exit report, its files); null when it left nothing. */
+  lastRan(id: string): number | null {
+    const at = Object.values(KEEPER_FILES).flatMap((file) => {
+      try { return [statSync(join(this.folder(id), file)).mtimeMs]; } catch { return []; }
+    });
+    const exit = Date.parse(this.keeperRecord(id)?.exit?.at ?? "");
+    if (!Number.isNaN(exit)) at.push(exit);
+    return at.length ? Math.max(...at) : null;
   }
 
   /** What a session was started as: its name, model and effort. */
@@ -302,16 +356,21 @@ export class SdkSessions {
       live.add(r.id);
       const k = this.keeperRecord(r.id) ?? fromRow(r);
       if (this.keeperRunning(r.id, k)) {
-        if (k && r.keeperPid !== k.pid) this.keeperStarted(r.id, k);
+        if (k && (r.keeperPid !== k.pid || r.cutTry)) this.keeperStarted(r.id, k);
         found.running.push(this.get(r.id)!);
         continue;
       }
       this.endByRecord(r.id, k, found);
-      if (k?.harness || r.harnessPid) {
+      if (r.cutTry === "done" && r.state !== "cut" && r.state !== "starting") {
+        // The office was ending it itself (`ending`: its lead finished it, the founder closed it, it moved): it stays ended.
+        this.ended(r.id, "the office was ending it when it stopped");
+        found.ended.push(this.get(r.id)!);
+      } else if (k?.harness || r.harnessPid || r.cutTry) {
+        if (!r.cutTry) this.db.prepare("UPDATE sdk_sessions SET cut_try = 'open' WHERE id = ?").run(r.id);
         this.setState(r.id, "cut", k?.exit ? `ended while the office was away (${describeExit(k.exit)})` : "its keeper went while the office was away");
         const record = this.get(r.id)!;
         found.cut.push(record);
-        found.away.push({ record, was: r.state, ownEnd: !!k?.exit && k.exit.signal === null && k.exit.reason !== "signal" });
+        found.away.push({ record, was: r.state, ownEnd: endedItself(k?.exit ?? null) });
       } else {
         this.ended(r.id, "never started");
         found.ended.push(this.get(r.id)!);
@@ -331,6 +390,12 @@ export class SdkSessions {
     if (!existsSync(this.dir)) return [];
     return readdirSync(this.dir, { withFileTypes: true }).filter((e) => e.isDirectory() && SAFE_ID.test(e.name)).map((e) => e.name);
   }
+}
+
+/** Whether a harness exited by itself: by no signal, told to by neither its keeper's nor its own (a shutdown reaches both, in any order). */
+function endedItself(exit: KeeperRecord["exit"]): boolean {
+  if (!exit || exit.signal !== null || exit.reason === "signal") return false;
+  return !(exit.reason === null && exit.code !== null && SIGNALLED_CODES.has(exit.code));
 }
 
 /** The pids a record holds, when its folder's keeper.json is gone. */
@@ -355,6 +420,7 @@ function toRecord(row: Record<string, unknown>): SdkSessionRecord {
     keeperPid: num(row.keeper_pid), keeperStart: str(row.keeper_start), harnessPid: num(row.harness_pid), harnessPgid: num(row.harness_pgid), harnessStart: str(row.harness_start),
     state: String(row.state) as SdkState, error: str(row.error), createdAt: String(row.created_at), updatedAt: String(row.updated_at), endedAt: str(row.ended_at),
     hooks: hookRef(row.hooks), carryOns: Number(row.carry_ons ?? 0),
+    cutTry: row.cut_try === "open" || row.cut_try === "done" ? row.cut_try : null,
   };
 }
 

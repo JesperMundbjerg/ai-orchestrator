@@ -3,7 +3,11 @@
 // (Moves.resumeCut). One cut mid-turn is told once, by the office, to check what its turn finished and carry on; one cut
 // mid-turn again before any turn of its ended is started again without being told, so a turn that takes the Mac down does
 // not run at every login. A session whose harness exited by itself stays cut, as before. The founder hears, in one office
-// notice, what was started again, told, held and left, and why. Nothing here runs in an office started any other way.
+// notice, what was started again, told, held and left, and why. An office started any other way starts nothing.
+//
+// A crew member gets one automatic try per cut, kept on its record (sessions.ts CutTry): after it, or when a check says no,
+// its work may have gone to someone else, so only its lead brings it back (`crew revive`), and the lead is told who stayed
+// down. A lead has nobody to ask for it, so a login tries it again, without repeating to the founder that it did not start.
 //
 // Adapted from infinitary @97945c37 src/core/bootRecovery.ts (recoverAtBoot: what the last run left is said and carried on,
 // once each, before anything new arrives) and docs/inbox.md, "A turn the app stops under twice" (a lane whose turn the app
@@ -30,6 +34,10 @@ export interface LoginResumeOptions {
   tell: (agentId: string, text: string) => void;
   /** The office's notice to the founder (OfficeNotices.record). */
   founder: (title: string, body: string, agentIds: string[]) => void;
+  /** Crew that had their one try and stay down, for their leads (`stayedDownText`). */
+  down?: (down: StayedDown[]) => void;
+  /** Writes that a session had its automatic try (SdkSessions.tried). */
+  tried?: (id: string) => void;
   log: (line: string) => void;
 }
 
@@ -42,25 +50,63 @@ export interface LoginResumed {
   ownEnd: string[];
 }
 
+/** A crew member's cut session the office will not start again by itself, and why. */
+export interface StayedDown {
+  record: SdkSessionRecord;
+  name: string;
+  why: string;
+}
+
+/** Their lead's one line about them. */
+export function stayedDownText(down: readonly Pick<StayedDown, "name" | "why">[]): string {
+  const one = down.length === 1;
+  return `Not running since the restart: ${down.map((d) => `${d.name} (${d.why})`).join("; ")}. The office does not start ${one ? "it" : "them"} again by itself. crew_revive NAME (\`inbox crew revive NAME\`) brings one back with its own conversation in its worktree; crew_finish NAME (\`inbox crew finish NAME\`) closes one you no longer need.`;
+}
+
+const crew = (record: SdkSessionRecord) => record.seat !== "lead";
+
+/** An office not started at login starts nothing it finds cut; crew have had their try with that, and their leads are told. */
+export function leaveCut(away: readonly CutAway[], o: Pick<LoginResumeOptions, "tried" | "down">): void {
+  const down: StayedDown[] = [];
+  for (const { record } of away) {
+    if (!crew(record) || record.cutTry === "done") continue;
+    o.tried?.(record.id);
+    down.push({ record, name: record.name ?? `session ${record.id}`, why: "it was cut, and this office was not started at login" });
+  }
+  if (down.length) o.down?.(down);
+}
+
 const BUSY: ReadonlySet<string> = new Set(["working", "needs-you"]);
 
-export async function resumeAtLogin(away: readonly CutAway[], o: LoginResumeOptions): Promise<LoginResumed> {
+export async function resumeAtLogin(found: readonly CutAway[], o: LoginResumeOptions): Promise<LoginResumed> {
+  const away = found.filter(({ record }) => !crew(record) || record.cutTry !== "done");
   const out: LoginResumed = { resumed: [], told: [], held: [], left: [], ownEnd: [] };
   const agents = new Set<string>();
+  const down: StayedDown[] = [];
+  /** It stays down: whether the founder is still to hear of it (once per cut). */
+  const stays = (record: SdkSessionRecord, name: string, why: string): boolean => {
+    const first = record.cutTry !== "done";
+    o.tried?.(record.id);
+    if (crew(record)) down.push({ record, name, why });
+    return first;
+  };
   for (const { record, was, ownEnd } of away) {
     const name = record.name ?? `session ${record.id}`;
-    if (record.agentId) agents.add(record.agentId);
+    const about = () => { if (record.agentId) agents.add(record.agentId); };
     if (ownEnd) {
-      out.ownEnd.push(name);
+      if (stays(record, name, "its harness had exited by itself")) { about(); out.ownEnd.push(name); }
       continue;
     }
     let handle: string;
     try {
       handle = await o.resume(record);
     } catch (err) {
-      out.left.push({ name, why: (err as Error).message });
+      const why = (err as Error).message;
+      if (stays(record, name, why)) { about(); out.left.push({ name, why }); }
+      else o.log(`sdk: ${name} did not start again at this login either: ${why}`);
       continue;
     }
+    about();
     out.resumed.push(name);
     const id = handle.slice(SDK_HANDLE.length);
     if (!BUSY.has(was)) {
@@ -77,7 +123,8 @@ export async function resumeAtLogin(away: readonly CutAway[], o: LoginResumeOpti
     if (record.agentId) o.tell(record.agentId, CARRY_ON_TEXT);
     out.told.push(name);
   }
-  if (away.length === 0) return out;
+  if (down.length) o.down?.(down);
+  if (!out.resumed.length && !out.left.length && !out.ownEnd.length) return out;
   const list = (names: string[]) => names.join(", ");
   const lines = [
     ...(out.resumed.length ? [`Started again in the office, each on its conversation: ${list(out.resumed)}.`] : []),

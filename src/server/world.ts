@@ -32,6 +32,7 @@ import type { LaneRegistration } from "./queue.ts";
 import type { LeadWatchInbox } from "./leadwatch.ts";
 import type { WaiverInbox } from "./pipelines/waiver.ts";
 import { InboxError } from "./errors.ts";
+import { liveIdentity } from "./identity.ts";
 import { sessionKey } from "./db.ts";
 import { Messages } from "./messages.ts";
 import { Pipelines } from "./pipelines/store.ts";
@@ -96,7 +97,7 @@ export interface WorldWiring {
   /** The office's run records (metrics/runs.ts): a session is filed under the agent and team it is first seen running as. */
   runs?: Pick<RunRecords, "seen">;
   /** Where the founder can move an agent's session, its terminal or the office (sdk/move.ts; built after World, so read when drawn). */
-  moves?: () => { offer(agent: Pick<WorldAgent, "harness" | "role" | "paneId" | "id">): "office" | "terminal" | null } | null;
+  moves?: () => { offer(agent: Pick<WorldAgent, "harness" | "role" | "paneId" | "id">): "office" | "terminal" | null; bringBack?(handle: string): Promise<string> } | null;
 }
 
 type Row = Record<string, unknown>;
@@ -260,6 +261,11 @@ export class World {
       source, now, repos: this.repos, teams: this.teamStore, roster: this.roster, briefs: this.briefs, pipelines: this.pipelines, messages: this.messages,
       crew: this.crew, state: () => this.state(), snapshot: () => this.snapshot(), onChange: (reason) => this.onChange(reason),
       finished: this.finished, desktops: () => this.desktops.list(), transcripts: wiring.transcripts ?? null,
+      bringBack: (handle) => {
+        const back = this.moves()?.bringBack?.(handle);
+        if (!back) throw new InboxError(409, "this office runs no sessions itself, so it has none to start again");
+        return back;
+      },
     });
   }
 
@@ -631,6 +637,19 @@ export class World {
     return true;
   }
 
+  /** An agent by its record, whether the office lists it or not (a project's crew are not listed while offline); null for one removed. */
+  agentRecord(id: string): { id: string; name: string; role: WorldAgent["role"]; teamId: string | null } | null {
+    const row = this.db.prepare("SELECT id, name, role, team_id FROM world_agents WHERE id = ? AND removed = 0").get(id) as Row | undefined;
+    return row ? { id: str(row.id), name: str(row.name), role: row.role === "lead" ? "lead" : "member", teamId: row.team_id ? str(row.team_id) : null } : null;
+  }
+
+  /** The agent a session of the office's own is, by its exact identity: its harness, folder and name, never its name alone. */
+  agentOfSession(session: { harness: Harness; cwd: string; name: string | null }): string | null {
+    if (!session.name) return null;
+    const row = this.db.prepare("SELECT id FROM world_agents WHERE identity = ?").get(liveIdentity({ ...session, sessionId: null, paneId: "" })) as Row | undefined;
+    return row ? str(row.id) : null;
+  }
+
   crewTree(): CrewTreeStore {
     if (!this.crew) throw new InboxError(404, "this service has no crew tree");
     return this.crew;
@@ -675,6 +694,8 @@ export class World {
     // Leads the office made itself are told now; each is latched before its notice, so a reaction that notice sets off repeats nothing.
     this.roster.announceOwed();
     this.paneNames.sync(state);
+    // A session's record is written before its agent exists: it is told whose it is as soon as the office knows.
+    for (const a of state.agents) if (a.paneId) this.source?.knownAs?.(a.paneId, a.id);
     const changed = this.unpresented.tick(state, this.now().getTime(), (lead, text, v2) => { this.messages.notice(lead, text, v2); });
     const stalled = this.leadWatch.tick(state);
     // A desktop session that stopped collecting live goes offline without any call: redraw when that set changes.

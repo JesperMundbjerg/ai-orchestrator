@@ -7,13 +7,15 @@
 // talks only through the office's tools and takes its prompt from the lead's brief, so its brief goes with it both ways.
 // The same composition starts again in the office a session a reboot cut (`resumeCut`, for login-resume.ts).
 
+import { basename } from "node:path";
 import type { AgentMoved, Harness, WorldAgent } from "../../shared/types.ts";
 import type { LiveAgent, SessionPlace } from "../agent-source.ts";
 import { briefFlags, hookSettings, resumeFlags } from "../briefs.ts";
 import { carriedEffort } from "../crewtree.ts";
 import { InboxError } from "../errors.ts";
+import { within } from "../teamstore.ts";
 import { talkFlags } from "../talkflags.ts";
-import type { SdkSessionRecord } from "./sessions.ts";
+import type { CutTry, SdkSessionRecord } from "./sessions.ts";
 
 const FREE: ReadonlySet<string> = new Set(["idle", "done"]);
 const EFFORTS: ReadonlySet<string> = new Set(["low", "medium", "high", "xhigh", "max"]);
@@ -38,12 +40,25 @@ export interface MoveOffice {
   released(handle: string): Promise<boolean>;
   /** A running session, for the office's own use. */
   session(handle: string): { name: string | null; cwd: string; sessionId: string | null; model: string | null; effort: string | null } | null;
+  /** Why a cut session must not start again, by the office's own records and its transcript, or null (sdk-source.ts). */
+  heldBack?(record: SdkSessionRecord): Promise<string | null>;
+  /** The record of a session that is cut, by its handle. */
+  cutRecord?(handle: string): SdkSessionRecord | null;
+  /** A cut session's start failed: its new record is the cut one now. */
+  leftCut?(handle: string, why: string, was: SdkSessionRecord): void;
 }
+
+/** The agent of a session, as starting it again needs it: a member who is offline is known by its record only. */
+export type KnownAgent = Pick<WorldAgent, "id" | "name" | "role" | "teamId" | "paneId">;
 
 export interface MoveOptions {
   terminal: MoveTerminal | null;
   office: MoveOffice;
   agents: () => WorldAgent[];
+  /** An agent by its record, listed in the office or not: a project's crew are not while offline. Null for one removed. */
+  known?: (agentId: string) => Omit<KnownAgent, "paneId"> | null;
+  /** Whether `path` is still a crew worktree of the team's, its folder there. */
+  crewWorktree?: (teamId: string, path: string) => boolean;
   preview: () => boolean;
   /** Agents being switched to another harness (switch.ts): not moved meanwhile. */
   held?: () => ReadonlySet<string>;
@@ -54,7 +69,7 @@ export interface MoveOptions {
   /** A lead's brief as the office composes it now for its checkout (briefs.ts leadStartFor), or null when it leads no team. */
   brief?: (agentId: string, cwd: string) => string | null;
   /** A session started again at a lower effort than it ran at, since its model may not run at that one: said once (`how`: "at high effort, …"). */
-  lowered?: (agent: WorldAgent, how: string) => void;
+  lowered?: (agent: KnownAgent, how: string) => void;
   /** How long a closed pane may take to be gone from herdr. */
   goneMs?: number;
   pollMs?: number;
@@ -63,7 +78,7 @@ export interface MoveOptions {
 
 /** Where a session is, as a move reads it: the herdr pane's own record, or the office's. */
 interface Place {
-  agent: WorldAgent;
+  agent: KnownAgent;
   name: string;
   cwd: string;
   sessionId: string;
@@ -86,7 +101,7 @@ export class Moves {
   private moving = new Set<string>();
 
   constructor(options: MoveOptions) {
-    this.o = { changed: () => {}, held: () => new Set(), lowered: () => {}, talk: () => 1, brief: () => null, goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
+    this.o = { changed: () => {}, held: () => new Set(), lowered: () => {}, talk: () => 1, brief: () => null, known: () => null, crewWorktree: () => true, goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
   }
 
   /** Where the founder can move `agent` (its capability): what can be read without the disk. Whether it is free is the move's check. */
@@ -182,11 +197,16 @@ export class Moves {
    * A session a reboot or a logout cut, started again in the office on its conversation, as it ran: the same agent, name,
    * checkout, seat, model and effort, its start composed now as a move's is (a Claude lead's brief, a Claude crew member's
    * talk; Pi's model and level with its talk). Refused, saying why, when the office no longer knows its agent, its agent
-   * runs somewhere already or is being switched, or its harness has no record of the conversation; a start that fails
-   * closes the record it opened. Returns the new session's handle.
+   * runs somewhere already or is being switched, its harness has no record of the conversation, its crew worktree is gone or
+   * no longer its team's, someone else works in it, or the conversation runs or went on anywhere else. `byHand`: its lead
+   * asks (`crew revive`), maybe long after the cut, so herdr must answer whether a terminal has the conversation; at login
+   * herdr may not be up yet, and nothing has had the time. A start that fails leaves its record cut, for its lead. Returns
+   * the new session's handle.
    */
-  async resumeCut(record: SdkSessionRecord): Promise<string> {
-    const agent = record.agentId ? this.o.agents().find((a) => a.id === record.agentId) : undefined;
+  async resumeCut(record: SdkSessionRecord, how: { byHand?: boolean } = {}): Promise<string> {
+    const listed = record.agentId ? this.o.agents().find((a) => a.id === record.agentId) : undefined;
+    const kept = record.agentId && !listed ? this.o.known(record.agentId) : null;
+    const agent: KnownAgent | undefined = listed ?? (kept ? { ...kept, paneId: null } : undefined);
     const name = record.name ?? agent?.name ?? "it";
     if (!agent) throw new InboxError(409, `the office no longer knows ${name} as an agent`);
     if (!record.sessionId || !record.name) throw new InboxError(409, `the office kept no conversation of ${agent.name}'s to start again`);
@@ -194,18 +214,33 @@ export class Moves {
     if (this.moving.has(agent.id)) throw new InboxError(409, `${agent.name} is being moved`);
     if (this.o.held().has(agent.id)) throw new InboxError(409, `${agent.name} is being switched to another harness`);
     if (agent.paneId) throw new InboxError(409, `${agent.name} runs already (${agent.paneId.startsWith(SDK) ? "in the office" : "in a terminal"})`);
-    if (record.harness === "claude" && !(await this.o.office.recorded(record.cwd, record.sessionId))) throw new InboxError(409, `claude has no record of ${agent.name}'s conversation`);
+    if (kept && !kept.teamId) throw new InboxError(409, `${agent.name} is on no team any more`);
+    if (record.worktree) {
+      if (!agent.teamId || !this.o.crewWorktree(agent.teamId, record.worktree)) throw new InboxError(409, `its worktree ${basename(record.worktree)} is gone or no longer its team's`);
+      const other = this.o.agents().find((a) => a.id !== agent.id && a.status !== "offline" && within(a.cwd, record.worktree!));
+      if (other) throw new InboxError(409, `${other.name} works in its worktree ${basename(record.worktree)} now`);
+    }
+    if (how.byHand && !this.o.terminal?.available()) throw new InboxError(409, "herdr is not answering, so the office cannot tell whether a terminal runs its conversation: nothing was started");
+    if (this.o.terminal?.live().some((l) => l.sessionId === record.sessionId)) throw new InboxError(409, `${agent.name}'s conversation runs in a terminal`);
     const at = placed({ agent, name: record.name, cwd: record.cwd, sessionId: record.sessionId, model: record.model, effort: record.effort });
     const args = record.harness === "pi"
       ? [...(at.model ? ["--model", at.effort ? `${at.model}:${at.effort}` : at.model] : []), ...talkFlags("pi", this.o.talk(agent.id))]
       : this.args(at);
     this.moving.add(agent.id);
     try {
-      const handle = this.o.office.open(at.cwd, { ...this.placeOf(at), ...(record.harness === "pi" ? { harness: "pi" as const } : {}) });
+      if (record.harness === "claude" && !(await this.o.office.recorded(record.cwd, record.sessionId))) throw new InboxError(409, `claude has no record of ${agent.name}'s conversation`);
+      const heldBack = await this.o.office.heldBack?.(record);
+      if (heldBack) throw new InboxError(409, heldBack);
+      const cutTry: CutTry = how.byHand ? "done" : "open";
+      const handle = this.o.office.open(at.cwd, {
+        ...this.placeOf(at), ...(record.worktree ? { worktree: record.worktree } : {}), ...(record.harness === "pi" ? { harness: "pi" as const } : {}),
+        ...(this.o.office.leftCut ? { cutTry } : {}),
+      });
       try {
         await this.o.office.startAgent(handle, at.name, record.harness, args);
       } catch (err) {
         await this.o.office.closePane(handle).catch(() => {});
+        this.o.office.leftCut?.(handle, `did not start again: ${(err as Error).message}`, record);
         throw err;
       }
       this.sayLowered(at);
@@ -214,6 +249,13 @@ export class Moves {
       this.moving.delete(agent.id);
       this.o.changed();
     }
+  }
+
+  /** A cut session by its handle, started again because its agent's lead asked (teams.ts reviveCrew). */
+  async bringBack(handle: string): Promise<string> {
+    const record = this.o.office.cutRecord?.(handle);
+    if (!record) throw new InboxError(409, "its session is no longer cut");
+    return this.resumeCut(record, { byHand: true });
   }
 
   /** Neither place runs it now; claude keeps the conversation, so it can be picked up by hand. */

@@ -2,6 +2,7 @@
 // the change bus their announcements go to, the coalesced reaction that follows a change, and the regular
 // sweep as a list of named jobs. main.ts starts it; http.ts only routes and streams what the bus says.
 
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -34,7 +35,7 @@ import { PermissionItems } from "./sdk/permission-items.ts";
 import { type SdkRuntime, SdkSource } from "./sdk/sdk-source.ts";
 import { SdkSessions } from "./sdk/sessions.ts";
 import { Moves } from "./sdk/move.ts";
-import { CARRY_ON_ABOUT, resumeAtLogin } from "./sdk/login-resume.ts";
+import { CARRY_ON_ABOUT, leaveCut, resumeAtLogin, type StayedDown, stayedDownText } from "./sdk/login-resume.ts";
 import { SdkPreview } from "./sdk/preview.ts";
 import { Awake, LaunchAgent } from "./launchagent.ts";
 
@@ -408,7 +409,7 @@ export function createOffice(config: OfficeConfig): Office {
     ...switchWiring(() => switches),
     moves: () => moves,
   });
-  moves = new Moves({ terminal: herdr, office: sdk, agents: () => world.snapshot().agents, preview: () => sdkPreview.enabled(), held: () => switches.heldAgents(), talk: (id) => world.messages.talkOf(id), brief: (id, cwd) => world.leadStartFor(id, cwd, 2), changed: () => world.onChange("world"), lowered: (agent, how) => lowered.add(agent.id, how) });
+  moves = new Moves({ terminal: herdr, office: sdk, agents: () => world.snapshot().agents, known: (id) => world.agentRecord(id), crewWorktree: (teamId, path) => existsSync(path) && !!world.snapshot().teams.find((t) => t.id === teamId)?.crewWorktrees?.some((c) => c.path === path), preview: () => sdkPreview.enabled(), held: () => switches.heldAgents(), talk: (id) => world.messages.talkOf(id), brief: (id, cwd) => world.leadStartFor(id, cwd, 2), changed: () => world.onChange("world"), lowered: (agent, how) => lowered.add(agent.id, how) });
   // Office requests and timers never wait on a git process (gitcache.ts); a refreshed fact redraws the office.
   configureGit({ nonblocking: true, changed: () => world.onChange("activity") });
   // A project that declares a lane-routing override gets its standing lanes' harness written there: by the founder's switch, and by the Pi pause.
@@ -501,13 +502,30 @@ export function createOffice(config: OfficeConfig): Office {
       const reading = startIntegrations(config.startup, { herdr, machine, usage });
       // Every session whose keeper still runs is reattached; one that lost its keeper is cut, to resume by id. An office
       // its LaunchAgent started starts again in the office the ones a reboot or a logout cut (founder decision 9).
-      const recovered = sdk.start().then((away) => config.launchAgent?.startedByAgent ? resumeAtLogin(away, {
+      // A session's record from before the office knew whose it was gets its agent first. Crew that stay down are their
+      // lead's to bring back or close, in one line to each lead.
+      guarded("sdk agents", () => {
+        for (const r of sdkSessions.unknown()) {
+          const agent = world.agentOfSession(r);
+          if (agent) sdkSessions.agentKnown(r.id, agent);
+        }
+      });
+      const down = (all: StayedDown[]) => {
+        const teams = new Map<string, StayedDown[]>();
+        for (const d of all) {
+          const team = d.record.agentId ? world.agentRecord(d.record.agentId)?.teamId : null;
+          if (team) teams.set(team, [...(teams.get(team) ?? []), d]);
+        }
+        for (const [team, theirs] of teams) world.tellLead(team, stayedDownText(theirs), "crew-not-resumed");
+      };
+      const tried = (id: string) => sdkSessions.tried(id);
+      const recovered = sdk.start().then(async (away) => !config.launchAgent?.startedByAgent ? leaveCut(away, { tried, down }) : void await resumeAtLogin(away, {
         resume: (record) => moves.resumeCut(record),
         carriedOn: (id, count) => sdkSessions.carriedOn(id, count),
         tell: (agentId, text) => void world.messages.notice(agentId, text, { about: CARRY_ON_ABOUT }),
         founder: (title, body, agentIds) => { world.messages.founderNotices.record(title, body, agentIds, Date.now()); world.onChange("world"); },
-        log,
-      }) : null).catch((err: Error) => log(`sdk: ${err.message}`));
+        tried, down, log,
+      })).catch((err: Error) => log(`sdk: ${err.message}`));
       lowered.gather(recovered);
       const resumed = switches.resume().catch((err: Error) => log(`switches: ${err.message}`));
       awake?.update(working());
