@@ -22,6 +22,7 @@ import { ROLE_PATH_MAX_CHARS, ROLE_TEXT_MAX_CHARS } from "./leadrole.ts";
 import { FinishCleanup, type FinishScope } from "./finish-cleanup.ts";
 import { branchExists, branchNotLanded, checkoutOf, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePort, git, gitfileRepo, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, processesIn, refName, removeCrewFolder, removeWorktreeWithGit, stopProcesses, uncommitted, unlinkDependencyLinks, unlockStaleClaude, untrack, WorktreeLocked, type Checkout } from "./worktrees.ts";
 import type { AgentSource, CutSession } from "./agent-source.ts";
+import { checkSecrets, keepIgnored, keptText, muchKept, type Kept } from "./leftovers.ts";
 import { SdkPreview } from "./sdk/preview.ts";
 import type { LeftoverSession } from "./sdk/sdk-source.ts";
 import { FIRST_MATE_CHOICE, briefArgument, briefFlags, crewMemberBrief, firstMate, resumeFlags, standingLead, type Briefs } from "./briefs.ts";
@@ -104,6 +105,8 @@ interface CrewPlan {
   devPort: number | null;
   /** Why it must stay, with the error code; null when it can go. */
   refusal: { text: string; code: string } | null;
+  /** The ignored files moved out of it before it went (leftovers.ts), once it is removed. */
+  kept?: Kept | null;
 }
 
 export interface TeamsDeps {
@@ -130,6 +133,8 @@ export interface TeamsDeps {
   transcripts?: Transcripts | null;
   /** Starts a cut session of the office's own again, asked by its lead, with every check a login makes (sdk/move.ts bringBack). */
   bringBack?: (handle: string) => Promise<string>;
+  /** Where what git ignores in a removed worktree is kept (leftovers.ts); without it a worktree with any is not removed. */
+  leftovers?: string | null;
 }
 
 /** A crew member whose session was cut and not started again: its agent's record, offline and so maybe not listed. */
@@ -183,6 +188,7 @@ export class Teams {
   private transcripts: Transcripts | null;
   private crewWrites: CrewWrites;
   private bringBack: TeamsDeps["bringBack"];
+  private leftovers: string | null;
 
   constructor(db: DatabaseSync, deps: TeamsDeps) {
     this.db = db;
@@ -202,6 +208,7 @@ export class Teams {
     this.desktops = deps.desktops ?? (() => []);
     this.transcripts = deps.transcripts ?? null;
     this.bringBack = deps.bringBack;
+    this.leftovers = deps.leftovers ?? null;
     this.crewWrites = new CrewWrites(db, deps.now);
   }
 
@@ -943,6 +950,7 @@ export class Teams {
     }
     const name = basename(plan.path);
     if (plan.refusal) throw new InboxError(409, `${name} is not finished: ${plan.refusal.text}`, plan.refusal.code);
+    if (plan.top && plan.repoRoot) await checkSecrets({ repoRoot: plan.repoRoot, top: plan.top, head: plan.leftover ? plan.head : null });
     const cleanup = this.source?.available() ? await FinishCleanup.plan(this.source, { ...this.finishScope(team, plan.path, plan.repoRoot), worktreeOnly: true }) : null;
     if (cleanup?.refusal) throw new InboxError(409, `${name} cannot be finished: ${cleanup.refusal}`);
     let leftovers: string[] = [];
@@ -965,7 +973,7 @@ export class Teams {
     if (cleanup) leftovers = await this.releaseLeftovers(plan.path, name, cleanup.summary());
     let said: string;
     try {
-      said = await this.removeCrew(plan);
+      said = await this.removeCrew(plan, team.name);
     } catch (err) {
       if (!(err instanceof InboxError) || err.code !== "finish_incomplete") throw err;
       const kept = plan.recorded ? `Its record${plan.devPort !== null ? `, its dev server port ${plan.devPort}` : ""} and its branch are kept` : "Its branch is kept";
@@ -973,7 +981,7 @@ export class Teams {
     }
     if (cleanup) await this.closeWorkspaces(team, cleanup);
     const ended = leftovers.length ? ` Ended in the office: ${leftovers.join("; ")}.` : "";
-    const note = `${name} is finished: ${said}${cleanup ? cleanup.summary() : ""}${ended}`;
+    const note = `${muchKept([plan.kept])}${name} is finished: ${said}${cleanup ? cleanup.summary() : ""}${ended}`;
     return { ok: true, note, closed: [...(cleanup?.closed ?? []), ...leftovers], left: cleanup?.left ?? [] };
   }
 
@@ -1072,7 +1080,7 @@ export class Teams {
    * deletes the branch when every commit is on the landing branch; and lets the record go, freeing its port. Returns what
    * was done. A removal that stops part way throws `finish_incomplete`, saying what is left, with the record kept.
    */
-  private async removeCrew(plan: CrewPlan): Promise<string> {
+  private async removeCrew(plan: CrewPlan, team: string): Promise<string> {
     const free = () => {
       if (!plan.recorded) return;
       this.db.prepare("DELETE FROM team_worktrees WHERE path = ?").run(plan.path);
@@ -1089,14 +1097,18 @@ export class Teams {
     if (running.length) {
       throw new InboxError(409, `${describeProcesses(running)} still ${running.length === 1 ? "runs" : "run"} in ${plan.top}, which the office did not start and does not stop: stop ${running.length === 1 ? "it" : "them"} (a dev server, say), then finish it again. Its worktree, branch and port are kept.`, "finish_running");
     }
+    let kept: Kept | null = null;
     try {
+      kept = await keepIgnored({ repoRoot: plan.repoRoot, top: plan.top, head: plan.leftover ? plan.head : null }, this.leftovers, { team, branch: plan.branch, at: this.now() });
       if (!plan.leftover) unlinkDependencyLinks(plan.top);
       await removeCrewFolder(plan.repoRoot, plan.top, plan.head ?? "HEAD");
     } catch (err) {
-      throw new InboxError(502, `${plan.top} is not removed: ${(err as Error).message}`, "finish_incomplete");
+      if (err instanceof InboxError) throw err;
+      throw new InboxError(502, `${plan.top} is not removed: ${(err as Error).message}${kept ? `. ${keptText(kept)}` : ""}`, "finish_incomplete");
     }
+    plan.kept = kept;
     free();
-    return `${plan.top}${plan.leftover ? ", which an earlier finish left half removed," : ""} is removed${port}.${this.crewBranchFate(plan)}`;
+    return `${plan.top}${plan.leftover ? ", which an earlier finish left half removed," : ""} is removed${port}.${kept ? ` ${keptText(kept)}` : ""}${this.crewBranchFate(plan)}`;
   }
 
   /**
@@ -1321,7 +1333,7 @@ export class Teams {
       atomic(this.db, () => { if (record) this.finished!.write(record); this.store.forget(team, { reason: "deleted" }); });
       // Nothing else on disk is touched: not the folder if it comes back, nor its branch, whose commits git still has.
       const gone = team.missing?.some((m) => m.path === team.path) ? `its folder ${team.path} is missing, and nothing on disk was touched (its branch${team.branch ? ` ${team.branch}` : ""} is kept)` : "its worktree was already gone";
-      const note = `${team.standing ? `${team.name} is disbanded.` : `${team.name} is finished; ${gone}.`}${crew.said.map((x) => ` ${x}`).join("")}${detail}`;
+      const note = `${muchKept(crew.files)}${team.standing ? `${team.name} is disbanded.` : `${team.name} is finished; ${gone}.`}${crew.said.map((x) => ` ${x}`).join("")}${detail}`;
       if (!team.standing) this.tellFounder(team, note);
       return { ok: true, note, ...result };
     }
@@ -1338,6 +1350,8 @@ export class Teams {
     const ahead = notLanded(checkout.repoRoot, checkout.top, landing.ref);
     const crewUnlanded = crew.filter((c) => c.changes || (c.ahead && !opts.force));
     if (changes || (ahead && !opts.force) || crewUnlanded.length) this.refuseUnlanded(team, checkout, (cwd) => inside(cwd) || inCrew(cwd), landing.name, changes, ahead, crewUnlanded);
+    for (const c of crew) if (c.top && c.repoRoot) await checkSecrets({ repoRoot: c.repoRoot, top: c.top, head: c.leftover ? c.head : null });
+    if (checkout.linked) await checkSecrets({ repoRoot: checkout.repoRoot, top: checkout.top });
     if (!this.source?.available()) throw new InboxError(409, `herdr closes the project's agents and removes its worktree, and herdr is not running: nothing was closed or removed, and ${team.name}'s panes and workspaces stay as they are`);
     // The team's own worktree and its crew worktrees are the only folders whose panes are the team's by place; a main checkout is shared.
     const top = checkout.linked ? checkout.top : null;
@@ -1364,6 +1378,7 @@ export class Teams {
     const record = this.gatherFinished(team, checkout.repoRoot, landing, (cwd) => inside(cwd) || inCrew(cwd));
     let stopped: string[] = [];
     let halfway: string | null = null;
+    let kept: Kept | null = null;
     try {
       await cleanup.closePanes();
       // The crew worktrees' own workspaces go before their folders (removeCrew); one that stays is said, and its folder is still tried.
@@ -1373,15 +1388,18 @@ export class Teams {
         const left = await processesIn(checkout.top);
         await stopProcesses(left);
         stopped = [...new Set(left.map((p) => p.command))];
-        halfway = await this.removeOwnWorktree(checkout);
+        kept = await keepIgnored({ repoRoot: checkout.repoRoot, top: checkout.top }, this.leftovers, { team: team.name, branch: checkout.branch, at: this.now() })
+          .catch((err: Error) => { throw new InboxError(err instanceof InboxError ? err.status : 502, `${team.name} is not finished, though its panes are closed: ${err.message}`, err instanceof InboxError ? err.code : "finish_incomplete"); });
+        halfway = await this.removeOwnWorktree(checkout).catch((err: Error) => { throw new Error(`${err.message}${kept ? `. ${keptText(kept)}` : ""}`); });
       }
     } catch (err) {
+      if (err instanceof InboxError) throw err;
       throw new InboxError(502, `herdr could not remove ${checkout.top}: ${(err as Error).message}`);
     }
     const crewSaid: string[] = [];
     for (const plan of crew) {
       // The project is gone by now: a crew worktree that cannot be removed is said and let go with it (its port freed).
-      crewSaid.push(`Crew worktree ${basename(plan.path)}: ${await this.removeCrew(plan).catch((err: Error) => `${err.message}; it is kept on disk and let go.`)}`);
+      crewSaid.push(`Crew worktree ${basename(plan.path)}: ${await this.removeCrew(plan, team.name).catch((err: Error) => `${err.message}; it is kept on disk and let go.`)}`);
     }
     await this.closeWorkspaces(team, cleanup);
     const branch = team.branch ?? checkout.branch;
@@ -1392,10 +1410,11 @@ export class Teams {
     atomic(this.db, () => { if (record) this.finished!.write(record); this.store.forget(team, { reason: "deleted" }); });
     const about = !branch || !top ? "" : deleted ? ` Branch ${branch} was merged and is deleted.`
       : ahead ? ` Branch ${branch} is kept: ${count(ahead, "commit is", "commits are")} not on ${landing.name} yet.` : ` Branch ${branch} is kept; its commits are on ${landing.name}.`;
-    const also = `${unlocked ? " Its stale lock from a Claude Code session that has ended was taken off." : ""}${halfway ? ` ${halfway}` : ""}${stopped.length ? ` Stopped what was still running there: ${stopped.join(", ")}.` : ""}`;
-    const note = `${team.name} is finished and ${checkout.top} ${top ? "removed" : "kept (it is the repository's main checkout)"}.${also}${about}${crewSaid.map((x) => ` ${x}`).join("")}${cleanup.summary()}`;
+    const also = `${kept ? ` ${keptText(kept)}` : ""}${unlocked ? " Its stale lock from a Claude Code session that has ended was taken off." : ""}${halfway ? ` ${halfway}` : ""}${stopped.length ? ` Stopped what was still running there: ${stopped.join(", ")}.` : ""}`;
+    const much = muchKept([kept, ...crew.map((c) => c.kept)]);
+    const note = `${much}${team.name} is finished and ${checkout.top} ${top ? "removed" : "kept (it is the repository's main checkout)"}.${also}${about}${crewSaid.map((x) => ` ${x}`).join("")}${cleanup.summary()}`;
     const crewShort = crew.length ? `, ${count(crew.length, "crew worktree")} removed` : "";
-    this.tellFounder(team, cleanup.onlyWorktree() ? `${team.name} is finished: ${top ? "its worktree removed" : "its folder kept"}${crewShort}${cleanup.closed.length ? `, ${count(cleanup.closed.length, "pane")} closed` : ""}.` : note);
+    this.tellFounder(team, cleanup.onlyWorktree() && !kept && !crew.some((c) => c.kept) ? `${team.name} is finished: ${top ? "its worktree removed" : "its folder kept"}${crewShort}${cleanup.closed.length ? `, ${count(cleanup.closed.length, "pane")} closed` : ""}.` : note);
     return { ok: true, note, closed: cleanup.closed, left: cleanup.left };
   }
 
@@ -1431,8 +1450,8 @@ export class Teams {
    * one that cannot be cleaned up now, is kept on disk (its record goes with the team, freeing its port). Refuses nothing.
    * `kept` are the folders left, which the team's cleanup then treats as lanes that stay.
    */
-  private async removeLandedCrew(team: Team): Promise<{ said: string[]; closed: string[]; left: string[]; kept: string[] }> {
-    const out = { said: [] as string[], closed: [] as string[], left: [] as string[], kept: team.worktrees.filter((p) => !(team.crewWorktrees ?? []).some((c) => c.path === p)) };
+  private async removeLandedCrew(team: Team): Promise<{ said: string[]; closed: string[]; left: string[]; kept: string[]; files: Kept[] }> {
+    const out = { files: [] as Kept[], said: [] as string[], closed: [] as string[], left: [] as string[], kept: team.worktrees.filter((p) => !(team.crewWorktrees ?? []).some((c) => c.path === p)) };
     for (const c of team.crewWorktrees ?? []) {
       const name = basename(c.path);
       const keep = (why: string) => { out.kept.push(c.path); out.said.push(`Crew worktree ${name} is kept on disk and let go: ${why}`); };
@@ -1441,10 +1460,12 @@ export class Teams {
       try {
         const cleanup = this.source?.available() ? await FinishCleanup.plan(this.source, { ...this.finishScope(team, plan.path, plan.repoRoot), worktreeOnly: true }) : null;
         if (cleanup?.refusal) { keep(`${cleanup.refusal}.`); continue; }
+        if (plan.top && plan.repoRoot) await checkSecrets({ repoRoot: plan.repoRoot, top: plan.top, head: plan.leftover ? plan.head : null });
         if (!cleanup && plan.top && (this.officeSessionsIn(plan.top).length || (await processesIn(plan.top)).length)) { keep("herdr is not running, and something still runs in it."); continue; }
         await cleanup?.closePanes();
         await cleanup?.closeOwnWorkspaces();
-        out.said.push(`Crew worktree ${name}: ${await this.removeCrew(plan)}`);
+        out.said.push(`Crew worktree ${name}: ${await this.removeCrew(plan, team.name)}`);
+        if (plan.kept) out.files.push(plan.kept);
         if (cleanup) { out.closed.push(...cleanup.closed); out.left.push(...cleanup.left); }
       } catch (err) {
         keep(`${(err as Error).message}.`);

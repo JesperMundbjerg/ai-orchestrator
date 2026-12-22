@@ -94,6 +94,8 @@ export interface WorldWiring {
   nudges?: Nudges;
   /** The office's transcript copies (records/transcripts.ts): finishing a project brings its agents' copies up to date. */
   transcripts?: Transcripts;
+  /** Where what git ignores in a removed worktree is kept (leftovers.ts). */
+  leftovers?: string;
   /** The office's run records (metrics/runs.ts): a session is filed under the agent and team it is first seen running as. */
   runs?: Pick<RunRecords, "seen">;
   /** Where the founder can move an agent's session, its terminal or the office (sdk/move.ts; built after World, so read when drawn). */
@@ -261,6 +263,7 @@ export class World {
       source, now, repos: this.repos, teams: this.teamStore, roster: this.roster, briefs: this.briefs, pipelines: this.pipelines, messages: this.messages,
       crew: this.crew, state: () => this.state(), snapshot: () => this.snapshot(), onChange: (reason) => this.onChange(reason),
       finished: this.finished, desktops: () => this.desktops.list(), transcripts: wiring.transcripts ?? null,
+      leftovers: wiring.leftovers ?? null,
       bringBack: (handle) => {
         const back = this.moves()?.bringBack?.(handle);
         if (!back) throw new InboxError(409, "this office runs no sessions itself, so it has none to start again");

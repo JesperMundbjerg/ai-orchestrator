@@ -402,6 +402,7 @@ export function createOffice(config: OfficeConfig): Office {
     // One reminder ledger for the office: the floor's reminders and the machine's share this instance.
     nudges,
     transcripts,
+    leftovers: join(dir, "team-leftovers"),
     runs,
     laneRegistration: standing.registered,
     standingHolds: standing.holding,

@@ -167,7 +167,8 @@ export const DETAIL: Record<string, string> = {
                                   once a member's work has landed: end its session or close its pane, and remove its crew
                                   worktree, branch and port (as inbox pane finish); one in your checkout is only closed. A
                                   commit replayed onto the integration branch (rebased or cherry-picked, the same patch) has
-                                  landed. --force finishes it with commits not landed, and keeps its branch
+                                  landed. --force finishes it with commits not landed, and keeps its branch. Files git
+                                  ignores there are kept, as inbox pane finish keeps them
   inbox crew revive NAME          bring back a crew member of yours that a restart cut, as it ran, with its own conversation; in a
                                   revived project, also a finished one
   inbox crew move NAME --to TEAM  move a member of your crew (its name or its crew worktree) to another team of the same repository,
@@ -255,7 +256,10 @@ export const DETAIL: Record<string, string> = {
                                   there once its panes are closed (stop its dev server first: the office stops nothing it did
                                   not start), or while anything is uncommitted; commits not on the integration branch refuse
                                   too (one replayed onto it, the same patch, has landed), unless --force, which keeps the
-                                  branch. A removal that stops part way says what is left
+                                  branch. Files git ignores there are moved, not deleted, to the office's team-leftovers
+                                  folder, and the note says how many, how big and where; build output (node_modules, .next,
+                                  dist, build, coverage, caches) goes with the folder. An .env file that is not the main
+                                  checkout's refuses the finish, by name. A removal that stops part way says what is left
                                   and keeps the record: run it again to finish it, also for a half-removed folder whose record
                                   is gone (by its name)`,
   "cards": `  Cards: a reply, a question or a fix on a page comment may be a card that the page and the office both show.

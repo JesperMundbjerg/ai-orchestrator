@@ -288,9 +288,9 @@ export function refName(landing: { ref: string; name: string }): string {
 }
 
 /** Runs git in `cwd` without blocking the event loop; rejects with git's own message. */
-function gitAsync(cwd: string, args: string[]): Promise<string> {
+export function gitAsync(cwd: string, args: string[]): Promise<string> {
   return new Promise((done, fail) => {
-    execFile("git", args, { cwd, encoding: "utf8", timeout: 60_000 }, (err, out, stderr) => {
+    execFile("git", args, { cwd, encoding: "utf8", timeout: 60_000, maxBuffer: 50_000_000 }, (err, out, stderr) => {
       if (err) fail(new Error(String(stderr ?? "").trim() || err.message)); else done(String(out ?? ""));
     });
   });
@@ -379,6 +379,25 @@ export function whatIsIn(folder: string, shown = 5): { files: number; sample: st
  * nor any worktree is touched; nothing is written but that index.
  */
 export async function leftoverNotOn(repoRoot: string, folder: string, ref: string): Promise<string[]> {
+  const tokens = (await leftoverStatus(repoRoot, folder, ref, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])).filter(Boolean);
+  const unsaved: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    const path = token.slice(3);
+    // A rename or copy is followed by the path it came from.
+    if (token[0] === "R" || token[0] === "C" || token[1] === "R" || token[1] === "C") i++;
+    // The first column compares that index with the repository's HEAD, which says nothing here; the second compares the
+    // folder with `ref`: blank is the same, D is what the removal already deleted.
+    if (token.startsWith("?? ")) {
+      if (basename(path) === ".DS_Store" || dependencyLink(folder, token)) continue;
+    } else if (token[1] === " " || token[1] === "D") continue;
+    unsaved.push(path);
+  }
+  return unsaved;
+}
+
+/** `git status`, with these arguments, of a folder git no longer lists, against `ref`: its NUL-separated tokens. */
+export async function leftoverStatus(repoRoot: string, folder: string, ref: string, args: string[]): Promise<string[]> {
   const common = git(repoRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
   const scratch = mkdtempSync(join(tmpdir(), "inbox-leftover-"));
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_INDEX_FILE: join(scratch, "index"), GIT_OPTIONAL_LOCKS: "0" };
@@ -392,21 +411,7 @@ export async function leftoverNotOn(repoRoot: string, folder: string, ref: strin
   });
   try {
     await run(["read-tree", ref]);
-    const tokens = (await run(["status", "--porcelain=v1", "-z", "--untracked-files=all"])).split("\0").filter(Boolean);
-    const unsaved: string[] = [];
-    for (let i = 0; i < tokens.length; i++) {
-      const token = tokens[i]!;
-      const path = token.slice(3);
-      // A rename or copy is followed by the path it came from.
-      if (token[0] === "R" || token[0] === "C" || token[1] === "R" || token[1] === "C") i++;
-      // The first column compares that index with the repository's HEAD, which says nothing here; the second compares the
-      // folder with `ref`: blank is the same, D is what the removal already deleted.
-      if (token.startsWith("?? ")) {
-        if (basename(path) === ".DS_Store" || dependencyLink(folder, token)) continue;
-      } else if (token[1] === " " || token[1] === "D") continue;
-      unsaved.push(path);
-    }
-    return unsaved;
+    return (await run(args)).split("\0");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -414,7 +419,7 @@ export async function leftoverNotOn(repoRoot: string, folder: string, ref: strin
 
 /**
  * Removes a crew worktree's folder with git, whose panes and workspace are already closed: `git worktree remove --force`
- * (the caller refused anything uncommitted, so `--force` only takes ignored files and Finder's `.DS_Store`s with it). git
+ * (the caller refused anything uncommitted and moved the ignored files worth keeping away, leftovers.ts, so `--force` only takes build output and Finder's `.DS_Store`s with it). git
  * stops at the first entry it cannot delete, often a `.DS_Store` Finder writes into a folder it shows while that folder is
  * emptied, yet still forgets the worktree; so a folder git no longer lists is finished here, once every file left in it is
  * on `head` (the commit it had checked out) as it is, ignored, or a `.DS_Store`. Throws, saying what is left, when that
