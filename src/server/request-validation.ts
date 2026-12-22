@@ -39,6 +39,8 @@ export const setEffortSchema = object({ level: nonempty });
 export const moveAgentSchema = object({ to: oneOf(["office", "terminal"]) });
 export const sdkPreviewSchema = object({ enabled: boolean });
 export const launchAgentSchema = object({ on: boolean });
+export const projectServerSchema = object({ action: oneOf(["install", "remove", "restart"]) });
+export const serverAskSchema = object({ session: sessionSchema, action: oneOf(["status", "restart"]) });
 export const laneRecoverSchema = object({ agentId: nonempty });
 
 const choice = object({ harness: nonempty, model: nonempty, effort: nonempty });

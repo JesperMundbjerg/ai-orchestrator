@@ -239,6 +239,10 @@ export const DETAIL: Record<string, string> = {
   inbox lane recover PROJECT LANE --to NAME
                                   attach the lane to NAME's running session through the project's own attach command; it never
                                   renames anyone or changes a lead, and says exactly what a fresh check confirmed or why it was refused`,
+  "server": `  inbox server status             your repository's own server, which the Mac runs (orchestrator.json mainServer, installed by the
+                                  founder in Settings): running, starting, failing or stopped, why, and its log's last lines
+  inbox server restart            a lead: stop it and have it started again; it may take up to half a minute. Never stop it by
+                                  its process or port: launchd starts it again. The founder installs and removes it`,
   "surface-check": `  inbox surface-check --writes "GLOB,GLOB" --base SHA [--commit SHA]
                                   in the repository: the files changed from base to commit (default HEAD) outside a crew
                                   member's write surface; exits 1 when there are any. ** spans folders, * stays in one`,

@@ -8,10 +8,11 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, rea
 import { homedir, userInfo } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { MainServer, ProjectServerState } from "../shared/types.ts";
+import type { MainServer, ProjectServerState, WorldAgent } from "../shared/types.ts";
 import { InboxError } from "./errors.ts";
 import { jobPlist, LIVE_PORT, plistArgs, runPid, stableNode, switchedOff, systemLaunchctl, type Launchctl } from "./launchagent.ts";
 import { portHolders, said, type Listener } from "./portholder.ts";
+import { checkoutOf } from "./worktrees.ts";
 
 const PREFIX = "local.review-inbox.server.";
 const RUNNER = fileURLToPath(new URL("./projectserver-run.ts", import.meta.url));
@@ -67,6 +68,8 @@ export interface ProjectServersOptions {
   runner?: string;
   launchctl?: Launchctl;
   holders?: (port: number) => Promise<Listener[]>;
+  /** The main checkout of the repository a folder is in. */
+  rootOf?: (folder: string) => string | null;
   /** Something changed that the office's pages show. */
   onChange?: () => void;
   /** How often launchd is asked while something is waited for, and how long an answer waits for a quick end. */
@@ -85,7 +88,7 @@ export class ProjectServers {
   constructor(options: ProjectServersOptions) {
     this.o = {
       home: homedir(), uid: userInfo().uid, execPath: process.execPath, runner: RUNNER, launchctl: systemLaunchctl,
-      holders: portHolders, onChange: () => {}, pollMs: 250, answerMs: 2_000, ...options,
+      holders: portHolders, rootOf: (folder) => checkoutOf(folder)?.repoRoot ?? null, onChange: () => {}, pollMs: 250, answerMs: 2_000, ...options,
     };
   }
 
@@ -140,6 +143,15 @@ export class ProjectServers {
     const killed = /^\s*last terminating signal = (.+)$/m.exec(job!.output)?.[1];
     if (code || killed) return { ...base, status: "failing", why: `It ended ${killed ? `by a signal (${killed})` : `with exit code ${code}`} and nothing answers on port ${port}. It tries again every ${THROTTLE_SECONDS} seconds.` };
     return { ...base, status: "starting", why: `Nothing answers on port ${port} yet.` };
+  }
+
+  /** `inbox server`: the server of the repository the caller works in, and no other; anyone on a team may ask, its lead may restart. */
+  async asked(actor: Pick<WorldAgent, "cwd" | "role" | "teamId">, action: "status" | "restart"): Promise<ProjectServerState> {
+    if (action === "restart" && (actor.role !== "lead" || !actor.teamId)) throw new InboxError(403, "a team's lead restarts its project's server: ask yours");
+    const root = actor.cwd ? this.o.rootOf(actor.cwd) : null;
+    const own = this.o.projects().find((p) => p.root === root);
+    if (!own) throw new InboxError(404, "the repository you work in declares no mainServer in its orchestrator.json");
+    return action === "restart" ? this.restart(own.project) : this.state(own.project);
   }
 
   private differs(declared: ServerProject, was: NonNullable<ReturnType<typeof installedServer>>): string[] {

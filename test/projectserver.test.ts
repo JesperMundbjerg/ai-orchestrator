@@ -13,8 +13,11 @@ import type { LaunchctlResult } from "../src/server/launchagent.ts";
 import type { Listener } from "../src/server/portholder.ts";
 import { installedServer, ProjectServers, serverLabel, serverPlist } from "../src/server/projectserver.ts";
 import { CappedLog } from "../src/server/projectserver-run.ts";
-import type { MainServer } from "../src/shared/types.ts";
-import { tempDir } from "./helpers.ts";
+import { createInboxServer } from "../src/server/http.ts";
+import type { World } from "../src/server/world.ts";
+import { serverText } from "../src/cli/inbox.ts";
+import type { MainServer, WorldAgent } from "../src/shared/types.ts";
+import { listenMade, tempDir, tempOffice } from "./helpers.ts";
 
 const RUNNER = fileURLToPath(new URL("../src/server/projectserver-run.ts", import.meta.url));
 const refuses = (status: number, why: RegExp) => (e: Error & { status?: number }) => { assert.equal(e.status, status, e.message); assert.match(e.message, why); return true; };
@@ -225,4 +228,38 @@ test("the log keeps its limit: past it the file becomes the one before, and ther
   assert.match(readFileSync(file, "utf8"), /line 19/);
   new CappedLog(file, 100).write("after a restart\n");
   assert.match(readFileSync(file, "utf8"), /after a restart/);
+});
+
+test("Settings installs from the office's own page only; a lead asks for the server of the repository it works in, and only a lead restarts it", async (t) => {
+  const dirs = { own: "" };
+  const o = office(t, { rootOf: (folder) => folder === "/work/tree" ? dirs.own : "/another" });
+  dirs.own = o.root;
+  const actor = { cwd: "/work/tree", role: "lead", teamId: "t1" } as WorldAgent;
+  const world = { resolve: () => actor, state: () => ({}), snapshot: () => ({}), reconcile: () => {}, invalidate: () => {}, react: async () => {}, onChange: () => {} } as unknown as World;
+  const { inbox } = tempOffice(t);
+  const { server, port } = await listenMade((port) => createInboxServer(inbox, null, { port, staticDir: null, world, projectServers: o.servers }));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const ask = async (method: string, path: string, body?: object, origin?: string) => {
+    const res = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { ...(body ? { "content-type": "application/json" } : {}), ...(origin ? { origin } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    return { status: res.status, body: await res.json() };
+  };
+  const settings = "/api/settings/project-servers";
+  const lead = (action: string) => ask("POST", "/api/agent/server", { session: { harness: "manual", sessionId: "s1", cwd: "/work/tree" }, action });
+  for (const action of ["install", "remove", "restart"]) for (const origin of [undefined, "http://localhost:3000"]) {
+    assert.equal((await ask("POST", `${settings}/lab`, { action }, origin)).status, 403, "neither an agent's own request nor another page's");
+  }
+  assert.match((await lead("restart")).body.error, /the founder installs it in Settings/);
+  assert.equal((await lead("install")).status, 400, "a lead has no install");
+  assert.deepEqual(o.calls, []);
+
+  assert.equal((await ask("POST", `${settings}/lab`, { action: "install" }, `http://127.0.0.1:${port}`)).body.status, "running");
+  assert.equal((await ask("GET", settings)).body[0].installed.port, 3000);
+  const seen = (await lead("status")).body;
+  assert.match(serverText(seen), /^lab's server: running \(`npm run dev/);
+  assert.equal((await lead("restart")).body.status, "running");
+  assert.equal(o.calls.at(-1), "kill SIGTERM gui/501/local.review-inbox.server.lab");
+  actor.role = "member";
+  assert.deepEqual([(await lead("status")).status, (await lead("restart")).status], [200, 403]);
+  actor.role = "lead"; actor.cwd = "/work/elsewhere";
+  assert.equal((await lead("status")).status, 404, "another repository's server is not theirs to ask for");
 });

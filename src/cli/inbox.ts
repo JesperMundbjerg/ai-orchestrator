@@ -20,7 +20,7 @@ import { parsePage } from "../shared/pages.ts";
 import { projectRoot } from "../shared/project.ts";
 import { AGENT_COMMENT_STATUSES, CARD_MEDIA_MAX, CARD_OPTIONS_MAX, isPlanKind, type PageComment, type PageCommentThread, type ThreadEntry } from "../shared/pagecomments.ts";
 import { changedFiles, parseWrites, strayFiles } from "../shared/surface.ts";
-import type { AgentSwitch, CrewStarted, CrewWorktreeMade, StandingLane, EvidenceInput, Item, ItemMessage, ItemType, Message, Page, PendingMessage, PendingReply, SessionInput, SubmitInput, SubmitResult, Team, TeamBrief, UnlandedAnswer, UnlandedWork, Work } from "../shared/types.ts";
+import type { AgentSwitch, CrewStarted, CrewWorktreeMade, StandingLane, EvidenceInput, Item, ItemMessage, ItemType, Message, Page, PendingMessage, PendingReply, ProjectServerState, SessionInput, SubmitInput, SubmitResult, Team, TeamBrief, UnlandedAnswer, UnlandedWork, Work } from "../shared/types.ts";
 
 /** The full rules for page comments, said once here; each comment message points to this. */
 /** What a question to the page looks like: what, why, gain and architecture, each in a few words, as for decide. */
@@ -447,6 +447,18 @@ function laneLine(l: StandingLane): string {
   return lines.join("\n");
 }
 
+/** What `inbox server` says: how the server is, what is under way or went wrong, and its log's end when it does not run. */
+export function serverText(s: ProjectServerState): string {
+  const runs = s.installed ?? s.declared;
+  return [
+    `${s.project}'s server: ${s.status === "off" ? "not installed; the founder installs it in Settings" : s.status}${runs ? ` (\`${runs.command}\` in ${runs.folder}, port ${runs.port})` : ""}`,
+    ...(s.busy ? [`Under way: ${s.busy}. Ask again with inbox server status.`] : []),
+    ...(s.why ? [s.why] : []), ...(s.error ? [s.error] : []), ...(s.refused ? [`This office does not run it: ${s.refused}.`] : []),
+    ...(s.differs.length ? ["Declared otherwise since it was installed; the founder installs again to change it:", ...s.differs.map((d) => `  ${d}`)] : []),
+    ...(s.status === "off" ? [] : [`Log: ${s.logFile}`]), ...(s.status === "failing" ? s.log.map((line) => `  ${line}`) : []),
+  ].join("\n");
+}
+
 /** `inbox lane [PROJECT LANE]` and `inbox lane recover PROJECT LANE --to NAME`. */
 async function laneCommand(args: string[]): Promise<void> {
   if (args[0] === "recover") {
@@ -692,6 +704,11 @@ async function main(argv: string[]): Promise<void> {
     }
     case "switch":
       return switchAgents(arg);
+    case "server": {
+      if ((arg !== "status" && arg !== "restart") || parsed.positionals.length > 2) throw new Error("inbox server takes status or restart: inbox server status, inbox server restart");
+      const state = await call<ProjectServerState>("/api/agent/server", { session: session(), action: arg }, 30_000);
+      return console.log(serverText(state));
+    }
     case "lane":
       return laneCommand(parsed.positionals.slice(1));
     case "comment":

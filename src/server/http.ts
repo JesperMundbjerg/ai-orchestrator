@@ -39,6 +39,7 @@ import type { SdkSource } from "./sdk/sdk-source.ts";
 import type { Moves } from "./sdk/move.ts";
 import type { SdkPreview } from "./sdk/preview.ts";
 import type { LaunchAgent } from "./launchagent.ts";
+import type { ProjectServers } from "./projectserver.ts";
 import { COMMENT_ID, commentAddress, commentEvent, pageOriginAllowed, parsePathFilter, parseVerificationFilter } from "../shared/pagecomments.ts";
 import { pipelineSchemas, waiverSchemas, overrideSchema, layoutSchema, deliveryHandoffSchema, deliveryReviewSchema, pipelineSubmitSchema, telemetryQuery, telemetryReportSchema } from "./pipelines/protocol.ts";
 import { connect, type ChangeBus } from "./office.ts";
@@ -57,7 +58,7 @@ function route<T>(method: string, pattern: RegExp, schema: Schema<T>, handler: (
   return [method, pattern, (req, body, params) => handler(req, schema.parse(body), params)];
 }
 
-export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; markers?: MarkerMilestones; transcripts?: Transcripts; metrics?: MetricsReports; inputLog?: InputLog; bus?: ChangeBus; sdk?: SdkSource; permissions?: PermissionItems; sdkPreview?: SdkPreview; moves?: Moves; launchAgent?: LaunchAgent }): Server {
+export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; markers?: MarkerMilestones; transcripts?: Transcripts; metrics?: MetricsReports; inputLog?: InputLog; bus?: ChangeBus; sdk?: SdkSource; permissions?: PermissionItems; sdkPreview?: SdkPreview; moves?: Moves; launchAgent?: LaunchAgent; projectServers?: ProjectServers }): Server {
   const inputLog = opts.inputLog ?? new InputLog();
   const clients = new Set<ServerResponse>();
   // The office's announcements, wired by its composition root (office.ts); a server made without one wires its own.
@@ -105,6 +106,13 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
       if (!allowedHosts.has(String(r.headers.origin ?? "").replace(/^https?:\/\//, ""))) throw new InboxError(403, "the office's LaunchAgent is installed and removed only from Settings, on the office's own page");
       return b.on ? needLaunchAgent().install() : needLaunchAgent().remove();
     }),
+    // The projects' own servers (projectserver.ts): the same rule; a lead asks for its own project's by its session.
+    route("GET", /^\/api\/settings\/project-servers$/, emptySchema, () => needProjectServers().list()),
+    route("POST", /^\/api\/settings\/project-servers\/([a-z0-9-]+)$/, validation.projectServerSchema, (r, b, [project]) => {
+      if (!allowedHosts.has(String(r.headers.origin ?? "").replace(/^https?:\/\//, ""))) throw new InboxError(403, "a project's server is installed and removed only from Settings, on the office's own page; its lead restarts it with inbox server restart");
+      return needProjectServers()[b.action](project!);
+    }),
+    route("POST", /^\/api\/agent\/server$/, validation.serverAskSchema, (_r, b) => needProjectServers().asked(needWorld().resolve(b.session), b.action)),
     route("GET", /^\/api\/items\/([\w-]+)$/, emptySchema, (_r, _b, [id]) => inbox.detail(id!)),
     route("POST", /^\/api\/items\/([\w-]+)\/replies$/, validation.answerSchema, (_r, b, [id]) => inbox.answer(id!, b)),
     route("POST", /^\/api\/items\/([\w-]+)\/snooze$/, validation.snoozeSchema, (_r, b, [id]) => inbox.snooze(id!, b.until)),
@@ -344,6 +352,11 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
   function needLaunchAgent(): LaunchAgent {
     if (!opts.launchAgent) throw new InboxError(404, "this service has no LaunchAgent");
     return opts.launchAgent;
+  }
+
+  function needProjectServers(): ProjectServers {
+    if (!opts.projectServers) throw new InboxError(404, "this service runs no projects' servers");
+    return opts.projectServers;
   }
 
   function needPreview(): SdkPreview {
