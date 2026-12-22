@@ -743,7 +743,7 @@ export class PageComments {
     }
     if (input.status === "fixed" && input.session) {
       const { unread } = this.unread(id, { session: input.session });
-      if (unread) throw Object.assign(new InboxError(409, `comment ${id} is not marked: there was newer word about it that you had not read. Here it is, whole; it is not sent again. If your work still answers it, give the same command again; if not, do what it says first.\n\n${unread}`), { code: "comment_unread" });
+      if (unread) throw Object.assign(new InboxError(409, `comment ${id} is not marked: there is newer word about it that you had not read. What stands here is whole and is not sent again. If your work still answers it, give the same command again; if not, do what it says first.\n\n${unread}`), { code: "comment_unread" });
     }
     const at = this.now().toISOString();
     const explain = input.explain?.trim() ? input.explain.trim() : null;
@@ -790,9 +790,9 @@ export class PageComments {
    * The newer word about a comment that whoever is about to call it done has not read, whole, or null. Asking gives it: it
    * counts as delivered and as read, so the next call finds only what came since. For the founder's own words and the
    * lead's, tied to the comment by what the office knows, never by the wording: messages that wait for the agent, and the
-   * founder's entries on the comment since it was last told of it. When its lead has written on the comment since then and
-   * has messages waiting for it, those come too, whether or not they name the comment. The lead itself is sent every word of
-   * the founder's on the comment, so for it only messages count.
+   * founder's and the lead's entries on the comment since it was last told of it, whatever waits. When its lead has written
+   * on the comment since then, the lead's waiting messages come too, whether or not they name the comment: they are often the
+   * instruction behind it. The lead itself is sent every word of the founder's on the comment, so for it only messages count.
    */
   unread(id: string, input: { session: SessionInput }): { unread: string | null } {
     const comment = this.get(id);
@@ -810,7 +810,7 @@ export class PageComments {
       const leadNames = new Set(this.office.state().agents.filter((a) => leads.has(a.id)).map((a) => a.name));
       const byLead = newer.filter((e) => e.from === "team" && e.by !== null && leadNames.has(e.by));
       const messages = takeUnread(agent, id, leads, byLead.length > 0);
-      const shown = newer.filter((e) => e.from === "founder" || (messages !== null && byLead.includes(e)));
+      const shown = newer.filter((e) => e.from === "founder" || byLead.includes(e));
       const last = entries.at(-1)?.n ?? 0;
       if (last > read) this.db.prepare("INSERT INTO page_comment_reads (agent_id, comment_id, n) VALUES (?, ?, ?) ON CONFLICT (agent_id, comment_id) DO UPDATE SET n = excluded.n").run(agent.id, id, last);
       const said = shown.map((e) => `On comment ${id}, ${e.from === "founder" ? "the founder" : e.by}${e.verdict ? ` (${e.verdict})` : ""} at ${e.at}:\n${e.text || "(images only)"}${e.images.length ? `\n(${e.images.length} image${e.images.length === 1 ? "" : "s"}: inbox comment show ${id})` : ""}`);

@@ -614,22 +614,31 @@ export class Messages {
     });
   }
 
+  /** Messages on their way into a session that a refusal has announced to it, `message:agent`: announced once. */
+  private saidComing = new Set<string>();
+
   /**
    * What waits unread for an agent about a page comment, given to it here and so delivered: never typed as well. Only the
    * founder's words and its lead's (`leads`) count, tied to the comment by what the office knows: the comment's id on the
    * message or whole in its text, or a thread that carries it. `all` takes everything of the lead's that waits. The text
-   * is what the agent would have been typed, whole; null when nothing waits.
+   * is what the agent would have been typed, whole; null when nothing waits. One already on its way into the session
+   * (`sending`) cannot be taken back: its row is left alone, and that it comes is said once instead of its text, which would
+   * come twice. By the next call the session has it, however long the row stays as it is.
    */
   takeUnread(agent: WorldAgent, comment: string, leads: ReadonlySet<string>, all: boolean): string | null {
     const about = this.aboutComment(comment);
-    const rows = (this.db.prepare("SELECT m.* FROM message_deliveries d JOIN messages m ON m.id = d.message_id WHERE d.agent_id = ? AND d.state = 'queued' ORDER BY m.rowid").all(agent.id) as Row[])
+    const rows = (this.db.prepare("SELECT m.*, d.state FROM message_deliveries d JOIN messages m ON m.id = d.message_id WHERE d.agent_id = ? AND d.state IN ('queued', 'sending') ORDER BY m.rowid").all(agent.id) as Row[])
       .filter((row) => leads.has(str(row.from_agent_id)) ? all || about(row) : !row.from_agent_id && !row.from_office && about(row));
-    if (!rows.length) return null;
+    const coming = rows.filter((row) => row.state === "sending" && !this.saidComing.has(`${str(row.id)}:${agent.id}`));
+    for (const row of coming) this.saidComing.add(`${str(row.id)}:${agent.id}`);
+    const onItsWay = coming.length ? `${coming.length === 1 ? "A newer word" : `${coming.length} newer words`} about it ${coming.length === 1 ? "is" : "are"} already on the way to you, and ${coming.length === 1 ? "reaches" : "reach"} you after this call.` : null;
+    const waiting = rows.filter((row) => row.state === "queued");
+    if (!waiting.length) return onItsWay;
     return this.atomic(() => {
       const take = this.db.prepare("UPDATE message_deliveries SET state = 'delivered', error = NULL, updated_at = ? WHERE message_id = ? AND agent_id = ? AND state = 'queued'");
       const at = this.now().toISOString();
-      const taken = rows.filter((row) => Number(take.run(at, str(row.id), agent.id).changes) > 0);
-      return taken.length ? this.combined(taken.map(toSaid), agent, this.world(), 0) : null;
+      const taken = waiting.filter((row) => Number(take.run(at, str(row.id), agent.id).changes) > 0);
+      return [taken.length ? this.combined(taken.map(toSaid), agent, this.world(), 0) : null, onItsWay].filter(Boolean).join("\n\n") || null;
     });
   }
 

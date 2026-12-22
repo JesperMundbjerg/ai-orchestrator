@@ -30,7 +30,16 @@ async function office(t: TestContext) {
   let time = START;
   const now = () => new Date(time);
   const typed: Array<{ to: string; text: string }> = [];
-  const source = { available: () => true, live: () => [], prompt: async (to: string, text: string) => { typed.push({ to, text }); }, notify: async () => {} } as unknown as AgentSource;
+  let held: (() => Promise<void>) | null = null;
+  /** The next prompt stays on its way until it is released. */
+  const hold = () => {
+    let release!: () => void, begin!: () => void;
+    const released = new Promise<void>((done) => { release = done; });
+    const begun = new Promise<void>((done) => { begin = done; });
+    held = () => { begin(); return released; };
+    return { begun, release };
+  };
+  const source = { available: () => true, live: () => [], prompt: async (to: string, text: string) => { typed.push({ to, text }); await held?.(); }, notify: async () => {} } as unknown as AgentSource;
   const messages = new Messages(db, source, () => state, now, () => {});
   const comments = new PageComments(db, {
     state: () => state, instruct: (team, input) => messages.instruct(team, input), message: (id) => messages.message(id),
@@ -50,7 +59,7 @@ async function office(t: TestContext) {
   later();
   hal.status = "working";
   typed.length = 0;
-  return { sam, hal, zoe, state, messages, comments, id, typed, later, as, deliver: () => messages.deliver(state),
+  return { sam, hal, zoe, state, messages, comments, id, typed, later, as, hold, deliver: () => messages.deliver(state),
     fixed: (who: WorldAgent = hal) => comments.setStatus(id, { status: "fixed", note: "Darker shadow", commit: "abc1234", session: as(who) }) };
 }
 const refusal = (run: () => unknown): string => {
@@ -121,7 +130,29 @@ test("a lead's waiting message that does not name the comment comes too when the
   assert.equal(plain.fixed().status, "fixed", "a message the office cannot tie to the comment stops nothing");
   const answered = await office(t);
   answered.comments.reply(answered.id, { text: "Hal is on it.", session: answered.as(answered.sam) });
-  assert.equal(answered.fixed().status, "fixed", "nor does the lead's answer to the founder alone");
+  assert.match(refusal(() => answered.fixed()), /Sam at [^\n]*:\nHal is on it\./, "the lead's own entry refuses by itself, whatever waits");
+  assert.equal(answered.fixed().status, "fixed");
+});
+
+test("a word already on its way into the session is announced once, not repeated, and its delivery is left alone", async (t) => {
+  const o = await office(t);
+  o.messages.say(o.sam, { to: "Hal", text: `Stop ${o.id}: it changes.` });
+  const typing = o.hold();
+  o.hal.status = "idle";
+  const delivery = o.deliver();
+  await typing.begun;
+  o.hal.status = "working";
+  const state = () => o.messages.list().find((m) => m.text.startsWith("Stop"))!.deliveries[0]!.state;
+  assert.equal(state(), "sending");
+  const why = refusal(() => o.fixed());
+  assert.match(why, /already on the way to you, and reaches you after this call/);
+  assert.doesNotMatch(why, /it changes/);
+  assert.equal(state(), "sending");
+  assert.equal(o.fixed().status, "fixed", "by the next call the session has it");
+  typing.release();
+  await delivery;
+  assert.equal(state(), "delivered");
+  assert.equal(o.typed.filter((p) => p.text.includes("it changes")).length, 1);
 });
 
 test("a message on a thread that carries the comment counts; a colleague's or the office's does not", async (t) => {

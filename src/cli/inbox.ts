@@ -794,7 +794,7 @@ async function commentCommand(sub: string | undefined, id: string | undefined, q
     if (!s) return;
     const { unread } = await call<{ unread: string | null }>(`/api/page-comments/${encodeURIComponent(id)}/unread`, { session: s });
     if (!unread) return console.log(`Nothing unread about ${id}.`);
-    console.log(`Newer word about ${id} that you had not read; it is not sent again:\n\n${unread}`);
+    console.log(`Newer word about ${id} that you had not read; what stands here is not sent again:\n\n${unread}`);
     // Its own code: a script must tell unread word from an office it could not ask (1).
     process.exitCode = 3;
     return;
