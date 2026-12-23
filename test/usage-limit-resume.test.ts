@@ -22,7 +22,7 @@ import { readKeeperRecord } from "../src/server/sdk/keeper-client.ts";
 import { dueAt, LIMIT_RESET_ABOUT, LIMIT_RESET_TEXT, LimitResume, PER_SWEEP } from "../src/server/sdk/limit-resume.ts";
 import { type LoginResumeOptions, resumeAtLogin } from "../src/server/sdk/login-resume.ts";
 import { PiDriver } from "../src/server/sdk/pi-driver.ts";
-import { keeperRuntime, type Person, SdkSource, type StoppedOnUsage } from "../src/server/sdk/sdk-source.ts";
+import { keeperRuntime, limitReading, type Person, SdkSource, type StoppedOnUsage } from "../src/server/sdk/sdk-source.ts";
 import { SdkSessions, type UsageStop } from "../src/server/sdk/sessions.ts";
 import { sayAnswer } from "../src/cli/inbox.ts";
 import { Undelivered } from "../src/server/undelivered.ts";
@@ -432,8 +432,10 @@ test("the whole office, as main.ts builds it, carries a stopped session on in it
   const sweep = () => o.sweeps.jobs.find((j) => j.name === "usage limits")!.run();
   const inputs = () => claude.latest().inputs;
 
-  const reset = Date.now() + 60 * MIN;
-  o.usage.record("claude", [{ window: "five_hour", usedPercent: 100, resetsAt: iso(reset) }], "statusline");
+  const reset = Math.floor(Date.now() / 1000) * 1000 + 60 * MIN;
+  claude.latest().emit({ type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", resetsAt: reset / 1000, rateLimitType: "five_hour", utilization: 0.99, surpassedThreshold: 0.9 }, uuid: randomUUID(), session_id: "s" });
+  await until(() => o.usage.claudePause() !== null, "the session's own reading on the meter", 3000);
+  assert.deepEqual(o.usage.claudePause(), { percent: 99, resetsAt: iso(reset) }, "so the crew guide pauses near the limit again");
   sweep();
   assert.equal(o.world.state().agents.find((a) => a.paneId === handle)!.stoppedWhy, `usage limit reached, carries on at ${clockTime(reset)}`, "by the meter");
   assert.equal(inputs().length, 1);
@@ -614,6 +616,28 @@ test("Codex's spent allowance and brief limit, and Pi's with the time it gives, 
     else assert.ok(d.limit!.resetsAt! >= from + inMs && d.limit!.resetsAt! <= Date.now() + inMs, refusal);
     await d.end();
   }
+});
+
+test("claude's limit events feed the meters: a share used, or all of it when refused; never a reset alone, a window over, less than is known, or one model's", (t) => {
+  const s = RESET / 1000;
+  assert.deepEqual(limitReading({ status: "allowed_warning", rateLimitType: "five_hour", resetsAt: s, utilization: 0.91 }), { window: "five_hour", usedPercent: 91, resetsAt: RESET });
+  assert.deepEqual(limitReading({ status: "rejected", rateLimitType: "seven_day", resetsAt: s }), { window: "week", usedPercent: 100, resetsAt: RESET });
+  assert.equal(limitReading({ status: "allowed", rateLimitType: "five_hour", resetsAt: s }), null);
+  assert.equal(limitReading({ status: "rejected", rateLimitType: "seven_day_opus", resetsAt: s }), null);
+
+  const db = openDatabase(":memory:");
+  t.after(() => db.close());
+  let at = T0;
+  const usage = new Usage(db, () => new Date(at));
+  const five = () => { const m = usage.meters().find((x) => x.id === "claude.five_hour")!; return [m.usedPercent, m.resetsAt]; };
+  assert.equal(usage.fromSession({ window: "five_hour", usedPercent: 95, resetsAt: RESET }), true);
+  at += MIN;
+  assert.equal(usage.fromSession({ window: "five_hour", usedPercent: 91, resetsAt: RESET }), false, "read again after a restart");
+  assert.equal(usage.fromSession({ window: "five_hour", usedPercent: 100, resetsAt: T0 - MIN }), false, "a window that is over");
+  assert.deepEqual(five(), [95, iso(RESET)]);
+  at = RESET + MIN;
+  assert.equal(usage.fromSession({ window: "five_hour", usedPercent: 90, resetsAt: RESET + 300 * MIN }), true, "the next window starts lower");
+  assert.deepEqual(five(), [90, iso(RESET + 300 * MIN)]);
 });
 
 test("the meters say a reset only for an allowance they show as all but full, the first of them", (t) => {

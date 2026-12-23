@@ -245,6 +245,24 @@ function usageStopText(stop: UsageStop, now: Date): string {
   return `${USAGE_LIMIT}, carries on ${day || "at "}${at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
 }
 
+/** A window of the account's use as a session's harness gave it: percent used, and when it resets (ms). */
+export interface SessionLimitReading {
+  window: "five_hour" | "week";
+  usedPercent: number;
+  resetsAt: number;
+}
+
+/**
+ * The reading in claude's `rate_limit_event`, or null. Seen live (claude 2.1.353): the share used, as a fraction, comes only
+ * once it passes a threshold (0.9); a refusal means all of it; an ordinary event gives the reset alone, which says nothing.
+ */
+export function limitReading(info: { status?: string; rateLimitType?: string; resetsAt?: number; utilization?: number }): SessionLimitReading | null {
+  const window = info.rateLimitType === "five_hour" ? "five_hour" as const : info.rateLimitType === "seven_day" ? "week" as const : null;
+  const used = info.status === "rejected" ? 1 : info.utilization;
+  if (!window || typeof used !== "number" || typeof info.resetsAt !== "number") return null;
+  return { window, usedPercent: used * 100, resetsAt: info.resetsAt * 1000 };
+}
+
 /** A session stopped on its usage limit, for limit-resume.ts. */
 export interface StoppedOnUsage {
   handle: string;
@@ -300,6 +318,8 @@ export interface SdkSourceOptions {
   modelMs?: number;
   log?: (line: string) => void;
   now?: () => Date;
+  /** What claude said of the account's use in a reply's limit event: for the usage meters (Usage.fromSession). */
+  used?: (reading: SessionLimitReading) => void;
   /**
    * What a session in `cwd` starts with beside the person's environment, which it never overrides: a crew worktree's dev
    * server port, as herdr's pane gets it. Read at each start, so a restart, a move or a revive gets it too.
@@ -1252,6 +1272,10 @@ export class SdkSource {
     }
     if (event.type === "message") {
       if (entry.running?.read(event.message as Parameters<RunningModel["read"]>[0])) this.modelLearnt(entry);
+      if (event.message.type === "rate_limit_event") {
+        const reading = limitReading(event.message.rate_limit_info);
+        if (reading) this.options.used?.(reading);
+      }
       if (event.message.type === "assistant" && !event.message.error) {
         entry.ranOn = true;
         // Claude's own fill-in for a reply it never asked a model for shows nothing of the limit.

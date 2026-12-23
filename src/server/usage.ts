@@ -1,7 +1,7 @@
 // The founder's subscription use: the limits' meters, and each agent's and team's tokens this week.
 // Nothing here calls a model, and the only account call is Codex's usage read (codexaccount.ts). A meter is what the provider said in the
 // headers of a reply an agent was already getting: Claude Code hands it to its statusline command
-// (`inbox statusline`), Pi's extension forwards Codex's `x-codex-*` headers, and the codex CLI writes
+// (`inbox statusline`), a session the office runs says it in its limit events (from 90% on), Pi's extension forwards Codex's `x-codex-*` headers, and the codex CLI writes
 // it into its rollout, with the account's credits beside the limits. Claude Code's own cache of its last `/usage` read (~/.claude.json) is the
 // fallback, with its age. Tokens come from the session files each harness keeps, read a slice at a
 // time in the background with async reads, so neither drawing the office nor the event loop waits for a
@@ -205,6 +205,17 @@ export class Usage {
     this.timer = null;
     if (this.accountTimer) clearInterval(this.accountTimer);
     this.accountTimer = null;
+  }
+
+  /**
+   * What claude told a session the office runs, which has no status line to report it. A window over already says nothing, and
+   * neither does less than is known of the same window: a line read again after a restart is older than it looks.
+   */
+  fromSession(reading: { window: UsageWindow; usedPercent: number; resetsAt: number }): boolean {
+    if (reading.resetsAt <= this.now().getTime()) return false;
+    const known = this.meters().find((m) => m.id === `claude.${reading.window}`);
+    if (known?.resetsAt && Date.parse(known.resetsAt) === reading.resetsAt && (known.usedPercent ?? 0) > reading.usedPercent) return false;
+    return this.record("claude", [{ ...reading, resetsAt: new Date(reading.resetsAt).toISOString() }], "session");
   }
 
   /** Asks the Codex account for its limits, as a reading made now (so it wins over an older one). Quiet when it cannot. */

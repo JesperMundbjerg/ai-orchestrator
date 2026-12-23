@@ -396,7 +396,8 @@ export function createOffice(config: OfficeConfig): Office {
   const sdkSessions = new SdkSessions(db, join(dir, "sessions"));
   const sdk: SdkSource = new SdkSource(sdkSessions, { runtime: config.sdkRuntime, log, permissions, sessionEnv: (cwd) => world.devEnv(cwd),
     notes: ledNotes(new TeamNotes(db, dir), (id) => world.agentRecord(id)),
-    lowered: (handle, how) => lowered.add(handle, how) });
+    lowered: (handle, how) => lowered.add(handle, how),
+    used: (reading) => { if (usage.fromSession(reading)) world.onChange("usage"); } });
   // A level the office itself brought down is told to the agent's lead, one line per team (effort.ts).
   const lowered = new LoweredEfforts({ agents: () => world.snapshot().agents, tell: (lead, text) => void world.messages.notice(lead, text, { about: "effort" }), log });
   // Settings shows which project hooks each session in the office runs.
