@@ -1,0 +1,106 @@
+// Optional browser check of the craft stations (docs/CRAFTS.md); no Playwright dependency in the service:
+//   npm run build && PLAYWRIGHT_MODULE=/abs/playwright/index.mjs [SHOTS=/dir] [CRAFTS=pottery,weaving] node test/crafts.browser.mjs
+// Starts its own isolated office of made-up teams (crafts-office.fixture.ts) through the scratch launcher, on a free
+// port that is never 4870, in headless Chromium, and closes both in finally. For each craft: the usual view (the camera
+// 3.2 m behind the founder's animal, at eye height) and up close at every stage, then a maker at work, and the frame's
+// draw calls, triangles and textures. CRAFTS_DIST names another build to photograph (one without the stage hook is
+// taken as it stands); CRAFTS_TEAMS adds busy teams.
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
+import { planBuilding } from "../src/ui/world/building.ts";
+import { onFloor, STAGES, studio } from "../src/ui/world/crafts.ts";
+import { craftsWorld } from "./crafts-world.fixture.ts";
+
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
+const home = await mkdtemp(join(tmpdir(), "inbox-crafts-test-"));
+const shots = process.env.SHOTS ?? await mkdtemp(join(tmpdir(), "crafts-shots-"));
+await mkdir(shots, { recursive: true });
+const socket = createServer();
+await new Promise((r) => socket.listen(0, "127.0.0.1", r));
+const port = socket.address().port;
+await new Promise((r) => socket.close(r));
+assert.notEqual(port, 4870);
+const url = `http://127.0.0.1:${port}`;
+const only = process.env.CRAFTS?.split(",") ?? Object.keys(STAGES);
+const office = await spawnScratchOffice(process.execPath, ["test/crafts-office.fixture.ts"], {
+  env: { ...process.env, HOME: home, INBOX_DATA_DIR: join(home, "data"), INBOX_PORT: String(port), HERDR_BIN_PATH: "/usr/bin/false", HERDR_SOCKET_PATH: "/nonexistent", INBOX_CODEX_ACCOUNT_POLLING: "0", INBOX_PRESENCE_DISCOVERY: "0", INBOX_BROWSER_CLEANUP: "0" },
+  stdio: ["ignore", "ignore", "inherit"],
+});
+
+/** The camera's height, hovering behind the animal (Player.tsx). */
+const EYE = 2.8;
+
+/** Up close: the middle of the picture, as if through a longer lens. */
+const CLOSE = { x: 340, y: 130, width: 600, height: 600 };
+
+/** The view from a point in a station's frame towards another: [x, up, z], +z away from its maker. */
+const look = (desk, from, to) => {
+  const [x, z] = onFloor(desk, [from[0], from[2]]), [tx, tz] = onFloor(desk, [to[0], to[2]]);
+  return { x, z, yaw: Math.atan2(tx - x, z - tz), pitch: Math.atan2(to[1] - from[1], Math.hypot(tx - x, tz - z)) };
+};
+
+let browser;
+try {
+  for (let i = 0; ; i++) {
+    try { if ((await fetch(`${url}/api/world`)).ok) break; } catch {}
+    if (i === 100) throw new Error("Scratch office did not start");
+    await delay(100);
+  }
+  const { agents, teams } = craftsWorld(Number(process.env.CRAFTS_TEAMS ?? 0));
+  const stations = studio(planBuilding(agents, teams, []).corners);
+  browser = await chromium.launch({ headless: true, args: ["--use-angle=metal"] });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1.5 });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  // The made-up office has no usage, settings and such: only what the page itself and its files get wrong counts.
+  page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource/.test(m.text())) errors.push(m.text()); });
+  page.on("response", (r) => { if (r.status() >= 400 && !new URL(r.url()).pathname.startsWith("/api/")) errors.push(`${r.status()} ${r.url()}`); });
+  await page.addInitScript(() => localStorage.setItem("review-inbox.office-layout", "building"));
+  await page.goto(`${url}/?wildsMeasure=1#/world`);
+  await page.waitForFunction(() => window.__wilds?.read().chunks > 0, null, { timeout: 30000 });
+  const staged = await page.waitForFunction(() => window.__crafts?.ready, null, { timeout: 8000 }).then(() => true, () => false);
+  const pose = async (detail, ms = 450) => { await page.evaluate((d) => dispatchEvent(new CustomEvent("wilds-measure-pose", { detail: d })), detail); await delay(ms); };
+  const stage = async (n) => { if (staged) await page.evaluate((s) => window.__crafts.stage(s), n); await delay(300); };
+  const shot = (name, clip) => page.screenshot({ path: join(shots, `${name}.jpg`), type: "jpeg", quality: 88, ...(clip ? { clip } : {}) });
+  const report = { staged, crafts: {} };
+  await page.addStyleTag({ content: ".world-top, .world-side, .world-panel, aside, header { visibility: hidden !important }" });
+  await pose({ x: 0, z: 0, yaw: 0 }, 1200);
+  for (const craft of only) {
+    for (const lead of [false, true]) {
+      const free = stations.find((s) => s.craft === craft && s.lead === lead && !s.desk.occupantId) ?? stations.find((s) => s.craft === craft && s.lead === lead);
+      if (!free) continue;
+      const name = `${craft}${lead ? "-lead" : ""}`;
+      const usual = look(free.desk, [0.9, EYE, -3.1], [0, 1.15, 0]);
+      const close = look(free.desk, [0.7, EYE, lead ? -2.6 : -2.3], [0, 0.95, 0]);
+      await pose(usual);
+      await stage(STAGES[craft] - 1);
+      const read = await page.evaluate(() => { const r = window.__wilds.read(); return { calls: r.calls, triangles: r.triangles, geometries: r.geometries, textures: r.textures, position: r.position }; });
+      report.crafts[name] = { ...read, ...(staged ? await page.evaluate(() => window.__crafts.cost()) : {}) };
+      await shot(`${name}-usual`);
+      await pose(close);
+      for (let n = 0; n <= (staged ? STAGES[craft] : 0); n++) { await stage(n); await shot(`${name}-close${staged ? `-${n}` : ""}`, CLOSE); }
+    }
+    // Someone making it, from the side, so the hands and their tool show.
+    const busy = stations.find((s) => s.craft === craft && !s.lead && s.desk.occupantId);
+    if (busy) {
+      await stage(Math.ceil(STAGES[craft] / 2));
+      await pose(look(busy.desk, [1.7, EYE, -1.5], [0, 1.0, -0.2]), 900);
+      await shot(`${craft}-maker`);
+    }
+    await stage(null);
+  }
+  report.errors = errors;
+  await writeFile(join(shots, "crafts.json"), JSON.stringify(report, null, 1));
+  console.log(JSON.stringify(report));
+  assert.deepEqual(errors, []);
+} finally {
+  await browser?.close();
+  await office.stop();
+  await rm(home, { recursive: true, force: true });
+}
+console.log(shots);

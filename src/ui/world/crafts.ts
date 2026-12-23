@@ -337,3 +337,31 @@ export function pieceParts(craft: Craft, lead: boolean, stage: number, seed: num
     }
   }
 }
+
+/** A model of the crafts' file (models/crafts.glb, scripts/blender/craft.py) standing on a station. */
+export interface Model {
+  name: string;
+  /** The colour of what the model leaves to its instance: this piece's clay, glaze or stone. */
+  tint?: string;
+  /** Turns with the wheel, round the station's middle, while its maker works. */
+  turns?: boolean;
+}
+
+/** Clay as it comes off the bag, wet, by the piece's seed. */
+const WET_CLAYS = ["#cf7d54", "#d9a478", "#b97a5c"];
+
+/** The station's own models: what stays however far the piece has come. */
+export function stationModels(craft: Craft, lead: boolean): Model[] {
+  const own = { name: lead ? `${craft}-lead` : craft };
+  return craft === "pottery" ? [own, { name: "pottery-wheel", turns: true }] : [own];
+}
+
+/** The one model that is the piece at a stage. */
+export function pieceModel(craft: Craft, _lead: boolean, stage: number, seed: number): Model {
+  switch (craft) {
+    case "pottery":
+      return { name: `pot-${stage}`, tint: stage >= STAGES.pottery ? GLAZES[seed % GLAZES.length]! : WET_CLAYS[seed % WET_CLAYS.length]!, turns: true };
+    default:
+      return { name: `${craft}-${stage}` };
+  }
+}

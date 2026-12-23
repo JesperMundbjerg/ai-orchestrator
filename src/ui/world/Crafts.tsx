@@ -1,13 +1,14 @@
-import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useFrame } from "@react-three/fiber";
-import { BoxGeometry, Color, CylinderGeometry, Euler, IcosahedronGeometry, Matrix4, Quaternion, Vector3, type BufferGeometry, type Group, type InstancedMesh } from "three";
+import { BoxGeometry, Color, CylinderGeometry, Euler, IcosahedronGeometry, Matrix4, Quaternion, Vector3, type BufferGeometry, type Group, type InstancedMesh, type MeshStandardMaterial } from "three";
 import type { WorldAgent } from "../../shared/types.ts";
-import { onFloor, pieceParts, stageAt, startSeconds, stationParts, type Craft, type Part, type Shape, type Station, type Stuff } from "./crafts.ts";
+import { onFloor, pieceModel, pieceParts, stageAt, STAGES, startSeconds, stationModels, stationParts, type Craft, type Part, type Shape, type Station, type Stuff } from "./crafts.ts";
+import { CraftBatch, loadCrafts, type Standing } from "./crafts/batch.ts";
 
-// The team rooms' craft stations as a few instanced meshes: every part of one shape and stuff,
-// however many stations there are, is one draw call. What stays is drawn once; the pieces being
-// made are drawn again only when one of them grows a stage, and a potter's wheel turns while
-// they work.
+// The team rooms' craft stations. Every station and piece is drawn by one batched mesh from the
+// models of crafts.glb (crafts/batch.ts); until they are here, today's plain shapes stand in, as a few
+// instanced meshes. A piece is drawn anew only when it grows a stage, and a potter's wheel turns
+// while they work.
 
 const GEOMETRY: Record<Shape, BufferGeometry> = {
   box: new BoxGeometry(1, 1, 1),
@@ -33,6 +34,9 @@ interface Placed {
   station: Station;
 }
 
+/** Whose maker is working, looked up each frame, so only told apart again when someone starts or stops. */
+type Busy = RefObject<Set<string>>;
+
 export function Crafts({ stations: given, agents }: { stations: Station[]; agents: Map<string, WorldAgent> }) {
   // The plan is made again whenever the world changes; the stations are only drawn again when one moves or changes hands.
   const same = useRef<{ sign: string; stations: Station[] }>({ sign: "", stations: [] });
@@ -41,26 +45,105 @@ export function Crafts({ stations: given, agents }: { stations: Station[]; agent
   const stations = same.current.stations;
   const busy = useRef<Set<string>>(new Set());
   busy.current = new Set([...agents.values()].filter((a) => a.status === "working").map((a) => a.id));
-  const fixed = useMemo(() => stations.flatMap((station) => stationParts(station.craft, station.lead).map((part) => ({ part, station }))), [stations]);
-  const [stages, setStages] = useState<string>("");
 
-  // Makers at work put the time in; a piece that grows a stage has the pieces drawn again.
-  useFrame((_, dt) => {
-    // Still, the office is drawn a few times a second; a longer gap (a hidden tab) does not count as work.
-    const step = Math.min(dt, 0.5);
-    let next = "";
-    for (const s of stations) {
-      const id = s.desk.occupantId;
-      if (id && busy.current.has(id)) worked.set(s.key, secondsOn(s) + step);
-      next += `${stageAt(s.craft, secondsOn(s))},`;
+  const [batch, setBatch] = useState<CraftBatch | null>(null);
+  useEffect(() => {
+    let made: CraftBatch | null = null, gone = false;
+    void loadCrafts().then((pack) => {
+      if (pack && !gone) setBatch((made = new CraftBatch(pack)));
+    });
+    return () => {
+      gone = true;
+      if (!made) return;
+      const { map, normalMap } = made.material as MeshStandardMaterial;
+      for (const it of [made, made.material as MeshStandardMaterial, map, normalMap]) it?.dispose();
+    };
+  }, []);
+  const [drawn, plain] = useMemo(() => {
+    const has = (s: Station) => !!batch?.models[stationModels(s.craft, s.lead)[0]!.name];
+    return [stations.filter(has), stations.filter((s) => !has(s))];
+  }, [batch, stations]);
+  return (
+    <group>
+      {batch ? <Modelled batch={batch} stations={drawn} busy={busy} /> : null}
+      {plain.length ? <StandIns stations={plain} busy={busy} /> : null}
+    </group>
+  );
+}
+
+/** Puts this frame's time in for a maker at work. Still, the office is drawn a few times a second; a longer gap (a hidden tab) does not count. */
+function work(s: Station, busy: Busy, dt: number): boolean {
+  const id = s.desk.occupantId;
+  if (!id || !busy.current.has(id)) return false;
+  worked.set(s.key, secondsOn(s) + Math.min(dt, 0.5));
+  return true;
+}
+
+/** Every station and its piece in the one batched mesh. */
+function Modelled({ batch, stations, busy }: { batch: CraftBatch; stations: Station[]; busy: Busy }) {
+  const places = useRef<Array<{ station: Station; stage: number; piece: Standing; turning: Standing[]; angle: number }>>([]);
+  const shown = useRef<number | null>(null);
+  const looked = useRef(0);
+  useLayoutEffect(() => {
+    batch.clearStations();
+    places.current = stations.map((station) => {
+      const own = stationModels(station.craft, station.lead).map((m) => batch.stand(m, station.desk));
+      const stage = stageAt(station.craft, secondsOn(station));
+      const piece = batch.stand(pieceModel(station.craft, station.lead, stage, station.seed), station.desk);
+      return { station, stage, piece, turning: [...own, piece].filter((s) => s.model.turns), angle: 0 };
+    });
+    looked.current = 0;
+  }, [batch, stations]);
+  useFrame(({ camera }, dt) => {
+    for (const p of places.current) {
+      const working = work(p.station, busy, dt);
+      if (working || shown.current !== null) {
+        const stage = shown.current === null ? stageAt(p.station.craft, secondsOn(p.station)) : Math.min(shown.current, STAGES[p.station.craft]);
+        if (stage !== p.stage) {
+          p.stage = stage;
+          batch.become(p.piece, pieceModel(p.station.craft, p.station.lead, stage, p.station.seed));
+        }
+      }
+      if (working && p.turning.length) {
+        p.angle = (p.angle + Math.min(dt, 0.5) * 7) % (Math.PI * 2);
+        for (const s of p.turning) batch.turn(s, p.angle);
+      }
     }
-    if (next !== stages) setStages(next);
+    looked.current -= dt;
+    if (looked.current <= 0) {
+      looked.current = 0.4;
+      batch.detail(camera.position.x, camera.position.y, camera.position.z);
+    }
   });
-  const pieces = useMemo(() => {
-    const at = stages.split(",");
-    return stations.flatMap((station, i) => pieceParts(station.craft, station.lead, Number(at[i] ?? 0), station.seed).map((part) => ({ part, station })));
-  }, [stations, stages]);
+  // The browser check's hook (test/crafts.browser.mjs): every piece held at a stage, and what the mesh draws.
+  useEffect(() => {
+    if (!new URLSearchParams(location.search).has("wildsMeasure")) return;
+    const api = {
+      ready: true,
+      stage: (n: number | null) => {
+        shown.current = n;
+        if (n === null) for (const p of places.current) batch.become(p.piece, pieceModel(p.station.craft, p.station.lead, (p.stage = stageAt(p.station.craft, secondsOn(p.station))), p.station.seed));
+      },
+      cost: () => ({ stations: places.current.length, standing: batch.standing.length, simple: batch.standing.filter((s) => s.simple).length, models: Object.fromEntries(Object.entries(batch.models).map(([k, r]) => [k, [r[3] / 3, r[7] / 3]])) }),
+    };
+    Object.assign(window, { __crafts: api });
+    return () => void Reflect.deleteProperty(window, "__crafts");
+  }, [batch]);
+  return <primitive object={batch} />;
+}
 
+/** The plain shapes: every part of one shape and stuff, however many stations there are, is one draw call. */
+function StandIns({ stations, busy }: { stations: Station[]; busy: Busy }) {
+  const fixed = useMemo(() => stations.flatMap((station) => stationParts(station.craft, station.lead).map((part) => ({ part, station }))), [stations]);
+  const [stages, setStages] = useState<number[]>([]);
+  useFrame((_, dt) => {
+    let grown = stages.length !== stations.length;
+    stations.forEach((s, i) => {
+      if (work(s, busy, dt) || grown) grown ||= stageAt(s.craft, secondsOn(s)) !== stages[i];
+    });
+    if (grown) setStages(stations.map((s) => stageAt(s.craft, secondsOn(s))));
+  });
+  const pieces = useMemo(() => stations.flatMap((station, i) => pieceParts(station.craft, station.lead, stages[i] ?? 0, station.seed).map((part) => ({ part, station }))), [stations, stages]);
   return (
     <group>
       <PartMeshes placed={fixed} busy={busy} />
