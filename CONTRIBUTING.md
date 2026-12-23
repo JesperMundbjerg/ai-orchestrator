@@ -104,23 +104,6 @@ Use a browser URL at the printed port. In another terminal, explicitly copy the 
 
 `test/*.browser.mjs` scripts are additional developer diagnostics, **not** part of `npm test` and not reproducible from the lockfile alone: Playwright is not currently declared there. Use a separately installed Playwright/browser and the scripts' `PLAYWRIGHT_MODULE` override where supported; inspect each script's port, HOME and artifact settings before use. Do not imply those scripts ran merely because CI passed. A browser change needs a stated manual or automated check and neutral evidence.
 
-## Browser limit (trial)
-
-A trial on macOS: at most 4 scripts have a Playwright browser open at once, among the commands started through it.
-
-```sh
-node scripts/browser-limit.ts run -- node my-script.mjs   # the script as it is, its browsers under the limit
-node scripts/browser-limit.ts status                      # who has a place, since when, and who waits
-node scripts/browser-limit.ts measure 60                  # counts scripts, browsers, cores and waits for 60 seconds
-node scripts/browser-limit.ts remove                      # takes it all away
-```
-
-- `run` points `PLAYWRIGHT_BROWSERS_PATH`, for that command only, at `~/.cache/review-inbox/browser-limit/`. A small launcher there waits for a place and then becomes the real browser. Playwright's own browser folder is only read.
-- Places count scripts. A script's second browser, and a script started by one that has a place, open at once, so more than 4 browsers can be open.
-- A wait is said at once and every minute. It counts against Playwright's launch limit (3 minutes by default), and `chromium.launch()` fails when that runs out.
-- A browser is never stopped to make room. If the queue cannot be used, browsers start without the limit, and `run`, `status` and `measure` say so.
-- Browsers started any other way, and the installed Chrome (`channel: "chrome"`), are not limited.
-
 ## Issues and pull requests
 
 - Use the repository's Issues for non-sensitive bugs, with minimal **synthetic** reproduction steps, expected/actual behavior and toolchain versions. Vulnerabilities go privately via [SECURITY](SECURITY.md), not a public issue.
