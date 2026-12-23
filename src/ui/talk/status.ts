@@ -37,6 +37,15 @@ export function teamLine(team: WorldTeam, agents: Map<string, WorldAgent>): { te
   return { text: "Everyone offline", color };
 }
 
+/** The office header: how many are here, and who the office cannot see. herdr being closed is a normal state, so it is never said. */
+export function officeLine(agents: readonly Pick<WorldAgent, "name" | "statusUnknown">[]): string {
+  const unknown = agents.filter((a) => a.statusUnknown);
+  const about = !unknown.length ? "" : unknown.length === 1
+    ? ` · ${unknown[0]!.name} was last in a terminal, status not known`
+    : ` · ${unknown.length} were last in terminals, status not known`;
+  return `${agents.length} ${agents.length === 1 ? "agent" : "agents"} · live${about}`;
+}
+
 /** Someone with nothing running behind them: the office can let them go. */
 export const removable = (agent: WorldAgent) => agent.status === "offline" && !agent.paneId;
 

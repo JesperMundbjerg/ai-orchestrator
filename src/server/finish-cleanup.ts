@@ -59,8 +59,8 @@ export interface FinishScope {
    */
   worktreeOnly?: boolean;
   /**
-   * herdr is not running: only the office's own sessions are looked at and closed. No pane or workspace can be, which is said
-   * when the records name one of the team's; an agent last seen in a terminal in a folder being removed refuses.
+   * herdr is not running, which is a normal state and never said by itself: only the office's own sessions are looked at and
+   * closed. An agent still known in a terminal in one of the folders is named as left, or refuses when the folder goes.
    */
   officeOnly?: boolean;
 }
@@ -78,6 +78,8 @@ export class FinishCleanup {
   readonly endedSessions: Array<{ handle: string; name: string }> = [];
   /** How many of the closed panes worked in the worktree being removed. */
   private closedInWorktree = 0;
+  /** How many of `closed` were sessions the office ran itself: they had no pane. */
+  private sessions = 0;
   private source: AgentSource;
   private scope: FinishScope;
   private candidates = new Map<string, Candidate>();
@@ -121,10 +123,6 @@ export class FinishCleanup {
     const everyone = this.source.live();
     if (scope.officeOnly) {
       this.panes = [];
-      const terminal = (paneId: string | null) => !!paneId && !paneId.startsWith("sdk:");
-      if (!scope.worktreeOnly && (everyone.some((l) => !own(l.paneId) && this.removing(l.cwd)) || terminal(scope.leadPane) || scope.openedPanes.some((o) => o.teamId === scope.team.id && terminal(o.paneId)) || scope.openedWorkspaces.some((w) => w.teamId === scope.team.id))) {
-        this.left.push("herdr is not running, so none of its panes or workspaces was looked at");
-      }
     } else if (this.source.panes) {
       try { this.panes = await this.source.panes(); } catch (err) { this.left.push(`herdr's pane list could not be read (${message(err)}), so plain shells were not looked for`); }
     } else this.left.push("herdr's pane list is not available here, so plain shells were not looked for");
@@ -149,8 +147,12 @@ export class FinishCleanup {
       } else this.candidates.set(paneId, { why, inside });
     };
     const agentName = (paneId: string) => scope.agents.find((a) => a.paneId === paneId)?.name ?? liveBy.get(paneId)?.name ?? "an agent";
-    // One in a terminal there holds a removal back; with no repository nothing is removed, and it is only said (above).
-    if (scope.officeOnly && scope.repoRoot) for (const l of everyone) if (!own(l.paneId) && this.removing(l.cwd)) strangers.push(`${agentName(l.paneId)} runs in a terminal, which cannot be closed while herdr is not running,`);
+    // One in a terminal there holds a removal back; with no repository nothing is removed, and it is only said.
+    if (scope.officeOnly) for (const l of everyone) {
+      if (own(l.paneId) || !this.removing(l.cwd)) continue;
+      if (scope.repoRoot) strangers.push(`${agentName(l.paneId)} runs in a terminal, which cannot be closed while herdr is not running,`);
+      else this.left.push(`${agentName(l.paneId)}, in a terminal the office cannot close now`);
+    }
     // What runs in the folders going away.
     for (const l of live) if (this.removing(l.cwd)) consider(l.paneId, `${agentName(l.paneId)} working in the worktree`, true, agentName(l.paneId));
     for (const p of this.panes ?? []) if (this.removing(p.cwd) || this.removing(p.foregroundCwd)) consider(p.paneId, `a shell in the worktree`, true, `a shell`);
@@ -217,12 +219,14 @@ export class FinishCleanup {
   /** Closes the panes. One in the folder being removed must close (throws); another that cannot is left, said so. */
   async closePanes(): Promise<void> {
     for (const [paneId, c] of this.candidates) {
-      const name = this.source.inOffice?.(paneId) ? this.scope.agents.find((a) => a.paneId === paneId)?.name : undefined;
+      const own = this.source.inOffice?.(paneId) ?? false;
+      const name = own ? this.scope.agents.find((a) => a.paneId === paneId)?.name : undefined;
       try {
         await this.source.closePane(paneId);
         this.closed.push(`${c.why} (${paneId})`);
         if (name) this.endedSessions.push({ handle: paneId, name });
         if (c.inside) this.closedInWorktree++;
+        if (own) this.sessions++;
       } catch (err) {
         if (c.inside) throw err;
         this.left.push(`${c.why} (${paneId}) could not be closed: ${message(err)}`);
@@ -314,10 +318,16 @@ export class FinishCleanup {
     return !this.left.length && this.closed.length === this.closedInWorktree;
   }
 
+  /** What was closed, counted for the founder's one line: "1 session ended, 2 panes closed"; empty when nothing was. */
+  counted(): string {
+    const panes = this.closed.length - this.sessions;
+    return [this.sessions ? `${this.sessions} ${this.sessions === 1 ? "session" : "sessions"} ended` : "", panes ? `${panes} ${panes === 1 ? "pane" : "panes"} closed` : ""].filter(Boolean).join(", ");
+  }
+
   /** The sentence for the finish note and the founder's notice: what was closed in herdr and what was left. */
   summary(): string {
     const closed = this.closed.length ? ` Closed${this.scope.officeOnly ? "" : " in herdr"}: ${this.closed.join("; ")}.` : "";
-    const left = this.left.length ? ` Left in herdr: ${this.left.join("; ")}.` : "";
+    const left = this.left.length ? ` Left${this.scope.officeOnly ? "" : " in herdr"}: ${this.left.join("; ")}.` : "";
     return `${closed}${left}`;
   }
 }

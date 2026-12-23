@@ -384,6 +384,7 @@ export class World {
         sessionName: this.activity.sessionNameOf(str(row.id), sessionId),
         ...this.controls(a.harness, sessionId, a.paneId, str(row.role) as AgentRole, str(row.id), running.model?.id ?? null, running.effort),
         ran: Boolean(row.ran_at),
+        ...(a.status === "offline" && row.ran_in === "terminal" && this.source && !this.source.available() ? { statusUnknown: true as const } : {}),
         ...(Number(row.talk) === 2 ? { talk: 2 as const } : {}),
       };
     }).sort((a, b) => a.name.localeCompare(b.name));

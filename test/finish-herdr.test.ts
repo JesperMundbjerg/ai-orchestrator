@@ -288,7 +288,7 @@ test("without herdr, an agent last seen in a terminal in the worktree refuses th
   assert.equal(world.state().teams.length, 1, "the team is still there");
 });
 
-test("a project whose folder is no longer a checkout still has its panes closed, or says what is left when herdr is down", async () => {
+test("a project whose folder is no longer a checkout still has its panes closed, or is finished without a word about herdr when that is closed", async () => {
   const { root, dir } = repository();
   for (const up of [true, false]) {
     const { world, db, h } = office(root);
@@ -307,8 +307,10 @@ test("a project whose folder is no longer a checkout still has its panes closed,
       assert.ok(result.left.some((l) => /workspace "Plain" \(wP\) is kept: 1 pane is still open in it/.test(l)), result.left.join("|"));
     } else {
       assert.deepEqual(h.f.closedPanes, []);
-      assert.deepEqual(result.left, ["herdr is not running, so none of its panes or workspaces was looked at"]);
-      assert.match(result.note, /Left in herdr: herdr is not running/);
+      // Only the agent still known there is named: that herdr is closed is no news.
+      assert.equal(result.left.length, 1, result.left.join("|"));
+      assert.match(result.left[0]!, /, in a terminal the office cannot close now$/);
+      assert.doesNotMatch(result.note, /herdr/);
     }
   }
 });

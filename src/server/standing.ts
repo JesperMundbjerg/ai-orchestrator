@@ -292,7 +292,7 @@ export class StandingLanes {
     if (!checked) [shown, reason] = ["checking", null];
     else if (!report) [shown, reason] = ["unknown", `${checked.transport}; nothing is concluded from that`];
     else if (report.state === "connected") {
-      if (!presence && !holders.length) [shown, reason] = ["unknown", `${repoName(repo)} reports it connected, but the office cannot see herdr to confirm the session runs`];
+      if (!presence && !holders.length) [shown, reason] = ["unknown", `${repoName(repo)} reports it connected, but its session is in a terminal, which the office cannot see now`];
       else if (holders.length > 1) [shown, reason] = ["unknown", `${holders.length} running agents report session ${session}`];
       else if (!holders.length) [shown, reason] = ["disconnected", `${repoName(repo)} reports it connected, but session ${session}${report.registered?.pane ? ` in pane ${report.registered.pane}` : ""} is not running${lane.harness ? ` ${lane.harness}` : ""} in ${workdir(lane, repo)}`];
       else if (report.registered?.pane && holders[0]!.live.paneId !== report.registered.pane) [shown, reason] = ["disconnected", `it is registered in pane ${report.registered.pane}, and its session now runs in the office`];

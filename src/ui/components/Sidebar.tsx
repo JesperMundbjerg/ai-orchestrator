@@ -78,8 +78,8 @@ export function Sidebar({ state, asking, route, navigate }: { state: InboxState;
       </ul>
 
       <div className="sidebar-foot">
-        <span className={`dot ${state.herdr === "connected" ? "idle" : "offline"}`} />
-        {state.herdr === "connected" ? "herdr connected" : "herdr not running: agents in terminals are not seen"}
+        {/* herdr closed is a normal state, so nothing is said of it. */}
+        {state.herdr === "connected" ? <><span className="dot idle" />herdr connected</> : null}
         <div className="keys"><kbd>n</kbd> next needing you · <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>b</kbd> back of queue</div>
       </div>
     </nav>

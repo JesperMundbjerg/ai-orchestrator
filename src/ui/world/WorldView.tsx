@@ -9,6 +9,7 @@ import { CommentsQueueButton } from "../components/CommentsQueue.tsx";
 import { useItemDetail, usePermissions } from "../hooks.ts";
 import { waitingFor } from "../permissions.ts";
 import { needsYou } from "../queue.ts";
+import { officeLine } from "../talk/status.ts";
 import { Avatar } from "./Avatar.tsx";
 import { followingQuestions } from "./chat.ts";
 import { crafters } from "./crafts.ts";
@@ -216,7 +217,7 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide, onConversation }
         <button className="ghost small" onClick={onLeave}>← Inbox</button>
         <strong>Office</strong>
         <span className="muted">
-          {world.agents.length} {world.agents.length === 1 ? "agent" : "agents"} · {world.herdr === "connected" ? "live" : "live, except agents in terminals: herdr is not running"}
+          {officeLine(world.agents)}
         </span>
         <span className="spacer" />
         <AutoApproveToggle tick={tick} />

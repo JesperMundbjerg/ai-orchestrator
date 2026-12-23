@@ -238,6 +238,8 @@ test("a new project where someone once worked is led by the lead the office star
   s.track(lead.paneId!);
   assert.deepEqual(on.map((a) => [a.id, a.role]).sort(), [[lead.id, "lead"], [old.id, "member"]].sort());
   await s.o.world.deleteTeam(team.id);
+  const told = s.o.db.prepare("SELECT text FROM messages WHERE from_office = 1 AND to_founder = 1 ORDER BY rowid DESC LIMIT 1").get()!.text;
+  assert.equal(told, "Atlas is finished: its worktree removed, 1 session ended.", "its lead had no pane");
 });
 
 test("a finished project is revived without herdr: first with a fresh lead in the office, then, finished again, on that lead's own conversation", async (t) => {

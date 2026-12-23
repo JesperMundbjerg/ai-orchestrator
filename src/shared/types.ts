@@ -661,6 +661,8 @@ export interface WorldAgent {
   /** The branch git says its checkout is on; null without a checkout, or on a detached HEAD. */
   branch: string | null;
   status: Presence["status"] | "offline";
+  /** Shown offline, yet last seen in a terminal while the office can see none (herdr closed): it may still run. Absent otherwise. */
+  statusUnknown?: true;
   title: string | null;
   paneId: string | null;
   /** Inbox tasks of this agent: their items are what it queues at your desk with. */

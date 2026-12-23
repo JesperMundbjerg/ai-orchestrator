@@ -1393,11 +1393,11 @@ export class Teams {
         if (cleanup) {
           if (!cleanup.refusal) { await cleanup.closePanes().catch((err) => cleanup!.left.push(`its panes could not be closed: ${(err as Error).message}`)); await this.closeWorkspaces(team, cleanup); }
           else cleanup.left.push(`nothing was closed: ${cleanup.refusal}`);
-        } else nothing.left.push("herdr is not running, so none of its panes or workspaces was looked at");
+        }
       }
       const done = cleanup ?? nothing;
       const result = { closed: [...crew.closed, ...done.closed], left: [...crew.left, ...done.left] };
-      const detail = cleanup ? cleanup.summary() : done.left.length ? ` Left in herdr: ${done.left.join("; ")}.` : "";
+      const detail = cleanup?.summary() ?? "";
       await this.keepFinished(record);
       atomic(this.db, () => { if (record) this.finished!.write(record); this.store.forget(team, { reason: "deleted" }); });
       // Nothing else on disk is touched: not the folder if it comes back, nor its branch, whose commits git still has.
@@ -1500,7 +1500,7 @@ export class Teams {
     const much = muchKept([kept, ...crew.map((c) => c.kept)]);
     const note = `${much}${team.name} is finished and ${checkout.top} ${top ? "removed" : "kept (it is the repository's main checkout)"}.${also}${about}${crewSaid.map((x) => ` ${x}`).join("")}${cleanup.summary()}`;
     const crewShort = crew.length ? `, ${count(crew.length, "crew worktree")} removed` : "";
-    this.tellFounder(team, cleanup.onlyWorktree() && !kept && !crew.some((c) => c.kept) ? `${team.name} is finished: ${top ? "its worktree removed" : "its folder kept"}${crewShort}${cleanup.closed.length ? `, ${count(cleanup.closed.length, "pane")} closed` : ""}.` : note);
+    this.tellFounder(team, cleanup.onlyWorktree() && !kept && !crew.some((c) => c.kept) ? `${team.name} is finished: ${top ? "its worktree removed" : "its folder kept"}${crewShort}${cleanup.counted() ? `, ${cleanup.counted()}` : ""}.` : note);
     return { ok: true, note, closed: cleanup.closed, left: cleanup.left };
   }
 
