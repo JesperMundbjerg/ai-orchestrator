@@ -54,11 +54,26 @@ export class Unpresented {
 
   count(path: string | null): number { return path ? this.samples.get(path)?.value.count ?? 0 : 0; }
 
-  /** Count HEAD minus both base and presented ancestry (not a linear timestamp comparison).
-   * Include base and presented HEAD in the cache key: merges and a new presentation clear it too. */
-  sample(path: string, now: number, force = false): Sample | null {
+  /** The commits the team marked as the fix of a page comment: the comment shows them to the founder (markers.ts). */
+  private fixes(teamId: string | undefined): string[] {
+    return teamId === undefined ? [] : (this.db.prepare(`SELECT DISTINCT e.commit_sha FROM page_comment_entries e JOIN page_comments c ON c.id = e.comment_id
+      WHERE c.team_id = ? AND e.kind = 'fix' AND e.commit_sha IS NOT NULL ORDER BY 1`).all(teamId) as Array<{ commit_sha: string }>).map((r) => r.commit_sha);
+  }
+
+  /** Whether a fix of the team's waits on its comment for the founder's verdict, as an open card would. */
+  private fixWaits(teamId: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM page_comments WHERE team_id = ? AND status = 'fixed' AND verification IS NULL LIMIT 1").get(teamId));
+  }
+
+  /** Count HEAD minus both base and presented ancestry (not a linear timestamp comparison), and minus the fixes the team's
+   * page comments show: those commits only, never what came before them, so other work stays counted. Merges that are left
+   * with nothing but such fixes are no work of their own.
+   * Include base, presented HEAD and fixes in the cache key: merges, a new presentation and a new fix clear it too. */
+  sample(path: string, now: number, force = false, teamId?: string): Sample | null {
     const previous = this.samples.get(path);
-    const presented = this.history(path)?.presented_head ?? "";
+    const presentedHead = this.history(path)?.presented_head ?? "";
+    const fixes = this.fixes(teamId);
+    const presented = [presentedHead, ...fixes].join(",");
     if (!force && previous && now - previous.at < MINUTE && previous.key.endsWith(`:${presented}`)) return previous.value;
     try {
       const checkout = checkoutOf(path);
@@ -69,10 +84,17 @@ export class Unpresented {
       if (previous?.key === key) { previous.at = now; return previous.value; }
       // A pruned old presented commit must not prevent detecting new work after a rewrite.
       let known = false;
-      if (presented) { try { git(path, ["cat-file", "-e", `${presented}^{commit}`]); known = true; } catch {} }
-      const range = [head, "--not", base, ...(known ? [presented] : [])];
-      const count = Number(git(path, ["rev-list", "--count", ...range]));
-      const latest = count ? git(path, ["log", "-1", "--format=%h %s", ...range]) : "";
+      if (presentedHead) { try { git(path, ["cat-file", "-e", `${presentedHead}^{commit}`]); known = true; } catch {} }
+      const range = [head, "--not", base, ...(known ? [presentedHead] : [])];
+      let count = Number(git(path, ["rev-list", "--count", ...range]));
+      let latest = "";
+      if (count && fixes.length) {
+        const left = git(path, ["log", "--format=%H%x09%P%x09%h %s", ...range]).split("\n").map((line) => line.split("\t"))
+          .filter(([sha]) => !fixes.some((fix) => sha!.startsWith(fix)));
+        const work = left.some(([, parents]) => !parents!.includes(" ")) ? left : [];
+        count = work.length;
+        latest = work[0]?.slice(2).join("\t") ?? "";
+      } else if (count) latest = git(path, ["log", "-1", "--format=%h %s", ...range]);
       const value = { head, count, latest };
       this.samples.set(path, { at: now, key, value });
       return value;
@@ -136,7 +158,7 @@ export class Unpresented {
     if (idle?.members !== key) { idle = { members: key, since: now }; this.teamIdle.set(path, idle); }
     // A restart begins five fresh minutes of observation but retains the episode's response
     // cutoff and notification latch, so neither an explanation nor a reminder is forgotten.
-    if (!this.nudges.due(`team-idle:${path}`, now) || now - idle.since < 5 * MINUTE || this.saidToFounder(lead.id, history!.message_after!)) return false;
+    if (!this.nudges.due(`team-idle:${path}`, now) || now - idle.since < 5 * MINUTE || this.saidToFounder(lead.id, history!.message_after!) || this.fixWaits(team.id)) return false;
     const taskIds = new Set(members.flatMap((a) => a.taskIds));
     const open = this.db.prepare(`SELECT i.presented_path, i.task_id, t.cwd FROM items i JOIN tasks t ON t.id = i.task_id
       WHERE i.state IN ('needs_attention', 'snoozed')`).all() as Array<{ presented_path: string | null; task_id: string; cwd: string | null }>;
@@ -159,7 +181,7 @@ export class Unpresented {
       if (team.standing || !team.path) continue;
       active.add(team.path);
       const before = this.count(team.path);
-      let sample = this.sample(team.path, now);
+      let sample = this.sample(team.path, now, false, team.id);
       changed ||= before !== this.count(team.path);
       const members = state.agents.filter((a) => a.teamId === team.id);
       let wholeTeam = this.wholeTeamReady(team, team.path, members, now, sample?.head ?? null);
@@ -178,7 +200,7 @@ export class Unpresented {
       if (sample?.count || wholeTeam) {
         // Revalidate before sending: a decision or new commit may have appeared inside the
         // polling window. A whole-team reminder must include newly unpresented work too.
-        const fresh = this.sample(team.path, now, true);
+        const fresh = this.sample(team.path, now, true, team.id);
         changed ||= (sample?.count ?? 0) !== (fresh?.count ?? 0);
         sample = fresh;
         // Consume a HEAD change found by revalidation before latching this reminder;

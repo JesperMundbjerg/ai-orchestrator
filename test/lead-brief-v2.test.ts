@@ -275,7 +275,7 @@ const LEDGER: Entry[] = [
   { v1: "Keep each milestone short", home: "tool:milestone", says: "a sentence or two each" },
   { v1: "because longer is refused", office: "milestone refuses a context or fixed past its cap, as today" },
   { v1: "then screenshots", home: "tool:milestone", says: "\"screenshots\"" },
-  { v1: "Name the page comments a milestone presents", home: "brief", says: "Name the comments a milestone presents in it (markers)" },
+  { v1: "A page comment's fix shows itself", home: "brief", says: "A fixed comment shows itself: it needs no milestone" },
   { v1: "The office reminds you about commits you have not shown", home: "brief", says: "when the office reminds you of work you have not shown" },
   { v1: "When the whole team is idle", home: "brief", says: "When the whole team is idle" },
   { v1: "the office checks after five idle minutes", office: "the office's idle check, as today" },

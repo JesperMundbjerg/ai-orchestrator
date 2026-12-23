@@ -136,7 +136,7 @@ export const submitSchema: Schema<SubmitInput> = object({
       kind: optional(oneOf(["image", "video", "url", "document"])), path: optional(nonempty), url: optional(httpUrl),
       caption: maybeText, sourceRevision: maybeText,
     }), (e, p) => { if (!e.path && !e.url) fail(p, "needs a path or URL"); }))),
-    markers: optional(list(commentId)),
+    markers: optional(list(commentId)), also: maybeText,
   }),
 });
 export const activitySchema: Schema<ActivityInput> = object({ session: sessionSchema, activity: maybeText, nextMilestone: maybeText, title: maybeText });
@@ -279,7 +279,7 @@ const workResult = object({ work: workResponse, message: messageResponse });
 export interface Operation<I, O> { method: "POST" | "GET"; path: string; request: Schema<I>; response: Schema<O> }
 const post = <I, O>(path: string, request: Schema<I>, response: Schema<O>): Operation<I, O> => ({ method: "POST", path, request, response });
 export const agentOperations = {
-  submit: post("/api/agent/items", submitSchema, object({ itemId: text, taskId: text, revision: positiveInteger, changed: boolean, warnings: optional(strings) }) satisfies Schema<SubmitResult>),
+  submit: post("/api/agent/items", submitSchema, object({ itemId: text, taskId: text, revision: positiveInteger, changed: boolean, warnings: optional(strings), shown: optional(object({ comments: strings, notFixed: strings, pictures: number })) }) satisfies Schema<SubmitResult>),
   activity: post("/api/agent/activity", activitySchema, taskResponse),
   replies: post("/api/agent/replies", repliesSchema, list(pendingReplyResponse)),
   acknowledge: post("/api/agent/ack", ackSchema, replyResponse),

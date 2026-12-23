@@ -8,7 +8,7 @@ import { createReadStream, existsSync, statSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
 import { frameAllowed, inlineProblem, ownAppPage } from "../shared/pages.ts";
 import { internalNames } from "../shared/decision.ts";
-import type { AgentModel, PageCheck, SessionInput, SubmitInput } from "../shared/types.ts";
+import type { AgentModel, PageCheck, SessionInput, ShownByComments, SubmitInput, SubmitResult } from "../shared/types.ts";
 import {
   agentOperations as protocol, emptySchema, ValidationError, type Schema, type ApiErrorBody,
 } from "../shared/agent-protocol.ts";
@@ -44,7 +44,7 @@ import type { ProjectServers } from "./projectserver.ts";
 import { COMMENT_ID, commentAddress, commentEvent, pageOriginAllowed, parsePathFilter, parseVerificationFilter } from "../shared/pagecomments.ts";
 import { pipelineSchemas, waiverSchemas, overrideSchema, layoutSchema, deliveryHandoffSchema, deliveryReviewSchema, pipelineSubmitSchema, telemetryQuery, telemetryReportSchema } from "./pipelines/protocol.ts";
 import { connect, type ChangeBus } from "./office.ts";
-import type { MarkerMilestones } from "./markers.ts";
+import { idsInText, type MarkerMilestones } from "./markers.ts";
 
 const TYPES: Record<string, string> = {
   ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
@@ -78,11 +78,21 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     // The run binding commits with the item, so approve-all already sees that a pipeline needs the founder's own acceptance.
     const run = actor && body.pipeline ? (r: { itemId: string; revision: number }) => needWorld().pipelines.bindItem(actor, body.pipeline!.runId, r.itemId, r.revision) : undefined;
     // The markers a milestone presents (markers.ts): each its own team's page comment, refused before anything is stored.
-    // Its links commit with the item, which is settled there and then when the founder has verified every one already.
+    // Its links commit with the item, which is closed there and then: the comments show it. One that says what else it
+    // shows (`also`) is a card for that work, linked to none.
     if (body.item.markers?.length && !opts.markers) throw new InboxError(404, "this service links no markers to milestones");
-    const markers = opts.markers?.check(body.item.markers?.length ? needWorld().resolve(body.session).teamId : null, body.item) ?? [];
-    const bind = run || opts.markers ? (r: { itemId: string; revision: number }) => { run?.(r); opts.markers?.link(r.itemId, r.revision, markers); } : undefined;
-    const result = inbox.submit(snapshot ? { ...body, item: { ...body.item, context: [body.item.context, snapshot].filter(Boolean).join("\n\n") } } : body, bind);
+    const named = body.item.markers?.length || (world && idsInText(body.item).length);
+    const markers = opts.markers?.check(named ? needWorld().resolve(body.session).teamId : null, body.item, run !== undefined) ?? [];
+    const also = body.item.also?.trim();
+    let shown: ShownByComments | null = null;
+    const bind = run || opts.markers ? (r: { itemId: string; revision: number }) => { run?.(r); shown = opts.markers?.link(r.itemId, r.revision, also ? [] : markers) ?? null; } : undefined;
+    const item = {
+      ...body.item,
+      ...(snapshot ? { context: [body.item.context, snapshot].filter(Boolean).join("\n\n") } : {}),
+      ...(also ? { request: [body.item.request, `To judge here: ${also}`].filter(Boolean).join("\n\n") } : {}),
+    };
+    const submitted = inbox.submit({ ...body, item }, bind);
+    const result: SubmitResult = shown ? { ...submitted, shown } : submitted;
     const origin = `http://${req.headers.host ?? "localhost"}`;
     const warnings = [
       ...inbox.item(result.itemId).pages.map((p) => inlineProblem(p.url, origin)).filter((w): w is string => w !== null),

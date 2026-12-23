@@ -1,14 +1,14 @@
-// A milestone that presents page comments (markers) leaves the founder's queue once he has verified every one, so he
-// never judges the same fix twice: on the page and again on the card. `inbox milestone --marker` (and the milestone
-// tool's `markers`) link it to its own team's comments; the founder's verdict on the last of them settles it, resolved,
-// with a `settled` reply its team gets through the normal delivery. Never an Accept, never approve-all's, and nothing
-// here changes a marker. Against a real office: World, Inbox, PageComments and MarkerMilestones over HTTP.
+// A fix that belongs to a page comment (marker) is shown in one place, the comment: a milestone that names the comments it
+// presents makes no card, whatever the founder's verdicts are; one that also shows other work says so and has a card for
+// that, which no verdict closes; and words that only hold a comment's id are asked about, never guessed at. A card linked
+// before that rule still leaves once the founder has verified every comment it presents, never as an Accept.
+// Against a real office: World, Inbox, PageComments and MarkerMilestones over HTTP.
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
@@ -84,18 +84,21 @@ async function office(t: TestContext) {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ session, item: { type: "milestone", title: "Limbs read clearly", context: "They overlapped.", fixed: "Labels moved.", ...item } }),
     });
-    return { status: res.status, body: await res.json() as { itemId: string; revision: number; changed: boolean; error?: string; code?: string } };
+    return { status: res.status, body: await res.json() as { itemId: string; revision: number; changed: boolean; shown?: { comments: string[]; notFixed: string[]; pictures: number }; error?: string; code?: string } };
   };
-  return { db, inbox, auto: auto!, comments, markers, world, base, fixed, submit, fysik, other, typed };
+  /** A card linked to its comments before a milestone that names them made none. */
+  const linkedBefore = async (item: Partial<SubmitInput["item"]>, ids: string[]) => {
+    const { body } = await submit(item);
+    for (const id of ids) db.prepare("INSERT INTO item_markers (item_id, comment_id, revision) VALUES (?, ?, 1)").run(body.itemId, id);
+    return body.itemId;
+  };
+  return { linkedBefore, db, inbox, auto: auto!, comments, markers, world, base, fixed, submit, fysik, other, typed };
 }
 
-test("the founder's verdict on the last marker settles the milestone: resolved, a settled reply its team gets, never an Accept", async (t) => {
-  const { db, inbox, comments, markers, world, base, fixed, submit, typed } = await office(t);
+test("a card linked before: the founder's verdict on the last marker settles it: resolved, a settled reply its team gets, never an Accept", async (t) => {
+  const { db, inbox, comments, markers, world, base, fixed, linkedBefore, typed } = await office(t);
   const [a, b] = [fixed(), fixed(undefined, "The disc wires are hidden.")];
-  const { status, body } = await submit({ markers: [a, b, a] });
-  assert.equal(status, 200, JSON.stringify(body));
-  const id = body.itemId;
-  assert.deepEqual(markers.of(id), [a, b], "linked once each, in the order named");
+  const id = await linkedBefore({}, [a, b]);
   assert.equal(inbox.item(id).state, "needs_attention");
   // Settled is the office's, never a founder's answer: refused from him, and the route has no such action.
   assert.throws(() => inbox.answer(id, { revision: 1, action: "settled" }), /"settled" is not an answer: the office settles a milestone once you have verified every marker/);
@@ -155,22 +158,84 @@ test("the founder's verdict on the last marker settles the milestone: resolved, 
   assert.equal(inbox.detail(id).replies.length, 1);
 });
 
-test("markers the founder verified before the milestone came are settled at submit, before approve-all could answer it", async (t) => {
-  const { inbox, auto, comments, fixed, submit } = await office(t);
+test("a milestone that names page comments makes no card, is kept whole, and a verdict either way changes nothing in Needs you", async (t) => {
+  const { db, inbox, auto, comments, markers, fixed, submit } = await office(t);
   auto.setEnabled(true);
-  const a = fixed();
-  comments.verify(a, { verdict: "verified" });
-  const { body } = await submit({ markers: [a] });
-  const settled = inbox.detail(body.itemId);
-  assert.equal(settled.item.state, "resolved");
-  assert.deepEqual(settled.replies.map((r) => r.action), ["settled"], "not auto-approved");
+  const [a, b] = [fixed(), fixed(undefined, "The disc wires are hidden.")];
+  const { status, body } = await submit({ markers: [a, b, a], pages: ["Limbs=http://localhost:3000/ecg"] });
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.deepEqual(body.shown, { comments: [a, b], notFixed: [], pictures: 0 });
+  assert.deepEqual(markers.of(body.itemId), [a, b], "linked once each, in the order named");
+  const { item, replies, history } = inbox.detail(body.itemId);
+  assert.deepEqual([item.state, item.context, item.fixed, item.pages.length], ["resolved", "They overlapped.", "Labels moved.", 1], "nothing it wrote is lost");
+  assert.equal(replies.length, 0, "nobody answered it, approve-all neither");
   assert.equal(auto.state().count, 0);
-  // A milestone naming no markers is approve-all's as before.
+  assert.ok(history.some((h) => h.kind === "item.shown_by_comments" && h.actor === "system"));
+  assert.equal(founderDecision(db, body.itemId, 1), null, "no Accept");
+  comments.verify(a, { verdict: "verified" });
+  comments.verify(b, { verdict: "still-wrong", note: "Still hidden." });
+  assert.deepEqual([inbox.item(body.itemId).state, inbox.detail(body.itemId).replies.length], ["resolved", 0]);
+
+  // The same submission again is no change and says the same, now with the comment that went back to work.
+  const again = await submit({ markers: [a, b, a], pages: ["Limbs=http://localhost:3000/ecg"] });
+  assert.deepEqual([again.body.itemId, again.body.changed, again.body.shown], [body.itemId, false, { comments: [a, b], notFixed: [b], pictures: 0 }]);
+  // A milestone that names none is approve-all's as before.
   const plain = await submit({ title: "Another step", key: "another" });
+  assert.equal(plain.body.shown, undefined);
   assert.deepEqual(inbox.detail(plain.body.itemId).replies.map((r) => r.action), ["accept"]);
-  // The same submission again is no change; its links and its settlement stand.
-  const again = await submit({ markers: [a] });
-  assert.deepEqual([again.body.itemId, again.body.changed, inbox.detail(body.itemId).replies.length], [body.itemId, false, 1]);
+});
+
+test("an open card revised to name its comment leaves Needs you, a snoozed one too; one the founder answered is left as it is", async (t) => {
+  const { inbox, comments, fixed, submit } = await office(t);
+  const a = fixed();
+  const open = (await submit({ key: "moon" })).body.itemId;
+  assert.equal(inbox.item(open).state, "needs_attention");
+  comments.verify(a, { verdict: "still-wrong", note: "It jumps." });
+  const revised = await submit({ key: "moon", title: "Limbs (being corrected)", markers: [a] });
+  assert.deepEqual([revised.body.itemId, revised.body.revision, revised.body.shown], [open, 2, { comments: [a], notFixed: [a], pictures: 0 }]);
+  assert.equal(inbox.item(open).state, "resolved");
+  const snoozed = (await submit({ key: "later" })).body.itemId;
+  inbox.snooze(snoozed, new Date(Date.now() + 3_600_000).toISOString());
+  await submit({ key: "later", markers: [a] });
+  assert.equal(inbox.item(snoozed).state, "resolved");
+
+  const answered = (await submit({ key: "told" })).body.itemId;
+  inbox.answer(answered, { revision: 1, action: "accept" });
+  assert.equal(inbox.shownByComments(answered, 1, [a]), false);
+  assert.notEqual(inbox.item(answered).state, "resolved");
+});
+
+test("one that also shows other work has a card that says which, and no verdict on its comments closes it", async (t) => {
+  const { inbox, comments, markers, fixed, submit } = await office(t);
+  const a = fixed();
+  const { body } = await submit({ markers: [a], also: "The new torso step, from start to end." });
+  assert.equal(body.shown, undefined);
+  assert.equal(inbox.item(body.itemId).state, "needs_attention");
+  assert.equal(inbox.item(body.itemId).request, "To judge here: The new torso step, from start to end.");
+  comments.verify(a, { verdict: "verified" });
+  markers.sweep();
+  assert.equal(inbox.item(body.itemId).state, "needs_attention", "the other work waits for the founder's own answer");
+});
+
+test("words that hold a whole id of the team's own comment, with neither markers nor also, are refused; anything less is no link", async (t) => {
+  const { inbox, fixed, submit, other } = await office(t);
+  const mine = fixed(); const theirs = fixed(other.id, "Theirs.");
+  for (const field of ["title", "request", "context", "fixed"] as const) {
+    const out = await submit({ [field]: `Follows ${mine}.` });
+    assert.deepEqual([out.status, out.body.code], [409, "marker_or_also"], field);
+    assert.match(out.body.error!, new RegExp(`^it names ${mine}: give --marker`));
+  }
+  assert.equal(inbox.state().items.length, 0, "nothing was stored");
+  const passes: Array<[string, Partial<SubmitInput["item"]>]> = [
+    ["another team's", { context: `Like ${theirs}.` }], ["unknown", { context: "Like pc-00000000ff." }], ["part of an id", { context: `Like ${mine.slice(0, -1)}.` }],
+    ["longer than an id", { context: `Like ${mine}0.` }], ["said to be other work", { context: `Follows ${mine}.`, also: "The step after it." }],
+  ];
+  for (const [name, item] of passes) {
+    const out = await submit({ key: name.replaceAll(/\W/g, "-"), ...item });
+    assert.equal(out.status, 200, name);
+    assert.equal(inbox.item(out.body.itemId).state, "needs_attention", name);
+  }
+  assert.equal((await submit({ type: "decide", title: `Is ${mine} next?` })).status, 200, "a decision may name one");
 });
 
 test("a marker that is not the submitting team's own comment, or a marker on anything but a milestone, is refused and nothing is stored", async (t) => {
@@ -182,6 +247,7 @@ test("a marker that is not the submitting team's own comment, or a marker on any
     [{ markers: [mine, theirs] }, undefined, 409, new RegExp(`${theirs} is another team's page comment`), "marker_not_yours"],
     [{ markers: [mine] }, { harness: "pi", sessionId: "loner" }, 409, /this session is on no team/, "marker_not_yours"],
     [{ type: "decide", title: "Which label?", markers: [mine] }, undefined, 400, /only a milestone names the markers it presents; a decide takes no --marker/],
+    [{ type: "decide", title: "Which label?", also: "More." }, undefined, 400, /only a milestone says what else it shows; a decide takes no --also/],
     [{ markers: ["pc-00000000ff"] }, undefined, 404, /no page comment pc-00000000ff/],
     [{ markers: ["#12"] }, undefined, 400, /item\.markers\.0: must be a page comment id \(pc-…\)/],
   ];
@@ -194,10 +260,10 @@ test("a marker that is not the submitting team's own comment, or a marker on any
   assert.equal(count(), 0, "nothing was stored");
 });
 
-test("a milestone the founder answers first is unaffected and changes no marker; a revision names its markers again", async (t) => {
-  const { inbox, comments, markers, fixed, submit } = await office(t);
+test("a card linked before that the founder answers first is unaffected and changes no marker; a revision naming none is linked to none", async (t) => {
+  const { inbox, comments, markers, fixed, submit, linkedBefore } = await office(t);
   const a = fixed();
-  const answered = (await submit({ markers: [a] })).body.itemId;
+  const answered = await linkedBefore({}, [a]);
   const accept = inbox.answer(answered, { revision: 1, action: "accept" });
   assert.equal(comments.get(a).verification, null, "his Accept verifies no marker");
   // Even when his Accept could not be delivered and the card is back in Needs you, it is his answer that stands.
@@ -208,24 +274,19 @@ test("a milestone the founder answers first is unaffected and changes no marker;
   assert.deepEqual(inbox.detail(answered).replies.map((r) => [r.action, r.state]), [["accept", "failed"]], "his own answer stands alone");
   assert.equal(inbox.item(answered).state, "needs_attention");
 
-  // A revision that names none links none: verdicts on the old markers no longer settle it.
   const b = fixed(undefined, "Another one.");
-  const first = await submit({ title: "Disc wires", key: "disc", markers: [b] });
+  const first = await linkedBefore({ title: "Disc wires", key: "disc" }, [b]);
   const revised = await submit({ title: "Disc wires", key: "disc", fixed: "Wires drawn on top." });
-  assert.deepEqual([revised.body.itemId, revised.body.revision], [first.body.itemId, 2]);
-  assert.deepEqual(markers.of(first.body.itemId), []);
+  assert.deepEqual([revised.body.itemId, revised.body.revision], [first, 2]);
+  assert.deepEqual(markers.of(first), []);
   comments.verify(b, { verdict: "verified" });
-  assert.equal(inbox.item(first.body.itemId).state, "needs_attention");
-  // Naming it again links it again, and it is settled at that submit.
-  const named = await submit({ title: "Disc wires", key: "disc", fixed: "Wires drawn on top.", markers: [b] });
-  assert.equal(named.body.revision, 3, "the markers it presents are part of what it shows");
-  assert.deepEqual([inbox.item(first.body.itemId).state, inbox.detail(first.body.itemId).replies.at(-1)?.revision], ["resolved", 3]);
+  assert.equal(inbox.item(first).state, "needs_attention");
 });
 
-test("a settle a missed event left is caught by the sweep; a pipeline's revision is never settled", async (t) => {
-  const { db, inbox, comments, markers, fixed, submit } = await office(t);
+test("a settle a missed event left is caught by the sweep; a pipeline's revision is never settled nor closed", async (t) => {
+  const { db, inbox, comments, markers, fixed, linkedBefore } = await office(t);
   const a = fixed();
-  const id = (await submit({ markers: [a] })).body.itemId;
+  const id = await linkedBefore({}, [a]);
   comments.listeners.clear(); // the event is missed (a crash between the verdict and its listener)
   comments.verify(a, { verdict: "verified" });
   assert.equal(inbox.item(id).state, "needs_attention");
@@ -234,17 +295,19 @@ test("a settle a missed event left is caught by the sweep; a pipeline's revision
 
   // A revision a pipeline run presented for its "Founder approves" step needs his own Accept, which a resolved item cannot take.
   const b = fixed(undefined, "Piped.");
-  const piped = (await submit({ title: "Piped step", key: "piped", markers: [b] })).body.itemId;
+  const piped = await linkedBefore({ title: "Piped step", key: "piped" }, [b]);
   db.exec("PRAGMA foreign_keys = OFF");
   db.prepare("INSERT INTO pipeline_item_bindings (item_id, revision, run_id, fingerprint) VALUES (?, 1, 'run-1', 'f')").run(piped);
   db.exec("PRAGMA foreign_keys = ON");
   comments.verify(b, { verdict: "verified" });
   assert.equal(markers.sweep(), 0);
   assert.equal(inbox.settleByMarkers(piped, 1, [b]), null);
+  assert.equal(inbox.shownByComments(piped, 1, [b]), false);
+  assert.deepEqual(markers.check(null, { type: "milestone", title: `Piped ${b}` }, true), [], "nor is it asked about an id in its words");
   assert.deepEqual([inbox.item(piped).state, inbox.detail(piped).replies.length], ["needs_attention", 0]);
 });
 
-test("`inbox milestone --marker` (repeatable) names the markers and says what they do; the milestone tool takes markers", async (t) => {
+test("`inbox milestone --marker` (repeatable) and --also say what the comments show and what needs a card; the milestone tool takes both", async (t) => {
   const { inbox, markers, fixed, base, other } = await office(t);
   const [a, b] = [fixed(), fixed(undefined, "Second.")];
   const cli = (args: string[]) => new Promise<{ code: number; out: string }>((done) => {
@@ -254,15 +317,25 @@ test("`inbox milestone --marker` (repeatable) names the markers and says what th
   });
   const out = await cli(["milestone", "Limbs read clearly", "--context", "They overlapped.", "--fixed", "Labels moved.", "--marker", a, "--marker", b]);
   assert.equal(out.code, 0, out.out);
-  assert.match(out.out, new RegExp(`It presents markers ${a}, ${b}: once the founder has verified every one, it leaves their queue on its own and you get a settled reply\\.`));
-  const item = inbox.state().items.find((i) => i.title === "Limbs read clearly")!;
-  assert.deepEqual(markers.of(item.id), [a, b]);
+  assert.match(out.out, new RegExp(`No card: page comments ${a}, ${b} show it, and the founder judges it there\\. It is kept in the history\\.`));
+  assert.doesNotMatch(out.out, /Keep going/, "there is no answer to wait for");
+  assert.equal(inbox.state().items.filter((i) => i.state === "needs_attention").length, 0);
+  const more = await cli(["milestone", "Torso", "--context", "x.", "--fixed", "y.", "--marker", a, "--also", "The torso step."]);
+  assert.equal(more.code, 0, more.out);
+  assert.equal(inbox.state().items.find((i) => i.title === "Torso")!.request, "To judge here: The torso step.");
+  const pictured = await cli(["milestone", "Pictured", "--context", "x.", "--fixed", "y.", "--marker", a, "--screenshot", "test/fixtures-none.png"]);
+  assert.notEqual(pictured.code, 0, "a picture that is not there is refused as ever");
+  const file = join(mkdtempSync(join(tmpdir(), "marker-shot-")), "shot.png");
+  writeFileSync(file, "png");
+  t.after(() => rmSync(dirname(file), { recursive: true, force: true }));
+  const shot = await cli(["milestone", "Pictured", "--context", "x.", "--fixed", "y.", "--marker", a, "--screenshot", file]);
+  assert.match(shot.out, new RegExp(`The founder sees only what is on the comment, not the picture or video given here\\. Put them there: inbox comment reply ${a} "what it shows" --image FILE`));
   const theirs = fixed(other.id, "Theirs.");
   const refused = await cli(["milestone", "Theirs", "--context", "x.", "--fixed", "y.", "--marker", theirs]);
   assert.notEqual(refused.code, 0);
   assert.match(refused.out, /another team's page comment/);
   const help = await cli(["milestone", "--help"]);
-  assert.match(help.out, /Name the markers a milestone presents with --marker, so a marker verified on the page also settles the card\./);
+  assert.match(help.out, /A fix that belongs to a page comment is shown by the comment, not by a card: name it with --marker\./);
 
   // The talk-v2 milestone tool: the same field, a malformed id refused before anything reaches the office.
   const tool = OFFICE_TOOLS.find((x) => x.name === "milestone")!;
@@ -271,6 +344,11 @@ test("`inbox milestone --marker` (repeatable) names the markers and says what th
   const bad = await runTool(tool, { title: "Disc", context: "why", fixed: "what", markers: ["12"] }, context);
   assert.equal(bad.isError, true);
   assert.match(String(JSON.parse(bad.text).refused), /^markers: "12" is not a page comment id \(pc-…\)$/);
-  const shown = JSON.parse((await runTool(tool, { title: "Disc", context: "why", fixed: "what", markers: [b] }, context)).text) as { item: string };
+  const run = async (more: object) => JSON.parse((await runTool(tool, { title: "Disc", context: "why", fixed: "what", markers: [b], ...more }, context)).text) as { item: string; state: string; shown?: string };
+  const shown = await run({});
   assert.deepEqual(markers.of(shown.item), [b]);
+  assert.equal(shown.state, "closed");
+  assert.match(shown.shown!, new RegExp(`^No card: page comment ${b} shows it`));
+  const card = await run({ key: "disc-2", also: "The disc step." });
+  assert.deepEqual([card.state, card.shown, inbox.item(card.item).state], ["open", undefined, "needs_attention"]);
 });

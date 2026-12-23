@@ -581,6 +581,26 @@ export class Inbox {
   }
 
   /**
+   * A milestone that presents only page comments has no card: the founder judges the comments (markers.ts). It is stored
+   * like any other and closed at its submission, with no reply, for nobody answered it. A revision closes the card of the
+   * one before. Like settleByMarkers it leaves alone what the founder answered at this revision and what a pipeline
+   * presented. True when it is closed, also when an identical submission finds it so.
+   */
+  shownByComments(itemId: string, revision: number, markers: readonly string[]): boolean {
+    return atomic(this.db, () => {
+      const item = this.item(itemId);
+      if (item.type !== "milestone" || item.revision !== revision || !markers.length) return false;
+      if (this.decided(itemId, revision) || presentedBy(this.db, itemId, revision)) return false;
+      if (item.state === "resolved") return true;
+      if (item.state !== "needs_attention" && item.state !== "snoozed") return false;
+      this.db.prepare("UPDATE items SET state = 'resolved', snoozed_until = NULL, backed_at = NULL, updated_at = ? WHERE id = ?").run(this.iso(), itemId);
+      this.log("system", "item.shown_by_comments", { taskId: item.taskId, itemId }, { revision, markers: [...markers] });
+      afterCommit(this.db, () => this.onChange("item"));
+      return true;
+    });
+  }
+
+  /**
    * The founder has verified every page comment (marker) a milestone presents (markers.ts reads those verdict rows): the
    * milestone leaves Needs you, resolved, with a `settled` reply its team gets through the normal delivery. Only while it
    * still waits on the founder at this revision: one he answered first (Accept, Needs changes, a failed or queued answer),

@@ -512,10 +512,15 @@ export interface SubmitInput {
     pages?: Array<string | Partial<Page>>;
     blocking?: boolean;
     evidence?: EvidenceInput[];
-    /** Milestones: the team's page comments (pc-…) it presents; once the founder has verified every one, it is settled. */
+    /** Milestones: the team's page comments (pc-…) it presents. They show it, so it makes no card. */
     markers?: string[];
+    /** Milestones: what it shows that no page comment covers; it then has a card, for that work. */
+    also?: string;
   };
 }
+
+/** A milestone its page comments show: it has no card. `notFixed` are those the founder cannot judge yet; `pictures` counts its images and videos, which no comment shows. */
+export interface ShownByComments { comments: string[]; notFixed: string[]; pictures: number }
 
 export interface SubmitResult {
   itemId: string;
@@ -525,6 +530,8 @@ export interface SubmitResult {
   changed: boolean;
   /** Things the agent should know now, e.g. a page that will not show inline. */
   warnings?: string[];
+  /** Set when it made no card, because its page comments show it. */
+  shown?: ShownByComments;
 }
 
 export interface ActivityInput {

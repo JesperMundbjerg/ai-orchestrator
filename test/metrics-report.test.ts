@@ -128,7 +128,9 @@ test("a project's report: first-parent landings and a revert from its branch, a 
   for (const n of [1, 2]) insert(db, "page_comment_entries", { n, comment_id: "c1", kind: "verdict", from_side: "founder", verdict: "still-wrong", at: new Date(T0).toISOString() });
   insert(db, "projects", { id: "p1", name: "lab", root });
   insert(db, "tasks", { id: "k1", project_id: "p1", harness: "claude", session_id: RAW, cwd: "/somewhere/else" });
-  for (const id of ["i1", "i2"]) insert(db, "items", { id, key: id, task_id: "k1", type: "decide", revision: 1, state: "needs_attention", blocking: 0 });
+  insert(db, "items", { id: "i1", key: "i1", task_id: "k1", type: "decide", revision: 1, state: "needs_attention", blocking: 0 });
+  // A milestone its page comments show has no card, and is still work that was shown.
+  insert(db, "items", { id: "i2", key: "i2", task_id: "k1", type: "milestone", revision: 1, state: "resolved", blocking: 0 });
   insert(db, "replies", { id: "r-1", item_id: "i1", revision: 1, action: "request_changes", state: "queued" });
 
   const report = await reports.report(metricsQuery(new URLSearchParams({ from: DAY, to: DAY })));

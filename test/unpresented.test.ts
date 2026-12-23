@@ -223,6 +223,51 @@ test("every member must be continuously idle/done and not waiting on the founder
   assert.equal(sent.length, 1);
 });
 
+/** A page comment of the team's marked fixed at `commit`, as PageComments leaves it. */
+function fixedComment(f: ReturnType<typeof setup>, id: string, teamId: string, commit: string) {
+  const at = new Date(f.now()).toISOString();
+  f.db.prepare("INSERT INTO page_comments (id, team_id, text, page, status, commit_sha, fingerprint, created_at, updated_at, fixed_at) VALUES (?, ?, 'x', '{}', 'fixed', ?, ?, ?, ?, ?)").run(id, teamId, commit, id, at, at, at);
+  f.db.prepare("INSERT INTO page_comment_entries (comment_id, n, kind, from_side, text, commit_sha, at) VALUES (?, 1, 'fix', 'team', 'Fixed', ?, ?)").run(id, commit, at);
+}
+
+test("a commit marked as a page comment's fix counts as shown, alone: other work before and after it stays counted", async (t) => {
+  const f = setup(t);
+  await f.world.react();
+  const team = f.world.state().teams.find((x) => x.path === f.path)!.id;
+  const tracker = new Unpresented(f.db);
+  const count = () => tracker.sample(f.path, f.now(), false, team);
+  f.commit("Other work"); const fix = f.commit("The fix");
+  assert.equal(count()?.count, 2);
+  fixedComment(f, "pc-0000000001", "another team", fix);
+  assert.equal(count()?.count, 2, "another team's comment shows nothing of this one's");
+  fixedComment(f, "pc-0000000002", team, fix.slice(0, 10));
+  assert.deepEqual([count()?.count, count()?.latest.endsWith("Other work")], [1, true], "at once, inside the polling window, and the latest named is the work not shown");
+  f.post();
+  // A fix merged in from its member's branch: neither it nor the merge that brought it is work to show.
+  git(f.path, "checkout", "-qb", "side"); const side = f.commit("A member's fix"); git(f.path, "checkout", "-q", "worktree-video");
+  git(f.path, "merge", "-q", "--no-ff", "-m", "Merge side", "side"); f.advance(minute);
+  assert.equal(count()?.count, 2);
+  fixedComment(f, "pc-0000000003", team, side);
+  assert.equal(count()?.count, 0);
+  f.commit("More work"); f.advance(minute);
+  assert.ok(count()!.count >= 1);
+});
+
+test("a fix that waits on its comment for the founder suppresses both reminders, as an open card does, until it is judged", async (t) => {
+  const f = setup(t);
+  await f.world.react();
+  const team = f.world.state().teams.find((x) => x.path === f.path)!.id;
+  fixedComment(f, "pc-0000000001", team, f.commit("The fix"));
+  await f.world.react(); f.advance(6 * minute); await f.world.react();
+  f.advance(40 * minute); await f.world.react();
+  assert.equal(f.notices().length, 0, "the office does not ask for the card the comment replaces");
+  f.db.prepare("UPDATE page_comments SET verification = 'verified'").run();
+  await f.world.react();
+  assert.equal(f.notices().length, 1);
+  assert.match(f.notices()[0]!.text, /whole team has been idle/);
+  assert.doesNotMatch(f.notices()[0]!.text, /Unpresented work/, "and the fix stays shown");
+});
+
 test("any unanswered project item suppresses whole-team idle, including older HEADs, snoozed and legacy items", async (t) => {
   const f = setup(t);
   const item = f.post("decide", "A question before the last commit", "lead");

@@ -7,7 +7,7 @@
 import { Type, type Static, type TObject } from "typebox";
 import Value from "typebox/value";
 import { AgentClientError, type AgentClient, type AgentRequest } from "./agent-client.ts";
-import { consequenceProblem, MILESTONE_LIMIT, MIN_CONSEQUENCE, SOFT_CAPS } from "./decision.ts";
+import { consequenceProblem, MILESTONE_LIMIT, MIN_CONSEQUENCE, shownLine, SOFT_CAPS } from "./decision.ts";
 import { COMMENT_ID, type PageComment, type PageCommentThread } from "./pagecomments.ts";
 import { pageUrlProblem, parsePage } from "./pages.ts";
 import type { PipelineEvidenceInput, PipelineRun, PipelineStatus } from "./pipeline.ts";
@@ -118,7 +118,7 @@ const clientId = (context: ToolContext) => context.callId ?? globalThis.crypto.r
 
 async function submit(context: ToolContext, item: SubmitInput["item"]): Promise<ToolOutput> {
   const r = await context.client.submit({ ...(context.project ? { project: context.project } : {}), item });
-  return receipt({ item: r.itemId, revision: r.revision, state: r.changed ? "open" : "unchanged", warnings: r.warnings?.length ? r.warnings : undefined });
+  return receipt({ item: r.itemId, revision: r.revision, state: r.shown ? "closed" : r.changed ? "open" : "unchanged", shown: r.shown ? shownLine(r.shown) : undefined, warnings: r.warnings?.length ? r.warnings : undefined });
 }
 
 function tool<const T extends TObject>(spec: OfficeTool<T>): OfficeTool { return spec as unknown as OfficeTool; }
@@ -201,11 +201,12 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
   tool({
     name: "milestone", roles: ["lead"], core: ["lead"],
-    description: `Show the founder a finished, checked visible step, as soon as it is done. context (why) and fixed (what changed): a sentence or two each, at most ${MILESTONE_LIMIT} characters.`,
+    description: `Show the founder a finished, checked step. context (why) and fixed (what changed): a sentence or two each, at most ${MILESTONE_LIMIT} characters.`,
     parameters: Type.Object({
       title: str(TITLE_LIMIT), context: str(), fixed: str(), screenshots: paths(), pages: Type.Optional(Type.Array(Type.String(), { description: "Label=URL" })),
       video: opt("absolute path"), key: opt("revises an earlier one"),
-      markers: Type.Optional(Type.Array(Type.String(), { description: "your team's page comment ids (pc-…) it presents; all verified settles it" })),
+      markers: Type.Optional(Type.Array(Type.String(), { description: "comments (pc-…) it presents: no card" })),
+      also: opt("work beyond them: a card"),
     }),
     async run(a, context) {
       title(a.title);
@@ -220,7 +221,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
         type: "milestone", title: a.title, context: a.context, fixed: a.fixed, ...(a.key ? { key: a.key } : {}),
         ...(pages.length ? { pages: pages.map((p) => ({ url: p.url!, ...(p.label ? { label: p.label } : {}) })) } : {}),
         ...(evidence.length ? { evidence } : {}),
-        ...(a.markers?.length ? { markers: a.markers } : {}),
+        ...(a.markers?.length ? { markers: a.markers } : {}), ...(a.also ? { also: a.also } : {}),
       });
     },
   }),

@@ -160,9 +160,10 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
 }
 
 /** In place of the answer bar on an item that takes no more answers: why, and the way on. */
-function ClosedNote({ detail: { item, replies }, onNext }: { detail: ItemDetail; onNext: (() => void) | null }) {
+function ClosedNote({ detail: { item, replies, history }, onNext }: { detail: ItemDetail; onNext: (() => void) | null }) {
   const settled = replies.some((r) => r.action === "settled" && r.revision === item.revision);
   const why = item.state === "withdrawn" ? "The agent withdrew this, so it takes no answer."
+    : history.some((h) => h.kind === "item.shown_by_comments" && h.detail.revision === item.revision) ? "Its page comments show this; judge it there."
     : settled ? "Settled by your verdicts on the page comments it presents; nothing here needs you."
     : "This is handled; nothing here needs you.";
   return (
@@ -372,6 +373,7 @@ const EVENT_TEXT: Record<string, (d: Record<string, unknown>) => string> = {
   "item.answered": () => "The agent answered on the item",
   "item.progress": () => "The agent wrote a progress line",
   "item.settled": () => "The agent settled it by your words; the options were retired",
+  "item.shown_by_comments": (d) => `No card: its page comments show it (${Array.isArray(d.markers) ? d.markers.join(", ") : ""})`,
   "item.settled_by_markers": (d) => `Settled by your verdicts: you verified every marker it presents (${Array.isArray(d.markers) ? d.markers.join(", ") : ""}); not an Accept`,
 };
 

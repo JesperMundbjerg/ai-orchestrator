@@ -14,7 +14,7 @@ import { detailFor, HELP, topicNames } from "./help.ts";
 import { leaseArgs, leaseCommand } from "./lease.ts";
 import { metricsCommand } from "./metrics.ts";
 import { acknowledge, call, createAgentClient, fetchReplies, formatReply, get, serviceUrl } from "../shared/agent-client.ts";
-import { lengthHints } from "../shared/decision.ts";
+import { lengthHints, shownLine } from "../shared/decision.ts";
 import { modelLabel } from "../shared/models.ts";
 import { parsePage } from "../shared/pages.ts";
 import { projectRoot } from "../shared/project.ts";
@@ -86,6 +86,7 @@ const OPTIONS = {
   screenshot: { type: "string", multiple: true },
   video: { type: "string", multiple: true },
   marker: { type: "string", multiple: true },
+  also: { type: "string" },
   url: { type: "string", multiple: true },
   key: { type: "string" },
   task: { type: "string" },
@@ -231,6 +232,7 @@ async function submit(type: ItemType, title: string | undefined): Promise<void> 
     blocking: flags.blocking ? true : flags.nonblocking ? false : base.blocking,
     evidence,
     markers: flags.marker ?? base.markers,
+    also: flags.also ?? base.also,
   };
   const s = session();
   const result = await call<SubmitResult>("/api/agent/items", {
@@ -243,14 +245,8 @@ async function submit(type: ItemType, title: string | undefined): Promise<void> 
   for (const hint of lengthHints(item)) console.error(`inbox: hint: ${hint}`);
   for (const warning of result.warnings ?? []) console.error(`inbox: warning: ${warning}`);
   console.log(result.changed ? `Submitted "${itemTitle}" (revision ${result.revision}, item ${result.itemId}).` : `No change: "${itemTitle}" is already in the inbox as revision ${result.revision}.`);
-  if (item.markers?.length) console.log(markersLine(item.markers));
-  if (result.changed) console.log(whileWaiting(type, Boolean(item.recommendation && item.options?.length)));
-}
-
-/** What naming markers on a milestone does: the founder's verdict on the last of them settles it (server/markers.ts). */
-export function markersLine(markers: readonly string[]): string {
-  const ids = [...new Set(markers)];
-  return `It presents ${ids.length === 1 ? "marker" : "markers"} ${ids.join(", ")}: once the founder has verified ${ids.length === 1 ? "it" : "every one"}, it leaves their queue on its own and you get a settled reply.`;
+  if (result.shown) console.log(shownLine(result.shown));
+  else if (result.changed) console.log(whileWaiting(type, Boolean(item.recommendation && item.options?.length)));
 }
 
 /**
