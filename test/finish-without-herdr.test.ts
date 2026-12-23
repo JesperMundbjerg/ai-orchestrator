@@ -1,0 +1,219 @@
+// Finishing without herdr: a project, a crew worktree and a member in the lead's own checkout. The whole office is built as
+// main.ts builds it, with no herdr there (/nonexistent), on real repositories, a real keeper and the fake claude (no model). The office
+// ends its own sessions, looks again and removes with git; a process it did not start is named and never stopped. Only
+// what each test started is stopped, by the pid and start time it recorded.
+
+import { type TestContext, test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { createOffice, type Office } from "../src/server/office.ts";
+import { keeperRuntime, type Person, type SdkRuntime } from "../src/server/sdk/sdk-source.ts";
+import { readKeeperRecord } from "../src/server/sdk/keeper-client.ts";
+import { SdkSessions } from "../src/server/sdk/sessions.ts";
+import { notStartedBy } from "../src/server/worktrees.ts";
+import { git } from "./helpers.ts";
+import { alive, until } from "./keeper-helpers.ts";
+import { FAKE_CLAUDE } from "./sdk-hold.ts";
+
+const NONE = { defaultMode: null, allow: [], ask: [], deny: [], notes: [] };
+const startOf = (pid: number) => { try { return execFileSync("ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8", env: { PATH: "/bin:/usr/bin", LC_ALL: "C" } }).trim() || null; } catch { return null; } };
+const branch = (root: string, name: string) => { try { git(root, "rev-parse", "--verify", "--quiet", `refs/heads/${name}`); return true; } catch { return false; } };
+
+/** A repository, and an office on it without herdr that can be stopped and started again on its data. */
+async function scratch(t: TestContext) {
+  const dir = realpathSync(mkdtempSync("/tmp/fw-")); // short, so a keeper's socket path fits
+  const root = join(dir, "repo");
+  git(dir, "init", "-q", "-b", "main", root);
+  writeFileSync(join(root, ".gitignore"), "notes/\n.env\n");
+  writeFileSync(join(root, ".env"), "KEY=main\n");
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "init");
+  const home = join(dir, "h");
+  for (const d of [".claude/projects", ".codex/sessions", ".pi/agent/sessions"]) mkdirSync(join(home, d), { recursive: true });
+  const env = { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` };
+  const person = async (): Promise<Person> => ({ executable: FAKE_CLAUDE, env, home, rules: NONE });
+  const offices: Office[] = [];
+  const handles = new Set<string>();
+  const start = () => {
+    let sessions!: SdkSessions;
+    const runtime: SdkRuntime = { person, connect: (...args) => keeperRuntime(sessions, person).connect(...args) };
+    const o = createOffice({
+      dir: join(dir, "d"), startup: { codexAccountPolling: false, presenceDiscovery: false, browserCleanup: false },
+      herdr: { bin: "/nonexistent", socketPath: "/nonexistent" }, piStore: join(dir, "no-pi.json"), claudeProjects: join(home, ".claude/projects"),
+      usageRoots: { claude: join(home, ".claude/projects"), codex: join(home, ".codex/sessions"), pi: join(home, ".pi/agent/sessions"), claudeJson: join(home, ".claude.json") },
+      stallWatch: false, log: () => {}, sdkRuntime: runtime,
+    });
+    sessions = new SdkSessions(o.db, join(dir, "d", "sessions"));
+    offices.push(o);
+    return Object.assign(o, { sessions });
+  };
+  const stop = (o: Office) => { offices.splice(offices.indexOf(o), 1); o.sdk.stop(); o.stop(); };
+  t.after(() => {
+    for (const o of [...offices]) stop(o);
+    for (const h of handles) {
+      const k = readKeeperRecord(join(dir, "d", "sessions", h.slice(4)));
+      if (k?.harness && alive(k.harness.pid) && k.harness.start === startOf(k.harness.pid)) process.kill(-k.harness.pgid, "SIGKILL");
+      if (k && alive(k.pid) && k.start === startOf(k.pid)) process.kill(k.pid, "SIGKILL");
+    }
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  const o = start();
+  const lead = { harness: "claude" as const, sessionId: "lead", cwd: root };
+  const { team } = await o.world.createDesktopTeam(lead, { name: "Atlas" });
+  const mate = { ...lead, sessionId: "mate", cwd: team.path! };
+  o.world.hello(mate);
+  /** A session the office runs in `cwd`, which has had a turn and is idle; its processes are real. */
+  const session = async (cwd: string, name: string) => {
+    const handle = o.sdk.open(cwd, { teamId: team.id });
+    handles.add(handle);
+    await o.sdk.startAgent(handle, name, "claude", ["--model", "claude-haiku-5-5"]);
+    await o.sdk.prompt(handle, "hi", { by: "founder" });
+    await until(() => o.sdk.live().find((l) => l.paneId === handle)?.status === "idle", "its turn to end", 30_000);
+    o.world.state();
+    const keeper = readKeeperRecord(o.sessions.folder(handle.slice(4)))!;
+    return { handle, id: handle.slice(4), runs: () => alive(keeper.pid) || alive(keeper.harness!.pid) };
+  };
+  const server = (cwd: string) => {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { cwd, stdio: "ignore" });
+    const gone = new Promise<void>((done) => child.once("exit", () => done()));
+    const end = async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await gone; };
+    t.after(end);
+    return { pid: child.pid!, runs: () => child.exitCode === null && child.signalCode === null, end };
+  };
+  return { dir, root, o, team, path: team.path!, lead, mate, session, server, start, stop };
+}
+
+const refused = (code: string, why: RegExp) => (e: { status: number; code: string; message: string }) => {
+  assert.equal(e.code, code, e.message);
+  assert.match(e.message, why);
+  return true;
+};
+const never = () => new Promise<never>(() => {});
+
+test("a project finishes without herdr: its open sessions end, what git ignores is kept, its worktrees and landed branches go, and it can be revived", async (t) => {
+  const s = await scratch(t);
+  assert.equal(s.o.herdr.available(), false);
+  const made = await s.o.world.openWorktree(s.mate, "fix", { pane: false });
+  const vera = await s.session(s.path, "Vera"), kepler = await s.session(made.path, "Kepler");
+  mkdirSync(join(s.path, "notes"));
+  writeFileSync(join(s.path, "notes", "idea.txt"), "only here\n");
+  writeFileSync(join(s.path, ".env"), "KEY=main\n");
+
+  const done = await s.o.world.deleteTeam(s.team.id);
+  assert.ok(!vera.runs() && !kepler.runs(), "their keepers and claudes are gone");
+  assert.ok(!existsSync(s.path) && !existsSync(made.path));
+  assert.ok(!branch(s.root, s.team.branch!) && !branch(s.root, "worktree-fix"));
+  assert.match(done.note, /Atlas is finished and .* removed/);
+  assert.doesNotMatch(done.note, /herdr/, "nothing of the team's was in herdr, so it is not spoken of");
+  const kept = join(s.dir, "d", "team-leftovers");
+  assert.equal(readFileSync(join(kept, readdirSync(kept)[0]!, "files", "notes", "idea.txt"), "utf8"), "only here\n");
+  const rows = s.o.db.prepare("SELECT backend, resume_token, copy_path FROM finished_sessions WHERE team_id = ? AND backend = 'sdk'").all(s.team.id);
+  const ended = [vera, kepler].map((x) => s.o.sessions.get(x.id)!);
+  assert.deepEqual(rows.map((r) => r.resume_token).sort(), ended.map((r) => r.sessionId).sort(), "each conversation is on the record");
+  assert.ok(rows.every((r) => r.backend === "sdk" && r.copy_path && existsSync(String(r.copy_path))), "with a copy of its transcript");
+});
+
+test("a crew worktree and a member in the lead's own checkout finish without herdr", async (t) => {
+  const s = await scratch(t);
+  const made = await s.o.world.openWorktree(s.mate, "fix", { pane: false });
+  const kepler = await s.session(made.path, "Kepler"), vera = await s.session(s.root, "Vera");
+  s.o.world.paneOpened(s.lead, vera.handle); // as crew_start puts a member it starts in the lead's checkout on the team
+  const name = (handle: string) => s.o.world.state().agents.find((a) => a.paneId === handle)!.name;
+
+  const one = await s.o.world.finishCrew(s.lead, name(vera.handle));
+  assert.match(one.note, /session in the office is ended\. It worked in your checkout/);
+  assert.ok(!vera.runs() && kepler.runs() && existsSync(s.root), "only that session");
+  const two = await s.o.world.finishCrew(s.lead, name(kepler.handle));
+  assert.match(two.note, /fix is finished/);
+  assert.ok(!kepler.runs() && !existsSync(made.path) && !branch(s.root, "worktree-fix"));
+});
+
+test("a process the office did not start is named and never stopped, and nothing is closed or removed", async (t) => {
+  const s = await scratch(t);
+  const made = await s.o.world.openWorktree(s.mate, "fix", { pane: false });
+  const vera = await s.session(s.path, "Vera"), kepler = await s.session(made.path, "Kepler");
+  const dev = s.server(made.path);
+  const names = refused("finish_running", new RegExp(`node \\(pid ${dev.pid}\\) runs in .*repo-fix, which the office did not start and does not stop.*Nothing was closed or removed`));
+  await assert.rejects(s.o.world.finishWorktree(s.mate, "fix"), names);
+  await assert.rejects(s.o.world.deleteTeam(s.team.id), names, "in a crew worktree it holds the project back too");
+  assert.ok(dev.runs() && vera.runs() && kepler.runs() && existsSync(s.path) && existsSync(made.path));
+
+  await dev.end();
+  // One that comes in while the sessions are being closed holds it back as well.
+  const close = s.o.sdk.closePane.bind(s.o.sdk);
+  let late: ReturnType<typeof s.server> | null = null;
+  s.o.sdk.closePane = async (handle) => { await close(handle); late ??= s.server(s.path); };
+  await assert.rejects(s.o.world.deleteTeam(s.team.id), refused("finish_running", /the office stops only its own sessions.*its sessions are closed, and its worktree and branch are kept/));
+  assert.ok(late!.runs() && existsSync(s.path) && s.o.world.state().teams.some((x) => x.id === s.team.id));
+  await late!.end();
+  await s.o.world.deleteTeam(s.team.id);
+  assert.ok(!existsSync(s.path), "finishing again completes it");
+
+  const chain = await notStartedBy([{ pid: process.pid, command: "node" }], [process.ppid]);
+  assert.deepEqual(chain, [], "what one of the office's own sessions started is not a stranger");
+});
+
+test("without herdr, work written while a project is being finished stays: a file and a commit", async (t) => {
+  const s = await scratch(t);
+  await s.session(s.path, "Vera");
+  const close = s.o.sdk.closePane.bind(s.o.sdk);
+  s.o.sdk.closePane = async (handle) => { await close(handle); writeFileSync(join(s.path, "late.txt"), "late\n"); };
+  await assert.rejects(s.o.world.deleteTeam(s.team.id), refused("finish_uncommitted", /1 uncommitted change came into .* while it was being finished/));
+  assert.equal(readFileSync(join(s.path, "late.txt"), "utf8"), "late\n");
+
+  rmSync(join(s.path, "late.txt"));
+  s.o.sdk.closePane = async (handle) => { await close(handle); git(s.path, "commit", "-q", "--allow-empty", "-m", "late"); };
+  await s.session(s.path, "Ada");
+  await assert.rejects(s.o.world.deleteTeam(s.team.id), refused("finish_unlanded", /a commit came into/));
+  assert.ok(existsSync(s.path) && branch(s.root, s.team.branch!));
+});
+
+test("without herdr, unlanded work, a differing .env and a locked worktree refuse before any session is closed", async (t) => {
+  const s = await scratch(t);
+  const vera = await s.session(s.path, "Vera");
+  const stays = async (check: (e: never) => boolean) => {
+    await assert.rejects(s.o.world.deleteTeam(s.team.id), check as never);
+    assert.ok(vera.runs() && existsSync(s.path));
+  };
+  writeFileSync(join(s.path, "wip.txt"), "wip\n");
+  await stays((e: { message: string }) => /uncommitted/.test(e.message));
+  rmSync(join(s.path, "wip.txt"));
+  writeFileSync(join(s.path, ".env"), "KEY=other\n");
+  await stays((e: { message: string }) => /KEY/.test(e.message) && !/other/.test(e.message));
+  rmSync(join(s.path, ".env"));
+  git(s.root, "worktree", "lock", "--reason", "mine", s.path);
+  await stays(refused("finish_locked", /locked \(mine\).*Nothing was closed or removed/));
+  git(s.root, "worktree", "unlock", s.path);
+  await s.o.world.deleteTeam(s.team.id);
+  assert.ok(!existsSync(s.path));
+});
+
+for (const [when, at] of [["its sessions are closed", "closed"], ["its worktree is removed", "removed"]] as const) {
+  test(`an office restarted in the middle of finishing without herdr, once ${when}, finishes it when asked again, with every conversation on the record`, async (t) => {
+    const s = await scratch(t);
+    const vera = await s.session(s.path, "Vera");
+    const sessionId = s.o.sessions.get(vera.id)!.sessionId;
+    let reached = false;
+    if (at === "closed") {
+      const close = s.o.sdk.closePane.bind(s.o.sdk);
+      s.o.sdk.closePane = async (handle) => { await close(handle); reached = true; await never(); };
+    } else s.o.transcripts.copy = async () => { reached = true; return never(); };
+    void s.o.world.deleteTeam(s.team.id).catch(() => {});
+    await until(() => reached, "the finish to get that far", 30_000);
+    assert.equal(existsSync(s.path), at === "closed");
+    s.stop(s.o);
+
+    const next = s.start();
+    await next.sdk.start();
+    assert.ok(next.world.state().teams.some((x) => x.id === s.team.id), "the project is still there to finish");
+    await next.world.deleteTeam(s.team.id);
+    assert.ok(!existsSync(s.path) && !vera.runs());
+    assert.ok(!next.world.state().teams.some((x) => x.id === s.team.id));
+    const row = next.db.prepare("SELECT resume_token, copy_path FROM finished_sessions WHERE team_id = ? AND backend = 'sdk'").get(s.team.id);
+    assert.equal(row?.resume_token, sessionId);
+    assert.ok(existsSync(String(row?.copy_path)));
+  });
+}

@@ -84,6 +84,11 @@ export interface AgentSource {
    * Returns those ended and those still running. The office's own sessions only: herdr has none.
    */
   releaseIn?(folder: string, why: string): Promise<{ released: LeftoverSession[]; left: LeftoverSession[] }>;
+  /**
+   * The processes of the office's own sessions in `folder`, those it no longer runs included, each verified by its record:
+   * what is neither one of them nor started by one is not the office's to stop. herdr's are not the office's.
+   */
+  ownProcesses?(folder: string): number[];
   /** Tells the office's own session which agent it is, once known; one already told keeps its agent. herdr has no such record. */
   knownAs?(paneId: string, agentId: string): void;
   /** The office's own sessions that are cut, newest first. herdr has none. */

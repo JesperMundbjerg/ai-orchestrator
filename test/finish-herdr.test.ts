@@ -270,7 +270,7 @@ test("the office's own pane is never closed", async () => {
   }
 });
 
-test("without herdr nothing is closed or removed, and the refusal says what stays", async () => {
+test("without herdr, an agent last seen in a terminal in the worktree refuses the finish by name, and nothing is closed or removed", async () => {
   const { root, atoms } = repository();
   const { world, h } = office(root);
   h.ws("wA", "Atoms", atoms, true);
@@ -280,7 +280,7 @@ test("without herdr nothing is closed or removed, and the refusal says what stay
   h.f.up = false;
   await assert.rejects(world.deleteTeam(team.id), (err: Error & { status?: number }) => {
     assert.equal(err.status, 409);
-    assert.match(err.message, /herdr is not running: nothing was closed or removed, and Atoms's panes and workspaces stay as they are/);
+    assert.match(err.message, /Atoms cannot be finished: .+ runs in a terminal, which cannot be closed while herdr is not running, and works in .*repo-atoms.*Nothing was closed or removed/);
     return true;
   });
   assert.deepEqual(h.f.closedPanes, []);

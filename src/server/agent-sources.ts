@@ -37,6 +37,7 @@ export interface SessionSource {
   setModel?(handle: string, model: string): Promise<void>;
   keepEffort?(handle: string, level: string): void;
   releaseIn?(folder: string, why: string): Promise<{ released: LeftoverSession[]; left: LeftoverSession[] }>;
+  ownProcesses?(folder: string): number[];
   knownAs?(handle: string, agentId: string): void;
   cutSessions?(): CutSession[];
   endCut?(handle: string, why: string): Promise<boolean>;
@@ -89,6 +90,10 @@ export class AgentSources implements AgentSource {
   // Only the office's own sessions are left behind by a record; herdr's panes are closed by folder (finish-cleanup.ts).
   async releaseIn(folder: string, why: string): Promise<{ released: LeftoverSession[]; left: LeftoverSession[] }> {
     return this.sessions.releaseIn ? this.sessions.releaseIn(folder, why) : { released: [], left: [] };
+  }
+
+  ownProcesses(folder: string): number[] {
+    return this.sessions.ownProcesses?.(folder) ?? [];
   }
 
   knownAs(handle: string, agentId: string): void {

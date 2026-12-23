@@ -328,6 +328,14 @@ export class SdkSessions {
     return !this.keeperRunning(id, k) && !this.harnessRunning(k);
   }
 
+  /** The processes that verifiably are, by keeper.json, the keepers and harnesses of sessions in `folder` whose record is not over. */
+  processesIn(folder: string): number[] {
+    return this.live().filter((r) => r.cwd === folder || r.cwd.startsWith(`${folder}/`)).flatMap((r) => {
+      const k = this.keeperRecord(r.id);
+      return [...(this.keeperRunning(r.id, k) ? [k!.pid] : []), ...(this.harnessRunning(k) ? [k!.harness!.pid] : [])];
+    });
+  }
+
   private harnessRunning(k: KeeperRecord | null): boolean {
     const h = k?.harness;
     if (!h?.start) return false;

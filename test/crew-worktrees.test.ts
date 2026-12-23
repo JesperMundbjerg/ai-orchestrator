@@ -363,7 +363,7 @@ test("finishing a crew worktree never stops what still runs in it, such as its d
 
   o.herdr(false);
   await assert.rejects(o.world.finishWorktree(mate, "server"), (e: { code: string; message: string }) => e.code === "finish_running"
-    && new RegExp(`herdr is not running, so the panes in .* cannot be closed, and node \\(pid ${server.pid}\\) still runs there: nothing was removed`).test(e.message));
+    && new RegExp(`node \\(pid ${server.pid}\\) runs in .*which the office did not start and does not stop.*Nothing was closed or removed`).test(e.message));
 
   // Once the crew stops it, it finishes (here with git, herdr being off).
   server.kill("SIGTERM");

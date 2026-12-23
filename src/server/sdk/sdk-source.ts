@@ -607,6 +607,10 @@ export class SdkSource {
     return out;
   }
 
+  ownProcesses(folder: string): number[] {
+    return this.sessions.processesIn(folder);
+  }
+
   /** The agent a running session is, once the office knows it: kept on its record, which a crew member's start writes before its agent exists. */
   knownAs(handle: string, agentId: string): void {
     const entry = this.entries.get(recordId(handle));

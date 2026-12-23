@@ -58,6 +58,11 @@ export interface FinishScope {
    * the team's other crew and the panes opened for it are not looked at.
    */
   worktreeOnly?: boolean;
+  /**
+   * herdr is not running: only the office's own sessions are looked at and closed. No pane or workspace can be, which is said
+   * when the records name one of the team's; an agent last seen in a terminal in a folder being removed refuses.
+   */
+  officeOnly?: boolean;
 }
 
 interface Candidate { why: string; inside: boolean }
@@ -110,10 +115,18 @@ export class FinishCleanup {
 
   private async work(): Promise<void> {
     const { scope } = this;
-    if (this.source.panes) {
+    const own = (paneId: string) => this.source.inOffice?.(paneId) ?? false;
+    const everyone = this.source.live();
+    if (scope.officeOnly) {
+      this.panes = [];
+      const terminal = (paneId: string | null) => !!paneId && !paneId.startsWith("sdk:");
+      if (!scope.worktreeOnly && (everyone.some((l) => !own(l.paneId) && this.removing(l.cwd)) || terminal(scope.leadPane) || scope.openedPanes.some((o) => o.teamId === scope.team.id && terminal(o.paneId)) || scope.openedWorkspaces.some((w) => w.teamId === scope.team.id))) {
+        this.left.push("herdr is not running, so none of its panes or workspaces was looked at");
+      }
+    } else if (this.source.panes) {
       try { this.panes = await this.source.panes(); } catch (err) { this.left.push(`herdr's pane list could not be read (${message(err)}), so plain shells were not looked for`); }
     } else this.left.push("herdr's pane list is not available here, so plain shells were not looked for");
-    const live = this.source.live();
+    const live = scope.officeOnly ? everyone.filter((l) => own(l.paneId)) : everyone;
     const liveBy = new Map(live.map((l) => [l.paneId, l]));
     /** The team each pane is known to belong to, by the office's records. */
     const owner = new Map<string, string>();
@@ -134,12 +147,14 @@ export class FinishCleanup {
       } else this.candidates.set(paneId, { why, inside });
     };
     const agentName = (paneId: string) => scope.agents.find((a) => a.paneId === paneId)?.name ?? liveBy.get(paneId)?.name ?? "an agent";
+    // One in a terminal there holds a removal back; with no repository nothing is removed, and it is only said (above).
+    if (scope.officeOnly && scope.repoRoot) for (const l of everyone) if (!own(l.paneId) && this.removing(l.cwd)) strangers.push(`${agentName(l.paneId)} runs in a terminal, which cannot be closed while herdr is not running,`);
     // What runs in the folders going away.
     for (const l of live) if (this.removing(l.cwd)) consider(l.paneId, `${agentName(l.paneId)} working in the worktree`, true, agentName(l.paneId));
     for (const p of this.panes ?? []) if (this.removing(p.cwd) || this.removing(p.foregroundCwd)) consider(p.paneId, `a shell in the worktree`, true, `a shell`);
     // Whatever is open in a crew worktree's own workspace goes with it, wherever it has wandered.
-    const own = await this.ownWorkspaces();
-    for (const p of this.panes ?? []) if (own.some((w) => w.workspaceId === p.workspaceId)) consider(p.paneId, `a pane in the worktree's own workspace`, true, `a pane in its workspace`);
+    const ownSpaces = await this.ownWorkspaces();
+    for (const p of this.panes ?? []) if (ownSpaces.some((w) => w.workspaceId === p.workspaceId)) consider(p.paneId, `a pane in the worktree's own workspace`, true, `a pane in its workspace`);
     // What the office knows is the team's, wherever it is; not when only one crew worktree goes.
     for (const a of scope.worktreeOnly ? [] : scope.agents) {
       if (!a.paneId || a.teamId !== scope.team.id) continue;
@@ -149,7 +164,7 @@ export class FinishCleanup {
     }
     if (scope.leadPane && !scope.worktreeOnly) consider(scope.leadPane, "the lead's pane", false, "the lead's pane");
     for (const o of scope.worktreeOnly ? [] : scope.openedPanes) if (o.teamId === scope.team.id) consider(o.paneId, "a pane opened for the crew", false, "a pane opened for the crew");
-    if (strangers.length) this.refusal = `${strangers.join(" and ")} and works in ${[scope.top, ...(scope.alsoRemoved ?? [])].filter(Boolean).join(" or ")}, which ${scope.alsoRemoved?.length ? "are" : "is"} being removed`;
+    if (strangers.length) this.refusal = `${strangers.join(" and ")} and works in ${[scope.top, ...(scope.alsoRemoved ?? [])].filter(Boolean).join(" or ")}, which ${scope.alsoRemoved?.length ? "are" : "is"} being removed${scope.officeOnly ? ". Nothing was closed or removed" : ""}`;
     else for (const paneId of this.candidates.keys()) this.touched.add(this.workspaceOf(paneId) ?? "");
     this.touched.delete("");
   }
@@ -157,7 +172,7 @@ export class FinishCleanup {
   /** The workspaces herdr has open on a crew worktree going (`crewFolders`); none when herdr cannot list them. */
   private async ownWorkspaces(): Promise<WorkspaceInfo[]> {
     const folders = this.crewFolders();
-    if (!folders.length || !this.source.workspaces) return [];
+    if (!folders.length || !this.source.workspaces || this.scope.officeOnly) return [];
     try {
       return (await this.source.workspaces()).filter((w) => !!w.checkoutPath && folders.includes(w.checkoutPath));
     } catch (err) {
@@ -173,7 +188,7 @@ export class FinishCleanup {
    * one cannot be closed, so the folder is not removed under it.
    */
   async closeOwnWorkspaces(): Promise<void> {
-    if (!this.crewFolders().length || !this.source.workspaces || !this.source.closeWorkspace) return;
+    if (!this.crewFolders().length || !this.source.workspaces || !this.source.closeWorkspace || this.scope.officeOnly) return;
     const folders = this.crewFolders();
     const open = (await this.source.workspaces()).filter((w) => !!w.checkoutPath && folders.includes(w.checkoutPath));
     for (const w of open) {
@@ -212,6 +227,7 @@ export class FinishCleanup {
   async closeWorkspaces(): Promise<{ handOn: Array<{ workspaceId: string; repoRoot: string }> }> {
     const handOn: Array<{ workspaceId: string; repoRoot: string }> = [];
     const { scope } = this;
+    if (scope.officeOnly) return { handOn };
     // The workspaces the office opened for the team go with the team, never with one crew worktree.
     const record = new Map(scope.worktreeOnly ? [] : scope.openedWorkspaces.filter((w) => w.teamId === scope.team.id).map((w) => [w.workspaceId, w.repoRoot]));
     const recorded = new Set(record.keys());
@@ -288,7 +304,7 @@ export class FinishCleanup {
 
   /** The sentence for the finish note and the founder's notice: what was closed in herdr and what was left. */
   summary(): string {
-    const closed = this.closed.length ? ` Closed in herdr: ${this.closed.join("; ")}.` : "";
+    const closed = this.closed.length ? ` Closed${this.scope.officeOnly ? "" : " in herdr"}: ${this.closed.join("; ")}.` : "";
     const left = this.left.length ? ` Left in herdr: ${this.left.join("; ")}.` : "";
     return `${closed}${left}`;
   }

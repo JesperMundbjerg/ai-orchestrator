@@ -223,6 +223,23 @@ export async function processesIn(path: string, program = "lsof", timeout = 10_0
   return found;
 }
 
+/** Those of `processes` that neither are one of `own` nor were started, however far back, by one that still runs. */
+export async function notStartedBy(processes: Array<{ pid: number; command: string }>, own: number[]): Promise<Array<{ pid: number; command: string }>> {
+  if (!processes.length || !own.length) return processes;
+  const listed = await new Promise<string>((resolve, reject) => {
+    execFile("ps", ["-axo", "pid=,ppid="], { encoding: "utf8", timeout: 10_000, maxBuffer: 20_000_000 }, (err, stdout) => {
+      if (err || !stdout.trim()) reject(new InboxError(503, `the office could not see who started what still runs (ps: ${err ? err.message.split("\n")[0] : "it said nothing"}): try again in a moment`, "processes_unknown"));
+      else resolve(stdout);
+    });
+  });
+  const parent = new Map(listed.trim().split("\n").map((line) => line.trim().split(/\s+/).map(Number) as [number, number]));
+  const mine = new Set(own);
+  return processes.filter((p) => {
+    for (let pid: number | undefined = p.pid, seen = 0; pid && pid > 1 && seen < 100; pid = parent.get(pid), seen++) if (mine.has(pid)) return false;
+    return true;
+  });
+}
+
 /** Asks the processes to stop, and ends those still running after a few seconds. */
 export async function stopProcesses(processes: Array<{ pid: number }>): Promise<void> {
   const alive = (pid: number) => {

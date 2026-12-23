@@ -139,14 +139,20 @@ test("finishing a project refuses while its session in the office works, then en
   assert.ok(!existsSync(o.team.path));
 });
 
-test("with herdr down, a crew worktree a session in the office works in is not removed, and the refusal names it", async (t) => {
+test("with herdr down, a crew worktree's session in the office is refused while it works and ended once idle, as with herdr up", async (t) => {
   const o = await office(t);
   const made = await o.world.openWorktree(o.mate, "fix", { pane: false });
   const handle = await o.session(made.path, "Kepler");
-  const name = o.world.state().agents.find((a) => a.paneId === handle)!.name;
   o.herdrUp.on = false;
-  await assert.rejects(o.world.finishWorktree(o.mate, "fix"), (e: { status: number; code: string; message: string }) =>
-    e.status === 409 && e.code === "finish_running" && e.message.includes(`${name} works there in the office`) && /nothing was removed/.test(e.message));
-  assert.ok(existsSync(made.path));
-  assert.equal(o.sessions.get(handle.slice(4))!.state, "idle", "and it runs on, untouched");
+  await o.sdk.prompt(handle, "Fix the search page.", { by: "founder" });
+  await o.until(() => o.statusOf(handle) === "working", "working");
+  await assert.rejects(o.world.finishWorktree(o.mate, "fix"), refuses("finish_working"));
+  assert.ok(existsSync(made.path) && o.sdk.live().length === 1);
+
+  o.finishTurn();
+  await o.until(() => o.statusOf(handle) === "idle", "idle");
+  const done = await o.world.finishWorktree(o.mate, "fix");
+  assert.ok(done.closed.some((line) => line.includes(handle)), done.closed.join("; "));
+  assert.deepEqual(o.closedWhile, [{ cwd: made.path, folderThere: true }], "ended while its folder was still there");
+  assert.ok(!existsSync(made.path));
 });
