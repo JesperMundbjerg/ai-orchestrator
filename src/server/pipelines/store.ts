@@ -94,13 +94,13 @@ export class Pipelines {
   private landedWork: (run: PipelineRun) => boolean;
   /** An agent's talk protocol version (Messages.talkOf): what its words for an action are (voice.ts). */
   private talkOf: (agentId: string) => 1 | 2;
-  /** An office notice to one agent, sent inside the caller's transaction (Messages.notice). The first mate is told of a pin a crew member moved. */
-  private notice: (agentId: string, text: string) => { id: string } | void;
+  /** An office notice to one agent, sent inside the caller's transaction (Messages.notice). The first mate is told of a pin a crew member moved. `mark` "fyi": it starts no turn. */
+  private notice: (agentId: string, text: string, mark?: "fyi") => { id: string } | void;
   /** Takes back a notice not typed yet (Messages.withdraw). */
   private withdraw: (messageId: string) => void;
   /** What the pass running now worked out (`pass`), or null between passes: the office's world, and how a reader gets a run's pin moved. */
   private seen: { state?: WorldState; repin?: Map<string, string | null> } | null = null;
-  constructor(db: DatabaseSync, world: () => WorldState, options: { evidenceDir?: string; notes?: (teamId: string) => string | null; now?: () => Date; changed?: () => void; landedWork?: (run: PipelineRun) => boolean; talkOf?: (agentId: string) => 1 | 2; notice?: (agentId: string, text: string) => { id: string } | void; withdraw?: (messageId: string) => void } = {}) {
+  constructor(db: DatabaseSync, world: () => WorldState, options: { evidenceDir?: string; notes?: (teamId: string) => string | null; now?: () => Date; changed?: () => void; landedWork?: (run: PipelineRun) => boolean; talkOf?: (agentId: string) => 1 | 2; notice?: (agentId: string, text: string, mark?: "fyi") => { id: string } | void; withdraw?: (messageId: string) => void } = {}) {
     this.db = db; this.world = () => inScope("world", () => this.seen ? (this.seen.state ??= outsidePass(world)) : outsidePass(world)); this.evidenceDir = options.evidenceDir ?? join(dataDir(), "pipeline-evidence");
     const notes = new TeamNotes(db, dataDir()); this.notes = options.notes ?? ((teamId) => notes.folder(teamId));
     this.now = options.now ?? (() => new Date()); this.changed = options.changed ?? (() => {}); this.landedWork = options.landedWork ?? (() => false);
@@ -685,12 +685,12 @@ export class Pipelines {
   }
   /** How this reader refreshes the pin, in a sentence: `own` is the first mate's text. */
   private refresh(run: PipelineRun, own = `refresh the pin: ${repin(run.id)}`): string { return this.howToRepin(run) ?? own; }
-  /** One line to the first mate, in the transaction that moved the pin, so they are told exactly when it moved. A notice that cannot be written never undoes the move. */
+  /** One line to the first mate, in the transaction that moved the pin, so they are told exactly when it moved. They need not act on it, so it starts no turn. A notice that cannot be written never undoes the move. */
   private tellPinMoved(actor: WorldAgent, before: PipelineRun, after: PipelineRun, commits: number): void {
     const lead = this.leadOf(after);
     if (!lead) return;
     try {
-      atomic(this.db, () => this.notice(lead, `${actor.name} (${actor.id}) moved the pin of run ${after.id} from ${short(before.candidate.head)} to ${short(after.candidate.head)}: ${commits} commit${commits === 1 ? "" : "s"} added, ${after.round === before.round ? `still round ${after.round}` : `now round ${after.round}`}.`));
+      atomic(this.db, () => this.notice(lead, `${actor.name} (${actor.id}) moved the pin of run ${after.id} from ${short(before.candidate.head)} to ${short(after.candidate.head)}: ${commits} commit${commits === 1 ? "" : "s"} added, ${after.round === before.round ? `still round ${after.round}` : `now round ${after.round}`}.`, "fyi"));
     } catch (err) { console.error(`office pin notice: ${err instanceof Error ? err.message : String(err)}`); }
   }
   /**

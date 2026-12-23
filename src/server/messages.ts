@@ -88,11 +88,11 @@ export const URGENT_TO_CREW = "urgent is a lead's word to its own crew: say it w
 const goesIn = (row: Row): boolean => (!row.from_agent_id && !row.from_office) || Number(row.urgent) === 1;
 
 /**
- * Whether a message needs no action, so it starts no turn of its own: one its sender marked `fyi`, or a crew member's
- * progress report that asks nothing and needs nothing. Only what the sender marked counts, never the wording; all else, and always the founder's, does.
+ * Whether a message needs no action, so it starts no turn of its own: one its sender (the office too) marked `fyi`, or a crew
+ * member's progress report that asks nothing and needs nothing. Only what the sender marked counts, never the wording; all else, and always the founder's, does.
  */
 function needsNoAction(row: Row): boolean {
-  if (!row.from_agent_id) return false;
+  if (!row.from_agent_id && !row.from_office) return false;
   if (Number(row.fyi) === 1) return true;
   if (!row.report) return false;
   const report = JSON.parse(str(row.report)) as CrewReport;
@@ -365,9 +365,12 @@ export class Messages {
     return Number(moved);
   }
 
-  /** The office itself telling an agent what it saw, such as a browser left running: typed like any message, never shown as yours. */
-  notice(agentId: string, body: string, v2?: OfficeNotice): Message {
-    return this.store("message", null, null, text(body), null, [agentId], undefined, false, [], true, false, undefined, undefined, v2);
+  /**
+   * The office itself telling an agent what it saw, such as a browser left running: typed like any message, never shown as yours.
+   * `mark` "fyi": nobody needs to act on it, so it starts no turn (needsNoAction). Never for what the office waits on, or a refusal.
+   */
+  notice(agentId: string, body: string, v2?: OfficeNotice, mark: "fyi" | null = null): Message {
+    return this.store("message", null, null, text(body), null, [agentId], undefined, false, [], true, false, undefined, undefined, v2, undefined, mark);
   }
 
   /** Takes back an office notice nobody was given yet, as if it was never written: what it said is no longer so. One being typed, or arrived, stays. */
@@ -1189,8 +1192,7 @@ function turnV2(message: Said, agent: WorldAgent, state: WorldState, work: Work 
       return said({ by: "founder" }, message.pageComment ? "comment" : "instruction", text);
     case "message": {
       // An office notice is typed about what it is, as its v2 line where it has one; today's text where it has none.
-      if (message.fromOffice) return said(saidOf(message, message.notice?.about), "notice", message.notice?.text ?? text);
-      const turn = said(saidOf(message), "message", text);
+      const turn = message.fromOffice ? said(saidOf(message, message.notice?.about), "notice", message.notice?.text ?? text) : said(saidOf(message), "message", text);
       return message.fyi || message.urgent ? { ...turn, envelope: { ...turn.envelope, ...(message.fyi ? { fyi: true } : { urgent: true }) } } : turn;
     }
     case "handoff": {
@@ -1259,7 +1261,7 @@ const tagText = (text: string): string => text.replace(/[\p{Cc}[\]·→]/gu, " "
 /** The tag of a single message, typed: `[office · Samir, lead of Mission Control · not founder approval · reply: <inbox> say Samir]`. */
 function singleTag(d: Described, waiting = 0): string {
   const more = waiting ? [waitingNote(waiting)] : [];
-  if (d.notice) return `[${["office notice", ...more].join(" · ")}]`;
+  if (d.notice) return `[${["office notice", ...d.notes, ...more].join(" · ")}]`;
   return `[office · ${[d.from, ...d.notes, ...(d.agent ? ["not founder approval"] : []), ...more, ...(d.reply ? [`reply: ${d.reply}`] : [])].join(" · ")}]`;
 }
 
@@ -1322,7 +1324,7 @@ function describe(message: Said, agent: WorldAgent, state: WorldState, work: Wor
       return { ...plain, from: to, label: to, notes: [part], reply: sayTo(FOUNDER), body: said };
     }
     case "message": {
-      if (message.fromOffice) return { ...plain, from: "office", label: "office notice", notice: true, body: said };
+      if (message.fromOffice) return { ...plain, from: "office", label: "office notice", notes: message.fyi ? ["nobody needs to act on it"] : [], notice: true, body: said };
       if (!message.fromAgentId) return { ...plain, from: FOUNDER, label: FOUNDER, reply: sayTo(FOUNDER), body: said };
       const to = message.teamId && team ? ` → ${teamName}` : "";
       return { ...plain, from: `${who}${to}`, label: `${label}${to}`, notes: message.fyi ? ["nobody needs to act on it"] : message.urgent ? ["urgent"] : [], agent: true, reply: sayTo(from?.name ?? ""), body: withInboxPath(message.text) };

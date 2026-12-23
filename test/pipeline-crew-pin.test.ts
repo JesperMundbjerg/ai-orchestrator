@@ -364,6 +364,7 @@ test("from a crew member's shell, `inbox pipeline branch RUN --candidate HEAD` m
   await assert.rejects(cli("gal", ["check", run.id, "checks"]), new RegExp(`re-pin the run first: move the pin yourself: .* pipeline branch ${run.id} --candidate HEAD`));
   const moved = JSON.parse(await cli("gal", ["branch", run.id], { candidate: "HEAD", notes: "the fix" })) as PipelineRun;
   assert.deepEqual([moved.candidate.head, moved.pins!.at(-1)!.byAgentId], [to, id("gal")]);
-  const notices = db.prepare("SELECT m.text, d.agent_id FROM messages m JOIN message_deliveries d ON d.message_id = m.id WHERE m.from_office = 1 AND m.text LIKE '%moved the pin%'").all();
-  assert.deepEqual(notices.map(r => [r.agent_id, String(r.text).startsWith(`${seat("gal").name} (${id("gal")}) moved the pin of run ${run.id} from `)]), [[id("clara"), true]]);
+  const notices = db.prepare("SELECT m.text, m.fyi, d.agent_id FROM messages m JOIN message_deliveries d ON d.message_id = m.id WHERE m.from_office = 1 AND m.text LIKE '%moved the pin%'").all();
+  assert.deepEqual(notices.map(r => [r.agent_id, r.fyi, String(r.text).startsWith(`${seat("gal").name} (${id("gal")}) moved the pin of run ${run.id} from `)]), [[id("clara"), 1, true]]);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM messages WHERE from_office = 1 AND text LIKE '%Your turn%' AND fyi = 1").get()!.n, 0, "a turn is theirs to take, so it wakes them");
 });

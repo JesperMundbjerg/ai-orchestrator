@@ -82,6 +82,24 @@ test("the founder's words and the office's notices wake at once", async (t) => {
   assert.equal(o.typed.length, 2);
 });
 
+test("an office notice marked as needing no action comes with the next message, or after 9 minutes; an unmarked one brings it at once", async (t) => {
+  const o = office(t);
+  const moved = o.messages.notice("Alma", "Ida moved the pin.", { about: "pipeline" }, "fyi");
+  assert.equal(moved.fyi, true);
+  await o.at(8.9);
+  assert.equal(o.typed.length, 0);
+  o.messages.notice("Alma", "Your turn: Review.", { about: "pipeline" });
+  await o.at(8.95);
+  assert.equal(o.typed.length, 1, "one turn for both");
+  assert.match(o.typed[0]!, /nobody needs to act on it[\s\S]*Ida moved the pin\.[\s\S]*Your turn: Review\./);
+  assert.equal(o.typed[0]!.match(/nobody needs to act/g)!.length, 1);
+  o.messages.notice("Alma", "Ida moved the pin again.", { about: "pipeline" }, "fyi");
+  await o.at(17);
+  assert.equal(o.typed.length, 1);
+  await o.at(18);
+  assert.match(o.typed[1]!, /^\[office notice · nobody needs to act on it\]\nIda moved the pin again\.$/);
+});
+
 test("long reports that need nothing never keep a question out of the next prompt", async (t) => {
   const o = office(t);
   for (let i = 0; i < 3; i++) o.report({ why: `Report ${i}. ${"detail ".repeat(500)}` });
