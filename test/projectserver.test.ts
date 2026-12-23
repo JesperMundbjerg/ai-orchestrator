@@ -5,7 +5,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { createServer, type Server } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseAdapter } from "../src/server/adapter.ts";
@@ -200,15 +200,49 @@ test("an office that is not the live one installs, removes and restarts nothing,
   assert.deepEqual(o.calls, []);
 });
 
-const freePort = () => new Promise<number>((done) => { const s = createServer().listen(0, () => { const { port } = s.address() as { port: number }; s.close(() => done(port)); }); });
-const until = async (check: () => boolean, what: string) => { for (const end = Date.now() + 30_000; !check();) { if (Date.now() > end) assert.fail(`waited for ${what}`); await new Promise((r) => setTimeout(r, 50)); } };
-/** The runner as launchd starts it: leading its own process group. */
+const listening = (port: number, host?: string) => new Promise<Server | null>((done, fail) => {
+  const s = createServer();
+  s.once("error", (e: NodeJS.ErrnoException) => e.code === "EADDRINUSE" ? done(null) : fail(e)).listen(port, host, () => done(s));
+});
+/** Asked on every address and then on 127.0.0.1 too: macOS gives out for every address a port that someone holds on 127.0.0.1 only. */
+async function freePort(): Promise<number> {
+  for (;;) {
+    const every = (await listening(0))!;
+    const { port } = every.address() as { port: number };
+    const local = await listening(port, "127.0.0.1");
+    for (const s of [local, every]) if (s) await new Promise((done) => s.close(done));
+    if (local) return port;
+  }
+}
+let runs = 0;
+/** The runner as launchd starts it: leading its own process group. Each start has a log of its own. */
 function runner(t: TestContext, dir: string, command: string, port: number, stopMs?: number, lookMs?: number) {
-  const log = join(dir, "server.log");
+  const log = join(dir, `server-${++runs}.log`);
   const child = spawn(process.execPath, [RUNNER, `--folder=${dir}`, `--command=${command}`, `--port=${port}`, "--env=LAB_PORT", `--log=${log}`, ...(stopMs ? [`--stop-ms=${stopMs}`] : []), ...(lookMs ? [`--look-ms=${lookMs}`] : [])], { detached: true, stdio: "ignore", env: { HOME: dir, SHELL: "/bin/sh", PATH: "/usr/bin:/bin" } });
   const ended = new Promise<number | null>((done) => child.once("exit", (code) => done(code)));
   t.after(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* it ended */ } });
-  return { child, ended, text: () => existsSync(log) ? readFileSync(log, "utf8") : "" };
+  return { child, ended, port, text: () => existsSync(log) ? readFileSync(log, "utf8") : "" };
+}
+/**
+ * The runner on a free port, once its log shows `ready`. Nothing holds the port between freePort and the server, so one that
+ * something else took meanwhile is tried again with another. A runner that ends first fails at once, with what it wrote.
+ */
+async function running(t: TestContext, dir: string, command: string, ready: RegExp, { stopMs, lookMs, pick = freePort }: { stopMs?: number; lookMs?: number; pick?: () => Promise<number> } = {}) {
+  for (let tries = 1; ; tries++) {
+    const run = runner(t, dir, command, await pick(), stopMs, lookMs);
+    for (const end = Date.now() + 30_000; ;) {
+      const over = run.child.exitCode !== null || run.child.signalCode !== null; // Asked before the log is read, so the log is whole.
+      const text = run.text();
+      if (ready.test(text)) return run;
+      if (tries < 5 && (text.includes(`port ${run.port} is taken by`) || text.includes("EADDRINUSE"))) break;
+      const wrote = `It wrote:\n${text || "(nothing)"}`;
+      if (over) assert.fail(`the runner ended (${run.child.signalCode ?? `exit ${run.child.exitCode}`}) before its log showed ${ready}. ${wrote}`);
+      if (Date.now() > end) assert.fail(`waited 30 s for the runner's log to show ${ready}. ${wrote}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    run.child.kill("SIGTERM");
+    await run.ended;
+  }
 }
 
 test("the runner gives the command the port and a usable path, and a stop ends all it started, a grandchild that is slow to close too, before it ends itself", { skip: process.platform !== "darwin" }, async (t) => {
@@ -216,11 +250,10 @@ test("the runner gives the command the port and a usable path, and a stop ends a
   writeFileSync(join(dir, "serve.mjs"), `import { createServer } from "node:http"; import { writeFileSync } from "node:fs";
     createServer().listen(Number(process.env.LAB_PORT), () => console.log("up on", process.env.LAB_PORT, process.pid));
     process.on("SIGTERM", () => setTimeout(() => { writeFileSync("closed", "yes"); process.exit(0); }, 400));`);
-  const port = await freePort();
   // The shell goes on to a second command, so node is its child, and the runner's grandchild.
-  const run = runner(t, dir, "node serve.mjs; echo after", port);
-  await until(() => run.text().includes(`up on ${port}`), "the server");
-  const pid = Number(/up on \d+ (\d+)/.exec(run.text())![1]);
+  const run = await running(t, dir, "node serve.mjs; echo after", /up on \d+ \d+/);
+  const [, port, pid] = /up on (\d+) (\d+)/.exec(run.text())!.map(Number) as [number, number, number];
+  assert.equal(port, run.port);
   run.child.kill("SIGTERM");
   assert.equal(await run.ended, 0);
   assert.throws(() => process.kill(pid, 0), "nothing it started is left");
@@ -233,8 +266,7 @@ test("what will not end is killed, at any depth, and is gone before the runner e
   // As a launcher that kills only its own child: the server is one level further down, and takes no stop.
   writeFileSync(join(dir, "deep.mjs"), `process.on("SIGTERM", () => {}); console.log("deep", process.pid); setInterval(() => {}, 1e6);`);
   writeFileSync(join(dir, "launch.mjs"), `import { spawn } from "node:child_process"; spawn("/bin/sh", ["-c", "node deep.mjs; true"], { stdio: "inherit" }); process.on("SIGTERM", () => process.exit(0));`);
-  const run = runner(t, dir, "exec node launch.mjs", await freePort(), 500);
-  await until(() => /deep \d+/.test(run.text()), "the server");
+  const run = await running(t, dir, "exec node launch.mjs", /deep \d+/, { stopMs: 500 });
   const deep = Number(/deep (\d+)/.exec(run.text())![1]);
   run.child.kill("SIGTERM");
   assert.equal(await run.ended, 0);
@@ -251,9 +283,34 @@ test("the runner names what has the port and ends without starting the command; 
   assert.equal(await taken.ended, 75);
   assert.match(taken.text(), new RegExp(`port ${port} is taken by node \\(pid ${process.pid}\\)`));
   assert.equal(existsSync(join(dir, "started")), false);
-  const failed = runner(t, dir, "echo broken >&2; exit 3", await freePort());
+  const failed = await running(t, dir, "echo broken >&2; exit 3", /ended by itself/);
   assert.equal(await failed.ended, 3);
   assert.match(failed.text(), /broken\n[\s\S]*ended by itself \(exit 3\)/);
+});
+
+test("these tests' own free port is never one that someone holds on 127.0.0.1 only", async (t) => {
+  // The Mac gives ports out in order, so the next ones are held and then asked past.
+  const next = await freePort() + 3;
+  const held = (await Promise.all([0, 1, 2, 3, 4].map((i) => listening(next + i, "127.0.0.1")))).filter((s) => s !== null);
+  t.after(() => { for (const s of held) s.close(); });
+  const ports = held.map((s) => (s.address() as { port: number }).port);
+  for (let i = 0; i < 20; i++) assert.ok(!ports.includes(await freePort()));
+});
+
+test("these tests' own start: a port taken in between is tried again with another, and a runner that ended is not waited for but quoted", { skip: process.platform !== "darwin" }, async (t) => {
+  const dir = tempDir(t, "projectserver-run");
+  const holder = createServer(); await new Promise<void>((done) => holder.listen(0, done));
+  t.after(() => holder.close());
+  const { port } = holder.address() as { port: number };
+  const picked: number[] = [];
+  const pick = async () => { picked.push(picked.length ? await freePort() : port); return picked.at(-1)!; };
+  const run = await running(t, dir, "echo up; exec sleep 60", /^up$/m, { pick });
+  assert.deepEqual([picked.length, run.port], [2, picked[1]]);
+  run.child.kill("SIGTERM");
+  assert.equal(await run.ended, 0);
+  const from = Date.now();
+  await assert.rejects(running(t, dir, "echo broken >&2; exit 3", /never/), /the runner ended \(exit 3\)[\s\S]*broken\n/);
+  assert.ok(Date.now() - from < 25_000, "well before the 30 s are over");
 });
 
 test("a server that dies under a launcher that lives on is ended, to be started again; a start slower than all the looks is left alone", { skip: process.platform !== "darwin" }, async (t) => {
@@ -263,10 +320,8 @@ test("a server that dies under a launcher that lives on is ended, to be started 
     setInterval(() => { if (existsSync("die")) process.exit(1); }, 20);`);
   writeFileSync(join(dir, "launch.mjs"), `import { spawn } from "node:child_process"; console.log("launcher", process.pid);
     spawn(process.execPath, ["serve.mjs"], { stdio: "inherit" }).on("exit", () => console.log("the server died")); setInterval(() => {}, 1e6);`);
-  const port = await freePort();
-  const run = runner(t, dir, "exec node launch.mjs", port, 2_000, 50);
   // It has to be seen listening once before its death means anything.
-  await until(() => run.text().includes(`server: listening on port ${port}`), "the slow start");
+  const run = await running(t, dir, "exec node launch.mjs", /server: listening on port \d+/, { stopMs: 2_000, lookMs: 50 });
   assert.equal(run.child.exitCode, null);
   writeFileSync(join(dir, "die"), "");
   assert.equal(await run.ended, 69);
@@ -292,7 +347,11 @@ test("a look at the port that did not finish is not known, never nobody: an inst
   assert.equal(await portListeners(3000, as("broken", "echo cannot >&2; exit 1")), null);
   assert.equal(await portListeners(3000, as("slow", "printf 'p7\\n'; exec sleep 5"), 200), null);
   assert.equal(await portListeners(3000, join(dir, "missing")), null);
-  if (process.platform === "darwin") assert.deepEqual(await portListeners(await freePort()), [], "the real one, on a free port");
+  if (process.platform === "darwin") {
+    let found = await portListeners(await freePort());
+    for (let i = 0; found?.length && i < 4; i++) found = await portListeners(await freePort()); // taken in between
+    assert.deepEqual(found, [], "the real one, on a free port");
+  }
 
   let known = false;
   const o = office(t, { holders: async () => known ? [] : null });
