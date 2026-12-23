@@ -62,12 +62,13 @@ try {
       const visit = (fiber) => {
         if (!fiber) return;
         const props = fiber.memoizedProps;
-        if (props?.value?.getState && props.value.getState()?.scene) store = props.value.getState();
+        // The office's own scene comes first; others may live inside it.
+        if (!store && props?.value?.getState && props.value.getState()?.scene) store = props.value.getState();
         if (props?.spot && props?.credits) seedling = { spot: props.spot, credits: props.credits };
         let hook = fiber.memoizedState;
         while (hook && typeof hook === "object") {
           const value = hook.memoizedState?.current;
-          if (value && typeof value.eye === "number" && typeof value.yaw === "number" && typeof value.fov === "number") view = value;
+          if (value && typeof value.eye === "number" && typeof value.yaw === "number" && typeof value.zoom === "number") view = value;
           hook = hook.next;
         }
         visit(fiber.child); visit(fiber.sibling);
@@ -96,7 +97,7 @@ try {
     // Where the feeder check looks from (test/meters.browser.mjs), a little closer.
     await page.evaluate(({ spot }) => {
       const { store, view } = window.__scene();
-      Object.assign(view, { x: spot.pos[0] + 1.2, z: spot.pos[1] + 2.2, yaw: -0.52, pitch: -0.62, lift: 0, fov: 50 });
+      Object.assign(view, { x: spot.pos[0] + 1.2, z: spot.pos[1] + 2.2, yaw: -0.52, pitch: -0.62 });
       store.invalidate();
     }, { spot });
     await page.waitForTimeout(1500);
