@@ -50,7 +50,7 @@ All paths under `regions/` are in `src/ui/world/`.
 | Hook | Meaning |
 |---|---|
 | `height(x, z, below, office)` | The height here, given `below` (the meadow plus every earlier region). Return `below` where you add nothing. |
-| `color(out, x, z, y, steep)` | Mix your colour into `out` (linear RGB, already the colour below) for a facet centred here, `steep` its rise over run. Return false and leave `out` alone where you add nothing. |
+| `color(out, x, z, y, steep)` | Mix your bare ground's colour into `out[0..2]` (linear RGB, already the colour below) for a vertex here, `steep` its rise over run. Snow, rock, groomed snow and forest floor go in `out[3..6]`, 0 to 1 each, and are drawn per pixel ([MOUNTAIN.md](MOUNTAIN.md)). Return false and leave `out` alone where you add nothing. |
 | `snow(x, z, y)` | Snow cover, 0 to 1. |
 | `scenery(c, office)` | `c` is a `Candidate` (`kind`, `x`, `y`, `z`, `size`, `yaw`, and `chance`, a seeded random in [0, 1) for thinning). Return false to keep it out, or change `c.kind` / `c.size`. |
 | `grazers(kind, x, z)` | Optional. Return false to keep deer and rabbits (`kind`) off this point: none is placed there (`wilds/animals.ts` `populate`) and none steps onto it (`stepAnimals`). Every region holding the point must allow it (`WORLD.grazers`). Without it, animals are as they always were. |

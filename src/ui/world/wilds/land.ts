@@ -3,6 +3,7 @@
 import type { Rect } from "../building.ts";
 import { WORLD } from "../regions/index.ts";
 import type { Candidate, Region } from "../regions/types.ts";
+import { LIE_SPAN, SLOPE_SPAN, newGround, newSurface, putVertex, type Ground, type Surface } from "./terrainMesh.ts";
 
 export const SEED = 0x51a7d;
 export const CHUNK = 32;
@@ -13,7 +14,8 @@ export const WATER = -0.8;
 export type Lod = 0 | 1 | 2;
 export type Kind = "pine" | "oak" | "rock" | "grass" | "shore";
 export interface Place { kind: Kind; x: number; y: number; z: number; size: number; yaw: number }
-export interface Chunk { key: string; x: number; z: number; positions: Float32Array; colors: Float32Array; places: Place[]; wet: boolean }
+/** A chunk's surface is (GRID + 1)² shared vertices; every chunk is drawn with the one index (terrain.ts). */
+export interface Chunk extends Surface { key: string; x: number; z: number; places: Place[]; wet: boolean }
 export interface Wanted { key: string; x: number; z: number; lod: Lod }
 export const chunkKey = (x: number, z: number) => `${x},${z}`;
 export const chunkAt = (x: number, z: number): [number, number] => [Math.floor(x / CHUNK), Math.floor(z / CHUNK)];
@@ -60,28 +62,38 @@ export function wanted(x: number, z: number): Wanted[] {
   return out.sort((a, b) => Math.hypot(a.x - cx, a.z - cz) - Math.hypot(b.x - cx, b.z - cz));
 }
 
+const MOSS = [0.22, 0.34, 0.13], SAND = [0.36, 0.32, 0.19];
+/** What lies at (x, z), height y, `steep` its rise over run: moss, sand where the land meets the water, then each region's own. */
+export function groundAt(out: Ground, x: number, z: number, y: number, steep: number, among?: readonly Region[]): void {
+  const dry = smooth(Math.min(1, Math.max(0, (y - WATER - 0.2) / 0.6)));
+  for (let k = 0; k < 3; k++) out[k] = mix(SAND[k]!, MOSS[k]!, dry);
+  for (let k = 3; k < 8; k++) out[k] = 0;
+  WORLD.color(out, x, z, y, steep, among);
+}
+
+// The chunk's heights with a margin wide enough to read every vertex's slope and lie; reused, as a chunk is built at a time.
+const STEP = CHUNK / GRID, MARGIN = LIE_SPAN / STEP, SIDE = GRID + 1 + 2 * MARGIN, NEXT = SLOPE_SPAN / STEP;
+const heights = new Float64Array(SIDE * SIDE), lies = newGround();
+
 export function generate(cx: number, cz: number, office: Rect): Chunk {
-  const positions: number[] = [], colors: number[] = [], places: Place[] = [];
+  const places: Place[] = [], surface = newSurface((GRID + 1) ** 2);
   let wet = false;
-  const step = CHUNK / GRID;
-  // Only the regions that overlap this chunk are asked, for every vertex, facet and spot in it.
+  // Only the regions that overlap this chunk are asked, for every vertex and spot in it; the margin
+  // round it may touch others, so it looks them up (a neighbour's edge must read the same slopes).
   const among = WORLD.inChunk(cx, cz, CHUNK);
-  for (let iz = 0; iz < GRID; iz++) for (let ix = 0; ix < GRID; ix++) {
-    const x = cx * CHUNK + ix * step, z = cz * CHUNK + iz * step;
-    const points = [[x, z], [x + step, z], [x, z + step], [x + step, z + step]];
-    for (const tri of [[0, 2, 1], [1, 2, 3]]) {
-      const ys = tri.map((i) => height(points[i]![0]!, points[i]![1]!, office, among));
-      const avg = ys.reduce((a, b) => a + b, 0) / 3;
-      wet ||= Math.min(...ys) < WATER;
-      const tint = hash(cx * GRID + ix, cz * GRID + iz, tri[0]) * 0.035;
-      // Linear-space colours: moss, dry meadow and a sandy strip meeting the water; then each region's own (snow and rock on the mountain).
-      const c = avg < WATER + 0.5 ? [0.36, 0.32, 0.19] : [0.22, 0.34, 0.13];
-      const p0 = points[tri[0]!]!, p1 = points[tri[1]!]!, p2 = points[tri[2]!]!;
-      const ux = p1[0]! - p0[0]!, uz = p1[1]! - p0[1]!, uy = ys[1]! - ys[0]!, vx = p2[0]! - p0[0]!, vz = p2[1]! - p0[1]!, vy = ys[2]! - ys[0]!;
-      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-      WORLD.color(c, (p0[0]! + p1[0]! + p2[0]!) / 3, (p0[1]! + p1[1]! + p2[1]!) / 3, avg, Math.hypot(nx, nz) / Math.abs(ny), among);
-      tri.forEach((p, i) => { positions.push(points[p]![0]! - cx * CHUNK, ys[i]!, points[p]![1]! - cz * CHUNK); colors.push(...c.map((v) => v + tint)); });
-    }
+  for (let j = 0; j < SIDE; j++) for (let i = 0; i < SIDE; i++) {
+    const within = i >= MARGIN && j >= MARGIN && i <= MARGIN + GRID && j <= MARGIN + GRID;
+    // The margin's corners are never read.
+    if (!within && (i < MARGIN || i > MARGIN + GRID) && (j < MARGIN || j > MARGIN + GRID)) continue;
+    heights[j * SIDE + i] = height(cx * CHUNK + (i - MARGIN) * STEP, cz * CHUNK + (j - MARGIN) * STEP, office, within ? among : undefined);
+  }
+  for (let iz = 0; iz <= GRID; iz++) for (let ix = 0; ix <= GRID; ix++) {
+    const at = (iz + MARGIN) * SIDE + ix + MARGIN, y = heights[at]!;
+    const sx = (heights[at + NEXT]! - heights[at - NEXT]!) / (2 * SLOPE_SPAN), sz = (heights[at + NEXT * SIDE]! - heights[at - NEXT * SIDE]!) / (2 * SLOPE_SPAN);
+    const lie = (heights[at + MARGIN]! + heights[at - MARGIN]! + heights[at + MARGIN * SIDE]! + heights[at - MARGIN * SIDE]!) / 4 - y;
+    wet ||= y < WATER;
+    groundAt(lies, cx * CHUNK + ix * STEP, cz * CHUNK + iz * STEP, y, Math.hypot(sx, sz), among);
+    putVertex(surface, iz * (GRID + 1) + ix, ix * STEP, y, iz * STEP, sx, sz, lie, lies);
   }
   // A jittered lattice keeps trees apart across chunk seams; other kinds use separate salts.
   for (let i = 0; i < 80; i++) {
@@ -98,7 +110,7 @@ export function generate(cx: number, cz: number, office: Rect): Chunk {
     if (!WORLD.scenery(spot, office, among)) continue;
     places.push({ kind: spot.kind, x, y, z, size: spot.size, yaw: spot.yaw });
   }
-  return { key: chunkKey(cx, cz), x: cx, z: cz, positions: new Float32Array(positions), colors: new Float32Array(colors), places, wet };
+  return { key: chunkKey(cx, cz), x: cx, z: cz, ...surface, places, wet };
 }
 
 /** The entire resident set and work list. Replacement, not an ever-growing visited cache. */

@@ -5,6 +5,8 @@ import type { Rect } from "../../building.ts";
 import { usePace } from "../../Pace.tsx";
 import { away } from "../../wilds/land.ts";
 import { hazed } from "../../wilds/haze.ts";
+import { showSurface, terrainMaterial } from "../../wilds/terrain.ts";
+import type { FarMesh } from "../far.ts";
 import { BOTTOM, MASSIF, RUN, TOP } from "./mountain.ts";
 import { CHAIRS, SKIERS, SkiArea, placement, type Placement } from "./ski.ts";
 import { lift as owlLift, skisHere, skisReady } from "./liftRide.ts";
@@ -82,7 +84,7 @@ export function Ski({ office }: { office: Rect }) {
     scene.add(root);
     const area = new SkiArea(office);
     const solid = hazed(new MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9 }), "any");
-    const massifMaterial = hazed(new MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 1 }), "far");
+    const massifMaterial = terrainMaterial("far");
     const dressed = new MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.8 });
     dressed.onBeforeCompile = (shader) => {
       shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nattribute float skiTint;")
@@ -209,9 +211,8 @@ export function Ski({ office }: { office: Rect }) {
     d.request = () => {
       d.requested = true;
       worker = new Worker(new URL("../farWorker.ts", import.meta.url), { type: "module" });
-      worker.onmessage = ({ data }: MessageEvent<{ positions: Float32Array; colors: Float32Array }>) => {
-        massif.geometry.setAttribute("position", new BufferAttribute(data.positions, 3));
-        massif.geometry.setAttribute("color", new BufferAttribute(data.colors, 3));
+      worker.onmessage = ({ data }: MessageEvent<FarMesh>) => {
+        showSurface(massif.geometry, data, new BufferAttribute(data.index, 1));
         worker?.terminate(); worker = null;
       };
       worker.onerror = (e) => console.error("Ski massif worker failed", e.message);

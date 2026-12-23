@@ -80,9 +80,12 @@ const GROUPS = (() => {
   return new Float64Array(out);
 })();
 
+/** Which side of the centreline the last `runDistance` was on: 1 right (going down) or out of reach, -1 left. Set anew by every call. */
+let side = 1;
 /** Plan distance to the piste centreline; Infinity when clearly beyond its reach. */
 export function runDistance(x: number, z: number): number {
   let best = Infinity;
+  side = 1;
   for (let g = 0; g < GROUPS.length; g += 4) {
     if (x < GROUPS[g]! || x > GROUPS[g + 1]! || z < GROUPS[g + 2]! || z > GROUPS[g + 3]!) continue;
     const first = (g / 4) * GROUP, last = Math.min(first + GROUP, RUN.length / 2 - 1);
@@ -90,11 +93,13 @@ export function runDistance(x: number, z: number): number {
       const ax = RUN[i]!, az = RUN[i + 1]!, dx = RUN[i + 2]! - ax, dz = RUN[i + 3]! - az;
       const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
       const ex = ax + dx * t - x, ez = az + dz * t - z, d = ex * ex + ez * ez;
-      if (d < best) best = d;
+      if (d < best) { best = d; side = ex * dz - ez * dx < 0 ? -1 : 1; }
     }
   }
   return Math.sqrt(best);
 }
+/** Metres across the run from its centreline, positive on the right going down; Infinity when clearly beyond its reach. */
+export const acrossRun = (x: number, z: number) => { const d = runDistance(x, z); return d * side; };
 // The off-piste: a gap in the groomed run's right side (going down; the pair's side, away from the
 // lift and the skiers) opens onto rough, ungroomed snow with trees, rocks and stumps (offPiste.ts),
 // and funnels back in lower down. In the run's own frame (u metres down the centreline, s metres
@@ -212,25 +217,23 @@ export const skiableSnow = (x: number, z: number, y: number, steep: number) => s
 /** How far into the snow the skis run on (x, z) is, in weight: positive on it, 0 at its edge, negative off it. */
 export const snowMargin = (x: number, z: number, y: number, steep: number) => Math.min(snowWeight(x, z, y) - 0.5, 0.5 - rockWeight(x, z, y, steep));
 
-// Linear-space colours, as the terrain's vertex colours are.
-const FOREST = [0.06, 0.1, 0.065], SNOW = [0.86, 0.9, 0.97], GROOMED = [0.95, 0.95, 0.96], ROCK = [0.19, 0.18, 0.17], SCREE = [0.36, 0.35, 0.33];
 /**
- * Terrain colour on the mountain, mixed over the given meadow colour. `steep` is the facet's
- * rise over run. Writes into `out`; returns false (out untouched) off the massif.
+ * What lies on the mountain at (x, z), height y, `steep` its rise over run: writes how much snow,
+ * bare rock, groomed snow and snowy forest floor (0 to 1 each) and the metres across the run into
+ * out[3..7] (wilds/terrainMesh.ts, Ground); the bare ground's colour stays as given. The terrain's shader
+ * (wilds/terrain.ts) draws them per pixel: snow and rock change where their weight passes a half, as
+ * the skis have it (`skiableSnow`). Returns false (out untouched) off the massif and below its snow.
  */
-export function mountainColor(out: number[], x: number, z: number, y: number, steep: number, tint: number): boolean {
+export function mountainGround(out: number[], x: number, z: number, y: number, steep: number): boolean {
   if (x <= MASSIF.minX || x >= MASSIF.maxX || z <= MASSIF.minZ || z >= MASSIF.maxZ) return false;
   const snow = snowWeight(x, z, y), piste = pisteWeight(x, z);
   if (snow <= 0) return false;
-  const rock = rockOf(x, z, y, steep, piste);
+  out[3] = snow;
+  out[4] = rockOf(x, z, y, steep, piste);
+  out[5] = piste;
   // Snowy forest floor under the pines: darker in clumps, reading as forest belts from afar.
-  const forest = clearOfRuns(x, z) ? (1 - between(40, 95, y)) * between(0.35, 0.6, noise(x / 30, z / 30, 41)) * 0.6 * (1 - rock) : 0;
-  for (let k = 0; k < 3; k++) {
-    const white = SNOW[k]! + (GROOMED[k]! - SNOW[k]!) * piste + (FOREST[k]! - SNOW[k]!) * forest + tint * 1.5;
-    const stone = ROCK[k]! + (SCREE[k]! - ROCK[k]!) * noise(x / 6, z / 6, 29) + tint;
-    const surface = white + (stone - white) * rock;
-    out[k] = out[k]! + (surface - out[k]!) * snow;
-  }
+  out[6] = clearOfRuns(x, z) ? (1 - between(40, 95, y)) * between(0.35, 0.6, noise(x / 30, z / 30, 41)) : 0;
+  out[7] = acrossRun(x, z);
   return true;
 }
 

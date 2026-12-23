@@ -37,8 +37,10 @@ export interface Terrain {
    */
   height?(x: number, z: number, below: number, office: Rect): number;
   /**
-   * Mix the region's colour into `out` (linear RGB, already the colour below) for a facet whose
-   * centre is here, at height `y`, `steep` its rise over run. Return false and leave `out` as it
+   * Mix the region's bare ground into `out[0..2]` (linear RGB, already the colour below) for a vertex
+   * here, at height `y`, `steep` its rise over run. Optionally write what lies over it, 0 to 1 each,
+   * drawn per pixel: snow `out[3]`, rock `[4]`, groomed snow `[5]`, forest floor `[6]`, and the metres
+   * across a groomed run `[7]` (wilds/terrainMesh.ts, `Ground`; docs/MOUNTAIN.md). Return false and leave `out` as it
    * was where the region adds nothing, and on its bounds' edge.
    */
   color?(out: number[], x: number, z: number, y: number, steep: number): boolean;

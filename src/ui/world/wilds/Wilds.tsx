@@ -1,14 +1,15 @@
 import { addAfterEffect, useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useRef } from "react";
-import { BufferAttribute, BufferGeometry, Group, type Camera, InstancedBufferAttribute, InstancedMesh, Mesh, MeshStandardMaterial, Object3D, PlaneGeometry, Vector3 } from "three";
+import { BufferGeometry, Group, type Camera, InstancedBufferAttribute, InstancedMesh, Mesh, MeshStandardMaterial, Object3D, PlaneGeometry, Vector3 } from "three";
 import type { Rect } from "../building.ts";
 import { MAX_ANIMALS, fade, lodOf, populate, stepAnimals, type Animal, type Species } from "./animals.ts";
-import { CHUNK, GRID, MAX_CHUNKS, Stream, WATER, away, type Chunk, type Kind } from "./land.ts";
+import { CHUNK, MAX_CHUNKS, Stream, WATER, away, type Chunk, type Kind } from "./land.ts";
 import { animalMaterial, creature, scenery } from "./shapes.tsx";
 import { gaitPose } from "./gait.ts";
 import { Herd, OnDemand, loadHerd, warm } from "./herd.ts";
 import { Aviary } from "./avianWilds.ts";
 import { hazed } from "./haze.ts";
+import { chunkIndex, showSurface, terrainMaterial } from "./terrain.ts";
 import { WORLD } from "../regions/index.ts";
 import { DRAWINGS } from "../regions/draw.ts";
 import { cost } from "../regions/cost.ts";
@@ -83,13 +84,12 @@ export function Wilds({ office }: { office: Rect }) {
     const geometries: BufferGeometry[] = [];
     // Terrain and plants: the mountain's haze on high ground, and handed over to the far massif past 124 m.
     const material = hazed(new MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 1 }), "near");
+    const land = terrainMaterial("near"), index = chunkIndex();
     const waterMaterial = new MeshStandardMaterial({ color: "#659da7", roughness: 1 });
     const free: Mesh[] = [];
     for (let i = 0; i < MAX_CHUNKS; i++) {
       const g = new BufferGeometry();
-      g.setAttribute("position", new BufferAttribute(new Float32Array(GRID * GRID * 18), 3));
-      g.setAttribute("color", new BufferAttribute(new Float32Array(GRID * GRID * 18), 3));
-      const mesh = new Mesh(g, material);
+      const mesh = new Mesh(g, land);
       mesh.visible = false;
       root.add(mesh); free.push(mesh); geometries.push(g);
     }
@@ -143,12 +143,7 @@ export function Wilds({ office }: { office: Rect }) {
       const installStart = performance.now();
       if (stream.accept(data)) {
         const mesh = d.free.pop()!;
-        const g = mesh.geometry;
-        (g.getAttribute("position") as BufferAttribute).copyArray(data.positions);
-        (g.getAttribute("color") as BufferAttribute).copyArray(data.colors);
-        g.getAttribute("position").needsUpdate = true;
-        g.getAttribute("color").needsUpdate = true;
-        g.computeVertexNormals(); g.computeBoundingSphere();
+        showSurface(mesh.geometry, data, index);
         mesh.position.set(data.x * CHUNK, 0, data.z * CHUNK);
         mesh.visible = true;
         d.slots.set(data.key, mesh);
@@ -165,7 +160,7 @@ export function Wilds({ office }: { office: Rect }) {
       d.deer.dispose(); d.rabbit.dispose(); d.aviary.dispose();
       scene.remove(root);
       for (const mesh of [...plants.values(), ...life.values(), water]) mesh.dispose();
-      geometries.forEach((g) => g.dispose()); material.dispose(); waterMaterial.dispose(); lifeMaterial.dispose();
+      geometries.forEach((g) => g.dispose()); material.dispose(); land.dispose(); waterMaterial.dispose(); lifeMaterial.dispose();
     };
   }, [scene, size, gl, camera]);
 

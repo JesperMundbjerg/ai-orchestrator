@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CHUNK, GRID, MAX_CHUNKS, Stream, WATER, away, chunkAt, chunkKey, generate, ground, height, lodAt, noise, wanted, walkingHeight } from "../src/ui/world/wilds/land.ts";
+import { BYTES_PER_VERTEX, buffersOf } from "../src/ui/world/wilds/terrainMesh.ts";
 import { ANIMAL_KEEP, ANIMAL_RADIUS, MAX_ANIMALS, populate, stepAnimals, type Animal } from "../src/ui/world/wilds/animals.ts";
 
 const office = { minX: -24, maxX: 24, minZ: -22, maxZ: 21 };
@@ -60,11 +61,11 @@ test("over a 10 km walk, resident data and queued work remain bounded; returning
     assert.equal(stream.chunks.size, MAX_CHUNKS);
     assert.equal(stream.desired.length, MAX_CHUNKS);
     assert.equal(stream.next(), undefined);
-    const bytes = [...stream.chunks.values()].reduce((n, c) => n + c.positions.byteLength + c.colors.byteLength + c.places.length * 64, 0);
+    const bytes = [...stream.chunks.values()].reduce((n, c) => n + buffersOf(c).reduce((n, b) => n + b.byteLength, 0) + c.places.length * 64, 0);
     maxBytes = Math.max(maxBytes, bytes);
-    assert.ok(bytes < MAX_CHUNKS * (GRID * GRID * 18 * 4 * 2 + 80 * 64));
+    assert.ok(bytes <= MAX_CHUNKS * ((GRID + 1) ** 2 * BYTES_PER_VERTEX + 80 * 64));
   }
-  assert.ok(maxBytes < 1_200_000);
+  assert.ok(maxBytes < 600_000);
   const stale = generate(0, 0, office);
   assert.equal(stream.accept(stale), false);
   stream.move(0, 0);

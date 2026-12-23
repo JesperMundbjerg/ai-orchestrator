@@ -134,9 +134,9 @@ test("haze softens the high mountain with distance but never whites it out; low 
 });
 
 test("the far massif is a lowered copy of the mountain beyond the near chunks", () => {
-  const { positions, colors } = massifMesh(office);
-  assert.equal(positions.length, colors.length);
-  assert.ok(positions.length / 9 < 40000, "triangle budget");
+  const { positions, colors, index } = massifMesh(office);
+  assert.equal(positions.length / 3, colors.length / 4);
+  assert.ok(index.length / 3 < 40000, "triangle budget");
   for (let i = 0; i < positions.length; i += 3 * 97) {
     // Built round the massif's corner (its far bounds), where the drawing places it.
     const x = positions[i]! + MASSIF.minX, y = positions[i + 1]!, z = positions[i + 2]! + MASSIF.minZ;

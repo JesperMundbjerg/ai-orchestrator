@@ -1,7 +1,7 @@
 // The ski mountain as a region. It wraps the mountain's own pure functions (mountain.ts) by import
 // and changes none of them: the same terrain, colours, snow, tree rules and far massif as before
 // the registry. Its drawing and animation are Ski.tsx, entered through Draw.tsx.
-import { BOTTOM, MASSIF, TOP, clearOfRuns, mountainColor, onMountain, rise, snowWeight, treeAllowed } from "./mountain.ts";
+import { BOTTOM, MASSIF, TOP, clearOfRuns, mountainGround, onMountain, rise, snowWeight, treeAllowed } from "./mountain.ts";
 import { look } from "../place.ts";
 import type { Region } from "../types.ts";
 
@@ -33,7 +33,7 @@ export const mountain: Region = {
   },
   terrain: {
     height: (x, z, below) => onMountain(x, z, below),
-    color: (out, x, z, y, steep) => mountainColor(out, x, z, y, steep, 0),
+    color: (out, x, z, y, steep) => mountainGround(out, x, z, y, steep),
     snow: snowWeight,
     scenery(c, office) {
       if (c.kind === "pine" || c.kind === "oak") {

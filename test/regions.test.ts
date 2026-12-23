@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CELL, WORLD, createRegistry, inside, type Region } from "../src/ui/world/regions/index.ts";
-import { CHUNK, chunkAt, generate, height, type Chunk } from "../src/ui/world/wilds/land.ts";
+import { CHUNK, GRID, chunkAt, generate, height, type Chunk } from "../src/ui/world/wilds/land.ts";
 import { massifMesh } from "../src/ui/world/regions/mountain/massif.ts";
+import { gridIndex } from "../src/ui/world/wilds/terrainMesh.ts";
 import { AREAS, areaById } from "../src/ui/world/areas.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
-import { generateBefore, heightBefore, massifBefore } from "./land-before.fixture.ts";
+import { generateBefore, heightBefore, massifBefore, type ChunkBefore } from "./land-before.fixture.ts";
 import { assertRegionContract } from "./region-contract.fixture.ts";
 
 const OFFICES = [planBuilding([], [], []).bounds, { minX: -24, maxX: 24, minZ: -22, maxZ: 21 }, { minX: -60, maxX: 60, minZ: -50, maxZ: 48 }];
@@ -14,14 +15,17 @@ const bytes = (a: Float32Array) => Buffer.from(a.buffer, a.byteOffset, a.byteLen
 /** Where no region but the office and the mountain stands, the world must be exactly as it was before the registry. */
 const before = (cx: number, cz: number) => WORLD.inChunk(cx, cz, CHUNK).every((r) => r.id === "office" || r.id === "mountain");
 const beforeAt = (x: number, z: number) => WORLD.overlapping({ minX: x, maxX: x, minZ: z, maxZ: z }).every((r) => r.id === "office" || r.id === "mountain");
-function sameChunk(after: Chunk, was: Chunk) {
-  assert.ok(bytes(after.positions).equals(bytes(was.positions)), `positions of ${after.key}`);
-  assert.ok(bytes(after.colors).equals(bytes(was.colors)), `colours of ${after.key}`);
+const INDEX = gridIndex(GRID, GRID);
+function sameChunk(after: Chunk, was: ChunkBefore) {
+  // Drawn with shared vertices since: the same triangles, corner by corner, in the same order.
+  const corners = new Float32Array(INDEX.length * 3);
+  INDEX.forEach((v, i) => corners.set(after.positions.subarray(v * 3, v * 3 + 3), i * 3));
+  assert.ok(bytes(corners).equals(bytes(was.positions)), `triangles of ${after.key}`);
   assert.deepEqual(after.places, was.places, `places of ${after.key}`);
   assert.equal(after.wet, was.wet);
 }
 
-test("no visible change: every chunk over the mountain, its edges, the office and far away is byte for byte as before the registry", () => {
+test("no visible change: every chunk over the mountain, its edges, the office and far away is the same ground and scenery, byte for byte, as before the registry", () => {
   const m = WORLD.byId("mountain")!.bounds;
   let compared = 0, snowy = 0, pines = 0, rocks = 0, grass = 0;
   for (const [i, o] of OFFICES.entries()) {
@@ -33,7 +37,7 @@ test("no visible change: every chunk over the mountain, its edges, the office an
       const after = generate(cx, cz, o);
       sameChunk(after, generateBefore(cx, cz, o));
       compared++;
-      snowy += Number(after.colors.some((v, k) => k % 3 === 2 && v > 0.8));
+      snowy += Number(after.colors.some((v, k) => k % 4 === 3 && v > 200));
       for (const p of after.places) { pines += Number(p.kind === "pine"); rocks += Number(p.kind === "rock"); grass += Number(p.kind === "grass"); }
     }
   }
@@ -56,13 +60,12 @@ test("no visible change: heights at points everywhere, and the far massif, are e
     const x = m.minX + (m.maxX - m.minX) * f, z = m.minZ + (m.maxZ - m.minZ) * f;
     for (const [px, pz] of [[x, m.minZ + d], [x, m.maxZ + d], [m.minX + d, z], [m.maxX + d, z]] as const) assert.equal(height(px, pz, office), heightBefore(px, pz, office));
   }
-  // Now built round its far bounds' corner, where the drawing places it: the same vertices, exactly.
+  // Now built round its far bounds' corner, where the drawing places it, with shared vertices: the same triangles, exactly.
   const after = massifMesh(office), was = massifBefore(office), corner = WORLD.byId("mountain")!.far!.bounds;
-  assert.ok(after.positions.length > 100_000 && after.positions.length === was.positions.length);
-  for (let k = 0; k < after.positions.length; k += 3) {
-    assert.ok(after.positions[k]! + corner.minX === was.positions[k] && after.positions[k + 1] === was.positions[k + 1] && after.positions[k + 2]! + corner.minZ === was.positions[k + 2], `vertex ${k / 3}`);
-  }
-  assert.ok(bytes(after.colors).equals(bytes(was.colors)));
+  assert.ok(after.index.length > 30_000 && after.index.length * 3 === was.positions.length);
+  after.index.forEach((v, k) => {
+    assert.ok(after.positions[v * 3]! + corner.minX === was.positions[k * 3] && after.positions[v * 3 + 1] === was.positions[k * 3 + 1] && after.positions[v * 3 + 2]! + corner.minZ === was.positions[k * 3 + 2], `corner ${k}`);
+  });
 });
 
 test("lookup by chunk: the office and the mountain meet at the front door, the summit is the mountain's, far away is no one's", () => {
