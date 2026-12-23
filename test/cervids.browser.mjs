@@ -152,9 +152,9 @@ try {
   if (!before && !process.env.CERVID_SKIP_CLOSE) {
     const { context, page } = await open(false);
     const { read, pose, shot } = tools(page);
-    await page.waitForFunction(() => window.__wilds.read().herd, null, { timeout: 30000 });
-    // A clearing near the door, looking along the trail.
+    // A clearing near the door, looking along the trail; the model loads once the view is outside.
     await pose(look([0, bounds.maxZ + 30], [0, bounds.maxZ + 80], -0.3), 1200);
+    await page.waitForFunction(() => window.__wilds.read().herd, null, { timeout: 30000 });
     const { start } = clipRows(), rows = { stand: start.stand + 10, graze: start.graze + 12, walk: start.walk + 6 };
     const studio = async (name, { distance = 5.6, angle, clip = "stand", antlers }) => {
       const at = await page.evaluate((d) => window.__ahead(d), distance);
@@ -183,9 +183,9 @@ try {
   // 2. The live herd: a few deer as they wander, one grazing, then a flight, recorded.
   const { context, page } = await open(true);
   const { read, pose, shot, findDeer } = tools(page);
-  if (!before) await page.waitForFunction(() => window.__wilds.read().herd, null, { timeout: 30000 });
   await page.evaluate(() => { window.__hideBird = true; window.__studio(null); });
   await pose({ x: 0, z: 80, yaw: 0 }, 800);
+  if (!before) await page.waitForFunction(() => window.__wilds.read().herd, null, { timeout: 30000 });
   const chase = await page.evaluate(() => window.__chase());
   const started = Date.now();
   const deer = await findDeer();

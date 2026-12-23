@@ -159,9 +159,9 @@ try {
   if (!before && !process.env.RABBIT_SKIP_CLOSE) {
     const { context, page } = await open(false);
     const { read, pose, shot } = tools(page);
-    await page.waitForFunction(() => window.__wilds.read().rabbits, null, { timeout: 30000 });
-    // A clearing near the door, looking along the trail and down.
+    // A clearing near the door, looking along the trail and down; the model loads once the view is outside.
     await pose(look([0, bounds.maxZ + 30], [0, bounds.maxZ + 80], -0.62), 1200);
+    await page.waitForFunction(() => window.__wilds.read().rabbits, null, { timeout: 30000 });
     const { start } = clipRows("rabbit");
     // The stand loop sits up from 12 per cent and grooms from 48 (rabbitGait.ts).
     const rows = { crouch: start.stand, graze: start.graze + 12, sit: start.stand + 28, groom: start.stand + 60, walk: start.walk + 6, run: start.run + 16 };
@@ -206,9 +206,9 @@ try {
   // 2. The live rabbits: a few as they go about, one nibbling, then a flight, recorded.
   const { context, page } = await open(true);
   const { read, pose, shot, findRabbits } = tools(page);
-  if (!before) await page.waitForFunction(() => window.__wilds.read().rabbits, null, { timeout: 30000 });
   await page.evaluate(() => { window.__hideBird = true; window.__studio(null); });
   await pose({ x: 0, z: 80, yaw: 0 }, 800);
+  if (!before) await page.waitForFunction(() => window.__wilds.read().rabbits, null, { timeout: 30000 });
   const chase = await page.evaluate(() => window.__chase());
   const started = Date.now();
   const found = await findRabbits();

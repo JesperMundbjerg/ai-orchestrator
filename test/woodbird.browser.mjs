@@ -208,8 +208,10 @@ try {
     return m;
   };
 
-  // The models load beside the land; until then the stand-ins draw (never an empty frame).
+  // The models load once their birds may be seen, the ducks at a lake; until then the stand-ins draw (never an empty frame).
   if (!before) {
+    // Halfway to the group: from where the lake was found it is at the edge of the animals' range, and the camera trails the pose.
+    await pose(look([(lake.x + lake.anchor.x) / 2, (lake.z + lake.anchor.z) / 2], [lake.anchor.x, lake.anchor.z], -0.1), 500);
     await page.waitForFunction(() => window.__wilds.read().ducks && window.__wilds.read().woodbirds, null, { timeout: 30000 });
   }
 
