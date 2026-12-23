@@ -9,9 +9,11 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { GATE, SLOT_TOKEN, TestQueue } from "../scripts/lib/test-slot.ts";
+import { checkEvidence, runCommand } from "../src/cli/pipeline-check.ts";
+import { sayWaiting, WAITS_FILE, waitedMs } from "../src/shared/run-waits.ts";
 
 const RUNNER = join(import.meta.dirname, "slot-suite.ts");
-const { [SLOT_TOKEN]: _, NODE_TEST_CONTEXT: __, ...ENV } = process.env;
+const { [SLOT_TOKEN]: _, [WAITS_FILE]: ___, NODE_TEST_CONTEXT: __, ...ENV } = process.env;
 
 function office(t: TestContext) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "test-slot-")));
@@ -165,4 +167,33 @@ test("a suspended waiter is passed by, and a queue that cannot be used never sto
   let said = ""; r.stderr.on("data", (d) => { said += d; });
   assert.equal(await new Promise((done) => r.on("close", done)), 7);
   assert.match(said, /running without the machine's one-suite queue, which cannot be used/);
+});
+
+test("a check's time limit and duration leave out its wait in the queue, and nothing else", async (t) => {
+  const o = office(t);
+  const a = o.run("a"); await o.until("a runs", () => o.events().includes("+a"));
+  // The suite is not told where waits are written: one its own tests put in line is time the suite ran.
+  const suite = `if (process.env[${JSON.stringify(WAITS_FILE)}]) console.log("told"); setTimeout(() => {}, 400);`;
+  const check = runCommand([process.execPath, RUNNER, o.queue, "/checkouts/b", process.execPath, "-e", suite].map((w) => `'${w}'`).join(" "), o.dir, { timeoutMs: 2500 });
+  await delay(4000);
+  assert.equal(o.rows().length, 2, "it still waits, past its limit");
+  o.release("a");
+  const result = await check;
+  assert.equal(result.exitCode, 0, result.outputTail);
+  assert.ok(result.waitedMs! > 2500 && result.durationMs >= 400 && result.durationMs < 2500, `${result.waitedMs} waited, ${result.durationMs} ran`);
+  assert.doesNotMatch(result.outputTail, /told/);
+  assert.match(checkEvidence(result, "0123456789abcdef").summary, /exit 0 in [\d.]+s, after \d+s in line for the test queue at 0123456789/);
+  await a.exit;
+  const hung = await runCommand("sleep 30", o.dir, { timeoutMs: 300 });
+  assert.deepEqual([hung.exitCode, hung.waitedMs], [124, undefined]);
+  assert.match(checkEvidence(hung, "0123456789abcdef").summary, /exit 124 in [\d.]+s at 0123456789/);
+});
+
+test("waits told at once count once, and a waiter that died without a word counts for nothing", (t) => {
+  const file = join(office(t).dir, "waits");
+  assert.equal(waitedMs(file), 0);
+  writeFileSync(file, ["from x 1 1000", "from y 1 2000", "to x 1 3000", "to y 1 5000", "from z 1 9000", "to z 1 9500", "from dead 99999999 20000", ""].join("\n"));
+  assert.equal(waitedMs(file, 60_000), 4500);
+  const over = sayWaiting(file); over(); over();
+  assert.equal(readFileSync(file, "utf8").trim().split("\n").length, 9);
 });

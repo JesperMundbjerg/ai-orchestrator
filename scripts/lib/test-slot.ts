@@ -11,6 +11,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { constants } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { sayWaiting, WAITS_FILE } from "../../src/shared/run-waits.ts";
 
 /** The holder's token, given to its suite: a full suite started inside one runs in its slot instead of waiting for it. */
 export const SLOT_TOKEN = "REVIEW_INBOX_TEST_SLOT_TOKEN";
@@ -184,9 +185,11 @@ export async function runInSlot(o: SuiteOptions): Promise<number> {
   const onStop = (signal: Stop) => { stop ??= signal; wake(); };
   for (const s of SIGNALS) process.on(s, onStop);
   let child: ChildProcess;
+  let waited: (() => void) | null = null;
   try {
     let said = 0; let turn = queue.claim(mine);
     while (!turn.started && !stop) {
+      waited ??= sayWaiting();
       if (Date.now() - said >= (o.remindMs ?? 30_000)) {
         const who = turn.holder ? `${turn.holder.folder} runs its suite since ${clock(turn.holder.started_at!)} (${minutes(Date.now() - turn.holder.started_at!)})` : "the slot is changing hands";
         say(`${said ? "still waiting" : "waiting in line, not hanging: one full suite runs at a time on this machine"}. ${who}; ${turn.ahead} ahead of this one.${said ? "" : " If this command is cut off it loses its place, so run it in the background."}`);
@@ -195,9 +198,12 @@ export async function runInSlot(o: SuiteOptions): Promise<number> {
       await new Promise<void>((done) => { const timer = setTimeout(done, o.pollMs ?? 2000); wake = () => { clearTimeout(timer); done(); }; });
       if (!stop) turn = queue.claim(mine);
     }
+    waited?.();
     if (stop) { queue.leave(mine); queue.close(); return codeOf(stop); }
     if (said) say(`its turn after ${minutes(Date.now() - mine.queued_at)}.`);
-    child = spawn("/bin/sh", ["-c", GATE, "sh", ...o.command], { stdio: ["inherit", "inherit", "inherit", "pipe"], env: { ...process.env, [SLOT_TOKEN]: mine.token } });
+    // What the suite's own tests put in line is no wait of this one.
+    const { [WAITS_FILE]: _, ...env } = process.env;
+    child = spawn("/bin/sh", ["-c", GATE, "sh", ...o.command], { stdio: ["inherit", "inherit", "inherit", "pipe"], env: { ...env, [SLOT_TOKEN]: mine.token } });
     const end = ended(child);
     const gate = child.stdio[3] as NodeJS.WritableStream;
     gate.on("error", () => { /* the suite was stopped at the gate: its exit says so */ });
@@ -209,6 +215,7 @@ export async function runInSlot(o: SuiteOptions): Promise<number> {
     return stop ? codeOf(stop) : code;
   } finally {
     for (const s of SIGNALS) process.off(s, onStop);
+    waited?.();
     try { queue.leave(mine); queue.close(); } catch { /* closed already, or the file went away: a dead ticket frees itself */ }
   }
 }

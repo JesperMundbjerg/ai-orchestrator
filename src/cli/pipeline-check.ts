@@ -2,13 +2,17 @@
 // The office service never runs a command; this process does, in the candidate's checkout, and records
 // what happened as evidence for the service to judge by exact command, exit code and candidate.
 import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { CHECK_OUTPUT_TAIL_MAX, requiredCommands } from "../shared/pipeline.ts";
+import { WAITS_FILE, waitedMs } from "../shared/run-waits.ts";
 import type { PipelineEvidenceInput, PipelineRun } from "../shared/pipeline.ts";
 
-/** A hung command must not hold an agent forever. */
+/** A hung command must not hold an agent forever. Time in line for our test queue does not count: that ends by itself. */
 export const CHECK_TIMEOUT_MS = 30 * 60 * 1000;
 
-export interface CheckRun { command: string; exitCode: number; durationMs: number; outputTail: string }
+export interface CheckRun { command: string; exitCode: number; durationMs: number; outputTail: string; /** In line for our test queue, beyond `durationMs`. */ waitedMs?: number }
 
 /** Runs one command through the shell in `cwd`, echoing its output to stderr and keeping only the last CHECK_OUTPUT_TAIL_MAX characters. */
 export function runCommand(command: string, cwd: string, options: { timeoutMs?: number; echo?: (chunk: string) => void } = {}): Promise<CheckRun> {
@@ -20,14 +24,24 @@ export function runCommand(command: string, cwd: string, options: { timeoutMs?: 
   };
   return new Promise((resolve, reject) => {
     // Own process group, so the timeout stops the whole check, never a process this command did not start.
-    const child = spawn("/bin/sh", ["-c", command], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
-    const timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); } }, options.timeoutMs ?? CHECK_TIMEOUT_MS);
+    const own = mkdtempSync(join(tmpdir(), "inbox-check-"));
+    const waits = join(own, "waits");
+    const child = spawn("/bin/sh", ["-c", command], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true, env: { ...process.env, [WAITS_FILE]: waits } });
+    const limit = options.timeoutMs ?? CHECK_TIMEOUT_MS;
+    const look = () => {
+      const left = limit - (Date.now() - started - waitedMs(waits));
+      if (left > 0) { timer = setTimeout(look, Math.max(50, left)); return; }
+      timedOut = true; try { process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+    };
+    let timer = setTimeout(look, limit);
     child.stdout.on("data", keep); child.stderr.on("data", keep);
-    child.on("error", err => { clearTimeout(timer); reject(err); });
+    child.on("error", err => { clearTimeout(timer); rmSync(own, { recursive: true, force: true }); reject(err); });
     child.on("close", (code, signal) => {
       clearTimeout(timer);
-      const note = timedOut ? `\n[inbox: stopped after ${Math.round((options.timeoutMs ?? CHECK_TIMEOUT_MS) / 1000)}s]` : signal ? `\n[inbox: ended by ${signal}]` : "";
-      resolve({ command, exitCode: code ?? (timedOut ? 124 : 1), durationMs: Date.now() - started, outputTail: (tail + note).slice(-CHECK_OUTPUT_TAIL_MAX) });
+      const waited = waitedMs(waits);
+      rmSync(own, { recursive: true, force: true });
+      const note = timedOut ? `\n[inbox: stopped after ${Math.round(limit / 1000)}s]` : signal ? `\n[inbox: ended by ${signal}]` : "";
+      resolve({ command, exitCode: code ?? (timedOut ? 124 : 1), durationMs: Date.now() - started - waited, outputTail: (tail + note).slice(-CHECK_OUTPUT_TAIL_MAX), ...(waited ? { waitedMs: waited } : {}) });
     });
   });
 }
@@ -35,7 +49,7 @@ export function runCommand(command: string, cwd: string, options: { timeoutMs?: 
 /** The check evidence for one finished command, bound to the candidate it ran at. */
 export function checkEvidence(result: CheckRun, candidate: string): PipelineEvidenceInput {
   const seconds = (result.durationMs / 1000).toFixed(1);
-  return { kind: "check", summary: `\`${result.command}\` exit ${result.exitCode} in ${seconds}s at ${candidate.slice(0, 10)}`, command: result.command, exitCode: result.exitCode,
+  return { kind: "check", summary: `\`${result.command}\` exit ${result.exitCode} in ${seconds}s${result.waitedMs ? `, after ${Math.round(result.waitedMs / 1000)}s in line for the test queue` : ""} at ${candidate.slice(0, 10)}`, command: result.command, exitCode: result.exitCode,
     durationMs: result.durationMs, outputTail: result.outputTail, candidate };
 }
 
