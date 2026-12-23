@@ -36,6 +36,17 @@ In this order:
 4. **Tested, and not tested.** What the checks cover, what someone looked at by hand, and what nobody has tried.
 5. **Unfinished.** What is started and not done, or known not to work.
 
+**Write it as if anyone can read it**, whatever the repository is set to; the title too. So none of these:
+
+- personal data, or anything about what is in the founder's other projects;
+- quotes from conversations, messages or cards: say what changed and why in your own words;
+- screenshots of the real office, or paths into a home folder;
+- secrets, or logs that could hold them: name the failed check and link it.
+
+A security weakness that is not repaired yet goes to the founder directly, never into the PR, not even as a hint under
+Risks or Unfinished. Read the text once more for all of this before you open the PR, and before each update: GitHub keeps
+earlier versions of the text.
+
 No list of every commit. No claim you have not read in the diff or a record: "not known" is an answer. Link files as
 `npm run release` shows (`…/blob/<the dev commit>/PATH#L10`); a link to a file that is not there is refused.
 
