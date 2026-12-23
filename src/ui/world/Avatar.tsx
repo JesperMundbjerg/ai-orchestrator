@@ -13,7 +13,7 @@ import type { Craft } from "./crafts.ts";
 import { craftPose, HandTool } from "./Crafts.tsx";
 import { usePace } from "./Pace.tsx";
 import { useGames } from "./Games.tsx";
-import { useGym } from "./Gym.tsx";
+import { inSight, useGym } from "./Gym.tsx";
 import { armReach, cornerWalk, gestureAt, handTarget, newPose, newReach, VISIT, visitAt, type LiftPose, type Reach, type Visit } from "./gym.ts";
 import { Paddle, usePing } from "./PingPong.tsx";
 import { newPlayer, PingEase, playerPose, type Player as PingPlayer } from "./pingpong.ts";
@@ -180,6 +180,8 @@ function AvatarView({ agent, spot, enterFrom, waiting, selected, onSelect, bubbl
     if (!walking) m.yaw = turn(m.yaw, m.spot.facing, TURN_RATE * 0.5 * step);
     // Someone walking somewhere is drawn smoothly; walks round the garden, less so.
     if (walking) m.spot.zone === "garden" ? pace?.ambled(performance.now()) : pace?.moved(performance.now());
+    // Training or playing asks for frames only in view: it goes by the clock, so it is where it should be once seen again.
+    const seen = inSight(state.camera, m.pos[0], m.pos[1]) ? pace : null;
     g.position.set(m.pos[0], 0, m.pos[1]);
     g.rotation.y = m.yaw;
     const sitting = !walking && !!m.spot.sit;
@@ -187,20 +189,20 @@ function AvatarView({ agent, spot, enterFrom, waiting, selected, onSelect, bubbl
     games?.arrive(agent.id, !walking && !m.path.length && !!spot.game && agent.status === "idle");
     const play = spot.game ? games?.frame(spot.game, Date.now()) : null;
     const gaming = play?.active && play.player === spot.game?.player ? play : null;
-    if (play?.active) pace?.moved(performance.now());
+    if (play?.active) seen?.moved(performance.now());
     // At a gym station, once there and while idle: the lift's pose, the hands on the bar.
     // Only once the walk to a new spot has been set off, so nobody trains at a station they are still on their way to.
     const there = !walking && !m.path.length && samePlace(m.spot, spot);
     gym?.arrive(agent.id, there && !!visit && agent.status === "idle", Date.now(), visit);
     const lift = visit ? gym?.pose(agent.id, Date.now(), look.height, lifting.pose) ?? null : null;
-    if (lift?.moving) pace?.moved(performance.now());
+    if (lift?.moving) seen?.moved(performance.now());
     // At their end of the ping pong table, once both players are there: the rally's stance and swing.
     const end = spot.pingpong;
     ping?.playback.arrive(agent.id, there && end !== undefined && agent.status === "idle", Date.now());
     const rally = end !== undefined ? ping?.playback.seconds(Date.now()) ?? null : null;
     // Their partner walking off stops the rally: staying put, they ease out of their swing into standing.
     const easing = lifting.ease.frame(end, rally, Date.now(), !walking && !m.path.length);
-    if (easing && easing.keep < 1) pace?.moved(performance.now());
+    if (easing && easing.keep < 1) seen?.moved(performance.now());
     const playing = ping && easing ? playerPose(ping.table, m.pos[0], m.pos[1], m.yaw, easing.end, easing.seconds, look.height, look.build, lifting.player, undefined, easing.keep) : null;
 
     const t = state.clock.elapsedTime + m.phase;
@@ -266,7 +268,7 @@ function AvatarView({ agent, spot, enterFrom, waiting, selected, onSelect, bubbl
     if (lift && liftRig(joints, g, m.pos, m.yaw, lift, look, lifting)) {
       // Between sets: their breath back, their arms shaken out or a sip from the bottle.
       sip = restGesture(joints, lift, t);
-      if (gestureAt(lift) > 0) pace?.ambled(performance.now());
+      if (gestureAt(lift) > 0) seen?.ambled(performance.now());
     } else if (!(playing && playRig(joints, g, m.pos, m.yaw, playing, look))) restRig(joints);
     if (bottle.current) bottle.current.visible = sip > 0;
 
