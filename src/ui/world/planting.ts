@@ -89,7 +89,7 @@ export const inWater = (p: Plant): boolean => p.kind === "reeds";
 export const pondEdge = (a: number): number => 0.88 + 0.06 * Math.sin(3 * a + 1) + 0.04 * Math.sin(5 * a + 2);
 
 /** A random number from 0 to 1 that comes out the same every time from the same seed. */
-function random(seed: number): () => number {
+export function random(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;

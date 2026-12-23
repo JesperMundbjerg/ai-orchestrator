@@ -1,7 +1,6 @@
 import { useFrame } from "@react-three/fiber";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import {
-  BoxGeometry,
   BufferGeometry,
   CircleGeometry,
   Color,
@@ -15,23 +14,20 @@ import {
   Matrix4,
   MeshStandardMaterial,
   Object3D,
-  Shape,
-  ShapeGeometry,
   type InstancedMesh,
   type Material,
   type Mesh,
 } from "three";
-import type { Garden, Rect } from "./building.ts";
+import type { Garden } from "./building.ts";
 import type { Vec2 } from "./spatial.ts";
-import { benchNook, pondEdge, type Planting, type Tree } from "./planting.ts";
+import { type Planting, type Tree } from "./planting.ts";
+import { GardenGround } from "./garden/Ground.tsx";
+import { TIME } from "./garden/materials.ts";
 
-// The garden as it grows: every tree, plant, rock and paving slab is an instance of one of a few
-// shared shapes, so the whole garden is a couple of dozen draw calls however much grows in it.
+// The garden as it grows: every tree, plant and rock is an instance of one of a few shared shapes
+// (its ground, paving and pond are garden/Ground.tsx), so the whole garden is a couple of dozen draw calls however much grows in it.
 // Leaves, grasses and flowers sway in the vertex shader, on one clock; the ducks, birds,
 // butterflies and the fountain's spray move by a handful of matrices a frame.
-
-/** The clock the swaying reads. */
-const TIME = { value: 0 };
 
 /**
  * A leafy material that sways: each vertex moves with the wind by how far it is up the shape
@@ -123,8 +119,6 @@ const SHAPES = {
   bloom: new IcosahedronGeometry(0.5, 0),
   cover: new CylinderGeometry(0.5, 0.5, 1, 9).translate(0, 0.5, 0),
   rock: new DodecahedronGeometry(0.5, 0),
-  step: new CylinderGeometry(0.5, 0.45, 1, 9).translate(0, 0.5, 0),
-  slab: new BoxGeometry(1, 1, 1).translate(0, 0.5, 0),
   lily: new CircleGeometry(0.5, 12, 0.4, Math.PI * 2 - 0.8).rotateX(-Math.PI / 2),
   wing: wingShape(),
 };
@@ -139,8 +133,6 @@ const MATERIALS: Record<Exclude<Part, "wing">, Material> = {
   bloom: swaying(0.1, "y", 3),
   cover: still(1),
   rock: still(0.95),
-  step: still(0.95),
-  slab: still(0.95, false),
   lily: still(0.7, true, true),
 };
 /** What casts a shadow: trees and rocks; the low planting only receives them. */
@@ -162,7 +154,6 @@ const PALETTE = {
   cover: ["#6c9a45", "#5f8f3f", "#7fa64d", "#4f7f3c", "#8aae55", "#98b860"],
   flowers: ["#e8604c", "#f2b134", "#f4e9d8", "#c46bd1", "#ef8fb1", "#6f8fe8", "#f47c2c", "#ffd84d", "#ffffff", "#b0306a"],
   rock: ["#9a968d", "#a8a39a", "#8c8983", "#b2aa9c", "#7f7c76"],
-  slab: ["#d8cfbd", "#cfc4b0", "#e0d8c8", "#c9bfab", "#d3c9b6"],
 };
 
 /** A number from 0 to 1 that stays the same for the same seed and key. */
@@ -324,60 +315,12 @@ function grow(planting: Planting, outside: Tree[]): Record<Part, Batch> {
     const h = (k: number) => hash(r.seed, k);
     parts.add("rock", [r.pos[0], r.height * 0.32, r.pos[1]], [2 * r.radius, r.height, 2 * r.radius * (0.75 + 0.2 * h(1))], [(h(2) - 0.5) * 0.3, h(3) * 6, (h(4) - 0.5) * 0.3], pick(PALETTE.rock, h(5)), h(6));
   }
-  for (const s of planting.steps) parts.add("step", [s.pos[0], 0, s.pos[1]], [2 * s.radius, s.height, 2 * s.radius * 0.88], [0, hash(s.seed, 1) * 6, 0], pick(PALETTE.rock, hash(s.seed, 2) * 0.6 + 0.2), hash(s.seed, 3));
   for (const l of planting.lilies) {
     const h = (k: number) => hash(l.seed, k);
     parts.add("lily", [l.pos[0], 0.056, l.pos[1]], [2 * l.radius, 1, 2 * l.radius], [0, h(1) * 6, 0], "#5e9a4f", h(2));
     if (h(3) > 0.55) parts.add("bloom", [l.pos[0] + 0.03, 0.09, l.pos[1]], [0.1, 0.07, 0.1], [0, 0, 0], h(4) > 0.5 ? "#f7c6d9" : "#fbf6ea");
   }
   return parts.batches;
-}
-
-/**
- * The paving: the walk as a path of slabs narrower than the ground kept clear for it, grass either
- * side; gravel round each bench; and the clearing as flagstones with grass between.
- */
-function pave(garden: Garden): Batch {
-  const parts = new Parts();
-  const slab = (x: number, z: number, w: number, d: number, s: number) => parts.add("slab", [x, 0.006, z], [w, 0.02, d], [0, 0, 0], pick(PALETTE.slab, s), hash(s, 3));
-  const { walk } = garden;
-  const HALF = 0.62;
-  const run = (from: number, to: number, fixed: number, alongX: boolean) => {
-    let at = from;
-    for (let k = 0; at < to - 0.05; k++) {
-      const s = hash(from + fixed, k);
-      const len = Math.min(to - at, 0.5 + s * 0.3);
-      for (const [side, w] of [[-1, HALF], [1, HALF]] as const) {
-        // The two slabs across the path break joint.
-        const mid = at + len / 2 + (side > 0 ? 0.12 : 0);
-        const across = fixed + (side * w) / 2;
-        if (mid + len / 2 > to + 0.1) continue;
-        if (alongX) slab(mid, across, len - 0.05, w - 0.05, hash(s, side + 2));
-        else slab(across, mid, w - 0.05, len - 0.05, hash(s, side + 2));
-      }
-      at += len;
-    }
-  };
-  run(walk.minX - HALF, walk.maxX + HALF, walk.minZ, true);
-  run(walk.minX - HALF, walk.maxX + HALF, walk.maxZ, true);
-  run(walk.minZ + HALF, walk.maxZ - HALF, walk.minX, false);
-  run(walk.minZ + HALF, walk.maxZ - HALF, walk.maxX, false);
-  for (const b of garden.benches) {
-    const n = benchNook(b);
-    parts.add("slab", [(n.minX + n.maxX) / 2, 0.003, (n.minZ + n.maxZ) / 2], [n.maxX - n.minX, 0.012, n.maxZ - n.minZ], [0, 0, 0], "#cbbfa6", hash(n.minX, n.minZ));
-  }
-  const c = garden.clearing;
-  for (let z = c.minZ + 0.36, row = 0; z < c.maxZ; z += 0.72, row++) {
-    let x = c.minX + (row % 2) * 0.35;
-    for (let k = 0; x < c.maxX - 0.05; k++) {
-      const s = hash(row, k);
-      const len = Math.min(c.maxX - x, 0.6 + s * 0.4);
-      // Here and there a stone is missing and the grass has taken its place.
-      if (hash(s, 5) > 0.05) slab(x + len / 2, z, len - 0.07, 0.65, s);
-      x += len;
-    }
-  }
-  return parts.batches.slab;
 }
 
 /** One shape's instances, drawn in one call. */
@@ -400,79 +343,11 @@ function Instances({ part, batch, material }: { part: Part; batch: Batch; materi
 /** The garden: its ground, its paving, everything that grows in it and round the building, the pond, and what lives there. */
 export function GardenScene({ garden, planting, outside }: { garden: Garden; planting: Planting; outside: Tree[] }) {
   const batches = useMemo(() => grow(planting, outside), [planting, outside]);
-  const paving = useMemo(() => pave(garden), [garden]);
   return (
     <group>
-      <Ground garden={garden} />
-      <Instances part="slab" batch={paving} />
-      {(Object.keys(batches) as Part[]).filter((p) => p !== "wing" && p !== "slab").map((p) => <Instances key={p} part={p} batch={batches[p]} />)}
-      <Pond garden={garden} />
+      <GardenGround garden={garden} planting={planting} />
+      {(Object.keys(batches) as Part[]).filter((p) => p !== "wing").map((p) => <Instances key={p} part={p} batch={batches[p]} />)}
       <Life garden={garden} planting={planting} />
-    </group>
-  );
-}
-
-/** The garden's ground: grass, darker and mossier in the beds, fresher on the lawns. */
-function Ground({ garden }: { garden: Garden }) {
-  const lawns: Rect[] = garden.lawns;
-  return (
-    <group>
-      <Flat rect={garden.area} y={0.004} color="#86ad5e" />
-      {garden.beds.map((b, i) => <Flat key={i} rect={b} y={0.005} color={lawns.includes(b) ? "#93b86a" : "#5f6f3c"} />)}
-    </group>
-  );
-}
-
-function Flat({ rect, y, color }: { rect: Rect; y: number; color: string }) {
-  return (
-    <mesh rotation-x={-Math.PI / 2} position={[(rect.minX + rect.maxX) / 2, y, (rect.minZ + rect.maxZ) / 2]} receiveShadow>
-      <planeGeometry args={[rect.maxX - rect.minX, rect.maxZ - rect.minZ]} />
-      <meshStandardMaterial color={color} roughness={1} />
-    </mesh>
-  );
-}
-
-/** The pond's outline, as the planting has it, grown or shrunk by `d`. */
-function pondShape(radius: number, d: number): ShapeGeometry {
-  const shape = new Shape();
-  const n = 48;
-  for (let k = 0; k <= n; k++) {
-    const a = (k / n) * Math.PI * 2;
-    const r = radius * pondEdge(a) + d;
-    if (k === 0) shape.moveTo(Math.sin(a) * r, Math.cos(a) * r);
-    else shape.lineTo(Math.sin(a) * r, Math.cos(a) * r);
-  }
-  // The shape is drawn in x and y; lying flat, its y becomes -z, so mirror it back.
-  return new ShapeGeometry(shape).rotateX(Math.PI / 2);
-}
-
-/** The pond: a muddy bank, the water deepening to its middle, and the fountain with its bowl and jet. */
-function Pond({ garden }: { garden: Garden }) {
-  const { center: [x, z], radius } = garden.pond;
-  const shapes = useMemo(() => ({ bank: pondShape(radius, 0.16), water: pondShape(radius, 0), deep: pondShape(radius * 0.55, 0) }), [radius]);
-  return (
-    <group position={[x, 0, z]}>
-      <mesh geometry={shapes.bank} position={[0, 0.008, 0]} receiveShadow>
-        <meshStandardMaterial color="#6d6a48" roughness={1} side={DoubleSide} />
-      </mesh>
-      <mesh geometry={shapes.water} position={[0, 0.05, 0]} receiveShadow>
-        <meshStandardMaterial color="#4a90b0" roughness={0.12} metalness={0.15} side={DoubleSide} />
-      </mesh>
-      <mesh geometry={shapes.deep} position={[0, 0.051, 0]}>
-        <meshStandardMaterial color="#35728f" roughness={0.12} metalness={0.15} side={DoubleSide} />
-      </mesh>
-      <mesh position={[0, 0.3, 0]} castShadow>
-        <cylinderGeometry args={[0.12, 0.2, 0.5, 14]} />
-        <meshStandardMaterial color="#cfc6b6" roughness={0.9} />
-      </mesh>
-      <mesh position={[0, 0.58, 0]} castShadow>
-        <cylinderGeometry args={[0.45, 0.3, 0.1, 20]} />
-        <meshStandardMaterial color="#cfc6b6" roughness={0.9} />
-      </mesh>
-      <mesh position={[0, 0.635, 0]}>
-        <cylinderGeometry args={[0.4, 0.4, 0.01, 20]} />
-        <meshStandardMaterial color="#6fb0d0" roughness={0.1} />
-      </mesh>
     </group>
   );
 }
