@@ -11,7 +11,7 @@ import { consequenceProblem, MILESTONE_LIMIT, MIN_CONSEQUENCE, SOFT_CAPS } from 
 import { COMMENT_ID, type PageComment, type PageCommentThread } from "./pagecomments.ts";
 import { pageUrlProblem, parsePage } from "./pages.ts";
 import type { PipelineEvidenceInput, PipelineRun, PipelineStatus } from "./pipeline.ts";
-import { REPORT_STATUSES, TEAM_FEATURES, type EvidenceInput, type SessionInput, type StandingLane, type SubmitInput, type TalkSeat, type TeamFeature } from "./types.ts";
+import { REPORT_STATUSES, TEAM_FEATURES, type EvidenceInput, type Item, type SessionInput, type StandingLane, type SubmitInput, type TalkSeat, type TeamFeature } from "./types.ts";
 
 export { TEAM_FEATURES, type TeamFeature };
 /** Who a tool is for: one who answers to the founder (a team's lead, or a session on no team), or crew, who answer to a lead. */
@@ -232,6 +232,15 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
       title(a.title);
       url("preview", a.preview);
       return submit(context, { type: "try", title: a.title, preview: a.preview, ...(a.check ? { check: a.check } : {}) });
+    },
+  }),
+  tool({
+    name: "withdraw", roles: ["lead"], core: [],
+    description: "Take your own card back from the founder.",
+    parameters: Type.Object({ item: str("its key or id"), handled: Type.Optional(Type.Boolean({ description: "it is dealt with, not taken back" })) }),
+    async run(a, context) {
+      const item = await context.request<Item>("POST", `/api/agent/${a.handled ? "resolve" : "withdraw"}`, { session: context.session, item: a.item });
+      return receipt({ item: item.id, state: item.state });
     },
   }),
   tool({
