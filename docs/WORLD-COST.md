@@ -70,3 +70,12 @@ Outside, away from the lakes, the ducks are not there either: 10.7 MB downloaded
 | Downloaded | 10.7 MB | 8.9 MB |
 
 At the lift nothing changes.
+
+### No decoded copies once the GPU has them
+
+`wilds/herd.ts` (`warm`). three.js keeps every texture's decoded image after uploading it, for the case that the browser loses the GPU's memory. The wild animals' images are now closed as soon as they are up (and the rabbit's roughness map, which its fur does not use, before); if the GPU's memory is lost, the animals' models load again (`OnDemand.reload`). The eagle's 48 MB stay: `Bird.tsx` loads it.
+
+| Decoded images | Before | After |
+|---|---:|---:|
+| Front door, forest | 168 MB | 48 MB |
+| Ski lift | 216 MB | 48 MB |

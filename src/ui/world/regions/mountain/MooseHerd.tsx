@@ -39,7 +39,10 @@ export function MooseHerd({ office }: { office: Rect }) {
       threats: [], shown: [], shows: [], skiers: Array.from({ length: SKIERS }, placement) };
     mooseStatus.moose = s.animals;
     state.current = s;
+    const restored = () => s.herd.reload();
+    gl.domElement.addEventListener("webglcontextrestored", restored);
     return () => {
+      gl.domElement.removeEventListener("webglcontextrestored", restored);
       s.herd.dispose();
       group.removeFromParent();
       mooseStatus.herd = false; mooseStatus.shown = 0;

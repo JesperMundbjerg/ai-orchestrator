@@ -46,3 +46,14 @@ test("one that failed to load is said once and not asked for again every frame",
   model.want(0); await settled(); model.want(1); await settled();
   assert.equal(loads, 1); assert.equal(model.value, null); assert.equal(said.mock.callCount(), 1);
 });
+
+test("when the GPU's memory is lost, what is in and what is on its way both load again", async () => {
+  const { seen, model } = made();
+  model.want(0); await settled();
+  model.reload();
+  assert.equal(model.value, null); assert.equal(seen.disposed, 1);
+  model.want(1); model.reload(); await settled();
+  assert.equal(model.value, null); assert.equal(seen.disposed, 2);
+  model.want(2); await settled();
+  assert.ok(model.value); assert.deepEqual(seen, { loads: 3, disposed: 2, ready: 2 });
+});

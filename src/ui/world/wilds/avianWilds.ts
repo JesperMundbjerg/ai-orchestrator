@@ -65,6 +65,8 @@ export class Aviary {
   get woodFlock(): Flock | null { return this.models.bird.value; }
   /** A kind's birds may be seen now (herd.ts, OnDemand). */
   want(kind: "duck" | "bird", now: number): void { this.models[kind].want(now); }
+  /** The GPU's memory was lost (herd.ts, OnDemand.reload). */
+  reload(): void { this.models.duck.reload(); this.models.bird.reload(); }
   /** Lets go of what nobody has been able to see for a while. */
   rest(now: number): void { this.models.duck.rest(now); this.models.bird.rest(now); }
   /** Whether the model drawing an anchor kind is ready (until then its stand-in draws). */

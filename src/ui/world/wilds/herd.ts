@@ -27,6 +27,7 @@ export class OnDemand<T extends { dispose(): void }> {
   private failed = false;
   private stopped = false;
   private wanted = -Infinity;
+  private turn = 0;
   constructor(what: string, load: () => Promise<T>, ready: () => void = () => {}) {
     this.what = what; this.load = load; this.ready = ready;
   }
@@ -35,9 +36,10 @@ export class OnDemand<T extends { dispose(): void }> {
     this.wanted = now;
     if (this.value || this.loading || this.failed || this.stopped) return;
     this.loading = true;
+    const turn = this.turn;
     this.load().then((value) => {
       this.loading = false;
-      if (this.stopped) { value.dispose(); return; }
+      if (this.stopped || turn !== this.turn) { value.dispose(); return; }
       this.value = value;
       this.ready();
     }, (error: unknown) => {
@@ -51,6 +53,12 @@ export class OnDemand<T extends { dispose(): void }> {
     this.value.dispose();
     this.value = null;
   }
+  /** The GPU's memory was lost: what is here, or on its way, is of no use, and it loads again when next wanted. */
+  reload(): void {
+    this.turn++;
+    this.value?.dispose();
+    this.value = null;
+  }
   dispose(): void {
     this.stopped = true;
     this.value?.dispose();
@@ -58,18 +66,26 @@ export class OnDemand<T extends { dispose(): void }> {
   }
 }
 
+/** Lets go of a texture's decoded image. */
+function letGo(t: Texture): void {
+  if (typeof ImageBitmap !== "undefined" && t.image instanceof ImageBitmap) t.image.close();
+}
 /**
  * Readies instanced meshes for their first frame without holding one up: their textures go to the GPU
  * one at a time with room for a frame between them, and their shaders compile beside the page. Until
  * this is done they must stay hidden (a drawn mesh does all of it at once, in that frame).
+ * Once up, a texture's decoded image (as big as the texture itself) is let go: only the GPU has it then,
+ * so when the browser loses the GPU's memory the model must load again (OnDemand.reload).
  */
 export async function warm<T extends { meshes: readonly InstancedMesh[] }>(drawn: T, gl: WebGLRenderer, camera: Camera, scene: Scene): Promise<T> {
+  const unused = new Set<Texture>(drawn.meshes.map((m) => (m.material as MeshStandardMaterial).userData.herdOrm).filter(Boolean));
   const textures = new Set<Texture>();
-  for (const { material } of drawn.meshes) for (const v of [...Object.values(material), ...Object.values((material as MeshStandardMaterial).userData)]) if (v instanceof Texture) textures.add(v);
   // Fur is drawn without its roughness map (herdMaterial), which then never needs to go up.
-  for (const { material } of drawn.meshes) textures.delete((material as MeshStandardMaterial).userData.herdOrm);
+  for (const { material } of drawn.meshes) for (const v of [...Object.values(material), ...Object.values((material as MeshStandardMaterial).userData)]) if (v instanceof Texture && !unused.has(v)) textures.add(v);
+  for (const t of unused) letGo(t);
   for (const t of textures) {
     gl.initTexture(t);
+    letGo(t);
     await new Promise((r) => setTimeout(r, 30));
   }
   for (const mesh of drawn.meshes) await gl.compileAsync(mesh, camera, scene);

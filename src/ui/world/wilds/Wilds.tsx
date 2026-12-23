@@ -125,6 +125,8 @@ export function Wilds({ office }: { office: Rect }) {
       aviary: new Aviary(root, office, () => stream.chunks.values(), (flock) => warm(flock, gl, camera, scene), redraw), birdElapsed: 0,
     };
     drawing.current = d;
+    const restored = () => { d.deer.reload(); d.rabbit.reload(); d.aviary.reload(); };
+    gl.domElement.addEventListener("webglcontextrestored", restored);
     let stopped = false, busy = false;
     const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
     d.pump = () => {
@@ -159,12 +161,13 @@ export function Wilds({ office }: { office: Rect }) {
     worker.onerror = (e) => { console.error("Wilds generation worker failed", e.message); busy = true; };
     return () => {
       stopped = true; worker.terminate(); drawing.current = null;
+      gl.domElement.removeEventListener("webglcontextrestored", restored);
       d.deer.dispose(); d.rabbit.dispose(); d.aviary.dispose();
       scene.remove(root);
       for (const mesh of [...plants.values(), ...life.values(), water]) mesh.dispose();
       geometries.forEach((g) => g.dispose()); material.dispose(); waterMaterial.dispose(); lifeMaterial.dispose();
     };
-  }, [scene, size]);
+  }, [scene, size, gl, camera]);
 
   useFrame((_, dt) => {
     frameStart.current = performance.now();
