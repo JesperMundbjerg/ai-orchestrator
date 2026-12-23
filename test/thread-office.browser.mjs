@@ -9,7 +9,7 @@
 // Isolated as AGENTS.md requires: spawnScratchOffice (temporary HOME and data directory, a free port never 4870, herdr
 // paths disabled, the three integration opt-ins 0), headless only, and only the child it started is stopped.
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir } from "node:fs/promises";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -58,6 +58,12 @@ try {
   const pin = (x, y) => ({ pin: { screen: { x, y }, world: null, rel: { x: 0.5, y: 0.5 } }, owners: ["orbits.label"], at: "orbits.kepler.2", beatSeconds: 4.5 });
   const comment = (path, text, extra = {}) => call("POST", `/api/page-comments/teams/${team.id}/comments`, { text, page: { url: page(path), title: "Orbits" }, meta: pin(0.4, 0.3), ...extra });
   const status = (id, body) => call("POST", `/api/page-comments/${id}/status`, { session: lead, ...body });
+  // The fixer reads what waits for it about the comment before it calls it done, as an agent does: this lead has no terminal,
+  // so nothing is typed to it, and fixed over a word it has not read is refused.
+  const fixed = async (id, body) => {
+    await call("POST", `/api/page-comments/${id}/unread`, { session: lead });
+    return status(id, { status: "fixed", ...body });
+  };
   const ids = {};
 
   ids.draft = (await comment("/en/orbits/1", "Draft pin: the arrow is too thin.", { hold: true })).id;
@@ -73,12 +79,12 @@ try {
   await call("POST", `/api/page-comments/${ids.fixed}/answer`, { text: "Move it." });
   await call("POST", `/api/page-comments/${ids.fixed}/reply`, { text: "Phones only, please: desktop is fine." });
   await call("POST", `/api/page-comments/${ids.fixed}/reply`, { text: "Understood: only below 600 px.", session: lead });
-  await status(ids.fixed, { status: "fixed", note: "Moved the orbit label outside the ring on phones", explain: "Below 600 px the label now sits outside the orbit ring, on the side away from the planet.\nDesktop is unchanged.", commit: "abc1234def", url: page("/en/orbits/3#label") });
+  await fixed(ids.fixed, { note: "Moved the orbit label outside the ring on phones", explain: "Below 600 px the label now sits outside the orbit ring, on the side away from the planet.\nDesktop is unchanged.", commit: "abc1234def", url: page("/en/orbits/3#label") });
   ids.stillWrong = (await comment("/en/orbits/3", "The focus marker is missing.")).id;
-  await status(ids.stillWrong, { status: "fixed", note: "Added the focus marker", commit: "1234abcd" });
+  await fixed(ids.stillWrong, { note: "Added the focus marker", commit: "1234abcd" });
   await call("POST", `/api/page-comments/${ids.stillWrong}/verify`, { verdict: "still-wrong", note: "It is on the wrong focus." });
   ids.done = (await comment("/en/orbits/4", "Typo: 'ellipes'.")).id;
-  await status(ids.done, { status: "fixed", note: "Fixed the typo", commit: "feedbee1" });
+  await fixed(ids.done, { note: "Fixed the typo", commit: "feedbee1" });
   await call("POST", `/api/page-comments/${ids.done}/verify`, { verdict: "verified" });
   ids.declined = (await comment("/en/waves/1", "Make it purple.")).id;
   await status(ids.declined, { status: "declined", note: "Out of the lesson's palette", explain: "The palette is shared by every lesson; a purple here would break the legend." });
@@ -143,4 +149,6 @@ try {
 } finally {
   await browser?.close();
   await office?.stop();
+  // Served, its home holds nothing anyone looks at later; the screenshots of the other way stay.
+  if (serve) await rm(home, { recursive: true, force: true });
 }

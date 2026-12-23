@@ -129,11 +129,11 @@ try {
   };
   await delay(300);
   agent.fixed(inbox, M.A);
-  inbox(["comment", "fixed", M.B, "--commit", "4c1d2e9a7b", "--note", "The label sits outside the orbit now.", ...as]);
+  agent.markFixed(inbox, M.B, ["--commit", "4c1d2e9a7b", "--note", "The label sits outside the orbit now."]);
   inbox(["comment", "declined", M.C, "--note", "The sun is drawn to scale with the orbit.", ...as]);
   // A first question: the queue shows it, though the awaiting list leaves it out.
   inbox(["comment", "ask", M.D, "Do you mean the distances or the sizes?", ...as]);
-  for (const id of [M.E, M.F]) inbox(["comment", "fixed", id, "--commit", "4c1d2e9a7b", "--note", "Done as asked.", ...as]);
+  for (const id of [M.E, M.F]) agent.markFixed(inbox, id, ["--commit", "4c1d2e9a7b", "--note", "Done as asked."]);
   inbox(["comment", "working", M.G, ...as]);
   await api("DELETE", `/api/world/teams/${gone}`, { force: true });
 
@@ -237,7 +237,7 @@ try {
   await counts(4, "closed");
 
   // 6. Closed, the count still follows: the team fixes B again, and a verdict from the page's own server ends it.
-  inbox(["comment", "fixed", M.B, "--commit", "5c1d2e9a7b", "--note", "Now on phones too.", ...as]);
+  agent.markFixed(inbox, M.B, ["--commit", "5c1d2e9a7b", "--note", "Now on phones too."]);
   await counts(5, "B fixed again");
   await api("POST", `/api/page-comments/${M.B}/verify`, { verdict: "verified" });
   await counts(4, "B judged elsewhere");
@@ -292,7 +292,7 @@ try {
   await row("G").locator(".cq-pick").click();
   await row("G").locator("textarea").click();
   await page.keyboard.type("One more thing");
-  inbox(["comment", "fixed", M.G, "--commit", "6c1d2e9a7b", "--note", "Done.", ...as]);
+  agent.markFixed(inbox, M.G, ["--commit", "6c1d2e9a7b", "--note", "Done."]);
   await says({ parts: { "Waiting on you · 3": "EFG", "With the teams · 2": "DC" }, open: "G", focus: "G:TEXTAREA" }, "G fixed while writing on it");
   await page.keyboard.type(", please");
   assert.equal(await row("G").locator("textarea").inputValue(), "One more thing, please");

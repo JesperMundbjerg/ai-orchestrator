@@ -56,8 +56,23 @@ export async function founderMarker(url: string, teamId: string, pageOrigin: str
 export type Inbox = (args: string[]) => string;
 const as = ["--harness", "claude", "--session", "s-lead"];
 
-/** The agent's scripted lines, each one `inbox comment …` call. */
+/** Reads what waits unread for the agent about a comment, as its landing script does. The CLI exits with 3 when there was something. */
+const read = (inbox: Inbox, id: string): string => {
+  try { return inbox(["comment", "unread", id, ...as]); } catch (err) {
+    const { status, stdout } = err as { status?: number; stdout?: string };
+    if (status !== 3) throw err;
+    return stdout ?? "";
+  }
+};
+/** Calls a comment fixed as an agent does: what is new about it read first, since fixed over an unread word is refused. */
+const markFixed = (inbox: Inbox, id: string, args: string[]): string => {
+  read(inbox, id);
+  return inbox(["comment", "fixed", id, ...args, ...as]);
+};
+
+/** The agent's scripted lines, each an `inbox comment …` call. */
 export const agent = {
+  read, markFixed,
   /** A finding with an image and a video. */
   finding: (inbox: Inbox, id: string) => inbox(["comment", "reply", id,
     "The star is drawn at the centre of the ellipse. Kepler's first law puts it at a focus, so the planet speeds up and slows down around empty space.",
@@ -71,9 +86,9 @@ export const agent = {
     "--option", "Gentler orbit: a rounder ellipse, the star at its focus, easier to read on phones",
     "--recommend", "Real eccentricity", ...as]),
   /** Fixed, please check: the fix with its still. */
-  fixed: (inbox: Inbox, id: string) => inbox(["comment", "fixed", id, "--commit", "4c1d2e9a7b", "--note", "The star now sits at the left focus.",
+  fixed: (inbox: Inbox, id: string) => markFixed(inbox, id, ["--commit", "4c1d2e9a7b", "--note", "The star now sits at the left focus.",
     "--explain", "The orbit drawing takes the focus from the ellipse (√(a² − b²)) instead of its centre.",
-    "--title", "Fixed: please check", "--image", media("orbit-focus.png"), "--caption", "After: the star at the left focus", ...as]),
+    "--title", "Fixed: please check", "--image", media("orbit-focus.png"), "--caption", "After: the star at the left focus"]),
   /** A plan for the chapter the founder wants to plan, offered as a choice. */
   plan: (inbox: Inbox, id: string) => inbox(["comment", "ask", id,
     "What: how chapter 3 (equal areas) should open. Why: you asked to plan it here. Gain: the reader sees the law before the formula. Architecture: one new stage, the orbit drawing reused.",

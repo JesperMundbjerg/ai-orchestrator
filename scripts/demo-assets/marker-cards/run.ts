@@ -64,7 +64,8 @@ Marker cards demo, isolated scratch office:
 Founder: open marker 1 on the page, reply; press "Plan this chapter" beside chapter 3 to start a planning thread.
 Agent (scripted CLI, no model): after the founder's reply on marker 1,
 ${line(["comment", "ask", bug, "Where should the star go?", "--option", "Real eccentricity: true focus", "--option", "Gentler orbit: rounder ellipse", "--recommend", "Real eccentricity", "--harness", "claude", "--session", "s-lead"])}
-  then after the choice:
+  then after the choice, what you had not read first (it ends with code 3 when there was something), and then the fix:
+${line(["comment", "unread", bug, "--harness", "claude", "--session", "s-lead"])}
 ${line(["comment", "fixed", bug, "--commit", "4c1d2e9a7b", "--note", "The star now sits at the left focus.", "--title", "Fixed: please check", "--image", join(import.meta.dirname, "orbit-focus.png"), "--harness", "claude", "--session", "s-lead"])}
   Any comment: inbox comment show ID (same prefix).
 Ctrl-C stops this office and page and deletes ${home}.`);
