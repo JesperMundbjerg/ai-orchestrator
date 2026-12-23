@@ -12,7 +12,10 @@ import { Inbox, InboxError, type PresenceSource } from "../src/server/inbox.ts";
 import { Unlanded } from "../src/server/unlanded.ts";
 import { unlandedSchema } from "../src/server/request-validation.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
-import { git } from "./helpers.ts";
+import { createInboxServer } from "../src/server/http.ts";
+import { createAgentClient, createAgentRequest } from "../src/shared/agent-client.ts";
+import { OFFICE_TOOLS, runTool } from "../src/shared/office-tools.ts";
+import { git, listenMade } from "./helpers.ts";
 
 const MIN = 60_000;
 const T0 = Date.parse("2026-03-01T10:00:00Z");
@@ -44,7 +47,7 @@ function office(db: Db = openDatabase(":memory:"), clock = { now: T0 }) {
   const none = async () => { throw new Error("not used"); };
   const source: AgentSource = { available: () => true, live: () => live, prompt: async () => {}, notify: async () => {}, createWorktree: none, startAgent: none, closePane: async () => {}, removeWorktree: none };
   const world = new World(db, source, () => inbox.state(), () => new Date(clock.now));
-  return { db, world, clock, setLive: (next: LiveAgent[]) => void (live = next), live: () => live };
+  return { db, inbox, world, clock, setLive: (next: LiveAgent[]) => void (live = next), live: () => live };
 }
 
 const pane = (paneId: string, cwd: string, sessionId: string, status: Status = "idle"): LiveAgent =>
@@ -329,4 +332,44 @@ test("the request: hold needs a reason and a session; list and release do not", 
   assert.equal(unlandedSchema.parse({ session, action: "hold", reason: "why", path: "/x" }).path, "/x");
   assert.equal(unlandedSchema.parse({ session, action: "release" }).action, "release");
   assert.equal(unlandedSchema.parse({ session, action: "list" }).action, "list");
+});
+
+test("a lead sees, holds and releases its own team's worktrees by tool; no reason, another team's worktree and the main checkout are refused", async (t) => {
+  const s = await scene();
+  const { server, port } = await listenMade((port) => createInboxServer(s.inbox, null, { port, staticDir: null, world: s.world }));
+  t.after(async () => { server.closeAllConnections(); await new Promise<void>((done) => server.close(() => done())); });
+  const baseUrl = `http://127.0.0.1:${port}`;
+  let calls = 0;
+  const run = async (args: Record<string, unknown>, sessionId = "s1") => {
+    const session = { harness: "pi" as const, sessionId };
+    const out = await runTool(OFFICE_TOOLS.find((x) => x.name === "unlanded")!, args, { client: createAgentClient({ baseUrl, session }), request: createAgentRequest({ baseUrl }), session, callId: `toolu_${++calls}` });
+    return { isError: out.isError === true, text: out.text, ...JSON.parse(out.text) as { unlanded?: Array<Record<string, unknown>>; path?: string; held?: { reason: string; by: string } | false } };
+  };
+  for (const dir of [s.lane, s.other, s.atoms]) writeFileSync(join(dir, "b.txt"), "b\n");
+  s.set("idle", "p3");
+  await s.at(0);
+
+  const seen = await run({ action: "see" });
+  assert.deepEqual(seen.unlanded!.map((w) => w.path).sort(), [s.atoms, s.lane].sort(), "its own team's only");
+  assert.deepEqual((await run({ action: "see", path: s.lane })).unlanded!.map((w) => [w.branch, w.uncommitted, w.members]), [["lane-b", 1, [s.crew.name]]]);
+
+  for (const why of [undefined, "  "]) {
+    const none = await run({ action: "hold", path: s.lane, ...(why === undefined ? {} : { why }) });
+    assert.equal(none.isError, true); assert.match(none.text, /why is empty/);
+  }
+  for (const [path, says] of [[s.other, /is not yours/], [s.root, /main checkout/], ["repo-lane", /not an absolute path/]] as const) {
+    const refused = await run({ action: "hold", path, why: "waits" });
+    assert.equal(refused.isError, true, path); assert.match(refused.text, says);
+  }
+  assert.ok((await run({ action: "see" })).unlanded!.every((w) => !w.held), "a refused hold holds nothing");
+
+  const held = await run({ action: "hold", path: s.lane, why: "waits for the founder's answer" });
+  assert.equal(held.path, s.lane); assert.equal((held.held as { reason: string }).reason, "waits for the founder's answer");
+  assert.equal(((await run({ action: "see", path: s.lane })).unlanded![0]!.held as { by: string }).by, s.lead.name);
+  assert.equal((await run({ action: "release", path: s.other })).isError, true);
+  assert.deepEqual(await run({ action: "release", path: s.lane }).then((r) => [r.isError, r.held]), [false, false]);
+  assert.match((await run({ action: "release", path: s.lane })).text, /nothing is on hold/);
+
+  // Without a path it is the lead's own worktree.
+  assert.equal((await run({ action: "hold", why: "a draft" })).path, s.atoms);
 });

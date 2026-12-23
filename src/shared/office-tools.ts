@@ -12,7 +12,7 @@ import { consequenceProblem, MILESTONE_LIMIT, MIN_CONSEQUENCE, shownLine, SOFT_C
 import { CARD_MEDIA_MAX, CARD_OPTIONS_MAX, COMMENT_ID, type PageComment, type PageCommentThread } from "./pagecomments.ts";
 import { pageUrlProblem, parsePage } from "./pages.ts";
 import type { PipelineEvidenceInput, PipelineRun, PipelineStatus } from "./pipeline.ts";
-import { REPORT_STATUSES, TEAM_FEATURES, type EvidenceInput, type Item, type SessionInput, type StandingLane, type SubmitInput, type TalkSeat, type TeamFeature } from "./types.ts";
+import { REPORT_STATUSES, TEAM_FEATURES, type EvidenceInput, type Item, type SessionInput, type StandingLane, type SubmitInput, type TalkSeat, type TeamFeature, type UnlandedAnswer, type UnlandedWork } from "./types.ts";
 
 export { TEAM_FEATURES, type TeamFeature };
 /** Who a tool is for: one who answers to the founder (a team's lead, or a session on no team), or crew, who answer to a lead. */
@@ -82,6 +82,11 @@ export class Refused extends Error {}
 const refuse = (why: string): never => { throw new Refused(why); };
 const receipt = (value: Record<string, unknown>): ToolOutput => ({ text: JSON.stringify(value, (_k, v: unknown) => v ?? undefined) });
 const said = (text: string): ToolOutput => ({ text });
+/** Unlanded work as a lead reads it: one entry per worktree, whoever works there. */
+const unlandedShown = (items: readonly UnlandedWork[]) => [...new Set(items.map((w) => w.checkout))].map((path) => {
+  const here = items.filter((w) => w.checkout === path), w = here[0]!;
+  return { path, branch: w.branch, landing: w.landing, uncommitted: w.uncommitted, commits: w.ahead, members: here.map((x) => x.agentName), since: w.since, told: w.stage, held: w.held };
+});
 const lanePath = (project: string, lane: string, action: "check" | "recover") => `/api/p/${encodeURIComponent(project.trim())}/lanes/${encodeURIComponent(lane.trim())}/${action}`;
 /** A standing lane as a lead acts on it: its state, who holds it, a recovery's outcome, and who it can be recovered onto. */
 const laneShown = (l: StandingLane) => ({
@@ -346,6 +351,23 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
     async run(a, context) {
       const back = await context.client.crewRevive({ member: a.member }, { timeoutMs: 120_000 });
       return receipt({ name: back.name, note: back.note });
+    },
+  }),
+  tool({
+    name: "unlanded", roles: ["lead"], core: [],
+    description: "Your team's work that has not landed: see it, or hold its reminders with a reason, or release them.",
+    parameters: Type.Object({
+      action: Type.Enum(["see", "hold", "release"]), path: opt("the worktree; yours by default"), why: opt("hold: why it must not land yet"),
+    }),
+    async run({ action, path, why }, context) {
+      if (action === "hold" && !why?.trim()) refuse("why is empty: a hold says why the work must not land yet");
+      if (action !== "hold" && why !== undefined) refuse("why goes with hold");
+      absolute("path", path === undefined ? [] : [path]);
+      const r = await context.request<UnlandedAnswer>("POST", "/api/agent/unlanded", {
+        session: context.session, action: action === "see" ? "list" : action, ...(why ? { reason: why } : {}), ...(path && action !== "see" ? { path } : {}),
+      });
+      if (action === "see") return receipt({ unlanded: unlandedShown(path ? r.items.filter((w) => w.checkout === path) : r.items) });
+      return receipt({ path: r.checkout, held: r.held ?? false });
     },
   }),
   tool({

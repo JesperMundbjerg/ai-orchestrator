@@ -255,7 +255,7 @@ test("Pi asks its seat again as each run starts: a crew member appointed lead ru
   o.world.updateAgent(o.agent("build-lead").id, { role: "member" });
   o.world.updateAgent(o.agent("build-crew").id, { role: "lead" });
   const sections = await o.start();
-  assert.deepEqual(o.active(), ["read", "bash", "review_submit", "review_activity", "say", "team", "decide", "milestone", "withdraw", "crew_guide", "crew_start", "crew_finish", "crew_revive", "lane_status", "lane_recover"], "a standing team's lead, before the run's first request");
+  assert.deepEqual(o.active(), ["read", "bash", "review_submit", "review_activity", "say", "team", "decide", "milestone", "withdraw", "crew_guide", "crew_start", "crew_finish", "crew_revive", "unlanded", "lane_status", "lane_recover"], "a standing team's lead, before the run's first request");
   assert.deepEqual(sections, { [RULES_SECTION]: OFFICE_RULES });
 });
 

@@ -104,7 +104,7 @@ test("inbox mcp lists the session's tools by seat, serves the rules once, says t
 
   const lead = await connect("lead");
   const leads = (await lead.listTools()).tools;
-  assert.deepEqual(leads.map((x) => x.name), ["say", "team", "decide", "milestone", "withdraw", "crew_guide", "crew_start", "crew_finish", "crew_revive", "lane_status", "lane_recover"], "a standing team's lead");
+  assert.deepEqual(leads.map((x) => x.name), ["say", "team", "decide", "milestone", "withdraw", "crew_guide", "crew_start", "crew_finish", "crew_revive", "unlanded", "lane_status", "lane_recover"], "a standing team's lead");
   assert.deepEqual(leads.filter((x) => x._meta?.["anthropic/alwaysLoad"]).map((x) => x.name), ["say", "decide", "milestone"], "a lead loads say, decide and milestone up front");
 
   const call = { name: "say", arguments: { to: "lead", text: "The parser is done." }, _meta: { "claudecode/toolUseId": "toolu_01abc" } };
@@ -140,7 +140,7 @@ test("a crew member appointed lead is served a lead's tools: inbox mcp asks its 
   o.world.updateAgent(o.agent("lead").id, { role: "member" });
   o.world.updateAgent(o.agent("crew").id, { role: "lead" });
   await crew.relist();
-  assert.deepEqual(await crew.names(), ["say", "team", "decide", "milestone", "withdraw", "crew_guide", "crew_start", "crew_finish", "crew_revive", "lane_status", "lane_recover"]);
+  assert.deepEqual(await crew.names(), ["say", "team", "decide", "milestone", "withdraw", "crew_guide", "crew_start", "crew_finish", "crew_revive", "unlanded", "lane_status", "lane_recover"]);
 });
 
 test("a tool its seat gained since it was last asked is served at once, and a tool it never had is still refused", async (t) => {
