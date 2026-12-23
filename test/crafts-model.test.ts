@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, statSync } from "node:fs";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { DESK_SIZE } from "../src/ui/world/spatial.ts";
-import { CRAFTS, LATHE, LEAD_CRAFTS, pieceModel, STAGES, stationModels, type Craft } from "../src/ui/world/crafts.ts";
+import { CRAFTS, LATHE, LEAD_CRAFTS, pieceModel, PICTURES, STAGES, stationModels, type Craft } from "../src/ui/world/crafts.ts";
 
 // The crafts' models as the office gets them (scripts/blender/craft.py, docs/CRAFTS.md), read straight from the file.
 const path = new URL("../src/ui/world/models/crafts.glb", import.meta.url);
@@ -31,7 +31,8 @@ function points(name: string, simple: boolean): Array<[number, number, number]> 
 const stations: Array<[Craft, boolean]> = CRAFTS.flatMap((c) => [false, ...(LEAD_CRAFTS.includes(c) ? [true] : [])].map((lead): [Craft, boolean] => [c, lead]));
 
 /** Seeds that between them pick everything a craft makes. */
-const SEEDS = [0, 1, 2, 3];
+const SEEDS = PICTURES.map((_, i) => i);
+
 
 test("every station has its models, and one for its piece at every stage, a new one each time", () => {
   assert.ok(stations.length);
@@ -43,6 +44,12 @@ test("every station has its models, and one for its piece at every stage, a new 
       if (stage) assert.notDeepEqual(piece, pieceModel(craft, lead, stage - 1, seed), `${craft} at stage ${stage}`);
     }
   }
+});
+
+test("the pictures lie on their sheet in the order the office knows them by, each with its style and canvas", () => {
+  const script = readFileSync(new URL("../scripts/blender/craft_pictures.py", import.meta.url), "utf8");
+  const listed = [...script.slice(script.indexOf("\nPICTURES = [")).matchAll(/\("([^"]+)", \w+, "(\w+)", "(\w+)"\)/g)].map(([, name, style, shape]) => ({ name, style, shape }));
+  assert.deepEqual(listed, PICTURES);
 });
 
 test("every tool a maker holds is there", () => {
@@ -63,8 +70,11 @@ test("a modelled station and its piece at every stage stand inside the desk's fo
   }
 });
 
+/** The models and their three images, the painters' sixteen pictures among them. */
+const FILE = 1_000_000;
+
 test("the crafts keep to their budget: file, triangles near and far", () => {
-  assert.ok(statSync(path).size <= 800_000, `${statSync(path).size} bytes`);
+  assert.ok(statSync(path).size <= FILE, `${statSync(path).size} bytes`);
   const triangles = (name: string, simple: boolean) => models[name]![simple ? 7 : 3]! / 3;
   for (const [craft, lead] of stations) {
     const own = (simple: boolean) => stationModels(craft, lead).reduce((n, m) => n + triangles(m.name, simple), 0);

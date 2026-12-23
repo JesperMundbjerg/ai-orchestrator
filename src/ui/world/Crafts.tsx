@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { useFrame } from "@react-three/fiber";
+import { useFrame, useThree } from "@react-three/fiber";
 import { BoxGeometry, Color, CylinderGeometry, Euler, IcosahedronGeometry, Matrix4, Quaternion, Vector3, type BufferGeometry, type Group, type InstancedMesh, type MeshStandardMaterial } from "three";
 import type { WorldAgent } from "../../shared/types.ts";
-import { onFloor, pieceModel, pieceParts, stageAt, STAGES, startSeconds, stationModels, stationParts, type Craft, type Part, type Shape, type Station, type Stuff } from "./crafts.ts";
-import { CraftBatch, forgetCrafts, loadCrafts, loadTools, type Standing, type Tools } from "./crafts/batch.ts";
+import { choosePictures, onFloor, pieceModel, pieceParts, roundAt, stageAt, STAGES, startSeconds, stationModels, stationParts, type Craft, type Hung, type Part, type Shape, type Station, type Stuff } from "./crafts.ts";
+import { CraftBatch, forgetCrafts, loadCrafts, loadTools, restoreCrafts, settleCrafts, type Standing, type Tools } from "./crafts/batch.ts";
 
 // The team rooms' craft stations. Every station and piece is drawn by one batched mesh from the
 // models of crafts.glb (crafts/batch.ts); until they are here, today's plain shapes stand in, as a few
@@ -31,6 +31,12 @@ const TURNS = { wheel: 7, lathe: 11 };
 const worked = new Map<string, number>();
 const secondsOn = (s: Station) => worked.get(s.key) ?? startSeconds(s);
 
+/** What stands on each painter's easel, kept as long. */
+const hung = new Map<string, Hung>();
+const paint = (painters: Station[]) => choosePictures(painters, (s) => roundAt("painting", secondsOn(s)), hung);
+/** The model of a station's piece as it stands. */
+const pieceOf = (s: Station, stage: number) => pieceModel(s.craft, s.lead, stage, s.seed, hung.get(s.key)?.picture);
+
 /** A part on a station, placed on the floor. */
 interface Placed {
   part: Part;
@@ -49,19 +55,25 @@ export function Crafts({ stations: given, agents }: { stations: Station[]; agent
   const busy = useRef<Set<string>>(new Set());
   busy.current = new Set([...agents.values()].filter((a) => a.status === "working").map((a) => a.id));
 
+  const gl = useThree((s) => s.gl);
   const [batch, setBatch] = useState<CraftBatch | null>(null);
   useEffect(() => {
     let made: CraftBatch | null = null, gone = false;
-    void loadCrafts().then((pack) => {
-      if (pack && !gone) setBatch((made = new CraftBatch(pack)));
+    void loadCrafts().then(async (pack) => {
+      if (!pack || gone) return;
+      await settleCrafts(pack, gl);
+      if (!gone) setBatch((made = new CraftBatch(pack)));
     });
+    const restored = () => void restoreCrafts(gl);
+    gl.domElement.addEventListener("webglcontextrestored", restored);
     return () => {
       gone = true;
+      gl.domElement.removeEventListener("webglcontextrestored", restored);
       (made?.material as MeshStandardMaterial | undefined)?.dispose();
       made?.dispose();
       forgetCrafts();
     };
-  }, []);
+  }, [gl]);
   const [drawn, plain] = useMemo(() => {
     const has = (s: Station) => !!batch?.models[stationModels(s.craft, s.lead)[0]!.name];
     return [stations.filter(has), stations.filter((s) => !has(s))];
@@ -85,13 +97,16 @@ function work(s: Station, busy: Busy, dt: number): boolean {
 /** Every station and its piece in the one batched mesh. */
 function Modelled({ batch, stations, busy }: { batch: CraftBatch; stations: Station[]; busy: Busy }) {
   const places = useRef<Array<{ station: Station; stage: number; piece: Standing; turning: Standing[]; angle: number }>>([]);
+  const painters = useRef<Station[]>([]);
   const shown = useRef<number | null>(null);
   useLayoutEffect(() => {
     batch.clearStations();
+    painters.current = stations.filter((s) => s.craft === "painting");
+    paint(painters.current);
     places.current = stations.map((station) => {
       const own = stationModels(station.craft, station.lead).map((m) => batch.stand(m, station.desk));
       const stage = stageAt(station.craft, secondsOn(station));
-      const piece = batch.stand(pieceModel(station.craft, station.lead, stage, station.seed), station.desk);
+      const piece = batch.stand(pieceOf(station, stage), station.desk);
       return { station, stage, piece, turning: [...own, piece].filter((s) => s.model.turns), angle: 0 };
     });
   }, [batch, stations]);
@@ -102,7 +117,9 @@ function Modelled({ batch, stations, busy }: { batch: CraftBatch; stations: Stat
         const stage = shown.current === null ? stageAt(p.station.craft, secondsOn(p.station)) : Math.min(shown.current, STAGES[p.station.craft]);
         if (stage !== p.stage) {
           p.stage = stage;
-          batch.become(p.piece, pieceModel(p.station.craft, p.station.lead, stage, p.station.seed));
+          // A painter who begins anew chooses what.
+          if (stage === 0 && shown.current === null && p.station.craft === "painting") paint(painters.current);
+          batch.become(p.piece, pieceOf(p.station, stage));
         }
       }
       if (working && p.turning.length) {
@@ -118,8 +135,13 @@ function Modelled({ batch, stations, busy }: { batch: CraftBatch; stations: Stat
       ready: true,
       stage: (n: number | null) => {
         shown.current = n;
-        if (n === null) for (const p of places.current) batch.become(p.piece, pieceModel(p.station.craft, p.station.lead, (p.stage = stageAt(p.station.craft, secondsOn(p.station))), p.station.seed));
+        if (n === null) for (const p of places.current) batch.become(p.piece, pieceOf(p.station, (p.stage = stageAt(p.station.craft, secondsOn(p.station)))));
       },
+      /** Every canvas with this picture, as far as it has come. */
+      picture: (n: number) => {
+        for (const p of places.current) if (p.station.craft === "painting") batch.become(p.piece, pieceModel("painting", p.station.lead, p.stage, 0, n));
+      },
+      hung: () => painters.current.map((s) => hung.get(s.key)!.picture),
       cost: () => ({ stations: places.current.length, standing: batch.standing.length, visible: batch.standing.filter((s) => s.visible).length, simple: batch.standing.filter((s) => s.simple).length, models: Object.fromEntries(Object.entries(batch.models).map(([k, r]) => [k, [r[3] / 3, r[7] / 3]])) }),
     };
     Object.assign(window, { __crafts: api });

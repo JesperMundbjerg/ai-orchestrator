@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import craft_pack  # noqa: E402
 import craft_paint  # noqa: E402
 import craft_painting  # noqa: E402
+import craft_pictures  # noqa: E402
 import craft_pottery  # noqa: E402
 import craft_sculpture  # noqa: E402
 import craft_tools  # noqa: E402
@@ -82,7 +83,7 @@ def main():
     streams = [quantised, normals, uv, colour, stuff, index]
     with tempfile.TemporaryDirectory() as folder:
         colours, slopes = craft_paint.paint_all()
-        images = [craft_paint.webp("crafts", colours, 86, folder), craft_paint.webp("crafts_normal", slopes, 84, folder)]
+        images = [craft_paint.webp("crafts", colours, 86, folder), craft_paint.webp("crafts_normal", slopes, 84, folder), craft_paint.webp("pictures", craft_pictures.pictures(), 84, folder)]
         strides = [d.itemsize * (d.shape[1] if d.ndim > 1 else 1) for d in streams]
         packed = craft_pack.pack([(d.tobytes(), len(d), n, "ATTRIBUTES" if d is not index else "TRIANGLES") for d, n in zip(streams, strides)], folder, ROOT)
     blob, views, whole = bytearray(), [], 0
@@ -114,8 +115,9 @@ def main():
         "scene": 0, "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0, "name": "crafts", "scale": [REACH] * 3}],
         "meshes": [{"name": "crafts", "extras": {"models": ranges, "reach": REACH, "uv": UV}, "primitives": [{"attributes": attributes, "indices": len(accessors) - 1, "material": 0}]}],
-        "materials": [{"name": "crafts", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}, "normalTexture": {"index": 1}}],
-        "textures": [{"extensions": {"EXT_texture_webp": {"source": i}}, "sampler": 0} for i in range(2)],
+        # The painters' pictures travel as what would glow (nothing does): the loader brings them along with the rest.
+        "materials": [{"name": "crafts", "emissiveTexture": {"index": 2}, "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}, "normalTexture": {"index": 1}}],
+        "textures": [{"extensions": {"EXT_texture_webp": {"source": i}}, "sampler": 0} for i in range(3)],
         "samplers": [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}],
         "images": pictures, "accessors": accessors, "bufferViews": views,
     }

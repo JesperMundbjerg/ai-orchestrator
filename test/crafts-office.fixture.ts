@@ -11,7 +11,7 @@ import { craftsWorld } from "./crafts-world.fixture.ts";
 
 const port = Number(process.env.INBOX_PORT);
 const home = process.env.HOME!;
-const state = { ...craftsWorld(Number(process.env.CRAFTS_TEAMS ?? 0)), messages: [], withFounder: [], work: [], repositories: [], herdr: "unavailable" };
+const state = { ...craftsWorld(Number(process.env.CRAFTS_TEAMS ?? 0), Number(process.env.CRAFTS_CREW ?? 9)), messages: [], withFounder: [], work: [], repositories: [], herdr: "unavailable" };
 const world = { state: () => state, snapshot: () => state, reconcile: () => {}, invalidate: () => {}, react: async () => {}, onChange: (_reason: string) => {} };
 mkdirSync(process.env.INBOX_DATA_DIR!, { recursive: true });
 const db = openDatabase(join(process.env.INBOX_DATA_DIR!, "inbox.sqlite"));

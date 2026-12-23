@@ -1,6 +1,6 @@
 # The painter's station (scripts/blender/craft.py): an oak easel with the stretched canvas leaning on it, and a stool with
-# paint pots, brushes in a jar, tubes and a palette. The canvas's face is a model of its own, the same at every stage: the shader
-# paints it (src/ui/world/crafts/batch.ts).
+# paint pots, brushes in a jar, tubes and a palette. The canvas is a model of its own, wide, tall or square, the same at every stage:
+# the shader paints its face (src/ui/world/crafts/batch.ts).
 import math
 
 import numpy as np
@@ -12,8 +12,12 @@ OAK = srgb("#f0dcc0")
 PAINTS = [srgb(c) for c in ("#d9534f", "#efc23f", "#3f79c4", "#4f9a5a", "#f2efe6", "#8a4a7a")]
 
 
-def frame(lead):
-    return (1.2, 0.7, 1.34) if lead else (0.64, 0.52, 1.28)
+# Where a canvas stands, how high the easel is, and each shape's width and height; the same for a crew member and larger for a lead.
+FOOT, TOP = {False: 1.02, True: 0.98}, {False: 1.75, True: 1.94}
+SIZES = {
+    False: {"wide": (0.65, 0.50), "tall": (0.46, 0.60), "square": (0.54, 0.54)},
+    True: {"wide": (1.05, 0.81), "tall": (0.66, 0.86), "square": (0.82, 0.82)},
+}
 
 
 def on_canvas(cy):
@@ -22,9 +26,9 @@ def on_canvas(cy):
 
 def station(b, lead):
     hw = 1.0 if lead else 0.7
-    w, h, cy = frame(lead)
+    w, h = SIZES[lead]["wide"]
     lx = 0.55 if lead else 0.28
-    top, foot = cy + h / 2 + 0.13, cy - h / 2
+    top, foot = TOP[lead], FOOT[lead]
     for sx in (-1, 1):
         b.stick((sx * lx, 0, -0.075), (sx * lx * 0.36, top, 0.096), 0.042, 0.024, tile="wood", tint=OAK, chamfer=0.004)
     b.stick((0, 0, 0.32), (0, top - 0.08, 0.125), 0.04, 0.024, tile="wood", tint=OAK)
@@ -33,22 +37,12 @@ def station(b, lead):
         t = y / top
         z = -0.05 + 0.171 * t
         b.bar((2 * lx * (1 - 0.64 * t) + 0.07, 0.045, 0.02), (0, y, z), tile="wood", tint=OAK)
-    # The ledge the canvas stands on, its lip, and the clamp that holds its top.
+    # The ledge the canvas stands on, and its lip.
     z = -h / 2 * math.sin(TILT)
     b.bar((w + 0.12, 0.026, 0.1), (0, foot - 0.012, z - 0.005), tile="wood", tint=OAK)
     b.bar((w + 0.12, 0.022, 0.01), (0, foot + 0.006, z - 0.05), tile="wood", tint=OAK)
-    b.bar((0.09, 0.03, 0.075), (0, cy + h / 2 * math.cos(TILT) + 0.014, h / 2 * math.sin(TILT) + 0.012), tile="darkwood")
-    for x, y, zz in ((0.05, foot - 0.05, z + 0.03), (0.045, cy + h / 2 + 0.07, 0.05)):
+    for x, y, zz in ((0.05, foot - 0.05, z + 0.03), (0.045, top - 0.12, 0.05)):
         b.tube([(x, y, zz), (x + 0.03, y, zz)], 0.013, 7, "iron", caps=True)
-    # The canvas from behind and its sides: linen folded round a stretcher.
-    keep = b.m
-    b.m = keep @ on_canvas(cy)
-    b.bar((w, h, 0.018), (0, 0, 0.002), tile="plain", tint=srgb("#efe6d2"), end="plain", chamfer=0.003, rough=0.95)
-    for sy in (-1, 1):
-        b.bar((w, 0.045, 0.014), (0, sy * (h / 2 - 0.0225), 0.018), tile="palewood")
-    for sx in (-1, 1) + ((0,) if lead else ()):
-        b.bar((0.045, h - 0.09, 0.0135), (sx * (w / 2 - 0.0225), 0, 0.018), tile="palewood")
-    b.m = keep
     if not b.far:
         rag = [(-w / 2 + 0.02, 0.0), (-w / 2 + 0.05, 0.004), (-w / 2 + 0.09, -0.003), (-w / 2 + 0.12, 0.003)]
         P = [[(x + 0.006 * i, foot + 0.004 - 0.05 * i + (0.01 if i == 3 and j % 2 else 0), z - 0.058 - 0.004 * i + d * (1 + i)) for j, (x, d) in enumerate(rag)] for i in range(4)]
@@ -118,22 +112,28 @@ def palette(b, x, y, z):
         b.blob(0.0125 if i < 5 else 0.024, (x + dx * c + dz * s, y + 0.007, z - dx * s + dz * c), "plain", PAINTS[i] if i < 5 else srgb("#8fa6b8"), rise=0.006 if i < 5 else 0.002, segs=8, seed=130 + i, rough=0.2)
 
 
-def face(b, lead):
-    """The canvas's front, towards the maker: all of the picture, or a wider cut of it for a lead."""
-    w, h, cy = frame(lead)
+def canvas(b, lead, form):
+    """Linen folded round a stretcher, the clamp that holds its top, and its front towards the maker, which takes the picture."""
+    w, h = SIZES[lead][form]
+    cy = FOOT[lead] + h / 2
+    b.bar((0.09, 0.03, 0.075), (0, cy + h / 2 * math.cos(TILT) + 0.014, h / 2 * math.sin(TILT) + 0.012), tile="darkwood")
     b.m = b.m @ on_canvas(cy)
-    cut = (h / w) / (208 / 256)
-    v0 = (1 - cut) * 0.5
+    b.bar((w, h, 0.018), (0, 0, 0.002), tile="plain", tint=srgb("#efe6d2"), end="plain", chamfer=0.003, rough=0.95)
+    for sy in (-1, 1):
+        b.bar((w, 0.045, 0.014), (0, sy * (h / 2 - 0.0225), 0.018), tile="palewood", small=True)
+    for sx in (-1, 1) + ((0,) if lead else ()):
+        b.bar((0.045, h - 0.09, 0.0135), (sx * (w / 2 - 0.0225), 0, 0.018), tile="palewood", small=True)
     n = 1 if b.far else 2
     xs, ys = np.linspace(-w / 2 + 0.001, w / 2 - 0.001, n + 1), np.linspace(-h / 2 + 0.001, h / 2 - 0.001, n + 1)
     # The maker looks along +z, so their right is -x.
     P = [[(x, y, -0.0085) for x in xs[::-1]] for y in ys]
-    UV = [[((0.01 + 0.98 * (0.5 - x / w)) / 4, v0 + cut * (y / h + 0.5)) for x in xs[::-1]] for y in ys]
-    b.grid(P, UV, "pictures", mask=0.75)
+    UV = [[(0.5 - x / w, y / h + 0.5) for x in xs[::-1]] for y in ys]
+    b.grid(P, UV, "canvas", mask=0.75)
 
 
 def models():
     yield "painting", lambda b: station(b, False), True
     yield "painting-lead", lambda b: station(b, True), True
-    yield "canvas", lambda b: face(b, False), False
-    yield "canvas-lead", lambda b: face(b, True), False
+    for lead in (False, True):
+        for form in SIZES[lead]:
+            yield f"canvas-{form}{'-lead' if lead else ''}", (lambda b, lead=lead, form=form: canvas(b, lead, form)), False

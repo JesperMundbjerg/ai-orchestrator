@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { Team, WorldAgent } from "../src/shared/types.ts";
 import { DESK_SIZE } from "../src/ui/world/spatial.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
-import { CRAFTS, crafters, LEAD_CRAFTS, pieceParts, STAGE_S, stageAt, STAGES, stationParts, studio, type Craft, type Part } from "../src/ui/world/crafts.ts";
+import { choosePictures, CRAFTS, crafters, type Hung, LEAD_CRAFTS, pieceParts, PICTURES, roundAt, STAGE_S, stageAt, STAGES, stationParts, studio, type Craft, type Part } from "../src/ui/world/crafts.ts";
 
 const agent = (id: string, extra: Partial<WorldAgent> = {}): WorldAgent => ({
   id, identity: id, name: id, harness: "pi", cwd: null, project: null, branch: null, status: "working", title: null, paneId: null, taskIds: [], teamId: null, role: "member", waitingOnYou: false, doing: null, helpers: [], model: null, sessionName: null, ran: true, ...extra,
@@ -97,4 +97,42 @@ test("the crafts a room starts from differ between teams, so rooms look differen
     first.add(studio(office.corners)[0]!.craft);
   }
   assert.ok(first.size >= 3);
+});
+
+test("a maker's next piece begins when the finished one has stood its while", () => {
+  for (const craft of CRAFTS) for (let i = 1, before = 0; i < 60; i++) {
+    const round = roundAt(craft, i * STAGE_S + 1);
+    assert.equal(round > before, stageAt(craft, i * STAGE_S + 1) === 0, `${craft} after ${i} stages`);
+    before = round;
+  }
+});
+
+test("painters near each other never have the same picture, and nobody paints the same one twice in a row, however they start and move", () => {
+  for (const crew of [5, 12, 80]) {
+    const painters = studio(building(crew).corners).filter((s) => s.craft === "painting");
+    const far = (a: (typeof painters)[number], b: (typeof painters)[number]) => Math.hypot(a.desk.pos[0] - b.desk.pos[0], a.desk.pos[1] - b.desk.pos[1]);
+    const hung = new Map<string, Hung>(), rounds = new Map(painters.map((s) => [s.key, 0])), seen = new Set<number>();
+    for (let step = 0; step < 200; step++) {
+      const before = new Map(hung);
+      choosePictures(painters, (s) => rounds.get(s.key)!, hung);
+      for (const s of painters) {
+        const { round, picture } = hung.get(s.key)!, last = before.get(s.key);
+        seen.add(picture);
+        if (last && last.round !== round) assert.notEqual(picture, last.picture, "the next picture is another");
+        if (last && last.round === round) assert.equal(picture, last.picture, "a picture stays until it is finished");
+        for (const o of [...painters].filter((o) => o !== s).sort((a, b) => far(a, s) - far(b, s)).slice(0, 6)) assert.notEqual(hung.get(o.key)!.picture, picture, `${crew} crew: neighbours at step ${step}`);
+      }
+      // Somebody finishes.
+      const s = painters[(step * 7) % painters.length]!;
+      rounds.set(s.key, rounds.get(s.key)! + 1);
+    }
+    assert.equal(seen.size, PICTURES.length, "every picture gets painted");
+  }
+});
+
+test("two painters who are moved together with the same picture do not keep it both", () => {
+  const painters = studio(building(12).corners).filter((s) => s.craft === "painting").slice(0, 2);
+  const hung = new Map<string, Hung>(painters.map((s) => [s.key, { round: 0, picture: 4 }]));
+  choosePictures(painters, () => 0, hung);
+  assert.notEqual(hung.get(painters[0]!.key)!.picture, hung.get(painters[1]!.key)!.picture);
 });

@@ -6,12 +6,11 @@ import os
 import bpy
 import numpy as np
 
-from craft_pictures import pictures
 
 SIZE = 1024
 # name: (x, y, w, h) in pixels from the top left.
 TILES = {
-    "pictures": (0, 0, 1024, 208),
+    "canvas": (0, 0, 1024, 208),
     "wood": (0, 208, 512, 112), "darkwood": (0, 320, 512, 112), "palewood": (0, 432, 512, 112), "wornwood": (0, 544, 512, 112),
     "turnwood": (512, 208, 512, 128), "enamel": (512, 336, 256, 128),
     "clay": (0, 656, 256, 128), "glaze": (256, 656, 128, 128), "endgrain": (384, 656, 64, 64), "steel": (448, 656, 64, 64),
@@ -176,6 +175,22 @@ def enamel(w, h):
     return np.repeat(tone[..., None], 3, 2), 0.7 * n - 0.4 * chips
 
 
+def brushwork(w, h):
+    """Paint standing on a canvas: strokes across one another over the weave; the picture's own colours are drawn over it."""
+    y, x = np.mgrid[0:h, 0:w].astype(float)
+    rng = np.random.default_rng(141)
+    thick = 0.25 * (np.sin(x * np.pi / 2) * np.sin(y * np.pi / 2))
+    for px, py, a, long, wide in zip(rng.integers(0, w, 2600), rng.integers(0, h, 2600), rng.normal(0.3, 0.8, 2600), rng.uniform(9, 22, 2600), rng.uniform(2.2, 5, 2600)):
+        r = int(long) + 1
+        s = (slice(max(0, py - r), py + r + 1), slice(max(0, px - r), px + r + 1))
+        X, Y = x[s] - px, y[s] - py
+        along, across = X * np.cos(a) + Y * np.sin(a), -X * np.sin(a) + Y * np.cos(a)
+        d = (along / long) ** 2 + (across / wide) ** 2
+        k = np.clip((1 - d) * 2.4, 0, 1)
+        thick[s] += ((0.45 + 0.55 * np.clip(1.3 - d, 0, 1)) * (0.75 + 0.25 * np.sin(across * 2.6 + px)) - thick[s]) * k
+    return np.repeat((0.8 + 0.2 * thick)[..., None], 3, 2), thick
+
+
 def blank(w, h):
     return np.full((h, w, 3), 0.9) + 0.06 * (fbm(w, h, 6, 6, 95) - 0.5)[..., None], 0.2 * fbm(w, h, 12, 12, 96)
 
@@ -188,11 +203,11 @@ def paint_all():
         "wornwood": wood(512, 112, 47, (0.76, 0.62, 0.46), (0.60, 0.46, 0.32), worn=0.8),
         "clay": clay(256, 128), "glaze": glaze(128, 128), "endgrain": endgrain(64, 64),
         "steel": metal(64, 64, 101, (0.76, 0.77, 0.78), 0.22, True), "iron": metal(64, 64, 103, (0.30, 0.31, 0.33), 0.5, False),
-        "linen": linen(64, 64), "bristle": bristle(128, 64), "plain": blank(64, 64), "concrete": concrete(128, 64), "pictures": pictures(),
+        "linen": linen(64, 64), "bristle": bristle(128, 64), "plain": blank(64, 64), "concrete": concrete(128, 64), "canvas": brushwork(1024, 208),
         "roughstone": cut_stone(256, 256), "stone": smooth_stone(256, 256), "turnwood": wood(512, 128, 59, (0.97, 0.95, 0.92), (0.74, 0.67, 0.60), knots=2), "enamel": enamel(256, 128),
     }
     colour, height, relief = np.full((SIZE, SIZE, 3), 0.5), np.zeros((SIZE, SIZE)), np.zeros((SIZE, SIZE))
-    strength = {"wood": 0.9, "darkwood": 0.9, "palewood": 0.8, "wornwood": 1.0, "clay": 0.8, "glaze": 0.4, "endgrain": 0.5, "steel": 0.4, "iron": 0.8, "linen": 1.4, "bristle": 2.4, "plain": 0.6, "concrete": 1.6, "roughstone": 2.2, "stone": 1.0, "turnwood": 0.7, "enamel": 0.7, "pictures": 1.2}
+    strength = {"wood": 0.9, "darkwood": 0.9, "palewood": 0.8, "wornwood": 1.0, "clay": 0.8, "glaze": 0.4, "endgrain": 0.5, "steel": 0.4, "iron": 0.8, "linen": 1.4, "bristle": 2.4, "plain": 0.6, "concrete": 1.6, "roughstone": 2.2, "stone": 1.0, "turnwood": 0.7, "enamel": 0.7, "canvas": 1.2}
     for name, (c, z) in tiles.items():
         x, y, w, h = TILES[name]
         colour[y:y + h, x:x + w] = c

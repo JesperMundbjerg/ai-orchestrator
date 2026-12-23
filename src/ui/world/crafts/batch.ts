@@ -1,9 +1,9 @@
 // The craft stations' models, and the one mesh that draws every station and piece in the office (docs/CRAFTS.md):
 // a BatchedMesh, so whatever stands where, it is one draw call with one material over one atlas, and one more for the
 // shadows. A piece that grows a stage changes which part of the shared geometry it draws; nothing is built again.
-import { BatchedMesh, BufferAttribute, BufferGeometry, Color, Frustum, Matrix4, Mesh, MeshStandardMaterial, ShaderChunk, Sphere, Vector3, Vector4, type BufferAttribute as Attribute, type Camera, type InterleavedBufferAttribute, type Texture } from "three";
+import { BatchedMesh, BufferAttribute, BufferGeometry, Color, Frustum, Matrix4, Mesh, MeshStandardMaterial, ShaderChunk, Sphere, Vector3, Vector4, type BufferAttribute as Attribute, type Camera, type InterleavedBufferAttribute, type Texture, type WebGLRenderer } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { LATHE, onFloor, type Model } from "../crafts.ts";
+import { LATHE, onFloor, PICTURES, type Model, type PaintingStyle } from "../crafts.ts";
 import type { Desk } from "../spatial.ts";
 
 /** Further than this from the eye (m) a station is drawn by its simple version; nearer than NEAR again in full. */
@@ -13,39 +13,71 @@ const NEAR = 10;
 /** Where a model lies in the file's buffers: first vertex, vertices, first index, indices; then the same for its simple version. */
 type Range = [number, number, number, number, number, number, number, number];
 
-export interface Pack { geometry: BufferGeometry | null; models: Record<string, Range>; reach: number; uv: number; map: Texture; normalMap: Texture }
+export interface Pack { geometry: BufferGeometry | null; models: Record<string, Range>; reach: number; uv: number; map: Texture; normalMap: Texture; pictures: Texture }
 
 /** What makers hold in their hands: one geometry a tool and one material for everyone who holds one. */
 export interface Tools { material: MeshStandardMaterial; geometry: Map<string, BufferGeometry> }
 let tools: Tools | null = null;
 export const loadTools = (): Promise<Tools | null> => (tools ? Promise.resolve(tools) : loadCrafts().then(() => tools));
 
+/** The file as it comes: the models in one mesh, and its material's three images. */
+async function read() {
+  const { MeshoptDecoder } = await import("three/addons/libs/meshopt_decoder.module.js");
+  const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(new URL("../models/crafts.glb", import.meta.url).href);
+  let found: Mesh | null = null;
+  gltf.scene.traverse((o) => { if (o instanceof Mesh) found = o; });
+  const mesh = found! as Mesh, { map, normalMap, emissiveMap } = mesh.material as MeshStandardMaterial;
+  return { mesh, images: [map!, normalMap!, emissiveMap!] as const };
+}
+
 let loading: Promise<Pack | null> | null = null;
 /** Fetches the models once while the office is open; null when they did not arrive, and the plain shapes stay. */
 export function loadCrafts(): Promise<Pack | null> {
-  loading ??= import("three/addons/libs/meshopt_decoder.module.js").then(({ MeshoptDecoder }) => new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(new URL("../models/crafts.glb", import.meta.url).href)).then((gltf) => {
-    let found: Mesh | null = null;
-    gltf.scene.traverse((o) => { if (o instanceof Mesh) found = o; });
-    const mesh = found! as Mesh;
+  loading ??= read().then(({ mesh, images: [map, normalMap, pictures] }) => {
     const { models, reach, uv } = mesh.userData as { models: Record<string, Range>; reach: number; uv: number };
-    const { map, normalMap } = mesh.material as MeshStandardMaterial;
-    map!.anisotropy = 4;
-    const pack: Pack = { geometry: mesh.geometry, models, reach, uv, map: map!, normalMap: normalMap! };
+    map.anisotropy = pictures.anisotropy = 4;
+    const pack: Pack = { geometry: mesh.geometry, models, reach, uv, map, normalMap, pictures };
     tools = { material: craftMaterial(pack, false), geometry: new Map(Object.entries(models).filter(([name]) => name.startsWith("tool-")).map(([name, r]) => [name, part(pack, r.slice(0, 4))])) };
     return pack;
-  }, (error: unknown) => {
+  }).catch((error: unknown) => {
     console.error("the craft models did not load", error);
     return null;
   });
   return loading;
 }
 
+const texturesOf = (pack: Pack) => [pack.map, pack.normalMap, pack.pictures];
+
+/** Uploads the textures one at a time and lets their decoded images go: only the GPU has them then. */
+export async function settleCrafts(pack: Pack, gl: WebGLRenderer): Promise<void> {
+  for (const t of texturesOf(pack)) {
+    gl.initTexture(t);
+    if (typeof ImageBitmap !== "undefined" && t.image instanceof ImageBitmap) t.image.close();
+    await new Promise((r) => setTimeout(r, 30));
+  }
+}
+
+/** The browser lost the GPU's memory: the images are fetched again and uploaded anew. */
+export async function restoreCrafts(gl: WebGLRenderer): Promise<void> {
+  const mine = loading, pack = await mine;
+  if (!pack) return;
+  // Until they are back there is nothing to upload.
+  for (const t of texturesOf(pack)) t.version = 0;
+  try {
+    const { images } = await read();
+    if (loading !== mine) return;
+    texturesOf(pack).forEach((t, i) => { t.source.data = images[i]!.image; t.needsUpdate = true; });
+    await settleCrafts(pack, gl);
+  } catch (error) {
+    console.error("the crafts' textures did not load again", error);
+  }
+}
+
 /** The office has closed: whatever is still held of them goes, and the next one fetches them again (from the browser's cache). */
 export function forgetCrafts() {
+  void loading?.then((pack) => { for (const t of pack ? texturesOf(pack) : []) t.dispose(); });
   loading = null;
   if (!tools) return;
-  tools.material.map?.dispose();
-  tools.material.normalMap?.dispose();
   tools.material.dispose();
   for (const geometry of tools.geometry.values()) geometry.dispose();
   tools = null;
@@ -71,41 +103,98 @@ function part(pack: Pack, [firstVertex, vertices, firstIndex, indices]: number[]
   return out;
 }
 
+const STYLES: PaintingStyle[] = ["oil", "abstract", "flat", "wash", "master"];
+
 /**
- * A painting as far as it has come, from the finished picture in the atlas: 0 a primed canvas, 1 a charcoal drawing over
- * a thin wash, 2 its upper half laid in with broad dabs, 3 all of it, 4 smaller dabs, 5 finished but for the lower part, 6 done.
- * Each part has its turn a little earlier or later than its neighbour, so the work's edge is ragged like brushwork.
+ * A painting as far as it has come, from the finished picture on its sheet: 0 the bare canvas, 6 done. In between each style
+ * grows its own way. Oil: a charcoal drawing, then dabs from the top down, broad ones and smaller. Abstract: a coloured
+ * ground, then the whole of it at once, ever more definite. Flat: a pencil outline, then colour by colour, the lightest
+ * first and the black last. Wash: faint pencil on paper, then the pale washes and darker over them. Master: a drawing on a brown
+ * ground, the whole in browns, and the colours glazed over it.
  */
 const PAINTING = /* glsl */ `
-  vec3 dabs( vec2 at, float across, float lod ) {
-    vec2 cell = vec2( across, across * 1.25 );
-    vec2 p = at * cell;
+  uniform sampler2D pictures;
+  const int STYLE[ ${PICTURES.length} ] = int[]( ${PICTURES.map((p) => STYLES.indexOf(p.style)).join(", ")} );
+  vec2 pictureAt( vec2 cell, vec2 at, float pad ) { return ( cell + clamp( at, pad, 1.0 - pad ) ) * 0.25; }
+  vec3 seen( vec2 cell, vec2 at, float lod ) { return textureLod( pictures, pictureAt( cell, at, 0.5 * exp2( min( lod, 7.0 ) ) / 256.0 ), lod ).rgb; }
+  float tone( vec3 c ) { return dot( sqrt( c ), vec3( 0.3, 0.6, 0.1 ) ); }
+  float speck( vec2 p ) { return fract( sin( dot( floor( p ), vec2( 12.99, 78.23 ) ) ) * 43758.5 ); }
+  vec3 dabs( vec2 cell, vec2 at, float across, float lod ) {
+    vec2 n = vec2( across, across * 1.25 );
+    vec2 p = at * n;
     p += 0.33 * vec2( sin( p.y * 2.1 + p.x * 0.7 ), sin( p.x * 1.7 + p.y * 0.9 ) );
-    float row = floor( p.y );
-    float shift = 0.5 * mod( row, 2.0 );
-    vec2 q = ( vec2( floor( p.x + shift ) + 0.5 - shift, row + 0.5 ) ) / cell;
-    float stroke = 0.94 + 0.1 * fract( sin( dot( floor( vec2( p.x + shift, row ) ), vec2( 12.99, 78.23 ) ) ) * 43758.5 );
-    q = clamp( q, 0.02, 0.98 );
-    return textureLod( map, vec2( ( floor( vMapUv.x * 4.0 ) + q.x ) * 0.25, q.y * 0.203125 ), lod ).rgb * stroke;
+    float row = floor( p.y ), shift = 0.5 * mod( row, 2.0 );
+    vec2 q = vec2( floor( p.x + shift ) + 0.5 - shift, row + 0.5 ) / n;
+    return seen( cell, q, lod ) * ( 0.94 + 0.1 * speck( vec2( p.x + shift, row ) ) );
   }
-  float tone( vec2 uv ) { return dot( sqrt( textureLod( map, uv, 1.6 ).rgb ), vec3( 0.3, 0.6, 0.1 ) ); }
-  vec3 painting( vec2 uv, float stage, vec3 done, inout float bump ) {
-    vec2 at = vec2( fract( uv.x * 4.0 ), uv.y / 0.203125 );
+  /** How much of a drawn line runs here: where the picture's tone changes. */
+  float drawnLine( vec2 cell, vec2 at, float wide, float lod ) {
+    vec2 d = vec2( wide, 0.0 );
+    return abs( tone( seen( cell, at + d.xy, lod ) ) - tone( seen( cell, at - d.xy, lod ) ) ) + abs( tone( seen( cell, at + d.yx, lod ) ) - tone( seen( cell, at - d.yx, lod ) ) );
+  }
+  vec3 painting( vec2 at, float shown, float relief, inout float bump, inout float sheen ) {
+    float picture = floor( shown / 16.0 ), stage = shown - picture * 16.0;
+    vec2 cell = vec2( mod( picture, 4.0 ), floor( picture * 0.25 ) );
+    int style = STYLE[ int( picture ) ];
+    vec2 dx = dFdx( at ), dy = dFdy( at );
+    float pad = min( 0.06, 128.0 * max( length( dx ), length( dy ) ) / 256.0 + 0.002 );
+    // Finished: the strokes' own light and dark add what 256 pixels cannot hold.
+    vec3 done = textureGrad( pictures, pictureAt( cell, at, pad ), dx * 0.25, dy * 0.25 ).rgb;
+    float thick = style == 2 ? 0.12 : style == 3 ? 0.18 : style == 4 ? 0.35 : 1.0;
+    done *= 1.0 + ( relief - 0.8 ) * 0.7 * thick;
     vec3 primed = vec3( 0.93, 0.91, 0.85 );
-    bump *= smoothstep( 2.5, 6.0, stage );
+    bump *= thick * smoothstep( 1.5, 5.0, stage );
+    sheen = style == 4 ? 0.62 : style == 3 ? 1.5 : 1.0;
     if ( stage > 5.5 ) return done;
     if ( stage < 0.5 ) return primed;
-    vec2 d = vec2( 1.0 / 420.0, 0.0 );
-    float line = abs( tone( uv + d.xy ) - tone( uv - d.xy ) ) + abs( tone( uv + d.yx ) - tone( uv - d.yx ) );
-    float grain = 0.6 + 0.4 * fract( sin( dot( floor( at * vec2( 260.0, 210.0 ) ), vec2( 12.99, 78.23 ) ) ) * 43758.5 );
-    vec3 wash = mix( primed, vec3( 0.72, 0.50, 0.30 ), 0.22 + 0.08 * sin( at.x * 9.0 + 4.0 * sin( at.y * 7.0 ) ) );
-    vec3 drawn = mix( wash, vec3( 0.09, 0.08, 0.08 ), smoothstep( 0.05, 0.16, line ) * grain * 0.85 );
-    if ( stage < 1.5 ) return drawn;
-    float turn = at.y + 0.07 * sin( at.x * 17.0 + 3.0 * sin( at.y * 23.0 ) ) + 0.04 * sin( at.x * 41.0 );
-    if ( stage < 2.5 ) return turn < 0.52 ? dabs( at, 11.0, 3.0 ) : drawn;
-    if ( stage < 3.5 ) return turn < 0.52 ? dabs( at, 19.0, 2.5 ) : dabs( at, 11.0, 3.0 );
-    if ( stage < 4.5 ) return turn < 0.6 ? dabs( at, 44.0, 1.5 ) : dabs( at, 24.0, 2.0 );
-    return turn < 0.62 ? done : dabs( at, 44.0, 1.5 );
+    float ragged = 0.07 * sin( at.x * 17.0 + 3.0 * sin( at.y * 23.0 ) ) + 0.04 * sin( at.x * 41.0 );
+    float grain = 0.6 + 0.4 * speck( at * vec2( 260.0, 210.0 ) );
+    if ( style == 0 ) {
+      vec3 wash = mix( primed, vec3( 0.72, 0.50, 0.30 ), 0.22 + 0.08 * sin( at.x * 9.0 + 4.0 * sin( at.y * 7.0 ) ) );
+      vec3 drawn = mix( wash, vec3( 0.09, 0.08, 0.08 ), smoothstep( 0.05, 0.15, drawnLine( cell, at, 0.007, 2.5 ) ) * grain * 0.8 );
+      if ( stage < 1.5 ) return drawn;
+      float turn = at.y + ragged;
+      if ( stage < 2.5 ) return turn < 0.52 ? dabs( cell, at, 11.0, 3.0 ) : drawn;
+      if ( stage < 3.5 ) return turn < 0.52 ? dabs( cell, at, 19.0, 2.5 ) : dabs( cell, at, 11.0, 3.0 );
+      if ( stage < 4.5 ) return turn < 0.6 ? dabs( cell, at, 44.0, 1.5 ) : dabs( cell, at, 24.0, 2.0 );
+      return turn < 0.62 ? done : dabs( cell, at, 44.0, 1.5 );
+    }
+    if ( style == 1 ) {
+      vec3 ground = seen( cell, vec2( 0.5 ), 8.0 ) * ( 0.85 + 0.3 * relief );
+      if ( stage < 1.5 ) return mix( ground, vec3( 0.93, 0.88, 0.76 ), smoothstep( 0.10, 0.24, drawnLine( cell, at, 0.007, 2.6 ) ) * grain * 0.75 );
+      // Its masses, each a sweep of a wide brush, more of them a stage.
+      vec2 sweep = vec2( at.x + at.y * 0.35, at.y - at.x * 0.2 );
+      float order = speck( sweep * vec2( 3.0, 11.0 ) + 3.0 );
+      if ( stage < 2.5 ) return order < 0.55 ? dabs( cell, at, 7.0, 3.5 ) : ground;
+      if ( stage < 3.5 ) return order < 0.55 ? dabs( cell, at, 14.0, 2.5 ) : dabs( cell, at, 7.0, 3.5 );
+      if ( stage < 4.5 ) return dabs( cell, at, 26.0, 1.8 );
+      return order < 0.55 ? done : dabs( cell, at, 26.0, 1.8 );
+    }
+    if ( style == 2 ) {
+      vec3 drawn = mix( primed, vec3( 0.20, 0.27, 0.42 ), smoothstep( 0.07, 0.16, drawnLine( cell, at, 0.004, 0.5 ) ) * 0.75 );
+      float light = tone( seen( cell, at, 0.0 ) );
+      float reached = stage < 1.5 ? 2.0 : stage < 2.5 ? 0.7 : stage < 3.5 ? 0.5 : stage < 4.5 ? 0.26 : 0.12;
+      return light > reached ? done : drawn;
+    }
+    if ( style == 3 ) {
+      vec3 paper = vec3( 0.88, 0.84, 0.74 );
+      vec3 drawn = paper * ( 1.0 - 0.35 * smoothstep( 0.10, 0.3, drawnLine( cell, at, 0.004, 1.2 ) ) * grain );
+      if ( stage < 1.5 ) return drawn;
+      // No wash yet darker than this; still wet, the first ones have run a little.
+      float deepest = stage < 2.5 ? 0.78 : stage < 3.5 ? 0.62 : stage < 4.5 ? 0.44 : 0.27;
+      vec3 c = seen( cell, at + 0.004 * ragged, max( 0.0, 3.4 - stage * 0.7 ) );
+      float light = tone( c ), lift = max( light, deepest ) / max( light, 0.05 );
+      return min( mix( c * lift * lift, vec3( deepest * deepest ) * vec3( 1.02, 1.0, 0.97 ), light < deepest ? 0.35 : 0.0 ), paper ) * mix( drawn / paper, vec3( 1.0 ), stage * 0.18 );
+    }
+    vec3 brown = vec3( 0.30, 0.17, 0.08 ) * ( 0.8 + 0.35 * relief );
+    if ( stage < 1.5 ) return mix( brown, vec3( 0.03, 0.02, 0.01 ), smoothstep( 0.05, 0.18, drawnLine( cell, at, 0.005, 1.8 ) ) * grain * 0.9 );
+    float soft = stage < 2.5 ? 3.0 : stage < 3.5 ? 1.5 : 1.0;
+    vec3 c = seen( cell, at, soft );
+    float light = tone( c );
+    vec3 browns = mix( vec3( 0.035, 0.02, 0.012 ), vec3( 0.80, 0.62, 0.38 ), light * light * 1.15 );
+    if ( stage < 3.5 ) return browns;
+    if ( stage < 4.5 ) return mix( browns, c, 0.45 );
+    return mix( mix( browns, c, 0.45 ), done, smoothstep( 0.05, -0.05, at.y + ragged - 0.6 ) );
   }
 `;
 
@@ -120,30 +209,30 @@ function craftMaterial(pack: Pack, batched: boolean): MeshStandardMaterial {
   material.name = "crafts";
   material.customProgramCacheKey = () => `crafts-${batched}`;
   material.onBeforeCompile = (shader) => {
+    shader.uniforms.pictures = { value: pack.pictures };
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nattribute vec4 stuff;\nvarying vec4 vStuff;\nvarying vec4 vPiece;\nvarying float vPainted;")
+      .replace("#include <common>", "#include <common>\nattribute vec4 stuff;\nvarying vec4 vStuff;\nvarying vec4 vPiece;\nvarying vec2 vPainted;\nvarying vec2 vOnCanvas;")
       .replace("#include <color_vertex>", /* glsl */ `
         vColor = color;
         vStuff = stuff;
         vPiece = ${batched ? "getBatchingColor( getIndirectIndex( gl_DrawID ) )" : "vec4( 1.0 )"};
-        vPainted = 0.0;
+        // A canvas (0.75) shows a picture, so far painted; its place in the atlas is only the paint's relief.
+        vPainted = vec2( 0.0 );
+        vOnCanvas = vec2( uv.x, uv.y / 0.203125 );
         if ( stuff.r > 0.4 && stuff.r < 0.9 ) {
-          // A canvas (0.75): which of the pictures side by side it shows, and how far it is painted.
-          float shift = floor( vPiece.a / 16.0 ) * 0.25;
-          vMapUv.x += shift;
-          vNormalMapUv.x += shift;
-          vPainted = 1.0 + mod( vPiece.a, 16.0 );
+          vPainted = vec2( 1.0, vPiece.a );
           vStuff.r = 0.0;
         } else if ( stuff.r > 0.9 && vPiece.a > 0.5 ) vStuff.g *= 0.36; // Oiled wood shines.`);
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying vec4 vStuff;\nvarying vec4 vPiece;\nvarying float vPainted;")
+      .replace("#include <common>", "#include <common>\nvarying vec4 vStuff;\nvarying vec4 vPiece;\nvarying vec2 vPainted;\nvarying vec2 vOnCanvas;")
       .replace("#include <map_pars_fragment>", `#include <map_pars_fragment>\n${PAINTING}`)
       .replace("#include <color_fragment>", /* glsl */ `
         float craftBump = vStuff.a;
-        if ( vPainted > 0.5 ) diffuseColor.rgb = painting( vMapUv, vPainted - 1.0, diffuseColor.rgb, craftBump );
+        float craftSheen = 1.0;
+        if ( vPainted.x > 0.5 ) diffuseColor.rgb = painting( vOnCanvas, floor( vPainted.y + 0.5 ), sqrt( diffuseColor.r ), craftBump, craftSheen );
         float craftTone = dot( diffuseColor.rgb, vec3( 0.3, 0.6, 0.1 ) );
         diffuseColor.rgb *= vColor.rgb * vColor.rgb * mix( vec3( 1.0 ), vPiece.rgb, vStuff.r );`)
-      .replace("#include <roughnessmap_fragment>", "float roughnessFactor = clamp( vStuff.g + ( 0.45 - craftTone ) * 0.18 * vStuff.g, 0.06, 1.0 );")
+      .replace("#include <roughnessmap_fragment>", "float roughnessFactor = clamp( ( vStuff.g + ( 0.45 - craftTone ) * 0.18 * vStuff.g ) * craftSheen, 0.06, 1.0 );")
       .replace("#include <metalnessmap_fragment>", "float metalnessFactor = vStuff.b;")
       .replace("#include <normal_fragment_maps>", ShaderChunk.normal_fragment_maps.replace("mapN.xy *= normalScale;", "mapN.xy *= normalScale * craftBump;"))
       .replace("#include <aomap_fragment>", /* glsl */ `

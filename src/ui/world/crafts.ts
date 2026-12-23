@@ -215,7 +215,7 @@ function canvas(cw: number, ch: number, cy: number, strokes: Stroke[], layer: nu
 }
 
 /** Three pictures a painter works on: a landscape, the sea, and blocks of colour. */
-const PICTURES: Stroke[][] = [
+const ROUGH_PICTURES: Stroke[][] = [
   [
     { u: 0, v: 0.2, w: 0.96, h: 0.56, color: "#8fc3e8" },
     { u: 0, v: -0.27, w: 0.96, h: 0.42, color: "#7fb069" },
@@ -340,7 +340,7 @@ export function pieceParts(craft: Craft, lead: boolean, stage: number, seed: num
       return joinery(lead, stage);
     case "painting": {
       const [cw, ch, cy] = lead ? [1.2, 0.7, 1.34] : [0.64, 0.52, 1.28];
-      return canvas(cw, ch, cy, PICTURES[seed % PICTURES.length]!.slice(0, stage), 1);
+      return canvas(cw, ch, cy, ROUGH_PICTURES[seed % ROUGH_PICTURES.length]!.slice(0, stage), 1);
     }
     case "pottery":
       return pot(stage, seed);
@@ -360,14 +360,48 @@ export interface Model {
   turns?: "wheel" | "lathe";
   /** Sanded and oiled: it shines. */
   oiled?: boolean;
-  /** Which of the pictures side by side in the atlas it shows. */
+  /** Which of the PICTURES it shows. */
   variant?: number;
   /** How far the shader has painted it: a canvas is one model at every stage. */
   stage?: number;
 }
 
-/** How many pictures painters choose from (scripts/blender/craft_pictures.py). */
-const PAINTINGS = 4;
+export type CanvasShape = "wide" | "tall" | "square";
+/** How a picture is painted, which is also how it grows (crafts/batch.ts). */
+export type PaintingStyle = "oil" | "abstract" | "flat" | "wash" | "master";
+/** The pictures painters choose from, in the order they lie on their sheet (scripts/blender/craft_pictures.py, PICTURES). */
+export const PICTURES: ReadonlyArray<{ name: string; style: PaintingStyle; shape: CanvasShape }> = [
+  { name: "lake", style: "oil", shape: "wide" }, { name: "night street", style: "oil", shape: "tall" }, { name: "cat", style: "flat", shape: "square" }, { name: "storm", style: "master", shape: "wide" },
+  { name: "heron", style: "wash", shape: "tall" }, { name: "sunflowers", style: "oil", shape: "wide" }, { name: "ribbons", style: "abstract", shape: "square" }, { name: "sitter", style: "master", shape: "tall" },
+  { name: "harbour", style: "flat", shape: "wide" }, { name: "birches", style: "wash", shape: "tall" }, { name: "lemons", style: "oil", shape: "square" }, { name: "village", style: "oil", shape: "wide" },
+  { name: "balloon", style: "flat", shape: "tall" }, { name: "horse", style: "wash", shape: "wide" }, { name: "jug", style: "master", shape: "wide" }, { name: "shapes", style: "abstract", shape: "wide" },
+];
+
+/** Which of a maker's pieces this many seconds of work have come to: 0 their first, 1 the next. */
+export const roundAt = (craft: Craft, seconds: number) => Math.floor(Math.max(0, seconds) / STAGE_S / (STAGES[craft] + 1 + HOLD));
+
+/** What stands on a painter's easel: their how-manieth picture, and which. */
+export interface Hung { round: number; picture: number }
+/** As many of a painter's nearest colleagues never have the same picture; leaves two to choose from besides their last. */
+const APART = PICTURES.length - 3;
+/** So near that a painter gives up a picture under way because a colleague has it too. */
+const BESIDE = 6;
+
+/**
+ * Gives a picture to every painter who has none yet or has begun a new one: another than their last, and than what their
+ * nearest colleagues have. One who has the picture of a colleague right beside them (they were moved together) changes too.
+ */
+export function choosePictures(painters: Station[], roundOf: (s: Station) => number, hung: Map<string, Hung>): void {
+  for (const s of painters) {
+    const had = hung.get(s.key), round = roundOf(s);
+    const near = painters.filter((o) => o !== s && hung.has(o.key))
+      .map((o) => ({ picture: hung.get(o.key)!.picture, far: Math.hypot(o.desk.pos[0] - s.desk.pos[0], o.desk.pos[1] - s.desk.pos[1]) }))
+      .sort((a, b) => a.far - b.far).slice(0, APART).map((o) => o.picture);
+    if (had?.round === round && !near.slice(0, BESIDE).includes(had.picture)) continue;
+    const free = PICTURES.map((_, i) => i).filter((i) => i !== had?.picture && !near.includes(i));
+    hung.set(s.key, { round, picture: free[hash(`${s.seed}:${round}`) % free.length]! });
+  }
+}
 
 /** Clay as it comes off the bag, wet, by the piece's seed. */
 const WET_CLAYS = ["#cf7d54", "#d9a478", "#b97a5c"];
@@ -384,15 +418,15 @@ export function stationModels(craft: Craft, lead: boolean): Model[] {
 
 const turnedName = (shape: string, stage: number) => `${stage < 3 && (shape === "candlestick" || shape === "vase") ? "blank" : shape}-${stage}`;
 
-/** The one model that is the piece at a stage. */
-export function pieceModel(craft: Craft, lead: boolean, stage: number, seed: number): Model {
+/** The one model that is the piece at a stage; a painter's is the picture they chose (choosePictures). */
+export function pieceModel(craft: Craft, lead: boolean, stage: number, seed: number, picture = seed % PICTURES.length): Model {
   switch (craft) {
     case "pottery":
       return { name: `pot-${stage}`, tint: stage >= STAGES.pottery ? GLAZES[seed % GLAZES.length]! : WET_CLAYS[seed % WET_CLAYS.length]!, turns: "wheel" };
     case "woodwork":
       return { name: `${lead ? "table" : seed % 2 ? "stool" : "chair"}-${stage}` };
     case "painting":
-      return { name: lead ? "canvas-lead" : "canvas", variant: seed % PAINTINGS, stage };
+      return { name: `canvas-${PICTURES[picture]!.shape}${lead ? "-lead" : ""}`, variant: picture, stage };
     case "sculpture":
       return { name: `bust-${stage}`, tint: STONES[seed % STONES.length]! };
     case "woodturning":
