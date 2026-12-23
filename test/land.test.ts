@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { packagesThatDiffer, readSuite } from "../scripts/lib/land/checks.ts";
-import { backupIfMigrating, builtFrom, quietNow } from "../scripts/lib/land/live.ts";
+import { backupIfMigrating, builtFrom, leadsToWarn, quietNow } from "../scripts/lib/land/live.ts";
 import { checkoutAt, recordBuild } from "../scripts/restart-office.ts";
 
 const STAND_IN = fileURLToPath(new URL("land-stand-in.ts", import.meta.url));
@@ -464,4 +464,13 @@ test("restart-office says in dist which commit it built, and an unclean checkout
   writeFileSync(join(s.main, "src/a.ts"), "edited\n");
   recordBuild(s.main, before);
   assert.equal(builtFrom(join(s.main, "dist")), null);
+});
+
+test("every lead of a working team hears of a restart, but not the one who lands", () => {
+  const agent = (id: string, teamId: string | null, role: "lead" | "member" = "lead", status: "working" | "offline" = "working") => ({ id, name: id.toUpperCase(), teamId, role, status });
+  const world = { teams: [{ id: "t1", status: "working" as const }, { id: "t2", status: "working" as const }, { id: "t3", status: "idle" as const }],
+    agents: [agent("ann", "t1"), agent("bo", "t2"), agent("cy", "t2", "member"), agent("di", "t3"), agent("ed", "t2", "lead", "offline"), agent("flo", null)] };
+  assert.deepEqual(leadsToWarn(world, "ann"), ["BO"]);
+  assert.deepEqual(leadsToWarn(world, "cy"), ["ANN", "BO"], "a member who lands still tells every lead, their own too");
+  assert.deepEqual(leadsToWarn(world, null), ["ANN", "BO"]);
 });

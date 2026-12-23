@@ -27,7 +27,7 @@ export interface LandConfig {
   database: string;
   office: () => { pid: number; start: number | null } | null;
   answers: () => Promise<boolean>;
-  /** Who leads a team that is working, but not the caller's own. */
+  /** Who leads a team that is working, without the one who lands. */
   leads: () => Promise<string[]>;
   warn: (name: string, text: string) => Promise<void>;
   times: { quiet: number; look: number; quietLimit: number; warn: number; down: number; lockPoll: number; lockSay: number; lockLimit: number };
@@ -353,7 +353,7 @@ export class Worker {
     let names: string[];
     try { names = await this.c.leads(); } catch (err) { this.notes.push(`no lead was warned of the restart: ${(err as Error).message}`); return; }
     const missed = (await Promise.all(names.map((name) => this.c.warn(name, text).then(() => null, (err: Error) => `${name} (${err.message.trim().slice(0, 120)})`)))).filter((x) => x !== null);
-    this.say(names.length ? `told: ${names.filter((n) => !missed.some((m) => m.startsWith(`${n} (`))).join(", ") || "nobody"}` : "no other team is working");
+    this.say(names.length ? `told: ${names.filter((n) => !missed.some((m) => m.startsWith(`${n} (`))).join(", ") || "nobody"}` : "no other lead is working");
     if (missed.length) this.notes.push(`not sure the warning reached ${missed.join(", ")}`);
   }
 

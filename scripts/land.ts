@@ -7,9 +7,12 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { session } from "../src/cli/inbox.ts";
+import { createAgentClient } from "../src/shared/agent-client.ts";
 import type { WorldAgent, WorldTeam } from "../src/shared/types.ts";
 import { land } from "./lib/land/command.ts";
 import { gitIn } from "./lib/land/git.ts";
+import { leadsToWarn } from "./lib/land/live.ts";
 import type { LandConfig } from "./lib/land/run.ts";
 import { startOf } from "./lib/land/store.ts";
 import { answers, listener } from "./restart-office.ts";
@@ -32,10 +35,11 @@ const config: LandConfig = {
   database: join(data, "inbox.sqlite"),
   office: () => { const pid = listener(port); return pid === null ? null : { pid, start: startOf(pid) }; },
   answers: () => answers(port),
+  // The one who lands is known by the session the command was typed in, wherever it was typed. Not known: every lead is told.
   leads: async () => {
+    const me = await (async () => createAgentClient({ baseUrl: `http://127.0.0.1:${port}`, session: session() }).team())().then((t) => t.agentId, () => null);
     const world = await (await fetch(`http://127.0.0.1:${port}/api/world`, { signal: AbortSignal.timeout(15_000) })).json() as { teams: WorldTeam[]; agents: WorldAgent[] };
-    return world.teams.filter((t) => t.status === "working" && t.path !== here)
-      .flatMap((t) => world.agents.filter((a) => a.teamId === t.id && a.role === "lead" && a.status !== "offline").map((a) => a.name));
+    return leadsToWarn(world, me);
   },
   // From the session that typed the command, as its environment names it.
   warn: async (name, text) => { await promisify(execFile)(join(main, "bin/inbox"), ["say", name, text], { cwd: here, timeout: 30_000 }); },
