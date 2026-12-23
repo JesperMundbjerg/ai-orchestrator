@@ -27,7 +27,7 @@ async function office(t: { after: (fn: () => void | Promise<void>) => void }) {
   const inbox = new Inbox(db, join(dir, "files"), noPresence);
   const pane = (name: string): LiveAgent => ({ paneId: name, cwd: join(dir, name), harness: "pi", sessionId: name, status: "working", title: null, name });
   // A session the office runs is live under its handle, with no session id (sdk-source.ts).
-  const live = [...["lead", "crew"].map(pane), { paneId: "sdk:00000000000000aa", cwd: join(dir, "ada"), harness: "claude" as const, sessionId: null, status: "idle" as const, title: null, name: "ada" }];
+  const live: LiveAgent[] = [...["lead", "crew"].map(pane), { paneId: "sdk:00000000000000aa", cwd: join(dir, "ada"), harness: "claude" as const, sessionId: null, status: "idle" as const, title: null, name: "ada" }];
   const none = async () => { throw new Error("unused"); };
   const world = new World(db, {
     available: () => true, live: () => live, prompt: async () => {}, notify: async () => {},
@@ -57,7 +57,7 @@ async function office(t: { after: (fn: () => void | Promise<void>) => void }) {
     clients.push(client);
     return client;
   };
-  return { world, agent, connect, port, dir, team, clients };
+  return { world, agent, connect, port, dir, team, clients, live };
 }
 
 /** A client's end of `serveMcp` run in this process over two streams, so a test sets how often it asks the seat. */
@@ -72,9 +72,9 @@ function streamTransport(input: PassThrough, output: PassThrough): Transport {
 }
 
 /** `inbox mcp` for one of the office's panes, in this process, asking its seat every `seatMs`; it counts the harness's re-list notices. */
-async function served(o: Awaited<ReturnType<typeof office>>, name: string, seatMs: number) {
+async function served(o: Awaited<ReturnType<typeof office>>, name: string, seatMs: number, handle?: string) {
   const toServer = new PassThrough(); const toClient = new PassThrough();
-  await serveMcp({ harness: "pi", sessionId: name, cwd: join(o.dir, name) }, { baseUrl: `http://127.0.0.1:${o.port}`, input: toServer, output: toClient, seatMs });
+  await serveMcp(handle ? { paneId: handle, cwd: join(o.dir, name) } : { harness: "pi", sessionId: name, cwd: join(o.dir, name) }, { baseUrl: `http://127.0.0.1:${o.port}`, input: toServer, output: toClient, seatMs });
   const client = new Client({ name: "test-harness", version: "1.0.0" });
   let changed = 0; let wake: (() => void) | null = null;
   client.setNotificationHandler(ToolListChangedNotificationSchema, async () => { changed++; wake?.(); });
@@ -155,6 +155,29 @@ test("a tool its seat gained since it was last asked is served at once, and a to
   assert.doesNotMatch((guide.content as Array<{ text: string }>)[0]!.text, /not one of your office tools/, "asked again before refusing");
   assert.equal(crew.changed(), 1, "and the harness lists them again");
   assert.match(((await crew.client.callTool({ name: "report", arguments: {} })).content as Array<{ text: string }>)[0]!.text, /not one of your office tools/, "a lead has no report");
+});
+
+test("a lead whose session lists its tools before the office knows it is served a lead's tools once it does, without anyone calling a tool; one call finds them at once too", async (t) => {
+  const LEADS = ["say", "team", "decide", "milestone", "withdraw", "crew_guide", "crew_start", "crew_finish", "crew_revive", "unlanded", "lane_status", "lane_recover"];
+  const handle = "sdk:00000000000000aa";
+  for (const calls of [false, true]) {
+    const o = await office(t);
+    o.world.updateAgent(o.agent("lead").id, { role: "member" });
+    o.world.updateAgent(o.agent(handle).id, { role: "lead" });
+    // The office starts the session and waits for it to come up: until then its handle is nobody's.
+    const [ada] = o.live.splice(o.live.findIndex((a) => a.paneId === handle), 1);
+    o.world.invalidate();
+    const lead = await served(o, "ada", 60_000, handle);
+    assert.deepEqual(await lead.names(), ["say", "team", "report"], "what every agent has, until the office says its seat");
+    o.live.push(ada!);
+    o.world.invalidate();
+    const relist = lead.relist();
+    if (calls) assert.equal((await lead.client.callTool({ name: "team", arguments: {} })).isError, undefined);
+    await relist;
+    assert.deepEqual(await lead.names(), LEADS);
+    assert.equal(lead.changed(), 1, "told once");
+    assert.equal(o.world.messages.talkOf(o.agent(handle).id), 2);
+  }
 });
 
 test("a team that gains a pipeline after its sessions started has the pipeline's tools; an unchanged seat is never re-listed", async (t) => {
