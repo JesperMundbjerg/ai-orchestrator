@@ -324,7 +324,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
   tool({
     name: "crew_revive", roles: ["lead"], core: [],
-    description: "Bring back a member in its conversation: one a restart cut, or in a revived project one finished.",
+    description: "Bring back a member in its conversation: one a restart or a refused finish cut, or in a revived project one finished.",
     parameters: Type.Object({ member: str() }),
     async run(a, context) {
       const back = await context.client.crewRevive({ member: a.member }, { timeoutMs: 120_000 });

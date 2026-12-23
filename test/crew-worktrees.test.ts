@@ -18,7 +18,7 @@ import { createInboxServer } from "../src/server/http.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { parseAdapter } from "../src/server/adapter.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
-import { freePort, portBusy, processesIn, removeWorktreeWithGit } from "../src/server/worktrees.ts";
+import { freePort, notStartedBy, portBusy, processesIn, removeWorktreeWithGit } from "../src/server/worktrees.ts";
 import { git, gitTemplates, listenMade, noPresence, tempDir } from "./helpers.ts";
 
 const run = promisify(execFile);
@@ -68,6 +68,7 @@ function office(t: TestContext, herdr = true, custom: AgentSource | null = null)
   let up = herdr;
   let paneFails: string | null = null;
   let onClose = () => {};
+  let shells: Record<string, number[]> | null = null;
   let panes = 0;
   let roots = 0;
   const created: Array<{ path: string; base: string | null }> = [];
@@ -91,6 +92,7 @@ function office(t: TestContext, herdr = true, custom: AgentSource | null = null)
     startAgent: async () => {},
     closePane: async (paneId) => { closed.push(paneId); onClose(); },
     panes: async () => [],
+    paneProcesses: async (paneId) => { if (!shells?.[paneId]) throw new Error("herdr cannot say"); return shells[paneId]; },
     workspaces: async () => [],
     closeWorkspace: async () => {},
     removeWorktree: async (repoRoot, path) => void git(repoRoot, "worktree", "remove", path),
@@ -102,6 +104,7 @@ function office(t: TestContext, herdr = true, custom: AgentSource | null = null)
     setLive: (next: LiveAgent[]) => void (live = next),
     herdr: (on: boolean) => void (up = on),
     failPane: (why: string | null) => void (paneFails = why),
+    shellOf: (next: Record<string, number[]>) => void (shells = next),
     whenClosing: (act: () => void) => void (onClose = act),
   };
 }
@@ -356,7 +359,7 @@ test("finishing a crew worktree never stops what still runs in it, such as its d
   t.after(() => { if (server.exitCode === null && server.signalCode === null) server.kill("SIGKILL"); });
 
   await assert.rejects(o.world.finishWorktree(mate, "server"), (e: { status: number; code: string; message: string }) =>
-    e.status === 409 && e.code === "finish_running" && new RegExp(`node \\(pid ${server.pid}\\) still runs in .*which the office did not start and does not stop`).test(e.message));
+    e.status === 409 && e.code === "finish_running" && new RegExp(`node \\(pid ${server.pid}\\) runs in .*which the office did not start and does not stop.*Nothing was closed or removed`).test(e.message));
   assert.equal(server.exitCode, null, "still running");
   assert.ok(existsSync(made.path) && branchExists(root, "worktree-server"));
   assert.deepEqual(crewOf(o, team.id), [{ path: made.path, devPort: range[0] }]);
@@ -671,6 +674,56 @@ test("what runs in a folder is an answer or an error, never nothing because the 
   await assert.rejects(processesIn(dir, lsofIs(t, "exit 1")), unknown(/it said nothing/), "silent, as when it could read no one");
   await assert.rejects(processesIn(dir, lsofIs(t, `printf 'p7\\ncnode\\nn${dir}\\n'; exec sleep 5`), 300), unknown(/did not finish in time/), "stopped part way, whatever it had said");
   assert.deepEqual(await processesIn(dir, lsofIs(t, `printf 'p7\\ncnode\\nn${dir}/app\\n'; exit 1`)), [{ pid: 7, command: "node" }], "exit 1 with an answer is an answer");
+});
+
+test("with herdr, what runs in a crew worktree outside the panes about to close refuses while everyone is still there; what a pane runs does not", async (t) => {
+  const { root, o, team, mate } = await project(t);
+  const made = await o.world.openWorktree(mate, "panes", { pane: false });
+  git(root, "merge", "-q", "--ff-only", "worktree-atlas");
+  const run = (command: string, args: string[]) => {
+    const child = spawn(command, args, { cwd: made.path, stdio: ["ignore", "pipe", "ignore"], detached: true });
+    const exited = new Promise<void>((done) => child.once("exit", () => done()));
+    const end = async () => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* ended */ } await exited; };
+    t.after(end);
+    return { pid: child.pid!, up: new Promise((up) => child.stdout!.once("data", up)), end };
+  };
+  const forever = "console.log(1); setInterval(() => {}, 1000)";
+  // The pane's shell, with a server it started; and one nobody's pane has, as nohup leaves it.
+  const shell = run("/bin/sh", ["-c", `"${process.execPath}" -e '${forever}'; true`]);
+  const own = run(process.execPath, ["-e", forever]);
+  await Promise.all([shell.up, own.up]);
+  o.setLive([claude("w1:p8", made.path), claude("w1:p7", team.path!)]);
+  o.shellOf({ "w1:p8": [shell.pid], "w1:p7": [] });
+  o.whenClosing(() => { try { process.kill(-shell.pid, "SIGKILL"); } catch { /* closed before */ } });
+
+  const names = (e: { code: string; message: string }) => e.code === "finish_running" && e.message.includes(`(pid ${own.pid}) runs in`) && !e.message.includes(`${shell.pid}`) && /: node \(pid \d+\) runs in .*Nothing was closed or removed/.test(e.message);
+  await assert.rejects(o.world.finishWorktree(mate, "panes"), names);
+  await assert.rejects(o.world.deleteTeam(team.id), names, "a project's crew worktree the same");
+  assert.deepEqual(o.closed, []);
+  assert.ok(existsSync(made.path) && existsSync(team.path!));
+
+  await own.end();
+  await o.world.finishWorktree(mate, "panes");
+  assert.deepEqual(o.closed, ["w1:p8"], "what the pane ran went with it");
+  assert.ok(!existsSync(made.path));
+});
+
+test("the office's own git reading a crew worktree does not refuse its finish, nor does a process that is over", async (t) => {
+  const { o, mate } = await project(t);
+  const made = await o.world.openWorktree(mate, "reads", { pane: false });
+  // A child of the office (this process), as its reads are, held open.
+  const read = spawn("git", ["cat-file", "--batch"], { cwd: made.path, stdio: ["pipe", "ignore", "ignore"] });
+  t.after(() => read.kill("SIGKILL"));
+  for (let i = 0; !(await processesIn(made.path)).some((p) => p.command === "git"); i++) assert.ok(i < 50, "git runs there");
+  o.setLive([claude("w1:p8", made.path)]);
+  o.shellOf({ "w1:p8": [] });
+  o.whenClosing(() => read.kill("SIGKILL"));
+  await o.world.finishWorktree(mate, "reads");
+  assert.ok(!existsSync(made.path));
+
+  const over = spawn(process.execPath, ["-e", ""]);
+  await new Promise((done) => over.once("exit", done));
+  assert.deepEqual(await notStartedBy([{ pid: over.pid!, command: "node" }, { pid: process.pid, command: "node" }], []), [{ pid: process.pid, command: "node" }]);
 });
 
 test("an office that cannot see what runs there removes and closes nothing: a crew worktree, with herdr and without, and a project", async (t) => {

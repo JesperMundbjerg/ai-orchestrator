@@ -74,6 +74,8 @@ export class FinishCleanup {
   refusal: string | null = null;
   readonly closed: string[] = [];
   readonly left: string[] = [];
+  /** The office's own sessions `closePanes` ended, with who each was. */
+  readonly endedSessions: Array<{ handle: string; name: string }> = [];
   /** How many of the closed panes worked in the worktree being removed. */
   private closedInWorktree = 0;
   private source: AgentSource;
@@ -204,12 +206,22 @@ export class FinishCleanup {
     return this.panes?.find((p) => p.paneId === paneId)?.workspaceId ?? paneId.split(":")[0] ?? null;
   }
 
+  /** What runs in the herdr panes `closePanes` will close (each pane's shell and what is in front in it); null when herdr cannot say for one. */
+  async paneProcesses(): Promise<number[] | null> {
+    const panes = [...this.candidates.keys()].filter((id) => !this.source.inOffice?.(id));
+    if (!panes.length) return [];
+    if (!this.source.paneProcesses) return null;
+    try { return (await Promise.all(panes.map((id) => this.source.paneProcesses!(id)))).flat(); } catch { return null; }
+  }
+
   /** Closes the panes. One in the folder being removed must close (throws); another that cannot is left, said so. */
   async closePanes(): Promise<void> {
     for (const [paneId, c] of this.candidates) {
+      const name = this.source.inOffice?.(paneId) ? this.scope.agents.find((a) => a.paneId === paneId)?.name : undefined;
       try {
         await this.source.closePane(paneId);
         this.closed.push(`${c.why} (${paneId})`);
+        if (name) this.endedSessions.push({ handle: paneId, name });
         if (c.inside) this.closedInWorktree++;
       } catch (err) {
         if (c.inside) throw err;

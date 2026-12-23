@@ -5,7 +5,7 @@
 // by pid and start time.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -298,4 +298,49 @@ test("recovery: a shutdown's exit codes are a cut, an end the office began stays
   assert.deepEqual([sessions.get(closing)!.state, sessions.get(closingUnsaid)!.state], ["ended", "ended"]);
   assert.deepEqual([away.get(again)?.record.state, away.get(again)?.record.cutTry], ["cut", "open"]);
   assert.equal(sessions.get(fresh)!.state, "ended", "a first start that never ran is still that");
+});
+
+for (const herdr of [true, false]) test(`a member whose dev server still runs is not ended by its refused finish, and one ended before a later refusal comes back in its conversation (herdr ${herdr ? "up" : "down"})`, async (t) => {
+  const m = await mac(t);
+  const a = await m.member(m.first, "lens");
+  let o = m.first;
+  const setUp = () => { if (herdr) { herdrUp(o); o.herdr.panes = async () => []; o.herdr.workspaces = async () => []; } };
+  setUp();
+  const serve = () => {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { cwd: a.path, stdio: "ignore" });
+    const exited = new Promise<void>((done) => child.once("exit", () => done()));
+    const end = async () => { child.kill("SIGKILL"); await exited; };
+    t.after(end);
+    return { pid: child.pid!, end };
+  };
+  const live = () => o.sdk.live().map((l) => l.paneId);
+  const dev = serve();
+  await assert.rejects(o.world.finishCrew(m.lead, a.name), (e: { code: string; message: string }) => e.code === "finish_running" && e.message.includes(`(pid ${dev.pid}) runs in`) && /Nothing was closed/.test(e.message));
+  assert.deepEqual(live(), [`sdk:${a.id}`], "its member is still there to stop it");
+  await dev.end();
+
+  // One that starts while its session is being ended is found only after.
+  const conversation = m.sessions.get(a.id)!.sessionId;
+  const close = o.sdk.closePane.bind(o.sdk);
+  let late: ReturnType<typeof serve> | null = null;
+  o.sdk.closePane = async (handle) => { await close(handle); late ??= serve(); };
+  await assert.rejects(o.world.finishCrew(m.lead, a.name), (e: { status: number; code: string; message: string }) => e.status === 409 && e.code === "finish_running"
+    && e.message.includes(`(pid ${late!.pid}) still runs in`) && e.message.includes(`${a.name}'s session has ended: crew_revive ${a.name}`));
+  o.sdk.closePane = close;
+  assert.deepEqual([live(), m.sessions.get(a.id)!.state], [[], "cut"]);
+
+  // No login starts it: its lead was finishing it.
+  o = await m.start(true);
+  setUp();
+  assert.deepEqual([live(), m.toLead(), m.notices()], [[], [], []]);
+  const back = await o.world.reviveCrew(m.lead, a.name);
+  assert.deepEqual([back.name, back.path], [a.name, a.path]);
+  assert.deepEqual([m.latest(a.agentId).sessionId, live()], [conversation, [`sdk:${m.latest(a.agentId).id}`]], "the same agent on its conversation");
+
+  await late!.end();
+  await until(() => o.sdk.live()[0]?.status === "idle", "it to be idle", 10_000);
+  await o.world.finishCrew(m.lead, a.name);
+  assert.ok(!existsSync(a.path));
+  assert.equal(m.latest(a.agentId).state, "ended", "finished for good");
+  await assert.rejects(o.world.reviveCrew(m.lead, a.name), (e: { code?: string }) => e.code === "not_revived");
 });

@@ -38,6 +38,7 @@ export interface SessionSource {
   keepEffort?(handle: string, level: string): void;
   releaseIn?(folder: string, why: string): Promise<{ released: LeftoverSession[]; left: LeftoverSession[] }>;
   ownProcesses?(folder: string): number[];
+  endedAsCut?(handle: string, why: string): boolean;
   knownAs?(handle: string, agentId: string): void;
   cutSessions?(): CutSession[];
   endCut?(handle: string, why: string): Promise<boolean>;
@@ -69,6 +70,7 @@ export class AgentSources implements AgentSource {
     // herdr's optional pane methods exist here exactly when herdr has them, so callers that test for one behave as with herdr.
     if (herdr.openPane) this.openPane = (cwd, beside, label, env) => herdr.openPane!(cwd, beside, label, env);
     if (herdr.refresh) this.refresh = () => herdr.refresh!();
+    if (herdr.paneProcesses) this.paneProcesses = (id) => herdr.paneProcesses!(id);
     if (herdr.panes) this.panes = () => herdr.panes!();
     if (herdr.workspaces) this.workspaces = () => herdr.workspaces!();
     if (herdr.closeWorkspace) this.closeWorkspace = (id) => herdr.closeWorkspace!(id);
@@ -78,6 +80,7 @@ export class AgentSources implements AgentSource {
 
   openPane?: (cwd: string, beside: string | null, label: string, env?: Record<string, string>) => Promise<string>;
   refresh?: () => Promise<void>;
+  paneProcesses?: (paneId: string) => Promise<number[]>;
   panes?: () => Promise<PaneInfo[]>;
   workspaces?: () => Promise<WorkspaceInfo[]>;
   closeWorkspace?: (workspaceId: string) => Promise<void>;
@@ -94,6 +97,10 @@ export class AgentSources implements AgentSource {
 
   ownProcesses(folder: string): number[] {
     return this.sessions.ownProcesses?.(folder) ?? [];
+  }
+
+  endedAsCut(handle: string, why: string): boolean {
+    return isSession(handle) && (this.sessions.endedAsCut?.(handle, why) ?? false);
   }
 
   knownAs(handle: string, agentId: string): void {

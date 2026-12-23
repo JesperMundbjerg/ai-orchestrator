@@ -638,6 +638,14 @@ export class SdkSource {
     return true;
   }
 
+  endedAsCut(handle: string, why: string): boolean {
+    const record = this.sessions.get(recordId(handle));
+    if (record?.state !== "ended" || !record.sessionId || this.entries.has(record.id)) return false;
+    if (this.sessions.onConversation(record.harness, record.sessionId).some((r) => r.state !== "ended")) return false;
+    this.sessions.leftCut(record.id, why, record);
+    return true;
+  }
+
   /** A start of a cut session failed: its new record is the cut one, for its lead to bring back. */
   leftCut(handle: string, why: string, was: SdkSessionRecord): void {
     this.sessions.leftCut(recordId(handle), why, was);

@@ -925,8 +925,10 @@ export class Teams {
    * team's other panes stay), refuses while anything still runs there (the office stops nothing it did not start: a dev
    * server is the crew's to stop), removes the folder with git (`removeCrewFolder`: ignored files such as node_modules and
    * Finder's .DS_Store go with it; a node_modules link is unlinked, its target never followed), deletes the branch when
-   * every commit is on the integration branch, and lets the record go, which frees its dev server port. Without herdr
-   * only the office's own sessions are closed, and it refuses before that while anything else runs inside it.
+   * every commit is on the integration branch, and lets the record go, which frees its dev server port. Before
+   * anything is closed it also refuses while something runs there that would outlive the closing (`refuseForeign`), so its
+   * member is still there to stop it. Refused later all the same, a member whose office session has ended can be brought
+   * back (`crew revive`). Without herdr only the office's own sessions are closed.
    *
    * A removal that stops part way says what is left and keeps the record, branch and port; finishing it again completes it:
    * a folder git no longer lists is removed once all that is left in it is on the commit it held (`leftover`), and one whose
@@ -958,10 +960,24 @@ export class Teams {
     const name = basename(plan.path);
     if (plan.refusal) throw new InboxError(409, `${name} is not finished: ${plan.refusal.text}`, plan.refusal.code);
     if (plan.top && plan.repoRoot) await checkSecrets(this.leaving(plan.repoRoot, plan.top, plan.leftover ? plan.head : null));
-    const herdr = !!this.source?.available();
     const cleanup = await this.cleanupFor({ ...this.finishScope(team, plan.path, plan.repoRoot), worktreeOnly: true });
     if (cleanup?.refusal) throw new InboxError(409, `${name} cannot be finished: ${cleanup.refusal}`);
-    if (!herdr && plan.top) await this.refuseForeign([plan.top], name);
+    if (plan.top) await this.refuseForeign([plan.top], name, cleanup);
+    try {
+      return await this.closeAndRemove(team, plan, name, cleanup);
+    } catch (err) {
+      // Its sessions may have ended by now: while the worktree is whole they can come back, and only its lead asks for it.
+      if (!cleanup?.endedSessions.length || !plan.repoRoot || !existsSync(plan.path) || !listsWorktree(plan.repoRoot, plan.path)) throw err;
+      const back = cleanup.endedSessions.filter((s) => this.source?.endedAsCut?.(s.handle, `${name}'s finish was refused after its session had ended`)).map((s) => s.name);
+      if (!back.length) throw err;
+      this.onChange("world");
+      const known = err instanceof InboxError ? err : null;
+      throw new InboxError(known?.status ?? 502, `${(err as Error).message} ${back.join(" and ")}'s session has ended: crew_revive ${back.join(", ")} (\`inbox crew revive\`) brings it back in its conversation, and finishing again closes it for good.`, known?.code);
+    }
+  }
+
+  /** The second half of `finishWorktree`, once nothing refused: closes what works in the worktree, then removes it. */
+  private async closeAndRemove(team: Team, plan: CrewPlan, name: string, cleanup: FinishCleanup | null): Promise<{ ok: true; note: string; closed: string[]; left: string[] }> {
     let leftovers: string[] = [];
     try {
       await cleanup?.closePanes();
@@ -1163,13 +1179,26 @@ export class Teams {
   }
 
   /**
-   * With herdr not running, before anything is closed: refuses while something runs in `folders` that is neither one of the
-   * office's own sessions nor started by one (a terminal's shell or agent, a dev server), naming it. The office never stops it.
+   * Before anything is closed, while whoever works there can still be asked: refuses while something runs in `folders` that
+   * is neither one of the office's own sessions, nor in a herdr pane about to be closed, nor started by one of these (a dev
+   * server left with nohup, a terminal of someone's own), naming it. The office never stops it. When herdr cannot say what
+   * runs in a pane about to be closed nothing is refused on it: what outlives the panes refuses after (`removeCrew`).
    */
-  private async refuseForeign(folders: string[], name: string): Promise<void> {
+  private async refuseForeign(folders: string[], name: string, cleanup: FinishCleanup | null): Promise<void> {
     for (const folder of folders) {
-      const running = await notStartedBy(await processesIn(folder), this.source?.ownProcesses?.(folder) ?? []);
-      if (running.length) throw new InboxError(409, `${name} cannot be finished: ${describeProcesses(running)} ${running.length === 1 ? "runs" : "run"} in ${folder}, which the office did not start and does not stop: stop ${running.length === 1 ? "it" : "them"} (a terminal or a dev server, say), then finish it again. Nothing was closed or removed.`, "finish_running");
+      let running = await notStartedBy(await processesIn(folder), this.source?.ownProcesses?.(folder) ?? []);
+      // The office reads git there itself, in the background too: a moment's work, and never a stranger's.
+      const reads = running.filter((p) => p.command === "git");
+      if (reads.length) {
+        const others = await notStartedBy(reads, [process.pid]);
+        running = running.filter((p) => p.command !== "git" || others.includes(p));
+      }
+      if (running.length && cleanup) {
+        const closing = await cleanup.paneProcesses();
+        if (!closing) continue;
+        running = await notStartedBy(running, closing);
+      }
+      if (running.length) throw new InboxError(409, `${name} cannot be finished: ${describeProcesses(running)} ${running.length === 1 ? "runs" : "run"} in ${folder}, which the office did not start and does not stop: stop ${running.length === 1 ? "it" : "them"}, or ask whoever works there to (a terminal or a dev server, say), then finish it again. Nothing was closed or removed.`, "finish_running");
     }
   }
 
@@ -1414,8 +1443,9 @@ export class Teams {
       }
     }
     // What runs there is stopped once the panes are closed, so an office that cannot see it refuses while nothing is closed yet.
-    if (herdr) { if (top) await processesIn(top); }
-    else await this.refuseForeign([...(top ? [top] : []), ...crewTops], team.name);
+    // In a crew worktree it never stops anything, with herdr or without, so what the office did not start there refuses now.
+    if (herdr && top) await processesIn(top);
+    await this.refuseForeign([...(top && !herdr ? [top] : []), ...crewTops], team.name, cleanup);
     // What a revive needs, read while the panes are still open (records/finished.ts).
     const record = this.gatherFinished(team, checkout.repoRoot, landing, (cwd) => inside(cwd) || inCrew(cwd));
     let stopped: string[] = [];
@@ -1511,11 +1541,10 @@ export class Teams {
       const plan = this.crewPlan(c, false, this.repos.repoOf(team));
       if (plan.refusal) { keep(plan.refusal.text.replace(/ Nothing was closed or removed\.$/, "").replace(/ first, or finish it anyway with --force and keep its branch\.$/, ".")); continue; }
       try {
-        const herdr = !!this.source?.available();
         const cleanup = await this.cleanupFor({ ...this.finishScope(team, plan.path, plan.repoRoot), worktreeOnly: true });
         if (cleanup?.refusal) { keep(`${cleanup.refusal}.`); continue; }
         if (plan.top && plan.repoRoot) await checkSecrets(this.leaving(plan.repoRoot, plan.top, plan.leftover ? plan.head : null));
-        if (!herdr && plan.top) await this.refuseForeign([plan.top], name);
+        if (plan.top) await this.refuseForeign([plan.top], name, cleanup);
         await cleanup?.closePanes();
         await cleanup?.closeOwnWorkspaces();
         out.said.push(`Crew worktree ${name}: ${await this.removeCrew(plan, team.name)}`);
@@ -1752,7 +1781,8 @@ export class Teams {
    * nothing made, when the member did not run Claude, its transcript is gone (start a fresh member instead), or its
    * conversation already runs somewhere. Its first message is a note from the records.
    *
-   * In any project, a member of the lead's own crew whose session a restart cut comes back first: the same agent on its
+   * In any project, a member of the lead's own crew whose session a restart cut, or whose own finish was refused after its
+   * session had ended (`finishWorktree`), comes back first: the same agent on its
    * conversation, in its own worktree, with every check a login makes (`bringBackCut`).
    */
   async reviveCrew(session: SessionInput, member: string): Promise<CrewRevived> {
@@ -1767,7 +1797,7 @@ export class Teams {
       const key = member.trim().toLowerCase();
       const up = this.state().agents.find((a) => a.teamId === team.id && a.role !== "lead" && a.name.toLowerCase() === key && a.paneId);
       if (up) throw new InboxError(409, `${up.name} runs already`, "already_back");
-      throw new InboxError(404, `${member.trim()} is not one of ${team.name}'s crew that a restart cut, and ${team.name} is not a revived project, so it has no finished crew to bring back: start a member with crew_start`, "not_revived");
+      throw new InboxError(404, `${member.trim()} is not one of ${team.name}'s crew whose session was cut, and ${team.name} is not a revived project, so it has no finished crew to bring back: start a member with crew_start`, "not_revived");
     }
     const crew = p.sessions.filter((x) => x.agentId !== p.leadAgentId);
     const wanted = member.trim().toLowerCase();

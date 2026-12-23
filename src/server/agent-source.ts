@@ -89,6 +89,13 @@ export interface AgentSource {
    * what is neither one of them nor started by one is not the office's to stop. herdr's are not the office's.
    */
   ownProcesses?(folder: string): number[];
+  /** The shell of a herdr pane and what runs in front in it; rejects when herdr cannot say. */
+  paneProcesses?(paneId: string): Promise<number[]>;
+  /**
+   * An office session a finish ended, though its worktree then stayed: its record is a cut one, which only its lead brings
+   * back (`crew revive`) or finishes. False when it is not over, or its conversation has another session. herdr has none.
+   */
+  endedAsCut?(handle: string, why: string): boolean;
   /** Tells the office's own session which agent it is, once known; one already told keeps its agent. herdr has no such record. */
   knownAs?(paneId: string, agentId: string): void;
   /** The office's own sessions that are cut, newest first. herdr has none. */

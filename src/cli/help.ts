@@ -167,8 +167,8 @@ export const DETAIL: Record<string, string> = {
                                   commit replayed onto the integration branch (rebased or cherry-picked, the same patch) has
                                   landed. --force finishes it with commits not landed, and keeps its branch. Files git
                                   ignores there are kept, as inbox pane finish keeps them
-  inbox crew revive NAME          bring back a crew member of yours that a restart cut, as it ran, with its own conversation; in a
-                                  revived project, also a finished one
+  inbox crew revive NAME          bring back a crew member of yours that a restart cut, or whose finish was refused after its
+                                  session had ended, as it ran, with its own conversation; in a revived project, also a finished one
   inbox crew move NAME --to TEAM  move a member of your crew (its name or its crew worktree) to another team of the same repository,
                                   with its crew worktree and dev server port: its pane, conversation, branch and uncommitted work stay
                                   as they are; it reports to that team's lead from now on, and it and that lead are told`,

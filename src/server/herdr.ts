@@ -330,6 +330,12 @@ export class Herdr implements PresenceSource, AgentSource {
     return backgroundWork(stdout, claude.pid);
   }
 
+  /** The pane's shell and what runs in front in it: whatever they started goes with the pane. */
+  async paneProcesses(paneId: string): Promise<number[]> {
+    const { process_info: info } = await this.call<{ process_info: { shell_pid?: number; foreground_processes?: Array<{ pid: number }> } }>(["pane", "process-info", "--pane", paneId]);
+    return [info.shell_pid, ...(info.foreground_processes ?? []).map((p) => p.pid)].filter((pid): pid is number => !!pid);
+  }
+
   /** Every pane herdr has, shells included: `agent list` shows only the agents. */
   async panes(): Promise<PaneInfo[]> {
     const { panes } = await this.call<{ panes: Array<{ pane_id: string; workspace_id: string; tab_id?: string; cwd?: string; foreground_cwd?: string }> }>(["pane", "list"]);
