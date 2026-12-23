@@ -9,7 +9,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo, type Server } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -18,7 +18,7 @@ import { createInboxServer } from "../src/server/http.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { parseAdapter } from "../src/server/adapter.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
-import { freePort, portBusy } from "../src/server/worktrees.ts";
+import { freePort, portBusy, processesIn, removeWorktreeWithGit } from "../src/server/worktrees.ts";
 import { git, gitTemplates, listenMade, noPresence, tempDir } from "./helpers.ts";
 
 const run = promisify(execFile);
@@ -67,6 +67,7 @@ function office(t: TestContext, herdr = true, custom: AgentSource | null = null)
   let live: LiveAgent[] = [];
   let up = herdr;
   let paneFails: string | null = null;
+  let onClose = () => {};
   let panes = 0;
   let roots = 0;
   const created: Array<{ path: string; base: string | null }> = [];
@@ -88,7 +89,7 @@ function office(t: TestContext, herdr = true, custom: AgentSource | null = null)
       return `w2:p${++panes}`;
     },
     startAgent: async () => {},
-    closePane: async (paneId) => void closed.push(paneId),
+    closePane: async (paneId) => { closed.push(paneId); onClose(); },
     panes: async () => [],
     workspaces: async () => [],
     closeWorkspace: async () => {},
@@ -101,6 +102,7 @@ function office(t: TestContext, herdr = true, custom: AgentSource | null = null)
     setLive: (next: LiveAgent[]) => void (live = next),
     herdr: (on: boolean) => void (up = on),
     failPane: (why: string | null) => void (paneFails = why),
+    whenClosing: (act: () => void) => void (onClose = act),
   };
 }
 
@@ -648,4 +650,71 @@ test("a half-removed crew folder whose record is gone too (crew-1) is finished b
   assert.ok(!existsSync(made.path));
   assert.ok(branchExists(root, "worktree-crew-1"));
   assert.deepEqual(crewOf(o, team.id), []);
+});
+
+/** An lsof of the test's own, found first in PATH until the test ends. */
+function lsofIs(t: TestContext, script: string): string {
+  const bin = tempDir(t, "lsof-");
+  writeFileSync(join(bin, "lsof"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  t.after(() => { process.env.PATH = path; });
+  return join(bin, "lsof");
+}
+
+test("what runs in a folder is an answer or an error, never nothing because the office could not look", async (t) => {
+  const unknown = (why: RegExp) => (e: { status: number; code: string; message: string }) => e.status === 503 && e.code === "processes_unknown" && why.test(e.message);
+  const dir = realpathSync(tempDir(t, "looked-at-"));
+  assert.deepEqual(await processesIn(dir), [], "the real one sees nothing there");
+  await assert.rejects(processesIn(dir, join(dir, "no-such-lsof")), unknown(/ENOENT/), "missing");
+  await assert.rejects(processesIn(dir, lsofIs(t, "exit 0")), unknown(/it said nothing/), "silent");
+  await assert.rejects(processesIn(dir, lsofIs(t, "exit 1")), unknown(/it said nothing/), "silent, as when it could read no one");
+  await assert.rejects(processesIn(dir, lsofIs(t, `printf 'p7\\ncnode\\nn${dir}\\n'; exec sleep 5`), 300), unknown(/did not finish in time/), "stopped part way, whatever it had said");
+  assert.deepEqual(await processesIn(dir, lsofIs(t, `printf 'p7\\ncnode\\nn${dir}/app\\n'; exit 1`)), [{ pid: 7, command: "node" }], "exit 1 with an answer is an answer");
+});
+
+test("an office that cannot see what runs there removes and closes nothing: a crew worktree, with herdr and without, and a project", async (t) => {
+  const { root, o, team, mate } = await project(t);
+  const made = await o.world.openWorktree(mate, "dark", { pane: false });
+  git(root, "merge", "-q", "--ff-only", "worktree-atlas");
+  lsofIs(t, "exit 1");
+  const unknown = (e: { code: string }) => e.code === "processes_unknown";
+  await assert.rejects(o.world.finishWorktree(mate, "dark"), unknown);
+  o.herdr(false);
+  await assert.rejects(o.world.finishWorktree(mate, "dark"), unknown);
+  o.herdr(true);
+  o.setLive([claude("w1:p7", team.path!)]);
+  await assert.rejects(o.world.deleteTeam(team.id), unknown);
+  assert.deepEqual(o.closed, [], "no pane was closed");
+  assert.ok(existsSync(made.path) && existsSync(team.path!) && branchExists(root, "worktree-dark"));
+  assert.equal(crewOf(o, team.id).length, 1, "its record stays");
+});
+
+test("work written while a crew worktree is being finished is never removed with it: a file, a commit, and a file git finds last", async (t) => {
+  const { root, o, team, mate } = await project(t);
+  const made = await o.world.openWorktree(mate, "late", { pane: false });
+  o.setLive([claude("w1:p8", made.path)]);
+  const late = join(made.path, "late.txt");
+  o.whenClosing(() => { if (!existsSync(late)) writeFileSync(late, "written at the last moment\n"); });
+  await assert.rejects(o.world.finishWorktree(mate, "late"), (e: { status: number; code: string; message: string }) => e.status === 409 && e.code === "finish_uncommitted"
+    && /1 uncommitted change came into .*repo-late while it was being finished.*its worktree, branch and port are kept/.test(e.message));
+  assert.equal(readFileSync(late, "utf8"), "written at the last moment\n");
+  assert.equal(crewOf(o, team.id).length, 1);
+
+  rmSync(late);
+  let commits = 0;
+  o.whenClosing(() => { if (!commits++) commit(made.path, "committed.txt"); });
+  await assert.rejects(o.world.finishWorktree(mate, "late"), (e: { code: string; message: string }) => e.code === "finish_unlanded" && /a commit came into .*repo-late/.test(e.message));
+  assert.ok(existsSync(join(made.path, "committed.txt")) && branchExists(root, "worktree-late"));
+
+  // After the office's own second look only git is left to see it, and it refuses.
+  writeFileSync(late, "later still\n");
+  writeFileSync(join(made.path, ".DS_Store"), "finder\n");
+  symlinkSync(join(root, "a.txt"), join(made.path, "node_modules"));
+  await assert.rejects(removeWorktreeWithGit(root, made.path), /contains modified or untracked files/);
+  assert.equal(readFileSync(late, "utf8"), "later still\n");
+  rmSync(late);
+  await removeWorktreeWithGit(root, made.path);
+  assert.ok(!existsSync(made.path), "Finder's file and a dependency link do not hold it back");
+  assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "a\n", "and the link's target is untouched");
 });

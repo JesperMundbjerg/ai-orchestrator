@@ -3,13 +3,14 @@
 
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { projectSlug } from "../shared/slug.ts";
 import { gitOutput, rethrowPending } from "./gitcache.ts";
 import { checkoutFiles } from "../shared/checkout-files.ts";
+import { InboxError } from "./errors.ts";
 
 export interface Checkout {
   /** The top of the worktree. */
@@ -197,11 +198,19 @@ export function dirtyState(top: string, opts: { dependencyLinks?: boolean } = {}
  * Processes running inside a worktree (their working directory is in it), such as a dev server
  * an agent left behind: closing its panes does not stop them, and they keep writing into it.
  * lsof reads every process on the machine, so it runs asynchronously, off the event loop.
+ * Throws `processes_unknown` when it could not look (lsof missing, stopped or timed out, or without a word): that is never
+ * "nothing runs", and whoever would remove or stop something on the answer refuses with it.
  */
-export async function processesIn(path: string): Promise<Array<{ pid: number; command: string }>> {
-  // lsof exits 1 when some processes could not be read, but still prints the rest.
-  const out = await new Promise<string>((resolve) => {
-    execFile("lsof", ["-a", "-d", "cwd", "-F", "pcn"], { encoding: "utf8", timeout: 10_000, maxBuffer: 20_000_000 }, (_err, stdout) => resolve(String(stdout ?? "")));
+export async function processesIn(path: string, program = "lsof", timeout = 10_000): Promise<Array<{ pid: number; command: string }>> {
+  const out = await new Promise<string>((resolve, reject) => {
+    const env = { ...process.env, PATH: [process.env.PATH, "/usr/sbin", "/usr/bin"].filter(Boolean).join(":") };
+    execFile(program, ["-a", "-d", "cwd", "-F", "pcn"], { encoding: "utf8", timeout, maxBuffer: 20_000_000, env }, (err, stdout) => {
+      // It exits 1 when some processes could not be read, but still prints the rest. It always sees itself, so silence is a failure.
+      const finished = !err || (err.code as unknown === 1 && !err.killed && !err.signal);
+      const why = !finished ? (err!.killed ? "it did not finish in time" : err!.message.split("\n")[0]) : stdout.trim() ? null : "it said nothing";
+      if (why) reject(new InboxError(503, `the office could not see what runs in ${path} (lsof: ${why}), and it never takes that for nothing: try again in a moment`, "processes_unknown"));
+      else resolve(stdout);
+    });
   });
   const found: Array<{ pid: number; command: string }> = [];
   let pid = 0;
@@ -313,23 +322,32 @@ export function untrack(repoRoot: string, branch: string): void {
 }
 
 /**
- * Removes a crew worktree with git, when herdr is not running to remove it. `--force` only lets git also delete what the
- * office never counts as work: ignored files (a `node_modules`) and Finder's `.DS_Store`s; the caller has already refused
- * anything else uncommitted (`uncommitted` with `dependencyLinks`) and unlinked any `node_modules` link (`unlinkDependencyLinks`).
+ * Removes a worktree with plain `git worktree remove`, never `--force`: git itself refuses a changed or new file, also one
+ * written a moment ago, and takes ignored files (a `node_modules`) with it. Only what the office never counts as work and
+ * git would refuse is cleared first, by name (`clearDisposable`). Finder may write its file again before git looks, so that
+ * is tried a few times. A worktree with submodules is refused by git and stays.
  */
 export async function removeWorktreeWithGit(repoRoot: string, path: string): Promise<void> {
-  await gitAsync(repoRoot, ["worktree", "remove", "--force", path]);
+  for (let attempt = 1; ; attempt++) {
+    if (existsSync(path)) clearDisposable(path);
+    try {
+      await gitAsync(repoRoot, ["worktree", "remove", path]);
+      return;
+    } catch (err) {
+      if (attempt >= 3 || !existsSync(path) || !listsWorktree(repoRoot, path) || uncommitted(path, { dependencyLinks: true })) throw err;
+    }
+  }
 }
 
 /**
- * Unlinks the untracked `node_modules` symlinks in a worktree about to be removed (`dependencyLink`): only the links,
- * never what they point at. Without this a plain `git worktree remove`, as herdr runs it, refuses the worktree as untracked.
+ * Deletes what is never work from a worktree about to be removed: untracked `.DS_Store` files, and the untracked
+ * `node_modules` symlinks (`dependencyLink`), only the links, never what they point at. Nothing else is touched.
  */
-export function unlinkDependencyLinks(top: string): void {
-  const args = ["status", "--porcelain=v1", "-z"];
+export function clearDisposable(top: string): void {
+  const args = ["status", "--porcelain=v1", "-z", "--untracked-files=all"];
   const out = gitOutput({ cwd: top, args, timeout: 5000, maxBuffer: 20_000_000 }, () => execFileSync("git", args, { cwd: top, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000, maxBuffer: 20_000_000 }));
   for (const token of out.split("\0").filter(Boolean)) {
-    if (dependencyLink(top, token)) unlinkSync(join(top, token.slice(3)));
+    if (dependencyLink(top, token) || (token.startsWith("?? ") && basename(token.slice(3)) === ".DS_Store")) rmSync(join(top, token.slice(3)), { force: true });
   }
 }
 
@@ -421,8 +439,8 @@ export async function leftoverStatus(repoRoot: string, folder: string, ref: stri
 }
 
 /**
- * Removes a crew worktree's folder with git, whose panes and workspace are already closed: `git worktree remove --force`
- * (the caller refused anything uncommitted and moved the ignored files worth keeping away, leftovers.ts, so `--force` only takes build output and Finder's `.DS_Store`s with it). git
+ * Removes a crew worktree's folder with git, whose panes and workspace are already closed (`removeWorktreeWithGit`; the
+ * caller refused anything uncommitted and moved the ignored files worth keeping away, leftovers.ts). git
  * stops at the first entry it cannot delete, often a `.DS_Store` Finder writes into a folder it shows while that folder is
  * emptied, yet still forgets the worktree; so a folder git no longer lists is finished here, once every file left in it is
  * on `head` (the commit it had checked out) as it is, ignored, or a `.DS_Store`. Throws, saying what is left, when that
@@ -431,7 +449,7 @@ export async function leftoverStatus(repoRoot: string, folder: string, ref: stri
 export async function removeCrewFolder(repoRoot: string, folder: string, head: string): Promise<void> {
   let gitSaid: string | null = null;
   if (listsWorktree(repoRoot, folder)) {
-    try { await gitAsync(repoRoot, ["worktree", "remove", "--force", folder]); } catch (err) { gitSaid = (err as Error).message; }
+    try { await removeWorktreeWithGit(repoRoot, folder); } catch (err) { gitSaid = (err as Error).message; }
     if (!existsSync(folder)) return;
     if (listsWorktree(repoRoot, folder)) throw new Error(`git could not remove it (${gitSaid ?? "it gave no reason"}) and still lists it as a worktree, so nothing in it is lost`);
   }

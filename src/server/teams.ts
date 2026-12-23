@@ -20,7 +20,7 @@ import { projectSlug } from "../shared/slug.ts";
 import { MERGE_PATH_MAX_CHARS, MERGE_TEXT_MAX_CHARS } from "./unlanded-merge.ts";
 import { ROLE_PATH_MAX_CHARS, ROLE_TEXT_MAX_CHARS } from "./leadrole.ts";
 import { FinishCleanup, type FinishScope } from "./finish-cleanup.ts";
-import { branchExists, branchNotLanded, checkoutOf, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePort, git, gitfileRepo, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, processesIn, refName, removeCrewFolder, removeWorktreeWithGit, stopProcesses, uncommitted, unlinkDependencyLinks, unlockStaleClaude, untrack, WorktreeLocked, type Checkout } from "./worktrees.ts";
+import { branchExists, branchNotLanded, checkoutOf, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePort, git, gitfileRepo, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, processesIn, refName, removeCrewFolder, removeWorktreeWithGit, stopProcesses, uncommitted, unlockStaleClaude, untrack, WorktreeLocked, type Checkout } from "./worktrees.ts";
 import type { AgentSource, CutSession } from "./agent-source.ts";
 import { checkSecrets, keepIgnored, keptText, muchKept, type Kept, type Leaving } from "./leftovers.ts";
 import { SdkPreview } from "./sdk/preview.ts";
@@ -1084,7 +1084,7 @@ export class Teams {
   /**
    * Removes a crew worktree whose plan refused nothing and whose panes and own workspace are closed: refuses
    * (`finish_running`) while anything still runs inside, since the office stops only what it started and it starts nothing
-   * there (a dev server is the crew's); unlinks a `node_modules` link (never its target); removes the folder with git, never
+   * there (a dev server is the crew's); looks again for work written since the plan (`unchangedSince`); removes the folder with git, never
    * through herdr, which removes a worktree only through a workspace open on it and would open one (`removeCrewFolder`);
    * deletes the branch when every commit is on the landing branch; and lets the record go, freeing its port. Returns what
    * was done. A removal that stops part way throws `finish_incomplete`, saying what is left, with the record kept.
@@ -1106,10 +1106,10 @@ export class Teams {
     if (running.length) {
       throw new InboxError(409, `${describeProcesses(running)} still ${running.length === 1 ? "runs" : "run"} in ${plan.top}, which the office did not start and does not stop: stop ${running.length === 1 ? "it" : "them"} (a dev server, say), then finish it again. Its worktree, branch and port are kept.`, "finish_running");
     }
+    this.unchangedSince(plan);
     let kept: Kept | null = null;
     try {
       kept = await keepIgnored(this.leaving(plan.repoRoot, plan.top, plan.leftover ? plan.head : null), this.leftovers, { team, branch: plan.branch, at: this.now() });
-      if (!plan.leftover) unlinkDependencyLinks(plan.top);
       await removeCrewFolder(plan.repoRoot, plan.top, plan.head ?? "HEAD");
     } catch (err) {
       if (err instanceof InboxError) throw err;
@@ -1145,6 +1145,20 @@ export class Teams {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * The second look at a crew worktree, once its sessions are closed and nothing runs in it: a file or a commit made since
+   * the plan was read refuses, and the worktree, its branch and port stay. git looks once more as it removes it.
+   */
+  private unchangedSince(plan: CrewPlan): void {
+    if (!plan.top || plan.leftover) return;
+    const stays = "Its sessions are closed; its worktree, branch and port are kept.";
+    const changes = uncommitted(plan.top, { dependencyLinks: true });
+    if (changes) throw new InboxError(409, `${count(changes, "uncommitted change")} came into ${plan.top} while it was being finished: commit and land ${changes === 1 ? "it" : "them"} first. ${stays}`, "finish_uncommitted");
+    let head: string | null = null;
+    try { head = git(plan.top, ["rev-parse", "HEAD"]); } catch { /* an unborn HEAD, as the plan may have read it */ }
+    if (head !== plan.head) throw new InboxError(409, `a commit came into ${plan.top} while it was being finished: finish it again, and it is judged with that commit. ${stays}`, "finish_unlanded");
   }
 
   /** What still works in `top` once its panes are closed, after the moment a closed pane's processes take to end. */
@@ -1383,6 +1397,8 @@ export class Teams {
         throw new InboxError(502, `${team.name} cannot be finished: git could not take the lock off ${checkout.top} (${(err as Error).message}). Nothing was closed or removed.`);
       }
     }
+    // What runs there is stopped once the panes are closed, so an office that cannot see it refuses while nothing is closed yet.
+    if (top) await processesIn(top);
     // What a revive needs, read while the panes are still open (records/finished.ts).
     const record = this.gatherFinished(team, checkout.repoRoot, landing, (cwd) => inside(cwd) || inCrew(cwd));
     let stopped: string[] = [];
@@ -1394,7 +1410,8 @@ export class Teams {
       await cleanup.closeOwnWorkspaces().catch((err) => cleanup.left.push(`a crew worktree's own workspace could not be closed: ${(err as Error).message}`));
       if (top) {
         // Whatever still runs there (a dev server outlives its pane) would keep writing into the folder being removed.
-        const left = await processesIn(checkout.top);
+        const left = await processesIn(checkout.top)
+          .catch((err: Error) => { throw new InboxError(502, `${team.name} is not finished, though its panes are closed: ${err.message}. Its worktree is kept.`, "finish_incomplete"); });
         await stopProcesses(left);
         stopped = [...new Set(left.map((p) => p.command))];
         kept = await keepIgnored(this.leaving(checkout.repoRoot, checkout.top), this.leftovers, { team: team.name, branch: checkout.branch, at: this.now() })
