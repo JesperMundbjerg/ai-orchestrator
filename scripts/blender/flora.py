@@ -569,15 +569,14 @@ def picture(shape, atlas, cell, axes, box):
 
 
 def far(side, top, half, height, level, foot=0.0):
-    """Two crossed pictures from the side and one from above, for the view from the air."""
+    """A picture from the side, which the material turns to the eye, and one from above (its sway is 1,
+    to tell them apart), which it draws only for an eye steeply over it."""
     s = Shape()
-    for k in range(2):
-        right = round_(math.pi / 2 - k * math.pi / 2)
-        ids = [s.vert(right * x * half + UP * (y * height + foot), right * x * 0.8 + UP * (0.35 + 0.5 * y) + round_(-k * math.pi / 2) * 0.35, cell_uv(side, 0.5 + x * 0.5, 1 - y), (1, 1, 0, 0.5))
-               for x, y in ((-1, 0), (1, 0), (1, 1), (-1, 1))]
-        s.t += [(ids[0], ids[1], ids[2]), (ids[0], ids[2], ids[3])]
+    ids = [s.vert(v3(x * half, y * height + foot, 0), v3(x * 0.8, 0.35 + 0.5 * y, 0.35), cell_uv(side, 0.5 + x * 0.5, 1 - y), (1, 1, 0, 0.5))
+           for x, y in ((-1, 0), (1, 0), (1, 1), (-1, 1))]
+    s.t += [(ids[0], ids[1], ids[2]), (ids[0], ids[2], ids[3])]
     # Only the middle of the one from above, so its rim does not stick out seen from the side.
-    ids = [s.vert(v3(x * half * 0.74, level, z * half * 0.74), v3(x * 0.4, 1, z * 0.4), cell_uv(top, 0.5 + x * 0.37, 0.5 + z * 0.37), (1, 1, 0, 0.5)) for x, z in ((-1, 1), (1, 1), (1, -1), (-1, -1))]
+    ids = [s.vert(v3(x * half * 0.74, level, z * half * 0.74), v3(x * 0.4, 1, z * 0.4), cell_uv(top, 0.5 + x * 0.37, 0.5 + z * 0.37), (1, 1, 1, 0.5)) for x, z in ((-1, 1), (1, 1), (1, -1), (-1, -1))]
     s.t += [(ids[0], ids[1], ids[2]), (ids[0], ids[2], ids[3])]
     return s
 

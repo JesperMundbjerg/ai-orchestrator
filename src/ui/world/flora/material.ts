@@ -25,10 +25,23 @@ export function floraMaterial(map: Texture, normalMap: Texture, wind?: Wind): Me
     if (wind) shader.uniforms.floraTime = wind.time;
     shader.vertexShader = shader.vertexShader.replace("#include <common>", `#include <common>
 attribute vec4 _flora;
-attribute vec3 floraReach;
+attribute vec4 floraReach;
 varying vec4 vFlora;
 varying vec2 vFloraShow;
-${wind ? "uniform float floraTime;" : ""}`).replace("#include <begin_vertex>", `#include <begin_vertex>
+${wind ? "uniform float floraTime;" : ""}`).replace("#include <beginnormal_vertex>", `#include <beginnormal_vertex>
+#ifdef USE_INSTANCING
+// A far tree is one upright picture turned to the eye, every other one mirrored; from steeply above
+// its picture from above lies over it.
+vec3 floraEye = cameraPosition - (modelMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xyz;
+vec3 floraTo = normalize(vec3(dot(instanceMatrix[0].xyz, floraEye), 0.0, dot(instanceMatrix[2].xyz, floraEye)) + vec3(0.0, 0.0, 1e-5));
+float floraMirror = fract(instanceMatrix[3].x * 0.37 + instanceMatrix[3].z * 0.61) < 0.5 ? 1.0 : -1.0;
+bool floraFlat = floraReach.w > 0.5;
+if (floraFlat && _flora.z < 0.5) objectNormal = vec3(floraTo.z, 0.0, -floraTo.x) * normal.x * floraMirror + vec3(0.0, normal.y, 0.0) + floraTo * normal.z;
+#endif`).replace("#include <begin_vertex>", `#include <begin_vertex>
+#ifdef USE_INSTANCING
+if (floraFlat) transformed = _flora.z < 0.5 ? vec3(floraTo.z, 0.0, -floraTo.x) * position.x * floraMirror + vec3(0.0, position.y, 0.0)
+  : position * step(0.5, floraEye.y / length(floraEye));
+#endif
 vFlora = _flora;
 ${wind ? `{
   #ifdef USE_INSTANCING
@@ -105,6 +118,6 @@ float faceDirection = 1.0;
 mat3 tbn = getTangentFrame(-vViewPosition, normal, vNormalMapUv);
 vec3 nonPerturbedNormal = normal;`);
   };
-  material.customProgramCacheKey = () => `flora-v3${wind ? `:${wind.reach}` : ""}`;
+  material.customProgramCacheKey = () => `flora-v4${wind ? `:${wind.reach}` : ""}`;
   return material;
 }

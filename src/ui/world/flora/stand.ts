@@ -13,8 +13,9 @@ export const BAND = 5;
 /** Distances are taken to this height over a thing's foot (material.ts does the same). */
 export const WAIST = 2;
 
-/** A shape in a stand: drawn between two distances, for at most `room` instances; `last`: no version follows it. */
-export interface Cast { from: number; to: number; room: number; last?: true }
+/** A shape in a stand: drawn between two distances, for at most `room` instances; `last`: no version follows it;
+ *  `flat`: a picture that turns to the eye. */
+export interface Cast { from: number; to: number; room: number; last?: true; flat?: true }
 /** One thing: where it stands, its matrix (column by column), its tint (linear), and the shapes that draw it. */
 export interface Standing { x: number; y: number; z: number; matrix: ArrayLike<number>; tint: readonly [number, number, number]; shapes: readonly string[] }
 
@@ -45,7 +46,7 @@ export class Stand {
       if (!shape) throw new Error(`the flora model has no ${name}`);
       const geometry = shared(shape);
       // One value for every instance: where this version comes in and goes out.
-      geometry.setAttribute("floraReach", new InstancedBufferAttribute(new Float32Array([cast.from, cast.to, cast.last ? 1 : 0]), 3, false, 1e6));
+      geometry.setAttribute("floraReach", new InstancedBufferAttribute(new Float32Array([cast.from, cast.to, cast.last ? 1 : 0, cast.flat ? 1 : 0]), 4, false, 1e6));
       const mesh = new InstancedMesh(geometry, material, cast.room);
       mesh.instanceColor = new InstancedBufferAttribute(new Float32Array(cast.room * 3), 3);
       mesh.instanceMatrix.setUsage(DynamicDrawUsage); mesh.instanceColor.setUsage(DynamicDrawUsage);
