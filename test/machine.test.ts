@@ -1,13 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { Nudges } from "../src/server/nudges.ts";
 import {
-  assess, attribute, browserTrees, elapsedSeconds, HOT_MS, isAutomatedBrowser, KILL_AFTER_MS, LEFT_MS, lineage, Machine, ORPHAN_MS, parseLsofCwds, parsePs, placeFor, TELL_AFTER_MS, TELL_EVERY_MS,
+  assess, attribute, browserTrees, elapsedSeconds, HOT_MS, isAutomatedBrowser, KILL_AFTER_MS, LEFT_MS, lineage, Machine, ORPHAN_MS, parseLsofCwds, parsePs, placeFor, readCwds, TELL_AFTER_MS, TELL_EVERY_MS, unread,
   type Place,
 } from "../src/server/machine.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
@@ -147,12 +148,15 @@ function machine(ps: () => string, world: Pick<WorldState, "teams" | "agents">, 
   nudges = new Nudges(openDatabase(":memory:")), start = 0) {
   let now = start;
   const lookedUp: number[][] = [];
+  /** The folders cannot be read, as when lsof fails. */
+  const blind = { on: false };
   const killed: Array<[number, string]> = [];
   const told: Array<[string, string, string]> = [];
   const m = new Machine(() => world, {
     ps: async () => ps(),
     cwds: async (pids) => {
       lookedUp.push(pids);
+      if (blind.on) return new Map();
       return new Map(pids.map((pid) => [pid, pid === 40703 ? "/Users/me/projects/lantern-search/notes-app" : "/"]));
     },
     kill: (pid, signal) => {
@@ -165,7 +169,7 @@ function machine(ps: () => string, world: Pick<WorldState, "teams" | "agents">, 
     tellLead: (teamId, text, about) => (told.push([teamId, text, about]), true),
     nudges,
   });
-  return { m, lookedUp, killed, told, advance: (ms: number) => (now += ms) };
+  return { m, lookedUp, killed, told, blind, advance: (ms: number) => (now += ms) };
 }
 
 const WORLD = {
@@ -325,6 +329,42 @@ test("a browser of an idle project closes after 10 minutes; one whose owner is a
   assert.deepEqual(busy.killed, [], "a working project's browser may be mid-screenshot");
   assert.equal(busy.m.state().closedToday, 0);
   assert.deepEqual(busy.told.filter(([, text]) => text.startsWith("Closed")), []);
+});
+
+test("a browser whose folder could not be read is never closed; it is asked again at each look, and its idle time counts from when it is known", async () => {
+  const lost = machine(() => PS, WORLD);
+  lost.blind.on = true;
+  for (let t = 0; t < 3 * LEFT_MS; t += MIN) { await lost.m.read(); lost.advance(MIN); }
+  assert.equal(lost.killed.length, 0, "it may be a working project's");
+  assert.equal(lost.lookedUp.length, 30, "asked again each time");
+  assert.ok(lost.m.state().browsers.some((b) => b.pid === 76099), "and shown meanwhile");
+
+  lost.blind.on = false;
+  await lost.m.read();
+  const asked = lost.lookedUp.length;
+  lost.advance(LEFT_MS - MIN);
+  await lost.m.read();
+  assert.equal(lost.lookedUp.length, asked, "once known it is not asked again");
+  assert.deepEqual(lost.killed.filter(([pid]) => pid === 76099), []);
+  lost.advance(MIN);
+  await lost.m.read();
+  assert.ok(lost.killed.some(([pid, signal]) => pid === 76099 && signal === "SIGTERM"), "an idle project's browser goes as before");
+  await lost.m.settled();
+});
+
+test("whose a browser is waits only for a folder nearer than the first place; another user's process tells nothing and is passed over", () => {
+  const places: Place[] = [{ path: "/p", teamId: "t", agentId: null, label: "P" }];
+  assert.equal(unread([3, 2, 1], new Map([[3, "/"], [2, "/p/app"]]), places), false, "known before the gap");
+  assert.equal(unread([3, 2, 1], new Map([[3, "/"], [1, "/p"]]), places), true, "the nearer one may say another project");
+  assert.equal(unread([3, 2, 1], new Map([[3, "/"], [2, "/"], [1, null]]), places), false, "a terminal's login never tells");
+});
+
+test("this Mac's own answer: a folder of ours is read, another user's process is known not to tell, and one that is gone is left out", { skip: process.platform !== "darwin" }, async () => {
+  const gone = spawnSync("/usr/bin/true").pid;
+  const found = await readCwds([process.pid, 1, gone]);
+  assert.equal(found.get(process.pid), realpathSync(process.cwd()));
+  assert.equal(found.get(1), null);
+  assert.equal(found.has(gone), false);
 });
 
 test("a browser whose project holds or waits for the capture lease is in use; once the hold and the queue entry are gone it is closed after 10 idle minutes", async () => {

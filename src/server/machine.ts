@@ -182,6 +182,16 @@ export function attribute(chain: number[], cwds: Map<number, string | null>, pla
   return null;
 }
 
+/** Whether whose a browser is cannot be told yet: a folder nearer to it than any place could not be read. */
+export function unread(chain: number[], cwds: Map<number, string | null>, places: Place[]): boolean {
+  for (const pid of chain) {
+    const cwd = cwds.get(pid);
+    if (cwd === undefined) return true;
+    if (cwd && placeFor(cwd, places)) return false;
+  }
+  return false;
+}
+
 /** What is remembered about a browser between readings. */
 interface Seen {
   /** Since when its project has had nobody working, while it runs. */
@@ -213,6 +223,8 @@ export interface Reading {
   trees: BrowserTree[];
   /** Per browser, whose it is. */
   owners: Map<number, Place | null>;
+  /** The browsers whose owner cannot be told yet (`unread`): never closed until it can. */
+  unread?: ReadonlySet<number>;
   /** Whether anyone on that project (or that agent) is working now. */
   busy: (place: Place | null) => boolean;
   /**
@@ -240,7 +252,9 @@ export function assess(reading: Reading, seen: Map<number, Seen>, hot: { since: 
     const owner = owners.get(t.pid) ?? s.owner;
     s.owner = owner;
     const ownerBusy = busy(owner) || (!t.orphan && !!queued?.(owner));
-    s.ownerIdleSince = ownerBusy ? null : s.ownerIdleSince ?? now;
+    // Not known whose it is: it may be a working project's, so it is nobody's to close, and no idle time counts.
+    const unknown = !!reading.unread?.has(t.pid);
+    s.ownerIdleSince = ownerBusy || unknown ? null : s.ownerIdleSince ?? now;
     s.lowCpuSince = t.cpu < IDLE_CPU ? s.lowCpuSince ?? now : null;
     s.orphanedSince = t.orphan ? s.orphanedSince ?? now : null;
     if (s.closingAt !== null && now - s.closingAt >= GIVE_UP_MS) s.gaveUp = true;
@@ -252,7 +266,7 @@ export function assess(reading: Reading, seen: Map<number, Seen>, hot: { since: 
     const unusedSince = owner ? s.ownerIdleSince : s.lowCpuSince;
     const unused = owner ? s.ownerIdleSince !== null && now - s.ownerIdleSince >= ORPHAN_MS : t.cpu < IDLE_CPU;
     const why = s.orphanedSince !== null && now - s.orphanedSince >= ORPHAN_MS && unused ? "orphaned" : t.elapsed * 1000 >= LEFT_MS && unusedSince !== null && now - unusedSince >= LEFT_MS ? "left" : null;
-    if (why && !s.gaveUp) {
+    if (why && !unknown && !s.gaveUp) {
       if (s.closingAt === null) forgotten.push({ tree: t, owner, why, idleMinutes: Math.floor((now - (why === "orphaned" ? s.orphanedSince! : unusedSince!)) / 60_000) });
       continue;
     }
@@ -329,7 +343,7 @@ export interface MachineDeps {
   tellLead?: (teamId: string, text: string, about: string) => boolean;
   /** The process list, as `ps` prints it. */
   ps?: () => Promise<string>;
-  /** The working folder of each process asked about (null when it cannot be read). */
+  /** The working folder of each process asked about: null for one that is not ours to read, left out when it could not be read this time. */
   cwds?: (pids: number[]) => Promise<Map<number, string | null>>;
   /** Sends a signal to a process. */
   kill?: (pid: number, signal: NodeJS.Signals) => void;
@@ -354,7 +368,7 @@ export class Machine {
   private now: () => number;
   private sleep: (ms: number) => Promise<void>;
   private capture: () => Array<{ agentId: string; runTeamId: string | null }>;
-  /** Working folders, read once per process: a new browser costs one lookup for its lineage, a known one none. */
+  /** Working folders, read once per process: a new browser costs one lookup for its lineage, a known one none. One that could not be read is asked again. */
   private cwds = new Map<number, string | null>();
   private seen = new Map<number, Seen>();
   private hot = { since: null as number | null };
@@ -415,7 +429,6 @@ export class Machine {
     const chains = new Map(trees.map((t) => [t.pid, lineage(procs, t.pid)]));
     const unknown = [...new Set([...chains.values()].flat())].filter((pid) => !this.cwds.has(pid));
     if (unknown.length) for (const [pid, cwd] of await this.readCwds(unknown)) this.cwds.set(pid, cwd);
-    for (const pid of unknown) if (!this.cwds.has(pid)) this.cwds.set(pid, null);
 
     // The office is asked who works where only when there is a browser to place.
     const world = trees.length ? this.world() : { teams: [], agents: [] };
@@ -430,7 +443,7 @@ export class Machine {
       !!place && world.agents.some((a) => a.status === "working" && (place.teamId ? a.teamId === place.teamId : a.id === place.agentId));
     const now = this.now();
     const before = fingerprint(this.last);
-    const reading: Reading = { trees, owners, busy, queued, now };
+    const reading: Reading = { trees, owners, unread: new Set(trees.filter((t) => unread(chains.get(t.pid)!, this.cwds, places)).map((t) => t.pid)), busy, queued, now };
     let { state, forgotten } = assess(reading, this.seen, this.hot);
     for (const f of forgotten) await this.autoClose(f, now);
     // One the office could not close is listed at once, for the founder.
@@ -532,11 +545,16 @@ async function readPs(): Promise<string> {
   return stdout;
 }
 
-/** Working folders: one `lsof` for all of them on macOS, `/proc` on Linux. */
-async function readCwds(pids: number[]): Promise<Map<number, string | null>> {
+/**
+ * Working folders: one `lsof` for all of them on macOS, `/proc` on Linux. Another user's process (a terminal's `login`) never
+ * tells: null. Any other one without an answer, or an lsof that failed, is left out: not known, and asked again.
+ */
+export async function readCwds(pids: number[]): Promise<Map<number, string | null>> {
   const out = new Map<number, string | null>();
   if (process.platform === "linux") {
-    await Promise.all(pids.map(async (pid) => out.set(pid, await readlink(`/proc/${pid}/cwd`).catch(() => null))));
+    await Promise.all(pids.map(async (pid) => {
+      try { out.set(pid, await readlink(`/proc/${pid}/cwd`)); } catch (err) { if ((err as NodeJS.ErrnoException).code === "EACCES") out.set(pid, null); }
+    }));
     return out;
   }
   let text: string;
@@ -546,7 +564,17 @@ async function readCwds(pids: number[]): Promise<Map<number, string | null>> {
     // lsof exits 1 when some processes could not be read, but still prints the rest.
     text = String((err as { stdout?: string }).stdout ?? "");
   }
-  return parseLsofCwds(text);
+  const found = parseLsofCwds(text);
+  const silent = pids.filter((pid) => !found.has(pid));
+  if (silent.length) {
+    // ps exits 1 when one of them has gone, and still prints the rest.
+    const listed = await run("ps", ["-o", "pid=,uid=", "-p", silent.join(",")], { timeout: 5000 }).then((r) => r.stdout, (err) => String((err as { stdout?: string }).stdout ?? ""));
+    for (const line of listed.trim().split("\n")) {
+      const [pid, uid] = line.trim().split(/\s+/).map(Number);
+      if (pid && uid !== undefined && uid !== process.getuid!()) found.set(pid, null);
+    }
+  }
+  return found;
 }
 
 /** `lsof -F pn` output: a `p<pid>` line, then its `n<path>`. */
