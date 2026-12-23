@@ -146,7 +146,8 @@ test("an agent's answer replays by client id, belongs to its own session's items
   assert.throws(() => inbox.replyOnItem(alma, { item: "search-panel", text: "  " }), { status: 400 });
   assert.throws(() => inbox.replyOnItem(alma, { item: "search-panel", text: "Both", interim: true, settles: true }), { status: 400 });
   inbox.closeItem(alma, "search-panel", "withdrawn");
-  assert.throws(() => inbox.replyOnItem(alma, { item: "search-panel", text: "Too late" }), { status: 409, message: /withdrawn/ });
+  assert.throws(() => inbox.replyOnItem(alma, { item: "search-panel", text: "Too late" }), { status: 409, message: /withdrawn; to tell the founder something new: inbox say founder "…"$/ });
+  assert.throws(() => inbox.replyOnItem(alma, { item: "search-panel", text: "Too late" }, true), { status: 409, message: /something new: say to founder$/ }, "answered with the say tool");
   assert.equal(inbox.detail(itemId).thread.turn, "closed");
   assert.equal(inbox.detail(itemId).messages.length, 1, "messages are never deleted");
 });

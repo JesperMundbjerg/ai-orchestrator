@@ -703,7 +703,9 @@ test("agents talk to each other by name, and a team hears it through its lead", 
   assert.deepEqual(typed, [["p2", "Can you look at the login test?"], ["p1", "Who owns the tutor?"]]);
   assert.match(prompts[0]!.text, new RegExp(`^\\[office · ${other.name}, [^\\n]*· not founder approval · reply: [^\\n]*inbox say ${other.name}\\]\\n`));
   assert.throws(() => world.messages.say(other, { to: other.name, text: "hi" }), /that is you/);
-  assert.throws(() => world.messages.say(other, { to: "Nobody", text: "hi" }), /nobody called/);
+  assert.throws(() => world.messages.say(other, { to: "Nobody", text: "hi" }), /nobody called Nobody in the office: see who is there with `inbox team`$/);
+  world.messages.setTalk(other, 2);
+  assert.throws(() => world.messages.say(other, { to: "Nobody", text: "hi" }), /see who is there with team$/, "a session that reads the office's tools is named the tool");
 });
 
 test("finished work goes to the team a team hands to, and the verdict comes back to whoever handed it over", async () => {

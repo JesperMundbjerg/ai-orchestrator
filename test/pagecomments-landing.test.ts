@@ -35,12 +35,12 @@ function setup(options: { repo?: boolean; crew?: boolean } = {}) {
   const state = { teams: [team], agents: [{ id: "a1", teamId: "t1", role: "lead", cwd: options.repo === false ? null : checkout, name: "Lead", status: "idle" }, ...(options.crew ? [{ id: "hal", teamId: "t1", role: "member", cwd: null, name: "Hal", status: "idle" }] : [])] } as unknown as WorldState;
   const db = openDatabase(":memory:");
   const notices: Array<{ to: string; text: string; v2?: string }> = [];
-  const told = { since: false };
+  const told: { since: boolean; talk: 1 | 2 } = { since: false, talk: 1 };
   const comments = new PageComments(db, {
     state: () => state,
     ...(options.crew ? {
       resolve: (s) => state.agents.find((a) => a.id === s.sessionId)!, takeUnread: () => null, lastToldOf: () => null,
-      toldSince: () => told.since, notice: (to, text, v2) => void notices.push({ to, text, v2 }),
+      talkOf: () => told.talk, toldSince: () => told.since, notice: (to, text, v2) => void notices.push({ to, text, v2 }),
     } : {}),
     instruct: () => ({ id: "m1" }) as Message,
     message: () => ({ id: "m1", deliveries: [{ state: "delivered", agentId: "a1" }] }) as unknown as Message,
@@ -205,4 +205,26 @@ test("when whoever marked it is away, the team's lead is told", () => {
   assert.equal(o.comments.get(o.id).status, "working");
   assert.deepEqual(o.notices.map((n) => n.to), ["a1"]);
   assert.match(o.notices[0]!.text, /^Hal's fix/);
+});
+
+test("a refused mark names the command to a session on talk v1 and the comment tool to one on v2", () => {
+  const o = setup({ crew: true });
+  const mark = (input: Record<string, unknown>, as = "hal") => {
+    try { o.comments.setStatus(o.id, { session: { harness: "claude", sessionId: as }, ...input } as Parameters<typeof o.comments.setStatus>[1]); } catch (err) { return (err as Error).message; }
+    return assert.fail("not refused");
+  };
+  const refusals = () => [mark({ status: "answered" }), mark({ status: "fixed" }), mark({ status: "fixed", note: "Relabelled" })];
+  for (const said of refusals()) assert.match(said, /inbox comment (answered|fixed) pc-/);
+  o.told.talk = 2;
+  const [answered, noNote, noCommit] = refusals();
+  assert.match(answered!, /give the answer: comment, answered with a note$/);
+  assert.match(noNote!, /: comment, fixed with commit and note$/);
+  assert.match(noCommit!, /then mark it again \(comment, fixed\) with commit \(commit is the commit you pushed/);
+
+  const sha = commit(o.checkout, "fix.txt");
+  git(o.checkout, "push", "-q", "origin", "dev");
+  o.comments.setStatus(o.id, { status: "fixed", commit: sha, note: "Relabelled", session: { harness: "claude", sessionId: "hal" } });
+  const back = mark({ status: "working" }, "a1");
+  assert.match(back, /: comment, working with a note$/);
+  for (const said of [answered, noNote, noCommit, back]) assert.doesNotMatch(said!, /\binbox /);
 });

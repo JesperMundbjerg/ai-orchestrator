@@ -421,13 +421,13 @@ export class Messages {
       return send(null, [agent.id]);
     }
     const team = state.teams.find((t) => t.name.toLowerCase() === name);
-    if (team) return send(team.id, recipients(state, team, from.id));
+    if (team) return send(team.id, recipients(state, team, from.id, this.talkOf(from.id)));
     // A project's lane by the name its own tools use: `inbox say einstein`.
     const lane = laneRecipient(state, from, name, this.laneRegistration);
     // Last, a running agent by the name herdr started it with (`herdr agent start kepler …`), when only one has it.
     const herdr = lane ? null : this.byHerdrName(state, name);
     const to = lane ?? herdr;
-    if (!to) throw new InboxError(404, `nobody called ${input.to} in the office: see who is there with \`inbox team\``);
+    if (!to) throw new InboxError(404, `nobody called ${input.to} in the office: see who is there with ${this.talkOf(from.id) === 2 ? "team" : "`inbox team`"}`);
     if (to.id === from.id) throw new InboxError(400, "that is you");
     return send(null, [to.id]);
   }
@@ -1136,14 +1136,14 @@ function ownCrew(state: WorldState, from: WorldAgent, ids: string[]): void {
  * Who hears something said to a team: its lead, who divides the work, or, when the lead is the
  * one speaking, its crew (the running ones, or all of them when none is running).
  */
-export function recipients(state: WorldState, team: Team, speaker: string | null): string[] {
+export function recipients(state: WorldState, team: Team, speaker: string | null, talk: 1 | 2 = 1): string[] {
   const members = state.agents.filter((a) => a.teamId === team.id && a.id !== speaker);
   const lead = members.find((a) => a.role === "lead");
   if (lead) return [lead.id];
   if (!state.agents.some((a) => a.id === speaker && a.teamId === team.id)) throw new InboxError(409, `nobody is on ${team.name} yet`);
   const running = members.filter((a) => a.paneId);
   const out = (running.length ? running : members).map((a) => a.id);
-  if (!out.length) throw new InboxError(409, `${team.name} has no crew yet: start some in herdr (\`inbox team\` shows how)`);
+  if (!out.length) throw new InboxError(409, `${team.name} has no crew yet: start some ${talk === 2 ? "with crew_start" : "in herdr (`inbox team` shows how)"}`);
   return out;
 }
 

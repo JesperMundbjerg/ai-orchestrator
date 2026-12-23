@@ -470,9 +470,9 @@ export class Inbox {
    * hands the conversation back to the founder; `interim` is a progress line, the answer still owed. `settles` says
    * the founder's own words decided a decision: its options are retired and it counts as answered. Never for a try
    * or a milestone, whose Accept is the founder's to give, nor for a pipeline's approval; and only once the founder's
-   * message at this revision has reached the agent. `clientId` makes a resend return the first message.
+   * message at this revision has reached the agent. `byTool`: answered with the say tool, on the item's thread. `clientId` makes a resend return the first message.
    */
-  replyOnItem(session: SessionInput, input: { item: string; text: string; clientId?: string; interim?: boolean; settles?: boolean }): ItemMessage {
+  replyOnItem(session: SessionInput, input: { item: string; text: string; clientId?: string; interim?: boolean; settles?: boolean }, byTool = false): ItemMessage {
     const binding = this.resolveSession(session);
     const itemId = this.ownItem(session, input.item);
     const text = input.text.trim();
@@ -488,7 +488,7 @@ export class Inbox {
       return toItemMessage(prior);
     }
     const item = this.item(itemId);
-    if (item.state === "withdrawn" || item.state === "resolved") throw new InboxError(409, `this item is ${item.state}; to tell the founder something new: inbox say founder "…"`);
+    if (item.state === "withdrawn" || item.state === "resolved") throw new InboxError(409, `this item is ${item.state}; to tell the founder something new: ${byTool ? "say to founder" : 'inbox say founder "…"'}`);
     let words: Row | undefined;
     if (settles) {
       if (item.type !== "decide") throw new InboxError(409, `--settles is for decisions; a ${item.type} needs the founder's own Accept`);

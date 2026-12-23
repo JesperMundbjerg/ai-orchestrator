@@ -539,7 +539,7 @@ export class Teams {
           if (busy) this.handing.delete(p);
           return busy;
         });
-        if (port === null) throw new InboxError(409, `every dev server port from ${dev.ports[0]} to ${dev.ports[1]} is held by a crew worktree or in use: finish one (inbox pane finish <slug>), or widen devServer.ports in orchestrator.json. Nothing was made.`, "no_dev_port");
+        if (port === null) throw new InboxError(409, `every dev server port from ${dev.ports[0]} to ${dev.ports[1]} is held by a crew worktree or in use: finish one (${this.messages.talkOf(me.id) === 2 ? "crew_finish" : "inbox pane finish <slug>"}), or widen devServer.ports in orchestrator.json. Nothing was made.`, "no_dev_port");
       }
       let first: string | null = null;
       if (how.pane) {
@@ -964,7 +964,7 @@ export class Teams {
     if (cleanup?.refusal) throw new InboxError(409, `${name} cannot be finished: ${cleanup.refusal}`);
     if (plan.top) await this.refuseForeign([plan.top], name, cleanup);
     try {
-      return await this.closeAndRemove(team, plan, name, cleanup);
+      return await this.closeAndRemove(team, plan, name, cleanup, this.messages.talkOf(me.id) === 2 ? "crew_finish" : "inbox pane finish");
     } catch (err) {
       // Its sessions may have ended by now: while the worktree is whole they can come back, and only its lead asks for it.
       if (!cleanup?.endedSessions.length || !plan.repoRoot || !existsSync(plan.path) || !listsWorktree(plan.repoRoot, plan.path)) throw err;
@@ -976,8 +976,8 @@ export class Teams {
     }
   }
 
-  /** The second half of `finishWorktree`, once nothing refused: closes what works in the worktree, then removes it. */
-  private async closeAndRemove(team: Team, plan: CrewPlan, name: string, cleanup: FinishCleanup | null): Promise<{ ok: true; note: string; closed: string[]; left: string[] }> {
+  /** The second half of `finishWorktree`, once nothing refused: closes what works in the worktree, then removes it. `finish` is how its caller finishes one. */
+  private async closeAndRemove(team: Team, plan: CrewPlan, name: string, cleanup: FinishCleanup | null, finish: string): Promise<{ ok: true; note: string; closed: string[]; left: string[] }> {
     let leftovers: string[] = [];
     try {
       await cleanup?.closePanes();
@@ -993,7 +993,7 @@ export class Teams {
     } catch (err) {
       if (!(err instanceof InboxError) || err.code !== "finish_incomplete") throw err;
       const kept = plan.recorded ? `Its record${plan.devPort !== null ? `, its dev server port ${plan.devPort}` : ""} and its branch are kept` : "Its branch is kept";
-      throw new InboxError(502, `${err.message}. ${kept}: inbox pane finish ${name} again finishes it once that is dealt with.${cleanup ? cleanup.summary() : ""}`, "finish_incomplete");
+      throw new InboxError(502, `${err.message}. ${kept}: ${finish} ${name} again finishes it once that is dealt with.${cleanup ? cleanup.summary() : ""}`, "finish_incomplete");
     }
     if (cleanup) await this.closeWorkspaces(team, cleanup);
     const ended = leftovers.length ? ` Ended in the office: ${leftovers.join("; ")}.` : "";

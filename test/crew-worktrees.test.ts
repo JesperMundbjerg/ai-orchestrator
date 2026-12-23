@@ -607,7 +607,9 @@ test("a removal that stops part way says what is left and keeps record, port and
 
   // Something written into the half-removed folder since is not the branch's: it refuses, and deletes nothing.
   writeFileSync(join(made.path, "notes.txt"), "mine\n");
+  o.world.messages.setTalk(o.world.resolve(mate), 2);
   await assert.rejects(o.world.finishWorktree(mate, "stuck"), (e: { code: string; message: string }) => e.code === "finish_incomplete"
+    && /are kept: crew_finish repo-stuck again finishes it/.test(e.message) && !/\binbox /.test(e.message)
     && /1 file in it is not on refs\/heads\/worktree-stuck as it is \(notes\.txt\), so nothing more was removed/.test(e.message));
   assert.equal(readFileSync(join(made.path, "notes.txt"), "utf8"), "mine\n");
 

@@ -146,6 +146,8 @@ interface Office {
   notice?(agentId: string, text: string, v2: string): void;
   /** What an upload id is, image or video, or null when there is no such upload: a card's media must exist (uploads.ts). */
   media?(id: string): "image" | "video" | null;
+  /** The talk version an agent reads: on 2 a refusal names the comment tool, not the command. */
+  talkOf?(agentId: string): 1 | 2;
   /** Where that upload is on this machine, for an agent to open; null when the office no longer holds it. */
   file?(id: string): string | null;
 }
@@ -712,6 +714,11 @@ export class PageComments {
     return agent.name;
   }
 
+  /** Whether whoever asks reads the office's tools (talk v2), so what it is told names the tool. */
+  private byTool(session: SessionInput | undefined): boolean {
+    return !!session && !!this.office.resolve && this.office.talkOf?.(this.office.resolve(session).id) === 2;
+  }
+
   /**
    * The fixer closes the loop: working, fixed (with a note of at most FIX_NOTE_MAX characters saying how, and an
    * optional url that overrides openUrl), declined (with a note) or answered (with the answer as its note: a question to the team that needs no change; no commit, closed for good).
@@ -733,14 +740,15 @@ export class PageComments {
       throw Object.assign(new InboxError(409, `comment ${id} is already ${current.status}`), { code: "comment_closed" });
     }
     const by = this.speaker(current, input.session);
+    const tool = this.byTool(input.session);
     if (current.editable) throw Object.assign(new InboxError(409, `comment ${id} has not reached the team yet`), { code: "comment_not_delivered" });
     if (input.status === "working" && current.status === "working" && !note) return current;
     if (input.status === "answered") {
-      if (!note) throw Object.assign(new InboxError(400, `give the answer: inbox comment answered ${id} --note "the answer"`), { code: "note_required" });
+      if (!note) throw Object.assign(new InboxError(400, `give the answer: ${tool ? "comment, answered with a note" : `inbox comment answered ${id} --note "the answer"`}`), { code: "note_required" });
       if (input.commit) throw Object.assign(new InboxError(400, "an answer has no commit"), { code: "commit_not_allowed" });
     }
     if (input.status === "fixed") {
-      if (!note) throw Object.assign(new InboxError(400, `say how it was fixed, in a few words the founder understands: inbox comment fixed ${id} --commit SHA --note "Packets now fly inside a faint cone toward Earth."`), { code: "note_required" });
+      if (!note) throw Object.assign(new InboxError(400, `say how it was fixed, in a few words the founder understands: ${tool ? "comment, fixed with commit and note" : `inbox comment fixed ${id} --commit SHA --note "Packets now fly inside a faint cone toward Earth."`}`), { code: "note_required" });
       if (note.length > FIX_NOTE_MAX) throw Object.assign(new InboxError(400, `--note is ${note.length} characters; keep it to ${FIX_NOTE_MAX} or fewer (one short line on what changed)`), { code: "note_too_long" });
     }
     let status: AgentCommentStatus = input.status;
@@ -748,7 +756,7 @@ export class PageComments {
     // Waiting for a landing: [commit, branch, repo]; landed: only the branch it is on (fixedOn); declined and answered drop it; working keeps the one there.
     let landing: [string | null, string | null, string | null] | null | undefined = input.status === "declined" || input.status === "answered" ? null : undefined;
     if (input.status === "fixed") {
-      const found = this.fixedOn(id, current.teamId, commit);
+      const found = this.fixedOn(id, current.teamId, commit, tool);
       if (found) {
         commit = found.commit;
         if (!found.landed) { status = "working"; landing = [found.commit, found.branch, found.repo]; }
@@ -757,7 +765,7 @@ export class PageComments {
     }
     if (input.status === "fixed" && input.session) {
       const { unread } = this.unread(id, { session: input.session });
-      if (unread) throw Object.assign(new InboxError(409, `comment ${id} is not marked: there is newer word about it that you had not read. What stands here is whole and is not sent again. If your work still answers it, give the same command again; if not, do what it says first.\n\n${unread}`), { code: "comment_unread" });
+      if (unread) throw Object.assign(new InboxError(409, `comment ${id} is not marked: there is newer word about it that you had not read. What stands here is whole and is not sent again. If your work still answers it, ${tool ? "mark it again the same way" : "give the same command again"}; if not, do what it says first.\n\n${unread}`), { code: "comment_unread" });
     }
     const at = this.now().toISOString();
     const explain = input.explain?.trim() ? input.explain.trim() : null;
@@ -789,7 +797,7 @@ export class PageComments {
     const lead = input.session ? this.office.resolve?.(input.session) : undefined;
     if (!lead || lead.role !== "lead" || lead.teamId !== current.teamId) throw Object.assign(new InboxError(409, `comment ${id} is already fixed; only its team's lead can set it back to working`), { code: "comment_closed" });
     if (current.verification !== null) throw Object.assign(new InboxError(409, `comment ${id} is closed: the founder has judged it (${current.verification}), and only the founder reopens it`), { code: "comment_closed" });
-    if (!reason) throw Object.assign(new InboxError(400, `say why it is not fixed yet; the founder reads it on the comment: inbox comment working ${id} --note "why"`), { code: "note_required" });
+    if (!reason) throw Object.assign(new InboxError(400, `say why it is not fixed yet; the founder reads it on the comment: ${this.byTool(input.session) ? "comment, working with a note" : `inbox comment working ${id} --note "why"`}`), { code: "note_required" });
     if (input.explain?.trim() || input.url || input.commit || input.card) throw new InboxError(400, "setting a fixed comment back takes only its reason (note)");
     const at = this.now().toISOString();
     atomic(this.db, () => {
@@ -826,7 +834,7 @@ export class PageComments {
       const messages = takeUnread(agent, id, leads, byLead.length > 0);
       const shown = newer.filter((e) => e.from === "founder" || byLead.includes(e));
       this.shownTo(agent.id, id, entries.at(-1)?.n ?? 0);
-      const said = shown.map((e) => entryWords(id, e));
+      const said = shown.map((e) => entryWords(id, e, this.byTool(input.session)));
       return { unread: [...said, ...(messages ? [messages] : [])].join("\n\n") || null };
     });
   }
@@ -895,12 +903,12 @@ export class PageComments {
    * branch and whether the commit is already on it. Refuses (400) without a commit, or with one the repository lacks.
    * A decision (gitcache.ts): it uses only Git facts read since it was asked, and answers git_pending while they are read.
    */
-  private fixedOn(id: string, teamId: string, commit: string | null): (Integration & { commit: string; landed: boolean }) | null {
+  private fixedOn(id: string, teamId: string, commit: string | null, tool: boolean): (Integration & { commit: string; landed: boolean }) | null {
     const state = this.office.state();
     return inRequest(() => {
       const target = this.integration(teamId, state);
       if (!target) return null;
-      if (!commit) throw Object.assign(new InboxError(400, `this team's fixes land on ${target.branch}: push the fix to origin/${target.branch} first, then inbox comment fixed ${id} --commit SHA --note "how it was fixed, in a few words" (SHA is the commit you pushed; it stays working until that commit is on the branch)`), { code: "commit_required" });
+      if (!commit) throw Object.assign(new InboxError(400, `this team's fixes land on ${target.branch}: push the fix to origin/${target.branch} first, then ${tool ? "mark it again (comment, fixed) with commit" : `inbox comment fixed ${id} --commit SHA --note "how it was fixed, in a few words"`} (${tool ? "commit" : "SHA"} is the commit you pushed; it stays working until that commit is on the branch)`), { code: "commit_required" });
       let full: string;
       try { full = git(target.repo, ["rev-parse", "--verify", "--quiet", `${commit}^{commit}`]); }
       catch (err) { rethrowPending(err); throw Object.assign(new InboxError(400, `no commit ${commit} in ${basename(target.repo)}: pass the SHA of the fix you pushed to ${target.branch}`), { code: "commit_unknown" }); }

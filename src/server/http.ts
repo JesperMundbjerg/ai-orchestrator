@@ -298,7 +298,7 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
       if (b.thread && inbox.isItemThread(b.thread)) {
         if (b.fyi) throw new InboxError(400, FYI_TO_FOUNDER);
         if (b.urgent) throw new InboxError(400, URGENT_TO_CREW);
-        return inbox.replyOnItem(b.session, { item: b.thread, text: b.text, clientId: b.clientId, interim: b.interim, settles: b.settles });
+        return inbox.replyOnItem(b.session, { item: b.thread, text: b.text, clientId: b.clientId, interim: b.interim, settles: b.settles }, true);
       }
       if (b.interim || b.settles) throw new InboxError(400, "interim and settles are for answering on a founder item: say on the thread= of its turn");
       return needWorld().messages.say(needWorld().resolve(b.session), b);
