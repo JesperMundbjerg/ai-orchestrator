@@ -4,7 +4,7 @@
 // already holds, and the list it reads again has it. In a real browser: test/comments-queue.browser.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -212,4 +212,26 @@ test("each move, by the founder on either side or by a team, is told on the offi
       await heard("Still unclear in the office", () => fetch(`${base}/api/page-comments/${b}/verify`, { method: "POST", headers: { ...byPage.headers, origin: base }, body: JSON.stringify({ verdict: "still-wrong", note: "Locked to what?" }) }), []);
     } finally { await stream.close(); }
   });
+});
+
+test("the framed page is kept apart from the office's pixels, and nothing changes how it is drawn", () => {
+  const ui = join(import.meta.dirname, "..", "src/ui");
+  const rules = readdirSync(ui, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".css")).flatMap((f) =>
+    [...readFileSync(join(ui, f), "utf8").replace(/\/\*[^]*?\*\//g, "").matchAll(/([^{};]+)\{([^{}]*)\}/g)].flatMap(([, selectors, body]) =>
+      selectors!.split(",").map((selector) => ({ selector: selector.trim(), set: body!.split(";").map((d) => d.split(":").map((x) => x.trim()) as [string, string?]).filter(([, value]) => value) }))));
+  /** What any stylesheet says of the elements with this class themselves, whatever the selector says of where they are. */
+  const of = (name: string) => rules.filter((r) => new RegExp(`\\.${name}(?![\\w-])[^\\s>+~]*$`).test(r.selector) && !r.selector.includes("::")).flatMap((r) => r.set);
+  const values = (name: string, property: string) => of(name).filter(([p]) => p === property).map(([, v]) => v);
+  assert.deepEqual(values("cq-frame", "will-change"), ["filter"], "without it a framed page can draw what is beside it");
+  assert.deepEqual(values("cq-frame", "background"), ["#fff"], "opaque, and the same in every theme");
+  assert.deepEqual(of("cq-frame").filter(([p]) => p.startsWith("background-")), []);
+  // The frame and all it is in, up to the dialog; the browser test looks at the real elements.
+  for (const name of ["frame", "cq-frame", "cq-stage", "cq-page", "cq-body", "comments-queue"]) {
+    const changed = of(name).filter(([p]) => /^(-webkit-)?(transform|scale|rotate|translate|zoom|opacity|filter|backdrop-filter|clip-path|mask.*|mix-blend-mode|animation.*|perspective)$/.test(p));
+    assert.deepEqual(changed, [], `.${name}`);
+  }
+  // The page's surround: at 4 px the pages' extension takes no picture; 6 px or more passed.
+  const paddings = values("cq-page", "padding");
+  assert.ok(paddings.length >= 2, "the wide window's and the narrow one's");
+  for (const p of paddings) for (const side of p!.split(/\s+/)) assert.ok(Number(/^(\d+)px$/.exec(side)?.[1]) >= 6, `padding: ${p}`);
 });

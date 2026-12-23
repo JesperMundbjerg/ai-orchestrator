@@ -47,7 +47,12 @@
 .cq-page { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px 14px 14px; }
 .cq-page a { color: var(--accent); }
 .cq-stage { flex: 1; min-height: 0; position: relative; display: flex; }
-.cq-frame { flex: 1; width: 100%; height: 100%; }
+/* A security border, not a matter of speed: without `will-change: filter` a framed page can pull the office's pixels beside it
+   into its own with a backdrop filter, and so into a picture taken of it (`isolation: isolate` and `will-change: opacity`
+   do not stop it). The background is opaque in every theme, so a page that paints none shows white and not the office. The
+   pages' extension takes no picture where either is missing. Nothing may lie over the frame, nor scale, fade, filter, clip
+   or mask it or what it is in (test/comments-queue.test.ts). */
+.cq-frame { flex: 1; width: 100%; height: 100%; will-change: filter; background: #fff; }
 .cq-none { align-self: center; justify-self: center; margin: 0; padding: 20px; }
 
 /* The comment and its page take turns (NARROW in CommentsQueue.tsx). */
