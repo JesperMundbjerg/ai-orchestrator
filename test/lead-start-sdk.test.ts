@@ -145,7 +145,7 @@ test("a lead whose session does not start in the office is said, and nothing run
   o.leadInOffice();
   o.preview.on = true;
   await assert.rejects(o.world.createTeam({ name: "Orbit", purpose: "Grind the lens.", repository: o.root }),
-    (err: unknown) => err instanceof InboxError && err.status === 502 && /no first mate is running in it \(the office could not start its session/.test(err.message));
+    (err: unknown) => err instanceof InboxError && err.status === 502 && /no first mate is running in it \(the office could not start its session.*Finish the project, then start it again with New project\./s.test(err.message));
   assert.equal(o.sessions.live().length, 0, "the office's record of it is closed");
   assert.ok(existsSync(join(o.dir, "repo-orbit")), "the worktree stays, for a lead started there or the project finished");
 

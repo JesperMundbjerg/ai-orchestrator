@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
+import { recipients } from "../src/server/messages.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
+import type { Team, WorldState } from "../src/shared/types.ts";
 import { officeLine } from "../src/ui/talk/status.ts";
 import { git } from "./helpers.ts";
 
@@ -53,4 +55,11 @@ test("the office's header never speaks of herdr, whoever is listed", () => {
   assert.equal(of(), "0 agents · live");
   assert.equal(of(false), "1 agent · live");
   assert.equal(of(true, false, true), "3 agents · live · 2 were last in terminals, status not known");
+});
+
+test("a lead with no crew is told the office's own way to start some, on either talk version", () => {
+  const state = { agents: [{ id: "ada", teamId: "t", role: "lead", paneId: "sdk:1" }] } as unknown as WorldState;
+  const team = { id: "t", name: "Atlas" } as Team;
+  assert.throws(() => recipients(state, team, "ada", 2), /Atlas has no crew yet: start some with crew_start$/);
+  assert.throws(() => recipients(state, team, "ada"), /Atlas has no crew yet: start some with `inbox crew start` \(`inbox crew` shows the choices\)$/);
 });

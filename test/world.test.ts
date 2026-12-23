@@ -576,7 +576,7 @@ test("a first mate that did not start at all is reported plainly, with the workt
   await assert.rejects(
     world.createTeam({ name: "Cosmology", purpose: "The cosmology lesson", repository: root }),
     (err: Error & { status?: number }) => {
-      assert.match(err.message, /The worktree .*repo-cosmology is made, but no first mate is running in it \(herdr: timed out waiting for agent startup\)\. Start one there in herdr, or finish the project\./);
+      assert.match(err.message, /The worktree .*repo-cosmology is made, but no first mate is running in it \(herdr: timed out waiting for agent startup\)\. Finish the project, then start it again with New project\./);
       return true;
     },
   );

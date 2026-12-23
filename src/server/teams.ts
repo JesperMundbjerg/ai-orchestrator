@@ -336,12 +336,12 @@ export class Teams {
       if (openSession) {
         // The office's own start says definitely whether it runs: one that failed has closed its record and left nothing running.
         await source.closePane(paneId).catch(() => {});
-        throw new InboxError(502, `The worktree ${team.path} is made, but no first mate is running in it (the office could not start its session: ${(err as Error).message}). Start one there in herdr, or finish the project.`);
+        throw new InboxError(502, `The worktree ${team.path} is made, but no first mate is running in it (the office could not start its session: ${(err as Error).message}). Finish the project, then start it again with New project.`);
       }
       // herdr gave up waiting for it to look ready, but it may be running all the same: then the project is started.
       await source.refresh?.().catch(() => {});
       if (!source.live().some((a) => a.paneId === paneId && a.harness === harness)) {
-        throw new InboxError(502, `The worktree ${team.path} is made, but no first mate is running in it (herdr: ${(err as Error).message}). Start one there in herdr, or finish the project.`);
+        throw new InboxError(502, `The worktree ${team.path} is made, but no first mate is running in it (herdr: ${(err as Error).message}). Finish the project, then start it again with New project.`);
       }
     }
     if (talk === 2) await this.readsV2(paneId);
@@ -1759,7 +1759,7 @@ export class Teams {
       this.db.prepare("UPDATE teams SET lead_pane = ? WHERE id = ?").run(handle, team.id);
       await this.readsV2(handle);
     };
-    const nobody = (said: string) => new InboxError(502, `${name}'s worktree ${path} is made, but no lead is running in it (${said}). ${paneId ? "Start one there in herdr, or finish the project." : `Finish it, and ${p.name} can be revived again.`}`);
+    const nobody = (said: string) => new InboxError(502, `${name}'s worktree ${path} is made, but no lead is running in it (${said}). Finish it, and ${p.name} can be revived again.`);
     if (!lead) why = "no lead was recorded";
     else if (lead.harness !== "claude") why = `its lead ran on ${lead.harness}, which the office cannot resume yet`;
     else if (!lead.resumeToken) why = "the office never learned its session";

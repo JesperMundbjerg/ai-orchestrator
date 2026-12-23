@@ -1143,7 +1143,7 @@ export function recipients(state: WorldState, team: Team, speaker: string | null
   if (!state.agents.some((a) => a.id === speaker && a.teamId === team.id)) throw new InboxError(409, `nobody is on ${team.name} yet`);
   const running = members.filter((a) => a.paneId);
   const out = (running.length ? running : members).map((a) => a.id);
-  if (!out.length) throw new InboxError(409, `${team.name} has no crew yet: start some ${talk === 2 ? "with crew_start" : "in herdr (`inbox team` shows how)"}`);
+  if (!out.length) throw new InboxError(409, `${team.name} has no crew yet: start some with ${talk === 2 ? "crew_start" : "`inbox crew start` (`inbox crew` shows the choices)"}`);
   return out;
 }
 
