@@ -9,6 +9,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { projectSlug } from "../shared/slug.ts";
 import { gitOutput, rethrowPending } from "./gitcache.ts";
+import { checkoutFiles } from "../shared/checkout-files.ts";
 
 export interface Checkout {
   /** The top of the worktree. */
@@ -28,9 +29,11 @@ export function git(cwd: string, args: string[]): string {
   return gitOutput({ cwd, args, timeout: 5000 }, () => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 })).trim();
 }
 
+/** The checkout a folder is in, from its own files in the ordinary case (shared/checkout-files.ts), else from Git; null in none. */
 export function checkoutOf(cwd: string): Checkout | null {
   try {
-    const [top, common, gitDir, branch] = git(cwd, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-dir", "--abbrev-ref", "HEAD"]).split("\n");
+    const read = checkoutFiles(cwd);
+    const [top, common, gitDir, branch] = read ? [read.top, read.common, read.gitDir, read.head] : git(cwd, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-dir", "--abbrev-ref", "HEAD"]).split("\n");
     if (!top || !common || !gitDir) return null;
     const repoRoot = basename(common) === ".git" ? dirname(common) : common;
     return { top, repoName: basename(repoRoot), repoRoot, branch: branch && branch !== "HEAD" ? branch : null, gitDir, linked: top !== repoRoot };
