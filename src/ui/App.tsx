@@ -5,6 +5,7 @@ import { CrewGuide } from "./components/CrewGuide.tsx";
 import { DecisionSheet } from "./components/DecisionSheet.tsx";
 import { MachineWarning } from "./components/MachineWarning.tsx";
 import { Queue } from "./components/Queue.tsx";
+import { CommentsDeskContext, useCommentsDesk } from "./components/CommentsQueue.tsx";
 import { AutoApproveToggle } from "./components/AutoApproveToggle.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { TaskBoard } from "./components/TaskBoard.tsx";
@@ -12,23 +13,50 @@ import { TeamBoard } from "./components/TeamBoard.tsx";
 import { Settings } from "./components/Settings.tsx";
 import { ConversationView } from "./components/ConversationView.tsx";
 import { PermissionCard } from "./components/PermissionCard.tsx";
-import { useChangeSignal, useInboxState, useItemDetail, usePermissions, useRoute } from "./hooks.ts";
+import type { Ticks } from "./changes.ts";
+import { useChangeSignal, useInboxState, useItemDetail, usePermissions, useRoute, type Route } from "./hooks.ts";
+import { MiniButton, MiniOffice, useMiniWindow } from "./mini/MiniOffice.tsx";
+import { waitingOnFounder } from "./mini/model.ts";
+import type { InboxState, PermissionItem } from "../shared/types.ts";
 import { waitingPermissions } from "./permissions.ts";
 import { forgetCaughtUp, needsYou, nextAfterResponse, nextNeeding, notePutAway, type Filter, type PutAway } from "./queue.ts";
 
 // The 3D office is loaded only when opened, so the inbox stays light.
 const WorldView = lazy(() => import("./world/WorldView.tsx").then((m) => ({ default: m.WorldView })));
 
+/** What the whole page shares, whichever view is open: its state, the comments queue and the small window. */
 export function App() {
   const ticks = useChangeSignal();
+  const { state, error } = useInboxState(ticks.inbox);
+  const [route, navigate] = useRoute();
+  // What the office's own sessions ask before a tool call: first in Needs you, for an agent waits on each.
+  const permissions = usePermissions(ticks.inbox);
+  const mini = useMiniWindow();
+  const desk = useCommentsDesk(route.view === "world" || !!mini.pip);
+  const waiting = useMemo(() => (mini.pip ? waitingOnFounder(state, permissions, desk.todo.comments) : null), [mini.pip, state, permissions, desk.todo.comments]);
+  return (
+    <CommentsDeskContext value={desk}>
+      <MiniOffice mini={mini} waiting={waiting} failed={!!error || desk.todo.failed}
+        onEntry={({ kind, id }) => {
+          if (kind === "comment") desk.open(id);
+          else navigate({ view: "needs", projectId: null, ...(kind === "item" ? { itemId: id } : { permissionId: id }) });
+        }}
+        onCards={() => navigate({ view: "needs", projectId: null, itemId: null })}
+        onComments={() => desk.open()}>
+        <Views ticks={ticks} state={state} error={error} route={route} navigate={navigate} permissions={permissions} />
+        {desk.dialog}
+      </MiniOffice>
+    </CommentsDeskContext>
+  );
+}
+
+function Views({ ticks, state, error, route, navigate, permissions }: {
+  ticks: Ticks; state: InboxState | null; error: string | null; route: Route; navigate: (next: Partial<Route>) => void; permissions: PermissionItem[];
+}) {
   // Most views show inbox data; the office and the machine warning have channels of their own.
   const tick = ticks.inbox;
-  const { state, error } = useInboxState(tick);
-  const [route, navigate] = useRoute();
   const [filter, setFilter] = useState<Filter>("all");
   const detail = useItemDetail(route.itemId, tick);
-  // What the office's own sessions ask before a tool call: first in Needs you, for an agent waits on each.
-  const permissions = usePermissions(tick);
   const asking = waitingPermissions(permissions);
   const openPermission = route.permissionId ? permissions.find((p) => p.id === route.permissionId) ?? null : null;
   const queue = useMemo(() => (state ? needsYou(state, filter, route.projectId) : []), [state, filter, route.projectId]);
@@ -98,7 +126,7 @@ export function App() {
 
   return (
     <div className="inbox-shell">
-      <header className="inbox-top"><strong>Review Inbox</strong><AutoApproveToggle tick={tick} /></header>
+      <header className="inbox-top"><strong>Review Inbox</strong><span className="spacer" /><MiniButton /><AutoApproveToggle tick={tick} /></header>
     <div className={`app${decisionSheet || route.view === "conversation" ? " decisions-app" : ""}`}>
       <Sidebar state={state} asking={asking.length} route={route} navigate={navigate} />
       {route.view === "conversation" && route.agentId ? (

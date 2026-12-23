@@ -4,7 +4,7 @@
 // a verdict given here or on the page shows in both.
 
 import "./CommentsQueue.css";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import { commentAddress, type PageComment } from "../../shared/pagecomments.ts";
 import { reasonOf } from "../changes.ts";
@@ -35,7 +35,8 @@ function useComments(query: string | null): Comments {
   const [failed, setFailed] = useState(false);
   const latest = useRef(() => {});
   useEffect(() => {
-    if (query === null) return;
+    // Not followed: what was read grows old, so it is not kept.
+    if (query === null) { setComments(null); setFailed(false); return; }
     let alive = true;
     let reading = false;
     let again = false;
@@ -73,35 +74,52 @@ function useMedia(query: string): boolean {
   return matches;
 }
 
+/** The office page's one read of the comments to do, and its one queue dialog, whichever part of the page opens it. */
+export interface CommentsDesk {
+  todo: Comments;
+  /** Opens the queue, at this comment when one is named. */
+  open: (id?: string) => void;
+  dialog: ReactNode;
+}
+const Desk = createContext<CommentsDesk | null>(null);
+export const CommentsDeskContext = Desk.Provider;
+
+/** `live`: something on the page shows the comments, so they are read and followed; the open queue does too. */
+export function useCommentsDesk(live: boolean): CommentsDesk {
+  const [at, setAt] = useState<{ id: string | null } | null>(null);
+  const todo = useComments(live || at ? `done=false&limit=${TODO_MAX}` : null);
+  return {
+    todo,
+    open: (id) => setAt({ id: id ?? null }),
+    dialog: at ? <CommentsQueue todo={todo} at={at} onClose={() => setAt(null)} /> : null,
+  };
+}
+
 /** The office's way into the queue, with how many comments wait on the founder; live while the queue is closed too. */
 export function CommentsQueueButton() {
-  const todo = useComments(`done=false&limit=${TODO_MAX}`);
-  const [open, setOpen] = useState(false);
-  const waiting = todo.comments?.filter(waitsOnFounder).length ?? 0;
+  const desk = useContext(Desk);
+  const waiting = desk?.todo.comments?.filter(waitsOnFounder).length ?? 0;
   return (
-    <>
-      <button className="ghost small" type="button" aria-haspopup="dialog" onClick={() => setOpen(true)}
-        aria-label={waiting ? `Page comments, ${waiting} waiting on you` : "Page comments"} title="Every team's page comments, beside the page they are on">
-        Page comments{waiting ? <span className="cq-count">{waiting}</span> : null}
-      </button>
-      {open ? <CommentsQueue todo={todo} onClose={() => setOpen(false)} /> : null}
-    </>
+    <button className="ghost small" type="button" aria-haspopup="dialog" onClick={() => desk?.open()}
+      aria-label={waiting ? `Page comments, ${waiting} waiting on you` : "Page comments"} title="Every team's page comments, beside the page they are on">
+      Page comments{waiting ? <span className="cq-count">{waiting}</span> : null}
+    </button>
   );
 }
 
 /**
  * The queue over the whole office, which is not drawn while a modal dialog covers it (world/Pace.tsx). One comment is
- * open at a time, in its place in the list, and its page fills the rest. The one waiting longest opens first. When the
+ * open at a time, in its place in the list, and its page fills the rest. The one asked for (`at`), else the one waiting longest, opens first. When the
  * founder's move takes the open one off their list (leftFounder), here or on the page, the next one waiting opens; its
  * field gets the keyboard unless the founder is in the page.
  */
-function CommentsQueue({ todo, onClose }: { todo: Comments; onClose: () => void }) {
+function CommentsQueue({ todo, at, onClose }: { todo: Comments; at: { id: string | null }; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const [unfolded, setUnfolded] = useState(false);
   const done = useComments(unfolded ? `done=true&limit=${DONE_MAX}` : null);
   const [origins, setOrigins] = useState<string[] | null>(null);
-  const [chosen, setChosen] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<string | null>(at.id);
   const narrow = useMedia(NARROW);
   const [view, setView] = useState<"comment" | "page">("comment");
   // On a narrow window the page loads once it is first looked at, and then stays as the founder left it.
@@ -125,6 +143,9 @@ function CommentsQueue({ todo, onClose }: { todo: Comments; onClose: () => void 
       .then((out: { origins: string[] }) => { if (alive) setOrigins(out.origins); });
     return () => { alive = false; };
   }, []);
+
+  // Asked for by name, also while the queue is already open.
+  useEffect(() => { if (at.id) { setChosen(at.id); setView("comment"); } }, [at]);
 
   // The open comment as last seen: whether it waited on the founder, and where in that list.
   const seen = useRef<{ id: string; waited: boolean; index: number } | null>(null);

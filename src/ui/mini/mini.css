@@ -1,0 +1,40 @@
+/* The small always-on-top window (MiniContent.tsx), about 300 by 110. It is laid out by its own size, so it looks the
+   same in the window and in an ordinary page. Chrome lets it be made as small as 240 by 52. */
+.mini { height: 100%; container-type: size; background: var(--panel); color: var(--text); overflow: hidden; }
+.mini-body { height: 100%; display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: 6px 8px; border-left: 4px solid transparent; }
+.mini button { display: block; border: 0; background: none; padding: 1px 4px; border-radius: 6px; text-align: left; }
+.mini button:hover { background: var(--panel-2); }
+.mini button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mini-counts { display: flex; align-items: baseline; gap: 4px; flex: none; white-space: nowrap; }
+.mini-counts button { font-size: 14px; font-weight: 650; line-height: 20px; color: var(--accent); }
+.mini-old { margin-left: auto; font-size: 11px; color: var(--muted); }
+.mini .mini-row { flex: none; width: 100%; min-width: 0; }
+.mini-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: 13px; line-height: 17px; }
+.mini-from { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11.5px; line-height: 15px; color: var(--muted); }
+.mini-new { margin-right: 6px; padding: 0 6px; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 650; }
+
+/* New: the whole window takes the accent's tint and an edge, once and softly, and keeps them until it is looked at. */
+.mini-body { transition: background-color 0.7s ease-out, border-color 0.7s ease-out; }
+.has-new .mini-body { background: var(--accent-soft); border-left-color: var(--accent); }
+.has-new .mini-title { -webkit-line-clamp: 1; }
+
+.is-empty .mini-body { background: var(--vine-end) right bottom / 40px 64px no-repeat; }
+.mini-calm { margin: 0; padding: 0 4px; font-size: 13px; color: var(--muted); }
+
+@container (max-height: 104px) { .new ~ .mini-row .mini-from { display: none; } }
+@container (max-height: 88px) {
+  .mini-title { -webkit-line-clamp: 1; }
+  .new ~ .mini-row { display: none; }
+}
+@container (max-height: 66px) {
+  .mini-body { gap: 0; padding-block: 2px; }
+  .mini-from { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .mini-body { transition: none; } }
+@media (forced-colors: active) { .has-new .mini-body { border-left-color: Highlight; } }
+
+/* In the office page: the line that offers the window again after a reload. */
+.mini-offer { position: fixed; z-index: 30; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; width: max-content; max-width: calc(100vw - 24px); padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); }
+.mini-offer p { margin: 0; }
+.mini-button { white-space: nowrap; }
+.mini-button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }

@@ -678,6 +678,8 @@ dialog.all-leads-dialog {
 }
 .world-panel { padding: 18px; }
 .world-top { padding: 10px 20px; background-size: 48px 76px; }
+/* On a laptop's width the bar keeps all its buttons in one row; how many were auto-answered is in the inbox's header. */
+@media (min-width: 601px) and (max-width: 1400px) { .world-top { gap: 8px; } .world-top .auto-approve-count { display: none; } }
 .world-modal-card, .world-caller { padding: 18px 20px; }
 .team-column, .team-activity > section { padding: 18px; }
 .team-activity > section { border: 1px solid var(--line); min-width: 0; }
