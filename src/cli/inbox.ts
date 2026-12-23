@@ -197,7 +197,7 @@ export function sayAnswer(message: Pick<Message, "toFounder" | "deliveries" | "f
   const waits = message.deliveries.flatMap((d) => d.waits ?? []);
   if (waits.length) return `Sent to ${to}. ${waits.map((w) => `${w}.`).join(" ")}`;
   if (message.urgent) return `Sent to ${to}, urgent: a running turn reads it when its current tool calls end.`;
-  if (message.fyi) return `Sent to ${to}, to read with their next turn, or within 9 minutes.`;
+  if (message.fyi) return `Sent to ${to}, to read with their next turn: within 9 minutes, or, once they have been quiet for an hour, when something else starts one.`;
   const sent = `Sent to ${to}.`;
   return verbose ? `${sent} It is typed into their terminal once they are free (${message.deliveries.length} ${message.deliveries.length === 1 ? "agent" : "agents"}).` : sent;
 }

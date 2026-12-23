@@ -76,6 +76,11 @@ const BATCH_CHARS = MAX_TEXT;
  * minutes after which the founder is told that messages wait undelivered (undelivered.ts).
  */
 const QUIET_MS = 9 * 60_000;
+/**
+ * An agent whose last turn ended longer ago than this is started by no message that needs no action: its next turn reads
+ * its whole conversation afresh, which such a message is not worth. They wait for a turn that something else starts.
+ */
+const LONG_QUIET_MS = 60 * 60_000;
 /** What an entry's own heading or tag line adds to its text, about. */
 const ENTRY_HEAD_CHARS = 150;
 
@@ -93,7 +98,7 @@ const byFounder = (row: Row): boolean => !row.from_agent_id && !row.from_office;
  * Whether a message needs no action, so it starts no turn of its own: one its sender (the office too) marked `fyi`, or a crew
  * member's progress report that asks nothing and needs nothing. Only what the sender marked counts, never the wording; all else, and always the founder's, does.
  */
-function needsNoAction(row: Row): boolean {
+export function needsNoAction(row: Row): boolean {
   if (!row.from_agent_id && !row.from_office) return false;
   if (Number(row.fyi) === 1) return true;
   if (!row.report) return false;
@@ -103,13 +108,13 @@ function needsNoAction(row: Row): boolean {
 
 /**
  * Which of an agent's waiting messages go in its next prompt, oldest first; none while all that waits needs no action
- * and has not waited QUIET_MS since it was said. Nothing is ever shortened: an agent that got a message's first line
+ * and has not waited QUIET_MS since it was said, however long it has waited when `hold`. Nothing is ever shortened: an agent that got a message's first line
  * only did not know there was more, nor did its sender. The founder's own always go now, however many characters; then
  * what needs action, then the rest, each while there is room, up to the first that does not fit, so within its kind none
  * overtakes an older one.
  */
-function nextBatch(rows: Row[], at: number): Row[] {
-  const quiet = new Set(rows.filter((row) => needsNoAction(row) && at - Date.parse(str(row.created_at)) < QUIET_MS));
+function nextBatch(rows: Row[], at: number, hold = false): Row[] {
+  const quiet = new Set(rows.filter((row) => needsNoAction(row) && (hold || at - Date.parse(str(row.created_at)) < QUIET_MS)));
   if (quiet.size === rows.length) return [];
   const size = (row: Row): number => str(row.text).length + ENTRY_HEAD_CHARS;
   const now = new Set(rows.filter(byFounder).slice(0, MAX_BATCHED));
@@ -242,6 +247,31 @@ export class Messages {
     return withOffline([message], unseen.size ? state.agents.filter((a) => !unseen.has(a.id)) : state.agents, state.teams)[0]!;
   }
 
+  /**
+   * Keeps when each agent's last turn ended, on its record, so it survives a restart: empty while a turn runs, and now when
+   * it is next seen free, or stopped by its harness. One not seen running keeps what is known of it.
+   */
+  private sawTurns(state: WorldState): void {
+    const known = new Map((this.db.prepare("SELECT id, turn_ended_at FROM world_agents").all() as Row[]).map((r) => [str(r.id), opt(r.turn_ended_at)]));
+    for (const agent of state.agents) {
+      if (!agent.paneId || !known.has(agent.id)) continue;
+      const ended = known.get(agent.id)!;
+      if (takesPrompt(agent)) {
+        if (!ended) this.turnEnded(agent.id, this.now().toISOString());
+      } else if (ended && (agent.status === "working" || agent.status === "blocked")) this.turnEnded(agent.id, null);
+    }
+  }
+
+  private turnEnded(agentId: string, at: string | null): void {
+    this.db.prepare("UPDATE world_agents SET turn_ended_at = ? WHERE id = ?").run(at, agentId);
+  }
+
+  /** The agents whose last turn ended over LONG_QUIET_MS ago, as far as the office knows. */
+  private longQuiet(): Set<string> {
+    const before = new Date(this.now().getTime() - LONG_QUIET_MS).toISOString();
+    return new Set((this.db.prepare("SELECT id FROM world_agents WHERE turn_ended_at < ?").all(before) as Row[]).map((r) => str(r.id)));
+  }
+
   /** Only queued recipients need immediate screen sampling; never scan unrelated panes. */
   queuedPanes(state: WorldState): Set<string> {
     const rows = this.db.prepare("SELECT m.*, d.agent_id, d.updated_at AS queued_at FROM message_deliveries d JOIN messages m ON m.id = d.message_id WHERE d.state = 'queued'").all() as Row[];
@@ -251,7 +281,8 @@ export class Messages {
       const offline = unseen.has(str(r.agent_id)) ? null : offlineRecipient(agents.get(str(r.agent_id)), state.teams);
       return toMessage(r, [{ agentId: str(r.agent_id), state: "queued", updatedAt: str(r.queued_at), error: null, ...(offline ? { offline } : {}) }]);
     }), this.now().getTime());
-    const ids = new Set(rows.map((r) => str(r.agent_id)));
+    const quiet = this.longQuiet();
+    const ids = new Set(rows.filter((r) => !quiet.has(str(r.agent_id)) || !needsNoAction(r)).map((r) => str(r.agent_id)));
     return new Set([
       ...state.agents.filter((a) => ids.has(a.id) && a.paneId).map((a) => a.paneId!),
       ...(this.replies?.typeable() ?? []).map((r) => r.paneId),
@@ -277,7 +308,10 @@ export class Messages {
     this.founderNotices = new OfficeNotices(db);
     this.crewWrites = new CrewWrites(db, now);
     this.commentHolds = new CommentHolds(db, wiring.transcript ?? (() => null), now);
-    this.undelivered = new Undelivered(db, FREE, nudges);
+    this.undelivered = new Undelivered(db, FREE, nudges, () => {
+      const quiet = this.longQuiet();
+      return (row) => quiet.has(str(row.agent_id)) && needsNoAction(row);
+    });
     // This service owns all sends. On startup, a persisted claim has no sender left to
     // settle it and must not reserve its agent forever. It may already have been typed:
     // fail visibly, never acknowledge it or requeue it automatically. One in a running turn is followed on (`follow`).
@@ -805,6 +839,8 @@ export class Messages {
    * oldest first.
    */
   async deliver(state: WorldState): Promise<void> {
+    this.sawTurns(state);
+    const quiet = this.longQuiet();
     const agents = new Map(state.agents.map((a) => [a.id, a]));
     const pending = this.db
       .prepare("SELECT d.agent_id, d.state, d.claim_transport, d.handed, d.updated_at AS queued_at, m.* FROM message_deliveries d JOIN messages m ON m.id = d.message_id WHERE d.state IN ('queued', 'sending') ORDER BY m.rowid")
@@ -847,7 +883,9 @@ export class Messages {
       }
       if (agent?.paneId && takesPrompt(agent)) {
         // Its harness would refuse them and they would be used up: they wait for the reset, the founder's own do not.
-        const batch = nextBatch(this.source?.limited?.(agent.paneId) ? rows.filter(byFounder) : rows, this.now().getTime());
+        // One its harness stopped is started by what needs action, or the office's own word after the reset, never by a note.
+        const hold = quiet.has(agentId) || Boolean(agent.stoppedWhy);
+        const batch = nextBatch(this.source?.limited?.(agent.paneId) ? rows.filter(byFounder) : rows, this.now().getTime(), hold);
         if (batch.length) sends.push(this.whenFree(agent, () => this.send(batch, agent, state, rows.length - batch.length)));
       } else if (agent?.paneId && this.source?.canSteer?.(agent.paneId)) {
         const batch = nextBatch(rows.filter(goesIn), this.now().getTime());
@@ -884,6 +922,7 @@ export class Messages {
     } finally {
       this.typingTo.delete(agent.id);
     }
+    if (!error) this.turnEnded(agent.id, null);
     this.replies!.typed(reply.deliveryId, error);
   }
 
@@ -961,6 +1000,8 @@ export class Messages {
       error = err instanceof Error ? err.message : String(err);
       starting = err instanceof AgentStartingError;
     }
+    // A turn too short to be seen running counts too.
+    if (!error) this.turnEnded(agent.id, null);
     const done = this.db.prepare("UPDATE message_deliveries SET state = ?, error = ?, updated_at = ? WHERE message_id = ? AND agent_id = ?");
     for (const row of claimed) {
       const requeue = starting && !this.startupExpired(row);

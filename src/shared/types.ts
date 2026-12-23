@@ -1089,7 +1089,7 @@ export interface Message {
    * always set by the office, absent only on messages built elsewhere.
    */
   thread?: string;
-  /** Its sender said nobody needs to act on it (`say` with `fyi`): it comes with the next turn, and starts none for 9 minutes. */
+  /** Its sender said nobody needs to act on it (`say` with `fyi`): it comes with the next turn, and starts none for 9 minutes, or at all once the agent has been quiet for an hour. */
   fyi?: boolean;
   /** Its sender, the lead of who it is for, marked it urgent (`say` with `urgent`): it goes into a running turn. */
   urgent?: boolean;

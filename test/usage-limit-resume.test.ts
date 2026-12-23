@@ -87,7 +87,7 @@ async function office(t: TestContext, names: string[] = ["Ada"]) {
   const person: Person = { executable: "/nonexistent/claude", env: { HOME: root, PATH: "/usr/bin:/bin" }, home: root, rules: RULES };
   const source = new SdkSource(sessions, { runtime: { person: async () => person, connect: async () => ({ detach: () => {} }), query: claude.query }, receiptMs: 5000, now });
   t.after(() => source.stop());
-  const world = new World(db, new AgentSources(fakeHerdr().source, source), () => ({ tasks: [], items: [] }) as never);
+  const world = new World(db, new AgentSources(fakeHerdr().source, source), () => ({ tasks: [], items: [] }) as never, now);
   const handles = new Map<string, string>();
   const inputs = new Map<string, () => string[]>();
   const attachments = new Map<string, ReturnType<typeof claude.latest>>();
@@ -231,6 +231,44 @@ test("a message that needs no action starts no turn, so the office's notice stil
   assert.equal(o.said().length, 2);
   assert.ok(o.said()[1]!.includes(LIMIT_RESET_TEXT));
   assert.match(o.said()[1]!, /The pin was moved/);
+});
+
+test("a note never starts a session its limit stopped, before or after the reset: it goes with the office's notice, or with a message that needs action", { timeout: 20_000 }, async (t) => {
+  for (const message of [false, true]) {
+    const o = await office(t);
+    // Within the hour of its stop, so it is the stop that holds the note, not the long quiet.
+    o.clock.at = RESET - 20 * MIN;
+    await o.stop();
+    await o.world.messages.deliver(o.world.state());
+    o.world.messages.notice(o.agent().id, "The pin was moved.", undefined, "fyi");
+    // Over 9 minutes old, and the reset is past, but the office has not let the session on yet.
+    o.clock.at = RESET + 20 * MIN;
+    await o.world.messages.deliver(o.world.state());
+    assert.equal(o.said().length, 1, "still only the turn the limit refused");
+    if (message) o.world.messages.tell(o.agent().id, { text: "Now the footer." });
+    o.limit.now = null;
+    assert.deepEqual(await o.sweepAt(RESET + 21 * MIN), ["Ada"]);
+    assert.equal(o.said().length, 2, "one turn");
+    assert.match(o.said()[1]!, /The pin was moved/);
+    assert.equal(o.said()[1]!.includes(LIMIT_RESET_TEXT), !message);
+    assert.equal(o.said()[1]!.includes("Now the footer."), message);
+  }
+});
+
+test("with no reset known a note does not start a stopped session either: the office's try does, with it", { timeout: 20_000 }, async (t) => {
+  const o = await office(t);
+  o.limit.now = { error: () => assistantError("rate_limit") };
+  await o.stop();
+  await o.world.messages.deliver(o.world.state());
+  o.world.messages.notice(o.agent().id, "The pin was moved.", undefined, "fyi");
+  o.clock.at = T0 + 12 * MIN;
+  await o.world.messages.deliver(o.world.state());
+  assert.equal(o.said().length, 1, "12 minutes on, still only the turn the limit refused");
+  o.limit.now = null;
+  assert.deepEqual(await o.sweepAt(T0 + 16 * MIN), ["Ada"]);
+  assert.equal(o.said().length, 2);
+  assert.match(o.said()[1]!, /The pin was moved/);
+  assert.ok(o.said()[1]!.includes(LIMIT_RESET_TEXT));
 });
 
 test("what waits for the reset is no undelivered message and is not given up on; its sender hears when it comes, and the team tool says when the member carries on", { timeout: 20_000 }, async (t) => {

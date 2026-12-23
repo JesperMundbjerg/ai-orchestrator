@@ -6,6 +6,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { PipelineRun } from "../shared/pipeline.ts";
 import type { Inbox } from "./inbox.ts";
+import { needsNoAction } from "./messages.ts";
 import type { ItemSummary, SubmitInput, TeamStall, WorldAgent, WorldState } from "../shared/types.ts";
 
 /** How long something must have waited on a team with no lead online before it counts as stalled. */
@@ -139,9 +140,11 @@ export class LeadWatch {
     const agents = new Map(state.agents.map((a) => [a.id, a]));
     const leaderless = (teamId: string | null) => !!teamId && !state.agents.some((a) => a.teamId === teamId && a.role === "lead");
     const out: Waiter[] = [];
-    const rows = this.db.prepare(`SELECT d.agent_id, d.updated_at, m.created_at, m.from_agent_id FROM message_deliveries d
+    const rows = this.db.prepare(`SELECT m.*, d.agent_id, d.updated_at FROM message_deliveries d
       JOIN messages m ON m.id = d.message_id WHERE d.state = 'queued' AND m.from_office = 0`).all() as Row[];
     for (const r of rows) {
+      // Nobody is held up by a message that needs no action.
+      if (needsNoAction(r)) continue;
       const to = agents.get(str(r.agent_id));
       // A message to the lead, or to anyone on a team that has no lead, waits on the team.
       if (!to?.teamId || !(to.role === "lead" || leaderless(to.teamId))) continue;

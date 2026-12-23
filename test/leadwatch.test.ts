@@ -67,6 +67,21 @@ test("a team is stalled only when its lead is offline and something has waited o
   assert.equal(stalls(state, [], s.now()).size, 0, "nothing waiting, nothing stalled");
 });
 
+test("a message that needs no action holds nobody up, whether it waited before the lead went offline or was sent after", (t) => {
+  const s = setup(t);
+  s.world.messages.say(s.bo(), { to: "Mission Control", text: "Landed on dev.", fyi: true });
+  s.pass(300);
+  s.offline("Alma");
+  s.world.messages.say(s.bo(), { to: "Mission Control", text: "Tests are green.", fyi: true });
+  s.tick();
+  s.pass(60); s.tick();
+  assert.equal(s.team().stalled, null);
+  assert.deepEqual(s.items(), []);
+  s.world.messages.say(s.bo(), { to: "Mission Control", text: "Which base do I use?" });
+  s.pass(11); s.tick();
+  assert.equal(s.team().stalled!.waiting, 1, "only what needs action counts");
+});
+
 test("work handed to the team for review waits on its lead as well", (t) => {
   const s = setup(t);
   s.offline("Alma");

@@ -17,21 +17,42 @@ export interface GoneDeliveries {
   messageIds: string[];
 }
 
+/** Whether a queued delivery (`m.*`, `agent_id`) waits by the office's own choice, for a turn something else starts: nobody is told of it. */
+export type Holds = (row: Record<string, unknown>) => boolean;
+
 export class Undelivered {
   private db: DatabaseSync;
   private free: ReadonlySet<WorldAgent["status"]>;
   private nudges: Nudges;
-  constructor(db: DatabaseSync, free: ReadonlySet<WorldAgent["status"]>, nudges = new Nudges(db)) {
+  /** Asked once per look, for that look's rule. */
+  private holding: () => Holds;
+  constructor(db: DatabaseSync, free: ReadonlySet<WorldAgent["status"]>, nudges = new Nudges(db), holding: () => Holds = () => () => false) {
     this.db = db;
     this.free = free;
     this.nudges = nudges;
+    this.holding = holding;
+  }
+
+  /** What waits for each agent that ought to have been typed: how many, and since when the oldest. */
+  private queues(): Map<string, { n: number; oldest: string }> {
+    const rows = this.db.prepare("SELECT m.*, d.agent_id, d.updated_at AS queued_at FROM message_deliveries d JOIN messages m ON m.id = d.message_id WHERE d.state = 'queued'").all() as Array<Record<string, unknown>>;
+    const out = new Map<string, { n: number; oldest: string }>();
+    if (!rows.length) return out;
+    const held = this.holding();
+    for (const row of rows) {
+      if (held(row)) continue;
+      const agentId = String(row.agent_id), at = String(row.queued_at);
+      const queue = out.get(agentId);
+      out.set(agentId, { n: (queue?.n ?? 0) + 1, oldest: queue && queue.oldest < at ? queue.oldest : at });
+    }
+    return out;
   }
 
   /** Called by the sender as well as the poll, so a drain between polls rearms immediately: the agent's episode is over. */
   drained(at = Date.now()): void {
     const open = this.nudges.openSubjects("undelivered");
     if (!open.length) return;
-    const queued = new Set((this.db.prepare("SELECT DISTINCT agent_id FROM message_deliveries WHERE state = 'queued'").all() as Array<{ agent_id: string }>).map((r) => r.agent_id));
+    const queued = this.queues();
     for (const agentId of open) if (!queued.has(agentId)) this.nudges.resolve(`undelivered:${agentId}`, at);
   }
 
@@ -72,10 +93,8 @@ export class Undelivered {
     let changed = false;
     atomic(this.db, () => {
       this.drained(at);
-      const queues = this.db.prepare(`SELECT agent_id, COUNT(*) AS n, MIN(updated_at) AS oldest
-        FROM message_deliveries WHERE state = 'queued' GROUP BY agent_id`).all() as Array<{ agent_id: string; n: number; oldest: string }>;
-      for (const q of queues) {
-        const agent = state.agents.find((a) => a.id === q.agent_id);
+      for (const [agentId, q] of this.queues()) {
+        const agent = state.agents.find((a) => a.id === agentId);
         const age = at - Date.parse(q.oldest);
         if (!agent || !this.free.has(agent.status) || age <= WAIT_MS || !Number.isFinite(age)) continue;
         // Once per episode: until the agent's queue drains.

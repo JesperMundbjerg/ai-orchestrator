@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads, messageUrgent, agentRanIn, sdkSessionUsageStop];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads, messageUrgent, agentRanIn, sdkSessionUsageStop, agentTurnEnded];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1175,4 +1175,12 @@ export function sdkSessionUsageStop(db: DatabaseSync): void {
   addColumn(db, "sdk_sessions", "usage_stop", "TEXT");
   db.exec(`UPDATE sdk_sessions SET usage_stop = json_object('at', updated_at, 'resetsAt', NULL, 'spent', json('true'), 'tries', 0, 'releasedAt', NULL, 'held', json('false'))
     WHERE state = 'error' AND error = 'rate_limit'`);
+}
+
+/**
+ * Append-only migration 69: when the office saw an agent's last turn end (messages.ts sawTurns), whatever its harness; NULL
+ * while a turn runs, and for one it has not seen free yet. No older record says it, so it starts empty.
+ */
+export function agentTurnEnded(db: DatabaseSync): void {
+  addColumn(db, "world_agents", "turn_ended_at", "TEXT");
 }
