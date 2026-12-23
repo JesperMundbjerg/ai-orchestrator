@@ -8,6 +8,10 @@
 //   idle N1 (15 min), state unlanded      -> the agent(s) idle there, once
 //   same state, N2 (5 min) after that  -> the team's lead, once
 //   same state, N3 (60 min) after that  -> the founder, once, in one line
+// Each stage comes due as above, but a reminder is held back while it asks nothing of whoever would read it (20-23 Dec: 164
+// in three days, 64 of them within 2 hours of the last one to the same agent): while an open pipeline run holds exactly this
+// commit and waits for someone else (the agent and the lead, each judged on its own), and for the agent also within 2 hours
+// of its last one, in any worktree. It is said once that is over, if the same state is still there. No other stage waits for it.
 //
 // A state is the checkout's head plus a fingerprint of what is uncommitted. Any change to it, landing
 // it or cleaning it, starts over. An agent seen working (or waiting on the founder, or being switched
@@ -25,7 +29,9 @@
 // What was said is in the nudge ledger (nudges.ts), one episode per state: `unlanded:<checkout>` is the chain,
 // stage 1 the agent, 2 the lead (target "" when the lead was passed over), 3 the founder, its next_at the time the
 // next stage is due counted from the agent being told; `unlanded-waiting:<checkout>` is the lead told while the
-// agent waits on the founder; `unlanded-held:<checkout>` is the lead told of a hold. A new state resolves all three; unlanded_watch keeps only the state, its hold and release.
+// agent waits on the founder; `unlanded-held:<checkout>` is the lead told of a hold; `unlanded-owed:<checkout>` and
+// `unlanded-owed-lead:<checkout>` are open while a reminder is held back. A new state resolves them all.
+// `unlanded-agent:<agent>` is when that agent last read one; unlanded_watch keeps only the state, its hold and release.
 
 import type { DatabaseSync } from "node:sqlite";
 import { atomic } from "./store/atomic.ts";
@@ -53,9 +59,11 @@ export interface UnlandedTiming {
   founderAfterMs: number;
   /** A checkout is read from git at most this often, except right before something is said. */
   sampleMs: number;
+  /** An agent is told of its own unlanded work at most this often, whatever the worktree and the state. */
+  agentEveryMs: number;
 }
 
-export const DEFAULT_TIMING: UnlandedTiming = { agentAfterMs: 15 * MINUTE, leadAfterMs: 5 * MINUTE, founderAfterMs: 60 * MINUTE, sampleMs: 20_000 };
+export const DEFAULT_TIMING: UnlandedTiming = { agentAfterMs: 15 * MINUTE, leadAfterMs: 5 * MINUTE, founderAfterMs: 60 * MINUTE, sampleMs: 20_000, agentEveryMs: 120 * MINUTE };
 
 /** An open pipeline run whose candidate is in the checkout, for the nudge to name. */
 export interface OpenRun {
@@ -73,6 +81,8 @@ export interface UnlandedDeps {
   /** The team's merge instruction as an agent is given it (unlanded-merge.ts); null when it has none. */
   merge(team: WorldTeam | null, top: string): string | null;
   runs(teamId: string, top: string): OpenRun[];
+  /** Whose turn it is in the open runs that hold exactly this commit in this checkout (Pipelines.waitsFor); nobody when none does. */
+  waitsFor?(teamId: string, top: string, head: string): string[];
   /** Agents being switched to another harness; the office does not touch their checkouts meanwhile. */
   switching(state: WorldState): ReadonlySet<string>;
   /** `v2`: the same for a session on talk v2, naming the office's tools; without it that session reads `text` too. */
@@ -89,6 +99,8 @@ interface Row {
   hold_reason: string | null; hold_by: string | null; held_at: number | null;
   /** When the hold on this state was released; the clocks of the stages run from no earlier than this. */
   resume_at: number | null;
+  /** The agent's reminder is due and held back; the lead's, likewise. */
+  agent_owed: boolean; lead_owed: boolean;
 }
 
 /** The longest hold reason; it is one line in the team panel. */
@@ -140,7 +152,8 @@ export class Unlanded {
     const agentAt = stage >= 3 ? 1 : Nudges.saidAt(chain);
     const leadTold = (stage >= 2 && chain!.target !== "") || (!!waiting && waiting.target !== "");
     const leadPassed = stage >= 2 || !!waiting;
-    return { ...row, agent_at: stage >= 1 ? agentAt : null, lead_at: leadPassed ? (leadTold ? 1 : 0) : null, founder_at: stage >= 3 ? 1 : null };
+    return { ...row, agent_at: stage >= 1 ? agentAt : null, lead_at: leadPassed ? (leadTold ? 1 : 0) : null, founder_at: stage >= 3 ? 1 : null,
+      agent_owed: !!this.nudges.open(`unlanded-owed:${top}`), lead_owed: !!this.nudges.open(`unlanded-owed-lead:${top}`) };
   }
 
   /** A state's episode is over: the next one says each stage afresh. */
@@ -148,6 +161,8 @@ export class Unlanded {
     this.nudges.resolve(`unlanded:${top}`, now);
     this.nudges.resolve(`unlanded-waiting:${top}`, now);
     this.nudges.resolve(`unlanded-held:${top}`, now);
+    this.nudges.resolve(`unlanded-owed:${top}`, now);
+    this.nudges.resolve(`unlanded-owed-lead:${top}`, now);
   }
 
   private begin(top: string, key: string, now: number): Row {
@@ -329,6 +344,13 @@ export class Unlanded {
     this.deps.tell(lead.id, withInboxPath(`${says}${inboxCommand(`unlanded release --path ${top}`)}.`), `${says}unlanded {action: release, path: ${top}}.`);
   }
 
+  /** Who may be reminded of this state now: `run`, not while an open run holds exactly this commit and waits for others only. */
+  private ready(team: WorldTeam | null, top: string, sample: Sample): { run(agentId: string): boolean; agent(agentId: string, now: number): boolean } {
+    const waits = team && !sample.uncommitted ? this.deps.waitsFor?.(team.id, top, sample.head) ?? [] : [];
+    const run = (id: string) => !waits.length || waits.includes(id);
+    return { run, agent: (id, now) => run(id) && this.nudges.due(`unlanded-agent:${id}`, now) };
+  }
+
   /** Says what is due for this state, one stage at a time and each once. Returns the row as it is after. */
   private escalate(c: { top: string; checkout: Checkout; here: WorldAgent[]; held: boolean; team: WorldTeam | null; lead: WorldAgent | null; sample: Sample; row: Row; since: number; idleSince: number }, now: number): Row | null {
     const { top, row } = c;
@@ -337,23 +359,39 @@ export class Unlanded {
     const dueAgent = !c.held && row.agent_at == null && now - c.since >= this.timing.agentAfterMs;
     // The clocks of the later stages run from the agent being told, or from the latest idle stretch.
     const waited = row.agent_at == null ? 0 : now - Math.max(row.agent_at, c.since);
+    // The lead has its minutes after the agent read of it, also when that came late.
+    const heard = Math.max(0, ...c.here.map((a) => Nudges.saidAt(this.nudges.get(`unlanded-agent:${a.id}`)) ?? 0));
+    const waitedLead = Math.min(waited, now - heard);
     const dueLead = c.held ? row.lead_at == null && now - c.since >= this.timing.founderAfterMs
-      : row.agent_at != null && row.lead_at == null && waited >= this.timing.leadAfterMs;
+      : row.agent_at != null && row.lead_at == null && waitedLead >= this.timing.leadAfterMs;
     const dueFounder = !c.held && row.agent_at != null && row.founder_at == null && waited >= this.timing.founderAfterMs;
-    if (!dueAgent && !dueLead && !dueFounder) return null;
+    // Held back when it came due: said as soon as it may be, to someone idle as long as the stage asks.
+    const owedAgent = row.agent_owed && !c.held && now - c.since >= this.timing.agentAfterMs;
+    const owedLead = row.lead_owed && now - Math.max(c.since, heard) >= this.timing.leadAfterMs;
+    if (!dueAgent && !dueLead && !dueFounder) {
+      if (!owedAgent && !owedLead) return null;
+      const may = this.ready(c.team, top, c.sample);
+      if (!(owedAgent && c.here.some((a) => may.agent(a.id, now))) && !(owedLead && c.lead && may.run(c.lead.id))) return null;
+    }
     // The state may have changed, or someone started working, inside the polling window.
     const fresh = this.sample(c.checkout, now, true);
     const latest = this.deps.state();
     const idle = this.idleIn(latest, top, this.deps.switching(latest));
-    if (!fresh || fresh.key !== c.sample.key || !idle || idle.held !== c.held) return null;
+    // Landed since the last sample, as when its run just closed: the next tick clears it.
+    if (!fresh || fresh.key !== c.sample.key || (!fresh.uncommitted && !fresh.ahead) || !idle || idle.held !== c.held) return null;
     const here = idle.agents;
+    const may = this.ready(c.team, top, fresh);
     const runs = c.team ? this.deps.runs(c.team.id, top) : [];
     const run = runs.length ? ` Pipeline run ${runs.map((r) => `${r.id} (candidate ${r.head.slice(0, 7)}${r.next ? `; next step: ${r.next}` : ""})`).join(", ")} ${runs.length === 1 ? "is" : "are"} open with the candidate not delivered.` : "";
     const where = `${top} (branch ${fresh.branch ?? "detached"})`;
     const minutes = (ms: number) => Math.max(1, Math.floor(ms / MINUTE));
-    if (dueAgent) {
-      // Latched before it is sent; the lead is due leadAfterMs after this.
-      this.nudges.say(`unlanded:${top}`, { target: here.map((a) => a.id).join(","), stage: 1, at: now, cooldownMs: this.timing.leadAfterMs });
+    const told = dueAgent || owedAgent ? here.filter((a) => may.agent(a.id, now)) : [];
+    // Latched before it is sent, also when it is held back; the lead is due leadAfterMs after this.
+    if (dueAgent) this.nudges.say(`unlanded:${top}`, { target: told.map((a) => a.id).join(","), stage: 1, at: now, cooldownMs: this.timing.leadAfterMs });
+    if (dueAgent && !told.length) this.nudges.owe(`unlanded-owed:${top}`, here.map((a) => a.id).join(","), now);
+    if (told.length) {
+      this.nudges.resolve(`unlanded-owed:${top}`, now);
+      for (const a of told) this.nudges.say(`unlanded-agent:${a.id}`, { target: a.id, stage: 1, at: now, cooldownMs: this.timing.agentEveryMs });
       const merge = this.deps.merge(c.team, top);
       const who = c.lead && !here.some((a) => a.id === c.lead!.id) ? c.lead.name : "founder";
       const hold = inboxCommand('unlanded hold "why"');
@@ -375,32 +413,38 @@ export class Unlanded {
           : `Commit it and land it with your team's merge instruction (${where2}).`;
         return `Unlanded work: you have been idle for ${minutes(now - c.idleSince)} minutes and ${where} holds ${what(fresh)}.${run} ${how}\nIf it must not land yet: unlanded {action: hold, path: ${top}, why} (nothing more is sent about this state). To ask instead: say to ${who}.`;
       };
-      for (const a of here) {
+      for (const a of told) {
         // An unreadable merge file is a problem to repeat, not something to point at.
         const known = !!merge && !merge.startsWith(MERGE_UNREADABLE) && this.told(a.id, top, merge);
         this.deps.tell(a.id, withInboxPath(text(!known)), a.role === "lead" ? toolText(!known) : undefined);
         if (merge && !merge.startsWith(MERGE_UNREADABLE)) this.remember(a.id, top, merge);
       }
     }
-    if (dueLead) {
-      const lead = c.lead && !here.some((a) => a.id === c.lead!.id) ? c.lead : null;
+    // Held back both and free at once: the agent first, its lead after its minutes.
+    if (dueLead || (owedLead && !told.length)) {
+      const others = c.lead && !here.some((a) => a.id === c.lead!.id) ? c.lead : null;
+      const lead = others && may.run(others.id) ? others : null;
+      const stage = this.nudges.open(`unlanded:${top}`)?.stage ?? 0;
       // The chain's next stage, the founder, is due founderAfterMs after the agent was told; a lead told while the
       // agent waits on the founder is its own latch, so the agent is still told once the answer comes.
-      if (c.held) this.nudges.say(`unlanded-waiting:${top}`, { target: lead?.id ?? "", stage: 1, at: now, cooldownMs: null });
-      else this.nudges.say(`unlanded:${top}`, { target: lead?.id ?? "", stage: 2, at: row.agent_at!, cooldownMs: this.timing.founderAfterMs });
+      if (dueLead && c.held) this.nudges.say(`unlanded-waiting:${top}`, { target: lead?.id ?? "", stage: 1, at: now, cooldownMs: null });
+      else if (dueLead || stage === 2) this.nudges.say(`unlanded:${top}`, { target: lead?.id ?? "", stage: 2, at: row.agent_at!, cooldownMs: this.timing.founderAfterMs });
+      if (lead) this.nudges.resolve(`unlanded-owed-lead:${top}`, now);
+      else if (others && dueLead) this.nudges.owe(`unlanded-owed-lead:${top}`, others.id, now);
       const have = here.length === 1 ? "has" : "have";
       const intro = c.held ? `${names(here)} ${have} waited ${minutes(now - c.idleSince)} minutes for the founder's answer with unlanded work.`
-        : `${names(here)} ${have} been idle for ${minutes(waited)} minutes since being told to land it, and nothing has changed.`;
+        : this.nudges.open(`unlanded-owed:${top}`) ? `${names(here)} ${have} been idle for ${minutes(now - c.idleSince)} minutes with unlanded work.`
+        : `${names(here)} ${have} been idle for ${minutes(waitedLead)} minutes since being told to land it, and nothing has changed.`;
       const says = `Unlanded work on your team: ${intro} ${where} holds ${what(fresh)}.${run} Get it landed or find out why: `;
       if (lead) this.deps.tell(lead.id, withInboxPath(`${says}inbox say ${here[0]!.name} "…"; or hold the reminders: ${inboxCommand(`unlanded hold "why" --path ${top}`)}.`),
         `${says}say to ${here[0]!.name}; or hold the reminders: unlanded {action: hold, path: ${top}, why}.`);
     }
     if (dueFounder) {
-      const told = this.row(top)?.lead_at;
+      const leadTold = this.row(top)?.lead_at;
       atomic(this.db, () => {
         this.nudges.say(`unlanded:${top}`, { target: "founder", stage: 3, at: now, cooldownMs: null });
         const lead = c.lead && !here.some((a) => a.id === c.lead!.id) ? c.lead : null;
-        this.deps.tellFounder(`${names(here)}${c.team ? ` (${c.team.name})` : ""} left unlanded work for ${minutes(waited)} minutes: ${what(fresh)} in ${basename(top)}${lead && told ? `; ${lead.name} was told` : ""}.`, here.map((a) => a.id), now);
+        this.deps.tellFounder(`${names(here)}${c.team ? ` (${c.team.name})` : ""} left unlanded work for ${minutes(waited)} minutes: ${what(fresh)} in ${basename(top)}${lead && leadTold ? `; ${lead.name} was told` : ""}.`, here.map((a) => a.id), now);
       });
     }
     return this.row(top) ?? null;
@@ -505,5 +549,5 @@ function holdOf(row: Row): UnlandedHold | null {
 }
 
 function stageOf(row: Row): UnlandedStage {
-  return row.founder_at != null ? "founder" : row.lead_at ? "lead" : row.agent_at != null ? "agent" : "watching";
+  return row.founder_at != null ? "founder" : row.lead_at ? "lead" : row.agent_at != null && !row.agent_owed ? "agent" : "watching";
 }

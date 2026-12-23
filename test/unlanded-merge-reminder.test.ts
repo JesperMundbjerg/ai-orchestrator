@@ -44,7 +44,7 @@ function scene(initial: string | null = `--- begin merge instruction ---\n${"Run
   const open = () => new Unlanded(db, deps);
   const watch = open();
   let n = 0;
-  /** Changes what is uncommitted (a new state), then idles fifteen minutes so the agent is told about it. */
+  /** Changes what is uncommitted (a new state; 2 hours apart, an agent hears no more often), then idles fifteen minutes so the agent is told about it. */
   const nudge = (w: Unlanded, at: number) => {
     writeFileSync(join(lane, `file-${++n}.txt`), "x\n");
     w.tick(state(), T0 + at * MIN);
@@ -59,36 +59,36 @@ test("the first reminder carries the merge instruction; later ones for new state
   const first = s.nudge(s.watch, 0);
   assert.match(first, /--- begin merge instruction ---/);
   assert.match(first, /land <checkout> <sha>/);
-  const later = s.nudge(s.watch, 20);
+  const later = s.nudge(s.watch, 140);
   assert.equal(s.told.length, 2, "told again for the new state");
   assert.doesNotMatch(later, /begin merge instruction|land <checkout> <sha>/);
   assert.match(later, /land it with your team's merge instruction \(.*worktree-sync\.md; also .*inbox team --brief\)/);
   assert.ok(later.length < first.length / 3, `later ${later.length} chars against first ${first.length}`);
   assert.match(later, /unlanded hold "why"/, "the hold command is kept");
-  assert.equal(s.nudge(s.watch, 40).includes("begin merge instruction"), false);
+  assert.equal(s.nudge(s.watch, 280).includes("begin merge instruction"), false);
 });
 
 test("a merge instruction that changed is carried in full again, once", () => {
   const s = scene();
   s.nudge(s.watch, 0);
-  assert.equal(s.nudge(s.watch, 20).includes("begin merge instruction"), false);
+  assert.equal(s.nudge(s.watch, 140).includes("begin merge instruction"), false);
   s.setMerge("--- begin merge instruction ---\nNow land with `ship <sha>`.\n--- end merge instruction ---");
-  const changed = s.nudge(s.watch, 40);
+  const changed = s.nudge(s.watch, 280);
   assert.match(changed, /Now land with `ship <sha>`/);
-  assert.equal(s.nudge(s.watch, 60).includes("ship <sha>"), false, "and by name again after that");
+  assert.equal(s.nudge(s.watch, 420).includes("ship <sha>"), false, "and by name again after that");
 });
 
 test("what an agent was given is remembered across a service restart", () => {
   const s = scene();
   s.nudge(s.watch, 0);
-  const afterRestart = s.nudge(s.open(), 20);
+  const afterRestart = s.nudge(s.open(), 140);
   assert.doesNotMatch(afterRestart, /begin merge instruction/);
 });
 
 test("an unreadable merge file is said every time, never pointed at", () => {
   const s = scene(`${MERGE_UNREADABLE} Atoms's merge file ${MERGE_FILE}: no such file. Land the way your team lands work, and tell the founder the file is unreadable.`);
   s.nudge(s.watch, 0);
-  assert.match(s.nudge(s.watch, 20), /tell the founder the file is unreadable/);
+  assert.match(s.nudge(s.watch, 140), /tell the founder the file is unreadable/);
 });
 
 test("without a merge instruction the reminder says to land the way the team does", () => {

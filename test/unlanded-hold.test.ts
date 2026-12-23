@@ -162,19 +162,19 @@ test("any change to the state ends the hold and the clocks start over", async ()
   assert.equal(s.said(leadMsgs).length, 1);
   assert.equal(s.said(heldMsgs).length, 0, "nothing is said of the hold that is over");
   // A new commit ends a hold just as well.
-  s.hold(s.crew, "again", 50);
+  s.hold(s.crew, "again", 150);
   git(s.lane, "add", ".");
   git(s.lane, "commit", "-qm", "b");
-  await s.at(51);
+  await s.at(151);
   assert.equal(s.world.state().unlanded![0]!.held, undefined);
   assert.equal(s.said().length, 2);
   // Landing it clears the hold with everything else.
-  s.hold(s.crew, "once more", 60);
+  s.hold(s.crew, "once more", 160);
   git(s.lane, "push", "-q", "origin", "HEAD:refs/heads/dev");
-  await s.at(61);
+  await s.at(161);
   assert.deepEqual(s.world.state().unlanded, []);
   writeFileSync(join(s.lane, "d.txt"), "d\n");
-  await s.at(62);
+  await s.at(162);
   assert.equal(s.world.state().unlanded![0]!.held, undefined, "the same files dirty again are a new episode, not held");
 });
 

@@ -121,6 +121,21 @@ test("a new round tells whoever must do a step again, not someone who had not be
   assert.equal(o.said().filter((s) => s === "ada: Your turn: Review (review) is open in").length, 2, "Ada reviews the new round");
 });
 
+test("whom an open run waits for is known for exactly its commit and checkout, and nobody once it is over", async (t) => {
+  const o = await office(t);
+  const run = o.start(); const team = run.teamId, head = run.candidate.head;
+  const waits = (top = o.root, at = head) => o.world().pipelines.waitsFor(team, top, at).map((id) => ["clara", "gal", "ada"].find((name) => o.seat(name).id === id)).sort();
+  assert.deepEqual(waits(), ["clara"], "a step nobody has is the first mate's");
+  o.assign(run, "review", "ada"); o.assign(run, "words", "gal"); o.assign(run, "build", "gal");
+  assert.deepEqual(waits(), ["gal"]);
+  o.restart(); o.done(run, "build", "gal"); o.done(run, "words", "gal");
+  assert.deepEqual(waits(), ["ada"]);
+  assert.deepEqual(waits(o.root, "0".repeat(40)), [], "another commit");
+  assert.deepEqual(waits(`${o.root}-other`), [], "another checkout");
+  o.world().pipelines.abandon(o.seat("clara"), { runId: run.id, clientId: "gone", notes: "not needed" });
+  assert.deepEqual(waits(), []);
+});
+
 test("a run that was open before the office said this is not news; talk v2 is given its tool's name", async (t) => {
   const o = await office(t);
   const run = o.start(); o.assign(run, "build", "gal"); await o.free("gal");

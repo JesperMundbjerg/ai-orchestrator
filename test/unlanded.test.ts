@@ -234,27 +234,29 @@ test("any change to the state starts over: a new commit, landing it, cleaning it
   await s.at(0);
   await s.at(15);
   assert.equal(s.said().length, 1);
-  // A new commit is a new state: its own nudge at once, being idle that long already, and the lead's clock starts over.
+  // A new commit is a new state: its own nudge, 2 hours after the last, and the lead's clock starts over.
   git(s.lane, "add", ".");
   git(s.lane, "commit", "-qm", "b");
   await s.at(18);
   await s.at(20);
   assert.equal(s.said(/^Unlanded work on your team/).length, 0, "the old state's escalation does not carry over");
-  await s.at(22);
+  await s.at(134);
+  assert.equal(s.said().length, 1);
+  await s.at(135);
   assert.equal(s.said().length, 2, "told about the new state");
   // More edits of an already dirty file are a change too.
   writeFileSync(join(s.lane, "b.txt"), "b changed\n");
-  await s.at(30);
-  await s.at(35);
+  await s.at(150);
+  await s.at(255);
   assert.equal(s.said().length, 3);
   // Landing it clears everything; the same files dirty again are a new episode.
   git(s.lane, "commit", "-qam", "more");
   git(s.lane, "push", "-q", "origin", "HEAD:refs/heads/dev");
-  await s.at(40);
+  await s.at(260);
   assert.deepEqual(s.world.state().unlanded, [], "landed");
   writeFileSync(join(s.lane, "d.txt"), "d\n");
-  await s.at(41);
-  await s.at(46);
+  await s.at(261);
+  await s.at(375);
   assert.equal(s.said().length, 4);
 });
 
@@ -391,7 +393,7 @@ function direct(over: Partial<UnlandedDeps> = {}) {
   };
   writeFileSync(join(repo.lane, "b.txt"), "b\n");
   const watch = new Unlanded(db, deps);
-  return { ...repo, watch, told, founder, state, setAgents: (next: WorldAgent[]) => void (agents = next), agent, get agents() { return agents; } };
+  return { ...repo, db, deps, watch, told, founder, state, setAgents: (next: WorldAgent[]) => void (agents = next), agent, get agents() { return agents; } };
 }
 
 test("an open pipeline run is named in the nudge, with its next step", () => {
@@ -493,4 +495,81 @@ test("a lead on talk v2 is told with the unlanded tool, in a terminal with the c
   assert.ok(held.text.includes(`unlanded release --path ${d.lane}`));
   assert.ok(held.v2!.endsWith(`waits for a review\nNothing more is sent about this state. To have the reminders go on: unlanded {action: release, path: ${d.lane}}.`), held.v2);
   assert.doesNotMatch(held.v2!, /\binbox /);
+});
+
+/** Ada's commit, clean, with a run on it that waits for whoever `waits` names; `at` answers who has been told, in order. */
+function withRun(waits: string[]) {
+  const run = { waits };
+  const d = direct({ waitsFor: (_team, _top, head) => (head === git(d.lane, "rev-parse", "HEAD") ? run.waits : []) });
+  git(d.lane, "add", ".");
+  git(d.lane, "commit", "-qm", "b");
+  return { ...d, run, at: (minutes: number, watch = d.watch) => { watch.tick(d.state(), T0 + minutes * MIN); return d.told.map((t) => t.to); } };
+}
+
+test("while an open run holds exactly this commit and waits for someone else, the agent and its lead hear nothing; the founder's hour runs on, and both hear once the run ends without landing", () => {
+  const d = withRun(["rev"]);
+  for (const m of [0, 15, 20, 74]) assert.deepEqual(d.at(m), []);
+  assert.equal(d.watch.list()[0]!.stage, "watching", "nobody has been told");
+  assert.equal(d.founder.length, 0);
+  d.at(75);
+  assert.equal(d.founder.length, 1);
+  assert.doesNotMatch(d.founder[0]!, /was told/);
+  // Held back over a restart too.
+  const again = new Unlanded(d.db, d.deps);
+  assert.deepEqual([d.at(80, again), d.at(100, again)], [[], []]);
+  d.run.waits = [];
+  assert.deepEqual(d.at(101, again), ["ada"]);
+  assert.match(d.told[0]!.text, /holds 1 commit not on dev/);
+  assert.deepEqual(d.at(105, again), ["ada"], "its lead five minutes after it, as ever");
+  assert.deepEqual(d.at(106, again), ["ada", "lee"]);
+  assert.match(d.told[1]!.text, /idle for 5 minutes since being told/);
+  assert.deepEqual(d.at(400, again), ["ada", "lee"]);
+  assert.equal(d.founder.length, 1, "each once");
+});
+
+test("a run that ends because its commit landed leaves nothing to say", () => {
+  const d = withRun(["rev"]);
+  d.at(0); d.at(15);
+  git(d.lane, "push", "-q", "origin", "HEAD:refs/heads/dev");
+  d.run.waits = [];
+  // Within the sample's 20 s, so the last sample still says it has not landed.
+  d.watch.tick(d.state(), T0 + 15 * MIN + 5000);
+  assert.deepEqual(d.at(16), []);
+  assert.deepEqual(d.watch.list(), []);
+});
+
+test("a run that waits for the agent, or for its lead, holds back only the other's reminder; work the run does not hold is told as ever", () => {
+  const own = withRun(["ada", "rev"]);
+  assert.deepEqual([own.at(0), own.at(15), own.at(20)], [[], ["ada"], ["ada"]], "the run waits for ada, not for lee");
+  const leads = withRun(["lee"]);
+  assert.deepEqual([leads.at(0), leads.at(15), leads.at(20)], [[], [], ["lee"]]);
+  assert.match(leads.told[0]!.text, /ADA has been idle for 20 minutes with unlanded work\./, "it was not told to land it");
+  const edited = withRun(["rev"]);
+  writeFileSync(join(edited.lane, "c.txt"), "c\n");
+  assert.deepEqual([edited.at(0), edited.at(15), edited.at(20)], [[], ["ada"], ["ada", "lee"]]);
+});
+
+test("an agent is reminded at most once in 2 hours, whatever the state and the worktree; its lead and the founder hear when they always did, and the reminder comes after", () => {
+  const d = direct();
+  let cwd = d.lane;
+  const at = (minutes: number) => {
+    d.setAgents([d.agent("ada", "idle", { cwd }), d.agent("lee", "idle", { cwd: d.root, role: "lead" })]);
+    d.watch.tick(d.state(), T0 + minutes * MIN);
+    return d.told.map((t) => t.to);
+  };
+  assert.deepEqual([at(0), at(15), at(19)], [[], ["ada"], ["ada"]]);
+  writeFileSync(join(d.atoms, "other.txt"), "o\n");
+  cwd = d.atoms;
+  assert.deepEqual([at(20), at(35), at(39)], [["ada"], ["ada"], ["ada"]], "another worktree, 20 minutes later");
+  assert.deepEqual(at(40), ["ada", "lee"]);
+  assert.match(d.told[1]!.text, /ADA has been idle for 20 minutes with unlanded work\. .*repo-atoms/);
+  at(94);
+  assert.equal(d.founder.length, 0);
+  at(95);
+  assert.equal(d.founder.length, 1);
+  assert.match(d.founder[0]!, /LEE was told/);
+  assert.deepEqual(at(134), ["ada", "lee"]);
+  assert.deepEqual(at(135), ["ada", "lee", "ada"], "held back, not lost");
+  assert.match(d.told[2]!.text, /repo-atoms/);
+  assert.deepEqual(at(500), ["ada", "lee", "ada"]);
 });
