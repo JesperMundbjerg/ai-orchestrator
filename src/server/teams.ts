@@ -20,7 +20,7 @@ import { projectSlug } from "../shared/slug.ts";
 import { MERGE_PATH_MAX_CHARS, MERGE_TEXT_MAX_CHARS } from "./unlanded-merge.ts";
 import { ROLE_PATH_MAX_CHARS, ROLE_TEXT_MAX_CHARS } from "./leadrole.ts";
 import { FinishCleanup, type FinishScope } from "./finish-cleanup.ts";
-import { branchExists, branchNotLanded, checkoutOf, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePort, git, gitfileRepo, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, notStartedBy, processesIn, refName, removeCrewFolder, removeWorktreeWithGit, stopProcesses, uncommitted, unlockStaleClaude, untrack, WorktreeLocked, type Checkout } from "./worktrees.ts";
+import { branchExists, branchNotLanded, checkoutOf, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePlace, freePort, git, gitfileRepo, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, notStartedBy, processesIn, refName, removeCrewFolder, removeWorktreeWithGit, stopProcesses, uncommitted, unlockStaleClaude, untrack, WorktreeLocked, type Checkout, type FreePlace } from "./worktrees.ts";
 import type { AgentSource, CutSession } from "./agent-source.ts";
 import { checkSecrets, keepIgnored, keptText, muchKept, type Kept, type Leaving } from "./leftovers.ts";
 import { SdkPreview } from "./sdk/preview.ts";
@@ -234,30 +234,26 @@ export class Teams {
     if (!checkout) throw new InboxError(400, `${cwd ?? "the session's folder"} is not in a git repository`, "not_a_repository");
     const name = this.store.name(input.name, null);
     const purpose = input.purpose?.trim() ?? "";
-    const place = placeFor(checkout.repoRoot, name);
-    if (!place) throw new InboxError(400, "start the project's name with a letter", "invalid_name");
-    if (existsSync(place.path)) throw new InboxError(409, `${place.path} already exists`, "folder_exists");
-    this.refuseHeld(place.path);
-    let branchTaken = false;
-    try { git(checkout.repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${place.branch}`]); branchTaken = true; } catch { /* no such branch */ }
-    if (branchTaken) throw new InboxError(409, `the branch ${place.branch} already exists in ${checkout.repoRoot}`, "branch_exists");
+    const place = this.placeForProject(checkout.repoRoot, name);
     const me = this.roster.helloAgent(session, checkout.repoRoot);
     const base = checkoutOf(checkout.repoRoot)?.branch ?? null;
     let alsoOpened: string[] = [];
-    if (this.source?.available()) {
-      try {
-        ({ alsoOpened = [] } = await this.source.createWorktree(checkout.repoRoot, { path: place.path, branch: place.branch, base, label: name }));
-      } catch (err) {
-        throw new InboxError(502, `herdr could not make the worktree: ${(err as Error).message}`);
+    const team = await this.claiming(name, place.path, async () => {
+      if (this.source?.available()) {
+        try {
+          ({ alsoOpened = [] } = await this.source.createWorktree(checkout.repoRoot, { path: place.path, branch: place.branch, base, label: name }));
+        } catch (err) {
+          throw new InboxError(502, `herdr could not make the worktree: ${(err as Error).message}`);
+        }
+      } else {
+        try {
+          await gitWorktreeAdd(checkout.repoRoot, place.path, place.branch, base);
+        } catch (err) {
+          throw new InboxError(502, `git could not make the worktree: ${(err as Error).message}`);
+        }
       }
-    } else {
-      try {
-        await gitWorktreeAdd(checkout.repoRoot, place.path, place.branch, base);
-      } catch (err) {
-        throw new InboxError(502, `git could not make the worktree: ${(err as Error).message}`);
-      }
-    }
-    const team = this.store.insert({ name, purpose, handsTo: null, path: checkoutOf(place.path)?.top ?? place.path, branch: place.branch, standing: false });
+      return this.store.insert({ name, purpose, handsTo: null, path: checkoutOf(place.path)?.top ?? place.path, branch: place.branch, standing: false });
+    });
     for (const workspace of alsoOpened) this.recordWorkspace(workspace, team.id, checkout.repoRoot);
     const merge = this.repositoryMerge(checkout.repoRoot);
     atomic(this.db, () => {
@@ -294,28 +290,27 @@ export class Teams {
     const openSession = this.leadInOffice(lead);
     const source = this.source;
     if (!source || (!openSession && !source.available())) throw new InboxError(409, "a project gets its worktree and lead through herdr, and herdr is not running");
-    const place = placeFor(repository.root, name);
-    if (!place) throw new InboxError(400, "start the project's name with a letter");
-    if (existsSync(place.path)) throw new InboxError(409, `${place.path} already exists`);
-    this.refuseHeld(place.path);
+    const place = this.placeForProject(repository.root, name);
     const base = checkoutOf(repository.root)?.branch ?? null;
     let paneId = "";
     let alsoOpened: string[] = [];
-    if (openSession) {
-      // Its lead runs in the office, so the worktree is made with no pane.
-      try {
-        await gitWorktreeAdd(repository.root, place.path, place.branch, base);
-      } catch (err) {
-        throw new InboxError(502, `git could not make the worktree: ${(err as Error).message}`);
+    const team = await this.claiming(name, place.path, async () => {
+      if (openSession) {
+        // Its lead runs in the office, so the worktree is made with no pane.
+        try {
+          await gitWorktreeAdd(repository.root, place.path, place.branch, base);
+        } catch (err) {
+          throw new InboxError(502, `git could not make the worktree: ${(err as Error).message}`);
+        }
+      } else {
+        try {
+          ({ paneId, alsoOpened = [] } = await source.createWorktree(repository.root, { path: place.path, branch: place.branch, base, label: name }));
+        } catch (err) {
+          throw new InboxError(502, `herdr could not make the worktree: ${(err as Error).message}`);
+        }
       }
-    } else {
-      try {
-        ({ paneId, alsoOpened = [] } = await source.createWorktree(repository.root, { path: place.path, branch: place.branch, base, label: name }));
-      } catch (err) {
-        throw new InboxError(502, `herdr could not make the worktree: ${(err as Error).message}`);
-      }
-    }
-    const team = this.store.insert({ name, purpose, handsTo, path: checkoutOf(place.path)?.top ?? place.path, branch: place.branch, standing: false });
+      return this.store.insert({ name, purpose, handsTo, path: checkoutOf(place.path)?.top ?? place.path, branch: place.branch, standing: false });
+    });
     if (openSession) paneId = openSession(place.path, { seat: "lead", teamId: team.id, worktree: place.path });
     this.db.prepare("UPDATE teams SET lead_pane = ? WHERE id = ?").run(paneId, team.id);
     for (const workspace of alsoOpened) this.recordWorkspace(workspace, team.id, repository.root);
@@ -323,6 +318,7 @@ export class Teams {
     const next = handsTo ? this.store.team(handsTo).name : null;
     const brief = [
       `You run the project "${name}", working in this worktree (branch ${place.branch}, from ${base ?? "the main checkout"}).`,
+      this.leftBefore(repository.root, place.left, base),
       purpose ? `The project: ${purpose}` : "",
       firstMate(this.briefs.leadStart(team, [], talk), talk),
       this.pipelines.leadBrief(team.id, talk),
@@ -492,7 +488,56 @@ export class Teams {
     return null;
   }
 
-  /** Folders crew worktrees are being made at, and ports being handed out, right now: two `inbox pane` at once never pick the same. */
+  /**
+   * Where a new project goes: beside the main checkout under its name, or numbered past a folder or branch left over from
+   * before (freePlace). A place that is another project's own is refused, as a name too close to it.
+   */
+  private placeForProject(repoRoot: string, name: string): FreePlace {
+    const own = placeFor(repoRoot, name);
+    if (!own) throw new InboxError(400, "start the project's name with a letter", "invalid_name");
+    if (existsSync(own.path) && this.store.owner(own.path)) throw new InboxError(409, `${own.path} already exists`, "folder_exists");
+    this.refuseHeld(own.path);
+    const place = this.freePlace(repoRoot, name);
+    if (!place) throw new InboxError(409, `no free folder and branch for ${name} beside ${repoRoot}`, "place_taken");
+    return place;
+  }
+
+  private freePlace(repoRoot: string, name: string): FreePlace | null {
+    return freePlace(repoRoot, name, (path) => this.making.has(path) || !!this.store.owner(path));
+  }
+
+  /**
+   * Holds a new project's name and folder while its worktree is made and until it is recorded: of two calls at once for
+   * one name the second is refused, and two names never get one folder.
+   */
+  private async claiming(name: string, path: string, make: () => Promise<Team>): Promise<Team> {
+    const key = name.toLowerCase();
+    if (this.naming.has(key)) throw new InboxError(409, `${name} is being started right now`, "name_taken");
+    this.naming.add(key);
+    this.making.add(path);
+    try {
+      return await make();
+    } finally {
+      this.naming.delete(key);
+      this.making.delete(path);
+    }
+  }
+
+  /** For the lead's brief: the branches left from before under its project's name that hold commits not landed; empty without one. */
+  private leftBefore(repoRoot: string, left: string[], base: string | null): string {
+    const main = checkoutOf(repoRoot);
+    const refs = [...new Set([...(main ? [this.repos.landing(main).ref] : []), base ?? "HEAD"])];
+    const kept = left.flatMap((branch) => {
+      // Landed when either has it: the branch the work lands on, or the main checkout's, which may be ahead of it.
+      const n = Math.min(...refs.map((ref) => byPatch(repoRoot, branch, ref, branchNotLanded(repoRoot, branch, ref)).ahead));
+      return n ? [`${branch} (${count(n, "commit")} not landed)`] : [];
+    });
+    return kept.length ? `Left from before under this name, and not part of your project: ${kept.join(", ")}; leave ${kept.length === 1 ? "that branch" : "those branches"} as ${kept.length === 1 ? "it is" : "they are"}.` : "";
+  }
+
+  /** Names of projects being made right now (`claiming`). */
+  private naming = new Set<string>();
+  /** Folders projects and crew worktrees are being made at, and ports being handed out, right now: no two at once pick the same. */
   private making = new Set<string>();
   private handing = new Set<number>();
 
@@ -1701,28 +1746,27 @@ export class Teams {
     const taken = (n: string) => this.store.teams().some((t) => t.name.toLowerCase() === n.toLowerCase());
     let name = p.name;
     for (let n = 2; taken(name); n++) name = `${p.name} ${n}`;
-    let place = placeFor(repoRoot, name);
-    if (!place) throw new InboxError(400, `${p.name} cannot be revived: its name has no letter to name a folder by`);
-    const free = (q: { path: string; branch: string }) => !existsSync(q.path) && !branchExists(repoRoot, q.branch);
-    for (let n = 2; !free(place) && n < 100; n++) place = { ...placeFor(repoRoot, `${name} ${n}`)!, slug: place.slug };
-    if (!free(place)) throw new InboxError(409, `${p.name} cannot be revived: no free folder and branch beside ${repoRoot}`, "place_taken");
-    this.refuseHeld(place.path);
+    if (!projectSlug(name)) throw new InboxError(400, `${p.name} cannot be revived: its name has no letter to name a folder by`);
+    const place = this.freePlace(repoRoot, name);
+    if (!place) throw new InboxError(409, `${p.name} cannot be revived: no free folder and branch beside ${repoRoot}`, "place_taken");
     const keptBranch = p.branch && p.branch !== place.branch && branchExists(repoRoot, p.branch) ? p.branch : null;
 
     // The pane herdr opens with the worktree; none without herdr.
-    let paneId: string | null = null;
+    let paneId = null as string | null;
     let alsoOpened: string[] = [];
-    try {
-      if (herdr) ({ paneId, alsoOpened = [] } = await this.source!.createWorktree(repoRoot, { path: place.path, branch: place.branch, base: landing, label: name }));
-      else {
-        await gitWorktreeAdd(repoRoot, place.path, place.branch, landing);
-        untrack(repoRoot, place.branch);
+    const team = await this.claiming(name, place.path, async () => {
+      try {
+        if (herdr) ({ paneId, alsoOpened = [] } = await this.source!.createWorktree(repoRoot, { path: place.path, branch: place.branch, base: landing, label: name }));
+        else {
+          await gitWorktreeAdd(repoRoot, place.path, place.branch, landing);
+          untrack(repoRoot, place.branch);
+        }
+      } catch (err) {
+        throw new InboxError(502, `${herdr ? "herdr" : "git"} could not make the worktree: ${(err as Error).message}`);
       }
-    } catch (err) {
-      throw new InboxError(502, `${herdr ? "herdr" : "git"} could not make the worktree: ${(err as Error).message}`);
-    }
-    const path = checkoutOf(place.path)?.top ?? place.path;
-    const team = this.store.insert({ name, purpose: p.purpose, handsTo: null, path, branch: place.branch, standing: false });
+      return this.store.insert({ name, purpose: p.purpose, handsTo: null, path: checkoutOf(place.path)?.top ?? place.path, branch: place.branch, standing: false });
+    });
+    const path = team.path!;
     atomic(this.db, () => {
       this.db.prepare("UPDATE teams SET lead_pane = ? WHERE id = ?").run(paneId, team.id);
       this.finished!.markRevived(p.teamId, team.id);

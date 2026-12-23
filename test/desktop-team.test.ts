@@ -113,15 +113,16 @@ test("with herdr running, team create opens the worktree through herdr but start
   assert.equal(o.world.state().agents.find((a) => a.teamId === team.id)?.role, "lead");
 });
 
-test("team create refuses a taken name, an existing folder and a folder outside any repository", async (t) => {
+test("team create refuses a taken name and a folder outside any repository, and passes over a folder left there", async (t) => {
   const { dir, root, plain } = repository(t);
   const o = office(t);
   await o.world.createDesktopTeam(desktop(root), { name: "Atlas" });
   await assert.rejects(o.world.createDesktopTeam(desktop(root, "desk-2"), { name: "atlas" }), (e: { status: number; code: string }) => e.status === 409 && e.code === "name_taken");
   execFileSync("mkdir", [join(dir, "repo-orbit")]);
-  await assert.rejects(o.world.createDesktopTeam(desktop(root), { name: "Orbit" }), (e: { status: number; code: string }) => e.status === 409 && e.code === "folder_exists");
   await assert.rejects(o.world.createDesktopTeam(desktop(plain), { name: "Comet" }), (e: { status: number; code: string }) => e.status === 400 && e.code === "not_a_repository");
   assert.equal(o.world.state().teams.length, 1);
+  const { team } = await o.world.createDesktopTeam(desktop(root, "desk-3"), { name: "Orbit" });
+  assert.deepEqual([team.name, team.path, team.branch], ["Orbit", join(dir, "repo-orbit-2"), "worktree-orbit-2"]);
 });
 
 test("an idle desktop lead is never replaced: its stall offers nobody, asks the founder nothing and says when it last spoke", async (t) => {

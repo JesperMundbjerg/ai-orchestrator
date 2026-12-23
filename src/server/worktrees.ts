@@ -310,6 +310,36 @@ export function placeFor(repoRoot: string, name: string): { slug: string; path: 
   return { slug, path: join(dirname(repoRoot), `${basename(repoRoot)}-${slug}`), branch: `worktree-${slug}` };
 }
 
+export interface FreePlace {
+  /** `slug` is always the name's own; `path` and `branch` are numbered when an earlier number was taken. */
+  slug: string;
+  path: string;
+  branch: string;
+  /** Branches passed over: left from before, and never touched. */
+  left: string[];
+}
+
+/**
+ * The first place for `name` whose folder and branch are both free: placeFor's own, else numbered (`lantern-search-2` on
+ * `worktree-search-2`). `taken` says whether the office holds or is making something at a folder. What stands in the way is
+ * only passed over. Null when the name names no folder, or a hundred are taken.
+ */
+export function freePlace(repoRoot: string, name: string, taken: (path: string) => boolean): FreePlace | null {
+  const slug = projectSlug(name);
+  if (!slug) return null;
+  const left: string[] = [];
+  for (let n = 1; n < 100; n++) {
+    // A long name is cut to make room for its number, which would otherwise be what is cut.
+    const numbered = n === 1 ? slug : `${slug.slice(0, 40 - `-${n}`.length).replace(/-+$/, "")}-${n}`;
+    const place = placeFor(repoRoot, numbered)!;
+    const branch = branchExists(repoRoot, place.branch);
+    if (branch) left.push(place.branch);
+    // git makes nothing at a folder it still lists as a worktree, though the folder is gone.
+    if (!branch && !existsSync(place.path) && !taken(place.path) && !listsWorktree(repoRoot, place.path)) return { ...place, slug, left };
+  }
+  return null;
+}
+
 /** What a landing ref is called where people read it: `origin/dev`, `dev`, or the main checkout's branch for its HEAD. */
 export function refName(landing: { ref: string; name: string }): string {
   if (landing.ref.startsWith("refs/remotes/")) return landing.ref.slice("refs/remotes/".length);
