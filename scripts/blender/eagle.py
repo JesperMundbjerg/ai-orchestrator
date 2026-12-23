@@ -22,6 +22,7 @@ import bpy
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cervid_paint import halved  # noqa: E402
 import eagle_paint as paint  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -899,7 +900,8 @@ def main():
     # A byte image's pixels are its stored (sRGB-encoded) values: what we painted goes in as is.
     base_img = image("eagle_colour", colour, "sRGB")
     normal_img = image("eagle_normal", normal, "Non-Color")
-    orm_img = image("eagle_orm", orm, "Non-Color")
+    # Roughness at half the size: up close, the eagle looks the same. Its colour and normals keep theirs.
+    orm_img = image("eagle_orm", halved(orm, "orm"), "Non-Color")
     mats = [material("eagle_feathers", base_img, normal_img, orm_img, "opaque"),
             material("eagle_feather_cards", base_img, normal_img, orm_img, "cards"),
             material("eagle_eyes", base_img, normal_img, orm_img, "eye")]

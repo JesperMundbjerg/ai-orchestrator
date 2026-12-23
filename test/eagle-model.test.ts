@@ -24,13 +24,14 @@ const image = (g: Glb, i: number) => {
   return g.bin.subarray(view.byteOffset ?? 0, (view.byteOffset ?? 0) + view.byteLength);
 };
 
-test("the eagle stays within its budget: 3 MB, textures at most 2048 px, about 40k triangles, three draw calls", () => {
+test("the eagle stays within its budget: 3 MB, textures at most 2048 px and the roughness 1024, about 40k triangles, three draw calls", () => {
   assert.ok(statSync(GLB_PATH).size <= 3 * 1024 * 1024, `GLB ${statSync(GLB_PATH).size} bytes`);
   assert.ok(glb.json.images.length > 0 && glb.json.images.length <= 3);
   for (let i = 0; i < glb.json.images.length; i++) {
     assert.equal(glb.json.images[i]!.mimeType, "image/webp");
     const [w, h] = webpSize(image(glb, i));
-    assert.ok(w <= 2048 && h <= 2048, `texture ${w}×${h}`);
+    const most = glb.json.images[i]!.name === "eagle_orm" ? 1024 : 2048;
+    assert.ok(w <= most && h <= most, `texture ${w}×${h}`);
   }
   assert.equal(glb.json.meshes.length, 1, "one skinned mesh");
   const primitives = glb.json.meshes[0]!.primitives;

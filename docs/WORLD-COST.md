@@ -92,3 +92,24 @@ At the lift nothing changes.
 | Downloaded, ski lift | 10.7 MB | 7.1 MB |
 
 Old and new were rendered side by side from the founder's lens at 1.5 device pixels, at about the distance where each animal flees or nearer, and all but the rabbit again at half of that or less (the moose and the deer at 4 m, as from the chairlift): 1 step of 255 apart on average, 11 at most, but for 0.02 % of the rabbit's pixels.
+
+### The eagle's roughness map at 1024 px
+
+`scripts/blender/eagle.py`. Its colour and normal maps stay at 2048 px, as it is always close. Rendered from 2.2 m and 1.2 m, old and new are 0.1 steps of 255 apart on average and 7 at most.
+
+| Every view | Before | After |
+|---|---:|---:|
+| Eagle's textures on the GPU | 64 MB | 48 MB |
+| Eagle's decoded images | 48 MB | 36 MB |
+
+## Where the CPU goes
+
+A CPU profile of the still garden with 16 agents at work, 2026-12-23: 83 % of the main thread's time is three.js drawing the frame, about 12 % the office's own work each frame. The cost is the number of draw calls, not their triangles, so what saves CPU is fewer objects or fewer frames. One frame's calls without the shadow pass, by the component that makes them:
+
+| | Garden | A team's stations |
+|---|---:|---:|
+| People (`Avatar.tsx`: `Body`, `AvatarView`, tools and accessories) | 387 | 319 |
+| Jars (`Jars.tsx`) | 60 | 30 |
+| Everything else | 121 | 99 |
+
+`Body` alone is 317 and 259 of them, some 14 meshes a person.
