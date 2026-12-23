@@ -1,7 +1,7 @@
 // The craft stations' models, and the one mesh that draws every station and piece in the office (docs/CRAFTS.md):
 // a BatchedMesh, so whatever stands where, it is one draw call with one material over one atlas, and one more for the
 // shadows. A piece that grows a stage changes which part of the shared geometry it draws; nothing is built again.
-import { BatchedMesh, BufferAttribute, BufferGeometry, Color, Matrix4, Mesh, MeshStandardMaterial, ShaderChunk, Vector4, type BufferAttribute as Attribute, type InterleavedBufferAttribute, type Texture } from "three";
+import { BatchedMesh, BufferAttribute, BufferGeometry, Color, Frustum, Matrix4, Mesh, MeshStandardMaterial, ShaderChunk, Sphere, Vector3, Vector4, type BufferAttribute as Attribute, type Camera, type InterleavedBufferAttribute, type Texture } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { onFloor, type Model } from "../crafts.ts";
 import type { Desk } from "../spatial.ts";
@@ -13,24 +13,42 @@ const NEAR = 10;
 /** Where a model lies in the file's buffers: first vertex, vertices, first index, indices; then the same for its simple version. */
 type Range = [number, number, number, number, number, number, number, number];
 
-interface Pack { geometry: BufferGeometry; models: Record<string, Range>; reach: number; map: Texture; normalMap: Texture }
+export interface Pack { geometry: BufferGeometry | null; models: Record<string, Range>; reach: number; uv: number; map: Texture; normalMap: Texture }
+
+/** What makers hold in their hands: one geometry a tool and one material for everyone who holds one. */
+export interface Tools { material: MeshStandardMaterial; geometry: Map<string, BufferGeometry> }
+let tools: Tools | null = null;
+export const loadTools = (): Promise<Tools | null> => (tools ? Promise.resolve(tools) : loadCrafts().then(() => tools));
 
 let loading: Promise<Pack | null> | null = null;
-/** Fetches the models once; null when they did not arrive, and the plain shapes stay. */
+/** Fetches the models once while the office is open; null when they did not arrive, and the plain shapes stay. */
 export function loadCrafts(): Promise<Pack | null> {
-  loading ??= new GLTFLoader().loadAsync(new URL("../models/crafts.glb", import.meta.url).href).then((gltf) => {
+  loading ??= import("three/addons/libs/meshopt_decoder.module.js").then(({ MeshoptDecoder }) => new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(new URL("../models/crafts.glb", import.meta.url).href)).then((gltf) => {
     let found: Mesh | null = null;
     gltf.scene.traverse((o) => { if (o instanceof Mesh) found = o; });
     const mesh = found! as Mesh;
-    const { models, reach } = mesh.userData as { models: Record<string, Range>; reach: number };
+    const { models, reach, uv } = mesh.userData as { models: Record<string, Range>; reach: number; uv: number };
     const { map, normalMap } = mesh.material as MeshStandardMaterial;
     map!.anisotropy = 4;
-    return { geometry: mesh.geometry, models, reach, map: map!, normalMap: normalMap! };
+    const pack: Pack = { geometry: mesh.geometry, models, reach, uv, map: map!, normalMap: normalMap! };
+    tools = { material: craftMaterial(pack, false), geometry: new Map(Object.entries(models).filter(([name]) => name.startsWith("tool-")).map(([name, r]) => [name, part(pack, r.slice(0, 4))])) };
+    return pack;
   }, (error: unknown) => {
     console.error("the craft models did not load", error);
     return null;
   });
   return loading;
+}
+
+/** The office has closed: whatever is still held of them goes, and the next one fetches them again (from the browser's cache). */
+export function forgetCrafts() {
+  loading = null;
+  if (!tools) return;
+  tools.material.map?.dispose();
+  tools.material.normalMap?.dispose();
+  tools.material.dispose();
+  for (const geometry of tools.geometry.values()) geometry.dispose();
+  tools = null;
 }
 
 /** One model's part of the file as a geometry of its own, for BatchedMesh to copy in; positions back in metres. */
@@ -41,17 +59,55 @@ function part(pack: Pack, [firstVertex, vertices, firstIndex, indices]: number[]
     for (let i = 0; i < vertices!; i++) for (let c = 0; c < read; c++) array[i * size + c] = from.getComponent(firstVertex! + i, c) * scale;
     out.setAttribute(name, new BufferAttribute(array, size, normalized));
   };
-  const a = pack.geometry.attributes;
+  const { attributes: a, index: all } = pack.geometry!;
   const n = vertices!;
   copy("position", a.position!, new Float32Array(n * 3), 3, pack.reach, false);
-  copy("normal", a.normal!, new Int8Array(n * 4), 4, 127, true);
-  copy("uv", a.uv!, new Uint16Array(n * 2), 2, 65535, true);
+  copy("normal", a.normal!, new Int8Array(n * 4), 4, 127 * 2, true);
+  copy("uv", a.uv!, new Uint16Array(n * 2), 2, 65535 * pack.uv, true);
   copy("color", a.color!, new Uint8Array(n * 4), 4, 255, true);
   copy("stuff", a._stuff!, new Uint8Array(n * 4), 4, 255, true);
-  const index = pack.geometry.index!.array.subarray(firstIndex!, firstIndex! + indices!);
+  const index = all!.array.subarray(firstIndex!, firstIndex! + indices!);
   out.setIndex(new BufferAttribute(Uint16Array.from(index, (i) => i - firstVertex!), 1));
   return out;
 }
+
+/**
+ * A painting as far as it has come, from the finished picture in the atlas: 0 a primed canvas, 1 a charcoal drawing over
+ * a thin wash, 2 its upper half laid in with broad dabs, 3 all of it, 4 smaller dabs, 5 finished but for the lower part, 6 done.
+ * Each part has its turn a little earlier or later than its neighbour, so the work's edge is ragged like brushwork.
+ */
+const PAINTING = /* glsl */ `
+  vec3 dabs( vec2 at, float across, float lod ) {
+    vec2 cell = vec2( across, across * 1.25 );
+    vec2 p = at * cell;
+    p += 0.33 * vec2( sin( p.y * 2.1 + p.x * 0.7 ), sin( p.x * 1.7 + p.y * 0.9 ) );
+    float row = floor( p.y );
+    float shift = 0.5 * mod( row, 2.0 );
+    vec2 q = ( vec2( floor( p.x + shift ) + 0.5 - shift, row + 0.5 ) ) / cell;
+    float stroke = 0.94 + 0.1 * fract( sin( dot( floor( vec2( p.x + shift, row ) ), vec2( 12.99, 78.23 ) ) ) * 43758.5 );
+    q = clamp( q, 0.02, 0.98 );
+    return textureLod( map, vec2( ( floor( vMapUv.x * 4.0 ) + q.x ) * 0.25, q.y * 0.203125 ), lod ).rgb * stroke;
+  }
+  float tone( vec2 uv ) { return dot( sqrt( textureLod( map, uv, 1.6 ).rgb ), vec3( 0.3, 0.6, 0.1 ) ); }
+  vec3 painting( vec2 uv, float stage, vec3 done, inout float bump ) {
+    vec2 at = vec2( fract( uv.x * 4.0 ), uv.y / 0.203125 );
+    vec3 primed = vec3( 0.93, 0.91, 0.85 );
+    bump *= smoothstep( 2.5, 6.0, stage );
+    if ( stage > 5.5 ) return done;
+    if ( stage < 0.5 ) return primed;
+    vec2 d = vec2( 1.0 / 420.0, 0.0 );
+    float line = abs( tone( uv + d.xy ) - tone( uv - d.xy ) ) + abs( tone( uv + d.yx ) - tone( uv - d.yx ) );
+    float grain = 0.6 + 0.4 * fract( sin( dot( floor( at * vec2( 260.0, 210.0 ) ), vec2( 12.99, 78.23 ) ) ) * 43758.5 );
+    vec3 wash = mix( primed, vec3( 0.72, 0.50, 0.30 ), 0.22 + 0.08 * sin( at.x * 9.0 + 4.0 * sin( at.y * 7.0 ) ) );
+    vec3 drawn = mix( wash, vec3( 0.09, 0.08, 0.08 ), smoothstep( 0.05, 0.16, line ) * grain * 0.85 );
+    if ( stage < 1.5 ) return drawn;
+    float turn = at.y + 0.07 * sin( at.x * 17.0 + 3.0 * sin( at.y * 23.0 ) ) + 0.04 * sin( at.x * 41.0 );
+    if ( stage < 2.5 ) return turn < 0.52 ? dabs( at, 11.0, 3.0 ) : drawn;
+    if ( stage < 3.5 ) return turn < 0.52 ? dabs( at, 19.0, 2.5 ) : dabs( at, 11.0, 3.0 );
+    if ( stage < 4.5 ) return turn < 0.6 ? dabs( at, 44.0, 1.5 ) : dabs( at, 24.0, 2.0 );
+    return turn < 0.62 ? done : dabs( at, 44.0, 1.5 );
+  }
+`;
 
 /**
  * The crafts' one material. Each vertex carries its tint (stored as its square root) and how open it is to the light,
@@ -59,21 +115,38 @@ function part(pack: Pack, [firstVertex, vertices, firstIndex, indices]: number[]
  * has no environment map, so what shines (glaze, wet clay, steel) reflects a room worked out here: a bright ceiling and windows
  * over a warm floor.
  */
-function craftMaterial(pack: Pack): MeshStandardMaterial {
+function craftMaterial(pack: Pack, batched: boolean): MeshStandardMaterial {
   const material = new MeshStandardMaterial({ map: pack.map, normalMap: pack.normalMap, vertexColors: true });
   material.name = "crafts";
+  material.customProgramCacheKey = () => `crafts-${batched}`;
   material.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nattribute vec4 stuff;\nvarying vec4 vStuff;\nvarying vec4 vPiece;")
-      .replace("#include <color_vertex>", "vColor = color;\nvStuff = stuff;\nvPiece = getBatchingColor( getIndirectIndex( gl_DrawID ) );");
+      .replace("#include <common>", "#include <common>\nattribute vec4 stuff;\nvarying vec4 vStuff;\nvarying vec4 vPiece;\nvarying float vPainted;")
+      .replace("#include <color_vertex>", /* glsl */ `
+        vColor = color;
+        vStuff = stuff;
+        vPiece = ${batched ? "getBatchingColor( getIndirectIndex( gl_DrawID ) )" : "vec4( 1.0 )"};
+        vPainted = 0.0;
+        if ( stuff.r > 0.4 && stuff.r < 0.9 ) {
+          // A canvas (0.75) or a cloth (0.5): which of the pictures or patterns side by side it shows, and how far a canvas is painted.
+          bool canvas = stuff.r > 0.6;
+          float shift = floor( vPiece.a / 16.0 ) * ( canvas ? 0.25 : 170.0 / 1024.0 );
+          vMapUv.x += shift;
+          vNormalMapUv.x += shift;
+          if ( canvas ) vPainted = 1.0 + mod( vPiece.a, 16.0 );
+          vStuff.r = 0.0;
+        }`);
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying vec4 vStuff;\nvarying vec4 vPiece;")
+      .replace("#include <common>", "#include <common>\nvarying vec4 vStuff;\nvarying vec4 vPiece;\nvarying float vPainted;")
+      .replace("#include <map_pars_fragment>", `#include <map_pars_fragment>\n${PAINTING}`)
       .replace("#include <color_fragment>", /* glsl */ `
+        float craftBump = vStuff.a;
+        if ( vPainted > 0.5 ) diffuseColor.rgb = painting( vMapUv, vPainted - 1.0, diffuseColor.rgb, craftBump );
         float craftTone = dot( diffuseColor.rgb, vec3( 0.3, 0.6, 0.1 ) );
         diffuseColor.rgb *= vColor.rgb * vColor.rgb * mix( vec3( 1.0 ), vPiece.rgb, vStuff.r );`)
       .replace("#include <roughnessmap_fragment>", "float roughnessFactor = clamp( vStuff.g + ( 0.45 - craftTone ) * 0.18 * vStuff.g, 0.06, 1.0 );")
       .replace("#include <metalnessmap_fragment>", "float metalnessFactor = vStuff.b;")
-      .replace("#include <normal_fragment_maps>", ShaderChunk.normal_fragment_maps.replace("mapN.xy *= normalScale;", "mapN.xy *= normalScale * vStuff.a;"))
+      .replace("#include <normal_fragment_maps>", ShaderChunk.normal_fragment_maps.replace("mapN.xy *= normalScale;", "mapN.xy *= normalScale * craftBump;"))
       .replace("#include <aomap_fragment>", /* glsl */ `
         float craftOpen = mix( 0.3, 1.0, vColor.a );
         reflectedLight.indirectDiffuse *= craftOpen;
@@ -89,30 +162,38 @@ function craftMaterial(pack: Pack): MeshStandardMaterial {
 }
 
 /** Something standing on a station, drawn by the batch. */
-export interface Standing { id: number; near: number; far: number; x: number; z: number; simple: boolean; model: Model; desk: Desk }
+export interface Standing { id: number; near: number; far: number; x: number; z: number; simple: boolean; visible: boolean; model: Model; desk: Desk }
 
 const matrix = new Matrix4();
 const color = new Color();
 const tint = new Vector4();
+const frustum = new Frustum();
+/** Round a station, a lead's too, and what stands on it. */
+const sphere = new Sphere(new Vector3(), 1.5);
 
 export class CraftBatch extends BatchedMesh {
   readonly models: Record<string, Range>;
   readonly standing: Standing[] = [];
+  /** The view look() last sorted them by. */
+  private readonly seen = new Matrix4();
+  private casting = false;
   private readonly ids = new Map<string, [near: number, far: number]>();
 
   constructor(pack: Pack) {
-    const ranges = Object.values(pack.models);
+    const drawn = Object.entries(pack.models).filter(([name]) => !name.startsWith("tool-")), ranges = drawn.map(([, r]) => r);
     const sum = (a: number, b: number) => ranges.reduce((n, r) => n + r[a]! + r[b]!, 0);
-    super(64, sum(1, 5), sum(3, 7), craftMaterial(pack));
+    super(64, sum(1, 5), sum(3, 7), craftMaterial(pack, true));
     this.name = "crafts";
     this.models = pack.models;
     this.castShadow = this.receiveShadow = true;
     // Opaque and few: sorting them would cost more than it saves.
     this.sortObjects = false;
-    // They stand all over the office: each is tested against the view on its own, so the whole is not.
-    this.frustumCulled = false;
+    // They stand all over the office: look() tests each against the view, and only when the view has moved.
+    this.frustumCulled = this.perObjectFrustumCulled = false;
     this.raycast = () => {};
-    for (const [name, r] of Object.entries(pack.models)) this.ids.set(name, [this.addGeometry(part(pack, r.slice(0, 4))), this.addGeometry(part(pack, r.slice(4)))]);
+    for (const [name, r] of drawn) this.ids.set(name, [this.addGeometry(part(pack, r.slice(0, 4))), this.addGeometry(part(pack, r.slice(4)))]);
+    // They are all in this mesh's own buffers now.
+    pack.geometry = null;
   }
 
   /** Takes everything off the stations. */
@@ -125,7 +206,8 @@ export class CraftBatch extends BatchedMesh {
   stand(model: Model, desk: Desk): Standing {
     if (this.instanceCount >= this.maxInstanceCount) this.setInstanceCount(this.maxInstanceCount * 2);
     const [near, far] = this.ids.get(model.name)!;
-    const s: Standing = { id: this.addInstance(near), near, far, x: desk.pos[0], z: desk.pos[1], simple: false, model, desk };
+    const s: Standing = { id: this.addInstance(near), near, far, x: desk.pos[0], z: desk.pos[1], simple: false, visible: true, model, desk };
+    this.seen.elements[15] = NaN;
     this.standing.push(s);
     this.turn(s, 0);
     this.paint(s);
@@ -142,7 +224,7 @@ export class CraftBatch extends BatchedMesh {
 
   private paint(s: Standing) {
     color.set(s.model.tint ?? "#ffffff");
-    this.setColorAt(s.id, tint.set(color.r, color.g, color.b, 1));
+    this.setColorAt(s.id, tint.set(color.r, color.g, color.b, (s.model.variant ?? 0) * 16 + (s.model.stage ?? 0)));
   }
 
   /** Turned `angle` round its station's middle, as the wheel turns. */
@@ -153,20 +235,41 @@ export class CraftBatch extends BatchedMesh {
     this.setMatrixAt(s.id, matrix.set(c * k, 0, n * k, x, 0, 1, 0, 0, -n * k, 0, c * k, z, 0, 0, 0, 1));
   }
 
-  /** Which stations are far enough from the eye to be drawn simply. */
-  detail(x: number, y: number, z: number) {
+  /** What this view shows of them, and which are far enough from the eye to be drawn simply; nothing to do while it stays put. */
+  private look(camera: Camera) {
+    matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    if (matrix.equals(this.seen)) return;
+    this.seen.copy(matrix);
+    frustum.setFromProjectionMatrix(matrix);
+    const eye = camera.matrixWorld.elements;
     for (const s of this.standing) {
-      const d = Math.hypot(s.x - x, y - 1, s.z - z);
+      sphere.center.set(s.x, 0.9, s.z);
+      const visible = frustum.intersectsSphere(sphere);
+      if (visible !== s.visible) this.setVisibleAt(s.id, (s.visible = visible));
+      const d = Math.hypot(s.x - eye[12]!, 1 - eye[13]!, s.z - eye[14]!);
       if (s.simple ? d >= NEAR : d <= FAR) continue;
       s.simple = !s.simple;
       this.setGeometryIdAt(s.id, s.simple ? s.far : s.near);
     }
   }
 
-  /** The shadows are always cast by the simple versions. */
+  override onBeforeRender(...args: Parameters<BatchedMesh["onBeforeRender"]>) {
+    if (!this.casting) this.look(args[2]);
+    super.onBeforeRender(...args);
+  }
+
+  /** Everything casts its shadow, in view or not, and always as its simple version. */
   override onBeforeShadow(...args: Parameters<BatchedMesh["onBeforeShadow"]>) {
-    for (const s of this.standing) if (!s.simple) this.setGeometryIdAt(s.id, s.far);
+    this.casting = true;
+    for (const s of this.standing) {
+      if (!s.simple) this.setGeometryIdAt(s.id, s.far);
+      if (!s.visible) this.setVisibleAt(s.id, true);
+    }
     super.onBeforeShadow(...args);
-    for (const s of this.standing) if (!s.simple) this.setGeometryIdAt(s.id, s.near);
+    for (const s of this.standing) {
+      if (!s.simple) this.setGeometryIdAt(s.id, s.near);
+      if (!s.visible) this.setVisibleAt(s.id, false);
+    }
+    this.casting = false;
   }
 }

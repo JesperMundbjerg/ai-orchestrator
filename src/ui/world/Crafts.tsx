@@ -3,7 +3,7 @@ import { useFrame } from "@react-three/fiber";
 import { BoxGeometry, Color, CylinderGeometry, Euler, IcosahedronGeometry, Matrix4, Quaternion, Vector3, type BufferGeometry, type Group, type InstancedMesh, type MeshStandardMaterial } from "three";
 import type { WorldAgent } from "../../shared/types.ts";
 import { onFloor, pieceModel, pieceParts, stageAt, STAGES, startSeconds, stationModels, stationParts, type Craft, type Part, type Shape, type Station, type Stuff } from "./crafts.ts";
-import { CraftBatch, loadCrafts, type Standing } from "./crafts/batch.ts";
+import { CraftBatch, forgetCrafts, loadCrafts, loadTools, type Standing, type Tools } from "./crafts/batch.ts";
 
 // The team rooms' craft stations. Every station and piece is drawn by one batched mesh from the
 // models of crafts.glb (crafts/batch.ts); until they are here, today's plain shapes stand in, as a few
@@ -54,9 +54,9 @@ export function Crafts({ stations: given, agents }: { stations: Station[]; agent
     });
     return () => {
       gone = true;
-      if (!made) return;
-      const { map, normalMap } = made.material as MeshStandardMaterial;
-      for (const it of [made, made.material as MeshStandardMaterial, map, normalMap]) it?.dispose();
+      (made?.material as MeshStandardMaterial | undefined)?.dispose();
+      made?.dispose();
+      forgetCrafts();
     };
   }, []);
   const [drawn, plain] = useMemo(() => {
@@ -83,7 +83,6 @@ function work(s: Station, busy: Busy, dt: number): boolean {
 function Modelled({ batch, stations, busy }: { batch: CraftBatch; stations: Station[]; busy: Busy }) {
   const places = useRef<Array<{ station: Station; stage: number; piece: Standing; turning: Standing[]; angle: number }>>([]);
   const shown = useRef<number | null>(null);
-  const looked = useRef(0);
   useLayoutEffect(() => {
     batch.clearStations();
     places.current = stations.map((station) => {
@@ -92,9 +91,8 @@ function Modelled({ batch, stations, busy }: { batch: CraftBatch; stations: Stat
       const piece = batch.stand(pieceModel(station.craft, station.lead, stage, station.seed), station.desk);
       return { station, stage, piece, turning: [...own, piece].filter((s) => s.model.turns), angle: 0 };
     });
-    looked.current = 0;
   }, [batch, stations]);
-  useFrame(({ camera }, dt) => {
+  useFrame((_, dt) => {
     for (const p of places.current) {
       const working = work(p.station, busy, dt);
       if (working || shown.current !== null) {
@@ -109,11 +107,6 @@ function Modelled({ batch, stations, busy }: { batch: CraftBatch; stations: Stat
         for (const s of p.turning) batch.turn(s, p.angle);
       }
     }
-    looked.current -= dt;
-    if (looked.current <= 0) {
-      looked.current = 0.4;
-      batch.detail(camera.position.x, camera.position.y, camera.position.z);
-    }
   });
   // The browser check's hook (test/crafts.browser.mjs): every piece held at a stage, and what the mesh draws.
   useEffect(() => {
@@ -124,7 +117,7 @@ function Modelled({ batch, stations, busy }: { batch: CraftBatch; stations: Stat
         shown.current = n;
         if (n === null) for (const p of places.current) batch.become(p.piece, pieceModel(p.station.craft, p.station.lead, (p.stage = stageAt(p.station.craft, secondsOn(p.station))), p.station.seed));
       },
-      cost: () => ({ stations: places.current.length, standing: batch.standing.length, simple: batch.standing.filter((s) => s.simple).length, models: Object.fromEntries(Object.entries(batch.models).map(([k, r]) => [k, [r[3] / 3, r[7] / 3]])) }),
+      cost: () => ({ stations: places.current.length, standing: batch.standing.length, visible: batch.standing.filter((s) => s.visible).length, simple: batch.standing.filter((s) => s.simple).length, models: Object.fromEntries(Object.entries(batch.models).map(([k, r]) => [k, [r[3] / 3, r[7] / 3]])) }),
     };
     Object.assign(window, { __crafts: api });
     return () => void Reflect.deleteProperty(window, "__crafts");
@@ -236,61 +229,22 @@ function Instanced({ placed, busy }: { placed: Placed[]; busy: RefObject<Set<str
  * hands are on the clay. `hammer` is shown instead of `saw` while a woodworker hammers.
  */
 export function HandTool({ craft, tool, saw, hammer }: { craft: Craft; tool: RefObject<Group | null>; saw: RefObject<Group | null>; hammer: RefObject<Group | null> }) {
-  const handle = <meshStandardMaterial color="#7a5a40" roughness={0.7} />;
-  const steel = <meshStandardMaterial color="#b8bec6" roughness={0.35} metalness={0.5} />;
+  const [tools, setTools] = useState<Tools | null>(null);
+  useEffect(() => {
+    let gone = false;
+    void loadTools().then((t) => void (gone || setTools(t)));
+    return () => void (gone = true);
+  }, []);
+  // Shared by everyone who holds one, so never disposed with one of them.
+  const held = (name: string) => (tools ? <mesh geometry={tools.geometry.get(`tool-${name}`)} material={tools.material} dispose={null} /> : null);
   return (
     <group ref={tool} position={[0, -0.56, 0]} visible={false}>
       {craft === "woodwork" ? (
         <>
-          <group ref={saw}>
-            <mesh position={[0, 0, 0.02]}>
-              <boxGeometry args={[0.04, 0.09, 0.1]} />
-              {handle}
-            </mesh>
-            <mesh position={[0, -0.24, 0.04]}>
-              <boxGeometry args={[0.008, 0.4, 0.1]} />
-              {steel}
-            </mesh>
-          </group>
-          <group ref={hammer} visible={false}>
-            <mesh position={[0, 0, 0.12]} rotation-x={Math.PI / 2}>
-              <cylinderGeometry args={[0.016, 0.016, 0.28, 8]} />
-              {handle}
-            </mesh>
-            <mesh position={[0, 0, 0.26]}>
-              <boxGeometry args={[0.04, 0.13, 0.05]} />
-              {steel}
-            </mesh>
-          </group>
+          <group ref={saw}>{held("saw")}</group>
+          <group ref={hammer} visible={false}>{held("hammer")}</group>
         </>
-      ) : craft === "painting" ? (
-        <group>
-          <mesh position={[0, -0.1, 0.02]}>
-            <cylinderGeometry args={[0.009, 0.009, 0.24, 6]} />
-            {handle}
-          </mesh>
-          <mesh position={[0, -0.23, 0.02]}>
-            <coneGeometry args={[0.014, 0.04, 6]} />
-            <meshStandardMaterial color="#d9534f" roughness={0.6} />
-          </mesh>
-        </group>
-      ) : craft === "sculpture" ? (
-        <group>
-          <mesh position={[0, 0, 0.1]} rotation-x={Math.PI / 2}>
-            <cylinderGeometry args={[0.015, 0.015, 0.22, 8]} />
-            {handle}
-          </mesh>
-          <mesh position={[0, 0, 0.22]}>
-            <cylinderGeometry args={[0.045, 0.045, 0.1, 10]} />
-            <meshStandardMaterial color="#9c7a55" roughness={0.7} />
-          </mesh>
-        </group>
-      ) : craft === "weaving" ? (
-        <mesh position={[0, -0.02, 0.02]}>
-          <boxGeometry args={[0.3, 0.025, 0.05]} />
-          <meshStandardMaterial color="#c8a171" roughness={0.6} />
-        </mesh>
-      ) : null}
+      ) : craft === "painting" ? held("brush") : craft === "sculpture" ? held("mallet") : craft === "weaving" ? held("shuttle") : null}
     </group>
   );
 }

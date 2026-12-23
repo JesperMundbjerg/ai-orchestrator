@@ -345,10 +345,20 @@ export interface Model {
   tint?: string;
   /** Turns with the wheel, round the station's middle, while its maker works. */
   turns?: boolean;
+  /** Which of the pictures or patterns side by side in the atlas it shows. */
+  variant?: number;
+  /** How far the shader has painted it: a canvas is one model at every stage. */
+  stage?: number;
 }
+
+/** How many pictures painters choose from (scripts/blender/craft_pictures.py). */
+const PAINTINGS = 4;
 
 /** Clay as it comes off the bag, wet, by the piece's seed. */
 const WET_CLAYS = ["#cf7d54", "#d9a478", "#b97a5c"];
+
+/** What a bust is cut from: white marble, a warm limestone, a grey one, terracotta-red sandstone. */
+const STONES = ["#f4f0e8", "#e3cfae", "#c3c5c6", "#cf9377"];
 
 /** The station's own models: what stays however far the piece has come. */
 export function stationModels(craft: Craft, lead: boolean): Model[] {
@@ -357,11 +367,17 @@ export function stationModels(craft: Craft, lead: boolean): Model[] {
 }
 
 /** The one model that is the piece at a stage. */
-export function pieceModel(craft: Craft, _lead: boolean, stage: number, seed: number): Model {
+export function pieceModel(craft: Craft, lead: boolean, stage: number, seed: number): Model {
   switch (craft) {
     case "pottery":
       return { name: `pot-${stage}`, tint: stage >= STAGES.pottery ? GLAZES[seed % GLAZES.length]! : WET_CLAYS[seed % WET_CLAYS.length]!, turns: true };
-    default:
-      return { name: `${craft}-${stage}` };
+    case "woodwork":
+      return { name: `${lead ? "table" : seed % 2 ? "stool" : "chair"}-${stage}` };
+    case "painting":
+      return { name: lead ? "canvas-lead" : "canvas", variant: seed % PAINTINGS, stage };
+    case "sculpture":
+      return { name: `bust-${stage}`, tint: STONES[seed % STONES.length]! };
+    case "weaving":
+      return { name: `cloth${lead ? "-lead" : ""}-${stage}`, variant: seed % YARNS.length };
   }
 }

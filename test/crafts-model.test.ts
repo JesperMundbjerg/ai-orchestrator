@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, statSync } from "node:fs";
+import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { DESK_SIZE } from "../src/ui/world/spatial.ts";
 import { CRAFTS, LEAD_CRAFTS, pieceModel, STAGES, stationModels, type Craft } from "../src/ui/world/crafts.ts";
 
@@ -10,21 +11,26 @@ const file = readFileSync(path);
 const jsonLength = file.readUInt32LE(12);
 const gltf = JSON.parse(file.subarray(20, 20 + jsonLength).toString()) as {
   meshes: Array<{ extras: { models: Record<string, number[]>; reach: number }; primitives: Array<{ attributes: Record<string, number> }> }>;
-  accessors: Array<{ bufferView: number }>; bufferViews: Array<{ byteOffset: number }>;
+  accessors: Array<{ bufferView: number }>; bufferViews: Array<{ extensions: { EXT_meshopt_compression: { byteOffset: number; byteLength: number; byteStride: number; count: number; mode: string } } }>;
 };
 const { models, reach } = gltf.meshes[0]!.extras;
-const positions = 28 + jsonLength + gltf.bufferViews[gltf.accessors[gltf.meshes[0]!.primitives[0]!.attributes.POSITION!]!.bufferView]!.byteOffset;
+const packed = gltf.bufferViews[gltf.accessors[gltf.meshes[0]!.primitives[0]!.attributes.POSITION!]!.bufferView]!.extensions.EXT_meshopt_compression;
+await MeshoptDecoder.ready;
+const unpacked = new Uint8Array(packed.count * packed.byteStride);
+const start = 28 + jsonLength + packed.byteOffset;
+MeshoptDecoder.decodeGltfBuffer(unpacked, packed.count, packed.byteStride, new Uint8Array(file.subarray(start, start + packed.byteLength)), packed.mode, "NONE");
+const positions = new Int16Array(unpacked.buffer);
 
 /** The corners [x, y, z] of a model, or of its simple version, in metres. */
 function points(name: string, simple: boolean): Array<[number, number, number]> {
   const [first, count] = models[name]!.slice(simple ? 4 : 0);
-  return Array.from({ length: count! }, (_, i) => [0, 2, 4].map((o) => (file.readInt16LE(positions + (first! + i) * 8 + o) / 32767) * reach) as [number, number, number]);
+  return Array.from({ length: count! }, (_, i) => [0, 1, 2].map((o) => (positions[(first! + i) * 4 + o]! / 32767) * reach) as [number, number, number]);
 }
 
 /** Each craft with its own models, as a crew member's station and, where a lead makes it, as theirs. */
-const stations: Array<[Craft, boolean]> = CRAFTS.flatMap((c) => [false, ...(LEAD_CRAFTS.includes(c) ? [true] : [])].map((lead): [Craft, boolean] => [c, lead])).filter(([c, lead]) => models[stationModels(c, lead)[0]!.name]);
+const stations: Array<[Craft, boolean]> = CRAFTS.flatMap((c) => [false, ...(LEAD_CRAFTS.includes(c) ? [true] : [])].map((lead): [Craft, boolean] => [c, lead]));
 
-test("every modelled station has its models, and one for its piece at every stage, a new one each time", () => {
+test("every station has its models, and one for its piece at every stage, a new one each time", () => {
   assert.ok(stations.length);
   for (const [craft, lead] of stations) {
     for (const m of stationModels(craft, lead)) assert.ok(models[m.name], m.name);
@@ -34,6 +40,10 @@ test("every modelled station has its models, and one for its piece at every stag
       if (stage) assert.notDeepEqual(piece, pieceModel(craft, lead, stage - 1, seed), `${craft} at stage ${stage}`);
     }
   }
+});
+
+test("every tool a maker holds is there", () => {
+  for (const name of ["saw", "hammer", "brush", "mallet", "shuttle"]) assert.ok(models[`tool-${name}`]![3]! > 0, name);
 });
 
 test("a modelled station and its piece at every stage stand inside the desk's footprint, on the floor and under the lamps, turning or not", () => {

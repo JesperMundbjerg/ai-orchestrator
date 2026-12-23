@@ -139,16 +139,10 @@ class Build:
         for r in np.nonzero(ln[:, :, 0].max(1) < 1e-10)[0]:
             N[r] = N[r + 1 if r == 0 else r - 1].mean(0)
         N /= np.maximum(np.linalg.norm(N, axis=2, keepdims=True), 1e-12)
-        T = []
-        for r in range(rows - 1):
-            for c in range(cols - 1):
-                i = r * cols + c
-                q = [i, i + 1, i + cols, i + cols + 1]
-                for t in ((q[0], q[1], q[2]), (q[1], q[3], q[2])):
-                    p = P.reshape(-1, 3)[list(t)]
-                    if np.linalg.norm(np.cross(p[1] - p[0], p[2] - p[0])) > 1e-10:
-                        T.append(t)
-        T = np.array(T, dtype=np.int64)
+        i = (np.arange(rows - 1)[:, None] * cols + np.arange(cols - 1)).reshape(-1)
+        T = np.stack([i, i + 1, i + cols, i + 1, i + cols + 1, i + cols], 1).reshape(-1, 3)
+        p = P.reshape(-1, 3)[T]
+        T = T[np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1) > 1e-10]
         if flip:
             N, T = -N, T[:, ::-1]
         tint = np.asarray(tint, dtype=float)
@@ -185,6 +179,38 @@ class Build:
             self.grid(P, UV, tile, tint, closed=True, mask=mask, rough=rough)
             self.m = keep
 
+    def plate(self, outline, y0, y1, tile, tint=WHITE, edge=0.005, dip=0.0, rough=None, mask=0.0, at=(0, 0, 0), y=0.0, under=True):
+        """A flat piece of any outline [(x, z)], counter-clockwise seen from above, its grain along x, its edge eased; dip hollows its top."""
+        o = np.asarray(outline, dtype=float)
+        o = np.concatenate([o, o[:1]])
+        mid = o[:-1].mean(0)
+        away = (o - mid) / np.linalg.norm(o - mid, axis=1, keepdims=True)
+        rows = [(1.0, 0, y0), (1.0, 0, y1 - edge), (1.0, edge * 0.7, y1)] + ([(0.6, 0, y1 - dip)] if dip and not self.far else [])
+        if self.far:
+            rows = [(1.0, 0, y0), (1.0, 0, y1)]
+        ring = lambda k, inset: mid + (o - mid) * k - away * inset
+        shift = self.rng.random(2) * 0.3
+        flat = lambda q: np.stack([shift[0] + (q[:, 0] - o[:, 0].min()) / 1.28, shift[1] + (q[:, 1] - o[:, 1].min()) / 0.75], 1)
+        keep, self.m = self.m, self.m @ turn(y=y, at=at)
+        P, UV = [], []
+        for k, inset, h in rows:
+            q = ring(k, inset)
+            P.append(np.stack([q[:, 0], np.full(len(q), h), q[:, 1]], 1))
+            UV.append(flat(q) + np.array([0, (y1 - h) / 0.75]))
+        if rows[-1][0] == 1.0 or self.far:
+            side, top = P, P[-1]
+        else:
+            side, top = P[:3], P[-1]
+            self.grid([P[2], P[3]], [UV[2], UV[3]], tile, tint, closed=True, rough=rough, mask=mask)
+        self.grid(side, UV[:len(side)], tile, tint, closed=True, rough=rough, mask=mask)
+        n = len(o) - 1
+        for face, up, uv in ((top, 1, UV[-1]), (P[0], -1, UV[0])):
+            if up < 0 and not under:
+                continue
+            T = [(0, i, i + 1) for i in range(1, n - 1)]
+            self.add(face[:-1], [(0, up, 0)] * n, uv[:-1], T, tile, tint, mask, rough)
+        self.m = keep
+
     def ball(self, r, at, tile, tint=WHITE, segs=12, rows=8, squash=1.0, **kw):
         rows = 5 if self.far else rows
         self.lathe([(r * math.sin(t), -r * squash * math.cos(t)) for t in np.linspace(0, math.pi, rows)], segs, tile, tint, at, **kw)
@@ -199,7 +225,9 @@ class Build:
         rs = np.broadcast_to(np.asarray(r, dtype=float), (len(path),))
         if caps:
             path, rs = np.concatenate([path[:1], path, path[-1:]]), np.concatenate([[0], rs, [0]])
-        tang = np.gradient(path, axis=0)
+        tang = np.gradient(path[1:-1] if caps else path, axis=0)
+        if caps:
+            tang = np.concatenate([tang[:1], tang, tang[-1:]])
         ref, P, UV, run = None, [], [], 0.0
         for i, p in enumerate(path):
             t = tang[i] / max(np.linalg.norm(tang[i]), 1e-12)
@@ -232,6 +260,7 @@ class Build:
     def finish(self, floor=True):
         """The model welded, with how open each vertex is to the light: {pos, nrm, uv, colour (tint, openness), stuff, index}."""
         pos, nrm, uv = np.concatenate(self.pos), np.concatenate(self.nrm), np.concatenate(self.uv)
+        assert np.isfinite(pos).all() and np.isfinite(nrm).all(), "a vertex or its normal came to nothing"
         tint, stuff, tris = np.concatenate(self.tint), np.concatenate(self.stuff), np.concatenate(self.tris)
         key = np.concatenate([np.round(pos * 20000), np.round(nrm * 100), np.round(uv * 8192), np.round(tint * 255), np.round(stuff * 255)], 1).astype(np.int64)
         _, first, back = np.unique(key, axis=0, return_index=True, return_inverse=True)
@@ -275,16 +304,17 @@ def openness(pos, nrm, tris, floor, reach=0.45):
         verts += [(-3, 0, -3), (3, 0, -3), (3, 0, 3), (-3, 0, 3)]
         faces += [(n, n + 2, n + 1), (n, n + 3, n + 2)]
     tree = BVHTree.FromPolygons(verts, faces, all_triangles=True)
+    s = np.cross(nrm, np.where(np.abs(nrm[:, 1:2]) < 0.9, [[0.0, 1.0, 0.0]], [[1.0, 0.0, 0.0]]))
+    s /= np.linalg.norm(s, axis=1, keepdims=True)
+    t = np.cross(nrm, s)
+    dirs = (RAYS[None, :, 0:1] * s[:, None] + RAYS[None, :, 1:2] * t[:, None] + RAYS[None, :, 2:] * nrm[:, None]).tolist()
+    starts, cast = (pos + nrm * 0.0015).tolist(), tree.ray_cast
     out = np.empty(len(pos))
-    for i, (p, n) in enumerate(zip(pos, nrm)):
-        s = np.cross(n, (0, 1, 0) if abs(n[1]) < 0.9 else (1, 0, 0))
-        s /= np.linalg.norm(s)
-        dirs = RAYS @ np.stack([s, np.cross(n, s), n])
-        start = Vector(p + n * 0.0015)
+    for i, start in enumerate(starts):
         shut = 0.0
-        for d in dirs:
-            hit = tree.ray_cast(start, Vector(d), reach)
-            if hit[0] is not None:
-                shut += 1 - (hit[3] / reach) ** 1.5 * 0.8
+        for d in dirs[i]:
+            far = cast(start, d, reach)[3]
+            if far is not None:
+                shut += 1 - (far / reach) ** 1.5 * 0.8
         out[i] = 1 - shut / len(RAYS)
     return out

@@ -6,6 +6,9 @@ import os
 import bpy
 import numpy as np
 
+from craft_patterns import cloth_tile
+from craft_pictures import pictures
+
 SIZE = 1024
 # name: (x, y, w, h) in pixels from the top left.
 TILES = {
@@ -144,6 +147,29 @@ def concrete(w, h):
     return np.repeat((0.62 + 0.3 * (n - 0.5) - 0.2 * pits)[..., None], 3, 2) * np.array([1.0, 0.98, 0.94]), n - 0.7 * pits
 
 
+def cut_stone(w, h):
+    """Stone under the point and the claw: short parallel furrows, facet by facet, and pits; near-white, tinted by the mesh."""
+    y, x = np.mgrid[0:h, 0:w].astype(float)
+    rng = np.random.default_rng(111)
+    cx, cy, way = rng.uniform(0, w, 70), rng.uniform(0, h, 70), rng.normal(1.0, 0.5, 70)
+    near = np.argmin((x[..., None] - cx) ** 2 + (y[..., None] - cy) ** 2, -1)
+    a = way[near]
+    furrow = 0.5 + 0.5 * np.sin((x * np.sin(a) + y * np.cos(a) + 2 * fbm(w, h, 12, 12, 112)) * 0.95)
+    pits = smooth((noise(w, h, 60, 60, 113) - 0.78) * 7)
+    height = 0.32 * furrow - 0.35 * pits + 0.5 * fbm(w, h, 10, 10, 114)
+    tone = 0.86 + 0.09 * (furrow - 0.5) - 0.12 * pits + 0.14 * (fbm(w, h, 5, 5, 115) - 0.5)
+    return np.repeat(tone[..., None], 3, 2) * np.array([1.0, 0.985, 0.96]), height
+
+
+def smooth_stone(w, h):
+    """The same stone polished: clouds, and a few soft veins."""
+    warp = fbm(w, h, 4, 4, 121)
+    vein = np.abs(((fbm(w, h, 2.5, 3.5, 122) + 0.35 * warp) * 5) % 1.0 - 0.5) * 2
+    tone = 0.93 + 0.1 * (warp - 0.5)
+    c = np.repeat(tone[..., None], 3, 2) * np.array([1.0, 0.99, 0.97])
+    return mix(c, c * np.array([0.8, 0.79, 0.79]), smooth((0.09 - vein) / 0.09) * 0.55), 0.08 * warp
+
+
 def blank(w, h):
     return np.full((h, w, 3), 0.9) + 0.06 * (fbm(w, h, 6, 6, 95) - 0.5)[..., None], 0.2 * fbm(w, h, 12, 12, 96)
 
@@ -156,11 +182,11 @@ def paint_all():
         "wornwood": wood(512, 112, 47, (0.76, 0.62, 0.46), (0.60, 0.46, 0.32), worn=0.8),
         "clay": clay(256, 128), "glaze": glaze(128, 128), "endgrain": endgrain(64, 64),
         "steel": metal(64, 64, 101, (0.76, 0.77, 0.78), 0.22, True), "iron": metal(64, 64, 103, (0.30, 0.31, 0.33), 0.5, False),
-        "linen": linen(64, 64), "yarn": yarn(128, 64), "plain": blank(64, 64), "concrete": concrete(128, 64),
+        "linen": linen(64, 64), "yarn": yarn(128, 64), "plain": blank(64, 64), "concrete": concrete(128, 64), "pictures": pictures(),
+        "roughstone": cut_stone(256, 256), "stone": smooth_stone(256, 256), "cloth": cloth_tile(510, 256),
     }
-    # The crafts still to come paint their own tiles over these.
     colour, height, relief = np.full((SIZE, SIZE, 3), 0.5), np.zeros((SIZE, SIZE)), np.zeros((SIZE, SIZE))
-    strength = {"wood": 0.9, "darkwood": 0.9, "palewood": 0.8, "wornwood": 1.0, "clay": 0.8, "glaze": 0.4, "endgrain": 0.5, "steel": 0.4, "iron": 0.8, "linen": 1.4, "yarn": 2.4, "plain": 0.6, "concrete": 1.6, "roughstone": 5.0, "stone": 1.0, "cloth": 1.6, "pictures": 1.2}
+    strength = {"wood": 0.9, "darkwood": 0.9, "palewood": 0.8, "wornwood": 1.0, "clay": 0.8, "glaze": 0.4, "endgrain": 0.5, "steel": 0.4, "iron": 0.8, "linen": 1.4, "yarn": 2.4, "plain": 0.6, "concrete": 1.6, "roughstone": 2.2, "stone": 1.0, "cloth": 1.6, "pictures": 1.2}
     for name, (c, z) in tiles.items():
         x, y, w, h = TILES[name]
         colour[y:y + h, x:x + w] = c
