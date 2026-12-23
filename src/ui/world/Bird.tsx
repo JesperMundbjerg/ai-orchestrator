@@ -1,6 +1,6 @@
-import { useEffect, useMemo, type RefObject } from "react";
+import { use, useEffect, useMemo, type RefObject } from "react";
 import { createPortal, useFrame, useThree } from "@react-three/fiber";
-import { BufferAttribute, BufferGeometry, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Quaternion, ShaderMaterial, SkinnedMesh, Vector3, type Object3D } from "three";
+import { BufferAttribute, BufferGeometry, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Quaternion, ShaderMaterial, SkinnedMesh, Texture, Vector3, type Object3D, type WebGLRenderer } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { clone } from "three/addons/utils/SkeletonUtils.js";
 import { SHIN, THIGH, type OwlPose } from "./owlPose.ts";
@@ -16,12 +16,14 @@ const ZERO = new Matrix4().makeScale(0, 0, 0);
 const X = new Vector3(1, 0, 0), Y = new Vector3(0, 1, 0), Z = new Vector3(0, 0, 1);
 const passThrough = () => {};
 
+const loadEagle = () => new GLTFLoader().loadAsync(new URL("./models/eagle.glb", import.meta.url).href);
+
 /**
  * The eagle (scripts/blender/eagle.py makes it), loaded with this module: the office's chunk waits
  * for it (a top-level await), so the office opens with the eagle in it and never draws a frame
  * without the bird. If it cannot load, the office opens all the same, without the bird.
  */
-const model = await new GLTFLoader().loadAsync(new URL("./models/eagle.glb", import.meta.url).href).then((gltf) => {
+const model = await loadEagle().then((gltf) => {
   gltf.scene.traverse((o) => {
     if (!(o instanceof Mesh)) return;
     o.raycast = passThrough;
@@ -35,6 +37,36 @@ const model = await new GLTFLoader().loadAsync(new URL("./models/eagle.glb", imp
   console.error("the eagle model did not load", error);
   return null;
 });
+
+// The eagle's decoded images (36 MB) are let go once its textures are on the GPU. They are needed again
+// by another renderer (the office left and opened again) and when the browser has lost the GPU's memory:
+// then the same file, from the browser's cache, gives them back to the same textures.
+const texturesIn = (root: Object3D | null): Set<Texture> => {
+  const found = new Set<Texture>();
+  root?.traverse((o) => { if (o instanceof Mesh) for (const m of [o.material].flat()) for (const v of Object.values(m)) if (v instanceof Texture) found.add(v); });
+  return found;
+};
+const textures = texturesIn(model);
+/** The renderer whose GPU memory has the textures, once their images have been let go; null while the images are here. */
+let holder: WebGLRenderer | null = null;
+let filling: Promise<void> | null = null;
+/** The images back in the textures, to be uploaded anew. If the file cannot be had, the eagle is drawn without them. */
+const refill = (): Promise<void> => filling ??= loadEagle().then((gltf) => {
+  const fresh = new Map([...texturesIn(gltf.scene)].map((t) => [t.name, t.image as unknown]));
+  for (const t of textures) { t.source.data = fresh.get(t.name); t.needsUpdate = true; }
+  holder = null;
+}, (error: unknown) => {
+  console.error("the eagle's textures did not load again", error);
+  for (const t of textures) t.version = 0; // nothing to upload
+  holder = null;
+}).finally(() => { filling = null; });
+/** Uploads the textures and lets their images go. */
+function upload(gl: WebGLRenderer): void {
+  if (holder) return;
+  for (const t of textures) gl.initTexture(t);
+  for (const t of textures) if (typeof ImageBitmap !== "undefined" && t.image instanceof ImageBitmap) t.image.close();
+  holder = gl;
+}
 
 /** Three soft lobes (body, each wing) as one mesh: four corners each, rewritten in world space every frame. */
 export function lobes(): BufferGeometry {
@@ -71,7 +103,19 @@ interface Anchor { bone: Object3D | undefined; inverse: Matrix4 | undefined; res
  * are two small instanced meshes, hidden until worn. Nothing of the bird takes a click.
  */
 export function Bird({ pose, motion, bounds }: { pose: RefObject<OwlPose>; motion?: RefObject<AvatarMotion>; bounds: Rect }) {
-  const scene = useThree(s => s.scene);
+  const scene = useThree(s => s.scene), gl = useThree(s => s.gl);
+  // Another renderer than the one that has the textures: the office opens once the images are back.
+  if (holder && holder !== gl) use(refill());
+  useEffect(() => {
+    upload(gl);
+    const restored = () => {
+      // Until the images are back, no texture has anything to upload.
+      for (const t of textures) t.version = 0;
+      void refill().then(() => upload(gl));
+    };
+    gl.domElement.addEventListener("webglcontextrestored", restored);
+    return () => gl.domElement.removeEventListener("webglcontextrestored", restored);
+  }, [gl]);
   const parts = useMemo(() => {
     // Its own skeleton per mount; the geometry, materials and textures are shared and live with the module.
     const eagle = model ? clone(model) : null;

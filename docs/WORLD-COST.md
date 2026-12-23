@@ -73,7 +73,7 @@ At the lift nothing changes.
 
 ### No decoded copies once the GPU has them
 
-`wilds/herd.ts` (`warm`). three.js keeps every texture's decoded image after uploading it, for the case that the browser loses the GPU's memory. The wild animals' images are now closed as soon as they are up (and the rabbit's roughness map, which its fur does not use, before); if the GPU's memory is lost, the animals' models load again (`OnDemand.reload`). The eagle's 48 MB stay: `Bird.tsx` loads it.
+`wilds/herd.ts` (`warm`). three.js keeps every texture's decoded image after uploading it, for the case that the browser loses the GPU's memory. The wild animals' images are now closed as soon as they are up (and the rabbit's roughness map, which its fur does not use, before); if the GPU's memory is lost, the animals' models load again (`OnDemand.reload`).
 
 | Decoded images | Before | After |
 |---|---:|---:|
@@ -102,6 +102,10 @@ Old and new were rendered side by side from the founder's lens at 1.5 device pix
 | Eagle's textures on the GPU | 64 MB | 48 MB |
 | Eagle's decoded images | 48 MB | 36 MB |
 
+### The eagle's decoded copies
+
+`Bird.tsx`. The eagle's 36 MB of decoded images go too once they are on the GPU, so no model keeps any. The eagle lives as long as the page, so its images load again (from the browser's cache) when the office is left and opened anew, which makes a new renderer, and when the browser loses the GPU's memory.
+
 ## Where the CPU goes
 
 A CPU profile of the still garden with 16 agents at work, 2026-12-23: 83 % of the main thread's time is three.js drawing the frame, about 12 % the office's own work each frame. The cost is the number of draw calls, not their triangles, so what saves CPU is fewer objects or fewer frames. One frame's calls without the shadow pass, by the component that makes them:
@@ -113,3 +117,13 @@ A CPU profile of the still garden with 16 agents at work, 2026-12-23: 83 % of th
 | Everything else | 121 | 99 |
 
 `Body` alone is 317 and 259 of them, some 14 meshes a person.
+
+The shadow pass adds 353 calls each time it is drawn, five times a second at most.
+
+The gym's lifters and the ping pong rally ask for 20 frames a second whether or not they are in view; from both places above they are not. Held back in the page, the frame rate and CPU fall as below. The trial held back every request for frames, the agents' too, so it is the most that slowing the regulars alone can save:
+
+| Still view, main-thread CPU | Garden | A team's stations |
+|---|---:|---:|
+| As it is | 72 ms/s at 18.5 fps | 59 ms/s at 17.7 fps |
+| At the garden walkers' rate | 37 ms/s at 9.2 fps | 36 ms/s at 10.0 fps |
+| At rest | 21 ms/s at 4.7 fps | 26 ms/s at 5.2 fps |
