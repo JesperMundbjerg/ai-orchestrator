@@ -137,6 +137,8 @@ export interface MessagesWiring {
   goneAfterMs?: number | null;
   /** Agents being switched (switch.ts): what waits for them is held. */
   held?: () => ReadonlySet<string>;
+  /** Who may run while herdr is silent (whereabouts.ts); without it everyone not last seen in the office. */
+  unseen?: () => ReadonlySet<string>;
   /** Where a Claude session's transcript is (models.ts), so a page comment's follow-up knows of a compaction; none without it. */
   transcript?: (sessionId: string) => string | null;
 }
@@ -160,6 +162,7 @@ export class Messages {
   private readonly goneAfterMs: number | null;
   /** Agents being switched to another harness or restarted on another talk version: what waits for them is held until the new session has its brief. */
   readonly held: () => ReadonlySet<string>;
+  private readonly unseen: () => ReadonlySet<string>;
   /** Agents a reply is being typed into; like a message being sent, it keeps them busy. */
   private typingTo = new Set<string>();
   /** Messages in running turns this office follows to their end, by their hand-over (`handed`). */
@@ -182,10 +185,10 @@ export class Messages {
   /**
    * Deliveries to someone the office knows is gone for good fail with that reason, and each sender
    * hears once, batched per recipient, in the same commit. The first run after a start sweeps old rows.
-   * While herdr is unreadable only for someone last seen in the office: whether another still runs is unknown then.
+   * While herdr is unreadable never for someone who may run unseen (whereabouts.ts).
    */
   private failGone(state: WorldState): boolean {
-    const unseen = mayRunUnseen(this.db, this.source);
+    const unseen = this.unseen();
     const gone = this.undelivered.gone(state, this.now().getTime(), this.held(), this.goneAfterMs).filter((g) => !unseen.has(g.agentId));
     if (!gone.length) return false;
     this.atomic(() => this.giveUp(gone, state, true));
@@ -227,7 +230,7 @@ export class Messages {
 
   /** The message, saying which of its recipients are offline; never of one that may run unseen while herdr does not answer. */
   private saysOffline(message: Message, state: Pick<WorldState, "agents" | "teams">): Message {
-    const unseen = mayRunUnseen(this.db, this.source);
+    const unseen = this.unseen();
     return withOffline([message], unseen.size ? state.agents.filter((a) => !unseen.has(a.id)) : state.agents, state.teams)[0]!;
   }
 
@@ -235,7 +238,7 @@ export class Messages {
   queuedPanes(state: WorldState): Set<string> {
     const rows = this.db.prepare("SELECT m.*, d.agent_id, d.updated_at AS queued_at FROM message_deliveries d JOIN messages m ON m.id = d.message_id WHERE d.state = 'queued'").all() as Row[];
     const agents = new Map(state.agents.map((a) => [a.id, a]));
-    const unseen = mayRunUnseen(this.db, this.source);
+    const unseen = this.unseen();
     this.waiting.check(rows.map((r) => {
       const offline = unseen.has(str(r.agent_id)) ? null : offlineRecipient(agents.get(str(r.agent_id)), state.teams);
       return toMessage(r, [{ agentId: str(r.agent_id), state: "queued", updatedAt: str(r.queued_at), error: null, ...(offline ? { offline } : {}) }]);
@@ -255,6 +258,7 @@ export class Messages {
     this.wiredPipelines = wiring.pipelines ?? (() => null);
     this.goneAfterMs = wiring.goneAfterMs ?? null;
     this.held = wiring.held ?? (() => new Set());
+    this.unseen = wiring.unseen ?? (() => mayRunUnseen(db, source));
     this.source = source;
     this.world = world;
     this.now = now;

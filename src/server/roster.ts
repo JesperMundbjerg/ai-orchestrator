@@ -13,7 +13,6 @@ import type { Desktops } from "./desktop.ts";
 import type { Messages } from "./messages.ts";
 import type { Repositories } from "./repositories.ts";
 import { MISSING_GRACE_MS, type TeamStore } from "./teamstore.ts";
-import { mayRunUnseen } from "./whereabouts.ts";
 import { InboxError } from "./errors.ts";
 import { FOUNDER } from "./messages.ts";
 import { allocateName, NAMES } from "./names.ts";
@@ -65,6 +64,8 @@ export interface RosterDeps {
   announceLead: (agentId: string) => void;
   /** The office's reminder ledger: who was told they lead each team (`lead:<team>`). */
   nudges: Nudges;
+  /** Who may run while herdr is silent (whereabouts.ts). */
+  unseen: () => ReadonlySet<string>;
   /** The agent whose session the office is restarting, when this is that session (sdk/move.ts): herdr may not show it yet. */
   restarting?: (session: SessionInput) => string | null;
 }
@@ -88,6 +89,7 @@ export class Roster {
   private announceLead: (agentId: string) => void;
   private nudges: Nudges;
   private restarting: NonNullable<RosterDeps["restarting"]>;
+  private unseen: () => ReadonlySet<string>;
 
   constructor(db: DatabaseSync, deps: RosterDeps) {
     this.db = db;
@@ -108,6 +110,7 @@ export class Roster {
     this.announceLead = deps.announceLead;
     this.nudges = deps.nudges;
     this.restarting = deps.restarting ?? (() => null);
+    this.unseen = deps.unseen;
   }
 
   /**
@@ -245,12 +248,12 @@ export class Roster {
    * fails as gone, its senders told (messages.ts failGone). One still running stays in the lounge, marked, and leaves when it
    * stops. Joining a team again keeps it; running again brings anyone back. Only someone offline leaves, so never a standing
    * lane's session (a lane is held by a running pane, standing.ts) nor anyone with a pane. While herdr is
-   * configured but not answering, only someone last seen in the office leaves: whether another still runs is unknown then.
+   * configured but not answering, nobody who may run unseen (whereabouts.ts) leaves.
    */
   private letGo(agents: Joined[], rows: Map<string, Row>): void {
     const marked = [...rows.values()].filter((r) => r.left_team_at);
     if (!marked.length) return;
-    const unseen = mayRunUnseen(this.db, this.source);
+    const unseen = this.unseen();
     const running = new Set([
       ...(this.source?.live() ?? []).map(liveIdentity),
       ...agents.filter((a) => a.paneId || a.status !== "offline").map((a) => a.identity),
@@ -284,7 +287,7 @@ export class Roster {
     const now = this.now().getTime();
     const blind = !!this.source && !this.source.available();
     if (blind && now - this.startedAt < MISSING_GRACE_MS) return undefined;
-    const unseen = blind ? mayRunUnseen(this.db, this.source) : null;
+    const unseen = blind ? this.unseen() : null;
     const maybe = unseen ? (this.db.prepare("SELECT id, identity FROM world_agents WHERE removed = 0").all() as Row[]).flatMap((r) => {
       const [, cwd] = splitIdentity(str(r.identity));
       return cwd && unseen.has(str(r.id)) ? [cwd] : [];

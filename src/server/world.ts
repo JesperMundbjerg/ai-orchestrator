@@ -48,6 +48,7 @@ import { mergeInstructionBody } from "./unlanded-merge.ts";
 import { Unlanded } from "./unlanded.ts";
 import { withOffline } from "../shared/waiting.ts";
 import type { AgentSource } from "./agent-source.ts";
+import { mayRunUnseen } from "./whereabouts.ts";
 import { Briefs } from "./briefs.ts";
 import { Desktops } from "./desktop.ts";
 import { FinishedRecords } from "./records/finished.ts";
@@ -96,6 +97,8 @@ export interface WorldWiring {
   transcripts?: Transcripts;
   /** Where what git ignores in a removed worktree is kept (leftovers.ts). */
   leftovers?: string;
+  /** Who may run while herdr is silent (whereabouts.ts `Whereabouts`); without it everyone not last seen in the office. */
+  unseen?: () => ReadonlySet<string>;
   /** Whether a process on this Mac has a Claude conversation (sdk/restart-mark.ts), for a revive while herdr is silent. */
   conversationRuns?: (sessionId: string, cwd: string) => Promise<"runs" | "no" | { unsure: string }>;
   /** The office's run records (metrics/runs.ts): a session is filed under the agent and team it is first seen running as. */
@@ -133,6 +136,7 @@ export class World {
   private source: AgentSource | null;
   private inbox: Inbox;
   private now: () => Date;
+  private unseen: () => ReadonlySet<string>;
   private repos: Repositories;
   private desktops: Desktops;
   private teamStore: TeamStore;
@@ -209,6 +213,7 @@ export class World {
     this.source = source;
     this.inbox = inbox;
     this.now = now;
+    this.unseen = wiring.unseen ?? (() => mayRunUnseen(db, source));
     this.files = files;
     this.repos = new Repositories(now);
     this.desktops = new Desktops(db, now);
@@ -224,6 +229,7 @@ export class World {
       goneAfterMs: PANE_RECORD_LIFE_MS,
       held: () => new Set([...(wiring.held?.() ?? []), ...(this.moves()?.holding?.() ?? [])]),
       nudges: this.nudges,
+      unseen: this.unseen,
       transcript: (sessionId) => this.files.transcript("claude", sessionId),
     });
     this.roster = new Roster(db, {
@@ -232,6 +238,7 @@ export class World {
       state: () => this.state(), snapshot: () => this.snapshot(), onChange: (reason) => this.onChange(reason), invalidate: ticked,
       announceLead: (id) => this.briefs.announceLead(id),
       nudges: this.nudges,
+      unseen: this.unseen,
       restarting: (session) => this.moves()?.restarting?.(session) ?? null,
     });
     this.paneNames = new PaneNames({ claimName: (id, name) => this.roster.claimName(id, name), renamePane: source?.renamePane?.bind(source), registered: () => this.messages.laneRegistration, now: () => this.now().getTime() });
@@ -359,6 +366,7 @@ export class World {
     const { agents, rows, teams } = this.roster.identify(inbox.tasks, new Set(inbox.items.filter((i) => i.state === "needs_attention").map((i) => i.taskId)), write);
 
     const sessions = new Map<string, string | null>();
+    const unseen = this.unseen();
     const world = agents.map(({ sessionId, ...a }): WorldAgent => {
       const row = rows.get(a.identity)!;
       sessions.set(str(row.id), sessionId);
@@ -384,7 +392,7 @@ export class World {
         sessionName: this.activity.sessionNameOf(str(row.id), sessionId),
         ...this.controls(a.harness, sessionId, a.paneId, str(row.role) as AgentRole, str(row.id), running.model?.id ?? null, running.effort),
         ran: Boolean(row.ran_at),
-        ...(a.status === "offline" && row.ran_in === "terminal" && this.source && !this.source.available() ? { statusUnknown: true as const } : {}),
+        ...(a.status === "offline" && row.ran_in === "terminal" && unseen.has(str(row.id)) ? { statusUnknown: true as const } : {}),
         ...(Number(row.talk) === 2 ? { talk: 2 as const } : {}),
       };
     }).sort((a, b) => a.name.localeCompare(b.name));

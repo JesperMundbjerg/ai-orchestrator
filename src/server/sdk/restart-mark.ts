@@ -70,6 +70,12 @@ export const PROCESSES: Processes = {
   cwd: async (pid) => /^n(.+)$/m.exec(await out("lsof", ["-a", "-d", "cwd", "-p", String(pid), "-F", "n"]).catch(() => ""))?.[1] ?? null,
 };
 
+/** When the Mac last started, in ms since the epoch, as the system says it; null when it cannot be read. */
+export async function macStartedAt(read: () => Promise<string> = () => out("/usr/sbin/sysctl", ["-n", "kern.boottime"])): Promise<number | null> {
+  const sec = Number(/\bsec = (\d+)/.exec(await read().catch(() => ""))?.[1] ?? 0);
+  return sec > 0 ? sec * 1000 : null;
+}
+
 /** Whether a command line is a claude itself: by its name, or its installed file. */
 function isClaude(command: string): boolean {
   const program = command.split(/ -{1,2}[a-z]/, 1)[0]!.trim();
@@ -94,18 +100,41 @@ function saysOf(home: string): Map<number, string> {
 
 const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
 
+/** A claude that runs on this Mac: the conversations it says it has, in its own file or on its command line, and its folder when asked. */
+export interface RunningClaude { sessions: string[]; cwd: () => Promise<string | null> }
+
+/** Every claude that runs on this Mac; null when the list of processes cannot be read. */
+export async function runningClaudes(home: string, processes: Processes = PROCESSES): Promise<RunningClaude[] | null> {
+  const rows = await table(processes);
+  if (!rows) return null;
+  const said = saysOf(home);
+  return rows.filter((r) => isClaude(r.command)).map(({ pid, command }) => {
+    let folder: Promise<string | null> | undefined;
+    return { sessions: [...(said.has(pid) ? [said.get(pid)!] : []), ...(command.match(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/g) ?? [])], cwd: () => folder ??= processes.cwd(pid) };
+  });
+}
+
+/** Whether it works in `cwd`, or somewhere that cannot be read. */
+export async function workingIn(claude: RunningClaude, cwd: string): Promise<boolean> {
+  const folder = await claude.cwd();
+  return !folder || within(real(folder), real(cwd));
+}
+
+async function table(processes: Processes): Promise<Array<{ pid: number; command: string }> | null> {
+  const rows = (await processes.list().catch(() => "")).split("\n").flatMap((line) => {
+    const [, pid, command] = /^\s*(\d+)\s+(.+)$/.exec(line) ?? [];
+    return pid && command ? [{ pid: Number(pid), command }] : [];
+  });
+  return rows.length ? rows : null;
+}
+
 /**
  * Whether a process on this Mac has the conversation: "runs", "no", or why it cannot be told. It runs when a command line
  * names it or a claude says it has it. A claude that says nothing about itself may have it when it works in the checkout.
  */
 export async function conversationRuns(sessionId: string, cwd: string, home: string, processes: Processes = PROCESSES): Promise<"runs" | "no" | { unsure: string }> {
-  let table: string;
-  try { table = await processes.list(); } catch { return { unsure: "the Mac's list of processes could not be read" }; }
-  const rows = table.split("\n").flatMap((line) => {
-    const [, pid, command] = /^\s*(\d+)\s+(.+)$/.exec(line) ?? [];
-    return pid && command ? [{ pid: Number(pid), command }] : [];
-  });
-  if (!rows.length) return { unsure: "the Mac's list of processes could not be read" };
+  const rows = await table(processes);
+  if (!rows) return { unsure: "the Mac's list of processes could not be read" };
   if (rows.some((r) => r.command.includes(sessionId))) return "runs";
   const said = saysOf(home);
   const claudes = rows.filter((r) => isClaude(r.command));

@@ -36,8 +36,8 @@ import { PermissionItems } from "./sdk/permission-items.ts";
 import { type SdkRuntime, SdkSource } from "./sdk/sdk-source.ts";
 import { SdkSessions } from "./sdk/sessions.ts";
 import { Moves } from "./sdk/move.ts";
-import { mayRunUnseen } from "./whereabouts.ts";
-import { conversationRuns, restartMarks } from "./sdk/restart-mark.ts";
+import { Whereabouts, type WhereaboutsDeps } from "./whereabouts.ts";
+import { conversationRuns, macStartedAt, restartMarks, runningClaudes } from "./sdk/restart-mark.ts";
 import { CARRY_ON_ABOUT, leaveCut, resumeAtLogin, type StayedDown, stayedDownText } from "./sdk/login-resume.ts";
 import { SdkPreview } from "./sdk/preview.ts";
 import { anyWorking, Awake, LaunchAgent } from "./launchagent.ts";
@@ -260,6 +260,8 @@ export interface OfficeConfig {
   sdkRuntime?: SdkRuntime;
   /** Which herdr; defaults to the one HERDR_BIN_PATH and HERDR_SOCKET_PATH name. It is only listened to with presence discovery on. */
   herdr?: { bin: string; socketPath: string };
+  /** What the Mac says of its start and its claudes (whereabouts.ts); a test gives its own. */
+  mac?: Pick<WhereaboutsDeps, "bootedAt" | "claudes">;
   /** Where the founder's Pi settings are read; defaults to Pi's own. */
   piStore?: string;
   /** The harnesses' session files usage reads; defaults to the founder's. */
@@ -402,6 +404,8 @@ export function createOffice(config: OfficeConfig): Office {
   let moves!: Moves;
   // herdr's panes and the office's own sessions as one: what the world sees, and what a switch drives.
   const sources = new AgentSources(herdr, sdk);
+  // While herdr is closed the Mac itself is asked who may still run in a terminal, at start and with every sweep.
+  const whereabouts = new Whereabouts(db, herdr, { bootedAt: () => macStartedAt(), claudes: () => runningClaudes(homedir()), ...config.mac, onChange: () => world.onChange("world") });
   world = new World(db, sources, () => inbox.officeInputs(), undefined, undefined, {
     crew,
     usage,
@@ -420,6 +424,7 @@ export function createOffice(config: OfficeConfig): Office {
     // Built below: what is being switched is read from them once they exist.
     ...switchWiring(() => switches),
     moves: () => moves,
+    unseen: () => whereabouts.unseen(),
     conversationRuns: (sessionId, cwd) => conversationRuns(sessionId, cwd, homedir()),
   });
   const tellRestart = (said: { agentId: string; title: string; body: string }) => {
@@ -441,7 +446,7 @@ export function createOffice(config: OfficeConfig): Office {
     state: () => world.snapshot(),
     // No tool takes a lease yet, so a session on talk v2 is typed today's text, which names the inbox commands.
     notify: (agentId, text) => void world.messages.notice(agentId, text, { about: "lease" }),
-    presence: (agentId) => !mayRunUnseen(db, herdr).has(agentId),
+    presence: (agentId) => !whereabouts.unseen().has(agentId),
     telemetry: world.pipelines.telemetry,
   });
   const stalls = config.stallWatch ? new StallWatch({ dir: join(dir, "stalls") }) : undefined;
@@ -492,6 +497,8 @@ export function createOffice(config: OfficeConfig): Office {
   permissions.onChange = () => bus.publish("permission");
   sdkPreview.onChange = () => world.onChange("world");
   sdk.onConversation = () => bus.publish("conversation");
+  bus.subscribe((reason) => { if (reason === "presence" && herdr.available()) whereabouts.forget(); });
+  const askMac = () => void whereabouts.refresh().catch((err: Error) => log(`whereabouts: ${err.message}`));
   const working = () => anyWorking([...herdr.live(), ...sdk.live()]);
   if (awake) bus.subscribe((reason) => { if (reason === "presence") awake.update(working()); });
 
@@ -502,6 +509,8 @@ export function createOffice(config: OfficeConfig): Office {
   const sweeps = new Sweeps([
     { name: "landed work", run: reconcileLanded },
     { name: "database upkeep", run: upkeep },
+    // Not awaited: it reads the Mac's processes, and only while herdr is closed.
+    { name: "whereabouts", run: askMac },
     { name: "due items", run: () => inbox.wakeDue() },
     { name: "usage", run: () => { if (usage.tellFounder(world.messages.founderNotices, crew.state().tree.mode === MIXED)) world.onChange("usage"); } },
     { name: "lane routing", run: syncLaneRouting },
@@ -560,6 +569,7 @@ export function createOffice(config: OfficeConfig): Office {
       const resumed = switches.resume().catch((err: Error) => log(`switches: ${err.message}`));
       awake?.begin();
       awake?.update(working());
+      askMac();
       guarded("lane routing", syncLaneRouting);
       guarded("landed work", reconcileLanded);
       sweeps.start(30_000);

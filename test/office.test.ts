@@ -22,6 +22,7 @@ function config(t: TestContext, dir = tempDir(t, "office")): OfficeConfig {
     dir,
     startup: { codexAccountPolling: false, presenceDiscovery: false, browserCleanup: false },
     herdr: { bin: "/usr/bin/false", socketPath: "/nonexistent" },
+    mac: { bootedAt: async () => null, claudes: async () => null },
     piStore: join(dir, "no-pi.json"),
     claudeProjects: join(home, ".claude/projects"),
     usageRoots: { claude: join(home, ".claude/projects"), codex: join(home, ".codex/sessions"), pi: join(home, ".pi/agent/sessions"), claudeJson: join(home, ".claude.json") },
@@ -48,7 +49,7 @@ test("createOffice builds every service with what it depends on: nothing is set 
   assert.equal(o.world.crew!.pause(), null);
   o.usage.record("claude", [{ window: "five_hour", usedPercent: 95, resetsAt: new Date(Date.now() + 3600_000).toISOString() }], "statusline");
   assert.equal(o.world.crew!.pause()?.harness, "claude", "the crew tree pauses what the usage meters say");
-  assert.deepEqual(o.sweeps.jobs.map((j) => j.name), ["landed work", "database upkeep", "due items", "usage", "lane routing", "capture leases", "page comments", "marker milestones", "waivers", "nudges", "transcripts", "office"]);
+  assert.deepEqual(o.sweeps.jobs.map((j) => j.name), ["landed work", "database upkeep", "whereabouts", "due items", "usage", "lane routing", "capture leases", "page comments", "marker milestones", "waivers", "nudges", "transcripts", "office"]);
   // main.ts composes nothing itself any more: it builds the office and serves it.
   const main = readFileSync(new URL("../src/server/main.ts", import.meta.url), "utf8");
   assert.doesNotMatch(main, /^\s*[\w.]+\.\w+ = /m, "no late assignment in main.ts");
@@ -94,6 +95,22 @@ test("the office's wiring order: building it starts nothing; start() reconciles 
   await turn();
   assert.deepEqual(heard, ["activity", "usage"]);
   assert.equal(reactions, 1, "what changes only the drawing asks no reaction");
+});
+
+test("with herdr closed the office asks the Mac at start who may still run, and lets go of whoever cannot", async (t) => {
+  const cfg = config(t);
+  cfg.mac = { bootedAt: async () => Date.now(), claudes: async () => null };
+  const db = openDatabase(join(cfg.dir, "inbox.sqlite"));
+  const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
+  db.prepare("INSERT INTO world_agents (id, identity, name, role, first_seen_at, last_seen_at, ran_at, ran_in, left_team_at) VALUES ('a-old', 'claude:/gone', 'Tern', 'member', ?, ?, ?, 'terminal', ?)").run(old, old, old, old);
+  db.close();
+  const o = office(t, cfg);
+  o.start();
+  o.sweeps.stop();
+  const removed = () => Number(o.db.prepare("SELECT removed FROM world_agents WHERE id = 'a-old'").get()!.removed);
+  assert.equal(removed(), 0, "in doubt until the Mac has answered");
+  for (let i = 0; i < 200 && !removed(); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(removed(), 1, "its team ended and it cannot run: it leaves");
 });
 
 test("the bus tells every subscriber; one that throws does not keep the others from hearing", () => {
