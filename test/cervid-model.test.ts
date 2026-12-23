@@ -32,13 +32,13 @@ test('the deer, moose and rabbit models are committed', () => assert.deepEqual(k
 for (const kind of kinds) {
   const glb = readCervid(kind), c = loadCervid(glb);
 
-  test(`${kind}: within budget: 3 MB, WebP textures of 2048 px at most, two levels of detail, one material`, () => {
-    assert.ok(statSync(glbPath(kind)).size <= 3 * 1024 * 1024, `${statSync(glbPath(kind)).size} bytes`);
+  test(`${kind}: within budget: 1.5 MB, WebP textures of 1024 px at most, two levels of detail, one material`, () => {
+    assert.ok(statSync(glbPath(kind)).size <= 1.5 * 1024 * 1024, `${statSync(glbPath(kind)).size} bytes`);
     assert.ok(glb.json.images.length >= 1 && glb.json.images.length <= 3);
     for (let i = 0; i < glb.json.images.length; i++) {
       assert.equal(glb.json.images[i]!.mimeType, 'image/webp');
       const [w, h] = webpSize(image(glb, i));
-      assert.ok(w <= 2048 && h <= 2048, `${w}×${h}`);
+      assert.ok(w <= 1024 && h <= 1024, `${w}×${h}`);
     }
     assert.equal(glb.json.materials.length, 1, 'one material: the whole herd in one draw call per level of detail');
     assert.deepEqual(c.lods.map((l) => l.name), [`${kind}_lod0`, `${kind}_lod1`]);

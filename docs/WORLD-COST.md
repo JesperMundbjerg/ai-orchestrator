@@ -79,3 +79,16 @@ At the lift nothing changes.
 |---|---:|---:|
 | Front door, forest | 168 MB | 48 MB |
 | Ski lift | 216 MB | 48 MB |
+
+### The wild animals' textures at 1024 px
+
+`scripts/blender/cervid_paint.py` (`halved`), `cervid.py`, `avian.py`. The deer's, moose's and rabbit's maps are 1024×1024 instead of 2048×2048, the ducks' and small birds' 1024×512 instead of 2048×1024. They are painted at the old size and halved last, the way the GPU makes its own next mip level, so only a view near enough to need the full size could differ. The models are rebuilt from the scripts; the eagle, which is seen close, is as it was.
+
+| | Before | After |
+|---|---:|---:|
+| Textures on the GPU, front door and forest | 254.9 MB | 150.9 MB |
+| Textures on the GPU, ski lift | 318.7 MB | 166.7 MB |
+| Downloaded, front door | 8.9 MB | 6.3 MB |
+| Downloaded, ski lift | 10.7 MB | 7.1 MB |
+
+Old and new were rendered side by side from the founder's lens at 1.5 device pixels, at about the distance where each animal flees or nearer, and all but the rabbit again at half of that or less (the moose and the deer at 4 m, as from the chairlift): 1 step of 255 apart on average, 11 at most, but for 0.02 % of the rabbit's pixels.

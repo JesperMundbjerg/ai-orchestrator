@@ -48,6 +48,8 @@ SPECIES = arg("--species", "deer")
 OUT = os.path.abspath(arg("--out", os.path.join(ROOT, f"src/ui/world/models/{SPECIES}.glb")))
 RENDER = arg("--render")
 PREVIEW = arg("--preview")
+# Painted at this size and stored at half of it (paint.halved): nobody comes nearer than 4 m (a moose under
+# the chairlift; the others flee at 5 to 10), and there the two cannot be told apart.
 ATLAS = 2048
 SEED = {"deer": 0xDEE2, "moose": 0x300E, "rabbit": 0x2AB1}[SPECIES]
 # Triangles: the near model (fur shells included) and the far one.
@@ -585,9 +587,9 @@ def main():
     colour, height, rough = T.bleed([colour, height, rough], steps=10)
     normal = paint.normal_map(paint.blur(height, 0), 1.6)
     orm = np.dstack([np.ones_like(rough), rough, np.zeros_like(rough)])
-    base_img = image(f"{SPECIES}_colour", colour, "sRGB")
-    normal_img = image(f"{SPECIES}_normal", normal, "Non-Color")
-    orm_img = image(f"{SPECIES}_orm", orm, "Non-Color")
+    base_img = image(f"{SPECIES}_colour", paint.halved(colour, "colour"), "sRGB")
+    normal_img = image(f"{SPECIES}_normal", paint.halved(normal, "normal"), "Non-Color")
+    orm_img = image(f"{SPECIES}_orm", paint.halved(orm, "orm"), "Non-Color")
     mat = material(f"{SPECIES}_coat", base_img, normal_img, orm_img)
 
     def copied(name):

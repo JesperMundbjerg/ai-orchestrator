@@ -163,3 +163,21 @@ def normal_map(height, strength):
     n = np.dstack([-dx, -dy, np.ones_like(height)])
     n /= np.linalg.norm(n, axis=2, keepdims=True)
     return n * 0.5 + 0.5
+
+
+def halved(pixels, kind):
+    """A painted map at half its size, each texel the mean of four: exactly what the GPU samples one mip
+    level down. Colour is averaged in linear light, normals are made unit length again. Painting stays
+    at the full size, so the hairs and feathers keep their shape."""
+    p = np.asarray(pixels, dtype=np.float64)
+    if kind == "colour":
+        p = np.clip(p, 0, 1)
+        p = np.where(p <= 0.04045, p / 12.92, ((p + 0.055) / 1.055) ** 2.4)
+    elif kind == "normal":
+        p = p * 2 - 1
+    p = (p[0::2, 0::2] + p[1::2, 0::2] + p[0::2, 1::2] + p[1::2, 1::2]) / 4
+    if kind == "colour":
+        return np.where(p <= 0.0031308, p * 12.92, 1.055 * p ** (1 / 2.4) - 0.055)
+    if kind == "normal":
+        return p / np.maximum(np.linalg.norm(p, axis=2, keepdims=True), 1e-9) * 0.5 + 0.5
+    return p

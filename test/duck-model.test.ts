@@ -54,14 +54,14 @@ for (const m of MODELS) {
   const wing = (b: string) => /^(arm|forearm|hand)_/.test(b), foot = (b: string) => /^(shank|foot)_/.test(b);
   const trunk = (b: string) => b === 'body';
 
-  test(`${m.file}: within budget: 1.5 MB, WebP of 2048 px at most, one material, two levels of detail`, () => {
-    assert.ok(statSync(path(m.file)).size <= 1.5 * 1024 * 1024, `${statSync(path(m.file)).size} bytes`);
+  test(`${m.file}: within budget: 0.75 MB, WebP of 1024 px at most, one material, two levels of detail`, () => {
+    assert.ok(statSync(path(m.file)).size <= 0.75 * 1024 * 1024, `${statSync(path(m.file)).size} bytes`);
     assert.equal(glb.json.materials.length, 1, 'one material: every bird of the model in one draw call per level of detail');
     for (const img of glb.json.images) {
       assert.equal(img.mimeType, 'image/webp');
       const view = glb.json.bufferViews[img.bufferView]!;
       const [w, h] = webpSize(glb.bin.subarray(view.byteOffset ?? 0, (view.byteOffset ?? 0) + view.byteLength));
-      assert.ok(w <= 2048 && h <= 2048, `${w}×${h}`);
+      assert.ok(w <= 1024 && h <= 1024, `${w}×${h}`);
     }
     assert.deepEqual(c.lods.map((l) => l.name), [`${m.file}_lod0`, `${m.file}_lod1`]);
     c.lods.forEach((l, i) => assert.ok(l.indices.length / 3 <= m.triangles[i]!, `${l.name}: ${l.indices.length / 3} triangles`));

@@ -742,9 +742,10 @@ def build(model):
     colour = np.concatenate(halves, axis=1)
     height = np.concatenate([height, height2], axis=1)
     rough = np.concatenate([rough, rough2], axis=1)
+    # Stored at half the painted size: these birds fly off before anyone is near enough to see the difference.
     normal = paint.normal_map(height, model.RELIEF)
     orm = np.dstack([np.ones_like(rough), rough, np.zeros_like(rough)])
-    mat = material(f"{model.NAME}_plumage", image(f"{model.NAME}_colour", colour, "sRGB"), image(f"{model.NAME}_normal", normal, "Non-Color"), image(f"{model.NAME}_orm", orm, "Non-Color"))
+    mat = material(f"{model.NAME}_plumage", image(f"{model.NAME}_colour", paint.halved(colour, "colour"), "sRGB"), image(f"{model.NAME}_normal", paint.halved(normal, "normal"), "Non-Color"), image(f"{model.NAME}_orm", paint.halved(orm, "orm"), "Non-Color"))
 
     # The near and far meshes: each variant's near mesh and a decimated copy, joined per level.
     rig = make_armature(model.NAME, spec)
