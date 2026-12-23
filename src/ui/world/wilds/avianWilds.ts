@@ -1,14 +1,15 @@
 // The wilds' birds in the world: where Wilds.tsx's animals put a duck, a group of mallards
 // (duck.ts) lives on the lake round it; where they put a bird, a flock of woodland birds
-// (woodbird.ts) lives in the trees and on the ground round it. Both models load beside the land
-// (models/duck.glb, models/woodbirds.glb); until each is ready the low-poly stand-in draws its
-// anchors, so no frame lacks them. Each model is one InstancedMesh per level of detail
+// (woodbird.ts) lives in the trees and on the ground round it. Each model (models/duck.glb,
+// models/woodbirds.glb) loads when Wilds.tsx first wants it; until it is ready the low-poly
+// stand-in draws its anchors, so no frame lacks them. Each model is one InstancedMesh per level of detail
 // (avianFlock.ts): four draw calls for every duck and every small bird.
 import type { Group } from "three";
 import type { Rect } from "../building.ts";
 import type { Animal } from "./animals.ts";
 import { away, ground, walkingHeight, WATER, type Chunk } from "./land.ts";
-import { Flock, disposeFlockModel, loadFlock } from "./avianFlock.ts";
+import { Flock, loadFlock } from "./avianFlock.ts";
+import { OnDemand } from "./herd.ts";
 import { airborne, duckGroup, stepDucks, type Duck, type Lake } from "./duck.ts";
 import { flying, stepWoodFlock, woodFlock, type Crown, type WoodFlock, type Woods } from "./woodbird.ts";
 
@@ -48,23 +49,24 @@ export function woodsOf(office: Rect, chunks: () => Iterable<Chunk>): Woods {
 export class Aviary {
   readonly ducks = new Map<string, Duck[]>();
   readonly flocks = new Map<string, WoodFlock>();
-  duckFlock: Flock | null = null;
-  woodFlock: Flock | null = null;
+  private readonly models: { duck: OnDemand<Flock>; bird: OnDemand<Flock> };
   private readonly lake: Lake;
   private readonly woods: Woods;
-  private stopped = false;
-  constructor(root: Group, office: Rect, chunks: () => Iterable<Chunk>, onReady: () => void) {
+  /** `ready` prepares a loaded model's meshes for drawing (herd.ts, warm); `onReady` hears of each one in. */
+  constructor(root: Group, office: Rect, chunks: () => Iterable<Chunk>, ready: (flock: Flock) => Promise<Flock>, onReady: () => void) {
     this.lake = lakeOf(office);
     this.woods = woodsOf(office, chunks);
-    loadFlock("duck", new URL("../models/duck.glb", import.meta.url).href).then((m) => {
-      if (this.stopped) { disposeFlockModel(m); return; }
-      this.duckFlock = new Flock(m, MAX_DUCKS, root); onReady();
-    }, (e: unknown) => console.error("the duck model did not load; the stand-in stays", e));
-    loadFlock("woodbird", new URL("../models/woodbirds.glb", import.meta.url).href).then((m) => {
-      if (this.stopped) { disposeFlockModel(m); return; }
-      this.woodFlock = new Flock(m, MAX_WOODBIRDS, root); onReady();
-    }, (e: unknown) => console.error("the woodbird model did not load; the stand-in stays", e));
+    this.models = {
+      duck: new OnDemand("the duck model", async () => ready(new Flock(await loadFlock("duck", new URL("../models/duck.glb", import.meta.url).href), MAX_DUCKS, root)), onReady),
+      bird: new OnDemand("the woodbird model", async () => ready(new Flock(await loadFlock("woodbird", new URL("../models/woodbirds.glb", import.meta.url).href), MAX_WOODBIRDS, root)), onReady),
+    };
   }
+  get duckFlock(): Flock | null { return this.models.duck.value; }
+  get woodFlock(): Flock | null { return this.models.bird.value; }
+  /** A kind's birds may be seen now (herd.ts, OnDemand). */
+  want(kind: "duck" | "bird", now: number): void { this.models[kind].want(now); }
+  /** Lets go of what nobody has been able to see for a while. */
+  rest(now: number): void { this.models.duck.rest(now); this.models.bird.rest(now); }
   /** Whether the model drawing an anchor kind is ready (until then its stand-in draws). */
   ready(kind: Animal["kind"]): boolean { return kind === "duck" ? !!this.duckFlock : kind === "bird" ? !!this.woodFlock : false; }
   /** Keeps a group or flock for each duck and bird anchor, and lets go of those that left. */
@@ -118,7 +120,6 @@ export class Aviary {
   /** Instanced meshes drawn (for the wilds' instrumentation). */
   meshes(): number { return (this.duckFlock?.meshes.length ?? 0) + (this.woodFlock?.meshes.length ?? 0); }
   dispose(): void {
-    this.stopped = true;
-    this.duckFlock?.dispose(); this.woodFlock?.dispose();
+    this.models.duck.dispose(); this.models.bird.dispose();
   }
 }

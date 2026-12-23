@@ -6,10 +6,75 @@
 // The rabbit's near model carries its fur as shells (scripts/blender/cervid.py): the vertex shader
 // pushes each shell out along the normal by its share of the fur's length, curving with the comb,
 // and the fragment shader keeps only the hairs, thinning to their tips, so the coat is soft and deep.
-import { AddEquation, CustomBlending, DataTexture, FloatType, OneFactor, ZeroFactor, InstancedBufferAttribute, InstancedMesh, MeshStandardMaterial, NearestFilter, Object3D, RGBAFormat, SkinnedMesh, type BufferGeometry, type Group } from "three";
+import { AddEquation, CustomBlending, DataTexture, FloatType, OneFactor, ZeroFactor, InstancedBufferAttribute, InstancedMesh, MeshStandardMaterial, NearestFilter, Object3D, RGBAFormat, SkinnedMesh, Texture, type BufferGeometry, type Camera, type Group, type Scene, type WebGLRenderer } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { ANTLERS, type Clip, type Kind } from "./cervidGait.ts";
 import { bake, cervidRig, frameRows, framesOf, rows } from "./cervidRig.ts";
+
+/** How long a model nobody could have seen is kept before it is let go (ms). */
+export const KEEP_MS = 5 * 60_000;
+/**
+ * Something drawn from a model that is only here while it may be seen: loaded the first time it is
+ * wanted, let go once nobody has wanted it for KEEP_MS (it loads again, from the browser's cache,
+ * the next time), and never tried again once it has failed to load. `value` is null until it is in.
+ */
+export class OnDemand<T extends { dispose(): void }> {
+  value: T | null = null;
+  private readonly load: () => Promise<T>;
+  private readonly ready: () => void;
+  private readonly what: string;
+  private loading = false;
+  private failed = false;
+  private stopped = false;
+  private wanted = -Infinity;
+  constructor(what: string, load: () => Promise<T>, ready: () => void = () => {}) {
+    this.what = what; this.load = load; this.ready = ready;
+  }
+  /** It may be seen now, at `now` (ms). */
+  want(now: number): void {
+    this.wanted = now;
+    if (this.value || this.loading || this.failed || this.stopped) return;
+    this.loading = true;
+    this.load().then((value) => {
+      this.loading = false;
+      if (this.stopped) { value.dispose(); return; }
+      this.value = value;
+      this.ready();
+    }, (error: unknown) => {
+      this.loading = false; this.failed = true;
+      console.error(`${this.what} did not load; the stand-in stays`, error);
+    });
+  }
+  /** Lets it go if it has not been wanted for KEEP_MS. */
+  rest(now: number): void {
+    if (!this.value || now - this.wanted < KEEP_MS) return;
+    this.value.dispose();
+    this.value = null;
+  }
+  dispose(): void {
+    this.stopped = true;
+    this.value?.dispose();
+    this.value = null;
+  }
+}
+
+/**
+ * Readies instanced meshes for their first frame without holding one up: their textures go to the GPU
+ * one at a time with room for a frame between them, and their shaders compile beside the page. Until
+ * this is done they must stay hidden (a drawn mesh does all of it at once, in that frame).
+ */
+export async function warm<T extends { meshes: readonly InstancedMesh[] }>(drawn: T, gl: WebGLRenderer, camera: Camera, scene: Scene): Promise<T> {
+  const textures = new Set<Texture>();
+  for (const { material } of drawn.meshes) for (const v of [...Object.values(material), ...Object.values((material as MeshStandardMaterial).userData)]) if (v instanceof Texture) textures.add(v);
+  // Fur is drawn without its roughness map (herdMaterial), which then never needs to go up.
+  for (const { material } of drawn.meshes) textures.delete((material as MeshStandardMaterial).userData.herdOrm);
+  for (const t of textures) {
+    gl.initTexture(t);
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  for (const mesh of drawn.meshes) await gl.compileAsync(mesh, camera, scene);
+  return drawn;
+}
 
 export interface HerdModel {
   kind: Kind;
@@ -218,7 +283,7 @@ export class Herd {
     this.meshes = model.lods.map((g, i) => {
       const mesh = new InstancedMesh(g, model.material, room(i));
       mesh.name = `Wilds — ${model.kind} herd, lod ${i}`;
-      mesh.count = 0; mesh.frustumCulled = false;
+      mesh.count = 0; mesh.visible = false; mesh.frustumCulled = false; // shown by end(), once it has any to draw
       parent.add(mesh);
       return mesh;
     });

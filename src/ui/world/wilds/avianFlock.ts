@@ -128,7 +128,7 @@ export class Flock {
     this.meshes = model.lods.map((g, i) => {
       const mesh = new InstancedMesh(g, model.material, room(i));
       mesh.name = `Wilds — ${model.model} flock, lod ${i}`;
-      mesh.count = 0; mesh.frustumCulled = false;
+      mesh.count = 0; mesh.visible = false; mesh.frustumCulled = false; // shown by end(), once it has any to draw
       parent.add(mesh);
       return mesh;
     });

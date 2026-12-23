@@ -1,12 +1,12 @@
 import { addAfterEffect, useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useRef } from "react";
-import { BufferAttribute, BufferGeometry, Group, InstancedBufferAttribute, InstancedMesh, Mesh, MeshStandardMaterial, Object3D, PlaneGeometry } from "three";
+import { BufferAttribute, BufferGeometry, Group, type Camera, InstancedBufferAttribute, InstancedMesh, Mesh, MeshStandardMaterial, Object3D, PlaneGeometry, Vector3 } from "three";
 import type { Rect } from "../building.ts";
 import { MAX_ANIMALS, fade, lodOf, populate, stepAnimals, type Animal, type Species } from "./animals.ts";
-import { CHUNK, GRID, MAX_CHUNKS, Stream, WATER, type Chunk, type Kind } from "./land.ts";
+import { CHUNK, GRID, MAX_CHUNKS, Stream, WATER, away, type Chunk, type Kind } from "./land.ts";
 import { animalMaterial, creature, scenery } from "./shapes.tsx";
 import { gaitPose } from "./gait.ts";
-import { Herd, disposeHerdModel, loadHerd } from "./herd.ts";
+import { Herd, OnDemand, loadHerd, warm } from "./herd.ts";
 import { Aviary } from "./avianWilds.ts";
 import { hazed } from "./haze.ts";
 import { WORLD } from "../regions/index.ts";
@@ -30,11 +30,11 @@ interface Drawing {
   animalElapsed: number;
   lastView: number[];
   pump: () => void;
-  /** The red deer (models/deer.glb), once loaded; until then today's low-poly deer stand in. */
-  herd: Herd | null;
+  /** The red deer (models/deer.glb), here while they may be seen (wantModels); until loaded, the low-poly deer stand in. */
+  deer: OnDemand<Herd>;
   /** The rabbits (models/rabbit.glb, furred), likewise, with the low-poly rabbit standing in. */
-  rabbits: Herd | null;
-  /** The mallards and the woodland birds (avianWilds.ts), each model drawn once loaded; the stand-ins meanwhile. */
+  rabbit: OnDemand<Herd>;
+  /** The mallards and the woodland birds (avianWilds.ts), likewise. */
   aviary: Aviary;
   birdElapsed: number;
 }
@@ -42,6 +42,31 @@ interface Drawing {
 export const HERD_NEAR = 22;
 /** Rabbits nearer than this draw the near model with its fur shells, the nearest RABBITS_NEAR_MOST of them. */
 export const RABBIT_NEAR = 20, RABBITS_NEAR_MOST = 4;
+
+/** Indoors, an animal this far round from where the view looks (cosine, on the ground) may be about to be seen: well past any screen's edge, so that by the time the view has turned to it (the flight to the front door takes 1.1 s) its model is in. */
+const ABOUT_TO_SEE = Math.cos((120 * Math.PI) / 180);
+const facing = new Vector3();
+/**
+ * Asks for the animals' models when they are about to be seen, never at the office's opening: outside,
+ * the deer, the rabbits and the small birds, which live everywhere, and the ducks once one is among the animals
+ * (some 30 m off, a few pixels, while its stand-in draws);
+ * indoors, only a kind that has one out there the way the view looks (through a window or the door).
+ */
+function wantModels(d: Drawing, camera: Camera, office: Rect, now: number): void {
+  const { x, z } = camera.position;
+  const want = (kind: Animal["kind"]) => {
+    if (kind === "deer" || kind === "rabbit") d[kind].want(now);
+    else if (kind === "duck" || kind === "bird") d.aviary.want(kind, now);
+  };
+  if (away(office, x, z) > 0) {
+    want("deer"); want("rabbit"); want("bird");
+    if (d.animals.some((a) => a.kind === "duck")) want("duck");
+  } else {
+    camera.getWorldDirection(facing).setY(0).normalize();
+    for (const a of d.animals) if ((a.x - x) * facing.x + (a.z - z) * facing.z > ABOUT_TO_SEE * Math.hypot(a.x - x, a.z - z)) want(a.kind);
+  }
+  d.deer.rest(now); d.rabbit.rest(now); d.aviary.rest(now);
+}
 
 /** Fixed GPU pools; one worker request in flight; all terrain slots reused, never accumulated. */
 export function Wilds({ office }: { office: Rect }) {
@@ -91,20 +116,16 @@ export function Wilds({ office }: { office: Rect }) {
     water.count = 0; water.frustumCulled = false;
     root.add(water); geometries.push(waterGeometry);
     const stream = new Stream();
-    const d: Drawing = { root, stream, slots: new Map(), free, plants, life, water, dirty: true, animals: [], animalX: Infinity, animalZ: Infinity, animalElapsed: 0, lastView: [], pump: () => {}, herd: null, rabbits: null, aviary: new Aviary(root, office, () => stream.chunks.values(), () => { d.lastView = []; }), birdElapsed: 0 };
+    // A model just in is drawn at once, also while the view is still.
+    const redraw = () => { d.lastView = []; };
+    const d: Drawing = {
+      root, stream, slots: new Map(), free, plants, life, water, dirty: true, animals: [], animalX: Infinity, animalZ: Infinity, animalElapsed: 0, lastView: [], pump: () => {},
+      deer: new OnDemand("the deer model", async () => warm(new Herd(await loadHerd("deer", new URL("../models/deer.glb", import.meta.url).href), MAX_ANIMALS, root), gl, camera, scene), redraw),
+      rabbit: new OnDemand("the rabbit model", async () => warm(new Herd(await loadHerd("rabbit", new URL("../models/rabbit.glb", import.meta.url).href), [RABBITS_NEAR_MOST, MAX_ANIMALS], root), gl, camera, scene), redraw),
+      aviary: new Aviary(root, office, () => stream.chunks.values(), (flock) => warm(flock, gl, camera, scene), redraw), birdElapsed: 0,
+    };
     drawing.current = d;
     let stopped = false, busy = false;
-    // The deer load beside the land; the stand-in draws them meanwhile, so no frame lacks them.
-    loadHerd("deer", new URL("../models/deer.glb", import.meta.url).href).then((model) => {
-      if (stopped) { disposeHerdModel(model); return; }
-      d.herd = new Herd(model, MAX_ANIMALS, root);
-      d.lastView = [];
-    }, (error: unknown) => console.error("the deer model did not load; the stand-in stays", error));
-    loadHerd("rabbit", new URL("../models/rabbit.glb", import.meta.url).href).then((model) => {
-      if (stopped) { disposeHerdModel(model); return; }
-      d.rabbits = new Herd(model, [RABBITS_NEAR_MOST, MAX_ANIMALS], root);
-      d.lastView = [];
-    }, (error: unknown) => console.error("the rabbit model did not load; the stand-in stays", error));
     const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
     d.pump = () => {
       if (busy || stopped || document.visibilityState !== "visible") return;
@@ -138,7 +159,7 @@ export function Wilds({ office }: { office: Rect }) {
     worker.onerror = (e) => { console.error("Wilds generation worker failed", e.message); busy = true; };
     return () => {
       stopped = true; worker.terminate(); drawing.current = null;
-      d.herd?.dispose(); d.rabbits?.dispose(); d.aviary.dispose();
+      d.deer.dispose(); d.rabbit.dispose(); d.aviary.dispose();
       scene.remove(root);
       for (const mesh of [...plants.values(), ...life.values(), water]) mesh.dispose();
       geometries.forEach((g) => g.dispose()); material.dispose(); waterMaterial.dispose(); lifeMaterial.dispose();
@@ -186,6 +207,8 @@ export function Wilds({ office }: { office: Rect }) {
     if (Math.hypot(x - d.animalX, z - d.animalZ) > 3) {
       d.animals = populate(d.animals, x, z, office); d.animalX = x; d.animalZ = z;
     }
+    wantModels(d, camera, office, performance.now());
+    const herd = d.deer.value, rabbits = d.rabbit.value;
     const view = [x, camera.position.y, z, camera.rotation.x, camera.rotation.y];
     // Any change of view is moving: a chair creeping through a station, or a slow glide on a fast
     // display, moves less than a millimetre a frame, and stepping the animals at the still rate then
@@ -211,19 +234,19 @@ export function Wilds({ office }: { office: Rect }) {
     d.animals = fade(d.animals, x, z, d.animalElapsed);
     d.animalElapsed = 0;
     for (const mesh of d.life.values()) mesh.count = 0;
-    d.herd?.begin(); d.rabbits?.begin();
+    herd?.begin(); rabbits?.begin();
     // The animals come nearest first (populate sorts them), so the nearest rabbits get the fur.
     let furred = 0;
     for (const a of d.animals) {
-      if (d.herd && a.kind === "deer") {
+      if (herd && a.kind === "deer") {
         const lod = a.lod = lodOf(a.lod, Math.hypot(a.x - x, a.z - z), HERD_NEAR);
-        d.herd.add(lod, a.x, a.y, a.z, a.yaw, a.pitch ?? 0, a.scale ?? 1, a.clip ?? "stand", a.t ?? 0, a.from ?? "stand", a.fromT ?? 0, a.fade ?? 0, !!a.male, a.show ?? 1);
+        herd.add(lod, a.x, a.y, a.z, a.yaw, a.pitch ?? 0, a.scale ?? 1, a.clip ?? "stand", a.t ?? 0, a.from ?? "stand", a.fromT ?? 0, a.fade ?? 0, !!a.male, a.show ?? 1);
         continue;
       }
-      if (d.rabbits && a.kind === "rabbit") {
+      if (rabbits && a.kind === "rabbit") {
         const lod = furred < RABBITS_NEAR_MOST && Math.hypot(a.x - x, a.z - z) < RABBIT_NEAR ? 0 : 1;
         if (lod === 0) furred++;
-        d.rabbits.add(lod, a.x, a.y, a.z, a.yaw, a.pitch ?? 0, a.scale ?? 1, a.clip ?? "graze", a.t ?? 0, a.from ?? "graze", a.fromT ?? 0, a.fade ?? 0, false, a.show ?? 1);
+        rabbits.add(lod, a.x, a.y, a.z, a.yaw, a.pitch ?? 0, a.scale ?? 1, a.clip ?? "graze", a.t ?? 0, a.from ?? "graze", a.fromT ?? 0, a.fade ?? 0, false, a.show ?? 1);
         continue;
       }
       if (a.kind === "moose") continue; // the mountain's own (regions/mountain/moose.ts); never in this list
@@ -234,7 +257,7 @@ export function Wilds({ office }: { office: Rect }) {
       o.position.set(a.x, a.y + pose.hop, a.z); o.rotation.set(0, a.yaw, a.roll ?? 0); o.scale.setScalar(1); o.updateMatrix();
       mesh.setMatrixAt(mesh.count++, o.matrix);
     }
-    d.herd?.end(); d.rabbits?.end();
+    herd?.end(); rabbits?.end();
     for (const mesh of d.life.values()) {
       mesh.instanceMatrix.needsUpdate = true;
       mesh.geometry.getAttribute('instanceGait').needsUpdate = true;
@@ -257,7 +280,7 @@ export function Wilds({ office }: { office: Rect }) {
       last = now;
       if (intervals.length > 240) { intervals.shift(); costs.shift(); }
     });
-    const api = { read: () => ({ officeVisible: scene.getObjectByName('Office — visibility gate')?.visible, samples: [...samples], position: camera.position.toArray(), calls: gl.info.render.calls, triangles: gl.info.render.triangles, geometries: gl.info.memory.geometries, textures: gl.info.memory.textures, chunks: drawing.current?.stream.chunks.size ?? 0, terrainSlots: drawing.current ? drawing.current.slots.size + drawing.current.free.length : 0, instanceBatches: drawing.current ? drawing.current.plants.size + drawing.current.life.size + 1 + (drawing.current.herd?.meshes.length ?? 0) + (drawing.current.rabbits?.meshes.length ?? 0) + (drawing.current.aviary.meshes()) : 0, herd: !!drawing.current?.herd, rabbits: !!drawing.current?.rabbits, ducks: !!drawing.current?.aviary.duckFlock, woodbirds: !!drawing.current?.aviary.woodFlock, birds: drawing.current ? { ducks: [...drawing.current.aviary.ducks.entries()].flatMap(([group, g]) => g.map((b) => ({ group, x: b.x, y: b.y, z: b.z, state: b.state, clip: b.clip, female: b.female }))), woodbirds: [...drawing.current.aviary.flocks.entries()].flatMap(([group, f]) => f.birds.map((b) => ({ group, x: b.x, y: b.y, z: b.z, state: b.state, clip: b.clip, species: f.species, female: b.female }))) } : null, pending: drawing.current?.stream.desired.filter((w) => !drawing.current?.stream.chunks.has(w.key)).length ?? 0, animals: drawing.current?.animals.map((a) => ({ ...a })) ?? [], intervals: [...intervals], costs: [...costs] }) };
+    const api = { read: () => ({ officeVisible: scene.getObjectByName('Office — visibility gate')?.visible, samples: [...samples], position: camera.position.toArray(), calls: gl.info.render.calls, triangles: gl.info.render.triangles, geometries: gl.info.memory.geometries, textures: gl.info.memory.textures, chunks: drawing.current?.stream.chunks.size ?? 0, terrainSlots: drawing.current ? drawing.current.slots.size + drawing.current.free.length : 0, instanceBatches: drawing.current ? drawing.current.plants.size + drawing.current.life.size + 1 + (drawing.current.deer.value?.meshes.length ?? 0) + (drawing.current.rabbit.value?.meshes.length ?? 0) + (drawing.current.aviary.meshes()) : 0, herd: !!drawing.current?.deer.value, rabbits: !!drawing.current?.rabbit.value, ducks: !!drawing.current?.aviary.duckFlock, woodbirds: !!drawing.current?.aviary.woodFlock, birds: drawing.current ? { ducks: [...drawing.current.aviary.ducks.entries()].flatMap(([group, g]) => g.map((b) => ({ group, x: b.x, y: b.y, z: b.z, state: b.state, clip: b.clip, female: b.female }))), woodbirds: [...drawing.current.aviary.flocks.entries()].flatMap(([group, f]) => f.birds.map((b) => ({ group, x: b.x, y: b.y, z: b.z, state: b.state, clip: b.clip, species: f.species, female: b.female }))) } : null, pending: drawing.current?.stream.desired.filter((w) => !drawing.current?.stream.chunks.has(w.key)).length ?? 0, animals: drawing.current?.animals.map((a) => ({ ...a })) ?? [], intervals: [...intervals], costs: [...costs] }) };
     // Each region's declared budget beside what its drawing costs at most (regions/cost.ts), and its own hooks.
     Object.assign(api, { regions: () => WORLD.regions.map((r) => { const root = r.scene && scene.getObjectByName(r.scene.root); return { id: r.id, budget: { ...r.budget }, scene: r.scene?.root ?? null, found: !!root, cost: root ? cost(root) : null }; }) });
     for (const d of DRAWINGS) if (d.measure) Object.assign(api, d.measure());

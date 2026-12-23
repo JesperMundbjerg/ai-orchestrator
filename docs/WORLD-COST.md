@@ -18,7 +18,7 @@ One page in an isolated scratch office with four made-up teams (16 agents, all a
 - **decodedImageMB**: decoded images (`ImageBitmap`) still held in memory beside their copy on the GPU.
 - **heapMB, arrayBufferMB**: JavaScript's heap and its array buffers after a forced collection. **keptArrayMB**: the part of them that is the scene's geometry and instance arrays.
 - **drawCalls, triangles**: an average frame's, the shadow pass included.
-- **cpuMsPerFrame, cpuMsPerSecond**: the main thread's own CPU time over 6 s, 9.5 s after the view last moved. **stillFps**: the frames drawn then.
+- **cpuMsPerFrame, cpuMsPerSecond**: the main thread's own CPU time over 4 s, 8.5 s after the view last moved. **stillFps**: the frames drawn then.
 - **downloadedMB**: every file under `/assets/` so far.
 
 Memory, draw calls and downloads repeat from run to run. CPU does not on a busy machine: the same build has given 6.6 and 6.2 ms a frame, or 4.8 and 2.8, so only a large difference there means anything.
@@ -39,3 +39,23 @@ Memory, draw calls and downloads repeat from run to run. CPU does not on a busy 
 - Memory is the animals' textures. Each animal has three (colour, normal, roughness): 64 MB on the GPU for the eagle, the deer, the rabbit and the moose, 32 MB for the ducks and for the woodland birds, and three quarters of that again as decoded images. Geometry is small.
 - The deer, rabbits and woodland birds are uploaded before the founder has gone outside: animals live within 36 m of the view, indoors too, and each herd is drawn whether or not it is in view.
 - The office does not come to rest with everyone working: it draws about 17 frames a second, not 5, as the regulars at the gym and the ping pong table keep moving.
+
+## Savings
+
+### Animals' models only when they are about to be seen
+
+`wilds/herd.ts` (`OnDemand`, `warm`), `Wilds.tsx` (`wantModels`), `avianWilds.ts`. The deer, rabbits, ducks and small birds no longer load with the office:
+
+- Outside, the deer, the rabbits and the small birds load at once (they live everywhere), the ducks once one is among the animals round the view, about 30 m off.
+- Indoors, a kind loads only when one of its animals is out there within 120° of the way the view faces, well past the screen's edge, so it is in by the time the view has turned to it. The low-poly stand-in draws meanwhile, as before.
+- A model nobody could have seen for 5 minutes is let go, and loads again from the browser's cache.
+- A model's textures go to the GPU one at a time and its shaders compile beside the page before it is first drawn.
+
+| Garden, never been outside | Before | After |
+|---|---:|---:|
+| Textures on the GPU | 254.1 MB | 114.7 MB |
+| Decoded images | 192 MB | 48 MB |
+| Array buffers | 17.2 MB | 14.1 MB |
+| Downloaded | 9.6 MB | 3.8 MB |
+
+Outside, away from the lakes, the ducks are not there either: 10.7 MB downloaded instead of 11.5, and 216 MB of decoded images instead of 240. The other models and the frames are the same.
