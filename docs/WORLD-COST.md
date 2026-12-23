@@ -59,3 +59,14 @@ Memory, draw calls and downloads repeat from run to run. CPU does not on a busy 
 | Downloaded | 9.6 MB | 3.8 MB |
 
 Outside, away from the lakes, the ducks are not there either: 10.7 MB downloaded instead of 11.5, and 216 MB of decoded images instead of 240. The other models and the frames are the same.
+
+### The moose only near the mountain
+
+`regions/mountain/MooseHerd.tsx`. The moose loaded as soon as the founder was outside, although the nearest lives some 270 m from the front door and none is drawn beyond 190 m. Their model now loads within 220 m of one, is let go like the others, and, having no stand-in, dissolves in over 0.6 s if it comes in late.
+
+| Just outside the front door, and in the forest | Before | After |
+|---|---:|---:|
+| Decoded images | 216 MB | 168 MB |
+| Downloaded | 10.7 MB | 8.9 MB |
+
+At the lift nothing changes.
