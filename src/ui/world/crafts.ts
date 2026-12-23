@@ -6,7 +6,7 @@
 //            and rooms clear of desks keeps them clear of stations. Its person stands where the
 //            desk's did, SEAT in front of it, facing it
 //   what     woodwork (a bench, a chair or table on it), painting (an easel), pottery (a wheel),
-//            sculpture (a bust on a stand) and weaving (an upright loom). The crafts go round a
+//            sculpture (a bust on a stand) and wood turning (a lathe). The crafts go round a
 //            room's places from a start its team picks, so neighbours make different things;
 //            the lead has a larger station of their own at the front
 //   progress the piece grows a stage every STAGE_S its maker works, stands finished a while, and
@@ -15,21 +15,26 @@
 
 import { DESK_SIZE, type Corner, type Desk, type Vec2 } from "./spatial.ts";
 
-export type Craft = "woodwork" | "painting" | "pottery" | "sculpture" | "weaving";
+export type Craft = "woodwork" | "painting" | "pottery" | "sculpture" | "woodturning";
 
-export const CRAFTS: Craft[] = ["woodwork", "painting", "pottery", "sculpture", "weaving"];
+export const CRAFTS: Craft[] = ["woodwork", "painting", "pottery", "sculpture", "woodturning"];
 /** What a lead makes, at a station as wide as a lead's desk. */
-export const LEAD_CRAFTS: Craft[] = ["woodwork", "painting", "weaving"];
+export const LEAD_CRAFTS: Craft[] = ["woodwork", "painting", "woodturning"];
 
 /** A piece grows a stage every this many seconds of work. */
 export const STAGE_S = 15;
 /** How many stages a piece has before it is finished. */
-export const STAGES: Record<Craft, number> = { woodwork: 5, painting: 6, pottery: 5, sculpture: 5, weaving: 7 };
+export const STAGES: Record<Craft, number> = { woodwork: 5, painting: 6, pottery: 5, sculpture: 5, woodturning: 5 };
 /** A finished piece stands this many stages before the next is started. */
 const HOLD = 2;
 
 export type Shape = "box" | "round" | "ball";
 export type Stuff = "wood" | "matte" | "metal" | "clay" | "cloth";
+
+/** The line a wood turner's piece turns round: across the station at this height and depth (scripts/blender/craft_turning.py). */
+export const LATHE = { y: 1.06, z: 0.03 };
+/** Where the piece begins, at the headstock, and its length to the tailstock. */
+const between = (lead: boolean) => (lead ? { from: 0.59, length: 0.92 } : { from: 0.29, length: 0.44 });
 
 /** A part of a station or of a piece, in the station's frame: x across, y up, +z away from its maker. */
 export interface Part {
@@ -172,18 +177,16 @@ export function stationParts(craft: Craft, lead: boolean): Part[] {
       out.push(box("wood", [sx, 0.15, 0.1], [0.26, 0.3, 0.3], DARK_WOOD), box("matte", [sx, 0.36, 0.1], [0.18, 0.12, 0.16], "#e8e3d8"));
       return out;
     }
-    case "weaving": {
-      const lw = lead ? 1.7 : 1.1;
-      const out: Part[] = [];
-      for (const sx of [-1, 1]) {
-        out.push(box("wood", [(sx * lw) / 2, 0.85, 0.05], [0.06, 1.7, 0.08], DARK_WOOD));
-        out.push(box("wood", [(sx * lw) / 2, 0.02, 0.05], [0.08, 0.04, 0.5], DARK_WOOD));
-      }
-      out.push(box("wood", [0, 1.64, 0.05], [lw + 0.1, 0.07, 0.08], WOOD), box("wood", [0, 0.42, 0.05], [lw + 0.1, 0.07, 0.08], WOOD));
-      const threads = lead ? 15 : 9;
-      for (let i = 0; i < threads; i++) out.push(box("cloth", [-lw / 2 + 0.08 + (i * (lw - 0.16)) / (threads - 1), 1.03, 0.05], [0.008, 1.18, 0.008], "#efe6d2"));
-      // Balls of yarn at its feet.
-      ["#c0504d", "#e2a93b"].forEach((c, i) => out.push(ball("cloth", [(i ? 1 : -1) * (hw - 0.1), 0.07, 0.22], [0.14, 0.14, 0.14], c)));
+    case "woodturning": {
+      const { from, length } = between(lead), tail = from - length, iron = "#4f6f64";
+      const out = [box("metal", [0, 0.82, LATHE.z], [hw * 2 - 0.14, 0.08, 0.2], "#9aa1a9")];
+      for (const sx of [-1, 1]) out.push(box("matte", [sx * (hw - 0.22), 0.39, LATHE.z], [0.14, 0.78, 0.5], iron));
+      // The headstock with its spindle, the tailstock, and the rest the tool lies on.
+      out.push(box("matte", [from + 0.16, 1, LATHE.z], [0.2, 0.3, 0.2], iron), round("metal", [from + 0.03, LATHE.y, LATHE.z], [0.09, 0.05, 0.09], "#b8bec6", { roll: Math.PI / 2 }));
+      out.push(box("matte", [tail - 0.13, 0.97, LATHE.z], [0.12, 0.24, 0.12], iron), round("metal", [tail - 0.04, LATHE.y, LATHE.z], [0.03, 0.08, 0.03], "#b8bec6", { roll: Math.PI / 2 }));
+      out.push(box("metal", [from - length / 2, 1.03, -0.12], [lead ? 0.42 : 0.25, 0.02, 0.03], "#8a939c"), box("metal", [from - length / 2, 0.94, -0.12], [0.03, 0.16, 0.03], "#8a939c"));
+      // The rack of tools behind.
+      out.push(box("wood", [-(hw - 0.25), 1.1, 0.31], [0.34, 0.4, 0.03], DARK_WOOD), box("wood", [-(hw - 0.25), 0.45, 0.31], [0.04, 0.9, 0.03], DARK_WOOD));
       return out;
     }
   }
@@ -241,7 +244,11 @@ const PICTURES: Stroke[][] = [
 
 const CLAYS = ["#b8643c", "#c98b5a", "#9c5a3c"];
 const GLAZES = ["#6f8fa8", "#4f8a6a", "#c9a640", "#a8506a"];
-const YARNS = [["#c0504d", "#e2a93b", "#f4f1ea", "#3f6f8f"], ["#4f8a6a", "#d7c7a0", "#8a5a8f", "#e2a93b"], ["#3f78b0", "#f4f1ea", "#d9534f", "#2f4a6a"]];
+/** What a turner's blank is cut from, as it is sawn and once it is oiled: maple, cherry, walnut, ash. */
+const TIMBERS = [["#f3dfbd", "#e3b273"], ["#e2ad83", "#bb6c3e"], ["#b28a68", "#7d5031"], ["#eed3a6", "#cf9a52"]] as const;
+/** What a turner makes; a lead has room for a column. */
+const TURNED = ["candlestick", "vase", "bowl"] as const;
+const timber = (stage: number, seed: number) => TIMBERS[(seed >>> 3) % TIMBERS.length]![stage >= STAGES.woodturning ? 1 : 0];
 
 /** Something being made from boards: its top first, upside down, the legs one by one, then turned over (and given a back if it is a chair). */
 function joinery(lead: boolean, stage: number): Part[] {
@@ -313,6 +320,19 @@ function bust(stage: number, seed: number): Part[] {
   return out;
 }
 
+/** A blank between the lathe's centres: square, rounded from one end, a cylinder, then a foot, a belly and a neck, last oiled. */
+function spindleWork(lead: boolean, stage: number, seed: number): Part[] {
+  const { from, length } = between(lead), color = timber(stage, seed), wide = 0.13;
+  const turned = (at: number, long: number, d: number): Part => round("wood", [from - length * at, LATHE.y, LATHE.z], [d, length * long, d], color, { roll: Math.PI / 2 });
+  const square = (at: number, long: number): Part => box("wood", [from - length * at, LATHE.y, LATHE.z], [length * long, wide, wide], color);
+  if (stage === 0) return [square(0.5, 1)];
+  if (stage === 1) return [square(0.25, 0.5), turned(0.75, 0.5, wide)];
+  if (stage === 2) return [turned(0.5, 1, wide)];
+  const out = [turned(0.08, 0.16, wide), turned(0.42, 0.52, wide * 0.8), turned(0.84, 0.32, wide * 0.5)];
+  if (stage >= 4) out.push(turned(0.2, 0.05, wide * 0.95), turned(0.7, 0.04, wide * 0.7));
+  return out;
+}
+
 /** The piece on a station at a stage: what grows as its maker works. */
 export function pieceParts(craft: Craft, lead: boolean, stage: number, seed: number): Part[] {
   switch (craft) {
@@ -326,26 +346,21 @@ export function pieceParts(craft: Craft, lead: boolean, stage: number, seed: num
       return pot(stage, seed);
     case "sculpture":
       return bust(stage, seed);
-    case "weaving": {
-      const lw = lead ? 1.7 : 1.1;
-      const yarn = YARNS[seed % YARNS.length]!;
-      // A band of cloth a stage, from the bottom beam up, and the first rows of the next.
-      const band = 1.1 / STAGES.weaving;
-      const out = Array.from({ length: stage }, (_, i) => box("cloth", [0, 0.46 + band * (i + 0.5), 0.05], [lw - 0.12, band, 0.02], yarn[i % yarn.length]!));
-      if (stage < STAGES.weaving) out.push(box("cloth", [0, 0.46 + band * (stage + 0.15), 0.05], [lw - 0.12, band * 0.3, 0.02], yarn[stage % yarn.length]!));
-      return out;
-    }
+    case "woodturning":
+      return spindleWork(lead, stage, seed);
   }
 }
 
 /** A model of the crafts' file (models/crafts.glb, scripts/blender/craft.py) standing on a station. */
 export interface Model {
   name: string;
-  /** The colour of what the model leaves to its instance: this piece's clay, glaze or stone. */
+  /** The colour of what the model leaves to its instance: this piece's clay, glaze, stone or timber. */
   tint?: string;
-  /** Turns with the wheel, round the station's middle, while its maker works. */
-  turns?: boolean;
-  /** Which of the pictures or patterns side by side in the atlas it shows. */
+  /** Turns while its maker works: with the potter's wheel round the station's middle, or on the lathe round its line (LATHE). */
+  turns?: "wheel" | "lathe";
+  /** Sanded and oiled: it shines. */
+  oiled?: boolean;
+  /** Which of the pictures side by side in the atlas it shows. */
   variant?: number;
   /** How far the shader has painted it: a canvas is one model at every stage. */
   stage?: number;
@@ -363,21 +378,25 @@ const STONES = ["#f4f0e8", "#e3cfae", "#c3c5c6", "#cf9377"];
 /** The station's own models: what stays however far the piece has come. */
 export function stationModels(craft: Craft, lead: boolean): Model[] {
   const own = { name: lead ? `${craft}-lead` : craft };
-  return craft === "pottery" ? [own, { name: "pottery-wheel", turns: true }] : [own];
+  if (craft === "pottery") return [own, { name: "pottery-wheel", turns: "wheel" }];
+  return craft === "woodturning" ? [own, { name: `woodturning-spindle${lead ? "-lead" : ""}`, turns: "lathe" }] : [own];
 }
+
+const turnedName = (shape: string, stage: number) => `${stage < 3 && (shape === "candlestick" || shape === "vase") ? "blank" : shape}-${stage}`;
 
 /** The one model that is the piece at a stage. */
 export function pieceModel(craft: Craft, lead: boolean, stage: number, seed: number): Model {
   switch (craft) {
     case "pottery":
-      return { name: `pot-${stage}`, tint: stage >= STAGES.pottery ? GLAZES[seed % GLAZES.length]! : WET_CLAYS[seed % WET_CLAYS.length]!, turns: true };
+      return { name: `pot-${stage}`, tint: stage >= STAGES.pottery ? GLAZES[seed % GLAZES.length]! : WET_CLAYS[seed % WET_CLAYS.length]!, turns: "wheel" };
     case "woodwork":
       return { name: `${lead ? "table" : seed % 2 ? "stool" : "chair"}-${stage}` };
     case "painting":
       return { name: lead ? "canvas-lead" : "canvas", variant: seed % PAINTINGS, stage };
     case "sculpture":
       return { name: `bust-${stage}`, tint: STONES[seed % STONES.length]! };
-    case "weaving":
-      return { name: `cloth${lead ? "-lead" : ""}-${stage}`, variant: seed % YARNS.length };
+    case "woodturning":
+      // A candlestick and a vase begin as the same blank; oiled is the last shape again, with a shine.
+      return { name: turnedName(lead ? "column" : TURNED[seed % TURNED.length]!, Math.min(stage, STAGES.woodturning - 1)), tint: timber(stage, seed), turns: "lathe", oiled: stage >= STAGES.woodturning };
   }
 }

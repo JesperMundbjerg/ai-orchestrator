@@ -4,7 +4,7 @@ import type { WorldAgent, WorldTeam } from "../src/shared/types.ts";
 
 const NAMES = ["Ada", "Bo", "Clara", "Dara", "Eli", "Finn", "Gia", "Hugo", "Iris"];
 
-/** Teams of one quiet lead, whose names give them the crafts with a lead's larger version: weaving, woodwork, painting. */
+/** Teams of one quiet lead, whose names give them the crafts with a lead's larger version: wood turning, woodwork, painting. */
 const QUIET = ["studio", "painters", "gallery"];
 
 export function craftsWorld(more: number): { teams: WorldTeam[]; agents: WorldAgent[] } {

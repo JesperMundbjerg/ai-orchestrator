@@ -27,7 +27,7 @@ import craft_painting  # noqa: E402
 import craft_pottery  # noqa: E402
 import craft_sculpture  # noqa: E402
 import craft_tools  # noqa: E402
-import craft_weaving  # noqa: E402
+import craft_turning  # noqa: E402
 import craft_woodwork  # noqa: E402
 from craft_build import Build  # noqa: E402
 
@@ -37,7 +37,7 @@ OUT = os.path.abspath(ARGS[ARGS.index("--out") + 1]) if "--out" in ARGS else os.
 # What 1 stands for in the file's positions (metres) and texture coordinates.
 REACH, UV = 32767 / 4096, 65535 / 4096
 EXTENSIONS = ["EXT_meshopt_compression", "EXT_texture_webp", "KHR_mesh_quantization"]
-CRAFTS = [craft_pottery, craft_woodwork, craft_painting, craft_sculpture, craft_weaving, craft_tools]
+CRAFTS = [craft_pottery, craft_woodwork, craft_painting, craft_sculpture, craft_turning, craft_tools]
 
 
 def build(make, floor, seed, far):

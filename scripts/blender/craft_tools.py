@@ -39,7 +39,7 @@ def hammer(b):
 def brush(b):
     b.tube([(0, 0.075, 0.02), (0, 0.03, 0.02), (0, -0.06, 0.02), (0, -0.13, 0.02), (0, -0.165, 0.02)], [0.0025, 0.005, 0.0085, 0.0065, 0.006], 7, "wood", srgb("#c8584a"), rough=0.25, caps=True)
     b.tube([(0, -0.163, 0.02), (0, -0.17, 0.02), (0, -0.2, 0.02)], [0.0068, 0.0072, 0.0088], 8, "steel", srgb("#f1d9a2"))
-    b.tube([(0, -0.199, 0.02), (0, -0.213, 0.02)], [0.0092, 0.0112], 8, "yarn", srgb("#b98d5c"))
+    b.tube([(0, -0.199, 0.02), (0, -0.213, 0.02)], [0.0092, 0.0112], 8, "bristle", srgb("#b98d5c"))
     b.tube([(0, -0.213, 0.02), (0, -0.226, 0.02), (0, -0.244, 0.02)], [0.0115, 0.0105, 0.0015], 8, "plain", srgb("#3f79c4"), rough=0.2, caps=True)
 
 
@@ -48,16 +48,24 @@ def mallet(b):
     b.lathe([(0, -0.058), (0.036, -0.058), (0.036, -0.058), (0.043, -0.05), (0.046, -0.012), (0.044, 0.03), (0.037, 0.05), (0.037, 0.05), (0, 0.05)], 12, "wornwood", srgb("#f2e0c8"), (0, 0, 0.22))
 
 
-def shuttle(b):
-    """A boat shuttle, its two pointed ends and the yarn wound in its middle."""
-    xs = np.array([-0.15, -0.145, -0.125, -0.09, -0.05, 0.05, 0.09, 0.125, 0.145, 0.15])
-    wide = np.array([0.0015, 0.007, 0.0155, 0.022, 0.025, 0.025, 0.022, 0.0155, 0.007, 0.0015])
-    ring = [(math.cos(t), math.sin(t)) for t in np.linspace(0, 2 * math.pi, 9)]
-    P = [[(x, -0.02 + s * w * 0.52, 0.022 + c * w) for c, s in ring] for x, w in zip(xs, wide)]
-    b.grid(P, [[(0.1 + 0.25 * i / 9, 0.1 + 0.6 * j / 8) for j in range(9)] for i in range(10)], "wood", srgb("#f6d6a6"), closed=True, rough=0.3, flip=True)
-    b.tube([(-0.062, -0.008, 0.022), (-0.045, -0.005, 0.022), (0.045, -0.005, 0.022), (0.062, -0.008, 0.022)], [0.004, 0.0125, 0.0125, 0.004], 8, "yarn", srgb("#c0504d"), caps=True)
+# Which way the gouge points from the hand, for its tip to be at the rest in the turner's pose (Crafts.tsx, craftPose), and how far off it is.
+GOUGE, REACH = np.array((-0.172, -0.367, 0.914)), 0.35
+
+
+def gouge(b):
+    """A turning gouge: a long turned handle, its butt behind the hand, a brass ferrule, a fluted steel shank with its nose ground back."""
+    at = lambda d: GOUGE / np.linalg.norm(GOUGE) * d
+    b.tube([at(d) for d in (-0.12, -0.115, -0.08, -0.02, 0.05, 0.1, 0.13)], [0.009, 0.0155, 0.0185, 0.015, 0.019, 0.015, 0.0125], 9, "wood", GRIP, rough=0.3, caps=True)
+    b.tube([at(0.128), at(0.156)], 0.0135, 9, "steel", srgb("#f0cf86"), caps=True)
+    b.tube([at(0.15), at(REACH - 0.025), at(REACH)], [0.0085, 0.0085, 0.003], 8, "steel", srgb("#eef0f2"), caps=True)
+    # The flute along its upper side.
+    side = np.cross(GOUGE, (0, 0, 1.0))
+    side /= np.linalg.norm(side)
+    up = np.cross(side, GOUGE)
+    up *= np.sign(up[2]) / np.linalg.norm(up)
+    b.tube([at(0.17) + up * 0.0052, at(REACH - 0.016) + up * 0.0052], 0.0048, 6, "iron", srgb("#b9bec3"), caps=True)
 
 
 def models():
-    for name, make in (("saw", saw), ("hammer", hammer), ("brush", brush), ("mallet", mallet), ("shuttle", shuttle)):
+    for name, make in (("saw", saw), ("hammer", hammer), ("brush", brush), ("mallet", mallet), ("gouge", gouge)):
         yield f"tool-{name}", make, False

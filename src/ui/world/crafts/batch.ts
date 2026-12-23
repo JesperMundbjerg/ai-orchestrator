@@ -3,7 +3,7 @@
 // shadows. A piece that grows a stage changes which part of the shared geometry it draws; nothing is built again.
 import { BatchedMesh, BufferAttribute, BufferGeometry, Color, Frustum, Matrix4, Mesh, MeshStandardMaterial, ShaderChunk, Sphere, Vector3, Vector4, type BufferAttribute as Attribute, type Camera, type InterleavedBufferAttribute, type Texture } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { onFloor, type Model } from "../crafts.ts";
+import { LATHE, onFloor, type Model } from "../crafts.ts";
 import type { Desk } from "../spatial.ts";
 
 /** Further than this from the eye (m) a station is drawn by its simple version; nearer than NEAR again in full. */
@@ -128,14 +128,13 @@ function craftMaterial(pack: Pack, batched: boolean): MeshStandardMaterial {
         vPiece = ${batched ? "getBatchingColor( getIndirectIndex( gl_DrawID ) )" : "vec4( 1.0 )"};
         vPainted = 0.0;
         if ( stuff.r > 0.4 && stuff.r < 0.9 ) {
-          // A canvas (0.75) or a cloth (0.5): which of the pictures or patterns side by side it shows, and how far a canvas is painted.
-          bool canvas = stuff.r > 0.6;
-          float shift = floor( vPiece.a / 16.0 ) * ( canvas ? 0.25 : 170.0 / 1024.0 );
+          // A canvas (0.75): which of the pictures side by side it shows, and how far it is painted.
+          float shift = floor( vPiece.a / 16.0 ) * 0.25;
           vMapUv.x += shift;
           vNormalMapUv.x += shift;
-          if ( canvas ) vPainted = 1.0 + mod( vPiece.a, 16.0 );
+          vPainted = 1.0 + mod( vPiece.a, 16.0 );
           vStuff.r = 0.0;
-        }`);
+        } else if ( stuff.r > 0.9 && vPiece.a > 0.5 ) vStuff.g *= 0.36; // Oiled wood shines.`);
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", "#include <common>\nvarying vec4 vStuff;\nvarying vec4 vPiece;\nvarying float vPainted;")
       .replace("#include <map_pars_fragment>", `#include <map_pars_fragment>\n${PAINTING}`)
@@ -224,14 +223,22 @@ export class CraftBatch extends BatchedMesh {
 
   private paint(s: Standing) {
     color.set(s.model.tint ?? "#ffffff");
-    this.setColorAt(s.id, tint.set(color.r, color.g, color.b, (s.model.variant ?? 0) * 16 + (s.model.stage ?? 0)));
+    this.setColorAt(s.id, tint.set(color.r, color.g, color.b, s.model.oiled ? 1 : (s.model.variant ?? 0) * 16 + (s.model.stage ?? 0)));
   }
 
-  /** Turned `angle` round its station's middle, as the wheel turns. */
+  /** Turned `angle` round its station's middle, as the potter's wheel turns, or round the lathe's line. */
   turn(s: Standing, angle: number) {
     const { desk } = s;
     const [x, z] = onFloor(desk, [0, 0]);
-    const yaw = desk.facing + angle, c = Math.cos(yaw), n = Math.sin(yaw), k = desk.scale;
+    const k = desk.scale;
+    if (s.model.turns === "lathe") {
+      // Turned about x at the lathe's height and depth, then stood on the floor as the station is.
+      const c = Math.cos(desk.facing) * k, n = Math.sin(desk.facing) * k, C = Math.cos(angle), S = Math.sin(angle);
+      const up = LATHE.y * (1 - C) + LATHE.z * S, away = LATHE.z * (1 - C) - LATHE.y * S;
+      this.setMatrixAt(s.id, matrix.set(c, n * S, n * C, x + n * away, 0, C, -S, up, -n, c * S, c * C, z + c * away, 0, 0, 0, 1));
+      return;
+    }
+    const yaw = desk.facing + angle, c = Math.cos(yaw), n = Math.sin(yaw);
     this.setMatrixAt(s.id, matrix.set(c * k, 0, n * k, x, 0, 1, 0, 0, -n * k, 0, c * k, z, 0, 0, 0, 1));
   }
 

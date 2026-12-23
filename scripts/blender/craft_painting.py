@@ -104,7 +104,7 @@ def jar(b, at):
         d = (hi - lo) / np.linalg.norm(hi - lo)
         b.tube([lo, hi], [0.0035, 0.0045], 5, "wood", srgb(("#ffd9a0", "#d96a5a", "#ffd9a0", "#6a8ac0", "#ffd9a0")[i]), rough=0.35)
         b.tube([hi, hi + d * 0.018], 0.0055, 5, "steel")
-        b.tube([hi + d * 0.018, hi + d * 0.032, hi + d * 0.05], [0.006, 0.0075, 0.002], 6, "yarn", (srgb("#c9a070"), PAINTS[0], PAINTS[2], srgb("#c9a070"), PAINTS[1])[i], caps=True)
+        b.tube([hi + d * 0.018, hi + d * 0.032, hi + d * 0.05], [0.006, 0.0075, 0.002], 6, "bristle", (srgb("#c9a070"), PAINTS[0], PAINTS[2], srgb("#c9a070"), PAINTS[1])[i], caps=True)
 
 
 def palette(b, x, y, z):

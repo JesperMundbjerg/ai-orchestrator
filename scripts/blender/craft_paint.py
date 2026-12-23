@@ -1,12 +1,11 @@
 # The crafts' shared atlas (scripts/blender/craft.py): every stuff the five stations and their pieces are made of, painted
 # by numpy into one colour image (1024 px) and one normal map (512 px, from the same heights). Deterministic: seeded noise,
-# no photographs, nothing downloaded. Tiles are near-neutral where a mesh's own colours tint them (clay, glaze, stone, yarn).
+# no photographs, nothing downloaded. Tiles are near-neutral where a mesh's own colours tint them (clay, glaze, stone, turned wood, enamel).
 import os
 
 import bpy
 import numpy as np
 
-from craft_patterns import cloth_tile
 from craft_pictures import pictures
 
 SIZE = 1024
@@ -14,11 +13,11 @@ SIZE = 1024
 TILES = {
     "pictures": (0, 0, 1024, 208),
     "wood": (0, 208, 512, 112), "darkwood": (0, 320, 512, 112), "palewood": (0, 432, 512, 112), "wornwood": (0, 544, 512, 112),
-    "cloth": (512, 208, 510, 256),
+    "turnwood": (512, 208, 512, 128), "enamel": (512, 336, 256, 128),
     "clay": (0, 656, 256, 128), "glaze": (256, 656, 128, 128), "endgrain": (384, 656, 64, 64), "steel": (448, 656, 64, 64),
     "iron": (384, 720, 64, 64), "linen": (448, 720, 64, 64),
     "roughstone": (512, 464, 256, 256), "stone": (768, 464, 256, 256),
-    "yarn": (512, 720, 128, 64), "plain": (640, 720, 64, 64), "concrete": (704, 720, 128, 64), "paint": (832, 720, 192, 64),
+    "bristle": (512, 720, 128, 64), "plain": (640, 720, 64, 64), "concrete": (704, 720, 128, 64), "paint": (832, 720, 192, 64),
 }
 
 
@@ -132,8 +131,8 @@ def linen(w, h):
     return np.repeat((0.84 + 0.14 * height + 0.05 * (noise(w, h, 20, 20, 71) - 0.5))[..., None], 3, 2) * np.array([1.0, 0.975, 0.925]), height
 
 
-def yarn(w, h):
-    """Strands wound at a slant, each plied."""
+def bristle(w, h):
+    """A brush's hair: strands side by side, a little aslant."""
     y, x = np.mgrid[0:h, 0:w].astype(float)
     s = (y * 1.0 + x * 0.22 + 2.2 * (fbm(w, h, 4, 2, 81) - 0.5)) / 5.2
     strand = np.sqrt(np.clip(1 - (2 * (s % 1.0) - 1) ** 2, 0, 1))
@@ -170,6 +169,13 @@ def smooth_stone(w, h):
     return mix(c, c * np.array([0.8, 0.79, 0.79]), smooth((0.09 - vein) / 0.09) * 0.55), 0.08 * warp
 
 
+def enamel(w, h):
+    """Machine enamel on cast iron: the casting's slight unevenness under it, a few worn specks; near-white, tinted by the mesh."""
+    n, chips = fbm(w, h, 14, 7, 131), smooth((noise(w, h, 50, 25, 132) - 0.93) * 20)
+    tone = 0.9 + 0.1 * (fbm(w, h, 3, 2, 133) - 0.5) - 0.25 * chips
+    return np.repeat(tone[..., None], 3, 2), 0.7 * n - 0.4 * chips
+
+
 def blank(w, h):
     return np.full((h, w, 3), 0.9) + 0.06 * (fbm(w, h, 6, 6, 95) - 0.5)[..., None], 0.2 * fbm(w, h, 12, 12, 96)
 
@@ -182,11 +188,11 @@ def paint_all():
         "wornwood": wood(512, 112, 47, (0.76, 0.62, 0.46), (0.60, 0.46, 0.32), worn=0.8),
         "clay": clay(256, 128), "glaze": glaze(128, 128), "endgrain": endgrain(64, 64),
         "steel": metal(64, 64, 101, (0.76, 0.77, 0.78), 0.22, True), "iron": metal(64, 64, 103, (0.30, 0.31, 0.33), 0.5, False),
-        "linen": linen(64, 64), "yarn": yarn(128, 64), "plain": blank(64, 64), "concrete": concrete(128, 64), "pictures": pictures(),
-        "roughstone": cut_stone(256, 256), "stone": smooth_stone(256, 256), "cloth": cloth_tile(510, 256),
+        "linen": linen(64, 64), "bristle": bristle(128, 64), "plain": blank(64, 64), "concrete": concrete(128, 64), "pictures": pictures(),
+        "roughstone": cut_stone(256, 256), "stone": smooth_stone(256, 256), "turnwood": wood(512, 128, 59, (0.97, 0.95, 0.92), (0.74, 0.67, 0.60), knots=2), "enamel": enamel(256, 128),
     }
     colour, height, relief = np.full((SIZE, SIZE, 3), 0.5), np.zeros((SIZE, SIZE)), np.zeros((SIZE, SIZE))
-    strength = {"wood": 0.9, "darkwood": 0.9, "palewood": 0.8, "wornwood": 1.0, "clay": 0.8, "glaze": 0.4, "endgrain": 0.5, "steel": 0.4, "iron": 0.8, "linen": 1.4, "yarn": 2.4, "plain": 0.6, "concrete": 1.6, "roughstone": 2.2, "stone": 1.0, "cloth": 1.6, "pictures": 1.2}
+    strength = {"wood": 0.9, "darkwood": 0.9, "palewood": 0.8, "wornwood": 1.0, "clay": 0.8, "glaze": 0.4, "endgrain": 0.5, "steel": 0.4, "iron": 0.8, "linen": 1.4, "bristle": 2.4, "plain": 0.6, "concrete": 1.6, "roughstone": 2.2, "stone": 1.0, "turnwood": 0.7, "enamel": 0.7, "pictures": 1.2}
     for name, (c, z) in tiles.items():
         x, y, w, h = TILES[name]
         colour[y:y + h, x:x + w] = c

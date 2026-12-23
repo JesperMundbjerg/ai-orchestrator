@@ -1,9 +1,9 @@
 // Optional browser check of the craft stations (docs/CRAFTS.md); no Playwright dependency in the service:
-//   npm run build && PLAYWRIGHT_MODULE=/abs/playwright/index.mjs [SHOTS=/dir] [CRAFTS=pottery,weaving] node test/crafts.browser.mjs
+//   npm run build && PLAYWRIGHT_MODULE=/abs/playwright/index.mjs [SHOTS=/dir] [CRAFTS=pottery,woodturning] node test/crafts.browser.mjs
 // Starts its own isolated office of made-up teams (crafts-office.fixture.ts) through the scratch launcher, on a free
 // port that is never 4870, in headless Chromium, and closes both in finally. For each craft: the usual view (the camera
 // 3.2 m behind the founder's animal, at eye height) and up close at every stage, then a maker at work, and the frame's
-// draw calls, triangles and textures. CRAFTS_DIST names another build to photograph (one without the stage hook is
+// draw calls, triangles and textures. CRAFTS_FILM=1 films a maker at each craft instead, stage after stage. CRAFTS_DIST names another build to photograph (one without the stage hook is
 // taken as it stands); CRAFTS_TEAMS adds busy teams. CRAFTS_COST=1 measures instead of photographing: at three views the
 // draw calls and triangles of a frame, and the time its JavaScript takes, then what the page's heap keeps.
 import assert from "node:assert/strict";
@@ -122,7 +122,27 @@ try {
     report.backingMB = Number((heap.backingStorageSize / 1e6).toFixed(1));
     await page.close();
   };
-  if (process.env.CRAFTS_COST === "1") await measure();
+  const film = async (craft) => {
+    const busy = stations.find((s) => s.craft === craft && !s.lead && s.desk.occupantId);
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, recordVideo: { dir: shots, size: { width: 1280, height: 860 } } });
+    const page = await context.newPage(), started = Date.now();
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.addInitScript(() => localStorage.setItem("review-inbox.office-layout", "building"));
+    await page.goto(`${url}/?wildsMeasure=1#/world`);
+    await page.addStyleTag({ content: ".world-top, .world-side, .world-panel, aside, header { visibility: hidden !important }" });
+    await page.waitForFunction(() => window.__crafts?.ready, null, { timeout: 30000 });
+    await page.evaluate((d) => dispatchEvent(new CustomEvent("wilds-measure-pose", { detail: d })), look(busy.desk, [0.75, EYE - 0.65, 1.15], [0, 1.0, -0.1]));
+    await page.evaluate(() => window.__crafts.stage(0));
+    await delay(1500);
+    report.film = { ...report.film, [craft]: { from: (Date.now() - started) / 1000 } };
+    for (let n = 0; n <= STAGES[craft]; n++) { await page.evaluate((k) => window.__crafts.stage(k), n); await delay(2500); }
+    await page.close();
+    await page.video().saveAs(join(shots, `${craft}.webm`));
+    await page.video().delete();
+    await context.close();
+  };
+  if (process.env.CRAFTS_FILM === "1") for (const craft of only) await film(craft);
+  else if (process.env.CRAFTS_COST === "1") await measure();
   // Two pages at once, each with its share of the crafts.
   else await Promise.all([0, 1].map((k) => only.filter((_, i) => i % 2 === k)).filter((c) => c.length).map(photograph));
   report.errors = errors;

@@ -13,8 +13,8 @@ from craft_paint import uv_of
 STUFF = {
     "wood": (0.55, 0, 1), "darkwood": (0.55, 0, 1), "palewood": (0.6, 0, 1), "wornwood": (0.62, 0, 1), "endgrain": (0.8, 0, 0.6),
     "clay": (0.9, 0, 1), "glaze": (0.14, 0, 0.6), "steel": (0.3, 0.6, 0.6), "iron": (0.5, 0.35, 1), "linen": (0.92, 0, 1),
-    "yarn": (0.95, 0, 1), "plain": (0.7, 0, 0.5), "concrete": (0.9, 0, 1), "roughstone": (0.92, 0, 1), "stone": (0.6, 0, 1),
-    "cloth": (0.95, 0, 1), "pictures": (0.6, 0, 1), "paint": (0.35, 0, 1),
+    "bristle": (0.95, 0, 1), "plain": (0.7, 0, 0.5), "concrete": (0.9, 0, 1), "roughstone": (0.92, 0, 1), "stone": (0.6, 0, 1),
+    "turnwood": (0.6, 0, 1), "enamel": (0.36, 0, 0.8), "pictures": (0.6, 0, 1), "paint": (0.35, 0, 1),
 }
 WHITE = (1.0, 1.0, 1.0)
 

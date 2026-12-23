@@ -7,8 +7,8 @@ import { CraftBatch, forgetCrafts, loadCrafts, loadTools, type Standing, type To
 
 // The team rooms' craft stations. Every station and piece is drawn by one batched mesh from the
 // models of crafts.glb (crafts/batch.ts); until they are here, today's plain shapes stand in, as a few
-// instanced meshes. A piece is drawn anew only when it grows a stage, and a potter's wheel turns
-// while they work.
+// instanced meshes. A piece is drawn anew only when it grows a stage, and a potter's wheel and a turner's
+// lathe turn while they work.
 
 const GEOMETRY: Record<Shape, BufferGeometry> = {
   box: new BoxGeometry(1, 1, 1),
@@ -23,6 +23,9 @@ const STUFF: Record<Stuff, { roughness: number; metalness?: number }> = {
   clay: { roughness: 0.95 },
   cloth: { roughness: 0.9 },
 };
+
+/** How fast they turn (radians a second): slow enough to be seen turning in the few frames a second a resting office draws. */
+const TURNS = { wheel: 7, lathe: 11 };
 
 /** How many seconds each station's maker has put in, kept while the office is open, across layouts. */
 const worked = new Map<string, number>();
@@ -103,7 +106,7 @@ function Modelled({ batch, stations, busy }: { batch: CraftBatch; stations: Stat
         }
       }
       if (working && p.turning.length) {
-        p.angle = (p.angle + Math.min(dt, 0.5) * 7) % (Math.PI * 2);
+        p.angle = (p.angle + Math.min(dt, 0.5) * TURNS[p.station.craft === "woodturning" ? "lathe" : "wheel"]) % (Math.PI * 2);
         for (const s of p.turning) batch.turn(s, p.angle);
       }
     }
@@ -225,7 +228,7 @@ function Instanced({ placed, busy }: { placed: Placed[]; busy: RefObject<Set<str
 
 /**
  * What a maker holds in their right hand while they work, in the hand's frame (the arm hangs
- * along -y, the hand at its end): a saw or a hammer, a brush, a mallet, a shuttle; a potter's
+ * along -y, the hand at its end): a saw or a hammer, a brush, a mallet, a turning gouge; a potter's
  * hands are on the clay. `hammer` is shown instead of `saw` while a woodworker hammers.
  */
 export function HandTool({ craft, tool, saw, hammer }: { craft: Craft; tool: RefObject<Group | null>; saw: RefObject<Group | null>; hammer: RefObject<Group | null> }) {
@@ -244,7 +247,7 @@ export function HandTool({ craft, tool, saw, hammer }: { craft: Craft; tool: Ref
           <group ref={saw}>{held("saw")}</group>
           <group ref={hammer} visible={false}>{held("hammer")}</group>
         </>
-      ) : craft === "painting" ? held("brush") : craft === "sculpture" ? held("mallet") : craft === "weaving" ? held("shuttle") : null}
+      ) : craft === "painting" ? held("brush") : craft === "sculpture" ? held("mallet") : craft === "woodturning" ? held("gouge") : null}
     </group>
   );
 }
@@ -267,10 +270,10 @@ export function craftPose(craft: Craft, t: number): { left: [number, number]; ri
     case "sculpture":
       // A chisel held to the stone, the mallet tapping it.
       return { left: [-1.2, 0.15], right: [-1.15 - Math.max(0, Math.sin(t * 6)) * 0.45, -0.2], lean: 0.08, hammering: false };
-    case "weaving": {
-      // The shuttle passed across the loom and the row beaten down.
-      const across = Math.sin(t * 1.6);
-      return { left: [-1.05 + Math.max(0, -across) * 0.2, 0.15], right: [-1.05, -0.35 * across], lean: 0.05, hammering: false };
+    case "woodturning": {
+      // The gouge on the rest, its handle low in one hand and the other over its blade, drawn slowly along the piece and back.
+      const along = Math.sin(t * 0.8) * 0.08, press = Math.sin(t * 2.3) * 0.015;
+      return { left: [-0.9 + press, 0.52 + along], right: [-0.72 + press, -0.36 + along], lean: 0.16, hammering: false };
     }
   }
 }

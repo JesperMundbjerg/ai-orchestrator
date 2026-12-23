@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, statSync } from "node:fs";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { DESK_SIZE } from "../src/ui/world/spatial.ts";
-import { CRAFTS, LEAD_CRAFTS, pieceModel, STAGES, stationModels, type Craft } from "../src/ui/world/crafts.ts";
+import { CRAFTS, LATHE, LEAD_CRAFTS, pieceModel, STAGES, stationModels, type Craft } from "../src/ui/world/crafts.ts";
 
 // The crafts' models as the office gets them (scripts/blender/craft.py, docs/CRAFTS.md), read straight from the file.
 const path = new URL("../src/ui/world/models/crafts.glb", import.meta.url);
@@ -30,11 +30,14 @@ function points(name: string, simple: boolean): Array<[number, number, number]> 
 /** Each craft with its own models, as a crew member's station and, where a lead makes it, as theirs. */
 const stations: Array<[Craft, boolean]> = CRAFTS.flatMap((c) => [false, ...(LEAD_CRAFTS.includes(c) ? [true] : [])].map((lead): [Craft, boolean] => [c, lead]));
 
+/** Seeds that between them pick everything a craft makes. */
+const SEEDS = [0, 1, 2, 3];
+
 test("every station has its models, and one for its piece at every stage, a new one each time", () => {
   assert.ok(stations.length);
   for (const [craft, lead] of stations) {
     for (const m of stationModels(craft, lead)) assert.ok(models[m.name], m.name);
-    for (const seed of [0, 1, 2, 3]) for (let stage = 0; stage <= STAGES[craft]; stage++) {
+    for (const seed of SEEDS) for (let stage = 0; stage <= STAGES[craft]; stage++) {
       const piece = pieceModel(craft, lead, stage, seed);
       assert.ok(models[piece.name], piece.name);
       if (stage) assert.notDeepEqual(piece, pieceModel(craft, lead, stage - 1, seed), `${craft} at stage ${stage}`);
@@ -43,15 +46,17 @@ test("every station has its models, and one for its piece at every stage, a new 
 });
 
 test("every tool a maker holds is there", () => {
-  for (const name of ["saw", "hammer", "brush", "mallet", "shuttle"]) assert.ok(models[`tool-${name}`]![3]! > 0, name);
+  for (const name of ["saw", "hammer", "brush", "mallet", "gouge"]) assert.ok(models[`tool-${name}`]![3]! > 0, name);
 });
 
 test("a modelled station and its piece at every stage stand inside the desk's footprint, on the floor and under the lamps, turning or not", () => {
   for (const [craft, lead] of stations) {
     const [w, d] = DESK_SIZE[lead ? "lead" : "console"];
-    const pieces = Array.from({ length: STAGES[craft] + 1 }, (_, stage) => pieceModel(craft, lead, stage, 0));
+    const pieces = SEEDS.flatMap((seed) => Array.from({ length: STAGES[craft] + 1 }, (_, stage) => pieceModel(craft, lead, stage, seed)));
     for (const m of [...stationModels(craft, lead), ...pieces]) for (const simple of [false, true]) for (const [x, y, z] of points(m.name, simple)) {
-      const across = m.turns ? Math.hypot(x, z) : Math.abs(x), deep = m.turns ? Math.hypot(x, z) : Math.abs(z);
+      const round = m.turns === "lathe" ? Math.hypot(y - LATHE.y, z - LATHE.z) : Math.hypot(x, z);
+      const across = m.turns === "wheel" ? round : Math.abs(x), deep = m.turns === "lathe" ? LATHE.z + round : m.turns ? round : Math.abs(z);
+      if (m.turns === "lathe") assert.ok(round < LATHE.y - 0.88, `${m.name} would strike the bed, ${round.toFixed(3)} from its line`);
       assert.ok(across <= w / 2 + 1e-3 && deep <= d / 2 + 1e-3, `${m.name} sticks out at ${x.toFixed(3)},${z.toFixed(3)}`);
       assert.ok(y >= -0.03 && y <= 2, `${m.name} reaches ${y.toFixed(2)} m`);
     }
@@ -64,8 +69,8 @@ test("the crafts keep to their budget: file, triangles near and far", () => {
   for (const [craft, lead] of stations) {
     const own = (simple: boolean) => stationModels(craft, lead).reduce((n, m) => n + triangles(m.name, simple), 0);
     assert.ok(own(false) <= 4000 && own(true) <= 1000, `${craft}: ${own(false)} and ${own(true)}`);
-    for (let stage = 0; stage <= STAGES[craft]; stage++) {
-      const { name } = pieceModel(craft, lead, stage, 0);
+    for (const seed of SEEDS) for (let stage = 0; stage <= STAGES[craft]; stage++) {
+      const { name } = pieceModel(craft, lead, stage, seed);
       assert.ok(triangles(name, false) <= 1700 && triangles(name, true) <= 450, `${name}: ${triangles(name, false)} and ${triangles(name, true)}`);
     }
   }
