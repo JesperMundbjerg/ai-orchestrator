@@ -89,7 +89,7 @@ const init = () => {
   wrap("drawArrays", ([m, , n]) => drew(m, n));
   wrap("drawElements", ([m, n]) => drew(m, n));
   wrap("drawArraysInstanced", ([m, , n, k]) => drew(m, n, k));
-  wrap("drawElementsInstanced", ([m, n, , k]) => drew(m, n, k));
+  wrap("drawElementsInstanced", ([m, n, , , k]) => drew(m, n, k));
   // Decoded images: counted until closed or collected.
   let n = 0;
   const gone = new FinalizationRegistry((id) => c.bitmaps.delete(id));

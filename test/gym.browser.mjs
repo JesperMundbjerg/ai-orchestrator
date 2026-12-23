@@ -101,7 +101,7 @@ try {
           if (!f) return;
           const p = f.memoizedProps;
           if (p?.plan?.rooms) plan = p.plan;
-          if (p?.value?.getState && p.value.getState()?.scene) store = p.value.getState();
+          if (!store && p?.value?.getState && p.value.getState()?.scene) store = p.value.getState();
           if (p?.value?.training instanceof Map && typeof p.value.seconds === "function") gym = p.value;
           if (p?.agent && p?.spot) avatars.set(p.agent.id, { id: p.agent.id, status: p.agent.status, spot: p.spot });
           let h = f.memoizedState;

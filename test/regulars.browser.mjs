@@ -73,7 +73,7 @@ async function withOffice(agents, working, run) {
             // Regular is memo()'d with a comparator (a4b3d89): its wrapper and inner fibers share the props, so count each once.
             if (p?.placement?.regular && !regulars.includes(p.placement)) regulars.push(p.placement);
             if (p?.value?.training instanceof Map && typeof p.value.pose === "function") gym = p.value;
-            if (p?.value?.getState && p.value.getState()?.scene) store = p.value.getState();
+            if (!store && p?.value?.getState && p.value.getState()?.scene) store = p.value.getState();
             if (p?.value?.playback && p.value.table) ping = p.value;
             if (p?.agent && p?.spot) avatars.set(p.agent.id, { id: p.agent.id, status: p.agent.status, spot: p.spot });
             let h = f.memoizedState;

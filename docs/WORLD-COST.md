@@ -25,16 +25,16 @@ Memory, draw calls and downloads repeat from run to run. CPU does not on a busy 
 
 ## Baseline
 
-`23866bb`, 2026-12-23, before any saving:
+`23866bb`, 2026-12-23, before any saving. The triangles are from a second run of the same build, as the script first miscounted instanced ones:
 
 | View | Draw calls | Triangles | Textures MB | Buffers MB | Decoded images MB | JS heap MB | Array buffers MB | CPU ms/frame | CPU ms/s | Still fps | Downloaded MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Garden, never been outside | 653 | 273,954 | 254.1 | 3.9 | 192 | 24.6 | 17.2 | 6.2 | 107 | 17.1 | 9.6 |
-| A team's stations | 529 | 252,967 | 254.1 | 4.0 | 192 | 24.9 | 17.2 | 4.2 | 73 | 17.5 | 9.6 |
-| Just outside the front door | 152 | 159,901 | 254.9 | 7.9 | 240 | 26.3 | 19.0 | 3.8 | 67 | 17.8 | 11.5 |
-| Forest | 47 | 84,970 | 254.5 | 7.2 | 240 | 24.4 | 16.8 | 2.8 | 14 | 4.8 | 11.5 |
-| Ski lift | 52 | 97,456 | 318.7 | 8.0 | 240 | 24.5 | 16.8 | 2.8 | 50 | 18.0 | 11.5 |
-| Garden again | 653 | 275,573 | 318.7 | 8.1 | 240 | 26.8 | 21.6 | 3.9 | 69 | 17.8 | 11.5 |
+| Garden, never been outside | 653 | 331,833 | 254.1 | 3.9 | 192 | 24.6 | 17.2 | 6.2 | 107 | 17.1 | 9.6 |
+| A team's stations | 529 | 300,304 | 254.1 | 4.0 | 192 | 24.9 | 17.2 | 4.2 | 73 | 17.5 | 9.6 |
+| Just outside the front door | 152 | 241,304 | 254.9 | 7.9 | 240 | 26.3 | 19.0 | 3.8 | 67 | 17.8 | 11.5 |
+| Forest | 47 | 151,215 | 254.5 | 7.2 | 240 | 24.4 | 16.8 | 2.8 | 14 | 4.8 | 11.5 |
+| Ski lift | 52 | 129,265 | 318.7 | 8.0 | 240 | 24.5 | 16.8 | 2.8 | 50 | 18.0 | 11.5 |
+| Garden again | 653 | 336,749 | 318.7 | 8.1 | 240 | 26.8 | 21.6 | 3.9 | 69 | 17.8 | 11.5 |
 
 - Memory is the animals' textures. Each animal has three (colour, normal, roughness): 64 MB on the GPU for the eagle, the deer, the rabbit and the moose, 32 MB for the ducks and for the woodland birds, and three quarters of that again as decoded images. Geometry is small.
 - The deer, rabbits and woodland birds are uploaded before the founder has gone outside: animals live within 36 m of the view, indoors too, and each herd is drawn whether or not it is in view.

@@ -98,7 +98,7 @@ try {
           if (!f) return;
           const p = f.memoizedProps;
           if (p?.plan?.rooms) plan = p.plan;
-          if (p?.value?.getState && p.value.getState()?.scene) store = p.value.getState();
+          if (!store && p?.value?.getState && p.value.getState()?.scene) store = p.value.getState();
           if (p?.value?.playback && p.value.table) ping = p.value;
           if (p?.agent && p?.spot) avatars.set(p.agent.id, { id: p.agent.id, status: p.agent.status, spot: p.spot });
           let h = f.memoizedState;
@@ -229,7 +229,8 @@ try {
     await look(desk.page, { distance: 6.5, side: 1.5, pitch: -0.45 });
     await settle(page, 300);
     await page.screenshot({ path: join(shots, "desktop-leaving.png") });
-    await page.waitForFunction(() => window.__scene().ping.playback.seconds(Date.now()) !== null, null, { timeout: 30_000 });
+    // Right after a handover (every five minutes) the new player first walks over from the gym, across the building.
+    await page.waitForFunction(() => window.__scene().ping.playback.seconds(Date.now()) !== null, null, { timeout: 90_000 });
     await settle(page, 3000);
     await page.screenshot({ path: join(shots, "desktop-regulars-back.png") });
   }
