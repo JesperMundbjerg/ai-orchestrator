@@ -1,8 +1,10 @@
 // The garden's look and cost, before and after: fixed views, a screenshot and the frame's cost each.
 //   npm run build && PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node test/garden.browser.mjs --out DIR --name after
 //   … --root DIR   photographs another built checkout; --views usual,pond   only those.
+//   … --film       also films the eagle flying over the beds, 8 s at 30 frames a second (needs ffmpeg).
 // Isolated scratch office with nobody in it, headless Chromium on ANGLE Metal, both closed in finally.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,7 +13,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
 
-const { values: args } = parseArgs({ options: { out: { type: "string" }, root: { type: "string", default: process.cwd() }, name: { type: "string", default: "after" }, views: { type: "string" } } });
+const { values: args } = parseArgs({ options: { out: { type: "string" }, root: { type: "string", default: process.cwd() }, name: { type: "string", default: "after" }, views: { type: "string" }, film: { type: "boolean", default: false } } });
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const root = resolve(args.root);
 const home = await mkdtemp(join(tmpdir(), "garden-look-"));
@@ -33,17 +35,12 @@ const VIEWS = {
 const wanted = args.views ? args.views.split(",") : Object.keys(VIEWS);
 for (const v of wanted) assert.ok(VIEWS[v], `no view ${v}`);
 
-/** In the page before anything loads: counts what is drawn and what each texture holds. */
+/** In the page before anything loads: notes what each texture holds. */
 const init = () => {
   localStorage.setItem("review-inbox.office-layout", "building");
-  const c = window.__garden = { draws: 0, triangles: 0, frames: 0, textures: new Map() };
+  const c = window.__garden = { textures: new Map() };
   const P = WebGL2RenderingContext.prototype;
   const wrap = (name, after) => { const f = P[name]; P[name] = function (...a) { const r = f.apply(this, a); after.call(this, a); return r; }; };
-  const drew = (mode, n, times = 1) => { c.draws++; if (mode === 4) c.triangles += (n / 3) * times; };
-  wrap("drawArrays", ([m, , n]) => drew(m, n));
-  wrap("drawElements", ([m, n]) => drew(m, n));
-  wrap("drawArraysInstanced", ([m, , n, k]) => drew(m, n, k));
-  wrap("drawElementsInstanced", ([m, n, , k]) => drew(m, n, k));
   // The scene, through React's own devtools hook, to time a frame drawn on its own.
   const roots = new Set();
   window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = { supportsFiber: true, inject: () => 1, onCommitFiberRoot: (_, r) => roots.add(r), onCommitFiberUnmount: () => {} };
@@ -53,6 +50,18 @@ const init = () => {
     for (const r of roots) visit(r.current);
     return api.getState();
   };
+  // For the film: time stands still once held, and `step` moves it on and draws that one frame.
+  let held = null, last = 0;
+  const waiting = new Map(), now = performance.now.bind(performance), ask = requestAnimationFrame.bind(window), cancel = cancelAnimationFrame.bind(window);
+  performance.now = () => held ?? now();
+  window.requestAnimationFrame = (f) => {
+    if (held === null) return ask((t) => held === null ? f(t) : waiting.set(--last, f));
+    waiting.set(--last, f);
+    return last;
+  };
+  window.cancelAnimationFrame = (id) => id < 0 ? void waiting.delete(id) : cancel(id);
+  c.hold = () => { held = now(); };
+  c.step = (ms) => { held += ms; c.store().invalidate(); const due = [...waiting.values()]; waiting.clear(); for (const f of due) f(held); };
   let bound = null;
   wrap("bindTexture", ([, t]) => { bound = t; });
   wrap("texStorage2D", ([, levels, , w, h]) => bound && c.textures.set(bound, `${w}x${h}${levels > 1 ? " with mips" : ""}`));
@@ -146,6 +155,27 @@ try {
   await writeFile(join(out, `${args.name}.json`), JSON.stringify({ rows, textures, errors }, null, 2));
   console.table(rows);
   console.log(JSON.stringify(textures), `\n${out}`);
+  if (args.film) {
+    // Real keys on a clock moved a thirtieth of a second a picture, so every picture is whole and none is
+    // late: shimmer shows as it would on a fast screen, which a recording of the page would smear away.
+    const stills = join(home, "film");
+    await mkdir(stills);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.evaluate((detail) => dispatchEvent(new CustomEvent("wilds-measure-pose", { detail })), { x: -8.6, z: -0.7, yaw: 1.35, pitch: -0.42 });
+    await delay(1300);
+    await page.evaluate(() => window.__garden.hold());
+    // Along the long bed, then round to the left and back over it.
+    const keys = { 8: ["down", "ArrowUp"], 95: ["down", "KeyA"], 190: ["up", "KeyA"], 232: ["up", "ArrowUp"] };
+    const path = [];
+    for (let i = 0; i < 240; i++) {
+      if (keys[i]) await page.keyboard[keys[i][0]](keys[i][1]);
+      await page.evaluate(() => window.__garden.step(1000 / 30));
+      await page.screenshot({ path: join(stills, `${String(i).padStart(3, "0")}.jpg`), type: "jpeg", quality: 95 });
+      if (i % 20 === 0) path.push(await page.evaluate(() => window.__garden.store().camera.position.toArray().map((v) => Math.round(v * 10) / 10)));
+    }
+    console.log("the film's camera, every 20 pictures:", path.map((p) => p.join(",")).join("  "));
+    execFileSync("ffmpeg", ["-y", "-framerate", "30", "-i", join(stills, "%03d.jpg"), "-c:v", "libx264", "-crf", "17", "-pix_fmt", "yuv420p", "-movflags", "+faststart", join(out, `${args.name}-flight.mp4`)], { stdio: "ignore" });
+  }
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

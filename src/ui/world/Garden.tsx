@@ -3,84 +3,29 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import {
   BufferGeometry,
   Color,
-  ConeGeometry,
-  CylinderGeometry,
-  DodecahedronGeometry,
   DoubleSide,
   Float32BufferAttribute,
   IcosahedronGeometry,
   InstancedBufferAttribute,
   Matrix4,
-  MeshStandardMaterial,
   Object3D,
   type InstancedMesh,
-  type Material,
   type Mesh,
+  type MeshStandardMaterial,
 } from "three";
 import type { Garden } from "./building.ts";
 import type { Vec2 } from "./spatial.ts";
-import { type Planting, type Tree } from "./planting.ts";
+import type { Planting, Tree } from "./planting.ts";
 import { GardenGround } from "./garden/Ground.tsx";
 import { GardenPlants } from "./garden/Plants.tsx";
+import { GardenTrees } from "./garden/Trees.tsx";
 import { TIME } from "./garden/materials.ts";
 
-// The garden as it grows: every tree and rock is an instance of one of a few shared shapes, its low
-// plants are one mesh (garden/Plants.tsx) and its ground, paving and pond five (garden/Ground.tsx), so
-// the whole garden is a couple of dozen draw calls however much grows in it. Leaves sway in the vertex shader, on one clock; the ducks, birds,
-// butterflies and the fountain's spray move by a handful of matrices a frame.
-
-/**
- * A leafy material that sways: each vertex moves with the wind by how far it is up the shape
- * (or out along it, for fronds), each plant a little out of step with its neighbours.
- */
-function swaying(amount: number, along: "y" | "z", from: number, doubleSided = false) {
-  const m = new MeshStandardMaterial({ roughness: 0.85, flatShading: true, side: doubleSided ? DoubleSide : undefined });
-  m.onBeforeCompile = (shader) => {
-    shader.uniforms.uTime = TIME;
-    shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nuniform float uTime;").replace(
-      "#include <begin_vertex>",
-      `#include <begin_vertex>
-      {
-        vec3 root = vec3(0.0);
-        #ifdef USE_INSTANCING
-        root = instanceMatrix[3].xyz;
-        #endif
-        float phase = root.x * 0.63 + root.z * 0.41;
-        float bend = max(position.${along} + ${from.toFixed(3)}, 0.0) * ${amount.toFixed(4)};
-        float gust = sin(uTime * 1.6 + phase) * 0.65 + sin(uTime * 0.7 + phase * 1.7) * 0.35;
-        transformed.x += gust * bend;
-        transformed.z += cos(uTime * 1.3 + phase) * bend * 0.5;
-      }`,
-    );
-  };
-  m.customProgramCacheKey = () => `sway:${amount}:${along}:${from}:${doubleSided}`;
-  return m;
-}
-
-const still = (roughness: number, flat = true, doubleSided = false) => new MeshStandardMaterial({ roughness, flatShading: flat, side: doubleSided ? DoubleSide : undefined });
-
-/** A leaf or frond along +z from its stem to its tip: rising, then drooping, widest in its middle, folded a little along its rib. */
-function leafShape() {
-  const pos: number[] = [];
-  const index: number[] = [];
-  const n = 6;
-  for (let i = 0; i <= n; i++) {
-    const t = i / n;
-    const w = Math.sin(Math.PI * Math.min(1, t * 1.05)) * 0.16 + 0.01;
-    const y = 0.55 * t - 0.75 * t * t;
-    pos.push(-w, y - 0.03, t, 0, y + 0.02, t, w, y - 0.03, t);
-  }
-  for (let i = 0; i < n; i++) {
-    const a = i * 3;
-    const b = a + 3;
-    index.push(a, b, a + 1, a + 1, b, b + 1, a + 1, b + 1, a + 2, a + 2, b + 1, b + 2);
-  }
-  const g = new BufferGeometry();
-  g.setAttribute("position", new Float32BufferAttribute(pos, 3));
-  g.setIndex(index);
-  g.computeVertexNormals();
-  return g;
-}
+// The garden as it grows. Its trees and rocks, and the trees round the building, are drawn with the
+// flora model the forest uses (garden/Trees.tsx), its low plants are one mesh (garden/Plants.tsx) and
+// its ground, paving and pond five (garden/Ground.tsx), so it is a couple of dozen draw calls however
+// much grows in it. Leaves sway in the vertex shader, on one clock; the ducks, birds, butterflies and
+// the fountain's spray, below, move by a handful of matrices a frame.
 
 /** A wing, from its root at the body out along +x: birds and butterflies alike. */
 function wingShape() {
@@ -94,159 +39,18 @@ function wingShape() {
 }
 
 const SHAPES = {
-  trunk: new CylinderGeometry(0.35, 0.5, 1, 7).translate(0, 0.5, 0),
-  crown: new IcosahedronGeometry(0.5, 1),
-  cone: new ConeGeometry(0.5, 1, 7).translate(0, 0.5, 0),
-  leaf: leafShape(),
-  bloom: new IcosahedronGeometry(0.5, 0),
-  rock: new DodecahedronGeometry(0.5, 0),
+  body: new IcosahedronGeometry(0.5, 1),
+  drop: new IcosahedronGeometry(0.5, 0),
   wing: wingShape(),
 };
-type Part = keyof typeof SHAPES;
-
-const MATERIALS: Record<Exclude<Part, "wing">, Material> = {
-  trunk: still(0.9),
-  crown: swaying(0.05, "y", 0.5),
-  cone: swaying(0.035, "y", 0),
-  leaf: swaying(0.1, "z", 0, true),
-  bloom: swaying(0.1, "y", 3),
-  rock: still(0.95),
-};
-/** What casts a shadow: trees and rocks; the low planting only receives them. */
-const CASTS = new Set<Part>(["trunk", "crown", "cone", "rock"]);
-
-const PALETTE = {
-  trunk: ["#6f5238", "#7a5a40", "#5f4630"],
-  birchBark: "#ece8de",
-  palmBark: "#9c7f5a",
-  broadleaf: ["#4f8a3c", "#5e9b45", "#3f7a3a", "#6aa04a", "#77a83f"],
-  shade: ["#3f7d3c", "#4c8a40", "#35703a", "#46823f"],
-  birch: ["#8dbb4f", "#9cc25a", "#7fb04a", "#a8c65e"],
-  conifer: ["#2f5d3a", "#35694a", "#2c5a44", "#3e6f4f"],
-  palm: ["#5c9a3d", "#6aa844", "#4f8f3a"],
-  rock: ["#9a968d", "#a8a39a", "#8c8983", "#b2aa9c", "#7f7c76"],
-};
-
-/** A number from 0 to 1 that stays the same for the same seed and key. */
-const hash = (seed: number, k: number) => (Math.abs(Math.sin(seed * 12.9898 + k * 78.233 + 0.5)) * 43758.5453) % 1;
-const pick = (colors: string[], s: number) => colors[Math.floor(s * colors.length) % colors.length]!;
-
-type Batch = { m: number[]; c: number[] };
-
-/** Collects the instances of each shape: where, how big, which way turned, and in what colour. */
-class Parts {
-  batches = Object.fromEntries(Object.keys(SHAPES).map((k) => [k, { m: [], c: [] }])) as unknown as Record<Part, Batch>;
-  private o = new Object3D();
-  private color = new Color();
-
-  /** `turn` is [tilt, yaw, roll], the tilt and roll in the thing's own frame after its yaw. */
-  add(part: Part, at: [number, number, number], size: [number, number, number], turn: [number, number, number], color: string, vary = 0) {
-    this.o.position.set(...at);
-    this.o.rotation.set(turn[0], turn[1], turn[2], "YXZ");
-    this.o.scale.set(...size);
-    this.o.updateMatrix();
-    this.batches[part].m.push(...this.o.matrix.elements);
-    this.color.set(color);
-    if (vary) this.color.offsetHSL((vary - 0.5) * 0.03, (hash(vary, 7) - 0.5) * 0.12, (hash(vary, 9) - 0.5) * 0.1);
-    this.batches[part].c.push(this.color.r, this.color.g, this.color.b);
-  }
-}
-
-/** Where a leaning trunk is at a height: its foot plus the lean. */
-const up = (foot: Vec2, yaw: number, lean: number, y: number): [number, number, number] => [foot[0] + Math.sin(yaw) * y * Math.sin(lean), y, foot[1] + Math.cos(yaw) * y * Math.sin(lean)];
-
-function tree(parts: Parts, t: Tree) {
-  const s = t.seed;
-  const h = (k: number) => hash(s, k);
-  const yaw = h(1) * Math.PI * 2;
-  const lean = (h(2) - 0.5) * 0.1;
-  const c = t.crown;
-  const trunk = (color: string, height: number, radius = t.trunk) => parts.add("trunk", [t.pos[0], 0, t.pos[1]], [radius * 2, height, radius * 2], [lean, yaw, 0], color, h(3));
-  const blob = (at: [number, number, number], size: [number, number, number], colors: string[], k: number) => parts.add("crown", at, size, [0, h(k) * 6, 0], pick(colors, h(k + 1)), h(k + 2));
-  if (t.kind === "broadleaf") {
-    trunk(pick(PALETTE.trunk, h(4)), t.base + c * 0.8);
-    const top = up(t.pos, yaw, lean, t.base + c * 0.9);
-    blob(top, [2 * c, 1.6 * c, 2 * c], PALETTE.broadleaf, 10);
-    for (let k = 0; k < 4; k++) {
-      const a = yaw + k * 2.1 + h(20 + k);
-      blob([top[0] + Math.sin(a) * 0.55 * c, t.base + c * (0.75 + 0.3 * (k % 2)), top[2] + Math.cos(a) * 0.55 * c], [1.15 * c, 1.1 * c, 1.15 * c], PALETTE.broadleaf, 30 + k * 3);
-    }
-  } else if (t.kind === "shade") {
-    trunk(pick(PALETTE.trunk, h(4)), t.base + 0.4);
-    for (const side of [-1, 1]) parts.add("trunk", up(t.pos, yaw, lean, t.base * 0.75), [0.2, c * 0.8, 0.2], [0.6, yaw + side * 1.3 + h(5), 0], pick(PALETTE.trunk, h(6)), h(7));
-    blob(up(t.pos, yaw, lean, t.base + 0.6 * c), [1.4 * c, 0.9 * c, 1.4 * c], PALETTE.shade, 10);
-    for (let k = 0; k < 6; k++) {
-      const a = yaw + (k / 6) * Math.PI * 2 + h(20 + k) * 0.4;
-      blob([t.pos[0] + Math.sin(a) * 0.62 * c, t.base + c * (0.42 + (k % 2) * 0.15), t.pos[1] + Math.cos(a) * 0.62 * c], [1.05 * c, 0.72 * c, 1.05 * c], PALETTE.shade, 30 + k * 3);
-    }
-  } else if (t.kind === "birch") {
-    const height = t.height * 0.92;
-    trunk(PALETTE.birchBark, height);
-    // The dark marks on its bark.
-    for (let k = 0; k < 5; k++) parts.add("trunk", up(t.pos, yaw, lean, 0.4 + k * (t.base / 5) + h(40 + k) * 0.3), [t.trunk * 2.1, 0.05, t.trunk * 2.1], [lean, yaw, 0], "#2d2a26");
-    for (let k = 0; k < 3; k++) {
-      const w = 1.6 * c * (1 - k * 0.15);
-      const at = up(t.pos, yaw, lean, t.base + c * (1.1 + k * 1.0));
-      blob([at[0] + (h(50 + k) - 0.5) * 0.3 * c, at[1], at[2] + (h(60 + k) - 0.5) * 0.3 * c], [w, 2.2 * c, w], PALETTE.birch, 70 + k * 3);
-    }
-  } else if (t.kind === "palm") {
-    // A curving trunk in three pieces, each leaning further, and a crown of drooping fronds.
-    let foot: [number, number, number] = [t.pos[0], 0, t.pos[1]];
-    const piece = t.height / 3;
-    for (let k = 0; k < 3; k++) {
-      const tilt = 0.06 + k * 0.08;
-      parts.add("trunk", foot, [0.26 - k * 0.03, piece + 0.05, 0.26 - k * 0.03], [tilt, yaw, 0], PALETTE.palmBark, h(80 + k));
-      foot = [foot[0] + Math.sin(yaw) * piece * Math.sin(tilt), foot[1] + piece * Math.cos(tilt), foot[2] + Math.cos(yaw) * piece * Math.sin(tilt)];
-    }
-    for (let k = 0; k < 10; k++) parts.add("leaf", foot, [c * 1.1, c * 0.9, c], [-0.25 + (k % 3) * 0.2, (k / 10) * Math.PI * 2 + h(90), 0], pick(PALETTE.palm, h(91 + k)), h(100 + k));
-    for (let k = 0; k < 3; k++) parts.add("bloom", [foot[0] + Math.sin(k * 2.1) * 0.12, foot[1] - 0.12, foot[2] + Math.cos(k * 2.1) * 0.12], [0.14, 0.16, 0.14], [0, 0, 0], "#6b4a2a");
-  } else {
-    trunk("#4e3a2a", 0.6, 0.1);
-    const tiers = 4;
-    const tall = (t.height - 0.3) * 0.42;
-    for (let k = 0; k < tiers; k++) {
-      const r = c * (1 - k * 0.2);
-      parts.add("cone", [t.pos[0], 0.3 + (k * (t.height - 0.3 - tall)) / (tiers - 1), t.pos[1]], [2 * r, tall, 2 * r], [0, h(110 + k) * 6, 0], pick(PALETTE.conifer, h(120)), h(121 + k));
-    }
-  }
-}
-
-/** The trees and the rocks, as instances. */
-function grow(planting: Planting, outside: Tree[]): Record<Part, Batch> {
-  const parts = new Parts();
-  for (const t of [...planting.trees, ...outside]) tree(parts, t);
-  for (const r of planting.rocks) {
-    const h = (k: number) => hash(r.seed, k);
-    parts.add("rock", [r.pos[0], r.height * 0.32, r.pos[1]], [2 * r.radius, r.height, 2 * r.radius * (0.75 + 0.2 * h(1))], [(h(2) - 0.5) * 0.3, h(3) * 6, (h(4) - 0.5) * 0.3], pick(PALETTE.rock, h(5)), h(6));
-  }
-  return parts.batches;
-}
-
-/** One shape's instances, drawn in one call. */
-function Instances({ part, batch, material }: { part: Part; batch: Batch; material?: Material }) {
-  const ref = useRef<InstancedMesh>(null);
-  const count = batch.m.length / 16;
-  useLayoutEffect(() => {
-    const mesh = ref.current;
-    if (!mesh) return;
-    mesh.instanceMatrix.array.set(batch.m);
-    mesh.instanceMatrix.needsUpdate = true;
-    mesh.instanceColor = new InstancedBufferAttribute(new Float32Array(batch.c), 3);
-    mesh.computeBoundingSphere();
-  }, [batch]);
-  if (!count) return null;
-  const shade = CASTS.has(part);
-  return <instancedMesh key={count} ref={ref} args={[SHAPES[part], material ?? MATERIALS[part as Exclude<Part, "wing">], count]} castShadow={shade} receiveShadow />;
-}
 
 /** The garden: its ground, its paving, everything that grows in it and round the building, the pond, and what lives there. */
 export function GardenScene({ garden, planting, outside }: { garden: Garden; planting: Planting; outside: Tree[] }) {
-  const batches = useMemo(() => grow(planting, outside), [planting, outside]);
   return (
     <group>
       <GardenGround garden={garden} planting={planting} />
       <GardenPlants planting={planting} />
-      {(Object.keys(batches) as Part[]).filter((p) => p !== "wing").map((p) => <Instances key={p} part={p} batch={batches[p]} />)}
+      <GardenTrees planting={planting} outside={outside} />
       <Life garden={garden} planting={planting} />
     </group>
   );
@@ -414,13 +218,13 @@ function Life({ garden, planting }: { garden: Garden; planting: Planting }) {
 
   return (
     <group>
-      <instancedMesh ref={bodies} args={[SHAPES.crown, undefined, bodyCount]} castShadow frustumCulled={false}>
+      <instancedMesh ref={bodies} args={[SHAPES.body, undefined, bodyCount]} castShadow frustumCulled={false}>
         <meshStandardMaterial roughness={0.7} />
       </instancedMesh>
       <instancedMesh ref={wings} args={[SHAPES.wing, undefined, wingCount]} frustumCulled={false}>
         <meshStandardMaterial roughness={0.7} side={DoubleSide} />
       </instancedMesh>
-      <instancedMesh ref={drops} args={[SHAPES.bloom, undefined, DROPS]} frustumCulled={false}>
+      <instancedMesh ref={drops} args={[SHAPES.drop, undefined, DROPS]} frustumCulled={false}>
         <meshStandardMaterial color="#d8eefa" transparent opacity={0.75} roughness={0.1} depthWrite={false} />
       </instancedMesh>
       <mesh position={[px, 0.85, pz]}>
