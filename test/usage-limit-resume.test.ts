@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -19,7 +20,7 @@ import { ClaudeDriver } from "../src/server/sdk/claude-driver.ts";
 import type { ClaudeSessionSpec } from "../src/server/sdk/claude-options.ts";
 import { CodexDriver } from "../src/server/sdk/codex-driver.ts";
 import { readKeeperRecord } from "../src/server/sdk/keeper-client.ts";
-import { dueAt, LIMIT_RESET_ABOUT, LIMIT_RESET_TEXT, LimitResume, PER_SWEEP } from "../src/server/sdk/limit-resume.ts";
+import { dueAt, LIMIT_RESET_ABOUT, LIMIT_RESET_TEXT, LimitResume, PER_SWEEP, resetsSoon } from "../src/server/sdk/limit-resume.ts";
 import { type LoginResumeOptions, resumeAtLogin } from "../src/server/sdk/login-resume.ts";
 import { PiDriver } from "../src/server/sdk/pi-driver.ts";
 import { keeperRuntime, limitReading, type Person, SdkSource, type StoppedOnUsage } from "../src/server/sdk/sdk-source.ts";
@@ -439,6 +440,15 @@ test("one let on whose notice was taken back is let on again after ten minutes, 
   assert.deepEqual(told, ["a1"]);
 });
 
+test("the Mac stays awake for a reset that is known and at most 5 hours away, not for one the founder stopped, one let on, or one long past", () => {
+  const stop = (over: Partial<UsageStop> = {}): UsageStop => ({ at: iso(T0), resetsAt: iso(RESET), spent: true, tries: 0, releasedAt: null, held: false, ...over });
+  assert.equal(resetsSoon(stop(), RESET - 300 * MIN), true);
+  assert.equal(resetsSoon(stop(), RESET - 301 * MIN), false, "a weekly one far off");
+  assert.equal(resetsSoon(stop(), RESET + 5 * MIN), true, "until it is let on, a few sweeps later");
+  assert.equal(resetsSoon(stop(), RESET + 30 * MIN), false);
+  for (const over of [{ held: true }, { resetsAt: null }, { releasedAt: iso(RESET) }]) assert.equal(resetsSoon(stop(over), RESET - MIN), false, JSON.stringify(over));
+});
+
 test("a harness that keeps giving a reset just ahead makes no loop: each refusal waits longer", () => {
   const stop = (tries: number): UsageStop => ({ at: iso(T0), resetsAt: iso(T0 + 1000), spent: true, tries, releasedAt: null, held: false });
   assert.deepEqual([1, 2, 3, 9].map((n) => (dueAt(stop(n)) - T0) / MIN), [4, 8, 16, 60]);
@@ -455,12 +465,15 @@ test("the whole office, as main.ts builds it, carries a stopped session on in it
   } });
   let refuses = true;
   let awake = false;
+  const locks: string[] = [];
   const dirs = { claude: join(root, "c"), codex: join(root, "x"), pi: join(root, "p") };
   const person = async (): Promise<Person> => ({ executable: "/nonexistent/claude", env: { HOME: root, PATH: "/usr/bin:/bin" }, home: root, rules: RULES });
   const o = createOffice({
     dir: join(root, "d"), startup: { codexAccountPolling: false, presenceDiscovery: false, browserCleanup: false },
     herdr: { bin: "/nonexistent", socketPath: "/nonexistent" }, piStore: join(root, "no-pi.json"), claudeProjects: dirs.claude,
-    usageRoots: { ...dirs, claudeJson: join(root, "none.json") }, stallWatch: false, log: () => {}, mac: { awake: async () => awake },
+    usageRoots: { ...dirs, claudeJson: join(root, "none.json") }, stallWatch: false, log: () => {},
+    launchAgent: { port: 1, startedByAgent: true },
+    mac: { awake: async () => awake, lock: { idleMs: 1, power: async () => "mains", start: (flags) => { locks.push(flags.join(" ")); return Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill: () => true }) as never; } } },
     sdkRuntime: { person, connect: async () => ({ detach: () => {} }), query: claude.query },
   });
   t.after(() => { o.stop(); rmSync(root, { recursive: true, force: true }); });
@@ -473,6 +486,17 @@ test("the whole office, as main.ts builds it, carries a stopped session on in it
   o.world.state();
   const sweep = () => o.sweeps.jobs.find((j) => j.name === "usage limits")!.run();
   const inputs = () => claude.latest().inputs;
+
+  await settle();
+  locks.length = 0; // The one its own turn took, let go with it.
+  o.sdk.usageStop(handle, { resetsAt: iso(Date.now() + 300 * MIN + 1000) });
+  await settle();
+  assert.deepEqual(locks, [], "more than 5 hours away");
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  sweep();
+  await settle();
+  assert.deepEqual(locks, ["-i -s"], "the sweep sees it come near, though nothing else happened");
+  o.sdk.usageStop(handle, { resetsAt: null });
 
   const reset = Math.floor(Date.now() / 1000) * 1000 + 60 * MIN;
   claude.latest().emit({ type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", resetsAt: reset / 1000, rateLimitType: "five_hour", utilization: 0.99, surpassedThreshold: 0.9 }, uuid: randomUUID(), session_id: "s" });

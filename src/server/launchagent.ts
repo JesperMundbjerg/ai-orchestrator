@@ -416,6 +416,8 @@ export interface AwakeOptions {
 
 /** A look this much later than it was due means the Mac slept in between. */
 const SLEPT_MS = 60_000;
+/** What the record says of a lock held for a reset alone. */
+const WAITS = ", for a usage limit that resets soon: nobody works";
 /** Lines of the record kept when an office starts: many nights of them. */
 const KEPT_LINES = 1_000;
 
@@ -443,7 +445,8 @@ export const fullWakeNow = (): Promise<boolean | null> => new Promise((resolve) 
 export const HELD_AWAKE_MS = 4 * 60_000;
 
 /**
- * Keeps the Mac awake while any agent works, and lets it go once nobody has for `idleMs`. On mains with `-i -s`: `-i` alone
+ * Keeps the Mac awake while any agent works, and, on mains only, while one waits for a usage limit that resets soon
+ * (limit-resume.ts resetsSoon); lets it go once neither has been so for `idleMs`. On mains with `-i -s`: `-i` alone
  * (no idle sleep) has no effect on a Mac in a dark wake (IOPMLib.h), so one that fell asleep while everybody waited and woke
  * for a minute slept again under it. On battery, or when the Mac does not say, `-i` alone. Never `-d` or `-u`: the screen
  * goes dark as it always does. Only a child it started is ever signalled. What it did, and each gap in time that means the
@@ -454,6 +457,8 @@ export class Awake {
   /** Since when it is held with no sleep in between. */
   private heldFrom = 0;
   private wanted = false;
+  /** Nobody works: it is wanted only for a reset that is near, so only on mains. */
+  private onlyWaits = false;
   private looking = false;
   private idle: ReturnType<typeof setTimeout> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -493,10 +498,15 @@ export class Awake {
     this.timer.unref?.();
   }
 
-  update(working: boolean): void {
-    if (working) {
+  /** `waits`: someone stands on a usage limit that resets soon. */
+  update(working: boolean, waits = false): void {
+    if (working || waits) {
       if (this.idle) { clearTimeout(this.idle); this.idle = null; }
       this.wanted = true;
+      const turned = this.held && this.onlyWaits === working;
+      this.onlyWaits = !working;
+      // The record says what it is held for, also when that changes under one lock.
+      if (turned) this.note(`lock kept${working ? ": an agent works" : WAITS}`);
       if (!this.held) void this.hold();
       return;
     }
@@ -535,7 +545,14 @@ export class Awake {
     const power = await this.o.power().catch(() => null).finally(() => { this.looking = false; });
     // One look that says nothing changes nothing that is held.
     const on = power ?? this.held?.on ?? "battery";
-    if (!this.wanted || this.held?.on === on) return;
+    if (!this.wanted) return;
+    // Waiting alone holds nothing on battery: what was held for it, or for work now over, goes.
+    if (this.onlyWaits && on !== "mains") {
+      if (this.held) this.letGo("on battery, and nobody works");
+      this.wanted = true; // Still: back on mains, it is held again.
+      return;
+    }
+    if (this.held?.on === on) return;
     this.gap();
     const flags = on === "mains" ? ["-i", "-s"] : ["-i"];
     const before = this.held?.child;
@@ -551,7 +568,7 @@ export class Awake {
     };
     child.once("exit", ended);
     child.once("error", ended);
-    this.note(`lock taken: ${held.flags}, on ${power ?? "a power source it could not read"}`);
+    this.note(`lock taken: ${held.flags}, on ${power ?? "a power source it could not read"}${this.onlyWaits ? WAITS : ""}`);
     // The new one holds before the old one goes, so nothing is let through in between.
     if (before) end(before);
   }

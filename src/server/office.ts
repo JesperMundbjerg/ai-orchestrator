@@ -38,10 +38,10 @@ import { SdkSessions } from "./sdk/sessions.ts";
 import { Moves } from "./sdk/move.ts";
 import { Whereabouts, type WhereaboutsDeps } from "./whereabouts.ts";
 import { conversationRuns, macStartedAt, restartMarks, runningClaudes } from "./sdk/restart-mark.ts";
-import { LIMIT_RESET_ABOUT, LimitResume } from "./sdk/limit-resume.ts";
+import { LIMIT_RESET_ABOUT, LimitResume, resetsSoon } from "./sdk/limit-resume.ts";
 import { CARRY_ON_ABOUT, leaveCut, resumeAtLogin, type StayedDown, stayedDownText } from "./sdk/login-resume.ts";
 import { SdkPreview } from "./sdk/preview.ts";
-import { anyWorking, Awake, fullWakeNow, HELD_AWAKE_MS, LaunchAgent } from "./launchagent.ts";
+import { anyWorking, Awake, type AwakeOptions, fullWakeNow, HELD_AWAKE_MS, LaunchAgent } from "./launchagent.ts";
 import { ProjectServers } from "./projectserver.ts";
 
 /** Why something changed, as the services say it and the board's event stream carries it. */
@@ -261,8 +261,8 @@ export interface OfficeConfig {
   sdkRuntime?: SdkRuntime;
   /** Which herdr; defaults to the one HERDR_BIN_PATH and HERDR_SOCKET_PATH name. It is only listened to with presence discovery on. */
   herdr?: { bin: string; socketPath: string };
-  /** What the Mac says of its start and its claudes (whereabouts.ts), and whether it is fully awake (launchagent.ts); a test gives its own. */
-  mac?: Partial<Pick<WhereaboutsDeps, "bootedAt" | "claudes">> & { awake?: () => Promise<boolean | null> };
+  /** What the Mac says of its start and its claudes (whereabouts.ts), and whether it is fully awake and what keeps it so (launchagent.ts); a test gives its own. */
+  mac?: Partial<Pick<WhereaboutsDeps, "bootedAt" | "claudes">> & { awake?: () => Promise<boolean | null>; lock?: AwakeOptions };
   /** Where the founder's Pi settings are read; defaults to Pi's own. */
   piStore?: string;
   /** The harnesses' session files usage reads; defaults to the founder's. */
@@ -364,7 +364,7 @@ export function createOffice(config: OfficeConfig): Office {
   // Claude sessions in the office, a preview in Settings: off by default, and while off no start path runs one.
   const sdkPreview = new SdkPreview(db);
   // An office launchd started keeps the Mac awake while an agent works (launchagent.ts); no other office does.
-  const awake = config.launchAgent?.startedByAgent ? new Awake({ log: join(dir, "awake.log") }) : null;
+  const awake = config.launchAgent?.startedByAgent ? new Awake({ log: join(dir, "awake.log"), ...config.mac?.lock }) : null;
   const launchAgent = config.launchAgent
     ? new LaunchAgent({ dataDir: dir, port: config.launchAgent.port, startedByAgent: config.launchAgent.startedByAgent, awake: () => awake?.holding() ?? null })
     : undefined;
@@ -502,7 +502,9 @@ export function createOffice(config: OfficeConfig): Office {
   bus.subscribe((reason) => { if (reason === "presence" && herdr.available()) whereabouts.forget(); });
   const askMac = () => void whereabouts.refresh().catch((err: Error) => log(`whereabouts: ${err.message}`));
   const working = () => anyWorking([...herdr.live(), ...sdk.live()]);
-  if (awake) bus.subscribe((reason) => { if (reason === "presence") awake.update(working()); });
+  // With every sweep too: a reset comes near with no word from anybody.
+  const keepAwake = () => awake?.update(working(), sdk.usageStops().some(({ stop }) => resetsSoon(stop, Date.now())));
+  bus.subscribe((reason) => { if (reason === "presence") keepAwake(); });
 
   // Sessions a usage limit stopped carry on by themselves once it has reset.
   const limits = new LimitResume({
@@ -536,7 +538,7 @@ export function createOffice(config: OfficeConfig): Office {
     { name: "nudges", run: () => nudges.prune(Date.now()) },
     // Not awaited: a first copy of a long session is tens of megabytes. One transcript sweep runs at a time.
     // Run records read on after the copies are up to date, every ten minutes (the first pass at start is the backfill).
-    { name: "usage limits", run: () => { void limits.sweep().catch((err: Error) => log(`usage limits: ${err.message}`)); } },
+    { name: "usage limits", run: () => { keepAwake(); void limits.sweep().catch((err: Error) => log(`usage limits: ${err.message}`)); } },
     { name: "transcripts", run: () => { void transcripts.sweep(knownSessions).catch((err: Error) => log(`transcripts: ${err.message}`)).then(() => runs.sweep()).catch((err: Error) => log(`run records: ${err.message}`)); } },
     // Not awaited: a reaction delivers (a prompt can take 20 s), and the sweep waits on no delivery. One reaction
     // runs at a time (World.react), so a slow one is not stacked either.
@@ -584,7 +586,7 @@ export function createOffice(config: OfficeConfig): Office {
       lowered.gather(Promise.all([recovered, unfinished]).then(() => {}));
       const resumed = switches.resume().catch((err: Error) => log(`switches: ${err.message}`));
       awake?.begin();
-      awake?.update(working());
+      keepAwake();
       askMac();
       guarded("lane routing", syncLaneRouting);
       guarded("landed work", reconcileLanded);

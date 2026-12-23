@@ -39,6 +39,18 @@ export function dueAt(stop: UsageStop): number {
   return stop.tries ? Math.max(reset, at + waitMs({ ...stop, spent: false })) : reset;
 }
 
+/** The Mac is kept awake for a reset at most this far away: one whole 5-hour window, never the wait for a weekly one. */
+export const SOON_MS = 5 * 60 * MINUTE;
+/** Past its reset a session is let on within a few sweeps; one still standing after this holds the Mac awake no longer. */
+const OVERDUE_MS = 30 * MINUTE;
+
+/** Whether a stopped session is one to stay awake for: its reset known and near, not let on yet, and not one the founder stopped. */
+export function resetsSoon(stop: UsageStop, now: number): boolean {
+  if (stop.held || stop.releasedAt || !stop.resetsAt) return false;
+  const left = Date.parse(stop.resetsAt) - now;
+  return left <= SOON_MS && left > -OVERDUE_MS;
+}
+
 export interface LimitResumeOptions {
   stopped: () => StoppedOnUsage[];
   /** The agent a session is, once the office knows. */

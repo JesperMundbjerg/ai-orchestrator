@@ -418,3 +418,53 @@ test("how long the lock has held the Mac awake counts from when it was taken, an
   awake.stop();
   assert.equal(awake.heldMs(), 0);
 });
+
+test("a usage limit that resets soon holds the Mac awake on mains, never on battery, and work still holds it on both", async () => {
+  const { awake, mac, started } = awakeOn("mains", { everyMs: 10 });
+  awake.begin();
+  awake.update(false, true);
+  await settled();
+  assert.deepEqual(started.map((s) => s.flags), [["-i", "-s"]]);
+  mac.power = "battery";
+  await wait(40);
+  assert.equal(awake.holding(), null, "pulled off mains: let go");
+  assert.deepEqual(started[0]!.child.killed, ["SIGTERM"]);
+  assert.equal(started.length, 1);
+  mac.power = null;
+  await wait(40);
+  assert.equal(started.length, 1, "nor when the Mac does not say what it runs on");
+  awake.update(true, true);
+  await settled();
+  assert.deepEqual(started[1]!.flags, ["-i"], "work holds it on battery, as before");
+  awake.update(false, true);
+  await wait(40);
+  assert.equal(awake.holding(), null, "the work over, waiting alone holds nothing there");
+  mac.power = "mains";
+  await wait(40);
+  assert.equal(awake.holding(), "mains", "back on mains: held again");
+  awake.update(false, false);
+  await wait(60);
+  assert.equal(awake.holding(), null, "nobody works or waits");
+  awake.stop();
+});
+
+test("the night's record tells a lock held for work from one held only for a reset that is near, also when that changes under one lock", async (t) => {
+  const log = join(tempDir(t, "awake-why"), "awake.log");
+  const { awake } = awakeOn("mains", { log, everyMs: 60_000 });
+  awake.begin();
+  awake.update(true, true);
+  await settled();
+  awake.update(true, true);
+  awake.update(false, true);
+  awake.update(false, true);
+  awake.update(true, true);
+  awake.update(false, false);
+  await wait(60);
+  awake.update(false, true);
+  await settled();
+  awake.stop();
+  assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").map((line) => line.slice(21)), [
+    "office started", "lock taken: -i -s, on mains", "lock kept, for a usage limit that resets soon: nobody works", "lock kept: an agent works",
+    "lock let go: nobody works", "lock taken: -i -s, on mains, for a usage limit that resets soon: nobody works", "lock let go: the office stops", "office stopped",
+  ]);
+});

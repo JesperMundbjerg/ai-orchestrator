@@ -4,7 +4,7 @@ import { api } from "../api.ts";
 
 /** What keeps the Mac awake now, and what does not. */
 function awake(on: LaunchAgentState["awake"]): string {
-  if (on === "mains") return "An agent works and the Mac is on mains power, so the office asks macOS not to sleep; the screen goes dark as always. With the lid closed the Mac may still sleep.";
+  if (on === "mains") return "An agent works, or waits for a usage limit that resets within 5 hours, and the Mac is on mains power, so the office asks macOS not to sleep; the screen goes dark as always. With the lid closed the Mac may still sleep.";
   if (on === "battery") return "An agent works, so the Mac does not go to sleep on its own; on battery it still sleeps when you close the lid or the battery runs low.";
   return "Nobody works now, so the Mac may sleep.";
 }
@@ -43,7 +43,7 @@ export function LaunchAgentSetting({ tick }: { tick: number }) {
       <h2>Start the office at login <span className="muted small-note">macOS</span></h2>
       <p className="muted">
         launchd starts the office when you log in and again if it stops on a failure, and while it runs the office it
-        keeps the Mac awake while an agent works, with the screen dark, and lets it sleep when nobody does. Sessions in the office keep running
+        keeps the Mac awake while an agent works (on mains power also while one waits for a usage limit that resets within 5 hours), with the screen dark, and lets it sleep otherwise. Sessions in the office keep running
         through a restart of the office either way. A logout or a reboot cuts them; the office launchd starts at login starts
         them again, each on its conversation, tells one cut during its turn to check what it finished and carry on, and tells
         you what it did.
