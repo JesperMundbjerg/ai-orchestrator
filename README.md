@@ -219,6 +219,8 @@ To erase an installation's retained state, stop it and delete its chosen data di
 
 ## Contributing and release caveat
 
+Work lands on `dev`; `main` holds what the founder has released through a PR ([how](CONTRIBUTING.md#releasing-dev-to-main)).
+
 See [CONTRIBUTING](CONTRIBUTING.md), [CODE_OF_CONDUCT](CODE_OF_CONDUCT.md), [AGENTS](AGENTS.md), [DESIGN](docs/DESIGN.md), [ARCHITECTURE](docs/ARCHITECTURE.md) and [API](docs/API.md). License: [MIT](LICENSE).
 
 **Release caveat:** the pinned Pi SDK brings a **dev-only transitive `brace-expansion` advisory**. It is not a production service dependency; that does not mean contributor installs are risk-free. The clean checks do not resolve this advisory. Review `npm audit` before release and fix through a compatible SDK update rather than blindly applying `npm audit fix --force`.

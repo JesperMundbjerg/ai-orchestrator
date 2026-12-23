@@ -52,6 +52,16 @@ It ends with **landed**, **pushed** and **live**, each yes or no with its reason
 - `--flaky TESTFILE` reruns that one file alone, once, when nothing else failed. The result names the test that failed first, and says so when the landing before needed it for the same file.
 - Before code with a database migration lands, and again before the restart, it backs up the database and checks the copy; a backup that fails stops it. The records, logs and the last three backups are in `.git/land/`. The backups hold the whole inbox: never share them.
 
+## Releasing (dev to main)
+
+Landings go to `dev`; `main` moves only when the founder merges a release PR. `npm run release` (`scripts/release.ts`, `scripts/lib/release/`) does what has to be exact, and `.claude/skills/release/SKILL.md` says how the text is written.
+
+- `npm run release` changes nothing: what `dev` has that `main` does not (commits, files by area, deletions), and the open PR with its checks. It fetches, so this clone's `origin/*` move.
+- `npm run release -- open --body FILE --title "TEXT" [--dev SHA]` makes one commit with that dev commit's exact tree on top of `main`, pushes it to `main-pr` and opens the PR, or updates the open one. `main-pr` is the only branch that is ever forced, with a lease. When it holds the same release already, only the text is updated and the checks are not run again. A link in the text to a file the release does not have stops it.
+- `npm run release -- checks` waits for the PR's checks and shows the end of a failed one's log.
+
+What is new starts after the newest `dev` commit with the tree `main` was last released with, however that PR was merged. A change made on `main` alone stops a release until `dev` has the same change. No branch or checkout here is touched. It needs `gh`, signed in.
+
 ## Isolated UI testing
 
 **Never start a scratch office on port 4870, in your real HOME/data directory, or against a live herdr session.** Changing `INBOX_DATA_DIR` alone does not prevent local harness session reads. Never run `restart-office` for tests: its defaults enable account polling, presence discovery and browser cleanup.
