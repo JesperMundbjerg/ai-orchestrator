@@ -117,6 +117,16 @@ h1, h2, h3 { margin: 0; }
 .auto-approve-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; opacity: .45; }
 .is-on .auto-approve-dot { opacity: 1; background: #69edb2; }
 .auto-approve-count { font-size: 11px; opacity: .85; }
+.release-control { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.release-control > button { white-space: nowrap; }
+.release-control > button.confirming { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.release-chip { padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; white-space: nowrap; color: var(--text); text-decoration: none; }
+a.release-chip:hover { border-color: var(--accent); }
+.release-chip.green { border-color: #3ddc84; background: rgba(61, 220, 132, 0.18); }
+.release-chip.failing { border-color: #e5484d; background: rgba(229, 72, 77, 0.14); }
+.release-chip.unknown { color: var(--muted); border-style: dashed; }
+.release-note { font-size: 12px; min-width: 0; }
+.release-why { white-space: pre; }
 .inbox-shell > .app { flex: 1; min-height: 0; height: auto; }
 .app { display: grid; grid-template-columns: 220px minmax(320px, 400px) 1fr; height: 100%; }
 .empty-page { display: grid; place-items: center; height: 100%; color: var(--muted); padding: 16px; text-align: center; }
@@ -679,7 +689,19 @@ dialog.all-leads-dialog {
 .world-panel { padding: 18px; }
 .world-top { padding: 10px 20px; background-size: 48px 76px; }
 /* On a laptop's width the bar keeps all its buttons in one row; how many were auto-answered is in the inbox's header. */
-@media (min-width: 601px) and (max-width: 1400px) { .world-top { gap: 8px; } .world-top .auto-approve-count { display: none; } }
+@media (min-width: 601px) and (max-width: 1400px) { .world-top { gap: 8px; } .world-top .auto-approve-count, .world-top .release-long { display: none; } }
+/* The count of who is in the office gives way rather than making the bar taller; a press's answer hangs under its button. */
+.world-top > .muted { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.world-top .release-control { position: relative; flex: none; }
+/* On a laptop the pull request sits under the button, so the bar keeps its one row and stays clear of the panels below. */
+@media (min-width: 601px) and (max-width: 1400px) {
+  .world-top:has(.release-chip) { padding-block: 4px; }
+  .world-top .release-control { flex-direction: column; align-items: stretch; gap: 1px; }
+  .world-top .release-control > button:has(.release-why) { padding-block: 0; font-size: 12px; line-height: 13px; }
+  .world-top .release-why { display: block; max-width: 170px; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
+  .world-top .release-chip { font-size: 11px; line-height: 14px; padding: 0 8px; text-align: center; }
+}
+.world-top .release-note { position: absolute; z-index: 6; top: calc(100% + 12px); right: 0; width: max-content; max-width: min(360px, calc(100vw - 48px)); padding: 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
 .world-modal-card, .world-caller { padding: 18px 20px; }
 .team-column, .team-activity > section { padding: 18px; }
 .team-activity > section { border: 1px solid var(--line); min-width: 0; }

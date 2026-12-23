@@ -1,4 +1,5 @@
 import type { CrewTreeUpdate, CrewTreeState } from "../shared/crewtree.ts";
+import type { ReleasePressed, ReleaseView } from "../shared/release.ts";
 import type { AgentConversation, AgentMoved, AgentRestarted, LaunchAgentState, ProjectServerState, SdkPreviewState, AgentSwitch, AllLeadsResult, PermissionAnswerGiven, PermissionItem, FinishedProjectView, InboxState, Item, ItemDetail, MachineState, PageCheck, Project, Reply, ReplyAction, ReviveResult, StandingLane, TranscriptHoldings, TranscriptPurgeResult, Task, Message, Team, WorldAgent, WorldState } from "../shared/types.ts";
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -16,6 +17,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 export const api = {
   autoApprove: () => request<{ enabled: boolean; count: number }>("GET", "/api/auto-approve"),
   setAutoApprove: (enabled: boolean) => request<{ enabled: boolean; count: number }>("POST", "/api/auto-approve", { enabled }),
+  release: () => request<ReleaseView>("GET", "/api/release"),
+  pressRelease: (requestId: string) => request<ReleasePressed>("POST", "/api/release", { requestId }),
   state: () => request<InboxState>("GET", "/api/state"),
   detail: (itemId: string) => request<ItemDetail>("GET", `/api/items/${itemId}`),
   answer: (itemId: string, body: { id: string; revision: number; action: ReplyAction; choice?: string; text?: string; images?: string[] }) =>

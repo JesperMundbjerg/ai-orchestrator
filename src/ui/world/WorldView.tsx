@@ -5,6 +5,7 @@ import type { InboxState, ItemType, UsageMeter, WorldAgent, WorldState, WorldTea
 import type { Ticks } from "../changes.ts";
 import { api } from "../api.ts";
 import { AutoApproveToggle } from "../components/AutoApproveToggle.tsx";
+import { ReleaseButton } from "../components/ReleaseButton.tsx";
 import { CommentsQueueButton } from "../components/CommentsQueue.tsx";
 import { MiniButton } from "../mini/MiniOffice.tsx";
 import { useItemDetail, usePermissions } from "../hooks.ts";
@@ -236,6 +237,7 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide, onConversation }
         <AreasMenu onGo={goTo} disabled={covered} />
         <CommentsQueueButton />
         <MiniButton />
+        <ReleaseButton tick={tick} />
         {entries.length ? (
           <button className="primary small" onClick={() => setAnswering(entries[0]!.item.id)}>
             {queue.length} in line · answer the first

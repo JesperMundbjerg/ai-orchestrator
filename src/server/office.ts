@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { homedir, uptime } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { MIXED } from "../shared/crewtree.ts";
 import { AgentSources, cardSessions } from "./agent-sources.ts";
 import { AutoApprove } from "./autoapprove.ts";
@@ -43,6 +44,8 @@ import { CARRY_ON_ABOUT, leaveCut, resumeAtLogin, type StayedDown, stayedDownTex
 import { SdkPreview } from "./sdk/preview.ts";
 import { anyWorking, Awake, type AwakeOptions, fullWakeNow, HELD_AWAKE_MS, LaunchAgent } from "./launchagent.ts";
 import { ProjectServers } from "./projectserver.ts";
+import { Release, type Gh } from "./release.ts";
+import { FinishedRecords } from "./records/finished.ts";
 
 /** Why something changed, as the services say it and the board's event stream carries it. */
 export type ChangeReason =
@@ -273,6 +276,8 @@ export interface OfficeConfig {
   claudeProjects?: string;
   /** The office's LaunchAgent (launchagent.ts), offered by the live office only: its port, and whether launchd started it. */
   launchAgent?: { port: number; startedByAgent: boolean };
+  /** What the Release button releases and how GitHub is asked (release.ts): the folder this code runs from and the real `gh`; a test gives its own. */
+  release?: { codeRoot?: string; gh?: Gh };
   log?: (line: string) => void;
 }
 
@@ -303,6 +308,8 @@ export interface Office {
   leases: Leases;
   machine: Machine | undefined;
   pageComments: PageComments;
+  /** The Release button for the office's own code (release.ts). */
+  release: Release;
   /** Milestones that present page comments, settled once the founder has verified every one (markers.ts). */
   markers: MarkerMilestones;
   /** The office's own byte copies of session transcripts (records/transcripts.ts). */
@@ -474,6 +481,16 @@ export function createOffice(config: OfficeConfig): Office {
   // A milestone names the comments it presents; the founder's verdict on the last of them settles it.
   const markers = new MarkerMilestones(db, inbox, pageComments);
 
+  // Building it reads nothing: git and GitHub are asked when a page shows the button.
+  const finished = new FinishedRecords(db, null);
+  const release = new Release({
+    state: () => world.snapshot(),
+    createTeam: (input) => world.createTeam(input),
+    instruct: (teamId, input) => world.messages.instruct(teamId, input),
+    awaiting: () => pageComments.awaiting().awaiting,
+    finishedRepository: (teamId) => finished.project(teamId)?.repoRoot ?? null,
+  }, { codeRoot: fileURLToPath(new URL("../..", import.meta.url)), ...config.release });
+
   const desktops = new Desktops(db, () => new Date());
   let backfilled = false;
   // Who to copy: Claude sessions live in herdr or the office (one that leaves is copied at once), desktop sessions, and, at
@@ -547,7 +564,7 @@ export function createOffice(config: OfficeConfig): Office {
 
   const guarded = (name: string, fn: () => void) => { try { fn(); } catch (err) { log(`${name}: ${(err as Error).message}`); } };
   return {
-    dir, db, herdr, sdk, permissions, sdkPreview, moves, launchAgent, projectServers, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, markers, transcripts, metrics, nudges, stalls, bus, sweeps,
+    dir, db, herdr, sdk, permissions, sdkPreview, moves, launchAgent, projectServers, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, release, markers, transcripts, metrics, nudges, stalls, bus, sweeps,
     start() {
       connection.begin();
       void stalls?.start().catch((err: Error) => log(`stall watch: ${err.message}`));

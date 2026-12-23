@@ -7,6 +7,7 @@ import { MachineWarning } from "./components/MachineWarning.tsx";
 import { Queue } from "./components/Queue.tsx";
 import { CommentsDeskContext, useCommentsDesk } from "./components/CommentsQueue.tsx";
 import { AutoApproveToggle } from "./components/AutoApproveToggle.tsx";
+import { ReleaseButton } from "./components/ReleaseButton.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { TaskBoard } from "./components/TaskBoard.tsx";
 import { TeamBoard } from "./components/TeamBoard.tsx";
@@ -126,7 +127,7 @@ function Views({ ticks, state, error, route, navigate, permissions }: {
 
   return (
     <div className="inbox-shell">
-      <header className="inbox-top"><strong>Review Inbox</strong><span className="spacer" /><MiniButton /><AutoApproveToggle tick={tick} /></header>
+      <header className="inbox-top"><strong>Review Inbox</strong><span className="spacer" /><MiniButton /><ReleaseButton tick={tick} /><AutoApproveToggle tick={tick} /></header>
     <div className={`app${decisionSheet || route.view === "conversation" ? " decisions-app" : ""}`}>
       <Sidebar state={state} asking={asking.length} route={route} navigate={navigate} />
       {route.view === "conversation" && route.agentId ? (

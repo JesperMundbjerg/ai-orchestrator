@@ -41,6 +41,7 @@ import type { Moves } from "./sdk/move.ts";
 import type { SdkPreview } from "./sdk/preview.ts";
 import type { LaunchAgent } from "./launchagent.ts";
 import type { ProjectServers } from "./projectserver.ts";
+import type { Release } from "./release.ts";
 import { COMMENT_ID, commentAddress, commentEvent, pageOriginAllowed, parsePathFilter, parseVerificationFilter } from "../shared/pagecomments.ts";
 import { pipelineSchemas, waiverSchemas, overrideSchema, layoutSchema, deliveryHandoffSchema, deliveryReviewSchema, pipelineSubmitSchema, telemetryQuery, telemetryReportSchema } from "./pipelines/protocol.ts";
 import { connect, type ChangeBus } from "./office.ts";
@@ -59,7 +60,7 @@ function route<T>(method: string, pattern: RegExp, schema: Schema<T>, handler: (
   return [method, pattern, (req, body, params) => handler(req, schema.parse(body), params)];
 }
 
-export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; markers?: MarkerMilestones; transcripts?: Transcripts; metrics?: MetricsReports; inputLog?: InputLog; bus?: ChangeBus; sdk?: SdkSource; permissions?: PermissionItems; sdkPreview?: SdkPreview; moves?: Moves; launchAgent?: LaunchAgent; projectServers?: ProjectServers }): Server {
+export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; markers?: MarkerMilestones; transcripts?: Transcripts; metrics?: MetricsReports; inputLog?: InputLog; bus?: ChangeBus; sdk?: SdkSource; permissions?: PermissionItems; sdkPreview?: SdkPreview; moves?: Moves; launchAgent?: LaunchAgent; projectServers?: ProjectServers; release?: Release }): Server {
   const inputLog = opts.inputLog ?? new InputLog();
   const clients = new Set<ServerResponse>();
   // The office's announcements, wired by its composition root (office.ts); a server made without one wires its own.
@@ -124,6 +125,13 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
       return needProjectServers()[b.action](project!);
     }),
     route("POST", /^\/api\/agent\/server$/, validation.serverAskSchema, (_r, b) => needProjectServers().asked(needWorld().resolve(b.session), b.action)),
+    // The Release button for the office's own code (release.ts): pressed by the founder on the office's own page, never
+    // by a request without its origin, so no agent starts a release.
+    route("GET", /^\/api\/release$/, emptySchema, () => needRelease().view()),
+    route("POST", /^\/api\/release$/, validation.releaseSchema, (r, b) => {
+      if (!allowedHosts.has(String(r.headers.origin ?? "").replace(/^https?:\/\//, ""))) throw new InboxError(403, "a release is started only by the Release button on the office's own page");
+      return needRelease().press(b.requestId);
+    }),
     route("GET", /^\/api\/items\/([\w-]+)$/, emptySchema, (_r, _b, [id]) => inbox.detail(id!)),
     route("POST", /^\/api\/items\/([\w-]+)\/replies$/, validation.answerSchema, (_r, b, [id]) => inbox.answer(id!, b)),
     route("POST", /^\/api\/items\/([\w-]+)\/snooze$/, validation.snoozeSchema, (_r, b, [id]) => inbox.snooze(id!, b.until)),
@@ -379,6 +387,11 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
   function needProjectServers(): ProjectServers {
     if (!opts.projectServers) throw new InboxError(404, "this service runs no projects' servers");
     return opts.projectServers;
+  }
+
+  function needRelease(): Release {
+    if (!opts.release) throw new InboxError(404, "this service releases nothing");
+    return opts.release;
   }
 
   function needPreview(): SdkPreview {
