@@ -5,7 +5,6 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
-import type { WorldAgent, WorldTeam } from "../../../src/shared/types.ts";
 import { differs, short, Stop, tipAt, type Git } from "./git.ts";
 
 /** What a running server has read, and what the pages are built from. A shared file is in both. */
@@ -42,15 +41,6 @@ export async function liveness(git: Git, o: { main: string; branch: string; tip:
   if (old.length) return { live: false, down: false, why: old.join(", and ") };
   if (!(await o.answers())) return { live: false, down: false, why: `the office (pid ${now.pid}) does not answer` };
   return { live: true, down: false, why: `server and pages of the office (pid ${now.pid}) are at ${short(o.tip)}` };
-}
-
-/**
- * Who hears of a restart beforehand: whoever leads a team that is working. Not the one who lands (`me`, null when that is
- * no agent), who knows, and nobody can write to themself.
- */
-export function leadsToWarn(world: { teams: Pick<WorldTeam, "id" | "status">[]; agents: Pick<WorldAgent, "id" | "name" | "teamId" | "role" | "status">[] }, me: string | null): string[] {
-  const working = new Set(world.teams.filter((t) => t.status === "working").map((t) => t.id));
-  return world.agents.filter((a) => a.teamId !== null && working.has(a.teamId) && a.role === "lead" && a.status !== "offline" && a.id !== me).map((a) => a.name);
 }
 
 export type Quiet = { quiet: true } | { quiet: false; tell: boolean; why: string };

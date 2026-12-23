@@ -27,10 +27,7 @@ export interface LandConfig {
   database: string;
   office: () => { pid: number; start: number | null } | null;
   answers: () => Promise<boolean>;
-  /** Who leads a team that is working, without the one who lands. */
-  leads: () => Promise<string[]>;
-  warn: (name: string, text: string) => Promise<void>;
-  times: { quiet: number; look: number; quietLimit: number; warn: number; down: number; lockPoll: number; lockSay: number; lockLimit: number };
+  times: { quiet: number; look: number; quietLimit: number; down: number; lockPoll: number; lockSay: number; lockLimit: number };
 }
 
 const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 8);
@@ -312,7 +309,7 @@ export class Worker {
   /** Waits for quiet without a lock, then takes the main checkout's for the restart alone. Two that wait become one: the second finds it live. */
   private async goLive(): Promise<{ ok: boolean; why: string }> {
     const { times } = this.c;
-    const from = Date.now(); let said = ""; let warned = 0; let downSince: number | null = null;
+    const from = Date.now(); let said = ""; let downSince: number | null = null;
     this.step("restart: is it needed?");
     for (;;) {
       const live = await this.look();
@@ -330,31 +327,14 @@ export class Worker {
         if (!quiet.tell) return { ok: false, why: `cannot tell whether it is quiet (${quiet.why}), so the office was not restarted; ${live.why}` };
         if (Date.now() - from > times.quietLimit) return { ok: false, why: `not quiet in ${minutes(times.quietLimit)} (${quiet.why}), so the office was not restarted; ${live.why}` };
         this.store.step(this.run.id, `waiting for a quiet moment to restart (${quiet.why})`);
-        if (!warned && Date.now() - from < times.look) this.say(`waiting for a quiet moment, at most ${minutes(times.quietLimit)}: ${quiet.why}`);
+        if (Date.now() - from < times.look) this.say(`waiting for a quiet moment, at most ${minutes(times.quietLimit)}: ${quiet.why}`);
         await sleep(times.look);
         continue;
       }
       // Having waited for the lock, everything is looked at again.
       if (await this.take("checkout")) { this.free("checkout"); continue; }
-      try {
-        await this.warnLeads(); warned++;
-        await sleep(times.warn);
-        const still = quietNow(this.c.database, times.quiet);
-        if (still.quiet) return await this.restart();
-        this.say(`not quiet any more: ${still.why}`);
-        if (warned === 2) return { ok: false, why: `twice not quiet after the warning (${still.why}), so the office was not restarted; ${live.why}` };
-      } finally { this.free("checkout"); }
+      try { return await this.restart(); } finally { this.free("checkout"); }
     }
-  }
-
-  private async warnLeads(): Promise<void> {
-    this.step("warning the leads");
-    const text = `Restarting the office in about ${Math.round(this.c.times.warn / 1000)} s, for ${short(tipOf(this.git, this.c.branch))} (${subject(this.git, this.c.branch).slice(0, 80)}). Sessions keep running; no answer needed.`;
-    let names: string[];
-    try { names = await this.c.leads(); } catch (err) { this.notes.push(`no lead was warned of the restart: ${(err as Error).message}`); return; }
-    const missed = (await Promise.all(names.map((name) => this.c.warn(name, text).then(() => null, (err: Error) => `${name} (${err.message.trim().slice(0, 120)})`)))).filter((x) => x !== null);
-    this.say(names.length ? `told: ${names.filter((n) => !missed.some((m) => m.startsWith(`${n} (`))).join(", ") || "nobody"}` : "no other lead is working");
-    if (missed.length) this.notes.push(`not sure the warning reached ${missed.join(", ")}`);
   }
 
   /** With the main checkout's lock held. */

@@ -142,7 +142,7 @@ let order: FlagOrder = [];
 const flagOrder = (tokens: ReturnType<typeof parseArgs<{ allowPositionals: true; options: typeof OPTIONS; tokens: true }>>["tokens"]): FlagOrder =>
   tokens.flatMap((t) => (t.kind === "option" ? [{ name: t.name, value: t.value }] : []));
 
-export function session(): SessionInput {
+function session(): SessionInput {
   const cwd = process.cwd();
   if (flags.harness && flags.session) return { harness: flags.harness as SessionInput["harness"], sessionId: flags.session, cwd };
   if (process.env.CLAUDE_CODE_SESSION_ID) return { harness: "claude", sessionId: process.env.CLAUDE_CODE_SESSION_ID, cwd };

@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { packagesThatDiffer, readSuite } from "../scripts/lib/land/checks.ts";
-import { backupIfMigrating, builtFrom, leadsToWarn, quietNow } from "../scripts/lib/land/live.ts";
+import { backupIfMigrating, builtFrom, quietNow } from "../scripts/lib/land/live.ts";
 import { checkoutAt, recordBuild } from "../scripts/restart-office.ts";
 
 const STAND_IN = fileURLToPath(new URL("land-stand-in.ts", import.meta.url));
@@ -28,6 +28,8 @@ process.exitCode = /fail [1-9]|BROKEN/.test(text) ? 1 : 0;
 const RESTART = (dir: string) => `${TOOL(dir, "restart")}
 import { execFileSync } from "node:child_process"; import { mkdirSync, writeFileSync } from "node:fs";
 if (!process.exitCode) {
+  // A real restart builds first, so the new office starts in a later second than the fast-forward it runs (tipAt).
+  await new Promise((r) => setTimeout(r, 1001 - Date.now() % 1000));
   const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   mkdirSync("dist", { recursive: true }); writeFileSync("dist/built-from.json", JSON.stringify({ sha, clean: true }));
   writeFileSync(${JSON.stringify(join(dir, "office.json"))}, JSON.stringify({ pid: 1, start: Date.now() }));
@@ -132,11 +134,10 @@ describe("npm run land", { concurrency: 4 }, () => {
     assert.equal(s.git(s.main, "log", "-2", "--format=%an|%ad|%B", "--date=iso-strict", "review-inbox"), s.git(s.lead, "log", "-2", "--format=%an|%ad|%B", "--date=iso-strict", "lead"));
     assert.equal(s.git(s.lead, "rev-parse", "lead"), two, "the member's branch stays where it is");
     assert.equal(s.git(s.main, "status", "--porcelain"), "");
-    assert.deepEqual(s.calls().filter((c) => c.startsWith("warn")).map((c) => c.split(":")[0]), ["warn Ann", "warn Bo"]);
     const again = await s.land(one, two);
     assert.equal(again.code, 0, again.out);
     assert.equal(s.tip(), tip);
-    for (const name of ["typecheck", "build", "test", "restart", "warn Ann"]) assert.equal(s.count(name), 1, name);
+    for (const name of ["typecheck", "build", "test", "restart"]) assert.equal(s.count(name), 1, name);
     assert.ok(s.runs().every((r) => r.copy === null || !existsSync(r.copy)));
   });
 
@@ -382,7 +383,7 @@ describe("npm run land", { concurrency: 4 }, () => {
     assert.equal(r.code, 1);
     assert.match(r.out, /landed: yes/); assert.match(r.out, /pushed: yes/);
     assert.match(r.out, /live: NO, not quiet .*Cy holds a land slot/); assert.match(r.out, /Later: npm run land -- restart/);
-    assert.equal(s.count("warn"), 0); assert.equal(s.count("restart"), 0);
+    assert.equal(s.count("restart"), 0);
     s.sql("DELETE FROM capture_lease_holders");
     const later = await s.land("restart");
     assert.equal(later.code, 0, later.out); assert.equal(s.count("restart"), 1);
@@ -485,15 +486,6 @@ test("restart-office says in dist which commit it built, and an unclean checkout
   writeFileSync(join(s.main, "src/a.ts"), "edited\n");
   recordBuild(s.main, before);
   assert.equal(builtFrom(join(s.main, "dist")), null);
-});
-
-test("every lead of a working team hears of a restart, but not the one who lands", () => {
-  const agent = (id: string, teamId: string | null, role: "lead" | "member" = "lead", status: "working" | "offline" = "working") => ({ id, name: id.toUpperCase(), teamId, role, status });
-  const world = { teams: [{ id: "t1", status: "working" as const }, { id: "t2", status: "working" as const }, { id: "t3", status: "idle" as const }],
-    agents: [agent("ann", "t1"), agent("bo", "t2"), agent("cy", "t2", "member"), agent("di", "t3"), agent("ed", "t2", "lead", "offline"), agent("flo", null)] };
-  assert.deepEqual(leadsToWarn(world, "ann"), ["BO"]);
-  assert.deepEqual(leadsToWarn(world, "cy"), ["ANN", "BO"], "a member who lands still tells every lead, their own too");
-  assert.deepEqual(leadsToWarn(world, null), ["ANN", "BO"]);
 });
 
 test("whether a landing's worker lives is asked of ps only now and then, and its end is seen at once", (t) => {
