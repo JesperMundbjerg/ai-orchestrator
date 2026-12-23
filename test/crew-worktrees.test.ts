@@ -711,9 +711,15 @@ test("work written while a crew worktree is being finished is never removed with
   writeFileSync(late, "later still\n");
   writeFileSync(join(made.path, ".DS_Store"), "finder\n");
   symlinkSync(join(root, "a.txt"), join(made.path, "node_modules"));
-  await assert.rejects(removeWorktreeWithGit(root, made.path), /contains modified or untracked files/);
+  await assert.rejects(removeWorktreeWithGit(root, made.path), /git found a file there that is not committed \(late\.txt\)/);
+  assert.ok(existsSync(join(made.path, ".DS_Store")) && existsSync(join(made.path, "node_modules")), "a refused removal has changed nothing");
   assert.equal(readFileSync(late, "utf8"), "later still\n");
   rmSync(late);
+  // Refused for something else than files, too: here a lock, as for submodules.
+  git(root, "worktree", "lock", made.path);
+  await assert.rejects(removeWorktreeWithGit(root, made.path), /locked/);
+  assert.ok(existsSync(join(made.path, ".DS_Store")) && existsSync(join(made.path, "node_modules")));
+  git(root, "worktree", "unlock", made.path);
   await removeWorktreeWithGit(root, made.path);
   assert.ok(!existsSync(made.path), "Finder's file and a dependency link do not hold it back");
   assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "a\n", "and the link's target is untouched");

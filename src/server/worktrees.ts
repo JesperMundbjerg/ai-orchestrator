@@ -166,7 +166,7 @@ function finderMetadataOnly(top: string, token: string): boolean {
  * paths with their sizes and times, so editing a file that was already dirty is a change too. The
  * count is that of `uncommitted`.
  */
-export function dirtyState(top: string, opts: { dependencyLinks?: boolean } = {}): { count: number; fingerprint: string } {
+export function dirtyState(top: string, opts: { dependencyLinks?: boolean } = {}): { count: number; paths: string[]; fingerprint: string } {
   const args = ["status", "--porcelain=v1", "-z"];
   const out = gitOutput({ cwd: top, args, timeout: 5000, maxBuffer: 20_000_000 }, () => execFileSync("git", args, { cwd: top, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000, maxBuffer: 20_000_000 }));
   const tokens = out.split("\0").filter(Boolean);
@@ -191,7 +191,7 @@ export function dirtyState(top: string, opts: { dependencyLinks?: boolean } = {}
       hash.update(`\0${st.size}:${Math.round(st.mtimeMs)}`);
     } catch { hash.update("\0-"); }
   }
-  return { count: paths.length, fingerprint: hash.digest("hex").slice(0, 16) };
+  return { count: paths.length, paths, fingerprint: hash.digest("hex").slice(0, 16) };
 }
 
 /**
@@ -317,9 +317,9 @@ export function refName(landing: { ref: string; name: string }): string {
 }
 
 /** Runs git in `cwd` without blocking the event loop; rejects with git's own message. */
-export function gitAsync(cwd: string, args: string[]): Promise<string> {
+export function gitAsync(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<string> {
   return new Promise((done, fail) => {
-    execFile("git", args, { cwd, encoding: "utf8", timeout: 60_000, maxBuffer: 50_000_000 }, (err, out, stderr) => {
+    execFile("git", args, { cwd, encoding: "utf8", timeout: 60_000, maxBuffer: 50_000_000, env: { ...process.env, ...env } }, (err, out, stderr) => {
       if (err) fail(new Error(String(stderr ?? "").trim() || err.message)); else done(String(out ?? ""));
     });
   });
@@ -340,32 +340,36 @@ export function untrack(repoRoot: string, branch: string): void {
 
 /**
  * Removes a worktree with plain `git worktree remove`, never `--force`: git itself refuses a changed or new file, also one
- * written a moment ago, and takes ignored files (a `node_modules`) with it. Only what the office never counts as work and
- * git would refuse is cleared first, by name (`clearDisposable`). Finder may write its file again before git looks, so that
- * is tried a few times. A worktree with submodules is refused by git and stays.
+ * written a moment ago, and takes ignored files (a `node_modules`) with it. A refusal over files names them. When all it
+ * refuses over is what the office never counts as work, that is cleared by name (`clearDisposable`) and it is asked again, a
+ * few times, since Finder may write its file anew. Refused for anything else (a lock, submodules), nothing has been touched.
  */
 export async function removeWorktreeWithGit(repoRoot: string, path: string): Promise<void> {
   for (let attempt = 1; ; attempt++) {
-    if (existsSync(path)) clearDisposable(path);
     try {
-      await gitAsync(repoRoot, ["worktree", "remove", path]);
+      await gitAsync(repoRoot, ["worktree", "remove", path], { LC_ALL: "C" });
       return;
     } catch (err) {
-      if (attempt >= 3 || !existsSync(path) || !listsWorktree(repoRoot, path) || uncommitted(path, { dependencyLinks: true })) throw err;
+      const said = (err as Error).message;
+      if (!/contains modified or untracked files/.test(said) || !existsSync(path)) throw err;
+      const { paths } = dirtyState(path, { dependencyLinks: true });
+      if (paths.length) throw new Error(`git found ${paths.length === 1 ? "a file" : `${paths.length} files`} there that ${paths.length === 1 ? "is" : "are"} not committed (${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ", …" : ""})`);
+      if (attempt >= 4 || !clearDisposable(path)) throw err;
     }
   }
 }
 
 /**
- * Deletes what is never work from a worktree about to be removed: untracked `.DS_Store` files, and the untracked
- * `node_modules` symlinks (`dependencyLink`), only the links, never what they point at. Nothing else is touched.
+ * Deletes what is never work from a worktree about to be removed: untracked files named exactly `.DS_Store`, and the untracked
+ * `node_modules` symlinks (`dependencyLink`), only the links, never what they point at. Nothing tracked or ignored, and
+ * nothing else, is touched. Returns how many went.
  */
-export function clearDisposable(top: string): void {
+export function clearDisposable(top: string): number {
   const args = ["status", "--porcelain=v1", "-z", "--untracked-files=all"];
   const out = gitOutput({ cwd: top, args, timeout: 5000, maxBuffer: 20_000_000 }, () => execFileSync("git", args, { cwd: top, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000, maxBuffer: 20_000_000 }));
-  for (const token of out.split("\0").filter(Boolean)) {
-    if (dependencyLink(top, token) || (token.startsWith("?? ") && basename(token.slice(3)) === ".DS_Store")) rmSync(join(top, token.slice(3)), { force: true });
-  }
+  const gone = out.split("\0").filter((token) => dependencyLink(top, token) || (token.startsWith("?? ") && basename(token.slice(3)) === ".DS_Store"));
+  for (const token of gone) rmSync(join(top, token.slice(3)), { force: true });
+  return gone.length;
 }
 
 /**
