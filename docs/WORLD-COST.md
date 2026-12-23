@@ -122,7 +122,7 @@ The shadow pass added 353 calls each time it is drawn, five times a second at mo
 
 ### The regulars ask for frames only while in view
 
-`Regulars.tsx`, `Gym.tsx` (`inSight`), `PingPong.tsx`. The gym's lifters and the ping pong rally asked for 20 frames a second wherever the founder looked. Now they ask only while they, or the shadow they cast, may be in view. Lifts and rallies go by the clock, so the first frame that shows them again has them where they should be; walks go by the frame, and keep their speed (1.6 m/s) at the still rate's longer steps. Agents who train or play do the same (`Avatar.tsx`). The lounge's pool and darts still ask wherever the founder looks (`Games.tsx`), which holds the office at 17 frames a second while someone plays them.
+`Regulars.tsx`, `Gym.tsx` (`inSight`), `PingPong.tsx`. The gym's lifters and the ping pong rally asked for 20 frames a second wherever the founder looked. Now they ask only while they, or the shadow they cast, may be in view. Lifts and rallies go by the clock, so the first frame that shows them again has them where they should be; walks go by the frame, and keep their speed (1.6 m/s) at the still rate's longer steps. Agents who train or play do the same (`Avatar.tsx`). So do the lounge's pool and darts (`Games.tsx`).
 
 | Still view, regulars out of it (two rounds) | Before | After |
 |---|---:|---:|
