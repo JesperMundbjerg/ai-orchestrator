@@ -6,12 +6,12 @@ import { meterGround } from "../meters.ts";
 import { benchNook, pondEdge, type Planting } from "../planting.ts";
 import { bankHeight, pavedRects } from "./paving.ts";
 
-const STEP = 0.3;
+const STEP = 0.45;
 /** The ground lies just over the hall's floor. */
 const GROUND_Y = 0.005;
 /** The pebbles of the pond's bank reach this far from the water. */
 const SHORE = 0.24;
-const AROUND = 72;
+const AROUND = 56;
 
 export interface GroundMesh {
   position: Float32Array;

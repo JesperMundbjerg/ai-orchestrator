@@ -25,6 +25,7 @@ const VIEWS = {
   walk: { x: -6.8, z: -1.9, yaw: 0.9, pitch: -0.35 },
   pond: { x: -6.9, z: 4.6, yaw: -0.85, pitch: -0.38 },
   bed: { x: 1.6, z: -2.3, yaw: 0.35, pitch: -0.32 },
+  border: { x: 7.2, z: 0.6, yaw: 0.75, pitch: -0.42 },
   feeders: { x: 6.2, z: 4.2, yaw: 0.95, pitch: -0.4 },
   room: { x: -4, z: -12.2, yaw: Math.PI - 0.25, pitch: -0.14 },
   above: { x: 0, z: 1.5, yaw: 0, pitch: -1.1, lift: 0.62 },
@@ -43,6 +44,15 @@ const init = () => {
   wrap("drawElements", ([m, n]) => drew(m, n));
   wrap("drawArraysInstanced", ([m, , n, k]) => drew(m, n, k));
   wrap("drawElementsInstanced", ([m, n, , k]) => drew(m, n, k));
+  // The scene, through React's own devtools hook, to time a frame drawn on its own.
+  const roots = new Set();
+  window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = { supportsFiber: true, inject: () => 1, onCommitFiberRoot: (_, r) => roots.add(r), onCommitFiberUnmount: () => {} };
+  c.store = () => {
+    let api;
+    const visit = (f) => { for (; f && !api; f = f.sibling) { const p = f.memoizedProps; if (p?.value?.getState && p.value.getState()?.scene) api = p.value; visit(f.child); } };
+    for (const r of roots) visit(r.current);
+    return api.getState();
+  };
   let bound = null;
   wrap("bindTexture", ([, t]) => { bound = t; });
   wrap("texStorage2D", ([, levels, , w, h]) => bound && c.textures.set(bound, `${w}x${h}${levels > 1 ? " with mips" : ""}`));
@@ -94,7 +104,43 @@ try {
       return least;
     });
     await page.screenshot({ path: join(out, `${args.name}-${name}.jpg`), type: "jpeg", quality: 90 });
-    rows.push({ view: name, ...row });
+    // A frame from the first command until the GPU has finished it, without the shadow pass: eight drawn
+    // and waited for together, the middle of fifteen such tries.
+    const ms = await page.evaluate(() => {
+      const { gl, scene, camera } = window.__garden.store(), g = gl.getContext(), px = new Uint8Array(4), took = [];
+      const wait = () => g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, px);
+      gl.shadowMap.needsUpdate = false;
+      for (let i = 0; i < 15; i++) { wait(); const t = performance.now(); for (let k = 0; k < 8; k++) gl.render(scene, camera); wait(); took.push((performance.now() - t) / 8); }
+      return Math.round(took.sort((a, b) => a - b)[7] * 100) / 100;
+    });
+    // Shimmer: the camera slides sideways two millimetres at a time, under a pixel; how far each pixel
+    // jumps off the line between its neighbours in time, averaged over the picture's lower part (0 to
+    // 255). Then the same without the low plants, to tell their share.
+    const [shimmer, unplanted] = await page.evaluate(() => {
+      const { gl, scene, camera } = window.__garden.store(), g = gl.getContext(), w = gl.domElement.width, h = Math.floor(gl.domElement.height * 0.6);
+      const read = () => {
+        const eye = camera.position.clone(), right = eye.clone().set(1, 0, 0).applyQuaternion(camera.quaternion).multiplyScalar(0.002), seen = [];
+        let jump = 0;
+        for (let i = 0; i < 7; i++) {
+          camera.position.add(right);
+          gl.render(scene, camera);
+          const px = new Uint8Array(w * h * 4);
+          g.readPixels(0, 0, w, h, g.RGBA, g.UNSIGNED_BYTE, px);
+          seen.push(px);
+          if (seen.length > 3) seen.shift();
+          if (seen.length === 3) for (let k = 1; k < px.length; k += 4) jump += Math.abs(seen[0][k] - 2 * seen[1][k] + seen[2][k]);
+        }
+        camera.position.copy(eye);
+        return Math.round((jump / 5 / (w * h)) * 100) / 100;
+      };
+      const all = read(), plants = [];
+      scene.traverse((o) => { if (o.material?.name === "Garden plant") plants.push(o); });
+      for (const o of plants) o.visible = false;
+      const without = read();
+      for (const o of plants) o.visible = true;
+      return [all, without];
+    });
+    rows.push({ view: name, ...row, ms, shimmer, unplanted });
   }
   const textures = await page.evaluate(() => { const n = {}; for (const t of window.__garden.textures.values()) n[t] = (n[t] ?? 0) + 1; return n; });
   await writeFile(join(out, `${args.name}.json`), JSON.stringify({ rows, textures, errors }, null, 2));

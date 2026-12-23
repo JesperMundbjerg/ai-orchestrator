@@ -67,7 +67,7 @@ export function layFlags(garden: Garden, steps: Stone[]): Flag[] {
   // The edging: a row of narrow stones just inside the garden's edge.
   const { minX, maxX, minZ, maxZ } = garden.area;
   const row = (from: number, to: number, lay: (mid: number, length: number) => Pick<Flag, "x" | "z" | "w" | "d">) => {
-    const n = Math.max(1, Math.round((to - from) / 0.62));
+    const n = Math.max(1, Math.round((to - from) / 1.2));
     for (let k = 0; k < n; k++) out.push({ ...lay(from + ((k + 0.5) / n) * (to - from), (to - from) / n), top: 0.014 + rand() * 0.006, round: 0, seed: rand() });
   };
   for (const z of [minZ + KERB / 2, maxZ - KERB / 2]) row(minX, maxX, (x, w) => ({ x, z, w, d: KERB }));
@@ -80,8 +80,8 @@ export function layFlags(garden: Garden, steps: Stone[]): Flag[] {
 export function layCobbles(garden: Garden): Array<{ x: number; y: number; z: number; size: number; turn: number; seed: number }> {
   const rand = random(9127);
   const { center, radius } = garden.pond;
-  return Array.from({ length: 100 }, (_, k) => {
-    const a = ((k + rand() * 0.9) / 100) * Math.PI * 2;
+  return Array.from({ length: 80 }, (_, k) => {
+    const a = ((k + rand() * 0.9) / 80) * Math.PI * 2;
     const out = -0.05 + 0.26 * rand() ** 1.4;
     const size = (0.07 + 0.12 * rand() ** 2) * (1 - out);
     const r = radius * pondEdge(a) + out;

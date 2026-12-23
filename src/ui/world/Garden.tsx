@@ -2,7 +2,6 @@ import { useFrame } from "@react-three/fiber";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import {
   BufferGeometry,
-  CircleGeometry,
   Color,
   ConeGeometry,
   CylinderGeometry,
@@ -22,11 +21,12 @@ import type { Garden } from "./building.ts";
 import type { Vec2 } from "./spatial.ts";
 import { type Planting, type Tree } from "./planting.ts";
 import { GardenGround } from "./garden/Ground.tsx";
+import { GardenPlants } from "./garden/Plants.tsx";
 import { TIME } from "./garden/materials.ts";
 
-// The garden as it grows: every tree, plant and rock is an instance of one of a few shared shapes
-// (its ground, paving and pond are garden/Ground.tsx), so the whole garden is a couple of dozen draw calls however much grows in it.
-// Leaves, grasses and flowers sway in the vertex shader, on one clock; the ducks, birds,
+// The garden as it grows: every tree and rock is an instance of one of a few shared shapes, its low
+// plants are one mesh (garden/Plants.tsx) and its ground, paving and pond five (garden/Ground.tsx), so
+// the whole garden is a couple of dozen draw calls however much grows in it. Leaves sway in the vertex shader, on one clock; the ducks, birds,
 // butterflies and the fountain's spray move by a handful of matrices a frame.
 
 /**
@@ -82,23 +82,6 @@ function leafShape() {
   return g;
 }
 
-/** A clump of grass blades a unit tall and about a unit across, each blade leaning out its own way. */
-function bladesShape(blades = 11) {
-  const pos: number[] = [];
-  for (let k = 0; k < blades; k++) {
-    const a = k * 2.39996;
-    const [cx, cz] = [Math.cos(a), Math.sin(a)];
-    const lean = 0.18 + (k % 3) * 0.1;
-    const base: Vec2 = [cx * 0.1, cz * 0.1];
-    const w = 0.045;
-    pos.push(base[0] - cz * w, 0, base[1] + cx * w, base[0] + cz * w, 0, base[1] - cx * w, base[0] + cx * lean, 1 - (k % 4) * 0.12, base[1] + cz * lean);
-  }
-  const g = new BufferGeometry();
-  g.setAttribute("position", new Float32BufferAttribute(pos, 3));
-  g.computeVertexNormals();
-  return g;
-}
-
 /** A wing, from its root at the body out along +x: birds and butterflies alike. */
 function wingShape() {
   const p: Vec2[] = [[0, 0.45], [0.8, 0.5], [1, 0.05], [0.55, -0.45], [0, -0.3]];
@@ -115,11 +98,8 @@ const SHAPES = {
   crown: new IcosahedronGeometry(0.5, 1),
   cone: new ConeGeometry(0.5, 1, 7).translate(0, 0.5, 0),
   leaf: leafShape(),
-  blades: bladesShape(),
   bloom: new IcosahedronGeometry(0.5, 0),
-  cover: new CylinderGeometry(0.5, 0.5, 1, 9).translate(0, 0.5, 0),
   rock: new DodecahedronGeometry(0.5, 0),
-  lily: new CircleGeometry(0.5, 12, 0.4, Math.PI * 2 - 0.8).rotateX(-Math.PI / 2),
   wing: wingShape(),
 };
 type Part = keyof typeof SHAPES;
@@ -129,11 +109,8 @@ const MATERIALS: Record<Exclude<Part, "wing">, Material> = {
   crown: swaying(0.05, "y", 0.5),
   cone: swaying(0.035, "y", 0),
   leaf: swaying(0.1, "z", 0, true),
-  blades: swaying(0.22, "y", 0, true),
   bloom: swaying(0.1, "y", 3),
-  cover: still(1),
   rock: still(0.95),
-  lily: still(0.7, true, true),
 };
 /** What casts a shadow: trees and rocks; the low planting only receives them. */
 const CASTS = new Set<Part>(["trunk", "crown", "cone", "rock"]);
@@ -147,12 +124,6 @@ const PALETTE = {
   birch: ["#8dbb4f", "#9cc25a", "#7fb04a", "#a8c65e"],
   conifer: ["#2f5d3a", "#35694a", "#2c5a44", "#3e6f4f"],
   palm: ["#5c9a3d", "#6aa844", "#4f8f3a"],
-  shrub: ["#4a7d3a", "#557f35", "#3d6e3f", "#6b8f3a", "#5a8a5a"],
-  fern: ["#5d9a3f", "#6aa545", "#4f8a38", "#74ad4c"],
-  grass: ["#8aa25a", "#a6a86a", "#c9b877", "#6f9a6a", "#7fa39a"],
-  reeds: ["#6f8d45", "#7d9650", "#8a9a55"],
-  cover: ["#6c9a45", "#5f8f3f", "#7fa64d", "#4f7f3c", "#8aae55", "#98b860"],
-  flowers: ["#e8604c", "#f2b134", "#f4e9d8", "#c46bd1", "#ef8fb1", "#6f8fe8", "#f47c2c", "#ffd84d", "#ffffff", "#b0306a"],
   rock: ["#9a968d", "#a8a39a", "#8c8983", "#b2aa9c", "#7f7c76"],
 };
 
@@ -240,85 +211,13 @@ function tree(parts: Parts, t: Tree) {
   }
 }
 
-/** Everything that grows, and the rocks, stones and lily pads, as instances. */
+/** The trees and the rocks, as instances. */
 function grow(planting: Planting, outside: Tree[]): Record<Part, Batch> {
   const parts = new Parts();
   for (const t of [...planting.trees, ...outside]) tree(parts, t);
-  for (const p of planting.plants) {
-    const [x, z] = p.pos;
-    const h = (k: number) => hash(p.seed, k);
-    const yaw = h(1) * Math.PI * 2;
-    const { radius: r, height } = p;
-    if (p.kind === "shrub") {
-      // Now and then one with copper leaves.
-      const color = h(12) > 0.93 ? "#8a5a48" : pick(PALETTE.shrub, h(2));
-      parts.add("crown", [x, height * 0.45, z], [2 * r, height * 0.9, 2 * r * 0.9], [0, yaw, 0], color, h(3));
-      const more = Math.floor(h(4) * 3);
-      for (let k = 0; k < more; k++) {
-        const a = yaw + k * 2.4;
-        parts.add("crown", [x + Math.sin(a) * r * 0.45, height * 0.32, z + Math.cos(a) * r * 0.45], [1.2 * r, height * 0.6, 1.2 * r], [0, a, 0], color, h(5 + k));
-      }
-      // Some are in flower.
-      if (h(9) > 0.8) {
-        const bloom = pick(["#f4e9d8", "#ef8fb1", "#8fa8e8", "#ffffff"], h(10));
-        for (let k = 0; k < 7; k++) {
-          const a = k * 2.4 + yaw;
-          const d = r * 0.6 * h(11 + k);
-          parts.add("bloom", [x + Math.sin(a) * d, height * (0.7 + 0.25 * h(20 + k)), z + Math.cos(a) * d], [0.16, 0.14, 0.16], [0, a, 0], bloom, h(30 + k));
-        }
-      }
-    } else if (p.kind === "fern") {
-      const color = pick(PALETTE.fern, h(2));
-      const fronds = 6 + Math.floor(h(3) * 3);
-      for (let k = 0; k < fronds; k++) parts.add("leaf", [x, 0.02, z], [r * 1.3, height * 1.6, r * 1.1], [-(0.45 + h(10 + k) * 0.45), yaw + (k / fronds) * Math.PI * 2, 0], color, h(20 + k));
-    } else if (p.kind === "grass" || p.kind === "reeds") {
-      const reeds = p.kind === "reeds";
-      parts.add("blades", [x, 0, z], [r * (reeds ? 1.5 : 2), height, r * (reeds ? 1.5 : 2)], [0, yaw, 0], pick(reeds ? PALETTE.reeds : PALETTE.grass, h(2)), h(3));
-      // Reeds carry bulrush heads; some grasses a plume.
-      const heads = reeds ? 3 : h(4) > 0.7 ? 2 : 0;
-      for (let k = 0; k < heads; k++) {
-        const a = yaw + k * 2.2;
-        parts.add("bloom", [x + Math.sin(a) * r * 0.35, height * (0.8 + 0.1 * k), z + Math.cos(a) * r * 0.35], reeds ? [0.06, 0.2, 0.06] : [0.07, 0.16, 0.07], [0, a, 0], reeds ? "#5a3d26" : "#e6dcb8", h(5 + k));
-      }
-    } else if (p.kind === "flowers") {
-      parts.add("crown", [x, height * 0.2, z], [2 * r, height * 0.45, 2 * r], [0, yaw, 0], pick(PALETTE.fern, h(2)), h(3));
-      const color = pick(PALETTE.flowers, h(4));
-      const mixed = h(5) > 0.75;
-      if (h(6) > 0.78) {
-        // Spires, as lupins and foxgloves have.
-        for (let k = 0; k < 3; k++) {
-          const a = yaw + k * 2.1;
-          parts.add("cone", [x + Math.sin(a) * r * 0.45, height * 0.3, z + Math.cos(a) * r * 0.45], [0.09, height * (0.9 + 0.3 * h(7 + k)), 0.09], [0, a, 0], mixed ? pick(PALETTE.flowers, h(8 + k)) : color, h(12 + k));
-        }
-      } else {
-        const blooms = 4 + Math.floor(h(7) * 4);
-        for (let k = 0; k < blooms; k++) {
-          const a = yaw + k * 2.39996;
-          const d = r * 0.75 * Math.sqrt(h(10 + k));
-          const size = 0.07 + h(20 + k) * 0.05;
-          parts.add("bloom", [x + Math.sin(a) * d, height * (0.6 + 0.4 * h(30 + k)), z + Math.cos(a) * d], [size, size * 0.8, size], [0, a, 0], mixed ? pick(PALETTE.flowers, h(40 + k)) : color, h(50 + k));
-        }
-      }
-    } else if (p.kind === "cover") {
-      parts.add("cover", [x, 0.004, z], [2 * r, height, 2 * r * 0.85], [0, yaw, 0], pick(PALETTE.cover, h(2)), h(3));
-      if (h(4) > 0.65) {
-        const dot = pick(["#ffffff", "#ffe066", "#c9a6f0"], h(5));
-        for (let k = 0; k < 6; k++) {
-          const a = k * 2.39996 + yaw;
-          const d = r * 0.7 * Math.sqrt(h(6 + k));
-          parts.add("bloom", [x + Math.sin(a) * d, height + 0.02, z + Math.cos(a) * d], [0.05, 0.04, 0.05], [0, 0, 0], dot);
-        }
-      }
-    }
-  }
   for (const r of planting.rocks) {
     const h = (k: number) => hash(r.seed, k);
     parts.add("rock", [r.pos[0], r.height * 0.32, r.pos[1]], [2 * r.radius, r.height, 2 * r.radius * (0.75 + 0.2 * h(1))], [(h(2) - 0.5) * 0.3, h(3) * 6, (h(4) - 0.5) * 0.3], pick(PALETTE.rock, h(5)), h(6));
-  }
-  for (const l of planting.lilies) {
-    const h = (k: number) => hash(l.seed, k);
-    parts.add("lily", [l.pos[0], 0.056, l.pos[1]], [2 * l.radius, 1, 2 * l.radius], [0, h(1) * 6, 0], "#5e9a4f", h(2));
-    if (h(3) > 0.55) parts.add("bloom", [l.pos[0] + 0.03, 0.09, l.pos[1]], [0.1, 0.07, 0.1], [0, 0, 0], h(4) > 0.5 ? "#f7c6d9" : "#fbf6ea");
   }
   return parts.batches;
 }
@@ -346,6 +245,7 @@ export function GardenScene({ garden, planting, outside }: { garden: Garden; pla
   return (
     <group>
       <GardenGround garden={garden} planting={planting} />
+      <GardenPlants planting={planting} />
       {(Object.keys(batches) as Part[]).filter((p) => p !== "wing").map((p) => <Instances key={p} part={p} batch={batches[p]} />)}
       <Life garden={garden} planting={planting} />
     </group>

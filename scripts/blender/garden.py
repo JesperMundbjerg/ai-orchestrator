@@ -1,5 +1,6 @@
 # The office garden's own things, built from nothing in Blender: the atlas everything in it is
-# painted from (garden_paint.py), the pond's cobble and the stone fountain. src/ui/world/garden/
+# painted from (garden_paint.py, garden_leaves.py), the pond's cobble, the stone fountain and the
+# low plants (garden_plants.py). src/ui/world/garden/
 # lays them out; docs/GARDEN.md describes them.
 #
 #   /opt/homebrew/bin/blender -b --factory-startup -P scripts/blender/garden.py -- \
@@ -14,8 +15,11 @@ import sys
 import bpy
 import numpy as np
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import garden_leaves as leaves  # noqa: E402
 import garden_paint as paint  # noqa: E402
+import garden_plants as plants  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
@@ -114,37 +118,37 @@ def lathe(profile, sides, flutes=0.0, tile=0.5):
 def fountain(mat):
     """A stone bowl on a turned foot: its lip at 0.635 (a bird lands there), standing on the pond's floor."""
     profile = [
-        (0.30, 0.0), (0.30, 0.09), (0.285, 0.115), (0.215, 0.13), (0.19, 0.155), (0.165, 0.18),
-        (0.12, 0.23), (0.105, 0.30), (0.115, 0.37), (0.145, 0.405), (0.15, 0.43), (0.125, 0.45),
+        (0.30, 0.0), (0.30, 0.10), (0.215, 0.13), (0.165, 0.18),
+        (0.12, 0.23), (0.105, 0.30), (0.145, 0.405), (0.125, 0.45),
         (0.17, 0.465, 1), (0.31, 0.505, 1), (0.40, 0.56, 1), (0.43, 0.60, 0.3), (0.455, 0.615), (0.46, 0.635),
         (0.445, 0.648), (0.415, 0.646), (0.395, 0.628), (0.38, 0.60),
     ]
-    mesh("fountain", *lathe(profile, 32, 0.022), mat)
+    mesh("fountain", *lathe(profile, 20, 0.022), mat)
 
 
 def cobble(mat):
-    """A water-worn stone a unit across, low in triangles: an icosphere pushed about and flattened."""
-    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=0.5)
-    ob = bpy.context.active_object
-    ob.name = ob.data.name = "cobble"
-    ob.data.materials.append(mat)
+    """A water-worn stone a unit across, only its upper half: the rest is always in the ground."""
     rng = np.random.default_rng(0xC0BB)
-    pushes = [(rng.normal(size=3), rng.uniform(0.02, 0.05)) for _ in range(7)]
-    for v in ob.data.vertices:
-        d = np.array(v.co) / 0.5
-        r = 0.5 + sum(a * math.sin(3.1 * float(np.dot(d, p)) + i) for i, (p, a) in enumerate(pushes)) * 0.45
-        x, y, z = d * r
-        v.co = (x, y * 0.82, z * 0.62)
-    ob.data.polygons.foreach_set("use_smooth", [True] * len(ob.data.polygons))
-    ob.data.update()
+    verts, faces, n = [(0.02, 0.33, -0.01)], [], 7
+    for r, y in ((0.33, 0.25), (0.5, -0.06)):
+        for k in range(n):
+            a = k / n * 2 * math.pi
+            rr = r * (1 + rng.uniform(-0.1, 0.1))
+            verts.append((math.sin(a) * rr, y + rng.uniform(-0.02, 0.02), math.cos(a) * rr * 0.84))
+    for k in range(n):
+        q = (k + 1) % n
+        faces += [(0, 1 + k, 1 + q), (1 + k, 1 + n + k, 1 + n + q, 1 + q)]
+    mesh("cobble", verts, [(x, z) for x, _, z in verts], faces, mat)
 
 
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     colour, normal = paint.paint_atlas()
+    leaves.paint_leaves(colour, normal)
     mat = material(image("garden-colour", colour, "sRGB"), image("garden-normal", normal, "Non-Color"))
     fountain(mat)
     cobble(mat)
+    plants.build(mesh, mat)
     bpy.ops.export_scene.gltf(
         filepath=OUT, export_format="GLB", export_image_format="AUTO",
         export_animations=False, export_skins=False, export_yup=True, export_apply=False,

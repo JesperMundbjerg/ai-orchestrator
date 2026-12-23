@@ -3,6 +3,7 @@
 // eagle is (Bird.tsx), so the office opens with its garden in it.
 import { Mesh, MeshStandardMaterial, type BufferGeometry, type Texture } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { gardenMaterials } from "./materials.ts";
 
 export interface GardenModel {
   colour: Texture;
@@ -28,3 +29,6 @@ export const gardenModel: GardenModel | null = await new GLTFLoader().loadAsync(
   console.error("the garden model did not load", error);
   return null;
 });
+
+/** The surfaces painted from it. */
+export const MATERIALS = gardenModel && gardenMaterials(gardenModel);

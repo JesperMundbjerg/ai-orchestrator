@@ -1,7 +1,7 @@
 // The garden's surfaces: the ground, its stones and the water, each a standard material (so the
 // office's light, shadows and fog fall on them) that takes its colour and relief from the garden's
 // atlas in the shader. Nothing here runs per frame but the one clock the garden sways by.
-import { MeshStandardMaterial, type Texture, type WebGLProgramParametersWithUniforms } from "three";
+import { CustomBlending, DoubleSide, MeshStandardMaterial, OneFactor, ZeroFactor, type Texture, type WebGLProgramParametersWithUniforms } from "three";
 
 /** The clock everything in the garden moves by. */
 export const TIME = { value: 0 };
@@ -11,6 +11,7 @@ const COMMON = /* glsl */ `
 uniform sampler2D uAtlas;
 uniform sampler2D uRelief;
 varying vec3 vAt;
+const float SOFT = 1.3;
 const float GRASS = 0.0, MULCH = 1.0, GRAVEL = 2.0, STONE = 3.0;
 // A tile repeats inside its own square of the atlas; its padding holds for four mip levels, so no
 // further ones are asked for.
@@ -18,7 +19,7 @@ void tile(vec2 uv, vec2 dx, vec2 dy, out vec2 at, out vec2 gx, out vec2 gy) {
   float far = max(dot(dx, dx), dot(dy, dy)) * 50176.0;
   float keep = min(1.0, 14.0 / sqrt(max(far, 1e-6))) * 0.21875;
   at = fract(uv) * 0.21875 + vec2(0.015625, 0.765625);
-  gx = dx * keep; gy = dy * keep;
+  gx = dx * keep * SOFT; gy = dy * keep * SOFT;
 }
 vec4 paint(float kind, vec2 uv, vec2 dx, vec2 dy) {
   vec2 at, gx, gy;
@@ -117,7 +118,8 @@ const GROUND: Surface = {
     n = relief(MULCH, p * 0.9, dx * 0.9, dy * 0.9) * on;
     onGrass -= on;
     float tuft = smoothstep(0.42, 0.62, mid + (g.a - 0.5) * 0.5);
-    vec3 seam = mix(s.rgb * vec3(0.6, 0.62, 0.55), lawn * 0.72, tuft);
+    // Dry, sandy earth: dark joints would draw a net over the whole clearing.
+    vec3 seam = mix(mix(s.rgb, vec3(0.3, 0.25, 0.18), 0.5) * mix(0.8, 1.05, mid), lawn * 0.85, tuft);
     c = mix(c, seam, joint);
     n *= 1.0 - joint;
     onGrass = mix(onGrass, tuft, joint);
@@ -192,7 +194,7 @@ const FLAG: Surface = {
   // Damp earth and moss creep in from the joints; the middle is walked clean.
   float grime = smoothstep(0.5, 1.0, vEdge + (noise(vAt.xz * 9.0) - 0.5) * 0.35);
   float green = smoothstep(0.35, 0.7, noise(vAt.xz * 1.3 + 4.0));
-  diffuseColor.rgb = mix(diffuseColor.rgb, mix(vec3(0.12, 0.095, 0.065), vec3(0.11, 0.14, 0.045), green), grime * 0.6);
+  diffuseColor.rgb = mix(diffuseColor.rgb, mix(vec3(0.2, 0.165, 0.115), vec3(0.15, 0.18, 0.07), green), grime * 0.5);
   diffuseColor.rgb *= 0.86 + 0.24 * noise(vAt.xz * 0.6 + 11.0);`],
 };
 
@@ -260,6 +262,58 @@ const WATER: Surface = {
   }`],
 };
 
+/**
+ * Leaves and petals: cards cut out of the atlas, softened at their edge by the canvas's multisampling
+ * and never blended. A plant is a unit tall and wide before its instance sizes it. What is painted
+ * without a colour of its own, the petals, takes the instance's; leaves only vary a little from plant to plant.
+ */
+const PLANT: Surface = {
+  name: "plant",
+  roughness: 0.78,
+  vertex: ["uniform float uTime;\nattribute vec4 plant;\nattribute vec3 dye;\nvarying vec2 vLeaf;\nvarying float vOpen;\nvarying float vOwn;\nvarying vec3 vDye;", "", /* glsl */ `
+    vLeaf = uv;
+    vOpen = plant.z;
+    vOwn = plant.w;
+    vDye = dye;
+    // The whole plant sways together, further the higher it stands.
+    float phase = plant.x * 0.63 + plant.y * 0.41 + (position.x - plant.x) * 1.5;
+    float bend = position.y * position.y * 0.07;
+    transformed.x += (sin(uTime * 1.6 + phase) * 0.65 + sin(uTime * 0.7 + phase * 1.7) * 0.35) * bend;
+    transformed.z += cos(uTime * 1.3 + phase) * bend * 0.5;`],
+  fragment: ["varying vec2 vLeaf;\nvarying float vOpen;\nvarying float vOwn;\nvarying vec3 vDye;", /* glsl */ `
+  vec3 dye = vDye;
+  // Read a little softer than sharpest: fine leaves would glitter as the view moves.
+  vec4 s = texture2D(uAtlas, vLeaf, 0.7);
+  // Cut-outs thin out in small mips; this gives them their cover back further off.
+  vec2 span = fwidth(vLeaf) * 1024.0;
+  diffuseColor.a = clamp((s.a - 0.5) * (1.0 + 0.2 * max(0.0, log2(max(span.x, span.y)))) + 0.5, 0.0, 1.0);
+  float high = max(s.r, max(s.g, s.b)), low = min(s.r, min(s.g, s.b));
+  float petal = 1.0 - smoothstep(0.08, 0.2, (high - low) / max(high, 0.02));
+  vec3 leaf = s.rgb * mix(vec3(0.82, 0.95, 0.92), vec3(1.28, 1.12, 0.86), vOwn) * 1.25;
+  // Petals: the dye, deeper where the painting is dark, paler at its brightest.
+  vec3 flower = mix(dye * (0.12 + s.r * 1.45), vec3(1.0), smoothstep(0.75, 1.0, s.r) * 0.12);
+  diffuseColor.rgb = mix(leaf, flower, petal) * mix(0.34, 1.0, vOpen);
+  vec2 n = texture2D(uRelief, vLeaf, 1.0).xy * 2.0 - 1.0;
+  vec3 px = dFdx(vAt), py = dFdy(vAt);
+  vec2 ux = dFdx(vLeaf), uy = dFdy(vLeaf);
+  float turned = ux.x * uy.y - ux.y * uy.x;
+  if (abs(turned) > 1e-12) {
+    vec3 along = normalize((px * uy.y - py * ux.y) / turned + 1e-6), down = normalize((py * ux.x - px * uy.x) / turned + 1e-6);
+    gardenNormal = normalize(gardenNormal + (along * n.x - down * n.y) * 0.55 / max(1.0, max(span.x, span.y)));
+  }`, /* glsl */ `
+  // The sun shining through a leaf seen against it.
+  #if NUM_DIR_LIGHTS > 0
+  totalEmissiveRadiance += diffuseColor.rgb * directionalLights[0].color * 0.07 * vOpen * max(0.0, dot(normalize(vViewPosition), -directionalLights[0].direction) + 0.35);
+  #endif`],
+};
+
 export function gardenMaterials(atlas: { colour: Texture; normal: Texture }) {
-  return { ground: surface(atlas, GROUND), flag: surface(atlas, FLAG), cobble: surface(atlas, COBBLE), fountain: surface(atlas, FOUNTAIN), water: surface(atlas, WATER) };
+  const plant = surface(atlas, PLANT);
+  Object.assign(plant, {
+    side: DoubleSide, alphaTest: 0.5, alphaToCoverage: true,
+    // The alpha only says how much of a pixel an edge covers. Kept out of the canvas's own alpha, or
+    // the page behind the canvas shines through every leaf's edge as a pale, glittering dot.
+    blending: CustomBlending, blendSrc: OneFactor, blendDst: ZeroFactor, blendSrcAlpha: ZeroFactor, blendDstAlpha: OneFactor,
+  });
+  return { plant, ground: surface(atlas, GROUND), flag: surface(atlas, FLAG), cobble: surface(atlas, COBBLE), fountain: surface(atlas, FOUNTAIN), water: surface(atlas, WATER) };
 }

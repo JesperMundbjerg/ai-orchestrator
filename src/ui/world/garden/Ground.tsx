@@ -3,14 +3,12 @@ import { BufferAttribute, BufferGeometry, Color, Euler, InstancedBufferAttribute
 import type { Garden } from "../building.ts";
 import { pondEdge, type Planting } from "../planting.ts";
 import { groundMesh } from "./ground.ts";
-import { gardenMaterials } from "./materials.ts";
-import { gardenModel } from "./model.ts";
+import { gardenModel, MATERIALS } from "./model.ts";
 import { layCobbles, layFlags } from "./paving.ts";
 
 // The garden's ground, stones and pond: six draw calls however big the garden is. The ground and the
 // water are a mesh each, the flat stones one instanced shape cut to size in the shader, the cobbles another.
 
-const MATERIALS = gardenModel && gardenMaterials(gardenModel);
 const FLAG_TINTS = ["#bfb39e", "#aea698", "#c8bca4", "#a5a19b", "#b9aa95", "#9f9c97", "#c0b7a9", "#b3a48e"];
 const COBBLE_TINTS = ["#a39d92", "#8a857d", "#b8ab97", "#75726e", "#9a8872", "#c4bdb0"];
 const pick = (list: string[], s: number) => list[Math.floor(s * 997) % list.length]!;
@@ -85,11 +83,10 @@ function Cobbles({ garden }: { garden: Garden }) {
 const WATER_Y = 0.05;
 /** The pond's water and the water in the fountain's bowl, as one mesh, each point knowing how deep it is. */
 function waterShape(radius: number): BufferGeometry {
-  const [around, rings] = [64, 7];
   const position: number[] = [];
   const deep: number[] = [];
   const index: number[] = [];
-  const disc = (y: number, edge: (a: number) => number, depth: (fromEdge: number) => number) => {
+  const disc = (around: number, rings: number, y: number, edge: (a: number) => number, depth: (fromEdge: number) => number) => {
     const first = position.length / 3;
     for (let q = 0; q <= rings; q++) for (let k = 0; k <= around; k++) {
       const a = (k / around) * Math.PI * 2;
@@ -103,8 +100,8 @@ function waterShape(radius: number): BufferGeometry {
     }
   };
   // Shelving gently from the bank, then falling to its floor.
-  disc(WATER_Y, (a) => radius * pondEdge(a) + 0.03, (e) => 0.6 * Math.min(1, e / 0.75) ** 1.25);
-  disc(0.632, () => 0.4, (e) => 0.09 * Math.min(1, e / 0.2));
+  disc(56, 5, WATER_Y, (a) => radius * pondEdge(a) + 0.03, (e) => 0.6 * Math.min(1, e / 0.75) ** 1.25);
+  disc(20, 2, 0.632, () => 0.4, (e) => 0.09 * Math.min(1, e / 0.2));
   const g = new BufferGeometry();
   g.setAttribute("position", new BufferAttribute(new Float32Array(position), 3));
   g.setAttribute("normal", new BufferAttribute(new Int8Array(position.map((_, i) => (i % 3 === 1 ? 127 : 0))), 3, true));
