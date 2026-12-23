@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Box3, Frustum, PerspectiveCamera, BufferGeometry, BufferAttribute, Group, type WebGLRenderer, Matrix4, MeshBasicMaterial, Texture, Vector3 } from "three";
-import { FOREST, Forest, LAST, shapeOf } from "../src/ui/world/flora/forest.ts";
+import { FOREST, Forest, LAST, shapeOf, snowOn } from "../src/ui/world/flora/forest.ts";
 import { GARDEN, rockStanding, treeStanding } from "../src/ui/world/flora/garden.ts";
 import { SHADE_ROOM } from "../src/ui/world/flora/groundShade.ts";
 import { STEP, Stand, THIN, TURN, drawnAt, lightAt, viewOf } from "../src/ui/world/flora/stand.ts";
@@ -159,8 +159,11 @@ test("the off-piste's trees and rocks are as wide as what the eagle meets of the
     const o = solid[i]!, wide = Math.hypot(t.matrix[0]!, t.matrix[2]!), { crown, top } = shapes.get(t.shape)!.fit;
     assert.ok(Math.hypot(t.x - o.x, t.z - o.z) < 1e-9 && Math.abs(crown * wide - o.r) < 0.02, `${t.shape} ${i}: ${(crown * wide).toFixed(2)} m wide, met at ${o.r.toFixed(2)} m`);
     assert.ok(t.y <= area.groundAt(o.x, o.z) + 0.3 && t.y > area.groundAt(o.x, o.z) - 1.5, `${i} stands in the snow`);
+    assert.equal(t.snow, snowOn(o.x, t.y, o.z));
     if (o.kind === OBSTACLE.pine) assert.ok(top * t.matrix[5]! > 2.4 && top * t.matrix[5]! < 4.9, "a young spruce");
   });
+  assert.ok(all.filter((t) => t.snow! > 0.9).length > all.length * 0.8, "snow lies on them");
+  assert.equal(snowOn(70, 2, 60), 0, "and none in the forest by the lake");
   // From any eye over it, near the snow, every one is drawn by some version and none is left out for room.
   for (const a of solid) for (const [dx, dz] of [[0, 0], [6, 0], [-6, 0], [0, 6], [0, -6]] as const) {
     const eye = [a.x + dx, area.groundAt(a.x, a.z) + 2, a.z + dz] as const, used = new Map<string, number>();

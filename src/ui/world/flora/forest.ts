@@ -3,6 +3,7 @@
 // keeps its spot, size and turn; only its shape and tint are chosen here.
 import { Color, Group, type Camera, type MeshLambertMaterial, type Scene, type WebGLRenderer } from "three";
 import type { Kind, Place } from "../wilds/land.ts";
+import { WORLD } from "../regions/index.ts";
 import { HAND_OVER, hazed } from "../wilds/haze.ts";
 import { GroundShade } from "./groundShade.ts";
 import { floraMaterial } from "./material.ts";
@@ -39,6 +40,12 @@ export function shapeOf(kind: Kind, x: number, z: number): string {
   return `${kind}_${own(x, z, 1) < 0.5 ? "a" : "b"}`;
 }
 
+/** How much snow lies on a tree or rock whose foot is here: as on the ground under it, once that is mostly white. */
+export function snowOn(x: number, y: number, z: number): number {
+  const t = Math.min(1, Math.max(0, (WORLD.snow(x, z, y) - 0.35) / 0.5));
+  return t * t * (3 - 2 * t);
+}
+
 export class Forest {
   readonly stand: Stand;
   readonly shade: GroundShade;
@@ -66,7 +73,7 @@ export class Forest {
   get batches(): number { return this.stand.draws.length + 1; }
   /** The land's places, whenever its chunks change. */
   plant(places: readonly Place[]): void {
-    this.stand.plant(places.map((p): Standing => ({ x: p.x, y: p.y, z: p.z, matrix: placed(p.x, p.y, p.z, p.yaw, p.size, p.size), tint: tintOf(p.kind, p.x, p.z), shape: shapeOf(p.kind, p.x, p.z) })));
+    this.stand.plant(places.map((p): Standing => ({ x: p.x, y: p.y, z: p.z, matrix: placed(p.x, p.y, p.z, p.yaw, p.size, p.size), tint: tintOf(p.kind, p.x, p.z), shape: shapeOf(p.kind, p.x, p.z), snow: p.kind === "grass" || p.kind === "shore" ? 0 : snowOn(p.x, p.y, p.z) })));
     this.shade.plant(places);
   }
   /** Chooses what is in reach of an eye here, and in its view if given; true when it wrote the instances. */

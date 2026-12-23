@@ -33,8 +33,8 @@ const inView = (along: number, distance: number, half: number): boolean => {
   const near = REACH + STEP;
   return distance <= near || Math.acos(Math.max(-1, Math.min(1, along / distance))) < half + TURN + Math.asin(near / distance);
 };
-/** One thing: where it stands, its matrix (column by column), its tint (linear), and the shape that draws it. */
-export interface Standing { x: number; y: number; z: number; matrix: ArrayLike<number>; tint: readonly [number, number, number]; shape: string }
+/** One thing: where it stands, its matrix (column by column), its tint (linear), the shape that draws it, and how much snow lies on it (0 to 1). */
+export interface Standing { x: number; y: number; z: number; matrix: ArrayLike<number>; tint: readonly [number, number, number]; shape: string; snow?: number }
 
 export const drawnAt = (c: Cast, distance: number): boolean => distance < c.to + STEP;
 /** The lighter draw takes over only where, wherever the eye goes before it is asked again, nothing is left to take in. */
@@ -73,6 +73,8 @@ export class Stand {
         const mesh = new InstancedMesh(geometry, material, cast.room);
         mesh.instanceColor = new InstancedBufferAttribute(new Float32Array(cast.room * 3), 3);
         mesh.instanceMatrix.setUsage(DynamicDrawUsage); mesh.instanceColor.setUsage(DynamicDrawUsage);
+        const snow = new InstancedBufferAttribute(new Float32Array(cast.room), 1);
+        snow.setUsage(DynamicDrawUsage); geometry.setAttribute("floraSnow", snow);
         mesh.name = `flora ${called}`; mesh.count = 0; mesh.frustumCulled = false;
         if (shadows && shade) {
           mesh.castShadow = mesh.receiveShadow = true;
@@ -116,10 +118,11 @@ export class Stand {
       const i = mesh.count++;
       mesh.instanceMatrix.array.set(t.matrix, i * 16);
       mesh.instanceColor!.array.set(t.tint, i * 3);
+      snowOf(mesh).array[i] = t.snow ?? 0;
     }
     for (const mesh of this.draws) {
       if (!mesh.count) continue;
-      for (const a of [mesh.instanceMatrix, mesh.instanceColor!]) { a.clearUpdateRanges(); a.addUpdateRange(0, mesh.count * a.itemSize); a.needsUpdate = true; }
+      for (const a of [mesh.instanceMatrix, mesh.instanceColor!, snowOf(mesh)]) { a.clearUpdateRanges(); a.addUpdateRange(0, mesh.count * a.itemSize); a.needsUpdate = true; }
     }
     return true;
   }
@@ -129,6 +132,8 @@ export class Stand {
     this.meshes.clear(); this.light.clear();
   }
 }
+
+const snowOf = (mesh: InstancedMesh) => mesh.geometry.getAttribute("floraSnow") as InstancedBufferAttribute;
 
 /** The model's vertices under a geometry of the stand's own, for its reach, with this index, the last of which only casts its shadow. */
 function shared(shape: BufferGeometry, index: BufferAttribute | null): BufferGeometry {

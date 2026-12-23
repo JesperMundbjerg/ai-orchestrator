@@ -6,7 +6,7 @@ import { Group, type Camera, type MeshLambertMaterial, type Scene, type WebGLRen
 import { floraMaterial } from "../../flora/material.ts";
 import type { FloraModel } from "../../flora/model.ts";
 import { Stand, own, placed, type Cast, type Standing, type View } from "../../flora/stand.ts";
-import { tintOf } from "../../flora/forest.ts";
+import { snowOn, tintOf } from "../../flora/forest.ts";
 import { hazed } from "../../wilds/haze.ts";
 import { OBSTACLE, OBSTACLES, PINE_R, ROCK_R } from "./offPiste.ts";
 import type { SkiArea } from "./ski.ts";
@@ -28,7 +28,7 @@ export function offPisteStanding(model: FloraModel, area: SkiArea, ox: number, o
     let y = Infinity;
     for (let k = 0; k < 6; k++) y = Math.min(y, area.groundAt(o.x + Math.sin(k) * o.r, o.z + Math.cos(k) * o.r));
     const wide = ((pine ? PINE_R : ROCK_R) / crown) * o.size, tall = ((pine ? SPRUCE * (0.94 + 0.12 * own(o.x, o.z, 4)) : ROCK) / top) * o.size;
-    return { x: o.x, y, z: o.z, matrix: placed(o.x - ox, y, o.z - oz, o.yaw, wide, tall), tint: tintOf(pine ? "pine" : "rock", o.x, o.z), shape };
+    return { x: o.x, y, z: o.z, matrix: placed(o.x - ox, y, o.z - oz, o.yaw, wide, tall), tint: tintOf(pine ? "pine" : "rock", o.x, o.z), shape, snow: snowOn(o.x, y, o.z) };
   });
 }
 

@@ -2,7 +2,8 @@
 // the multisample mask (no blending, no sorting). `_flora` (scripts/blender/flora.py) holds, per
 // vertex, the light that reaches it, how much of the instance's tint it takes, how far it moves in
 // the wind, and how much moss may grow there; `_pivot` the point it is taken in to as a tree is thinned
-// from afar, and when (0: it stays; -1: all along, a leaf card losing its bend); `_face` the way a flat card faces. Lambert: nothing here shines.
+// from afar, and when (0: it stays; -1: all along, a leaf card losing its bend); `_face` the way a flat card faces;
+// `floraSnow`, per instance, the snow lying on what faces up. Lambert: nothing here shines.
 import { THIN, WAIST } from "./stand.ts";
 import { AddEquation, CustomBlending, DoubleSide, MeshLambertMaterial, OneFactor, ZeroFactor, type IUniform, type Texture } from "three";
 
@@ -52,6 +53,7 @@ attribute vec4 _flora;
 attribute vec4 _pivot;
 attribute vec4 _face;
 attribute vec4 floraReach;
+${wind ? "" : "attribute float floraSnow;\nvarying float vSnow;"}
 varying vec4 vFlora;
 varying float vCome;
 varying float vRelief;
@@ -72,7 +74,14 @@ float far = distance(cameraPosition, foot + vec3(0.0, ${WAIST.toFixed(1)}, 0.0))
   float size = _pivot.w < 0.0 ? 1.0 - all : _pivot.w > 0.0 ? 1.0 - smoothstep(when, when + ${TAKEN.toFixed(1)}, far) : mix(1.0, floraReach.z, all);
   transformed += (position - _pivot.xyz * floraReach.w) * (size - 1.0);
 }
-${wind ? "" : "vLight = floraLight(normalize(vNormal));"}
+${wind ? "" : `vLight = floraLight(normalize(vNormal));
+vSnow = 0.0;
+if (floraSnow > 0.0) {
+  // On what faces up: a leaf by the crown's shape, none on a card on edge, none on bark.
+  float up = dot(normalize(vNormal), normalize(viewMatrix[1].xyz));
+  vSnow = 0.85 * floraSnow * (_flora.y < 0.6 ? smoothstep(0.05, 0.25, _flora.y) * smoothstep(0.45, 0.9, up)
+    : smoothstep(0.4, 0.9, up) * (dot(_face.xyz, _face.xyz) > 0.1 ? smoothstep(0.2, 0.7, abs(_face.y)) : 1.0));
+}`}
 ${wind ? `{
   #ifdef USE_INSTANCING
   vec3 root = instanceMatrix[3].xyz;
@@ -117,7 +126,9 @@ if (vCome <= 0.0) transformed = vec3(0.0);`);
     float grain = dot(diffuseColor.rgb, vec3(0.33)), moss = smoothstep(0.45, 0.75, vFlora.w + (0.32 - grain) * 0.9);
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.11, 0.155, 0.04) * (0.6 + grain * 1.6), moss * 0.9);
   }
-  diffuseColor.rgb *= vFlora.x;`)
+  ${wind ? "diffuseColor.rgb *= vFlora.x;" : `// Light snow, on the lighter needles only: the green shows through, and a tree still stands out against the snow.
+  float snow = vSnow * clamp(dot(diffuseColor.rgb, vec3(2.7)) - 0.55, 0.0, 1.0);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.80, 0.85, 0.92), snow) * mix(vFlora.x, 1.0, snow * 0.5);`}`)
       // Smaller mips average the leaves away: the cover grows with the mip so a far tree stays full.
       .replace("#include <alphatest_fragment>", `{
   vec2 dx = dFdx(vMapUv) * 1024.0, dy = dFdy(vMapUv) * 1024.0;
@@ -156,11 +167,11 @@ if (vRelief > 0.001) {
   normal = normalize(getTangentFrame(-vViewPosition, normal, vNormalMapUv) * mapN);
 }`);
     if (!wind) {
-      shader.fragmentShader = shader.fragmentShader.replace("void main() {", `varying vec3 vLight;\n${LIGHT}void main() {`)
+      shader.fragmentShader = shader.fragmentShader.replace("void main() {", `varying vec3 vLight;\nvarying float vSnow;\n${LIGHT}void main() {`)
         .replace("#include <lights_fragment_begin>", "reflectedLight.directDiffuse = diffuseColor.rgb * RECIPROCAL_PI * (vRelief > 0.001 ? mix(vLight, floraLight(normal), vRelief) : vLight);");
       for (const part of ["lights_lambert_fragment", "lights_fragment_maps", "lights_fragment_end"]) shader.fragmentShader = shader.fragmentShader.replace(`#include <${part}>`, "");
     }
   };
-  material.customProgramCacheKey = () => `flora-v14${wind ? `:${wind.reach}` : ""}`;
+  material.customProgramCacheKey = () => `flora-v16${wind ? `:${wind.reach}` : ""}`;
   return material;
 }
