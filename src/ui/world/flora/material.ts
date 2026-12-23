@@ -27,7 +27,6 @@ export function floraMaterial(map: Texture, normalMap: Texture, wind?: Wind): Me
 attribute vec4 _flora;
 attribute vec4 floraReach;
 varying vec4 vFlora;
-varying vec2 vFloraShow;
 ${wind ? "uniform float floraTime;" : ""}`).replace("#include <beginnormal_vertex>", `#include <beginnormal_vertex>
 #ifdef USE_INSTANCING
 // A far tree is one upright picture turned to the eye, every other one mirrored; from steeply above
@@ -69,22 +68,13 @@ ${wind ? `{
     transformed *= 1.0 - clamp(go, 0.0, 1.0);
     go = -1.0;
   }
-  vFloraShow = vec2(come, go);
-  if (_flora.y > 0.9) {
-    if (_flora.w * 0.98 >= come * 1.6 || _flora.w * 0.98 < go * 1.6 - 0.6) transformed = vec3(0.0);
-    vFloraShow = vec2(2.0, -1.0);
-  } else if (_flora.y < 0.1) {
-    // Bark: the two trunks nearly match, so it changes at once.
-    vFloraShow = vec2(come > 0.5 ? 2.0 : -1.0, go > 0.5 ? 2.0 : -1.0);
-  }
+  float turn = _flora.w * 0.98;
+  // Leaves card by card; bark at once, as two trunks nearly match; a rock's two versions both stand
+  // through the change, one inside the other.
+  bool gone = _flora.y > 0.9 ? turn >= come * 1.6 || turn < go * 1.6 - 0.6 : _flora.y < 0.1 ? come <= 0.5 || go > 0.5 : come <= 0.0 || go > 1.0;
+  if (gone) transformed = vec3(0.0);
 }`);
-    shader.fragmentShader = shader.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec4 vFlora;\nvarying vec2 vFloraShow;")
-      .replace("#include <map_fragment>", `{
-  // Only a rock dissolves by the pixel: its two versions differ by little.
-  float speck = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
-  if (speck >= vFloraShow.x || speck < vFloraShow.y) discard;
-}
-#include <map_fragment>`)
+    shader.fragmentShader = shader.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec4 vFlora;")
       .replace("#include <color_fragment>", `
 #if defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR )
   diffuseColor.rgb *= mix(vec3(1.0), vColor.rgb, vFlora.y);
@@ -118,6 +108,6 @@ float faceDirection = 1.0;
 mat3 tbn = getTangentFrame(-vViewPosition, normal, vNormalMapUv);
 vec3 nonPerturbedNormal = normal;`);
   };
-  material.customProgramCacheKey = () => `flora-v4${wind ? `:${wind.reach}` : ""}`;
+  material.customProgramCacheKey = () => `flora-v5${wind ? `:${wind.reach}` : ""}`;
   return material;
 }

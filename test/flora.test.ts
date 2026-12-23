@@ -75,7 +75,7 @@ test("a still eye writes nothing, and so does one that has hardly moved", () => 
   forest.dispose();
 });
 
-test("one version hands over to the next at the same distance, both drawn through the dither, and no tree outlasts the ground under it", () => {
+test("one version hands over to the next at the same distance, both drawn through the change, and no tree outlasts the ground under it", () => {
   for (const casts of [FOREST, GARDEN]) for (const name of ["pine_a_near", "oak_a_near", "rock_a_near"]) {
     const near = casts.get(name)!, mid = casts.get(`${name.split("_")[0]}_mid`)!;
     assert.equal(near.to, mid.from);

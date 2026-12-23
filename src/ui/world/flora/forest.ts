@@ -1,7 +1,7 @@
 // Everything that grows and lies outside (wilds/land.ts's places), drawn from the flora model: pines,
 // oaks and rocks near, mid and far, grass and reeds near by, and a soft dark patch on the ground
 // under each tree and rock. A place keeps its spot, size and turn; only its picture is chosen here.
-import { Color, type Group, type MeshLambertMaterial } from "three";
+import { Color, Group, type Camera, type MeshLambertMaterial, type Scene, type WebGLRenderer } from "three";
 import type { Kind, Place } from "../wilds/land.ts";
 import { HAND_OVER, hazed } from "../wilds/haze.ts";
 import { GroundShade } from "./groundShade.ts";
@@ -44,11 +44,27 @@ export class Forest {
   readonly stand: Stand;
   readonly shade: GroundShade;
   private readonly material: MeshLambertMaterial;
+  private readonly group = new Group();
+  private readonly model: FloraModel;
   /** `ground`: the height of the drawn land, which the patches lie along. */
   constructor(model: FloraModel, root: Group, ground: (x: number, z: number) => number) {
+    this.model = model;
+    this.group.name = "Forest";
+    root.add(this.group);
     this.material = hazed(floraMaterial(model.map, model.normalMap), "near");
-    this.stand = new Stand(model, root, this.material, FOREST);
-    this.shade = new GroundShade(root, ground);
+    this.stand = new Stand(model, this.group, this.material, FOREST);
+    this.shade = new GroundShade(this.group, ground);
+  }
+  /**
+   * Readies it for its first frame without holding one up: the atlas goes to the GPU with room for a
+   * frame between its two pictures, and the shaders compile beside the page. Hidden until then.
+   */
+  async warm(gl: WebGLRenderer, camera: Camera, scene: Scene): Promise<this> {
+    this.group.visible = false;
+    for (const t of [this.model.map, this.model.normalMap]) { gl.initTexture(t); await new Promise((r) => setTimeout(r, 30)); }
+    await gl.compileAsync(this.group, camera, scene);
+    this.group.visible = true;
+    return this;
   }
   /** Draw calls it can make at most. */
   get batches(): number { return this.stand.meshes.size + 1; }
@@ -64,5 +80,5 @@ export class Forest {
     return true;
   }
   /** Its own buffers and materials; the model stays, shared with the garden. */
-  dispose(): void { this.stand.dispose(); this.shade.dispose(); this.material.dispose(); }
+  dispose(): void { this.stand.dispose(); this.shade.dispose(); this.material.dispose(); this.group.removeFromParent(); }
 }

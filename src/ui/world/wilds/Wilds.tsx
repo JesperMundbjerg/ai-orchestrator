@@ -3,13 +3,15 @@ import { useEffect, useRef } from "react";
 import { BufferGeometry, Group, type Camera, InstancedBufferAttribute, InstancedMesh, Mesh, MeshStandardMaterial, Object3D, PlaneGeometry, Vector3 } from "three";
 import type { Rect } from "../building.ts";
 import { MAX_ANIMALS, fade, lodOf, populate, stepAnimals, type Animal, type Species } from "./animals.ts";
-import { CHUNK, MAX_CHUNKS, Stream, WATER, away, type Chunk, type Kind } from "./land.ts";
+import { CHUNK, MAX_CHUNKS, Stream, WATER, away, ground, type Chunk, type Kind } from "./land.ts";
 import { animalMaterial, creature, scenery } from "./shapes.tsx";
 import { gaitPose } from "./gait.ts";
 import { Herd, OnDemand, loadHerd, warm } from "./herd.ts";
 import { Aviary } from "./avianWilds.ts";
 import { hazed } from "./haze.ts";
 import { chunkIndex, showSurface, terrainMaterial } from "./terrain.ts";
+import { Forest } from "../flora/forest.ts";
+import { loadFlora } from "../flora/model.ts";
 import { WORLD } from "../regions/index.ts";
 import { DRAWINGS } from "../regions/draw.ts";
 import { cost } from "../regions/cost.ts";
@@ -21,7 +23,10 @@ interface Drawing {
   stream: Stream;
   slots: Map<string, Mesh>;
   free: Mesh[];
+  /** The low-poly trees, rocks and grass, standing in until the forest is there; none after. */
   plants: Map<string, InstancedMesh>;
+  /** Everything that grows and lies outside (models/flora.glb), once loaded. */
+  forest: Forest | null;
   life: Map<Species, InstancedMesh>;
   water: InstancedMesh;
   dirty: boolean;
@@ -82,7 +87,7 @@ export function Wilds({ office }: { office: Rect }) {
     root.name = "Wilds — bounded landscape";
     scene.add(root);
     const geometries: BufferGeometry[] = [];
-    // Terrain and plants: the mountain's haze on high ground, and handed over to the far massif past 124 m.
+    // The stand-in plants: the mountain's haze on high ground, and handed over to the far massif past 124 m.
     const material = hazed(new MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 1 }), "near");
     const land = terrainMaterial("near"), index = chunkIndex();
     const waterMaterial = new MeshStandardMaterial({ color: "#659da7", roughness: 1 });
@@ -119,7 +124,7 @@ export function Wilds({ office }: { office: Rect }) {
     // A model just in is drawn at once, also while the view is still.
     const redraw = () => { d.lastView = []; };
     const d: Drawing = {
-      root, stream, slots: new Map(), free, plants, life, water, dirty: true, animals: [], animalX: Infinity, animalZ: Infinity, animalElapsed: 0, lastView: [], pump: () => {},
+      root, stream, slots: new Map(), free, plants, forest: null, life, water, dirty: true, animals: [], animalX: Infinity, animalZ: Infinity, animalElapsed: 0, lastView: [], pump: () => {},
       deer: new OnDemand("the deer model", async () => warm(new Herd(await loadHerd("deer", new URL("../models/deer.glb", import.meta.url).href), MAX_ANIMALS, root), gl, camera, scene), redraw),
       rabbit: new OnDemand("the rabbit model", async () => warm(new Herd(await loadHerd("rabbit", new URL("../models/rabbit.glb", import.meta.url).href), [RABBITS_NEAR_MOST, MAX_ANIMALS], root), gl, camera, scene), redraw),
       aviary: new Aviary(root, office, () => stream.chunks.values(), (flock) => warm(flock, gl, camera, scene), redraw), birdElapsed: 0,
@@ -128,6 +133,14 @@ export function Wilds({ office }: { office: Rect }) {
     const restored = () => { d.deer.reload(); d.rabbit.reload(); d.aviary.reload(); };
     gl.domElement.addEventListener("webglcontextrestored", restored);
     let stopped = false, busy = false;
+    // The flora loads beside the land, readied before it is shown; then the stand-ins and their buffers go.
+    loadFlora().then((model) => stopped ? null : new Forest(model, root, (x, z) => ground(x, z, office)).warm(gl, camera, scene)).then((forest) => {
+      if (!forest || stopped) { forest?.dispose(); return; }
+      d.forest = forest;
+      for (const mesh of plants.values()) { root.remove(mesh); mesh.geometry.dispose(); mesh.dispose(); }
+      plants.clear();
+      d.dirty = true;
+    }, (error: unknown) => console.error("the flora model did not load; the low-poly plants stay", error));
     const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
     d.pump = () => {
       if (busy || stopped || document.visibilityState !== "visible") return;
@@ -157,7 +170,7 @@ export function Wilds({ office }: { office: Rect }) {
     return () => {
       stopped = true; worker.terminate(); drawing.current = null;
       gl.domElement.removeEventListener("webglcontextrestored", restored);
-      d.deer.dispose(); d.rabbit.dispose(); d.aviary.dispose();
+      d.deer.dispose(); d.rabbit.dispose(); d.aviary.dispose(); d.forest?.dispose();
       scene.remove(root);
       for (const mesh of [...plants.values(), ...life.values(), water]) mesh.dispose();
       geometries.forEach((g) => g.dispose()); material.dispose(); land.dispose(); waterMaterial.dispose(); lifeMaterial.dispose();
@@ -190,7 +203,7 @@ export function Wilds({ office }: { office: Rect }) {
           o.position.set((w.x + 0.5) * CHUNK, WATER, (w.z + 0.5) * CHUNK); o.rotation.set(0, 0, 0); o.scale.setScalar(1); o.updateMatrix();
           d.water.setMatrixAt(d.water.count++, o.matrix);
         }
-        if (w.lod === 2) continue;
+        if (d.forest || w.lod === 2) continue;
         for (const p of chunk.places) {
           const mesh = d.plants.get(`${w.lod}:${p.kind}`);
           if (!mesh) continue;
@@ -198,10 +211,12 @@ export function Wilds({ office }: { office: Rect }) {
           mesh.setMatrixAt(mesh.count++, o.matrix);
         }
       }
+      d.forest?.plant([...d.stream.chunks.values()].flatMap((c) => c.places));
       for (const mesh of [...d.plants.values(), d.water]) mesh.instanceMatrix.needsUpdate = true;
       d.dirty = false;
       work.current.rebuildMs = performance.now() - rebuildStart;
     }
+    d.forest?.look(x, camera.position.y, z);
     if (Math.hypot(x - d.animalX, z - d.animalZ) > 3) {
       d.animals = populate(d.animals, x, z, office); d.animalX = x; d.animalZ = z;
     }
@@ -278,7 +293,7 @@ export function Wilds({ office }: { office: Rect }) {
       last = now;
       if (intervals.length > 240) { intervals.shift(); costs.shift(); }
     });
-    const api = { read: () => ({ officeVisible: scene.getObjectByName('Office — visibility gate')?.visible, samples: [...samples], position: camera.position.toArray(), calls: gl.info.render.calls, triangles: gl.info.render.triangles, geometries: gl.info.memory.geometries, textures: gl.info.memory.textures, chunks: drawing.current?.stream.chunks.size ?? 0, terrainSlots: drawing.current ? drawing.current.slots.size + drawing.current.free.length : 0, instanceBatches: drawing.current ? drawing.current.plants.size + drawing.current.life.size + 1 + (drawing.current.deer.value?.meshes.length ?? 0) + (drawing.current.rabbit.value?.meshes.length ?? 0) + (drawing.current.aviary.meshes()) : 0, herd: !!drawing.current?.deer.value, rabbits: !!drawing.current?.rabbit.value, ducks: !!drawing.current?.aviary.duckFlock, woodbirds: !!drawing.current?.aviary.woodFlock, birds: drawing.current ? { ducks: [...drawing.current.aviary.ducks.entries()].flatMap(([group, g]) => g.map((b) => ({ group, x: b.x, y: b.y, z: b.z, state: b.state, clip: b.clip, female: b.female }))), woodbirds: [...drawing.current.aviary.flocks.entries()].flatMap(([group, f]) => f.birds.map((b) => ({ group, x: b.x, y: b.y, z: b.z, state: b.state, clip: b.clip, species: f.species, female: b.female }))) } : null, pending: drawing.current?.stream.desired.filter((w) => !drawing.current?.stream.chunks.has(w.key)).length ?? 0, animals: drawing.current?.animals.map((a) => ({ ...a })) ?? [], intervals: [...intervals], costs: [...costs] }) };
+    const api = { read: () => ({ officeVisible: scene.getObjectByName('Office — visibility gate')?.visible, samples: [...samples], position: camera.position.toArray(), calls: gl.info.render.calls, triangles: gl.info.render.triangles, geometries: gl.info.memory.geometries, textures: gl.info.memory.textures, chunks: drawing.current?.stream.chunks.size ?? 0, terrainSlots: drawing.current ? drawing.current.slots.size + drawing.current.free.length : 0, instanceBatches: drawing.current ? drawing.current.plants.size + (drawing.current.forest?.batches ?? 0) + drawing.current.life.size + 1 + (drawing.current.deer.value?.meshes.length ?? 0) + (drawing.current.rabbit.value?.meshes.length ?? 0) + (drawing.current.aviary.meshes()) : 0, herd: !!drawing.current?.deer.value, rabbits: !!drawing.current?.rabbit.value, ducks: !!drawing.current?.aviary.duckFlock, woodbirds: !!drawing.current?.aviary.woodFlock, birds: drawing.current ? { ducks: [...drawing.current.aviary.ducks.entries()].flatMap(([group, g]) => g.map((b) => ({ group, x: b.x, y: b.y, z: b.z, state: b.state, clip: b.clip, female: b.female }))), woodbirds: [...drawing.current.aviary.flocks.entries()].flatMap(([group, f]) => f.birds.map((b) => ({ group, x: b.x, y: b.y, z: b.z, state: b.state, clip: b.clip, species: f.species, female: b.female }))) } : null, pending: drawing.current?.stream.desired.filter((w) => !drawing.current?.stream.chunks.has(w.key)).length ?? 0, animals: drawing.current?.animals.map((a) => ({ ...a })) ?? [], intervals: [...intervals], costs: [...costs] }) };
     // Each region's declared budget beside what its drawing costs at most (regions/cost.ts), and its own hooks.
     Object.assign(api, { regions: () => WORLD.regions.map((r) => { const root = r.scene && scene.getObjectByName(r.scene.root); return { id: r.id, budget: { ...r.budget }, scene: r.scene?.root ?? null, found: !!root, cost: root ? cost(root) : null }; }) });
     for (const d of DRAWINGS) if (d.measure) Object.assign(api, d.measure());
