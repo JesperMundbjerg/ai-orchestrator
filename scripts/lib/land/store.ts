@@ -37,19 +37,36 @@ export interface FlakyPass { file: string; tests: string[] }
 
 export const requestKey = (r: Request): string => JSON.stringify([r.mode, r.shas, r.writes, r.flaky, r.alone]);
 
-/** Alive as recorded: this pid with this start time, not another process that got the pid since. */
+/** How long ps is believed about a process that still takes a signal. */
+const BELIEVED_MS = 5000;
+const believed = new Map<string, number>();
+
+/**
+ * Alive as recorded: this pid with this start time, not another process that got the pid since. A landing asks this several
+ * times a second for as long as it runs, so ps, a process each time, is asked only every BELIEVED_MS. Between, a signal
+ * says at once that it is gone, and a pid is not given out again between two looks. Only a dead process nobody has
+ * collected yet can pass for alive, for that long at most.
+ */
 export function alive(pid: number | null, start: number | null): boolean {
   if (pid === null) return false;
+  const key = `${pid} ${start}`;
+  if (!takesSignal(pid)) { believed.delete(key); return false; }
+  if (Date.now() - (believed.get(key) ?? -Infinity) < BELIEVED_MS) return true;
   const seen = inspect([pid]).get(pid);
-  return seen?.alive === true && (seen.start === null || start === null || Math.abs(seen.start - start) <= 2000);
+  const same = seen?.alive === true && (seen.start === null || start === null || Math.abs(seen.start - start) <= 2000);
+  if (same) believed.set(key, Date.now()); else believed.delete(key);
+  return same;
+}
+
+/** `pid`, or a group as a negative one. */
+function takesSignal(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
 export const startOf = (pid: number): number | null => { const seen = inspect([pid]).get(pid); return seen?.alive ? seen.start : null; };
 
 /** Anything left in the process group. A group's id is not given out again while a member lives. */
-export function groupAlive(pgid: number): boolean {
-  try { process.kill(-pgid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === "EPERM"; }
-}
+export const groupAlive = (pgid: number): boolean => takesSignal(-pgid);
 
 /** How long a run may stand without a process: between its record and its worker's start. */
 const STARTING_MS = 15_000;

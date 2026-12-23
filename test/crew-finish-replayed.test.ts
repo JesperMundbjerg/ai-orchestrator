@@ -22,19 +22,24 @@ import { SdkSessions } from "../src/server/sdk/sessions.ts";
 import { World, type AgentSource } from "../src/server/world.ts";
 import { agentOperations } from "../src/shared/agent-protocol.ts";
 import type { CrewTree } from "../src/shared/crewtree.ts";
-import { git, listenMade, noPresence, tempDir } from "./helpers.ts";
+import { git, gitTemplate, listenMade, noPresence, tempDir } from "./helpers.ts";
 import { answering, scriptedClaude } from "./scripted-claude.ts";
 import { until } from "./keeper-helpers.ts";
 
 const RULES = { defaultMode: null, allow: [], ask: [], deny: [], notes: [] };
 
-async function office(t: TestContext) {
-  const dir = realpathSync(tempDir(t, "crew-finish-"));
+const copyRepo = gitTemplate("crew-finish", (dir) => {
   const root = join(dir, "repo");
   git(dir, "init", "-q", "-b", "main", root);
   writeFileSync(join(root, "a.txt"), "a\n");
   git(root, "add", ".");
   git(root, "commit", "-qm", "init");
+});
+
+async function office(t: TestContext) {
+  const dir = realpathSync(tempDir(t, "crew-finish-"));
+  copyRepo(dir);
+  const root = join(dir, "repo");
 
   const herdr: AgentSource = {
     available: () => true,

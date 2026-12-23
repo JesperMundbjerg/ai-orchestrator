@@ -495,3 +495,23 @@ test("every lead of a working team hears of a restart, but not the one who lands
   assert.deepEqual(leadsToWarn(world, "cy"), ["ANN", "BO"], "a member who lands still tells every lead, their own too");
   assert.deepEqual(leadsToWarn(world, null), ["ANN", "BO"]);
 });
+
+test("whether a landing's worker lives is asked of ps only now and then, and its end is seen at once", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "land-ps-")); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "ps"), `#!/bin/sh\necho asked >> ${JSON.stringify(join(dir, "asked"))}\nexec /bin/ps "$@"\n`, { mode: 0o755 });
+  // In a process of its own, whose ps is the counted one.
+  const script = `
+    import { spawn } from "node:child_process"; import { once } from "node:events"; import { readFileSync } from "node:fs";
+    const { alive, startOf } = await import(${JSON.stringify(new URL("../scripts/lib/land/store.ts", import.meta.url).href)});
+    const asked = () => readFileSync(${JSON.stringify(join(dir, "asked"))}, "utf8").trim().split("\\n").length;
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]); await once(child, "spawn");
+    const start = startOf(child.pid); const before = asked();
+    const looks = Array.from({ length: 50 }, () => alive(child.pid, start));
+    const times = asked() - before;
+    const another = alive(child.pid, start - 60_000);
+    child.kill("SIGKILL"); await once(child, "exit");
+    console.log(JSON.stringify({ all: looks.every(Boolean), times, another, after: alive(child.pid, start) }));`;
+  const r = spawnSync(process.execPath, ["--no-warnings", "--input-type=module", "-e", script], { encoding: "utf8", env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { all: true, times: 1, another: false, after: false });
+});

@@ -17,7 +17,7 @@ import { metric, reportIds, type MetricInput } from "../src/server/metrics/regis
 import { commentLine, metricLine } from "../src/cli/metrics.ts";
 import { founderViewing, pageSeenReporter } from "../src/ui/embed/seen.ts";
 import type { Message, WorldState } from "../src/shared/types.ts";
-import { git, listenMade, noPresence } from "./helpers.ts";
+import { git, gitTemplate, listenMade, noPresence } from "./helpers.ts";
 
 const MIN = 60_000;
 const START = Date.parse("2026-11-01T10:00:00Z");
@@ -30,10 +30,7 @@ function commit(cwd: string, file: string): string {
   return git(cwd, "rev-parse", "HEAD");
 }
 
-/** A team in a clone of a bare origin on dev (or in no repository), and a clock the test moves. */
-function setup(t: TestContext, options: { repo?: boolean } = {}) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "inbox-comment-timing-")));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+const copyClone = gitTemplate("comment-timing", (dir) => {
   const origin = join(dir, "origin.git");
   const checkout = join(dir, "checkout");
   git(dir, "init", "-q", "--bare", "-b", "dev", origin);
@@ -41,6 +38,14 @@ function setup(t: TestContext, options: { repo?: boolean } = {}) {
   git(checkout, "checkout", "-q", "-b", "dev");
   commit(checkout, "base.txt");
   git(checkout, "push", "-q", "origin", "dev");
+}, ["checkout"]);
+
+/** A team in a clone of a bare origin on dev (or in no repository), and a clock the test moves. */
+function setup(t: TestContext, options: { repo?: boolean } = {}) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "inbox-comment-timing-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  copyClone(dir);
+  const checkout = join(dir, "checkout");
   const path = options.repo === false ? null : checkout;
   const state = { teams: [{ id: "t1", name: "Cosmology", path, worktrees: [] }], agents: [{ id: "a1", teamId: "t1", role: "lead", cwd: path, name: "Lead", status: "idle" }] } as unknown as WorldState;
   let clock = START;

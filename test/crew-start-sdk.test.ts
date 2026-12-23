@@ -22,7 +22,7 @@ import { SdkSessions } from "../src/server/sdk/sessions.ts";
 import { portBusy } from "../src/server/worktrees.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 import { validateCrewTree, type CrewChoice, type CrewTree } from "../src/shared/crewtree.ts";
-import { git, listenMade, noPresence, tempDir } from "./helpers.ts";
+import { git, gitTemplates, listenMade, noPresence, tempDir } from "./helpers.ts";
 import { answering, scriptedClaude, type ClaudeScript } from "./scripted-claude.ts";
 import { until } from "./keeper-helpers.ts";
 import { ScriptedPi } from "./scripted-pi.ts";
@@ -39,8 +39,7 @@ async function freeRange(n = 4): Promise<[number, number]> {
   throw new Error("no free port range");
 }
 
-async function office(t: TestContext, script: ClaudeScript = answering(), adapter?: object) {
-  const dir = realpathSync(tempDir(t, "crew-sdk-"));
+const copyRepo = gitTemplates("crew-sdk", (dir, adapter: object | null) => {
   const root = join(dir, "repo");
   git(dir, "init", "-q", "-b", "main", root);
   if (adapter) {
@@ -48,6 +47,12 @@ async function office(t: TestContext, script: ClaudeScript = answering(), adapte
     git(root, "add", ".");
   }
   git(root, "commit", "-q", "--allow-empty", "-m", "init");
+});
+
+async function office(t: TestContext, script: ClaudeScript = answering(), adapter?: object) {
+  const dir = realpathSync(tempDir(t, "crew-sdk-"));
+  copyRepo(dir, adapter ?? null);
+  const root = join(dir, "repo");
 
   let live: LiveAgent[] = [];
   let roots = 0;

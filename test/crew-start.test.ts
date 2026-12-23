@@ -20,19 +20,23 @@ import { createAgentClient, createAgentRequest } from "../src/shared/agent-clien
 import type { CrewTree } from "../src/shared/crewtree.ts";
 import { OFFICE_TOOLS, runTool } from "../src/shared/office-tools.ts";
 import type { CrewReport, SessionInput, WorldAgent } from "../src/shared/types.ts";
-import { git, listenMade, noPresence, tempDir } from "./helpers.ts";
+import { git, gitTemplate, listenMade, noPresence, tempDir } from "./helpers.ts";
 
 const desktop = (cwd: string, sessionId: string): SessionInput => ({ harness: "claude", sessionId, cwd });
 const claude = (paneId: string, cwd: string): LiveAgent => ({ paneId, harness: "claude", sessionId: `s-${paneId}`, cwd, status: "idle", title: null, name: null });
 const prompt = (args: string[]) => args[args.indexOf("--append-system-prompt") + 1] ?? "";
 const TAG_RULE = OFFICE_TAG_RULES.split(";")[0]!;
 
+const copyRepo = gitTemplate("crew-start", (dir) => {
+  git(dir, "init", "-q", "-b", "main", "repo");
+  git(join(dir, "repo"), "commit", "-q", "--allow-empty", "-m", "init");
+});
+
 /** A project Atlas led by a desktop session in the main checkout of a real repository, in an office with a fake herdr and a crew guide. */
 async function office(t: TestContext) {
   const dir = tempDir(t, "crew-start-");
+  copyRepo(dir);
   const root = join(dir, "repo");
-  git(dir, "init", "-q", "-b", "main", root);
-  git(root, "commit", "-q", "--allow-empty", "-m", "init");
   const db = openDatabase(":memory:");
   t.after(() => db.close());
   const inbox = new Inbox(db, join(dir, "files"), noPresence);

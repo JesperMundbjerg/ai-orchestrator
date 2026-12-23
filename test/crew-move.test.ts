@@ -16,12 +16,19 @@ import { CrewTreeStore } from "../src/server/crewtree.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 import { createAgentClient } from "../src/shared/agent-client.ts";
 import type { SessionInput, WorldAgent } from "../src/shared/types.ts";
-import { git, listenMade, noPresence, tempDir } from "./helpers.ts";
+import { git, gitTemplate, listenMade, noPresence, tempDir } from "./helpers.ts";
 
 const BIN = fileURLToPath(new URL("../bin/inbox", import.meta.url));
 const desktop = (cwd: string, sessionId: string): SessionInput => ({ harness: "claude", sessionId, cwd });
 const claude = (paneId: string, cwd: string): LiveAgent => ({ paneId, harness: "claude", sessionId: `s-${paneId}`, cwd, status: "idle", title: null, name: null });
 type Refused = Error & { status?: number; code?: string };
+
+const copyRepos = gitTemplate("crew-move", (dir) => {
+  for (const name of ["repo", "far"]) {
+    git(dir, "init", "-q", "-b", "main", name);
+    git(join(dir, name), "commit", "-q", "--allow-empty", "-m", "init");
+  }
+});
 
 /**
  * Atlas and Visuals, two projects of one repository each led by a desktop session in its main checkout; Elsewhere, a
@@ -29,12 +36,9 @@ type Refused = Error & { status?: number; code?: string };
  */
 async function office(t: TestContext) {
   const dir = tempDir(t, "crew-move-");
+  copyRepos(dir);
   const root = join(dir, "repo");
-  git(dir, "init", "-q", "-b", "main", root);
-  git(root, "commit", "-q", "--allow-empty", "-m", "init");
   const far = join(dir, "far");
-  git(dir, "init", "-q", "-b", "main", far);
-  git(far, "commit", "-q", "--allow-empty", "-m", "init");
   const db = openDatabase(":memory:");
   t.after(() => db.close());
   const inbox = new Inbox(db, join(dir, "files"), noPresence);

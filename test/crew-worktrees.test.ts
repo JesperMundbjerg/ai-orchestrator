@@ -19,7 +19,7 @@ import { Inbox } from "../src/server/inbox.ts";
 import { parseAdapter } from "../src/server/adapter.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 import { freePort, portBusy } from "../src/server/worktrees.ts";
-import { git, listenMade, noPresence, tempDir } from "./helpers.ts";
+import { git, gitTemplates, listenMade, noPresence, tempDir } from "./helpers.ts";
 
 const run = promisify(execFile);
 
@@ -33,12 +33,7 @@ async function freeRange(n = 4): Promise<[number, number]> {
   throw new Error("no free port range");
 }
 
-/**
- * A repository whose main checkout `repo` is on `main`, with a `dev` branch one commit ahead (where work lands when
- * orchestrator.json says so) and `.gitignore` ignoring `node_modules/` as a folder, the way FysikLab's root does.
- */
-function repository(t: TestContext, adapter: object | null = null) {
-  const dir = tempDir(t, "crew-worktrees-");
+const copyRepository = gitTemplates("crew-worktrees", (dir, adapter: object | null) => {
   const root = join(dir, "repo");
   git(dir, "init", "-q", "-b", "main", root);
   writeFileSync(join(root, "a.txt"), "a\n");
@@ -52,7 +47,16 @@ function repository(t: TestContext, adapter: object | null = null) {
   git(root, "add", ".");
   git(root, "commit", "-qm", "dev work");
   git(root, "checkout", "-q", "main");
-  return { dir, root };
+});
+
+/**
+ * A repository whose main checkout `repo` is on `main`, with a `dev` branch one commit ahead (where work lands when
+ * orchestrator.json says so) and `.gitignore` ignoring `node_modules/` as a folder, the way FysikLab's root does.
+ */
+function repository(t: TestContext, adapter: object | null = null) {
+  const dir = tempDir(t, "crew-worktrees-");
+  copyRepository(dir, adapter);
+  return { dir, root: join(dir, "repo") };
 }
 
 /** An office with a fake herdr that is up unless `herdr` is false; it records the panes opened, with their environment. `herdr091` replaces it. */
