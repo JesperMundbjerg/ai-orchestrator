@@ -345,6 +345,7 @@ export class Teams {
       }
     }
     if (talk === 2) await this.readsV2(paneId);
+    this.seatStarted(team.id, paneId);
     if (purpose) await this.kickoff(team, paneId, `Start on the project: ${purpose}`);
     return team;
   }
@@ -1818,7 +1819,7 @@ export class Teams {
   }
 
   /**
-   * The lead a revive just started is the project's lead, also when someone who once worked in that folder (a desktop session
+   * The lead the office just started for a new or revived project is its lead, also when someone who once worked in that folder (a desktop session
    * the office still lists) was appointed in the moments before it ran; that one stays on the team as a member.
    */
   private seatStarted(teamId: string, handle: string): void {

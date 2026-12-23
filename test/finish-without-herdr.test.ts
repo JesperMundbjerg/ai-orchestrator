@@ -219,12 +219,31 @@ for (const [when, at] of [["its sessions are closed", "closed"], ["its worktree 
   });
 }
 
+/** The guide's lead choice (Claude, talk v2) runs in the office. */
+function leadsInOffice(o: Office) {
+  o.sdkPreview.set(true);
+  const tree = structuredClone(o.world.crewTree().state().tree) as CrewTree;
+  o.world.crewTree().save({ ...tree, lead: { ...tree.lead, use: { ...tree.lead.use!, harness: "claude", talk: 2, backend: "sdk" } } });
+}
+
+test("a new project where someone once worked is led by the lead the office starts, not by that old session", async (t) => {
+  const s = await scratch(t);
+  const old = s.o.world.state().agents.find((a) => a.cwd === s.path)!;
+  await s.o.world.deleteTeam(s.team.id);
+  leadsInOffice(s.o);
+  const team = await s.o.world.createTeam({ name: "Atlas", repository: s.root });
+  assert.equal(team.path, s.path, "the same folder");
+  const on = s.o.world.state().agents.filter((a) => a.teamId === team.id);
+  const lead = on.find((a) => a.paneId)!;
+  s.track(lead.paneId!);
+  assert.deepEqual(on.map((a) => [a.id, a.role]).sort(), [[lead.id, "lead"], [old.id, "member"]].sort());
+  await s.o.world.deleteTeam(team.id);
+});
+
 test("a finished project is revived without herdr: first with a fresh lead in the office, then, finished again, on that lead's own conversation", async (t) => {
   const s = await scratch(t);
   await s.o.world.deleteTeam(s.team.id);
-  s.o.sdkPreview.set(true);
-  const tree = structuredClone(s.o.world.crewTree().state().tree) as CrewTree;
-  s.o.world.crewTree().save({ ...tree, lead: { ...tree.lead, use: { ...tree.lead.use!, harness: "claude", talk: 2, backend: "sdk" } } });
+  leadsInOffice(s.o);
   const lead = async (teamId: string) => {
     const a = s.o.world.state().agents.find((x) => x.teamId === teamId && x.role === "lead")!;
     s.track(a.paneId!);
