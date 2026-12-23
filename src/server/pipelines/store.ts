@@ -12,6 +12,8 @@ import { InboxError } from "../errors.ts";
 import { isSdkHandle } from "../sdk/sdk-source.ts";
 import { dataDir } from "../db.ts";
 import { requestFingerprint } from "../fingerprint.ts";
+import { TeamNotes } from "../teamnotes.ts";
+import { noteRefused } from "../../shared/lead-seat.ts";
 import { Adapters } from "../adapter.ts";
 import { activation, addsCommits, derive, pathProblems, policyHash, selected, topological, validateGraph, validateLayout, weaker } from "./model.ts";
 import { BUILTINS, discover, within } from "./discovery.ts";
@@ -77,6 +79,8 @@ export class Pipelines {
   private db: DatabaseSync;
   private world: () => WorldState;
   private evidenceDir: string;
+  /** A team's notes folder (teamnotes.ts), the one place under a hidden folder that evidence is taken from. */
+  private notes: (teamId: string) => string | null;
   private now: () => Date;
   private changed: () => void;
   private adapters = new Adapters();
@@ -96,8 +100,9 @@ export class Pipelines {
   private withdraw: (messageId: string) => void;
   /** What the pass running now worked out (`pass`), or null between passes: the office's world, and how a reader gets a run's pin moved. */
   private seen: { state?: WorldState; repin?: Map<string, string | null> } | null = null;
-  constructor(db: DatabaseSync, world: () => WorldState, options: { evidenceDir?: string; now?: () => Date; changed?: () => void; landedWork?: (run: PipelineRun) => boolean; talkOf?: (agentId: string) => 1 | 2; notice?: (agentId: string, text: string) => { id: string } | void; withdraw?: (messageId: string) => void } = {}) {
+  constructor(db: DatabaseSync, world: () => WorldState, options: { evidenceDir?: string; notes?: (teamId: string) => string | null; now?: () => Date; changed?: () => void; landedWork?: (run: PipelineRun) => boolean; talkOf?: (agentId: string) => 1 | 2; notice?: (agentId: string, text: string) => { id: string } | void; withdraw?: (messageId: string) => void } = {}) {
     this.db = db; this.world = () => inScope("world", () => this.seen ? (this.seen.state ??= outsidePass(world)) : outsidePass(world)); this.evidenceDir = options.evidenceDir ?? join(dataDir(), "pipeline-evidence");
+    const notes = new TeamNotes(db, dataDir()); this.notes = options.notes ?? ((teamId) => notes.folder(teamId));
     this.now = options.now ?? (() => new Date()); this.changed = options.changed ?? (() => {}); this.landedWork = options.landedWork ?? (() => false);
     this.talkOf = options.talkOf ?? (() => 1); this.notice = options.notice ?? (() => {}); this.withdraw = options.withdraw ?? (() => {});
     this.telemetry = new PipelineTelemetry(db, this.now);
@@ -1196,7 +1201,8 @@ export class Pipelines {
       // A path that is gone or cannot be read is the caller's mistake, refused by name before anything is copied or kept.
       const original = input.path; let file: string; let s: Stats;
       try { file = realpathSync(original); s = lstatSync(original); } catch (err) { throw unreadableEvidence(original, err); }
-      if (!s.isFile() || s.isSymbolicLink() || s.size > 20 * 1024 * 1024 || file.split(/[\\/]/).some(part => part.startsWith(".")) || ![".md", ".txt", ".log", ".json", ".png", ".jpg", ".jpeg", ".webp", ".pdf"].includes(extname(file).toLowerCase())) throw new InboxError(422, "attach an explicit non-dot regular evidence file of an allowed type/size");
+      const refused = evidenceRefused(original, file, s, this.notes(run.teamId));
+      if (refused) throw new InboxError(422, `${original} is not taken as evidence: ${refused}`, "pipeline_evidence_file");
       let bytes: Buffer; try { bytes = readFileSync(file); } catch (err) { throw unreadableEvidence(original, err); }
       evidence.sha256 = createHash("sha256").update(bytes).digest("hex");
       mkdirSync(this.evidenceDir, { recursive: true }); const stored = join(this.evidenceDir, evidence.id + extname(file));
@@ -1545,6 +1551,23 @@ export class Pipelines {
   };
 }
 
+const EVIDENCE_TYPES = [".md", ".txt", ".log", ".json", ".png", ".jpg", ".jpeg", ".webp", ".pdf"];
+const EVIDENCE_MB = 20;
+/**
+ * Why a file is not taken as evidence, or null when it is. Nothing hidden is, by the file's real path, but for one place:
+ * the notes folder of the run's own team, which lies under the office's hidden data folder and is all a lead in the
+ * office can write in. There a .md file counts, by the rule a lead writes it by (`noteRefused`).
+ */
+function evidenceRefused(original: string, file: string, s: Stats, notes: string | null): string | null {
+  if (s.isSymbolicLink()) return "it is a link; attach the file itself";
+  if (!s.isFile()) return "it is not a regular file";
+  if (s.size > EVIDENCE_MB * 1024 * 1024) return `it is larger than ${EVIDENCE_MB} MB`;
+  if (!EVIDENCE_TYPES.includes(extname(file).toLowerCase())) return `its type is not one of ${EVIDENCE_TYPES.join(" ")}`;
+  const hidden = file.split(/[\\/]/).find(part => part.startsWith("."));
+  if (!hidden) return null;
+  const why = notes ? noteRefused(notes, original) : "this team has none";
+  return why && `it lies under ${hidden}, and of hidden folders only the team's own notes folder counts${notes ? `, ${notes}` : ""} (${why})`;
+}
 /** An evidence path that does not exist or cannot be read, refused with its name (422) rather than reaching the caller as an internal error. */
 function unreadableEvidence(path: string, err: unknown): InboxError {
   const code = (err as { code?: unknown } | null)?.code;

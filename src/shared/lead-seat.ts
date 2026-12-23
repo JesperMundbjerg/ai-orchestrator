@@ -140,9 +140,10 @@ export function editsInside(cwd: string, path: string): boolean {
 /**
  * Why a lead may not write `path` as a note in `folder`, or null when it may. The path must be in the folder as it is
  * written, without `..`, and nothing from the folder down may be a link, a dangling one included (a write through it would
- * make its target): so the real path is the one that was read here, for a file not there yet too.
+ * make its target): so the real path is the one that was read here, for a file not there yet too. The pipeline takes a
+ * note as evidence by the same rule (pipelines/store.ts).
  */
-function noteRefused(folder: string, path: unknown): string | null {
+export function noteRefused(folder: string, path: unknown): string | null {
   if (typeof path !== "string" || !isAbsolute(path) || path.includes("\0")) return "give the file's full path";
   if (path.split(sep).includes("..")) return "a path with .. is not taken";
   const real = join(realOf(dirname(folder)), basename(folder));

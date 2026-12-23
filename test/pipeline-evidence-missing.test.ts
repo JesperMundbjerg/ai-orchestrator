@@ -1,12 +1,14 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
+import { Inbox } from "../src/server/inbox.ts";
 import { Pipelines } from "../src/server/pipelines/store.ts";
+import { TeamNotes } from "../src/server/teamnotes.ts";
 import type { PipelineGraph, PipelineRun } from "../src/shared/pipeline.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
-import { git, gitTemplate, tempDir } from "./helpers.ts";
+import { git, gitTemplate, noPresence, tempDir } from "./helpers.ts";
 
 // A crew member's `inbox pipeline report` naming an evidence file that was not there reached the CLI as
 // "internal server error" (2026-12-21): realpathSync threw ENOENT out of the store. It is now the caller's
@@ -36,6 +38,9 @@ function office(t: TestContext) {
   db.prepare("INSERT INTO teams (id, name, standing, created_at) VALUES ('visual', 'visual', 1, 'now')").run();
   for (const a of [lead, crew]) db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES (?, ?, ?, 'visual', ?, 'now')").run(a.id, a.identity, a.name, a.role);
   const copies = join(dir, "copies");
+  // The office's data folder is hidden, as the real one is: the store finds the teams' notes folders in it by itself.
+  const data = join(dir, ".review-inbox"); const was = process.env.INBOX_DATA_DIR; process.env.INBOX_DATA_DIR = data;
+  t.after(() => { if (was === undefined) delete process.env.INBOX_DATA_DIR; else process.env.INBOX_DATA_DIR = was; });
   const p = new Pipelines(db, () => state, { evidenceDir: copies });
   let run: PipelineRun = p.start(lead, { clientId: "start", base: "baseline" });
   run = p.assign(lead, { runId: run.id, clientId: "assign", expectedRevision: run.revision, nodeId: "visual", agentId: crew.id });
@@ -43,7 +48,7 @@ function office(t: TestContext) {
   const kept = join(shots, "report.md"); writeFileSync(kept, "# Visual check\n");
   const files = () => Number(db.prepare("SELECT count(*) AS n FROM pipeline_files").get()!.n);
   const copied = () => existsSync(copies) ? readdirSync(copies).length : 0;
-  return { p, run, crew, shots, kept, files, copied };
+  return { p, run, crew, shots, kept, files, copied, db, data };
 }
 
 test("an evidence path that does not exist is refused by name (422) and nothing of the report is kept", t => {
@@ -96,4 +101,40 @@ test("status names the evidence kinds a step needs and those it holds, so a repo
   assert.match(line(), /; needs artifact, report; holds report, artifact(?! \(no)/);
   p.done(crew, { runId: run.id, clientId: "done", expectedRevision: r.revision, nodeId: "visual", notes: "checked", evidence: [] });
   assert.match(line(), /^visual: done .*; needs artifact, report; holds report, artifact/);
+});
+
+test("a note in the run's own team's folder is evidence though it lies under the hidden data folder; nothing else hidden is, and a refusal says why", t => {
+  const { p, run, crew, shots, kept, files, copied, db, data } = office(t);
+  db.prepare("INSERT INTO teams (id, name, standing, created_at) VALUES ('other', 'Other team', 1, 'now')").run();
+  const notes = new TeamNotes(db, data); const mine = notes.folder("visual")!; const theirs = notes.folder("other")!;
+  mkdirSync(join(mine, "job"), { recursive: true }); mkdirSync(join(mine, ".private")); mkdirSync(theirs, { recursive: true }); mkdirSync(join(data, "files"));
+  const put = (...at: string[]) => { const path = join(...at); writeFileSync(path, "# Plan\n"); return path; };
+  const plan = put(mine, "job", "plan.md"); const other = put(theirs, "plan.md");
+  symlinkSync(theirs, join(mine, "out")); symlinkSync(other, join(mine, "link.md")); linkSync(other, join(mine, "hard.md"));
+  symlinkSync(mine, join(shots, "way-in"));
+  const large = put(shots, "large.log"); truncateSync(large, 20 * 1024 * 1024 + 1);
+  const own = /under \.review-inbox, and of hidden folders only the team's own notes folder counts/;
+  const refused: [string, ...RegExp[]][] = [
+    [other, own, /not in it/], [put(data, "files", "x.md"), own, /not in it/], [put(data, "x.md"), own, /not in it/],
+    [put(mine, "log.txt"), own, /ends in \.md/], [put(mine, ".hidden.md"), own, /hidden file/], [put(mine, ".private", "x.md"), own, /hidden file/],
+    [join(mine, "out", "plan.md"), own, /out is a link/], [join(mine, "hard.md"), own, /not an ordinary file/], [`${mine}/job/../job/plan.md`, own, /with \.\./],
+    [join(shots, "way-in", "job", "plan.md"), own, /not in it/], [join(mine, "link.md"), /it is a link/],
+    [join(mine, "job"), /not a regular file/], [large, /larger than 20 MB/], [put(shots, "run.sh"), /type is not one of \.md/], [put(shots, ".env.md"), /under \.env\.md/],
+  ];
+  const input = (path: string, clientId: string) => ({ runId: run.id, clientId, expectedRevision: run.revision, nodeId: "visual", notes: "checked", evidence: [{ kind: "report" as const, summary: "plan", path }] });
+  for (const [path, ...why] of refused) assert.throws(() => p.report(crew, input(path, path)), (err: { status?: number; code?: string; message: string }) => {
+    assert.deepEqual([err.status, err.code], [422, "pipeline_evidence_file"], path);
+    assert.ok(err.message.startsWith(`${path} is not taken as evidence: `), err.message);
+    for (const w of why) assert.match(err.message, w);
+    return true;
+  }, path);
+  assert.deepEqual([files(), copied()], [0, 0], "nothing refused was copied");
+  const ok = p.report(crew, input(plan, "plan"));
+  assert.equal(ok.steps.find(s => s.nodeId === "visual")!.evidence[0]!.path, plan);
+  assert.deepEqual([files(), copied()], [1, 1], "the note is copied as any evidence is");
+  assert.equal(p.report(crew, { ...input(kept, "kept"), expectedRevision: ok.revision }).revision > ok.revision, true, "a file in an open folder as before");
+  // What goes to the founder already took it: there only the file's own name may not be hidden.
+  const inbox = new Inbox(db, join(data, "files"), noPresence);
+  const item = inbox.submit({ session: { harness: "manual", sessionId: "s", cwd: shots }, item: { type: "decide", title: "Which plan?", body: "Pick one.", evidence: [{ path: plan }] } } as never);
+  assert.ok(item);
 });
