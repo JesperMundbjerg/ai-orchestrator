@@ -1,6 +1,6 @@
 import { use, useEffect, useMemo, type RefObject } from "react";
 import { createPortal, useFrame, useThree } from "@react-three/fiber";
-import { BufferAttribute, BufferGeometry, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Quaternion, ShaderMaterial, SkinnedMesh, Texture, Vector3, type Object3D, type WebGLRenderer } from "three";
+import { BufferAttribute, BufferGeometry, CustomBlending, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, OneFactor, Quaternion, ShaderMaterial, SkinnedMesh, Texture, Vector3, ZeroFactor, type Object3D, type WebGLRenderer } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { clone } from "three/addons/utils/SkeletonUtils.js";
 import { SHIN, THIGH, type OwlPose } from "./owlPose.ts";
@@ -29,8 +29,13 @@ const model = await loadEagle().then((gltf) => {
     o.raycast = passThrough;
     // Skinned: the bounds at rest say nothing of the posed bird, so never cull it.
     o.frustumCulled = false;
-    // Feather cards: cut out at their edge, softened by the canvas's multisampling.
-    for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (m.alphaTest > 0) m.alphaToCoverage = true;
+    // Feather cards: cut out at their edge, softened by the canvas's multisampling. The alpha only says how
+    // much of a pixel an edge covers. Kept out of the canvas's own alpha, or the page behind the canvas
+    // shines through the edges as pale specks (as garden/materials.ts does for its leaves).
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (m.alphaTest > 0) Object.assign(m, {
+      alphaToCoverage: true,
+      blending: CustomBlending, blendSrc: OneFactor, blendDst: ZeroFactor, blendSrcAlpha: ZeroFactor, blendDstAlpha: OneFactor,
+    });
   });
   return gltf.scene;
 }, (error: unknown) => {
