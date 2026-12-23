@@ -280,6 +280,8 @@ export interface SdkSourceOptions {
    * server port, as herdr's pane gets it. Read at each start, so a restart, a move or a revive gets it too.
    */
   sessionEnv?: (cwd: string) => Record<string, string>;
+  /** The notes folder of the team a lead's session leads now (teamnotes.ts), or null. `make`: the folder is made. */
+  notes?: (session: { agentId: string | null; teamId: string | null }, make: boolean) => string | null;
   /** How long after `start` a call from a session not joined yet is told to try again (PICKING_UP_MS). */
   pickingUpMs?: number;
 }
@@ -988,8 +990,14 @@ export class SdkSource {
    * and a command the project removed is refused. When they cannot be read, a reattach goes by what the project lists now;
    * not being able to keep them never costs a start.
    */
-  private leadSeat(record: SdkSessionRecord, how: "start" | "attach", seat: SeatInput): SessionShape {
+  private leadSeat(record: SdkSessionRecord, how: "start" | "attach", given: SeatInput): SessionShape {
     const folder = this.sessions.folder(record.id);
+    // Asked at each call, by the record as it is then: a lead moved to another team writes in that team's folder.
+    const notes = (make = false) => this.options.notes?.(this.sessions.get(record.id) ?? record, make) ?? null;
+    const seat = { ...given, notes: () => notes() };
+    if (how === "start") {
+      try { notes(true); } catch (err) { this.log(`${SDK_HANDLE}${record.id}: its team's notes folder was not made: ${errorText(err)}`); }
+    }
     const now = commandsAt(record.cwd);
     const commands = now();
     if (how === "attach") {

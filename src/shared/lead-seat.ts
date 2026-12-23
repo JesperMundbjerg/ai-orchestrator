@@ -1,9 +1,10 @@
 // A lead's seat (agent-talk DESIGN D5, §3.5, build step 14): what a lead's tool surface allows, decided by plain code in
 // a PreToolUse hook, never by the model. Its tools are exactly the founder's lead rule (DELEGATION_RULE): it delegates
-// everything, with five exceptions:
+// everything, with six exceptions:
 //   - read-only research by a subagent: only the office's `research` agent, whose own tools are Read, Grep and Glob;
 //   - a tiny mechanical change: Edit (no Write), at most TINY_LINES lines a side, no replace_all, of a file in its own
 //     checkout (links followed) and never its git metadata, whose config and hooks name commands git runs;
+//   - notes: Write and Edit of .md files in its own team's folder, which the office names (server/teamnotes.ts);
 //   - landing and the checks: Bash runs one listed command only (git for landing, the checks, and the team's own check
 //     and land commands and leadCommands from its orchestrator.json), read as one program's words with quotes respected: no chaining,
 //     pipes, redirection, substitution or expansion outside quotes;
@@ -16,8 +17,8 @@
 // sdk/claude-options.ts) stays the outer wall; this hook also runs inside subagents.
 // Ported from my own prototype (agent-talk proto/lead-seat.ts); the command reading and the edit check are adapted from
 // infinitary (THIRD_PARTY_NOTICES.md).
-import { realpathSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AgentDefinition, HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import { GIT_READS, GIT_READS_SAID, gitRead } from "./git-reads.ts";
 import { INBOX_BIN } from "./pipeline-cli.ts";
@@ -58,9 +59,12 @@ export const LEAD_ENV: Readonly<Record<string, string>> = { GIT_OPTIONAL_LOCKS: 
 
 /**
  * A lead's built-in tools: reads, the research subagent, a tiny Edit, the landing shell, and stopping a command that shell
- * runs in the background (claude's TaskStop reaches only what its own session started). No Write.
+ * runs in the background (claude's TaskStop reaches only what its own session started). Write is for its notes only.
  */
-export const LEAD_TOOLS: readonly string[] = ["Read", "Grep", "Glob", "Agent", "Edit", "Bash", "TaskStop"];
+export const LEAD_TOOLS: readonly string[] = ["Read", "Grep", "Glob", "Agent", "Edit", "Write", "Bash", "TaskStop"];
+
+/** The largest note a lead may write, in bytes. */
+export const NOTE_BYTES = 200_000;
 
 /** Outside quotes, what could run a second program, redirect, substitute or expand: a command holding one is refused. */
 const SHELL_OPERATORS = ";&|<>()$`\\\n\r";
@@ -134,6 +138,46 @@ export function editsInside(cwd: string, path: string): boolean {
 }
 
 /**
+ * Why a lead may not write `path` as a note in `folder`, or null when it may. The path must be in the folder as it is
+ * written, without `..`, and nothing from the folder down may be a link, a dangling one included (a write through it would
+ * make its target): so the real path is the one that was read here, for a file not there yet too.
+ */
+function noteRefused(folder: string, path: unknown): string | null {
+  if (typeof path !== "string" || !isAbsolute(path) || path.includes("\0")) return "give the file's full path";
+  if (path.split(sep).includes("..")) return "a path with .. is not taken";
+  const real = join(realOf(dirname(folder)), basename(folder));
+  const rel = [folder, real].map((f) => relative(f, path)).find((r) => r && r !== ".." && !r.startsWith(`..${sep}`) && !isAbsolute(r));
+  if (!rel) return "this file is not in it";
+  const parts = rel.split(sep);
+  if (parts.some((p) => p.startsWith("."))) return "a hidden file or folder is not a note";
+  if (!rel.endsWith(".md")) return "a note's name ends in .md";
+  let at = real;
+  for (const [i, part] of ["", ...parts].entries()) {
+    at = join(at, part);
+    let found;
+    try {
+      found = lstatSync(at);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null; // Nothing there, so nothing below it either.
+      return "the office could not check this path";
+    }
+    if (found.isSymbolicLink()) return `${basename(at)} is a link`;
+    if (i < parts.length ? !found.isDirectory() : !found.isFile() || found.nlink > 1) return `${basename(at)} is not an ordinary ${i < parts.length ? "folder" : "file"}`;
+  }
+  return null;
+}
+
+/** How large a note is after this Write or Edit, in bytes. */
+function noteSize(tool: string, input: Record<string, unknown>): number {
+  if (tool === "Write") return Buffer.byteLength(String(input.content ?? ""));
+  let text = "";
+  try { text = readFileSync(String(input.file_path), "utf8"); } catch { /* a new file */ }
+  const old = String(input.old_string ?? "");
+  const times = !old ? 1 : input.replace_all ? text.split(old).length - 1 : 1;
+  return Buffer.byteLength(text) + times * (Buffer.byteLength(String(input.new_string ?? "")) - Buffer.byteLength(old));
+}
+
+/**
  * The team's own commands, from its orchestrator.json: each check (by tier), the land command's `publish` and `setup`,
  * and its `leadCommands` (which are neither a check nor landing), a check written as `a && b` split into its commands. One that would still chain is left out, since the
  * policy refuses it anyway.
@@ -186,24 +230,33 @@ function unlisted(words: readonly string[], extra: readonly string[], now: () =>
  * The policy, as a pure function: a tool's name and input in, a verdict out. `cwd` is the lead's checkout, `extra` the
  * team's own commands as the session started with them. `now` reads them again, only to word a refusal: it never allows.
  * `lacks` is what the session's claude was started without, of what the office itself lists for a lead now: a `LEAD_INBOX`
- * command, or `git -C` for the reading git commands.
+ * command, `git -C` for the reading git commands, or `Write`. `notes` is its team's folder as the office has it now, or null.
  */
-export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: string, extra: readonly string[] = [], now: () => readonly string[] = () => [], lacks: readonly string[] = []): LeadVerdict {
+export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: string, extra: readonly string[] = [], now: () => readonly string[] = () => [], lacks: readonly string[] = [], notes: string | null = null): LeadVerdict {
   if (tool === "Agent" || tool === "Task") {
     return input.subagent_type === "research" ? { allow: true }
       : { allow: false, reason: "Only the research subagent (read-only) works for a lead; delegate anything else to crew." };
+  }
+  const allowedNotes = notes ? ` It writes notes itself: .md files in its team's folder ${notes}, at most ${NOTE_BYTES / 1000} kB each` : "";
+  // An edit in its own checkout is judged as one; any other is a note or nothing.
+  if (tool === "Write" || (tool === "Edit" && !(typeof input.file_path === "string" && editsInside(cwd, input.file_path)))) {
+    const what = tool === "Write" ? "A lead writes no new files." : "A lead edits only files in its own checkout, never its git metadata.";
+    if (!notes) return { allow: false, reason: `${what} Delegate it.` };
+    const why = noteRefused(notes, input.file_path) ?? (noteSize(tool, input) > NOTE_BYTES ? "this one would be larger" : null);
+    if (why) return { allow: false, reason: `${what}${allowedNotes} (${why}). Delegate anything else.` };
+    if (lacks.includes(tool)) {
+      return { allow: false, reason: "This session started before leads could write notes, and a session keeps the tools it started with. Ask the founder to move it to its terminal and back to the office; then it can." };
+    }
+    return { allow: true };
   }
   if (tool === "Edit") {
     if (input.replace_all) return { allow: false, reason: "A lead's change is tiny: no replace_all. Delegate it." };
     if (Math.max(lines(input.old_string), lines(input.new_string)) > TINY_LINES) {
       return { allow: false, reason: `A lead's change is tiny (at most ${TINY_LINES} lines a side). Delegate it.` };
     }
-    if (typeof input.file_path !== "string" || !editsInside(cwd, input.file_path)) {
-      return { allow: false, reason: "A lead edits only files in its own checkout, never its git metadata. Delegate it." };
-    }
     return { allow: true };
   }
-  if (tool === "Write" || tool === "MultiEdit" || tool === "NotebookEdit") return { allow: false, reason: "A lead writes no new files. Delegate it." };
+  if (tool === "MultiEdit" || tool === "NotebookEdit") return { allow: false, reason: "A lead writes no new files. Delegate it." };
   if (tool === "Bash") {
     const words = singleCommandWords(String(input.command ?? "").trim());
     if (!words) return { allow: false, reason: "One command at a time, with no chaining, pipes, redirection, substitution or expansion outside quotes." };
@@ -221,10 +274,10 @@ export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: st
  * The policy as a PreToolUse hook: a refusal denies the call with its reason; anything else gives no decision, so the
  * seat's own rules (`dontAsk`, `allowedTools`) still decide. Registered with no matcher and to fail closed (the host).
  */
-export function leadHook(cwd: string, extra: readonly string[] = [], now?: () => readonly string[], lacks?: readonly string[]): HookCallback {
+export function leadHook(cwd: string, extra: readonly string[] = [], now?: () => readonly string[], lacks?: readonly string[], notes: () => string | null = () => null): HookCallback {
   return async (hookInput) => {
     if (hookInput.hook_event_name !== "PreToolUse") return {};
-    const v = leadPolicy(hookInput.tool_name, (hookInput.tool_input ?? {}) as Record<string, unknown>, cwd, extra, now, lacks);
+    const v = leadPolicy(hookInput.tool_name, (hookInput.tool_input ?? {}) as Record<string, unknown>, cwd, extra, now, lacks, notes());
     if (v.allow) return {};
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: v.reason } };
   };

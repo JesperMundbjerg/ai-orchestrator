@@ -25,6 +25,7 @@ import { StallWatch } from "./stallwatch.ts";
 import { StandingLanes } from "./standing.ts";
 import { startIntegrations, type StartupConfig } from "./startup-config.ts";
 import { Switches, switchWiring } from "./switch.ts";
+import { TeamNotes, ledNotes } from "./teamnotes.ts";
 import { Usage, USAGE_ROOTS, type UsageRoots } from "./usage.ts";
 import { World } from "./world.ts";
 import { Desktops } from "./desktop.ts";
@@ -388,6 +389,7 @@ export function createOffice(config: OfficeConfig): Office {
   // A session in a crew worktree gets its dev server port, as herdr's pane does.
   const sdkSessions = new SdkSessions(db, join(dir, "sessions"));
   const sdk: SdkSource = new SdkSource(sdkSessions, { runtime: config.sdkRuntime, log, permissions, sessionEnv: (cwd) => world.devEnv(cwd),
+    notes: ledNotes(new TeamNotes(db, dir), (id) => world.agentRecord(id)),
     lowered: (handle, how) => lowered.add(handle, how) });
   // A level the office itself brought down is told to the agent's lead, one line per team (effort.ts).
   const lowered = new LoweredEfforts({ agents: () => world.snapshot().agents, tell: (lead, text) => void world.messages.notice(lead, text, { about: "effort" }), log });

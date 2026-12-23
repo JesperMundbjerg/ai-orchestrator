@@ -29,6 +29,8 @@ export interface SeatInput {
   officeTools: readonly string[];
   /** Its project's skills are staged for it (project-skills.ts). */
   skills?: boolean;
+  /** Its team's notes folder as the office has it at each call (teamnotes.ts), for a lead. */
+  notes?: () => string | null;
 }
 
 /**
@@ -59,12 +61,12 @@ export function commandsAt(cwd: string): () => string[] {
 /** Offered to a lead only with its project's skills staged for it; which ones it may use is the skill gate's (project-skills.ts). */
 const SKILL_TOOL = "Skill";
 
-/** In a lead session's own folder: the reading git commands, the office's own for a lead and the project's own that its claude was started with. */
+/** In a lead session's own folder: Write (its notes), the reading git commands, the office's own for a lead and the project's own that its claude was started with. */
 export const STARTED_COMMANDS = "started-commands.json";
 
 /** Keeps them at a start: claude's allowed list is on its command line, so a reattach cannot change it or ask for it. */
 export function keepCommands(folder: string, commands: readonly string[]): void {
-  writeFileSync(join(folder, STARTED_COMMANDS), JSON.stringify([...GIT_READS, ...LEAD_INBOX, SURFACE_CHECK, ...commands]), { mode: 0o600 });
+  writeFileSync(join(folder, STARTED_COMMANDS), JSON.stringify(["Write", ...GIT_READS, ...LEAD_INBOX, SURFACE_CHECK, ...commands]), { mode: 0o600 });
 }
 
 /** The commands kept in `folder`, or null when none can be read: a session started before they were kept. */
@@ -78,7 +80,7 @@ export function keptCommands(folder: string): string[] | null {
 }
 
 /** Of what the office lists for every lead now, what a claude started with `kept` lacks: it was started before that was listed. */
-export const keptLacks = (kept: readonly string[] | null): string[] => (kept ? ["git -C", ...LEAD_INBOX, SURFACE_CHECK].filter((c) => !kept.includes(c)) : []);
+export const keptLacks = (kept: readonly string[] | null): string[] => (kept ? ["Write", "git -C", ...LEAD_INBOX, SURFACE_CHECK].filter((c) => !kept.includes(c)) : []);
 
 /**
  * A lead's seat: its prompt parts, its tools and research agent, `dontAsk` with only these allowed, and the policy hook.
@@ -86,13 +88,16 @@ export const keptLacks = (kept: readonly string[] | null): string[] => (kept ? [
  * `lacks` is what the office lists for every lead now that its claude was started without (`keptLacks`).
  */
 export function leadShape(input: SeatInput, commands: readonly string[], now: () => readonly string[], lacks: readonly string[] = []): SessionShape {
+  const parts = leadPrompt(input.append);
+  const notes = input.append ? input.notes?.() : null;
+  if (notes) parts.push(`${parts.length > 1 ? parts.pop()! : ""} Your notes: write and edit .md files yourself in ${notes} (subfolders are fine), your team's folder; no other new files.`.trim());
   return {
     seat: "lead",
-    systemPrompt: { parts: leadPrompt(input.append) },
+    systemPrompt: { parts },
     tools: input.skills ? [...LEAD_TOOLS, SKILL_TOOL] : LEAD_TOOLS,
     agents: { research: RESEARCH_AGENT },
     allowedTools: [...leadAllowedTools(input.officeTools, commands), ...(input.skills ? [SKILL_TOOL] : [])],
-    policy: leadHook(input.cwd, commands, now, lacks),
+    policy: leadHook(input.cwd, commands, now, lacks, input.notes),
     env: LEAD_ENV,
   };
 }

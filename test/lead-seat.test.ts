@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -20,8 +20,9 @@ import { keeperRuntime, type Person, SdkSource, SeatUnsupportedError } from "../
 import { SdkSessions } from "../src/server/sdk/sessions.ts";
 import { DYNAMIC_BOUNDARY, STARTED_COMMANDS, leadPrompt } from "../src/server/seats.ts";
 import { officeToolsFlags } from "../src/server/talkflags.ts";
+import { TeamNotes, ledNotes } from "../src/server/teamnotes.ts";
 import { toolPhase } from "../src/server/metrics/phases.ts";
-import { LEAD_COMMANDS, LEAD_INBOX, LEAD_TOOLS, SURFACE_CHECK, RESEARCH_AGENT, TINY_LINES, editsInside, leadHook, leadPolicy, teamCommands } from "../src/shared/lead-seat.ts";
+import { LEAD_COMMANDS, LEAD_INBOX, LEAD_TOOLS, NOTE_BYTES, SURFACE_CHECK, RESEARCH_AGENT, TINY_LINES, editsInside, leadHook, leadPolicy, teamCommands } from "../src/shared/lead-seat.ts";
 import { OFFICE_TOOLS } from "../src/shared/office-tools.ts";
 import { git } from "./helpers.ts";
 import { alive, until } from "./keeper-helpers.ts";
@@ -211,6 +212,9 @@ function office(t: TestContext) {
     signal: () => { throw new Error("nothing is signalled"); },
   } });
   const logged: string[] = [];
+  // Whom the office knows, by agent id: whose session it is, and which team that agent leads now.
+  const agents = new Map<string, { role: string; teamId: string | null }>();
+  const notes = new TeamNotes(db, join(root, "data"));
   const source = () => {
     const made = new SdkSource(sessions, {
       runtime: { person: async () => person(), connect: async () => ({ detach: () => {} }), query: claude.query },
@@ -218,12 +222,13 @@ function office(t: TestContext) {
       driver: { wedgeMs: 500, settleMs: 50, graceMs: 500 },
       release: { releaseMs: 50, pollMs: 5 },
       log: (line) => { logged.push(line); },
+      notes: ledNotes(notes, (id) => agents.get(id) ?? null),
     });
     t.after(() => made.stop());
     return made;
   };
   const o = {
-    repo, home: root, sessions, claude, logged, sdk: source(),
+    repo, home: root, db, notes, agents, sessions, claude, logged, sdk: source(),
     /** The office goes and another comes back, to the session `handle`, whose keeper still runs. */
     async restart(handle: string) {
       o.sdk.stop();
@@ -257,11 +262,11 @@ test("a lead started in the office on talk v2 runs in its seat: its prompt parts
   assert.deepEqual([options.env?.GIT_OPTIONAL_LOCKS, options.env?.HOME], ["0", o.home], "its git takes no lock it can do without, in the environment every session gets");
   assert.equal(options.permissionMode, "dontAsk", "it is asked nothing: what is not allowed is refused");
   assert.deepEqual(options.settings, { permissions: { deny: ["Bash(curl:*)"] } }, "only the person's deny rules; their allow and mode never widen it");
-  for (const rule of ["Read", "Grep", "Glob", "Agent", "Edit", "Bash(git status:*)", "Bash(npm test:*)", "Bash(npm run lint:*)", "Bash(git push origin main:*)", "Bash(git merge-base:*)", "Bash(git worktree list:*)", "Bash(git -C:*)", "mcp__office"]) {
+  for (const rule of ["Read", "Grep", "Glob", "Agent", "Edit", "Write", "Bash(git status:*)", "Bash(npm test:*)", "Bash(npm run lint:*)", "Bash(git push origin main:*)", "Bash(git merge-base:*)", "Bash(git worktree list:*)", "Bash(git -C:*)", "mcp__office"]) {
     assert.ok(options.allowedTools?.includes(rule), rule);
   }
   for (const tool of OFFICE_TOOLS.filter((x) => x.roles.includes("lead"))) assert.ok(options.allowedTools?.includes(`mcp__office__${tool.name}`), tool.name);
-  for (const rule of ["Bash", "Write", "Bash(rm:*)", "Bash(git:*)", "Bash(git worktree:*)"]) assert.ok(!options.allowedTools?.includes(rule), `not ${rule}`);
+  for (const rule of ["Bash", "Bash(rm:*)", "Bash(git:*)", "Bash(git worktree:*)"]) assert.ok(!options.allowedTools?.includes(rule), `not ${rule}`);
   assert.deepEqual(options.mcpServers?.office?.type === "sdk" ? null : (options.mcpServers?.office as { args: string[] }).args, ["mcp", "--handle", handle]);
 
   const policy = options.hooks?.PreToolUse?.[0];
@@ -476,4 +481,117 @@ test("the office restarts: a lead's session is reattached with its policy regist
   await until(() => initializes().length >= 2, "the new office to initialize again");
   assert.deepEqual(new Set(initializes().map((l) => l.hooks?.PreToolUse)), new Set([2]), "each initialize of the new office registers the policy with it, which answers it");
   await second.closePane(handle);
+});
+
+/** A team as the office keeps it, made at `at`. */
+const team = (o: ReturnType<typeof office>, id: string, name: string, at = "2026-10-01T00:00:00Z") =>
+  o.db.prepare("INSERT INTO teams (id, name, created_at) VALUES (?, ?, ?)").run(id, name, at);
+
+test("each team has one notes folder, named after it by the office: kept when it is renamed, never another team's or the office's own", (t) => {
+  const o = office(t);
+  const at = (id: string) => o.notes.folder(id)?.split("/").slice(-2).join("/") ?? null;
+  team(o, "a", "Agent office");
+  team(o, "s", "Switch");
+  assert.deepEqual([at("a"), at("s"), at("gone")], ["handoffs/agent-office", "handoffs/switch-2", null], "switch is the office's own");
+  o.db.prepare("UPDATE teams SET name = 'Clara''s team' WHERE id = 'a'").run();
+  team(o, "b", "Agent Office", "2026-11-01T00:00:00Z");
+  assert.deepEqual([at("a"), at("b")], ["handoffs/agent-office", "handoffs/agent-office-2"], "the old name does not bring the folder with it");
+  o.db.prepare("DELETE FROM teams WHERE id = 'a'").run();
+  team(o, "c", "Agent office!", "2026-12-01T00:00:00Z");
+  assert.equal(at("c"), "handoffs/agent-office", "a project started again finds its notes");
+  assert.equal(new TeamNotes(o.db, join(o.home, "data")).folder("b"), o.notes.folder("b"), "the next office says the same");
+});
+
+test("a lead writes and edits .md files in its team's folder and nowhere else: no way out by .., a link, another name or a hidden file", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "lead-notes-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const folder = join(root, "handoffs", "orbit");
+  mkdirSync(join(folder, "job"), { recursive: true });
+  mkdirSync(join(root, "handoffs", "atlas"));
+  writeFileSync(join(root, "handoffs", "atlas", "theirs.md"), "theirs");
+  writeFileSync(join(folder, "job", "old.md"), "one\ntwo\n");
+  symlinkSync(join(root, "handoffs", "atlas"), join(folder, "out"));
+  symlinkSync(join(root, "handoffs", "atlas", "theirs.md"), join(folder, "file.md"));
+  symlinkSync(join(root, "nowhere.md"), join(folder, "dangling.md"));
+  linkSync(join(root, "handoffs", "atlas", "theirs.md"), join(folder, "hard.md"));
+  mkdirSync(join(folder, "folder.md"));
+  const notes = (tool: string, input: Record<string, unknown>, at: string | null = folder, lacks: string[] = []) => {
+    const v = leadPolicy(tool, input, CHECKOUT, [], undefined, lacks, at);
+    return v.allow ? null : v.reason;
+  };
+  const both = (file_path: unknown) => [notes("Write", { file_path, content: "x" }), notes("Edit", { file_path, old_string: "", new_string: "x" })];
+  for (const ok of ["new.md", "job/old.md", "job/deep/er/new.md", "with space.md"]) assert.deepEqual(both(join(folder, ok)), [null, null], ok);
+  const refused: [unknown, RegExp][] = [
+    [`${folder}/../atlas/theirs.md`, /with \.\./], [`${folder}/job/../new.md`, /with \.\./],
+    [join(root, "handoffs", "atlas", "new.md"), /not in it/], [join(root, "handoffs", "orbit-2", "new.md"), /not in it/], [folder, /not in it/], ["/etc/x.md", /not in it/],
+    [join(folder, "out", "new.md"), /out is a link/], [join(folder, "out", "deep", "new.md"), /out is a link/], [join(folder, "file.md"), /is a link/],
+    [join(folder, "dangling.md"), /is a link/], [join(folder, "hard.md"), /not an ordinary file/], [join(folder, "folder.md"), /not an ordinary file/],
+    [join(folder, "job", "old.md", "x.md"), /not an ordinary folder/],
+    [join(folder, "run.sh"), /ends in \.md/], [join(folder, "settings.json"), /ends in \.md/], [join(folder, "md"), /ends in \.md/],
+    [join(folder, ".hidden.md"), /hidden/], [join(folder, ".claude", "x.md"), /hidden/],
+    ["new.md", /full path/], ["~/new.md", /full path/], [undefined, /full path/],
+  ];
+  for (const [path, why] of refused) for (const reason of both(path)) {
+    // A relative path is one in its checkout: that Edit is judged there.
+    if (reason === null && path === "new.md") continue;
+    assert.match(reason ?? "allowed", why, String(path));
+    assert.ok(reason!.includes(`.md files in its team's folder ${folder}`), "and what is allowed");
+  }
+  assert.match(notes("Write", { file_path: inside, content: "x" })!, /writes no new files.*not in it/, "no new file in its checkout either");
+
+  // Not tiny, but not without end.
+  const many = "line\n".repeat(500);
+  const old = join(folder, "job", "old.md");
+  assert.equal(notes("Edit", { file_path: old, old_string: "one", new_string: many, replace_all: true }), null);
+  assert.equal(notes("Write", { file_path: old, content: "x".repeat(NOTE_BYTES) }), null);
+  assert.match(notes("Write", { file_path: old, content: "é".repeat(NOTE_BYTES / 2 + 1) })!, /would be larger/);
+  writeFileSync(old, "ab".repeat(NOTE_BYTES / 4));
+  assert.match(notes("Edit", { file_path: old, old_string: "a", new_string: "aaaa", replace_all: true })!, /would be larger/, "every place counts");
+  assert.equal(notes("Edit", { file_path: old, old_string: "a", new_string: "aaaa" }), null);
+  assert.equal(notes("Edit", { file_path: inside, old_string: "a", new_string: many })!.includes("tiny"), true, "an edit in its checkout is still tiny");
+
+  const mine = { file_path: join(folder, "new.md"), content: "x" };
+  assert.match(notes("Write", mine, null)!, /no new files\. Delegate it/, "no team, no notes");
+  assert.match(notes("Write", mine, folder, ["Write"])!, /started before leads could write notes.*terminal and back/);
+  symlinkSync(join(root, "handoffs", "atlas"), join(root, "handoffs", "linked"));
+  assert.match(notes("Write", { file_path: join(root, "handoffs", "linked", "new.md"), content: "x" }, join(root, "handoffs", "linked"))!, /linked is a link/, "the folder itself is no link");
+});
+
+test("a lead in the office writes in the folder of the team it leads now, is told it in its team's part, and still does after an office restart", async (t) => {
+  const o = office(t);
+  team(o, "a", "Orbit");
+  team(o, "b", "Atlas");
+  const handle = o.sdk.open(o.repo, { seat: "lead", teamId: "a" });
+  await o.sdk.startAgent(handle, "lead-orbit", "claude", ["--model", "opus", ...briefFlags("claude", o.repo, BRIEF, 2)]);
+  const mine = o.notes.folder("a")!;
+  assert.ok(existsSync(mine), "made, so it can look in it");
+  const parts = o.claude.latest().options.systemPrompt as string[];
+  assert.deepEqual([parts.length, parts[0], parts[2]!.includes(mine)], [3, leadPrefixV2(), true], "after the cache boundary, never in what every lead shares");
+  const write = async (folder: string, tool = "Write") => {
+    const hook = o.claude.latest().options.hooks!.PreToolUse![0]!.hooks[0] as HookCallback;
+    const out = await hook({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: { file_path: join(folder, "note.md"), content: "x", old_string: "", new_string: "x" } } as HookInput, "toolu_1", { signal: new AbortController().signal });
+    return (out as { hookSpecificOutput?: { permissionDecisionReason?: string } }).hookSpecificOutput?.permissionDecisionReason ?? null;
+  };
+  const theirs = o.notes.folder("b")!;
+  assert.equal(await write(mine), null);
+  assert.match((await write(theirs))!, /not in it/);
+
+  await o.restart(handle);
+  assert.equal(await write(mine), null);
+  assert.match((await write(theirs))!, /not in it/);
+
+  // Whose session it is counts once it is known: the team that agent leads now, and none when it leads none.
+  o.sessions.agentKnown(handle.slice(4), "agent-1");
+  o.agents.set("agent-1", { role: "lead", teamId: "b" });
+  assert.deepEqual([await write(theirs), (await write(mine))?.includes("not in it")], [null, true]);
+  o.agents.set("agent-1", { role: "member", teamId: "b" });
+  assert.match((await write(theirs))!, /no new files\. Delegate it/);
+
+  // A claude started before this has no Write, and says how to get it; its Edit reaches the notes.
+  o.agents.set("agent-1", { role: "lead", teamId: "a" });
+  const kept = join(o.sessions.folder(handle.slice(4)), STARTED_COMMANDS);
+  writeFileSync(kept, JSON.stringify((JSON.parse(readFileSync(kept, "utf8")) as string[]).filter((c) => c !== "Write")));
+  await o.restart(handle);
+  assert.match((await write(mine))!, /started before leads could write notes/);
+  assert.equal(await write(mine, "Edit"), null);
 });
