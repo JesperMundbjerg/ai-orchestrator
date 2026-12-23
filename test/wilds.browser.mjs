@@ -174,8 +174,8 @@ try {
   assert.ok(endZ - startZ >= 995);
   assert.ok(metrics.every((m) => m.chunks <= 81 && m.animals <= 12));
   assert.ok(metrics.at(-1).heapAfterGCBytes < metrics[0].heapAfterGCBytes + 12_000_000, "retained heap must stay bounded");
-  // 19 batches (13 of them the forest's shapes), and each loaded animal model's near and far meshes (herd.ts, avianFlock.ts).
-  assert.ok(metrics.every((m) => m.terrainSlots === 81 && m.instanceBatches === 19 + (m.herd ? 2 : 0) + (m.rabbits ? 2 : 0) + (m.ducks ? 2 : 0) + (m.woodbirds ? 2 : 0)), "GPU pool allocation must stay fixed");
+  // 18 batches (12 of them the forest's shapes, near and from afar), and each loaded animal model's near and far meshes (herd.ts, avianFlock.ts).
+  assert.ok(metrics.every((m) => m.terrainSlots === 81 && m.instanceBatches === 18 + (m.herd ? 2 : 0) + (m.rabbits ? 2 : 0) + (m.ducks ? 2 : 0) + (m.woodbirds ? 2 : 0)), "GPU pool allocation must stay fixed");
   // Three uploads a slot only once it first enters the frustum; after warming up it plateaus.
   assert.equal(metrics.at(-1).geometries, metrics[1].geometries, "GPU uploads must plateau, not grow with distance");
   await delay(11000);

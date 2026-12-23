@@ -1,4 +1,4 @@
-# Writes the flora GLB by hand: quantised vertices (KHR_mesh_quantization: 24 bytes each), one
+# Writes the flora GLB by hand: quantised vertices (KHR_mesh_quantization: 36 bytes each), one
 # material, two WebP textures. The same input gives the same bytes. Used by scripts/blender/flora.py.
 import json
 import struct
@@ -7,7 +7,7 @@ import numpy as np
 
 
 def write(path, meshes, colour_webp, normal_webp, extras):
-    """meshes: [(name, positions, normals, uvs, flora, triangles, extras)]; numpy arrays in game axes."""
+    """meshes: [(name, positions, normals, uvs, flora, pivots, faces, triangles, extras)]; numpy arrays in game axes."""
     blob, views, accessors, nodes, gl_meshes = bytearray(), [], [], [], []
 
     def view(data, target=None, stride=None):
@@ -31,23 +31,29 @@ def write(path, meshes, colour_webp, normal_webp, extras):
         accessors.append(a)
         return len(accessors) - 1
 
-    for name, pos, nor, uv, flora, tris, more in meshes:
+    for name, pos, nor, uv, flora, pivot, face, tris, more in meshes:
         # A 16-bit step of the mesh's own reach (under 0.3 mm), as whole numbers under a node scale.
         reach = float(np.abs(pos).max())
         step = reach / 32767
         q = np.zeros((len(pos), 4), dtype="<i2")
         q[:, :3] = np.round(pos / step)
+        # In the same steps, so a vertex that stays put is exactly its own pivot.
+        c = np.round(np.column_stack([pivot[:, :3] / reach, pivot[:, 3]]) * 32767).clip(-32767, 32767).astype("<i2")
         n = np.zeros((len(pos), 4), dtype=np.int8)
         n[:, :3] = np.round(nor * 127)
+        side = np.zeros((len(pos), 4), dtype=np.int8)
+        side[:, :3] = np.round(face * 127)
         attributes = {
             "POSITION": accessor(q, 5122, "VEC3", 8, bounds=True),
             "NORMAL": accessor(n, 5120, "VEC3", 4, normalized=True),
             "TEXCOORD_0": accessor(np.round(np.clip(uv, 0, 1) * 65535).astype("<u2"), 5123, "VEC2", 4, normalized=True),
             "_FLORA": accessor(np.round(np.clip(flora, 0, 1) * 255).astype(np.uint8), 5121, "VEC4", 4, normalized=True),
+            "_PIVOT": accessor(c, 5122, "VEC4", 8, normalized=True),
+            "_FACE": accessor(side, 5120, "VEC4", 4, normalized=True),
         }
         index = accessor(tris.astype("<u2").reshape(-1), 5123, "SCALAR", None, 34963)
         gl_meshes.append({"name": name, "primitives": [{"attributes": attributes, "indices": index, "material": 0}]})
-        nodes.append({"name": name, "mesh": len(gl_meshes) - 1, "scale": [step] * 3, "extras": more})
+        nodes.append({"name": name, "mesh": len(gl_meshes) - 1, "scale": [step] * 3, "extras": {**more, "reach": reach}})
     images = [{"bufferView": view(data), "mimeType": "image/webp", "name": n} for data, n in ((colour_webp, "flora_colour"), (normal_webp, "flora_normal"))]
     doc = {
         "asset": {"version": "2.0", "generator": "scripts/blender/flora.py"},

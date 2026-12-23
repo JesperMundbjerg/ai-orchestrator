@@ -19,6 +19,7 @@ import { cablePoints, chair, liftStructure, offPisteObstacles, owlSkis, skierCar
 import { mountain } from "./region.ts";
 import { OffPisteFlora } from "./offPisteFlora.ts";
 import { loadFlora } from "../../flora/model.ts";
+import { viewOf } from "../../flora/stand.ts";
 
 /** Chairs and skiers are drawn and animated only within this plan distance of the ski area, in view. */
 export const SKI_NEAR = 420;
@@ -291,7 +292,7 @@ export function Ski({ office }: { office: Rect }) {
     d.movers.visible = skiSeen && distance < SKI_NEAR;
     if (d.flora) {
       d.flora.group.visible = d.lift.visible && s.frustum.intersectsBox(d.offPiste);
-      if (d.flora.group.visible) d.flora.look(x, camera.position.y, z);
+      if (d.flora.group.visible) d.flora.look(x, camera.position.y, z, viewOf(camera as PerspectiveCamera));
     }
     d.root.visible = d.massif.visible || d.lift.visible;
     skiStatus.massif = d.massif.visible; skiStatus.lift = d.lift.visible; skiStatus.movers = d.movers.visible;

@@ -7,8 +7,8 @@ import type { Place } from "../wilds/land.ts";
 import { STEP, WAIST } from "./stand.ts";
 
 /** Whole up to the first distance, gone by the second. */
-export const SHADE_REACH: readonly [number, number] = [44, 66];
-export const SHADE_ROOM = 480;
+export const SHADE_REACH: readonly [number, number] = [70, 112];
+export const SHADE_ROOM = 1200;
 /** How far each kind's patch goes out from its foot at size 1; other kinds have none. */
 const RADIUS: Partial<Record<Place["kind"], number>> = { pine: 2.0, oak: 2.7, rock: 1.35 };
 /** Away from the sun (WorldView's light stands at 14, 24, 10), as a share of the radius. */

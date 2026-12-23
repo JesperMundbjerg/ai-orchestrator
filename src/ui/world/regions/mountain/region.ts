@@ -63,10 +63,10 @@ export const mountain: Region = {
   ],
   // Ski.tsx: the massif, the lift's structure, the cable, the chairs, three skier poses, the waiting
   // pair, the off-piste's stumps and the crash snow; 26 chairs, 48 skiers, 10 clods. The off-piste's
-  // trees and rocks (offPisteFlora.ts) add five shapes with room for 143, of which one with none in
-  // it makes no call. The moose add 2 calls, 6 instances and 23,600 triangles counted at capacity
+  // trees and rocks (offPisteFlora.ts) add three draws with room for 93: the spruces near and from
+  // afar, of which each is in one, and the rocks. The moose add 2 calls, 6 instances and 23,600 triangles counted at capacity
   // (room for two near, 9,000 each, and four far, 1,400 each; MooseHerd.tsx draws at most four in
-  // all). Measured at 17 calls, 110,540 triangles and 233 instances.
-  budget: { calls: 17, triangles: 115_000, instances: 233 },
+  // all). Measured at 15 calls, 121,223 triangles and 183 instances.
+  budget: { calls: 15, triangles: 125_000, instances: 183 },
   scene: { root: "Ski mountain", ready: ["Ski mountain — far massif"] },
 };

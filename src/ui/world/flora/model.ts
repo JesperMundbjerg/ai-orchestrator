@@ -6,7 +6,9 @@ import { BufferAttribute, Mesh, type BufferGeometry, type MeshStandardMaterial, 
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 /** Each shape's `userData`: its `crown` (reach), `base` (lowest leaves) and `top` in metres, and how many
- *  indices are `seen`, before the `shade` ones that only cast its shadow. */
+ *  indices are `seen`, before the `shade` ones that only cast its shadow. `light`
+ *  is the index of what draws it from afar (stand.ts; null: the same), those `shade` ones after it, its leaf cards
+ *  `grow` times as large; `reach` scales `_pivot`. */
 export interface FloraModel { shapes: ReadonlyMap<string, BufferGeometry>; map: Texture; normalMap: Texture }
 
 const texturesOf = (m: FloraModel): Texture[] => [m.map, m.normalMap];
@@ -87,8 +89,14 @@ async function load(): Promise<FloraModel> {
     if (!(o instanceof Mesh)) return;
     const material = o.material as MeshStandardMaterial;
     map = material.map; normalMap = material.normalMap;
-    const geometry = metres(o.geometry as BufferGeometry, o.scale.x), { crown, base, top, shade } = o.userData;
-    geometry.userData = { crown, base, top, shade: shade * 3, seen: geometry.index!.count - shade * 3 };
+    const geometry = metres(o.geometry as BufferGeometry, o.scale.x), { crown, base, top, shade, light, grow, reach } = o.userData;
+    geometry.userData = { crown, base, top, shade: shade * 3, grow, reach, light: null };
+    // In the file the two indices are one: seen, shade, light.
+    const index = geometry.index!.array as Uint16Array, seen = geometry.userData.seen = index.length - (shade + light) * 3, end = seen + shade * 3;
+    if (light) {
+      geometry.setIndex(new BufferAttribute(index.slice(0, end), 1));
+      geometry.userData.light = new BufferAttribute(new Uint16Array([...index.subarray(end), ...index.subarray(seen, end)]), 1);
+    }
     shapes.set(o.name, geometry);
     material.dispose();
   });

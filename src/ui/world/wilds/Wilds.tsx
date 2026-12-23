@@ -1,6 +1,6 @@
 import { addAfterEffect, useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useRef } from "react";
-import { BufferGeometry, Group, type Camera, InstancedBufferAttribute, InstancedMesh, Mesh, MeshStandardMaterial, Object3D, PlaneGeometry, Vector3 } from "three";
+import { BufferGeometry, Group, type Camera, InstancedBufferAttribute, InstancedMesh, Mesh, MeshStandardMaterial, Object3D, type PerspectiveCamera, PlaneGeometry, Vector3 } from "three";
 import type { Rect } from "../building.ts";
 import { MAX_ANIMALS, fade, lodOf, populate, stepAnimals, type Animal, type Species } from "./animals.ts";
 import { CHUNK, MAX_CHUNKS, Stream, WATER, away, ground, type Chunk, type Kind } from "./land.ts";
@@ -12,6 +12,7 @@ import { hazed } from "./haze.ts";
 import { chunkIndex, showSurface, terrainMaterial } from "./terrain.ts";
 import { Forest } from "../flora/forest.ts";
 import { loadFlora } from "../flora/model.ts";
+import { viewOf } from "../flora/stand.ts";
 import { WORLD } from "../regions/index.ts";
 import { DRAWINGS } from "../regions/draw.ts";
 import { cost } from "../regions/cost.ts";
@@ -216,7 +217,7 @@ export function Wilds({ office }: { office: Rect }) {
       d.dirty = false;
       work.current.rebuildMs = performance.now() - rebuildStart;
     }
-    d.forest?.look(x, camera.position.y, z);
+    d.forest?.look(x, camera.position.y, z, viewOf(camera as PerspectiveCamera));
     if (Math.hypot(x - d.animalX, z - d.animalZ) > 3) {
       d.animals = populate(d.animals, x, z, office); d.animalX = x; d.animalZ = z;
     }

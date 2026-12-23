@@ -1,22 +1,22 @@
 // Everything that grows and lies outside (wilds/land.ts's places), drawn from the flora model: pines,
-// oaks and rocks near, mid and far, grass and reeds near by, and a soft dark patch on the ground
-// under each tree and rock. A place keeps its spot, size and turn; only its picture is chosen here.
+// oaks, rocks, grass and reeds, and a soft dark patch on the ground under each tree and rock. A place
+// keeps its spot, size and turn; only its shape and tint are chosen here.
 import { Color, Group, type Camera, type MeshLambertMaterial, type Scene, type WebGLRenderer } from "three";
 import type { Kind, Place } from "../wilds/land.ts";
 import { HAND_OVER, hazed } from "../wilds/haze.ts";
 import { GroundShade } from "./groundShade.ts";
 import { floraMaterial } from "./material.ts";
 import type { FloraModel } from "./model.ts";
-import { Stand, own, placed, type Cast, type Standing } from "./stand.ts";
+import { Stand, own, placed, type Cast, type Standing, type View } from "./stand.ts";
 
 /** No tree further than this: past HAND_OVER the ground under it is the far mesh, and it would be cut in the air. */
 export const LAST = HAND_OVER - 8;
-/** Every shape outside, between which distances, and room for how many: 81 chunks hold at most 16 trees, 8 rocks and 56 tufts each. */
+/** Every shape outside: whole within which distance, coming in from which, and room for how many: 81 chunks hold at most 16 trees, 8 rocks and 56 tufts each. */
+const solid = { whole: LAST - 16, to: LAST };
 export const FOREST: ReadonlyMap<string, Cast> = new Map<string, Cast>([
-  ["pine_a_near", { from: 0, to: 24, room: 96 }], ["pine_b_near", { from: 0, to: 24, room: 96 }], ["pine_mid", { from: 24, to: 72, room: 400 }], ["pine_far", { from: 72, to: LAST, room: 1296, last: true, flat: true }],
-  ["oak_a_near", { from: 0, to: 24, room: 96 }], ["oak_b_near", { from: 0, to: 24, room: 96 }], ["oak_mid", { from: 24, to: 72, room: 400 }], ["oak_far", { from: 72, to: LAST, room: 1296, last: true, flat: true }],
-  ["rock_a_near", { from: 0, to: 26, room: 96 }], ["rock_b_near", { from: 0, to: 26, room: 96 }], ["rock_mid", { from: 26, to: 72, room: 400, last: true }],
-  ["grass", { from: 0, to: 46, room: 900, last: true }], ["reeds", { from: 0, to: 64, room: 900, last: true }],
+  ["pine_a", { ...solid, room: 400 }], ["pine_b", { ...solid, room: 400 }], ["oak_a", { ...solid, room: 400 }], ["oak_b", { ...solid, room: 400 }],
+  ["rock_a", { ...solid, room: 320 }], ["rock_b", { ...solid, room: 320 }],
+  ["grass", { whole: 30, to: 66, room: 900 }], ["reeds", { whole: 60, to: 104, room: 900 }],
 ]);
 
 const TINTS: Record<Kind, readonly [string, string, string]> = {
@@ -33,11 +33,10 @@ export function tintOf(kind: Kind, x: number, z: number): [number, number, numbe
   tone.set(t < 1 ? b : a).lerp(from.set(t < 1 ? a : c), t < 1 ? t : t - 1).multiplyScalar(0.9 + own(x, z, 3) * 0.24);
   return [tone.r, tone.g, tone.b];
 }
-export function shapesOf(kind: Kind, x: number, z: number): string[] {
-  if (kind === "grass") return ["grass"];
-  if (kind === "shore") return ["reeds"];
-  const near = `${kind}_${own(x, z, 1) < 0.5 ? "a" : "b"}_near`;
-  return kind === "rock" ? [near, "rock_mid"] : [near, `${kind}_mid`, `${kind}_far`];
+export function shapeOf(kind: Kind, x: number, z: number): string {
+  if (kind === "grass") return "grass";
+  if (kind === "shore") return "reeds";
+  return `${kind}_${own(x, z, 1) < 0.5 ? "a" : "b"}`;
 }
 
 export class Forest {
@@ -64,15 +63,15 @@ export class Forest {
     return this;
   }
   /** Draw calls it can make at most. */
-  get batches(): number { return this.stand.meshes.size + 1; }
+  get batches(): number { return this.stand.draws.length + 1; }
   /** The land's places, whenever its chunks change. */
   plant(places: readonly Place[]): void {
-    this.stand.plant(places.map((p): Standing => ({ x: p.x, y: p.y, z: p.z, matrix: placed(p.x, p.y, p.z, p.yaw, p.size, p.size), tint: tintOf(p.kind, p.x, p.z), shapes: shapesOf(p.kind, p.x, p.z) })));
+    this.stand.plant(places.map((p): Standing => ({ x: p.x, y: p.y, z: p.z, matrix: placed(p.x, p.y, p.z, p.yaw, p.size, p.size), tint: tintOf(p.kind, p.x, p.z), shape: shapeOf(p.kind, p.x, p.z) })));
     this.shade.plant(places);
   }
-  /** Chooses each one's version for an eye here; true when it wrote the instances. */
-  look(x: number, y: number, z: number): boolean {
-    if (!this.stand.look(x, y, z)) return false;
+  /** Chooses what is in reach of an eye here, and in its view if given; true when it wrote the instances. */
+  look(x: number, y: number, z: number, view?: View): boolean {
+    if (!this.stand.look(x, y, z, view)) return false;
     this.shade.look(x, y, z);
     return true;
   }

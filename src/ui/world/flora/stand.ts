@@ -1,26 +1,44 @@
-// Trees and rocks standing still: one instanced draw per shape in fixed buffers, each one's version
-// (near, mid, far) chosen by how far the eye is. Over BAND metres two versions change places card by
-// card, and the last one sinks away (material.ts), so nothing pops and a still picture is whole. The instances are written again only
-// when the eye has gone STEP metres or what stands there has changed: no frames are asked for.
-// The forest (forest.ts) and the garden (FloraGarden.tsx) are both stands.
-import { DynamicDrawUsage, InstancedBufferAttribute, InstancedMesh, type BufferGeometry, type Material, type Object3D } from "three";
+// Trees and rocks standing still: instanced draws in fixed buffers. Each keeps its one shape at every
+// distance, so nothing changes as the eye comes near. A tree further off is thinned leaf card by leaf card
+// (material.ts); past THIN a second, lighter draw of the same vertices has exactly what is left, so the
+// change from one to the other cannot be seen. At its last distance it comes in softly. The
+// instances are written again only when the eye has gone STEP metres or turned TURN, or what stands there
+// has changed: no frames are asked for. What is well outside the view is not drawn (the garden's is, for its
+// shadows). The forest (forest.ts) and the garden (FloraGarden.tsx) are both stands.
+import { type BufferAttribute, DynamicDrawUsage, InstancedBufferAttribute, InstancedMesh, Vector3, type BufferGeometry, type Material, type Object3D, type PerspectiveCamera } from "three";
 import type { FloraModel } from "./model.ts";
 
-/** The eye goes this far before the versions are chosen again. */
+/** The eye goes this far before the instances are chosen again. */
 export const STEP = 2;
-/** One version hands over to the next across this many metres. */
-export const BAND = 5;
+/** The view turns this far (radians) before they are chosen again. */
+export const TURN = 0.17;
+/** No tree or rock reaches further than this from its middle, in metres. */
+const REACH = 8;
 /** Distances are taken to this height over a thing's foot (material.ts does the same). */
 export const WAIST = 2;
+/** Between these distances a tree's leaf cards are taken in one after another, the rest growing to cover for them. */
+export const THIN: readonly [number, number] = [26, 60];
 
-/** A shape in a stand: drawn between two distances, for at most `room` instances; `last`: no version follows it;
- *  `flat`: a picture that turns to the eye. */
-export interface Cast { from: number; to: number; room: number; last?: true; flat?: true }
-/** One thing: where it stands, its matrix (column by column), its tint (linear), and the shapes that draw it. */
-export interface Standing { x: number; y: number; z: number; matrix: ArrayLike<number>; tint: readonly [number, number, number]; shapes: readonly string[] }
+/** A shape in a stand: whole within `whole` metres, coming in softly from `to`, for at most `room` instances. */
+export interface Cast { whole: number; to: number; room: number }
+/** Where an eye looks: a direction one long, and how far off it, in radians, the picture's corners lie. */
+export interface View { x: number; y: number; z: number; half: number }
+const ahead = new Vector3();
+export function viewOf(camera: PerspectiveCamera): View {
+  camera.getWorldDirection(ahead);
+  return { x: ahead.x, y: ahead.y, z: ahead.z, half: Math.atan(Math.hypot(1, camera.aspect) * Math.tan((camera.fov * Math.PI) / 360) / camera.zoom) };
+}
+/** Whether something so far off, `along` metres ahead, may come into view before the instances are chosen again. */
+const inView = (along: number, distance: number, half: number): boolean => {
+  const near = REACH + STEP;
+  return distance <= near || Math.acos(Math.max(-1, Math.min(1, along / distance))) < half + TURN + Math.asin(near / distance);
+};
+/** One thing: where it stands, its matrix (column by column), its tint (linear), and the shape that draws it. */
+export interface Standing { x: number; y: number; z: number; matrix: ArrayLike<number>; tint: readonly [number, number, number]; shape: string }
 
-export const drawnAt = (c: Cast, distance: number): boolean =>
-  (c.from === 0 || distance > c.from - BAND / 2 - STEP) && distance < c.to + BAND / 2 + STEP;
+export const drawnAt = (c: Cast, distance: number): boolean => distance < c.to + STEP;
+/** The lighter draw takes over only where, wherever the eye goes before it is asked again, nothing is left to take in. */
+export const lightAt = (distance: number): boolean => distance > THIN[1] + STEP;
 
 const fraction = (v: number) => v - Math.floor(v);
 /** What sets this one apart from its neighbours, 0 to 1: the same for the same two numbers. */
@@ -34,53 +52,72 @@ export function placed(x: number, y: number, z: number, yaw: number, wide: numbe
 
 export class Stand {
   readonly meshes = new Map<string, InstancedMesh>();
+  /** The lighter draws of those that are thinned. */
+  readonly light = new Map<string, InstancedMesh>();
   private readonly casts: ReadonlyMap<string, Cast>;
   private readonly root: Object3D;
   private things: { t: Standing; distance: number }[] = [];
   private at: [number, number, number] = [Infinity, Infinity, Infinity];
+  private view: View | undefined;
   /** `shadows`: each casts the simple shape the model keeps for it, in the same draw (it adds none to the view's). */
   constructor(model: FloraModel, root: Object3D, material: Material, casts: ReadonlyMap<string, Cast>, shadows = false) {
     this.root = root; this.casts = casts;
-    // The near shapes are drawn before the further ones, which then shade only what still shows.
-    for (const [name, cast] of [...casts].sort((a, b) => a[1].from - b[1].from)) {
+    for (const [name, cast] of casts) {
       const shape = model.shapes.get(name);
       if (!shape) throw new Error(`the flora model has no ${name}`);
-      const geometry = shared(shape);
-      // One value for every instance: where this version comes in and goes out.
-      geometry.setAttribute("floraReach", new InstancedBufferAttribute(new Float32Array([cast.from, cast.to, cast.last ? 1 : 0, cast.flat ? 1 : 0]), 4, false, 1e6));
-      const mesh = new InstancedMesh(geometry, material, cast.room);
-      mesh.instanceColor = new InstancedBufferAttribute(new Float32Array(cast.room * 3), 3);
-      mesh.instanceMatrix.setUsage(DynamicDrawUsage); mesh.instanceColor.setUsage(DynamicDrawUsage);
-      mesh.name = `flora ${name}`; mesh.count = 0; mesh.frustumCulled = false;
-      const seen = shape.userData.seen as number, shade = shape.userData.shade as number;
-      if (shadows && shade) {
-        mesh.castShadow = mesh.receiveShadow = true;
-        mesh.onBeforeShadow = () => geometry.setDrawRange(seen, shade);
-        mesh.onAfterShadow = () => geometry.setDrawRange(0, seen);
+      const { light, shade } = shape.userData as { light: BufferAttribute | null; shade: number };
+      const draw = (index: BufferAttribute | null, called: string): InstancedMesh => {
+        const geometry = shared(shape, index), drawn = geometry.drawRange.count;
+        // One value for every instance: whole within the first distance, gone at the second.
+        geometry.setAttribute("floraReach", new InstancedBufferAttribute(new Float32Array([cast.whole, cast.to, shape.userData.grow, shape.userData.reach]), 4, false, 1e6));
+        const mesh = new InstancedMesh(geometry, material, cast.room);
+        mesh.instanceColor = new InstancedBufferAttribute(new Float32Array(cast.room * 3), 3);
+        mesh.instanceMatrix.setUsage(DynamicDrawUsage); mesh.instanceColor.setUsage(DynamicDrawUsage);
+        mesh.name = `flora ${called}`; mesh.count = 0; mesh.frustumCulled = false;
+        if (shadows && shade) {
+          mesh.castShadow = mesh.receiveShadow = true;
+          mesh.onBeforeShadow = () => geometry.setDrawRange(drawn, shade);
+          mesh.onAfterShadow = () => geometry.setDrawRange(0, drawn);
+        }
+        root.add(mesh);
+        return mesh;
+      };
+      this.meshes.set(name, draw(shape.index, name));
+      if (light && drawnAt(cast, THIN[1])) {
+        const mesh = draw(light, `${name} from afar`);
+        // After the near ones, which hide some of them.
+        mesh.renderOrder = 1;
+        this.light.set(name, mesh);
       }
-      root.add(mesh); this.meshes.set(name, mesh);
     }
   }
+  /** Every draw it can make. */
+  get draws(): InstancedMesh[] { return [...this.meshes.values(), ...this.light.values()]; }
   /** What stands here, whenever it changes. */
   plant(things: readonly Standing[]): void { this.things = things.map((t) => ({ t, distance: 0 })); this.at[0] = Infinity; }
-  /** Chooses the versions for an eye here; true when it wrote the instances. */
-  look(x: number, y: number, z: number): boolean {
-    if (Math.hypot(x - this.at[0], y - this.at[1], z - this.at[2]) < STEP) return false;
-    this.at = [x, y, z];
-    for (const mesh of this.meshes.values()) mesh.count = 0;
-    for (const it of this.things) it.distance = Math.hypot(it.t.x - x, it.t.y + WAIST - y, it.t.z - z);
-    // Nearest first: what a near crown hides is not shaded. Nearly in order already from the last time.
-    this.things.sort((a, b) => a.distance - b.distance);
-    for (const { t, distance } of this.things) {
-      for (const name of t.shapes) {
-        const cast = this.casts.get(name)!, mesh = this.meshes.get(name)!;
-        if (mesh.count >= cast.room || !drawnAt(cast, distance)) continue;
-        const i = mesh.count++;
-        mesh.instanceMatrix.array.set(t.matrix, i * 16);
-        mesh.instanceColor!.array.set(t.tint, i * 3);
-      }
+  /** Chooses what is in reach of an eye here, and in its view if that is given; true when it wrote the instances. */
+  look(x: number, y: number, z: number, view?: View): boolean {
+    const moved = !(Math.hypot(x - this.at[0], y - this.at[1], z - this.at[2]) < STEP), was = this.view;
+    const turned = view && (!was || view.half !== was.half || view.x * was.x + view.y * was.y + view.z * was.z < Math.cos(TURN));
+    if (!moved && !turned) return false;
+    this.view = view;
+    if (moved) {
+      this.at = [x, y, z];
+      for (const it of this.things) it.distance = Math.hypot(it.t.x - x, it.t.y + WAIST - y, it.t.z - z);
+      // Nearest first: what a near crown hides is not shaded. Nearly in order already from the last time.
+      this.things.sort((a, b) => a.distance - b.distance);
     }
-    for (const mesh of this.meshes.values()) {
+    [x, y, z] = this.at;
+    for (const mesh of this.draws) mesh.count = 0;
+    for (const { t, distance } of this.things) {
+      const cast = this.casts.get(t.shape)!, mesh = (lightAt(distance) && this.light.get(t.shape)) || this.meshes.get(t.shape)!;
+      if (mesh.count >= cast.room || !drawnAt(cast, distance)) continue;
+      if (view && !inView((t.x - x) * view.x + (t.y + WAIST - y) * view.y + (t.z - z) * view.z, distance, view.half)) continue;
+      const i = mesh.count++;
+      mesh.instanceMatrix.array.set(t.matrix, i * 16);
+      mesh.instanceColor!.array.set(t.tint, i * 3);
+    }
+    for (const mesh of this.draws) {
       if (!mesh.count) continue;
       for (const a of [mesh.instanceMatrix, mesh.instanceColor!]) { a.clearUpdateRanges(); a.addUpdateRange(0, mesh.count * a.itemSize); a.needsUpdate = true; }
     }
@@ -88,17 +125,17 @@ export class Stand {
   }
   /** Its own buffers; the model stays, shared by every stand, and the material is whoever's made it. */
   dispose(): void {
-    for (const mesh of this.meshes.values()) { this.root.remove(mesh); mesh.dispose(); }
-    this.meshes.clear();
+    for (const mesh of this.draws) { this.root.remove(mesh); mesh.dispose(); }
+    this.meshes.clear(); this.light.clear();
   }
 }
 
-/** The model's vertices under a geometry of the stand's own, for its reach and its draw range. */
-function shared(shape: BufferGeometry): BufferGeometry {
+/** The model's vertices under a geometry of the stand's own, for its reach, with this index, the last of which only casts its shadow. */
+function shared(shape: BufferGeometry, index: BufferAttribute | null): BufferGeometry {
   const g = new (shape.constructor as new () => BufferGeometry)();
   for (const [name, a] of Object.entries(shape.attributes)) g.setAttribute(name, a);
-  g.setIndex(shape.index);
+  g.setIndex(index);
   g.boundingSphere = shape.boundingSphere; g.boundingBox = shape.boundingBox;
-  g.setDrawRange(0, shape.userData.seen as number);
+  g.setDrawRange(0, (index?.count ?? 0) - (shape.userData.shade as number));
   return g;
 }
