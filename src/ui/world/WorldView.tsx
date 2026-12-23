@@ -216,7 +216,7 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide, onConversation }
         <button className="ghost small" onClick={onLeave}>← Inbox</button>
         <strong>Office</strong>
         <span className="muted">
-          {world.agents.length} {world.agents.length === 1 ? "agent" : "agents"} · {world.herdr === "connected" ? "live from herdr" : "herdr not running: no live status"}
+          {world.agents.length} {world.agents.length === 1 ? "agent" : "agents"} · {world.herdr === "connected" ? "live" : "live, except agents in terminals: herdr is not running"}
         </span>
         <span className="spacer" />
         <AutoApproveToggle tick={tick} />

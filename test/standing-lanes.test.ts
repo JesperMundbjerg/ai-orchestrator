@@ -43,7 +43,8 @@ async function office() {
     { paneId: "w1:pX", harness: "claude", sessionId: "s-ada", cwd: join(root, "elsewhere"), status: "idle", title: "Ada", name: null },
     { paneId: "w1:pM", harness: "claude", sessionId: "s-mo", cwd: root, status: "idle", title: "Mo", name: "mo" },
   ];
-  const source = { available: () => available, live: () => live } as unknown as AgentSource;
+  let office: Record<string, string> = {}; // the conversation each session the office runs itself holds
+  const source = { available: () => available, live: () => live, harnessSession: (p: string) => (office[p] ? { sessionId: office[p], transcript: null } : null) } as unknown as AgentSource;
   const db = openDatabase(":memory:");
   const inbox = new Inbox(db, join(root, "..", "files"), noPresence);
   // The lanes are built below, from the world they read: the world reaches them only once both exist.
@@ -76,6 +77,7 @@ async function office() {
     setStatus: (next: AttachRun) => void (status = next),
     reply: (next: AttachRun | Promise<AttachRun>) => void replies.push(next),
     setLive: (next: LiveAgent[]) => void (live = next),
+    setOffice: (next: Record<string, string>) => void (office = next),
     setAvailable: (next: boolean) => void (available = next),
     tick: (ms: number) => void (clock += ms),
     recovers: () => calls.filter((c) => c.includes("--recover")).length,
@@ -407,4 +409,28 @@ test("the agent holding a standing lane is marked where crews are listed, and cl
   o.tick(STATUS_TTL_MS);
   await o.standing.check("lantern", "mission-control");
   assert.equal(o.world.standingGuard(jens), null);
+});
+
+test("a lane's session that runs in the office is its holder, with herdr up or down; a pane it is still registered in is named; only herdr's sessions are offered to recover onto", async () => {
+  const o = await office();
+  const inOffice: LiveAgent = { paneId: "sdk:1", harness: "claude", sessionId: null, cwd: o.root, status: "idle", title: "Jens", name: "lead-mission-control" };
+  o.setLive([inOffice]);
+  o.setOffice({ "sdk:1": "s-jens" });
+  const check = () => { o.tick(STATUS_TTL_MS); return o.standing.check("lantern", "mission-control"); };
+  const registered = (pane: string | null, session = "s-jens") => o.setStatus(connected(session, { registered: { session, pane } }));
+  for (const up of [true, false]) {
+    o.setAvailable(up);
+    registered(null);
+    const lane = await check();
+    assert.deepEqual([lane.state, lane.reason, lane.registered?.agentId], ["connected", null, o.jens().id], `herdr ${up ? "up" : "down"}`);
+    registered("w1:pS");
+    const moved = await check();
+    assert.equal(moved.state, "disconnected");
+    assert.match(moved.reason!, /registered in pane w1:pS, and its session now runs in the office/);
+    assert.deepEqual(moved.candidates, [], "the project's command attaches to a pane");
+  }
+  registered(null, "s-other");
+  assert.equal((await check()).state, "unknown", "herdr down: another session may run in a terminal");
+  o.setAvailable(true);
+  assert.equal((await check()).state, "disconnected", "herdr up: it runs nowhere");
 });

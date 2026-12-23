@@ -153,9 +153,7 @@ test("one a check holds back stays down after its one try: its lead is told once
   assert.equal(m.toLead().length, 1);
   assert.match(m.toLead()[0]!, /went on somewhere else after it was cut\).*crew_revive NAME.*crew_finish NAME/);
   assert.equal(m.notices().length, 1);
-  await assert.rejects(o.world.reviveCrew(m.lead, a.name), /herdr is not answering/, "by hand, herdr must say no terminal has it");
-  herdrUp(o);
-  await assert.rejects(o.world.reviveCrew(m.lead, a.name), /was not brought back: its conversation went on somewhere else/, "by hand, the same checks");
+  await assert.rejects(o.world.reviveCrew(m.lead, a.name), /was not brought back: its conversation went on somewhere else/, "by hand, the same checks, herdr or not");
   m.stop();
 
   utimesSync(file, atime, mtime);

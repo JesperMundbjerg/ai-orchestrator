@@ -24,6 +24,7 @@ import { OfficeNotices } from "./notices.ts";
 import { CrewWrites, checkSummary } from "./crewwrites.ts";
 import { CommentHolds, commentTurn, storedFacts, type CommentFacts, type Given, type Held } from "./commentturns.ts";
 import { Undelivered, type GoneDeliveries } from "./undelivered.ts";
+import { mayRunUnseen } from "./whereabouts.ts";
 import { leftBeforeArrival } from "../shared/delivery.ts";
 import type { AgentSource } from "./agent-source.ts";
 import type { Said as EnvelopeSaid } from "../shared/envelope.ts";
@@ -181,11 +182,11 @@ export class Messages {
   /**
    * Deliveries to someone the office knows is gone for good fail with that reason, and each sender
    * hears once, batched per recipient, in the same commit. The first run after a start sweeps old rows.
-   * Nothing is failed while herdr is unreadable: nobody can be told apart from absent then.
+   * While herdr is unreadable only for someone last seen in the office: whether another still runs is unknown then.
    */
   private failGone(state: WorldState): boolean {
-    if (this.source && !this.source.available()) return false;
-    const gone = this.undelivered.gone(state, this.now().getTime(), this.held(), this.goneAfterMs);
+    const unseen = mayRunUnseen(this.db, this.source);
+    const gone = this.undelivered.gone(state, this.now().getTime(), this.held(), this.goneAfterMs).filter((g) => !unseen.has(g.agentId));
     if (!gone.length) return false;
     this.atomic(() => this.giveUp(gone, state, true));
     return true;
@@ -224,17 +225,19 @@ export class Messages {
     return (this.db.prepare("SELECT count(*) AS n FROM message_deliveries WHERE agent_id = ? AND state IN ('queued', 'sending')").get(agentId) as { n: number }).n;
   }
 
-  /** herdr is the office's only way to tell an agent that is gone from one it cannot see. */
-  private blind(): boolean {
-    return !!this.source && !this.source.available();
+  /** The message, saying which of its recipients are offline; never of one that may run unseen while herdr does not answer. */
+  private saysOffline(message: Message, state: Pick<WorldState, "agents" | "teams">): Message {
+    const unseen = mayRunUnseen(this.db, this.source);
+    return withOffline([message], unseen.size ? state.agents.filter((a) => !unseen.has(a.id)) : state.agents, state.teams)[0]!;
   }
 
   /** Only queued recipients need immediate screen sampling; never scan unrelated panes. */
   queuedPanes(state: WorldState): Set<string> {
     const rows = this.db.prepare("SELECT m.*, d.agent_id, d.updated_at AS queued_at FROM message_deliveries d JOIN messages m ON m.id = d.message_id WHERE d.state = 'queued'").all() as Row[];
     const agents = new Map(state.agents.map((a) => [a.id, a]));
+    const unseen = mayRunUnseen(this.db, this.source);
     this.waiting.check(rows.map((r) => {
-      const offline = this.blind() ? null : offlineRecipient(agents.get(str(r.agent_id)), state.teams);
+      const offline = unseen.has(str(r.agent_id)) ? null : offlineRecipient(agents.get(str(r.agent_id)), state.teams);
       return toMessage(r, [{ agentId: str(r.agent_id), state: "queued", updatedAt: str(r.queued_at), error: null, ...(offline ? { offline } : {}) }]);
     }), this.now().getTime());
     const ids = new Set(rows.map((r) => str(r.agent_id)));
@@ -412,8 +415,7 @@ export class Messages {
     };
     const agent = state.agents.find((a) => a.name.toLowerCase() === name);
     // The sender is told at once when whoever it is for is offline, rather than reading "busy" later.
-    // While herdr does not answer nobody can be called offline, so nothing is said about it.
-    const told = (message: Message) => this.waits(this.blind() ? message : withOffline([message], state.agents, state.teams)[0]!, state);
+    const told = (message: Message) => this.waits(this.saysOffline(message, state), state);
     if (agent) {
       if (agent.id === from.id) throw new InboxError(400, "that is you");
       return send(null, [agent.id]);
@@ -458,7 +460,7 @@ export class Messages {
     const check = this.crewWrites.check(from, lead, report);
     const stored: CrewReport = check ? { ...report, check } : report;
     const message = this.store("message", from.id, null, reportText(stored), null, [lead.id], replay, false, [], false, false, shared ? str(shared.thread_id) : undefined, stored);
-    return this.blind() ? message : withOffline([message], state.agents, state.teams)[0]!;
+    return this.saysOffline(message, state);
   }
 
   /**
@@ -502,7 +504,7 @@ export class Messages {
       ownCrew(state, from, agents);
     }
     const message = this.store("message", from.id, null, body, null, agents, replay, founder, [], false, false, thread, undefined, undefined, undefined, mark);
-    return this.waits(this.blind() || !agents.length ? message : withOffline([message], state.agents, state.teams)[0]!, state);
+    return this.waits(this.saysOffline(message, state), state);
   }
 
   /** An urgent message to someone who works in a terminal waits for the end of the turn, and its sender hears so at once. */

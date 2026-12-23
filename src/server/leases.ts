@@ -24,7 +24,7 @@ import type { Team, WorldAgent } from "../shared/types.ts";
 import { InboxError } from "./errors.ts";
 import { repository } from "./pipelines/candidate.ts";
 
-/** A holder or waiter the office sees without a pane this long (while herdr answers) is gone for good. */
+/** A holder or waiter the office sees without a pane this long (and could see: whereabouts.ts) is gone for good. */
 export const GONE_MS = 5 * 60_000;
 /**
  * A waiter that asked again this recently is still asking (`inbox lease acquire --wait`), and a grant it has not collected
@@ -52,8 +52,8 @@ export interface LeaseOffice {
   state(): Office;
   /** Typed to the agent like any office notice. */
   notify(agentId: string, text: string): void;
-  /** herdr answers, so an agent shown without a pane really has none. */
-  presence(): boolean;
+  /** Whether the office could see this agent run, so that one shown without a pane really has none (whereabouts.ts). */
+  presence(agentId: string): boolean;
   /** The pipeline lease telemetry; never consulted by a lease decision. */
   telemetry: { note(kind: "lease", runId: string | null, teamId: string | null, detail: Record<string, unknown>): void } | null;
   repository?: (path: string) => Repo;
@@ -332,9 +332,9 @@ export class Leases {
     if (this.queue(place).length) this.fill(fx, place);
   }
 
-  /** The office's offline rule (no pane while herdr answers), held for GONE_MS so a restart or switch does not lose a lease. */
+  /** The office's offline rule (no pane, and none it could miss), held for GONE_MS so a restart or switch does not lose a lease. */
   private gone(agentId: string, state: Office, at: number): boolean {
-    if (!this.office.presence()) { this.offlineSince.clear(); return false; }
+    if (!this.office.presence(agentId)) { this.offlineSince.delete(agentId); return false; }
     const agent = state.agents.find((a) => a.id === agentId);
     if (agent?.paneId && agent.status !== "offline") { this.offlineSince.delete(agentId); return false; }
     const since = this.offlineSince.get(agentId);

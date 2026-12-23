@@ -22,7 +22,8 @@ function setup(t: { after: (fn: () => void) => void }, durable = false) {
   const unused = async () => { throw new Error("not used"); };
   const pane = (id: string, status: LiveAgent["status"] = "idle"): LiveAgent => ({ paneId: id, harness: "manual", sessionId: id, cwd: null, status, title: null, name: id });
   let live: LiveAgent[] = [pane("sender"), pane("sleepy")];
-  const source: AgentSource = { available: () => available, live: () => live, prompt: unused,
+  const office = new Set<string>(); // the panes that are sessions the office runs itself
+  const source: AgentSource = { inOffice: (id) => office.has(id), available: () => available, live: () => live, prompt: unused,
     notify: async () => {}, createWorktree: unused, startAgent: unused, closePane: unused, removeWorktree: unused };
   let held: ReadonlySet<string> = new Set(); // agents being switched (switch.ts)
   const build = () => new World(db, source, () => ({ tasks: [], projects: [], items: [] }), () => new Date(at), undefined, { held: () => held });
@@ -31,8 +32,14 @@ function setup(t: { after: (fn: () => void) => void }, durable = false) {
   const find = (paneId: string): WorldAgent => world.state().agents.find((a) => a.paneId === paneId)!;
   const sender = find("sender");
   const sleepy = find("sleepy");
+  /** On a standing team, so they are still listed, and can be written to, while nothing runs behind them. */
+  const onTeam = (...ids: string[]) => {
+    db.prepare("INSERT INTO teams (id, name, standing, created_at) VALUES ('crew', 'Crew', 1, '2026-10-01')").run();
+    for (const id of ids) db.prepare("UPDATE world_agents SET team_id = 'crew' WHERE id = ?").run(id);
+    db.prepare("UPDATE world_agents SET team_id = 'crew', role = 'lead' WHERE id = ?").run(sender.id); // nobody else is made its lead
+  };
   return {
-    world, db, sender, sleepy,
+    world, db, office, onTeam, sender, sleepy,
     get messages() { return world.messages; },
     setLive: (next: LiveAgent[]) => { live = next; },
     pane,
@@ -185,4 +192,67 @@ test("old rows are swept once at startup, on a restart with the data kept", (t) 
   assert.deepEqual(s.deliveries(s.sleepy.id).map((d) => d.state), ["failed"]);
   assert.equal(s.watch(), false);
   assert.equal(s.toSender().length, 1);
+});
+
+test("with herdr silent, one last seen in the office is judged by the office's own records; one last seen in a terminal stays unknown", (t) => {
+  const s = setup(t);
+  s.office.add("sender"); s.office.add("ofc");
+  s.setLive([s.pane("sender"), s.pane("sleepy"), s.pane("ofc")]);
+  const ofc = s.world.state().agents.find((a) => a.paneId === "ofc")!;
+  const record = (state: string) => s.db.prepare(`INSERT INTO sdk_sessions (id, harness, agent_id, cwd, state, created_at, updated_at) VALUES ('s1', 'claude', ?, '/w', ?, '2026-10-01', '2026-10-01')
+    ON CONFLICT (id) DO UPDATE SET state = excluded.state`).run(ofc.id, state);
+  record("idle");
+  s.onTeam(ofc.id, s.sleepy.id);
+  s.available(false);
+  s.setLive([s.pane("sender")]);
+
+  assert.equal(s.say("still there?", ofc.name).deliveries[0]!.offline, undefined, "its session is not taken up again yet: unknown");
+  record("ended");
+  s.advance(2_000);
+  assert.equal(s.say("and now?", ofc.name).deliveries[0]!.offline, ofc.name, "the office ended it, so it is offline");
+  assert.equal(s.say("and you?").deliveries[0]!.offline, undefined, "a terminal's agent may run unseen");
+
+  s.db.exec("UPDATE teams SET standing = 0"); // a standing team's member is never failed
+  record("idle");
+  s.advance(GRACE + HOUR);
+  assert.equal(s.watch(), false, "not taken up again yet: not gone either");
+  record("ended");
+  assert.equal(s.watch(), true);
+  assert.deepEqual(s.deliveries(ofc.id).map((d) => d.state), ["failed", "failed"]);
+  assert.deepEqual(s.deliveries(s.sleepy.id).map((d) => d.state), ["queued"], "nothing is failed on herdr's silence");
+  assert.deepEqual(s.toSender(), [GONE_LINE(2, ofc.name)]);
+
+  s.available(true);
+  assert.equal(s.watch(), true);
+  assert.deepEqual(s.deliveries(s.sleepy.id).map((d) => d.state), ["failed"], "herdr answers: as before");
+});
+
+test("an agent that moves between the office and a terminal is judged by where it was seen last", (t) => {
+  const s = setup(t);
+  s.onTeam(s.sleepy.id);
+  const seen = (inOffice: boolean) => {
+    if (inOffice) s.office.add("sleepy"); else s.office.delete("sleepy");
+    s.available(true);
+    s.setLive([s.pane("sender"), s.pane("sleepy")]);
+    s.advance(5_000);
+    s.world.state();
+    s.available(false);
+    s.setLive([s.pane("sender")]);
+    s.advance(5_000);
+    return s.say("there?").deliveries[0]!.offline;
+  };
+  assert.deepEqual([seen(true), seen(false), seen(true)], [s.sleepy.name, undefined, s.sleepy.name]);
+});
+
+test("with herdr silent, one whose team ended leaves the office once its session there ends; one last seen in a terminal waits", (t) => {
+  const s = setup(t);
+  s.office.add("ofc");
+  s.setLive([s.pane("sender"), s.pane("sleepy"), s.pane("ofc")]);
+  const ofc = s.world.state().agents.find((a) => a.paneId === "ofc")!;
+  s.db.prepare("UPDATE world_agents SET left_team_at = '2026-10-01T10:00:00Z' WHERE id IN (?, ?)").run(ofc.id, s.sleepy.id);
+  s.available(false);
+  s.setLive([s.pane("sender")]);
+  s.world.state();
+  const removed = (id: string) => Number(s.db.prepare("SELECT removed FROM world_agents WHERE id = ?").get(id)!.removed);
+  assert.deepEqual([removed(ofc.id), removed(s.sleepy.id)], [1, 0]);
 });

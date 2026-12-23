@@ -13,6 +13,7 @@ import type { Desktops } from "./desktop.ts";
 import type { Messages } from "./messages.ts";
 import type { Repositories } from "./repositories.ts";
 import { MISSING_GRACE_MS, type TeamStore } from "./teamstore.ts";
+import { mayRunUnseen } from "./whereabouts.ts";
 import { InboxError } from "./errors.ts";
 import { FOUNDER } from "./messages.ts";
 import { allocateName, NAMES } from "./names.ts";
@@ -79,6 +80,7 @@ export class Roster {
   private messages: Messages;
   private hiddenPanes: () => ReadonlySet<string>;
   private standingHolds: (agent: WorldAgent) => string[];
+  private readonly startedAt: number;
   private state: () => WorldState;
   private snapshot: () => WorldState;
   private onChange: (reason: string) => void;
@@ -98,6 +100,7 @@ export class Roster {
     this.messages = deps.messages;
     this.hiddenPanes = deps.hiddenPanes;
     this.standingHolds = deps.standingHolds;
+    this.startedAt = this.now().getTime();
     this.state = deps.state;
     this.snapshot = deps.snapshot;
     this.onChange = deps.onChange;
@@ -169,6 +172,11 @@ export class Roster {
           }
           continue;
         }
+        const ranIn = this.source?.inOffice?.(a.paneId) ? "office" : "terminal";
+        if (row.ran_in !== ranIn) {
+          row.ran_in = ranIn;
+          this.db.prepare("UPDATE world_agents SET ran_in = ? WHERE id = ?").run(ranIn, str(row.id));
+        }
         if (row.removed || !row.ran_at) {
           row.ran_at ??= this.now().toISOString();
           row.removed = 0;
@@ -236,12 +244,13 @@ export class Roster {
    * once nothing runs behind it, as if the founder had removed it: `removed`, out of `agents`, and what still waits for it
    * fails as gone, its senders told (messages.ts failGone). One still running stays in the lounge, marked, and leaves when it
    * stops. Joining a team again keeps it; running again brings anyone back. Only someone offline leaves, so never a standing
-   * lane's session (a lane is held by a running pane, standing.ts) nor anyone with a pane. Nobody leaves while herdr is
-   * configured but not answering: who runs is unknown then.
+   * lane's session (a lane is held by a running pane, standing.ts) nor anyone with a pane. While herdr is
+   * configured but not answering, only someone last seen in the office leaves: whether another still runs is unknown then.
    */
   private letGo(agents: Joined[], rows: Map<string, Row>): void {
     const marked = [...rows.values()].filter((r) => r.left_team_at);
-    if (!marked.length || (this.source && !this.source.available())) return;
+    if (!marked.length) return;
+    const unseen = mayRunUnseen(this.db, this.source);
     const running = new Set([
       ...(this.source?.live() ?? []).map(liveIdentity),
       ...agents.filter((a) => a.paneId || a.status !== "offline").map((a) => a.identity),
@@ -250,7 +259,7 @@ export class Roster {
     const leaving: string[] = [];
     for (const row of marked) {
       if (row.team_id || row.removed) settled.push(str(row.id));
-      else if (!running.has(str(row.identity))) {
+      else if (!running.has(str(row.identity)) && !unseen.has(str(row.id))) {
         leaving.push(str(row.id));
         row.removed = 1;
       } else continue;
@@ -266,16 +275,23 @@ export class Roster {
 
   /**
    * The working folders of every agent running now: every agent herdr shows (panes being switched included), and each
-   * desktop session that collects its messages live or called the office within the grace a missing folder is held. None
-   * while herdr is configured but has not answered (it starts after the first reconcile, and may be down): who runs is then
-   * unknown, so nothing missing may be forgotten on it.
+   * desktop session that collects its messages live or called the office within the grace a missing folder is held. While
+   * herdr is configured but does not answer, everyone who may run unseen (whereabouts.ts) counts as running where it worked;
+   * and none at all until the office has run as long as that grace, since herdr and the office's own sessions answer only
+   * after the first reconcile: nothing missing may be forgotten before.
    */
   private runningCwds(): string[] | undefined {
-    if (this.source && !this.source.available()) return undefined;
     const now = this.now().getTime();
+    const blind = !!this.source && !this.source.available();
+    if (blind && now - this.startedAt < MISSING_GRACE_MS) return undefined;
+    const unseen = blind ? mayRunUnseen(this.db, this.source) : null;
+    const maybe = unseen ? (this.db.prepare("SELECT id, identity FROM world_agents WHERE removed = 0").all() as Row[]).flatMap((r) => {
+      const [, cwd] = splitIdentity(str(r.identity));
+      return cwd && unseen.has(str(r.id)) ? [cwd] : [];
+    }) : [];
     const herdr = (this.source?.live() ?? []).flatMap((a) => (a.cwd ? [a.cwd] : []));
     const desktops = this.desktops.list().filter((d) => d.listening || now - Date.parse(d.lastSpokeAt) < MISSING_GRACE_MS).map((d) => d.cwd);
-    return [...herdr, ...desktops];
+    return [...herdr, ...desktops, ...maybe];
   }
 
   /**

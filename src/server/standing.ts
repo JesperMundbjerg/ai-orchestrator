@@ -1,8 +1,8 @@
 // A project's standing lanes that declare an `attach` command in `orchestrator.json`: whether the
 // session the project registered for the lane is really connected, and the founder's explicit
 // Recover. The project's own command decides and does the attaching; the office only runs that
-// argv (status read-only, recover on an explicit request), checks its answer against what herdr
-// shows, and never renames, moves messages or changes a lead. No timer: a lane is checked when
+// argv (status read-only, recover on an explicit request), checks its answer against who runs in
+// herdr or the office, and never renames, moves messages or changes a lead. No timer: a lane is checked when
 // it is read, at most every 30 s, and once after a recovery. It claims no more than "connected":
 // the project's `progressAt` is shown as its last completed turn, never as proof of work. Nothing here is stored: after a
 // restart the command's status is the truth, and repeating a recovery is the command's own
@@ -68,12 +68,15 @@ interface Checked { report: AttachReport | null; transport: string | null; check
 /** A status run in flight; `seq` orders it against a recovery, which only trusts a run that started after it. */
 interface Checking { seq: number; done: Promise<void> }
 
-/** Who the office sees in a session: running in herdr, then the office agent in that pane. */
+/** What a lane is judged by; `harnessSession` says which conversation a session the office runs itself holds (its `LiveAgent` never does). */
+type LaneSource = Pick<AgentSource, "available" | "live" | "refresh" | "harnessSession">;
+
+/** Who the office sees in a session: running in herdr or the office, then the office agent there. */
 interface Holder { live: LiveAgent; agent: WorldAgent | null }
 
 export class StandingLanes {
   private world: () => WorldState;
-  private source: Pick<AgentSource, "available" | "live" | "refresh"> | null;
+  private source: LaneSource | null;
   private run: AttachRunner;
   private now: () => Date;
   private checked = new Map<string, Checked>();
@@ -83,7 +86,7 @@ export class StandingLanes {
   /** Something a lane shows changed; the service broadcasts it. */
   onChange: () => void = () => {};
 
-  constructor(world: () => WorldState, source: Pick<AgentSource, "available" | "live" | "refresh"> | null, opts: { run?: AttachRunner; now?: () => Date } = {}) {
+  constructor(world: () => WorldState, source: LaneSource | null, opts: { run?: AttachRunner; now?: () => Date } = {}) {
     this.world = world;
     this.source = source;
     this.run = opts.run ?? runAttach;
@@ -240,21 +243,29 @@ export class StandingLanes {
   }
 
   /**
-   * Who runs the registered session: in herdr, in the lane's own checkout, in the registered pane
+   * Who runs the registered session, in herdr or the office: in the lane's own checkout, in the registered pane
    * when the project names one, and on the lane's harness when it declares one. The same session id
-   * in another checkout, pane or harness is not the lane's holder; two that match are ambiguous.
+   * in another checkout, pane or harness is not the lane's holder; two that match are ambiguous. A session that has moved
+   * into the office is still that session, whatever pane is registered (`view` says so). herdr not answering hides only
+   * those in terminals.
    */
   private holders(report: AttachReport, state: WorldState | null, lane: AdapterLane, root: string): Holder[] {
-    if (!this.source?.available() || !report.registered) return [];
+    if (!this.source || !report.registered) return [];
     const { session, pane } = report.registered;
+    const up = this.source.available();
+    const holds = (l: LiveAgent) => {
+      const own = this.source!.harnessSession?.(l.paneId);
+      return own ? own.sessionId === session : up && l.sessionId === session && (!pane || l.paneId === pane);
+    };
     return this.source.live()
-      .filter((l) => l.sessionId === session && (!pane || l.paneId === pane) && inLane(l, lane, root))
+      .filter((l) => holds(l) && inLane(l, lane, root))
       .map((live) => ({ live, agent: state?.agents.find((a) => a.paneId === live.paneId) ?? null }));
   }
 
   /**
    * Who a recovery may name: a team's lead running in the lane's checkout with a session the
-   * command can be given. A recovery never makes anyone lead; that stays the founder's choice.
+   * command can be given: one in herdr, since the project's command attaches to a pane. A recovery
+   * never makes anyone lead; that stays the founder's choice.
    */
   private candidates(state: WorldState, lane: AdapterLane, repo: Repository): { live: LiveAgent; agent: WorldAgent }[] {
     if (!this.source?.available()) return [];
@@ -281,9 +292,10 @@ export class StandingLanes {
     if (!checked) [shown, reason] = ["checking", null];
     else if (!report) [shown, reason] = ["unknown", `${checked.transport}; nothing is concluded from that`];
     else if (report.state === "connected") {
-      if (!presence) [shown, reason] = ["unknown", `${repoName(repo)} reports it connected, but the office cannot see herdr to confirm the session runs`];
+      if (!presence && !holders.length) [shown, reason] = ["unknown", `${repoName(repo)} reports it connected, but the office cannot see herdr to confirm the session runs`];
       else if (holders.length > 1) [shown, reason] = ["unknown", `${holders.length} running agents report session ${session}`];
       else if (!holders.length) [shown, reason] = ["disconnected", `${repoName(repo)} reports it connected, but session ${session}${report.registered?.pane ? ` in pane ${report.registered.pane}` : ""} is not running${lane.harness ? ` ${lane.harness}` : ""} in ${workdir(lane, repo)}`];
+      else if (report.registered?.pane && holders[0]!.live.paneId !== report.registered.pane) [shown, reason] = ["disconnected", `it is registered in pane ${report.registered.pane}, and its session now runs in the office`];
       else if (!report.companion?.fresh) [shown, reason] = ["disconnected", `its companion's heartbeat is not fresh: ${report.reason}`];
       else [shown, reason] = ["connected", null];
     } else if (report.state === "disconnected" || report.state === "failed") [shown, reason] = ["disconnected", report.reason];

@@ -612,9 +612,9 @@ export class Moves {
    * talk; Pi's model and level with its talk). Refused, saying why, when the office no longer knows its agent, its agent
    * runs somewhere already or is being switched, its harness has no record of the conversation, its crew worktree is gone or
    * no longer its team's, someone else works in it, or the conversation runs or went on anywhere else. `byHand`: its lead
-   * asks (`crew revive`), maybe long after the cut, so herdr must answer whether a terminal has the conversation; at login
-   * herdr may not be up yet, and nothing has had the time. A start that fails leaves its record cut, for its lead. Returns
-   * the new session's handle.
+   * asks (`crew revive`), maybe long after the cut, so whether a terminal has the
+   * conversation must be known, from herdr or else from the Mac's processes (`runs`); at login herdr may not be up yet, and
+   * nothing has had the time. A start that fails leaves its record cut, for its lead. Returns the new session's handle.
    */
   async resumeCut(record: SdkSessionRecord, how: { byHand?: boolean } = {}): Promise<string> {
     const listed = record.agentId ? this.o.agents().find((a) => a.id === record.agentId) : undefined;
@@ -633,7 +633,12 @@ export class Moves {
       const other = this.o.agents().find((a) => a.id !== agent.id && a.status !== "offline" && within(a.cwd, record.worktree!));
       if (other) throw new InboxError(409, `${other.name} works in its worktree ${basename(record.worktree)} now`);
     }
-    if (how.byHand && !this.o.terminal?.available()) throw new InboxError(409, "herdr is not answering, so the office cannot tell whether a terminal runs its conversation: nothing was started");
+    if (how.byHand && !this.o.terminal?.available()) {
+      // herdr cannot say, so the Mac's own processes are asked. That tells a Claude conversation only.
+      const runs = record.harness === "claude" ? await this.o.runs(record.sessionId, record.cwd) : { unsure: "only Claude's conversations can be found among the Mac's processes" };
+      if (runs === "runs") throw new InboxError(409, `${agent.name}'s conversation runs in a terminal`);
+      if (runs !== "no") throw new InboxError(409, `herdr is not answering, and the office cannot tell whether a terminal runs ${agent.name}'s conversation (${runs.unsure}): nothing was started`);
+    }
     if (this.o.terminal?.live().some((l) => l.sessionId === record.sessionId)) throw new InboxError(409, `${agent.name}'s conversation runs in a terminal`);
     const at = placed({ agent, name: record.name, cwd: record.cwd, sessionId: record.sessionId, model: record.model, effort: record.effort });
     const args = record.harness === "pi"

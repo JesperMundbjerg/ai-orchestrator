@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads, messageUrgent];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads, messageUrgent, agentRanIn];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1153,4 +1153,16 @@ export function commentReads(db: DatabaseSync): void {
 export function messageUrgent(db: DatabaseSync): void {
   addColumn(db, "messages", "urgent", "INTEGER NOT NULL DEFAULT 0 CHECK (urgent IN (0, 1))");
   addColumn(db, "message_deliveries", "handed", "TEXT");
+}
+
+/**
+ * Append-only migration 67: where an agent was last seen running, in the office or in a terminal (whereabouts.ts), so one that
+ * ran in the office can be called gone while herdr does not answer. An older record is the office's when it was not seen
+ * again after its last session there ended; any other says nothing until the agent runs again.
+ */
+export function agentRanIn(db: DatabaseSync): void {
+  addColumn(db, "world_agents", "ran_in", "TEXT CHECK (ran_in IN ('office', 'terminal'))");
+  db.exec(`UPDATE world_agents SET ran_in = 'office' WHERE EXISTS (SELECT 1 FROM sdk_sessions s WHERE s.agent_id = world_agents.id)
+    AND NOT EXISTS (SELECT 1 FROM sdk_sessions s WHERE s.agent_id = world_agents.id AND s.state NOT IN ('ended', 'cut'))
+    AND last_seen_at <= (SELECT max(coalesce(s.ended_at, s.updated_at)) FROM sdk_sessions s WHERE s.agent_id = world_agents.id)`);
 }

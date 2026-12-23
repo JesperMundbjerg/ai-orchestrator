@@ -218,3 +218,29 @@ test("while a project is held missing nothing new is made at its path, and finis
   assert.ok(existsSync(join(dir, "trash-alpha")));
   assert.match(git(root, "branch", "--list", "worktree-alpha"), /worktree-alpha/, "its branch is kept");
 });
+
+test("with herdr down for good, a missing folder is forgotten once only the office's own agents worked there, and kept for one who may still run in a terminal", (t) => {
+  const dir = tempDir(t, "grace-no-herdr");
+  const { alpha, lane } = repository(dir);
+  const clock = { at: Date.parse("2026-12-13T10:00:00Z") };
+  const live = [agent("sdk:1", alpha), agent("p1", lane)];
+  const first = office(t, dir, clock, live);
+  first.herdr.source.inOffice = (id) => id.startsWith("sdk:");
+  const teams = first.world.state().teams;
+  const [a, l] = [alpha, lane].map((path) => teams.find((x) => x.path === path)!.id);
+  for (const path of [alpha, lane]) renameSync(path, `${path}-trash`);
+  clock.at += 1000;
+  first.world.state();
+  first.db.close();
+
+  // Back long after the folders went: the office has not taken up its own sessions yet, so nothing is forgotten at once.
+  live.length = 0;
+  clock.at += 3 * MISSING_GRACE_MS;
+  const { world } = office(t, dir, clock, live, false);
+  const has = (id: string | undefined) => world.state().teams.some((x) => x.id === id);
+  assert.ok(has(a) && has(l));
+  clock.at += MISSING_GRACE_MS - 1000;
+  assert.ok(has(a) && has(l), "nor in the first ten minutes");
+  clock.at += 2000;
+  assert.deepEqual([has(a), has(l)], [false, true]);
+});

@@ -239,7 +239,8 @@ test("a cut session starts again as it ran, composed now: a Claude crew member w
   let team: string | null = "t1";
   let there = true;
   const terminal = { available: () => herdr.up, live: () => herdr.sessions.map((sessionId) => ({ sessionId })) } as unknown as MoveTerminal;
-  const crew = new Moves({ terminal, office: { ...office, heldBack: async () => heldBack }, agents: () => agents, preview: () => false, known: (id) => (id === "k1" ? { id, name: "Kit", role: "member", teamId: team } : null), crewWorktree: () => there });
+  let runs: "runs" | "no" | { unsure: string } = { unsure: "a claude (pid 7) runs in its checkout" };
+  const crew = new Moves({ runs: async () => runs, terminal, office: { ...office, heldBack: async () => heldBack }, agents: () => agents, preview: () => false, known: (id) => (id === "k1" ? { id, name: "Kit", role: "member", teamId: team } : null), crewWorktree: () => there });
   assert.match(await crew.resumeCut(record(tree), { byHand: true }), /^sdk:/);
   assert.deepEqual(opened.at(-1), { cwd: "/w", place: { sessionId: SID, agentId: "k1", teamId: "t1", worktree: "/w" } }, "in its crew worktree");
   const no = async (why: RegExp, how: { byHand?: boolean } = {}) => {
@@ -251,7 +252,12 @@ test("a cut session starts again as it ran, composed now: a Claude crew member w
   await no(/Kit's conversation runs in a terminal/);
   herdr.sessions = [];
   herdr.up = false;
-  await no(/herdr is not answering/, { byHand: true });
+  await no(/herdr is not answering, and the office cannot tell .*Kit's conversation \(a claude \(pid 7\)/, { byHand: true });
+  runs = "runs";
+  await no(/Kit's conversation runs in a terminal/, { byHand: true });
+  runs = "no";
+  assert.match(await crew.resumeCut(record(tree), { byHand: true }), /^sdk:/, "herdr is silent, but the Mac's processes say nobody has it");
+  await assert.rejects(crew.resumeCut(record({ ...tree, harness: "pi", sessionId: "/data/x.jsonl" }), { byHand: true }), /herdr is not answering.*only Claude's/, "a Pi conversation cannot be found that way");
   assert.match(await crew.resumeCut(record(tree)), /^sdk:/, "at login herdr may not be up yet");
   heldBack = "its conversation went on somewhere else after it was cut";
   await no(/went on somewhere else/);

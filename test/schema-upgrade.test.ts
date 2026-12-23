@@ -181,3 +181,19 @@ test("migration 30: duplicate leads are repaired deterministically, losing nothi
   up.prepare("UPDATE world_agents SET role = 'member' WHERE id = 'recent'").run();
   up.prepare("UPDATE world_agents SET role = 'lead' WHERE id = 'crew'").run();
 });
+
+test("migration 67 says an agent last ran in the office only when it was not seen after its last session there ended", (t) => {
+  const { file, db } = at(t, 66, "ran-in");
+  const agent = (id: string, seen: string) => db.prepare("INSERT INTO world_agents (id, identity, name, first_seen_at, last_seen_at) VALUES (?, ?, ?, '2026-01-01', ?)").run(id, `claude:/${id}`, id, seen);
+  const session = (id: string, state: string, ended: string | null) => db.prepare(`INSERT INTO sdk_sessions (id, harness, agent_id, cwd, state, created_at, updated_at, ended_at)
+    VALUES (?, 'claude', ?, '/w', ?, '2026-01-01', '2026-01-02T00:00:00Z', ?)`).run(`s-${id}`, id, state, ended);
+  agent("ended", "2026-01-01T23:59:00Z"); session("ended", "ended", "2026-01-02T00:00:00Z");
+  agent("back", "2026-01-03T00:00:00Z"); session("back", "ended", "2026-01-02T00:00:00Z");
+  agent("open", "2026-01-01T23:59:00Z"); session("open", "idle", null);
+  agent("terminal", "2026-01-01T23:59:00Z");
+  db.close();
+  const up = openDatabase(file);
+  t.after(() => up.close());
+  assert.deepEqual(up.prepare("SELECT id, ran_in FROM world_agents ORDER BY id").all().map((r) => [r.id, r.ran_in]),
+    [["back", null], ["ended", "office"], ["open", null], ["terminal", null]]);
+});

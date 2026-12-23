@@ -50,12 +50,12 @@ function office(paths: ReturnType<typeof repos>) {
   const notices: Array<{ to: string; text: string }> = [];
   const notes: Array<{ runId: string | null; teamId: string | null; detail: Record<string, unknown> }> = [];
   const o = {
-    agents, teams, notices, notes, presence: true,
+    agents, teams, notices, notes, presence: (_agentId: string): boolean => true,
     state: () => ({ agents: o.agents, teams: o.teams }),
     notify: (to: string, text: string) => { notices.push({ to, text }); },
     telemetry: { note: (_kind: "lease", runId: string | null, teamId: string | null, detail: Record<string, unknown>) => { notes.push({ runId, teamId, detail }); } } as LeaseOffice["telemetry"],
   };
-  const port: LeaseOffice = { state: () => o.state(), notify: (a, t) => o.notify(a, t), presence: () => o.presence, get telemetry() { return o.telemetry; } };
+  const port: LeaseOffice = { state: () => o.state(), notify: (a, t) => o.notify(a, t), presence: (a) => o.presence(a), get telemetry() { return o.telemetry; } };
   return { o, port, who: (id: string) => o.agents.find((a) => a.id === id)! };
 }
 
@@ -334,11 +334,11 @@ test("a holder or waiter whose pane is gone for good loses its place; a brief ab
     s.clock.advance(GONE_MS - 1000);
     s.leases.sweep();
     assert.equal(s.leases.status(s.who("bo"), s.capture).holder?.name, "Ada", "within the grace period");
-    s.o.presence = false;
+    s.o.presence = () => false;
     s.clock.advance(10 * 60_000);
     s.leases.sweep();
     assert.equal(s.leases.status(s.who("bo"), s.capture).holder?.name, "Ada", "herdr down: nobody can be judged gone");
-    s.o.presence = true;
+    s.o.presence = () => true;
     s.leases.sweep();
     s.clock.advance(GONE_MS);
     s.leases.sweep();
@@ -859,4 +859,20 @@ test("a database from before land keeps its capture rows: an old single-holder c
     const after = db.prepare("SELECT * FROM capture_lease_holders WHERE resource = 'capture' UNION ALL SELECT seq, repo, resource, lease_id, agent_id, agent_name, run_id, run_team_id, reason, joined_at, NULL, NULL FROM capture_lease_queue WHERE resource = 'capture'").all().map((r) => ({ ...r }));
     assert.deepEqual(after, before);
   } finally { db.close(); s.done(); }
+});
+
+test("with herdr down, a holder the office ran itself still loses its lease when its session is gone; one in a terminal keeps its place", () => {
+  const s = setup();
+  try {
+    s.o.presence = (id) => id === "ada"; // ada last ran in the office, cy in a terminal
+    for (const who of ["ada", "cy", "bo"]) s.leases.acquire(s.who(who), s.capture);
+    s.o.agents = s.o.agents.filter((a) => a.id !== "ada" && a.id !== "cy");
+    s.leases.sweep();
+    s.clock.advance(GONE_MS);
+    s.leases.sweep();
+    assert.equal(s.leases.status(s.who("bo"), s.capture).holder?.name, "Cy", "ada's went on; cy, who may still run, was next in line");
+    s.clock.advance(3 * GONE_MS);
+    s.leases.sweep();
+    assert.equal(s.leases.status(s.who("bo"), s.capture).holder?.name, "Cy", "nobody can say cy is gone");
+  } finally { s.done(); }
 });

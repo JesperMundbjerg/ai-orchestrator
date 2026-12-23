@@ -36,6 +36,7 @@ import { PermissionItems } from "./sdk/permission-items.ts";
 import { type SdkRuntime, SdkSource } from "./sdk/sdk-source.ts";
 import { SdkSessions } from "./sdk/sessions.ts";
 import { Moves } from "./sdk/move.ts";
+import { mayRunUnseen } from "./whereabouts.ts";
 import { conversationRuns, restartMarks } from "./sdk/restart-mark.ts";
 import { CARRY_ON_ABOUT, leaveCut, resumeAtLogin, type StayedDown, stayedDownText } from "./sdk/login-resume.ts";
 import { SdkPreview } from "./sdk/preview.ts";
@@ -369,7 +370,9 @@ export function createOffice(config: OfficeConfig): Office {
   const crew = new CrewTreeStore(dir, { piStore: config.piStore, pause: () => usage.crewPause(), office: () => sdkPreview.enabled() });
   crew.seed();
   // Standing lanes whose project declares an attach command: checked when read, recovered only when you ask.
-  const standing = new StandingLanes(() => world.snapshot(), herdr);
+  const standing: StandingLanes = new StandingLanes(() => world.snapshot(), {
+    available: () => herdr.available(), live: () => sources.live(), refresh: () => herdr.refresh(), harnessSession: (handle) => sources.harnessSession(handle),
+  });
   // The office's own copy of every Claude transcript it knows of, kept until an explicit purge (founder decision 8).
   const transcripts = new Transcripts({ db, dir: join(dir, "transcripts"), claudeProjects: config.claudeProjects, log });
   // Every session's runs, measured from its own record and filed under its agent's team (founder decision on run metrics).
@@ -437,7 +440,7 @@ export function createOffice(config: OfficeConfig): Office {
     state: () => world.snapshot(),
     // No tool takes a lease yet, so a session on talk v2 is typed today's text, which names the inbox commands.
     notify: (agentId, text) => void world.messages.notice(agentId, text, { about: "lease" }),
-    presence: () => herdr.available(),
+    presence: (agentId) => !mayRunUnseen(db, herdr).has(agentId),
     telemetry: world.pipelines.telemetry,
   });
   const stalls = config.stallWatch ? new StallWatch({ dir: join(dir, "stalls") }) : undefined;
