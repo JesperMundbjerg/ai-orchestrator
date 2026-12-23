@@ -36,12 +36,13 @@ export class Stand {
   readonly meshes = new Map<string, InstancedMesh>();
   private readonly casts: ReadonlyMap<string, Cast>;
   private readonly root: Object3D;
-  private things: readonly Standing[] = [];
+  private things: { t: Standing; distance: number }[] = [];
   private at: [number, number, number] = [Infinity, Infinity, Infinity];
   /** `shadows`: each casts the simple shape the model keeps for it, in the same draw (it adds none to the view's). */
   constructor(model: FloraModel, root: Object3D, material: Material, casts: ReadonlyMap<string, Cast>, shadows = false) {
     this.root = root; this.casts = casts;
-    for (const [name, cast] of casts) {
+    // The near shapes are drawn before the further ones, which then shade only what still shows.
+    for (const [name, cast] of [...casts].sort((a, b) => a[1].from - b[1].from)) {
       const shape = model.shapes.get(name);
       if (!shape) throw new Error(`the flora model has no ${name}`);
       const geometry = shared(shape);
@@ -61,14 +62,16 @@ export class Stand {
     }
   }
   /** What stands here, whenever it changes. */
-  plant(things: readonly Standing[]): void { this.things = things; this.at[0] = Infinity; }
+  plant(things: readonly Standing[]): void { this.things = things.map((t) => ({ t, distance: 0 })); this.at[0] = Infinity; }
   /** Chooses the versions for an eye here; true when it wrote the instances. */
   look(x: number, y: number, z: number): boolean {
     if (Math.hypot(x - this.at[0], y - this.at[1], z - this.at[2]) < STEP) return false;
     this.at = [x, y, z];
     for (const mesh of this.meshes.values()) mesh.count = 0;
-    for (const t of this.things) {
-      const distance = Math.hypot(t.x - x, t.y + WAIST - y, t.z - z);
+    for (const it of this.things) it.distance = Math.hypot(it.t.x - x, it.t.y + WAIST - y, it.t.z - z);
+    // Nearest first: what a near crown hides is not shaded. Nearly in order already from the last time.
+    this.things.sort((a, b) => a.distance - b.distance);
+    for (const { t, distance } of this.things) {
       for (const name of t.shapes) {
         const cast = this.casts.get(name)!, mesh = this.meshes.get(name)!;
         if (mesh.count >= cast.room || !drawnAt(cast, distance)) continue;

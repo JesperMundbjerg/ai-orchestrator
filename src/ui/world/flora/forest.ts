@@ -13,8 +13,8 @@ import { Stand, own, placed, type Cast, type Standing } from "./stand.ts";
 export const LAST = HAND_OVER - 8;
 /** Every shape outside, between which distances, and room for how many: 81 chunks hold at most 16 trees, 8 rocks and 56 tufts each. */
 export const FOREST: ReadonlyMap<string, Cast> = new Map<string, Cast>([
-  ["pine_a_near", { from: 0, to: 30, room: 96 }], ["pine_b_near", { from: 0, to: 30, room: 96 }], ["pine_mid", { from: 30, to: 72, room: 400 }], ["pine_far", { from: 72, to: LAST, room: 1296, last: true, flat: true }],
-  ["oak_a_near", { from: 0, to: 30, room: 96 }], ["oak_b_near", { from: 0, to: 30, room: 96 }], ["oak_mid", { from: 30, to: 72, room: 400 }], ["oak_far", { from: 72, to: LAST, room: 1296, last: true, flat: true }],
+  ["pine_a_near", { from: 0, to: 24, room: 96 }], ["pine_b_near", { from: 0, to: 24, room: 96 }], ["pine_mid", { from: 24, to: 72, room: 400 }], ["pine_far", { from: 72, to: LAST, room: 1296, last: true, flat: true }],
+  ["oak_a_near", { from: 0, to: 24, room: 96 }], ["oak_b_near", { from: 0, to: 24, room: 96 }], ["oak_mid", { from: 24, to: 72, room: 400 }], ["oak_far", { from: 72, to: LAST, room: 1296, last: true, flat: true }],
   ["rock_a_near", { from: 0, to: 26, room: 96 }], ["rock_b_near", { from: 0, to: 26, room: 96 }], ["rock_mid", { from: 26, to: 72, room: 400, last: true }],
   ["grass", { from: 0, to: 46, room: 900, last: true }], ["reeds", { from: 0, to: 64, room: 900, last: true }],
 ]);
