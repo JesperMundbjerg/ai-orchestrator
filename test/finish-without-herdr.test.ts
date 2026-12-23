@@ -13,6 +13,7 @@ import { keeperRuntime, type Person, type SdkRuntime } from "../src/server/sdk/s
 import { readKeeperRecord } from "../src/server/sdk/keeper-client.ts";
 import { SdkSessions } from "../src/server/sdk/sessions.ts";
 import { notStartedBy } from "../src/server/worktrees.ts";
+import type { CrewTree } from "../src/shared/crewtree.ts";
 import { git } from "./helpers.ts";
 import { alive, until } from "./keeper-helpers.ts";
 import { FAKE_CLAUDE } from "./sdk-hold.ts";
@@ -83,7 +84,7 @@ async function scratch(t: TestContext) {
     t.after(end);
     return { pid: child.pid!, runs: () => child.exitCode === null && child.signalCode === null, end };
   };
-  return { dir, root, o, team, path: team.path!, lead, mate, session, server, start, stop };
+  return { dir, root, o, team, path: team.path!, lead, mate, track: (handle: string) => void handles.add(handle), session, server, start, stop };
 }
 
 const refused = (code: string, why: RegExp) => (e: { status: number; code: string; message: string }) => {
@@ -217,3 +218,30 @@ for (const [when, at] of [["its sessions are closed", "closed"], ["its worktree 
     assert.ok(existsSync(String(row?.copy_path)));
   });
 }
+
+test("a finished project is revived without herdr: first with a fresh lead in the office, then, finished again, on that lead's own conversation", async (t) => {
+  const s = await scratch(t);
+  await s.o.world.deleteTeam(s.team.id);
+  s.o.sdkPreview.set(true);
+  const tree = structuredClone(s.o.world.crewTree().state().tree) as CrewTree;
+  s.o.world.crewTree().save({ ...tree, lead: { ...tree.lead, use: { ...tree.lead.use!, harness: "claude", talk: 2, backend: "sdk" } } });
+  const lead = async (teamId: string) => {
+    const a = s.o.world.state().agents.find((x) => x.teamId === teamId && x.role === "lead")!;
+    s.track(a.paneId!);
+    await until(() => s.o.sdk.live().find((l) => l.paneId === a.paneId)?.status === "idle", "its first turn to end", 30_000);
+    return s.o.sessions.get(a.paneId!.slice(4))!;
+  };
+
+  const first = await s.o.world.revive(s.team.id);
+  assert.equal(first.resumed, false);
+  const fresh = await lead(first.team.id);
+  assert.deepEqual([fresh.cwd, fresh.seat], [first.team.path, "lead"]);
+  await s.o.world.deleteTeam(first.team.id);
+  assert.ok(!existsSync(first.team.path!));
+
+  const second = await s.o.world.revive(first.team.id);
+  assert.equal(second.resumed, true, second.note);
+  const back = await lead(second.team.id);
+  assert.deepEqual([back.sessionId, back.cwd, back.id === fresh.id], [fresh.sessionId, second.team.path, false]);
+  await s.o.world.deleteTeam(second.team.id);
+});

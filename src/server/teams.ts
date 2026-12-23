@@ -133,6 +133,8 @@ export interface TeamsDeps {
   transcripts?: Transcripts | null;
   /** Starts a cut session of the office's own again, asked by its lead, with every check a login makes (sdk/move.ts bringBack). */
   bringBack?: (handle: string) => Promise<string>;
+  /** Whether a process on this Mac has a Claude conversation (sdk/restart-mark.ts): asked when herdr cannot say what its terminals run. */
+  conversationRuns?: (sessionId: string, cwd: string) => Promise<"runs" | "no" | { unsure: string }>;
   /** Where what git ignores in a removed worktree is kept (leftovers.ts); without it a worktree with any is not removed. */
   leftovers?: string | null;
 }
@@ -188,6 +190,7 @@ export class Teams {
   private transcripts: Transcripts | null;
   private crewWrites: CrewWrites;
   private bringBack: TeamsDeps["bringBack"];
+  private conversationRuns: TeamsDeps["conversationRuns"];
   private leftovers: string | null;
 
   constructor(db: DatabaseSync, deps: TeamsDeps) {
@@ -208,6 +211,7 @@ export class Teams {
     this.desktops = deps.desktops ?? (() => []);
     this.transcripts = deps.transcripts ?? null;
     this.bringBack = deps.bringBack;
+    this.conversationRuns = deps.conversationRuns;
     this.leftovers = deps.leftovers ?? null;
     this.crewWrites = new CrewWrites(db, deps.now);
   }
@@ -393,7 +397,7 @@ export class Teams {
     } catch (err) {
       await this.source!.refresh?.().catch(() => {});
       const lead = this.state().agents.find((a) => a.paneId === paneId);
-      if (!lead) throw new InboxError(502, `${team.name}'s first mate is starting but could not be given its first task (herdr: ${(err as Error).message}). Tell it in the office.`);
+      if (!lead) throw new InboxError(502, `${team.name}'s first mate is starting but could not be given its first task (${paneId.startsWith("sdk:") ? "the office" : "herdr"}: ${(err as Error).message}). Tell it in the office.`);
       this.messages.tell(lead.id, { text });
     }
   }
@@ -1619,7 +1623,7 @@ export class Teams {
       const one = async (s: FinishedSession) => ({ name: s.name, harness: s.harness, conversation: await this.conversation(s) });
       const lead = p.sessions.find((s) => s.agentId === p.leadAgentId) ?? null;
       const revived = p.revivedTeamId ? teams.get(p.revivedTeamId) ?? null : null;
-      const unavailable = this.reviveRefusal(p, revived);
+      const unavailable = await this.reviveRefusal(p, revived);
       out.push({
         teamId: p.teamId, name: p.name, purpose: p.purpose, path: p.path, branch: p.branch, landing: p.landing, finishedAt: p.finishedAt,
         lead: lead ? await one(lead) : null,
@@ -1637,18 +1641,36 @@ export class Teams {
     return this.transcripts.restorable(s.resumeToken).catch(() => false);
   }
 
-  /** Why a finished project cannot be revived now, or null when it can. */
-  private reviveRefusal(p: FinishedProject, revived: Team | null): { status: number; text: string; code: string } | null {
+  /** Why a finished session's conversation cannot be resumed while herdr is silent, by the Mac's own processes; null when nobody has it, or herdr answers. */
+  private async heldUnseen(s: FinishedSession): Promise<string | null> {
+    if (this.source?.available()) return null;
+    const runs = await (this.conversationRuns?.(s.resumeToken!, s.cwd ?? "") ?? Promise.resolve({ unsure: "this office cannot tell" }));
+    if (runs === "no") return null;
+    return runs === "runs" ? `${s.name}'s conversation is running in a terminal` : `herdr is not running, and the office cannot tell whether a terminal runs ${s.name}'s conversation (${runs.unsure})`;
+  }
+
+  /** The guide's lead choice when it runs in the office, with the office's opener; null when it starts in a terminal. */
+  private freshInOffice(choice: CrewChoice): NonNullable<AgentSource["openSession"]> | null {
+    return choice.backend === "sdk" && talkOf(choice) === 2 ? this.source?.openSession?.bind(this.source) ?? null : null;
+  }
+
+  /** Why a finished project cannot be revived now, or null when it can: without herdr its lead must be able to run in the office. */
+  private async reviveRefusal(p: FinishedProject, revived: Team | null): Promise<{ status: number; text: string; code: string } | null> {
     if (revived) return { status: 409, text: `${p.name} is already revived as ${revived.name}`, code: "already_revived" };
     if (!p.repoRoot || !existsSync(p.repoRoot) || !checkoutOf(p.repoRoot)) return { status: 409, text: `its repository ${p.repoRoot ?? "(unknown)"} is gone`, code: "repository_gone" };
-    if (!this.source?.available()) return { status: 409, text: "a revived project gets its worktree and lead through herdr, and herdr is not running", code: "herdr_unavailable" };
-    return null;
+    if (this.source?.available()) return null;
+    const no = (why: string) => ({ status: 409, text: `herdr is not running, and ${why}`, code: "herdr_unavailable" });
+    if (!this.source?.openSession || !this.source.claudeProjects || !this.sessionsInOffice()) return no("sessions in the office are off, so its lead has nowhere to run");
+    const lead = p.sessions.find((s) => s.agentId === p.leadAgentId);
+    if (lead && await this.conversation(lead)) return null;
+    return this.freshInOffice(this.crew?.lead() ?? FIRST_MATE_CHOICE) ? null : no("its lead's conversation was not kept, and the crew guide starts a fresh lead in a terminal");
   }
 
   /**
    * `POST /api/finished/:id/revive` (founder decision 10: "lead's conversation resumed; worktree from the landing
    * branch's head; crew on the lead's choice"). A new project with the finished one's name (numbered when taken) and
-   * purpose, in a new worktree on a new branch from the landing branch's head, through herdr. Its lead is the finished
+   * purpose, in a new worktree on a new branch from the landing branch's head, through herdr or, when herdr is not
+   * running, with git and no pane: its lead then runs in the office, whichever it ran in before. Its lead is the finished
    * lead's own Claude conversation when the harness or the office's copy still has it: the transcript is put where
    * Claude looks from the new worktree (route B, `Transcripts.restore`) and `claude --resume <id>` runs in the pane, with
    * the current brief, and a note saying what happened since. Otherwise a fresh lead on the crew tree's lead choice gets
@@ -1659,8 +1681,14 @@ export class Teams {
     const p = this.finished?.project(teamId);
     if (!p) throw new InboxError(404, "no finished project with that id", "not_found");
     const live = p.revivedTeamId ? this.store.teams().find((t) => t.id === p.revivedTeamId) ?? null : null;
-    const refusal = this.reviveRefusal(p, live);
+    const refusal = await this.reviveRefusal(p, live);
     if (refusal) throw new InboxError(refusal.status, `${p.name} cannot be revived: ${refusal.text}`, refusal.code);
+    const lead = p.sessions.find((s) => s.agentId === p.leadAgentId) ?? null;
+    const herdr = this.source!.available();
+    // Without herdr, whether its conversation can come back is settled before anything is made.
+    const kept = !!lead && !herdr && await this.conversation(lead);
+    const elsewhere = kept ? await this.heldUnseen(lead) : null;
+    if (elsewhere) throw new InboxError(409, `${p.name} cannot be revived: ${elsewhere}. Nothing was made.`, "session_running");
     const repoRoot = p.repoRoot!;
     const landing = p.landing ?? checkoutOf(repoRoot)?.branch ?? null;
     if (!landing) throw new InboxError(409, `${p.name} cannot be revived: its landing branch is not known and the main checkout is on no branch`, "landing_unknown");
@@ -1680,12 +1708,17 @@ export class Teams {
     this.refuseHeld(place.path);
     const keptBranch = p.branch && p.branch !== place.branch && branchExists(repoRoot, p.branch) ? p.branch : null;
 
-    let paneId: string;
+    // The pane herdr opens with the worktree; none without herdr.
+    let paneId: string | null = null;
     let alsoOpened: string[] = [];
     try {
-      ({ paneId, alsoOpened = [] } = await this.source!.createWorktree(repoRoot, { path: place.path, branch: place.branch, base: landing, label: name }));
+      if (herdr) ({ paneId, alsoOpened = [] } = await this.source!.createWorktree(repoRoot, { path: place.path, branch: place.branch, base: landing, label: name }));
+      else {
+        await gitWorktreeAdd(repoRoot, place.path, place.branch, landing);
+        untrack(repoRoot, place.branch);
+      }
     } catch (err) {
-      throw new InboxError(502, `herdr could not make the worktree: ${(err as Error).message}`);
+      throw new InboxError(502, `${herdr ? "herdr" : "git"} could not make the worktree: ${(err as Error).message}`);
     }
     const path = checkoutOf(place.path)?.top ?? place.path;
     const team = this.store.insert({ name, purpose: p.purpose, handsTo: null, path, branch: place.branch, standing: false });
@@ -1699,7 +1732,6 @@ export class Teams {
     this.onChange("world");
 
     const where: RevivedPlace = { path, branch: place.branch, landing, startSha, keptBranch };
-    const lead = p.sessions.find((s) => s.agentId === p.leadAgentId) ?? null;
     // A resumed Claude conversation starts as today's (v1); a fresh lead on the crew tree's lead choice, in its talk protocol.
     const brief = (talk: 1 | 2) => [
       `You run the project "${name}", working in this worktree (branch ${place.branch}, from ${landing}). It is a finished project revived.`,
@@ -1719,23 +1751,30 @@ export class Teams {
     const flags = lead?.model && level.effort ? ["--model", lead.model, "--effort", level.effort] : startFlags(this.crew?.lead() ?? FIRST_MATE_CHOICE);
     let leadHandle = paneId;
     let office = "";
+    /** Its lead runs in the office: the pane herdr opened with the worktree is not needed. */
+    const inOffice = async (handle: string): Promise<void> => {
+      leadHandle = handle;
+      if (paneId) await this.source!.closePane(paneId).catch(() => {});
+      this.db.prepare("UPDATE teams SET lead_pane = ? WHERE id = ?").run(handle, team.id);
+      await this.readsV2(handle);
+    };
+    const nobody = (said: string) => new InboxError(502, `${name}'s worktree ${path} is made, but no lead is running in it (${said}). ${paneId ? "Start one there in herdr, or finish the project." : `Finish it, and ${p.name} can be revived again.`}`);
     if (!lead) why = "no lead was recorded";
     else if (lead.harness !== "claude") why = `its lead ran on ${lead.harness}, which the office cannot resume yet`;
     else if (!lead.resumeToken) why = "the office never learned its session";
     else if (!this.transcripts) why = "the office keeps no transcripts here";
+    else if (!herdr && !kept) why = "its transcript is gone, and the office has no copy of it";
     else {
       // A lead that ran as the office's own session comes back as one, while the office runs Claude sessions (the preview):
       // in its seat, which ran it on talk v2 (its only way to talk), so it is resumed on v2 with the office's tools.
-      const back = lead.backend === "sdk" && this.source!.openSession && this.source!.claudeProjects && this.sessionsInOffice()
+      const back = (lead.backend === "sdk" || !paneId) && this.source!.openSession && this.source!.claudeProjects && this.sessionsInOffice()
         ? await this.resumeInOffice(lead.resumeToken, cwd, { teamId: team.id, worktree: path, seat: "lead" }, slug, [...flags, ...talkFlags("claude", 2)], brief(2)) : null;
       if (back?.handle) {
         resumed = true;
-        leadHandle = back.handle;
-        // The pane herdr opened with the worktree is not needed: the lead runs in the office.
-        await this.source!.closePane(paneId).catch(() => {});
-        this.db.prepare("UPDATE teams SET lead_pane = ? WHERE id = ?").run(leadHandle, team.id);
-        await this.readsV2(leadHandle);
+        await inOffice(back.handle);
       } else if (back?.held) why = `its conversation is running in the office already (${back.why})`;
+      // Its conversation is kept, so a fresh lead does not take its place for a start that failed: it can be tried again.
+      else if (!paneId) throw nobody(`the office could not start its session: ${back?.why ?? "sessions in the office were turned off meanwhile"}`);
       else {
         if (back?.why) office = ` It ran in the office and comes back in a terminal: ${back.why}.`;
         const restored = await this.transcripts.restore(lead.resumeToken, cwd).catch((err: Error) => (why = `its transcript could not be put back: ${err.message}`, "missing" as const));
@@ -1749,27 +1788,62 @@ export class Teams {
     try {
       if (resumed && leadHandle !== paneId) note = revivedNote(p, where, landed, now);
       else if (resumed) {
-        await this.source!.startAgent(paneId, slug, "claude", [...resumeFlags(lead!.resumeToken!), ...flags, ...briefFlags("claude", path, brief(1))]);
+        await this.source!.startAgent(paneId!, slug, "claude", [...resumeFlags(lead!.resumeToken!), ...flags, ...briefFlags("claude", path, brief(1))]);
         note = revivedNote(p, where, landed, now);
       } else {
         const choice = this.crew?.lead() ?? FIRST_MATE_CHOICE;
         const harness = choice.harness as Harness;
-        await this.source!.startAgent(paneId, slug, harness, [...startFlags(choice), ...briefFlags(harness, path, brief(talkOf(choice)), talkOf(choice))]);
+        const args = [...startFlags(choice), ...briefFlags(harness, path, brief(talkOf(choice)), talkOf(choice))];
+        // In the office when the guide's lead choice runs there, as a new project's lead does (startProject).
+        const failed = await this.startFresh(choice, cwd, { teamId: team.id, worktree: path }, slug, args, inOffice);
+        if (failed && !paneId) throw nobody(`the office could not start its session: ${failed}`);
+        if (!leadHandle) throw nobody("the crew guide starts a fresh lead in a terminal, and herdr is not running");
+        if (failed) office = ` It could not start in the office (${failed}), so it runs in a terminal.`;
+        if (leadHandle === paneId) await this.source!.startAgent(paneId!, slug, harness, args);
         const names = new Map(this.state().agents.map((a) => [a.id, a.name]));
         for (const s of p.sessions) names.set(s.agentId, s.name);
         const said = this.messages.list().filter((m) => p.leadAgentId && (m.fromAgentId === p.leadAgentId || m.deliveries.some((d) => d.agentId === p.leadAgentId)));
         note = handoffNote(p, where, why, { landed, own: projectCommits(repoRoot, p.base, p.tipSha), messages: said, names: (id) => (id ? names.get(id) ?? "someone" : "the founder") }, now);
       }
     } catch (err) {
+      if (!paneId) throw err;
       await this.source!.refresh?.().catch(() => {});
-      if (!this.source!.live().some((a) => a.paneId === paneId)) {
-        throw new InboxError(502, `${name}'s worktree ${path} is made, but no lead is running in it (herdr: ${(err as Error).message}). Start one there in herdr, or finish the project.`);
-      }
+      if (!this.source!.live().some((a) => a.paneId === paneId)) throw nobody(`herdr: ${(err as Error).message}`);
       note = resumed ? revivedNote(p, where, landed, now) : `This project, ${p.name}, is revived; its lead's conversation could not come back (${why}).`;
     }
-    await this.kickoff(team, leadHandle, note);
-    const how = resumed ? `its lead's conversation is resumed${leadHandle !== paneId ? " in the office" : ""}${level.said ? `, ${level.said}` : ""}` : `its lead starts fresh with a handoff (${why})`;
+    this.seatStarted(team.id, leadHandle!);
+    await this.kickoff(team, leadHandle!, note);
+    const how = resumed ? `its lead's conversation is resumed${leadHandle !== paneId ? " in the office" : ""}${level.said ? `, ${level.said}` : ""}` : `its lead starts fresh${leadHandle !== paneId ? " in the office" : ""} with a handoff (${why})`;
     return { ok: true, team: this.store.team(team.id), resumed, note: `${p.name} is revived as ${name} in ${path} on ${place.branch}, from ${landing}; ${how}.${office}` };
+  }
+
+  /**
+   * The lead a revive just started is the project's lead, also when someone who once worked in that folder (a desktop session
+   * the office still lists) was appointed in the moments before it ran; that one stays on the team as a member.
+   */
+  private seatStarted(teamId: string, handle: string): void {
+    const lead = this.state().agents.find((a) => a.paneId === handle);
+    if (!lead || (lead.teamId === teamId && lead.role === "lead")) return;
+    atomic(this.db, () => {
+      this.db.prepare("UPDATE world_agents SET role = 'member' WHERE team_id = ? AND id != ?").run(teamId, lead.id);
+      this.db.prepare("UPDATE world_agents SET team_id = ?, role = 'lead' WHERE id = ?").run(teamId, lead.id);
+    }, { onCommit: () => this.onChange("world") });
+  }
+
+  /** A revived project's fresh lead started in the office when the guide's choice runs there (`started` hears its handle); why it did not start, leaving nothing running, else null. */
+  private async startFresh(choice: CrewChoice, cwd: string, place: { teamId: string; worktree: string }, name: string, args: string[], started: (handle: string) => Promise<void>): Promise<string | null> {
+    const open = this.freshInOffice(choice);
+    if (!open) return null;
+    let handle: string | null = null;
+    try {
+      handle = open(cwd, { ...place, seat: "lead" });
+      await this.source!.startAgent(handle, name, choice.harness as Harness, args);
+    } catch (err) {
+      if (handle) await this.source!.closePane(handle).catch(() => {});
+      return (err as Error).message;
+    }
+    await started(handle);
+    return null;
   }
 
   /**
@@ -1810,6 +1884,8 @@ export class Teams {
     }
     if (!this.source) throw new InboxError(409, "crew are brought back through herdr, and herdr is not running: nothing was started");
     if (this.source.live().some((l) => l.sessionId === s.resumeToken)) throw new InboxError(409, `${s.name}'s conversation is already running in a terminal`, "already_back");
+    const elsewhere = await this.heldUnseen(s);
+    if (elsewhere) throw new InboxError(409, `${elsewhere}: nothing was made`, "already_back");
 
     const inOffice = this.sessionsInOffice() && !!this.source.openSession && !!this.source.claudeProjects;
     const shared = !!p.path && !!s.cwd && (s.cwd === p.path || s.cwd.startsWith(`${p.path}/`));
@@ -1837,6 +1913,7 @@ export class Teams {
       const back = await this.resumeInOffice(s.resumeToken, cwd, { teamId: team.id, worktree: worktree?.path ?? null, seat: "crew" }, name, flags, brief);
       if (back.held) { await undo(`its conversation is running in the office already (${back.why})`); }
       handle = back.handle;
+      if (!handle && !this.source.available()) await undo(`the office could not start its session (${back.why}), and herdr is not running to open a terminal`);
       if (!handle) office = ` It could not run in the office (${back.why}), so it runs in a terminal.`;
     }
     if (!handle) {

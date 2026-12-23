@@ -15,6 +15,8 @@ import { SdkPreview } from "../src/server/sdk/preview.ts";
 import { officeToolsFlags } from "../src/server/talkflags.ts";
 import { briefArgument } from "../src/server/briefs.ts";
 import { leadPrefixV2 } from "../src/server/leadrole.ts";
+import type { CrewTreeStore } from "../src/server/crewtree.ts";
+import type { CrewChoice } from "../src/shared/crewtree.ts";
 import { git, tempDir } from "./helpers.ts";
 
 // Reviving a finished project (founder decision 10): a worktree from the landing branch's head, the lead's own
@@ -48,6 +50,9 @@ function setup(t: TestContext) {
   type Pane = { id: string; workspace: string; cwd: string; session?: string };
   const f = {
     available: true,
+    /** What the Mac's processes say of a conversation, and the guide's lead choice (herdr's as without a guide). */
+    runs: "no" as "runs" | "no" | { unsure: string },
+    lead: null as CrewChoice | null,
     panes: [] as Pane[],
     workspaces: [{ id: "wA", label: "Atoms", checkoutPath: atoms, linked: true }],
     started: [] as Array<{ paneId: string; harness: string; args: string[] }>,
@@ -89,7 +94,7 @@ function setup(t: TestContext) {
       if (paneId.startsWith("sdk:")) {
         const opened = f.opened[Number(paneId.slice(4)) - 1]!;
         // As SdkSource: claude resumes only what it has a transcript for, under the session's own HOME.
-        if (f.office === "fails" || !existsSync(join(officeProjects, encodeClaudeProjectDir(opened.cwd), `${opened.sessionId}.jsonl`))) throw new AgentStartingError("claude has no transcript of that conversation");
+        if (f.office === "fails" || (opened.sessionId && !existsSync(join(officeProjects, encodeClaudeProjectDir(opened.cwd), `${opened.sessionId}.jsonl`)))) throw new AgentStartingError("claude has no transcript of that conversation");
         f.sessions.push({ paneId, harness: "claude", sessionId: null, cwd: opened.cwd, status: "idle", title: null, name });
         return;
       }
@@ -117,7 +122,9 @@ function setup(t: TestContext) {
   const presence: PresenceSource = { available: () => true, forSession: () => null, resolvePane: () => null };
   const inbox = new Inbox(db, join(dir, "files"), presence);
   const transcripts = new Transcripts({ db, dir: join(dir, "data/transcripts"), claudeProjects: projects, log: () => {} });
-  const world = new World(db, source, () => inbox.state(), undefined, undefined, { transcripts });
+  const world = new World(db, source, () => inbox.state(), undefined, undefined, {
+    transcripts, conversationRuns: async () => f.runs, crew: { lead: () => f.lead ?? { harness: "claude", model: "opus", thinking: "high" } } as unknown as CrewTreeStore,
+  });
   return { dir, db, root, atoms, f, world, transcripts, transcript, officeProjects };
 }
 
@@ -250,8 +257,14 @@ test("without herdr a finished project says why it cannot be revived, and a revi
   s.f.available = false;
   const [view] = await s.world.finishedProjects();
   assert.equal(view!.capabilities.revive, false);
-  assert.match(view!.capabilities.reviveUnavailable ?? "", /herdr is not running/);
+  assert.match(view!.capabilities.reviveUnavailable ?? "", /herdr is not running, and sessions in the office are off/);
   await refused(s.world.revive(team.id), 409, "herdr_unavailable");
+  // On, but nothing of its lead was kept and the guide starts leads in a terminal.
+  new SdkPreview(s.db).set(true);
+  s.db.prepare("UPDATE finished_sessions SET resume_token = NULL WHERE agent_id = ?").run((s.db.prepare("SELECT lead_agent_id AS id FROM finished_projects").get() as { id: string }).id);
+  assert.match((await s.world.finishedProjects())[0]!.capabilities.reviveUnavailable ?? "", /was not kept, and the crew guide starts a fresh lead in a terminal/);
+  await refused(s.world.revive(team.id), 409, "herdr_unavailable");
+  assert.ok(!existsSync(s.atoms), "nothing was made");
   await refused(s.world.revive("nope"), 404, "not_found");
 });
 
@@ -400,4 +413,94 @@ test("only the lead of a revived project brings back its crew", async (t) => {
   await s.world.reviveCrew(lead, crew.name);
   const member = { harness: "claude" as const, sessionId: CREW, paneId: s.f.started[0]!.paneId };
   await assert.rejects(s.world.reviveCrew(member, crew.name), (err: unknown) => err instanceof InboxError && err.status === 403);
+});
+
+const IN_OFFICE = { harness: "claude", model: "opus", thinking: "high", talk: 2, backend: "sdk" } as unknown as CrewChoice;
+
+test("without herdr a project is revived in the office: its worktree by git, and its lead's conversation there, also one that ran in a terminal", async (t) => {
+  const s = setup(t);
+  const { team } = await finished(s);
+  new SdkPreview(s.db).set(true);
+  s.f.available = false;
+  assert.deepEqual((await s.world.finishedProjects())[0]!.capabilities, { revive: true });
+
+  for (const runs of ["runs", { unsure: "a claude (pid 7) runs in its checkout" }] as const) {
+    s.f.runs = runs;
+    await refused(s.world.revive(team.id), 409, "session_running");
+  }
+  assert.ok(!existsSync(s.atoms) && !s.f.opened.length, "nothing was made while it may run elsewhere");
+
+  s.f.runs = "no";
+  const result = await s.world.revive(team.id);
+  assert.match(result.note, /conversation is resumed in the office/);
+  assert.equal(git(result.team.path!, "rev-parse", "HEAD"), git(s.root, "rev-parse", "main"));
+  assert.deepEqual([s.f.made, s.f.panes], [0, []], "herdr was asked for nothing");
+  assert.deepEqual(s.f.opened, [{ cwd: result.team.path!, seat: "lead", sessionId: LEAD }]);
+  const lead = s.world.state().agents.find((a) => a.teamId === result.team.id && a.role === "lead");
+  assert.equal(lead?.paneId, s.f.started[0]!.paneId);
+  assert.match(s.f.prompts.at(-1)!.text, /is revived now/);
+});
+
+test("without herdr a lead's session that does not start is said, no fresh one takes its conversation's place, and it can be revived again", async (t) => {
+  const s = setup(t);
+  s.f.lead = IN_OFFICE;
+  const { team } = await finished(s);
+  new SdkPreview(s.db).set(true);
+  s.f.available = false;
+  s.f.office = "fails";
+  await assert.rejects(s.world.revive(team.id), (e: InboxError) => e.status === 502 && /no lead is running in it \(the office could not start its session: .*Finish it, and Atoms can be revived again/.test(e.message));
+  assert.equal(s.f.started.length, 1, "one try, on its conversation");
+  assert.deepEqual(s.f.ended.length, 1, "and nothing left running");
+  s.f.office = "ok";
+  s.db.prepare("DELETE FROM teams").run();
+  git(s.root, "worktree", "remove", "--force", s.atoms);
+  assert.equal((await s.world.revive(team.id)).resumed, true);
+});
+
+for (const herdr of [true, false]) test(`a fresh lead starts in the office when the guide's lead choice runs there (herdr ${herdr ? "up" : "down"})`, async (t) => {
+  const s = setup(t);
+  s.f.lead = IN_OFFICE;
+  const { team } = await finished(s);
+  new SdkPreview(s.db).set(true);
+  s.db.prepare("UPDATE finished_sessions SET resume_token = NULL").run();
+  s.f.available = herdr;
+  const result = await s.world.revive(team.id);
+  assert.match(result.note, /starts fresh in the office with a handoff/);
+  assert.deepEqual(s.f.opened.map((o) => [o.cwd, o.seat, o.sessionId]), [[result.team.path!, "lead", undefined]]);
+  const [start] = s.f.started;
+  assert.ok(officeToolsFlags().every((x) => start!.args.includes(x)));
+  assert.ok(!s.f.panes.some((p) => p.cwd === result.team.path), "no pane is left");
+  const lead = s.world.state().agents.find((a) => a.paneId === start!.paneId)!;
+  assert.deepEqual([lead.role, lead.teamId, s.world.messages.talkOf(lead.id)], ["lead", result.team.id, 2]);
+  assert.match(s.f.prompts.at(-1)!.text, /could not come back/);
+});
+
+test("a fresh lead that cannot start in the office starts in herdr's pane, and says why; without herdr nobody runs and it is said", async (t) => {
+  const s = setup(t);
+  s.f.lead = IN_OFFICE;
+  s.f.office = "fails";
+  const { team } = await finished(s);
+  new SdkPreview(s.db).set(true);
+  s.db.prepare("UPDATE finished_sessions SET resume_token = NULL").run();
+  const result = await s.world.revive(team.id);
+  assert.match(result.note, /could not start in the office \(.*\), so it runs in a terminal/);
+  assert.ok(!s.f.started.at(-1)!.paneId.startsWith("sdk:"));
+  s.db.prepare("DELETE FROM teams").run();
+  s.f.available = false;
+  await assert.rejects(s.world.revive(team.id), (e: InboxError) => e.status === 502 && /no lead is running in it \(the office could not start its session/.test(e.message));
+});
+
+test("without herdr a revived project's crew come back in the office, not while the conversation may run in a terminal, and not half made", async (t) => {
+  const s = setup(t);
+  const { crew, lead } = await revivedWithCrew(s, { crewIn: "lab", preview: true });
+  s.f.available = false;
+  s.f.runs = "runs";
+  await refused(s.world.reviveCrew(lead, crew.name), 409, "already_back");
+  s.f.runs = "no";
+  s.f.office = "fails";
+  await assert.rejects(s.world.reviveCrew(lead, crew.name), /the office could not start its session .*herdr is not running to open a terminal.*nothing is left of it/);
+  assert.ok(!existsSync(join(s.dir, "repo-lab")));
+  s.f.office = "ok";
+  const back = await s.world.reviveCrew(lead, crew.name);
+  assert.deepEqual([back.inOffice, back.path], [true, join(s.dir, "repo-lab")]);
 });

@@ -420,6 +420,7 @@ export function createOffice(config: OfficeConfig): Office {
     // Built below: what is being switched is read from them once they exist.
     ...switchWiring(() => switches),
     moves: () => moves,
+    conversationRuns: (sessionId, cwd) => conversationRuns(sessionId, cwd, homedir()),
   });
   const tellRestart = (said: { agentId: string; title: string; body: string }) => {
     world.messages.founderNotices.record(said.title, said.body, [said.agentId], Date.now());
