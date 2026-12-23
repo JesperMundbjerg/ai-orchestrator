@@ -30,6 +30,13 @@ const VIEWS = {
   border: { x: 7.2, z: 0.6, yaw: 0.75, pitch: -0.42 },
   feeders: { x: 6.2, z: 4.2, yaw: 0.95, pitch: -0.4 },
   room: { x: -4, z: -12.2, yaw: Math.PI - 0.25, pitch: -0.14 },
+  // Outside the garden: a bay, the lounge, a reading nook, along the planters by the walk, the door's and the lounge's pots, and a planter close up.
+  bay: { x: 0.6, z: -13.4, yaw: 0.55, pitch: -0.22 },
+  lounge: { x: -6.6, z: 9.9, yaw: 2.55, pitch: -0.25 },
+  nook: { x: 17.2, z: -13.6, yaw: 0.8, pitch: -0.3 },
+  planter: { x: 1.4, z: -9.7, yaw: 1.3, pitch: -0.4 },
+  pots: { x: -1.7, z: 14.4, yaw: 2.75, pitch: -0.32 },
+  ivy: { x: -4.6, z: 11.6, yaw: 1.05, pitch: -0.3 },
   above: { x: 0, z: 1.5, yaw: 0, pitch: -1.1, lift: 0.62 },
 };
 const wanted = args.views ? args.views.split(",") : Object.keys(VIEWS);

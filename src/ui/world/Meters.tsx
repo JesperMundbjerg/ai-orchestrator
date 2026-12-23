@@ -5,6 +5,8 @@ import type { UsageCredits, UsageMeter } from "../../shared/types.ts";
 import type { Garden } from "./building.ts";
 import { textTexture } from "./label.ts";
 import { creditLook, fallenSeeds, meterLook, meterSpots, perches, RING_OUT, seedlingSpot, SEEDLING_HEIGHT, TONES, TRAY, TRAY_THICK, type MeterLook, type MeterSpot, type Perch } from "./meters.ts";
+import { mound, sprout } from "./garden/indoor.ts";
+import { SmallPlant } from "./garden/Plants.tsx";
 import { usePace } from "./Pace.tsx";
 import { SEED, SEEDS, seedGrain } from "./Seed.tsx";
 
@@ -184,6 +186,8 @@ function Feeder({ spot, look }: { spot: MeterSpot; look: MeterLook }) {
 const LEAF = "#5fa84f";
 const STEM = "#4f8a3c";
 const DRY = "#9c7a4a";
+/** The flower's, deeper than it looks: its petals are painted near white. */
+const GOLD = "#dfa91f";
 
 /**
  * The credits' seedling: a mound of soil, a stem and pairs of leaves up it, a flower on top when
@@ -206,8 +210,6 @@ function Seedling({ spot, credits, now }: { spot: MeterSpot; credits: UsageCredi
     } else shown.current = look.growth;
     plant.current.scale.setScalar(shown.current);
   });
-  const leaf = fade(look.dry ? DRY : LEAF, look.faded);
-  const stem = fade(look.dry ? DRY : STEM, look.faded);
   const tagWidth = Math.min(1100, 70 + look.label.length * 18);
   const tag = useMemo(
     () => textTexture([{ text: look.label, size: 36, color: "#ffffff", weight: 600 }], { width: tagWidth, height: 68, background: "rgba(16,20,28,0.72)", radius: 32 }),
@@ -215,13 +217,9 @@ function Seedling({ spot, credits, now }: { spot: MeterSpot; credits: UsageCredi
   );
   useEffect(() => () => tag.dispose(), [tag]);
   const h = SEEDLING_HEIGHT;
-  const top = h * (look.dry ? 0.6 : 1);
-  // In pairs up the stem, each pair turned a little from the one below.
-  const pairs = Math.ceil(look.leaves / 2);
-  const leaves = Array.from({ length: look.leaves }, (_, i) => {
-    const k = Math.floor(i / 2);
-    return { y: h * (pairs > 1 ? 0.35 + (0.55 * k) / (pairs - 1) : 0.6), a: (i % 2) * Math.PI + k * 1.1 };
-  });
+  const { leaves, bloom, dry, faded } = look;
+  const plants = useMemo(() => sprout({ height: h, leaves, bloom, dry, colours: { leaf: fade(dry ? DRY : LEAF, faded), stem: fade(dry ? DRY : STEM, faded), bloom: fade(GOLD, faded) } }), [h, leaves, bloom, dry, faded]);
+  const earth = useMemo(() => mound(fade("#6b4f36", faded, 0.4)), [faded]);
   return (
     <group position={[x, 0, z]}>
       <group
@@ -232,28 +230,9 @@ function Seedling({ spot, credits, now }: { spot: MeterSpot; credits: UsageCredi
           if (e.delta < 6) setPinned((p) => !p), pace?.moved(performance.now());
         }}
       >
-        <mesh geometry={PEBBLE} position={[0, 0.01, 0]} scale={[0.09, 0.03, 0.09]} receiveShadow>
-          <meshStandardMaterial color={fade("#6b4f36", look.faded, 0.4)} roughness={1} flatShading />
-        </mesh>
+        <SmallPlant plants={earth} />
         <object3D ref={plant}>
-          <mesh geometry={POST} position={[0, top / 2, 0]} scale={[0.012, top, 0.012]} castShadow>
-            <meshStandardMaterial color={stem} roughness={0.9} flatShading />
-          </mesh>
-          {leaves.map((l, i) => (
-            <group key={i} position={[0, l.y, 0]} rotation-y={l.a}>
-              <mesh geometry={PEBBLE} position={[0.055, 0.02, 0]} rotation-z={0.45} scale={[0.07, 0.012, 0.035]} castShadow>
-                <meshStandardMaterial color={leaf} roughness={0.85} flatShading />
-              </mesh>
-            </group>
-          ))}
-          {look.bloom ? (
-            <mesh geometry={PEBBLE} position={[0, h + 0.03, 0]} scale={0.045}>
-              <meshStandardMaterial color={fade("#f2c94c", look.faded)} roughness={0.6} flatShading />
-            </mesh>
-          ) : null}
-          <mesh geometry={PEBBLE} position={[0, top, 0]} scale={0.022}>
-            <meshStandardMaterial color={leaf} roughness={0.85} flatShading />
-          </mesh>
+          <SmallPlant plants={plants} castShadow />
         </object3D>
         {/* An invisible stalk the height of a full seedling, so a small one is as easy to point at. */}
         <mesh geometry={UNIT} position={[0, h / 2, 0]} scale={[0.09, h, 0.09]} visible={false} />

@@ -17,9 +17,23 @@ export interface PlantMesh {
   uv: Uint16Array;
   /** The plant's foot, x and z; then how open to the light a corner is and the plant's own number. */
   plant: Float32Array;
-  /** Red, green, blue as the light adds up (not as the screen shows it). */
+  /** Red, green, blue as the light adds up (not as the screen shows it); then how much it sways. */
   dye: Uint8Array;
   index: Uint32Array;
+}
+
+/** How open to the light a corner is, by its place in its species' own shape. */
+function openness(species: Species, x: number, y: number, z: number): number {
+  switch (species) {
+    case "lily": case "lilyflower": case "thyme": case "clover": case "ivy": return 1;
+    case "sproutstem": case "sproutleaf": case "sprouttip": case "sproutbloom": case "sproutmound": return 1;
+    case "pottapered": case "potround": return 0.8 + 0.45 * Math.min(y, 0.44);
+    case "bed": return 0.5;
+    case "hedge": return Math.min(1, 0.5 + y * 2.2);
+    case "monstera": case "rubber": case "fiddle": case "snake": case "olive": return Math.min(1, 0.45 + 0.4 * y + Math.hypot(x, z));
+    // Darker towards its foot and its middle.
+    default: return Math.min(1, Math.max(y, Math.hypot(x, z) * 1.5) * 1.25);
+  }
 }
 
 /** The colours come as [r, g, b], 0 to 1, from `colour`. */
@@ -47,10 +61,8 @@ export function plantMesh(plants: Growing[], shapes: ReadonlyMap<string, Shape>,
       out.position.set([p.x + (x * cos + z * sin) * p.width, p.y + y * p.height, p.z + (z * cos - x * sin) * p.width], v * 3);
       out.normal.set([(nx * cos + nz * sin) * 127, ny * 127, (nz * cos - nx * sin) * 127, 0], v * 4);
       out.uv.set([s.uv[i * 2]! * 65535, s.uv[i * 2 + 1]! * 65535], v * 2);
-      // What lies flat is open all over; the rest is darker towards its foot and its middle.
-      const flat = p.species === "lily" || p.species === "lilyflower" || p.species === "thyme" || p.species === "clover";
-      out.plant.set([p.x, p.z, flat ? 1 : Math.min(1, Math.max(y, Math.hypot(x, z) * 1.5) * 1.25), p.own], v * 4);
-      out.dye.set([r, g, b, 255], v * 4);
+      out.plant.set([p.x, p.z, openness(p.species, x, y, z), p.own], v * 4);
+      out.dye.set([r, g, b, p.still ? 0 : 255], v * 4);
     }
   }
   return out;

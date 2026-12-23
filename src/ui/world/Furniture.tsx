@@ -1,13 +1,14 @@
 import { useLayoutEffect, useRef } from "react";
-import { BoxGeometry, Color, IcosahedronGeometry, Object3D, type InstancedMesh } from "three";
+import { BoxGeometry, Color, Object3D, type InstancedMesh } from "three";
 import { place, type Room } from "./building.ts";
+import type { Planter, Pot } from "./garden/indoor.ts";
 import type { Vec2 } from "./spatial.ts";
 
 // The building's furniture as a few instanced meshes: every box of one finish, however many chairs,
 // sofas and planters there are, is one draw call. A piece is built from boxes in its own frame
 // and put down on the floor by `Kit`.
 
-export type Finish = "white" | "wood" | "metal" | "fabric" | "screen" | "leaf" | "hedge" | "pot" | "wall" | "frame" | "window" | "glass" | "frosted";
+export type Finish = "white" | "wood" | "metal" | "fabric" | "screen" | "pot" | "wall" | "frame" | "window" | "glass" | "frosted";
 
 export interface Piece {
   at: [number, number, number];
@@ -18,14 +19,12 @@ export interface Piece {
 
 export type Pieces = Record<Finish, Piece[]>;
 
-const FINISH: Record<Finish, { color: string; roughness: number; metalness?: number; basic?: boolean; flat?: boolean; opacity?: number; glow?: number }> = {
+const FINISH: Record<Finish, { color: string; roughness: number; metalness?: number; basic?: boolean; opacity?: number; glow?: number }> = {
   white: { color: "#f1f2f0", roughness: 0.7 },
   wood: { color: "#c9a27a", roughness: 0.55 },
   metal: { color: "#3b4048", roughness: 0.45, metalness: 0.3 },
   fabric: { color: "#ffffff", roughness: 0.95 },
   screen: { color: "#ffffff", roughness: 1, basic: true },
-  leaf: { color: "#4e8a52", roughness: 0.9, flat: true },
-  hedge: { color: "#4a8450", roughness: 0.9 },
   pot: { color: "#e6e1d8", roughness: 0.8 },
   wall: { color: "#eeeeea", roughness: 0.9 },
   frame: { color: "#8a939c", roughness: 0.5 },
@@ -36,7 +35,11 @@ const FINISH: Record<Finish, { color: string; roughness: number; metalness?: num
 
 /** Collects the boxes of the furniture, each placed in the frame of the thing it belongs to. */
 export class Kit {
-  pieces: Pieces = { white: [], wood: [], metal: [], fabric: [], screen: [], leaf: [], hedge: [], pot: [], wall: [], frame: [], window: [], glass: [], frosted: [] };
+  pieces: Pieces = { white: [], wood: [], metal: [], fabric: [], screen: [], pot: [], wall: [], frame: [], window: [], glass: [], frosted: [] };
+
+  /** The potted plants and the planters' greenery, which garden/Plants.tsx draws. */
+  pots: Pot[] = [];
+  planters: Planter[] = [];
 
   /** A frame on the floor at `pos`, turned by `yaw`: `box` then takes coordinates in it. */
   at(pos: Vec2, yaw: number) {
@@ -45,6 +48,11 @@ export class Kit {
       this.pieces[finish].push({ at: [wx, y, wz], size, yaw: yaw + turn, color });
     };
     return add;
+  }
+
+  /** A potted plant in the frame at `pos` turned by `yaw`, growing `height` above its pot's soil. */
+  plant(pos: Vec2, yaw: number, at: Vec2, height = 1.2) {
+    this.pots.push({ pos: place(pos, yaw, at), height });
   }
 
   /** A room's own frame: +z towards the hall. */
@@ -68,14 +76,6 @@ export function officeChair(add: Add, x: number, z: number, turn: number, color:
   add("metal", [x, 0.05, z], [0.07, 0.04, 0.56], turn);
 }
 
-/** A potted plant: a pot and a few leafy clumps above it. */
-export function plant(add: Add, x: number, z: number, height = 1.2) {
-  add("pot", [x, 0.22, z], [0.42, 0.44, 0.42]);
-  add("leaf", [x, 0.44 + height * 0.3, z], [0.7, height * 0.6, 0.7], 0.4);
-  add("leaf", [x + 0.08, 0.44 + height * 0.62, z - 0.05], [0.52, height * 0.5, 0.52], 1.1);
-  add("leaf", [x - 0.1, 0.44 + height * 0.85, z + 0.06], [0.34, height * 0.34, 0.34], 2.1);
-}
-
 /** A sofa facing +z, its middle at x, z. */
 export function sofa(add: Add, x: number, z: number, width: number, color: string) {
   add("fabric", [x, 0.22, z], [width, 0.32, 0.86], 0, color);
@@ -94,8 +94,6 @@ export function Furniture({ pieces }: { pieces: Pieces }) {
 }
 
 const unitBox = new BoxGeometry(1, 1, 1);
-/** Leaves are round: a ball as wide as the box it stands in for. */
-const unitBall = new IcosahedronGeometry(0.5, 1);
 
 function Boxes({ finish, pieces }: { finish: Finish; pieces: Piece[] }) {
   const ref = useRef<InstancedMesh>(null);
@@ -118,11 +116,11 @@ function Boxes({ finish, pieces }: { finish: Finish; pieces: Piece[] }) {
   }, [pieces, look]);
   const shadows = look.opacity === undefined && !look.basic;
   return (
-    <instancedMesh ref={ref} args={[finish === "leaf" ? unitBall : unitBox, undefined, pieces.length]} castShadow={shadows} receiveShadow={shadows}>
+    <instancedMesh ref={ref} args={[unitBox, undefined, pieces.length]} castShadow={shadows} receiveShadow={shadows}>
       {look.basic ? (
         <meshBasicMaterial toneMapped={false} />
       ) : (
-        <meshStandardMaterial roughness={look.roughness} metalness={look.metalness ?? 0} flatShading={look.flat} transparent={look.opacity !== undefined} opacity={look.opacity ?? 1} depthWrite={look.opacity === undefined} emissive={look.color} emissiveIntensity={look.glow ?? 0} />
+        <meshStandardMaterial roughness={look.roughness} metalness={look.metalness ?? 0} transparent={look.opacity !== undefined} opacity={look.opacity ?? 1} depthWrite={look.opacity === undefined} emissive={look.color} emissiveIntensity={look.glow ?? 0} />
       )}
     </instancedMesh>
   );

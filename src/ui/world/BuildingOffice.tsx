@@ -4,11 +4,12 @@ import type { UsageMeter, Work, WorldAgent, WorldTeam } from "../../shared/types
 import { textTexture, type Line } from "./label.ts";
 import { lookFor } from "./look.ts";
 import { readingNooks, buildingPipelines, place, teamDesks, type BuildingPlan, type Garden, type Rect, type Room, type Wall } from "./building.ts";
-import { Furniture, Kit, officeChair, plant, sofa } from "./Furniture.tsx";
+import { Furniture, Kit, officeChair, sofa } from "./Furniture.tsx";
 import { stationsFor, studio } from "./crafts.ts";
 import { Crafts } from "./Crafts.tsx";
 import { furnishGym } from "./Gym.tsx";
 import { furnishPingPong } from "./PingPong.tsx";
+import { IndoorPlants } from "./garden/Plants.tsx";
 import { GardenScene } from "./Garden.tsx";
 import { ReviewRoom } from "./ReviewRoom.tsx";
 import { meetingLength } from "./meeting.ts";
@@ -48,7 +49,9 @@ export function BuildingOffice({ plan, agents, teams, work, queueLength, meters 
   const { outline, hall } = plan;
   const lounge = plan.rooms.find((r) => r.kind === "lounge")!;
   const meetings = plan.rooms.filter((r) => r.kind === "meeting");
-  const pieces = useMemo(() => furnish(plan), [plan]);
+  const { pieces, pots, planters } = useMemo(() => furnish(plan), [plan]);
+  // The plan is made again whenever the world changes; the plants only when they have moved.
+  const indoor = useMemo(() => ({ pots, planters }), [JSON.stringify([pots, planters])]);
   // A craft station for every member of a team, and free ones in the bays no team has yet.
   const stations = [
     ...studio(plan.corners),
@@ -70,6 +73,7 @@ export function BuildingOffice({ plan, agents, teams, work, queueLength, meters 
       <GardenScene garden={green.garden} planting={green.planting} outside={green.outside} />
       <Meters garden={green.garden} meters={meters} />
       <Furniture pieces={pieces} />
+      <IndoorPlants pots={indoor.pots} planters={indoor.planters} />
       <Crafts stations={stations} agents={agents} />
       <Reception plan={plan} />
       <WaitingSign garden={plan.garden} queueLength={queueLength} />
@@ -122,18 +126,20 @@ function furnish(plan: BuildingPlan) {
     for (const [x, h, c] of [[-3.35, 0.3, "#7a5a40"], [-3.2, 0.24, "#7a5a40"], [-3.02, 0.2, "#d9534f"], [-2.94, 0.2, "#3f7fd0"], [-2.86, 0.2, "#f0c040"], [-2.75, 0.26, "#8a939c"]] as const) {
       add("wood", [x, 1.45, 0.44 - hd], [0.03, h, 0.02], 0, c);
     }
-    plant(add, hw - 0.5, 0.5 - hd, 1.4);
+    kit.plant(room.center, room.facing, [hw - 0.5, 0.5 - hd], 1.4);
   }
 
-  // Planters wherever the bays and the lounge have a wall: a white trough with greenery on top.
+  // Planters wherever the bays and the lounge have a wall: a white trough, and what garden/indoor.ts grows in it.
   for (const w of plan.walls.filter((x) => x.kind === "planter")) {
     const { x, z, length, yaw } = span(w);
     const add = kit.at([x, z], yaw);
     add("white", [0, PLANTER_H / 2, 0], [length, PLANTER_H, 0.34]);
-    add("wood", [0, PLANTER_H + 0.01, 0], [length + 0.02, 0.02, 0.38]);
-    add("hedge", [0, PLANTER_H + 0.07, 0], [Math.max(0.1, length - 0.1), 0.12, 0.26]);
-    const tufts = Math.max(1, Math.round(length / 0.7));
-    for (let i = 0; i < tufts; i++) add("leaf", [-length / 2 + (i + 0.5) * (length / tufts), PLANTER_H + 0.16, 0], [0.4, 0.26 + (i % 3) * 0.07, 0.3], 0.8 * (i % 3));
+    // A rim of wood round the soil.
+    for (const side of [-1, 1]) {
+      add("wood", [0, PLANTER_H + 0.015, side * 0.17], [length + 0.02, 0.05, 0.04]);
+      add("wood", [side * (length / 2 - 0.01), PLANTER_H + 0.015, 0], [0.04, 0.05, 0.3]);
+    }
+    kit.planters.push({ pos: [x, z], length, yaw, edge: PLANTER_H });
   }
 
   // The lounge: sofas round the low table on a rug, and the kitchen along its back and far side.
@@ -164,8 +170,8 @@ function furnish(plan: BuildingPlan) {
     la("fabric", [tx + dx, 0.72, tz + dz], [0.38, 0.06, 0.38], 0, "#d68a4c");
     la("metal", [tx + dx, 0.36, tz + dz], [0.05, 0.7, 0.05]);
   }
-  plant(la, 0.8 - lw, 0.6 - ld, 1.5);
-  plant(la, 0.8 - lw, ld - 1.4, 1.1);
+  kit.plant(lounge.center, lounge.facing, [0.8 - lw, 0.6 - ld], 1.5);
+  kit.plant(lounge.center, lounge.facing, [0.8 - lw, ld - 1.4], 1.1);
 
   // Creative review rooms: table and chairs; boards and projector are in ReviewRoom.
   for (const room of plan.rooms.filter((r) => r.kind === "meeting")) {
@@ -179,7 +185,7 @@ function furnish(plan: BuildingPlan) {
       officeChair(add, side * 0.95, -0.3 - length / 2 + (i + 0.5) * (length / chairs), -side * (Math.PI / 2), chair());
     }
     add("fabric", [0, 0.009, -0.3], [3.5, 0.014, length + 1], 0, "#bdad99");
-    plant(add, hw - 0.5, 0.5 - hd, 1.2);
+    kit.plant(room.center, room.facing, [hw - 0.5, 0.5 - hd], 1.2);
   }
 
   // Reception: a counter beside the way in, clear of it, with a plant either side of the door.
@@ -190,7 +196,7 @@ function furnish(plan: BuildingPlan) {
   rc("metal", [0.05, 1.2, 0.3], [0.04, 0.26, 0.4], -0.4);
   officeChair(rc, 0.64, 0.2, -Math.PI / 2, CHAIRS[0]!);
   const fa = kit.at([door.x, door.z], 0);
-  for (const sx of [-1, 1]) plant(fa, sx * (door.width / 2 + 0.55), -0.55, 1.5);
+  for (const sx of [-1, 1]) kit.plant([door.x, door.z], 0, [sx * (door.width / 2 + 0.55), -0.55], 1.5);
   // Over the door the outside wall goes on: glass up to the windows' head, and wall above it.
   fa("window", [0, (LINTEL + HEAD) / 2, 0], [door.width, HEAD - LINTEL, 0.04]);
   fa("wall", [0, (HEAD + WALL_H) / 2, 0], [door.width + 0.3, WALL_H - HEAD, 0.3]);
@@ -200,8 +206,8 @@ function furnish(plan: BuildingPlan) {
     const add = kit.at(nook.center, nook.facing);
     sofa(add, 0, 0, 2, "#8a6f8f");
     add("wood", [0, 0.2, 1.6], [0.9, 0.05, 0.6]);
-    plant(add, 1.6, -0.8, 1.6);
-    plant(add, -1.6, -0.8, 1.2);
+    kit.plant(nook.center, nook.facing, [1.6, -0.8], 1.6);
+    kit.plant(nook.center, nook.facing, [-1.6, -0.8], 1.2);
   }
   // The south-east corner's back, behind its nook: the gym (Gym.tsx).
   furnishGym(kit, plan);
@@ -214,9 +220,9 @@ function furnish(plan: BuildingPlan) {
 
   // The hall: a plant in each corner, clear of the walkway.
   for (const [x, z] of [[hall.minX + 0.5, hall.minZ + 0.5], [hall.maxX - 0.5, hall.minZ + 0.5], [hall.minX + 0.5, hall.maxZ - 0.5], [hall.maxX - 0.5, hall.maxZ - 0.5]] as Vec2[]) {
-    plant(kit.at([x, z], 0), 0, 0, 1.6);
+    kit.plant([x, z], 0, [0, 0], 1.6);
   }
-  return kit.pieces;
+  return kit;
 }
 
 /**

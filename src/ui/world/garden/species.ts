@@ -5,7 +5,12 @@ import type { Plant, PlantKind, Stone } from "../planting.ts";
 /** A plant's shape in the garden's model (scripts/blender/garden_plants.py). */
 export type Species =
   | "fern" | "hydrangea" | "boxwood" | "copper" | "coneflower" | "lavender" | "foxglove" | "poppy" | "daisy"
-  | "feathergrass" | "fescue" | "bulrush" | "thyme" | "clover" | "lily" | "lilyflower";
+  | "feathergrass" | "fescue" | "bulrush" | "thyme" | "clover" | "lily" | "lilyflower"
+  // Outside the garden (indoor.ts; scripts/blender/garden_indoor.py).
+  | Indoor;
+type Indoor = "monstera" | "rubber" | "fiddle" | "snake" | "olive" | "pottapered" | "potround" | "hedge" | "ivy" | "bed" | Sprout;
+/** The credits' seedling and its parts (indoor.ts). */
+type Sprout = "sproutstem" | "sproutleaf" | "sprouttip" | "sproutbloom" | "sproutmound";
 
 /** One plant as it is drawn: its shape is a unit tall and wide. */
 export interface Growing {
@@ -20,10 +25,12 @@ export interface Growing {
   dye: string;
   /** Its own number, 0 to 1: a little of its leaves' colour. */
   own: number;
+  /** Out of the wind: it does not sway. */
+  still?: true;
 }
 
 /** What grows as each kind of planting, and how much of it: greens calm the beds, flowers stand out from them. */
-const KINDS: Record<PlantKind, Array<[Species, number]>> = {
+const KINDS: Record<PlantKind, Array<[Exclude<Species, Indoor>, number]>> = {
   shrub: [["hydrangea", 0.34], ["boxwood", 0.54], ["copper", 0.12]],
   fern: [["fern", 1]],
   grass: [["feathergrass", 0.6], ["fescue", 0.4]],
@@ -32,7 +39,7 @@ const KINDS: Record<PlantKind, Array<[Species, number]>> = {
   reeds: [["bulrush", 1]],
 };
 
-const DYES: Record<Species, string[]> = {
+const DYES: Record<Exclude<Species, Indoor>, string[]> = {
   fern: ["#ffffff"], boxwood: ["#ffffff"], copper: ["#ffffff"], bulrush: ["#ffffff"], lily: ["#ffffff"],
   hydrangea: ["#8fa6e0", "#a9b8ee", "#c79be0", "#eda6c4", "#f3e9ee", "#7f93dc"],
   coneflower: ["#d9669f", "#c94f8c", "#e58bb4", "#f4efe2", "#f0a24a"],
@@ -50,7 +57,7 @@ const DYES: Record<Species, string[]> = {
 /** A number from 0 to 1 that stays the same for the same plant and key. */
 const own = (seed: number, key: number) => (Math.abs(Math.sin(seed * 12.9898 + key * 78.233 + 0.5)) * 43758.5453) % 1;
 
-export function speciesOf(p: Plant): Species {
+export function speciesOf(p: Plant): Exclude<Species, Indoor> {
   let at = own(p.seed, 71);
   const kinds = KINDS[p.kind];
   return (kinds.find(([, share]) => (at -= share) < 0) ?? kinds[0]!)[0];
@@ -58,7 +65,7 @@ export function speciesOf(p: Plant): Species {
 
 /** Every low plant and lily pad in the garden. */
 export function growing(plants: Plant[], lilies: Stone[]): Growing[] {
-  const one = (species: Species, p: Plant | Stone, y: number, height: number): Growing => {
+  const one = (species: Exclude<Species, Indoor>, p: Plant | Stone, y: number, height: number): Growing => {
     const dyes = DYES[species];
     return { species, x: p.pos[0], y, z: p.pos[1], width: 2 * p.radius, height, turn: own(p.seed, 72) * Math.PI * 2, dye: dyes[Math.floor(own(p.seed, 73) * dyes.length)]!, own: own(p.seed, 74) };
   };

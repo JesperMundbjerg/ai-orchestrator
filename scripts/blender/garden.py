@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import garden_leaves as leaves  # noqa: E402
 import garden_paint as paint  # noqa: E402
 import garden_plants as plants  # noqa: E402
+import garden_indoor  # noqa: E402,F401  adds what grows outside the garden
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []

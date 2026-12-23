@@ -270,14 +270,14 @@ const WATER: Surface = {
 const PLANT: Surface = {
   name: "plant",
   roughness: 0.78,
-  vertex: ["uniform float uTime;\nattribute vec4 plant;\nattribute vec3 dye;\nvarying vec2 vLeaf;\nvarying float vOpen;\nvarying float vOwn;\nvarying vec3 vDye;", "", /* glsl */ `
+  vertex: ["uniform float uTime;\nattribute vec4 plant;\nattribute vec4 dye;\nvarying vec2 vLeaf;\nvarying float vOpen;\nvarying float vOwn;\nvarying vec3 vDye;", "", /* glsl */ `
     vLeaf = uv;
     vOpen = plant.z;
     vOwn = plant.w;
-    vDye = dye;
-    // The whole plant sways together, further the higher it stands.
+    vDye = dye.rgb;
+    // The whole plant sways together, further the higher it stands; indoors nothing does.
     float phase = plant.x * 0.63 + plant.y * 0.41 + (position.x - plant.x) * 1.5;
-    float bend = position.y * position.y * 0.07;
+    float bend = position.y * position.y * 0.07 * dye.a;
     transformed.x += (sin(uTime * 1.6 + phase) * 0.65 + sin(uTime * 0.7 + phase * 1.7) * 0.35) * bend;
     transformed.z += cos(uTime * 1.3 + phase) * bend * 0.5;`],
   fragment: ["varying vec2 vLeaf;\nvarying float vOpen;\nvarying float vOwn;\nvarying vec3 vDye;", /* glsl */ `
