@@ -17,7 +17,7 @@ const times = existsSync(at("times.json")) ? JSON.parse(readFileSync(at("times.j
 
 process.exitCode = await land({
   main: at("main"), here: process.cwd(), state: at("main/.git/land"),
-  branch: "review-inbox", remote: "origin", remoteBranch: "main",
+  branch: "review-inbox", remote: "origin", remoteBranch: process.env.LAND_TEST_TO ?? "dev", startBranch: "main",
   self: [process.execPath, fileURLToPath(import.meta.url), scratch],
   typecheck: tool("typecheck"), build: tool("build"), test: tool("test"), testAlone: (file) => [...tool("alone"), file],
   restart: tool("restart"),

@@ -1,8 +1,11 @@
 name: CI
 
+# A landing is checked on dev, a release on its PR. main gets no run of its own: its commit has the tree the PR was checked with.
 on:
   push:
+    branches: [dev]
   pull_request:
+    branches: [main]
 
 jobs:
   verify:

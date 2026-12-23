@@ -45,6 +45,8 @@ class Scratch {
   readonly children: ChildProcess[] = [];
   /** The test process, whose end ends everything a landing here started. */
   owner = process.pid;
+  /** The branch it pushes to, when not dev. */
+  to: string | null = null;
 
   constructor(t: TestContext) {
     mkdirSync(this.main);
@@ -87,7 +89,8 @@ class Scratch {
     return this.git(cwd, "rev-parse", "HEAD");
   }
   tip(): string { return this.git(this.main, "rev-parse", "review-inbox"); }
-  remote(): string { return this.git(join(this.dir, "remote.git"), "rev-parse", "main"); }
+  /** Where a branch of the remote is; empty without one. */
+  remote(branch = "dev"): string { return spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: join(this.dir, "remote.git"), encoding: "utf8" }).stdout.trim(); }
   calls(): string[] { return existsSync(join(this.dir, "calls")) ? readFileSync(join(this.dir, "calls"), "utf8").trim().split("\n") : []; }
   count(name: string): number { return this.calls().filter((c) => c.startsWith(name)).length; }
   /** The office as started now, on what is checked out, with its pages built from it. */
@@ -104,7 +107,7 @@ class Scratch {
     try { return db.prepare("SELECT * FROM runs ORDER BY started_at").all() as never; } finally { db.close(); }
   }
   start(cwd: string, ...typed: string[]): { child: ChildProcess; said: Promise<Said>; out: () => string } {
-    const env: NodeJS.ProcessEnv = { ...process.env, LAND_TEST_PID: String(this.owner) }; delete env.NODE_TEST_CONTEXT;
+    const env: NodeJS.ProcessEnv = { ...process.env, LAND_TEST_PID: String(this.owner), ...(this.to ? { LAND_TEST_TO: this.to } : {}) }; delete env.NODE_TEST_CONTEXT;
     const child = spawn(process.execPath, ["--no-warnings", STAND_IN, this.dir, ...typed], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     this.children.push(child);
     let out = "";
@@ -139,6 +142,47 @@ describe("npm run land", { concurrency: 4 }, () => {
     assert.equal(s.tip(), tip);
     for (const name of ["typecheck", "build", "test", "restart"]) assert.equal(s.count(name), 1, name);
     assert.ok(s.runs().every((r) => r.copy === null || !existsSync(r.copy)));
+  });
+
+  test("the first landing makes dev from main; main itself never moves, and is refused as a target", async (t) => {
+    const s = new Scratch(t); s.goLive();
+    const main = s.remote("main");
+    assert.equal(s.remote(), "");
+    const first = await s.land(s.commit(s.lead, "one", { "docs/one.md": "1\n" }));
+    assert.equal(first.code, 0, first.out);
+    assert.match(first.out, /has no dev yet: it is made from main/); assert.match(first.out, /pushed: yes, origin dev has/);
+    assert.equal(s.remote(), s.tip());
+    const second = await s.land(s.commit(s.lead, "two", { "docs/two.md": "2\n" }));
+    assert.equal(second.code, 0, second.out);
+    assert.doesNotMatch(second.out, /no dev yet/);
+    assert.equal(s.remote(), s.tip()); assert.equal(s.remote("main"), main);
+    // The office reads origin/dev as this clone last saw it: the push has moved that too.
+    assert.equal(s.git(s.main, "rev-parse", "refs/remotes/origin/dev"), s.tip());
+
+    s.to = "main";
+    const three = s.commit(s.lead, "three", { "docs/three.md": "3\n" });
+    const before = s.tip();
+    const refused = await s.land(three);
+    assert.equal(refused.code, 2, refused.out); assert.match(refused.out, /never pushes to main/);
+    assert.equal(s.tip(), before); assert.equal(s.remote("main"), main);
+  });
+
+  test("dev is not made, nor anything forced, when main or dev has a commit that landed work does not stand on", async (t) => {
+    const s = new Scratch(t); s.goLive();
+    const other = join(s.dir, "other");
+    s.git(s.dir, "clone", "-q", "-b", "main", join(s.dir, "remote.git"), other);
+    s.git(other, "config", "user.email", "test@example.invalid"); s.git(other, "config", "user.name", "Test");
+    const ahead = s.commit(other, "only on main", { "docs/m.md": "m\n" });
+    s.git(other, "push", "-q", "origin", "main");
+    const r = await s.land(s.commit(s.lead, "one", { "docs/one.md": "1\n" }));
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /landed: yes/); assert.match(r.out, /pushed: NO, origin has no dev yet, and it cannot be started from main: origin main is at/);
+    assert.equal(s.remote(), ""); assert.equal(s.remote("main"), ahead);
+
+    s.git(other, "push", "-q", "origin", "main:dev");
+    const again = await s.land("push");
+    assert.equal(again.code, 1, again.out); assert.match(again.out, /pushed: NO/);
+    assert.equal(s.remote(), ahead, "a dev that went elsewhere is not forced");
   });
 
   test("a change the office does not run is landed and pushed without a restart", async (t) => {

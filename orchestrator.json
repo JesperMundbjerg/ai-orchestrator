@@ -1,3 +1,4 @@
 {
+  "integrationBranch": "dev",
   "land": { "publish": "npm run land" }
 }
