@@ -196,7 +196,7 @@ test("the time a folder went missing survives a restart: neither reset nor forgo
   assert.equal(third.world.state().teams.some((x) => x.id === team.id), false, "forgotten once herdr says nobody runs there");
 });
 
-test("while a project is held missing nothing new is made at its path, and finishing it forgets it and touches nothing on disk", async (t) => {
+test("while a project is held missing nothing new is made at its path, and finishing it forgets it, touches no folder and keeps the branch git still has checked out there", async (t) => {
   const dir = tempDir(t, "grace-held");
   const { root, alpha } = repository(dir);
   const clock = { at: Date.parse("2026-12-13T10:00:00Z") };
@@ -213,7 +213,7 @@ test("while a project is held missing nothing new is made at its path, and finis
   assert.equal(world.state().teams.length, 1, "no other project at its path");
 
   const done = await world.deleteTeam(team.id);
-  assert.match(done.note, /folder .* is missing, and nothing on disk was touched \(its branch worktree-alpha is kept\)/);
+  assert.match(done.note, /its folder .* is missing\. Branch worktree-alpha is kept: git has it checked out at .*, though that folder is missing\./);
   assert.equal(world.state().teams.length, 0);
   assert.ok(existsSync(join(dir, "trash-alpha")));
   assert.match(git(root, "branch", "--list", "worktree-alpha"), /worktree-alpha/, "its branch is kept");

@@ -6,7 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { atomic } from "./store/atomic.ts";
 import { execFile } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { basename, isAbsolute } from "node:path";
+import { basename, dirname, isAbsolute } from "node:path";
 import type { CrewStarted, CrewWorktree, CrewWorktreeMade, FinishedProjectView, Harness, ReviveResult, SessionInput, Team } from "../shared/types.ts";
 import { parseWrites } from "../shared/surface.ts";
 import type { CrewChoice } from "../shared/crewtree.ts";
@@ -20,7 +20,7 @@ import { projectSlug } from "../shared/slug.ts";
 import { MERGE_PATH_MAX_CHARS, MERGE_TEXT_MAX_CHARS } from "./unlanded-merge.ts";
 import { ROLE_PATH_MAX_CHARS, ROLE_TEXT_MAX_CHARS } from "./leadrole.ts";
 import { FinishCleanup, type FinishScope } from "./finish-cleanup.ts";
-import { branchExists, branchNotLanded, checkoutOf, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePlace, freePort, git, gitfileRepo, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, notStartedBy, processesIn, refName, removeCrewFolder, removeWorktreeWithGit, stopProcesses, uncommitted, unlockStaleClaude, untrack, WorktreeLocked, type Checkout, type FreePlace } from "./worktrees.ts";
+import { branchExists, branchNotLanded, checkedOutAt, checkoutOf, checkoutsIn, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePlace, freePort, git, gitfileRepo, isProjectsFolder, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, notStartedBy, processesIn, refName, removeCrewFolder, removeWorktreeWithGit, stopProcesses, uncommitted, unlockStaleClaude, untrack, WorktreeLocked, type Checkout, type FreePlace } from "./worktrees.ts";
 import type { AgentSource, CutSession } from "./agent-source.ts";
 import { checkSecrets, keepIgnored, keptText, muchKept, type Kept, type Leaving } from "./leftovers.ts";
 import { SdkPreview } from "./sdk/preview.ts";
@@ -1427,7 +1427,8 @@ export class Teams {
     const checkout = team.path ? checkoutOf(team.path) : null;
     if (!checkout) {
       // What a revive needs, read while the team's panes are still open (records/finished.ts); a standing team is not a project.
-      const record = team.standing ? null : this.gatherFinished(team, this.repos.repoOf(team), null, () => false);
+      const home = team.standing ? null : this.repositoryOfGone(team);
+      const record = team.standing ? null : this.gatherFinished(team, home?.repoRoot ?? this.repos.repoOf(team), home ? this.repos.landing(home) : null, () => false);
       // Its crew worktrees whose work has landed go first, so their panes are closed by folder and not listed as staying.
       const crew = await this.removeLandedCrew(team);
       // Its worktree is gone, but the panes and workspace it had may not be.
@@ -1444,10 +1445,11 @@ export class Teams {
       const result = { closed: [...crew.closed, ...done.closed], left: [...crew.left, ...done.left] };
       const detail = cleanup?.summary() ?? "";
       await this.keepFinished(record);
+      const about = team.standing || !team.branch ? "" : ` ${this.finishBranchOfGone(home, team.branch)}`;
       atomic(this.db, () => { if (record) this.finished!.write(record); this.store.forget(team, { reason: "deleted" }); });
-      // Nothing else on disk is touched: not the folder if it comes back, nor its branch, whose commits git still has.
-      const gone = team.missing?.some((m) => m.path === team.path) ? `its folder ${team.path} is missing, and nothing on disk was touched (its branch${team.branch ? ` ${team.branch}` : ""} is kept)` : "its worktree was already gone";
-      const note = `${muchKept(crew.files)}${team.standing ? `${team.name} is disbanded.` : `${team.name} is finished; ${gone}.`}${crew.said.map((x) => ` ${x}`).join("")}${detail}`;
+      // Nothing else on disk is touched: not the folder if it comes back, nor what git keeps of its worktree.
+      const gone = team.missing?.some((m) => m.path === team.path) ? `its folder ${team.path} is missing` : "its worktree was already gone";
+      const note = `${muchKept(crew.files)}${team.standing ? `${team.name} is disbanded.` : `${team.name} is finished; ${gone}.${about}`}${crew.said.map((x) => ` ${x}`).join("")}${detail}`;
       if (!team.standing) this.tellFounder(team, note);
       return { ok: true, note, ...result };
     }
@@ -1621,6 +1623,46 @@ export class Teams {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * The repository of a project whose worktree is gone, which its folder no longer tells: the one the office opened its
+   * workspace for, or one that still lists its worktree; else the one its folder's name or place says. Null when that is
+   * none, or several of them have its branch.
+   */
+  private repositoryOfGone(team: Team): Checkout | null {
+    const path = team.path;
+    if (!path) return null;
+    const opened = (this.db.prepare("SELECT DISTINCT repo_root FROM office_workspaces WHERE team_id = ?").all(team.id) as Row[]).map((r) => str(r.repo_root));
+    const known = this.snapshot().repositories.map((r) => r.root);
+    const beside = isProjectsFolder(dirname(path)) ? checkoutsIn(dirname(path)).map((r) => r.root) : [];
+    const roots = [...new Set([...opened, ...known, ...beside])].filter((root) => existsSync(root));
+    const sure = roots.filter((root) => opened.includes(root) || listsWorktree(root, path));
+    const named = roots.filter((root) => path.startsWith(`${root}/`) || path.startsWith(`${root}-`));
+    const maybe = sure.length ? sure : named;
+    const having = maybe.filter((root) => !!team.branch && branchExists(root, team.branch));
+    const found = having.length ? having : maybe;
+    return found.length === 1 ? checkoutOf(found[0]!) : null;
+  }
+
+  /**
+   * What finishing does with the branch of a project whose worktree is gone, as a sentence: as any finish, it is deleted
+   * once all its commits are on the landing branch, and kept while any is not. It is also kept while a checkout has it,
+   * one git still lists though its folder is missing included: that folder may come back.
+   */
+  private finishBranchOfGone(home: Checkout | null, branch: string): string {
+    if (!home) return `Branch ${branch} is left as it is: the office cannot tell which repository it is in.`;
+    try {
+      if (!branchExists(home.repoRoot, branch)) return `Branch ${branch} was already gone.`;
+      const landing = this.repos.landing(home);
+      if (branch === landing.name) return `Branch ${branch} is kept: it is the landing branch.`;
+      const ahead = branchNotLanded(home.repoRoot, branch, landing.ref);
+      if (ahead) return `Branch ${branch} is kept: ${count(ahead, "commit is", "commits are")} not on ${landing.name} yet.`;
+      const at = checkedOutAt(home.repoRoot, branch);
+      if (at) return `Branch ${branch} is kept: git has it checked out at ${at}${existsSync(at) ? "" : ", though that folder is missing"}.`;
+      if (deleteLandedBranch(home.repoRoot, branch, landing.ref)) return `Branch ${branch} was merged and is deleted.`;
+    } catch { /* said below: whatever git could not answer keeps the branch */ }
+    return `Branch ${branch} is kept: git could not delete it.`;
   }
 
   /** Brings the record's transcript copies up to date and keeps its tip under `refs/office/finished/<team>`. */

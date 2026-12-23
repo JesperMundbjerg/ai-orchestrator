@@ -548,6 +548,15 @@ export function branchExists(repoRoot: string, branch: string): boolean {
   }
 }
 
+/** The checkout that has a branch checked out, as git lists them: the main one, or a worktree, one whose folder is gone included; null when none has. */
+export function checkedOutAt(repoRoot: string, branch: string): string | null {
+  for (const block of git(repoRoot, ["worktree", "list", "--porcelain"]).split("\n\n")) {
+    const lines = block.split("\n");
+    if (lines.includes(`branch refs/heads/${branch}`)) return lines.find((l) => l.startsWith("worktree "))?.slice(9) ?? null;
+  }
+  return null;
+}
+
 /** Deletes a branch every commit of which is on `ref` (its landing branch), so deleting it loses nothing; true when it did. */
 export function deleteLandedBranch(repoRoot: string, branch: string, ref: string): boolean {
   try {
