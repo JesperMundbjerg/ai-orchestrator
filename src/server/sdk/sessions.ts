@@ -13,6 +13,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync }
 import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { KEEPER_FILES, type KeeperRecord } from "../../keeper/protocol.ts";
+import type { KnownSession } from "../records/transcripts.ts";
 
 export const SDK_HARNESSES = ["claude", "codex", "pi"] as const;
 export type SdkHarness = (typeof SDK_HARNESSES)[number];
@@ -300,6 +301,13 @@ export class SdkSessions {
 
   live(): SdkSessionRecord[] {
     return this.db.prepare("SELECT * FROM sdk_sessions WHERE state <> 'ended' ORDER BY created_at, id").all().map(toRecord);
+  }
+
+  /** The conversations the office's sessions held, running and over, for the transcript copies (records/transcripts.ts). */
+  conversations(): { live: KnownSession[]; ended: KnownSession[] } {
+    const of = (where: string): KnownSession[] => this.db.prepare(`SELECT harness, session_id, cwd FROM sdk_sessions WHERE session_id IS NOT NULL AND ${where} ORDER BY created_at, id`).all()
+      .map((r) => ({ harness: String(r.harness) as SdkHarness, sessionId: String(r.session_id), cwd: String(r.cwd) }));
+    return { live: of("state <> 'ended'"), ended: of("state = 'ended'") };
   }
 
   /** The keeper.json in a session folder, or null when there is none or it cannot be read. */

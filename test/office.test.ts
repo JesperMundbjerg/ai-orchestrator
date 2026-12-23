@@ -1,12 +1,14 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createInboxServer } from "../src/server/http.ts";
 import { ChangeBus, createOffice, Sweeps, type ChangeReason, type OfficeConfig } from "../src/server/office.ts";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
+import { encodeClaudeProjectDir } from "../src/server/records/transcripts.ts";
+import { SdkSessions } from "../src/server/sdk/sessions.ts";
 import { closeServer, listenMade, noPresence, tempDir, waitFor } from "./helpers.ts";
 
 const changes = (db: DatabaseSync) => Number((db.prepare("SELECT total_changes() AS n").get() as { n: number }).n);
@@ -174,4 +176,46 @@ test("the sweep never waits on a reaction: one that never settles stops no job a
     assert.deepEqual(outcomes.map((x) => [x.name, x.error]), o.sweeps.jobs.map((j) => [j.name, null]));
   }
   assert.equal(reactions, 2, "each sweep started a reaction");
+});
+
+test("the office copies its own sessions' transcripts with herdr down: running ones, one that ends, and at the first sweep those already over whose file Claude still has", async (t) => {
+  const cfg = config(t);
+  const o = office(t, cfg);
+  const sessions = new SdkSessions(o.db, join(cfg.dir, "sessions"));
+  const cwd = join(cfg.dir, "repo");
+  const file = (id: string) => join(cfg.claudeProjects!, encodeClaudeProjectDir(cwd), `${id}.jsonl`);
+  mkdirSync(join(cfg.claudeProjects!, encodeClaudeProjectDir(cwd)), { recursive: true });
+  const line = (n: number) => `${JSON.stringify({ type: "user", uuid: `u${n}` })}\n`;
+  const open = (id: string, name: string) => sessions.open({ harness: "claude", sessionId: id, cwd, name }).id;
+  const kept = (id: string) => o.transcripts.get("claude", id);
+  const sweep = async () => { await o.sweeps.run(); await o.transcripts.sweep(() => { throw new Error("the office's own sweep still runs"); }).catch(() => {}); };
+
+  const running = open("aaaa-running", "Ada");
+  sessions.ended(open("bbbb-over", "Bo"));
+  sessions.ended(open("cccc-never-wrote", "Cy"));
+  sessions.ended(open("dddd-shortened", "Di"));
+  sessions.ended(open("eeee-purged", "Ed"));
+  for (const id of ["aaaa-running", "bbbb-over", "eeee-purged"]) writeFileSync(file(id), line(1));
+  // Copied in full before, and Claude's file has since become shorter.
+  writeFileSync(file("dddd-shortened"), line(1) + line(2) + line(3));
+  await o.transcripts.copy("claude", "dddd-shortened");
+  const full = readFileSync(o.transcripts.copyPath("claude", "dddd-shortened", 1), "utf8");
+  writeFileSync(file("dddd-shortened"), line(9));
+  await o.transcripts.copy("claude", "eeee-purged");
+  await o.transcripts.purge("claude", "eeee-purged");
+
+  await sweep();
+  assert.equal(readFileSync(kept("aaaa-running")!.path, "utf8"), line(1), "a running session is copied");
+  assert.equal(readFileSync(kept("bbbb-over")!.path, "utf8"), line(1), "so is one that was over before the office started");
+  assert.equal(kept("cccc-never-wrote"), null, "one Claude has no file of gets no empty copy");
+  assert.equal(readFileSync(o.transcripts.copyPath("claude", "dddd-shortened", 1), "utf8"), full, "a fuller copy is never overwritten by a shorter file");
+  assert.equal(kept("eeee-purged")!.state, "purged", "a purged one stays purged");
+  assert.deepEqual((await o.transcripts.holdings()).sessions.map((h) => h.agent).sort(), ["Ada", "Bo", "Di"], "each is shown under the name it ran by");
+
+  appendFileSync(file("aaaa-running"), line(2));
+  await sweep();
+  assert.equal(kept("aaaa-running")!.bytes, line(1).length, "between ticks a running one waits");
+  sessions.ended(running);
+  await sweep();
+  assert.equal(readFileSync(kept("aaaa-running")!.path, "utf8"), line(1) + line(2), "one that ends is copied at once");
 });

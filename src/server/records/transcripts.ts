@@ -3,7 +3,7 @@
 //
 // Claude Code deletes its transcripts after `cleanupPeriodDays` (30 by default), so a finished project could never be
 // resumed once that passed. This store copies the client's file into the data directory at every boundary the office
-// sees: a turn's end and a session's end (Claude's hooks), a herdr pane's session leaving presence, and a 10-minute tick.
+// sees: a turn's end and a session's end (Claude's hooks), a running session (herdr's or the office's own) leaving presence, and a 10-minute tick.
 // The copy is the client's file, byte for byte: each pass appends only what the client added since, after checking the
 // copy is still a prefix of the client's file. A file that no longer extends the copy (rewritten, or another session
 // under the same id) is never spliced in and never truncates it: the pass says so in the sidecar, leaves that copy as it
@@ -105,6 +105,15 @@ export interface KnownSession {
   source?: string | null;
 }
 
+/** Whom a sweep copies (`Transcripts.sweep`). */
+export interface KnownSessions {
+  /** Running now, in herdr or the office: one that leaves this list is copied at once. */
+  live: KnownSession[];
+  others: KnownSession[];
+  /** Over, and maybe never copied: taken in only while Claude still has the file, so one that never wrote any gets no empty copy. */
+  ended?: KnownSession[];
+}
+
 /** One copy as the office keeps it: never served (the raw id and paths stay in the office). */
 export interface TranscriptCopy {
   harness: CopiedHarness;
@@ -146,7 +155,7 @@ export class Transcripts {
   private tails = new Map<string, Promise<void>>();
   /** What `seen` last wrote per session, so a hook that says nothing new writes nothing. */
   private known = new Map<string, string>();
-  /** Claude sessions live in herdr at the last sweep: one that leaves is copied (its exit). */
+  /** Claude sessions live in herdr or the office at the last sweep: one that leaves is copied (its exit). */
   private live = new Set<string>();
   private lastTick = -Infinity;
   private sweeping: Promise<void> | null = null;
@@ -215,18 +224,23 @@ export class Transcripts {
   }
 
   /**
-   * The sweep's part (every 30 s, not awaited by the sweep): sessions herdr shows are recorded, one that left since the
-   * last sweep is copied (its exit), and every TICK_MS every known session is copied. One sweep runs at a time.
+   * The sweep's part (every 30 s, not awaited by the sweep): running sessions are recorded, one that left since the
+   * last sweep is copied (its exit), one that is over is taken in if Claude still has its file, and every TICK_MS every known session is copied. One sweep runs at a time.
    */
-  sweep(known: () => { live: KnownSession[]; others: KnownSession[] }): Promise<void> {
+  sweep(known: () => KnownSessions): Promise<void> {
     if (this.sweeping) return this.sweeping;
     this.sweeping = this.runSweep(known).finally(() => { this.sweeping = null; });
     return this.sweeping;
   }
 
-  private async runSweep(known: () => { live: KnownSession[]; others: KnownSession[] }): Promise<void> {
-    const { live, others } = known();
+  private async runSweep(known: () => KnownSessions): Promise<void> {
+    const { live, others, ended = [] } = known();
     for (const s of [...live, ...others]) this.seen(s);
+    for (const s of ended) {
+      if (!COPIED.has(s.harness) || !isSessionId(s.sessionId) || this.row(s.harness as CopiedHarness, s.sessionId)) continue;
+      const source = await this.locate(s.sessionId, s.cwd ?? null);
+      if (source) this.seen({ ...s, source });
+    }
     const now = new Set(live.filter((s) => COPIED.has(s.harness) && isSessionId(s.sessionId)).map((s) => `${s.harness}\0${s.sessionId}`));
     const left = [...this.live].filter((k) => !now.has(k));
     this.live = now;
@@ -258,7 +272,7 @@ export class Transcripts {
 
   /**
    * `GET /api/transcripts`: every copy the office holds (not purged), biggest first, as anyone may see it: the session by
-   * its `sessionKey` hash, the agent it was (by the office's session record, else a finished project's), the last part
+   * its `sessionKey` hash, the agent it was (by the office's session record, else a finished project's, else the session the office ran), the last part
    * of its folder, the finished projects that would resume from it, and its size on disk with every generation and its
    * sidecar. Only stat calls; never a raw id or a path.
    */
@@ -266,6 +280,8 @@ export class Transcripts {
     const rows = this.db.prepare("SELECT * FROM transcript_copies WHERE state != 'purged'").all() as Row[];
     const agents = new Map((this.db.prepare("SELECT s.session_key AS k, a.name AS name FROM world_agent_sessions s JOIN world_agents a ON a.id = s.agent_id").all() as Row[]).map((r) => [String(r.k), String(r.name)]));
     const finished = this.db.prepare("SELECT f.name AS name, p.name AS project, p.team_id AS team_id FROM finished_sessions f JOIN finished_projects p ON p.team_id = f.team_id WHERE f.harness = ? AND f.resume_token = ? ORDER BY p.finished_at DESC");
+    // An agent's earlier session is known only by the office's own record of running it.
+    const ran = this.db.prepare("SELECT name FROM sdk_sessions WHERE harness = ? AND session_id = ? AND name IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1");
     const sessions: TranscriptHolding[] = [];
     for (const r of rows) {
       const copy = this.toCopy(r);
@@ -273,7 +289,7 @@ export class Transcripts {
       const kept = finished.all(copy.harness, copy.sessionId) as Row[];
       sessions.push({
         key, harness: copy.harness,
-        agent: agents.get(key) ?? (kept[0] ? String(kept[0].name) : null),
+        agent: agents.get(key) ?? (kept[0] ? String(kept[0].name) : null) ?? str((ran.get(copy.harness, copy.sessionId) as Row | undefined)?.name),
         folder: copy.cwd ? basename(copy.cwd) : null,
         projects: [...new Map(kept.map((k) => [String(k.team_id), { teamId: String(k.team_id), name: String(k.project) }])).values()],
         bytes: await this.onDisk(copy), generations: copy.generation,

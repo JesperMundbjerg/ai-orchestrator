@@ -29,7 +29,7 @@ import { TeamNotes, ledNotes } from "./teamnotes.ts";
 import { Usage, USAGE_ROOTS, type UsageRoots } from "./usage.ts";
 import { World } from "./world.ts";
 import { Desktops } from "./desktop.ts";
-import { Transcripts, type KnownSession } from "./records/transcripts.ts";
+import { Transcripts, type KnownSession, type KnownSessions } from "./records/transcripts.ts";
 import { RunRecords } from "./metrics/runs.ts";
 import { MetricsReports } from "./metrics/report.ts";
 import { PermissionItems } from "./sdk/permission-items.ts";
@@ -463,18 +463,21 @@ export function createOffice(config: OfficeConfig): Office {
 
   const desktops = new Desktops(db, () => new Date());
   let backfilled = false;
-  // Who to copy: Claude sessions live in herdr (one that leaves is copied at once), desktop sessions, and, at the first
-  // sweep, every Claude task the office was ever given (so old sessions are copied before Claude's clean-up takes them).
-  const knownSessions = () => {
-    const live: KnownSession[] = herdr.available() ? herdr.live().flatMap((a) => (a.sessionId ? [{ harness: a.harness, sessionId: a.sessionId, cwd: a.cwd }] : [])) : [];
+  // Who to copy: Claude sessions live in herdr or the office (one that leaves is copied at once), desktop sessions, and, at
+  // the first sweep, every Claude task the office was ever given and every session it ran that is over (so old sessions are
+  // copied before Claude's clean-up takes them).
+  const knownSessions = (): KnownSessions => {
+    const own = sdkSessions.conversations();
+    const inHerdr: KnownSession[] = herdr.available() ? herdr.live().flatMap((a) => (a.sessionId ? [{ harness: a.harness, sessionId: a.sessionId, cwd: a.cwd }] : [])) : [];
     const others: KnownSession[] = desktops.list().map((d) => ({ harness: d.harness, sessionId: d.sessionId, cwd: d.cwd }));
-    if (!backfilled) {
+    const first = !backfilled;
+    if (first) {
       backfilled = true;
       for (const t of db.prepare("SELECT harness, session_id, cwd FROM tasks WHERE harness = 'claude' ORDER BY created_at").all()) {
         others.push({ harness: "claude", sessionId: String(t.session_id), cwd: t.cwd == null ? null : String(t.cwd) });
       }
     }
-    return { live, others };
+    return { live: [...inHerdr, ...own.live], others, ended: first ? own.ended : [] };
   };
 
   const connection = connect({ inbox, herdr, world, machine, usage, standing, leases, pageComments }, log);
