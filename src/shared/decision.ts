@@ -88,6 +88,6 @@ export function shownLine(shown: ShownByComments): string {
   const one = shown.comments.length === 1;
   const lines = [`No card: page ${one ? "comment" : "comments"} ${shown.comments.join(", ")} ${one ? "shows" : "show"} it, and the founder judges it there. It is kept in the history.`];
   if (shown.notFixed.length) lines.push(`Not marked fixed yet, so the founder cannot judge: ${shown.notFixed.join(", ")}.`);
-  if (shown.pictures) lines.push(`The founder sees only what is on the comment, not the ${shown.pictures === 1 ? "picture or video" : `${shown.pictures} pictures or videos`} given here. Put them there: inbox comment reply ${one ? shown.comments[0] : "ID"} "what it shows" --image FILE (or --video FILE); a lead without a shell asks the member who fixed it.`);
+  if (shown.pictures) lines.push(`The founder sees only what is on the comment, not the ${shown.pictures === 1 ? "picture or video" : `${shown.pictures} pictures or videos`} given here. Put them there with a reply on ${one ? "it" : "each"}: the comment tool's media, or inbox comment reply ${one ? shown.comments[0] : "ID"} "what it shows" --image FILE (or --video FILE).`);
   return lines.join(" ");
 }

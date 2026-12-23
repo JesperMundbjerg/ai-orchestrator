@@ -14,6 +14,7 @@ import { detailFor, HELP, topicNames } from "./help.ts";
 import { leaseArgs, leaseCommand } from "./lease.ts";
 import { metricsCommand } from "./metrics.ts";
 import { acknowledge, call, createAgentClient, fetchReplies, formatReply, get, serviceUrl } from "../shared/agent-client.ts";
+import { uploadMedia } from "../shared/card-media.ts";
 import { lengthHints, shownLine } from "../shared/decision.ts";
 import { modelLabel } from "../shared/models.ts";
 import { parsePage } from "../shared/pages.ts";
@@ -851,7 +852,7 @@ type CardCommand = "reply" | "ask" | "fix" | "status";
 
 /**
  * The card the flags describe, or null when they describe none (a plain reply keeps --image as plain images). --title,
- * --video and --caption make a card; on ask, --option and --image do too. Misplaced flags are refused here, with the
+ * --video and --caption make a card; --option does on ask, and --image does on all but a reply, which has no other place for it. Misplaced flags are refused here, with the
  * command that would take them, before anything is uploaded; the office checks the card again. Whether a card is a plan
  * is the comment's kind, not a flag: a reply or ask on a comment of kind "plan" is a plan card.
  */
@@ -861,7 +862,7 @@ export function cardFlags(values: Flags, given: FlagOrder, command: CardCommand)
   if (values.recommend !== undefined && !options.length) throw new Error('--recommend names one of the --option given to ask: inbox comment ask ID "question" --option "A: …" --option "B: …" --recommend A');
   if (options.length === 1) throw new Error("one option is not a choice: give 2 or more, or none");
   if (options.length > CARD_OPTIONS_MAX) throw new Error(`give at most ${CARD_OPTIONS_MAX} options, not ${options.length}`);
-  const wanted = values.title !== undefined || !!values.video?.length || !!values.caption?.length || (command === "ask" && (!!options.length || !!values.image?.length));
+  const wanted = values.title !== undefined || !!values.video?.length || !!values.caption?.length || !!options.length || (command !== "reply" && !!values.image?.length);
   if (!wanted) return null;
   const media: CardFlags["media"] = [];
   for (const f of given) {
@@ -890,7 +891,7 @@ async function commentCard(command: CardCommand): Promise<Record<string, unknown
   if (!card) return null;
   const media: Array<{ id: string; caption?: string }> = [];
   for (const m of card.media) {
-    const id = m.kind === "image" ? (await uploadImages([m.file]))[0]! : (await call<{ id: string }>("/api/uploads/video", { path: resolve(m.file) }, 60_000)).id;
+    const id = await uploadMedia(call, { kind: m.kind, path: resolve(m.file) }, `--${m.kind} ${m.file}`);
     media.push({ id, ...(m.caption ? { caption: m.caption } : {}) });
   }
   return {
@@ -903,12 +904,7 @@ async function commentCard(command: CardCommand): Promise<Record<string, unknown
 async function uploadImages(files: string[]): Promise<string[]> {
   if (files.length > 8) throw new Error(`attach at most 8 images, not ${files.length}`);
   const ids: string[] = [];
-  for (const file of files) {
-    let bytes: Buffer;
-    try { bytes = readFileSync(resolve(file)); } catch (err) { throw new Error(`cannot read --image ${file}: ${(err as Error).message}`); }
-    const out = await call<{ id: string }>("/api/uploads", { data: bytes.toString("base64") }, 30_000);
-    ids.push(out.id);
-  }
+  for (const file of files) ids.push(await uploadMedia(call, { kind: "image", path: resolve(file) }, `--image ${file}`));
   return ids;
 }
 

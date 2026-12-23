@@ -375,7 +375,7 @@ export class PageComments {
     // A question may be a card (marker cards): a title, images and videos, and options for the founder to choose. On a
     // comment of kind "plan" every question is a plan card.
     const card = input.card || isPlanKind(current.kind) ? this.card(input.card ?? {}, "question", current.kind) : null;
-    const by = input.session && this.office.resolve ? this.office.resolve(input.session).name : null;
+    const by = this.speaker(current, input.session);
     const at = this.now().toISOString();
     atomic(this.db, () => {
       this.append(id, { kind: "question", from: "team", by, text: question, card, at });
@@ -573,7 +573,7 @@ export class PageComments {
     const card = team && (input.card || isPlanKind(current.kind)) ? this.card(input.card ?? {}, "reply", current.kind) : null;
     if (!text && !images.length && !card?.media.length) throw new InboxError(400, "say something, or attach an image");
     if (text.length > TEXT_MAX) throw new InboxError(413, `keep the reply under ${TEXT_MAX} characters`);
-    const by = input.session && this.office.resolve ? this.office.resolve(input.session).name : null;
+    const by = this.speaker(current, input.session);
     if (!team) {
       const n = current.entryCount + 1;
       this.followUp(current, `[Page comment ${id} reply]\nThe founder wrote on this comment (${current.status}${current.note ? `: “${current.note}”` : ""}):\n\n${text || "(images attached)"}\n\nThe comment was:\n\n${pageCommentText(current.text, current.page, current.kind)}\n\n${PageComments.closing(id)} Reply on it: inbox comment reply ${id} "text".`, `reply:${input.clientId ?? n}`,
@@ -701,6 +701,14 @@ export class PageComments {
     return { comments: rows.map((r) => this.toComment(r, names)) };
   }
 
+  /** Who speaks for the team on a comment, by name: refused when they are on another team. One on no team (a script's session) speaks as before. */
+  private speaker(current: PageComment, session: SessionInput | undefined): string | null {
+    if (!session || !this.office.resolve) return null;
+    const agent = this.office.resolve(session);
+    if (agent.teamId && agent.teamId !== current.teamId) throw Object.assign(new InboxError(403, `comment ${current.id} is ${current.teamName || "another team"}'s: only its own team marks, answers or asks on it`), { code: "comment_not_yours" });
+    return agent.name;
+  }
+
   /**
    * The fixer closes the loop: working, fixed (with a note of at most FIX_NOTE_MAX characters saying how, and an
    * optional url that overrides openUrl), declined (with a note) or answered (with the answer as its note: a question to the team that needs no change; no commit, closed for good).
@@ -710,7 +718,6 @@ export class PageComments {
    */
   setStatus(id: string, input: { status: AgentCommentStatus; note?: string; explain?: string; url?: string; commit?: string; session?: SessionInput; card?: CardInput }): PageComment {
     const current = this.get(id);
-    const by = input.session && this.office.resolve ? this.office.resolve(input.session).name : null;
     // A fixed note is one line (whitespace collapsed); other notes keep their lines.
     const trimmed = input.status === "fixed" ? input.note?.replace(/\s+/g, " ").trim() : input.note?.trim();
     // A fixed note has its own, shorter limit below.
@@ -722,6 +729,7 @@ export class PageComments {
       if (current.status === "fixed" && input.status === "working") return this.setBack(current, note, input);
       throw Object.assign(new InboxError(409, `comment ${id} is already ${current.status}`), { code: "comment_closed" });
     }
+    const by = this.speaker(current, input.session);
     if (current.editable) throw Object.assign(new InboxError(409, `comment ${id} has not reached the team yet`), { code: "comment_not_delivered" });
     if (input.status === "working" && current.status === "working" && !note) return current;
     if (input.status === "answered") {

@@ -284,8 +284,8 @@ export const DETAIL: Record<string, string> = {
   Plans: on a comment of kind "plan" (the page's "Plan this" markers) every reply and question of yours is a plan card:
   a reply is a plan to read, an ask with --option a plan to choose. There is no flag for it; a fix is never a plan.
 
-  --title, --video and --caption make a reply a card; without them --image on a reply stays a plain image. On ask,
-  --option and --image make a card too. A card carries at most 8 images and videos. --option and --recommend belong
+  --title, --video and --caption make a reply a card; without them --image on a reply stays a plain image. Everywhere
+  else --image makes a card too, and --option does on ask. A card carries at most 8 images and videos. --option and --recommend belong
   on ask.`,
   "session": `The session comes from CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID or HERDR_PANE_ID, or --harness/--session.
   --session must be the id the harness registered its session under, or the reply goes to a session nobody listens to:

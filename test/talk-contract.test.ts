@@ -44,9 +44,9 @@ const SEATS: Array<{ label: string; seat: TalkSeat }> = (["crew", "lead"] as con
  */
 const LINES: Record<string, number> = {
   "crew, no team features": 2_100, // 2,000 until founder-answers.md
-  "crew, every team feature": 4_200, // 4,000 until comment-turns.md, 4,100 until pipeline-tools.md
+  "crew, every team feature": 4_700, // 4,200 until comment-cards.md, 4,000 until comment-turns.md, 4,100 until pipeline-tools.md
   "lead, no team features": 5_200, // 4,900 until withdraw.md, 4,200 until crew-revive.md, 4,450 until milestone-markers.md, 4,600 until decide-cards.md, 4,850 until tool-limits.md
-  "lead, every team feature": 9_000, // 8,700 until withdraw.md, 6,400 until lane-tools.md, 7,200 until crew-revive.md, 7,350 until comment-turns.md, 7,500 until pipeline-tools.md, 8,250 until milestone-markers.md, 8,400 until decide-cards.md, 8,650 until tool-limits.md
+  "lead, every team feature": 9_500, // 9,000 until comment-cards.md, 8,700 until withdraw.md, 6,400 until lane-tools.md, 7,200 until crew-revive.md, 7,350 until comment-turns.md, 7,500 until pipeline-tools.md, 8,250 until milestone-markers.md, 8,400 until decide-cards.md, 8,650 until tool-limits.md
 };
 
 type Reading = { label: string; chars: number };

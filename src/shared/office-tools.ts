@@ -7,8 +7,9 @@
 import { Type, type Static, type TObject } from "typebox";
 import Value from "typebox/value";
 import { AgentClientError, type AgentClient, type AgentRequest } from "./agent-client.ts";
+import { isVideoFile, uploadMedia } from "./card-media.ts";
 import { consequenceProblem, MILESTONE_LIMIT, MIN_CONSEQUENCE, shownLine, SOFT_CAPS } from "./decision.ts";
-import { COMMENT_ID, type PageComment, type PageCommentThread } from "./pagecomments.ts";
+import { CARD_MEDIA_MAX, CARD_OPTIONS_MAX, COMMENT_ID, type PageComment, type PageCommentThread } from "./pagecomments.ts";
 import { pageUrlProblem, parsePage } from "./pages.ts";
 import type { PipelineEvidenceInput, PipelineRun, PipelineStatus } from "./pipeline.ts";
 import { REPORT_STATUSES, TEAM_FEATURES, type EvidenceInput, type Item, type SessionInput, type StandingLane, type SubmitInput, type TalkSeat, type TeamFeature } from "./types.ts";
@@ -270,25 +271,38 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
     parameters: Type.Object({
       id: str(), action: Type.Enum(["show", "reply", "working", "fixed", "answered", "declined", "ask"]), since: Type.Optional(Type.Integer()),
       note: opt("the reply, how it was fixed, the answer, why not, or the question"), commit: opt(), url: opt("where to open the fix"),
+      explain: opt("the longer explanation"), title: opt("makes it a card"),
+      media: Type.Optional(Type.Array(Type.Object({ path: str(), caption: opt() }), { description: "images and videos, absolute paths" })),
+      options: Type.Optional(Type.Array(Type.String(), { description: `ask: 2 to ${CARD_OPTIONS_MAX}, each "Label: what happens"` })), recommend: opt("an option's label"),
     }),
     async run(a, context) {
       const path = `/api/page-comments/${encodeURIComponent(a.id)}`;
       if (a.since !== undefined && a.action !== "show") refuse("since: only show takes it");
+      const cardless = a.title === undefined && !a.media?.length && !a.options?.length && a.recommend === undefined;
+      if (a.action === "show" && (!cardless || a.explain !== undefined)) refuse("show takes only id and since");
+      if (a.explain !== undefined && !["fixed", "declined", "answered"].includes(a.action)) refuse("explain goes with fixed, declined or answered");
+      if (a.options?.length && a.action !== "ask") refuse("options belong on ask");
+      if (a.options?.length === 1) refuse("options: one is not a choice; give 2 or more, or none");
+      if ((a.options?.length ?? 0) > CARD_OPTIONS_MAX) refuse(`options: at most ${CARD_OPTIONS_MAX}`);
+      if (a.recommend !== undefined && !a.options?.length) refuse("recommend needs options to recommend one of");
+      if ((a.media?.length ?? 0) > CARD_MEDIA_MAX) refuse(`media: at most ${CARD_MEDIA_MAX} images and videos`);
+      absolute("media", a.media?.map((m) => m.path));
       if (a.action === "show") return said(JSON.stringify(shown(await context.request<PageCommentThread>("GET", path), a.since)));
-      if (a.action !== "working" && !a.note?.trim()) refuse(`note: ${a.action} needs one (${a.action === "ask" ? "the question" : a.action === "fixed" ? "how it was fixed, in a few words" : a.action === "answered" ? "the answer" : a.action === "reply" ? "the reply" : "why it will not be fixed"})`);
+      if (a.action !== "working" && !a.note?.trim() && !(a.action === "reply" && a.media?.length)) refuse(`note: ${a.action} needs one (${a.action === "ask" ? "the question" : a.action === "fixed" ? "how it was fixed, in a few words" : a.action === "answered" ? "the answer" : a.action === "reply" ? "the reply" : "why it will not be fixed"})`);
       if (a.commit !== undefined && !COMMIT.test(a.commit)) refuse(`commit "${a.commit}" is not a commit hash`);
       if (a.action === "answered" && a.commit) refuse("an answer has no commit");
       url("url", a.url);
       if (a.action === "reply") {
         if (a.commit || a.url) refuse("a reply has no commit or url: say them in the note");
-        const out = await context.request<PageComment>("POST", `${path}/reply`, { text: a.note, session: context.session, clientId: clientId(context) });
+        const attached = await cardOf(a, context, true);
+        const out = await context.request<PageComment>("POST", `${path}/reply`, { text: a.note ?? "", session: context.session, clientId: clientId(context), ...attached });
         return receipt({ comment: out.id, status: out.status, replied: true });
       }
       if (a.action === "ask") {
-        const out = await context.request<PageComment>("POST", `${path}/ask`, { question: a.note, session: context.session });
+        const out = await context.request<PageComment>("POST", `${path}/ask`, { question: a.note, session: context.session, ...await cardOf(a, context) });
         return receipt({ comment: out.id, status: out.status, asked: true });
       }
-      const out = await context.request<PageComment>("POST", `${path}/status`, { status: a.action, note: a.note, url: a.url, commit: a.commit, session: context.session });
+      const out = await context.request<PageComment>("POST", `${path}/status`, { status: a.action, note: a.note, explain: a.explain, url: a.url, commit: a.commit, session: context.session, ...await cardOf(a, context) });
       return receipt({ comment: out.id, status: out.status, waiting_for: out.landing ? out.landing.branch : undefined });
     },
   }),
@@ -442,6 +456,25 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
     },
   }),
 ];
+
+/**
+ * What a comment call carries besides its words, its files uploaded: a card, or for a reply with nothing but images
+ * (`plain`) those images as they are, as `inbox comment` sends them.
+ */
+async function cardOf(a: { title?: string; media?: Array<{ path: string; caption?: string }>; options?: string[]; recommend?: string }, context: ToolContext, plain = false): Promise<Record<string, unknown>> {
+  const files = (a.media ?? []).map((m) => ({ ...m, kind: isVideoFile(m.path) ? "video" as const : "image" as const }));
+  if (a.title === undefined && !files.length && !a.options?.length) return {};
+  const media: Array<{ id: string; caption?: string }> = [];
+  for (const m of files) {
+    const id = await uploadMedia((path, body, timeoutMs) => context.request("POST", path, body, { timeoutMs }), m, `media ${m.path}`).catch((err: unknown) => {
+      if (err instanceof AgentClientError) throw err;
+      return refuse((err as Error).message);
+    });
+    media.push({ id, ...(m.caption ? { caption: m.caption } : {}) });
+  }
+  if (plain && a.title === undefined && files.every((m) => m.kind === "image" && !m.caption)) return { images: media.map((m) => m.id) };
+  return { card: { ...(a.title !== undefined ? { title: a.title } : {}), ...(media.length ? { media } : {}), ...(a.options?.length ? { options: a.options } : {}), ...(a.recommend ? { recommend: a.recommend } : {}) } };
+}
 
 /** A comment as `show` returns it: its state and its conversation, one entry each; with `since`, only the entries after n. */
 function shown(c: PageCommentThread, since?: number) {

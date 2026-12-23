@@ -329,7 +329,7 @@ test("`inbox milestone --marker` (repeatable) and --also say what the comments s
   writeFileSync(file, "png");
   t.after(() => rmSync(dirname(file), { recursive: true, force: true }));
   const shot = await cli(["milestone", "Pictured", "--context", "x.", "--fixed", "y.", "--marker", a, "--screenshot", file]);
-  assert.match(shot.out, new RegExp(`The founder sees only what is on the comment, not the picture or video given here\\. Put them there: inbox comment reply ${a} "what it shows" --image FILE`));
+  assert.match(shot.out, new RegExp(`The founder sees only what is on the comment, not the picture or video given here\\. Put them there with a reply on it: the comment tool's media, or inbox comment reply ${a} "what it shows" --image FILE`));
   const theirs = fixed(other.id, "Theirs.");
   const refused = await cli(["milestone", "Theirs", "--context", "x.", "--fixed", "y.", "--marker", theirs]);
   assert.notEqual(refused.code, 0);
