@@ -24,7 +24,7 @@ class Parts {
     this.list.push(raw);
   }
   box(at: V3, size: V3, hex: string, turn?: V3, tint = 0) { this.add(new BoxGeometry(), at, size, hex, turn, tint); }
-  blob(at: V3, size: V3, hex: string, tint = 0) { this.add(new IcosahedronGeometry(1, 0), at, size, hex, undefined, tint); }
+  blob(at: V3, size: V3, hex: string, tint = 0, detail = 0) { this.add(new IcosahedronGeometry(1, detail), at, size, hex, undefined, tint); }
   rod(at: V3, length: number, radius: number, hex: string, turn: V3 = [0, 0, 0], sides = 5) { this.add(new CylinderGeometry(radius, radius, 1, sides), at, [1, length, 1], hex, turn); }
   /** A straight member between two points. */
   beam(a: V3, b: V3, radius: number, hex: string, sides = 5) {
@@ -254,6 +254,6 @@ export function offPisteObstacles(area: SkiArea): BufferGeometry {
 /** One clod of snow thrown up by a crash, a unit across: the crash's puff draws a few, instanced. */
 export function snowClod(): BufferGeometry {
   const m = new Parts();
-  m.blob([0, 0, 0], [0.5, 0.42, 0.5], SNOW_CAP);
+  m.blob([0, 0, 0], [0.5, 0.42, 0.5], SNOW_CAP, 0, 1); // round enough beside smooth snow
   return m.finish();
 }
