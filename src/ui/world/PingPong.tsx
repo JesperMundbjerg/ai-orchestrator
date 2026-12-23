@@ -3,6 +3,7 @@ import { useFrame } from "@react-three/fiber";
 import { BoxGeometry, CylinderGeometry, MeshStandardMaterial, SphereGeometry, type Mesh } from "three";
 import type { BuildingPlan } from "./building.ts";
 import type { Kit } from "./Furniture.tsx";
+import { inSight } from "./Gym.tsx";
 import { usePace } from "./Pace.tsx";
 import { BALL_BACK, ballAt, ballBack, BALL_R, BALL_REST, BLADE, NET_H, newPing, PingPlayback, pingTable, TABLE_H, TABLE_L, TABLE_W } from "./pingpong.ts";
 
@@ -56,7 +57,7 @@ export function Paddle() {
 
 /**
  * The ball: in play while both players are at the table, otherwise lying on it by player 0's end, where play starts.
- * When play stops it hops back there from wherever it was. Only a rally and that hop ask the pacer for frames.
+ * When play stops it hops back there from wherever it was. Only a rally and that hop, in view, ask the pacer for frames.
  */
 export function PingScene({ plan }: { plan: BuildingPlan }) {
   const ping = usePing();
@@ -66,10 +67,11 @@ export function PingScene({ plan }: { plan: BuildingPlan }) {
   // Where it was when play last stopped, and when (ms).
   const back = useMemo(() => ({ from: newPing(), at: -Infinity, playing: false }), []);
   const table = useMemo(() => pingTable(plan), [plan]);
-  useFrame(() => {
+  useFrame(({ camera }) => {
     const m = ball.current;
     if (!m) return;
     const seconds = ping?.playback.seconds(Date.now()) ?? null;
+    let moving = false;
     if (seconds === null) {
       const now = Date.now();
       if (back.playing) {
@@ -80,14 +82,14 @@ export function PingScene({ plan }: { plan: BuildingPlan }) {
       const u = (now - back.at) / 1000 / BALL_BACK;
       if (u < 1) {
         ballBack(back.from, u, at);
-        pace?.moved(performance.now());
+        moving = true;
       } else Object.assign(at, BALL_REST);
     } else {
       ballAt(seconds, at);
-      back.playing = true;
-      pace?.moved(performance.now());
+      back.playing = moving = true;
     }
     m.position.set(table.center[0] + at.a * table.along[0] + at.c * table.across[0], at.y, table.center[1] + at.a * table.along[1] + at.c * table.across[1]);
+    if (moving && inSight(camera, m.position.x, m.position.z)) pace?.moved(performance.now());
   });
   return <mesh ref={ball} name="pingpong-ball" geometry={BALL} material={BALL_FINISH} castShadow />;
 }

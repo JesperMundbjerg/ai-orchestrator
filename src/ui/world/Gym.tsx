@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
-import { CylinderGeometry, MeshStandardMaterial, type Group } from "three";
+import { BufferAttribute, Color, CylinderGeometry, Frustum, Matrix4, MeshStandardMaterial, Sphere, type BufferGeometry, type Camera, type Group } from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import type { BuildingPlan } from "./building.ts";
 import type { Kit } from "./Furniture.tsx";
 import { lookFor } from "./look.ts";
@@ -15,6 +16,18 @@ import type { Spot } from "./spatial.ts";
 
 export const GymContext = createContext<GymPlayback | null>(null);
 export const useGym = () => useContext(GymContext);
+
+const frustum = new Frustum(), projection = new Matrix4(), around = new Sphere();
+/**
+ * Whether someone training or playing at (x, z) may be in view, with all they hold and the shadow they
+ * cast (the sun is high: under 2 m of it). What moves there asks the pacer for frames only then. Its pose
+ * goes by the clock, so the first frame that shows it again shows it where it should be.
+ */
+export function inSight(camera: Camera, x: number, z: number): boolean {
+  around.center.set(x, 1.1, z);
+  around.radius = 3;
+  return frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)).intersectsSphere(around);
+}
 
 const RUBBER = "#34393f";
 const PAD = "#3f4a5a";
@@ -112,7 +125,31 @@ const LOADS: Record<Exclude<Station, "pullup">, Array<[number, number, string]>>
   bench: [[0.2, 0.05, "#2b2f35"], [0.14, 0.035, "#2b2f35"]],
 };
 
-/** The bars and plates, and the pull-up rig's bar. Only a bar being lifted asks the pacer for frames. */
+const PLATES = new MeshStandardMaterial({ vertexColors: true, roughness: 0.75 });
+/** A round of radius `r` and width `w` lying across the bar at `x`. */
+const round = (shape: BufferGeometry, x: number, r: number, w: number) =>
+  shape.clone().applyMatrix4(new Matrix4().makeRotationZ(Math.PI / 2)).scale(w, r, r).translate(x, 0, 0);
+
+/** A loaded bar as two shapes, the steel (bar and collars) and the plates in their colours: two draws, not one a piece. */
+function loadedBar(station: Exclude<Station, "pullup">): { steel: BufferGeometry; plates: BufferGeometry } {
+  // Loaded outside the uprights each bar rests in.
+  let at = station === "rack" ? 0.7 : 0.62;
+  const steel = [round(BAR, 0, 1, BAR_LENGTH)], discs: BufferGeometry[] = [];
+  for (const [r, w, color] of LOADS[station]) {
+    const { r: red, g, b } = new Color(color);
+    for (const sx of [-1, 1]) {
+      const disc = round(DISC, sx * (at + w / 2), r, w), n = disc.attributes.position!.count, dye = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) dye.set([red, g, b], i * 3);
+      discs.push(disc.setAttribute("color", new BufferAttribute(dye, 3)));
+    }
+    at += w + 0.004;
+  }
+  for (const sx of [-1, 1]) steel.push(round(DISC, sx * (at + 0.02), 0.035, 0.04));
+  return { steel: mergeGeometries(steel), plates: mergeGeometries(discs) };
+}
+const LOADED = { platform: loadedBar("platform"), rack: loadedBar("rack"), bench: loadedBar("bench") };
+
+/** The bars and plates, and the pull-up rig's bar. Only a bar being lifted in view asks the pacer for frames. */
 export function GymScene({ plan }: { plan: BuildingPlan }) {
   const spots = useMemo(() => new Map(STATIONS.map((s) => [s, gymSpot(plan, s)] as const)), [plan]);
   const pull = spots.get("pullup")!;
@@ -140,7 +177,7 @@ function Barbell({ station, spot }: { station: Exclude<Station, "pullup">; spot:
   const pose = useMemo(newPose, []);
   // The lifter's height, looked up once each time someone new is at the station.
   const lifter = useRef<{ id: string | null; height: number }>({ id: null, height: 1 });
-  useFrame(() => {
+  useFrame(({ camera }) => {
     const g = root.current;
     if (!g) return;
     const id = gym?.lifterAt(station) ?? null;
@@ -148,26 +185,16 @@ function Barbell({ station, spot }: { station: Exclude<Station, "pullup">; spot:
     if (id !== l.id) { l.id = id; l.height = id ? lookFor(id).height : 1; }
     const p = id ? gym!.pose(id, Date.now(), l.height, pose) : null;
     const h = p ? l.height : 1;
-    if (p?.moving) pace?.moved(performance.now());
+    if (p?.moving && inSight(camera, spot.pos[0], spot.pos[1])) pace?.moved(performance.now());
     if (!p) restingBar(station, pose);
     const f = spot.facing;
     g.position.set(spot.pos[0] + Math.sin(f) * pose.barZ * h, pose.barY * h, spot.pos[1] + Math.cos(f) * pose.barZ * h);
     g.rotation.y = f;
   });
-  // Loaded outside the uprights each bar rests in.
-  let at = station === "rack" ? 0.7 : 0.62;
-  const load = LOADS[station].map(([r, w, color]) => {
-    const x = at + w / 2;
-    at += w + 0.004;
-    return { r, w, color, x };
-  });
   return (
     <group ref={root} name={`gym-bar:${station}`}>
-      <mesh geometry={BAR} material={STEEL} rotation-z={Math.PI / 2} scale={[1, BAR_LENGTH, 1]} castShadow />
-      {[-1, 1].flatMap((sx) => [
-        ...load.map((l, i) => <mesh key={`${sx}:${i}`} geometry={DISC} material={plate(l.color)} position={[sx * l.x, 0, 0]} rotation-z={Math.PI / 2} scale={[l.r, l.w, l.r]} castShadow />),
-        <mesh key={`${sx}:collar`} geometry={DISC} material={STEEL} position={[sx * (at + 0.02), 0, 0]} rotation-z={Math.PI / 2} scale={[0.035, 0.04, 0.035]} />,
-      ])}
+      <mesh geometry={LOADED[station].steel} material={STEEL} castShadow />
+      <mesh geometry={LOADED[station].plates} material={PLATES} castShadow />
     </group>
   );
 }

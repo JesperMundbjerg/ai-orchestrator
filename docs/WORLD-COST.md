@@ -118,12 +118,19 @@ A CPU profile of the still garden with 16 agents at work, 2026-12-23: 83 % of th
 
 `Body` alone is 317 and 259 of them, some 14 meshes a person.
 
-The shadow pass adds 353 calls each time it is drawn, five times a second at most.
+The shadow pass added 353 calls each time it is drawn, five times a second at most; 268 of them are `Body`.
 
-The gym's lifters and the ping pong rally ask for 20 frames a second whether or not they are in view; from both places above they are not. Held back in the page, the frame rate and CPU fall as below. The trial held back every request for frames, the agents' too, so it is the most that slowing the regulars alone can save:
+### The regulars ask for frames only while in view
 
-| Still view, main-thread CPU | Garden | A team's stations |
+`Regulars.tsx`, `Gym.tsx` (`inSight`), `PingPong.tsx`. The gym's lifters and the ping pong rally asked for 20 frames a second wherever the founder looked. Now they ask only while they, or the shadow they cast, may be in view. Lifts and rallies go by the clock, so the first frame that shows them again has them where they should be; walks go by the frame, and keep their speed (1.6 m/s) at the still rate's longer steps. Agents who train or play ask as before (`Avatar.tsx`).
+
+| Still view, regulars out of it (two rounds) | Before | After |
 |---|---:|---:|
-| As it is | 72 ms/s at 18.5 fps | 59 ms/s at 17.7 fps |
-| At the garden walkers' rate | 37 ms/s at 9.2 fps | 36 ms/s at 10.0 fps |
-| At rest | 21 ms/s at 4.7 fps | 26 ms/s at 5.2 fps |
+| Garden, frames a second | 18.4, 17.7 | 6.2, 5.7 |
+| Garden, main-thread CPU | 73, 100 ms/s | 29, 38 ms/s |
+| A team's stations, frames a second | 18.0, 17.7 | 5.7, 5.5 |
+| A team's stations, main-thread CPU | 62, 72 ms/s | 30, 31 ms/s |
+
+Draw calls averaged over frames go up (648 to 841 in the garden), as nearly every one of the fewer frames now draws the shadows too. A test suite began on the machine during the measurement; the second round reads higher throughout.
+
+The gym's three bars are two meshes each, the steel and the plates in their colours, instead of one a piece: 6 calls in the shadow pass instead of 17.

@@ -4,7 +4,7 @@ import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import { BoxGeometry, CylinderGeometry, MeshStandardMaterial, type Group } from "three";
 import type { BuildingPlan, RouteFn } from "./building.ts";
 import { blend, Body, Bottle, HIGH_FIVE, liftRig, playRig, restGesture, restRig, samePlace, TO_MOUTH, turn, UP, type Joints } from "./Avatar.tsx";
-import { useGym } from "./Gym.tsx";
+import { inSight, useGym } from "./Gym.tsx";
 import { gestureAt, HIP, newPose, newReach } from "./gym.ts";
 import { textTexture } from "./label.ts";
 import { usePace } from "./Pace.tsx";
@@ -90,7 +90,7 @@ function RegularView({ placement, keeper, walk, onSelect }: RegularProps) {
   const motion = useRef({ pos: [...spot.pos] as Vec2, yaw: spot.facing, path: [] as Vec2[], spot, phase: (regular.name.length * 1.7) % 10 });
   const scratch = useMemo(() => ({ pose: newPose(), reach: newReach(), hand: [0, 0, 0] as [number, number, number], player: newPlayer(), ball: newPing(), ease: new PingEase() }), []);
   const [hovered, setHovered] = useState(false);
-  const pace = usePace();
+  const pacer = usePace();
   const gym = useGym();
   const ping = usePing();
 
@@ -116,7 +116,9 @@ function RegularView({ placement, keeper, walk, onSelect }: RegularProps) {
     const m = motion.current;
     const g = root.current;
     if (!g) return;
-    const step = Math.min(dt, 0.1);
+    // Out of view they ask for no frames, and keep their walking speed at the still rate's long steps.
+    const seen = inSight(state.camera, m.pos[0], m.pos[1]), pace = seen ? pacer : null;
+    const step = Math.min(dt, seen ? 0.1 : 0.3);
     let walking = false;
     let remaining = WALK_SPEED * step;
     while (remaining > 0 && m.path.length) {
