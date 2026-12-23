@@ -61,6 +61,8 @@ export interface AgentSource {
   prompt(paneId: string, text: string, said?: Said): Promise<void>;
   /** A turn runs there that an urgent message can go into now. The office's own sessions only: a terminal's agent hears at its turn's end. */
   canSteer?(paneId: string): boolean;
+  /** Its usage limit is known to hold still, so only the founder's own words are given to it now. herdr's agents never say. */
+  limited?(paneId: string): boolean;
   /** Writes a message into the running turn, interrupting nothing; false: not written. `uuid` names it for `taken`. */
   steer?(paneId: string, text: string, said: Said, uuid: string): boolean;
   /** How a message `steer` wrote ended, also before a restart of the office; null when the office stops first. */

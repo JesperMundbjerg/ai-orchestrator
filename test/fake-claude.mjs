@@ -12,6 +12,7 @@
 //   edit              ask for an Edit of notes.md in its folder; allowed, make it and record the call
 //   background <ms> [ask]  end the turn, and that much later, idle, begin one nobody sent, as claude does when a command it
 //                     left in the background ends; with ask, that turn asks for Bash first
+//   limit <seconds>   refused mid-turn on the usage limit, which resets then
 //   anything else     echoed back
 // A message the office delivered starts with its header (`[office · …]` or `<office …>`): the verb is the first word after it.
 // With $FAKE_CLAUDE_READS_AT_END a message written into a running turn is read when the turn's work ends, as claude reads one
@@ -134,6 +135,13 @@ async function begin(message) {
   if (verb === "burst") {
     for (let i = 0; i < Number(a); i++) assistant(`${i} ${"x".repeat(Number(b))}`);
     return finish();
+  }
+  if (verb === "limit") {
+    // Refused mid-turn on the account's usage limit, which resets at <unix seconds>, as claude 2.1.353 says it.
+    assistant("so far");
+    out({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "You've hit your limit" }] }, parent_tool_use_id: null, error: "rate_limit", api_error: "usage_limit_reached", api_error_status: 429,
+      api_error_params: { rate_limit_info: { status: "rejected", resetsAt: Number(a), rateLimitType: "five_hour" } }, uuid: randomUUID(), session_id: sessionId });
+    return finish("error_during_execution");
   }
   if (verb === "background") setTimeout(() => void wake(b === "ask"), Number(a));
   assistant(`echo: ${text}`);

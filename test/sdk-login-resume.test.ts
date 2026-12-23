@@ -136,7 +136,7 @@ test("at login, a session a reboot cut starts again in the office on its convers
 const record = (over: Partial<SdkSessionRecord> = {}): SdkSessionRecord => ({
   id: "0000000000000001", harness: "claude", name: "Ada", seat: "crew", sessionId: SID, agentId: "a1", teamId: "t1", cwd: "/w", worktree: null,
   model: "claude-haiku-5-5", effort: "low", keeperPid: 100, keeperStart: null, harnessPid: 101, harnessPgid: 101, harnessStart: null,
-  state: "cut", error: null, createdAt: "", updatedAt: "", endedAt: null, hooks: null, carryOns: 0, cutTry: "open", ...over,
+  state: "cut", error: null, createdAt: "", updatedAt: "", endedAt: null, hooks: null, carryOns: 0, cutTry: "open", usageStop: null, ...over,
 });
 
 test("at login: one whose harness exited by itself stays cut, an idle one starts without a word, one that cannot start is named with why, and nothing cut says nothing", async () => {

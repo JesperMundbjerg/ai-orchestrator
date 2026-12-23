@@ -13,6 +13,15 @@ import type { SdkState } from "./sessions.ts";
 
 /** What the office says of a session its account stopped (a driver's `stoppedWhy`): plain words, never a harness's own code. */
 export const USAGE_LIMIT = "usage limit reached";
+/** The usage limit a session stopped on, as its harness tells it. */
+export interface AccountLimit {
+  /** An allowance is used up until its window resets; false for a brief limit on how fast requests come. */
+  spent: boolean;
+  /** When the harness says it resets (ms since 1970); null when it does not say. */
+  resetsAt: number | null;
+  /** It is one of the whole account's windows, whatever the model: another session's turn that goes well shows it lifted. */
+  accountWide?: boolean;
+}
 export const accountNeeds = (what: string): string => `account needs attention: ${what}`;
 
 /** What a permission request shows the person. */
@@ -78,6 +87,8 @@ export interface SessionDriver {
    * clears it, so a message such as "the limit is back, carry on" reaches it.
    */
   readonly stoppedWhy: string | null;
+  /** The usage limit the session is stopped on (state "error"), so the office can start it again; null for any other stop. */
+  readonly limit: AccountLimit | null;
   open(): Promise<void>;
   /** False: not written, still the office's to deliver. */
   deliver(input: UserInput): boolean;

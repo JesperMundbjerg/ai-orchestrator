@@ -139,6 +139,9 @@ const windowOfMinutes = (m: unknown): UsageWindow | null => {
  */
 const high = (m: UsageMeter | undefined): m is UsageMeter => !!m && m.usedPercent !== null && m.usedPercent >= PAUSE_AT && (m.resetsAt !== null || !m.stale);
 
+/** A meter at this much, and a session refused: that allowance is the one spent (a reading comes with a reply, so it lags a little). */
+const SPENT_AT = 98;
+
 const windowOf = (r: LimitReading): UsageWindow | null =>
   r.window === "five_hour" || r.window === "week" ? r.window : windowOfMinutes(r.windowMinutes);
 
@@ -291,6 +294,15 @@ export class Usage {
       asOf: String(row.as_of),
       stale: now - Date.parse(String(row.as_of)) > STALE_MS,
     };
+  }
+
+  /**
+   * When a spent allowance of the provider resets, by the meters: the first reset ahead among those that read all but full.
+   * Null when none does. Only for a session whose harness did not say (sdk/limit-resume.ts).
+   */
+  spentUntil(provider: Provider): number | null {
+    const resets = this.meters().filter((m) => m.id.startsWith(`${provider}.`) && m.usedPercent !== null && m.usedPercent >= SPENT_AT && m.resetsAt).map((m) => Date.parse(m.resetsAt!));
+    return resets.length ? Math.min(...resets) : null;
   }
 
   /**

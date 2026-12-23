@@ -1056,7 +1056,7 @@ export interface Delivery {
   updatedAt: string;
   /** While `sending`: it is in the agent's running turn, which reads it when the tool calls that run have ended. */
   onItsWay?: boolean;
-  /** Why an urgent message waits all the same, worded for its sender. */
+  /** Why it waits, worded for its sender: an urgent message all the same, any message while a usage limit holds (and until when). */
   waits?: string;
   /** While queued for an agent that is offline: who, worded for the sender ("Mission Control's lead (Alma)"). */
   offline?: string;

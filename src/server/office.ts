@@ -38,6 +38,7 @@ import { SdkSessions } from "./sdk/sessions.ts";
 import { Moves } from "./sdk/move.ts";
 import { Whereabouts, type WhereaboutsDeps } from "./whereabouts.ts";
 import { conversationRuns, macStartedAt, restartMarks, runningClaudes } from "./sdk/restart-mark.ts";
+import { LIMIT_RESET_ABOUT, LimitResume } from "./sdk/limit-resume.ts";
 import { CARRY_ON_ABOUT, leaveCut, resumeAtLogin, type StayedDown, stayedDownText } from "./sdk/login-resume.ts";
 import { SdkPreview } from "./sdk/preview.ts";
 import { anyWorking, Awake, LaunchAgent } from "./launchagent.ts";
@@ -502,6 +503,16 @@ export function createOffice(config: OfficeConfig): Office {
   const working = () => anyWorking([...herdr.live(), ...sdk.live()]);
   if (awake) bus.subscribe((reason) => { if (reason === "presence") awake.update(working()); });
 
+  // Sessions a usage limit stopped carry on by themselves once it has reset.
+  const limits = new LimitResume({
+    stopped: () => sdk.usageStops(),
+    agent: (handle) => world.snapshot().agents.find((a) => a.paneId === handle)?.id ?? null,
+    spentUntil: (harness) => usage.spentUntil(harness === "claude" ? "claude" : "codex"),
+    startsTurn: (agentId, handle) => world.messages.startsTurn(agentId, handle),
+    tell: (agentId, text) => void world.messages.notice(agentId, text, { about: LIMIT_RESET_ABOUT }),
+    keep: (handle, change) => sdk.usageStop(handle, change),
+    log,
+  });
   const syncLaneRouting = () => laneRouting.sync(world.snapshot(), piPaused(crew.state().tree.mode, usage.crewPause()));
   // Work bound to a run that landed is accepted with its landing; this catches runs that closed before that, or whose acceptance failed.
   const reconcileLanded = () => world.pipelines.reconcileLanded();
@@ -522,6 +533,7 @@ export function createOffice(config: OfficeConfig): Office {
     { name: "nudges", run: () => nudges.prune(Date.now()) },
     // Not awaited: a first copy of a long session is tens of megabytes. One transcript sweep runs at a time.
     // Run records read on after the copies are up to date, every ten minutes (the first pass at start is the backfill).
+    { name: "usage limits", run: () => limits.sweep() },
     { name: "transcripts", run: () => { void transcripts.sweep(knownSessions).catch((err: Error) => log(`transcripts: ${err.message}`)).then(() => runs.sweep()).catch((err: Error) => log(`run records: ${err.message}`)); } },
     // Not awaited: a reaction delivers (a prompt can take 20 s), and the sweep waits on no delivery. One reaction
     // runs at a time (World.react), so a slow one is not stacked either.
@@ -557,6 +569,7 @@ export function createOffice(config: OfficeConfig): Office {
       const recovered = sdk.start().then(async (away) => !config.launchAgent?.startedByAgent ? leaveCut(away, { tried, down }) : void await resumeAtLogin(away, {
         resume: (record) => moves.resumeCut(record),
         carriedOn: (id, count) => sdkSessions.carriedOn(id, count),
+        stopped: (handle, stop) => sdk.stoppedBefore(handle, stop),
         tell: (agentId, text) => void world.messages.notice(agentId, text, { about: CARRY_ON_ABOUT }),
         founder: (title, body, agentIds) => { world.messages.founderNotices.record(title, body, agentIds, Date.now()); world.onChange("world"); },
         tried, down, log,

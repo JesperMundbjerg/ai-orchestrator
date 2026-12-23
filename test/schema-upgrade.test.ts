@@ -197,3 +197,15 @@ test("migration 67 says an agent last ran in the office only when it was not see
   assert.deepEqual(up.prepare("SELECT id, ran_in FROM world_agents ORDER BY id").all().map((r) => [r.id, r.ran_in]),
     [["back", null], ["ended", "office"], ["open", null], ["terminal", null]]);
 });
+
+test("migration 68 keeps a session standing on its usage limit now as a stop with no known reset, and no other", (t) => {
+  const { file, db } = at(t, 67, "usage-stop");
+  const session = (id: string, state: string, error: string | null) => db.prepare(`INSERT INTO sdk_sessions (id, harness, cwd, state, error, created_at, updated_at)
+    VALUES (?, 'claude', '/w', ?, ?, '2026-12-23', '2026-12-23T13:20:00.000Z')`).run(id, state, error);
+  session("billing", "error", "billing_error"); session("idle", "idle", null); session("limit", "error", "rate_limit");
+  db.close();
+  const up = openDatabase(file);
+  t.after(() => up.close());
+  const stops = up.prepare("SELECT id, usage_stop FROM sdk_sessions ORDER BY id").all().map((r) => [r.id, r.usage_stop ? JSON.parse(String(r.usage_stop)) : null]);
+  assert.deepEqual(stops, [["billing", null], ["idle", null], ["limit", { at: "2026-12-23T13:20:00.000Z", resetsAt: null, spent: true, tries: 0, releasedAt: null, held: false }]]);
+});

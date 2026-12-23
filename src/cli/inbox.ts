@@ -194,10 +194,9 @@ export function sayAnswer(message: Pick<Message, "toFounder" | "deliveries" | "f
     const queued = `Queued: ${offline.join(" and ")} ${offline.length === 1 ? "is" : "are"} offline.`;
     return verbose ? `${queued} It waits until they are back. If it holds you up for long, the founder is asked to make someone else lead, unless the lead works from a desktop session, which is never replaced.` : queued;
   }
-  if (message.urgent) {
-    const waits = message.deliveries.flatMap((d) => d.waits ?? []);
-    return waits.length ? `Sent to ${to}. ${waits.map((w) => `${w}.`).join(" ")}` : `Sent to ${to}, urgent: a running turn reads it when its current tool calls end.`;
-  }
+  const waits = message.deliveries.flatMap((d) => d.waits ?? []);
+  if (waits.length) return `Sent to ${to}. ${waits.map((w) => `${w}.`).join(" ")}`;
+  if (message.urgent) return `Sent to ${to}, urgent: a running turn reads it when its current tool calls end.`;
   if (message.fyi) return `Sent to ${to}, to read with their next turn, or within 9 minutes.`;
   const sent = `Sent to ${to}.`;
   return verbose ? `${sent} It is typed into their terminal once they are free (${message.deliveries.length} ${message.deliveries.length === 1 ? "agent" : "agents"}).` : sent;

@@ -58,7 +58,8 @@ export const MAX_TEXT = 8000;
 const FREE: ReadonlySet<WorldAgent["status"]> = new Set(["idle", "done"]);
 /**
  * Free, or blocked only because its session stopped on its own (stoppedWhy: a usage limit, an account to see to), which
- * asks nothing and takes the next message as its harness does: "the limits are back, carry on" reaches it.
+ * asks nothing and takes the next message as its harness does. While a usage limit is known to hold, only the founder's
+ * own words go in (`limited`); the office carries it on after the reset (sdk/limit-resume.ts).
  */
 const takesPrompt = (agent: WorldAgent): boolean => FREE.has(agent.status) || Boolean(agent.stoppedWhy);
 /** What queued up while an agent was busy is typed as one prompt; this many at most, the rest in the next. */
@@ -85,7 +86,8 @@ export const FYI_TO_FOUNDER = "fyi is for agents: words for the founder are only
 export const URGENT_TO_CREW = "urgent is a lead's word to its own crew: say it without urgent, and it comes when they are free";
 
 /** Whether a message may go into a running turn: the founder's own words, and what a lead marked urgent. */
-const goesIn = (row: Row): boolean => (!row.from_agent_id && !row.from_office) || Number(row.urgent) === 1;
+const goesIn = (row: Row): boolean => byFounder(row) || Number(row.urgent) === 1;
+const byFounder = (row: Row): boolean => !row.from_agent_id && !row.from_office;
 
 /**
  * Whether a message needs no action, so it starts no turn of its own: one its sender (the office too) marked `fyi`, or a crew
@@ -107,14 +109,13 @@ function needsNoAction(row: Row): boolean {
  * overtakes an older one.
  */
 function nextBatch(rows: Row[], at: number): Row[] {
-  const founders = (row: Row): boolean => !row.from_agent_id && !row.from_office;
   const quiet = new Set(rows.filter((row) => needsNoAction(row) && at - Date.parse(str(row.created_at)) < QUIET_MS));
   if (quiet.size === rows.length) return [];
   const size = (row: Row): number => str(row.text).length + ENTRY_HEAD_CHARS;
-  const now = new Set(rows.filter(founders).slice(0, MAX_BATCHED));
+  const now = new Set(rows.filter(byFounder).slice(0, MAX_BATCHED));
   let room = BATCH_CHARS - [...now].reduce((sum, row) => sum + size(row), 0);
   for (const row of [...rows.filter((r) => !quiet.has(r)), ...quiet]) {
-    if (founders(row)) continue;
+    if (byFounder(row)) continue;
     if (now.size >= MAX_BATCHED || (now.size && size(row) > room)) break;
     now.add(row);
     room -= size(row);
@@ -226,6 +227,13 @@ export class Messages {
   /** Messages given to `agentId` that it has not taken up yet (queued, or being typed). */
   waitingFor(agentId: string): number {
     return (this.db.prepare("SELECT count(*) AS n FROM message_deliveries WHERE agent_id = ? AND state IN ('queued', 'sending')").get(agentId) as { n: number }).n;
+  }
+
+  /** Whether something waits for the agent that starts a turn of its own: a message that needs action, or the founder's answer. */
+  startsTurn(agentId: string, paneId: string): boolean {
+    const rows = this.db.prepare(`SELECT m.* FROM message_deliveries d JOIN messages m ON m.id = d.message_id
+      WHERE d.agent_id = ? AND d.state IN ('queued', 'sending') AND d.claim_transport IS NOT 'integration'`).all(agentId) as Row[];
+    return rows.some((row) => !needsNoAction(row)) || (this.replies?.typeable() ?? []).some((r) => r.paneId === paneId);
   }
 
   /** The message, saying which of its recipients are offline; never of one that may run unseen while herdr does not answer. */
@@ -467,7 +475,7 @@ export class Messages {
     const check = this.crewWrites.check(from, lead, report);
     const stored: CrewReport = check ? { ...report, check } : report;
     const message = this.store("message", from.id, null, reportText(stored), null, [lead.id], replay, false, [], false, false, shared ? str(shared.thread_id) : undefined, stored);
-    return this.saysOffline(message, state);
+    return this.waits(this.saysOffline(message, state), state);
   }
 
   /**
@@ -514,12 +522,15 @@ export class Messages {
     return this.waits(this.saysOffline(message, state), state);
   }
 
-  /** An urgent message to someone who works in a terminal waits for the end of the turn, and its sender hears so at once. */
+  /**
+   * What the sender hears at once of a message that waits: one to a session whose usage limit holds comes after the reset,
+   * and when that is; an urgent one to someone who works in a terminal, at the end of the turn.
+   */
   private waits(message: Message, state: WorldState): Message {
-    if (!message.urgent) return message;
     return { ...message, deliveries: message.deliveries.map((d) => {
       const agent = state.agents.find((a) => a.id === d.agentId);
-      if (d.state !== "queued" || !agent?.paneId || takesPrompt(agent) || this.source?.inOffice?.(agent.paneId)) return d;
+      if (d.state === "queued" && agent?.paneId && this.source?.limited?.(agent.paneId)) return { ...d, waits: `${agent.name} stopped (${agent.stoppedWhy}): this reaches them once they carry on, so nobody needs to write again` };
+      if (!message.urgent || d.state !== "queued" || !agent?.paneId || takesPrompt(agent) || this.source?.inOffice?.(agent.paneId)) return d;
       return { ...d, waits: `${agent.name} works in a terminal: this waits for the end of the turn` };
     }) };
   }
@@ -812,6 +823,8 @@ export class Messages {
     for (const { paneId, reply } of this.replies?.typeable() ?? []) {
       const agent = state.agents.find((a) => a.paneId === paneId);
       if (!agent || busy.has(agent.id)) continue;
+      // The office's own word on a card waits out a usage limit, as its messages do.
+      if (reply.action === "settled" && this.source?.limited?.(paneId)) continue;
       busy.add(agent.id);
       if (takesPrompt(agent)) sends.push(this.whenFree(agent, () => this.typeReply(reply, agent)));
     }
@@ -833,7 +846,8 @@ export class Messages {
         continue;
       }
       if (agent?.paneId && takesPrompt(agent)) {
-        const batch = nextBatch(rows, this.now().getTime());
+        // Its harness would refuse them and they would be used up: they wait for the reset, the founder's own do not.
+        const batch = nextBatch(this.source?.limited?.(agent.paneId) ? rows.filter(byFounder) : rows, this.now().getTime());
         if (batch.length) sends.push(this.whenFree(agent, () => this.send(batch, agent, state, rows.length - batch.length)));
       } else if (agent?.paneId && this.source?.canSteer?.(agent.paneId)) {
         const batch = nextBatch(rows.filter(goesIn), this.now().getTime());

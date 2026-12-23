@@ -15,7 +15,7 @@
 import type { PermissionAction } from "../../shared/types.ts";
 import { AgentStartingError } from "../agent-starting.ts";
 import { priorityOf, type UserInput } from "./claude-input.ts";
-import { accountNeeds, type AnswerStore, type DriverEvent, type HarnessProcess, type HarnessSpawn, type PermissionAnswer, type PermissionRequest, type SessionDriver, spawnDirect, USAGE_LIMIT } from "./driver.ts";
+import { type AccountLimit, accountNeeds, type AnswerStore, type DriverEvent, type HarnessProcess, type HarnessSpawn, type PermissionAnswer, type PermissionRequest, type SessionDriver, spawnDirect, USAGE_LIMIT } from "./driver.ts";
 import { piPromptBlockedOf, promptBlockedWords } from "./hook-steps.ts";
 import { PiCommandError, PiPeer } from "./pi-rpc.ts";
 import type { SdkState } from "./sessions.ts";
@@ -75,6 +75,9 @@ const SIGN_IN_FAILED: readonly RegExp[] = [
 ];
 /** The provider says the allowance is spent: the account's, even when it comes as a 429. */
 const ALLOWANCE_SPENT = /\b(?:insufficient_quota|quota exceeded|exceeded your current quota|usage limit|out of credits)\b/i;
+/** When the provider says a spent allowance is back: "Try again in ~42 min", "in 3 hours". */
+const TRY_AGAIN = /try again in ~?(\d+)\s*(min|hour|day)/i;
+const UNIT_MS: Readonly<Record<string, number>> = { min: 60_000, hour: 3_600_000, day: 86_400_000 };
 /** Pi refuses a prompt while it compacts the conversation: one to give again once it is done. */
 const COMPACTING = /compaction is in progress/i;
 
@@ -124,6 +127,7 @@ export class PiDriver implements SessionDriver {
   private stopping: Stopping | null = null;
   private ending = false;
   private blocked: string | null = null;
+  private blockedAt = 0;
   /** The error the last run ended on, said when it settles. */
   private runError: string | null = null;
   private reason: string | null = null;
@@ -185,6 +189,12 @@ export class PiDriver implements SessionDriver {
   get stoppedWhy(): string | null {
     if (this.state !== "error" || !this.blocked) return null;
     return ALLOWANCE_SPENT.test(this.blocked) ? USAGE_LIMIT : accountNeeds("its sign-in failed");
+  }
+
+  get limit(): AccountLimit | null {
+    if (this.state !== "error" || !this.blocked || !ALLOWANCE_SPENT.test(this.blocked)) return null;
+    const said = TRY_AGAIN.exec(this.blocked);
+    return { spent: true, resetsAt: said ? this.blockedAt + Number(said[1]) * UNIT_MS[said[2]!.toLowerCase()]! : null };
   }
 
   /** Pi's own session id, once Pi has said it. */
@@ -398,7 +408,7 @@ export class PiDriver implements SessionDriver {
       // Pi refused before it took the delivery in (its own check of the person's sign-in, say): no receipt comes, so the
       // office hears so now rather than when its wait runs out.
       const why = err instanceof PiCommandError ? err.why : errorText(err);
-      if (accountError(why)) this.blocked = why;
+      if (accountError(why)) this.block(why);
       else this.note(`a delivery was not taken: ${why}`);
       if (!behavior) this.awaiting = false;
       this.emit({ type: "refused", uuid: input.uuid, why, later: COMPACTING.test(why) });
@@ -481,9 +491,14 @@ export class PiDriver implements SessionDriver {
     this.options.handled?.(PI_SETTLED);
   }
 
+  private block(error: string): void {
+    this.blocked = error;
+    this.blockedAt = Date.now();
+  }
+
   /** A run or compaction ended on an error: the person's to settle when it is their account's, else only said. */
   private failed(error: string, what: string): void {
-    if (accountError(error)) this.blocked = error;
+    if (accountError(error)) this.block(error);
     else this.note(`${what}: ${error}`);
     this.emitState();
   }

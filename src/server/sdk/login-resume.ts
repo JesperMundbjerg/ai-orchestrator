@@ -16,7 +16,7 @@
 // message to it carries on.
 
 import { SDK_HANDLE } from "./sdk-source.ts";
-import type { CutAway, SdkSessionRecord } from "./sessions.ts";
+import type { CutAway, SdkSessionRecord, UsageStop } from "./sessions.ts";
 
 /** The office notice's kind, and its words to a session told to carry on. */
 export const CARRY_ON_ABOUT = "resumed-after-restart";
@@ -30,6 +30,8 @@ export interface LoginResumeOptions {
   resume: (record: SdkSessionRecord) => Promise<string>;
   /** Writes the carry-on count on the new session's record (SdkSessions.carriedOn). */
   carriedOn: (id: string, count: number) => void;
+  /** Keeps the usage limit the cut session stood on for the new one, which then carries on by itself (limit-resume.ts). */
+  stopped?: (handle: string, stop: UsageStop) => void;
   /** The office's notice to an agent (Messages.notice). */
   tell: (agentId: string, text: string) => void;
   /** The office's notice to the founder (OfficeNotices.record). */
@@ -112,6 +114,7 @@ export async function resumeAtLogin(found: readonly CutAway[], o: LoginResumeOpt
     if (!BUSY.has(was)) {
       // Idle when it was cut: nothing to carry on; a count still standing (its told turn not yet ended) goes with it.
       if (record.carryOns > 0) o.carriedOn(id, record.carryOns);
+      if (was === "error" && record.usageStop) o.stopped?.(handle, record.usageStop);
       continue;
     }
     if (record.carryOns >= CARRY_ON_LIMIT) {

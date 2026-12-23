@@ -22,7 +22,7 @@ import type {
 import { AgentStartingError } from "../agent-starting.ts";
 import { MessageQueue, type UserInput, userMessage } from "./claude-input.ts";
 import { type ClaudeSessionSpec, claudeOptions, QUESTIONNAIRE } from "./claude-options.ts";
-import { accountNeeds, type AnswerStore, type DriverEvent, type PermissionAnswer, type PermissionRequest, type SessionDriver, USAGE_LIMIT } from "./driver.ts";
+import { type AccountLimit, accountNeeds, type AnswerStore, type DriverEvent, type PermissionAnswer, type PermissionRequest, type SessionDriver, USAGE_LIMIT } from "./driver.ts";
 import type { SdkState } from "./sessions.ts";
 
 export type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => Query;
@@ -61,6 +61,25 @@ const ACCOUNT_ERRORS: ReadonlyMap<string, string> = new Map([
   ["cloud_credential_error", accountNeeds("its cloud credentials")],
 ]);
 
+/** What claude says of a refused request beside its public `error` (seen live: claude 2.1.353), and in `rate_limit_event`. */
+interface LimitInfo { status?: unknown; resetsAt?: unknown; rateLimitType?: unknown }
+/** Claude's windows for every model alike; its others are one model's or the credits'. */
+const ACCOUNT_WINDOWS: ReadonlySet<unknown> = new Set(["five_hour", "seven_day"]);
+interface LimitDetail { api_error?: unknown; api_error_status?: unknown; api_error_params?: { rate_limit_info?: LimitInfo | null } | null }
+
+/**
+ * The limit behind a `rate_limit`: a spent allowance when claude says so, with its reset (unix seconds) from the refused
+ * reply or the event before it; brief when claude gives the API's 429 and no spent allowance. A claude that gives no
+ * detail is taken to mean the allowance.
+ */
+function claudeLimit(message: LimitDetail, event: LimitInfo | null): AccountLimit {
+  const own = message.api_error_params?.rate_limit_info;
+  const info = own?.status === "rejected" ? own : event;
+  const spent = message.api_error === "usage_limit_reached" || !!info || message.api_error_status === undefined;
+  const at = info?.resetsAt;
+  return { spent, resetsAt: spent && typeof at === "number" && at > 0 ? at * 1000 : null, ...(ACCOUNT_WINDOWS.has(info?.rateLimitType) ? { accountWide: true } : {}) };
+}
+
 export const ENDING_TEXT = "This session is ending: no new tool calls.";
 export const DENIED_TEXT = "The person denied this.";
 /** What claude reads when it calls its questionnaire all the same (QUESTIONNAIRE): who to ask, and how. */
@@ -97,6 +116,9 @@ export class ClaudeDriver implements SessionDriver {
   private stopping: Stopping | null = null;
   private ending = false;
   private accountError: string | null = null;
+  private accountLimit: AccountLimit | null = null;
+  /** The last `rate_limit_event` that refused a request since the last delivery. */
+  private rejected: LimitInfo | null = null;
   private reason: string | null = null;
   private closeReason: string | null = null;
   private readonly pending = new Map<string, Pending>();
@@ -155,6 +177,10 @@ export class ClaudeDriver implements SessionDriver {
 
   get stoppedWhy(): string | null {
     return this.state === "error" && this.accountError ? (ACCOUNT_ERRORS.get(this.accountError) ?? null) : null;
+  }
+
+  get limit(): AccountLimit | null {
+    return this.state === "error" && this.accountError === "rate_limit" ? this.accountLimit : null;
   }
 
   /** The last of claude's error output, for diagnostics. */
@@ -217,6 +243,7 @@ export class ClaudeDriver implements SessionDriver {
       if (this.written.size > WRITTEN_KEPT) this.written.delete(this.written.keys().next().value!);
     }
     this.accountError = null;
+    this.rejected = null;
     if (input.shouldQuery !== false && !this.running) this.awaiting = true;
     this.emitState();
     return true;
@@ -426,12 +453,18 @@ export class ClaudeDriver implements SessionDriver {
       }
       return;
     }
+    if (message.type === "rate_limit_event") {
+      if (message.rate_limit_info.status === "rejected") this.rejected = message.rate_limit_info;
+      return;
+    }
     if (message.type === "assistant") {
+      // A subagent's refusal is its caller's to read: the turn stops on one only when its own next request is refused too.
+      if (message.parent_tool_use_id) return;
       if (message.error && ACCOUNT_ERRORS.has(message.error)) {
         this.accountError = message.error;
+        if (message.error === "rate_limit") this.accountLimit = claudeLimit(message as LimitDetail, this.rejected);
         this.note(`claude reports ${message.error}`);
-      }
-      if (message.parent_tool_use_id) return;
+      } else if (!message.error) this.accountError = null; // The turn went on.
       for (const block of contentOf(message.message.content)) if (block.type === "tool_use" && typeof block.id === "string") this.executing.add(block.id);
       return;
     }

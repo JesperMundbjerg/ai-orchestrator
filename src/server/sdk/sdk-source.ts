@@ -23,7 +23,7 @@ import { HARNESS_INFO } from "../../shared/harnesses.ts";
 import { INBOX_BIN } from "../../shared/pipeline-cli.ts";
 import { type AnswerStore, ClaudeDriver, type DriverEvent, type QueryFn } from "./claude-driver.ts";
 import { claudeEnv, resolveClaude } from "./claude-env.ts";
-import type { SessionDriver } from "./driver.ts";
+import { type SessionDriver, USAGE_LIMIT } from "./driver.ts";
 import { piRecorded, piSessionId, readPiConversation } from "./pi-conversation.ts";
 import { PiDriver, type PiSessionSpec } from "./pi-driver.ts";
 import { piEnv, resolvePi } from "./pi-env.ts";
@@ -44,7 +44,7 @@ import { projectInstructions } from "./project-instructions.ts";
 import { RunningModel } from "./running-model.ts";
 import { claudeTranscriptModel } from "../models.ts";
 import { isSessionId } from "../records/transcripts.ts";
-import type { CutAway, HookSetRef, SdkHarness, SdkSessionRecord, SdkSessions, SdkState } from "./sessions.ts";
+import type { CutAway, HookSetRef, SdkHarness, SdkSessionRecord, SdkSessions, SdkState, UsageStop } from "./sessions.ts";
 
 /**
  * The longest a Claude session may let one command run, when it asks: 12 hours, for a dev server that serves a day's work.
@@ -237,6 +237,22 @@ export function statusOf(state: SdkState): Presence["status"] | null {
   return "working";
 }
 
+/** What the office says of a session its usage limit stopped: when it carries on, once that is known. */
+function usageStopText(stop: UsageStop, now: Date): string {
+  if (stop.held || !stop.resetsAt) return USAGE_LIMIT;
+  const at = new Date(stop.resetsAt);
+  const day = Math.abs(at.getTime() - now.getTime()) > 20 * 3_600_000 ? `${at.toLocaleDateString("en-GB", { weekday: "long" })} at ` : "";
+  return `${USAGE_LIMIT}, carries on ${day || "at "}${at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
+}
+
+/** A session stopped on its usage limit, for limit-resume.ts. */
+export interface StoppedOnUsage {
+  handle: string;
+  lead: boolean;
+  harness: SdkHarness;
+  stop: UsageStop;
+}
+
 /** A claude being ended may write its transcript this long after its keeper's last word; later than that, another one wrote it. */
 const CARRIED_ON_MS = 60_000;
 
@@ -249,6 +265,14 @@ interface Entry {
   hooks: Hooks | null;
   /** The model a Claude session runs, as claude says it (running-model.ts); null for another harness. */
   running: RunningModel | null;
+  /** The usage limit it stopped on, kept on its record; it stays through the turn that follows, until that ends well. */
+  stop: UsageStop | null;
+  /** The founder stopped its turn, and none ran since. */
+  interrupted: boolean;
+  /** When the turn that runs began (ms), as this office saw it; null between turns. */
+  turnAt: number | null;
+  /** Its harness answered something while it was being joined: a turn ran since the office before this one. */
+  ranOn: boolean;
   /** Deliveries written and not yet taken in, by uuid. */
   receipts: Map<string, Receipt>;
   /** Resolves once the session is cut, ended or let go of: no receipt comes after that. */
@@ -275,6 +299,7 @@ export interface SdkSourceOptions {
   /** How long a change of model waits for claude's answer. */
   modelMs?: number;
   log?: (line: string) => void;
+  now?: () => Date;
   /**
    * What a session in `cwd` starts with beside the person's environment, which it never overrides: a crew worktree's dev
    * server port, as herdr's pane gets it. Read at each start, so a restart, a move or a revive gets it too.
@@ -318,13 +343,111 @@ export class SdkSource {
 
   live(): LiveAgent[] {
     const out: LiveAgent[] = [];
-    for (const { record, driver } of this.entries.values()) {
-      const status = statusOf(driver.state);
+    for (const entry of this.entries.values()) {
+      const { record, driver } = entry;
+      const stop = this.standing(entry);
+      const status = stop ? "blocked" : statusOf(driver.state);
       if (!status) continue;
-      const stoppedWhy = status === "blocked" ? driver.stoppedWhy : null;
+      const stoppedWhy = stop ? usageStopText(stop, this.now()) : status === "blocked" ? driver.stoppedWhy : null;
       out.push({ paneId: `${SDK_HANDLE}${record.id}`, harness: record.harness, sessionId: null, cwd: record.cwd, status, title: null, name: record.name, ...(stoppedWhy ? { stoppedWhy } : {}) });
     }
     return out;
+  }
+
+  /** The usage limit a session stands on now: its driver says so, or (after a reattach, which forgets it) its record does. */
+  private standing(entry: Entry): UsageStop | null {
+    return entry.stop && entry.driver.free ? entry.stop : null;
+  }
+
+  private now(): Date {
+    return this.options.now?.() ?? new Date();
+  }
+
+  /** The sessions stopped on their usage limit, for the office to carry on (limit-resume.ts). */
+  usageStops(): StoppedOnUsage[] {
+    return [...this.entries.values()].flatMap((entry) => {
+      const stop = this.standing(entry);
+      return stop ? [{ handle: `${SDK_HANDLE}${entry.record.id}`, lead: entry.record.seat === "lead", harness: entry.record.harness, stop }] : [];
+    });
+  }
+
+  /** Changes what is kept of a session's stop: its reset, once the meters say it, or that it may carry on now. */
+  usageStop(handle: string, change: Partial<UsageStop>): void {
+    const entry = this.entries.get(recordId(handle));
+    if (!entry?.stop) return;
+    this.keepStop(entry, { ...entry.stop, ...change });
+    this.onChange();
+  }
+
+  /** A session started again after a cut that found it standing on its usage limit stands on it still. */
+  stoppedBefore(handle: string, stop: UsageStop): void {
+    const entry = this.entries.get(recordId(handle));
+    if (!entry || !entry.driver.free) return;
+    this.keepStop(entry, stop);
+    this.sessions.setState(entry.record.id, "error", USAGE_LIMIT);
+    this.onChange();
+  }
+
+  /**
+   * Its usage limit is known to hold still, so its harness would refuse whatever it is given: messages wait, but for the
+   * founder's own, who may know better (more use was bought).
+   */
+  limited(handle: string): boolean {
+    const entry = this.entries.get(recordId(handle));
+    const stop = entry ? this.standing(entry) : null;
+    if (!stop?.resetsAt || stop.releasedAt) return false;
+    // One the founder stopped is not carried on by the office: past the reset, a message starts it as it does any free session.
+    return !stop.held || Date.parse(stop.resetsAt) > this.now().getTime();
+  }
+
+  private keepStop(entry: Entry, stop: UsageStop | null): void {
+    if (!stop && !entry.stop) return;
+    entry.stop = stop;
+    this.sessions.usageStopped(entry.record.id, stop);
+  }
+
+  /** Keeps what a session's new state says of its usage limit: stopped on it (again), or a turn of its ended otherwise. */
+  private noteLimit(entry: Entry, state: SdkState): void {
+    if (state === "working") {
+      entry.interrupted = false;
+      entry.turnAt ??= this.now().getTime();
+    }
+    if (state !== "error" && state !== "idle") return;
+    entry.turnAt = null;
+    const limit = entry.driver.limit;
+    if (!limit) return this.keepStop(entry, null);
+    const now = this.now();
+    const ahead = (at: number | null) => (at !== null && at > now.getTime() ? new Date(at).toISOString() : null);
+    const before = entry.stop;
+    const known = before?.resetsAt ? Date.parse(before.resetsAt) : null;
+    // Refused while it waited (the founder wrote early): the same stop. Refused after its reset, or once let on: a new one.
+    const again = !!before && (before.releasedAt !== null || (known !== null && known <= now.getTime()));
+    this.keepStop(entry, {
+      at: before && !again ? before.at : now.toISOString(),
+      resetsAt: ahead(limit.resetsAt) ?? (again ? null : ahead(known)),
+      spent: limit.spent,
+      tries: before ? before.tries + (again ? 1 : 0) : 0,
+      releasedAt: null,
+      held: entry.interrupted,
+      ...(limit.accountWide ? { accountWide: true } : {}),
+    });
+  }
+
+  /**
+   * Claude answered in a turn that began after others stopped on a limit of the whole account: it was lifted early (credits,
+   * another plan), so those may carry on now, at the sweep's pace. Only for a session on the same sign-in, by the person's home
+   * and environment, and once per stop: one refused again waits for the reset it is given then.
+   */
+  private lifted(by: Entry): void {
+    if (by.turnAt === null || by.record.harness !== "claude") return;
+    const account = (entry: Entry) => JSON.stringify([entry.person.home, entry.person.env]);
+    for (const entry of this.entries.values()) {
+      const stop = entry === by ? null : this.standing(entry);
+      if (!stop?.accountWide || !stop.resetsAt || stop.releasedAt || stop.tries > 0 || entry.record.harness !== "claude") continue;
+      if (Date.parse(stop.at) >= by.turnAt || Date.parse(stop.resetsAt) <= this.now().getTime() || account(entry) !== account(by)) continue;
+      this.usageStop(`${SDK_HANDLE}${entry.record.id}`, { resetsAt: this.now().toISOString() });
+      this.log(`sdk: ${SDK_HANDLE}${entry.record.id}: its usage limit was lifted early, as another session's turn shows`);
+    }
   }
 
   /** Free for a delivery now: open, no turn running, nothing asked of the person. */
@@ -841,6 +964,8 @@ export class SdkSource {
   async interrupt(handle: string): Promise<void> {
     const entry = this.entries.get(recordId(handle));
     if (!entry) throw new InboxError(409, `${handle} is not running`);
+    entry.interrupted = true;
+    if (this.standing(entry)) this.usageStop(handle, { held: true });
     await entry.driver.interrupt();
   }
 
@@ -899,7 +1024,7 @@ export class SdkSource {
       connection = await this.runtime.connect(record, how, (through) => driver?.gap(through));
       let markGone!: () => void;
       const gone = new Promise<void>((resolve) => (markGone = resolve));
-      const entry: Entry = { record, driver: null as unknown as SessionDriver, connection, person, hooks, running: this.runningModel(record, how, person), receipts: new Map(), gone, markGone };
+      const entry: Entry = { record, driver: null as unknown as SessionDriver, connection, person, hooks, running: this.runningModel(record, how, person), stop: how === "attach" ? record.usageStop : null, interrupted: false, turnAt: null, ranOn: false, receipts: new Map(), gone, markGone };
       const made = { record, how, person, connection, resume, hooks, onEvent: (event: DriverEvent) => this.take(entry, event) };
       driver = record.harness === "pi" ? this.piDriver(made, start as PiStart | null) : this.claudeDriver(made, start as SdkStart | null);
       entry.driver = driver;
@@ -907,7 +1032,10 @@ export class SdkSource {
       this.resumeOnly.delete(record.id);
       connection.started?.();
       this.entries.set(record.id, entry);
-      this.sessions.setState(record.id, toRecordState(driver.state), driver.why);
+      // The driver of a reattach knows nothing of a stop before it, unless claude's last lines are read again: the record does.
+      const stands = driver.state === "idle" && !!entry.stop && record.state === "error" && !entry.ranOn;
+      if (!stands) this.noteLimit(entry, driver.state);
+      this.sessions.setState(record.id, stands ? "error" : toRecordState(driver.state), stands ? record.error : driver.why);
       this.holdEffort(entry);
       this.onChange();
     } catch (err) {
@@ -1124,6 +1252,11 @@ export class SdkSource {
     }
     if (event.type === "message") {
       if (entry.running?.read(event.message as Parameters<RunningModel["read"]>[0])) this.modelLearnt(entry);
+      if (event.message.type === "assistant" && !event.message.error) {
+        entry.ranOn = true;
+        // Claude's own fill-in for a reply it never asked a model for shows nothing of the limit.
+        if (event.message.message.model !== "<synthetic>") this.lifted(entry);
+      }
       if (event.message.type === "assistant" || event.message.type === "user" || event.message.type === "result") this.onConversation();
       return;
     }
@@ -1143,6 +1276,7 @@ export class SdkSource {
       this.options.permissions?.sessionGone(entry.record.id, event.state === "cut" ? "the session was cut" : "the session ended");
     }
     if (!this.entries.has(entry.record.id)) return;
+    this.noteLimit(entry, event.state);
     if (event.state === "ended") {
       this.sessions.ended(entry.record.id, event.reason);
       this.entries.delete(entry.record.id);

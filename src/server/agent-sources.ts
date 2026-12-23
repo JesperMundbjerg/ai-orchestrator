@@ -19,6 +19,7 @@ export interface SessionSource {
   canPrompt(handle: string): Promise<boolean>;
   prompt(handle: string, text: string, said?: Said): Promise<void>;
   canSteer?(handle: string): boolean;
+  limited?(handle: string): boolean;
   steer?(handle: string, text: string, said: Said, uuid: string): boolean;
   taken?(handle: string, uuid: string): Promise<Taken | null>;
   startAgent(handle: string, name: string, harness: Harness, args: string[]): Promise<void>;
@@ -126,6 +127,10 @@ export class AgentSources implements AgentSource {
 
   prompt(handle: string, text: string, said?: Said): Promise<void> {
     return isSession(handle) ? this.sessions.prompt(handle, text, said) : this.herdr.prompt(handle, text, said);
+  }
+
+  limited(handle: string): boolean {
+    return isSession(handle) && (this.sessions.limited?.(handle) ?? false);
   }
 
   canSteer(handle: string): boolean {

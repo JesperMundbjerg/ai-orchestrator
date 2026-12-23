@@ -152,7 +152,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
       const m = await context.client.say({ ...(to !== undefined ? { to } : { thread }), text, ...flags, clientId: clientId(context) });
       // On a founder item's thread the answer is on the item, where the founder reads it.
       if ("itemId" in m) return receipt({ message: m.id, thread, item: m.kind === "interim" ? "progress" : m.settles ? "settled" : "answered" });
-      return receipt({ message: m.id, thread: m.thread, founder: m.toFounder || undefined, reached: m.deliveries.length, waits: urgent ? m.deliveries.flatMap((d) => d.waits ?? []).join("; ") || undefined : undefined });
+      return receipt({ message: m.id, thread: m.thread, founder: m.toFounder || undefined, reached: m.deliveries.length, waits: m.deliveries.flatMap((d) => d.waits ?? []).join("; ") || undefined });
     },
   }),
   tool({
@@ -179,7 +179,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
         status: a.status, changed: a.changed, why: a.why, verified: a.verified,
         leftUndone: a.left_undone, needsOutside: a.needs_outside, questions: a.questions, commit: a.commit, clientId: clientId(context),
       });
-      return receipt({ message: m.id, thread: m.thread, reached: m.deliveries.length });
+      return receipt({ message: m.id, thread: m.thread, reached: m.deliveries.length, waits: m.deliveries.flatMap((d) => d.waits ?? []).join("; ") || undefined });
     },
   }),
   tool({

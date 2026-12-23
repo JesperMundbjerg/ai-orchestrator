@@ -55,6 +55,26 @@ export interface SdkSessionRecord {
   carryOns: number;
   /** Its one automatic start again after a cut: still to come, or had (migration 63). Null for a session not cut. */
   cutTry: CutTry | null;
+  /** The usage limit it stopped on, until a turn of its ends well (migration 68, limit-resume.ts). */
+  usageStop: UsageStop | null;
+}
+
+/** A session its usage limit stopped, as kept on its record so an office that starts again still carries it on. */
+export interface UsageStop {
+  /** When it stopped (ISO). */
+  at: string;
+  /** When its limit resets (ISO), by its harness or else the office's meters; null when neither says. */
+  resetsAt: string | null;
+  /** An allowance is used up; false for a brief limit on how fast requests come. */
+  spent: boolean;
+  /** Times in a row it was started again and stopped on a limit once more. */
+  tries: number;
+  /** When the office let it carry on (ISO); null while it waits. */
+  releasedAt: string | null;
+  /** The founder stopped it: the office does not start it again. */
+  held: boolean;
+  /** The limit is the whole account's, whatever the model (AccountLimit). */
+  accountWide?: boolean;
 }
 
 /**
@@ -276,6 +296,11 @@ export class SdkSessions {
     this.db.prepare("UPDATE sdk_sessions SET carry_ons = ?, updated_at = ? WHERE id = ?").run(count, this.now().toISOString(), id);
   }
 
+  /** The usage limit it stopped on, or null once a turn of its ended well. */
+  usageStopped(id: string, stop: UsageStop | null): void {
+    this.db.prepare("UPDATE sdk_sessions SET usage_stop = ?, updated_at = ? WHERE id = ? AND state <> 'ended'").run(stop ? JSON.stringify(stop) : null, this.now().toISOString(), id);
+  }
+
   /** Final: the record stays (for resume and revive), as ended. */
   ended(id: string, error: string | null = null): void {
     const at = this.now().toISOString();
@@ -437,7 +462,18 @@ function toRecord(row: Record<string, unknown>): SdkSessionRecord {
     state: String(row.state) as SdkState, error: str(row.error), createdAt: String(row.created_at), updatedAt: String(row.updated_at), endedAt: str(row.ended_at),
     hooks: hookRef(row.hooks), carryOns: Number(row.carry_ons ?? 0),
     cutTry: row.cut_try === "open" || row.cut_try === "done" ? row.cut_try : null,
+    usageStop: usageStop(row.usage_stop),
   };
+}
+
+function usageStop(value: unknown): UsageStop | null {
+  if (typeof value !== "string") return null;
+  try {
+    const s = JSON.parse(value) as Partial<UsageStop> | null;
+    if (!s || typeof s.at !== "string" || Number.isNaN(Date.parse(s.at))) return null;
+    const time = (v: unknown) => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? v : null);
+    return { at: s.at, resetsAt: time(s.resetsAt), spent: s.spent !== false, tries: Number(s.tries) || 0, releasedAt: time(s.releasedAt), held: s.held === true, ...(s.accountWide === true ? { accountWide: true } : {}) };
+  } catch { return null; }
 }
 
 function hookRef(value: unknown): HookSetRef | null {

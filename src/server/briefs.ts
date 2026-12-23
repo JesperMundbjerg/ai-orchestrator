@@ -350,7 +350,7 @@ export class Briefs {
       const standing = holds.length ? `, the standing ${holds.join(" and ")} session: do not close it${waiting ? `; ${waiting} ${waiting === 1 ? "message waits" : "messages wait"} for it` : ""}` : "";
       const herdr = a.paneId ? herdrNames.get(a.paneId) : undefined;
       const known = herdr && herdr.toLowerCase() !== a.name.toLowerCase() ? ` (herdr ${herdr})` : "";
-      return `${a.name}${known}${a.role === "lead" ? " (lead)" : ""}: ${a.status}${a.doing ? `, ${a.doing}` : ""}${standing}`;
+      return `${a.name}${known}${a.role === "lead" ? " (lead)" : ""}: ${a.stoppedWhy ? `stopped, ${a.stoppedWhy}` : `${a.status}${a.doing ? `, ${a.doing}` : ""}`}${standing}`;
     };
     const lines: string[] = [];
     const current: string[] = [];

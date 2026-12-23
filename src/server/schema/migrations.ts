@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads, messageUrgent, agentRanIn];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads, messageUrgent, agentRanIn, sdkSessionUsageStop];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1165,4 +1165,14 @@ export function agentRanIn(db: DatabaseSync): void {
   db.exec(`UPDATE world_agents SET ran_in = 'office' WHERE EXISTS (SELECT 1 FROM sdk_sessions s WHERE s.agent_id = world_agents.id)
     AND NOT EXISTS (SELECT 1 FROM sdk_sessions s WHERE s.agent_id = world_agents.id AND s.state NOT IN ('ended', 'cut'))
     AND last_seen_at <= (SELECT max(coalesce(s.ended_at, s.updated_at)) FROM sdk_sessions s WHERE s.agent_id = world_agents.id)`);
+}
+
+/**
+ * Append-only migration 68: the usage limit a session the office runs stopped on (sdk/sessions.ts UsageStop, JSON), so it
+ * carries on once the limit has reset, whichever office runs then. A session standing on one now has no known reset.
+ */
+export function sdkSessionUsageStop(db: DatabaseSync): void {
+  addColumn(db, "sdk_sessions", "usage_stop", "TEXT");
+  db.exec(`UPDATE sdk_sessions SET usage_stop = json_object('at', updated_at, 'resetsAt', NULL, 'spent', json('true'), 'tries', 0, 'releasedAt', NULL, 'held', json('false'))
+    WHERE state = 'error' AND error = 'rate_limit'`);
 }

@@ -27,7 +27,7 @@ import {
   type CodexUserInput,
 } from "./codex-protocol.ts";
 import { NOT_TAKEN, type RequestId, RpcPeer } from "./codex-rpc.ts";
-import { accountNeeds, type AnswerStore, type DriverEvent, type HarnessProcess, type HarnessSpawn, type PermissionAnswer, type PermissionRequest, type SessionDriver, spawnDirect, USAGE_LIMIT } from "./driver.ts";
+import { type AccountLimit, accountNeeds, type AnswerStore, type DriverEvent, type HarnessProcess, type HarnessSpawn, type PermissionAnswer, type PermissionRequest, type SessionDriver, spawnDirect, USAGE_LIMIT } from "./driver.ts";
 import type { SdkState } from "./sessions.ts";
 
 export interface CodexSessionSpec {
@@ -110,6 +110,7 @@ export class CodexDriver implements SessionDriver {
   private blocked: string | null = null;
   /** What the office says of `blocked` (stoppedWhy). */
   private blockedAs: string | null = null;
+  private blockedLimit: AccountLimit | null = null;
   private reason: string | null = null;
   private closeReason: string | null = null;
   private readonly pending = new Map<string, Pending>();
@@ -169,6 +170,10 @@ export class CodexDriver implements SessionDriver {
 
   get stoppedWhy(): string | null {
     return this.state === "error" ? this.blockedAs : null;
+  }
+
+  get limit(): AccountLimit | null {
+    return this.state === "error" ? this.blockedLimit : null;
   }
 
   /** Codex's own thread id, once the app-server has named it. */
@@ -459,8 +464,10 @@ export class CodexDriver implements SessionDriver {
 
   private statusChanged(status: CodexThreadStatus | undefined): void {
     if (!status) return;
-    if (status.type === "systemError") this.blocked = this.blockedAs = "Codex reported an error on this thread";
-    else if (status.type === "active") this.running = true;
+    if (status.type === "systemError") {
+      this.blocked = this.blockedAs = "Codex reported an error on this thread";
+      this.blockedLimit = null;
+    } else if (status.type === "active") this.running = true;
     else if (status.type === "idle" && !this.awaiting && this.running) {
       this.running = false;
       this.turnId = null;
@@ -477,6 +484,8 @@ export class CodexDriver implements SessionDriver {
     if (kind && CODEX_ACCOUNT_ERRORS.has(kind)) {
       this.blocked = error.message || kind;
       this.blockedAs = CODEX_STOPPED[kind] ?? accountNeeds(kind);
+      // Its error names no reset: the office's meters say it (limit-resume.ts).
+      this.blockedLimit = this.blockedAs === USAGE_LIMIT ? { spent: kind === "usageLimitExceeded", resetsAt: null } : null;
     }
     else this.note(`a turn failed: ${error.message}`);
     this.emitState();
