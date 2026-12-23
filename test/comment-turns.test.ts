@@ -53,7 +53,7 @@ function office(t: { after(fn: () => void): void }, talk: 1 | 2 = 2, harness: "c
     available: () => true, resolvePane: () => null,
     forSession: (_h, s) => { const a = live.find((a) => a.sessionId === s); return a ? { source: "herdr", paneId: a.paneId, status: a.status, name: null, title: null, seenAt: "" } : null; },
   }, now);
-  const world = new World(db, source, () => inbox.state(), now, new SessionFiles({ claude, codex: join(dir, "codex") }));
+  const world = new World(db, source, () => inbox.state(), now, new SessionFiles({ claude, codex: join(dir, "codex") }), { uploads: inbox.uploads });
   const lead = world.state().agents[0]!;
   assert.ok(lead.teamId, "the lead leads the worktree's team");
   if (talk === 2) world.messages.setTalk(lead, 2);
@@ -76,7 +76,7 @@ function office(t: { after(fn: () => void): void }, talk: 1 | 2 = 2, harness: "c
     return typed.at(-1)!;
   };
   const enqueue = (text = "The orbit label overlaps the planet.") => comments.enqueue(lead.teamId!, { text, page: PAGE, openUrl: OPEN, kind: "bug" }).id;
-  return { world, comments, lead, live, inOffice, deliver, enqueue, transcript, stored: (head: string) => world.messages.list().find((m) => m.text.startsWith(head))! };
+  return { world, inbox, comments, lead, live, inOffice, deliver, enqueue, transcript, stored: (head: string) => world.messages.list().find((m) => m.text.startsWith(head))! };
 }
 
 /** One v2 turn: its tag line's fields, and its body. */
@@ -273,4 +273,30 @@ test("a session the office runs holds a comment as one in a terminal does, by th
   assert.match(turn(await o.deliver()).body, /^One more\.\n\nThe comment:/);
   o.comments.reply(id, { text: "Last." });
   assert.match(turn(await o.deliver()).body, /^Last\.\n\nThe comment:/);
+});
+
+test("each comment's turn names its own images by absolute path; a follow-up names what came with it, and the comment's own only where its text goes again", async (t) => {
+  const o = office(t);
+  const image = () => { const { id } = o.inbox.uploads.save({ data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" }); return { id, line: `Image: ${join(o.inbox.uploads.dir, id)}` }; };
+  const [one, two, three] = [image(), image(), image()];
+  const { comments } = o.comments.enqueueGroup(o.lead.teamId!, { comments: [
+    { text: "The orbit is flat.", page: PAGE, images: [one.id] }, { text: "The star is dim.", page: PAGE, images: [two.id] },
+  ] });
+  o.comments.sync();
+  const [orbit, star, ...more] = (await o.deliver()).split(/\n\n(?=<office )/).map(turn);
+  assert.equal(more.length, 0);
+  assert.ok(orbit!.body.endsWith(`The orbit is flat.\n\n${one.line}`), orbit!.body);
+  assert.ok(star!.body.endsWith(`The star is dim.\n\n${two.line}`), star!.body);
+
+  // The session holds the comment: only the picture that came with the reply.
+  const id = comments[0]!.id;
+  o.comments.reply(id, { text: "Like this.", images: [three.id] });
+  assert.equal(turn(await o.deliver()).body, `Like this.\n\n${three.line}`);
+
+  // After a compaction it goes again whole, its picture with its text, and each picture once.
+  appendFileSync(o.transcript("s1"), COMPACTION);
+  o.comments.reply(id, { text: "Or this.", images: [three.id] });
+  const again = turn(await o.deliver()).body;
+  assert.ok(again.startsWith(`Or this.\n\n${three.line}\n\nThe comment:\n`), again);
+  assert.ok(again.endsWith(`The orbit is flat.\n\n${one.line}`), again);
 });

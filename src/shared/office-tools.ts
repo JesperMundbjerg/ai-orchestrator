@@ -9,7 +9,7 @@ import Value from "typebox/value";
 import { AgentClientError, type AgentClient, type AgentRequest } from "./agent-client.ts";
 import { isVideoFile, uploadMedia } from "./card-media.ts";
 import { consequenceProblem, MILESTONE_LIMIT, MIN_CONSEQUENCE, shownLine, SOFT_CAPS } from "./decision.ts";
-import { CARD_MEDIA_MAX, CARD_OPTIONS_MAX, COMMENT_ID, type PageComment, type PageCommentThread } from "./pagecomments.ts";
+import { CARD_MEDIA_MAX, CARD_OPTIONS_MAX, COMMENT_ID, type CommentFile, type PageComment, type PageCommentThread } from "./pagecomments.ts";
 import { pageUrlProblem, parsePage } from "./pages.ts";
 import type { PipelineEvidenceInput, PipelineRun, PipelineStatus } from "./pipeline.ts";
 import { REPORT_STATUSES, TEAM_FEATURES, type EvidenceInput, type Item, type SessionInput, type StandingLane, type SubmitInput, type TalkSeat, type TeamFeature, type UnlandedAnswer, type UnlandedWork } from "./types.ts";
@@ -295,7 +295,12 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
       if (a.recommend !== undefined && !a.options?.length) refuse("recommend needs options to recommend one of");
       if ((a.media?.length ?? 0) > CARD_MEDIA_MAX) refuse(`media: at most ${CARD_MEDIA_MAX} images and videos`);
       absolute("media", a.media?.map((m) => m.path));
-      if (a.action === "show") return said(JSON.stringify(shown(await context.request<PageCommentThread>("GET", path), a.since)));
+      if (a.action === "show") {
+        const thread = await context.request<PageCommentThread>("GET", path);
+        const attached = thread.entries.some((e) => (a.since === undefined || e.n > a.since) && (e.images.length || e.card?.media.length));
+        const { files } = attached ? await context.request<{ files: CommentFile[] }>("POST", `${path}/files`, { session: context.session }) : { files: [] };
+        return said(JSON.stringify(shown(thread, a.since, files)));
+      }
       if (a.action !== "working" && !a.note?.trim() && !(a.action === "reply" && a.media?.length)) refuse(`note: ${a.action} needs one (${a.action === "ask" ? "the question" : a.action === "fixed" ? "how it was fixed, in a few words" : a.action === "answered" ? "the answer" : a.action === "reply" ? "the reply" : "why it will not be fixed"})`);
       if (a.commit !== undefined && !COMMIT.test(a.commit)) refuse(`commit "${a.commit}" is not a commit hash`);
       if (a.action === "answered" && a.commit) refuse("an answer has no commit");
@@ -501,11 +506,12 @@ async function cardOf(a: { title?: string; media?: Array<{ path: string; caption
   return { card: { ...(a.title !== undefined ? { title: a.title } : {}), ...(media.length ? { media } : {}), ...(a.options?.length ? { options: a.options } : {}), ...(a.recommend ? { recommend: a.recommend } : {}) } };
 }
 
-/** A comment as `show` returns it: its state and its conversation, one entry each; with `since`, only the entries after n. */
-function shown(c: PageCommentThread, since?: number) {
+/** A comment as `show` returns it: its state and its conversation, one entry each; with `since`, only the entries after n. Its images and videos are named as files. */
+function shown(c: PageCommentThread, since: number | undefined, files: readonly CommentFile[]) {
+  const media = (n: number) => files.filter((f) => f.entry === n).map(({ number, kind, caption, path }) => ({ number, kind, ...(caption ? { caption } : {}), path }));
   return {
     id: c.id, status: c.status, page: c.page.url ?? c.page.title, note: c.note, question: c.question, answer: c.answer, open: c.openUrl, commit: c.commit,
-    entries: c.entries.filter((e) => since === undefined || e.n > since).map((e) => ({ n: e.n, at: e.at, by: e.from === "founder" ? "founder" : e.by ?? "team", kind: e.kind, text: e.text })),
+    entries: c.entries.filter((e) => since === undefined || e.n > since).map((e) => ({ n: e.n, at: e.at, by: e.from === "founder" ? "founder" : e.by ?? "team", kind: e.kind, text: e.text, ...(media(e.n).length ? { media: media(e.n) } : {}) })),
   };
 }
 

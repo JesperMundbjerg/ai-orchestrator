@@ -145,7 +145,7 @@ test("the office's own refusal is a refused result, and an office out of reach a
 test("comments and pipeline steps go to the endpoints the CLI uses, keyed on the call id", async () => {
   const { calls, context, session } = recorded({
     "/api/page-comments/c%201": { id: "c 1", status: "working", page: { url: "http://localhost:3000/map", title: null }, note: null, question: null, answer: null,
-      openUrl: null, commit: null, entries: [{ n: 1, at: "2026-12-16T10:00:00Z", from: "founder", by: null, kind: "comment", text: "The pin is off." }] },
+      openUrl: null, commit: null, entries: [{ n: 1, at: "2026-12-16T10:00:00Z", from: "founder", by: null, kind: "comment", text: "The pin is off.", images: [], card: null }] },
     "/api/page-comments/c%201/status": { id: "c 1", status: "working", landing: { branch: "dev", commit: "abc1234" } },
     "/api/page-comments/c%201/ask": { id: "c 1", status: "working" },
     "/api/agent/pipeline/status": { text: "Run r1: build ready", run: { id: "r1", revision: 7, steps: [] } },
@@ -172,7 +172,7 @@ test("comments and pipeline steps go to the endpoints the CLI uses, keyed on the
 });
 
 test("comment show since n returns only the later entries, and reply posts the note on the comment as the team's, keyed on the call id", async () => {
-  const entries = [1, 2, 3].map((n) => ({ n, at: `2026-12-19T10:0${n}:00Z`, from: n === 2 ? "team" : "founder", by: n === 2 ? "Ada" : null, kind: n === 1 ? "comment" : "reply", text: `entry ${n}` }));
+  const entries = [1, 2, 3].map((n) => ({ n, at: `2026-12-19T10:0${n}:00Z`, from: n === 2 ? "team" : "founder", by: n === 2 ? "Ada" : null, kind: n === 1 ? "comment" : "reply", text: `entry ${n}`, images: [], card: null }));
   const { calls, context, session } = recorded({
     "/api/page-comments/pc-1": { id: "pc-1", status: "working", page: { url: "http://localhost:3000/map", title: null }, note: null, question: null, answer: null, openUrl: null, commit: null, entries },
     "/api/page-comments/pc-1/reply": { id: "pc-1", status: "working" },

@@ -130,6 +130,8 @@ export const CARD_TYPES = ["finding", "plan", "question", "check", "choice"] as 
 export type CardType = (typeof CARD_TYPES)[number];
 /** An image or a video, by its upload id (served at /uploads/ID; a video with byte ranges). */
 export interface CardMedia { id: string; type: "image" | "video"; caption: string | null }
+/** One image or video of a comment's conversation as a file: which entry, its number there from 1, and its absolute path (null when the office no longer holds it). */
+export interface CommentFile { entry: number; number: number; kind: "image" | "video"; caption: string | null; path: string | null }
 export interface CardOption { id: string; label: string; consequence: string | null }
 export interface EntryCard {
   type: CardType;

@@ -987,7 +987,11 @@ export class Messages {
   }
 
   private entry(message: Message): { message: Message; images: string[]; work: Work | null } {
-    return { message, images: message.images.map((id) => join(this.uploads?.dir ?? "", id)), work: message.workId ? this.workById(message.workId) : null };
+    return { message, images: this.imagePaths(message.images), work: message.workId ? this.workById(message.workId) : null };
+  }
+
+  private imagePaths(ids: readonly string[]): string[] {
+    return ids.map((id) => join(this.uploads?.dir ?? "", id));
   }
 
   /**
@@ -998,7 +1002,10 @@ export class Messages {
   private typedV2(messages: Said[], agent: WorldAgent, state: WorldState, at: number, collecting?: string | null): string {
     const comments = messages.some((m) => m.comments?.length);
     const session = comments ? this.commentSession(agent, collecting) : null;
-    const prepared = messages.map((m): Said => m.comments?.length ? { ...m, held: m.comments.map((f) => this.commentHolds.held(agent.id, session, f)) } : m);
+    const prepared = messages.map((m): Said => m.comments?.length ? {
+      ...m, held: m.comments.map((f) => this.commentHolds.held(agent.id, session, f)),
+      comments: m.comments.map((f) => ({ ...f, ...(f.images ? { images: this.imagePaths(f.images) } : {}), ...(f.originalImages ? { originalImages: this.imagePaths(f.originalImages) } : {}) })),
+    } : m);
     const { text, given } = combinedV2(prepared.map((message) => ({ ...this.entry(message), message })), agent, state, at);
     for (const g of given) this.commentHolds.record(g.messageId, agent.id, session, g.given);
     return text;
@@ -1210,7 +1217,9 @@ function turnsV2(message: Said, agent: WorldAgent, state: WorldState, work: Work
   const thread = message.thread ?? `t${message.id.replaceAll("-", "")}`;
   const turns: TurnV2[] = message.comments.map((f, i) => commentTurn(f, message.held?.[i] ?? null, thread, ageMin));
   const last = turns.at(-1)!;
-  last.body = [last.body, imageLines(images)].filter(Boolean).join("\n\n");
+  // Each comment's turn names its own images; a message stored before its facts did has them all after the last.
+  const named = message.comments.flatMap((f) => [...f.images ?? [], ...f.originalImages ?? []]);
+  last.body = [last.body, imageLines(images.filter((path) => !named.includes(path)))].filter(Boolean).join("\n\n");
   return turns;
 }
 

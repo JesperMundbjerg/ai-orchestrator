@@ -460,6 +460,7 @@ export function createOffice(config: OfficeConfig): Office {
     notice: (agentId, text, v2) => void world.messages.notice(agentId, text, { about: "comment", text: v2 }),
     // A card's images and videos are uploads (uploads.ts): one the office does not hold is refused.
     media: (id) => inbox.uploads.media(id)?.kind ?? null,
+    file: (id) => inbox.uploads.media(id)?.path ?? null,
   }, join(dir, "page-comments.json"));
   // A milestone names the comments it presents; the founder's verdict on the last of them settles it.
   const markers = new MarkerMilestones(db, inbox, pageComments);

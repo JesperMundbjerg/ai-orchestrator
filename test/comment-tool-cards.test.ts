@@ -4,7 +4,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readdirSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { createInboxServer } from "../src/server/http.ts";
@@ -27,7 +27,7 @@ async function office(t: TestContext) {
   const me = { id: "a1", teamId: "t1", role: "lead", cwd: null, name: "Ada", status: "idle" } as unknown as WorldAgent;
   const state = { teams: [{ id: "t1", name: "Cosmology", path: null, worktrees: [] }], agents: [me], messages: [] } as unknown as WorldState;
   const comments = new PageComments(db, {
-    state: () => state, instruct: () => ({ id: "m1" }) as Message, resolve: () => me, media: (id) => inbox.uploads.media(id)?.kind ?? null,
+    state: () => state, instruct: () => ({ id: "m1" }) as Message, resolve: () => me, media: (id) => inbox.uploads.media(id)?.kind ?? null, file: (id) => inbox.uploads.media(id)?.path ?? null,
     message: (id) => ({ id, deliveries: [{ state: "delivered", agentId: "a1" }] }) as unknown as Message,
   }, join(dir, "page-comments.json"), undefined, { landingPollMs: 0 });
   const world = { resolve: () => me, state: () => state, snapshot: () => state, reconcile: () => {}, invalidate: () => {}, onChange: () => {}, react: async () => {} } as unknown as World;
@@ -49,7 +49,7 @@ async function office(t: TestContext) {
   const file = (name: string, bytes: Buffer) => { const path = join(dir, name); writeFileSync(path, bytes); return path; };
   const last = (id: string) => comments.thread(id).entries.at(-1)!;
   const kept = () => { try { return readdirSync(join(dir, "files"), { recursive: true }).filter((f) => /\.(png|mp4)$/.test(String(f))).length + readdirSync(join(dir, "uploads"), { recursive: true }).length; } catch { return 0; } };
-  return { me, base, comments, send, run, file, last, kept, dir };
+  return { inbox, me, base, comments, send, run, file, last, kept, dir };
 }
 
 test("a fix, a finding and a question carry their pictures, video, options and explanation to the comment", async (t) => {
@@ -70,6 +70,30 @@ test("a fix, a finding and a question carry their pictures, video, options and e
   const b = send();
   assert.equal((await run({ id: b, action: "ask", note: "Which focus?", title: "The star", options: ["Left: as in the book", "Right: easier to read"], recommend: "Left" })).isError, false);
   assert.deepEqual([comments.get(b).choices?.title, comments.get(b).choices?.options.map((o) => o.label), comments.get(b).choices?.recommend], ["The star", ["Left", "Right"], "a"]);
+});
+
+test("show names each entry's pictures and videos as files on this machine, numbered and with their captions; a page is given none", async (t) => {
+  const { inbox, base, comments, send, run, file } = await office(t);
+  const id = send(); const png = file("now.png", PNG), mp4 = file("orbit.mp4", MP4);
+  type Shown = { entries: Array<{ n: number; text: string; media?: Array<{ number: number; kind: string; caption?: string; path: string | null }> }> };
+  const show = async (since?: number) => (await run({ id, action: "show", ...(since === undefined ? {} : { since }) }) as unknown as Shown).entries;
+  assert.equal((await show())[0]!.media, undefined, "an entry without any says nothing");
+
+  comments.reply(id, { text: "Like these.", images: [inbox.uploads.save({ data: PNG.toString("base64") }).id, inbox.uploads.save({ data: PNG.toString("base64") }).id] });
+  await run({ id, action: "reply", note: "Now so.", media: [{ path: png, caption: "The focus" }, { path: mp4 }] });
+  const [, founder, team] = await show();
+  assert.deepEqual(founder!.media!.map((m) => [m.number, m.kind, m.caption]), [[1, "image", undefined], [2, "image", undefined]]);
+  assert.deepEqual(team!.media!.map((m) => [m.number, m.kind, m.caption]), [[1, "image", "The focus"], [2, "video", undefined]]);
+  assert.deepEqual(readFileSync(founder!.media![0]!.path!), PNG, "the path opens the picture itself");
+  assert.deepEqual(readFileSync(team!.media![1]!.path!), MP4);
+  assert.deepEqual((await show(founder!.n)).map((e) => e.media!.length), [2], "since: the later entry's only");
+
+  rmSync(founder!.media![1]!.path!);
+  assert.equal((await show())[1]!.media![1]!.path, null, "one the office no longer holds is still counted");
+
+  const page = await fetch(`${base}/api/page-comments/${id}/files`, { method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ session: { harness: "pi", sessionId: "lead" } }) });
+  assert.equal(page.status, 403);
+  assert.ok(!JSON.stringify(comments.thread(id)).includes(inbox.uploads.dir), "the conversation a page reads holds no path");
 });
 
 test("what does not fit is refused as a result, before anything is uploaded or written", async (t) => {

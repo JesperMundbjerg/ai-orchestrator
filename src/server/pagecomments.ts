@@ -23,7 +23,7 @@ import { HARNESSES } from "../shared/types.ts";
 import {
   AGENT_COMMENT_STATUSES, CLOSED_COMMENT_STATUSES, COMMENT_VERDICTS, COMMENT_ID, DEFAULT_PAGE_ORIGINS, GROUP_ID, GROUP_MAX, KIND_MAX, META_MAX_BYTES,
   cleanCard, cleanKind, cleanMeta, cleanPageContext, commentEvent, commentState, isDoneComment, isPlanKind, normalizeOriginPattern, pageCommentText, pageOriginAllowed, pageContextLines, pagePath, pathUnder, pinProblem,
-  type AgentCommentStatus, type CardEntry, type CardInput, type EntryCard, type OpenChoices, type CommentVerificationFilter, type PageComment, type PageCommentAttempt, type CommentVerdict, type PageCommentEdit, type PageCommentEvent, type PageCommentInput, type PageCommentStatus,
+  type AgentCommentStatus, type CardEntry, type CardInput, type CommentFile, type EntryCard, type OpenChoices, type CommentVerificationFilter, type PageComment, type PageCommentAttempt, type CommentVerdict, type PageCommentEdit, type PageCommentEvent, type PageCommentInput, type PageCommentStatus,
   type PageCommentThread, type PageTeam, type ThreadEntry, type ThreadEntryKind,
 } from "../shared/pagecomments.ts";
 import { awaitingEntry, awaitingFounder, type AwaitingEntry } from "../shared/awaiting.ts";
@@ -94,6 +94,7 @@ export const commentReplySchema = refine(object({ text: optional(text), images: 
 });
 export const commentReleaseSchema = object({ note: optional(text) });
 export const commentUnreadSchema = object({ session: commentSession });
+export const commentFilesSchema = object({ session: commentSession });
 export const pageOriginsSchema = object({ origins: list(text) });
 /** The page the founder has open (the page widget's report): its full url. */
 export const commentSeenSchema = object({ url: nonempty });
@@ -145,6 +146,8 @@ interface Office {
   notice?(agentId: string, text: string, v2: string): void;
   /** What an upload id is, image or video, or null when there is no such upload: a card's media must exist (uploads.ts). */
   media?(id: string): "image" | "video" | null;
+  /** Where that upload is on this machine, for an agent to open; null when the office no longer holds it. */
+  file?(id: string): string | null;
 }
 
 type Row = Record<string, unknown>;
@@ -632,7 +635,7 @@ export class PageComments {
 
   /** A message to the team's lead about a comment it already has. Throws when the office cannot give it to anyone. */
   private followUp(c: PageComment, text: string, key: string, facts: CommentFacts, images?: string[]): void {
-    this.office.instruct(c.teamId, { text, ...(images?.length ? { images } : {}), clientId: `page-comment:${c.id}:${key}`, comments: [facts] });
+    this.office.instruct(c.teamId, { text, ...(images?.length ? { images } : {}), clientId: `page-comment:${c.id}:${key}`, comments: [{ ...facts, ...(images?.length ? { images } : {}) }] });
   }
 
   /**
@@ -640,7 +643,7 @@ export class PageComments {
    * reads it; `more` says what happened and where to open it. The v1 text beside it is unchanged.
    */
   private facts(c: PageComment, more: Omit<CommentFacts, "comment" | "revision" | "status" | "original"> & Partial<CommentFacts>): CommentFacts {
-    return { comment: c.id, revision: c.revision, status: c.status, original: pageCommentText(c.text, c.page, c.kind), ...more };
+    return { comment: c.id, revision: c.revision, status: c.status, original: pageCommentText(c.text, c.page, c.kind), ...(c.images.length ? { originalImages: c.images } : {}), ...more };
   }
 
   /** One comment with its whole conversation, oldest entry first. */
@@ -826,6 +829,16 @@ export class PageComments {
       const said = shown.map((e) => entryWords(id, e));
       return { unread: [...said, ...(messages ? [messages] : [])].join("\n\n") || null };
     });
+  }
+
+  /**
+   * The images and videos on a comment's conversation as files an agent on this machine opens: by entry, numbered from 1
+   * within it, with their captions. Asked with an agent's session, since a page is never given a path.
+   */
+  files(id: string, input: { session: SessionInput }): { files: CommentFile[] } {
+    this.office.resolve?.(input.session);
+    return { files: this.thread(id).entries.flatMap((e) => [...e.images.map((image) => ({ id: image, caption: null })), ...e.card?.media ?? []].map((m, i): CommentFile => (
+      { entry: e.n, number: i + 1, kind: this.office.media?.(m.id) ?? ("type" in m ? m.type : "image"), caption: m.caption, path: this.office.file?.(m.id) ?? null }))) };
   }
 
   /** The leads whose word on a comment of `teamId` binds the agent: its own and the comment's, never itself. */
@@ -1256,10 +1269,10 @@ export class PageComments {
   }
 }
 
-/** One entry of a comment's conversation as the office shows it to an agent who has not read it: who, when, and its words, whole. `v2` names no command. */
+/** One entry of a comment's conversation as the office shows it to an agent who has not read it: who, when, and its words, whole. `v2` names the comment tool. */
 function entryWords(id: string, e: ThreadEntry, v2 = false): string {
   const who = e.from === "founder" ? "the founder" : e.by;
-  const images = e.images.length ? `\n(${e.images.length} image${e.images.length === 1 ? "" : "s"}${v2 ? " on the comment" : `: inbox comment show ${id}`})` : "";
+  const images = e.images.length ? `\n(${e.images.length} image${e.images.length === 1 ? "" : "s"}${v2 ? ": comment, show" : `: inbox comment show ${id}`})` : "";
   return `On comment ${id}, ${who}${e.verdict ? ` (${e.verdict})` : ""} at ${e.at}:\n${e.text || "(images only)"}${images}`;
 }
 

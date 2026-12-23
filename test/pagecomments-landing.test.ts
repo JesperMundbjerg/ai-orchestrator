@@ -172,7 +172,7 @@ test("the notice of a newer word names the command on talk v1 and the comment to
   o.land();
   const { text, v2 } = o.notices[0]!;
   assert.ok(text.includes(`(1 image: inbox comment show ${o.id})`), text);
-  assert.ok(v2!.includes("Like this.\n(1 image on the comment)"), v2);
+  assert.ok(v2!.includes("Like this.\n(1 image: comment, show)"), v2);
   assert.match(v2!, /mark it again \(comment, fixed\)/);
   assert.doesNotMatch(v2!, /\binbox /);
 });

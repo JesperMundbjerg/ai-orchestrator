@@ -12,6 +12,7 @@ import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { sessionKey } from "./db.ts";
 import { envelopeFor, type Envelope } from "../shared/envelope.ts";
+import { imageLines } from "../shared/agent-client.ts";
 import type { Harness } from "../shared/types.ts";
 
 export const COMMENT_EVENTS = ["edited", "withdrawn", "reply", "answered", "still-wrong", "still-unclear", "decline-not-accepted"] as const;
@@ -29,6 +30,10 @@ export interface CommentFacts {
   status: string;
   /** The comment as the lead first reads it: its kind, page context and text. */
   original: string;
+  /** The comment's own images, given wherever its text is: upload ids as stored, absolute paths once typed (messages.ts). */
+  originalImages?: string[];
+  /** The images the founder attached to this event, the same way. */
+  images?: string[];
   /** Where to open it, as this event gives it. */
   open: string | null;
   /** The founder's own words on this event: a reply, an answer, a verdict's note, a withdrawal's note. */
@@ -88,8 +93,10 @@ export function commentTurn(f: CommentFacts, held: Held | null, thread: string, 
     : [
       f.words ?? "",
       f.choice?.consequence ? `Consequence: ${f.choice.consequence}` : "",
+      imageLines(f.images ?? []),
       original && f.event === "answered" && f.asked ? `You asked: ${f.asked}` : "",
       original ? (followUp ? `The comment:\n${f.original}` : f.event === "edited" ? `This replaces what you have:\n${f.original}` : f.original) : "",
+      original ? imageLines(f.originalImages ?? []) : "",
       open ? `Open: ${open}` : "",
       f.follows ?? "",
     ];
