@@ -68,15 +68,17 @@ class Scratch {
 
   put(name: string, text = ""): void { writeFileSync(join(this.dir, name), text); }
   drop(name: string): void { rmSync(join(this.dir, name), { force: true }); }
-  git(cwd: string, ...args: string[]): string {
-    const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+  git(cwd: string, ...args: string[]): string { return this.gitWith({}, cwd, ...args); }
+  gitWith(env: Record<string, string>, cwd: string, ...args: string[]): string {
+    const r = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, ...env } });
     assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
     return r.stdout.trim();
   }
+  /** Committed long ago by the reflog too (it takes the committer's date), so an office started now runs it for certain. */
   commit(cwd: string, message: string, files: Record<string, string>): string {
     for (const [name, text] of Object.entries(files)) { mkdirSync(join(cwd, name, ".."), { recursive: true }); writeFileSync(join(cwd, name), text); }
     this.git(cwd, "add", "-A");
-    this.git(cwd, "-c", "user.name=Author", "commit", "-q", "--date=2026-01-02T03:04:05+0100", "-m", message);
+    this.gitWith({ GIT_COMMITTER_DATE: "2026-01-02T03:04:05+0100" }, cwd, "-c", "user.name=Author", "commit", "-q", "--date=2026-01-02T03:04:05+0100", "-m", message);
     return this.git(cwd, "rev-parse", "HEAD");
   }
   tip(): string { return this.git(this.main, "rev-parse", "review-inbox"); }
@@ -87,7 +89,7 @@ class Scratch {
   goLive(): void {
     mkdirSync(join(this.main, "dist"), { recursive: true });
     writeFileSync(join(this.main, "dist/built-from.json"), JSON.stringify({ sha: this.tip(), clean: true }));
-    this.put("office.json", JSON.stringify({ pid: 1, start: Date.now() + 1000 }));
+    this.put("office.json", JSON.stringify({ pid: 1, start: Date.now() }));
   }
   sql(statement: string): void { const db = new DatabaseSync(join(this.dir, "inbox.sqlite")); db.exec(statement); db.close(); }
   runs(): { id: string; pid: number | null; ended_at: number | null; step: string; past: number; child_pid: number | null; copy: string | null }[] {
@@ -371,7 +373,7 @@ describe("npm run land", { concurrency: 4 }, () => {
     const s = new Scratch(t); s.goLive();
     s.commit(s.main, "by hand", { "src/ui/p.ts": "p\n", "src/b.ts": "b\n" });
     // Started from outside after the merge: the server is new, dist is not.
-    s.put("office.json", JSON.stringify({ pid: 1, start: Date.now() + 1000 }));
+    s.put("office.json", JSON.stringify({ pid: 1, start: Date.now() }));
     const seen = await s.land();
     assert.match(seen.out, /live: NO, its pages were built from/); assert.doesNotMatch(seen.out, /its server runs/); assert.equal(s.count("restart"), 0);
     s.put("restart.out", "BROKEN build");
