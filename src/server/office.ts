@@ -41,7 +41,7 @@ import { conversationRuns, macStartedAt, restartMarks, runningClaudes } from "./
 import { LIMIT_RESET_ABOUT, LimitResume } from "./sdk/limit-resume.ts";
 import { CARRY_ON_ABOUT, leaveCut, resumeAtLogin, type StayedDown, stayedDownText } from "./sdk/login-resume.ts";
 import { SdkPreview } from "./sdk/preview.ts";
-import { anyWorking, Awake, LaunchAgent } from "./launchagent.ts";
+import { anyWorking, Awake, fullWakeNow, HELD_AWAKE_MS, LaunchAgent } from "./launchagent.ts";
 import { ProjectServers } from "./projectserver.ts";
 
 /** Why something changed, as the services say it and the board's event stream carries it. */
@@ -261,8 +261,8 @@ export interface OfficeConfig {
   sdkRuntime?: SdkRuntime;
   /** Which herdr; defaults to the one HERDR_BIN_PATH and HERDR_SOCKET_PATH name. It is only listened to with presence discovery on. */
   herdr?: { bin: string; socketPath: string };
-  /** What the Mac says of its start and its claudes (whereabouts.ts); a test gives its own. */
-  mac?: Pick<WhereaboutsDeps, "bootedAt" | "claudes">;
+  /** What the Mac says of its start and its claudes (whereabouts.ts), and whether it is fully awake (launchagent.ts); a test gives its own. */
+  mac?: Partial<Pick<WhereaboutsDeps, "bootedAt" | "claudes">> & { awake?: () => Promise<boolean | null> };
   /** Where the founder's Pi settings are read; defaults to Pi's own. */
   piStore?: string;
   /** The harnesses' session files usage reads; defaults to the founder's. */
@@ -512,6 +512,8 @@ export function createOffice(config: OfficeConfig): Office {
     startsTurn: (agentId, handle) => world.messages.startsTurn(agentId, handle),
     tell: (agentId, text) => void world.messages.notice(agentId, text, { about: LIMIT_RESET_ABOUT }),
     keep: (handle, change) => sdk.usageStop(handle, change),
+    // Held awake for a while counts, whatever macOS says of a Mac whose screen or lid is shut.
+    awake: async () => (awake && awake.heldMs() >= HELD_AWAKE_MS) || (config.mac?.awake ?? fullWakeNow)(),
     log,
   });
   const syncLaneRouting = () => laneRouting.sync(world.snapshot(), piPaused(crew.state().tree.mode, usage.crewPause()));
@@ -534,7 +536,7 @@ export function createOffice(config: OfficeConfig): Office {
     { name: "nudges", run: () => nudges.prune(Date.now()) },
     // Not awaited: a first copy of a long session is tens of megabytes. One transcript sweep runs at a time.
     // Run records read on after the copies are up to date, every ten minutes (the first pass at start is the backfill).
-    { name: "usage limits", run: () => limits.sweep() },
+    { name: "usage limits", run: () => { void limits.sweep().catch((err: Error) => log(`usage limits: ${err.message}`)); } },
     { name: "transcripts", run: () => { void transcripts.sweep(knownSessions).catch((err: Error) => log(`transcripts: ${err.message}`)).then(() => runs.sweep()).catch((err: Error) => log(`run records: ${err.message}`)); } },
     // Not awaited: a reaction delivers (a prompt can take 20 s), and the sweep waits on no delivery. One reaction
     // runs at a time (World.react), so a slow one is not stacked either.

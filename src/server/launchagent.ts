@@ -429,6 +429,20 @@ const powerNow = (): Promise<Power | null> => new Promise((resolve) => {
 });
 
 /**
+ * Whether the Mac is fully awake, by `pmset -g systemstate` (milliseconds, no rights): a short background wake (dark wake) has
+ * the CPU and network but no "Graphics". Null when it does not say.
+ */
+export const fullWakeIn = (output: string): boolean | null => {
+  const can = /System Capabilities are:([^\n]*)/.exec(output)?.[1];
+  return can === undefined ? null : /\bGraphics\b/.test(can);
+};
+export const fullWakeNow = (): Promise<boolean | null> => new Promise((resolve) => {
+  execFile("/usr/bin/pmset", ["-g", "systemstate"], { timeout: 5_000 }, (err, stdout) => resolve(err ? null : fullWakeIn(stdout)));
+});
+/** A lock held this long with no sleep in between has the Mac awake, whatever its screen: longer than a background wake lasts (3 minutes at most). */
+export const HELD_AWAKE_MS = 4 * 60_000;
+
+/**
  * Keeps the Mac awake while any agent works, and lets it go once nobody has for `idleMs`. On mains with `-i -s`: `-i` alone
  * (no idle sleep) has no effect on a Mac in a dark wake (IOPMLib.h), so one that fell asleep while everybody waited and woke
  * for a minute slept again under it. On battery, or when the Mac does not say, `-i` alone. Never `-d` or `-u`: the screen
@@ -437,6 +451,8 @@ const powerNow = (): Promise<Power | null> => new Promise((resolve) => {
  */
 export class Awake {
   private held: { child: ChildProcess; on: Power; flags: string } | null = null;
+  /** Since when it is held with no sleep in between. */
+  private heldFrom = 0;
   private wanted = false;
   private looking = false;
   private idle: ReturnType<typeof setTimeout> | null = null;
@@ -454,6 +470,12 @@ export class Awake {
   /** What it is held on now, or null while it is not. */
   holding(): Power | null {
     return this.held?.on ?? null;
+  }
+
+  /** How long it has been held with the Mac awake all the while; 0 while it is not. */
+  heldMs(): number {
+    this.gap();
+    return this.held ? this.o.now() - this.heldFrom : 0;
   }
 
   /** The office has started: from here the time is watched, also while nobody works. */
@@ -502,6 +524,7 @@ export class Awake {
     const from = this.last;
     this.last = at;
     if (at - from >= this.o.everyMs + SLEPT_MS) {
+      this.heldFrom = at;
       this.note(`GAP ${clock(from).slice(11)} to ${clock(at).slice(11)} (${Math.round((at - from) / 60_000)} min): the Mac slept, ${this.held ? `though the lock was held (${this.held.flags})` : "no lock held"}`);
     }
   }
@@ -516,6 +539,7 @@ export class Awake {
     this.gap();
     const flags = on === "mains" ? ["-i", "-s"] : ["-i"];
     const before = this.held?.child;
+    if (!before) this.heldFrom = this.o.now();
     const child = this.o.start(flags);
     const held = { child, on, flags: flags.join(" ") };
     this.held = held;

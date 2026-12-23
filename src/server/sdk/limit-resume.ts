@@ -6,6 +6,7 @@
 // When: never before a known reset, the harness's own or else the office's meters'. With neither, or for a brief limit, at
 // a slow pace that slackens each time it is refused again. Leads go first and a few per sweep, so the Mac and the new
 // window are not hit by all at once. One turn per stop: a message that waited is its start, else one office notice is.
+// Nobody is let on in a short background wake of the Mac, which would sleep again within the minute and cut the turn.
 // Not a session the founder stopped, and never one whose account needs seeing to, which has no UsageStop.
 
 import type { StoppedOnUsage } from "./sdk-source.ts";
@@ -50,20 +51,36 @@ export interface LimitResumeOptions {
   tell: (agentId: string, text: string) => void;
   /** Keeps a change of the stop (SdkSource.usageStop). */
   keep: (handle: string, change: Partial<UsageStop>) => void;
+  /** Whether the Mac is awake to stay; null when it cannot tell, which holds nobody back. Asked only when someone is due. */
+  awake?: () => Promise<boolean | null>;
   now?: () => Date;
   log: (line: string) => void;
 }
 
+type Due = StoppedOnUsage & { agentId: string; starts: boolean };
+
 export class LimitResume {
   private readonly o: LimitResumeOptions;
+  private asking = false;
   constructor(options: LimitResumeOptions) {
     this.o = options;
   }
 
   /** Lets on the sessions whose limit has reset, leads first, longest stopped first; returns their handles. */
-  sweep(): string[] {
+  async sweep(): Promise<string[]> {
+    if (this.asking || !this.due().length) return [];
+    if (this.o.awake) {
+      this.asking = true;
+      const awake = await this.o.awake().catch(() => null).finally(() => { this.asking = false; });
+      if (awake === false) return [];
+    }
+    // Looked at again: meanwhile one may have been started, stopped or closed.
+    return this.letOn(this.due());
+  }
+
+  private due(): Due[] {
     const now = this.o.now?.() ?? new Date();
-    const due: Array<StoppedOnUsage & { agentId: string; starts: boolean }> = [];
+    const due: Due[] = [];
     for (const session of this.o.stopped()) {
       const { handle } = session;
       let { stop } = session;
@@ -81,7 +98,11 @@ export class LimitResume {
       if (stop.releasedAt ? starts || now.getTime() < Date.parse(stop.releasedAt) + AGAIN_MS : now.getTime() < dueAt(stop)) continue;
       due.push({ ...session, stop, agentId, starts });
     }
-    due.sort((a, b) => Number(b.lead) - Number(a.lead) || Date.parse(a.stop.at) - Date.parse(b.stop.at));
+    return due.sort((a, b) => Number(b.lead) - Number(a.lead) || Date.parse(a.stop.at) - Date.parse(b.stop.at));
+  }
+
+  private letOn(due: Due[]): string[] {
+    const now = this.o.now?.() ?? new Date();
     const next = due.slice(0, PER_SWEEP);
     for (const { handle, agentId, starts } of next) {
       // The notice first: should the office stop between the two, the next one finds it waiting and sends no second.

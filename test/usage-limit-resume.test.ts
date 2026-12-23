@@ -101,6 +101,7 @@ async function office(t: TestContext, names: string[] = ["Ada"]) {
     inputs.set(name, () => at.inputs.map(text));
   }
   const meters = { until: null as number | null };
+  const mac = { asked: 0, awake: (): boolean | null => true };
   const limits = new LimitResume({
     stopped: () => source.usageStops(),
     agent: (handle) => world.state().agents.find((a) => a.paneId === handle)?.id ?? null,
@@ -108,12 +109,13 @@ async function office(t: TestContext, names: string[] = ["Ada"]) {
     startsTurn: (agentId, handle) => world.messages.startsTurn(agentId, handle),
     tell: (agentId, words) => void world.messages.notice(agentId, words, { about: LIMIT_RESET_ABOUT }),
     keep: (handle, change) => source.usageStop(handle, change),
+    awake: async () => { mac.asked++; return mac.awake(); },
     now, log: () => {},
   });
   const agent = (name = "Ada") => world.state().agents.find((a) => a.paneId === handles.get(name))!;
   const handle = (name = "Ada") => handles.get(name)!;
   return {
-    db, clock, sessions, limit, source, world, limits, meters, agent, handle,
+    db, clock, sessions, limit, source, world, limits, meters, mac, agent, handle,
     emit: (name: string, message: unknown) => attachments.get(name)!.emit(message),
     said: (name = "Ada") => inputs.get(name)!(),
     record: (name = "Ada") => sessions.get(handle(name).slice(4))!,
@@ -125,7 +127,7 @@ async function office(t: TestContext, names: string[] = ["Ada"]) {
     /** The clock moves to `at`, the office sweeps once and delivers what waits. */
     async sweepAt(at: number) {
       clock.at = at;
-      const on = limits.sweep();
+      const on = await limits.sweep();
       await world.messages.deliver(world.state());
       return on.map((h) => names.find((n) => handles.get(n) === h)!);
     },
@@ -160,6 +162,45 @@ test("a Mac asleep over the reset: the first sweep after it wakes carries the se
   await o.stop();
   o.limit.now = null;
   assert.deepEqual(await o.sweepAt(RESET + 9 * 60 * MIN), ["Ada"], "by the clock, though no sweep ran for hours");
+});
+
+test("in a short background wake nobody is let on; the Mac fully awake, or not telling, is no hindrance, and it is asked only when someone is due", { timeout: 20_000 }, async (t) => {
+  const o = await office(t);
+  await o.sweepAt(T0);
+  await o.stop();
+  await o.sweepAt(RESET - MIN);
+  assert.equal(o.mac.asked, 0, "no process for nothing");
+  o.limit.now = null;
+  o.mac.awake = () => false;
+  assert.deepEqual(await o.sweepAt(RESET + MIN), []);
+  assert.deepEqual(await o.sweepAt(RESET + 16 * MIN), []);
+  assert.equal(o.said().length, 1);
+  o.mac.awake = () => null;
+  assert.deepEqual(await o.sweepAt(RESET + 32 * MIN), ["Ada"]);
+
+  await until(() => o.agent().status === "idle", "the turn to end", 3000);
+  o.clock.at = T0;
+  o.limit.now = { error: () => spentError(RESET) };
+  await o.stop();
+  o.limit.now = null;
+  o.mac.awake = () => { throw new Error("no pmset"); };
+  assert.deepEqual(await o.sweepAt(RESET + MIN), ["Ada"], "one that cannot be asked holds nobody back either");
+});
+
+test("one started while the Mac is asked gets no second turn, and two sweeps at once let nobody on twice", { timeout: 20_000 }, async (t) => {
+  const o = await office(t);
+  await o.stop();
+  o.limit.now = null;
+  o.clock.at = RESET + MIN;
+  let answer!: (awake: boolean) => void;
+  const asked = new Promise<boolean>((resolve) => (answer = resolve));
+  o.mac.awake = () => asked as never;
+  const [first, second] = [o.limits.sweep(), o.limits.sweep()];
+  await o.source.prompt(o.handle(), "Carry on, please.", { by: "founder" });
+  await until(() => o.agent().status === "idle", "the turn to end", 3000);
+  answer(true);
+  assert.deepEqual([await first, await second], [[], []]);
+  assert.equal(o.said().length, 2);
 });
 
 test("until the reset, agents' and the office's messages wait instead of being refused; one that waited is the start, and no notice is sent", { timeout: 20_000 }, async (t) => {
@@ -367,10 +408,10 @@ test("leads go first, then the longest stopped, a few in each sweep; messages th
     stopped: () => [...kept.values()], agent: (h) => h, spentUntil: () => null, startsTurn: () => false, tell: () => {},
     keep: (h) => { kept.delete(h); order.push(names.find((n) => o.handle(n) === h)!); }, now: () => new Date(RESET + MIN), log: () => {},
   });
-  assert.equal(limits.sweep().length, PER_SWEEP);
+  assert.equal((await limits.sweep()).length, PER_SWEEP);
   assert.deepEqual(order, ["Di", "Ed"]);
-  limits.sweep();
-  limits.sweep();
+  await limits.sweep();
+  await limits.sweep();
   assert.deepEqual(order, ["Di", "Ed", "Ada", "Bo", "Cy"]);
 
   for (const name of names) o.world.messages.notice(o.agent(name).id, "Next.");
@@ -382,19 +423,19 @@ test("leads go first, then the longest stopped, a few in each sweep; messages th
   assert.deepEqual(names.map((n) => o.said(n).length), [2, 2, 2, 2, 2]);
 });
 
-test("one let on whose notice was taken back is let on again after ten minutes, not before, and not while something waits for it", () => {
+test("one let on whose notice was taken back is let on again after ten minutes, not before, and not while something waits for it", async () => {
   const stop: UsageStop = { at: iso(T0), resetsAt: iso(RESET), spent: true, tries: 0, releasedAt: iso(RESET + MIN), held: false };
   let waits = true;
   let at = RESET + 20 * MIN;
   const told: string[] = [];
   const one: StoppedOnUsage = { handle: "sdk:1", lead: false, harness: "claude", stop };
   const limits = new LimitResume({ stopped: () => [one], agent: () => "a1", spentUntil: () => null, startsTurn: () => waits, tell: (a) => void told.push(a), keep: () => {}, now: () => new Date(at), log: () => {} });
-  assert.deepEqual(limits.sweep(), []);
+  assert.deepEqual(await limits.sweep(), []);
   waits = false;
   at = RESET + 5 * MIN;
-  assert.deepEqual(limits.sweep(), []);
+  assert.deepEqual(await limits.sweep(), []);
   at = RESET + 11 * MIN;
-  assert.deepEqual(limits.sweep(), ["sdk:1"]);
+  assert.deepEqual(await limits.sweep(), ["sdk:1"]);
   assert.deepEqual(told, ["a1"]);
 });
 
@@ -413,12 +454,13 @@ test("the whole office, as main.ts builds it, carries a stopped session on in it
     at.emit(state("idle"));
   } });
   let refuses = true;
+  let awake = false;
   const dirs = { claude: join(root, "c"), codex: join(root, "x"), pi: join(root, "p") };
   const person = async (): Promise<Person> => ({ executable: "/nonexistent/claude", env: { HOME: root, PATH: "/usr/bin:/bin" }, home: root, rules: RULES });
   const o = createOffice({
     dir: join(root, "d"), startup: { codexAccountPolling: false, presenceDiscovery: false, browserCleanup: false },
     herdr: { bin: "/nonexistent", socketPath: "/nonexistent" }, piStore: join(root, "no-pi.json"), claudeProjects: dirs.claude,
-    usageRoots: { ...dirs, claudeJson: join(root, "none.json") }, stallWatch: false, log: () => {},
+    usageRoots: { ...dirs, claudeJson: join(root, "none.json") }, stallWatch: false, log: () => {}, mac: { awake: async () => awake },
     sdkRuntime: { person, connect: async () => ({ detach: () => {} }), query: claude.query },
   });
   t.after(() => { o.stop(); rmSync(root, { recursive: true, force: true }); });
@@ -443,6 +485,11 @@ test("the whole office, as main.ts builds it, carries a stopped session on in it
   refuses = false;
   o.sdk.usageStop(handle, { resetsAt: iso(Date.now() - MIN) });
   sweep();
+  await settle();
+  assert.equal(o.sdk.usageStops()[0]!.stop.releasedAt, null, "nobody in a short background wake");
+  awake = true;
+  sweep();
+  await until(() => o.sdk.usageStops()[0]?.stop.releasedAt !== null, "Ada let on", 3000);
   await o.world.messages.deliver(o.world.state());
   await until(() => o.sdk.live()[0]?.status === "idle", "the turn to end", 3000);
   assert.equal(inputs().length, 2);

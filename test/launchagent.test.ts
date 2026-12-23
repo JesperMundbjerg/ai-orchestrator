@@ -11,7 +11,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symli
 import { join } from "node:path";
 import { createInboxServer } from "../src/server/http.ts";
 import {
-  agentEnv, agentFile, anyWorking, atLogin, Awake, fromLaunchAgent, LABEL, LaunchAgent, mergeSearchPath, officePlist, plistArgs, powerIn, readShellPath, runPid, stableNode, switchedOff,
+  agentEnv, agentFile, anyWorking, atLogin, Awake, fromLaunchAgent, fullWakeIn, LABEL, LaunchAgent, mergeSearchPath, officePlist, plistArgs, powerIn, readShellPath, runPid, stableNode, switchedOff,
   type AwakeOptions, type Launchctl, type LaunchctlResult, type Power,
 } from "../src/server/launchagent.ts";
 import { FOUNDER_INTEGRATIONS, restartPlan } from "../scripts/restart-office.ts";
@@ -395,4 +395,26 @@ test("restart-office hands the office to launchd when the agent is installed, an
   assert.equal(assertScratchEnvironment({ ...isolated, INBOX_LAUNCHAGENT: "0" }), 4999);
   assert.throws(() => assertScratchEnvironment({ ...isolated, INBOX_LAUNCHAGENT: "1" }), /INBOX_LAUNCHAGENT=0/);
   assert.throws(() => assertScratchEnvironment({ ...isolated, INBOX_LAUNCHAGENT_RUN: LABEL }), /INBOX_LAUNCHAGENT_RUN/);
+});
+
+test("a full wake is told from a short background one by what macOS says the Mac can do now, and null when it says nothing", () => {
+  assert.equal(fullWakeIn("Current System Capabilities are: CPU Graphics Audio Network \nCurrent Power State: 4\n"), true);
+  assert.equal(fullWakeIn("Current System Capabilities are: CPU Network \nCurrent Power State: 3\n"), false);
+  assert.equal(fullWakeIn("pmset: unknown argument\n"), null);
+});
+
+test("how long the lock has held the Mac awake counts from when it was taken, and again from a sleep it did not stop", async () => {
+  const { awake, mac } = awakeOn("mains", { everyMs: 60_000 });
+  assert.equal(awake.heldMs(), 0);
+  awake.begin();
+  awake.update(true);
+  await settled();
+  for (let i = 0; i < 5; i++) { mac.now += 60_000; awake.heldMs(); }
+  assert.equal(awake.heldMs(), 300_000);
+  mac.now += 15 * 60_000;
+  assert.equal(awake.heldMs(), 0, "the Mac slept");
+  mac.now += 60_000;
+  assert.equal(awake.heldMs(), 60_000);
+  awake.stop();
+  assert.equal(awake.heldMs(), 0);
 });
