@@ -109,11 +109,19 @@ try {
   };
   const second = await team("Waves", "Bo");
   const gone = await team("Leaving soon", "Cy");
-  const inbox = (args) => execFileSync(join(root, "bin/inbox"), args, { cwd: leadCwd, env: { PATH: process.env.PATH ?? "", HOME: home, INBOX_URL: url }, encoding: "utf8" });
+  // Only a comment's own team marks it: what is said on another team's comment comes from that team's lead.
+  const leadOf = new Map();
+  const inbox = (args) => {
+    const lead = args.map((a) => leadOf.get(a)).find(Boolean);
+    return execFileSync(join(root, "bin/inbox"), lead ? args.map((a) => (a === "s-lead" ? `s-${lead}` : a)) : args,
+      { cwd: lead ? join(home, lead) : leadCwd, env: { PATH: process.env.PATH ?? "", HOME: home, INBOX_URL: url }, encoding: "utf8" });
+  };
   const as = ["--harness", "claude", "--session", "s-lead"];
   const comment = async (team, text, openUrl, meta = {}) => {
     const at = new URL(openUrl);
     const c = await api("POST", `/api/page-comments/teams/${team}/comments`, { text, kind: "bug", page: { url: openUrl, title: at.port === String(pagePort) ? "Kepler's first law" : "A small page", viewport: "1280x800" }, openUrl, meta });
+    if (team === second) leadOf.set(c.id, "Bo");
+    if (team === gone) leadOf.set(c.id, "Cy");
     await delay(15); // one after the other in time, so the order is known
     return c.id;
   };
