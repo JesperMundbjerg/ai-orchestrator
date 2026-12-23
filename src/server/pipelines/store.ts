@@ -391,11 +391,11 @@ export class Pipelines {
       });
     } catch (err) { rethrowPending(err); run.told = before; console.error(`office turn notice: ${err instanceof Error ? err.message : String(err)}`); }
   }
-  /** Whose turn it is in a team's open runs pinned to exactly this commit in this checkout, as recorded when each turn opened (tellTurns). Reads no Git. */
-  waitsFor(teamId: string, top: string, head: string): string[] {
+  /** Whose turn it is in a team's open runs pinned to exactly this commit in this checkout, as recorded when each turn opened (tellTurns); null when no run holds it. Reads no Git. */
+  waitsFor(teamId: string, top: string, head: string): string[] | null {
     const open = this.db.prepare("SELECT snapshot FROM pipeline_runs WHERE team_id = ? AND state = 'open'").all(teamId).map(r => JSON.parse(String(r.snapshot)) as Told)
       .filter(r => !r.archived && r.candidate.head === head && (r.candidate.checkout === top || r.candidate.checkout.startsWith(`${top}/`)));
-    return [...new Set(open.flatMap(r => Object.values(r.told ?? {}).map(turn => turn.to)))];
+    return open.length ? [...new Set(open.flatMap(r => Object.values(r.told ?? {}).map(turn => turn.to)))] : null;
   }
   /**
    * The turns open in this run, by step. Judged on the recorded evidence alone: a checkout that is being edited for a moment

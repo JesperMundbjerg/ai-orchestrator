@@ -497,41 +497,61 @@ test("a lead on talk v2 is told with the unlanded tool, in a terminal with the c
   assert.doesNotMatch(held.v2!, /\binbox /);
 });
 
-/** Ada's commit, clean, with a run on it that waits for whoever `waits` names; `at` answers who has been told, in order. */
-function withRun(waits: string[]) {
+/** Ada's commit, clean, with a run on it that waits for whoever `waits` names, null once there is none; `at` answers who has been told, in order. */
+function withRun(waits: string[] | null) {
   const run = { waits };
-  const d = direct({ waitsFor: (_team, _top, head) => (head === git(d.lane, "rev-parse", "HEAD") ? run.waits : []) });
+  const d = direct({ waitsFor: (_team, _top, head) => (head === git(d.lane, "rev-parse", "HEAD") ? run.waits : null) });
   git(d.lane, "add", ".");
   git(d.lane, "commit", "-qm", "b");
   return { ...d, run, at: (minutes: number, watch = d.watch) => { watch.tick(d.state(), T0 + minutes * MIN); return d.told.map((t) => t.to); } };
 }
 
-test("while an open run holds exactly this commit and waits for someone else, the agent and its lead hear nothing; the founder's hour runs on, and both hear once the run ends without landing", () => {
+test("while an open run holds exactly this commit and waits for someone else, nobody hears of it; once the run ends without landing the agent does, then its lead, and the founder an hour after", () => {
   const d = withRun(["rev"]);
-  for (const m of [0, 15, 20, 74]) assert.deepEqual(d.at(m), []);
+  for (const m of [0, 15, 20, 75, 300]) assert.deepEqual(d.at(m), []);
   assert.equal(d.watch.list()[0]!.stage, "watching", "nobody has been told");
-  assert.equal(d.founder.length, 0);
-  d.at(75);
-  assert.equal(d.founder.length, 1);
-  assert.doesNotMatch(d.founder[0]!, /was told/);
+  assert.equal(d.founder.length, 0, "however long the run takes");
   // Held back over a restart too.
   const again = new Unlanded(d.db, d.deps);
-  assert.deepEqual([d.at(80, again), d.at(100, again)], [[], []]);
-  d.run.waits = [];
-  assert.deepEqual(d.at(101, again), ["ada"]);
+  assert.deepEqual([d.at(310, again), d.at(330, again)], [[], []]);
+  d.run.waits = null;
+  assert.deepEqual(d.at(331, again), ["ada"]);
   assert.match(d.told[0]!.text, /holds 1 commit not on dev/);
-  assert.deepEqual(d.at(105, again), ["ada"], "its lead five minutes after it, as ever");
-  assert.deepEqual(d.at(106, again), ["ada", "lee"]);
+  assert.deepEqual(d.at(335, again), ["ada"], "its lead five minutes after it, as ever");
+  assert.deepEqual(d.at(336, again), ["ada", "lee"]);
   assert.match(d.told[1]!.text, /idle for 5 minutes since being told/);
-  assert.deepEqual(d.at(400, again), ["ada", "lee"]);
+  d.at(390, again);
+  assert.equal(d.founder.length, 0);
+  d.at(391, again);
+  assert.equal(d.founder.length, 1);
+  assert.match(d.founder[0]!, /for 60 minutes: .*; LEE was told/);
+  assert.deepEqual(d.at(700, again), ["ada", "lee"]);
   assert.equal(d.founder.length, 1, "each once");
+});
+
+test("the founder is not told while a run holds the commit, also when it waits for the agent who was told; edits it does not hold reach them after their hour as ever", () => {
+  const d = withRun(["ada"]);
+  assert.deepEqual([d.at(0), d.at(15), d.at(75), d.at(200)], [[], ["ada"], ["ada"], ["ada"]]);
+  assert.equal(d.founder.length, 0);
+  d.run.waits = null;
+  assert.deepEqual(d.at(201), ["ada", "lee"], "the lead's was held back, and the agent has had its minutes");
+  d.at(260);
+  assert.equal(d.founder.length, 0);
+  d.at(261);
+  assert.equal(d.founder.length, 1);
+  const edited = withRun(["rev"]);
+  writeFileSync(join(edited.lane, "c.txt"), "c\n");
+  for (const m of [0, 15, 74]) edited.at(m);
+  assert.equal(edited.founder.length, 0);
+  edited.at(75);
+  assert.equal(edited.founder.length, 1);
 });
 
 test("a run that ends because its commit landed leaves nothing to say", () => {
   const d = withRun(["rev"]);
   d.at(0); d.at(15);
   git(d.lane, "push", "-q", "origin", "HEAD:refs/heads/dev");
-  d.run.waits = [];
+  d.run.waits = null;
   // Within the sample's 20 s, so the last sample still says it has not landed.
   d.watch.tick(d.state(), T0 + 15 * MIN + 5000);
   assert.deepEqual(d.at(16), []);

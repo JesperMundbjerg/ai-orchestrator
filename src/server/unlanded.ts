@@ -11,7 +11,8 @@
 // Each stage comes due as above, but a reminder is held back while it asks nothing of whoever would read it (20-23 Dec: 164
 // in three days, 64 of them within 2 hours of the last one to the same agent): while an open pipeline run holds exactly this
 // commit and waits for someone else (the agent and the lead, each judged on its own), and for the agent also within 2 hours
-// of its last one, in any worktree. It is said once that is over, if the same state is still there. No other stage waits for it.
+// of its last one, in any worktree. It is said once that is over, if the same state is still there. The founder is told
+// nothing while a run holds this commit, whoever it waits for, and their hour starts again when it ends without landing.
 //
 // A state is the checkout's head plus a fingerprint of what is uncommitted. Any change to it, landing
 // it or cleaning it, starts over. An agent seen working (or waiting on the founder, or being switched
@@ -30,7 +31,7 @@
 // stage 1 the agent, 2 the lead (target "" when the lead was passed over), 3 the founder, its next_at the time the
 // next stage is due counted from the agent being told; `unlanded-waiting:<checkout>` is the lead told while the
 // agent waits on the founder; `unlanded-held:<checkout>` is the lead told of a hold; `unlanded-owed:<checkout>` and
-// `unlanded-owed-lead:<checkout>` are open while a reminder is held back. A new state resolves them all.
+// `unlanded-owed-lead:<checkout>` are open while a reminder is held back, `unlanded-run:<checkout>` while a run holds the state. A new state resolves them all.
 // `unlanded-agent:<agent>` is when that agent last read one; unlanded_watch keeps only the state, its hold and release.
 
 import type { DatabaseSync } from "node:sqlite";
@@ -81,8 +82,8 @@ export interface UnlandedDeps {
   /** The team's merge instruction as an agent is given it (unlanded-merge.ts); null when it has none. */
   merge(team: WorldTeam | null, top: string): string | null;
   runs(teamId: string, top: string): OpenRun[];
-  /** Whose turn it is in the open runs that hold exactly this commit in this checkout (Pipelines.waitsFor); nobody when none does. */
-  waitsFor?(teamId: string, top: string, head: string): string[];
+  /** Whose turn it is in the open runs that hold exactly this commit in this checkout (Pipelines.waitsFor); null when none does. */
+  waitsFor?(teamId: string, top: string, head: string): string[] | null;
   /** Agents being switched to another harness; the office does not touch their checkouts meanwhile. */
   switching(state: WorldState): ReadonlySet<string>;
   /** `v2`: the same for a session on talk v2, naming the office's tools; without it that session reads `text` too. */
@@ -163,6 +164,7 @@ export class Unlanded {
     this.nudges.resolve(`unlanded-held:${top}`, now);
     this.nudges.resolve(`unlanded-owed:${top}`, now);
     this.nudges.resolve(`unlanded-owed-lead:${top}`, now);
+    this.nudges.resolve(`unlanded-run:${top}`, now);
   }
 
   private begin(top: string, key: string, now: number): Row {
@@ -344,11 +346,11 @@ export class Unlanded {
     this.deps.tell(lead.id, withInboxPath(`${says}${inboxCommand(`unlanded release --path ${top}`)}.`), `${says}unlanded {action: release, path: ${top}}.`);
   }
 
-  /** Who may be reminded of this state now: `run`, not while an open run holds exactly this commit and waits for others only. */
-  private ready(team: WorldTeam | null, top: string, sample: Sample): { run(agentId: string): boolean; agent(agentId: string, now: number): boolean } {
-    const waits = team && !sample.uncommitted ? this.deps.waitsFor?.(team.id, top, sample.head) ?? [] : [];
-    const run = (id: string) => !waits.length || waits.includes(id);
-    return { run, agent: (id, now) => run(id) && this.nudges.due(`unlanded-agent:${id}`, now) };
+  /** Who may be reminded of this state now: `run`, not while an open run holds exactly this commit (`inRun`) and waits for others only. */
+  private ready(team: WorldTeam | null, top: string, sample: Sample): { inRun: boolean; run(agentId: string): boolean; agent(agentId: string, now: number): boolean } {
+    const waits = team && !sample.uncommitted ? this.deps.waitsFor?.(team.id, top, sample.head) ?? null : null;
+    const run = (id: string) => !waits?.length || waits.includes(id);
+    return { inRun: waits !== null, run, agent: (id, now) => run(id) && this.nudges.due(`unlanded-agent:${id}`, now) };
   }
 
   /** Says what is due for this state, one stage at a time and each once. Returns the row as it is after. */
@@ -364,7 +366,18 @@ export class Unlanded {
     const waitedLead = Math.min(waited, now - heard);
     const dueLead = c.held ? row.lead_at == null && now - c.since >= this.timing.founderAfterMs
       : row.agent_at != null && row.lead_at == null && waitedLead >= this.timing.leadAfterMs;
-    const dueFounder = !c.held && row.agent_at != null && row.founder_at == null && waited >= this.timing.founderAfterMs;
+    // The founder can do nothing about work a run has: their clock starts when it ends without landing, kept over a restart.
+    let waitedFounder = 0;
+    if (row.agent_at != null && row.founder_at == null) {
+      const key = `unlanded-run:${top}`;
+      const open = this.nudges.open(key);
+      if (this.ready(c.team, top, c.sample).inRun) { if (!open) this.nudges.say(key, { target: "", stage: 1, at: now, cooldownMs: null }); }
+      else {
+        if (open) this.nudges.resolve(key, now);
+        waitedFounder = Math.min(waited, now - (this.nudges.get(key)?.resolvedAt ?? 0));
+      }
+    }
+    const dueFounder = !c.held && row.agent_at != null && row.founder_at == null && waitedFounder >= this.timing.founderAfterMs;
     // Held back when it came due: said as soon as it may be, to someone idle as long as the stage asks.
     const owedAgent = row.agent_owed && !c.held && now - c.since >= this.timing.agentAfterMs;
     const owedLead = row.lead_owed && now - Math.max(c.since, heard) >= this.timing.leadAfterMs;
@@ -439,12 +452,12 @@ export class Unlanded {
       if (lead) this.deps.tell(lead.id, withInboxPath(`${says}inbox say ${here[0]!.name} "…"; or hold the reminders: ${inboxCommand(`unlanded hold "why" --path ${top}`)}.`),
         `${says}say to ${here[0]!.name}; or hold the reminders: unlanded {action: hold, path: ${top}, why}.`);
     }
-    if (dueFounder) {
+    if (dueFounder && !may.inRun) {
       const leadTold = this.row(top)?.lead_at;
       atomic(this.db, () => {
         this.nudges.say(`unlanded:${top}`, { target: "founder", stage: 3, at: now, cooldownMs: null });
         const lead = c.lead && !here.some((a) => a.id === c.lead!.id) ? c.lead : null;
-        this.deps.tellFounder(`${names(here)}${c.team ? ` (${c.team.name})` : ""} left unlanded work for ${minutes(waited)} minutes: ${what(fresh)} in ${basename(top)}${lead && leadTold ? `; ${lead.name} was told` : ""}.`, here.map((a) => a.id), now);
+        this.deps.tellFounder(`${names(here)}${c.team ? ` (${c.team.name})` : ""} left unlanded work for ${minutes(waitedFounder)} minutes: ${what(fresh)} in ${basename(top)}${lead && leadTold ? `; ${lead.name} was told` : ""}.`, here.map((a) => a.id), now);
       });
     }
     return this.row(top) ?? null;
