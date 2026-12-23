@@ -17,6 +17,8 @@ import { skiSpot, spot } from "./anywhere.ts";
 import { runPoint, type Run } from "./steer.ts";
 import { cablePoints, chair, liftStructure, offPisteObstacles, owlSkis, skierCarving, skierSitting, skierStanding, snowClod } from "./skiShapes.ts";
 import { mountain } from "./region.ts";
+import { OffPisteFlora } from "./offPisteFlora.ts";
+import { loadFlora } from "../../flora/model.ts";
 
 /** Chairs and skiers are drawn and animated only within this plan distance of the ski area, in view. */
 export const SKI_NEAR = 420;
@@ -53,6 +55,9 @@ interface Drawing {
   root: Group;
   massif: Mesh;
   lift: Group;
+  /** The off-piste's trees and rocks, once the flora is loaded, and the stand-ins' box they are seen in. */
+  flora: OffPisteFlora | null;
+  offPiste: Box3;
   movers: Group;
   chairs: InstancedMesh;
   skiers: InstancedMesh[];
@@ -104,10 +109,12 @@ export function Ski({ office }: { office: Rect }) {
     cableGeometry.translate(-OX, 0, -OZ);
     const cable = new LineSegments(cableGeometry, cableMaterial);
     for (const m of [structure, cable]) { m.frustumCulled = false; lift.add(m); }
-    // The off-piste's trees, rocks and stumps: one merged mesh, one draw call, culled out of view.
+    // The off-piste's trees, rocks and stumps: one merged mesh, one draw call, culled out of view;
+    // only the stumps once the flora draws the trees and rocks.
     const obstacles = new Mesh(offPisteObstacles(area).translate(-OX, 0, -OZ), solid);
     obstacles.name = "Ski mountain — off-piste obstacles";
     lift.add(obstacles);
+    const offPiste = new Box3().setFromBufferAttribute(obstacles.geometry.getAttribute("position") as BufferAttribute).translate(new Vector3(OX, 0, OZ)).expandByScalar(1);
     const movers = new Group();
     const chairs = new InstancedMesh(chair(), solid, CHAIRS);
     const skiers = [skierCarving(), skierStanding(), skierSitting()].map((g) => {
@@ -126,8 +133,17 @@ export function Ski({ office }: { office: Rect }) {
     puff.name = "Ski mountain — crash snow"; puff.frustumCulled = false; puff.visible = false;
     movers.add(puff);
     root.add(massif, lift, movers);
-    const d: Drawing = { root, massif, lift, movers, chairs, skiers, skis, puff, area, requested: false, request: () => {} };
+    const d: Drawing = { root, massif, lift, flora: null, offPiste, movers, chairs, skiers, skis, puff, area, requested: false, request: () => {} };
     drawing.current = d;
+    let gone = false;
+    loadFlora(gl).then((model) => gone || !model ? null : new OffPisteFlora(model, area, OX, OZ).warm(gl, camera, scene)).then((flora) => {
+      if (!flora || gone) { flora?.dispose(); return; }
+      d.flora = flora;
+      lift.add(flora.group);
+      obstacles.geometry.dispose();
+      obstacles.geometry = offPisteObstacles(area, true).translate(-OX, 0, -OZ);
+      invalidate();
+    }, (error: unknown) => console.error("the flora model did not load; the off-piste keeps its simple trees", error));
     // Laps: skied into the lift line (or a chair clicked on skis), the chair takes the eagle up with
     // its skis on; at the top it glides off onto the pair's spot (the pair is the one on its feet)
     // and steers on from there, as from a click on the pair.
@@ -228,6 +244,8 @@ export function Ski({ office }: { office: Rect }) {
       owlLift.riding = null;
       owlLift.skiing = null;
       worker?.terminate();
+      gone = true;
+      d.flora?.dispose();
       drawing.current = null;
       scene.remove(root);
       for (const m of [chairs, puff, ...skiers]) m.dispose();
@@ -271,6 +289,10 @@ export function Ski({ office }: { office: Rect }) {
     d.massif.visible = massifSeen && d.massif.geometry.getAttribute("position") !== undefined;
     d.lift.visible = skiSeen && distance < LIFT_FAR;
     d.movers.visible = skiSeen && distance < SKI_NEAR;
+    if (d.flora) {
+      d.flora.group.visible = d.lift.visible && s.frustum.intersectsBox(d.offPiste);
+      if (d.flora.group.visible) d.flora.look(x, camera.position.y, z);
+    }
     d.root.visible = d.massif.visible || d.lift.visible;
     skiStatus.massif = d.massif.visible; skiStatus.lift = d.lift.visible; skiStatus.movers = d.movers.visible;
     skiStatus.animating = d.movers.visible;

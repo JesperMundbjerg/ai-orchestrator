@@ -221,14 +221,16 @@ export function cablePoints(area: SkiArea): Float32Array {
 
 const NEEDLES = ["#2c5640", "#355f45", "#2a4d3b"], SNOW_CAP = "#eef2f7", BARK = "#5b4330", STONE = ["#8a867d", "#7b776f", "#96918a"];
 /**
- * The off-piste's trees, rocks and stumps (offPiste.ts), in world space, one merged geometry: one
+ * The off-piste's trees, rocks and stumps (offPiste.ts), or the stumps alone once the flora draws the
+ * rest (offPisteFlora.ts), in world space, one merged geometry: one
  * draw call for all of them. Each is drawn as wide at the eagle's height as what the eagle meets
  * of it: a young spruce's lowest branches sweep down to the snow, a rock's flank, a stump. Their
  * feet sit at the lowest snow under them, so none floats on the slope.
  */
-export function offPisteObstacles(area: SkiArea): BufferGeometry {
+export function offPisteObstacles(area: SkiArea, stumpsOnly = false): BufferGeometry {
   const m = new Parts();
   OBSTACLES.forEach((o, n) => {
+    if (stumpsOnly && o.kind !== OBSTACLE.stump) return;
     let y = Infinity;
     for (let k = 0; k < 6; k++) y = Math.min(y, area.groundAt(o.x + Math.sin(k) * o.r, o.z + Math.cos(k) * o.r));
     const z = o.size, turn: V3 = [0, o.yaw, 0];

@@ -2,15 +2,18 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { BufferGeometry, BufferAttribute, Group, Matrix4, MeshBasicMaterial, Texture, Vector3 } from "three";
+import { BufferGeometry, BufferAttribute, Group, type WebGLRenderer, Matrix4, MeshBasicMaterial, Texture, Vector3 } from "three";
 import { FOREST, Forest, LAST, shapesOf } from "../src/ui/world/flora/forest.ts";
 import { GARDEN, rockStanding, treeStanding } from "../src/ui/world/flora/garden.ts";
 import { SHADE_ROOM } from "../src/ui/world/flora/groundShade.ts";
 import { BAND, STEP, Stand, drawnAt } from "../src/ui/world/flora/stand.ts";
+import { OFF_PISTE, offPisteStanding } from "../src/ui/world/regions/mountain/offPisteFlora.ts";
+import { OBSTACLE, OBSTACLES } from "../src/ui/world/regions/mountain/offPiste.ts";
+import { SkiArea } from "../src/ui/world/regions/mountain/ski.ts";
 import { HEADROOM, plantGarden, treesRound } from "../src/ui/world/planting.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { MAX_CHUNKS, generate, ground, wanted } from "../src/ui/world/wilds/land.ts";
-import type { FloraModel } from "../src/ui/world/flora/model.ts";
+import { FloraStore, type FloraModel } from "../src/ui/world/flora/model.ts";
 
 const file = readFileSync(new URL("../src/ui/world/models/flora.glb", import.meta.url));
 const length = file.readUInt32LE(12), doc = JSON.parse(file.toString("utf8", 20, 20 + length)), bin = file.subarray(28 + length);
@@ -105,4 +108,65 @@ test("the garden's trees and rocks come out as planned: their height, their crow
   stand.plant([...garden.trees, ...outside].map((t) => treeStanding(m, t)));
   assert.equal(stand.look(0, 2, 0), true);
   stand.dispose();
+});
+
+test("the off-piste's trees and rocks are as wide as what the eagle meets of them, stand in the snow, and all have room", () => {
+  const m = model(), area = new SkiArea(office), all = offPisteStanding(m, area, 0, 0), solid = OBSTACLES.filter((o) => o.kind !== OBSTACLE.stump);
+  assert.equal(all.length, solid.length);
+  all.forEach((t, i) => {
+    const o = solid[i]!, wide = Math.hypot(t.matrix[0]!, t.matrix[2]!), { crown, top } = shapes.get(t.shapes[0]!)!.fit;
+    assert.ok(Math.hypot(t.x - o.x, t.z - o.z) < 1e-9 && Math.abs(crown * wide - o.r) < 0.02, `${t.shapes[0]} ${i}: ${(crown * wide).toFixed(2)} m wide, met at ${o.r.toFixed(2)} m`);
+    assert.ok(t.y <= area.groundAt(o.x, o.z) + 0.3 && t.y > area.groundAt(o.x, o.z) - 1.5, `${i} stands in the snow`);
+    if (o.kind === OBSTACLE.pine) assert.ok(top * t.matrix[5]! > 2.4 && top * t.matrix[5]! < 4.9, "a young spruce");
+  });
+  // From any eye over it, near the snow, every one is drawn by some version and none is left out for room.
+  for (const a of solid) for (const [dx, dz] of [[0, 0], [6, 0], [-6, 0], [0, 6], [0, -6]] as const) {
+    const eye = [a.x + dx, area.groundAt(a.x, a.z) + 2, a.z + dz] as const, used = new Map<string, number>();
+    for (const t of all) {
+      const d = Math.hypot(t.x - eye[0], t.y + 2 - eye[1], t.z - eye[2]), by = t.shapes.filter((s) => drawnAt(OFF_PISTE.get(s)!, d));
+      assert.ok(by.length, `drawn at ${d.toFixed(0)} m`);
+      for (const s of by) used.set(s, (used.get(s) ?? 0) + 1);
+    }
+    for (const [s, n] of used) assert.ok(n <= OFF_PISTE.get(s)!.room, `${s}: ${n}`);
+  }
+});
+
+test("the flora's images are read once for the garden and the forest together, let go once up, and read again for another renderer or after the GPU's memory is lost", async () => {
+  class Bitmap { closed = false; close() { this.closed = true; } }
+  const real = globalThis.ImageBitmap;
+  (globalThis as { ImageBitmap: unknown }).ImageBitmap = Bitmap;
+  try {
+    let reads = 0, broken = false;
+    const read = async () => { reads++; if (broken) throw new Error("offline"); const m = model(); for (const t of [m.map, m.normalMap]) { t.image = new Bitmap(); t.needsUpdate = true; } return m; };
+    const renderer = () => { const sent: boolean[] = []; return { sent, domElement: new EventTarget(), initTexture(t: Texture) { sent.push(!(t.image as Bitmap).closed); } }; };
+    const as = (r: ReturnType<typeof renderer>) => r as unknown as WebGLRenderer;
+    const settle = () => new Promise((r) => setTimeout(r, 5));
+    const store = new FloraStore(read), first = renderer();
+    await store.preload();
+    const flora = store.now(as(first))!;
+    assert.ok(flora, "drawn at once after the preload");
+    const images = () => [flora.map, flora.normalMap].map((t) => (t.image as Bitmap).closed);
+    assert.deepEqual(images(), [false, false]);
+    assert.deepEqual(await Promise.all([store.load(as(first)), store.load(as(first))]), [flora, flora]);
+    assert.deepEqual([reads, first.sent, images()], [1, [true, true], [true, true]]);
+    assert.equal(store.now(as(first)), flora);
+    // The office opened again: nothing to draw until the images are back, in the same textures.
+    const second = renderer();
+    assert.equal(store.now(as(second)), null);
+    assert.equal(await store.load(as(second)), flora);
+    assert.deepEqual([reads, second.sent, images()], [2, [true, true], [true, true]]);
+    // The GPU's memory lost: the old renderer no longer matters, the one in use reads them again.
+    first.domElement.dispatchEvent(new Event("webglcontextrestored")); await settle();
+    assert.equal(reads, 2);
+    second.domElement.dispatchEvent(new Event("webglcontextrestored"));
+    assert.equal(flora.map.version, 0, "nothing to upload until then");
+    await settle();
+    assert.deepEqual([reads, second.sent.length, images()], [3, 4, [true, true]]);
+    assert.ok(flora.map.version > 0);
+    // Not to be had: said, and the office goes without.
+    broken = true;
+    const third = renderer(), say = console.error; console.error = () => {};
+    try { assert.equal(await store.load(as(third)), null); } finally { console.error = say; }
+    assert.ok(store.lacks(as(third)) && !store.lacks(as(second)));
+  } finally { globalThis.ImageBitmap = real; }
 });

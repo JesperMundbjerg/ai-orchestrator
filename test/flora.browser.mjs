@@ -6,6 +6,7 @@
 //
 // FLORA_GPU=1 measures the GPU's milliseconds a frame there, 1728×1080 at the office's highest pixel ratio (run alone).
 // FLORA_LAYERS=1 counts how many layers of flora are shaded over each pixel (a build with the flora only).
+// FLORA_AGAIN=1 opens the office again, then loses and restores the GPU's memory: garden and forest must look the same after each.
 // FLORA_FLIGHT=1 takes a flight straight ahead at 9 m/s, 30 exact frames a second (flight/*.jpg).
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -27,6 +28,8 @@ const SPOTS = {
   mountain: look([-60, 330], [-130, 380], 0.12, 0.1),
   slope: look([-172, 372], [-150, 310], -0.22),
   lift: look([-191, 328], [-120, 330], -0.3, 0.6),
+  offpiste: look([-168, 393], [-131, 377], -0.12, 0.3), // the off-piste's own trees, from the run
+  offpistefar: look([-60, 330], [-140, 382], 0.2, 25), // and from off the mountain
 };
 const only = process.env.FLORA_SPOTS?.split(","), gpuRun = !!process.env.FLORA_GPU, layersRun = !!process.env.FLORA_LAYERS;
 
@@ -113,6 +116,33 @@ try {
       spot.gpuMs = { median: ms[ms.length >> 1], p90: ms[Math.floor(ms.length * 0.9)], n: ms.length };
     }
     console.log(name, JSON.stringify(spot));
+  }
+  if (process.env.FLORA_AGAIN) {
+    // The share of the picture's pixels that differ clearly; animals and chairs move a little, a lost atlas turns trees black.
+    const differ = (a, b) => page.evaluate(async (both) => {
+      const [p, q] = await Promise.all(both.map(async (s) => { const i = new Image(); i.src = `data:image/png;base64,${s}`; await i.decode(); const c = new OffscreenCanvas(i.width, i.height).getContext("2d"); c.drawImage(i, 0, 0); return c.getImageData(0, 0, i.width, i.height).data; }));
+      let n = 0;
+      for (let k = 0; k < p.length; k += 4) if (Math.abs(p[k] - q[k]) + Math.abs(p[k + 1] - q[k + 1]) + Math.abs(p[k + 2] - q[k + 2]) > 60) n++;
+      return n / (p.length / 4);
+    }, [a.toString("base64"), b.toString("base64")]);
+    // The garden and the forest, which share the model.
+    const shots = async (name) => {
+      const both = [];
+      for (const [place, at] of [["garden", { x: 0, z: 8.8, yaw: 0, pitch: -0.12 }], ["forest", SPOTS.wood]]) { await arrive(at); await settle(3000); both.push(await page.screenshot({ path: join(out, `again-${name}-${place}.png`) })); }
+      return both;
+    };
+    const changed = async (name) => { const now = await shots(name); return [await differ(first[0], now[0]), await differ(first[1], now[1])]; };
+    const first = await shots("first");
+    await page.evaluate(() => { location.hash = "#/"; }); await settle(1000);
+    await page.evaluate(() => { location.hash = "#/world"; });
+    for (let i = 0; i < 10; i++) { await settle(100); await page.screenshot({ path: join(out, `opening-${i}.png`) }); } // the trees are in the first picture that has the office
+    await settle(5000);
+    const reopened = await changed("reopened");
+    await page.evaluate(() => { window.__lose = window.__gl.getExtension("WEBGL_lose_context"); window.__lose.loseContext(); }); await settle(500);
+    await page.evaluate(() => window.__lose.restoreContext()); await settle(6000);
+    const restored = await changed("restored");
+    console.log("again", JSON.stringify({ reopened, restored }));
+    assert.ok([...reopened, ...restored].every((share) => share < 0.03), "garden and forest look the same after the office is opened again and after the GPU's memory is lost");
   }
   if (process.env.FLORA_FLIGHT) {
     const dir = join(out, "flight"); await mkdir(dir, { recursive: true });

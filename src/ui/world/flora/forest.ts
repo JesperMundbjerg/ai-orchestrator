@@ -45,10 +45,8 @@ export class Forest {
   readonly shade: GroundShade;
   private readonly material: MeshLambertMaterial;
   private readonly group = new Group();
-  private readonly model: FloraModel;
   /** `ground`: the height of the drawn land, which the patches lie along. */
   constructor(model: FloraModel, root: Group, ground: (x: number, z: number) => number) {
-    this.model = model;
     this.group.name = "Forest";
     root.add(this.group);
     this.material = hazed(floraMaterial(model.map, model.normalMap), "near");
@@ -56,12 +54,11 @@ export class Forest {
     this.shade = new GroundShade(this.group, ground);
   }
   /**
-   * Readies it for its first frame without holding one up: the atlas goes to the GPU with room for a
-   * frame between its two pictures, and the shaders compile beside the page. Hidden until then.
+   * Readies it for its first frame without holding one up: its shaders compile beside the page (the
+   * atlas is on the GPU already, model.ts). Hidden until then.
    */
   async warm(gl: WebGLRenderer, camera: Camera, scene: Scene): Promise<this> {
     this.group.visible = false;
-    for (const t of [this.model.map, this.model.normalMap]) { gl.initTexture(t); await new Promise((r) => setTimeout(r, 30)); }
     await gl.compileAsync(this.group, camera, scene);
     this.group.visible = true;
     return this;

@@ -134,7 +134,7 @@ export function Wilds({ office }: { office: Rect }) {
     gl.domElement.addEventListener("webglcontextrestored", restored);
     let stopped = false, busy = false;
     // The flora loads beside the land, readied before it is shown; then the stand-ins and their buffers go.
-    loadFlora().then((model) => stopped ? null : new Forest(model, root, (x, z) => ground(x, z, office)).warm(gl, camera, scene)).then((forest) => {
+    loadFlora(gl).then((model) => stopped || !model ? null : new Forest(model, root, (x, z) => ground(x, z, office)).warm(gl, camera, scene)).then((forest) => {
       if (!forest || stopped) { forest?.dispose(); return; }
       d.forest = forest;
       for (const mesh of plants.values()) { root.remove(mesh); mesh.geometry.dispose(); mesh.dispose(); }
