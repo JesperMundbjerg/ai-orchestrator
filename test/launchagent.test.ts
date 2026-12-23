@@ -11,8 +11,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symli
 import { join } from "node:path";
 import { createInboxServer } from "../src/server/http.ts";
 import {
-  agentEnv, agentFile, atLogin, Awake, fromLaunchAgent, LABEL, LaunchAgent, mergeSearchPath, officePlist, plistArgs, readShellPath, runPid, stableNode, switchedOff,
-  type Launchctl, type LaunchctlResult,
+  agentEnv, agentFile, anyWorking, atLogin, Awake, fromLaunchAgent, LABEL, LaunchAgent, mergeSearchPath, officePlist, plistArgs, powerIn, readShellPath, runPid, stableNode, switchedOff,
+  type AwakeOptions, type Launchctl, type LaunchctlResult, type Power,
 } from "../src/server/launchagent.ts";
 import { FOUNDER_INTEGRATIONS, restartPlan } from "../scripts/restart-office.ts";
 import { assertScratchEnvironment } from "../scripts/lib/scratch-office.ts";
@@ -132,7 +132,7 @@ test("the founder's install writes the one file, private, and loads nothing; lau
   let job: LaunchctlResult = { ok: false, output: "Could not find service", code: 113 };
   const { agent, calls, home } = liveOffice(t, {}, { print: () => job, "print-disabled": () => ({ ok: true, output: disabled, code: 0 }) });
   assert.deepEqual(await agent.state(), {
-    mac: true, offered: true, file: agentFile(home), installed: false, loaded: false, runsThis: false, switchedOff: false, awake: false,
+    mac: true, offered: true, file: agentFile(home), installed: false, loaded: false, runsThis: false, switchedOff: false, awake: null,
   });
   assert.deepEqual(calls, [], "nothing installed and not started by launchd: launchd is not asked");
 
@@ -257,31 +257,128 @@ function fakeChild() {
   return child;
 }
 
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const settled = () => new Promise((r) => setImmediate(r));
+
+/** An Awake on a made-up Mac: its power, its clock, and every caffeinate it started. */
+function awakeOn(power: Power | null, options: AwakeOptions = {}) {
+  const mac = { power, now: new Date(2026, 11, 23, 23, 0, 0).getTime() };
+  const started: { flags: string[]; child: ReturnType<typeof fakeChild> }[] = [];
+  const awake = new Awake({
+    start: (flags) => { const child = fakeChild(); started.push({ flags, child }); return child as never; },
+    power: async () => mac.power, now: () => mac.now, idleMs: 30, ...options,
+  });
+  return { mac, started, awake };
+}
+
 test("the office launchd runs keeps the Mac awake while an agent works, once, and lets it go when nobody has for a while", async () => {
-  const started: ReturnType<typeof fakeChild>[] = [];
-  const awake = new Awake({ start: () => { const c = fakeChild(); started.push(c); return c as never; }, idleMs: 30 });
+  let asked = 0;
+  const { awake, started } = awakeOn("mains", { power: async () => { asked += 1; return "mains"; } });
   awake.update(false);
+  await settled();
   assert.equal(started.length, 0, "nobody works: nothing held");
   awake.update(true);
   awake.update(true);
+  await settled();
   assert.equal(started.length, 1, "one assertion, however many agents work");
-  assert.equal(awake.holding(), true);
+  assert.equal(asked, 1, "and the power is asked for once at a time");
+  assert.equal(awake.holding(), "mains");
   awake.update(false);
-  await new Promise((r) => setTimeout(r, 10));
+  await wait(5);
   awake.update(true);
-  await new Promise((r) => setTimeout(r, 40));
-  assert.deepEqual(started[0]!.killed, [], "a pause shorter than the wait lets nothing go");
+  await wait(50);
+  assert.deepEqual(started[0]!.child.killed, [], "a pause shorter than the wait lets nothing go");
   awake.update(false);
-  await new Promise((r) => setTimeout(r, 60));
-  assert.deepEqual(started[0]!.killed, ["SIGTERM"], "let go: only the child it started is signalled");
-  assert.equal(awake.holding(), false);
+  await wait(60);
+  assert.deepEqual(started[0]!.child.killed, ["SIGTERM"], "let go: only the child it started is signalled");
+  assert.equal(awake.holding(), null);
   awake.update(true);
-  started[1]!.emit("exit", 0);
-  assert.equal(awake.holding(), false, "one that ended by itself is not held");
+  await settled();
+  started[1]!.child.emit("exit", 0);
+  assert.equal(awake.holding(), null, "one that ended by itself is not held");
   awake.update(true);
+  await settled();
   assert.equal(started.length, 3, "and is started again while agents work");
   awake.stop();
-  assert.deepEqual(started[2]!.killed, ["SIGTERM"]);
+  assert.deepEqual(started[2]!.child.killed, ["SIGTERM"]);
+  awake.update(true);
+  awake.stop();
+  await settled();
+  assert.equal(started.length, 3, "stopped while it asked for the power: nothing is started after");
+});
+
+test("on mains the Mac is held with -i -s, on battery with -i as before, and never anything that lights the screen; a changed source changes the lock with no moment without one", async () => {
+  const { awake, mac, started } = awakeOn("battery", { everyMs: 10 });
+  awake.begin();
+  awake.update(true);
+  await settled();
+  assert.deepEqual(started.map((s) => s.flags), [["-i"]]);
+  assert.equal(awake.holding(), "battery");
+  mac.power = "mains";
+  await wait(40);
+  assert.deepEqual(started.map((s) => s.flags), [["-i"], ["-i", "-s"]], "plugged in: one new lock");
+  assert.deepEqual(started.map((s) => s.child.killed), [["SIGTERM"], []]);
+  started[0]!.child.emit("exit", 0);
+  assert.equal(awake.holding(), "mains", "the old one's end lets nothing go");
+  mac.power = null;
+  await wait(40);
+  assert.equal(started.length, 2, "a look that says nothing changes nothing held");
+  mac.power = "battery";
+  await wait(40);
+  assert.deepEqual(started.at(-1)!.flags, ["-i"]);
+  assert.equal(awake.holding(), "battery");
+  awake.stop();
+  const unknown = awakeOn(null);
+  unknown.awake.update(true);
+  await settled();
+  assert.deepEqual(unknown.started.map((s) => s.flags), [["-i"]], "a Mac that does not say: as on battery");
+  unknown.awake.stop();
+  assert.equal(powerIn("Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t100%; charged;"), "mains");
+  assert.equal(powerIn("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t80%; discharging;"), "battery");
+  assert.equal(powerIn(""), null);
+});
+
+test("only an agent that works holds the Mac: one stopped at a usage limit, asking or free does not", () => {
+  assert.equal(anyWorking([{ status: "blocked" }, { status: "idle" }, { status: "done" }, { status: "unknown" }]), false);
+  assert.equal(anyWorking([{ status: "blocked" }, { status: "working" }]), true);
+});
+
+test("the night's record: when the lock was taken and let go, and each gap in time that means the Mac slept, with what was held during it", async (t) => {
+  const log = join(tempDir(t, "awake"), "awake.log");
+  const { awake, mac, started } = awakeOn("mains", { log, everyMs: 10, idleMs: 1 });
+  const lines = () => readFileSync(log, "utf8").trimEnd().split("\n");
+  const minutes = (n: number) => { mac.now += n * 60_000; };
+  awake.begin();
+  awake.update(true);
+  await settled();
+  minutes(1);
+  await wait(30);
+  awake.update(false);
+  await wait(30);
+  minutes(15);
+  // Woken: an agent goes on before the office has looked at the time.
+  awake.update(true);
+  await settled();
+  minutes(20);
+  await wait(30);
+  awake.stop();
+  assert.equal(started.length, 2);
+  assert.deepEqual(lines(), [
+    "2026-12-23 23:00:00  office started",
+    "2026-12-23 23:00:00  lock taken: -i -s, on mains",
+    "2026-12-23 23:01:00  lock let go: nobody works",
+    "2026-12-23 23:16:00  GAP 23:01:00 to 23:16:00 (15 min): the Mac slept, no lock held",
+    "2026-12-23 23:16:00  lock taken: -i -s, on mains",
+    "2026-12-23 23:36:00  GAP 23:16:00 to 23:36:00 (20 min): the Mac slept, though the lock was held (-i -s)",
+    "2026-12-23 23:36:00  lock let go: the office stops",
+    "2026-12-23 23:36:00  office stopped",
+  ]);
+  writeFileSync(log, `${Array.from({ length: 5_000 }, (_, i) => `line ${i}`).join("\n")}\n`);
+  const next = awakeOn("mains", { log });
+  next.awake.begin();
+  next.awake.stop();
+  assert.ok(lines().length <= 1_002, "it does not grow for ever");
+  assert.ok(lines().includes("line 4999"), "the newest lines are the ones kept");
 });
 
 test("restart-office hands the office to launchd when the agent is installed, and lets a removed one's job go; the founder's script offers it, a scratch office never", () => {

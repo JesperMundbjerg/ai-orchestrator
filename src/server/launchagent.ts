@@ -13,7 +13,7 @@
 // (mergeSearchPath) and src/core/userBin.ts (readLoginShellPath, parseMarkedPath, installerDirs, the quiet startup).
 
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -311,18 +311,18 @@ export interface LaunchAgentOptions {
   root?: string;
   execPath?: string;
   launchctl?: Launchctl;
-  /** Whether the office holds its power assertion now (Awake). */
-  awake?: () => boolean;
+  /** What the office keeps the Mac awake on now, or null while it does not (Awake). */
+  awake?: () => Power | null;
 }
 
 export class LaunchAgent {
-  private readonly o: Required<Omit<LaunchAgentOptions, "awake">> & { awake: () => boolean };
+  private readonly o: Required<Omit<LaunchAgentOptions, "awake">> & { awake: () => Power | null };
 
   constructor(options: LaunchAgentOptions) {
     this.o = {
       startedByAgent: false, env: process.env, home: homedir(), accountHome: userInfo().homedir, uid: userInfo().uid,
       pid: process.pid, platform: process.platform, root: ROOT, execPath: process.execPath, launchctl: systemLaunchctl,
-      awake: () => false, ...options,
+      awake: () => null, ...options,
     };
   }
 
@@ -398,51 +398,163 @@ export class LaunchAgent {
 
 // ---- Keeping the Mac awake while an agent works (an office launchd runs only).
 
+export type Power = "mains" | "battery";
+
 export interface AwakeOptions {
-  /** Starts the assertion: `caffeinate -i -w <office pid>`, which also ends with the office. */
-  start?: () => ChildProcess;
+  /** Starts the assertion: `caffeinate <flags> -w <office pid>`, which also ends with the office. */
+  start?: (flags: string[]) => ChildProcess;
+  /** What the Mac runs on; null when it does not say. */
+  power?: () => Promise<Power | null>;
   /** How long nobody works before it is let go, so a pause between turns does not flap it. */
   idleMs?: number;
+  /** How often the power is looked at again while it is held, and a gap in time looked for. */
+  everyMs?: number;
+  now?: () => number;
+  /** Where each night's record goes; none is kept without it. */
+  log?: string;
 }
 
+/** A look this much later than it was due means the Mac slept in between. */
+const SLEPT_MS = 60_000;
+/** Lines of the record kept when an office starts: many nights of them. */
+const KEPT_LINES = 1_000;
+
+/** Whether anybody works now. One that stopped at a usage limit, asks something or is free does not, and the Mac may sleep. */
+export const anyWorking = (live: readonly { status: string }[]): boolean => live.some((agent) => agent.status === "working");
+
+/** `pmset -g ps` names the source on its first line; it takes a few milliseconds and needs no rights. */
+export const powerIn = (output: string): Power | null => (/'AC Power'/.test(output) ? "mains" : /'(Battery|UPS) Power'/.test(output) ? "battery" : null);
+const powerNow = (): Promise<Power | null> => new Promise((resolve) => {
+  execFile("/usr/bin/pmset", ["-g", "ps"], { timeout: 5_000 }, (err, stdout) => resolve(err ? null : powerIn(stdout)));
+});
+
 /**
- * Holds `caffeinate -i` (no idle sleep; a closed lid still sleeps the Mac) while any agent works, and lets it go once nobody
- * has for `idleMs`. Only the child it started is ever signalled.
+ * Keeps the Mac awake while any agent works, and lets it go once nobody has for `idleMs`. On mains with `-i -s`: `-i` alone
+ * (no idle sleep) has no effect on a Mac in a dark wake (IOPMLib.h), so one that fell asleep while everybody waited and woke
+ * for a minute slept again under it. On battery, or when the Mac does not say, `-i` alone. Never `-d` or `-u`: the screen
+ * goes dark as it always does. Only a child it started is ever signalled. What it did, and each gap in time that means the
+ * Mac slept, goes to a small record a person can read.
  */
 export class Awake {
-  private child: ChildProcess | null = null;
+  private held: { child: ChildProcess; on: Power; flags: string } | null = null;
+  private wanted = false;
+  private looking = false;
   private idle: ReturnType<typeof setTimeout> | null = null;
-  private readonly start: () => ChildProcess;
-  private readonly idleMs: number;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private last = 0;
+  private readonly o: Required<Omit<AwakeOptions, "log">> & { log: string | null };
 
   constructor(options: AwakeOptions = {}) {
-    this.start = options.start ?? (() => spawn("/usr/bin/caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" }));
-    this.idleMs = options.idleMs ?? 60_000;
+    this.o = {
+      start: (flags) => spawn("/usr/bin/caffeinate", [...flags, "-w", String(process.pid)], { stdio: "ignore" }),
+      power: powerNow, idleMs: 60_000, everyMs: 30_000, now: () => Date.now(), ...options, log: options.log ?? null,
+    };
   }
 
-  holding(): boolean {
-    return this.child !== null;
+  /** What it is held on now, or null while it is not. */
+  holding(): Power | null {
+    return this.held?.on ?? null;
+  }
+
+  /** The office has started: from here the time is watched, also while nobody works. */
+  begin(): void {
+    if (this.timer) return;
+    if (this.o.log) {
+      try {
+        const lines = readFileSync(this.o.log, "utf8").split("\n");
+        if (lines.length > KEPT_LINES) writeFileSync(this.o.log, lines.slice(-KEPT_LINES).join("\n"));
+      } catch { /* the first night has none */ }
+    }
+    this.last = this.o.now();
+    this.note("office started");
+    this.timer = setInterval(() => this.look(), this.o.everyMs);
+    this.timer.unref?.();
   }
 
   update(working: boolean): void {
     if (working) {
       if (this.idle) { clearTimeout(this.idle); this.idle = null; }
-      if (this.child) return;
-      const child = this.start();
-      this.child = child;
-      child.once("exit", () => { if (this.child === child) this.child = null; });
-      child.once("error", () => { if (this.child === child) this.child = null; });
+      this.wanted = true;
+      if (!this.held) void this.hold();
       return;
     }
-    if (!this.child || this.idle) return;
-    this.idle = setTimeout(() => { this.idle = null; this.stop(); }, this.idleMs);
+    if (!this.wanted || this.idle) return;
+    this.idle = setTimeout(() => { this.idle = null; this.letGo("nobody works"); }, this.o.idleMs);
     this.idle.unref?.();
   }
 
   stop(): void {
     if (this.idle) { clearTimeout(this.idle); this.idle = null; }
-    const child = this.child;
-    this.child = null;
-    if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    this.letGo("the office stops");
+    if (this.timer) { clearInterval(this.timer); this.timer = null; this.note("office stopped"); }
   }
+
+  /** Every `everyMs`: whether the Mac slept since the last look, and whether what is held fits the power it runs on now. */
+  private look(): void {
+    this.gap();
+    if (this.wanted) void this.hold();
+  }
+
+  /** Also asked before the lock changes hands, so a gap is told with what was held during it, not what was taken after waking. */
+  private gap(): void {
+    if (!this.timer) return;
+    const at = this.o.now();
+    const from = this.last;
+    this.last = at;
+    if (at - from >= this.o.everyMs + SLEPT_MS) {
+      this.note(`GAP ${clock(from).slice(11)} to ${clock(at).slice(11)} (${Math.round((at - from) / 60_000)} min): the Mac slept, ${this.held ? `though the lock was held (${this.held.flags})` : "no lock held"}`);
+    }
+  }
+
+  private async hold(): Promise<void> {
+    if (this.looking) return;
+    this.looking = true;
+    const power = await this.o.power().catch(() => null).finally(() => { this.looking = false; });
+    // One look that says nothing changes nothing that is held.
+    const on = power ?? this.held?.on ?? "battery";
+    if (!this.wanted || this.held?.on === on) return;
+    this.gap();
+    const flags = on === "mains" ? ["-i", "-s"] : ["-i"];
+    const before = this.held?.child;
+    const child = this.o.start(flags);
+    const held = { child, on, flags: flags.join(" ") };
+    this.held = held;
+    const ended = (): void => {
+      if (this.held !== held) return;
+      this.gap();
+      this.held = null;
+      this.note("lock ended by itself");
+    };
+    child.once("exit", ended);
+    child.once("error", ended);
+    this.note(`lock taken: ${held.flags}, on ${power ?? "a power source it could not read"}`);
+    // The new one holds before the old one goes, so nothing is let through in between.
+    if (before) end(before);
+  }
+
+  private letGo(why: string): void {
+    this.gap();
+    this.wanted = false;
+    const held = this.held;
+    this.held = null;
+    if (!held) return;
+    this.note(`lock let go: ${why}`);
+    end(held.child);
+  }
+
+  private note(what: string): void {
+    if (!this.o.log) return;
+    try { appendFileSync(this.o.log, `${clock(this.o.now())}  ${what}\n`); } catch { /* the record is a help: a full disk stops nothing */ }
+  }
+}
+
+function end(child: ChildProcess): void {
+  if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+}
+
+/** This Mac's own time, as a person reads it: 2026-12-23 23:10:05. */
+function clock(at: number): string {
+  const d = new Date(at);
+  const two = (n: number): string => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
 }

@@ -38,7 +38,7 @@ import { Moves } from "./sdk/move.ts";
 import { conversationRuns, restartMarks } from "./sdk/restart-mark.ts";
 import { CARRY_ON_ABOUT, leaveCut, resumeAtLogin, type StayedDown, stayedDownText } from "./sdk/login-resume.ts";
 import { SdkPreview } from "./sdk/preview.ts";
-import { Awake, LaunchAgent } from "./launchagent.ts";
+import { anyWorking, Awake, LaunchAgent } from "./launchagent.ts";
 import { ProjectServers } from "./projectserver.ts";
 
 /** Why something changed, as the services say it and the board's event stream carries it. */
@@ -358,10 +358,10 @@ export function createOffice(config: OfficeConfig): Office {
   const usage = new Usage(db, undefined, config.usageRoots ?? USAGE_ROOTS);
   // Claude sessions in the office, a preview in Settings: off by default, and while off no start path runs one.
   const sdkPreview = new SdkPreview(db);
-  // An office launchd started keeps the Mac from idle sleep while an agent works (launchagent.ts); no other office does.
-  const awake = config.launchAgent?.startedByAgent ? new Awake() : null;
+  // An office launchd started keeps the Mac awake while an agent works (launchagent.ts); no other office does.
+  const awake = config.launchAgent?.startedByAgent ? new Awake({ log: join(dir, "awake.log") }) : null;
   const launchAgent = config.launchAgent
-    ? new LaunchAgent({ dataDir: dir, port: config.launchAgent.port, startedByAgent: config.launchAgent.startedByAgent, awake: () => awake?.holding() ?? false })
+    ? new LaunchAgent({ dataDir: dir, port: config.launchAgent.port, startedByAgent: config.launchAgent.startedByAgent, awake: () => awake?.holding() ?? null })
     : undefined;
   const projectServers = launchAgent && new ProjectServers({ dataDir: dir, refusal: () => launchAgent.refusal(),
     projects: () => world.snapshot().repositories.flatMap(({ root, adapter }) => adapter?.mainServer ? [{ project: adapter.project, root, server: adapter.mainServer }] : []) });
@@ -481,7 +481,7 @@ export function createOffice(config: OfficeConfig): Office {
   permissions.onChange = () => bus.publish("permission");
   sdkPreview.onChange = () => world.onChange("world");
   sdk.onConversation = () => bus.publish("conversation");
-  const working = () => [...herdr.live(), ...sdk.live()].some((agent) => agent.status === "working");
+  const working = () => anyWorking([...herdr.live(), ...sdk.live()]);
   if (awake) bus.subscribe((reason) => { if (reason === "presence") awake.update(working()); });
 
   const syncLaneRouting = () => laneRouting.sync(world.snapshot(), piPaused(crew.state().tree.mode, usage.crewPause()));
@@ -547,6 +547,7 @@ export function createOffice(config: OfficeConfig): Office {
       }).catch((err: Error) => log(`lead restart: ${err.message}`));
       lowered.gather(Promise.all([recovered, unfinished]).then(() => {}));
       const resumed = switches.resume().catch((err: Error) => log(`switches: ${err.message}`));
+      awake?.begin();
       awake?.update(working());
       guarded("lane routing", syncLaneRouting);
       guarded("landed work", reconcileLanded);

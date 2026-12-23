@@ -326,8 +326,8 @@ export interface LaunchAgentState {
   runsThis: boolean;
   /** Installed, but switched off in Login Items (launchd lists it disabled), so it starts nothing. */
   switchedOff: boolean;
-  /** The office keeps the Mac from idle sleep now, while an agent works. */
-  awake: boolean;
+  /** While an agent works the office keeps the Mac awake: what it runs on now, or null while nobody works. */
+  awake: "mains" | "battery" | null;
   /** Why the installed file should be written again (it names a node an upgrade may remove); absent when it is as installing writes it. */
   older?: string;
 }
