@@ -8,7 +8,8 @@
 # - Here the trunks, limbs and boughs are grown as tubes and the leaves put on as cards, their
 #   normals turned out from the crown so it is lit as one round thing; `_FLORA` holds, per vertex,
 #   how open to the sky it is (occlusion), how much it takes a tree's own tint (leaves, not bark),
-#   how far it moves in the wind, and how much moss may grow on it.
+#   how far it moves in the wind, and how much moss may grow on it (on a card of leaves: when,
+#   0 to 1, it goes as one version hands over to the next).
 # - The far cards are pictures of the near models, taken here by a small rasteriser.
 # - flora_glb.py writes the file. Blender itself decimates the rocks and encodes the textures.
 #
@@ -61,6 +62,8 @@ def round_(a):
 class Shape:
     def __init__(self):
         self.p, self.n, self.uv, self.f, self.t = [], [], [], [], []
+        # What casts its shadow in the garden: a few triangles, never drawn themselves.
+        self.shade = []
 
     def vert(self, p, n, uv, flora):
         self.p.append(np.asarray(p, dtype=float))
@@ -132,6 +135,7 @@ def spruce_bough(s, y, a, reach, rise, width, rng, segments, curtain, height=PIN
     line = curve(base, middle, tip, segments + 1)
     flip = rng.random() < 0.5
     ao_in, ao_out = 0.42, 0.80 + 0.2 * (y / height)
+    turn = rng.random()
     rows = []
     for i, p in enumerate(line):
         t = i / segments
@@ -142,7 +146,7 @@ def spruce_bough(s, y, a, reach, rise, width, rng, segments, curtain, height=PIN
         for side in (-1, 0, 1):
             q = p + across * side * w * 0.5 - UP * abs(side) * w * 0.27
             n = out * 0.75 + UP * 0.75 + across * side * 0.55
-            row.append(s.vert(q, n, cell_uv("bough", t, 0.5 + side * (0.5 if not flip else -0.5)), (ao, 1, sway, 0)))
+            row.append(s.vert(q, n, cell_uv("bough", t, 0.5 + side * (0.5 if not flip else -0.5)), (ao, 1, sway, turn)))
         rows.append(row)
     for r, q in zip(rows, rows[1:]):
         for j in range(2):
@@ -152,7 +156,7 @@ def spruce_bough(s, y, a, reach, rise, width, rng, segments, curtain, height=PIN
         i0, i1 = line[0] + (tip - base) * 0.18, tip - out * 0.04
         lean = across * (rng.random() - 0.5) * 0.3
         drop = curtain * reach ** 0.5
-        ids = [s.vert(p, out + UP * 0.25 + lean, cell_uv("bough", u, v), (ao, 1, 0.3, 0))
+        ids = [s.vert(p, out + UP * 0.25 + lean, cell_uv("bough", u, v), (ao, 1, 0.3, turn))
                for p, u, v, ao in ((i0, 0.1, 0.5, 0.30), (i1, 1.0, 0.5, 0.78), (i1 - UP * drop * 0.55 + lean * drop, 1.0, 0.98, 0.62), (i0 - UP * drop + lean * drop, 0.1, 0.98, 0.26))]
         s.t += [(ids[0], ids[1], ids[2]), (ids[0], ids[2], ids[3])]
 
@@ -189,8 +193,11 @@ def pine(variant, lod):
         a = k * math.pi / 2 + 0.4
         across = round_(a) * (0.24 if lod == 0 else 0.3)
         lo, hi = v3(0, 5.35, 0), v3(0, PINE_TOP, 0)
-        ids = [s.vert(p, UP + across * j, cell_uv("bough", u, 0.5 + j * 0.5), (0.95, 1, 0.5, 0)) for p, u, j in ((lo - across, 0.35, -1), (lo + across, 0.35, 1), (hi + across, 1, 1), (hi - across, 1, -1))]
+        ids = [s.vert(p, UP + across * j, cell_uv("bough", u, 0.5 + j * 0.5), (0.95, 1, 0.5, 0.5)) for p, u, j in ((lo - across, 0.35, -1), (lo + across, 0.35, 1), (hi + across, 1, 1), (hi - across, 1, -1))]
         s.t += [(ids[0], ids[1], ids[2]), (ids[0], ids[2], ids[3])]
+    n = 7
+    low(s, [round_(2 * math.pi * k / n) * 1.5 + UP * 1.15 for k in range(n)] + [UP * 6.1], [(k, (k + 1) % n, n) for k in range(n)] + [(0, k + 1, k) for k in range(1, n - 1)])
+    low_trunk(s, 0.16, 1.4)
     return s
 
 
@@ -200,23 +207,23 @@ def pine(variant, lod):
 OAK_AT, OAK_R = v3(0, 4.0, 0), v3(2.1, 1.9, 2.0)
 
 
-def leaf_card(s, at, facing, spin, size, cell, normal, ao, sway, bend=0.18, tint=1.0):
+def leaf_card(s, at, facing, spin, size, cell, normal, ao, sway, turn, bend=0.18):
     """A card of leaves, its corners bent back a little: four triangles round its middle."""
     facing = norm(facing)
     right = norm(np.cross(UP if abs(facing[1]) < 0.95 else v3(1, 0, 0), facing))
     up = np.cross(facing, right)
     c, d = math.cos(spin), math.sin(spin)
     right, up = right * c + up * d, up * c - right * d
-    mid = s.vert(at, normal, cell_uv(cell, 0.5, 0.5), (ao, tint, sway, 0))
+    mid = s.vert(at, normal, cell_uv(cell, 0.5, 0.5), (ao, 1, sway, turn))
     ring = []
     for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
         off = (right * x + up * y) * size * 0.5
-        ring.append(s.vert(at + off - facing * size * bend, norm(normal) + off / size * 0.55, cell_uv(cell, 0.5 + x * 0.5, 0.5 - y * 0.5), (ao, tint, sway, 0)))
+        ring.append(s.vert(at + off - facing * size * bend, norm(normal) + off / size * 0.55, cell_uv(cell, 0.5 + x * 0.5, 0.5 - y * 0.5), (ao, 1, sway, turn)))
     for j in range(4):
         s.t.append((mid, ring[j], ring[(j + 1) % 4]))
 
 
-def flat_card(s, at, facing, spin, size, cell, normal, ao, sway):
+def flat_card(s, at, facing, spin, size, cell, normal, ao, sway, turn):
     facing = norm(facing)
     right = norm(np.cross(UP if abs(facing[1]) < 0.95 else v3(1, 0, 0), facing))
     up = np.cross(facing, right)
@@ -225,7 +232,7 @@ def flat_card(s, at, facing, spin, size, cell, normal, ao, sway):
     ids = []
     for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
         off = (right * x + up * y) * size * 0.5
-        ids.append(s.vert(at + off, norm(normal) + off / size * 0.55, cell_uv(cell, 0.5 + x * 0.5, 0.5 - y * 0.5), (ao, 1, sway, 0)))
+        ids.append(s.vert(at + off, norm(normal) + off / size * 0.55, cell_uv(cell, 0.5 + x * 0.5, 0.5 - y * 0.5), (ao, 1, sway, turn)))
     s.t += [(ids[0], ids[1], ids[2]), (ids[0], ids[2], ids[3])]
 
 
@@ -243,12 +250,12 @@ def oak_lobes(variant):
     """The crown as heaps of leaves at the ends of its limbs: centre and radius of each."""
     rng = np.random.default_rng(200 + variant)
     # First the crown's own middle, which closes the gaps between the heaps, then the top one.
-    lobes = [(OAK_AT + UP * 0.1, 1.38), (OAK_AT + v3(0.1, 0.92, -0.05), 0.96)]
-    for n, y, reach, r, turn in ((6, 0.36, 1.16, 0.82, 0.3), (7, -0.58, 1.40, 0.72, 0.9)):
+    lobes = [(OAK_AT + UP * 0.1, 1.5), (OAK_AT + v3(0.1, 0.92, -0.05), 0.96)]
+    for n, y, reach, r, turn in ((6, 0.36, 1.16, 0.82, 0.3), (7, -0.55, 1.24, 0.80, 0.9)):
         for k in range(n):
             a = 2 * math.pi * k / n + turn + variant * 1.1 + (rng.random() - 0.5) * 0.35
             d = reach * (0.9 + 0.2 * rng.random())
-            lobes.append((OAK_AT + round_(a) * d + UP * (y + (rng.random() - 0.5) * 0.6), r * (0.82 + 0.36 * rng.random())))
+            lobes.append((OAK_AT + round_(a) * d + UP * (y + (rng.random() - 0.5) * 0.4), r * (0.88 + 0.26 * rng.random())))
     return lobes
 
 
@@ -270,19 +277,191 @@ def oak(variant, lod):
     else:
         tube(s, [v3(0, -0.3, 0), v3(0, 0.6, 0), fork, v3(0, 3.6, 0)], [0.36, 0.22, 0.18, 0.08], 5, "bark_oak", ao=(0.8, 0.35), moss=(0.45, 0))
         per, size = 7, 1.4
+    crown(s, lobes, OAK_AT, OAK_R, per, size, ("leaf_a", "leaf_b"), rng, lod)
+    low_ball(s, OAK_AT, OAK_R * 0.86)
+    low_trunk(s, 0.2, 3.4)
+    return s
+
+
+def crown(s, lobes, at_, radii, per, size, cells, rng, lod, hang=0.0):
+    """Cards of leaves over heaps (centre, radius), the first of them the crown's own middle."""
     for i, (c, r) in enumerate(lobes):
         for d in sphere(per if i else per * 2 // 3, rng.random() * 6.28):
-            whole = norm((c + d * r - OAK_AT) / OAK_R)
+            whole = norm((c + d * r - at_) / radii)
             # Nothing where a heap faces the crown's own middle: it would never be seen.
-            if i and d @ norm(c - OAK_AT + UP * 0.2) < -0.35:
+            if i and d @ norm(c - at_ + UP * 0.2) < -0.5:
                 continue
             at = c + d * r * (0.74 if lod == 0 else 0.62)
-            inside = np.linalg.norm((at - OAK_AT) / OAK_R)
-            ao = (0.42 + 0.58 * smooth(0.35, 1.0, inside)) * (0.70 + 0.30 * smooth(-0.9, 0.6, d[1])) * (0.84 + 0.16 * smooth(-0.8, 0.5, whole[1]))
+            inside = np.linalg.norm((at - at_) / radii)
+            ao = (0.50 + 0.50 * smooth(0.35, 0.95, inside)) * (0.70 + 0.30 * smooth(-0.9, 0.6, d[1])) * (0.84 + 0.16 * smooth(-0.8, 0.5, whole[1]))
             facing = norm(d + v3(*(rng.random(3) - 0.5)) * 0.9)
+            if hang:
+                facing = norm(facing * v3(1, 1 - hang, 1))
             normal = norm(d * 0.42 + whole * 0.75 + UP * 0.4)
             put = leaf_card if lod == 0 and d[1] > -0.35 else flat_card
-            put(s, at, facing, rng.random() * 6.28, size * (0.85 + 0.3 * rng.random()), "leaf_a" if rng.random() < 0.5 else "leaf_b", normal, ao, 0.25 + 0.35 * inside)
+            spin = (rng.random() - 0.5) * 0.9 if hang else rng.random() * 6.28
+            put(s, at, facing, spin, size * (0.85 + 0.3 * rng.random()), cells[int(rng.random() * len(cells))], normal, ao, 0.25 + 0.35 * inside, rng.random())
+
+
+# ------------------------------------------------------------------ shadows
+
+def low(s, points, tris):
+    base = len(s.p)
+    for p in points:
+        s.vert(p, UP, cell_uv("rock", 0.5, 0.5), (1, 0, 0, 0))
+    s.shade += [tuple(base + i for i in t) for t in tris]
+
+
+def low_ball(s, at, radii):
+    """A coarse ball, for the shadow of a crown."""
+    rings, n = (-0.72, 0.0, 0.72), 7
+    points = [at - UP * radii[1]]
+    for y in rings:
+        points += [at + round_(2 * math.pi * k / n) * math.sqrt(1 - y * y) * radii + UP * y * radii[1] for k in range(n)]
+    points.append(at + UP * radii[1])
+    tris = []
+    for k in range(n):
+        j = (k + 1) % n
+        tris += [(0, 1 + j, 1 + k), (1 + 2 * n + k, 1 + 2 * n + j, 1 + 3 * n)]
+        for r in (0, n):
+            tris += [(1 + r + k, 1 + r + j, 1 + r + n + j), (1 + r + k, 1 + r + n + j, 1 + r + n + k)]
+    low(s, points, tris)
+
+
+def low_trunk(s, r, top, foot=-0.2, over=(0, 0)):
+    points = [round_(2.1 * k) * r + UP * foot for k in range(3)] + [round_(2.1 * k) * r * 0.7 + v3(over[0], top, over[1]) for k in range(3)]
+    low(s, points, [t for k in range(3) for t in ((k, (k + 1) % 3, 3 + (k + 1) % 3), (k, 3 + (k + 1) % 3, 3 + k))])
+
+
+# ------------------------------------------------------------------ the garden's own kinds
+# Their trunks go on well below the ground: the garden sets each tree so that its crown hangs where
+# the plan says (planting.ts keeps crowns over people's heads), and the trunk makes up the rest.
+
+def broadleaf(lod):
+    """A round-headed garden tree on a clear stem."""
+    s, rng = Shape(), np.random.default_rng(500 + lod)
+    at, radii = v3(0, 3.98, 0), v3(1.2, 1.08, 1.2)
+    lobes = [(at, 0.82), (at + UP * 0.52, 0.56)]
+    shape = np.random.default_rng(501)
+    for n, y, reach, r, turn in ((5, 0.2, 0.66, 0.5, 0.2), (5, -0.38, 0.68, 0.48, 0.8)):
+        for k in range(n):
+            a = 2 * math.pi * k / n + turn + (shape.random() - 0.5) * 0.4
+            lobes.append((at + round_(a) * reach + UP * (y + (shape.random() - 0.5) * 0.25), r * (0.95 + 0.3 * shape.random())))
+    if lod == 0:
+        tube(s, [v3(0, -1.6, 0), v3(0, 0.6, 0), v3(0.04, 2.0, 0.02), v3(0, 3.0, 0), v3(0, 4.3, 0)], [0.16, 0.135, 0.115, 0.10, 0.03], 7, "bark_oak", ao=(0.9, 0.4), metres=1.2)
+        for i, (c, r) in enumerate(lobes[2:]):
+            start = v3(0.03, 2.35 + 0.07 * i, 0.01)
+            tube(s, curve(start, start + (c - start) * v3(0.55, 0.35, 0.55), c, 3), [0.05, 0.035, 0.01], 4, "bark_oak", ao=(0.65, 0.35), sway=(0, 0.3), metres=1.0, wrap=0.5)
+        crown(s, lobes, at, radii, 21, 0.72, ("leaf_a", "leaf_b"), rng, 0)
+    else:
+        tube(s, [v3(0, -1.6, 0), v3(0, 4.0, 0)], [0.15, 0.08], 5, "bark_oak", ao=(0.85, 0.4))
+        crown(s, lobes, at, radii, 6, 0.92, ("leaf_a", "leaf_b"), rng, 1)
+    low_ball(s, at, radii * 0.88)
+    low_trunk(s, 0.12, 3.4, -1.6)
+    return s
+
+
+def shade(lod):
+    """A wide, low-domed tree: limbs from one fork carrying a spreading roof of leaves."""
+    s, rng = Shape(), np.random.default_rng(520 + lod)
+    at, radii = v3(0, 3.95, 0), v3(2.15, 0.95, 2.15)
+    lobes = [(at + UP * 0.1, 0.95), (at + v3(0.1, 0.42, 0), 0.66)]
+    shape = np.random.default_rng(521)
+    for n, y, reach, r, turn in ((6, 0.12, 0.98, 0.64, 0.1), (9, -0.28, 1.56, 0.55, 0.5)):
+        for k in range(n):
+            a = 2 * math.pi * k / n + turn + (shape.random() - 0.5) * 0.25
+            lobes.append((at + round_(a) * reach * (0.95 + 0.1 * shape.random()) + UP * (y + (shape.random() - 0.5) * 0.2), r * (0.9 + 0.2 * shape.random())))
+    if lod == 0:
+        tube(s, [v3(0, -1.4, 0), v3(0, 0.15, 0), v3(0.02, 0.9, 0.03), v3(0.05, 1.8, 0), v3(0, 2.5, 0), v3(0, 3.9, 0)], [0.32, 0.29, 0.235, 0.21, 0.17, 0.04], 8, "bark_oak", ao=(0.9, 0.4), moss=(0.5, -0.5), metres=1.5)
+        for i, (c, r) in enumerate(lobes[2:]):
+            start = v3(0.03, 1.75 + 0.06 * (i % 6) + (0.25 if i < 6 else 0), 0)
+            tube(s, curve(start, start + (c - start) * v3(0.45, 0.62, 0.45), c + round_(i) * 0.05, 4), [0.085, 0.065, 0.04, 0.012], 4, "bark_oak", ao=(0.7, 0.35), sway=(0, 0.3), metres=1.1, wrap=0.6)
+        crown(s, lobes, at, radii, 16, 0.86, ("leaf_a", "leaf_b"), rng, 0)
+    else:
+        tube(s, [v3(0, -1.4, 0), v3(0, 3.9, 0)], [0.27, 0.12], 5, "bark_oak", ao=(0.85, 0.4))
+        crown(s, lobes, at, radii, 5, 1.25, ("leaf_a", "leaf_b"), rng, 1)
+    low_ball(s, at, radii * 0.9)
+    low_trunk(s, 0.22, 3.6, -1.4)
+    return s
+
+
+def birch(lod):
+    """A slim white stem, thin upswept branches, and fine leaves hanging from them in a tall, open crown."""
+    s, rng = Shape(), np.random.default_rng(540 + lod)
+    at, radii = v3(0, 4.55, 0), v3(0.72, 1.5, 0.72)
+    stem = [v3(0, -1.8, 0), v3(0, 0.0, 0), v3(0.03, 1.5, 0.02), v3(0, 3.0, 0.03), v3(0.03, 4.6, 0), v3(0, 5.9, 0)]
+    if lod == 0:
+        tube(s, stem, [0.095, 0.085, 0.075, 0.06, 0.035, 0.008], 7, "bark_birch", ao=(0.95, 0.6), sway=(0, 0.3), metres=1.7)
+    else:
+        tube(s, [stem[0], stem[3], stem[5]], [0.09, 0.06, 0.01], 4, "bark_birch", ao=(0.95, 0.6), metres=1.7)
+    n = 22 if lod == 0 else 9
+    for i in range(n):
+        t = (i + 0.5) / n
+        y = 3.15 + 2.6 * t
+        a = i * 2.399963
+        out = 0.62 * math.sin(math.pi * min(1, 0.22 + t * 0.78)) ** 0.8 * (0.85 + 0.25 * rng.random())
+        start, end = v3(0, y - 0.25, 0), v3(0, y + 0.22 * (1 - t), 0) + round_(a) * out
+        if lod == 0:
+            tube(s, [start, (start + end) / 2 + UP * 0.06, end], [0.02, 0.013, 0.005], 3, "bark_birch", ao=(0.6, 0.5), sway=(0.2, 0.45), wrap=0.4)
+        for k in range(5 if lod == 0 else 3):
+            q = (0.35 + 0.65 * k / 4) if lod == 0 else 0.4 + 0.3 * k
+            size = (0.60 if lod == 0 else 0.92) * (0.85 + 0.3 * rng.random()) * (1 - 0.35 * t)
+            p = start + (end - start) * q + v3(rng.random() - 0.5, 0, rng.random() - 0.5) * 0.22 - UP * size * 0.30
+            whole = norm((p - at) / radii)
+            inside = np.linalg.norm((p - at) / radii)
+            (leaf_card if lod == 0 and k % 2 else flat_card)(s, p, norm(round_(a + (rng.random() - 0.5) * 2.4) + UP * 0.3 * rng.random()), (rng.random() - 0.5) * 0.5, size, "leaf_birch",
+                                                              norm(whole + UP * 0.5), 0.55 + 0.45 * smooth(0.2, 0.9, inside), 0.45 + 0.4 * q, rng.random())
+    low_ball(s, at, radii * 0.85)
+    low_trunk(s, 0.07, 4.2, -1.8)
+    return s
+
+
+def palm(lod):
+    """A curving ringed stem and a crown of arching fronds."""
+    s, rng = Shape(), np.random.default_rng(560)
+    top = v3(0.5, 3.75, 0)
+    stem = curve(v3(0, -0.3, 0), v3(0.02, 2.0, 0), top, 7 if lod == 0 else 4)
+    radii = [0.17, 0.135, 0.12, 0.112, 0.106, 0.10, 0.09] if lod == 0 else [0.16, 0.12, 0.10, 0.09]
+    tube(s, stem, radii, 8 if lod == 0 else 5, "bark_palm", ao=(0.9, 0.55), sway=(0, 0.25), metres=1.1)
+    fronds, steps = (15, 5) if lod == 0 else (10, 2)
+    for i in range(fronds):
+        a = i * 2.399963
+        up = 0.95 - 1.15 * (i / fronds)
+        out = round_(a)
+        across = np.cross(UP, out)
+        long = 1.5 * (0.92 + 0.12 * rng.random())
+        tip = top + out * long * (0.86 if up > 0.3 else 1.0) + UP * (up * 0.75 - 0.62)
+        mid = top + out * long * 0.5 + UP * (up * 0.75 + 0.42)
+        rows = []
+        for j, p in enumerate(curve(top, mid, tip, steps + 1)):
+            t = j / steps
+            w = 0.27 * (0.55 + 0.45 * math.sin(math.pi * min(1, 0.2 + t)))
+            rows.append([s.vert(p + across * side * w - UP * abs(side) * w * 0.42, UP + across * side * 0.5 + out * 0.35, cell_uv("frond", t, 0.5 + side * 0.5),
+                                ((0.5 + 0.5 * t) * (0.8 + 0.2 * (up > 0)), 1, 0.3 + 0.6 * t, (i * 0.618) % 1)) for side in (-1, 0, 1)])
+        for r, q in zip(rows, rows[1:]):
+            for j in range(2):
+                s.t += [(r[j], r[j + 1], q[j + 1]), (r[j], q[j + 1], q[j])]
+        if i % 2 == 0:
+            bow = (top + 2 * mid + tip) / 4
+            low(s, [top, bow + across * 0.2, tip, bow - across * 0.2], [(0, 1, 2), (0, 2, 3)])
+    low_trunk(s, 0.11, top[1], -0.3, (top[0], top[2]))
+    return s
+
+
+# ------------------------------------------------------------------ grass and reeds
+
+def tuft(cell, width, height, cards, lean):
+    """Cards leaning out from the middle, so a tuft shows from above as well as from the side."""
+    s = Shape()
+    for k in range(cards):
+        a = math.pi * 2 * k / cards + 0.3
+        out, right = round_(a), round_(a + math.pi / 2)
+        ids = []
+        for x, y in ((-1, 0), (1, 0), (1, 1), (-1, 1)):
+            p = right * x * width / 2 + out * (0.05 + y * lean) + UP * (y * height - 0.09)
+            # Lit as the ground is; a weak tint also marks it as no leaf of a crown (material.ts).
+            ids.append(s.vert(p, UP + out * 0.25, cell_uv(cell, 0.5 + x * 0.5, 1 - y, 2), (0.72 + 0.28 * y, 0.5, y * 0.8, 0)))
+        s.t += [(ids[0], ids[1], ids[2]), (ids[0], ids[2], ids[3])]
     return s
 
 
@@ -338,11 +517,12 @@ def rock(variant, lod):
             uv = cell_uv("rock", 0.5 + a * 0.47 + 0.01 * axis, 0.5 - (b - (0 if axis == 1 else 0.35)) * 0.47)
             key = (int(v), axis, tuple(np.round(n, 2)))
             if key not in seen:
-                ao = 0.42 + 0.58 * smooth(-0.1, 0.45, p[1])
+                ao = 0.66 + 0.34 * smooth(-0.1, 0.4, p[1])
                 moss = smooth(0.25, 0.95, n[1]) * (0.75 + 0.25 * math.sin(p[0] * 5 + variant * 2) * math.cos(p[2] * 4))
                 seen[key] = s.vert(p, n, uv, (ao, 0.35, 0, moss))
             ids.append(seen[key])
         s.t.append(tuple(ids))
+    low_ball(s, ROCK_AT, ROCK_R * v3(0.95, 1.0, 0.95))
     return s
 
 
@@ -393,11 +573,11 @@ def far(side, top, half, height, level, foot=0.0):
     s = Shape()
     for k in range(2):
         right = round_(math.pi / 2 - k * math.pi / 2)
-        ids = [s.vert(right * x * half + UP * (y * height + foot), right * x * 0.8 + UP * (0.35 + 0.5 * y) + round_(-k * math.pi / 2) * 0.35, cell_uv(side, 0.5 + x * 0.5, 1 - y), (1, 1, 0, 0))
+        ids = [s.vert(right * x * half + UP * (y * height + foot), right * x * 0.8 + UP * (0.35 + 0.5 * y) + round_(-k * math.pi / 2) * 0.35, cell_uv(side, 0.5 + x * 0.5, 1 - y), (1, 1, 0, 0.5))
                for x, y in ((-1, 0), (1, 0), (1, 1), (-1, 1))]
         s.t += [(ids[0], ids[1], ids[2]), (ids[0], ids[2], ids[3])]
     # Only the middle of the one from above, so its rim does not stick out seen from the side.
-    ids = [s.vert(v3(x * half * 0.74, level, z * half * 0.74), v3(x * 0.4, 1, z * 0.4), cell_uv(top, 0.5 + x * 0.37, 0.5 + z * 0.37), (1, 1, 0, 0)) for x, z in ((-1, 1), (1, 1), (1, -1), (-1, -1))]
+    ids = [s.vert(v3(x * half * 0.74, level, z * half * 0.74), v3(x * 0.4, 1, z * 0.4), cell_uv(top, 0.5 + x * 0.37, 0.5 + z * 0.37), (1, 1, 0, 0.5)) for x, z in ((-1, 1), (1, 1), (1, -1), (-1, -1))]
     s.t += [(ids[0], ids[1], ids[2]), (ids[0], ids[2], ids[3])]
     return s
 
@@ -441,6 +621,10 @@ def main():
             shapes[f"{kind}_{'ab'[v]}_near"] = make(v, 0)
             if v == 0:
                 shapes[f"{kind}_mid"] = make(v, 1)
+    for lod, name in ((0, "near"), (1, "mid")):
+        for kind, make in (("broadleaf", broadleaf), ("birch", birch), ("shade", shade), ("palm", palm)):
+            shapes[f"{kind}_{name}"] = make(lod)
+    shapes["grass"], shapes["reeds"] = tuft("grass", 0.95, 0.52, 3, 0.20), tuft("reeds", 0.85, 1.35, 3, 0.16)
     X, Z = v3(1, 0, 0), v3(0, 0, 1)
     for kind, half, tall, level in (("pine", 1.75, PINE_TOP + 0.05, 1.9), ("oak", 2.55, 6.3, 4.5)):
         near = shapes[f"{kind}_a_near"]
@@ -461,8 +645,12 @@ def main():
     meshes = []
     for name, s in shapes.items():
         pos, nor, uv, flora, tris = s.arrays()
-        meshes.append((name, pos, nor, uv, flora, tris, {}))
-        print(f"flora: {name}: {len(tris)} triangles, {len(pos)} vertices, y {pos[:, 1].min():.2f}..{pos[:, 1].max():.2f}, reach {np.hypot(pos[:, 0], pos[:, 2]).max():.2f}")
+        # Its size, for whoever sets it by a crown's reach, its lowest leaves and its top (the garden).
+        leafy = np.unique(tris) if not (flora[:, 1] > 0.9).any() else np.flatnonzero(flora[:, 1] > 0.9)
+        seen = np.unique(tris)
+        fit = {"crown": float(np.hypot(pos[leafy, 0], pos[leafy, 2]).max()), "base": float(pos[leafy, 1].min()), "top": float(pos[seen, 1].max()), "shade": len(s.shade)}
+        meshes.append((name, pos, nor, uv, flora, np.concatenate([tris, np.array(s.shade, dtype=int).reshape(-1, 3)]), {k: round(v, 4) for k, v in fit.items()}))
+        print(f"flora: {name}: {len(tris)} triangles, {len(pos)} vertices, {fit}")
     glb.write(OUT, meshes, *images, {})
     print(f"flora: wrote {OUT} ({os.path.getsize(OUT)} bytes; colour {len(images[0])}, normal {len(images[1])})")
 

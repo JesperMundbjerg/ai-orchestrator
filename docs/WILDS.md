@@ -153,6 +153,22 @@ Measured in headless Chromium 149, ANGLE Metal, **1440×1000 DPR 1**, empty Buil
 
 Resident chunks remain 81, terrain slots 81, instance batches 13. Geometry allocation plateaus at 193 by about 225 m in both runs. Still frames remain about 202 ms; leg animation adds no draw calls. A post-walk turn at the same position, 60 m from the origin, restored the office facing it (282 calls with shadows) and culled it facing away (35 calls); reopening the office restores its indoor view as well. Final animal screenshots and timestamp-preserving MP4s cover deer, rabbit, duck and bird.
 
+## Trees, rocks and grass
+
+One set for the forest and the office garden, in `src/ui/world/flora/`, from `models/flora.glb` (about 520 KB), which `scripts/blender/flora.py` grows and paints from nothing (about ten seconds; the same bytes each run):
+
+```sh
+/opt/homebrew/bin/blender -b --factory-startup -P scripts/blender/flora.py -- [--out f.glb] [--atlas DIR]
+```
+
+- **Model**: spruce and oak (two near variants each, mid, far), a garden broadleaf, birch, spreading shade tree and palm (near, mid), two rocks and a mid one, a grass tuft and reeds. Near trees have 400 to 1,350 triangles, mid 70 to 200, far 6 (two crossed pictures of the near tree and one from above), a tuft 6. Trunks and limbs are tubes with bark; crowns are cards of leaves whose normals turn out from the crown, so it is lit as one round thing. Per vertex, `_FLORA` holds the light that reaches it, how much of a tree's own tint it takes, how far it sways, and how much moss may grow there (on a card of leaves: when it goes as versions change).
+- **One atlas, one material** (`material.ts`): 1024 px colour with alpha and 512 px normals, about 7 MB on the GPU with mips. The leaves' edge goes to the multisample mask (alpha to coverage): no blending, no sorting. Cards seen edge-on thin out, and leaves within 1.6 to 3.4 m of the eye are not drawn: nothing stops the eye from entering a crown, and they would hide the eagle.
+- **A stand** (`stand.ts`): one instanced draw per shape in fixed buffers. Versions go by distance from the eye, chosen again each 2 m it moves; a still eye writes nothing and no frame is ever asked for. Over 5 m one version's cards give way to the next's, one by one, and the last version sinks into the ground, so nothing pops.
+- **The forest** (`forest.ts`): versions change at 30 and 72 m (rocks 26 m), trees end at 116 m, rocks at 72, reeds at 64, grass at 46. Under each tree and rock within 66 m lies a soft dark patch (`groundShade.ts`, one blended instanced draw), as nothing outside casts a real shadow. A spruce's boughs end exactly where the small birds perch.
+- **The garden** (`FloraGarden.tsx`, `garden.ts`): takes `planting.ts`'s trees and rocks as they are, and gives each its planned height, crown and lowest leaves. Leaves sway in the vertex shader on the garden's own clock. Each casts its shadow with a few triangles kept in the same buffers (`onBeforeShadow` switches the draw range), so the shadow pass never draws the leaves.
+
+Checked by `test/flora.test.ts`: the budget, the perches, every place drawn by the right versions within the fixed buffers, a still eye writing nothing, the hand-over, and the garden's sizes and headroom.
+
 ## Red deer
 
 The forest's deer are red deer (*Cervus elaphus*): hinds, and about one in three a stag with antlers. They come from `models/deer.glb`, which `scripts/blender/cervid.py` makes headless in Blender; the same script, rig and runtime make the mountain's moose (below), with `--species moose`.

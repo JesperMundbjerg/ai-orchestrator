@@ -21,6 +21,8 @@ CELLS = {
     "bark_palm": (896, 768, 128, 256),
     "frond": (0, 576, 512, 128),
     "rock": (0, 704, 320, 320),
+    "grass": (512, 576, 192, 128),
+    "reeds": (640, 704, 160, 256),
     "pine_top": (320, 704, 160, 160),
     "oak_top": (480, 704, 160, 160),
 }
@@ -99,6 +101,22 @@ class Cell:
         n = np.dstack([nx, ny, np.ones_like(nx)])
         self.n[y0:y1, x0:x1][m] = (n / np.linalg.norm(n, axis=2, keepdims=True))[m]
         self.a[y0:y1, x0:x1][m] = 1
+
+    def blade(self, x, lean, height, width, colour, bend=1.8):
+        """A blade of grass or reed from the cell's foot, `lean` pixels over at its tip; darker at its foot."""
+        x, lean, height, width = x * SS, lean * SS, height * SS, width * SS
+        top = max(0, int(self.H - height))
+        t = (self.H - np.arange(top, self.H) - 0.5) / height
+        mid = x + lean * t ** bend
+        half = width * (1 - t ** 2.2) * (0.7 + 0.3 * t)
+        gx = np.arange(self.W)[None, :] + 0.5
+        d = (gx - mid[:, None]) / np.maximum(half, 1e-3)[:, None]
+        m = np.abs(d) < 1
+        shade = (0.62 + 0.45 * t)[:, None] * (1 + 0.10 * np.sign(d) + 0.10 * np.exp(-(d / 0.25) ** 2))
+        self.rgb[top:][m] = np.clip(colour * shade[..., None], 0, 1)[m]
+        n = np.dstack([d * 0.5, np.zeros_like(d), np.ones_like(d)])
+        self.n[top:][m] = (n / np.linalg.norm(n, axis=2, keepdims=True))[m]
+        self.a[top:][m] = 1
 
     def twig(self, points, r0, r1, colour):
         for i in range(len(points) - 1):
@@ -240,6 +258,38 @@ def frond(seed):
     return cell.done()
 
 
+def grass(seed):
+    """A tuft of meadow grass, some of it dry."""
+    _, _, w, h = CELLS["grass"]
+    rng = np.random.default_rng(seed)
+    cell = Cell(w, h)
+    green, light, dry = srgb("#6b8745"), srgb("#a3ba68"), srgb("#c8bd84")
+    n = 74
+    for i in range(n):
+        x = w / 2 + (rng.random() - 0.5) * w * 0.36
+        side = (x - w / 2) / (w * 0.18)
+        colour = dry if rng.random() < 0.16 else green + (light - green) * (i / n)
+        cell.blade(x, side * 50 + rng.normal() * 12, (h - 5) * (0.45 + 0.55 * rng.random()) * (1 - 0.25 * abs(side)), 2.3 + rng.random() * 0.9, vary(colour, rng, 0.08))
+    return cell.done()
+
+
+def reeds(seed):
+    """Reeds, with a few bulrush heads."""
+    _, _, w, h = CELLS["reeds"]
+    rng = np.random.default_rng(seed)
+    cell = Cell(w, h)
+    green, light = srgb("#627a42"), srgb("#a2b066")
+    for i in range(34):
+        x = w / 2 + (rng.random() - 0.5) * w * 0.38
+        side = (x - w / 2) / (w * 0.19)
+        cell.blade(x, side * 34 + rng.normal() * 8, (h - 8) * (0.5 + 0.42 * rng.random()), 2.9, vary(green + (light - green) * (i / 34), rng, 0.08), bend=2.2)
+        if i % 8 == 5:
+            hx, tall = x + rng.normal() * 3, (h - 12) * (0.82 + 0.17 * rng.random())
+            cell.blade(hx, 4, tall, 1.3, srgb("#8a9058"), bend=2)
+            cell.leaf(hx + 3.4, h - tall + 6, math.pi / 2, 42, 4.6, srgb("#6b482c"), fold=0.8, rib=0.1, taper=0.5)
+    return cell.done()
+
+
 def surface(name, colour, height, strength):
     _, _, w, h = CELLS[name]
     return np.clip(colour, 0, 1), np.ones((h, w)), relief(height, strength)
@@ -322,17 +372,17 @@ def rock(seed):
     crack = 1 - smooth(0.0, 0.022, np.abs(noise(w, h, 4, rng, 4) - 0.5))
     crack *= smooth(0.42, 0.56, noise(w, h, 3, rng, 2))
     height = big * 0.9 + mid_ * 0.35 + grain * 0.12 - crack * 0.35
-    colour = mix(srgb("#6d6a65") * np.ones((h, w, 1)), srgb("#a9a49a"), smooth(0.25, 0.75, big * 0.6 + mid_ * 0.4))
+    colour = mix(srgb("#96938d") * np.ones((h, w, 1)), srgb("#d2cdc2"), smooth(0.25, 0.75, big * 0.6 + mid_ * 0.4))
     colour = colour * (0.86 + 0.28 * grain)[..., None]
-    colour = mix(colour, srgb("#7d6d5b"), 0.4 * smooth(0.52, 0.72, noise(w, h, 4, rng, 3, stretch=3)))
-    colour = mix(colour, srgb("#3c3a37"), crack * 0.75)
+    colour = mix(colour, srgb("#a39482"), 0.35 * smooth(0.52, 0.72, noise(w, h, 4, rng, 3, stretch=3)))
+    colour = mix(colour, srgb("#5a5752"), crack * 0.7)
     yy, xx = np.mgrid[0:h, 0:w]
     edge = (noise(w, h, 18, rng, 3) - 0.5) * 0.9
     for i in range(34):
         x, y, s = rng.random() * w, rng.random() * h, 4 + rng.random() ** 2 * 20
         d = np.hypot((xx - x + w / 2) % w - w / 2, (yy - y + h / 2) % h - h / 2) / s + edge
         m = smooth(1.0, 0.75, d) * (0.6 + 0.4 * smooth(0.2, 0.8, d))
-        colour = mix(colour, srgb("#c4c6b4" if i % 4 else "#b8954a") * (0.9 + 0.1 * rng.random()), m * 0.7)
+        colour = mix(colour, srgb("#dcdecb" if i % 4 else "#c9a55a") * (0.9 + 0.1 * rng.random()), m * 0.7)
         height = height + m * 0.03
     return surface("rock", colour, height, 3.2)
 
@@ -351,4 +401,6 @@ def paint():
         "bark_birch": bark_birch(43),
         "bark_palm": bark_palm(44),
         "rock": rock(51),
+        "grass": grass(61),
+        "reeds": reeds(62),
     }

@@ -2,18 +2,23 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { BufferGeometry, BufferAttribute, Group, Texture } from "three";
-import { Forest, LAST, REACH, ROOM, STEP, levelAt, shapeOf } from "../src/ui/world/flora/forest.ts";
-import { MAX_CHUNKS, generate, wanted } from "../src/ui/world/wilds/land.ts";
+import { BufferGeometry, BufferAttribute, Group, Matrix4, MeshBasicMaterial, Texture, Vector3 } from "three";
+import { FOREST, Forest, LAST, shapesOf } from "../src/ui/world/flora/forest.ts";
+import { GARDEN, rockStanding, treeStanding } from "../src/ui/world/flora/garden.ts";
+import { SHADE_ROOM } from "../src/ui/world/flora/groundShade.ts";
+import { BAND, STEP, Stand, drawnAt } from "../src/ui/world/flora/stand.ts";
+import { HEADROOM, plantGarden, treesRound } from "../src/ui/world/planting.ts";
+import { planBuilding } from "../src/ui/world/building.ts";
+import { MAX_CHUNKS, generate, ground, wanted } from "../src/ui/world/wilds/land.ts";
 import type { FloraModel } from "../src/ui/world/flora/model.ts";
 
 const file = readFileSync(new URL("../src/ui/world/models/flora.glb", import.meta.url));
 const length = file.readUInt32LE(12), doc = JSON.parse(file.toString("utf8", 20, 20 + length)), bin = file.subarray(28 + length);
-interface Shape { name: string; triangles: number; at: (i: number) => [number, number, number]; count: number }
-const shapes = new Map<string, Shape>(doc.nodes.map((n: { name: string; mesh: number; scale: number[] }) => {
+interface Shape { fit: { crown: number; base: number; top: number; shade: number }; name: string; triangles: number; at: (i: number) => [number, number, number]; count: number }
+const shapes = new Map<string, Shape>(doc.nodes.map((n: { name: string; mesh: number; scale: number[]; extras: Shape["fit"] }) => {
   const p = doc.meshes[n.mesh].primitives[0], a = doc.accessors[p.attributes.POSITION], v = doc.bufferViews[a.bufferView];
   const at = (i: number) => [0, 2, 4].map((o) => bin.readInt16LE(v.byteOffset + i * v.byteStride + o) * n.scale[0]!) as [number, number, number];
-  return [n.name, { name: n.name, triangles: doc.accessors[p.indices].count / 3, count: a.count, at }];
+  return [n.name, { name: n.name, fit: n.extras, triangles: doc.accessors[p.indices].count / 3 - n.extras.shade, count: a.count, at }];
 }));
 const office = { minX: -30, maxX: 30, minZ: -30, maxZ: 30 };
 
@@ -38,26 +43,30 @@ test("a pine has a bough's tip at every place a small bird may perch", () => {
   }
 });
 
-const model = (): FloraModel => ({ map: new Texture(), normalMap: new Texture(), shapes: new Map([...shapes.keys()].map((name) => {
-  const g = new BufferGeometry(); g.setAttribute("position", new BufferAttribute(new Float32Array(9), 3)); return [name, g];
+const model = (): FloraModel => ({ map: new Texture(), normalMap: new Texture(), shapes: new Map([...shapes.values()].map((s) => {
+  const g = new BufferGeometry(); g.setAttribute("position", new BufferAttribute(new Float32Array(9), 3));
+  g.userData = { ...s.fit, shade: s.fit.shade * 3, seen: s.triangles * 3 };
+  return [s.name, g];
 })) });
+const land = (x: number, z: number) => ground(x, z, office);
 
-test("every tree and rock in reach is drawn once, where the land has it, and the fixed buffers hold them all", () => {
+test("every place in reach is drawn by the right versions, where the land has it, and the fixed buffers hold them all", () => {
   for (const [x, z] of [[-45, 60], [200, 40], [16, 300]] as const) {
-    const places = wanted(x, z).flatMap((w) => generate(w.x, w.z, office).places), forest = new Forest(model(), new Group());
+    const places = wanted(x, z).flatMap((w) => generate(w.x, w.z, office).places), forest = new Forest(model(), new Group(), land);
     forest.plant(places);
     assert.equal(forest.look(x, 2, z), true);
-    const want = places.filter((p) => (p.kind === "pine" || p.kind === "oak" || p.kind === "rock") && levelAt(p.kind, Math.hypot(p.x - x, p.y, p.z - z)));
-    const key = (a: number, b: number, c: number) => [a, b, c].map((v) => Math.fround(v).toFixed(3)).join();
-    const drawn = [...forest.meshes.values()].flatMap((m) => Array.from({ length: m.count }, (_, i) => key(...(m.instanceMatrix.array.slice(i * 16 + 12, i * 16 + 15) as unknown as [number, number, number]))));
-    assert.deepEqual(drawn.sort(), want.map((p) => key(p.x, p.y, p.z)).sort());
-    assert.ok(want.length > 50);
+    const key = (name: string, at: ArrayLike<number>) => [name, ...Array.from(at, (v) => Math.fround(v).toFixed(3))].join();
+    const want = places.flatMap((p) => shapesOf(p.kind, p.x, p.z).filter((n) => drawnAt(FOREST.get(n)!, Math.hypot(p.x - x, p.y, p.z - z))).map((n) => key(n, [p.x, p.y, p.z])));
+    const drawn = [...forest.stand.meshes].flatMap(([name, m]) => Array.from({ length: m.count }, (_, i) => key(name, m.instanceMatrix.array.slice(i * 16 + 12, i * 16 + 15))));
+    assert.deepEqual(drawn.sort(), want.sort());
+    assert.ok(want.length > 100);
+    assert.ok(forest.shade.mesh.count > 5 && forest.shade.mesh.count < SHADE_ROOM);
     forest.dispose();
   }
 });
 
 test("a still eye writes nothing, and so does one that has hardly moved", () => {
-  const forest = new Forest(model(), new Group());
+  const forest = new Forest(model(), new Group(), land);
   forest.plant(generate(2, 2, office).places);
   assert.equal(forest.look(70, 2, 70), true);
   assert.equal(forest.look(70, 2, 70), false);
@@ -66,9 +75,34 @@ test("a still eye writes nothing, and so does one that has hardly moved", () => 
   forest.dispose();
 });
 
-test("the version goes near, mid, far, none with distance, and a spot keeps its shape", () => {
-  assert.deepEqual([0, REACH.oak[0], REACH.oak[1], LAST + 1].map((d) => levelAt("oak", d)), ["near", "mid", "far", null]);
-  assert.equal(levelAt("rock", REACH.rock[1]), null);
-  assert.equal(shapeOf("pine", "near", 12.5, 40), shapeOf("pine", "near", 12.5, 40));
-  assert.ok(ROOM.far >= MAX_CHUNKS * 16);
+test("one version hands over to the next at the same distance, both drawn through the dither, and no tree outlasts the ground under it", () => {
+  for (const casts of [FOREST, GARDEN]) for (const name of ["pine_a_near", "oak_a_near", "rock_a_near"]) {
+    const near = casts.get(name)!, mid = casts.get(`${name.split("_")[0]}_mid`)!;
+    assert.equal(near.to, mid.from);
+    for (let d = near.to - BAND / 2; d <= near.to + BAND / 2; d += 0.5) assert.ok(drawnAt(near, d) && drawnAt(mid, d), `${name} at ${d}`);
+  }
+  assert.equal(FOREST.get("oak_mid")!.to, FOREST.get("oak_far")!.from);
+  assert.ok(!drawnAt(FOREST.get("oak_far")!, LAST + BAND / 2 + STEP));
+  assert.ok(FOREST.get("oak_far")!.room >= MAX_CHUNKS * 16);
+});
+
+test("the garden's trees and rocks come out as planned: their height, their crown, their lowest leaves, their foot in the ground", () => {
+  const plan = planBuilding([], [], []), m = model(), garden = plantGarden(plan.garden), at = new Vector3(), matrix = new Matrix4();
+  const outside = treesRound(plan.outline);
+  assert.ok(garden.trees.length > 5 && outside.length > 5);
+  for (const t of [...garden.trees, ...outside]) {
+    const standing = treeStanding(m, t), s = shapes.get(standing.shapes[0]!)!;
+    matrix.fromArray([...standing.matrix as number[]]);
+    let low = Infinity, top = -Infinity;
+    for (let i = 0; i < s.count; i++) { at.set(...s.at(i)).applyMatrix4(matrix); low = Math.min(low, at.y); top = Math.max(top, at.y); }
+    assert.ok(low <= 0, `${t.kind}: its trunk reaches the ground (${low.toFixed(2)})`);
+    assert.ok(Math.abs(top - t.height) < 0.1, `${t.kind}: ${top.toFixed(2)} for ${t.height.toFixed(2)} m`);
+    const leaves = standing.matrix[13]! + s.fit.base * standing.matrix[5]!;
+    if (t.base >= HEADROOM) assert.ok(leaves >= HEADROOM, `${t.kind}: leaves at ${leaves.toFixed(2)}, over people's heads`);
+  }
+  for (const r of garden.rocks) assert.ok(rockStanding(m, r).matrix[5]! > 0);
+  const stand = new Stand(m, new Group(), new MeshBasicMaterial(), GARDEN, true);
+  stand.plant([...garden.trees, ...outside].map((t) => treeStanding(m, t)));
+  assert.equal(stand.look(0, 2, 0), true);
+  stand.dispose();
 });

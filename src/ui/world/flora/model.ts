@@ -3,6 +3,8 @@
 import { BufferAttribute, Mesh, type BufferGeometry, type MeshStandardMaterial, type Texture } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
+/** Each shape's `userData`: its `crown` (reach), `base` (lowest leaves) and `top` in metres, and how many
+ *  indices are `seen`, before the `shade` ones that only cast its shadow. */
 export interface FloraModel { shapes: ReadonlyMap<string, BufferGeometry>; map: Texture; normalMap: Texture }
 
 let loading: Promise<FloraModel> | null = null;
@@ -19,7 +21,9 @@ async function load(): Promise<FloraModel> {
     if (!(o instanceof Mesh)) return;
     const material = o.material as MeshStandardMaterial;
     map = material.map; normalMap = material.normalMap;
-    shapes.set(o.name, metres(o.geometry as BufferGeometry, o.scale.x));
+    const geometry = metres(o.geometry as BufferGeometry, o.scale.x), { crown, base, top, shade } = o.userData;
+    geometry.userData = { crown, base, top, shade: shade * 3, seen: geometry.index!.count - shade * 3 };
+    shapes.set(o.name, geometry);
     material.dispose();
   });
   if (!map || !normalMap || !shapes.size) throw new Error("the flora model lacks its shapes or its atlas");
