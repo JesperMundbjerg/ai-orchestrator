@@ -242,8 +242,7 @@ export class World {
       merge: (team, top) => team ? mergeInstructionBody(team.name, { text: team.mergeInstruction ?? "", path: team.mergeInstructionPath ?? "" }, [top, ...this.briefs.roleRoots(team, this.snapshot().agents.filter((a) => a.teamId === team.id))]) : null,
       runs: (teamId, top) => this.openRuns(teamId, top),
       switching: (state) => new Set((state.switches?.recent ?? []).filter((x) => x.step !== "done" && x.step !== "failed").map((x) => x.agentId)),
-      // No tool holds the reminders yet (inbox unlanded hold), so a session on talk v2 is typed today's text.
-      tell: (agentId, text) => void this.messages.notice(agentId, text, { about: "unlanded" }),
+      tell: (agentId, text, v2) => void this.messages.notice(agentId, text, { about: "unlanded", ...(v2 ? { text: v2 } : {}) }),
       tellFounder: (text, agentIds, at) => this.messages.founderNotices.record("Unlanded work", text, agentIds, at),
       changed: ticked,
     }, {}, this.nudges);

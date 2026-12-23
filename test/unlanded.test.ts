@@ -368,7 +368,7 @@ test("the office lists agents with unlanded work for the team panel", async () =
 function direct(over: Partial<UnlandedDeps> = {}) {
   const repo = repository();
   const db = openDatabase(":memory:");
-  const told: Array<{ to: string; text: string }> = [];
+  const told: Array<{ to: string; text: string; v2?: string }> = [];
   const founder: string[] = [];
   const agent = (id: string, status: WorldAgent["status"], extra: Partial<WorldAgent> = {}): WorldAgent =>
     ({ id, name: id.toUpperCase(), paneId: `p-${id}`, cwd: repo.lane, status, teamId: "t1", role: "member", waitingOnYou: false, ...extra }) as WorldAgent;
@@ -385,7 +385,7 @@ function direct(over: Partial<UnlandedDeps> = {}) {
     merge: () => null,
     runs: () => [],
     switching: () => new Set(),
-    tell: (to, text) => void told.push({ to, text }),
+    tell: (to, text, v2) => void told.push({ to, text, ...(v2 ? { v2 } : {}) }),
     tellFounder: (text) => void founder.push(text),
     ...over,
   };
@@ -469,4 +469,28 @@ test("silent at 14 minutes, the agent at 15 and its lead at 20, also while a dev
   assert.deepEqual([at(0), at(14)], [[], []]);
   assert.deepEqual([at(15), at(19)], [["ada"], ["ada"]]);
   assert.deepEqual([at(20), at(60)], [["ada", "lee"], ["ada", "lee"]]);
+});
+
+test("a lead on talk v2 is told with the unlanded tool, in a terminal with the command; crew, who have no such tool, read the command", () => {
+  const d = direct();
+  d.watch.tick(d.state(), T0);
+  d.watch.tick(d.state(), T0 + 15 * MIN);
+  const crew = d.told.find((t) => t.to === "ada")!;
+  assert.match(crew.text, /inbox unlanded hold "why"/);
+  assert.equal(crew.v2, undefined);
+
+  d.watch.tick(d.state(), T0 + 21 * MIN);
+  const lead = d.told.find((t) => t.to === "lee")!;
+  assert.ok(lead.text.includes(`unlanded hold "why" --path ${d.lane}`));
+  assert.ok(lead.v2!.endsWith(`Get it landed or find out why: say to ADA; or hold the reminders: unlanded {action: hold, path: ${d.lane}, why}.`), lead.v2);
+  assert.doesNotMatch(lead.v2!, /\binbox /);
+
+  // Held by the crew member: the lead hears the reason once after an hour, with the way to release it.
+  d.watch.hold(d.agents[0]!, "waits for a review", undefined, T0 + 22 * MIN);
+  d.watch.tick(d.state(), T0 + 83 * MIN);
+  const held = d.told.at(-1)!;
+  assert.equal(held.to, "lee");
+  assert.ok(held.text.includes(`unlanded release --path ${d.lane}`));
+  assert.ok(held.v2!.endsWith(`waits for a review\nNothing more is sent about this state. To have the reminders go on: unlanded {action: release, path: ${d.lane}}.`), held.v2);
+  assert.doesNotMatch(held.v2!, /\binbox /);
 });

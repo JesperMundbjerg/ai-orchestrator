@@ -34,13 +34,13 @@ function setup(options: { repo?: boolean; crew?: boolean } = {}) {
   const team = { id: "t1", name: "Cosmology", path: options.repo === false ? null : checkout, worktrees: [] };
   const state = { teams: [team], agents: [{ id: "a1", teamId: "t1", role: "lead", cwd: options.repo === false ? null : checkout, name: "Lead", status: "idle" }, ...(options.crew ? [{ id: "hal", teamId: "t1", role: "member", cwd: null, name: "Hal", status: "idle" }] : [])] } as unknown as WorldState;
   const db = openDatabase(":memory:");
-  const notices: Array<{ to: string; text: string }> = [];
+  const notices: Array<{ to: string; text: string; v2?: string }> = [];
   const told = { since: false };
   const comments = new PageComments(db, {
     state: () => state,
     ...(options.crew ? {
       resolve: (s) => state.agents.find((a) => a.id === s.sessionId)!, takeUnread: () => null, lastToldOf: () => null,
-      toldSince: () => told.since, notice: (to, text) => void notices.push({ to, text }),
+      toldSince: () => told.since, notice: (to, text, v2) => void notices.push({ to, text, v2 }),
     } : {}),
     instruct: () => ({ id: "m1" }) as Message,
     message: () => ({ id: "m1", deliveries: [{ state: "delivered", agentId: "a1" }] }) as unknown as Message,
@@ -164,6 +164,17 @@ test("a fix that waits for dev does not turn fixed by itself over a newer word: 
   o.comments.checkLandings();
   assert.equal(o.notices.length, 1, "told once");
   assert.equal(o.fix().status, "fixed", "the word was given, so the same call marks it");
+});
+
+test("the notice of a newer word names the command on talk v1 and the comment tool on v2, its images' line too", () => {
+  const o = marked();
+  o.comments.reply(o.id, { text: "Like this.", images: ["a.png"] });
+  o.land();
+  const { text, v2 } = o.notices[0]!;
+  assert.ok(text.includes(`(1 image: inbox comment show ${o.id})`), text);
+  assert.ok(v2!.includes("Like this.\n(1 image on the comment)"), v2);
+  assert.match(v2!, /mark it again \(comment, fixed\)/);
+  assert.doesNotMatch(v2!, /\binbox /);
 });
 
 test("the lead's word counts too, as an entry or a message; with no newer word the fix turns fixed as before", () => {

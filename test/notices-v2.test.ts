@@ -79,8 +79,10 @@ test("a whole idle team with unshown work: one line naming milestone, decide and
   assert.equal(more.length, 0);
   assert.match(oneLine(reminder!, "team-idle"), new RegExp("^Your whole team has been idle for 5 minutes: present finished work \\(milestone\\), ask for what you need \\(decide\\), "
     + "or tell the founder what happens next \\(say\\)\\. 1 commit since you last showed the founder \\([0-9a-f]+ Tutor-free cut\\): show it \\(milestone\\), or tell the founder why it is not ready \\(say\\)\\.$"));
-  // No tool holds unlanded-work reminders yet: a session on v2 gets today's text there, about=unlanded.
   assert.match(unlanded!, /^<office kind=notice thread=\S+ from=office authority=office about=unlanded>\nUnlanded work: /);
+  assert.match(unlanded!, /If it must not land yet: unlanded \{action: hold, path: \S+repo-video, why\} \(nothing more is sent about this state\)\. To ask instead: say to founder\./);
+  assert.doesNotMatch(unlanded!, /\binbox |\/bin\//, "a lead on v2 reads no command");
+  assert.match(v1.typed, /If it must not land yet: \S*inbox unlanded hold "why"/);
   assert.match(v1.typed, /^\[office notice · 2, newest last\]\n/);
   assert.doesNotMatch(v1.typed, /<office /);
   assert.match(v1.typed, /Your whole team has been idle for 5 minutes\. Present the work \(\S*inbox milestone.*Unpresented work: 1 commit since you last showed the founder \([0-9a-f]+ Tutor-free cut\)\. Show it now with \S*inbox milestone/s);

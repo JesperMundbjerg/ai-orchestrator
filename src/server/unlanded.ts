@@ -75,7 +75,8 @@ export interface UnlandedDeps {
   runs(teamId: string, top: string): OpenRun[];
   /** Agents being switched to another harness; the office does not touch their checkouts meanwhile. */
   switching(state: WorldState): ReadonlySet<string>;
-  tell(agentId: string, text: string): void;
+  /** `v2`: the same for a session on talk v2, naming the office's tools; without it that session reads `text` too. */
+  tell(agentId: string, text: string, v2?: string): void;
   tellFounder(text: string, agentIds: string[], at: number): void;
   /** Said when the list shown in the office changed (the snapshot builds afresh). */
   changed?(): void;
@@ -324,7 +325,8 @@ export class Unlanded {
     const latest = this.deps.state();
     if (!fresh || fresh.key !== sample.key || !this.idleIn(latest, top, this.deps.switching(latest))) return;
     this.nudges.say(`unlanded-held:${top}`, { target: lead.id, stage: 1, at: now, cooldownMs: null });
-    this.deps.tell(lead.id, withInboxPath(`Unlanded work on hold on your team: ${top} (branch ${fresh.branch ?? "detached"}) still holds ${what(fresh)}, held by ${row.hold_by || "an agent"} for ${Math.floor((now - (row.held_at ?? now)) / MINUTE)} minutes: ${row.hold_reason}\nNothing more is sent about this state. To have the reminders go on: ${inboxCommand(`unlanded release --path ${top}`)}.`));
+    const says = `Unlanded work on hold on your team: ${top} (branch ${fresh.branch ?? "detached"}) still holds ${what(fresh)}, held by ${row.hold_by || "an agent"} for ${Math.floor((now - (row.held_at ?? now)) / MINUTE)} minutes: ${row.hold_reason}\nNothing more is sent about this state. To have the reminders go on: `;
+    this.deps.tell(lead.id, withInboxPath(`${says}${inboxCommand(`unlanded release --path ${top}`)}.`), `${says}unlanded {action: release, path: ${top}}.`);
   }
 
   /** Says what is due for this state, one stage at a time and each once. Returns the row as it is after. */
@@ -365,10 +367,18 @@ export class Unlanded {
           : `Commit it and land it with your team's merge instruction (${where2 ? `${where2}; also ` : ""}${inboxCommand("team --brief")}).`;
         return `Unlanded work: you have been idle for ${minutes(now - c.idleSince)} minutes and ${where} holds ${what(fresh)}.${run} ${how}\nIf it must not land yet: ${hold} (${who === "founder" ? "" : `${who} is told the reason once if it still waits after an hour; `}nothing more is sent about this state). To ask instead: inbox say ${who} "…".`;
       };
+      // A lead on talk v2 has the unlanded tool; crew have none, so they read the command. No tool prints the whole brief,
+      // so a merge instruction without a file is given to a lead there again.
+      const toolText = (inline: boolean) => {
+        const how = !merge ? `Commit it and land it on ${fresh.landing} the way your team lands work.`
+          : inline || !where2 ? `Commit it and land it now with ${team}'s merge instruction:\n${merge}`
+          : `Commit it and land it with your team's merge instruction (${where2}).`;
+        return `Unlanded work: you have been idle for ${minutes(now - c.idleSince)} minutes and ${where} holds ${what(fresh)}.${run} ${how}\nIf it must not land yet: unlanded {action: hold, path: ${top}, why} (nothing more is sent about this state). To ask instead: say to ${who}.`;
+      };
       for (const a of here) {
         // An unreadable merge file is a problem to repeat, not something to point at.
         const known = !!merge && !merge.startsWith(MERGE_UNREADABLE) && this.told(a.id, top, merge);
-        this.deps.tell(a.id, withInboxPath(text(!known)));
+        this.deps.tell(a.id, withInboxPath(text(!known)), a.role === "lead" ? toolText(!known) : undefined);
         if (merge && !merge.startsWith(MERGE_UNREADABLE)) this.remember(a.id, top, merge);
       }
     }
@@ -381,7 +391,9 @@ export class Unlanded {
       const have = here.length === 1 ? "has" : "have";
       const intro = c.held ? `${names(here)} ${have} waited ${minutes(now - c.idleSince)} minutes for the founder's answer with unlanded work.`
         : `${names(here)} ${have} been idle for ${minutes(waited)} minutes since being told to land it, and nothing has changed.`;
-      if (lead) this.deps.tell(lead.id, withInboxPath(`Unlanded work on your team: ${intro} ${where} holds ${what(fresh)}.${run} Get it landed or find out why: inbox say ${here[0]!.name} "…"; or hold the reminders: ${inboxCommand(`unlanded hold "why" --path ${top}`)}.`));
+      const says = `Unlanded work on your team: ${intro} ${where} holds ${what(fresh)}.${run} Get it landed or find out why: `;
+      if (lead) this.deps.tell(lead.id, withInboxPath(`${says}inbox say ${here[0]!.name} "…"; or hold the reminders: ${inboxCommand(`unlanded hold "why" --path ${top}`)}.`),
+        `${says}say to ${here[0]!.name}; or hold the reminders: unlanded {action: hold, path: ${top}, why}.`);
     }
     if (dueFounder) {
       const told = this.row(top)?.lead_at;

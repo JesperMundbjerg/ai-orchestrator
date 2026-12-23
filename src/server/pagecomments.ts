@@ -862,9 +862,9 @@ export class PageComments {
     const to = fixer.status === "offline" ? lead : fixer;
     if (!to) return false;
     const by = to.id === fixer.id ? "Your fix" : `${fixer.name}'s fix`;
-    const why = [
+    const why = (v2: boolean) => [
       `${by} of page comment ${id} (${commit.slice(0, 10)}) is on ${branch}, but the comment is not marked fixed: newer word about it came after the mark. It stays working.`,
-      ...newer.map((e) => entryWords(id, e)),
+      ...newer.map((e) => entryWords(id, e, v2)),
       ...(messages ? [`${newer.length ? "There is also" : "It is"} a message ${to.id === fixer.id ? "to you" : `to ${fixer.name}`}, delivered as always.`] : []),
     ].join("\n\n");
     return atomic(this.db, () => {
@@ -872,7 +872,7 @@ export class PageComments {
         WHERE id = ? AND status = 'working' AND landing_commit = ?`).run(this.now().toISOString(), id, commit);
       if (!Number(stopped.changes)) return true;
       if (to.id === fixer.id) this.shownTo(fixer.id, id, entries.at(-1)!.n);
-      notice(to.id, `${why}\n\nIf the work still answers it: inbox comment fixed ${id} --commit ${commit} --note "how it was fixed". If not, do what it says first.`, `${why}\n\nIf the work still answers it, mark it again (comment, fixed). If not, do what it says first.`);
+      notice(to.id, `${why(false)}\n\nIf the work still answers it: inbox comment fixed ${id} --commit ${commit} --note "how it was fixed". If not, do what it says first.`, `${why(true)}\n\nIf the work still answers it, mark it again (comment, fixed). If not, do what it says first.`);
       return true;
     }, { onCommit: () => this.emit(id) });
   }
@@ -1256,10 +1256,10 @@ export class PageComments {
   }
 }
 
-/** One entry of a comment's conversation as the office shows it to an agent who has not read it: who, when, and its words, whole. */
-function entryWords(id: string, e: ThreadEntry): string {
+/** One entry of a comment's conversation as the office shows it to an agent who has not read it: who, when, and its words, whole. `v2` names no command. */
+function entryWords(id: string, e: ThreadEntry, v2 = false): string {
   const who = e.from === "founder" ? "the founder" : e.by;
-  const images = e.images.length ? `\n(${e.images.length} image${e.images.length === 1 ? "" : "s"}: inbox comment show ${id})` : "";
+  const images = e.images.length ? `\n(${e.images.length} image${e.images.length === 1 ? "" : "s"}${v2 ? " on the comment" : `: inbox comment show ${id}`})` : "";
   return `On comment ${id}, ${who}${e.verdict ? ` (${e.verdict})` : ""} at ${e.at}:\n${e.text || "(images only)"}${images}`;
 }
 
