@@ -1,0 +1,41 @@
+# What the 3D office costs
+
+How much memory, CPU and drawing the office takes in the browser, how that is measured, and what has been saved.
+
+## Measuring
+
+```sh
+npm run build
+PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node test/world-cost.browser.mjs --out DIR
+#   --ref REF     builds that commit in a temporary folder and measures it, for a before
+#   --root DIR    measures another checkout that is already built
+#   --views garden,forest    only those views      --scale 2    device pixel ratio (1 by default)
+```
+
+One page in an isolated scratch office with four made-up teams (16 agents, all at their stations), headless Chromium on ANGLE Metal, 1440×900. It goes through six fixed views in one visit: over the garden, at a team's stations, just outside the front door, in the forest, at the ski lift, and the garden again. The first view is also what is loaded before the founder has gone outside; the last shows what stays after a trip. Each gives a screenshot and a JSON line; `cost.json` also names the big textures.
+
+- **textureMB, targetMB, bufferMB**: what the page has asked WebGL to allocate, less what it has deleted, counted at the calls themselves: textures with their mipmaps (the shadow map is one of them), renderbuffers, and vertex, index and uniform buffers. An estimate of what the driver holds: no padding, and not the canvas's own multisampled buffers.
+- **decodedImageMB**: decoded images (`ImageBitmap`) still held in memory beside their copy on the GPU.
+- **heapMB, arrayBufferMB**: JavaScript's heap and its array buffers after a forced collection. **keptArrayMB**: the part of them that is the scene's geometry and instance arrays.
+- **drawCalls, triangles**: an average frame's, the shadow pass included.
+- **cpuMsPerFrame, cpuMsPerSecond**: the main thread's own CPU time over 6 s, 9.5 s after the view last moved. **stillFps**: the frames drawn then.
+- **downloadedMB**: every file under `/assets/` so far.
+
+Memory, draw calls and downloads repeat from run to run. CPU does not on a busy machine: the same build has given 6.6 and 6.2 ms a frame, or 4.8 and 2.8, so only a large difference there means anything.
+
+## Baseline
+
+`23866bb`, 2026-12-23, before any saving:
+
+| View | Draw calls | Triangles | Textures MB | Buffers MB | Decoded images MB | JS heap MB | Array buffers MB | CPU ms/frame | CPU ms/s | Still fps | Downloaded MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Garden, never been outside | 653 | 273,954 | 254.1 | 3.9 | 192 | 24.6 | 17.2 | 6.2 | 107 | 17.1 | 9.6 |
+| A team's stations | 529 | 252,967 | 254.1 | 4.0 | 192 | 24.9 | 17.2 | 4.2 | 73 | 17.5 | 9.6 |
+| Just outside the front door | 152 | 159,901 | 254.9 | 7.9 | 240 | 26.3 | 19.0 | 3.8 | 67 | 17.8 | 11.5 |
+| Forest | 47 | 84,970 | 254.5 | 7.2 | 240 | 24.4 | 16.8 | 2.8 | 14 | 4.8 | 11.5 |
+| Ski lift | 52 | 97,456 | 318.7 | 8.0 | 240 | 24.5 | 16.8 | 2.8 | 50 | 18.0 | 11.5 |
+| Garden again | 653 | 275,573 | 318.7 | 8.1 | 240 | 26.8 | 21.6 | 3.9 | 69 | 17.8 | 11.5 |
+
+- Memory is the animals' textures. Each animal has three (colour, normal, roughness): 64 MB on the GPU for the eagle, the deer, the rabbit and the moose, 32 MB for the ducks and for the woodland birds, and three quarters of that again as decoded images. Geometry is small.
+- The deer, rabbits and woodland birds are uploaded before the founder has gone outside: animals live within 36 m of the view, indoors too, and each herd is drawn whether or not it is in view.
+- The office does not come to rest with everyone working: it draws about 17 frames a second, not 5, as the regulars at the gym and the ping pong table keep moving.
