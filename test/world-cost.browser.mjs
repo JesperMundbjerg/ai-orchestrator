@@ -190,12 +190,12 @@ try {
     await page.evaluate((detail) => dispatchEvent(new CustomEvent("wilds-measure-pose", { detail })), view.pose);
     await page.waitForFunction(() => window.__wilds.read().pending === 0, null, { timeout: 60000 });
     // Past the pacer's linger and settling (8 s after the last motion), and any model asked for here.
-    await delay(9500);
+    await delay(8500);
     // Twice: what the first one's finalizers let go of is collected by the second.
     for (let i = 0; i < 2; i++) { await cdp.send("HeapProfiler.collectGarbage"); await delay(150); }
     const heap = await cdp.send("Runtime.getHeapUsage");
     const a = await page.evaluate(() => window.__read()), before = await metrics(), t0 = performance.now();
-    await delay(6000);
+    await delay(4000);
     const b = await page.evaluate(() => window.__read()), after = await metrics(), seconds = (performance.now() - t0) / 1000;
     const frames = Math.max(1, b.frame - a.frame), cpu = (after.TaskDuration - before.TaskDuration) * 1000, mb = (n) => Math.round(n / 104857.6) / 10;
     const row = {
