@@ -117,8 +117,11 @@ function url(field: string, value: string | undefined): void {
 }
 const clientId = (context: ToolContext) => context.callId ?? globalThis.crypto.randomUUID();
 
-async function submit(context: ToolContext, item: SubmitInput["item"]): Promise<ToolOutput> {
-  const r = await context.client.submit({ ...(context.project ? { project: context.project } : {}), item });
+/** With `run`, the item shows exactly that pipeline run's candidate, as `--run` does: the founder's answer can pass its founder step. */
+async function submit(context: ToolContext, item: SubmitInput["item"], run?: string): Promise<ToolOutput> {
+  if (run !== undefined && !run.trim()) refuse("run is empty: pipeline_status lists yours");
+  const input = { ...(context.project ? { project: context.project } : {}), item, ...(run ? { pipeline: { runId: run.trim() } } : {}) };
+  const r = await context.client.submit(input);
   return receipt({ item: r.itemId, revision: r.revision, state: r.shown ? "closed" : r.changed ? "open" : "unchanged", shown: r.shown ? shownLine(r.shown) : undefined, warnings: r.warnings?.length ? r.warnings : undefined });
 }
 
@@ -207,7 +210,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
       title: str(TITLE_LIMIT), context: str(), fixed: str(), screenshots: paths(), pages: Type.Optional(Type.Array(Type.String(), { description: "Label=URL" })),
       video: opt("absolute path"), key: opt("revises an earlier one"),
       markers: Type.Optional(Type.Array(Type.String(), { description: "comments (pc-…) it presents: no card" })),
-      also: opt("work beyond them: a card"),
+      also: opt("work beyond them: a card"), run: opt("pipeline run it shows"),
     }),
     async run(a, context) {
       title(a.title);
@@ -223,17 +226,17 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
         ...(pages.length ? { pages: pages.map((p) => ({ url: p.url!, ...(p.label ? { label: p.label } : {}) })) } : {}),
         ...(evidence.length ? { evidence } : {}),
         ...(a.markers?.length ? { markers: a.markers } : {}), ...(a.also ? { also: a.also } : {}),
-      });
+      }, a.run);
     },
   }),
   tool({
     name: "try", roles: ["lead"], feature: "pages", core: [],
     description: "Ask the founder to try a page and approve it or ask for changes.",
-    parameters: Type.Object({ title: str(), preview: str("http(s) URL of the page"), check: opt("what to do there and what should happen") }),
+    parameters: Type.Object({ title: str(), preview: str("http(s) URL of the page"), check: opt("what to do there and what should happen"), run: opt("pipeline run it shows") }),
     async run(a, context) {
       title(a.title);
       url("preview", a.preview);
-      return submit(context, { type: "try", title: a.title, preview: a.preview, ...(a.check ? { check: a.check } : {}) });
+      return submit(context, { type: "try", title: a.title, preview: a.preview, ...(a.check ? { check: a.check } : {}) }, a.run);
     },
   }),
   tool({

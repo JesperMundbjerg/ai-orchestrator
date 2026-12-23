@@ -10,6 +10,8 @@ import { AutoApprove } from "../src/server/autoapprove.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { Pipelines } from "../src/server/pipelines/store.ts";
 import type { World } from "../src/server/world.ts";
+import { createAgentClient, createAgentRequest } from "../src/shared/agent-client.ts";
+import { OFFICE_TOOLS, runTool } from "../src/shared/office-tools.ts";
 import type { PipelineGraph, PipelineRun } from "../src/shared/pipeline.ts";
 import type { WorldAgent, WorldState } from "../src/shared/types.ts";
 import { git, listenMade, noPresence, tempDir } from "./helpers.ts";
@@ -53,6 +55,12 @@ async function office(t: TestContext, graph = approvalGraph) {
     return { status: response.status, body: await response.json() };
   };
   let n = 0;
+  /** An office tool called by this lead's session, as the office serves it. */
+  const call = async (by: WorldAgent, name: string, args: Record<string, unknown>) => {
+    const session = { harness: "manual" as const, sessionId: by.id, cwd: by.cwd! }, baseUrl = `http://127.0.0.1:${port}`;
+    const out = await runTool(OFFICE_TOOLS.find(x => x.name === name)!, args, { client: createAgentClient({ baseUrl, session }), request: createAgentRequest({ baseUrl }), session, callId: `toolu_${++n}` });
+    return { isError: out.isError === true, text: out.text };
+  };
   const present = async (run: PipelineRun, by = lead, key = `present-${++n}`) => {
     const r = await request("POST", "/api/agent/items", { session: { harness: "manual", sessionId: by.id, cwd: by.cwd }, pipeline: { runId: run.id }, item: { type: "milestone", fixed: "Fixed.", key, title: "Wave ready", context: "Pinned candidate" } });
     assert.equal(r.status, 200, JSON.stringify(r.body)); return { itemId: r.body.itemId as string, revision: r.body.revision as number };
@@ -63,7 +71,7 @@ async function office(t: TestContext, graph = approvalGraph) {
   // The base is the commit before the wave, so each scope is the nonempty src.ts change.
   const start = (by = lead) => p.start(by, { clientId: `start-${++n}`, base: "baseline" });
   const step = (run: PipelineRun, nodeId = "approve") => p.get(run.id).steps.find(s => s.nodeId === nodeId)!;
-  return { dir, root, other, db, p, m, inbox, auto, lead, otherLead, reviewer, state, present, reply, approve, gate, start, step, request };
+  return { dir, root, other, db, p, m, inbox, auto, lead, otherLead, reviewer, state, call, present, reply, approve, gate, start, step, request };
 }
 
 test("an acceptance never authorizes another run: abandoned run, or equal bytes in another repository", async t => {
@@ -155,4 +163,38 @@ test("a review receipt belongs to the run that handed the work over, not to equa
   assert.throws(() => done(b), { status: 409, message: /did not hand over/ });
   const elsewhere = o.start(o.otherLead);
   assert.throws(() => done(elsewhere, o.otherLead), { status: 409, message: /did not hand over/ });
+});
+
+test("a milestone or try sent by tool shows the run it names, so the founder's acceptance passes that run's step; another team's run and changed bytes are refused", async t => {
+  const o = await office(t);
+  const run = o.start();
+  const cards = () => (o.db.prepare("SELECT count(*) AS n FROM items").get() as { n: number }).n;
+  const shows = { milestone: { title: "Wave ready", context: "Pinned candidate", fixed: "Fixed." }, try: { title: "Wave ready", preview: "http://localhost:4321/orbits" } };
+
+  for (const [name, args] of Object.entries(shows)) {
+    const stranger = await o.call(o.otherLead, name, { ...args, run: run.id });
+    assert.equal(stranger.isError, true, `${name}: ${stranger.text}`); assert.match(stranger.text, /Only the current first mate/);
+    const blank = await o.call(o.lead, name, { ...args, run: " " });
+    assert.equal(blank.isError, true); assert.match(blank.text, /run is empty/);
+  }
+  assert.equal(cards(), 0, "a refused run leaves no card");
+
+  for (const [name, args] of Object.entries(shows)) {
+    const sent = await o.call(o.lead, name, { ...args, key: `wave-${name}`, run: run.id });
+    assert.equal(sent.isError, false, sent.text);
+    const { item, revision } = JSON.parse(sent.text) as { item: string; revision: number };
+    assert.equal((await o.reply({ itemId: item, revision }, "accept")).status, 200);
+    if (name === "try") assert.equal(o.gate(o.approve(run, { itemId: item, revision })).allowed, true);
+  }
+
+  // Without the run the same card authorizes nothing.
+  const b = await office(t), other = b.start();
+  const plain = JSON.parse((await b.call(b.lead, "milestone", shows.milestone)).text) as { item: string; revision: number };
+  await b.reply({ itemId: plain.item, revision: plain.revision }, "accept");
+  assert.throws(() => b.approve(other, { itemId: plain.item, revision: plain.revision }));
+
+  // The checkout moved past the run's candidate: what the founder would see is not what the run holds.
+  writeFileSync(join(b.root, "src.ts"), "export const value = 'later';\n"); git(b.root, "commit", "-qam", "later");
+  const stale = await b.call(b.lead, "milestone", { ...shows.milestone, key: "later", run: other.id });
+  assert.equal(stale.isError, true, stale.text); assert.match(stale.text, /cannot present a stale or closed candidate/);
 });
