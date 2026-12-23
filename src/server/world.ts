@@ -99,7 +99,7 @@ export interface WorldWiring {
   /** The office's run records (metrics/runs.ts): a session is filed under the agent and team it is first seen running as. */
   runs?: Pick<RunRecords, "seen">;
   /** Where the founder can move an agent's session, its terminal or the office (sdk/move.ts; built after World, so read when drawn). */
-  moves?: () => { offer(agent: Pick<WorldAgent, "harness" | "role" | "paneId" | "id">): "office" | "terminal" | null; bringBack?(handle: string): Promise<string>; offerRestart?(agent: Pick<WorldAgent, "harness" | "role" | "paneId" | "id">): 1 | 2 | null; restarting?(session: SessionInput): string | null; holding?(): ReadonlySet<string>; asking?(agentId: string): TerminalAsks | null } | null;
+  moves?: () => { offer(agent: Pick<WorldAgent, "harness" | "role" | "paneId" | "id">): "office" | "terminal" | null; bringBack?(handle: string): Promise<string>; offerRestart?(agent: Pick<WorldAgent, "harness" | "role" | "paneId" | "id">): 1 | 2 | null; restarting?(session: SessionInput): string | null; holding?(): ReadonlySet<string>; asking?(agentId: string): TerminalAsks | null; startedWith?(paneId: string, sessionId: string): { model: string; effort: string; at: number } | null } | null;
 }
 
 type Row = Record<string, unknown>;
@@ -475,7 +475,11 @@ export class World {
     const model = told && (same || read.at === null || read.at <= told.at) ? told.model : read.model;
     if (harness !== "claude" || !sessionId) return { model };
     // The level is the one its reply ran at, on the model it ran on: another model has its own.
-    return { model, effort: model && read.model && sameModel(model, read.model) ? read.effort : null };
+    const effort = model && read.model && sameModel(model, read.model) ? read.effort : null;
+    // One the office started here, nothing said since (a reply, a /model switch): it runs as it was started.
+    const started = effort === null && paneId ? this.moves()?.startedWith?.(paneId, sessionId) : null;
+    if (started && (read.at === null || read.at <= started.at)) return { model: model ?? { id: started.model, label: modelLabel(started.model) }, effort: started.effort };
+    return { model, effort };
   }
 
   setEffort(agentId: string, level: unknown) {

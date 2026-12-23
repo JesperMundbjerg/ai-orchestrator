@@ -5,7 +5,7 @@
 // Claude is the scripted stand-in, herdr a fake that keeps what it was asked; no process, no model.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -14,6 +14,7 @@ import type { AgentSource, LiveAgent } from "../src/server/agent-source.ts";
 import { AgentSources } from "../src/server/agent-sources.ts";
 import { InboxError } from "../src/server/errors.ts";
 import { createInboxServer } from "../src/server/http.ts";
+import { SessionFiles } from "../src/server/models.ts";
 import { encodeClaudeProjectDir } from "../src/server/records/transcripts.ts";
 import { briefFlags, firstMate } from "../src/server/briefs.ts";
 import { leadBrief, leadPrefixV2 } from "../src/server/leadrole.ts";
@@ -33,12 +34,18 @@ const SID = "6f1c2b9e-0d3a-4c51-9a7e-2b8f4d0e1a33";
 const RULES = { defaultMode: null, allow: [], ask: [], deny: [], notes: [] };
 const nobody = (home: string): Person => ({ executable: "/nonexistent/claude", env: { HOME: home, PATH: "/usr/bin:/bin" }, home, rules: RULES });
 
-/** Claude's own record of a conversation: what lets it resume one. */
-function transcript(home: string, cwd: string, id: string): void {
+/** Claude's own record of a conversation: what lets it resume one, and says its model and effort. Answers how to write more to it. */
+function transcript(home: string, cwd: string, id: string): (...entries: object[]) => void {
   const folder = join(home, ".claude", "projects", encodeClaudeProjectDir(cwd));
   mkdirSync(folder, { recursive: true });
-  writeFileSync(join(folder, `${id}.jsonl`), `${JSON.stringify({ type: "user", sessionId: id, message: { role: "user", content: "hello" } })}\n`);
+  const write = (...entries: object[]) => appendFileSync(join(folder, `${id}.jsonl`), entries.map((e) => `${JSON.stringify(e)}\n`).join(""));
+  write({ type: "user", sessionId: id, message: { role: "user", content: "hello" } }, reply("high"));
+  return write;
 }
+const reply = (effort: string) => ({ type: "assistant", isSidechain: false, timestamp: new Date().toISOString(), message: { model: "claude-opus-5-6", content: [] }, effort });
+/** What claude writes as a session ends: from here its transcript says no effort until the next reply. */
+const ended = { type: "cost-state", sessionId: SID, totalCostUSD: 1 };
+const RUNS = { model: { id: "claude-opus-5-6", label: "Opus 5.6" }, effort: { current: "high", request: null } };
 
 /** herdr as a move uses it: panes that close, open in a folder and start claude under a name; each call kept, in order. */
 function terminal(live: LiveAgent[]) {
@@ -82,7 +89,7 @@ function moveOffice(t: TestContext, script: ClaudeScript = {}, extra: Partial<Mo
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const cwd = join(root, "repo");
   mkdirSync(cwd);
-  transcript(root, cwd, SID);
+  const write = transcript(root, cwd, SID);
   const { db, inbox } = tempOffice(t, { prefix: "sdk-move" });
   const live: LiveAgent[] = [{ paneId: "p-ada", harness: "claude", sessionId: SID, cwd, status: "idle", title: null, name: "Ada" }];
   const herdr = terminal(live);
@@ -97,11 +104,14 @@ function moveOffice(t: TestContext, script: ClaudeScript = {}, extra: Partial<Mo
   t.after(() => sdk.stop());
   const preview = new SdkPreview(db);
   let moves!: Moves;
-  const world = new World(db, new AgentSources(herdr.source, sdk), () => inbox.state(), undefined, undefined, { moves: () => moves });
+  /** The office reads a transcript again only after a while: `later` is after it. */
+  const clock = { ahead: 0 };
+  const later = () => { clock.ahead += 20_000; world.invalidate(); };
+  const world = new World(db, new AgentSources(herdr.source, sdk), () => inbox.state(), () => new Date(Date.now() + clock.ahead), new SessionFiles({ claude: join(root, ".claude", "projects"), codex: join(root, "none") }), { moves: () => moves });
   moves = new Moves({ terminal: herdr.source, office: sdk, agents: () => world.state().agents, preview: () => preview.enabled(), goneMs: 200, pollMs: 5, ...extra });
   const ada = () => world.state().agents.find((a) => a.name === adaName)!;
   const adaName = world.state().agents.find((a) => a.paneId === "p-ada")!.name;
-  return { root, cwd, db, live, herdr, claude, sessions, sdk, preview, world, moves, ada };
+  return { root, cwd, db, live, herdr, claude, sessions, sdk, preview, world, moves, ada, write, later };
 }
 
 const refusal = (status: number, text: RegExp) => (err: unknown) => err instanceof InboxError && err.status === status && text.test(err.message);
@@ -221,8 +231,61 @@ test("a move is refused while the agent works, for a session herdr did not start
   assert.equal(o.claude.attachments.length, 0);
 });
 
+test("a move never starts claude without the model and effort: unknown, it is refused with nothing closed; right after the office resumed it in a terminal, it is what it was resumed with, until something newer is said", async (t) => {
+  const o = moveOffice(t);
+  o.preview.set(true);
+  const id = o.ada().id;
+  const effort = () => o.ada().effort?.current ?? null;
+  assert.equal(effort(), "high");
+  // Resumed by someone else since: nothing says at which effort.
+  o.write(ended);
+  o.later();
+  assert.equal(effort(), null);
+  await assert.rejects(o.moves.move(id, "office"), refusal(409, /does not know which effort .* its next reply says it/));
+  assert.deepEqual(o.herdr.calls, [], "its terminal untouched");
+  assert.equal(o.sessions.live().length, 0);
+
+  o.write(reply("medium"));
+  o.later();
+  await o.moves.move(id, "office");
+  assert.equal(o.claude.latest().options.effort, "medium");
+  o.write(ended);
+  await o.moves.move(id, "terminal");
+  o.later();
+  assert.deepEqual([o.ada().model?.id, effort()], ["claude-opus-5-6", "medium"], "the transcript says none yet: as it was started");
+  await o.moves.move(id, "office");
+  assert.deepEqual([o.claude.latest().options.model, o.claude.latest().options.effort], ["claude-opus-5-6", "medium"], "moved on at once, at the same effort");
+
+  await o.moves.move(id, "terminal");
+  await new Promise((r) => setTimeout(r, 2));
+  o.write({ type: "user", isSidechain: false, timestamp: new Date().toISOString(), message: { role: "user", content: "<local-command-stdout>Set model to `claude-opus-5-5` and saved as your default for new sessions</local-command-stdout>" } });
+  o.later();
+  assert.equal(effort(), null, "another model since has its own effort");
+  o.write(reply("low"), ended);
+  o.later();
+  assert.equal(effort(), null, "it replied and ended since: what the office started is over");
+  await assert.rejects(o.moves.move(id, "office"), refusal(409, /does not know which effort/));
+});
+
+test("a session in the office without a known model or effort is not moved to a terminal, and goes on", async () => {
+  const shown = { id: "a1", name: "Ada", harness: "claude", role: "member", status: "idle", paneId: "sdk:0000000000000001", teamId: null, model: null } as WorldAgent;
+  const held = { name: "Ada", cwd: "/x", sessionId: SID, model: null as string | null, effort: "high" as string | null };
+  const closed: string[] = [];
+  const office: MoveOffice = { open: () => "", recorded: async () => true, startAgent: async () => {}, closePane: async (h) => { closed.push(h); }, released: async () => true, session: () => held };
+  const herdr = { available: () => true, live: () => [], openPane: async () => "p-2", startAgent: async () => {}, closePane: async () => {} };
+  const moves = new Moves({ terminal: herdr, office, agents: () => [shown], preview: () => true });
+  await assert.rejects(moves.move("a1", "terminal"), refusal(409, /does not know which model .* choose it in its panel/));
+  Object.assign(held, { model: "claude-opus-5-6", effort: null });
+  await assert.rejects(moves.move("a1", "terminal"), refusal(409, /does not know which effort/));
+  assert.deepEqual(closed, []);
+  held.effort = "high";
+  await moves.move("a1", "terminal");
+  assert.deepEqual(moves.startedWith("p-2", SID)?.effort, "high");
+  assert.equal(moves.startedWith("p-9", SID), null, "only in the pane it was started in");
+});
+
 test("a lead on v1, another harness, an offline agent, one being switched and a second move at once are refused; the capability says the same", async () => {
-  const agent = (over: Partial<WorldAgent>): WorldAgent => ({ id: "a1", name: "Ada", harness: "claude", role: "member", status: "idle", paneId: "p-ada", teamId: null, model: null, ...over }) as WorldAgent;
+  const agent = (over: Partial<WorldAgent>): WorldAgent => ({ id: "a1", name: "Ada", harness: "claude", role: "member", status: "idle", paneId: "p-ada", teamId: null, ...RUNS, ...over }) as WorldAgent;
   let shown: WorldAgent = agent({});
   let release!: () => void;
   const herdr = {
@@ -296,7 +359,7 @@ test("a lead on talk v2 moves with its brief: in the office it sits in its seat,
 });
 
 test("while what the office started has not exited, nothing resumes the conversation in a terminal", async () => {
-  const shown = { id: "a1", name: "Ada", harness: "claude", role: "member", status: "idle", paneId: "p-ada", teamId: null, model: null } as WorldAgent;
+  const shown = { id: "a1", name: "Ada", harness: "claude", role: "member", status: "idle", paneId: "p-ada", teamId: null, ...RUNS } as WorldAgent;
   const live: LiveAgent[] = [{ paneId: "p-ada", harness: "claude", sessionId: SID, cwd: "/x", status: "idle", title: null, name: "Ada" }];
   const started: string[] = [];
   const herdr = {

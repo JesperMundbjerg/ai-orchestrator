@@ -172,6 +172,7 @@ test("a lead is restarted with the office's tools and v2's brief, and back witho
   assert.ok(officeToolsFlags().every((f) => o.started[0]!.includes(f)));
   assert.deepEqual([o.lead().id, o.lead().role, o.lead().paneId, o.world.messages.talkOf(o.id)], [o.id, "lead", "p-1", 2]);
   assert.deepEqual([o.lead().capabilities?.restartTalk, o.lead().capabilities?.move], [1, "office"], "the way back, and the way on");
+  assert.deepEqual([o.lead().model?.id, o.lead().effort?.current], ["claude-opus-5-6", "medium"], "known at once, before its first reply: what it was started with, so a move right after keeps it");
 
   o.preview.on = false;
   o.world.invalidate();

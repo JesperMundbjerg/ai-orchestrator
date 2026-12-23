@@ -16,6 +16,7 @@ import { CrewTreeStore } from "../src/server/crewtree.ts";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { OFFICE_TAG_RULES } from "../src/server/leadrole.ts";
+import { SessionFiles } from "../src/server/models.ts";
 import { encodeClaudeProjectDir } from "../src/server/records/transcripts.ts";
 import { Moves } from "../src/server/sdk/move.ts";
 import { type Person, SdkSource, sdkStart } from "../src/server/sdk/sdk-source.ts";
@@ -77,7 +78,7 @@ function office(t: TestContext, opts: { script?: ClaudeScript; live?: LiveAgent[
   const crew = new CrewTreeStore(root, { piStore: join(root, "none.json"), office: () => opts.officeOn ?? false });
   const inbox = new Inbox(db, join(root, "files"), noPresence);
   let moves!: Moves;
-  const world = new World(db, new AgentSources(herdr, sdk), () => inbox.state(), undefined, undefined, { decisions: inbox, crew, moves: () => moves });
+  const world = new World(db, new AgentSources(herdr, sdk), () => inbox.state(), undefined, new SessionFiles({ claude: join(root, ".claude", "projects"), codex: join(root, "none") }), { decisions: inbox, crew, moves: () => moves });
   moves = new Moves({ terminal: herdr, office: sdk, agents: () => world.state().agents, preview: () => true, talk: (id) => world.messages.talkOf(id), goneMs: 200, pollMs: 5 });
   return { root, db, sessions, claude, sdk, crew, world, moves, started };
 }
@@ -179,7 +180,7 @@ test("a session on v2 keeps the office's tools when it moves into the office and
   live.push({ paneId: "p-ada", harness: "claude", sessionId: SID, cwd: o.root, status: "idle", title: null, name: "Ada" });
   const folder = join(o.root, ".claude", "projects", encodeClaudeProjectDir(o.root));
   mkdirSync(folder, { recursive: true });
-  writeFileSync(join(folder, `${SID}.jsonl`), `${JSON.stringify({ type: "user", sessionId: SID, message: { role: "user", content: "hello" } })}\n`);
+  writeFileSync(join(folder, `${SID}.jsonl`), `${JSON.stringify({ type: "user", sessionId: SID, message: { role: "user", content: "hello" } })}\n${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), message: { model: "claude-opus-5-6", content: [] }, effort: "high" })}\n`);
   o.world.invalidate();
   const ada = () => o.world.state().agents.find((a) => a.name === name)!;
   const name = o.world.state().agents.find((a) => a.paneId === "p-ada")!.name;

@@ -127,6 +127,9 @@ function placed(at: Omit<Place, "lowered">): Place {
   return { ...at, effort, lowered: said };
 }
 
+/** What the office started a terminal's session with, and when: its model and effort until its transcript says them. */
+export interface StartedWith { model: string; effort: string; at: number }
+
 const SDK = "sdk:";
 /** A pane a stopped office opened longer ago than this may be the founder's by now: it is not closed. */
 const PANE_OURS_MS = 10 * 60_000;
@@ -142,6 +145,8 @@ export class Moves {
   private moving = new Set<string>();
   /** The one restart under way: whose it is, its conversation, and its new pane once there is one. */
   private underway: { agentId: string; sessionId: string | null; pane: string | null; mark: RestartMark | null; asks?: TerminalAsks } | null = null;
+  /** By conversation: the pane the office last resumed it in, and what with. Gone with this office; the next reply says it anyway. */
+  private started = new Map<string, StartedWith & { pane: string }>();
   /** The office is stopping: a restart goes no further, and its mark stays for the next office. */
   private stopped = false;
 
@@ -192,6 +197,18 @@ export class Moves {
   /** What the agent's session stands at in its terminal, while its restart waits for a person to answer there. */
   asking(agentId: string): TerminalAsks | null {
     return this.underway?.agentId === agentId ? this.underway.asks ?? null : null;
+  }
+
+  /** What this office resumed the conversation with in that pane, or null when it did not. */
+  startedWith(paneId: string, sessionId: string): StartedWith | null {
+    const s = this.started.get(sessionId);
+    return s?.pane === paneId ? s : null;
+  }
+
+  /** Noted as its claude is started there: claude writes that the one before it ended, so the transcript says no effort until its next reply. */
+  private startsIn(pane: string, at: Place): void {
+    if (at.model && at.effort) this.started.set(at.sessionId, { pane, model: at.model, effort: at.effort, at: Date.now() });
+    else this.started.delete(at.sessionId);
   }
 
   /** Agents whose messages wait: the one being restarted. */
@@ -389,6 +406,7 @@ export class Moves {
     this.underway!.pane = pane;
     this.mark({ pane, on: talk });
     this.goOn();
+    this.startsIn(pane, at);
     const failed = await terminal.startAgent(pane, at.name, "claude", [...this.args(at, talk), ...resumeFlags(at.sessionId)]).then(() => null, (err: Error) => err);
     await this.ready(at, pane, talk, failed);
   }
@@ -524,6 +542,12 @@ export class Moves {
     this.refuseBusy(agent);
   }
 
+  /** Never started on a guess: without `--effort` claude takes the person's own default, which may be above what the founder allows. */
+  private known(agent: WorldAgent, model: string | null | undefined, effort: string | null | undefined, how: string): { model: string; effort: string } {
+    if (model && effort && EFFORTS.has(effort)) return { model, effort };
+    throw new InboxError(409, `the office does not know which ${model ? "effort" : "model"} ${agent.name} runs at, so it could not start it again the same: ${how}`);
+  }
+
   private async toOffice(agent: WorldAgent): Promise<AgentMoved> {
     if (!this.o.preview()) throw new InboxError(409, "Claude sessions in the office are off: turn them on in Settings first");
     this.refuseCommon(agent);
@@ -533,8 +557,8 @@ export class Moves {
     if (!terminal?.available()) throw new InboxError(409, "herdr is not running, so the office cannot reach its terminal");
     const live = terminal.live().find((l) => l.paneId === pane);
     if (!live?.name || !live.sessionId || !live.cwd) throw new InboxError(409, `${agent.name} was not started by name in herdr, so the office cannot carry its session over`);
-    const at = placed({ agent, name: live.name, cwd: live.cwd, sessionId: live.sessionId, model: agent.model?.id ?? null, effort: agent.effort?.current ?? null });
-    if (!(await this.o.office.recorded(at.cwd, at.sessionId))) throw new InboxError(409, `claude has no record of ${agent.name}'s conversation yet, so the office cannot resume it`);
+    if (!(await this.o.office.recorded(live.cwd, live.sessionId))) throw new InboxError(409, `claude has no record of ${agent.name}'s conversation yet, so the office cannot resume it`);
+    const at = placed({ agent, name: live.name, cwd: live.cwd, sessionId: live.sessionId, ...this.known(agent, agent.model?.id, agent.effort?.current, "its next reply says it, unless its model has no effort levels") });
     const args = this.args(at);
 
     // The office's record of the conversation is written before its terminal lets it go.
@@ -566,7 +590,7 @@ export class Moves {
     if (!terminal?.available()) throw new InboxError(409, "herdr is not running, so there is no terminal to move to");
     const held = this.o.office.session(handle);
     if (!held?.sessionId || !held.name) throw new InboxError(409, `the office has no conversation of ${agent.name}'s to carry over`);
-    const at = placed({ agent, name: held.name, cwd: held.cwd, sessionId: held.sessionId, model: held.model, effort: held.effort });
+    const at = placed({ agent, name: held.name, cwd: held.cwd, sessionId: held.sessionId, ...this.known(agent, held.model ?? agent.model?.id, held.effort, "choose it in its panel, then move it") });
     this.args(at); // a lead whose brief cannot be composed is refused here, before its session ends
     // Its running calls finish and its claude exits; only then may a terminal resume the conversation.
     await this.o.office.closePane(handle);
@@ -676,6 +700,7 @@ export class Moves {
   private async startTerminal(at: Place): Promise<void> {
     const terminal = this.o.terminal!;
     const pane = await terminal.openPane(at.cwd, null, at.agent.name);
+    this.startsIn(pane, at);
     await terminal.startAgent(pane, at.name, "claude", [...this.args(at), ...resumeFlags(at.sessionId)]);
     this.sayLowered(at);
   }
