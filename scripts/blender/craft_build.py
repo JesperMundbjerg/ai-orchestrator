@@ -79,9 +79,12 @@ class Build:
             nor.append((na, nb))
         pts, nor = pts[-1:] + pts, nor[-1:] + nor  # from the +a face's near edge, all the way round
         run = np.concatenate([[0], np.cumsum([math.dist(p, q) for p, q in zip(pts, pts[1:])])])
+        if run[-1] > 0.3:
+            # Too far round for the tile: up over two sides and mirrored down the other two, so a wide plank's grain is no coarser than a post's.
+            run = np.minimum(run, run[-1] - run)
         shift = self.rng.random(2)
         us = min(1.0, size[g] / 1.28)
-        vs = min(1.0, run[-1] / 0.3)
+        vs = min(1.0, run.max() / 0.3)
         P, N, UV, T = [], [], [], []
         for k in range(9):
             for s in (-1, 1):
@@ -90,7 +93,7 @@ class Build:
                 n[a], n[b] = nor[k]
                 P.append(p)
                 N.append(n)
-                UV.append((shift[0] * (1 - us) + us * (s + 1) / 2, shift[1] * (1 - vs) + vs * run[k] / run[-1]))
+                UV.append((shift[0] * (1 - us) + us * (s + 1) / 2, shift[1] * (1 - vs) + vs * run[k] / run.max()))
         for k in range(8):
             if c == 0 and k % 2:
                 continue  # nothing between two faces that meet
