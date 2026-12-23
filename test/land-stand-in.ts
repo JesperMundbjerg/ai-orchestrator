@@ -5,6 +5,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { land } from "../scripts/lib/land/command.ts";
 
+// A landing's worker outlives the command on purpose, and a test process that is killed cleans nothing up: without this the
+// worker waited for its scratch folder's hold file for ever (one was found after 14 hours). The tools do the same (TOOL).
+const test = Number(process.env.LAND_TEST_PID);
+setInterval(() => { try { process.kill(test, 0); } catch { process.exit(1); } }, 500).unref();
+
 const [scratch, ...typed] = process.argv.slice(2) as [string, ...string[]];
 const at = (name: string) => join(scratch, name);
 const tool = (name: string) => [process.execPath, at(`${name}.mjs`)];

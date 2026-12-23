@@ -15,8 +15,9 @@ import { checkoutAt, recordBuild } from "../scripts/restart-office.ts";
 const STAND_IN = fileURLToPath(new URL("land-stand-in.ts", import.meta.url));
 const GOOD = "ℹ tests 5\nℹ pass 5\nℹ fail 0\nℹ cancelled 0\n";
 const bad = (...tests: [file: string, name: string][]) => `ℹ tests 5\nℹ pass ${5 - tests.length}\nℹ fail ${tests.length}\nℹ cancelled 0\n\n✖ failing tests:\n${tests.map(([f, n]) => `\ntest at ${f}:3:1\n✖ ${n} (1.5ms)\n  Error: x\n`).join("")}`;
-/** Each tool notes that it ran, waits while `hold-NAME` stands, and answers what NAME.out says. */
+/** Each tool notes that it ran, waits while `hold-NAME` stands, and answers what NAME.out says. It ends with the test process, as the stand-in does. */
 const TOOL = (dir: string, name: string) => `import { appendFileSync, existsSync, readFileSync } from "node:fs";
+setInterval(() => { try { process.kill(Number(process.env.LAND_TEST_PID), 0); } catch { process.exit(1); } }, 500).unref();
 appendFileSync(${JSON.stringify(join(dir, "calls"))}, ${JSON.stringify(name)} + "\\n");
 while (existsSync(${JSON.stringify(join(dir, `hold-${name}`))})) await new Promise((r) => setTimeout(r, 30));
 const out = ${JSON.stringify(join(dir, `${name}.out`))};
@@ -40,6 +41,8 @@ class Scratch {
   readonly main = join(this.dir, "main");
   readonly lead = join(this.dir, "lead");
   readonly children: ChildProcess[] = [];
+  /** The test process, whose end ends everything a landing here started. */
+  owner = process.pid;
 
   constructor(t: TestContext) {
     mkdirSync(this.main);
@@ -99,7 +102,7 @@ class Scratch {
     try { return db.prepare("SELECT * FROM runs ORDER BY started_at").all() as never; } finally { db.close(); }
   }
   start(cwd: string, ...typed: string[]): { child: ChildProcess; said: Promise<Said>; out: () => string } {
-    const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
+    const env: NodeJS.ProcessEnv = { ...process.env, LAND_TEST_PID: String(this.owner) }; delete env.NODE_TEST_CONTEXT;
     const child = spawn(process.execPath, ["--no-warnings", STAND_IN, this.dir, ...typed], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     this.children.push(child);
     let out = "";
@@ -260,6 +263,22 @@ describe("npm run land", { concurrency: 4 }, () => {
     const r = await s.land(sha);
     assert.equal(r.code, 0, r.out); assert.equal(s.count("typecheck"), 1); assert.equal(s.count("test"), 2);
     assert.ok(!existsSync(copy), "its copy is cleaned up");
+  });
+
+  test("a test process killed in the middle leaves no worker and no tool behind", async (t) => {
+    const s = new Scratch(t); s.goLive(); s.put("hold-test");
+    const sha = s.commit(s.lead, "one", { "docs/b.md": "b\n" });
+    const owner = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    s.children.push(owner); s.owner = owner.pid!;
+    const cut = s.start(s.lead, sha);
+    await s.until("its tests run", () => s.count("test") === 1);
+    const { pid } = s.runs()[0]!;
+    process.kill(-pid!, 0);
+    owner.kill("SIGKILL");
+    // The worker is a group of its own, and its tools are in it.
+    await s.until("the whole group is gone", () => { try { process.kill(-pid!, 0); return false; } catch { return true; } });
+    await cut.said;
+    assert.ok(existsSync(join(s.dir, "hold-test")), "nobody let it go on");
   });
 
   test("killed during the restart: the next run waits for that restart, and does not do another", async (t) => {
