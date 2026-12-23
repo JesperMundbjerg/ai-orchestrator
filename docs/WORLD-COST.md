@@ -134,3 +134,16 @@ The shadow pass added 353 calls each time it is drawn, five times a second at mo
 Draw calls averaged over frames go up (648 to 841 in the garden), as nearly every one of the fewer frames now draws the shadows too. A test suite began on the machine during the measurement; the second round reads higher throughout.
 
 The gym's three bars are two meshes each, the steel and the plates in their colours, instead of one a piece: 6 calls in the shadow pass instead of 17.
+
+### Tried and left: everybody's bodies drawn one shape at a time
+
+A trial of 2026-12-23 drew each body part's shape once for all 22 people, as instances with their own colours, while the parts themselves stayed in the scene for posing, hover and click. It looked the same (about 10 pixels of a frame differed) and drew far fewer calls, but saved little of the CPU: the parts' places are still worked out each frame. Two rounds each, still views, on top of the regulars' change:
+
+| | Before | Trial |
+|---|---:|---:|
+| Garden, calls in the main pass and in the shadow pass | 567, 342 | 282, 89 |
+| Garden, main-thread CPU a frame | 4.60, 6.48 ms | 4.01, 5.28 ms |
+| Garden, main-thread CPU a second | 27.5, 37.2 ms | 23.0, 28.9 ms |
+| A team's stations, main-thread CPU a frame | 4.17, 5.57 ms | 3.99, 5.62 ms |
+
+It was left there: 4 to 8 ms a second in the garden is not worth a second way of drawing people.
