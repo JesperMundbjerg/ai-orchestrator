@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { HookCallback, HookInput } from "@anthropic-ai/claude-agent-sdk";
+import { compactSettings } from "../src/server/sdk/claude-options.ts";
 import { briefFlags, firstMate, standingLead } from "../src/server/briefs.ts";
 import { openDatabase } from "../src/server/db.ts";
 import { leadBrief, leadPrefixV2 } from "../src/server/leadrole.ts";
@@ -261,7 +262,7 @@ test("a lead started in the office on talk v2 runs in its seat: its prompt parts
   assert.equal(options.env?.BASH_DEFAULT_TIMEOUT_MS, undefined, "one that does not ask keeps claude's own limit");
   assert.deepEqual([options.env?.GIT_OPTIONAL_LOCKS, options.env?.HOME], ["0", o.home], "its git takes no lock it can do without, in the environment every session gets");
   assert.equal(options.permissionMode, "dontAsk", "it is asked nothing: what is not allowed is refused");
-  assert.deepEqual(options.settings, { permissions: { deny: ["Bash(curl:*)"] } }, "only the person's deny rules; their allow and mode never widen it");
+  assert.deepEqual(options.settings, { ...compactSettings(), permissions: { deny: ["Bash(curl:*)"] } }, "beside the compaction window only the person's deny rules; their allow and mode never widen it");
   for (const rule of ["Read", "Grep", "Glob", "Agent", "Edit", "Write", "Bash(git status:*)", "Bash(npm test:*)", "Bash(npm run lint:*)", "Bash(git push origin main:*)", "Bash(git merge-base:*)", "Bash(git worktree list:*)", "Bash(git -C:*)", "mcp__office"]) {
     assert.ok(options.allowedTools?.includes(rule), rule);
   }

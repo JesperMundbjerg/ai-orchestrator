@@ -10,7 +10,7 @@ import { test } from "node:test";
 import type { HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import { claudeEnv, claudeFromLoginShell, findClaude, CLAUDE_SESSION_ENV } from "../src/server/sdk/claude-env.ts";
 import { originOf, userMessage } from "../src/server/sdk/claude-input.ts";
-import { type ClaudeSessionSpec, claudeOptions, POLICY_HOOK_TIMEOUT_SECONDS } from "../src/server/sdk/claude-options.ts";
+import { type ClaudeSessionSpec, claudeOptions, compactSettings, POLICY_HOOK_TIMEOUT_SECONDS } from "../src/server/sdk/claude-options.ts";
 import { leadRules, personRules, settingsFiles } from "../src/server/sdk/claude-permissions.ts";
 import { projectInstructions, projectInstructionsText } from "../src/server/sdk/project-instructions.ts";
 
@@ -83,8 +83,8 @@ test("a lead seat asks for nothing: dontAsk with its own allowed tools, only the
   );
   assert.equal(options.permissionMode, "dontAsk");
   assert.deepEqual(options.allowedTools, ["Read", "Task", "mcp__office"]);
-  assert.deepEqual(options.settings, { permissions: { deny: ["Bash(git push:*)"] } });
-  assert.equal(options.settingsDelivery, "argv", "rules only, on the command line as the live proof ran them");
+  assert.deepEqual(options.settings, { ...compactSettings(), permissions: { deny: ["Bash(git push:*)"] } });
+  assert.equal(options.settingsDelivery, "argv", "rules and the compaction window only, on the command line as the live proof ran them");
   assert.deepEqual(options.tools, ["Read", "Task"]);
   const [first, second] = options.hooks?.PreToolUse ?? [];
   assert.deepEqual(first, { hooks: [policy], timeout: POLICY_HOOK_TIMEOUT_SECONDS, onFailure: "block" });
@@ -216,4 +216,15 @@ test("a user message carries the office's uuid, its origin and priority, and onl
   assert.deepEqual(originOf({ by: "founder" }), { kind: "human" });
   assert.deepEqual(originOf({ by: "office", about: "x" }), { kind: "channel", server: "office" });
   assert.deepEqual(originOf({ by: "agent", agentId: "a-1" }), { kind: "peer", from: "office:a-1", fromMode: "prompting" });
+});
+
+test("every session, crew or lead, new or resumed, is started with the founder's compaction windows; off leaves claude's own", () => {
+  const lead = { seat: "lead" as const, systemPrompt: { parts: ["Lead prompt."] } };
+  for (const over of [{}, { session: { resume: "s-0" } }, { shape: lead }, { shape: lead, session: { resume: "s-0" } }, { model: "claude-haiku-5-5" }]) {
+    const settings = claudeOptions(spec(over), callbacks).settings;
+    assert.ok(settings && typeof settings === "object");
+    assert.equal(settings.autoCompactWindow, 300_000);
+    assert.deepEqual(settings.modelSettings, { "claude-opus-5-6": { autoCompactWindow: 400_000 } });
+  }
+  assert.deepEqual(compactSettings(null), {});
 });

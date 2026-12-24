@@ -10,6 +10,7 @@ import type { Said } from "../src/shared/envelope.ts";
 import { AgentStartingError } from "../src/server/agent-starting.ts";
 import { ClaudeDriver, DENIED_TEXT, QUESTION_TEXT, QUESTION_WITHDRAWN, type DriverEvent, type DriverOptions, ENDING_TEXT } from "../src/server/sdk/claude-driver.ts";
 import type { ClaudeSessionSpec } from "../src/server/sdk/claude-options.ts";
+import { compactSettings } from "../src/server/sdk/claude-options.ts";
 import { answering, assistantError, type ClaudeScript, init, replay, scriptedClaude, state, toolResult, toolUse } from "./scripted-claude.ts";
 
 const FOUNDER: Said = { by: "founder" };
@@ -63,7 +64,7 @@ test("open resolves once claude has initialized: the session is idle and runs as
   assert.equal(o.resume, undefined);
   assert.deepEqual(o.extraArgs, { "replay-user-messages": null });
   assert.equal(o.permissionMode, "auto");
-  assert.deepEqual(o.settings, { permissions: { allow: ["Bash(npm test)"], ask: [], deny: ["Bash(rm -rf *)"] } });
+  assert.deepEqual(o.settings, { ...compactSettings(), permissions: { allow: ["Bash(npm test)"], ask: [], deny: ["Bash(rm -rf *)"] } });
   assert.deepEqual(o.systemPrompt, { type: "preset", preset: "claude_code", append: "You are crew." });
   assert.equal(typeof o.canUseTool, "function");
   assert.equal(o.allowDangerouslySkipPermissions, undefined);
