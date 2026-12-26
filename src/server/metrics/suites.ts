@@ -1,13 +1,14 @@
 // The office's own full test suites, for two metrics (registry.ts `suites-per-landing`, `suite-overlap-h-per-day`): how many
 // run per landed commit, and how long two or more run at once. Found while runs.ts reads a session on, so nothing is read
 // twice. Of each suite only its start, end, checkout (the folder's name) and how the end is known are kept, never the
-// command, and only for sessions of this repository, whose suites share one queue (scripts/lib/test-slot.ts).
+// command, and only for sessions of this repository, whose suites share one queue (scripts/lib/test-slot.ts). The suite
+// `npm run land` runs on its clean copy is no session's call: it is taken from the queue's log alone.
 //
 // What counts is a call of `npm test` with no test file named, outside quotes and heredocs, in the background or longer
 // than 20 seconds. Its times are the queue's own (its log, runs.jsonl) when a line of it falls inside the call, since a
 // call that waits in line is not a suite running. Without one they are the call's, less the typecheck before it and the
 // build after it at their average length, so suites from before the queue and after it are measured alike.
-// A suite typed in a terminal outside an agent's session is not seen.
+// Another suite typed in a terminal outside an agent's session is not seen.
 
 import type { DatabaseSync } from "node:sqlite";
 import { existsSync, readFileSync } from "node:fs";
@@ -46,6 +47,9 @@ const USUAL_MS = 260_000;
 const TYPECHECK_MS = 50_000;
 const BUILD_MS = 106_000;
 const FORGET_MS = 86_400_000;
+/** How the name of a landing's clean copy begins (scripts/lib/land/checks.ts). */
+const LANDING_COPY = "review-inbox-land-";
+const landingCopy = (folder: string) => basename(folder).startsWith(LANDING_COPY);
 
 /** A command without its heredocs and quoted text: a message that names `npm test` runs nothing. */
 const bare = (command: string) => command.replace(/<<-?\s*(['"]?)(\w+)\1[\s\S]*?\n\s*\2\b/g, "").replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/'[^']*'/g, "''");
@@ -116,11 +120,22 @@ export class Suites {
     }
   }
 
-  /** The queue's line for a call: inside it, of its checkout, else of a copy that is no checkout; each line for one call. */
+  /**
+   * The suites the landing command ran, from the queue's log, since counting began. Each is kept once however often the log
+   * is read: its key is the one a session's call of the same line would have.
+   */
+  landings(): void {
+    const since = (this.db.prepare("SELECT MIN(started_at) AS at FROM test_suites").get() as { at: number | null }).at;
+    if (since === null) return;
+    const put = this.db.prepare("INSERT OR IGNORE INTO test_suites (started_at, ended_at, checkout, known) VALUES (?, ?, ?, 'queue')");
+    for (const l of this.lines()) if (landingCopy(l.folder) && l.startedAt >= Number(since)) put.run(l.startedAt, l.endedAt, basename(l.folder));
+  }
+
+  /** The queue's line for a call: inside it, of its checkout, else of a copy that is no checkout and no landing's; each line for one call. */
   private lineOf(call: SuiteCall, end: number, lines: readonly QueueLine[]): QueueLine | undefined {
     const taken = this.db.prepare("SELECT 1 FROM test_suites WHERE started_at = ? AND checkout = ? AND known = 'queue'");
     const inside = lines.filter((l) => l.queuedAt >= call.at - 1000 && l.endedAt <= end + 1000 && !taken.get(l.startedAt, basename(l.folder)));
-    return inside.find((l) => basename(l.folder) === call.checkout) ?? inside.find((l) => !existsSync(join(l.folder, ".git")));
+    return inside.find((l) => basename(l.folder) === call.checkout) ?? inside.find((l) => !landingCopy(l.folder) && !existsSync(join(l.folder, ".git")));
   }
 
   private lines(): QueueLine[] {

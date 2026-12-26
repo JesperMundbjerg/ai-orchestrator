@@ -183,7 +183,7 @@ const OFFICE: Family[] = [
         return minutes ? { value: p90(minutes), n: minutes.length } : { value: null, n: 0 };
       } }) },
   { pattern: new RegExp(`^suites-per-landing@(${SUITE_PROJECT})$`),
-    make: ([, scope]) => ({ unit: "suites/landing", better: "lower", describe: `full test suites agents ran in ${scope}'s checkouts, per landing`,
+    make: ([, scope]) => ({ unit: "suites/landing", better: "lower", describe: `full test suites run in ${scope}'s checkouts, by agents and by the landing command, per landing`,
       compute(input) {
         const span = suiteSpan(input);
         const lands = landingsIn(input, scope!)?.filter((l) => span && l.at >= span.from && l.at < span.to);

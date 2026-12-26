@@ -62,11 +62,14 @@ Full test suites in the office's own repository (founder decision "Tests only", 
 only. `suites-per-landing@ai-orchestrator` is how many ran per landed commit; `suite-overlap-h-per-day@ai-orchestrator`
 is the hours a day with two or more running at once. They come from the agents' session transcripts, read on as the run
 records are, and a suite that went through the queue has the queue log's exact times, so waiting is never counted as
-running. Any other suite has its call's times, less 50 s for a typecheck chained before it and 106 s for a build or
-typecheck after it (their averages 2026-12-15..2026-12-21). The baselines, by the same rule over 2026-12-19 07:00 to
+running. The suite `npm run land` runs on its clean copy is in no transcript and is taken from the queue's log, once
+each, from the first suite counted on; one killed before it ended has no line and is not counted. An agent's suite
+without a line of the log has its call's times, less 50 s for a typecheck chained before it and 106 s for a build or
+typecheck after it (their averages 2026-12-15..2026-12-21). The landing's suites were not counted before 2026-12-26:
+figures read before then are of agents' suites alone, and so are the baselines, over 2026-12-19 07:00 to
 2026-12-21 22:45: 2.5 (392 suites over 157 landings) and 2.36 h a day (6.3 h). What they do not see:
 
-- a suite someone types in a terminal outside an agent's session, and one a subagent runs;
+- a suite someone types in a terminal outside an agent's session (other than the landing's), and one a subagent runs;
 - days before counting began, when the office first ran with it: a window reaching back further is measured from there,
   and one wholly before it is unmeasured, not zero;
 - a background suite whose end nothing told, which is given a usual length (`known` = `assumed`), and one cut off while it
