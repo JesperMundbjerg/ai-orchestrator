@@ -7,7 +7,8 @@ import type { Readable, Writable } from "node:stream";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { createAgentClient, createAgentRequest } from "../shared/agent-client.ts";
+import { AGENT_WAIT_MS, createAgentClient, createAgentRequest } from "../shared/agent-client.ts";
+import { limit } from "../shared/patience.ts";
 import { OFFICE_RULES, runTool, SEAT_REFRESH_MS, seatKey, servedTool, toolsFor } from "../shared/office-tools.ts";
 import { runChecks } from "./pipeline-check.ts";
 import { projectRoot } from "../shared/project.ts";
@@ -35,8 +36,9 @@ export interface McpOptions { baseUrl?: string; input?: Readable; output?: Writa
  * the office could not say at first is served as every agent's, asked for until it is known, and then listed again too.
  */
 export async function serveMcp(session: SessionInput, options: McpOptions = {}): Promise<void> {
-  const client = createAgentClient({ session, ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}) });
-  const request = createAgentRequest(options.baseUrl ? { baseUrl: options.baseUrl } : {});
+  const office = { ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}), writeTimeoutMs: limit(AGENT_WAIT_MS) };
+  const client = createAgentClient({ session, ...office });
+  const request = createAgentRequest(office);
   const project = session.cwd ? projectRoot(session.cwd) : undefined;
   const server = new Server({ name: "office", version: "1.0.0" }, { capabilities: { tools: { listChanged: true } }, instructions: OFFICE_RULES });
   let seat: TalkSeat | null = null;
@@ -46,7 +48,7 @@ export async function serveMcp(session: SessionInput, options: McpOptions = {}):
   let stopped = false;
   let timer: NodeJS.Timeout | null = null;
   const ask = async (): Promise<void> => {
-    if (!told) { await client.talk({ version: 2 }); told = true; }
+    if (!told) { await client.talk({ version: 2 }, { timeoutMs: limit(5000) }); told = true; }
     seat = (await client.team()).talk ?? FALLBACK_SEAT;
   };
   /** Has the harness list its tools again when it holds another seat's; true when it was told. */

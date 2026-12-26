@@ -9,7 +9,7 @@
 import { Type, type TSchema } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Deliveries, type ReceiptMessage } from "./delivery.ts";
-import { acknowledge, call, createAgentClient, createAgentRequest, fetchReplies, formatReply } from "../../src/shared/agent-client.ts";
+import { acknowledge, AGENT_WAIT_MS, call, createAgentClient, createAgentRequest, fetchReplies, formatReply } from "../../src/shared/agent-client.ts";
 import { OFFICE_RULES, OFFICE_TOOLS, runTool, SEAT_REFRESH_MS, seatKey, toolsFor, type OfficeTool } from "../../src/shared/office-tools.ts";
 import { lengthHints, MILESTONE_LIMIT, SOFT_CAPS } from "../../src/shared/decision.ts";
 import { modelLabel } from "../../src/shared/models.ts";
@@ -116,7 +116,7 @@ function piTool(tool: OfficeTool) {
       const own = sessionOf(ctx);
       if (!own) throw new Error("This session is not saved to disk, so the office cannot tell who is calling.");
       const session = officeSession(own);
-      const out = await runTool(tool, params, { client: createAgentClient({ session }), request: createAgentRequest({}), session, project: projectRoot(ctx.cwd), callId: id, check: runChecks });
+      const out = await runTool(tool, params, { client: createAgentClient({ session, writeTimeoutMs: AGENT_WAIT_MS }), request: createAgentRequest({ writeTimeoutMs: AGENT_WAIT_MS }), session, project: projectRoot(ctx.cwd), callId: id, check: runChecks });
       if (out.isError) throw new Error(out.text);
       return text(out.text);
     },

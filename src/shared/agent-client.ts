@@ -36,6 +36,8 @@ export interface AgentClientOptions {
   session?: SessionInput;
   fetch?: typeof fetch;
   timeoutMs?: number;
+  /** How long a write waits when the call names no limit; `timeoutMs` when left out. The command and the tools pass AGENT_WAIT_MS. */
+  writeTimeoutMs?: number;
   /** The limit of the one retry a read or a `say` that timed out gets; at least three times the first limit. */
   retryTimeoutMs?: number;
   /** A 503 `git_pending` (the office is still reading the checkout from Git) is asked again this often, in ms; sooner at first. */
@@ -64,6 +66,13 @@ const SAY = "/api/agent/say";
 const hasClientId = (body: unknown) => typeof (body as { clientId?: unknown } | null)?.clientId === "string" && (body as { clientId: string }).clientId !== "";
 /** What a `say` nobody answered is: neither sent nor failed, and sent again in a new call it could arrive twice. */
 export const SAY_UNANSWERED = "the office did not answer in time. Your message may have arrived; check before sending it again";
+/**
+ * How long a write from an agent's command or tool waits for the office. After a timeout the agent cannot know whether it was
+ * done, and asks again or gives up: on a loaded Mac the office stored messages 28 to 33 s after they were sent (24 Dec 2026),
+ * when their senders had given up at about 20 s and sent them once more. An office that is down refuses at once, so only a slow one costs the wait. Not for a
+ * caller that must be quick (a harness hook, the delivery guard, a poll): those keep the short limit.
+ */
+export const AGENT_WAIT_MS = 30_000;
 /** A read or a `say` that timed out is tried once more with at least this long, as a loaded office answers late rather than not at all. */
 const RETRY_TIMEOUT_MS = 15_000;
 /** The office cannot answer yet: it is still reading the checkout from Git, or, just started, picking up its sessions. */
@@ -90,6 +99,8 @@ function transport(options: AgentClientOptions) {
   const baseUrl = (options.baseUrl ?? serviceUrl()).replace(/\/+$/, "");
   const fetcher = options.fetch ?? globalThis.fetch;
   const timeoutMs = options.timeoutMs ?? limit(5000);
+  const writeTimeoutMs = options.writeTimeoutMs ?? timeoutMs;
+  const readOnly = (method: string, path: string) => method === "GET" || (method === "POST" && READ_ONLY_POSTS.has(path));
   const attempt = async (method: string, path: string, body: unknown, request: RequestOptions, responseSchema: Schema<unknown> | undefined, ms: number): Promise<unknown> => {
     let encoded: string | undefined;
     try { encoded = method === "GET" ? undefined : JSON.stringify(body); }
@@ -136,10 +147,10 @@ function transport(options: AgentClientOptions) {
       // client id: the same body again gets the message the first one stored, or stores it now.
       if (!(err instanceof AgentClientError) || err.kind !== "timeout") throw err;
       const say = method === "POST" && path === SAY;
-      const again = method === "GET" || (method === "POST" && READ_ONLY_POSTS.has(path)) || (say && hasClientId(body));
+      const again = readOnly(method, path) || (say && hasClientId(body));
       let last = err;
       if (again && !request.signal?.aborted) {
-        try { return await attempt(method, path, body, request, responseSchema, Math.max(options.retryTimeoutMs ?? RETRY_TIMEOUT_MS, ms * 3)); }
+        try { return await attempt(method, path, body, request, responseSchema, Math.max(options.retryTimeoutMs ?? RETRY_TIMEOUT_MS, ms * 3, say ? writeTimeoutMs : 0)); }
         catch (second) {
           // An answer the office gave, a refusal too, is the answer. Without one, the first may still have been stored.
           if (!say || !(second instanceof AgentClientError) || second.status !== undefined) throw second;
@@ -153,7 +164,8 @@ function transport(options: AgentClientOptions) {
   const retryMs = options.gitPendingRetryMs ?? GIT_PENDING_RETRY_MS;
   const budgetMs = options.gitPendingBudgetMs ?? GIT_PENDING_BUDGET_MS;
   return async (method: string, path: string, body: unknown, request: RequestOptions = {}, responseSchema?: Schema<unknown>): Promise<unknown> => {
-    const ms = request.timeoutMs ?? timeoutMs;
+    // A read and a `say` with an id are asked again when the first try times out, so their first try stays short.
+    const ms = request.timeoutMs ?? (readOnly(method, path) || (path === SAY && hasClientId(body)) ? timeoutMs : writeTimeoutMs);
     if (!Number.isSafeInteger(ms) || ms < 0) throw new AgentClientError("timeoutMs: must be a non-negative integer", { kind: "validation", code: "invalid_request" });
     const until = Date.now() + budgetMs;
     let wait = Math.min(GIT_PENDING_FIRST_MS, retryMs);
@@ -210,8 +222,9 @@ export function createAgentRequest(options: AgentClientOptions = {}): AgentReque
   return async <T>(method: "GET" | "POST", path: string, body?: unknown, request?: RequestOptions) =>
     await send(method, path, body, request, legacyResponse(method, path)) as T;
 }
-export async function call<T>(path: string, body: unknown, timeoutMs = limit(5000)): Promise<T> {
-  return await transport({ timeoutMs })("POST", path, body, {}, legacyResponse("POST", path)) as T;
+/** A POST of the command's. With no limit named, a write waits AGENT_WAIT_MS. */
+export async function call<T>(path: string, body: unknown, timeoutMs?: number): Promise<T> {
+  return await transport(timeoutMs === undefined ? { writeTimeoutMs: limit(AGENT_WAIT_MS) } : { timeoutMs })("POST", path, body, {}, legacyResponse("POST", path)) as T;
 }
 export async function get<T>(path: string, timeoutMs = limit(5000)): Promise<T> {
   return await transport({ timeoutMs })("GET", path, undefined, {}, legacyResponse("GET", path)) as T;
