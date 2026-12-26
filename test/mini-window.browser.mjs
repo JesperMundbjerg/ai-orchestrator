@@ -2,7 +2,8 @@
 // The small always-on-top window (ui/mini/) in a real browser, opened by the real button: headless Chrome opens a real
 // Document Picture-in-Picture window. Checked: the button in the inbox and the office; what the window says when nothing,
 // one card, one comment, many and a new arrival wait, and that its numbers are the office's own; it stays open from the
-// inbox to the office; a click opens that card or that comment; a reload closes it and the page offers it again; closing
+// inbox to the office; a click leads into the 3D office, on that card or that comment, and into a new tab when the page is
+// being written in; a reload closes it and the page offers it again; closing
 // it does not; no button without the feature; small sizes, dark and reduced motion. What it cannot check: that the window
 // floats over other apps and desktops, and that the office tab really comes to the front.
 // Scratch office: own free port, temporary HOME and data, no herdr, no integrations. Pictures go to EVIDENCE_DIR
@@ -148,8 +149,10 @@ try {
   // The pointer may have left as the window was resized, so it may no longer be new: by its title, once it is the one shown.
   cards.push(await ask("Is the chapter ready to publish?"));
   await mini.locator(".mini-row.new", { hasText: "Is the chapter ready" }).click();
-  await until(() => page.url().includes(`item=${cards[4]}`), "the card opens");
-  await page.getByText("Is the chapter ready to publish?").first().waitFor();
+  await page.locator(".world .answer-modal, .world [role=dialog]").getByText("Is the chapter ready to publish?").first().waitFor({ timeout: 30_000 });
+  await until(() => page.url().endsWith("#/world"), "the card is opened once, not named in the address any more");
+  await shot(page, "opened-card-1280.png");
+  await page.keyboard.press("Escape");
   await mini.locator(".mini-row", { hasText: "The period label" }).click();
   await page.locator(`#cq-${comment}.open`).waitFor();
   assert.equal(await page.evaluate(() => window.fronted), 2, "each click asks for the office page to come forward");
@@ -160,6 +163,19 @@ try {
   await mini.locator(".mini-row", { hasText: "The period label" }).click();
   await page.locator(`#cq-${comment}.open`).waitFor();
   await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.evaluate(() => { location.hash = "#/teams"; });
+  await page.locator(".team-column").first().waitFor();
+  await mini.locator(".mini-counts button").first().click();
+  await page.locator(".world-top").waitFor({ timeout: 30_000 });
+  assert.equal(await page.locator(".comments-queue, .world [role=dialog]").count(), 0, "a count enters the office and opens nothing");
+  await page.evaluate(() => { location.hash = "#/teams"; });
+  await page.getByRole("button", { name: "Tell all leads" }).click();
+  await page.getByLabel("Message to all leads").fill("Half a sentence");
+  const [fresh] = await Promise.all([context.waitForEvent("page"), mini.locator(".mini-row", { hasText: "The period label" }).click()]);
+  await fresh.locator(`#cq-${comment}.open`).waitFor({ timeout: 30_000 });
+  assert.equal(await page.getByLabel("Message to all leads").inputValue(), "Half a sentence", "what the founder was writing stays; the comment opened in a new tab");
+  await fresh.close();
+  await page.keyboard.press("Escape");
 
   console.log("the same window from the inbox to the office, with the office's own numbers");
   assert.match(await page.locator(".sidebar .views button").first().innerText(), /5/);

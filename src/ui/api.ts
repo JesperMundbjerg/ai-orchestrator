@@ -1,12 +1,14 @@
 import type { CrewTreeUpdate, CrewTreeState } from "../shared/crewtree.ts";
+import type { MiniTab, MiniTabAnswer, MiniWindowState } from "../shared/miniwindow.ts";
 import type { ReleasePressed, ReleaseView } from "../shared/release.ts";
 import type { AgentConversation, AgentMoved, AgentRestarted, LaunchAgentState, ProjectServerState, SdkPreviewState, AgentSwitch, AllLeadsResult, PermissionAnswerGiven, PermissionItem, FinishedProjectView, InboxState, Item, ItemDetail, MachineState, PageCheck, Project, Reply, ReplyAction, ReviveResult, StandingLane, TranscriptHoldings, TranscriptPurgeResult, Task, Message, Team, WorldAgent, WorldState } from "../shared/types.ts";
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, keepalive = false): Promise<T> {
   const res = await fetch(path, {
     method,
     headers: body === undefined ? undefined : { "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
+    keepalive,
   });
   const out = (await res.json()) as T & { error?: string };
   // The error's code (ApiErrorBody) lets a caller tell one refusal from another.
@@ -62,6 +64,9 @@ export const api = {
   interruptAgent: (agentId: string) => request<{ ok: true }>("POST", `/api/world/agents/${agentId}/interrupt`, {}),
   moveAgent: (agentId: string, to: "office" | "terminal") => request<AgentMoved>("POST", `/api/world/agents/${agentId}/move`, { to }),
   restartTalk: (agentId: string, talk: 1 | 2) => request<AgentRestarted>("POST", `/api/world/agents/${agentId}/talk`, { talk }),
+  miniWindow: () => request<MiniWindowState>("GET", "/api/mini-window"),
+  setMiniWindow: (on: boolean) => request<MiniWindowState>("POST", "/api/mini-window", { on }),
+  miniTab: (tab: MiniTab, keepalive = false) => request<MiniTabAnswer>("POST", "/api/mini-window/tab", tab, keepalive),
   sdkPreview: () => request<SdkPreviewState>("GET", "/api/settings/sdk-preview"),
   setSdkPreview: (enabled: boolean) => request<SdkPreviewState>("POST", "/api/settings/sdk-preview", { enabled }),
   launchAgent: () => request<LaunchAgentState>("GET", "/api/settings/launchagent"),

@@ -1,6 +1,6 @@
 /* The small always-on-top window (MiniContent.tsx), about 300 by 110. It is laid out by its own size, so it looks the
    same in the window and in an ordinary page. Chrome lets it be made as small as 240 by 52. */
-.mini { height: 100%; container-type: size; background: var(--panel); color: var(--text); overflow: hidden; }
+.mini { cursor: pointer; height: 100%; container-type: size; background: var(--panel); color: var(--text); overflow: hidden; }
 .mini-body { height: 100%; display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: 6px 8px; border-left: 4px solid transparent; }
 .mini button { display: block; border: 0; background: none; padding: 1px 4px; border-radius: 6px; text-align: left; }
 .mini button:hover { background: var(--panel-2); }
@@ -19,7 +19,7 @@
 .has-new .mini-title { -webkit-line-clamp: 1; }
 
 .is-empty .mini-body { background: var(--vine-end) right bottom / 40px 64px no-repeat; }
-.mini-calm { margin: 0; padding: 0 4px; font-size: 13px; color: var(--muted); }
+.mini .mini-calm { margin: 0; padding: 0 4px; font-size: 13px; color: var(--muted); }
 
 @container (max-height: 104px) { .new ~ .mini-row .mini-from { display: none; } }
 @container (max-height: 88px) {
@@ -32,6 +32,14 @@
 }
 @media (prefers-reduced-motion: reduce) { .mini-body { transition: none; } }
 @media (forced-colors: active) { .has-new .mini-body { border-left-color: Highlight; } }
+
+/* In the office's own window: the green area is all there is, with nothing of a window around it. */
+.mini-panel, .mini-panel body { background: transparent; overflow: hidden; }
+.mini-panel .mini { border-radius: 14px; }
+.mini-panel * { user-select: none; -webkit-user-select: none; }
+.mini-off { position: absolute; top: 5px; right: 5px; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: var(--panel-2); color: var(--muted); font-size: 11px; line-height: 20px; text-align: center; opacity: 0; pointer-events: none; }
+.mini-off.over { opacity: 1; pointer-events: auto; }
+.mini-off:hover { color: var(--text); }
 
 /* In the office page: the line that offers the window again after a reload. */
 .mini-offer { position: fixed; z-index: 30; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; width: max-content; max-width: calc(100vw - 24px); padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); }

@@ -1,11 +1,11 @@
 import "./mini.css";
+import type { MiniTarget } from "../../shared/miniwindow.ts";
 import { ago } from "../format.ts";
 import { miniView, type MiniEntry, type Waiting } from "./model.ts";
 
 export interface MiniActions {
-  onEntry: (entry: MiniEntry) => void;
-  onCards: () => void;
-  onComments: () => void;
+  /** Into the 3D office, on the card or comment pressed; anywhere else in the window is the office alone. */
+  onEnter: (target: MiniTarget) => void;
   /** The founder has had the pointer on the window and moved on: what was new has been looked at. */
   onLooked: () => void;
 }
@@ -14,20 +14,23 @@ export interface MiniActions {
  * All the small window shows, in whatever size it was made (mini.css drops lines as it gets lower). `waiting` is null
  * until the lists are read; `failed`: the last read did not work, so it says these may be old.
  */
-export function MiniContent({ waiting, fresh, failed, now, onEntry, onCards, onComments, onLooked }: MiniActions & {
+export function MiniContent({ waiting, fresh, failed, now, onEnter, onLooked }: MiniActions & {
   waiting: Waiting | null; fresh: readonly string[]; failed: boolean; now: number;
 }) {
   const view = waiting ? miniView(waiting, fresh) : null;
   const empty = !!view && !view.first && !view.fresh;
+  const office = () => onEnter({ kind: "office", id: "" });
+  const onEntry = ({ kind, id }: MiniEntry) => onEnter({ kind, id });
   return (
-    <main className={`mini${view?.fresh ? " has-new" : ""}${empty ? " is-empty" : ""}`} onPointerLeave={onLooked}>
+    <main className={`mini${view?.fresh ? " has-new" : ""}${empty ? " is-empty" : ""}`} onPointerLeave={onLooked}
+      onClick={(e) => { if (!(e.target as Element).closest("button")) office(); }}>
       <div className="mini-body">
         {!view ? <p className="mini-calm">{failed ? "The office does not answer" : "Loading…"}</p>
-          : empty ? <p className="mini-calm" role="status">{failed ? "The office does not answer" : "Nothing waits for you"}</p>
+          : empty ? <div role="status"><button type="button" className="mini-calm" onClick={office}>{failed ? "The office does not answer" : "Nothing waits for you"}</button></div>
           : <>
             <div className="mini-counts" role="status">
-              {view.counts.cards ? <button type="button" onClick={onCards}>{view.counts.cards}</button> : null}
-              {view.counts.comments ? <button type="button" onClick={onComments}>{view.counts.comments}</button> : null}
+              {view.counts.cards ? <button type="button" onClick={office}>{view.counts.cards}</button> : null}
+              {view.counts.comments ? <button type="button" onClick={office}>{view.counts.comments}</button> : null}
               {failed ? <span className="mini-old">may be old</span> : null}
             </div>
             {view.fresh ? <Row key={view.fresh.key} entry={view.fresh} now={now} onEntry={onEntry} isNew={view.freshCount} /> : null}

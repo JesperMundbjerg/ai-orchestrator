@@ -8,6 +8,7 @@ import { AutoApproveToggle } from "../components/AutoApproveToggle.tsx";
 import { ReleaseButton } from "../components/ReleaseButton.tsx";
 import { CommentsQueueButton } from "../components/CommentsQueue.tsx";
 import { MiniButton } from "../mini/MiniOffice.tsx";
+import type { MiniTarget } from "../../shared/miniwindow.ts";
 import { useItemDetail, usePermissions } from "../hooks.ts";
 import { waitingFor } from "../permissions.ts";
 import { needsYou } from "../queue.ts";
@@ -69,7 +70,7 @@ const FACE_CALLER_YAW = Math.atan2(CALLER[0] - FACE_CALLER[0], FACE_CALLER[1] - 
  * its own bay; idle agents relax in the garden or lounge, and anyone waiting for you gathers at the clearing.
  */
 /** `onConversation`: opens the office's conversation view of an agent whose session the office runs. */
-export function WorldView({ state, ticks, onLeave, onCrewGuide, onConversation }: { state: InboxState; ticks: Ticks; onLeave: () => void; onCrewGuide: () => void; onConversation: (agentId: string) => void }) {
+export function WorldView({ state, ticks, opening, onOpened, onLeave, onCrewGuide, onConversation }: { state: InboxState; ticks: Ticks; /** Clicked in the small window: opened here once the office is drawn. */ opening: MiniTarget | null; onOpened: () => void; onLeave: () => void; onCrewGuide: () => void; onConversation: (agentId: string) => void }) {
   const [world, setWorld] = useState<WorldState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -166,6 +167,29 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide, onConversation }
     const p = area.place(office);
     setFly((f) => ({ pos: p.pos, yaw: p.yaw, pitch: p.pitch, lift: p.lift, jumpIfFar: true, seq: (f?.seq ?? 0) + 1 }));
   };
+
+  // A card opens in its window, a permission request in the panel of the agent that asks. One whose agent is not in the
+  // office (or that was answered meanwhile) has no place here, and that is said.
+  const [unplaced, setUnplaced] = useState(false);
+  useEffect(() => {
+    if (!opening || !world || !office) return;
+    setUnplaced(false);
+    setRegular(null);
+    if (opening.kind === "item") {
+      setHandled([]);
+      setAnswering(opening.id);
+      return onOpened();
+    }
+    const asks = permissions.find((p) => p.id === opening.id)?.agent?.id;
+    if (asks && agents.has(asks)) {
+      closeChat();
+      setSelected(asks);
+      return onOpened();
+    }
+    // The requests and the agents are read apart: either may still be on its way.
+    const timer = setTimeout(() => { setUnplaced(true); onOpened(); }, 4_000);
+    return () => clearTimeout(timer);
+  }, [opening?.kind, opening?.id, !!world, !!office, permissions, agents]);
 
   // When a lead has come over, you turn to face them.
   const faced = useRef<string | null>(null);
@@ -313,6 +337,12 @@ export function WorldView({ state, ticks, onLeave, onCrewGuide, onConversation }
       ) : null}
       {!caller && walking[0] ? <CallerNote call={walking[0]} agents={agents} /> : null}
       {regular && !caller && !walking[0] ? <RegularCard card={regular} onClose={() => setRegular(null)} /> : null}
+      {unplaced ? (
+        <div className="mini-offer" role="status">
+          <p>That permission request is answered, or its agent is not in the office.</p>
+          <button type="button" className="ghost small" onClick={() => setUnplaced(false)}>Close</button>
+        </div>
+      ) : null}
       {answering ? (
         <AnswerModal
           detail={detail}

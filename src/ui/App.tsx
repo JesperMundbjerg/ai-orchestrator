@@ -18,6 +18,9 @@ import type { Ticks } from "./changes.ts";
 import { useChangeSignal, useInboxState, useItemDetail, usePermissions, useRoute, type Route } from "./hooks.ts";
 import { MiniButton, MiniOffice, useMiniWindow } from "./mini/MiniOffice.tsx";
 import { waitingOnFounder } from "./mini/model.ts";
+import { takesNow, watchUnsent } from "./mini/unsent.ts";
+import { useMiniTab } from "./mini/useMiniTab.ts";
+import type { MiniTarget } from "../shared/miniwindow.ts";
 import type { InboxState, PermissionItem } from "../shared/types.ts";
 import { waitingPermissions } from "./permissions.ts";
 import { forgetCaughtUp, needsYou, nextAfterResponse, nextNeeding, notePutAway, type Filter, type PutAway } from "./queue.ts";
@@ -32,18 +35,27 @@ export function App() {
   const [route, navigate] = useRoute();
   // What the office's own sessions ask before a tool call: first in Needs you, for an agent waits on each.
   const permissions = usePermissions(ticks.inbox);
-  const mini = useMiniWindow();
+  const mini = useMiniWindow(ticks.mini);
   const desk = useCommentsDesk(route.view === "world" || !!mini.pip);
   const waiting = useMemo(() => (mini.pip ? waitingOnFounder(state, permissions, desk.todo.comments) : null), [mini.pip, state, permissions, desk.todo.comments]);
+  // A click in the small window leads into the 3D office, whatever view this page is in: a card or a permission request
+  // opens there once the office is drawn (WorldView), a page comment in the comments queue over it.
+  const inOffice = route.view === "world";
+  const enter = ({ kind, id }: MiniTarget) => navigate({
+    view: "world", projectId: null, itemId: kind === "item" ? id : null, permissionId: kind === "permission" ? id : null, commentId: kind === "comment" ? id : null,
+  });
+  useEffect(watchUnsent, []);
+  useMiniTab(!!mini.own?.on, ticks.mini, inOffice, enter);
+  useEffect(() => {
+    if (!inOffice) return;
+    if (route.commentId) { desk.open(route.commentId); navigate({ commentId: null }, true); }
+    // The queue would cover what is to open.
+    else if (route.itemId || route.permissionId) desk.close();
+  }, [inOffice, route.commentId, route.itemId, route.permissionId]);
   return (
     <CommentsDeskContext value={desk}>
       <MiniOffice mini={mini} waiting={waiting} failed={!!error || desk.todo.failed}
-        onEntry={({ kind, id }) => {
-          if (kind === "comment") desk.open(id);
-          else navigate({ view: "needs", projectId: null, ...(kind === "item" ? { itemId: id } : { permissionId: id }) });
-        }}
-        onCards={() => navigate({ view: "needs", projectId: null, itemId: null })}
-        onComments={() => desk.open()}>
+        onEnter={enter} canTake={({ kind }) => takesNow(inOffice).includes(kind)}>
         <Views ticks={ticks} state={state} error={error} route={route} navigate={navigate} permissions={permissions} />
         {desk.dialog}
       </MiniOffice>
@@ -52,7 +64,7 @@ export function App() {
 }
 
 function Views({ ticks, state, error, route, navigate, permissions }: {
-  ticks: Ticks; state: InboxState | null; error: string | null; route: Route; navigate: (next: Partial<Route>) => void; permissions: PermissionItem[];
+  ticks: Ticks; state: InboxState | null; error: string | null; route: Route; navigate: (next: Partial<Route>, instead?: boolean) => void; permissions: PermissionItem[];
 }) {
   // Most views show inbox data; the office and the machine warning have channels of their own.
   const tick = ticks.inbox;
@@ -118,7 +130,8 @@ function Views({ ticks, state, error, route, navigate, permissions }: {
   if (route.view === "world") {
     return (
       <Suspense fallback={<div className="empty-page">Opening the office…</div>}>
-        <WorldView state={state} ticks={ticks} onLeave={() => navigate({ view: "needs", itemId: null })} onCrewGuide={() => navigate({ view: "crew", itemId: null })} onConversation={(agentId) => navigate({ view: "conversation", agentId })} />
+        <WorldView state={state} ticks={ticks} opening={route.itemId ? { kind: "item", id: route.itemId } : route.permissionId ? { kind: "permission", id: route.permissionId } : null} onOpened={() => navigate({ itemId: null, permissionId: null }, true)}
+          onLeave={() => navigate({ view: "needs", itemId: null })} onCrewGuide={() => navigate({ view: "crew", itemId: null })} onConversation={(agentId) => navigate({ view: "conversation", agentId })} />
         {/* Under the office's top bar, drawn here so the office itself need not know about the machine. */}
         <MachineWarning tick={ticks.machine} floating />
       </Suspense>
