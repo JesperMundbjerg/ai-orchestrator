@@ -264,7 +264,7 @@ export function WorldView({ state, ticks, opening, onOpened, onLeave, onCrewGuid
         <ReleaseButton tick={tick} />
         {entries.length ? (
           <button className="primary small" onClick={() => setAnswering(entries[0]!.item.id)}>
-            {queue.length} in line · answer the first
+            <span>{queue.length} in line · answer<span className="answer-long"> the first</span></span>
           </button>
         ) : null}
       </header>

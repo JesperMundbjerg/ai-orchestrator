@@ -692,18 +692,23 @@ dialog.all-leads-dialog {
 }
 .world-panel { padding: 18px; }
 .world-top { padding: 10px 20px; background-size: 48px 76px; }
-/* On a laptop's width the bar keeps all its buttons in one row; how many were auto-answered is in the inbox's header. */
-@media (min-width: 601px) and (max-width: 1400px) { .world-top { gap: 8px; } .world-top .auto-approve-count, .world-top .release-long { display: none; } }
+/* Below a wide screen the bar keeps all its buttons in one row; how many were auto-answered is in the inbox's header. */
+@media (min-width: 601px) and (max-width: 1850px) { .world-top { gap: 8px; } .world-top .auto-approve-count, .world-top .release-long { display: none; } }
 /* The count of who is in the office gives way rather than making the bar taller; a press's answer hangs under its button. */
 .world-top > .muted { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .world-top .release-control { position: relative; flex: none; }
-/* On a laptop the pull request sits under the button, so the bar keeps its one row and stays clear of the panels below. */
-@media (min-width: 601px) and (max-width: 1400px) {
+/* There the pull request sits under the button, so the bar keeps its one row and stays clear of the panels below. */
+@media (min-width: 601px) and (max-width: 1850px) {
   .world-top:has(.release-chip) { padding-block: 4px; }
   .world-top .release-control { flex-direction: column; align-items: stretch; gap: 1px; }
   .world-top .release-control > button:has(.release-why) { padding-block: 0; font-size: 12px; line-height: 13px; }
   .world-top .release-why { display: block; max-width: 170px; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
   .world-top .release-chip { font-size: 11px; line-height: 14px; padding: 0 8px; text-align: center; }
+}
+@media (min-width: 601px) and (max-width: 1400px) {
+  .world-top .answer-long { display: none; }
+  .world-top .release-why, .world-top .release-chip { max-width: 120px; }
+  .world-top .release-chip { overflow: hidden; text-overflow: ellipsis; }
 }
 .world-top .release-note { position: absolute; z-index: 6; top: calc(100% + 12px); right: 0; width: max-content; max-width: min(360px, calc(100vw - 48px)); padding: 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
 .world-modal-card, .world-caller { padding: 18px 20px; }

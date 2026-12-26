@@ -7,7 +7,8 @@
 // it does not; no button without the feature; small sizes, dark and reduced motion. What it cannot check: that the window
 // floats over other apps and desktops, and that the office tab really comes to the front.
 // Scratch office: own free port, temporary HOME and data, no herdr, no integrations. Pictures go to EVIDENCE_DIR
-// (default: a temporary folder). BROWSER_CHANNEL=chrome runs the installed Chrome.
+// (default: a temporary folder). It runs the installed Chrome: the headless browser Playwright brings (149) leaves the small
+// window open when its page reloads, on any page, and Chrome does not. BROWSER_CHANNEL names another.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp } from "node:fs/promises";
@@ -74,7 +75,7 @@ try {
     return id;
   };
 
-  browser = await chromium.launch({ headless: true, args: ["--use-angle=metal"], ...(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {}) });
+  browser = await chromium.launch({ headless: true, args: ["--use-angle=metal"], channel: process.env.BROWSER_CHANNEL ?? "chrome" });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
   context.setDefaultTimeout(10_000);
   const page = await context.newPage();
@@ -191,7 +192,19 @@ try {
   await delay(1500);
   assert.equal(await page.locator(".mini-offer").count(), 0, "a window the founder closed is not offered again");
   await shot(page, "button-office-1280.png");
-  assert.equal(await page.locator(".world-top").evaluate((el) => el.scrollWidth > el.clientWidth), false, "the office's top bar holds all its buttons at 1280");
+  // With the most the Release button says, and on every laptop's width.
+  const release = { waiting: 214, blocked: { label: "3 page comments wait for your check, 2 being fixed", detail: "Release waits" }, prProblem: null, unplaced: 0,
+    pr: { number: 128, url: `${url}/`, checks: "running", running: 12, failing: 0 } };
+  await page.route("**/api/release", (route) => route.fulfill({ json: release }));
+  await page.reload();
+  await page.locator(".world-top .release-chip").waitFor({ timeout: 30_000 });
+  for (const width of [1280, 1440, 1600, 1720, 1920]) {
+    await page.setViewportSize({ width, height: 800 });
+    await delay(300);
+    assert.equal(await page.locator(".world-top").evaluate((el) => el.scrollWidth > el.clientWidth), false, `the office's top bar holds all its buttons at ${width}`);
+    if (width < 1500) await shot(page, `top-bar-long-${width}.png`);
+  }
+  await page.unroute("**/api/release");
   await page.setViewportSize({ width: 390, height: 844 });
   await delay(500);
   await shot(page, "button-office-390.png");
