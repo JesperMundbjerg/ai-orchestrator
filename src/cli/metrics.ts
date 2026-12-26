@@ -3,7 +3,7 @@
 
 import { parseArgs } from "node:util";
 import { get } from "../shared/agent-client.ts";
-import type { MetricsCommentTiming, MetricsReport, MetricsScope, MetricsTalk, MetricsTrailers, MetricValue, TrailerMeasure } from "../shared/types.ts";
+import type { CommentStage, MetricsCommentTiming, MetricsReport, MetricsScope, MetricsTalk, MetricsTrailers, MetricValue, TrailerMeasure } from "../shared/types.ts";
 
 export async function metricsCommand(argv: string[]): Promise<void> {
   const { values } = parseArgs({ args: argv, options: { project: { type: "string" }, from: { type: "string" }, to: { type: "string" }, json: { type: "boolean" },
@@ -53,7 +53,8 @@ export function commentLine(t: MetricsCommentTiming): string {
   const w = t.stages.whole;
   const counts = [`n ${w.n}`, ...(w.open ? [`${w.open} open`] : []), ...(w.unknown ? [`${w.unknown} unknown`] : [])].join(", ");
   const seen = `seen by marker ${t.seenBy.marker}, page ${t.seenBy.page}, verdict only ${t.seenBy.verdict}`;
-  const stages = (["fixed", "on-dev", "seen", "verdict"] as const).map((k) => `${k.replace("-", " ")} ${span(t.stages[k].medianMs)}${t.stages[k].unknown ? ` (${t.stages[k].unknown} unknown)` : ""}`).join(" · ");
+  const stage = (k: CommentStage) => `${k.replace("-", " ")} ${span(t.stages[k].medianMs)}${t.stages[k].unknown ? ` (${t.stages[k].unknown} unknown)` : ""}`;
+  const stages = [`${stage("fixed")} [${stage("waiting")} · ${stage("working")}]`, stage("on-dev"), stage("seen"), stage("verdict")].join(" · ");
   return `comment → visible: median ${span(w.medianMs)}, p90 ${span(w.p90Ms)}, slowest ${span(w.maxMs)} (${counts}; ${seen}); ${stages}`;
 }
 
@@ -84,18 +85,20 @@ export function metricsText(r: MetricsReport): string {
   for (const p of r.projects) lines.push("", ...scopeLines(p, `${p.project}${p.repo && p.repo !== p.project ? ` (${p.repo})` : ""}`));
   const u = r.unattributed;
   lines.push("", u.runs ? `unattributed: ${u.runs} office runs in ${u.sessions} sessions filed under no team${u.withoutProject ? ` (${u.withoutProject} under no project either, so in no total above)` : ""}` : "unattributed: none: every office run in the window is filed under a team");
+  if (u.comments) lines.push(`left out: ${u.comments} page comment${u.comments === 1 ? "" : "s"} of a team no record names a project for, in no total above`);
   return lines.join("\n");
 }
 
 const measured = (v: TrailerMeasure["before"] | undefined) => (v == null ? "no window" : `${v.value == null ? "none" : +v.value.toFixed(v.value < 1 ? 4 : 2)} (n ${v.n})`);
 
-/** One trailer as FysikLab's --measure-trailers prints it: commit, metric, the trailer's baseline against the registry's, conditions, verdict. */
+/** One trailer as FysikLab's --measure-trailers prints it: commit, metric, the trailer's baseline against the registry's, conditions, verdict, then any overlap. */
 export function trailerLine(t: TrailerMeasure): string {
   const conditions = [...t.expect.map((c) => `Expect ${c.op} ${c.number}: ${c.met == null ? "?" : c.met ? "met" : "missed"}`),
     ...t.revertIf.map((c) => `Revert-if ${c.op} ${c.number}: ${c.met == null ? "?" : c.met ? "REVERT" : "no"}`)];
   return `${t.sha.slice(0, 10)} ${t.subject.slice(0, 90)}\n  ${t.id}${t.measuredAs ? ` (as ${t.measuredAs})` : ""}${t.unit ? ` [${t.unit}]` : ""} · trailer baseline ${t.baseline}`
     + (t.metric ? ` · registry before ${measured(t.before)} · after ${measured(t.after)}${t.due ? " · due" : ""}` : "")
-    + `${conditions.length ? ` · ${conditions.join(" · ")}` : ""} · ${t.verdict}${t.note ? ` (${t.note})` : ""}`;
+    + `${conditions.length ? ` · ${conditions.join(" · ")}` : ""} · ${t.verdict}${t.note ? ` (${t.note})` : ""}`
+    + (t.overlaps ? `\n  overlaps ${t.overlaps.map((sha) => sha.slice(0, 10)).join(", ")} on this metric: the effects cannot be told apart` : "");
 }
 
 export function trailersText(r: MetricsTrailers): string {

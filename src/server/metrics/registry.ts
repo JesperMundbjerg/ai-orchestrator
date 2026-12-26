@@ -1,8 +1,8 @@
 // Named, recomputable metrics over the office's run records, landings and the founder's returns, each id ending in its
 // scope: `@all` or `@<project>`. Ported from FysikLab's registry (space-app/lib/dev/metrics/registry.mjs, space-shuttle
 // 2026-12-15): an entry is {id, unit, better, describe, compute(input) → {value | null, n}}, matched by family pattern;
-// a value nothing measures is null, never 0. FysikLab's own ids (its gate, land and review families) are FysikLab's to
-// measure until Mission Control switches: they resolve, so a trailer citing one is named, but measure nothing here.
+// a value nothing measures is null, never 0. FysikLab's own ids (its gate, land and review families) resolve, so
+// an old trailer citing one is named, but nothing measures them: FysikLab stopped on 2026-12-26 (space-shuttle 83a6035012).
 
 import { PHASES, type Phase } from "./phases.ts";
 import { COMMENT_STAGES, stageSummary, stageTimes, type CommentRound } from "./comments.ts";
@@ -27,7 +27,7 @@ export interface MetricInput {
   runs: MetricRun[];
   /** Each landing on a project's landing branch; null for a project whose repository could not be read. */
   landings: { project: string; at: number; revert: boolean }[] | null;
-  /** Each page comment the founder wrote to a project's team, with how many times it was sent back as still wrong. */
+  /** Each page comment the founder wrote to a project's team, with how many times a fix of it was sent back as still wrong. */
   comments: { project: string; at: number; returns: number }[] | null;
   /** Each round of a page comment started in [from, to), for comment timing (comments.ts); null when not read. */
   commentRounds?: CommentRound[] | null;
@@ -57,7 +57,7 @@ export interface Metric {
   unit: string;
   better: "lower" | "higher";
   describe: string;
-  /** Set for another tool's metric that the office names but does not measure. */
+  /** Set for another tool's metric that the office names and nothing measures any more. */
   foreign?: "fysiklab";
   compute(input: MetricInput): MeasuredValue;
 }
@@ -145,9 +145,9 @@ const OFFICE: Family[] = [
         return { value: lands.length ? lands.filter((l) => l.revert).length / lands.length : null, n: lands.length };
       } }) },
   { pattern: new RegExp(`^still-wrong-per-comment${SCOPE}`),
-    make: ([, scope]) => ({ unit: "returns/comment", better: "lower", describe: `times the founder sent a page comment to ${scope} back as still wrong, per comment`,
+    make: ([, scope]) => ({ unit: "returns/comment", better: "lower", describe: `times the founder sent a fix on a page comment to ${scope} back as still wrong, per comment`,
       compute(input) {
-        // FysikLab's rule: per comment, counting every return, not per run that touched it.
+        // FysikLab's rule: per comment, counting every return of a fix, not per run that touched it.
         if (!input.comments) return { value: null, n: 0 };
         const mine = inWindow(input.comments.filter((c) => inScope(scope!)(c.project)), input.from, input.to);
         return { value: mine.length ? sum(mine.map((c) => c.returns)) / mine.length : null, n: mine.length };
@@ -183,7 +183,7 @@ const OFFICE: Family[] = [
         return minutes ? { value: p90(minutes), n: minutes.length } : { value: null, n: 0 };
       } }) },
   { pattern: new RegExp(`^suites-per-landing@(${SUITE_PROJECT})$`),
-    make: ([, scope]) => ({ unit: "suites/landing", better: "lower", describe: `full test suites agents ran in ${scope}'s checkouts, per landing`,
+    make: ([, scope]) => ({ unit: "suites/landing", better: "lower", describe: `full test suites run in ${scope}'s checkouts, by agents and by the landing command, per landing`,
       compute(input) {
         const span = suiteSpan(input);
         const lands = landingsIn(input, scope!)?.filter((l) => span && l.at >= span.from && l.at < span.to);
@@ -208,23 +208,24 @@ function suiteSpan(input: MetricInput): { from: number; to: number } | null {
 
 /** What each comment-timing stage spans, as a metric describes it. */
 const STAGE_TEXT: Record<CommentStage, string> = {
-  fixed: "from the comment (or its still-wrong return) to the lead's fixed", "on-dev": "from fixed to the fix on the integration branch",
+  fixed: "from the comment (or its still-wrong return) to the lead's fixed",
+  waiting: "from the comment (or its still-wrong return) to the team's first working mark", working: "from the first working mark to the lead's fixed", "on-dev": "from fixed to the fix on the integration branch",
   seen: "from the fix on dev to the founder seeing it", verdict: "from the founder seeing a fix to his verdict", whole: "from the comment (or its still-wrong return) to the founder seeing its fix",
 };
 
-/** FysikLab's families and the prose names its older trailers used (registry.mjs FAMILIES): FysikLab measures these. */
+/** FysikLab's families and the prose names its older trailers used (its registry's FAMILIES): in old commits only, measured by nothing now. */
 const FYSIKLAB = [/^gate-min:/, /^gate-min-per-call:/, /^gate-wait-s-per-call:/, /^gate-share@/, /^gate-min-per-comment@/, /^named-gate-share@/,
   /^land-typecheck-s$/, /^land-deferrals:/, /^commit-to-dev-min@/, /^unreviewed-product-lands$/, /^review-verdict-share:/, /^(steps-reset|round-bumps)-per-run$/];
 const FYSIKLAB_ALIASES = ["cosmology lint gate minutes", "cosmology motion-check gate minutes", "share of gate minutes attributable to a named npm script", "seconds added per landing"];
 
-/** The office metric an id stands for, a FysikLab metric the office names without measuring, or null when none does. */
+/** The office metric an id stands for, one of FysikLab's own that is only named, or null when none does. */
 export function metric(id: string): Metric | null {
   for (const family of OFFICE) {
     const match = family.pattern.exec(id);
     if (match) return { id, ...family.make(match) };
   }
   if (FYSIKLAB.some((p) => p.test(id)) || FYSIKLAB_ALIASES.includes(id)) {
-    return { id, unit: "", better: "lower", foreign: "fysiklab", describe: "FysikLab's own metric: measure it there (npm run session-metrics)", compute: () => ({ value: null, n: 0 }) };
+    return { id, unit: "", better: "lower", foreign: "fysiklab", describe: "FysikLab's own metric, which nothing has measured since 2026-12-26: measure by hand", compute: () => ({ value: null, n: 0 }) };
   }
   return null;
 }

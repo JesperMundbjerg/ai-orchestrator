@@ -3,6 +3,7 @@
 // terminal there would: Claude's launcher from the session's PreToolUse callback, Pi's extension by name. Tested against
 // the real generated guard (installHooks) with a fake office gate, in a crew worktree that does not have the guard's files.
 
+import { PATIENT_MS } from "./patient.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -69,7 +70,7 @@ const refusal = (out: HookJSONOutput): string | null => {
   return d?.permissionDecision === "deny" ? (d.permissionDecisionReason ?? "") : null;
 };
 
-test("a session in the office runs the project's own guard from the main checkout: a delivery the gate refuses is refused, under the session's own id and this office's address", { timeout: 60_000 }, async (t) => {
+test("a session in the office runs the project's own guard from the main checkout: a delivery the gate refuses is refused, under the session's own id and this office's address", { timeout: PATIENT_MS }, async (t) => {
   const p = project(t);
   const guard = pipelineGuard(p.wt);
   assert.deepEqual(guard, { claude: join(p.repo, LAUNCHER), pi: join(p.repo, PI_EXTENSION) }, "the main checkout's copy");
@@ -88,7 +89,7 @@ test("a session in the office runs the project's own guard from the main checkou
   assert.equal(p.readCalls().length, before, "neither asked the gate");
 });
 
-test("a guard that cannot answer refuses the call; one that allows is not taken as an allow; a file not the office's is never found", { timeout: 30_000 }, async (t) => {
+test("a guard that cannot answer refuses the call; one that allows is not taken as an allow; a file not the office's is never found", { timeout: PATIENT_MS }, async (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "guard-fake-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const launcher = (name: string, body: string) => {
@@ -172,7 +173,7 @@ test("claude registers the guard on every call ahead of the session's own hooks,
   assert.equal(claudeOptions(spec, { canUseTool: async () => ({ behavior: "allow" as const }), gate }).hooks?.PreToolUse?.[0]?.hooks[0], gate, "no guard where the project has none");
 });
 
-test("the office starts Claude and Pi in such a project with its guard, and Claude with this office's address", { timeout: 60_000 }, async (t) => {
+test("the office starts Claude and Pi in such a project with its guard, and Claude with this office's address", { timeout: PATIENT_MS }, async (t) => {
   const p = project(t);
   const db = openDatabase(":memory:");
   t.after(() => db.close());

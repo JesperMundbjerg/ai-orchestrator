@@ -30,8 +30,8 @@ whoever has it.
 
 **Track each comment to closed.** The office records no owner or lease for a comment: it stays working until someone
 marks it, so you keep track of who has which id. Whoever does the work marks it: `inbox comment working ID` on
-starting; `inbox comment fixed ID --commit SHA --note "how it was fixed, in a few words" [--url URL]` only once the
-fix is pushed to the team's integration branch (such as origin/dev), where it stays working until that commit is
+starting, also on one sent back; `inbox comment fixed ID --commit SHA --note "how it was fixed, in a few words"
+[--url URL]` only once the fix is pushed to the team's integration branch (such as origin/dev), where it stays working until that commit is
 there and then turns fixed; `inbox comment answered ID --note "the answer"` when it only asks a question and needs no
 change. One that will not be fixed, or is already satisfied, is `inbox comment declined ID --note "why"`. If a comment
 stalls with its holder, re-brief it to another lane or crew member and tell the first.

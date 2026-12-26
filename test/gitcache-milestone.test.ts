@@ -1,3 +1,4 @@
+import { WAIT_MS } from "./patient.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -69,7 +70,7 @@ test("a milestone bound to a run is answered once git is read: retrying converge
   slowGit(t);
   const milestone = { session: o.session, pipeline: { runId: o.run.id }, item: { type: "milestone", key: "wave-ready", title: "Wave ready", context: "The pinned candidate.", fixed: "The wave." } };
   const answers: Array<{ status: number; body: Record<string, unknown> }> = [];
-  const end = Date.now() + 15_000;
+  const end = Date.now() + WAIT_MS;
   for (;;) {
     const r = await o.http("/api/agent/items", milestone); answers.push(r);
     if (r.status !== 503 || Date.now() > end) break;

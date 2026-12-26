@@ -3,6 +3,7 @@
 // main checkout's .claude/settings.json, from a copy kept at that commit, on Claude Code's wire for Claude and Pi alike. Tested
 // with real hook scripts in a scratch repository and a crew worktree, scripted harnesses, and a fake keeper for a reattach.
 
+import { PATIENT_MS } from "./patient.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -115,7 +116,7 @@ function kept(t: TestContext, p: ReturnType<typeof project>) {
   return { read, ref, folder, loaded: loaded as Exclude<typeof loaded, { error: string }> };
 }
 
-test("a session's project hooks are the main checkout's committed ones, kept from that commit: no worktree edit or uncommitted change alters a guard", { timeout: 30_000 }, async (t) => {
+test("a session's project hooks are the main checkout's committed ones, kept from that commit: no worktree edit or uncommitted change alters a guard", { timeout: PATIENT_MS }, async (t) => {
   const p = project(t);
   const { read, ref, folder, loaded } = kept(t, p);
   assert.equal(read.project, p.repo, "read from the main checkout, for a session in a worktree");
@@ -145,7 +146,7 @@ test("a session's project hooks are the main checkout's committed ones, kept fro
   assert.equal(hooks.preTimeout, 180, "claude waits out an office that is slow to restart");
 });
 
-test("before a call a stop is taken, an ask goes on to the founder, an allow skips nothing and another exit is said; after it, a block fails the result", { timeout: 30_000 }, async (t) => {
+test("before a call a stop is taken, an ask goes on to the founder, an allow skips nothing and another exit is said; after it, a block fails the result", { timeout: PATIENT_MS }, async (t) => {
   const p = project(t);
   const { loaded } = kept(t, p);
   const hooks = claudeProjectHooks(loaded.runs, p.env, p.wt);
@@ -206,7 +207,7 @@ test("a hook that cannot finish stops the call, a stop wins over an ask, and a k
   assert.match(String((keptHookSet(folder, ref) as { error: string }).error), /its kept hooks are gone/);
 });
 
-test("Pi's calls reach the same hooks under Claude Code's names, through the office's extension: a stop blocks, an ask is the founder's, a block fails the result", { timeout: 30_000 }, async (t) => {
+test("Pi's calls reach the same hooks under Claude Code's names, through the office's extension: a stop blocks, an ask is the founder's, a block fails the result", { timeout: PATIENT_MS }, async (t) => {
   const p = project(t);
   const { ref, folder } = kept(t, p);
   assert.deepEqual(wireCall("pi", p.wt, "bash", { command: "ls", timeout: 5 }), { tool: "Bash", input: { command: "ls", timeout: 5 } });
@@ -256,7 +257,7 @@ const keeperAlive = (pid: number, folder: () => string): Processes => ({
   signal: () => { throw new Error("nothing is signalled"); },
 });
 
-test("the office starts a session with its project's hooks, records the set, shows it in Settings, and a reattached session keeps the set it started with", { timeout: 60_000 }, async (t) => {
+test("the office starts a session with its project's hooks, records the set, shows it in Settings, and a reattached session keeps the set it started with", { timeout: PATIENT_MS }, async (t) => {
   const p = project(t);
   const db = openDatabase(":memory:");
   t.after(() => db.close());
@@ -318,7 +319,7 @@ test("the office starts a session with its project's hooks, records the set, sho
   assert.notEqual(sessions.get(cy.slice(4))!.hooks!.fingerprint, sessions.get(ada.slice(4))!.hooks!.fingerprint);
 });
 
-test("a project that commits no hooks starts as before, and one whose committed settings cannot be read is not started", { timeout: 30_000 }, async (t) => {
+test("a project that commits no hooks starts as before, and one whose committed settings cannot be read is not started", { timeout: PATIENT_MS }, async (t) => {
   const p = project(t);
   const plain = join(p.root, "plain");
   mkdirSync(plain);

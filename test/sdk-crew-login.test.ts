@@ -4,6 +4,7 @@
 // its lead's to bring back or close. A restart here is a SIGKILL to the keeper and claude this test started, each verified
 // by pid and start time.
 
+import { WAIT_MS } from "./patient.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
@@ -87,7 +88,7 @@ async function mac(t: TestContext) {
     stop();
     const kept = ids().map((id) => readKeeperRecord(sessions.folder(id))).filter((k): k is KeeperRecord => !!k);
     for (const k of kept) kill(k);
-    await until(() => kept.every((k) => !alive(k.pid) && !(k.harness && alive(k.harness.pid))), "the keepers and claudes to be gone", 10_000);
+    await until(() => kept.every((k) => !alive(k.pid) && !(k.harness && alive(k.harness.pid))), "the keepers and claudes to be gone", WAIT_MS);
   };
   const lead = { harness: "claude" as const, sessionId: "lead", cwd: root };
   const first = await start(true);
@@ -100,7 +101,7 @@ async function mac(t: TestContext) {
     const s = await o.world.startCrew(lead, { task: `Grind ${slug}.`, rule: "1", writes: [`${slug}*`], slug });
     const agent = o.world.state().agents.find((a) => a.paneId === s.paneId)!;
     await o.world.react();
-    await until(() => o.sdk.live().find((l) => l.paneId === s.paneId)?.status === "idle", `${slug}'s first turn to end`, 10_000);
+    await until(() => o.sdk.live().find((l) => l.paneId === s.paneId)?.status === "idle", `${slug}'s first turn to end`, WAIT_MS);
     return { id: s.paneId.slice(4), slug, name: agent.name, agentId: agent.id, path: s.worktree!.path };
   };
   const latest = (agentId: string) => sessions.lastFor(agentId)!;
@@ -338,7 +339,7 @@ for (const herdr of [true, false]) test(`a member whose dev server still runs is
   assert.deepEqual([m.latest(a.agentId).sessionId, live()], [conversation, [`sdk:${m.latest(a.agentId).id}`]], "the same agent on its conversation");
 
   await late!.end();
-  await until(() => o.sdk.live()[0]?.status === "idle", "it to be idle", 10_000);
+  await until(() => o.sdk.live()[0]?.status === "idle", "it to be idle", WAIT_MS);
   await o.world.finishCrew(m.lead, a.name);
   assert.ok(!existsSync(a.path));
   assert.equal(m.latest(a.agentId).state, "ended", "finished for good");

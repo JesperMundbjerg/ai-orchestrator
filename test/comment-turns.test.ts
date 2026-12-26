@@ -114,7 +114,7 @@ test("a comment reaches a v2 lead as a comment turn with its id; a follow-up to 
   assert.deepEqual(turn(wrong).tag, {
     kind: "comment", thread: turn(wrong).tag.thread!, from: "founder", authority: "founder", comment: id, event: "still-wrong", status: "working", attempt: "0123456789ab",
   });
-  assert.equal(turn(wrong).body, "Still overlaps on an iPhone SE.", "no original, and the lead's own note is not echoed");
+  assert.equal(turn(wrong).body, "Still overlaps on an iPhone SE.\n\nWhoever takes it marks it working when they start, though it says working already.", "no original, and the lead's own note is not echoed");
   noCommandClause(wrong);
 
   o.comments.ask(id, { question: "Hide the label below 400 px?" });

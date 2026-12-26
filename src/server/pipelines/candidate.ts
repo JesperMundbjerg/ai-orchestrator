@@ -8,11 +8,12 @@ import { speculate } from "../store/atomic.ts";
 import { InboxError } from "../errors.ts";
 import { gitPending, isGitPending, gitNonblocking, gitOutput, inPass, outsidePass, punch, refused, rethrowPending, runPass, settle, stalled, ticket } from "../gitcache.ts";
 import { within } from "./discovery.ts";
+import { limit } from "../../shared/patience.ts";
 
 /** Inside an office pass git is read from gitcache.ts (never a process on the event loop); outside one, synchronously. */
 export function git(cwd: string, args: string[]): string {
   const full = ["-c", "core.fsmonitor=false", ...args];
-  try { return gitOutput({ cwd, args: full, timeout: 5000, maxBuffer: 16 * 1024 * 1024 }, () => execFileSync("git", full, { cwd, encoding: "utf8", timeout: 5000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] })).trimEnd(); }
+  try { return gitOutput({ cwd, args: full, timeout: limit(5000), maxBuffer: 16 * 1024 * 1024 }, () => execFileSync("git", full, { cwd, encoding: "utf8", timeout: limit(5000), maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] })).trimEnd(); }
   catch (err) { if (isGitPending(err)) throw err; throw new InboxError(409, "pipeline checkout or Git reference is unavailable", "pipeline_candidate_unavailable"); }
 }
 type Repo = { root: string; common: string; top: string };
@@ -188,8 +189,8 @@ export function committedFingerprint(cwd: string, candidate: PipelineCandidate):
  * say: never "the same".
  */
 export function patchIdentity(cwd: string, base: string, head: string): string | null {
-  const run = (args: string[], input?: string) => { const full = ["-c", "core.fsmonitor=false", ...args]; return gitOutput({ cwd, args: full, ...(input === undefined ? {} : { input }), timeout: 5000, maxBuffer: 64 * 1024 * 1024 },
-    () => execFileSync("git", full, { cwd, encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024 * 1024, ...(input === undefined ? { stdio: ["ignore", "pipe", "pipe"] } : { input, stdio: ["pipe", "pipe", "pipe"] }) })); };
+  const run = (args: string[], input?: string) => { const full = ["-c", "core.fsmonitor=false", ...args]; return gitOutput({ cwd, args: full, ...(input === undefined ? {} : { input }), timeout: limit(5000), maxBuffer: 64 * 1024 * 1024 },
+    () => execFileSync("git", full, { cwd, encoding: "utf8", timeout: limit(5000), maxBuffer: 64 * 1024 * 1024, ...(input === undefined ? { stdio: ["ignore", "pipe", "pipe"] } : { input, stdio: ["pipe", "pipe", "pipe"] }) })); };
   try {
     const shape = ["--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative", "--no-color", "--diff-algorithm=myers", "-O/dev/null"];
     const diff = run(["diff", ...shape, "--full-index", "--binary", "--src-prefix=a/", "--dst-prefix=b/", ref(base), ref(head), "--"]);

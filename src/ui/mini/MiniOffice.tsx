@@ -1,11 +1,14 @@
-// A small window that stays on top of everything, so the founder sees that something waits for them wherever they are
-// (Chrome's Document Picture-in-Picture; DESIGN "The small window"). It is a portal out of the office page: it shows the
-// state the page already holds, and closes with the page. Chrome opens it only on a click. After a reload the page offers it again.
+// The small window that stays on top of everything, so the founder sees that something waits for them wherever they are
+// (DESIGN "The small window"). On the founder's Mac it is the office's own (server/mini-window/), and this holds its switch;
+// elsewhere it is Chrome's Document Picture-in-Picture: a portal out of the office page, which shows the state the page
+// already holds and closes with it. Chrome opens that one only on a click, and after a reload the page offers it again.
 
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { MiniContent, type MiniActions } from "./MiniContent.tsx";
-import { lookedAt, NO_ARRIVALS, noteArrivals, type Waiting } from "./model.ts";
+import { miniHash, type MiniTarget, type MiniWindowState } from "../../shared/miniwindow.ts";
+import { api } from "../api.ts";
+import { MiniLive } from "./MiniLive.tsx";
+import type { Waiting } from "./model.ts";
 
 interface PictureInPicture { requestWindow(options: { width: number; height: number }): Promise<Window> }
 const pictureInPicture = (): PictureInPicture | null =>
@@ -18,7 +21,10 @@ const remembered = () => { try { return sessionStorage.getItem(OPEN_KEY) !== nul
 const remember = (open: boolean) => { try { if (open) sessionStorage.setItem(OPEN_KEY, "1"); else sessionStorage.removeItem(OPEN_KEY); } catch { /* no storage: no offer after a reload */ } };
 
 export interface MiniWindow {
+  /** There is one to turn on here; false until the office has said whether it has its own. */
   supported: boolean;
+  /** The office's own; null where it has none. */
+  own: MiniWindowState | null;
   pip: Window | null;
   /** The page was reloaded while the window was open. */
   offer: boolean;
@@ -27,7 +33,19 @@ export interface MiniWindow {
   dismiss: () => void;
 }
 
-export function useMiniWindow(): MiniWindow {
+export function useMiniWindow(tick: number): MiniWindow {
+  // undefined until the office has answered.
+  const [own, setOwn] = useState<MiniWindowState | null | undefined>(undefined);
+  const heard = (s: MiniWindowState) => setOwn(s.offered ? s : null);
+  useEffect(() => {
+    let live = true;
+    api.miniWindow().then((s) => live && heard(s), () => live && setOwn((was) => was ?? null));
+    return () => { live = false; };
+  }, [tick]);
+  const turn = (on: boolean) => {
+    setError(null);
+    api.setMiniWindow(on).then(heard, (e: Error) => setError(e.message));
+  };
   const [pip, setPip] = useState<Window | null>(null);
   const [offer, setOffer] = useState(() => !!pictureInPicture() && remembered());
   const [error, setError] = useState<string | null>(null);
@@ -49,9 +67,9 @@ export function useMiniWindow(): MiniWindow {
     } catch (e) { setError((e as Error).message); }
   };
   return {
-    supported: !!pictureInPicture(), pip, offer, error,
-    toggle: () => { if (pip) pip.close(); else void open(); },
-    dismiss: () => { remember(false); setOffer(false); setError(null); },
+    supported: !!own || (own === null && !!pictureInPicture()), own: own ?? null, pip, offer: offer && own === null, error: error ?? own?.problem ?? null,
+    toggle: () => { if (own) turn(!own.on || own.state === "failed"); else if (pip) pip.close(); else void open(); },
+    dismiss: () => { if (own?.problem) turn(false); remember(false); setOffer(false); setError(null); },
   };
 }
 
@@ -71,51 +89,38 @@ export function MiniButton() {
   const mini = useContext(Mini);
   if (!mini?.supported) return null;
   return (
-    <button type="button" className="ghost small mini-button" aria-pressed={!!mini.pip} onClick={mini.toggle}
-      title={mini.pip ? "Close the small window" : "Keep what waits for you in a small window on top of everything"}>
+    <button type="button" className="ghost small mini-button" aria-pressed={mini.own ? mini.own.on : !!mini.pip} onClick={mini.toggle}
+      title={mini.own ? (mini.own.on ? "On: it shows whenever you leave this page. Press to turn it off" : "Shows what waits for you, on top of everything, whenever you leave this page") : mini.pip ? "Close the small window" : "Keep what waits for you in a small window on top of everything"}>
       Small window
     </button>
   );
 }
 
 /** Holds the window for the whole page, so it stays open from the inbox to the office and back. */
-export function MiniOffice({ mini, waiting, failed, onEntry, onCards, onComments, children }: Omit<MiniActions, "onLooked"> & {
-  mini: MiniWindow; waiting: Waiting | null; failed: boolean; children: ReactNode;
+export function MiniOffice({ mini, waiting, failed, onEnter, canTake, children }: {
+  mini: MiniWindow; waiting: Waiting | null; failed: boolean; children: ReactNode; onEnter: (target: MiniTarget) => void;
+  /** False when opening it here would lose words the founder is writing: it then opens in a tab of its own. */
+  canTake: (target: MiniTarget) => boolean;
 }) {
   // The click was in the small window, which lets this page come to the front.
-  const front = <A extends unknown[]>(then: (...args: A) => void) => (...args: A) => { window.focus(); then(...args); };
+  const enter = (target: MiniTarget) => {
+    if (!canTake(target)) { mini.pip?.open(`${location.origin}/${miniHash(target)}`, "_blank"); return; }
+    window.focus();
+    onEnter(target);
+  };
   return (
     <Mini value={mini}>
       {children}
       {mini.pip ? createPortal(
-        <MiniLive waiting={waiting} failed={failed} onEntry={front(onEntry)} onCards={front(onCards)} onComments={front(onComments)} />,
+        <MiniLive waiting={waiting} failed={failed} onEnter={enter} />,
         mini.pip.document.body,
       ) : mini.offer || mini.error ? (
         <div className="mini-offer" role={mini.error ? "alert" : "status"}>
-          <p>{mini.error ? `The small window did not open: ${mini.error}` : "The small window closed when this page reloaded."}</p>
+          <p>{mini.error ? mini.own ? `${mini.error}.` : `The small window did not open: ${mini.error}` : "The small window closed when this page reloaded."}</p>
           <button type="button" className="primary small" onClick={mini.toggle}>{mini.error ? "Try again" : "Open it again"}</button>
-          <button type="button" className="ghost small" onClick={mini.dismiss}>Not now</button>
+          <button type="button" className="ghost small" onClick={mini.dismiss}>{mini.own ? "Turn it off" : "Not now"}</button>
         </div>
       ) : null}
     </Mini>
   );
-}
-
-/** The open window: what came since it opened, until the founder has looked, and the minutes passing. */
-function MiniLive({ waiting, ...rest }: Omit<MiniActions, "onLooked"> & { waiting: Waiting | null; failed: boolean }) {
-  const [arrivals, setArrivals] = useState(NO_ARRIVALS);
-  const [now, setNow] = useState(Date.now);
-  // By what waits, not by the object: the page draws again for much else.
-  const keys = waiting?.entries.map((e) => e.key).join("|");
-  useEffect(() => { setArrivals((was) => noteArrivals(was, waiting)); setNow(Date.now()); }, [keys]);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    // Back in the office, everything is in front of the founder.
-    const looked = () => setArrivals(lookedAt);
-    addEventListener("focus", looked);
-    addEventListener("pointerdown", looked);
-    return () => { clearInterval(timer); removeEventListener("focus", looked); removeEventListener("pointerdown", looked); };
-  }, []);
-  const onLooked = useMemo(() => () => setArrivals(lookedAt), []);
-  return <MiniContent waiting={waiting} fresh={arrivals.fresh} now={now} onLooked={onLooked} {...rest} />;
 }

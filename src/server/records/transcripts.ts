@@ -149,9 +149,9 @@ export class Transcripts {
   private db: DatabaseSync;
   private now: () => Date;
   private log: (line: string) => void;
-  /** Each session's pass in progress, so two passes never append the same bytes. */
-  private passes = new Map<string, Promise<CopyOutcome>>();
-  /** Each sidecar's pending append, so records land in call order. */
+  /** Each session's pass or purge in progress, one at a time: two passes never append the same bytes, and none writes during a purge. */
+  private passes = new Map<string, Promise<unknown>>();
+  /** Each sidecar's pending append (or its purge), in call order. */
   private tails = new Map<string, Promise<void>>();
   /** What `seen` last wrote per session, so a hook that says nothing new writes nothing. */
   private known = new Map<string, string>();
@@ -215,12 +215,16 @@ export class Transcripts {
    */
   copy(harness: Harness, sessionId: string): Promise<CopyOutcome> {
     if (!COPIED.has(harness) || !isSessionId(sessionId)) return Promise.resolve({ kind: "no-source" });
+    return this.inTurn(harness, sessionId, () => this.pass(harness as CopiedHarness, sessionId));
+  }
+
+  /** Runs `work` once the session's passes and purges asked for before it are done. */
+  private inTurn<T>(harness: Harness, sessionId: string, work: () => Promise<T>): Promise<T> {
     const key = `${harness}\0${sessionId}`;
-    const before = this.passes.get(key) ?? Promise.resolve<CopyOutcome>({ kind: "no-source" });
-    const pass = before.catch(() => null).then(() => this.pass(harness as CopiedHarness, sessionId));
-    this.passes.set(key, pass);
-    void pass.finally(() => { if (this.passes.get(key) === pass) this.passes.delete(key); }).catch(() => {});
-    return pass;
+    const turn = (this.passes.get(key) ?? Promise.resolve()).catch(() => null).then(work);
+    this.passes.set(key, turn);
+    void turn.finally(() => { if (this.passes.get(key) === turn) this.passes.delete(key); }).catch(() => {});
+    return turn;
   }
 
   /**
@@ -321,10 +325,7 @@ export class Transcripts {
       throw new InboxError(409, `nothing purged: ${[...stranded.values()].join(", ")} would no longer be able to resume ${stranded.size === 1 ? "its" : "their"} conversation; purge again saying so`, "purge_strands_finished");
     }
     let bytes = 0;
-    for (const c of rows) {
-      bytes += await this.onDisk(c);
-      await this.purge(c.harness, c.sessionId);
-    }
+    for (const c of rows) bytes += await this.remove(c.harness, c.sessionId);
     if (rows.length) this.log(`transcripts: purged ${rows.length} ${rows.length === 1 ? "copy" : "copies"} (${bytes} bytes) on request`);
     return { purged: rows.length, bytes };
   }
@@ -352,16 +353,21 @@ export class Transcripts {
     });
   }
 
-  /** Appends one record to a session's sidecar. */
+  /** Appends one record to a session's sidecar; nothing once the session is purged. */
   stamp(harness: CopiedHarness, sessionId: string, record: SidecarRecord): Promise<void> {
     const path = this.sidecarPath(harness, sessionId);
-    const previous = this.tails.get(path) ?? Promise.resolve();
-    const next = previous.then(async () => {
+    return this.behind(path, async () => {
+      if (this.row(harness, sessionId)?.state === "purged") return;
       await this.folder(harness);
       await appendFile(path, `${JSON.stringify(record)}\n`, { encoding: "utf8", mode: 0o600 });
     });
+  }
+
+  /** Runs `work` once everything asked of that sidecar before it is done. */
+  private behind<T>(path: string, work: () => Promise<T>): Promise<T> {
+    const next = (this.tails.get(path) ?? Promise.resolve()).then(work);
     // A failed write fails its own caller; the next one still runs.
-    this.tails.set(path, next.catch(() => {}));
+    this.tails.set(path, next.then(() => {}, () => {}));
     return next;
   }
 
@@ -375,14 +381,25 @@ export class Transcripts {
    * reached by an explicit request, never by a sweep, a finish or a revive.
    */
   async purge(harness: CopiedHarness, sessionId: string): Promise<boolean> {
-    const row = this.row(harness, sessionId);
-    if (!row) return false;
-    await this.passes.get(`${harness}\0${sessionId}`)?.catch(() => null);
-    for (let n = Number(row.generation ?? 1); n >= 1; n--) await rm(this.copyPath(harness, sessionId, n), { force: true });
-    await rm(this.sidecarPath(harness, sessionId), { force: true });
-    await rm(dirname(this.subagentsPath(harness, sessionId)), { recursive: true, force: true });
-    this.db.prepare("UPDATE transcript_copies SET state = 'purged', bytes = 0 WHERE harness = ? AND session_id = ?").run(harness, sessionId);
+    if (!this.row(harness, sessionId)) return false;
+    await this.remove(harness, sessionId);
     return true;
+  }
+
+  /**
+   * The purge itself, and the bytes it freed. It takes its turn behind every pass and sidecar record already started, and
+   * marks the session purged before the next of either runs: what was under way is deleted too, and nothing is written after.
+   */
+  private remove(harness: CopiedHarness, sessionId: string): Promise<number> {
+    return this.inTurn(harness, sessionId, () => this.behind(this.sidecarPath(harness, sessionId), async () => {
+      const copy = this.toCopy(this.row(harness, sessionId)!);
+      const bytes = await this.onDisk(copy);
+      for (let n = copy.generation; n >= 1; n--) await rm(this.copyPath(harness, sessionId, n), { force: true });
+      await rm(this.sidecarPath(harness, sessionId), { force: true });
+      await rm(dirname(this.subagentsPath(harness, sessionId)), { recursive: true, force: true });
+      this.db.prepare("UPDATE transcript_copies SET state = 'purged', bytes = 0 WHERE harness = ? AND session_id = ?").run(harness, sessionId);
+      return bytes;
+    }));
   }
 
   /**
@@ -443,7 +460,7 @@ export class Transcripts {
       const next = await this.mirror(harness, sessionId, source);
       outcome = next.kind === "copied" ? { kind: "rewritten", bytes: next.bytes, generation, previous: outcome.bytes } : next;
     }
-    this.record(harness, sessionId, outcome, source, str(row?.cwd), row);
+    await this.record(harness, sessionId, outcome, source, str(row?.cwd), row);
     if (source) await this.helpers(harness, sessionId, source).catch((err: Error) => this.log(`transcripts: a session's subagent files could not be copied: ${err.message}`));
     return outcome;
   }
@@ -527,25 +544,25 @@ export class Transcripts {
     }
   }
 
-  private record(harness: CopiedHarness, sessionId: string, outcome: CopyOutcome, source: string | null, cwd: string | null, before: Row | undefined): void {
+  /** What a pass did, in the database and the sidecar. The pass waits for the sidecar's line, so no line is pending that `flushed` or a purge does not know of. */
+  private async record(harness: CopiedHarness, sessionId: string, outcome: CopyOutcome, source: string | null, cwd: string | null, before: Row | undefined): Promise<void> {
+    const stamp = (record: SidecarRecord) => this.stamp(harness, sessionId, record).catch((err: Error) => this.log(`transcripts: sidecar: ${err.message}`));
     const at = this.now().toISOString();
     const was = str(before?.state);
     if (outcome.kind === "rewritten") {
       this.db.prepare("UPDATE transcript_copies SET bytes = ?, state = 'copied', copied_at = ? WHERE harness = ? AND session_id = ?").run(outcome.bytes, at, harness, sessionId);
-      void sizeOf(source ?? "").then((available) => this.stamp(harness, sessionId, { kind: "diverged", at, bytes: outcome.previous, available, generation: outcome.generation }))
-        .catch((err: Error) => this.log(`transcripts: sidecar: ${err.message}`));
+      await stamp({ kind: "diverged", at, bytes: outcome.previous, available: await sizeOf(source ?? ""), generation: outcome.generation });
       this.log(`transcripts: a ${harness} session's file no longer extends the office's copy; that copy is kept, and copy ${outcome.generation} is started from the file as it is now`);
     } else if (outcome.kind === "copied") {
       this.db.prepare("UPDATE transcript_copies SET bytes = ?, state = 'copied', copied_at = ? WHERE harness = ? AND session_id = ?").run(outcome.bytes, at, harness, sessionId);
       if (source && source !== str(before?.stamped_source)) {
-        void this.stamp(harness, sessionId, { kind: "source", at, harness, cwd, source }).catch((err: Error) => this.log(`transcripts: sidecar: ${err.message}`));
+        await stamp({ kind: "source", at, harness, cwd, source });
         this.db.prepare("UPDATE transcript_copies SET stamped_source = ? WHERE harness = ? AND session_id = ?").run(source, harness, sessionId);
       }
     } else if (outcome.kind === "diverged") {
       if (was === "diverged") return;
       this.db.prepare("UPDATE transcript_copies SET state = 'diverged' WHERE harness = ? AND session_id = ?").run(harness, sessionId);
-      void sizeOf(source ?? "").then((available) => this.stamp(harness, sessionId, { kind: "diverged", at, bytes: outcome.bytes, available }))
-        .catch((err: Error) => this.log(`transcripts: sidecar: ${err.message}`));
+      await stamp({ kind: "diverged", at, bytes: outcome.bytes, available: await sizeOf(source ?? "") });
       this.log(`transcripts: a ${harness} session's file no longer extends the office's copy; the copy is kept as it was`);
     } else if (was === "pending") {
       this.db.prepare("UPDATE transcript_copies SET state = 'no-source' WHERE harness = ? AND session_id = ?").run(harness, sessionId);

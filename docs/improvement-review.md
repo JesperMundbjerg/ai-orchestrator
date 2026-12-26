@@ -9,8 +9,8 @@ It investigates how well and how cheaply the office's work goes, from the eviden
 decisions without inventing measurements. It is analysis, not repair: it implements nothing, queues nothing and plans
 nothing unless the founder asks for that afterwards.
 
-Generalised from FysikLab's `.claude/skills/improvement-review/SKILL.md` (space-shuttle, 2026-12-15), which keeps
-running for FysikLab unchanged. This is a document a lead reads. The founder can also start it as `/improvement-review
+Generalised from FysikLab's own improvement review (space-shuttle, 2026-12-15), which this one has since replaced there
+too. This is a document a lead reads. The founder can also start it as `/improvement-review
 SCOPE [question]`: a project skill in this repository only (`.claude/skills/improvement-review/SKILL.md`: Claude Code
 finds it in a terminal here, and the office hands it to the crew sessions it runs here as `project:improvement-review`,
 while a lead it runs keeps its seat's tools), which takes its arguments as the scope and question and sends the lead
@@ -36,7 +36,7 @@ unknown, and the review says which.
 The office measures these per round (the comment, and each time the founder sent it back still wrong) from its own
 records: `inbox metrics` prints a `comment → visible` line per scope and team, `GET /api/metrics` gives `commentTiming`,
 and the registry has `comment-min:<stage>@<scope>` (median), `comment-p90-min:<stage>@<scope>` and
-`comment-max-min:<stage>@<scope>` for stage `fixed`, `on-dev`, `seen`, `verdict` and `whole` (comment to seen). Its
+`comment-max-min:<stage>@<scope>` for stage `fixed`, `waiting`, `working`, `on-dev`, `seen`, `verdict` and `whole` (comment to seen). Its
 "seen" is the founder first opening the fix's marker or its page once the fix is on dev (the office's widget in his
 browser reports it, never a browser under automation), or his verdict when that came first; for a FysikLab scope,
 compare it with the dev reflog below, which says when his checkout moved. Every comment counts, agents' included:
@@ -44,6 +44,20 @@ FysikLab's founder editor and its agents both send namespaced request ids (`comm
 against `pr-review:` or none), so the office cannot tell which ones the founder wrote. Rounds fixed before the office
 kept these times (2026-12-21) have on dev at their `fixedAt` and are seen only by a verdict; compute what matters there
 by hand from the records below, say how, and do not add metrics or code as part of the review.
+
+`waiting` and `working` split `fixed` at the team's first `inbox comment working` in the round. Rounds begun before the
+office kept that mark, and rounds fixed without one, are unknown in both: give their number beside the medians. The mark
+says when someone said they started, not that they worked from then on: someone may mark several comments at once and
+then take them one by one, so the later ones' waiting reads as working. Time spent on the founder's answer to a question
+falls in whichever part it was asked in. Early figures have more unknowns: agents were first asked to mark one sent back
+on 2026-12-26, and a running lead reads its changed brief only when its session starts again.
+
+`still-wrong-per-comment@<scope>` counts, per comment added in the window, the times the founder sent a **fix** on it back
+as still wrong. A verdict on a round with no fix (an answer that was still unclear, a decline not accepted) is not a
+failed fix and is not counted. A team no record names a project for (one forgotten before the office kept finished
+projects) has its comments, and their timing, filed under the project whose repository holds its comments' fix commits,
+when those found are all one project's. The page's origin does not count: projects share one.
+Comments that stay unfiled are in no scope; `inbox metrics` says how many it left out.
 
 Part of fixed → on dev is a pipeline run waiting for a rebase by hand: the registry's `rebase-wait-min@<scope>` (median)
 and `rebase-wait-min-p90@<scope>` (90th percentile) time it, from the rebase ask to the run's rebased round, with how
@@ -55,11 +69,14 @@ Full test suites in the office's own repository (founder decision "Tests only", 
 only. `suites-per-landing@ai-orchestrator` is how many ran per landed commit; `suite-overlap-h-per-day@ai-orchestrator`
 is the hours a day with two or more running at once. They come from the agents' session transcripts, read on as the run
 records are, and a suite that went through the queue has the queue log's exact times, so waiting is never counted as
-running. Any other suite has its call's times, less 50 s for a typecheck chained before it and 106 s for a build or
-typecheck after it (their averages 2026-12-15..2026-12-21). The baselines, by the same rule over 2026-12-19 07:00 to
+running. The suite `npm run land` runs on its clean copy is in no transcript and is taken from the queue's log, once
+each, from the first suite counted on; one killed before it ended has no line and is not counted. An agent's suite
+without a line of the log has its call's times, less 50 s for a typecheck chained before it and 106 s for a build or
+typecheck after it (their averages 2026-12-15..2026-12-21). The landing's suites were not counted before 2026-12-26:
+figures read before then are of agents' suites alone, and so are the baselines, over 2026-12-19 07:00 to
 2026-12-21 22:45: 2.5 (392 suites over 157 landings) and 2.36 h a day (6.3 h). What they do not see:
 
-- a suite someone types in a terminal outside an agent's session, and one a subagent runs;
+- a suite someone types in a terminal outside an agent's session (other than the landing's), and one a subagent runs;
 - days before counting began, when the office first ran with it: a window reaching back further is measured from there,
   and one wholly before it is unmeasured, not zero;
 - a background suite whose end nothing told, which is given a usual length (`known` = `assumed`), and one cut off while it
@@ -80,8 +97,9 @@ All of it is read only, and all of it is what the office or the project already 
   `unparsed`).
 - `inbox metrics --project SCOPE --from DAY --to DAY --json` (`GET /api/metrics`): per project and team, runs, active
   time by phase (checks, apply, review, commit, wait, setup, model), checks per script, errors, tokens (fresh apart from
-  cache reads), landings and reverts on the landing branch, the founder's still-wrong returns on page comments and change
-  requests on items, the registry's metrics, and the office runs filed under no team.
+  cache reads), landings and reverts on the landing branch, the founder's still-wrong returns of fixes on page comments and
+  change requests on items, the registry's metrics, and the office runs filed under no team and page comments filed under
+  no project.
 - The registry's ids (`src/server/metrics/registry.ts`), each ending `@all` or `@<project>`: `land-min`, `land-tokens`,
   `land-cache-read`, `check-share`, `check-min-per-call:<script>`, `model-share`, `errors-per-run`, `reverts`,
   `still-wrong-per-comment`, `changes-requested-per-item`; and `suites-per-landing` and `suite-overlap-h-per-day`, for
@@ -97,15 +115,19 @@ Read FysikLab's own records directly rather than asking its leads for numbers, a
 writes to its queue, no git command that moves a ref.
 
 - **Its queue database:** `comments.db` in `.fysiklab-queue/<main checkout's folder name>/`, beside FysikLab's main
-  checkout, opened read only (`sqlite3 'file:PATH?mode=ro'`). Its `workflow_events` join to comments, markers and
-  recurrence links by `runId` and `commentId`. A `land` event's payload says the landing's `outcome` (a deferral with
-  its `reasonClass`, such as `run-pinned`), `productCode`, `reviewRun` and `typecheckMs`. The comments' own times start
-  stage 1.
+  checkout, opened read only (`sqlite3 'file:PATH?mode=ro'`). Its `workflow_events` still record `land`, `area-review`
+  and `motion-check`. A `land` event's payload says the landing's `outcome` (a deferral with its `reasonClass`, such as
+  `run-pinned`), `productCode`, `reviewRun` and `typecheckMs`. The comments' own times start stage 1.
 - **The reflog of `dev` in its main checkout** (`git reflog show --date=iso dev` there): when the founder's checkout
   moved, which is when a landing could first be seen (stage 3).
-- **`npm run session-metrics -- --measure-trailers`** in its main checkout, for FysikLab's own ids:
-  `gate-min:<script>@<lane>`, `gate-min-per-call:<script>@<lane>`, `gate-min-per-comment@<lane>`,
-  `land-deferrals:<reason>`, `commit-to-dev-min@<lane>` and `steps-reset-per-run`.
+- **Its own ids in old trailers** (`gate-min`, `gate-min-per-call`, `gate-min-per-comment`, `land-deferrals`,
+  `commit-to-dev-min`, `steps-reset-per-run` and their like) have no command any more: FysikLab stopped measuring its
+  agents on 2026-12-26 (`83a6035012`, whose message says how the trailers still open then can be judged), and
+  `inbox metrics --measure-trailers` names them as `unmeasured`, to be measured by hand. Their last readings are in
+  `handoffs/improve-review/review-2026-12-26.md` in the office's data folder. Deferrals and the time from commit to
+  dev can still be worked out from the `land` events and git. Its run records and `run-started`, `finalized` and `late-child`
+  events end about then: say so, and never read their absence as a fall. Runs, checks and tokens come from
+  `inbox metrics --project SCOPE`.
 - **The office's messages** (`GET /api/world`: `messages` and `withFounder`, the latest only; say so when they do not
   reach back over the window): when a comment's work reached the lead and when the lead passed it to crew (the lead's
   triage), and when crew said a fix was ready and when it landed.
@@ -118,8 +140,10 @@ evidence of neither success nor failure.
 
 1. **Start from what the last review changed.** Run `inbox metrics --measure-trailers --project SCOPE` and report every
    trailer first: its baseline, the registry's before and after with their samples, its conditions and its verdict.
-   Re-measure an `unmeasured` one by hand from the evidence above, saying how. Recommend `git revert <sha>` for a change
-   that made its metric, or anything else, worse, or whose `Revert-if:` holds.
+   Re-measure an `unmeasured` one by hand from the evidence above, saying how. Before judging an earlier change, read its
+   whole commit message: why it was made and what it was expected to do. Judge it against its `Expect:` and `Revert-if:`
+   as well as the verdict word; a stated reason never overrides a `Revert-if:` that holds. Recommend `git revert <sha>`
+   for a change that made its metric, or anything else, worse, or whose `Revert-if:` holds.
 2. **Ask before digging.** Find the scope's teams in `inbox metrics --project SCOPE --json` (`projects[].byTeam`, and
    `inbox team` for your own), and send each team's lead one short question with `inbox say`: what slowed you down most
    since the last review, and did any recent workflow change get in your way? Their answers say where to look; verify
@@ -146,7 +170,9 @@ evidence of neither success nor failure.
    review can recompute it; adding the entry is a change like any other, not part of the review. A fix that is very
    likely right but whose failure is rare (a landing branch broken twice a month) is still a finding: say that one window
    cannot show its effect, give the event count over the longest window the records have, favour the cheapest change and
-   measure its cost instead. If the event is not recorded where it happens, the first fix is to record it there.
+   measure its cost instead. If the event is not recorded where it happens, the first fix is to record it there. Each
+   finding also lists the earlier commits that tried the same problem and how they went, or says "none found". An earlier
+   failure is no bar to retrying when there is new evidence: say what is new.
 9. **Prefer a change of default over a new flag, and a flag over a rule in a doc.** A fix that works only if an agent
    remembers something is the weakest kind; say so when it is the only option.
 10. **A recommended change must revert in one commit:** one workflow change per commit, with no format or data migration

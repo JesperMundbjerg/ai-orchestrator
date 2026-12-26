@@ -4,6 +4,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { readlink } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -11,6 +12,7 @@ import { projectSlug } from "../shared/slug.ts";
 import { gitOutput, rethrowPending } from "./gitcache.ts";
 import { checkoutFiles } from "../shared/checkout-files.ts";
 import { InboxError } from "./errors.ts";
+import { limit } from "../shared/patience.ts";
 
 export interface Checkout {
   /** The top of the worktree. */
@@ -27,7 +29,7 @@ export interface Checkout {
 
 /** Inside a pass (the unlanded watch's samples) git is read from gitcache.ts, never a process on the event loop; outside one, synchronously. */
 export function git(cwd: string, args: string[]): string {
-  return gitOutput({ cwd, args, timeout: 5000 }, () => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 })).trim();
+  return gitOutput({ cwd, args, timeout: limit(5000) }, () => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: limit(5000) })).trim();
 }
 
 /** The checkout a folder is in, from its own files in the ordinary case (shared/checkout-files.ts), else from Git; null in none. */
@@ -93,7 +95,7 @@ export function claudeLock(reason: string): { session: string; pid: number; star
 export function processStart(pid: number): Promise<string | null> {
   if (!Number.isSafeInteger(pid) || pid <= 0) return Promise.resolve(null);
   return new Promise((done) => {
-    execFile("ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8", timeout: 5000, env: { ...process.env, LC_ALL: "C" } }, (err, out) => {
+    execFile("ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8", timeout: limit(5000), env: { ...process.env, LC_ALL: "C" } }, (err, out) => {
       const start = String(out ?? "").trim();
       done(err || !start ? null : start);
     });
@@ -157,7 +159,7 @@ function finderMetadataOnly(top: string, token: string): boolean {
   if (basename(path) === ".DS_Store") return true;
   if (!path.endsWith("/")) return false;
   const args = ["ls-files", "--others", "--exclude-standard", "-z", "--", path];
-  const files = gitOutput({ cwd: top, args, timeout: 5000, maxBuffer: 20_000_000 }, () => execFileSync("git", args, { cwd: top, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000, maxBuffer: 20_000_000 })).split("\0").filter(Boolean);
+  const files = gitOutput({ cwd: top, args, timeout: limit(5000), maxBuffer: 20_000_000 }, () => execFileSync("git", args, { cwd: top, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: limit(5000), maxBuffer: 20_000_000 })).split("\0").filter(Boolean);
   return files.length > 0 && files.every((file) => basename(file) === ".DS_Store");
 }
 
@@ -168,7 +170,7 @@ function finderMetadataOnly(top: string, token: string): boolean {
  */
 export function dirtyState(top: string, opts: { dependencyLinks?: boolean } = {}): { count: number; paths: string[]; fingerprint: string } {
   const args = ["status", "--porcelain=v1", "-z"];
-  const out = gitOutput({ cwd: top, args, timeout: 5000, maxBuffer: 20_000_000 }, () => execFileSync("git", args, { cwd: top, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000, maxBuffer: 20_000_000 }));
+  const out = gitOutput({ cwd: top, args, timeout: limit(5000), maxBuffer: 20_000_000 }, () => execFileSync("git", args, { cwd: top, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: limit(5000), maxBuffer: 20_000_000 }));
   const tokens = out.split("\0").filter(Boolean);
   const paths: string[] = [];
   const entries: string[] = [];
@@ -195,13 +197,22 @@ export function dirtyState(top: string, opts: { dependencyLinks?: boolean } = {}
 }
 
 /**
+ * A process by its program's name. On Linux lsof says the main thread's name, and node calls that "MainThread", which tells
+ * nobody what to stop: the program's own file says it. What cannot be read keeps lsof's word.
+ */
+export async function programName(pid: number, said: string, file: (pid: number) => Promise<string> = (pid) => readlink(`/proc/${pid}/exe`)): Promise<string> {
+  if (said !== "MainThread") return said;
+  return file(pid).then((path) => basename(path.replace(/ \(deleted\)$/, "")) || said, () => said);
+}
+
+/**
  * Processes running inside a worktree (their working directory is in it), such as a dev server
  * an agent left behind: closing its panes does not stop them, and they keep writing into it.
  * lsof reads every process on the machine, so it runs asynchronously, off the event loop.
  * Throws `processes_unknown` when it could not look (lsof missing, stopped or timed out, or without a word): that is never
  * "nothing runs", and whoever would remove or stop something on the answer refuses with it.
  */
-export async function processesIn(path: string, program = "lsof", timeout = 10_000): Promise<Array<{ pid: number; command: string }>> {
+export async function processesIn(path: string, program = "lsof", timeout = limit(10_000)): Promise<Array<{ pid: number; command: string }>> {
   const out = await new Promise<string>((resolve, reject) => {
     const env = { ...process.env, PATH: [process.env.PATH, "/usr/sbin", "/usr/bin"].filter(Boolean).join(":") };
     execFile(program, ["-a", "-d", "cwd", "-F", "pcn"], { encoding: "utf8", timeout, maxBuffer: 20_000_000, env }, (err, stdout) => {
@@ -220,6 +231,7 @@ export async function processesIn(path: string, program = "lsof", timeout = 10_0
     else if (line.startsWith("c")) command = line.slice(1);
     else if (line.startsWith("n") && pid !== process.pid && (line.slice(1) === path || line.slice(1).startsWith(`${path}/`))) found.push({ pid, command });
   }
+  for (const process of found) process.command = await programName(process.pid, process.command);
   return found;
 }
 
@@ -227,7 +239,7 @@ export async function processesIn(path: string, program = "lsof", timeout = 10_0
 export async function notStartedBy(processes: Array<{ pid: number; command: string }>, own: number[]): Promise<Array<{ pid: number; command: string }>> {
   if (!processes.length) return processes;
   const listed = await new Promise<string>((resolve, reject) => {
-    execFile("ps", ["-axo", "pid=,ppid="], { encoding: "utf8", timeout: 10_000, maxBuffer: 20_000_000 }, (err, stdout) => {
+    execFile("ps", ["-axo", "pid=,ppid="], { encoding: "utf8", timeout: limit(10_000), maxBuffer: 20_000_000 }, (err, stdout) => {
       if (err || !stdout.trim()) reject(new InboxError(503, `the office could not see who started what still runs (ps: ${err ? err.message.split("\n")[0] : "it said nothing"}): try again in a moment`, "processes_unknown"));
       else resolve(stdout);
     });
@@ -397,7 +409,7 @@ export async function removeWorktreeWithGit(repoRoot: string, path: string): Pro
  */
 export function clearDisposable(top: string): number {
   const args = ["status", "--porcelain=v1", "-z", "--untracked-files=all"];
-  const out = gitOutput({ cwd: top, args, timeout: 5000, maxBuffer: 20_000_000 }, () => execFileSync("git", args, { cwd: top, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000, maxBuffer: 20_000_000 }));
+  const out = gitOutput({ cwd: top, args, timeout: limit(5000), maxBuffer: 20_000_000 }, () => execFileSync("git", args, { cwd: top, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: limit(5000), maxBuffer: 20_000_000 }));
   const gone = out.split("\0").filter((token) => dependencyLink(top, token) || (token.startsWith("?? ") && basename(token.slice(3)) === ".DS_Store"));
   for (const token of gone) rmSync(join(top, token.slice(3)), { force: true });
   return gone.length;

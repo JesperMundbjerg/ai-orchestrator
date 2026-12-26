@@ -1,4 +1,4 @@
-// `npm run land`: lands exact commits on review-inbox, pushes them and puts them live, one landing at a time on this
+// `npm run land`: lands exact commits on review-inbox, pushes them to dev (never main: that is a release's) and puts them live, one landing at a time on this
 // repository. lib/land/command.ts has what can be typed, lib/land/run.ts the steps. This file only says what this
 // machine's repository, office and checks are.
 
@@ -21,7 +21,7 @@ const MINUTE = 60_000;
 
 const config: LandConfig = {
   main, here, state: join(common, "land"),
-  branch: "review-inbox", remote: "origin", remoteBranch: "main",
+  branch: "review-inbox", remote: "origin", remoteBranch: "dev", startBranch: "main",
   self: [process.execPath, fileURLToPath(import.meta.url)],
   typecheck: ["npm", "run", "-s", "typecheck"], build: ["npm", "run", "-s", "build"], test: ["npm", "test"],
   testAlone: (file) => [process.execPath, "--test", file],

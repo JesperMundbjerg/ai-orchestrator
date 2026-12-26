@@ -1,3 +1,4 @@
+import "./patient.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -68,7 +69,7 @@ test("a launcher that dies of an uncaught error before its finally still stops i
   const script = join(dir, "crash.mjs");
   writeFileSync(script, `import { spawnScratchOffice } from ${JSON.stringify(resolve("scripts/lib/scratch-office.ts"))};
 const office = await spawnScratchOffice(process.execPath, [${JSON.stringify(resolve("src/server/main.ts"))}], { env: ${JSON.stringify(envFor(join(dir, "home"), port))}, stdio: "ignore" });
-for (let i = 0; ; i++) { try { if ((await fetch("http://127.0.0.1:${port}/api/state")).ok) break; } catch {} if (i === 200) process.exit(3); await new Promise(r => setTimeout(r, 50)); }
+for (let i = 0; ; i++) { try { if ((await fetch("http://127.0.0.1:${port}/api/state")).ok) break; } catch {} if (i === 1200) process.exit(3); await new Promise(r => setTimeout(r, 50)); }
 console.log(office.record.pid);
 setTimeout(() => { throw new Error("crash before finally"); });
 `);

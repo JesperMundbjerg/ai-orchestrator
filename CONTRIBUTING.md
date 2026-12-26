@@ -23,7 +23,9 @@ While you work, `npm run test:changed` runs only the tests your changes can affe
 
 Before a PR, or before a commit lands, run all three checks above once on the final rebased tree. `npm test` runs the `node:test` behavior suite, not browser tests. Add a regression test for behavior changes, especially revision/delivery/ack semantics, identity, request guards and startup side effects. Change [DESIGN](docs/DESIGN.md) invariants only intentionally and explain the corresponding test.
 
-CI runs typecheck, tests and build on macOS and Linux. A passing build is not proof of browser behavior or live harness delivery. State the Node/OS versions, exact commands and actual results in your PR; distinguish a fake-session test from a real integration check. Review `npm audit`: the pinned Pi SDK currently carries a **dev-only transitive `brace-expansion` advisory**. Do not hide that release caveat or use `npm audit fix --force` without reviewing compatibility.
+CI runs typecheck, tests and build on macOS and Linux, for each push to `dev` and for a PR to `main`; no other branch is checked there. A passing build is not proof of browser behavior or live harness delivery. State the Node/OS versions, exact commands and actual results in your PR; distinguish a fake-session test from a real integration check. Review `npm audit`: the pinned Pi SDK currently carries a **dev-only transitive `brace-expansion` advisory**. Do not hide that release caveat or use `npm audit fix --force` without reviewing compatibility.
+
+**A test that is not about a time limit never fails on one.** The product reads its short limits (git, ps, lsof, the agent client) through `limit()` in `src/shared/patience.ts`; `test/patient.ts`, which `test/helpers.ts` imports, makes them two minutes in a test's own process, and no office or command can. A test without the helpers that runs real programs or a server imports it itself; one that waits for something uses its `WAIT_MS`; one about a limit gives its own. A program a test starts, such as `bin/inbox`, keeps the product's limits.
 
 **One full suite at a time.** `npm test` (`scripts/test-full.ts`, `scripts/lib/test-slot.ts`) waits in one line for the whole machine, shared by every checkout, worktree and `git archive` copy, first come first served, and needs no office service. While it waits it says whose suite runs and since when, at once and every 30 seconds. Its exit code and output are those of `node --test`, with at most 7 test files at once. Ctrl-C leaves the line; a crashed or killed suite frees it by itself, and a wrapper killed alone keeps the slot until its suite has ended. A command that is cut off while it waits (agents' foreground commands are, at 10 minutes) loses its place, so agents run it in the background. A suite started inside a suite runs at once. On GitHub there is no line and no cap. The queue file and a log of each finished suite are in `~/.cache/review-inbox/test-slot/`; a line of `runs.jsonl` holds the checkout and three times, so the wait is `startedAt - queuedAt` and the run `endedAt - startedAt`. `check-min-per-call:test` in `inbox metrics` is the two together:
 
@@ -39,8 +41,10 @@ node -e 'const m=(a)=>a.sort((x,y)=>x-y)[a.length>>1];const r=require("fs").read
 2. It replays the commits onto `review-inbox` with author, date and message kept, touching no branch or worktree, and prints a range-diff. A conflict, a merge commit, a commit that changes nothing or an unlanded commit below that is not named (`--alone` allows it) stops it. `--writes "GLOB,GLOB"` first checks that the commits stay inside a write surface.
 3. On a clean copy of the replayed commit it runs typecheck and build together, then `npm test` in its queue. What passed for a SHA is not run again.
 4. It fast-forwards `review-inbox` by full SHA, only when the main checkout is clean and the branch has not moved; when it moved, it replays and checks again.
-5. It pushes that SHA to `origin main`, never forced, and asks the remote. The lock is free from here.
+5. It pushes that SHA to `origin dev`, never forced, and asks the remote. The lock is free from here. It refuses `main` as a target. When origin has no `dev` yet, this push makes it on top of `origin main`, and stops when what landed does not stand on that commit.
 6. It restarts the office, only when the running server or the built pages differ from what landed. It waits at most 30 minutes for quiet (no pipeline moved for 3 minutes, no land slot held) and then restarts at once. No agent is told: sessions keep running over a restart, and a message starts a turn in each of them (the founder, 23 Dec: "i see lots of 'Restarting the office in about 45 s…' everywhere, is this not a waste of tokens to tell every agent?"). The command's own output says when it restarts. An office that is down is started at once. A restart waits for no other landing's checks: it holds a second lock, on the main checkout, which a landing takes only for its fast-forward, so the office is never built from files that move.
+
+The local `review-inbox` is what the office runs and `origin/dev` the same commits, published. `orchestrator.json` names `dev` as the integration branch, so the office compares unlanded work, a finish and page-comment fixes with `origin/dev`, as this clone last saw it (a push updates it). While origin has no `dev`, that is the main checkout's branch, as before. After a landing whose push failed, those commits count as not landed until `npm run land -- push`. A worktree whose `scripts/land.ts` is older than this rule still pushes to `main`: bring it up to `review-inbox` before landing from it.
 
 It ends with **landed**, **pushed** and **live**, each yes or no with its reason, and exit code 0 only when all are yes. Live means the server and the pages: `restart-office -- --build` writes the commit into `dist/built-from.json`, and any other build of the main checkout removes that file, so its pages count as unknown.
 
@@ -49,6 +53,16 @@ It ends with **landed**, **pushed** and **live**, each yes or no with its reason
 - The landing runs apart from the command, so it goes on when the command is cut off; the same command joins it, or goes on where it ended.
 - `--flaky TESTFILE` reruns that one file alone, once, when nothing else failed. The result names the test that failed first, and says so when the landing before needed it for the same file.
 - Before code with a database migration lands, and again before the restart, it backs up the database and checks the copy; a backup that fails stops it. The records, logs and the last three backups are in `.git/land/`. The backups hold the whole inbox: never share them.
+
+## Releasing (dev to main)
+
+Landings go to `dev`; `main` moves only when the founder merges a release PR. `npm run release` (`scripts/release.ts`, `scripts/lib/release/`) does what has to be exact, and `.claude/skills/release/SKILL.md` says how the text is written.
+
+- `npm run release` changes nothing: what `dev` has that `main` does not (commits, files by area, deletions), and the open PR with its checks. It fetches, so this clone's `origin/*` move.
+- `npm run release -- open --body FILE --title "TEXT" [--dev SHA]` makes one commit with that dev commit's exact tree on top of `main`, pushes it to `main-pr` and opens the PR, or updates the open one. `main-pr` is the only branch that is ever forced, with a lease. When it holds the same release already, only the text is updated and the checks are not run again. A link in the text to a file the release does not have stops it.
+- `npm run release -- checks` waits for the PR's checks and shows a failed one's failed tests and the end of its log, or, when it has no log, why GitHub did not run it.
+
+What is new starts after the newest `dev` commit with the tree `main` was last released with, however that PR was merged. A change made on `main` alone stops a release until `dev` has the same change. No branch or checkout here is touched. It needs `gh`, signed in.
 
 ## Isolated UI testing
 
@@ -91,23 +105,6 @@ rm -rf -- "$SCRATCH"
 Use a browser URL at the printed port. In another terminal, explicitly copy the scratch environment (including HOME, URL and all isolation settings) before running CLI fixtures. Do not submit from an unconfigured agent pane. Keep browser automation headless, write artifacts into the scratch directory, and close browsers in `finally`; do not rely on automatic cleanup. This recipe serves the built UI; rebuild after UI changes. If using Vite, its configured port is 4871 and may fall forward; choose a free port explicitly for concurrent tests and keep its API target on the isolated `INBOX_PORT`.
 
 `test/*.browser.mjs` scripts are additional developer diagnostics, **not** part of `npm test` and not reproducible from the lockfile alone: Playwright is not currently declared there. Use a separately installed Playwright/browser and the scripts' `PLAYWRIGHT_MODULE` override where supported; inspect each script's port, HOME and artifact settings before use. Do not imply those scripts ran merely because CI passed. A browser change needs a stated manual or automated check and neutral evidence.
-
-## Browser limit (trial)
-
-A trial on macOS: at most 4 scripts have a Playwright browser open at once, among the commands started through it.
-
-```sh
-node scripts/browser-limit.ts run -- node my-script.mjs   # the script as it is, its browsers under the limit
-node scripts/browser-limit.ts status                      # who has a place, since when, and who waits
-node scripts/browser-limit.ts measure 60                  # counts scripts, browsers, cores and waits for 60 seconds
-node scripts/browser-limit.ts remove                      # takes it all away
-```
-
-- `run` points `PLAYWRIGHT_BROWSERS_PATH`, for that command only, at `~/.cache/review-inbox/browser-limit/`. A small launcher there waits for a place and then becomes the real browser. Playwright's own browser folder is only read.
-- Places count scripts. A script's second browser, and a script started by one that has a place, open at once, so more than 4 browsers can be open.
-- A wait is said at once and every minute. It counts against Playwright's launch limit (3 minutes by default), and `chromium.launch()` fails when that runs out.
-- A browser is never stopped to make room. If the queue cannot be used, browsers start without the limit, and `run`, `status` and `measure` say so.
-- Browsers started any other way, and the installed Chrome (`channel: "chrome"`), are not limited.
 
 ## Issues and pull requests
 

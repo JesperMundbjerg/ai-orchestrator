@@ -2,7 +2,7 @@
  * The service says why something changed (`event: changed`, `data: {"reason": …}`). Views listen on
  * a channel: a counter that moves only when a reason it shows data for arrives, so a usage meter
  * moving does not refetch the inbox and a browser warning does not refetch the office.
- * A reason not named here moves every channel but `machine` and `conversation`, so a new reason is never missed.
+ * A reason not named here moves every channel but `machine`, `conversation` and `mini`, so a new reason is never missed.
  */
 export interface Ticks {
   /** The inbox state, item details, auto-approve, lanes, crew tree and pipelines. */
@@ -13,16 +13,18 @@ export interface Ticks {
   machine: number;
   /** An open conversation view: a session the office runs said or did something. */
   conversation: number;
+  /** The office's own small window: turned on or off, or clicked. */
+  mini: number;
 }
 
 export type Channel = keyof Ticks;
 
-const ONLY: Record<string, Channel[]> = { machine: ["machine"], usage: ["world"], conversation: ["conversation"] };
+const ONLY: Record<string, Channel[]> = { machine: ["machine"], usage: ["world"], conversation: ["conversation"], "mini-window": ["mini"] };
 const OTHERS: Channel[] = ["inbox", "world"];
 
 /** Reasons that arrived together, or null for everything (the first connect and every reconnect). */
 export function advance(ticks: Ticks, reasons: ReadonlySet<string> | null): Ticks {
-  const moved = new Set<Channel>(reasons ? [...reasons].flatMap((r) => ONLY[r] ?? OTHERS) : ["inbox", "world", "machine", "conversation"]);
+  const moved = new Set<Channel>(reasons ? [...reasons].flatMap((r) => ONLY[r] ?? OTHERS) : ["inbox", "world", "machine", "conversation", "mini"]);
   if (!moved.size) return ticks;
   const next = { ...ticks };
   for (const c of moved) next[c]++;

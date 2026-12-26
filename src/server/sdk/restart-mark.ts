@@ -6,6 +6,7 @@ import { execFile } from "node:child_process";
 import { readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { within } from "../teamstore.ts";
+import { limit } from "../../shared/patience.ts";
 
 export interface RestartMark {
   agentId: string;
@@ -62,7 +63,7 @@ export interface Processes {
 }
 
 const out = (command: string, args: string[]) => new Promise<string>((resolve, reject) => {
-  execFile(command, args, { encoding: "utf8", timeout: 10_000, maxBuffer: 20_000_000 }, (err, stdout) => (err && !stdout ? reject(err) : resolve(String(stdout ?? ""))));
+  execFile(command, args, { encoding: "utf8", timeout: limit(10_000), maxBuffer: 20_000_000 }, (err, stdout) => (err && !stdout ? reject(err) : resolve(String(stdout ?? ""))));
 });
 
 export const PROCESSES: Processes = {

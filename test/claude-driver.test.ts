@@ -2,6 +2,7 @@
 // state model, steering, interrupt with its bound, permissions and their answers, live effort and model, a safe end, and
 // how failures read.
 
+import { WAIT_MS } from "./patient.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
@@ -10,6 +11,7 @@ import type { Said } from "../src/shared/envelope.ts";
 import { AgentStartingError } from "../src/server/agent-starting.ts";
 import { ClaudeDriver, DENIED_TEXT, QUESTION_TEXT, QUESTION_WITHDRAWN, type DriverEvent, type DriverOptions, ENDING_TEXT } from "../src/server/sdk/claude-driver.ts";
 import type { ClaudeSessionSpec } from "../src/server/sdk/claude-options.ts";
+import { compactSettings } from "../src/server/sdk/claude-options.ts";
 import { answering, assistantError, type ClaudeScript, init, replay, scriptedClaude, state, toolResult, toolUse } from "./scripted-claude.ts";
 
 const FOUNDER: Said = { by: "founder" };
@@ -41,7 +43,7 @@ function session(script: ClaudeScript = {}, options: DriverOptions = {}, spec: C
 const say = (said: Said, text = "hello", more: { name?: string; shouldQuery?: boolean } = {}) => ({ uuid: randomUUID(), text, said, ...more });
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-async function until(check: () => boolean, ms = 2000): Promise<void> {
+async function until(check: () => boolean, ms = WAIT_MS): Promise<void> {
   const start = Date.now();
   while (!check()) {
     if (Date.now() - start > ms) throw new Error("timed out waiting");
@@ -63,7 +65,7 @@ test("open resolves once claude has initialized: the session is idle and runs as
   assert.equal(o.resume, undefined);
   assert.deepEqual(o.extraArgs, { "replay-user-messages": null });
   assert.equal(o.permissionMode, "auto");
-  assert.deepEqual(o.settings, { permissions: { allow: ["Bash(npm test)"], ask: [], deny: ["Bash(rm -rf *)"] } });
+  assert.deepEqual(o.settings, { ...compactSettings(), permissions: { allow: ["Bash(npm test)"], ask: [], deny: ["Bash(rm -rf *)"] } });
   assert.deepEqual(o.systemPrompt, { type: "preset", preset: "claude_code", append: "You are crew." });
   assert.equal(typeof o.canUseTool, "function");
   assert.equal(o.allowDangerouslySkipPermissions, undefined);

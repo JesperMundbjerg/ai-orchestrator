@@ -4,6 +4,7 @@
 // own login shell may still add to it.
 
 import { execFileSync } from "node:child_process";
+import { limit } from "./patience.ts";
 
 /** Every folder of the given PATHs once, in the order first seen. */
 export function mergePaths(...paths: Array<string | null | undefined>): string {
@@ -18,7 +19,7 @@ let login: string | null | undefined;
 export function loginShellPath(): string | null {
   if (login !== undefined) return login;
   try {
-    login = execFileSync(process.env.SHELL || "/bin/zsh", ["-l", "-c", 'printf "%s" "$PATH"'], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
+    login = execFileSync(process.env.SHELL || "/bin/zsh", ["-l", "-c", 'printf "%s" "$PATH"'], { encoding: "utf8", timeout: limit(5000), stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
   } catch {
     login = null;
   }

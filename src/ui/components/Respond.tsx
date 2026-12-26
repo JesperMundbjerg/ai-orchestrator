@@ -97,6 +97,7 @@ export function Respond({ detail, onNext, onDone, onOpenPreview, onAnswered, oth
       <textarea
         id={fieldId}
         className="note"
+        data-kept=""
         aria-label={wording.labelShown ? undefined : wording.label}
         placeholder={wording.placeholder}
         {...box}

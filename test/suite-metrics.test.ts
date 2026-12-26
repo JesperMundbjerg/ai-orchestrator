@@ -79,6 +79,30 @@ test("a suite that waited in the queue counts from when it ran, by the queue's l
   assert.deepEqual(await o.read(), [{ from: 9, to: 14, checkout: "crew-a", known: "queue" }, { from: 41, to: 45, checkout: "crew-a", known: "queue" }, { from: 52, to: 57, checkout: "copy", known: "queue" }]);
 });
 
+test("the landing command's own suite counts once, from the queue's log, since counting began; no session's call claims it", async (t) => {
+  const o = office(t);
+  const copy = (name: string) => join(o.dir, `review-inbox-land-${name}`);
+  o.queue(copy("early"), -20, -20, -15);
+  o.queue(copy("one"), 10, 11, 16);
+  assert.deepEqual(await o.read(), [], "nothing counted yet, so no time the landing's suites could count from");
+  o.start("a", 1, "npm test"); o.end("a", 6);
+  // A test:changed that ran no full suite, and an npm test whose own line the log lacks, while a landing tested.
+  o.queue(copy("two"), 21, 21, 26);
+  o.start("changed", 20, "npm run test:changed"); o.end("changed", 27);
+  o.queue(copy("three"), 31, 31, 36);
+  o.start("own", 30, "npm test"); o.end("own", 38);
+  const expected = [
+    { from: 1, to: 6, checkout: "crew-a", known: "result" },
+    { from: 11, to: 16, checkout: "review-inbox-land-one", known: "queue" },
+    { from: 21, to: 26, checkout: "review-inbox-land-two", known: "queue" },
+    { from: 30, to: 38, checkout: "crew-a", known: "result" },
+    { from: 31, to: 36, checkout: "review-inbox-land-three", known: "queue" },
+  ];
+  assert.deepEqual(await o.read(), expected);
+  o.queue(copy("four"), 40, 40, 45);
+  assert.deepEqual(await o.read(), [...expected, { from: 40, to: 45, checkout: "review-inbox-land-four", known: "queue" }], "no session wrote anything since");
+});
+
 test("a queue log that is missing, unreadable or half written is normal: the suite keeps its call's own times", async (t) => {
   for (const make of [() => {}, (log: string) => mkdirSync(log), (log: string) => writeFileSync(log, 'not json\n{"folder":"/x"}\n{"folder":')]) {
     const o = office(t);

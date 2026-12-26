@@ -3,6 +3,7 @@
 // (its running calls finish, claude exits, its keeper goes) before the folder is removed and before its last transcript copy.
 // herdr is a fake that makes and removes worktrees with git; the session is the scripted claude (no process, no model).
 
+import { WAIT_MS } from "./patient.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, realpathSync, writeFileSync } from "node:fs";
@@ -81,7 +82,7 @@ async function office(t: TestContext) {
   const mate = desktop(team.path, "mate");
   world.hello(mate);
   const until = async (check: () => boolean, what: string) => {
-    for (const end = Date.now() + 2000; !check(); await new Promise((r) => setTimeout(r, 5))) if (Date.now() > end) throw new Error(`timed out: ${what}`);
+    for (const end = Date.now() + WAIT_MS; !check(); await new Promise((r) => setTimeout(r, 5))) if (Date.now() > end) throw new Error(`timed out: ${what}`);
   };
   /** A session the office runs in `cwd`, started and idle. */
   const session = async (cwd: string, name: string) => {

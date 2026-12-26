@@ -25,7 +25,7 @@ import { stallLine } from "../components/StalledTeams.tsx";
 import { PageCommentsSection } from "../components/PageComments.tsx";
 import { MoveAgent } from "../components/MoveAgent.tsx";
 import { talkMark } from "../talkMark.ts";
-import { runsOn } from "./panelModel.ts";
+import { runsOn, runsOnTitle } from "./panelModel.ts";
 import { leaseLine, type LeaseView } from "../../shared/leases.ts";
 
 /** The project list: where each stands, open one, start a project, change or finish one. */
@@ -241,6 +241,7 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
                 <span className="lamp" style={{ background: LAMP[m.status].color }} title={agentLabel(m)} />
                 <span className="member-name">{m.name}{m.role === "lead" ? <span className="muted"> · {leadTitle(team).toLowerCase()}</span> : null}</span>
                 <span className="muted member-doing">{m.stoppedWhy || m.terminalAsks ? agentLabel(m) : doing(m) || agentLabel(m)}{m.helpers.length ? ` · ${m.helpers.length} ${m.helpers.length === 1 ? "helper" : "helpers"}` : ""}</span>
+                <span className="muted member-model" title={runsOnTitle(m)}>{runsOn(m).model}</span>
               </button>
             </li>
           ))}

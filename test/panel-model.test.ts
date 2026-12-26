@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runsOn } from "../src/ui/world/panelModel.ts";
+import { runsOn, runsOnTitle } from "../src/ui/world/panelModel.ts";
 
 const effort = (current: string | null) => ({ current, request: null });
 
@@ -17,4 +17,11 @@ test("a model or effort nobody reported is said to be unknown", () => {
   assert.deepEqual(runsOn({ model: null, effort: undefined }), { model: "model not known yet", effort: "effort not known yet" });
   assert.equal(runsOn({ model: null, effort: effort(null) }).effort, "effort not known yet");
   assert.equal(runsOn({ model: null, effort: effort("high") }).effort, "high effort", "each is said on its own");
+});
+
+test("a member's row keeps the model's id and the effort in the title, and nothing for what is not known", () => {
+  const model = { id: "claude-opus-5-6", label: "Opus 5.6" };
+  assert.equal(runsOnTitle({ model, effort: effort("medium") }), "claude-opus-5-6 · medium effort");
+  assert.equal(runsOnTitle({ model, effort: effort(null) }), "claude-opus-5-6");
+  assert.equal(runsOnTitle({ model: null, effort: undefined }), undefined);
 });

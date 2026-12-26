@@ -8,7 +8,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { createInboxServer } from "../src/server/http.ts";
-import { hotspots, inspectorProfiler, StallWatch, type CpuProfile, type DelayHistogram, type Profiler, type StallOptions } from "../src/server/stallwatch.ts";
+import { hotspots, inspectorProfiler, sleptIn, StallWatch, type CpuProfile, type DelayHistogram, type Profiler, type StallOptions } from "../src/server/stallwatch.ts";
 import { World } from "../src/server/world.ts";
 import { noPresence } from "./helpers.ts";
 
@@ -109,6 +109,54 @@ test("a tick one millisecond under the threshold is no block, and at it is one",
   clock.advance(100 + 1000);
   watch.tick();
   assert.deepEqual(watch.state().blocks.map((b) => b.ms), [1000]);
+});
+
+test("the Mac asleep is said as a sleep and is no block; a stall beside a sleep, or with an old one, still is", async (t) => {
+  let sleep: { from: number; to: number } | null = null;
+  const { watch, dir, lines, clock } = watcher(t, { slept: async () => sleep });
+  await watch.start();
+  const wait = (ms: number) => { const from = clock.wall(); clock.advance(100 + ms); return from + 100; };
+
+  // Asleep for the whole wait: said, not listed, no profile, no loop delay.
+  let from = wait(915_714);
+  sleep = { from, to: from + 915_714 };
+  await watch.roll();
+  assert.deepEqual(lines, [`sleep: the Mac slept for 915714 ms from ${new Date(from).toISOString()}`]);
+  assert.deepEqual([watch.state().blocks, watch.state().windows], [[], []]);
+  assert.deepEqual(readdirSync(dir), []);
+
+  // A stall later on, that sleep long over.
+  from = wait(1500);
+  await watch.roll();
+  assert.deepEqual(watch.state().blocks.map((b) => [b.at, b.ms]), [[new Date(from).toISOString(), 1500]]);
+  assert.equal(lines.at(-1), `stall: the office did not answer for 1500 ms from ${new Date(from).toISOString()}`);
+
+  // Stuck for two seconds, then asleep for a minute, then half a second late: only the two seconds are a block.
+  from = wait(62_500);
+  sleep = { from: from + 2000, to: from + 62_000 };
+  await watch.roll();
+  assert.deepEqual(watch.state().blocks.map((b) => b.ms), [2000, 1500]);
+  assert.equal(watch.state().blocks[0]!.at, new Date(from).toISOString());
+
+  // Asleep first, then stuck.
+  from = wait(63_000);
+  sleep = { from, to: from + 60_000 };
+  await watch.roll();
+  assert.deepEqual([watch.state().blocks[0]!.at, watch.state().blocks[0]!.ms], [new Date(from + 60_000).toISOString(), 3000]);
+});
+
+test("a Mac that does not say whether it slept leaves a late timer a block", async (t) => {
+  const { watch, clock } = watcher(t, { slept: async () => { throw new Error("no sysctl"); } });
+  await watch.start();
+  clock.advance(5100);
+  await watch.roll();
+  assert.deepEqual(watch.state().blocks.map((b) => b.ms), [5000]);
+});
+
+test("macOS's record of its last sleep is read, and a Mac that never slept has none", () => {
+  assert.deepEqual(sleptIn("{ sec = 1798245866, usec = 60000 } Sat Dec 26 01:44:26 2026\n{ sec = 1798246781, usec = 774000 } Sat Dec 26 01:59:41 2026\n"), { from: 1798245866060, to: 1798246781774 });
+  assert.equal(sleptIn("{ sec = 0, usec = 0 } Thu Jan  1 01:00:00 1970\n{ sec = 0, usec = 0 } Thu Jan  1 01:00:00 1970\n"), null);
+  assert.equal(sleptIn(""), null);
 });
 
 test("a calm window writes no profile, lists no block, and records its loop delay", async (t) => {

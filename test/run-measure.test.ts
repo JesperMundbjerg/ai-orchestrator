@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { transcriptRuns, runSummary } from "../scripts/lib/metrics-parity.ts";
+import { runSummary, sessionEvents, type RunState, type SessionRuns } from "../src/server/metrics/measure.ts";
+import { claudeLine, type ReaderState } from "../src/server/metrics/readers.ts";
 import { gateKind, toolPhase } from "../src/server/metrics/phases.ts";
 
 // How a Claude transcript is cut into runs and timed (metrics/readers.ts, measure.ts), where Claude Code runs its hooks.
@@ -8,7 +9,13 @@ import { gateKind, toolPhase } from "../src/server/metrics/phases.ts";
 
 const T0 = Date.parse("2026-12-16T12:00:00Z");
 const at = (s: number) => new Date(T0 + s * 1000).toISOString();
-const run = (...rows: object[]) => transcriptRuns(rows.map((r) => JSON.stringify(r)));
+/** Every run in a transcript of these rows, in order: the ones a later prompt closed and the last. */
+function run(...rows: object[]): RunState[] {
+  const runs: RunState[] = [], session: SessionRuns = { current: null }, state: ReaderState = { cwd: null };
+  for (const row of rows) sessionEvents(session, claudeLine(JSON.stringify(row), state), { checks: [], scripts: [] }, (r) => runs.push(r));
+  if (session.current) runs.push(session.current);
+  return runs;
+}
 const typed = (s: number) => ({ type: "user", promptSource: "typed", timestamp: at(s), message: { role: "user", content: "go" } });
 const stop = (s: number) => ({ type: "system", subtype: "stop_hook_summary", timestamp: at(s) });
 

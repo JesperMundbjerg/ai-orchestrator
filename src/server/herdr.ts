@@ -26,6 +26,7 @@ import { AGENT_NOT_READY, classifyHerdrRefusal, codeOf, herdrErrorCode, HerdrCal
 import { HerdrEventFrames, readHerdrEvent } from "./upstream/herdr-events.ts";
 import { claudeOfficeInput } from "./upstream/claude-paste.ts";
 import { reportUnknownShape } from "./upstream/unknown.ts";
+import { limit } from "../shared/patience.ts";
 
 const run = promisify(execFile);
 const POLL_MS = 3000;
@@ -164,7 +165,7 @@ export class Herdr implements PresenceSource, AgentSource {
     let next: HerdrAgent[] = [];
     let ok = false;
     try {
-      const { stdout } = await run(this.bin, ["agent", "list"], { timeout: LIST_TIMEOUT_MS });
+      const { stdout } = await run(this.bin, ["agent", "list"], { timeout: limit(LIST_TIMEOUT_MS) });
       next = (JSON.parse(stdout) as { result?: { agents?: HerdrAgent[] } }).result?.agents ?? [];
       ok = true;
     } catch {
@@ -198,7 +199,7 @@ export class Herdr implements PresenceSource, AgentSource {
 
   private async readVisible(paneId: string): Promise<string> {
     // The editor/status border is at the bottom. A line cap can omit it in a tall pane.
-    const { stdout } = await run(this.bin, ["pane", "read", paneId, "--source", "visible", "--format", "text", "--raw"], { timeout: 2500, maxBuffer: 256_000 });
+    const { stdout } = await run(this.bin, ["pane", "read", paneId, "--source", "visible", "--format", "text", "--raw"], { timeout: limit(2500), maxBuffer: 256_000 });
     return stdout;
   }
 
@@ -264,7 +265,7 @@ export class Herdr implements PresenceSource, AgentSource {
 
   /** Brings the pane to the front in herdr. */
   async openConversation(paneId: string): Promise<void> {
-    await run(this.bin, ["agent", "focus", paneId], { timeout: 2500 });
+    await run(this.bin, ["agent", "focus", paneId], { timeout: limit(2500) });
   }
 
   /**
@@ -326,7 +327,7 @@ export class Herdr implements PresenceSource, AgentSource {
     const { process_info: info } = await this.call<{ process_info: { foreground_processes?: Array<{ pid: number; argv0?: string }> } }>(["pane", "process-info", "--pane", paneId]);
     const claude = info.foreground_processes?.find((p) => /(?:^|\/)claude$/.test(p.argv0 ?? ""));
     if (!claude) return null;
-    const { stdout } = await run("ps", ["-axo", "pid=,ppid=,command="], { timeout: 5000, maxBuffer: 16_000_000 });
+    const { stdout } = await run("ps", ["-axo", "pid=,ppid=,command="], { timeout: limit(5000), maxBuffer: 16_000_000 });
     return backgroundWork(stdout, claude.pid);
   }
 
@@ -405,7 +406,7 @@ export class Herdr implements PresenceSource, AgentSource {
 
   /** A notification inside herdr, where you are working, with its request sound. */
   async notify(title: string, body: string): Promise<void> {
-    await run(this.bin, ["notification", "show", title, "--body", body, "--sound", "request"], { timeout: 2500 });
+    await run(this.bin, ["notification", "show", title, "--body", body, "--sound", "request"], { timeout: limit(2500) });
   }
 }
 

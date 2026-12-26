@@ -18,7 +18,7 @@ import { createInboxServer } from "../src/server/http.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { parseAdapter } from "../src/server/adapter.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
-import { freePort, notStartedBy, portBusy, processesIn, removeWorktreeWithGit } from "../src/server/worktrees.ts";
+import { freePort, notStartedBy, portBusy, processesIn, programName, removeWorktreeWithGit } from "../src/server/worktrees.ts";
 import { git, gitTemplates, listenMade, noPresence, tempDir } from "./helpers.ts";
 
 const run = promisify(execFile);
@@ -628,8 +628,11 @@ test("a half-removed crew folder whose record is gone too (crew-1) is finished b
   // Half removed by git, then its record let go, as a second finish under the old code did.
   chmodSync(join(made.path, "space-app"), 0o555);
   t.after(() => { if (existsSync(join(made.path, "space-app"))) chmodSync(join(made.path, "space-app"), 0o755); });
+  // git deletes in the disk's own order, so on Linux .git may be gone before the folder it fails on; the case here is the one where it is left.
+  const gitfile = readFileSync(join(made.path, ".git"));
   assert.throws(() => git(root, "worktree", "remove", "--force", made.path), /failed to delete/);
   chmodSync(join(made.path, "space-app"), 0o755);
+  writeFileSync(join(made.path, ".git"), gitfile);
   o.db.prepare("DELETE FROM team_worktrees WHERE path = ?").run(made.path);
   writeFileSync(join(made.path, ".DS_Store"), "finder\n");
 
@@ -666,6 +669,13 @@ function lsofIs(t: TestContext, script: string): string {
   t.after(() => { process.env.PATH = path; });
   return join(bin, "lsof");
 }
+
+test("a process is named by its program: node on Linux, which lsof calls MainThread there; one whose file cannot be read keeps the word it had", async () => {
+  assert.equal(await programName(7, "MainThread", async () => "/opt/node/bin/node"), "node");
+  assert.equal(await programName(7, "MainThread", async () => "/opt/node/bin/node (deleted)"), "node", "replaced while it runs");
+  assert.equal(await programName(7, "MainThread", async () => { throw new Error("EACCES"); }), "MainThread");
+  assert.equal(await programName(7, "python3", async () => assert.fail("not asked")), "python3");
+});
 
 test("what runs in a folder is an answer or an error, never nothing because the office could not look", async (t) => {
   const unknown = (why: RegExp) => (e: { status: number; code: string; message: string }) => e.status === 503 && e.code === "processes_unknown" && why.test(e.message);

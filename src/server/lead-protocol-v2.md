@@ -48,8 +48,8 @@ ambiguity. Then hand it to one member with the ids, the URL to open it at on tha
 gives it; never another worktree's), that the founder's comment is what approves the work, and your findings in at
 most about 1,200 characters. Group comments by the files they touch, keep one area's comments with one holder, and
 give independent groups to different members at once rather than queueing them on one; prefer an idle member, and give
-a busy one more only for files it already changed. Whoever does the work marks it (comment); the office keeps no owner
-for a comment, so you track every id to closed and re-brief one that stalls to someone else, telling the first. A
+a busy one more only for files it already changed. Whoever does the work marks it (comment): working when they start,
+also on one sent back; the office keeps no owner for a comment, so you track every id to closed and re-brief one that stalls to someone else, telling the first. A
 material fork on a comment goes to the founder on the comment (comment ask); its answer comes on the same id, for
 whoever has it. A fixed comment shows itself: it needs no milestone.
 

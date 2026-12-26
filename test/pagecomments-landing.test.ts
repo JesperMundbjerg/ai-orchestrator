@@ -1,5 +1,6 @@
 // DESIGN "A page comment is fixed only once its commit is on the team's integration branch": a real temporary
 // repository with a bare origin, a team whose checkout is a clone of it, and the office's own PageComments.
+import { WAIT_MS } from "./patient.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
@@ -131,7 +132,7 @@ test("with the office's non-blocking git, the landing is read in the background 
     git(checkout, "merge", "-q", "--ff-only", "fix");
     git(checkout, "push", "-q", "origin", "dev");
     // Each look answers from what was read before and refreshes it in the background; it never runs git in line.
-    const deadline = Date.now() + 15_000;
+    const deadline = Date.now() + WAIT_MS;
     while (comments.get(id).status !== "fixed" && Date.now() < deadline) { comments.checkLandings(); await new Promise((r) => setTimeout(r, 100)); }
     assert.equal(comments.get(id).status, "fixed");
   } finally {

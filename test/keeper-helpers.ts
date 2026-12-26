@@ -1,3 +1,4 @@
+import { WAIT_MS } from "./patient.ts";
 import type { TestContext } from "node:test";
 import { spawn, execFileSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -44,7 +45,7 @@ export function alive(pid: number): boolean {
   try { return !execFileSync("ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" }).trim().startsWith("Z"); } catch { return false; }
 }
 
-export async function until<T>(check: () => T | null | undefined | false, what: string, ms = 5_000): Promise<T> {
+export async function until<T>(check: () => T | null | undefined | false, what: string, ms = WAIT_MS): Promise<T> {
   const deadline = Date.now() + ms;
   for (;;) {
     const v = check();
@@ -117,7 +118,7 @@ export class Conn {
   raw(text: string): void { this.sock.write(text); }
   close(): void { this.sock.destroy(); }
   /** The first frame (from the start) that matches. */
-  async find(match: (f: Frame) => boolean, what: string, ms = 5_000): Promise<Frame> {
+  async find(match: (f: Frame) => boolean, what: string, ms = WAIT_MS): Promise<Frame> {
     const deadline = Date.now() + ms;
     for (;;) {
       const f = this.frames.find(match);

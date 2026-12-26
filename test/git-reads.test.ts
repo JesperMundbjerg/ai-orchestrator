@@ -151,7 +151,9 @@ test("git merge-tree shows a conflict beforehand: the one command here that writ
   git(clash, "add", "b.ts");
   git(clash, "commit", "-q", "-m", "three");
   const kept = () => files(join(repo, ".git")).filter((f) => !f.startsWith(join(repo, ".git", "objects")));
-  const before = [git(repo, "status", "--porcelain"), kept(), git(repo, "for-each-ref")];
+  // A plain `git status` writes the index itself when a file is as new as the index: this look must change nothing.
+  const status = () => git(repo, "--no-optional-locks", "status", "--porcelain");
+  const before = [status(), kept(), git(repo, "for-each-ref")];
   for (const [command, exit] of [
     ["git merge-tree --write-tree --name-only --messages crew clash", 1], ["git merge-tree -z crew main", 0], ["git merge-tree --merge-base=main crew clash", 1],
     [`git -C ${crew} merge-tree --write-tree HEAD clash`, 1],
@@ -161,5 +163,5 @@ test("git merge-tree shows a conflict beforehand: the one command here that writ
     assert.equal(ran.status, exit, `${command}: ${ran.stderr}`);
     if (exit) assert.match(ran.stdout, /b\.ts/, "the file in conflict is named");
   }
-  assert.deepEqual([git(repo, "status", "--porcelain"), kept(), git(repo, "for-each-ref")], before, "no ref, index or file changed");
+  assert.deepEqual([status(), kept(), git(repo, "for-each-ref")], before, "no ref, index or file changed");
 });

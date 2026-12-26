@@ -13,11 +13,12 @@ import { installHooksCommand } from "./pipeline-hooks.ts";
 import { detailFor, HELP, topicNames } from "./help.ts";
 import { leaseArgs, leaseCommand } from "./lease.ts";
 import { metricsCommand } from "./metrics.ts";
-import { acknowledge, call, createAgentClient, fetchReplies, formatReply, get, serviceUrl } from "../shared/agent-client.ts";
+import { acknowledge, AGENT_WAIT_MS, call, createAgentClient, fetchReplies, formatReply, get, serviceUrl } from "../shared/agent-client.ts";
 import { uploadMedia } from "../shared/card-media.ts";
 import { lengthHints, shownLine } from "../shared/decision.ts";
 import { modelLabel } from "../shared/models.ts";
 import { parsePage } from "../shared/pages.ts";
+import { limit } from "../shared/patience.ts";
 import { projectRoot } from "../shared/project.ts";
 import { AGENT_COMMENT_STATUSES, CARD_MEDIA_MAX, CARD_OPTIONS_MAX, isPlanKind, type PageComment, type PageCommentThread, type ThreadEntry } from "../shared/pagecomments.ts";
 import { changedFiles, parseWrites, strayFiles } from "../shared/surface.ts";
@@ -29,7 +30,7 @@ export const ASK_EXAMPLE = 'inbox comment ask ID "What: label the orbit in km or
 
 export const COMMENT_HELP = `inbox comment — close the loop on a page comment the office gave you (a message headed [Page comment ID])
 
-  inbox comment working ID        say you started on it
+  inbox comment working ID        say you started on it, also on one sent back (it says working already)
   inbox comment fixed ID --commit SHA --note "how it was fixed" [--explain "the fuller how"] [--url URL]
   inbox comment declined ID --note "why" [--explain "more"]
   inbox comment answered ID --note "the answer" [--explain "more"]
@@ -313,7 +314,7 @@ export function messagesView(pending: readonly PendingMessage[], options: { all:
 
 /** `inbox messages [--all | --last N] [--ack]`: what the office holds for a session outside herdr, as a pane would have had it typed. */
 async function messages(): Promise<void> {
-  const client = createAgentClient({ session: session() });
+  const client = createAgentClient({ session: session(), writeTimeoutMs: limit(AGENT_WAIT_MS) });
   const last = flags.last === undefined ? MESSAGES_SHOWN : Number(flags.last);
   if (!Number.isSafeInteger(last) || last < 1) throw new Error(`--last takes a whole number of messages, such as --last 10, not "${flags.last}"`);
   const pending = await client.messages({ mode: "pull" });
