@@ -232,7 +232,9 @@ describe("npm run release", { concurrency: 4 }, () => {
     s.put("checks.json", JSON.stringify([linux, { ...mac, status: "COMPLETED", conclusion: "CANCELLED" }]));
     s.put("notes.json", JSON.stringify([{ message: "The job was not acquired by Runner of type hosted" }]));
     const never = await s.run("checks");
-    assert.equal(never.code, 1); assert.match(never.out, /FAILED: mac [^\n]*\nGitHub has no log of it, and says:\n {2}The job was not acquired by Runner/);
+    assert.equal(never.code, 1); assert.match(never.out, /FAILED: mac [^\n]*\nGitHub had no free Mac for it; no step ran, so this says nothing about the code\. Run it again: gh run rerun --job 12\n/);
+    s.put("notes.json", JSON.stringify([{ message: "The job was cancelled" }]));
+    assert.match((await s.run("checks")).out, /\nGitHub has no log of it, and says:\n {2}The job was cancelled\n/);
   });
 });
 

@@ -54,6 +54,10 @@ export function failedLog(cwd: string, check: Check, lines = 30): string {
   }
   let notes: string[] = [];
   try { notes = (JSON.parse(gh(cwd, ["api", `repos/{owner}/{repo}/check-runs/${job}/annotations`])) as { message?: string }[]).flatMap((note) => note.message ?? []); } catch { /* the line below says enough */ }
+  // GitHub's words for a job it found no machine for: nothing to look for in the code.
+  if (notes.some((note) => /not acquired by Runner/i.test(note))) {
+    return `GitHub had no free ${/mac/i.test(check.name) ? "Mac" : "machine"} for it; no step ran, so this says nothing about the code. Run it again: gh run rerun --job ${job}`;
+  }
   return `GitHub has no log of it${notes.length ? `, and says:\n${notes.map((note) => `  ${note}`).join("\n")}` : " and gives no reason."}`;
 }
 

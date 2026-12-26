@@ -60,7 +60,7 @@ Landings go to `dev`; `main` moves only when the founder merges a release PR. `n
 
 - `npm run release` changes nothing: what `dev` has that `main` does not (commits, files by area, deletions), and the open PR with its checks. It fetches, so this clone's `origin/*` move.
 - `npm run release -- open --body FILE --title "TEXT" [--dev SHA]` makes one commit with that dev commit's exact tree on top of `main`, pushes it to `main-pr` and opens the PR, or updates the open one. `main-pr` is the only branch that is ever forced, with a lease. When it holds the same release already, only the text is updated and the checks are not run again. A link in the text to a file the release does not have stops it.
-- `npm run release -- checks` waits for the PR's checks and shows a failed one's failed tests and the end of its log, or, when it has no log, why GitHub did not run it.
+- `npm run release -- checks` waits for the PR's checks and shows a failed one's failed tests and the end of its log, or, when it has no log, why GitHub did not run it. A job GitHub had no free machine for needs a rerun, not a repair.
 
 What is new starts after the newest `dev` commit with the tree `main` was last released with, however that PR was merged. A change made on `main` alone stops a release until `dev` has the same change. No branch or checkout here is touched. It needs `gh`, signed in.
 
