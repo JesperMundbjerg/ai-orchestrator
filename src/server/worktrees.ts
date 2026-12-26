@@ -4,6 +4,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { readlink } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -196,6 +197,15 @@ export function dirtyState(top: string, opts: { dependencyLinks?: boolean } = {}
 }
 
 /**
+ * A process by its program's name. On Linux lsof says the main thread's name, and node calls that "MainThread", which tells
+ * nobody what to stop: the program's own file says it. What cannot be read keeps lsof's word.
+ */
+export async function programName(pid: number, said: string, file: (pid: number) => Promise<string> = (pid) => readlink(`/proc/${pid}/exe`)): Promise<string> {
+  if (said !== "MainThread") return said;
+  return file(pid).then((path) => basename(path.replace(/ \(deleted\)$/, "")) || said, () => said);
+}
+
+/**
  * Processes running inside a worktree (their working directory is in it), such as a dev server
  * an agent left behind: closing its panes does not stop them, and they keep writing into it.
  * lsof reads every process on the machine, so it runs asynchronously, off the event loop.
@@ -221,6 +231,7 @@ export async function processesIn(path: string, program = "lsof", timeout = limi
     else if (line.startsWith("c")) command = line.slice(1);
     else if (line.startsWith("n") && pid !== process.pid && (line.slice(1) === path || line.slice(1).startsWith(`${path}/`))) found.push({ pid, command });
   }
+  for (const process of found) process.command = await programName(process.pid, process.command);
   return found;
 }
 
