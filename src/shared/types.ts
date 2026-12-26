@@ -1489,8 +1489,8 @@ export interface MetricsScope {
   metrics: MetricValue[];
 }
 
-/** A stage of comment timing: `fixed`, `on-dev`, `seen`, `verdict`, and `whole` (comment to seen). */
-export type CommentStage = "fixed" | "on-dev" | "seen" | "verdict" | "whole";
+/** A stage of comment timing: `fixed`, its two parts `waiting` (to the first working mark) and `working`, `on-dev`, `seen`, `verdict`, and `whole` (comment to seen). */
+export type CommentStage = "fixed" | "waiting" | "working" | "on-dev" | "seen" | "verdict" | "whole";
 
 /**
  * One stage over the rounds: `n` timed (`open` of them still in it, counted at their age), `unknown` the records cannot

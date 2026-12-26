@@ -36,7 +36,7 @@ unknown, and the review says which.
 The office measures these per round (the comment, and each time the founder sent it back still wrong) from its own
 records: `inbox metrics` prints a `comment → visible` line per scope and team, `GET /api/metrics` gives `commentTiming`,
 and the registry has `comment-min:<stage>@<scope>` (median), `comment-p90-min:<stage>@<scope>` and
-`comment-max-min:<stage>@<scope>` for stage `fixed`, `on-dev`, `seen`, `verdict` and `whole` (comment to seen). Its
+`comment-max-min:<stage>@<scope>` for stage `fixed`, `waiting`, `working`, `on-dev`, `seen`, `verdict` and `whole` (comment to seen). Its
 "seen" is the founder first opening the fix's marker or its page once the fix is on dev (the office's widget in his
 browser reports it, never a browser under automation), or his verdict when that came first; for a FysikLab scope,
 compare it with the dev reflog below, which says when his checkout moved. Every comment counts, agents' included:
@@ -44,6 +44,12 @@ FysikLab's founder editor and its agents both send namespaced request ids (`comm
 against `pr-review:` or none), so the office cannot tell which ones the founder wrote. Rounds fixed before the office
 kept these times (2026-12-21) have on dev at their `fixedAt` and are seen only by a verdict; compute what matters there
 by hand from the records below, say how, and do not add metrics or code as part of the review.
+
+`waiting` and `working` split `fixed` at the team's first `inbox comment working` in the round. Rounds begun before the
+office kept that mark, and rounds fixed without one, are unknown in both: give their number beside the medians. The mark
+says when someone said they started, not that they worked from then on: someone may mark several comments at once and
+then take them one by one, so the later ones' waiting reads as working. Time spent on the founder's answer to a question
+falls in whichever part it was asked in.
 
 `still-wrong-per-comment@<scope>` counts, per comment added in the window, the times the founder sent a **fix** on it back
 as still wrong. A verdict on a round with no fix (an answer that was still unclear, a decline not accepted) is not a

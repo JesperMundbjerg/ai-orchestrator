@@ -3,7 +3,7 @@
 
 import { parseArgs } from "node:util";
 import { get } from "../shared/agent-client.ts";
-import type { MetricsCommentTiming, MetricsReport, MetricsScope, MetricsTalk, MetricsTrailers, MetricValue, TrailerMeasure } from "../shared/types.ts";
+import type { CommentStage, MetricsCommentTiming, MetricsReport, MetricsScope, MetricsTalk, MetricsTrailers, MetricValue, TrailerMeasure } from "../shared/types.ts";
 
 export async function metricsCommand(argv: string[]): Promise<void> {
   const { values } = parseArgs({ args: argv, options: { project: { type: "string" }, from: { type: "string" }, to: { type: "string" }, json: { type: "boolean" },
@@ -53,7 +53,8 @@ export function commentLine(t: MetricsCommentTiming): string {
   const w = t.stages.whole;
   const counts = [`n ${w.n}`, ...(w.open ? [`${w.open} open`] : []), ...(w.unknown ? [`${w.unknown} unknown`] : [])].join(", ");
   const seen = `seen by marker ${t.seenBy.marker}, page ${t.seenBy.page}, verdict only ${t.seenBy.verdict}`;
-  const stages = (["fixed", "on-dev", "seen", "verdict"] as const).map((k) => `${k.replace("-", " ")} ${span(t.stages[k].medianMs)}${t.stages[k].unknown ? ` (${t.stages[k].unknown} unknown)` : ""}`).join(" · ");
+  const stage = (k: CommentStage) => `${k.replace("-", " ")} ${span(t.stages[k].medianMs)}${t.stages[k].unknown ? ` (${t.stages[k].unknown} unknown)` : ""}`;
+  const stages = [`${stage("fixed")} [${stage("waiting")} · ${stage("working")}]`, stage("on-dev"), stage("seen"), stage("verdict")].join(" · ");
   return `comment → visible: median ${span(w.medianMs)}, p90 ${span(w.p90Ms)}, slowest ${span(w.maxMs)} (${counts}; ${seen}); ${stages}`;
 }
 

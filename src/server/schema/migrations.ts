@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads, messageUrgent, agentRanIn, sdkSessionUsageStop, agentTurnEnded];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads, messageUrgent, agentRanIn, sdkSessionUsageStop, agentTurnEnded, commentWorkStart];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1183,4 +1183,17 @@ export function sdkSessionUsageStop(db: DatabaseSync): void {
  */
 export function agentTurnEnded(db: DatabaseSync): void {
   addColumn(db, "world_agents", "turn_ended_at", "TEXT");
+}
+
+/**
+ * Append-only migration 70: when the team first marked a page comment working in a round (pagecomments.ts workStarted;
+ * founder instruction tle1d89f9), so the time from comment to fix splits into waiting and working. No backfill: a round
+ * begun before this is unknown. `comments.work-since` keeps when that was, in a database that already has comments: an
+ * open round from before it may have been marked with nothing kept, and must not read as still waiting.
+ */
+export function commentWorkStart(db: DatabaseSync): void {
+  addColumn(db, "page_comment_timing", "work_at", "TEXT");
+  const now = new Date().toISOString();
+  db.prepare(`INSERT OR IGNORE INTO office_settings (key, value, updated_at)
+    SELECT 'comments.work-since', ?, ? WHERE EXISTS (SELECT 1 FROM page_comments)`).run(JSON.stringify(now), now);
 }

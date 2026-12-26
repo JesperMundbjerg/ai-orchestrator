@@ -501,7 +501,7 @@ export class PageComments {
     // Told first, like an answer: when nobody can be told, nothing changes and the founder hears why.
     const closing = answered
       ? `Answer it again: \`inbox comment answered ${id} --note "the clearer answer"\`; to ask the page, \`inbox comment ask ${id} "question"\`.`
-      : `Close it as before: push the fix to the team's integration branch, then \`inbox comment fixed ${id} --commit SHA --note "how it was fixed, in a few words"\`, or \`inbox comment declined ${id} --note "why"\`; to ask the page, \`inbox comment ask ${id} "question"\`.`;
+      : `Whoever takes it marks \`inbox comment working ${id}\` when they start, though it says working already. Close it as before: push the fix to the team's integration branch, then \`inbox comment fixed ${id} --commit SHA --note "how it was fixed, in a few words"\`, or \`inbox comment declined ${id} --note "why"\`; to ask the page, \`inbox comment ask ${id} "question"\`.`;
     const opening = answered
       ? `[Page comment ${id} still unclear]\nThe founder read your answer${current.note ? ` (“${current.note}”)` : ""} and it is still unclear:\n\n${note ?? "Still unclear after the answer."}`
       : closedBy === "declined"
@@ -742,7 +742,11 @@ export class PageComments {
     const by = this.speaker(current, input.session);
     const tool = this.byTool(input.session);
     if (current.editable) throw Object.assign(new InboxError(409, `comment ${id} has not reached the team yet`), { code: "comment_not_delivered" });
-    if (input.status === "working" && current.status === "working" && !note) return current;
+    if (input.status === "working" && current.status === "working" && !note) {
+      // One sent back is working already: its mark changes nothing on the comment, but it is when this round's work began.
+      this.workStarted(id, this.now().toISOString());
+      return current;
+    }
     if (input.status === "answered") {
       if (!note) throw Object.assign(new InboxError(400, `give the answer: ${tool ? "comment, answered with a note" : `inbox comment answered ${id} --note "the answer"`}`), { code: "note_required" });
       if (input.commit) throw Object.assign(new InboxError(400, "an answer has no commit"), { code: "commit_not_allowed" });
@@ -780,6 +784,7 @@ export class PageComments {
       this.db.prepare(`UPDATE page_comments SET status = ?, note = COALESCE(?, note), fixed_url = COALESCE(?, fixed_url), commit_sha = COALESCE(?, commit_sha), by_name = ?, updated_at = ?, fixed_at = ?, awaits_ack = ?
         ${landing === undefined ? "" : ", landing_commit = ?, landing_branch = ?, landing_repo = ?"} WHERE id = ?`)
         .run(status, note, input.url ?? null, commit, by, at, status === "fixed" ? at : null, awaitsAck, ...(landing === undefined ? [] : landing ?? [null, null, null]), id);
+      if (input.status === "working") this.workStarted(id, at);
       // Already on the integration branch when called (FysikLab's land --comment calls only after its push): on dev now.
       if (status === "fixed" && landing?.[1]) this.onDev(id, at);
     }, { onCommit: () => this.emit(id) });
@@ -1186,6 +1191,18 @@ export class PageComments {
   private onDev(id: string, at: string): void {
     this.db.prepare(`INSERT INTO page_comment_timing (comment_id, round, on_dev_at) VALUES (?, ?, ?)
       ON CONFLICT (comment_id, round) DO UPDATE SET on_dev_at = excluded.on_dev_at WHERE on_dev_at IS NULL`).run(id, this.round(id), at);
+  }
+
+  /**
+   * Comment timing: the team's first working mark in this round is when its work began; a later one never moves it. A mark
+   * after a fix was called in the round is not kept: that work began earlier, at a time nobody marked.
+   */
+  private workStarted(id: string, at: string): void {
+    const last = this.db.prepare(`SELECT kind FROM page_comment_entries WHERE comment_id = ? AND (kind = 'fix' OR (kind = 'verdict' AND verdict = 'still-wrong'))
+      ORDER BY n DESC LIMIT 1`).get(id) as Row | undefined;
+    if (last?.kind === "fix") return;
+    this.db.prepare(`INSERT INTO page_comment_timing (comment_id, round, work_at) VALUES (?, ?, ?)
+      ON CONFLICT (comment_id, round) DO UPDATE SET work_at = excluded.work_at WHERE work_at IS NULL`).run(id, this.round(id), at);
   }
 
   private row(id: string): Row {

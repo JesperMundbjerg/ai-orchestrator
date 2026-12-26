@@ -208,7 +208,8 @@ function suiteSpan(input: MetricInput): { from: number; to: number } | null {
 
 /** What each comment-timing stage spans, as a metric describes it. */
 const STAGE_TEXT: Record<CommentStage, string> = {
-  fixed: "from the comment (or its still-wrong return) to the lead's fixed", "on-dev": "from fixed to the fix on the integration branch",
+  fixed: "from the comment (or its still-wrong return) to the lead's fixed",
+  waiting: "from the comment (or its still-wrong return) to the team's first working mark", working: "from the first working mark to the lead's fixed", "on-dev": "from fixed to the fix on the integration branch",
   seen: "from the fix on dev to the founder seeing it", verdict: "from the founder seeing a fix to his verdict", whole: "from the comment (or its still-wrong return) to the founder seeing its fix",
 };
 
