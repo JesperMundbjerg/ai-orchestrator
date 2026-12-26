@@ -118,8 +118,10 @@ evidence of neither success nor failure.
 
 1. **Start from what the last review changed.** Run `inbox metrics --measure-trailers --project SCOPE` and report every
    trailer first: its baseline, the registry's before and after with their samples, its conditions and its verdict.
-   Re-measure an `unmeasured` one by hand from the evidence above, saying how. Recommend `git revert <sha>` for a change
-   that made its metric, or anything else, worse, or whose `Revert-if:` holds.
+   Re-measure an `unmeasured` one by hand from the evidence above, saying how. Before judging an earlier change, read its
+   whole commit message: why it was made and what it was expected to do. Judge it against its `Expect:` and `Revert-if:`
+   as well as the verdict word; a stated reason never overrides a `Revert-if:` that holds. Recommend `git revert <sha>`
+   for a change that made its metric, or anything else, worse, or whose `Revert-if:` holds.
 2. **Ask before digging.** Find the scope's teams in `inbox metrics --project SCOPE --json` (`projects[].byTeam`, and
    `inbox team` for your own), and send each team's lead one short question with `inbox say`: what slowed you down most
    since the last review, and did any recent workflow change get in your way? Their answers say where to look; verify
@@ -146,7 +148,9 @@ evidence of neither success nor failure.
    review can recompute it; adding the entry is a change like any other, not part of the review. A fix that is very
    likely right but whose failure is rare (a landing branch broken twice a month) is still a finding: say that one window
    cannot show its effect, give the event count over the longest window the records have, favour the cheapest change and
-   measure its cost instead. If the event is not recorded where it happens, the first fix is to record it there.
+   measure its cost instead. If the event is not recorded where it happens, the first fix is to record it there. Each
+   finding also lists the earlier commits that tried the same problem and how they went, or says "none found". An earlier
+   failure is no bar to retrying when there is new evidence: say what is new.
 9. **Prefer a change of default over a new flag, and a flag over a rule in a doc.** A fix that works only if an agent
    remembers something is the weakest kind; say so when it is the only option.
 10. **A recommended change must revert in one commit:** one workflow change per commit, with no format or data migration
