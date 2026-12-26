@@ -2,6 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { openDatabase } from "../src/server/db.ts";
 import { encodeClaudeProjectDir, TICK_MS, Transcripts } from "../src/server/records/transcripts.ts";
 import { tempDir } from "./helpers.ts";
@@ -115,6 +116,60 @@ test("nothing but an explicit purge deletes a copy, and a purged session is not 
   store.seen({ harness: "claude", sessionId: ID, cwd, source: source() });
   await store.copyAll();
   assert.equal(existsSync(copy), false);
+  assert.equal(store.get("claude", ID)?.state, "purged");
+});
+
+test("a purge waits for the sidecar line of a pass still under way, and that line does not bring the sidecar back", async (t) => {
+  const { store, cwd, source } = setup(t);
+  writeFileSync(source(), line(1) + line(2));
+  store.seen({ harness: "claude", sessionId: ID, cwd, source: source() });
+  await store.copy("claude", ID);
+
+  // The rewritten file's "diverged" line is held just before it is written, while the purge is asked for.
+  const stamp = store.stamp.bind(store);
+  let arrive!: () => void, release!: () => void;
+  const reached = new Promise<void>((r) => { arrive = r; }), held = new Promise<void>((r) => { release = r; });
+  let written: Promise<void> = Promise.resolve();
+  store.stamp = (...args) => {
+    arrive();
+    written = held.then(() => stamp(...args));
+    return written;
+  };
+  writeFileSync(source(), line(3));
+  const copied = store.copy("claude", ID);
+  await reached;
+  const flushed = store.flushed().then(() => "flushed");
+  const purged = store.purge("claude", ID).then(() => "purged");
+  assert.equal(await Promise.race([flushed, purged, delay(200, "both wait")]), "both wait", "the line is known from the moment its pass started");
+  release();
+  await Promise.all([copied, written, flushed, purged]);
+  await store.flushed();
+  assert.equal(existsSync(store.sidecarPath("claude", ID)), false);
+  for (const n of [1, 2]) assert.equal(existsSync(store.copyPath("claude", ID, n)), false);
+  assert.equal(store.get("claude", ID)?.state, "purged");
+});
+
+test("lines and passes asked for around a purge leave nothing on disk, and the purge counts what was already asked for", async (t) => {
+  const { store, cwd, source } = setup(t);
+  writeFileSync(source(), line(1));
+  store.seen({ harness: "claude", sessionId: ID, cwd, source: source() });
+  await store.copy("claude", ID);
+  const record = { kind: "diverged", at: "2026-12-16T12:00:00.000Z", bytes: 1, available: 2 } as const;
+  const before = bytes(line(1)) + statSync(store.sidecarPath("claude", ID)).size;
+
+  const early = store.stamp("claude", ID, record);
+  const purge = store.purgeHoldings({ all: true });
+  const late = store.stamp("claude", ID, record);
+  const again = store.copy("claude", ID);
+  // The late line lands before the purge takes its turn (deleted and counted with the rest) or after it (never written).
+  const { purged, bytes: freed } = await purge;
+  const one = bytes(`${JSON.stringify(record)}\n`);
+  assert.equal(purged, 1);
+  assert.ok(freed === before + one || freed === before + 2 * one, `${freed} bytes freed, of ${before} and ${one} a line`);
+  await Promise.all([early, late, again]);
+  await store.stamp("claude", ID, record);
+  assert.equal(existsSync(store.sidecarPath("claude", ID)), false);
+  assert.equal(existsSync(store.copyPath("claude", ID)), false);
   assert.equal(store.get("claude", ID)?.state, "purged");
 });
 
