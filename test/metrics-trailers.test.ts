@@ -81,12 +81,12 @@ test("verdicts as FysikLab gives them: unmeasured, too few under 5, no change wi
   assert.equal(verdictOf({ better: "higher" }, null, { value: 8, n: 9 }, 10), "worse");
 });
 
-test("scope: @all in a project's trailer is that project, another scope must be an office project, FysikLab's own ids are measured there", () => {
+test("scope: @all in a project's trailer is that project, another scope must be an office project, FysikLab's own ids are named as no longer measured, not as unknown", () => {
   const known = new Set(["lab"]);
   assert.equal(scopedMetric("land-min@all", "lab", known).metric?.id, "land-min@lab");
   assert.equal(scopedMetric("reverts@lab", "other", known).metric?.id, "reverts@lab");
   assert.deepEqual(scopedMetric("land-min@ghost", "lab", known), { metric: null, note: 'no office project "ghost"' });
-  assert.match(scopedMetric("gate-share@cosmology", "lab", known).note ?? "", /FysikLab's own metric/);
+  assert.match(scopedMetric("gate-share@cosmology", "lab", known).note ?? "", /FysikLab's own metric, which nothing has measured since 2026-12-26/);
   assert.match(scopedMetric("share of things", "lab", known).note ?? "", /measure by hand/);
 });
 

@@ -9,8 +9,8 @@ It investigates how well and how cheaply the office's work goes, from the eviden
 decisions without inventing measurements. It is analysis, not repair: it implements nothing, queues nothing and plans
 nothing unless the founder asks for that afterwards.
 
-Generalised from FysikLab's `.claude/skills/improvement-review/SKILL.md` (space-shuttle, 2026-12-15), which keeps
-running for FysikLab unchanged. This is a document a lead reads. The founder can also start it as `/improvement-review
+Generalised from FysikLab's own improvement review (space-shuttle, 2026-12-15), which this one has since replaced there
+too. This is a document a lead reads. The founder can also start it as `/improvement-review
 SCOPE [question]`: a project skill in this repository only (`.claude/skills/improvement-review/SKILL.md`: Claude Code
 finds it in a terminal here, and the office hands it to the crew sessions it runs here as `project:improvement-review`,
 while a lead it runs keeps its seat's tools), which takes its arguments as the scope and question and sends the lead
@@ -108,15 +108,18 @@ Read FysikLab's own records directly rather than asking its leads for numbers, a
 writes to its queue, no git command that moves a ref.
 
 - **Its queue database:** `comments.db` in `.fysiklab-queue/<main checkout's folder name>/`, beside FysikLab's main
-  checkout, opened read only (`sqlite3 'file:PATH?mode=ro'`). Its `workflow_events` join to comments, markers and
-  recurrence links by `runId` and `commentId`. A `land` event's payload says the landing's `outcome` (a deferral with
-  its `reasonClass`, such as `run-pinned`), `productCode`, `reviewRun` and `typecheckMs`. The comments' own times start
-  stage 1.
+  checkout, opened read only (`sqlite3 'file:PATH?mode=ro'`). Its `workflow_events` still record `land`, `area-review`
+  and `motion-check`. A `land` event's payload says the landing's `outcome` (a deferral with its `reasonClass`, such as
+  `run-pinned`), `productCode`, `reviewRun` and `typecheckMs`. The comments' own times start stage 1.
 - **The reflog of `dev` in its main checkout** (`git reflog show --date=iso dev` there): when the founder's checkout
   moved, which is when a landing could first be seen (stage 3).
-- **`npm run session-metrics -- --measure-trailers`** in its main checkout, for FysikLab's own ids:
-  `gate-min:<script>@<lane>`, `gate-min-per-call:<script>@<lane>`, `gate-min-per-comment@<lane>`,
-  `land-deferrals:<reason>`, `commit-to-dev-min@<lane>` and `steps-reset-per-run`.
+- **Its own ids in old trailers** (`gate-min`, `gate-min-per-call`, `gate-min-per-comment`, `land-deferrals`,
+  `commit-to-dev-min`, `steps-reset-per-run` and their like) have no command any more: FysikLab stopped measuring its
+  agents on 2026-12-26 (`83a6035012`, whose message says how the trailers still open then can be judged), and
+  `inbox metrics --measure-trailers` names them as `unmeasured`. Deferrals and the time from commit to dev can still be
+  worked out by hand from the `land` events and git. Its run records and `run-started`, `finalized` and `late-child`
+  events end about then: say so, and never read their absence as a fall. Runs, checks and tokens come from
+  `inbox metrics --project SCOPE`.
 - **The office's messages** (`GET /api/world`: `messages` and `withFounder`, the latest only; say so when they do not
   reach back over the window): when a comment's work reached the lead and when the lead passed it to crew (the lead's
   triage), and when crew said a fix was ready and when it landed.

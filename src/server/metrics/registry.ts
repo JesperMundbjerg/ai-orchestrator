@@ -1,8 +1,8 @@
 // Named, recomputable metrics over the office's run records, landings and the founder's returns, each id ending in its
 // scope: `@all` or `@<project>`. Ported from FysikLab's registry (space-app/lib/dev/metrics/registry.mjs, space-shuttle
 // 2026-12-15): an entry is {id, unit, better, describe, compute(input) → {value | null, n}}, matched by family pattern;
-// a value nothing measures is null, never 0. FysikLab's own ids (its gate, land and review families) are FysikLab's to
-// measure until Mission Control switches: they resolve, so a trailer citing one is named, but measure nothing here.
+// a value nothing measures is null, never 0. FysikLab's own ids (its gate, land and review families) resolve, so
+// an old trailer citing one is named, but nothing measures them: FysikLab stopped on 2026-12-26 (space-shuttle 83a6035012).
 
 import { PHASES, type Phase } from "./phases.ts";
 import { COMMENT_STAGES, stageSummary, stageTimes, type CommentRound } from "./comments.ts";
@@ -57,7 +57,7 @@ export interface Metric {
   unit: string;
   better: "lower" | "higher";
   describe: string;
-  /** Set for another tool's metric that the office names but does not measure. */
+  /** Set for another tool's metric that the office names and nothing measures any more. */
   foreign?: "fysiklab";
   compute(input: MetricInput): MeasuredValue;
 }
@@ -212,19 +212,19 @@ const STAGE_TEXT: Record<CommentStage, string> = {
   seen: "from the fix on dev to the founder seeing it", verdict: "from the founder seeing a fix to his verdict", whole: "from the comment (or its still-wrong return) to the founder seeing its fix",
 };
 
-/** FysikLab's families and the prose names its older trailers used (registry.mjs FAMILIES): FysikLab measures these. */
+/** FysikLab's families and the prose names its older trailers used (its registry's FAMILIES): in old commits only, measured by nothing now. */
 const FYSIKLAB = [/^gate-min:/, /^gate-min-per-call:/, /^gate-wait-s-per-call:/, /^gate-share@/, /^gate-min-per-comment@/, /^named-gate-share@/,
   /^land-typecheck-s$/, /^land-deferrals:/, /^commit-to-dev-min@/, /^unreviewed-product-lands$/, /^review-verdict-share:/, /^(steps-reset|round-bumps)-per-run$/];
 const FYSIKLAB_ALIASES = ["cosmology lint gate minutes", "cosmology motion-check gate minutes", "share of gate minutes attributable to a named npm script", "seconds added per landing"];
 
-/** The office metric an id stands for, a FysikLab metric the office names without measuring, or null when none does. */
+/** The office metric an id stands for, one of FysikLab's own that is only named, or null when none does. */
 export function metric(id: string): Metric | null {
   for (const family of OFFICE) {
     const match = family.pattern.exec(id);
     if (match) return { id, ...family.make(match) };
   }
   if (FYSIKLAB.some((p) => p.test(id)) || FYSIKLAB_ALIASES.includes(id)) {
-    return { id, unit: "", better: "lower", foreign: "fysiklab", describe: "FysikLab's own metric: measure it there (npm run session-metrics)", compute: () => ({ value: null, n: 0 }) };
+    return { id, unit: "", better: "lower", foreign: "fysiklab", describe: "FysikLab's own metric, which nothing has measured since 2026-12-26", compute: () => ({ value: null, n: 0 }) };
   }
   return null;
 }

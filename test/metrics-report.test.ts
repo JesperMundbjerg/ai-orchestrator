@@ -84,7 +84,7 @@ function office(t: TestContext, root: string | null) {
   return { db, reports };
 }
 
-test("registry: office families measure from records, a missing count is null and never 0, FysikLab's ids are named but measured there", () => {
+test("registry: office families measure from records, a missing count is null and never 0, FysikLab's old ids are named and no longer measured, and anything else is unknown", () => {
   const r = (over: Partial<MetricRun>): MetricRun => ({ project: "lab", teamId: "t1", startedAt: T0, activeMs: 10 * MIN, phases: { ...ZERO, gatesMs: 4 * MIN, otherMs: 6 * MIN },
     checks: { "npm test": { calls: 2, ms: 4 * MIN } }, errors: 1, tokens: 1000, cacheRead: 5000, ...over });
   const input: MetricInput = { runs: [r({}), r({ tokens: null, checks: { "npm run test": { calls: 1, ms: 2 * MIN } } }), r({ project: "other" })],
