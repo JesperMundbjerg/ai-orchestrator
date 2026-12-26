@@ -153,6 +153,32 @@ test("the office gone with a permission waiting: the new office gets the same re
   await b.driver.end();
 });
 
+test("hooks asked before a new office joined are not run again: not for a call that ran, nor for one still open; the next call's are", async (t) => {
+  const p = place(t);
+  const folder = p.folder("s");
+  const record = await launchKeeper(folder);
+  const first: (string | undefined)[] = [];
+  const a = await hold(p, record, "start", { guard: async (_input, id) => (first.push(id), {}) });
+  assert.ok(a.driver.deliver(say("calls 3 700")));
+  await until(() => a.texts().includes("call_1: ran"), "the first call to run");
+  a.link.detach();
+  const kept = () => readFileSync(join(folder, "out.jsonl"), "utf8");
+  await until(() => kept().includes('"tool_use_id":"call_2"'), "the second call to be asked with no office");
+  assert.ok(kept().includes('"tool_use_id":"call_1"'), "the first call's question is still kept, and replayed");
+  assert.ok(!kept().includes("call_2:"), "nobody has answered the second");
+
+  const second: (string | undefined)[] = [];
+  const b = await hold(p, record, "attach", {
+    guard: async (_input, id) => (second.push(id), { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "not here" } }),
+  });
+  await until(() => b.texts().some((text) => text.startsWith("call_3")) && b.driver.state === "idle", "the turn to end in the new office");
+  assert.deepEqual(first, ["call_1"]);
+  assert.deepEqual(second, ["call_3"], "only what claude asked after the new office joined");
+  assert.deepEqual(b.texts().filter((text) => text.startsWith("call_")), ["call_1: ran", "call_2: the host reconnected; retry", "call_3: not here"], "the open call was refused, never run");
+  assert.ok(p.lines().filter((l) => "answered" in l).every((l) => l.matched), "claude was sent no answer it did not wait for");
+  await b.driver.end();
+});
+
 test("claude woken by a background command while no office is there: the next office gets that turn once, and is free after it", async (t) => {
   const p = place(t);
   const folder = p.folder("s");

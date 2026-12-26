@@ -3,7 +3,7 @@
 
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
-import type { PermissionResult } from "@anthropic-ai/claude-agent-sdk";
+import type { HookCallback, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import type { KeeperRecord } from "../src/keeper/protocol.ts";
 import { ClaudeDriver, type DriverEvent } from "../src/server/sdk/claude-driver.ts";
 import type { ClaudeSessionSpec } from "../src/server/sdk/claude-options.ts";
@@ -35,11 +35,11 @@ export function spec(p: Where, session: ClaudeSessionSpec["session"]): ClaudeSes
 }
 
 /** One office's hold on a session: a driver whose claude runs behind the keeper, as an office opens it after a restart. */
-export async function hold(p: Where, record: KeeperRecord, how: "start" | "attach", opts: { session?: ClaudeSessionSpec["session"]; answers?: Map<string, PermissionResult> } = {}) {
+export async function hold(p: Where, record: KeeperRecord, how: "start" | "attach", opts: { session?: ClaudeSessionSpec["session"]; answers?: Map<string, PermissionResult>; guard?: HookCallback } = {}) {
   const events: DriverEvent[] = [];
   let driver: ClaudeDriver | null = null;
   const link = new KeeperLink(record, how, { gap: (through) => driver?.gap(through) }, { graceMs: 2000 });
-  driver = new ClaudeDriver({ ...spec(p, opts.session ?? { id: SESSION }), spawn: link.spawn }, (e) => events.push(e), {
+  driver = new ClaudeDriver({ ...spec(p, opts.session ?? { id: SESSION }), ...(opts.guard ? { guard: opts.guard } : {}), spawn: link.spawn }, (e) => events.push(e), {
     reattach: how === "attach",
     answers: opts.answers,
     handled: (uuid) => link.ackFor(uuid),
