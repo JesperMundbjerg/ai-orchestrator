@@ -462,7 +462,7 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
 
   const allowedHosts = new Set([`127.0.0.1:${opts.port}`, `localhost:${opts.port}`]);
 
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     try {
       if (!allowedHosts.has(req.headers.host ?? "")) throw new InboxError(403, "unexpected Host header");
       let url: URL;
@@ -574,6 +574,9 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
       sendJson(res, status, errorBody(err, status));
     }
   });
+  // Clients keep to this figure. At Node's 5 s, a caller blocked for longer (a slow git, a loaded Mac) sends on a connection just closed: ECONNRESET.
+  server.keepAliveTimeout = 60_000;
+  return server;
 }
 
 function awaitingFilter(req: IncomingMessage): { team?: string; origin?: string } {
