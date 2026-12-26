@@ -116,8 +116,9 @@ writes to its queue, no git command that moves a ref.
 - **Its own ids in old trailers** (`gate-min`, `gate-min-per-call`, `gate-min-per-comment`, `land-deferrals`,
   `commit-to-dev-min`, `steps-reset-per-run` and their like) have no command any more: FysikLab stopped measuring its
   agents on 2026-12-26 (`83a6035012`, whose message says how the trailers still open then can be judged), and
-  `inbox metrics --measure-trailers` names them as `unmeasured`. Deferrals and the time from commit to dev can still be
-  worked out by hand from the `land` events and git. Its run records and `run-started`, `finalized` and `late-child`
+  `inbox metrics --measure-trailers` names them as `unmeasured`, to be measured by hand. Their last readings are in
+  `handoffs/improve-review/review-2026-12-26.md` in the office's data folder. Deferrals and the time from commit to
+  dev can still be worked out from the `land` events and git. Its run records and `run-started`, `finalized` and `late-child`
   events end about then: say so, and never read their absence as a fall. Runs, checks and tokens come from
   `inbox metrics --project SCOPE`.
 - **The office's messages** (`GET /api/world`: `messages` and `withFounder`, the latest only; say so when they do not

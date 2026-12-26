@@ -86,7 +86,7 @@ test("scope: @all in a project's trailer is that project, another scope must be 
   assert.equal(scopedMetric("land-min@all", "lab", known).metric?.id, "land-min@lab");
   assert.equal(scopedMetric("reverts@lab", "other", known).metric?.id, "reverts@lab");
   assert.deepEqual(scopedMetric("land-min@ghost", "lab", known), { metric: null, note: 'no office project "ghost"' });
-  assert.match(scopedMetric("gate-share@cosmology", "lab", known).note ?? "", /FysikLab's own metric, which nothing has measured since 2026-12-26/);
+  assert.match(scopedMetric("gate-share@cosmology", "lab", known).note ?? "", /FysikLab's own metric, which nothing has measured since 2026-12-26: measure by hand/);
   assert.match(scopedMetric("share of things", "lab", known).note ?? "", /measure by hand/);
 });
 

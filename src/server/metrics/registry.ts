@@ -224,7 +224,7 @@ export function metric(id: string): Metric | null {
     if (match) return { id, ...family.make(match) };
   }
   if (FYSIKLAB.some((p) => p.test(id)) || FYSIKLAB_ALIASES.includes(id)) {
-    return { id, unit: "", better: "lower", foreign: "fysiklab", describe: "FysikLab's own metric, which nothing has measured since 2026-12-26", compute: () => ({ value: null, n: 0 }) };
+    return { id, unit: "", better: "lower", foreign: "fysiklab", describe: "FysikLab's own metric, which nothing has measured since 2026-12-26: measure by hand", compute: () => ({ value: null, n: 0 }) };
   }
   return null;
 }
