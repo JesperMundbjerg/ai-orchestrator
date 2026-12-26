@@ -446,10 +446,14 @@ a.release-chip:hover { border-color: var(--accent); }
 .team-title { font-size: 18px; }
 .back { align-self: flex-start; margin-bottom: -4px; }
 .member-list, .order-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.member { width: 100%; display: grid; grid-template-columns: auto auto 1fr; gap: 8px; align-items: center; text-align: left; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); }
+/* One line: what the member does is cut short first, down to a few words; then a long name wraps. The model is always whole. */
+.member { width: 100%; display: flex; gap: 8px; align-items: center; text-align: left; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); }
 .member:hover { border-color: var(--accent); }
 .member-name { font-weight: 600; white-space: nowrap; }
-.member-doing { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member > .lamp { flex: none; }
+button.member > .member-name { white-space: normal; overflow-wrap: anywhere; }
+.member-doing { flex: 1 1 0; min-width: 64px; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member-model { flex: none; max-width: 50%; font-size: 12.5px; text-align: right; }
 .instruct { display: flex; flex-direction: column; gap: 6px; }
 .instruct textarea { resize: vertical; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; }
 .order { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
@@ -541,7 +545,7 @@ a.release-chip:hover { border-color: var(--accent); }
 .team-column.lounge { background: transparent; border-style: dashed; }
 .team-column-head { display: flex; flex-direction: column; gap: 3px; }
 .team-column .section-label { padding: 4px 0 0; }
-.card-member { cursor: grab; grid-template-columns: auto 1fr auto; }
+.card-member { cursor: grab; display: grid; grid-template-columns: auto 1fr auto; }
 .card-member .member-doing { grid-column: 1 / -1; white-space: normal; }
 .lead-toggle { padding: 1px 8px; font-size: 11.5px; }
 .lead-toggle.on { background: var(--accent-soft); color: var(--accent); border-color: transparent; }

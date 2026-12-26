@@ -1,6 +1,7 @@
 // npm run build && PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node test/panel-info.browser.mjs
 // The team and agent panels keep their details and their chat in two scroll areas, at desktop and phone width, with long
-// and short content in each; the agent panel names model, version and effort, or says they are not known yet.
+// and short content in each; the agent panel names model, version and effort, or says they are not known yet,
+// and every row of the team panel names its member's model whole.
 // Scratch office: free port, temporary HOME/data, no herdr, no integrations, headless only. The members, the messages,
 // and the model and effort are made up in the page's /api/world answers. Screenshots go to EVIDENCE_DIR.
 import assert from "node:assert/strict";
@@ -24,12 +25,26 @@ const out = process.env.EVIDENCE_DIR ?? join(home, "evidence");
 await mkdir(out, { recursive: true });
 
 const NAMES = ["Bo", "Cleo", "Dag", "Eir", "Finn", "Gro", "Hal", "Ida", "Jon", "Kaj", "Liv", "Mio", "Nor"];
+const model = (id, label) => ({ model: { id, label }, effort: { current: "high", request: null } });
+/** Rows of every kind: long names, a stopped, an offline and a helped member, models known, half known and not known. */
+const ROWS = [
+  { doing: "Drafting the worksheet on moons and tides" },
+  { ...model("claude-sonnet-5-6", "Sonnet 5.6"), name: "Cleopatra-Wilhelmina of the Long Corridor", doing: "Bash: npm run build" },
+  { ...model("opus", "Opus"), doing: "Reading the lesson plan" },
+  { ...model("gpt-5.6-sol", "GPT-5.6-Sol"), doing: "Checking the orbit labels on a small screen against the star" },
+  { ...model("claude-haiku-5-5", "Haiku 5.5"), status: "blocked", stoppedWhy: "usage limit reached", doing: null },
+  { ...model("claude-opus-5-6", "Opus 5.6"), status: "offline", doing: null, title: null },
+  { ...model("claude-opus-5-6[1m]", "Opus (1M)"), doing: "Reviewing the whole planets lesson before it is shown", helpers: ["h1", "h2"].map((id) => ({ id, type: "Explore", startedAt: new Date().toISOString() })) },
+  { ...model("claude-sonnet-5-6", "Sonnet 5.6"), status: "offline", doing: null, title: null, name: "Ida" },
+  { name: "Maximiliana Featherstonehaugh", doing: "Drawing the comet" },
+];
 const size = { members: 13, messages: 40 };
 /** The scratch office's world with `size` made-up members and messages: Ada's model and effort known, Bo's not. */
 function dress(world, teamId) {
   const ada = world.agents.find((a) => a.name === "Ada");
   Object.assign(ada, { model: { id: "claude-opus-5-6", label: "Opus 5.6" }, effort: { current: "medium", request: null } });
   const crew = NAMES.slice(0, size.members).map((name, i) => ({ ...ada, id: `made-up-${i}`, name, role: "member", taskIds: [], model: null, effort: undefined, doing: `Drafting lesson ${i + 1}` }));
+  if (size.rows) crew.forEach((m, i) => Object.assign(m, ROWS[i]));
   world.agents.push(...crew);
   const now = Date.now();
   world.messages = Array.from({ length: size.messages }, (_, i) => {
@@ -155,6 +170,43 @@ try {
   await phone();
   await fits("agent not known, phone");
   await shot("6-agent-unknown-phone");
+
+  // Every row says its member's model whole, whatever else is in it: what the member does is what is cut short.
+  Object.assign(size, { members: 9, messages: 2, rows: true });
+  const rows = async (what) => {
+    await fits(what);
+    const seen = await panel.locator("button.member").evaluateAll((els) => els.map((el) => {
+      const row = el.getBoundingClientRect(), part = (c) => el.querySelector(c);
+      const whole = (e) => { const b = e.getBoundingClientRect(); return e.scrollWidth <= e.clientWidth + 1 && b.left >= row.left && b.right <= row.right && b.top >= row.top && b.bottom <= row.bottom; };
+      const name = part(".member-name"), model = part(".member-model"), doing = part(".member-doing");
+      const box = (e) => e.getBoundingClientRect();
+      return { name: name.textContent, model: model.textContent, title: model.title, whole: whole(name) && whole(model), apart: box(name).right <= box(doing).left && box(doing).right <= box(model).left, doing: Math.round(box(doing).width) };
+    }));
+    assert.equal(seen.length, 10);
+    for (const r of seen) assert.ok(r.whole && r.apart, `${what}: name and model are whole and apart (${JSON.stringify(r)})`);
+    const said = (name) => seen.find((r) => r.name.startsWith(name));
+    assert.deepEqual([said("Ada").model, said("Ada").title], ["Opus 5.6", "claude-opus-5-6 · medium effort"], what);
+    assert.deepEqual([said("Bo").model, said("Bo").title], ["model not known yet", ""], what);
+    assert.equal(said("Dag").model, "Opus (version not known yet)", what);
+    console.log(`  ${what}: ${seen.map((r) => `${r.name} ${r.doing}px ${r.model}`).join("; ")}`);
+  };
+  await openTeam();
+  await rows("rows, desktop");
+  await shot("10-rows-desktop");
+  await page.setViewportSize({ width: 1280, height: 1500 }); // tall enough to show every row in one picture
+  await delay(400);
+  await panel.screenshot({ path: join(out, "10-rows-desktop-panel.png") });
+  await phone();
+  await rows("rows, phone");
+  await page.setViewportSize({ width: 320, height: 700 });
+  await delay(400);
+  await rows("rows, narrow phone");
+  await panel.screenshot({ path: join(out, "11-rows-narrow-panel.png") });
+  await wide();
+  await page.goto(`${url}/#/teams`);
+  await page.locator(".card-member").first().waitFor();
+  await shot("12-board");
+  size.rows = false;
 
   // Short chat under many members, then few members over a long chat, then little of either.
   for (const [members, messages, name] of [[13, 2, "7-team-many-members-short-chat"], [1, 40, "8-team-few-members-long-chat"], [1, 2, "9-team-short-both"]]) {
