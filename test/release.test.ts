@@ -33,7 +33,8 @@ if (what === "pr list") {
 } else if (what === "pr edit") {
   if (!pr || args[2] !== "7") { console.error("wrong edit"); process.exit(1); }
   save({ title: of("--title"), body: readFileSync(of("--body-file"), "utf8") });
-} else if (what === "run view") console.log("line one\\nError: it broke in job " + of("--job"));
+} else if (what === "run view") { if (!existsSync(at("notes.json"))) console.log(existsSync(at("job.log")) ? readFileSync(at("job.log"), "utf8") : "line one\\nError: it broke in job " + of("--job")); }
+else if (args[0] === "api" && args[1] === "repos/{owner}/{repo}/check-runs/12/annotations") console.log(readFileSync(at("notes.json"), "utf8"));
 else { console.error("not allowed: " + args.join(" ")); process.exit(1); }
 `;
 
@@ -222,6 +223,16 @@ describe("npm run release", { concurrency: 4 }, () => {
     s.put("checks.json", JSON.stringify([linux, { ...mac, status: "COMPLETED", conclusion: "FAILURE" }]));
     const red = await s.run("checks");
     assert.equal(red.code, 1); assert.match(red.out, /FAILED: mac[\s\S]*it broke in job 12/); assert.match(red.out, /1 of 2 checks failed/);
+
+    // Two tests failed, the first with an error longer than what is shown of the log's end.
+    s.put("job.log", ["✔ fine (1ms)", "ℹ fail 2", "✖ failing tests:", "✖ the first one (3ms)", ...Array.from({ length: 40 }, (_, i) => `  detail ${i}`), "✖ the second one (4ms)", "  its error"].join("\n"));
+    const long = await s.run("checks");
+    assert.match(long.out, /2 failed:\n {2}✖ the first one \(3ms\)\n {2}✖ the second one \(4ms\)\n\n[\s\S]*its error/);
+    // A job no machine took: gh has no log and says nothing about it.
+    s.put("checks.json", JSON.stringify([linux, { ...mac, status: "COMPLETED", conclusion: "CANCELLED" }]));
+    s.put("notes.json", JSON.stringify([{ message: "The job was not acquired by Runner of type hosted" }]));
+    const never = await s.run("checks");
+    assert.equal(never.code, 1); assert.match(never.out, /FAILED: mac [^\n]*\nGitHub has no log of it, and says:\n {2}The job was not acquired by Runner/);
   });
 });
 

@@ -36,11 +36,25 @@ export function writePr(cwd: string, open: Pr | null, title: string, bodyFile: s
   gh(cwd, open ? ["pr", "edit", String(open.number), ...text] : ["pr", "create", "--head", PR_BRANCH, "--base", MAIN, ...text]);
 }
 
-/** The end of a failed job's log, for whoever repairs it; empty when GitHub does not give it. */
+/**
+ * What a failed job says, for whoever repairs it: its failed tests by name and the end of its log. A job that no machine
+ * took has no log, and gh then answers with nothing: GitHub's own notes on the job say why it did not run.
+ */
 export function failedLog(cwd: string, check: Check, lines = 30): string {
   const job = /\/job\/(\d+)/.exec(check.url)?.[1];
-  if (!job) return "";
-  try { return gh(cwd, ["run", "view", "--job", job, "--log-failed"]).split("\n").slice(-lines).join("\n"); } catch { return ""; }
+  if (!job) return "It is not a job of GitHub's own, so its log is only behind the link.";
+  let log: string;
+  try { log = gh(cwd, ["run", "view", "--job", job, "--log-failed"]); } catch (err) { return `Its log could not be read: ${(err as Error).message}`; }
+  if (log) {
+    const all = log.split("\n");
+    // node repeats every failed test after this line, each with its whole error: the end alone shows only the last few.
+    const from = all.findLastIndex((line) => line.includes("✖ failing tests:"));
+    const names = from < 0 ? [] : all.slice(from + 1).flatMap((line) => /✖ .*/.exec(line)?.[0] ?? []);
+    return [...(names.length ? [`${names.length} failed:`, ...names.map((name) => `  ${name}`), ""] : []), ...all.slice(-lines)].join("\n");
+  }
+  let notes: string[] = [];
+  try { notes = (JSON.parse(gh(cwd, ["api", `repos/{owner}/{repo}/check-runs/${job}/annotations`])) as { message?: string }[]).flatMap((note) => note.message ?? []); } catch { /* the line below says enough */ }
+  return `GitHub has no log of it${notes.length ? `, and says:\n${notes.map((note) => `  ${note}`).join("\n")}` : " and gives no reason."}`;
 }
 
 export const said = (pr: Pr): string => {
