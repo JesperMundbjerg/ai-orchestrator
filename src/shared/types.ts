@@ -1538,8 +1538,11 @@ export interface MetricsReport {
   generatedAt: string;
   projects: MetricsScope[];
   all: MetricsScope;
-  /** Office runs in the window filed under no team (and, of those, under no project either): a gap, shown. */
-  unattributed: { sessions: number; runs: number; withoutProject: number };
+  /**
+   * Office runs in the window filed under no team (and, of those, under no project either), and page comments added or
+   * sent back in it that are filed under no project: gaps, shown.
+   */
+  unattributed: { sessions: number; runs: number; withoutProject: number; comments: number };
 }
 
 /** An `Expect:` or `Revert-if:` condition on a trailer's metric, checked against its value after the commit; null when unmeasured. */

@@ -27,7 +27,7 @@ export interface MetricInput {
   runs: MetricRun[];
   /** Each landing on a project's landing branch; null for a project whose repository could not be read. */
   landings: { project: string; at: number; revert: boolean }[] | null;
-  /** Each page comment the founder wrote to a project's team, with how many times it was sent back as still wrong. */
+  /** Each page comment the founder wrote to a project's team, with how many times a fix of it was sent back as still wrong. */
   comments: { project: string; at: number; returns: number }[] | null;
   /** Each round of a page comment started in [from, to), for comment timing (comments.ts); null when not read. */
   commentRounds?: CommentRound[] | null;
@@ -145,9 +145,9 @@ const OFFICE: Family[] = [
         return { value: lands.length ? lands.filter((l) => l.revert).length / lands.length : null, n: lands.length };
       } }) },
   { pattern: new RegExp(`^still-wrong-per-comment${SCOPE}`),
-    make: ([, scope]) => ({ unit: "returns/comment", better: "lower", describe: `times the founder sent a page comment to ${scope} back as still wrong, per comment`,
+    make: ([, scope]) => ({ unit: "returns/comment", better: "lower", describe: `times the founder sent a fix on a page comment to ${scope} back as still wrong, per comment`,
       compute(input) {
-        // FysikLab's rule: per comment, counting every return, not per run that touched it.
+        // FysikLab's rule: per comment, counting every return of a fix, not per run that touched it.
         if (!input.comments) return { value: null, n: 0 };
         const mine = inWindow(input.comments.filter((c) => inScope(scope!)(c.project)), input.from, input.to);
         return { value: mine.length ? sum(mine.map((c) => c.returns)) / mine.length : null, n: mine.length };

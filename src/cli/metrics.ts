@@ -84,6 +84,7 @@ export function metricsText(r: MetricsReport): string {
   for (const p of r.projects) lines.push("", ...scopeLines(p, `${p.project}${p.repo && p.repo !== p.project ? ` (${p.repo})` : ""}`));
   const u = r.unattributed;
   lines.push("", u.runs ? `unattributed: ${u.runs} office runs in ${u.sessions} sessions filed under no team${u.withoutProject ? ` (${u.withoutProject} under no project either, so in no total above)` : ""}` : "unattributed: none: every office run in the window is filed under a team");
+  if (u.comments) lines.push(`left out: ${u.comments} page comment${u.comments === 1 ? "" : "s"} of a team no record names a project for, in no total above`);
   return lines.join("\n");
 }
 

@@ -1,6 +1,6 @@
 // The run metrics report (`inbox metrics`, `GET /api/metrics`): for a window of local days, each office project's runs (from
 // the run records, filed under the team and project of the agent that ran them), its landings and reverts (landings.ts),
-// the founder's still-wrong returns on its page comments and change requests on its items, and the registry's metrics
+// the founder's still-wrong returns of fixes on its page comments and change requests on its items, and the registry's metrics
 // over them (registry.ts), then every project together. Office runs filed under no team are a count of their own.
 //
 // FysikLab's report (space-app/lib/dev/metrics/report.mjs aggregateRuns, space-shuttle 2026-12-15) sums tokens only over
@@ -19,7 +19,7 @@ import { readSuites } from "./suites.ts";
 import { manualRebases } from "./rebases.ts";
 import { metric, reportIds, scriptOf, type MetricInput, type MetricRun } from "./registry.ts";
 import { PHASES, type Phase } from "./phases.ts";
-import { commentTiming, readCommentRounds } from "./comments.ts";
+import { commentProjects, commentTiming, readCommentRounds } from "./comments.ts";
 import { measureTrailers, parseMeasureTrailers, trailerCommits } from "./trailers.ts";
 
 const DAY = 86_400_000;
@@ -174,11 +174,19 @@ export class MetricsReports {
       if (project && landed.has(project) && !shas.has(l.tip)) { landings.push({ project, sha: l.tip, at: l.at, revert: false, pipeline: true }); shas.add(l.tip); }
     }
 
-    // The founder's returns: still-wrong verdicts on each page comment to a project's team, change requests on each item.
-    const comments = (this.db.prepare(`SELECT c.team_id, c.created_at, (SELECT COUNT(*) FROM page_comment_entries e WHERE e.comment_id = c.id AND e.kind = 'verdict' AND e.verdict = 'still-wrong') AS returns
+    // Page comments, and their timing, also file a team nothing above names, by its fix commits (comments.ts).
+    const commentProject = await commentProjects(this.db, teamProject, [...projects.values()].flatMap((p) => (p.root ? [{ project: p.project, root: p.root }] : [])));
+    const leftOut = new Set<string>();
+
+    // The founder's returns: still-wrong verdicts on a fix of each page comment to a project's team, change requests on each
+    // item. A verdict on a round with no fix entry (a decline or an answer sent back) is no failed fix (comments.ts).
+    const comments = (this.db.prepare(`SELECT c.id, c.team_id, c.created_at, (SELECT COUNT(*) FROM page_comment_entries e WHERE e.comment_id = c.id AND e.kind = 'verdict' AND e.verdict = 'still-wrong'
+        AND EXISTS (SELECT 1 FROM page_comment_entries f WHERE f.comment_id = c.id AND f.kind = 'fix' AND f.n < e.n AND f.n > COALESCE((SELECT MAX(p.n) FROM page_comment_entries p
+          WHERE p.comment_id = c.id AND p.kind = 'verdict' AND p.verdict = 'still-wrong' AND p.n < e.n), 0))) AS returns
       FROM page_comments c WHERE c.created_at >= ? AND c.created_at < ?`).all(new Date(from).toISOString(), new Date(to).toISOString()) as Row[])
       .flatMap((c) => {
-        const project = teamProject.get(String(c.team_id));
+        const project = commentProject.get(String(c.team_id));
+        if (!project) leftOut.add(String(c.id));
         return project ? [{ project, at: Date.parse(String(c.created_at)), returns: Number(c.returns) }] : [];
       });
     const filed = this.db.prepare("SELECT project FROM run_sessions WHERE session_key = ?");
@@ -191,7 +199,8 @@ export class MetricsReports {
       });
 
     // Comment timing: every round started in the window, open ones measured to now when the window reaches past it.
-    const commentRounds = readCommentRounds(this.db, from, to, teamProject);
+    const commentRounds = readCommentRounds(this.db, from, to, commentProject);
+    for (const r of commentRounds) if (r.project === null) leftOut.add(r.commentId);
     const asOf = Math.min(to, (this.deps.now ?? (() => new Date()))().getTime());
     // Each rebase by hand a pipeline run waited on, by the project of its team.
     const rebaseWaits = manualRebases(this.db).flatMap((w) => {
@@ -199,7 +208,7 @@ export class MetricsReports {
       return project ? [{ project, at: w.at, ms: w.ms }] : [];
     });
     const input: MetricInput = { runs: metricRuns, landings, comments, commentRounds, asOf, items, rebaseWaits, suites: readSuites(this.db, from, to), landed, from, to };
-    return { input, projects, branches, refs, metricRuns, landings, landed, comments, commentRounds, items };
+    return { input, projects, branches, refs, metricRuns, landings, landed, comments, commentRounds, items, leftOut };
   }
 
   /**
@@ -234,7 +243,7 @@ export class MetricsReports {
   async report(query: MetricsQuery = {}): Promise<MetricsReport> {
     const now = (this.deps.now ?? (() => new Date()))();
     const { from, to, fromDay, toDay } = metricsWindow(query, now);
-    const { input, projects, branches, metricRuns, landings, landed, comments, commentRounds, items } = await this.gather(from, to);
+    const { input, projects, branches, metricRuns, landings, landed, comments, commentRounds, items, leftOut } = await this.gather(from, to);
     const teamNames = new Map((this.db.prepare("SELECT id, name FROM teams").all() as Row[]).map((t) => [String(t.id), String(t.name)]));
     const wanted = query.project ? [projects.get(query.project) ?? { project: query.project, root: null, repo: null }] : [...projects.values()];
     const scope = (project: string, p: Project | null): MetricsScope => {
@@ -297,7 +306,7 @@ export class MetricsReports {
       from: fromDay, to: toDay, generatedAt: now.toISOString(),
       projects: wanted.map((p) => scope(p.project, p)).sort((a, b) => b.activeMs - a.activeMs || a.project.localeCompare(b.project)),
       all: scope("all", null),
-      unattributed: { sessions: new Set(loose.map((r) => r.sessionKey)).size, runs: loose.length, withoutProject: loose.filter((r) => r.project === null).length },
+      unattributed: { sessions: new Set(loose.map((r) => r.sessionKey)).size, runs: loose.length, withoutProject: loose.filter((r) => r.project === null).length, comments: leftOut.size },
     };
   }
 }

@@ -46,6 +46,12 @@ function session(db: DatabaseSync, key: string, over: Record<string, unknown> = 
   insert(db, "run_sessions", { session_key: key, harness: "claude", source: "claude-copy", agent_name: "Ada", team_id: "t1", team_name: "Atoms", project: "lab", attributed_by: "seen", ...over });
 }
 
+/** A comment's conversation as its entry kinds, in order; "still-wrong" is the founder's verdict. */
+function thread(db: DatabaseSync, comment: string, ...kinds: string[]) {
+  kinds.forEach((kind, i) => insert(db, "page_comment_entries", { n: i + 1, comment_id: comment, at: new Date(T0).toISOString(),
+    ...(kind === "still-wrong" ? { kind: "verdict", from_side: "founder", verdict: kind } : { kind, from_side: kind === "comment" ? "founder" : "team" }) }));
+}
+
 async function git(cwd: string, args: string[], when?: number) {
   const date = when ? new Date(when).toISOString() : undefined;
   return (await run("git", args, { cwd, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid",
@@ -125,7 +131,7 @@ test("a project's report: first-parent landings and a revert from its branch, a 
 
   // The founder sent one page comment back twice, and asked once for changes on one of the lead's two items.
   for (const id of ["c1", "c2"]) insert(db, "page_comments", { id, team_id: "t1", status: "open", created_at: new Date(T0).toISOString() });
-  for (const n of [1, 2]) insert(db, "page_comment_entries", { n, comment_id: "c1", kind: "verdict", from_side: "founder", verdict: "still-wrong", at: new Date(T0).toISOString() });
+  thread(db, "c1", "fix", "still-wrong", "fix", "still-wrong");
   insert(db, "projects", { id: "p1", name: "lab", root });
   insert(db, "tasks", { id: "k1", project_id: "p1", harness: "claude", session_id: RAW, cwd: "/somewhere/else" });
   insert(db, "items", { id: "i1", key: "i1", task_id: "k1", type: "decide", revision: 1, state: "needs_attention", blocking: 0 });
@@ -158,7 +164,7 @@ test("a project's report: first-parent landings and a revert from its branch, a 
   assert.equal(m("changes-requested-per-item@lab")?.value, 0.5);
   assert.ok(m("check-min-per-call:test@lab"), "the window's checks get their own per-call metric");
   assert.equal(report.all.runs, 3, "runs under no project are in no total");
-  assert.deepEqual(report.unattributed, { sessions: 2, runs: 2, withoutProject: 1 });
+  assert.deepEqual(report.unattributed, { sessions: 2, runs: 2, withoutProject: 1, comments: 0 });
 
   const text = JSON.stringify(report) + metricsText(report);
   for (const secret of [RAW, root, "/somewhere", "codex:nowhere", "claude:loose"]) assert.ok(!text.includes(secret), `the report shows no ${secret}`);
@@ -217,17 +223,83 @@ test("inbox metrics --json --project prints the service's report; GET /api/metri
   assert.equal(bad.status, 400);
 });
 
+test("only a fix sent back is a return: the founder sending back an answer or a decline is not a failed fix", async (t) => {
+  const { db, reports } = office(t, null);
+  session(db, "claude:a");
+  seedRun(db, "claude:a", T0);
+  const threads = {
+    answered: ["comment", "answer", "still-wrong"],
+    declined: ["comment", "decline", "still-wrong"],
+    fixed: ["comment", "fix", "still-wrong"],
+    // The question's answer is the founder's own; the round it is in still ends with no fix.
+    asked: ["comment", "question", "answer", "answer", "still-wrong"],
+    // Answered and sent back, then fixed and sent back: one return. Fixed, then sent back twice with only an answer between: one.
+    "answer then fix": ["comment", "answer", "still-wrong", "fix", "still-wrong"],
+    "fix then answer": ["comment", "fix", "still-wrong", "answer", "still-wrong"],
+  };
+  for (const [id, kinds] of Object.entries(threads)) {
+    insert(db, "page_comments", { id, team_id: "t1", status: "open", created_at: new Date(T0).toISOString() });
+    thread(db, id, ...kinds);
+  }
+  const lab = (await reports.report({ from: DAY, to: DAY })).projects.find((p) => p.project === "lab")!;
+  assert.equal(lab.comments, 6);
+  assert.equal(lab.stillWrongReturns, 3);
+  assert.equal(lab.metrics.find((m) => m.id === "still-wrong-per-comment@lab")!.value, 0.5);
+});
+
 test("a standing team's page comments count under the project its sessions are filed in, as its runs do", async (t) => {
   const { db, reports } = office(t, null);
   insert(db, "teams", { id: "mc", name: "Mission Control", standing: 1 });
   session(db, "claude:mc", { team_id: "mc", team_name: "Mission Control" });
   seedRun(db, "claude:mc", T0);
   insert(db, "page_comments", { id: "c1", team_id: "mc", status: "open", created_at: new Date(T0).toISOString() });
-  insert(db, "page_comment_entries", { n: 1, comment_id: "c1", kind: "verdict", from_side: "founder", verdict: "still-wrong", at: new Date(T0).toISOString() });
+  thread(db, "c1", "fix", "still-wrong");
   const lab = (await reports.report({ from: DAY, to: DAY })).projects.find((p) => p.project === "lab")!;
   assert.deepEqual(lab.byTeam, [{ team: "Mission Control", runs: 1, activeMs: 10 * MIN }]);
   assert.equal(lab.comments, 1);
   assert.equal(lab.stillWrongReturns, 1);
+});
+
+test("a forgotten team's page comments are filed by the repository that holds their fix commits; the rest are counted, not dropped", async (t) => {
+  const { root, first } = await repository(t);
+  const other = join(tempDir(t, "metrics-other"), "other");
+  mkdirSync(other);
+  await git(other, ["init", "-q", "-b", "main"]);
+  await git(other, ["commit", "-q", "--allow-empty", "-m", "elsewhere"], T0);
+  const elsewhere = await git(other, ["rev-parse", "HEAD"]);
+
+  const db = openDatabase(":memory:");
+  t.after(() => db.close());
+  insert(db, "teams", { id: "t1", name: "Atoms", path: root });
+  insert(db, "teams", { id: "t2", name: "Other", path: other });
+  const filing = (folder: string): Filing => ({ root: folder, repo: folder === root ? "lab" : "other", project: folder === root ? "lab" : "other", rules: { checks: [], scripts: [] } });
+  const reports = new MetricsReports(db, { filing, now: NOW });
+  // Both projects' pages are on one origin, as two dev servers on the same port are.
+  const comment = (id: string, team: string, ...fixes: (string | null)[]) => {
+    insert(db, "page_comments", { id, team_id: team, status: "open", origin: "http://localhost:3000", created_at: new Date(T0).toISOString() });
+    fixes.forEach((sha, i) => insert(db, "page_comment_entries", { n: i + 1, comment_id: id, kind: "fix", from_side: "team", commit_sha: sha, at: new Date(T0).toISOString() }));
+  };
+  comment("lab", "t1");
+  comment("other", "t2");
+  // "gone": one commit the repository holds is enough, short or whole; one that no repository holds says nothing.
+  comment("g1", "gone", first.slice(0, 12), "0".repeat(40));
+  insert(db, "page_comment_entries", { n: 3, comment_id: "g1", kind: "verdict", from_side: "founder", verdict: "still-wrong", at: new Date(T0).toISOString() });
+  comment("g2", "gone");
+  // Commits of two projects, commits nowhere, and no commit at all settle nothing.
+  comment("m1", "mixed", first);
+  comment("m2", "mixed", elsewhere);
+  comment("d1", "dropped", "0".repeat(40), "not a commit");
+  comment("n1", "none", null);
+
+  const report = await reports.report({ from: DAY, to: DAY });
+  const lab = report.projects.find((p) => p.project === "lab")!;
+  assert.equal(lab.comments, 3);
+  assert.equal(lab.stillWrongReturns, 1);
+  assert.equal(lab.commentTiming.rounds, 4, "g1's two rounds, g2 and lab's own");
+  assert.equal(report.projects.find((p) => p.project === "other")!.comments, 1);
+  assert.equal(report.all.comments, 4);
+  assert.equal(report.unattributed.comments, 4);
+  assert.match(metricsText(report), /^left out: 4 page comments of a team no record names a project for/m);
 });
 
 test("runs by talk version: the office's tool calls summed over the runs that counted them, the rest shown as not counted", async (t) => {

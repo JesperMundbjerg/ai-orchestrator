@@ -11,6 +11,8 @@
 // the records cannot time (on dev for a team with no integration branch, or a round fixed before the office kept it) is
 // unknown, never 0. Every comment counts, agents' included: the office cannot tell which ones the founder wrote.
 
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import type { DatabaseSync } from "node:sqlite";
 import type { CommentStage, MetricsCommentTiming, MetricsStageTime } from "../../shared/types.ts";
 
@@ -36,7 +38,48 @@ export interface CommentRound {
 export type StageTime = { ms: number; open: boolean } | "unknown" | null;
 
 type Row = Record<string, unknown>;
+const run = promisify(execFile);
 const at = (v: unknown): number | null => (v == null ? null : Date.parse(String(v)));
+
+/**
+ * The project each team's page comments are filed under: the team's own (teamProject), and for a team no record names one
+ * for (forgotten before the office kept finished projects), the one whose repository holds its comments' fix commits. All
+ * that are found must be in one project's; a commit found nowhere says nothing. Not by the pages' origin: projects share
+ * one. Any other team stays filed nowhere, and the report counts its comments as left out. One git call per repository,
+ * read only, and none when every team is named.
+ */
+export async function commentProjects(db: DatabaseSync, teamProject: ReadonlyMap<string, string>, repos: readonly { project: string; root: string }[]): Promise<Map<string, string>> {
+  const fixes = (db.prepare(`SELECT DISTINCT c.team_id, e.commit_sha FROM page_comment_entries e JOIN page_comments c ON c.id = e.comment_id
+    WHERE e.kind = 'fix' AND e.commit_sha IS NOT NULL`).all() as Row[])
+    .map((r) => ({ team: String(r.team_id), sha: String(r.commit_sha) }))
+    .filter((f) => !teamProject.has(f.team) && /^[0-9a-f]{7,64}$/.test(f.sha));
+  const out = new Map(teamProject);
+  if (!fixes.length) return out;
+  const shas = [...new Set(fixes.map((f) => f.sha))];
+  const held = new Map<string, Set<string>>();
+  await Promise.all(repos.map(async ({ project, root }) => {
+    for (const sha of await commitsIn(root, shas)) held.set(sha, (held.get(sha) ?? new Set()).add(project));
+  }));
+  const named = new Map<string, Set<string>>();
+  for (const f of fixes) for (const project of held.get(f.sha) ?? []) named.set(f.team, (named.get(f.team) ?? new Set()).add(project));
+  for (const [team, projects] of named) if (projects.size === 1) out.set(team, [...projects][0]!);
+  return out;
+}
+
+/** Those of `shas` that are commits of the repository at `root`; none when it cannot be read. */
+async function commitsIn(root: string, shas: readonly string[]): Promise<string[]> {
+  try {
+    const asked = run("git", ["cat-file", "--batch-check=%(objecttype)"], { cwd: root, encoding: "utf8", timeout: 30_000 });
+    // A git that ends before reading is told by its exit, not here.
+    asked.child.stdin?.on("error", () => {});
+    asked.child.stdin?.end(shas.map((s) => `${s}^{commit}\n`).join(""));
+    // One line per name asked, in order: its type, or the name and "missing" or "ambiguous".
+    const answers = (await asked).stdout.split("\n");
+    return shas.filter((_, i) => answers[i] === "commit");
+  } catch {
+    return [];
+  }
+}
 
 /** Every round that started in [from, to), with the team's project (null when the office files the team under none). */
 export function readCommentRounds(db: DatabaseSync, from: number, to: number, teamProject: ReadonlyMap<string, string>): CommentRound[] {

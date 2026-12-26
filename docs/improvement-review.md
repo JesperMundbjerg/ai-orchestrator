@@ -45,6 +45,13 @@ against `pr-review:` or none), so the office cannot tell which ones the founder 
 kept these times (2026-12-21) have on dev at their `fixedAt` and are seen only by a verdict; compute what matters there
 by hand from the records below, say how, and do not add metrics or code as part of the review.
 
+`still-wrong-per-comment@<scope>` counts, per comment added in the window, the times the founder sent a **fix** on it back
+as still wrong. A verdict on a round with no fix (an answer that was still unclear, a decline not accepted) is not a
+failed fix and is not counted. A team no record names a project for (one forgotten before the office kept finished
+projects) has its comments, and their timing, filed under the project whose repository holds its comments' fix commits,
+when those found are all one project's. The page's origin does not count: projects share one.
+Comments that stay unfiled are in no scope; `inbox metrics` says how many it left out.
+
 Part of fixed → on dev is a pipeline run waiting for a rebase by hand: the registry's `rebase-wait-min@<scope>` (median)
 and `rebase-wait-min-p90@<scope>` (90th percentile) time it, from the rebase ask to the run's rebased round, with how
 many runs they count. The ask is the team lead's message telling the crew to rebase ("Dev moved: … Rebase …", the most
@@ -80,8 +87,9 @@ All of it is read only, and all of it is what the office or the project already 
   `unparsed`).
 - `inbox metrics --project SCOPE --from DAY --to DAY --json` (`GET /api/metrics`): per project and team, runs, active
   time by phase (checks, apply, review, commit, wait, setup, model), checks per script, errors, tokens (fresh apart from
-  cache reads), landings and reverts on the landing branch, the founder's still-wrong returns on page comments and change
-  requests on items, the registry's metrics, and the office runs filed under no team.
+  cache reads), landings and reverts on the landing branch, the founder's still-wrong returns of fixes on page comments and
+  change requests on items, the registry's metrics, and the office runs filed under no team and page comments filed under
+  no project.
 - The registry's ids (`src/server/metrics/registry.ts`), each ending `@all` or `@<project>`: `land-min`, `land-tokens`,
   `land-cache-read`, `check-share`, `check-min-per-call:<script>`, `model-share`, `errors-per-run`, `reverts`,
   `still-wrong-per-comment`, `changes-requested-per-item`; and `suites-per-landing` and `suite-overlap-h-per-day`, for
