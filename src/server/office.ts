@@ -46,6 +46,7 @@ import { anyWorking, Awake, type AwakeOptions, fullWakeNow, HELD_AWAKE_MS, Launc
 import { ProjectServers } from "./projectserver.ts";
 import { Release, type Gh } from "./release.ts";
 import { FinishedRecords } from "./records/finished.ts";
+import { MiniWindow } from "./mini-window/mini-window.ts";
 
 /** Why something changed, as the services say it and the board's event stream carries it. */
 export type ChangeReason =
@@ -54,6 +55,7 @@ export type ChangeReason =
   | "presence" // herdr, and the office's own SDK sessions
   | "permission" // an SDK session's permission requests (Needs you)
   | "conversation" // an SDK session said or did something (its conversation view)
+  | "mini-window" // the founder's own small window: its switch, or a click in it
   | "usage" | "machine" | "lanes" | "lease" | "page-comments";
 
 /**
@@ -61,7 +63,7 @@ export type ChangeReason =
  * blocks no agent. The Pi pause it can bring is applied by the sweep's "lane routing" job, and the founder's usage
  * notice (the sweep's "usage" job) is followed by that same sweep's "office" job, which reacts.
  */
-const DRAWN_ONLY: ReadonlySet<ChangeReason> = new Set(["activity", "usage", "machine", "lanes", "lease", "page-comments", "conversation"]);
+const DRAWN_ONLY: ReadonlySet<ChangeReason> = new Set(["activity", "usage", "machine", "lanes", "lease", "page-comments", "conversation", "mini-window"]);
 
 /** Many subscribers to every change. A subscriber that throws is logged; the others are still told. */
 export class ChangeBus {
@@ -276,6 +278,8 @@ export interface OfficeConfig {
   claudeProjects?: string;
   /** The office's LaunchAgent (launchagent.ts), offered by the live office only: its port, and whether launchd started it. */
   launchAgent?: { port: number; startedByAgent: boolean };
+  /** The office's own small window (mini-window/), offered by the live office; `offscreen` gives a scratch office on `port` an invisible one, for its test. */
+  miniWindow?: { port: number; offscreen: boolean };
   /** What the Release button releases and how GitHub is asked (release.ts): the folder this code runs from and the real `gh`; a test gives its own. */
   release?: { codeRoot?: string; gh?: Gh };
   log?: (line: string) => void;
@@ -310,6 +314,8 @@ export interface Office {
   pageComments: PageComments;
   /** The Release button for the office's own code (release.ts). */
   release: Release;
+  /** The founder's own small window on the Mac (mini-window/): off until they turn it on. */
+  miniWindow: MiniWindow;
   /** Milestones that present page comments, settled once the founder has verified every one (markers.ts). */
   markers: MarkerMilestones;
   /** The office's own byte copies of session transcripts (records/transcripts.ts). */
@@ -510,6 +516,13 @@ export function createOffice(config: OfficeConfig): Office {
     return { live: [...inHerdr, ...own.live], others, ended: first ? own.ended : [] };
   };
 
+  const miniPort = config.miniWindow?.port ?? 0;
+  const miniWindow = new MiniWindow({
+    db, dir: join(dir, "mini-window"), url: `http://localhost:${miniPort}`, log,
+    mode: !config.miniWindow ? null : config.miniWindow.offscreen ? "offscreen" : launchAgent && launchAgent.refusal() === null ? "screen" : null,
+    changed: () => bus.publish("mini-window"),
+  });
+
   const connection = connect({ inbox, herdr, world, machine, usage, standing, leases, pageComments }, log);
   const bus = connection.bus;
   sdk.onChange = () => bus.publish("presence");
@@ -564,7 +577,7 @@ export function createOffice(config: OfficeConfig): Office {
 
   const guarded = (name: string, fn: () => void) => { try { fn(); } catch (err) { log(`${name}: ${(err as Error).message}`); } };
   return {
-    dir, db, herdr, sdk, permissions, sdkPreview, moves, launchAgent, projectServers, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, release, markers, transcripts, metrics, nudges, stalls, bus, sweeps,
+    dir, db, herdr, sdk, permissions, sdkPreview, moves, launchAgent, projectServers, inbox, autoApprove, world, usage, standing, switches, laneRouting, leases, machine, pageComments, release, miniWindow, markers, transcripts, metrics, nudges, stalls, bus, sweeps,
     start() {
       connection.begin();
       void stalls?.start().catch((err: Error) => log(`stall watch: ${err.message}`));
@@ -607,10 +620,12 @@ export function createOffice(config: OfficeConfig): Office {
       askMac();
       guarded("lane routing", syncLaneRouting);
       guarded("landed work", reconcileLanded);
+      guarded("small window", () => miniWindow.start());
       sweeps.start(30_000);
       return Promise.all([reading, recovered, resumed]).then(() => {});
     },
     stop() {
+      miniWindow.stop();
       moves.stop();
       lowered.flush();
       sweeps.stop();

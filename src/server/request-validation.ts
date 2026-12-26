@@ -39,6 +39,7 @@ export const setEffortSchema = object({ level: nonempty });
 export const moveAgentSchema = object({ to: oneOf(["office", "terminal"]) });
 export const restartTalkSchema = object({ talk: oneOf([1, 2]) });
 export const sdkPreviewSchema = object({ enabled: boolean });
+export const miniWindowSchema = object({ on: boolean });
 export const launchAgentSchema = object({ on: boolean });
 export const projectServerSchema = object({ action: oneOf(["install", "remove", "restart"]) });
 export const serverAskSchema = object({ session: sessionSchema, action: oneOf(["status", "restart"]) });

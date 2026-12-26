@@ -42,6 +42,8 @@ import type { SdkPreview } from "./sdk/preview.ts";
 import type { LaunchAgent } from "./launchagent.ts";
 import type { ProjectServers } from "./projectserver.ts";
 import type { Release } from "./release.ts";
+import { panelHeaders, type MiniWindow } from "./mini-window/mini-window.ts";
+import { miniTabSchema } from "../shared/miniwindow.ts";
 import { COMMENT_ID, commentAddress, commentEvent, pageOriginAllowed, parsePathFilter, parseVerificationFilter } from "../shared/pagecomments.ts";
 import { pipelineSchemas, waiverSchemas, overrideSchema, layoutSchema, deliveryHandoffSchema, deliveryReviewSchema, pipelineSubmitSchema, telemetryQuery, telemetryReportSchema } from "./pipelines/protocol.ts";
 import { connect, type ChangeBus } from "./office.ts";
@@ -60,7 +62,7 @@ function route<T>(method: string, pattern: RegExp, schema: Schema<T>, handler: (
   return [method, pattern, (req, body, params) => handler(req, schema.parse(body), params)];
 }
 
-export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; markers?: MarkerMilestones; transcripts?: Transcripts; metrics?: MetricsReports; inputLog?: InputLog; bus?: ChangeBus; sdk?: SdkSource; permissions?: PermissionItems; sdkPreview?: SdkPreview; moves?: Moves; launchAgent?: LaunchAgent; projectServers?: ProjectServers; release?: Release }): Server {
+export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { port: number; staticDir: string | null; world?: World; machine?: Machine; stalls?: StallWatch; switches?: Switches; usage?: Usage; autoApprove?: AutoApprove; standing?: StandingLanes; leases?: Leases; pageComments?: PageComments; markers?: MarkerMilestones; transcripts?: Transcripts; metrics?: MetricsReports; inputLog?: InputLog; bus?: ChangeBus; sdk?: SdkSource; permissions?: PermissionItems; sdkPreview?: SdkPreview; moves?: Moves; launchAgent?: LaunchAgent; projectServers?: ProjectServers; release?: Release; miniWindow?: MiniWindow }): Server {
   const inputLog = opts.inputLog ?? new InputLog();
   const clients = new Set<ServerResponse>();
   // The office's announcements, wired by its composition root (office.ts); a server made without one wires its own.
@@ -125,6 +127,11 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
       return needProjectServers()[b.action](project!);
     }),
     route("POST", /^\/api\/agent\/server$/, validation.serverAskSchema, (_r, b) => needProjectServers().asked(needWorld().resolve(b.session), b.action)),
+    // The founder's own small window (mini-window/): turned on and off, and told where they are, only by the office's own
+    // page. What is clicked in the window comes through its program, not from here.
+    route("GET", /^\/api\/mini-window$/, emptySchema, () => opts.miniWindow?.state() ?? { offered: false, on: false, state: "off" }),
+    route("POST", /^\/api\/mini-window$/, validation.miniWindowSchema, (r, b) => (fromOwnPage(r), needMiniWindow().set(b.on))),
+    route("POST", /^\/api\/mini-window\/tab$/, miniTabSchema, (r, b) => (fromOwnPage(r), needMiniWindow().report(b))),
     // The Release button for the office's own code (release.ts): pressed by the founder on the office's own page, never
     // by a request without its origin, so no agent starts a release.
     route("GET", /^\/api\/release$/, emptySchema, () => needRelease().view()),
@@ -389,6 +396,15 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     return opts.projectServers;
   }
 
+  function needMiniWindow(): MiniWindow {
+    if (!opts.miniWindow) throw new InboxError(404, "this service has no small window");
+    return opts.miniWindow;
+  }
+
+  function fromOwnPage(req: IncomingMessage): void {
+    if (!allowedHosts.has(String(req.headers.origin ?? "").replace(/^https?:\/\//, ""))) throw new InboxError(403, "the small window is the founder's, from the office's own page");
+  }
+
   function needRelease(): Release {
     if (!opts.release) throw new InboxError(404, "this service releases nothing");
     return opts.release;
@@ -530,6 +546,13 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
         const path = opts.staticDir ? join(opts.staticDir, "embed", `${embed[1]}.html`) : null;
         if (!path || !existsSync(path)) throw new InboxError(404, "UI not built: run npm run build");
         return sendFile(res, path, needPageComments().embedHeaders());
+      }
+
+      // The small window's page: what it may read is in its headers.
+      if (/^\/mini\/panel(?:\.html)?$/.test(url.pathname) && method === "GET") {
+        const path = opts.staticDir ? join(opts.staticDir, "mini", "panel.html") : null;
+        if (!path || !existsSync(path)) throw new InboxError(404, "UI not built: run npm run build");
+        return sendFile(res, path, panelHeaders(String(req.headers.host)));
       }
 
       for (const [m, pattern, handler] of routes) {
