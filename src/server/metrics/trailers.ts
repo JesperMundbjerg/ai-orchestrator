@@ -8,6 +8,7 @@
 //
 // Scope is the office's: `@all` in a project's trailer is that project (FysikLab's `@all` is all of FysikLab's lanes), a
 // named project is measured as named, and a scope that is no office project, or one of FysikLab's own ids, is unmeasured.
+// Two commits of a project measuring one metric over after windows that overlap name each other: neither effect is its own.
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -83,6 +84,9 @@ export function scopedMetric(name: string, project: string, known: ReadonlySet<s
 
 const value = (v: MeasuredValue | null) => (v ? { value: v.value, n: v.n } : null);
 
+/** When a trailer's after window ends: as long after its commit as its baseline window, planned in full; now without one. */
+const afterEnd = (trailer: Trailer, at: number, now: number) => (trailer.window ? at + trailer.window.to - trailer.window.from : now);
+
 /** One trailer re-measured over the office's records. */
 export function measureTrailer(trailer: Trailer, commit: { project: string; sha: string; subject: string; at: number }, now: number, data: Omit<MetricInput, "from" | "to">,
   known: ReadonlySet<string>): TrailerMeasure {
@@ -93,8 +97,9 @@ export function measureTrailer(trailer: Trailer, commit: { project: string; sha:
   if (!m) return { ...base, ...none, verdict: "unmeasured", note };
   const length = trailer.window ? trailer.window.to - trailer.window.from : null;
   const before = trailer.window ? m.compute({ ...data, ...trailer.window }) : null;
-  const after = m.compute({ ...data, from: commit.at, to: length == null ? now : Math.min(now, commit.at + length) });
-  const due = length != null && commit.at + length <= now;
+  const end = afterEnd(trailer, commit.at, now);
+  const after = m.compute({ ...data, from: commit.at, to: Math.min(now, end) });
+  const due = length != null && end <= now;
   const conditions = (list: Trailer["expect"]): TrailerCondition[] => list.map((c) => ({ op: c.op, number: c.number, met: after.value == null ? null : holds(after.value, c.op, c.number) }));
   return {
     ...base, ...(m.id !== trailer.name ? { measuredAs: m.id } : {}), metric: m.describe, unit: m.unit,
@@ -102,6 +107,24 @@ export function measureTrailer(trailer: Trailer, commit: { project: string; sha:
     before: value(before), after: value(after), due, expect: conditions(trailer.expect), revertIf: conditions(trailer.revertIf),
     verdict: length != null && !due ? "not due" : verdictOf(m, before, after, trailer.baseline!),
   };
+}
+
+/**
+ * Every trailer re-measured, in the order given. One whose metric a trailer of another commit in its project also measures,
+ * over an after window overlapping its own, names those commits in `overlaps`: their effects cannot be told apart.
+ */
+export function measureTrailers(list: { trailer: Trailer; commit: Parameters<typeof measureTrailer>[1] }[], now: number,
+  data: Omit<MetricInput, "from" | "to">, known: ReadonlySet<string>): TrailerMeasure[] {
+  const measured = list.map(({ trailer, commit }) => {
+    const out = measureTrailer(trailer, commit, now, data, known);
+    // The resolved metric, so `@all` and the project's own name are one; none for a trailer that was not measured.
+    const id = out.metric == null ? null : out.measuredAs ?? out.id;
+    return { out, key: id && `${commit.project} ${id}`, from: commit.at, to: afterEnd(trailer, commit.at, now) };
+  });
+  return measured.map((a) => {
+    const overlaps = measured.filter((b) => a.key && b.key === a.key && b.out.sha !== a.out.sha && a.from < b.to && b.from < a.to).map((b) => b.out.sha);
+    return overlaps.length ? { ...a.out, overlaps: [...new Set(overlaps)] } : a.out;
+  });
 }
 
 function localDay(ms: number): string {

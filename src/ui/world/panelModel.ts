@@ -12,6 +12,11 @@ export function runsOn({ model, effort }: Pick<WorldAgent, "model" | "effort">):
   };
 }
 
+/** Beside a model's name where the effort has no room: the model's id and the effort, each only when it is known. */
+export function runsOnTitle({ model, effort }: Pick<WorldAgent, "model" | "effort">): string | undefined {
+  return [model?.id, effort?.current && `${effort.current} effort`].filter(Boolean).join(" · ") || undefined;
+}
+
 /** The model's label when it carries the version, else the name its id gives; an id such as "opus" has none to give. */
 function versioned({ id, label }: { id: string; label: string }): string {
   if (hasVersion(label)) return label;

@@ -4,6 +4,7 @@
 // `agent_id` reach the call hooks too, so a measuring hook can close a failed call and tell a child's calls from the
 // session's. Pi runs the failure after a call and a turn that failed through the office's extension; it has no child agents.
 
+import { PATIENT_MS } from "./patient.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -136,7 +137,7 @@ function claudeFiring(cwd: string, sessionId: () => string, answers: Map<string,
   };
 }
 
-test("an office Claude session runs its project's committed hooks after a failed call, at a child agent's stop and at a turn that failed, each from its kept copy with claude's own input and its matcher", { timeout: 60_000 }, async (t) => {
+test("an office Claude session runs its project's committed hooks after a failed call, at a child agent's stop and at a turn that failed, each from its kept copy with claude's own input and its matcher", { timeout: PATIENT_MS }, async (t) => {
   const p = project(t);
   const db = openDatabase(":memory:");
   t.after(() => db.close());
@@ -190,7 +191,7 @@ test("an office Claude session runs its project's committed hooks after a failed
   assert.deepEqual(preview.state().hookSets![0]!.notRun, []);
 });
 
-test("claude's own input reaches a call's hooks whole, with the call's id and a child's agent id; a set that cannot run runs none of the three", { timeout: 30_000 }, async (t) => {
+test("claude's own input reaches a call's hooks whole, with the call's id and a child's agent id; a set that cannot run runs none of the three", { timeout: PATIENT_MS }, async (t) => {
   const p = project(t);
   const { ref, folder, loaded } = kept(p);
   const hooks = claudeProjectHooks(loaded.runs, p.env, p.wt);
@@ -210,7 +211,7 @@ test("claude's own input reaches a call's hooks whole, with the call's id and a 
   assert.equal(denied.hookSpecificOutput?.permissionDecision, "deny", "its calls are refused as before");
 });
 
-test("Pi runs a failed call's failure hooks through the office's extension, in place of its after-call hooks, with Pi's call id and the error's words; what they add follows the error", { timeout: 30_000 }, async (t) => {
+test("Pi runs a failed call's failure hooks through the office's extension, in place of its after-call hooks, with Pi's call id and the error's words; what they add follows the error", { timeout: PATIENT_MS }, async (t) => {
   const p = project(t);
   const pi = piExtension(t, p);
   const events = () => p.logged().map((l) => l.hook_event_name);
@@ -245,7 +246,7 @@ function piExtension(t: TestContext, p: ReturnType<typeof project>) {
   return { on: (name: string, event: Record<string, unknown>) => handlers.get(name)!(event, ctx), notified };
 }
 
-test("a Pi turn whose last run failed runs its StopFailure hooks once Pi has settled past its retries, with Pi's error words and the unknown kind; one Pi retried, or the person stopped, runs none", { timeout: 30_000 }, async (t) => {
+test("a Pi turn whose last run failed runs its StopFailure hooks once Pi has settled past its retries, with Pi's error words and the unknown kind; one Pi retried, or the person stopped, runs none", { timeout: PATIENT_MS }, async (t) => {
   const p = project(t, { hooks: { StopFailure: [{ hooks: [hook(5)] }], SubagentStop: [{ hooks: [hook(5)] }] } });
   const pi = piExtension(t, p);
   const assistant = (stopReason: string, errorMessage?: string) => ({ role: "assistant", content: [{ type: "text", text: "half an answer" }], stopReason, ...(errorMessage ? { errorMessage } : {}) });
@@ -269,7 +270,7 @@ test("a Pi turn whose last run failed runs its StopFailure hooks once Pi has set
   assert.deepEqual(pi.notified, []);
 });
 
-test("a Pi StopFailure hook that does not run cleanly is said in the session", { timeout: 30_000 }, async (t) => {
+test("a Pi StopFailure hook that does not run cleanly is said in the session", { timeout: PATIENT_MS }, async (t) => {
   const p = project(t, { hooks: { StopFailure: [{ hooks: [{ type: "command", command: "exit 1" }] }] } });
   const pi = piExtension(t, p);
   await pi.on("agent_end", { type: "agent_end", messages: [{ role: "assistant", content: [], stopReason: "error", errorMessage: "boom" }] });

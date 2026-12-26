@@ -81,9 +81,10 @@ async function office(t: TestContext, start = ["--model", "opus", "--effort", "m
   claude.latest().emit(state("running"));
   await until(() => sdk.live()[0]?.status === "working", "Ada's turn to run");
   const ada = () => world.state().agents.find((a) => a.paneId === handle)!;
-  // As the office has them: names of its own, beside the one a session was started under.
-  world.updateAgent(ada().id, { name: "Ada" });
+  // As the office has them: names of its own, beside the one a session was started under. Bob first: the office may have
+  // drawn "Ada" for him, and never draws "Bob".
   world.updateAgent(world.state().agents.find((a) => a.paneId === "p1")!.id, { name: "Bob" });
+  world.updateAgent(ada().id, { name: "Ada" });
   const record = () => sessions.get(handle.slice(4))!;
   /** A reply's message, as claude streams one per block: from `model`, in the reply `id`; a subagent's names its parent call. */
   const reply = (model: string, id: string, parent: string | null = null) =>

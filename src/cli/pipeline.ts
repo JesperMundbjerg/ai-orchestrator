@@ -3,11 +3,15 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { call, get } from "../shared/agent-client.ts";
+import { limit } from "../shared/patience.ts";
 import type { SessionInput, WorldState } from "../shared/types.ts";
 import type { PipelineGateInput, PipelineGateResult, PipelineRun, PipelineStatus, PipelineTelemetryView, PipelineValue } from "../shared/pipeline.ts";
 import type { PipelineWaiver, WaiverGateResult } from "../shared/waiver.ts";
 import { inboxCommand } from "../shared/pipeline-cli.ts";
 import { runChecks } from "./pipeline-check.ts";
+
+/** How long the delivery gate's question waits: the guard on every push asks it inside a limit of its own. */
+const GATE_ASK_MS = 5000;
 
 interface Flags {
   json?: string; run?: string; base?: string; candidate?: string; checkout?: string; revision?: string; round?: string;
@@ -51,7 +55,7 @@ export async function pipelineCommand(args: string[], flags: Flags, session: Ses
   if (operation === "gate" && !runId && (flags.delivery ?? payload.delivery ?? "dev") === "dev") {
     const repo = flags.repo ? resolve(flags.repo) : payload.repo; const ref = flags.ref ?? payload.ref; const candidate = flags.candidate ?? payload.candidate;
     if (!repo || !ref || !candidate) throw new Error("name the pipeline run with RUN or --run RUN");
-    const result = await call<WaiverGateResult>("/api/agent/pipeline/waiver/gate", { session, repo, ref, candidate, operation: flags.operation ?? payload.operation });
+    const result = await call<WaiverGateResult>("/api/agent/pipeline/waiver/gate", { session, repo, ref, candidate, operation: flags.operation ?? payload.operation }, limit(GATE_ASK_MS));
     if (!result.allowed) throw new Error(`delivery refused: ${result.reasons.join("; ")}`);
     return console.log(JSON.stringify(result));
   }
@@ -83,7 +87,7 @@ export async function pipelineCommand(args: string[], flags: Flags, session: Ses
       delivery: flags.delivery ?? payload.delivery ?? "dev", operation: flags.operation ?? payload.operation,
       repo: flags.repo ? resolve(flags.repo) : payload.repo, ref: flags.ref ?? payload.ref,
       nodeId: flags.node ?? payload.nodeId, workId: flags.work ?? payload.workId, workRound: integer(flags["work-round"] ?? payload.workRound, "work-round") };
-    const result = await call<PipelineGateResult>("/api/agent/pipeline/gate", input);
+    const result = await call<PipelineGateResult>("/api/agent/pipeline/gate", input, limit(GATE_ASK_MS));
     if (!result.allowed) throw new Error(`delivery refused: ${result.reasons.join("; ")}`);
     return console.log(JSON.stringify(result));
   }

@@ -10,7 +10,7 @@ import { startupConfig } from "./startup-config.ts";
 
 export const DEFAULT_PORT = 4870;
 const startedByAgent = await fromLaunchAgent(process.env, dataDir()), port = Number(process.env.INBOX_PORT ?? DEFAULT_PORT);
-const office = createOffice({ dir: dataDir(), startup: startupConfig(), stallWatch: process.env.INBOX_STALL_WATCH !== "0", launchAgent: { port, startedByAgent } });
+const office = createOffice({ dir: dataDir(), startup: startupConfig(), stallWatch: process.env.INBOX_STALL_WATCH !== "0", launchAgent: { port, startedByAgent }, miniWindow: { port, offscreen: process.env.INBOX_MINI_WINDOW === "offscreen" } });
 const dist = fileURLToPath(new URL("../../dist", import.meta.url));
 office.start();
 createInboxServer(office.inbox, office.herdr, { ...office, port, staticDir: existsSync(dist) ? dist : null }).listen(port, "127.0.0.1", () => {

@@ -43,6 +43,15 @@ test("the agent protocol accepts JSON from a local client", async () => {
   });
 });
 
+test("an idle connection is kept for a minute, so a caller that stood still for seconds is not cut off", async () => {
+  await withServer(async (base) => {
+    const res = await fetch(`${base}/api/state`);
+    await res.text();
+    // Clients drop an idle connection by this figure; the server holds it a second longer.
+    assert.equal(res.headers.get("keep-alive"), "timeout=60");
+  });
+});
+
 test("mutations from another website are refused", async () => {
   await withServer(async (base) => {
     const cross = await fetch(`${base}/api/agent/items`, {

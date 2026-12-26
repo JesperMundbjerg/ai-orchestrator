@@ -2,11 +2,13 @@
 // The small always-on-top window (ui/mini/) in a real browser, opened by the real button: headless Chrome opens a real
 // Document Picture-in-Picture window. Checked: the button in the inbox and the office; what the window says when nothing,
 // one card, one comment, many and a new arrival wait, and that its numbers are the office's own; it stays open from the
-// inbox to the office; a click opens that card or that comment; a reload closes it and the page offers it again; closing
+// inbox to the office; a click leads into the 3D office, on that card or that comment, and into a new tab when the page is
+// being written in; a reload closes it and the page offers it again; closing
 // it does not; no button without the feature; small sizes, dark and reduced motion. What it cannot check: that the window
 // floats over other apps and desktops, and that the office tab really comes to the front.
 // Scratch office: own free port, temporary HOME and data, no herdr, no integrations. Pictures go to EVIDENCE_DIR
-// (default: a temporary folder). BROWSER_CHANNEL=chrome runs the installed Chrome.
+// (default: a temporary folder). It runs the installed Chrome: the headless browser Playwright brings (149) leaves the small
+// window open when its page reloads, on any page, and Chrome does not. BROWSER_CHANNEL names another.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp } from "node:fs/promises";
@@ -73,7 +75,7 @@ try {
     return id;
   };
 
-  browser = await chromium.launch({ headless: true, args: ["--use-angle=metal"], ...(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {}) });
+  browser = await chromium.launch({ headless: true, args: ["--use-angle=metal"], channel: process.env.BROWSER_CHANNEL ?? "chrome" });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
   context.setDefaultTimeout(10_000);
   const page = await context.newPage();
@@ -148,8 +150,10 @@ try {
   // The pointer may have left as the window was resized, so it may no longer be new: by its title, once it is the one shown.
   cards.push(await ask("Is the chapter ready to publish?"));
   await mini.locator(".mini-row.new", { hasText: "Is the chapter ready" }).click();
-  await until(() => page.url().includes(`item=${cards[4]}`), "the card opens");
-  await page.getByText("Is the chapter ready to publish?").first().waitFor();
+  await page.locator(".world .answer-modal, .world [role=dialog]").getByText("Is the chapter ready to publish?").first().waitFor({ timeout: 30_000 });
+  await until(() => page.url().endsWith("#/world"), "the card is opened once, not named in the address any more");
+  await shot(page, "opened-card-1280.png");
+  await page.keyboard.press("Escape");
   await mini.locator(".mini-row", { hasText: "The period label" }).click();
   await page.locator(`#cq-${comment}.open`).waitFor();
   assert.equal(await page.evaluate(() => window.fronted), 2, "each click asks for the office page to come forward");
@@ -160,6 +164,19 @@ try {
   await mini.locator(".mini-row", { hasText: "The period label" }).click();
   await page.locator(`#cq-${comment}.open`).waitFor();
   await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.evaluate(() => { location.hash = "#/teams"; });
+  await page.locator(".team-column").first().waitFor();
+  await mini.locator(".mini-counts button").first().click();
+  await page.locator(".world-top").waitFor({ timeout: 30_000 });
+  assert.equal(await page.locator(".comments-queue, .world [role=dialog]").count(), 0, "a count enters the office and opens nothing");
+  await page.evaluate(() => { location.hash = "#/teams"; });
+  await page.getByRole("button", { name: "Tell all leads" }).click();
+  await page.getByLabel("Message to all leads").fill("Half a sentence");
+  const [fresh] = await Promise.all([context.waitForEvent("page"), mini.locator(".mini-row", { hasText: "The period label" }).click()]);
+  await fresh.locator(`#cq-${comment}.open`).waitFor({ timeout: 30_000 });
+  assert.equal(await page.getByLabel("Message to all leads").inputValue(), "Half a sentence", "what the founder was writing stays; the comment opened in a new tab");
+  await fresh.close();
+  await page.keyboard.press("Escape");
 
   console.log("the same window from the inbox to the office, with the office's own numbers");
   assert.match(await page.locator(".sidebar .views button").first().innerText(), /5/);
@@ -175,7 +192,19 @@ try {
   await delay(1500);
   assert.equal(await page.locator(".mini-offer").count(), 0, "a window the founder closed is not offered again");
   await shot(page, "button-office-1280.png");
-  assert.equal(await page.locator(".world-top").evaluate((el) => el.scrollWidth > el.clientWidth), false, "the office's top bar holds all its buttons at 1280");
+  // With the most the Release button says, and on every laptop's width.
+  const release = { waiting: 214, blocked: { label: "3 page comments wait for your check, 2 being fixed", detail: "Release waits" }, prProblem: null, unplaced: 0,
+    pr: { number: 128, url: `${url}/`, checks: "running", running: 12, failing: 0 } };
+  await page.route("**/api/release", (route) => route.fulfill({ json: release }));
+  await page.reload();
+  await page.locator(".world-top .release-chip").waitFor({ timeout: 30_000 });
+  for (const width of [1280, 1440, 1600, 1720, 1920]) {
+    await page.setViewportSize({ width, height: 800 });
+    await delay(300);
+    assert.equal(await page.locator(".world-top").evaluate((el) => el.scrollWidth > el.clientWidth), false, `the office's top bar holds all its buttons at ${width}`);
+    if (width < 1500) await shot(page, `top-bar-long-${width}.png`);
+  }
+  await page.unroute("**/api/release");
   await page.setViewportSize({ width: 390, height: 844 });
   await delay(500);
   await shot(page, "button-office-390.png");

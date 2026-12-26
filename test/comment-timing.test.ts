@@ -103,8 +103,8 @@ test("a comment sent back once is two rounds, each timed comment → fixed → o
   assert.equal(one!.round, 1); assert.equal(two!.round, 2);
   assert.equal(one!.seenHow, "marker"); assert.equal(two!.seenHow, "page");
   const asOf = START + 100 * MIN;
-  assert.deepEqual(minutes(stageTimes(one!, asOf)), { fixed: "10", "on-dev": "20", seen: "10", verdict: "10", whole: "40" });
-  assert.deepEqual(minutes(stageTimes(two!, asOf)), { fixed: "20", "on-dev": "0", seen: "5", verdict: "5", whole: "25" });
+  assert.deepEqual(minutes(stageTimes(one!, asOf)), { fixed: "10", waiting: "unknown", working: "unknown", "on-dev": "20", seen: "10", verdict: "10", whole: "40" });
+  assert.deepEqual(minutes(stageTimes(two!, asOf)), { fixed: "20", waiting: "unknown", working: "unknown", "on-dev": "0", seen: "5", verdict: "5", whole: "25" });
   const timing = commentTiming([one!, two!], asOf);
   assert.equal(timing.rounds, 2);
   assert.deepEqual(timing.seenBy, { marker: 1, page: 1, verdict: 0 });
@@ -120,8 +120,8 @@ test("an open comment counts at its age in the stage it reached, and the later s
   comments.setStatus(fixed, { status: "fixed", commit: landedFix("units.txt"), note: "Added units" });
   const asOf = START + 60 * MIN;
   const [a, b] = rounds(db);
-  assert.deepEqual(minutes(stageTimes(a!, asOf)), { fixed: "60 open", "on-dev": null, seen: null, verdict: null, whole: "60 open" });
-  assert.deepEqual(minutes(stageTimes(b!, asOf)), { fixed: "10", "on-dev": "0", seen: "45 open", verdict: null, whole: "55 open" });
+  assert.deepEqual(minutes(stageTimes(a!, asOf)), { fixed: "60 open", waiting: "60 open", working: null, "on-dev": null, seen: null, verdict: null, whole: "60 open" });
+  assert.deepEqual(minutes(stageTimes(b!, asOf)), { fixed: "10", waiting: "unknown", working: "unknown", "on-dev": "0", seen: "45 open", verdict: null, whole: "55 open" });
   const timing = commentTiming([a!, b!], asOf);
   assert.deepEqual(timing.stages.fixed, { n: 2, open: 1, unknown: 0, medianMs: 35 * MIN, p90Ms: 60 * MIN, maxMs: 60 * MIN });
   assert.equal(timing.stages.verdict.n, 0);
@@ -138,7 +138,7 @@ test("a team with no integration branch: on dev and seen are unknown, the whole 
   comments.verify(id, { verdict: "verified" });
   const [r] = rounds(db);
   assert.equal(r!.onDevAt, null);
-  assert.deepEqual(minutes(stageTimes(r!, START + 30 * MIN)), { fixed: "12", "on-dev": "unknown", seen: "unknown", verdict: "unknown", whole: "20" });
+  assert.deepEqual(minutes(stageTimes(r!, START + 30 * MIN)), { fixed: "12", waiting: "unknown", working: "unknown", "on-dev": "unknown", seen: "unknown", verdict: "unknown", whole: "20" });
   assert.deepEqual(commentTiming([r!], START + 30 * MIN).seenBy, { marker: 0, page: 0, verdict: 1 });
 });
 
@@ -185,7 +185,7 @@ test("the registry's comment-timing ids give minutes, null when nothing was time
   assert.ok(reportIds("cosmo", []).includes("comment-min:whole@cosmo"));
   assert.match(metricLine({ id: "comment-min:on-dev@cosmo", unit: "min", better: "lower", describe: "", value: null, n: 0, unknown: 3 }), /unmeasured \(n 0, 3 rounds the records cannot time\)/);
   assert.equal(commentLine(commentTiming(rounds(db), START + 60 * MIN)),
-    "comment → visible: median 30 min, p90 30 min, slowest 30 min (n 1; seen by marker 1, page 0, verdict only 0); fixed 10 min · on dev 0 min · seen 20 min · verdict 30 min");
+    "comment → visible: median 30 min, p90 30 min, slowest 30 min (n 1; seen by marker 1, page 0, verdict only 0); fixed 10 min [waiting ? (1 unknown) · working ? (1 unknown)] · on dev 0 min · seen 20 min · verdict 30 min");
 });
 
 test("the seen routes mark a marker and a page, and refuse a bad body", async (t) => {

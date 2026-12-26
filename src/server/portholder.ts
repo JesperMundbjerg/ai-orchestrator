@@ -1,12 +1,13 @@
 // Who listens on a TCP port of this Mac, asked of lsof: read only, nothing is ever signalled from here.
 import { execFile } from "node:child_process";
 import type { PortHolder } from "../shared/types.ts";
+import { limit } from "../shared/patience.ts";
 
 /** `group` is its process group: a launchd job's processes share the job's pid as theirs. */
 export type Listener = PortHolder & { group: number };
 
 /** What lsof printed; null when it did not finish, so that a loaded Mac never looks like a free port. */
-const lsof = (args: string[], program = "/usr/sbin/lsof", timeout = 5_000): Promise<string | null> => new Promise((done) => {
+const lsof = (args: string[], program = "/usr/sbin/lsof", timeout = limit(5_000)): Promise<string | null> => new Promise((done) => {
   execFile(program, ["-w", ...args], { encoding: "utf8", timeout, env: { ...process.env, LC_ALL: "C" } }, (err, out, complaint) => {
     // It exits 1 without a word when nothing matches, and still prints what it could read when something does.
     const finished = !err || (err.code === 1 && !err.killed && !err.signal && (out.trim() !== "" || complaint.trim() === ""));

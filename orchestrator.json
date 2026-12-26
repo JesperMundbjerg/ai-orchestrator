@@ -1,3 +1,5 @@
 {
-  "land": { "publish": "npm run land" }
+  "integrationBranch": "dev",
+  "land": { "publish": "npm run land" },
+  "leadCommands": ["npm run release"]
 }

@@ -2,6 +2,8 @@
 // fix he has seen, per comment and round, from records the office keeps. A round is the comment (round 1) or a still-wrong
 // verdict that sent it back (each later round); its stages:
 //   fixed    the round's start → the lead's last `inbox comment fixed` in it (the thread's fix entry);
+//   waiting  the round's start → the team's first working mark in it (work_at); working: that mark → the same fix. Fixed,
+//            split in two;
 //   on-dev   → the fix first found on the team's integration branch (page_comment_timing.on_dev_at, pagecomments.ts);
 //   seen     → the founder first opening its marker or its page once on dev (seen_at), or his verdict when that came first;
 //   verdict  → his verdict (verified, or still wrong, which starts the next round);
@@ -9,12 +11,15 @@
 // A round closed without a fix (declined, answered, withdrawn, or sent back before any fix) is not a fix and is left out.
 // A round still open at `asOf` counts at its age in the stage it reached; the stages after it do not count it. A stage
 // the records cannot time (on dev for a team with no integration branch, or a round fixed before the office kept it) is
-// unknown, never 0. Every comment counts, agents' included: the office cannot tell which ones the founder wrote.
+// unknown, never 0; so are waiting and working for a round fixed with no mark kept, or begun before the office kept marks.
+// Every comment counts, agents' included: the office cannot tell which ones the founder wrote.
 
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import type { DatabaseSync } from "node:sqlite";
 import type { CommentStage, MetricsCommentTiming, MetricsStageTime } from "../../shared/types.ts";
 
-export const COMMENT_STAGES: readonly CommentStage[] = ["fixed", "on-dev", "seen", "verdict", "whole"];
+export const COMMENT_STAGES: readonly CommentStage[] = ["fixed", "waiting", "working", "on-dev", "seen", "verdict", "whole"];
 
 /** One round of one comment, as the records hold it (ms since the epoch; null: not happened, or not recorded). */
 export interface CommentRound {
@@ -23,6 +28,10 @@ export interface CommentRound {
   teamId: string;
   project: string | null;
   startedAt: number;
+  /** The team's first working mark in the round. */
+  workAt: number | null;
+  /** When work began cannot be told: fixed with no mark kept, or begun before the office kept marks. */
+  workUnknown: boolean;
   fixedAt: number | null;
   onDevAt: number | null;
   seenAt: number | null;
@@ -36,14 +45,58 @@ export interface CommentRound {
 export type StageTime = { ms: number; open: boolean } | "unknown" | null;
 
 type Row = Record<string, unknown>;
+const run = promisify(execFile);
 const at = (v: unknown): number | null => (v == null ? null : Date.parse(String(v)));
+
+/**
+ * The project each team's page comments are filed under: the team's own (teamProject), and for a team no record names one
+ * for (forgotten before the office kept finished projects), the one whose repository holds its comments' fix commits. All
+ * that are found must be in one project's; a commit found nowhere says nothing. Not by the pages' origin: projects share
+ * one. Any other team stays filed nowhere, and the report counts its comments as left out. One git call per repository,
+ * read only, and none when every team is named.
+ */
+export async function commentProjects(db: DatabaseSync, teamProject: ReadonlyMap<string, string>, repos: readonly { project: string; root: string }[]): Promise<Map<string, string>> {
+  const fixes = (db.prepare(`SELECT DISTINCT c.team_id, e.commit_sha FROM page_comment_entries e JOIN page_comments c ON c.id = e.comment_id
+    WHERE e.kind = 'fix' AND e.commit_sha IS NOT NULL`).all() as Row[])
+    .map((r) => ({ team: String(r.team_id), sha: String(r.commit_sha) }))
+    .filter((f) => !teamProject.has(f.team) && /^[0-9a-f]{7,64}$/.test(f.sha));
+  const out = new Map(teamProject);
+  if (!fixes.length) return out;
+  const shas = [...new Set(fixes.map((f) => f.sha))];
+  const held = new Map<string, Set<string>>();
+  await Promise.all(repos.map(async ({ project, root }) => {
+    for (const sha of await commitsIn(root, shas)) held.set(sha, (held.get(sha) ?? new Set()).add(project));
+  }));
+  const named = new Map<string, Set<string>>();
+  for (const f of fixes) for (const project of held.get(f.sha) ?? []) named.set(f.team, (named.get(f.team) ?? new Set()).add(project));
+  for (const [team, projects] of named) if (projects.size === 1) out.set(team, [...projects][0]!);
+  return out;
+}
+
+/** Those of `shas` that are commits of the repository at `root`; none when it cannot be read. */
+async function commitsIn(root: string, shas: readonly string[]): Promise<string[]> {
+  try {
+    const asked = run("git", ["cat-file", "--batch-check=%(objecttype)"], { cwd: root, encoding: "utf8", timeout: 30_000 });
+    // A git that ends before reading is told by its exit, not here.
+    asked.child.stdin?.on("error", () => {});
+    asked.child.stdin?.end(shas.map((s) => `${s}^{commit}\n`).join(""));
+    // One line per name asked, in order: its type, or the name and "missing" or "ambiguous".
+    const answers = (await asked).stdout.split("\n");
+    return shas.filter((_, i) => answers[i] === "commit");
+  } catch {
+    return [];
+  }
+}
 
 /** Every round that started in [from, to), with the team's project (null when the office files the team under none). */
 export function readCommentRounds(db: DatabaseSync, from: number, to: number, teamProject: ReadonlyMap<string, string>): CommentRound[] {
   // A held comment (a group not sent yet) has not reached anyone: its clock has not started.
   const comments = db.prepare("SELECT id, team_id, status, created_at, landing_commit FROM page_comments WHERE status != 'held'").all() as Row[];
   const entries = db.prepare("SELECT kind, verdict, at FROM page_comment_entries WHERE comment_id = ? ORDER BY n");
-  const timing = db.prepare("SELECT round, on_dev_at, seen_at, seen_how FROM page_comment_timing WHERE comment_id = ?");
+  const timing = db.prepare("SELECT round, work_at, on_dev_at, seen_at, seen_how FROM page_comment_timing WHERE comment_id = ?");
+  // Set when marks began to be kept in an office that had comments already (migration 70).
+  const since = db.prepare("SELECT value FROM office_settings WHERE key = 'comments.work-since'").get() as Row | undefined;
+  const marksSince = since ? Date.parse(JSON.parse(String(since.value)) as string) : -Infinity;
   const out: CommentRound[] = [];
   for (const c of comments) {
     const id = String(c.id); const status = String(c.status);
@@ -63,9 +116,10 @@ export function readCommentRounds(db: DatabaseSync, from: number, to: number, te
       if (r.start < from || r.start >= to) return;
       const t = kept.get(i + 1);
       const seenAt = at(t?.seen_at);
+      const workAt = at(t?.work_at);
       out.push({
         commentId: id, round: i + 1, teamId: String(c.team_id), project: teamProject.get(String(c.team_id)) ?? null,
-        startedAt: r.start, fixedAt: r.fix, onDevAt: at(t?.on_dev_at), seenAt, seenHow: seenAt === null ? null : (t?.seen_how as "marker" | "page" | null) ?? null,
+        startedAt: r.start, workAt, workUnknown: r.start < marksSince || (workAt === null && r.fix !== null), fixedAt: r.fix, onDevAt: at(t?.on_dev_at), seenAt, seenHow: seenAt === null ? null : (t?.seen_how as "marker" | "page" | null) ?? null,
         verdictAt: r.verdict, landing: current && status === "working" && c.landing_commit != null,
       });
     });
@@ -81,9 +135,15 @@ export function stageTimes(r: CommentRound, asOf: number): Record<CommentStage, 
   const opened = by(r.seenAt);
   const seen = opened !== null && (verdict === null || opened <= verdict) ? opened : verdict;
   const span = (a: number, b: number | null): StageTime => (b === null ? { ms: Math.max(0, asOf - a), open: true } : { ms: Math.max(0, b - a), open: false });
-  const out: Record<CommentStage, StageTime> = { fixed: null, "on-dev": null, seen: null, verdict: null, whole: null };
+  const out: Record<CommentStage, StageTime> = { fixed: null, waiting: null, working: null, "on-dev": null, seen: null, verdict: null, whole: null };
   out.fixed = span(r.startedAt, fixed);
   out.whole = span(r.startedAt, seen);
+  const work = by(r.workAt);
+  if (r.workUnknown) out.waiting = out.working = "unknown";
+  else {
+    out.waiting = span(r.startedAt, work);
+    if (work !== null) out.working = span(work, fixed);
+  }
   if (fixed === null) return out;
   // On dev: timed when kept; open while the fix waits to land; otherwise the records cannot say.
   if (onDev !== null) out["on-dev"] = span(fixed, Math.max(fixed, onDev));

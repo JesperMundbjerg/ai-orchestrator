@@ -309,7 +309,7 @@ The service is INBOX_URL (default http://127.0.0.1:4870).`,
                                   (<window>), with Expect:/Revert-if: <id> <op> N), re-measured: the registry's value over
                                   the baseline window and as long again after the commit, its conditions, and one word
                                   (helped, worse, no change, too few, not due, unmeasured, unparsed). @all in a project's
-                                  trailer is that project; FysikLab's own ids are measured there
+                                  trailer is that project; FysikLab's own ids (gate-min, …) are named, no longer measured
   The improvement review that reads these runs only when the founder asks: inbox help improvement-review`,
   "improvement-review": `  The improvement review: how a lead investigates the office's efficiency and quality from its own records
   (inbox metrics, --measure-trailers, the landing branch) and presents at most three findings to the founder as one item.

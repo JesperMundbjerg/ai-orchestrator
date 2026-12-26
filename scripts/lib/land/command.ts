@@ -10,7 +10,7 @@ import { parseWrites } from "../../../src/shared/surface.ts";
 import { removeCopy } from "./checks.ts";
 import { contains, gitIn, short, Stop, subject, tipOf } from "./git.ts";
 import { liveness } from "./live.ts";
-import { endGroup, Worker, type LandConfig } from "./run.ts";
+import { endGroup, pushProblem, Worker, type LandConfig } from "./run.ts";
 import { LandStore, LOCKS, spawnNoted, type Request, type Run } from "./store.ts";
 
 export const USAGE = `npm run land -- SHA [SHA ...] [--writes "GLOB,GLOB"] [--flaky TESTFILE] [--alone]
@@ -30,6 +30,8 @@ export function typed(r: Request): string {
 }
 
 export async function land(c: LandConfig, argv: readonly string[], print: (line: string) => void = console.log): Promise<number> {
+  const refused = pushProblem(c);
+  if (refused) { print(refused); return 2; }
   if (argv[0] === "--worker") return worker(c, argv[1]!);
   let args;
   try {

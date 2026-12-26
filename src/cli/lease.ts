@@ -6,6 +6,7 @@
 import { parseArgs } from "node:util";
 import { AgentClientError, call } from "../shared/agent-client.ts";
 import { LEASE_KINDS, LEASE_RESOURCES, MAX_CAPACITY, MAX_WAIT_SECONDS, type LeaseResource, type LeaseResult } from "../shared/leases.ts";
+import { limit } from "../shared/patience.ts";
 import type { SessionInput } from "../shared/types.ts";
 
 export const LEASE_HELP = `  RESOURCE is one of ${LEASE_RESOURCES.join(", ")}; each is its own lease per repository (its own holders, queue, limit and
@@ -87,7 +88,7 @@ export async function leaseCommand(argv: string[], session: (harness?: string, s
     // the place in line), and the office tells the agent as if it had not waited.
     const caller = process.ppid;
     const look = { session: body.session, resource, repo: body.repo };
-    const ask = () => process.ppid === caller ? call<LeaseResult>("/api/agent/lease/acquire", body) : call<LeaseResult>("/api/agent/lease/status", look);
+    const ask = () => process.ppid === caller ? call<LeaseResult>("/api/agent/lease/acquire", body, limit(POLL_ASK_MS)) : call<LeaseResult>("/api/agent/lease/status", look, limit(POLL_ASK_MS));
     const waited = await waitForLease(result, ask, waitSeconds(flags.wait, (line) => console.error(line)));
     result = waited.result;
     if (waited.polls) console.error(`inbox lease: waited ${formatWaited(waited.waitedMs)}; ${result.you.state === "held" ? "you hold it now" : "still in line"}.`);
@@ -107,6 +108,8 @@ export function waitSeconds(flag: string, log: (line: string) => void): number {
 export const POLL_FAST_MS = 2000;
 export const POLL_SLOW_MS = 5000;
 export const POLL_SLOW_AFTER_MS = 60_000;
+/** How long one poll waits for its answer: the next one asks again, and the wait must not outlast its deadline by much. */
+const POLL_ASK_MS = 5000;
 
 export interface WaitEnv {
   now: () => number;

@@ -7,60 +7,19 @@ import "./CommentsQueue.css";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import { commentAddress, type PageComment } from "../../shared/pagecomments.ts";
-import { reasonOf } from "../changes.ts";
 import { useDraft } from "../draft.ts";
-import { sharedStream } from "../embed/sharedStream.ts";
 import { ago } from "../format.ts";
 import { markerTurn, waitsOnFounder } from "../markerThread.ts";
 import { CardMedia } from "./Card.tsx";
 import { CommentPage } from "./CommentPage.tsx";
 import { CommentFacts, ConversationBody, MetaBlock, pageLine } from "./CommentThread.tsx";
 import { leftFounder, nextWaiting, queueSections } from "./queueOrder.ts";
+import { TODO, useComments, type Comments } from "./useComments.ts";
 
-/** The most of those to do one read returns (the route's own limit), and how many of the newest done ones unfold. */
-const TODO_MAX = 500;
+/** How many of the newest done ones unfold. */
 const DONE_MAX = 100;
 /** Below this width the comment and its page take turns (CommentsQueue.css says the same). */
 const NARROW = "(max-width: 900px)";
-
-interface Comments { comments: PageComment[] | null; failed: boolean; reload: () => void }
-
-/**
- * The page comments a query lists, read again after each change (null: not read at all). It listens on the office's own
- * change stream, which the page already holds, so it opens no other; one read at a time, and changes heard during one
- * read the list once more after it.
- */
-function useComments(query: string | null): Comments {
-  const [comments, setComments] = useState<PageComment[] | null>(null);
-  const [failed, setFailed] = useState(false);
-  const latest = useRef(() => {});
-  useEffect(() => {
-    // Not followed: what was read grows old, so it is not kept.
-    if (query === null) { setComments(null); setFailed(false); return; }
-    let alive = true;
-    let reading = false;
-    let again = false;
-    const load = () => {
-      if (reading) { again = true; return; }
-      reading = true;
-      void fetch(`/api/page-comments?${query}`)
-        .then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json() as Promise<{ comments: PageComment[] }>; })
-        .then((out) => { if (alive) { setComments(out.comments); setFailed(false); } }, () => { if (alive) setFailed(true); })
-        .finally(() => { reading = false; if (alive && again) { again = false; load(); } });
-    };
-    latest.current = load;
-    load();
-    const stop = sharedStream("/api/events", {
-      type: "changed",
-      // A reason that cannot be read may be anything.
-      event: (data) => { const reason = reasonOf(data); if (reason === "page-comments" || reason === null) load(); },
-      open: load,
-    });
-    return () => { alive = false; stop(); };
-  }, [query]);
-  const reload = useCallback(() => latest.current(), []);
-  return { comments, failed, reload };
-}
 
 function useMedia(query: string): boolean {
   const [matches, setMatches] = useState(() => matchMedia(query).matches);
@@ -79,6 +38,7 @@ export interface CommentsDesk {
   todo: Comments;
   /** Opens the queue, at this comment when one is named. */
   open: (id?: string) => void;
+  close: () => void;
   dialog: ReactNode;
 }
 const Desk = createContext<CommentsDesk | null>(null);
@@ -87,10 +47,11 @@ export const CommentsDeskContext = Desk.Provider;
 /** `live`: something on the page shows the comments, so they are read and followed; the open queue does too. */
 export function useCommentsDesk(live: boolean): CommentsDesk {
   const [at, setAt] = useState<{ id: string | null } | null>(null);
-  const todo = useComments(live || at ? `done=false&limit=${TODO_MAX}` : null);
+  const todo = useComments(live || at ? TODO : null);
   return {
     todo,
     open: (id) => setAt({ id: id ?? null }),
+    close: () => setAt(null),
     dialog: at ? <CommentsQueue todo={todo} at={at} onClose={() => setAt(null)} /> : null,
   };
 }

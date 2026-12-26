@@ -2,8 +2,10 @@
 // a synchronous git call on a loaded machine) is found by a timer that arrives late, and a rolling CPU
 // profile of the last window says what ran. A window's profile is kept on disk only when a block
 // happened in it, at most `keep` of them, so a calm office writes nothing and a stalled one can be
-// profiled without pausing it. No model, no network; everything stays in the data directory.
+// profiled without pausing it. A timer is late too when the Mac slept: Node's clocks run on in its sleep, so macOS's own
+// record of its last sleep says which part of the wait that was, and only the rest can be a block. No model, no network; everything stays in the data directory.
 
+import { execFile } from "node:child_process";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { Session } from "node:inspector/promises";
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -63,6 +65,12 @@ export interface DelayHistogram {
   percentile(p: number): number;
 }
 
+/** The Mac's last sleep, by the wall clock in ms. */
+export interface Slept {
+  from: number;
+  to: number;
+}
+
 export interface StallOptions {
   dir: string;
   thresholdMs?: number;
@@ -73,6 +81,8 @@ export interface StallOptions {
   /** The loop's monotonic clock in ms, and the wall clock in ms. */
   now?: () => number;
   wall?: () => number;
+  /** The Mac's last sleep; null when it has not slept or does not say. Asked only after a late timer; on macOS by default. */
+  slept?: (() => Promise<Slept | null>) | null;
   profiler?: Profiler;
   histogram?: DelayHistogram;
   /** No timers of its own: the caller runs `tick()` and `roll()`. For tests, which then wait for nothing. */
@@ -105,6 +115,10 @@ export class StallWatch {
   private now: () => number;
   private wall: () => number;
   private manual: boolean;
+  private slept: (() => Promise<Slept | null>) | null;
+  /** The late timers still being told from a sleep: a window closes after them. */
+  private telling: Promise<void> = Promise.resolve();
+  private sleptInWindow = false;
   private startedAt: string;
   private blocks: Block[] = [];
   private windows: Window[] = [];
@@ -130,6 +144,7 @@ export class StallWatch {
     this.now = options.now ?? (() => performance.now());
     this.wall = options.wall ?? Date.now;
     this.manual = options.manual ?? false;
+    this.slept = options.slept ?? (this.manual || process.platform !== "darwin" ? null : macSlept);
     this.histogram = options.histogram ?? monitorEventLoopDelay({ resolution: 10 });
     this.profiler = options.profiler ?? inspectorProfiler();
     this.startedAt = new Date(this.wall()).toISOString();
@@ -159,14 +174,31 @@ export class StallWatch {
     return { enabled: true, startedAt: this.startedAt, thresholdMs: this.thresholdMs, windowMs: this.windowMs, profiling: this.profiling, blocks: this.blocks, windows: this.windows };
   }
 
-  /** A tick that arrives much later than it was due means nothing else ran in between. */
+  /** A tick that arrives much later than it was due means nothing else ran in between, or the Mac slept. */
   tick(): void {
     const now = this.now();
     const late = now - this.expected;
     this.expected = now + this.tickMs;
     if (late < this.thresholdMs) return;
-    const block: Block = { at: new Date(this.wall() - late).toISOString(), ms: Math.round(late), profile: null, hotspots: [] };
-    this.inWindow.push({ block, began: now - late });
+    const to = this.wall();
+    const from = to - late;
+    if (!this.slept) return this.blocked(from, late, now - late);
+    const asked = this.slept().catch(() => null);
+    this.telling = this.telling.then(async () => {
+      const sleep = await asked;
+      if (!sleep || sleep.to <= from || sleep.from >= to) return this.blocked(from, late, now - late);
+      const start = Math.max(sleep.from, from);
+      const end = Math.min(sleep.to, to);
+      this.sleptInWindow = true;
+      this.log(`sleep: the Mac slept for ${Math.round(end - start)} ms from ${new Date(start).toISOString()}`);
+      // What the loop did not answer for before it slept, or after it woke, is a block like any other.
+      for (const [at, ms] of [[from, start - from], [end, to - end]] as const) if (ms >= this.thresholdMs) this.blocked(at, ms, now - (to - at));
+    });
+  }
+
+  private blocked(at: number, ms: number, began: number): void {
+    const block: Block = { at: new Date(at).toISOString(), ms: Math.round(ms), profile: null, hotspots: [] };
+    this.inWindow.push({ block, began });
     this.blocks.unshift(block);
     this.blocks.length = Math.min(this.blocks.length, BLOCKS_KEPT);
     this.log(`stall: the office did not answer for ${block.ms} ms from ${block.at}`);
@@ -182,6 +214,7 @@ export class StallWatch {
     this.windowStart = this.now();
     this.windowWall = this.wall();
     this.inWindow = [];
+    this.sleptInWindow = false;
     try {
       await this.profiler.start();
       this.profiling = true;
@@ -194,10 +227,12 @@ export class StallWatch {
   /** Closes the window: its loop delay is recorded, its profile kept only if the loop was blocked in it. */
   async roll(): Promise<void> {
     this.tick();
+    await this.telling;
     const h = this.histogram;
     // An empty histogram reports an enormous max and a NaN mean: no sample, no delay.
     const ms = (ns: number) => (h.count && Number.isFinite(ns) ? Math.round((ns / 1e6) * 10) / 10 : 0);
-    this.windows.unshift({ at: new Date(this.windowWall).toISOString(), maxMs: ms(h.max), p99Ms: ms(h.percentile(99)), meanMs: ms(h.mean) });
+    // A sleep reads as delay in the histogram, so a window with one says nothing of the loop.
+    if (!this.sleptInWindow) this.windows.unshift({ at: new Date(this.windowWall).toISOString(), maxMs: ms(h.max), p99Ms: ms(h.percentile(99)), meanMs: ms(h.mean) });
     this.windows.length = Math.min(this.windows.length, WINDOWS_KEPT);
     h.reset();
     const blocked = this.inWindow;
@@ -252,6 +287,15 @@ export class StallWatch {
     } catch { /* first run, or an unreadable list: start with none */ }
   }
 }
+
+/** `sysctl -n kern.sleeptime kern.waketime`: when the Mac last fell asleep and woke, each `{ sec = …, usec = … } …`; zeros before its first sleep. */
+export function sleptIn(output: string): Slept | null {
+  const [from, to] = [...output.matchAll(/sec = (\d+), usec = (\d+)/g)].map((m) => Number(m[1]) * 1000 + Number(m[2]) / 1000);
+  return from && to && to > from ? { from, to } : null;
+}
+const macSlept = (): Promise<Slept | null> => new Promise((resolve) => {
+  execFile("/usr/sbin/sysctl", ["-n", "kern.sleeptime", "kern.waketime"], { timeout: 5_000 }, (err, stdout) => resolve(err ? null : sleptIn(stdout)));
+});
 
 /** The V8 profiler of this process, reached through an in-process inspector session. */
 export function inspectorProfiler(): Profiler {

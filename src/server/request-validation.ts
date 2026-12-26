@@ -39,10 +39,13 @@ export const setEffortSchema = object({ level: nonempty });
 export const moveAgentSchema = object({ to: oneOf(["office", "terminal"]) });
 export const restartTalkSchema = object({ talk: oneOf([1, 2]) });
 export const sdkPreviewSchema = object({ enabled: boolean });
+export const miniWindowSchema = object({ on: boolean });
 export const launchAgentSchema = object({ on: boolean });
 export const projectServerSchema = object({ action: oneOf(["install", "remove", "restart"]) });
 export const serverAskSchema = object({ session: sessionSchema, action: oneOf(["status", "restart"]) });
 export const laneRecoverSchema = object({ agentId: nonempty });
+// One press of the Release button; the page repeats the id when it repeats the request.
+export const releaseSchema = object({ requestId: nonempty });
 
 const choice = object({ harness: nonempty, model: nonempty, effort: nonempty });
 // Bound recursion before walking hostile JSON, even when a nested rule's fields are well typed.

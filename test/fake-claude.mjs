@@ -12,6 +12,7 @@
 //   edit              ask for an Edit of notes.md in its folder; allowed, make it and record the call
 //   background <ms> [ask]  end the turn, and that much later, idle, begin one nobody sent, as claude does when a command it
 //                     left in the background ends; with ask, that turn asks for Bash first
+//   calls <n> <ms>    n calls, that long apart, each only once the host's PreToolUse hooks have answered; says what became of each
 //   limit <seconds>   refused mid-turn on the usage limit, which resets then
 //   anything else     echoed back
 // A message the office delivered starts with its header (`[office · …]` or `<office …>`): the verb is the first word after it.
@@ -50,6 +51,8 @@ const respond = (request_id, response) => out({ type: "control_response", respon
 
 let turn = null; // { end(reason) }
 const pendingAsks = new Map(); // request_id -> { request, resolve }
+let hookIds = []; // the host's PreToolUse callbacks, as the last initialize registered them
+const openHooks = new Map(); // request_id -> resolve
 const queue = [];
 const unread = []; // written into the running turn, not read yet
 let inited = false;
@@ -77,6 +80,17 @@ function ask(toolName, input = { command: "make" }) {
     pendingAsks.set(request_id, { request, resolve });
     out({ type: "control_request", request_id, request });
   });
+}
+
+/** One call: every PreToolUse hook asked, and "ran" unless one refused it. */
+async function call(id) {
+  const answers = await Promise.all(hookIds.map((callback_id) => new Promise((resolve) => {
+    const request_id = randomUUID();
+    openHooks.set(request_id, resolve);
+    out({ type: "control_request", request_id, request: { subtype: "hook_callback", callback_id, tool_use_id: id, input: { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "make" }, tool_use_id: id, session_id: sessionId, transcript_path: transcript, cwd: process.cwd() } } });
+  })));
+  const refused = answers.map((a) => a.hookSpecificOutput).find((o) => o?.permissionDecision === "deny");
+  assistant(`${id}: ${refused ? refused.permissionDecisionReason : "ran"}`);
 }
 
 async function begin(message) {
@@ -136,6 +150,13 @@ async function begin(message) {
     for (let i = 0; i < Number(a); i++) assistant(`${i} ${"x".repeat(Number(b))}`);
     return finish();
   }
+  if (verb === "calls") {
+    for (let i = 1; i <= Number(a); i++) {
+      if (i > 1) await new Promise((r) => setTimeout(r, Number(b)));
+      await call(`call_${i}`);
+    }
+    return finish();
+  }
   if (verb === "limit") {
     // Refused mid-turn on the account's usage limit, which resets at <unix seconds>, as claude 2.1.353 says it.
     assistant("so far");
@@ -184,6 +205,13 @@ function handle(message) {
     const r = message.request;
     note({ request: subtype, ...(subtype === "initialize" ? { hooks: Object.fromEntries(Object.entries(r.hooks ?? {}).map(([event, matchers]) => [event, matchers.length])), prompt: { system: r.systemPrompt, append: r.appendSystemPrompt, snapshot: r.systemPromptSnapshot } } : {}), ...(subtype === "apply_flag_settings" ? { settings: r.settings } : {}) });
     if (subtype === "initialize") {
+      hookIds = (r.hooks?.PreToolUse ?? []).flatMap((m) => m.hookCallbackIds);
+      // Hooks still open are settled here, as claude does: it cannot tell whether their ids name the same hooks now.
+      for (const [request_id, resolve] of [...openHooks]) {
+        openHooks.delete(request_id);
+        out({ type: "control_cancel_request", request_id });
+        resolve({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: "the host reconnected; retry" } });
+      }
       const pending = [...pendingAsks].map(([request_id, { request }]) => ({ type: "control_request", request_id, request }));
       // What the loop still waits on rides beside the response (the SDK reads it there), on every initialize after the first.
       out({
@@ -213,7 +241,12 @@ function handle(message) {
   if (message.type === "control_response") {
     const { request_id } = message.response;
     const ask = pendingAsks.get(request_id);
-    note({ answered: request_id, behavior: message.response.response?.behavior ?? null, matched: !!ask });
+    const hook = openHooks.get(request_id);
+    note({ answered: request_id, behavior: message.response.response?.behavior ?? null, matched: !!ask || !!hook });
+    if (hook) {
+      openHooks.delete(request_id);
+      return hook(message.response.response ?? {});
+    }
     if (!ask) return;
     pendingAsks.delete(request_id);
     ask.resolve(message.response.response ?? {});

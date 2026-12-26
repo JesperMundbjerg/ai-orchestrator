@@ -17,7 +17,11 @@ export interface LandConfig {
   here: string;
   /** `.git/land` */
   state: string;
-  branch: string; remote: string; remoteBranch: string;
+  branch: string; remote: string;
+  /** Where a landing is pushed: never `startBranch`, main or master. */
+  remoteBranch: string;
+  /** The released branch: `remoteBranch` is made on top of it by the first push that finds none. */
+  startBranch: string;
   /** Runs a worker: the run's id is added. */
   self: readonly string[];
   typecheck: readonly string[]; build: readonly string[]; test: readonly string[];
@@ -32,6 +36,9 @@ export interface LandConfig {
 
 const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 8);
 const minutes = (ms: number) => { const m = Math.round(ms / 60_000); return m ? `${m} min` : `${Math.round(ms / 1000)} s`; };
+/** Why this branch may not be pushed to, or null: a landing never moves what is released. */
+export const pushProblem = (c: Pick<LandConfig, "remoteBranch" | "startBranch">): string | null =>
+  [c.startBranch, "main", "master"].includes(c.remoteBranch) ? `a landing never pushes to ${c.remoteBranch}: only a merged release PR moves it` : null;
 /** The run was asked to stop: it ends without a word more. */
 class Stopped extends Error {}
 
@@ -289,10 +296,21 @@ export class Worker {
 
   private push(sha: string): string {
     this.step(`push ${short(sha)} to ${this.c.remote} ${this.c.remoteBranch}`);
+    const refused = pushProblem(this.c);
+    if (refused) throw new Stop(refused);
     const ref = `refs/heads/${this.c.remoteBranch}`;
-    const there = () => this.git(["ls-remote", this.c.remote, ref], { timeout: 60_000 }).out.split(/\s/)[0] ?? "";
+    const at = (name: string) => this.git(["ls-remote", this.c.remote, name], { timeout: 60_000 }).out.split(/\s/)[0] ?? "";
+    const there = () => at(ref);
     const has = (remote: string) => remote === sha || (!!remote && this.git(["cat-file", "-e", `${remote}^{commit}`], { ok: [0, 1, 128] }).code === 0 && contains(this.git, remote, sha));
-    if (has(there())) return `${this.c.remote} ${this.c.remoteBranch} has ${short(sha)} already`;
+    const before = there();
+    if (has(before)) return `${this.c.remote} ${this.c.remoteBranch} has ${short(sha)} already`;
+    if (!before) {
+      // The branch starts where the released one is, so a release can tell what is new: what is pushed must stand on that commit.
+      const start = at(`refs/heads/${this.c.startBranch}`);
+      const known = !!start && this.git(["cat-file", "-e", `${start}^{commit}`], { ok: [0, 1, 128] }).code === 0;
+      if (!known || !contains(this.git, sha, start)) throw new Stop(`${this.c.remote} has no ${this.c.remoteBranch} yet, and it cannot be started from ${this.c.startBranch}: ${start ? `${this.c.remote} ${this.c.startBranch} is at ${short(start)}, which ${short(sha)} does not stand on` : `${this.c.remote} has no ${this.c.startBranch} either`}`);
+      this.say(`${this.c.remote} has no ${this.c.remoteBranch} yet: it is made from ${this.c.startBranch} (${short(start)})`);
+    }
     this.git(["push", "-q", this.c.remote, `${sha}:${ref}`], { timeout: 180_000 });
     const now = there();
     if (!has(now)) throw new Stop(`the push reported no error, but ${this.c.remote} ${this.c.remoteBranch} is at ${short(now) || "nothing"}`);

@@ -204,14 +204,17 @@ const listening = (port: number, host?: string) => new Promise<Server | null>((d
   const s = createServer();
   s.once("error", (e: NodeJS.ErrnoException) => e.code === "EADDRINUSE" ? done(null) : fail(e)).listen(port, host, () => done(s));
 });
-/** Asked on every address and then on 127.0.0.1 too: macOS gives out for every address a port that someone holds on 127.0.0.1 only. */
+/**
+ * Asked on every address and then on 127.0.0.1 too: macOS gives out for every address a port that someone holds on 127.0.0.1
+ * only. One after the other, since Linux refuses the second while the first is held, even by the same process.
+ */
 async function freePort(): Promise<number> {
   for (;;) {
     const every = (await listening(0))!;
     const { port } = every.address() as { port: number };
+    await new Promise((done) => every.close(done));
     const local = await listening(port, "127.0.0.1");
-    for (const s of [local, every]) if (s) await new Promise((done) => s.close(done));
-    if (local) return port;
+    if (local) { await new Promise((done) => local.close(done)); return port; }
   }
 }
 let runs = 0;

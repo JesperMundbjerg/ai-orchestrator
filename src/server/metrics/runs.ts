@@ -188,6 +188,7 @@ export class RunRecords {
       }
     }
     this.talkFound();
+    new Suites(this.db, this.deps.suiteLog ?? null).landings();
     if (read) this.log(`run records: ${read} of ${found.length} sessions read on`);
   }
 

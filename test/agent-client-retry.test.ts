@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { AgentClientError, createAgentClient, get } from "../src/shared/agent-client.ts";
+import { closeServer, listenFree } from "./helpers.ts";
+import { PATIENT_MS } from "./patient.ts";
 
 /** An office that is stuck on its first answer, as a blocked event loop leaves it, and fine on the next. */
 function stuckOnce() {
@@ -46,6 +50,62 @@ test("a write is never retried: it may already have been done", async () => {
   const client = createAgentClient({ fetch, baseUrl: "http://office.test", timeoutMs: 30, session: { harness: "claude", sessionId: "s1", cwd: "/work" } });
   await assert.rejects(client.submit({ item: { type: "milestone", fixed: "Fixed.", title: "Done" } }), (err: AgentClientError) => err.kind === "timeout");
   assert.equal(calls.length, 1);
+});
+
+/** An office that answers every request `ms` late, unless the caller has gone by then. */
+function lateOffice(ms: number) {
+  const paths: string[] = [];
+  const fetch = (async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    paths.push(path);
+    await new Promise<void>((done, reject) => {
+      const timer = setTimeout(done, ms);
+      init.signal!.addEventListener("abort", () => { clearTimeout(timer); reject(init.signal!.reason); }, { once: true });
+    });
+    const said = path === "/api/agent/say" ? message(JSON.parse(String(init.body))) : null;
+    return new Response(JSON.stringify(said ?? { itemId: "i", taskId: "t", revision: 1, changed: true, agentId: "a1", text: "You are Samir" }), { status: 200 });
+  }) as unknown as typeof globalThis.fetch;
+  return { paths, fetch };
+}
+
+test("a write waits the longer limit it is given; a read keeps its short first try, and a call's own limit wins", async () => {
+  const late = lateOffice(200);
+  const client = createAgentClient({ fetch: late.fetch, baseUrl: "http://office.test", timeoutMs: 20, writeTimeoutMs: PATIENT_MS, session });
+  const item = { item: { type: "milestone" as const, fixed: "Fixed.", title: "Done" } };
+  assert.equal((await client.submit(item)).itemId, "i");
+  assert.equal(late.paths.length, 1, "asked once, and answered late");
+  await client.team();
+  assert.equal(late.paths.length, 3, "the read was asked again");
+  await assert.rejects(client.submit(item, { timeoutMs: 20 }), (err: AgentClientError) => err.kind === "timeout");
+});
+
+test("a say's one retry waits as long as a write", async () => {
+  const late = lateOffice(200);
+  const client = createAgentClient({ fetch: late.fetch, baseUrl: "http://office.test", timeoutMs: 20, retryTimeoutMs: 60, writeTimeoutMs: PATIENT_MS, session });
+  assert.equal((await client.say({ to: "Clara", text: "Landed.", clientId: "one" })).id, "m-one");
+  assert.equal(late.paths.length, 2);
+});
+
+test("the command waits for a slow office's answer to a write, asked once; the delivery gate's question does not", async (t) => {
+  const paths: string[] = [];
+  const server = createServer((req, res) => {
+    paths.push(req.url!);
+    req.resume();
+    setTimeout(() => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ text: "Released.", you: { state: "none" }, allowed: true, reasons: [] })); }, 9_000);
+  });
+  const port = await listenFree(server);
+  t.after(() => closeServer(server));
+  const inbox = (...args: string[]) => new Promise<{ code: number | null; err: string }>((done) => {
+    const child = spawn(process.execPath, ["bin/inbox", ...args, "--harness", "claude", "--session", "s1"], { env: { PATH: process.env.PATH, HOME: process.env.HOME, INBOX_URL: `http://127.0.0.1:${port}` }, stdio: ["ignore", "ignore", "pipe"] });
+    let err = "";
+    child.stderr.on("data", (d) => { err += d; });
+    child.on("close", (code) => done({ code, err }));
+  });
+  const [write, gate] = await Promise.all([inbox("lease", "release", "capture"), inbox("pipeline", "gate", "--repo", ".", "--ref", "dev", "--candidate", "a".repeat(40))]);
+  assert.deepEqual(write, { code: 0, err: "" });
+  assert.notEqual(gate.code, 0);
+  assert.match(gate.err, /inbox request timed out/);
+  assert.deepEqual(paths.sort(), ["/api/agent/lease/release", "/api/agent/pipeline/waiver/gate"]);
 });
 
 const session = { harness: "claude" as const, sessionId: "s1", cwd: "/work" };

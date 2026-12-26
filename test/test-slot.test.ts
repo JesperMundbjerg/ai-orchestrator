@@ -13,7 +13,9 @@ import { checkEvidence, runCommand } from "../src/cli/pipeline-check.ts";
 import { sayWaiting, WAITS_FILE, waitedMs } from "../src/shared/run-waits.ts";
 
 const RUNNER = join(import.meta.dirname, "slot-suite.ts");
-const { [SLOT_TOKEN]: _, [WAITS_FILE]: ___, NODE_TEST_CONTEXT: __, ...ENV } = process.env;
+const { [SLOT_TOKEN]: _, [WAITS_FILE]: ___, NODE_TEST_CONTEXT: __, ...OWN_ENV } = process.env;
+/** Older Node 24 (CI's 24.14.0) says by itself that node:sqlite is experimental: Node's words, not the queue's. */
+const ENV = { ...OWN_ENV, NODE_OPTIONS: `${OWN_ENV.NODE_OPTIONS ?? ""} --disable-warning=ExperimentalWarning`.trim() };
 
 function office(t: TestContext) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "test-slot-")));

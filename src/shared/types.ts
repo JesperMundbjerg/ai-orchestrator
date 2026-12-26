@@ -1489,8 +1489,8 @@ export interface MetricsScope {
   metrics: MetricValue[];
 }
 
-/** A stage of comment timing: `fixed`, `on-dev`, `seen`, `verdict`, and `whole` (comment to seen). */
-export type CommentStage = "fixed" | "on-dev" | "seen" | "verdict" | "whole";
+/** A stage of comment timing: `fixed`, its two parts `waiting` (to the first working mark) and `working`, `on-dev`, `seen`, `verdict`, and `whole` (comment to seen). */
+export type CommentStage = "fixed" | "waiting" | "working" | "on-dev" | "seen" | "verdict" | "whole";
 
 /**
  * One stage over the rounds: `n` timed (`open` of them still in it, counted at their age), `unknown` the records cannot
@@ -1538,8 +1538,11 @@ export interface MetricsReport {
   generatedAt: string;
   projects: MetricsScope[];
   all: MetricsScope;
-  /** Office runs in the window filed under no team (and, of those, under no project either): a gap, shown. */
-  unattributed: { sessions: number; runs: number; withoutProject: number };
+  /**
+   * Office runs in the window filed under no team (and, of those, under no project either), and page comments added or
+   * sent back in it that are filed under no project: gaps, shown.
+   */
+  unattributed: { sessions: number; runs: number; withoutProject: number; comments: number };
 }
 
 /** An `Expect:` or `Revert-if:` condition on a trailer's metric, checked against its value after the commit; null when unmeasured. */
@@ -1574,6 +1577,11 @@ export interface TrailerMeasure {
   revertIf: TrailerCondition[];
   verdict: "helped" | "worse" | "no change" | "too few" | "not due" | "unmeasured" | "unparsed";
   note?: string;
+  /**
+   * The other commits of the project whose trailers measure this metric over an after window overlapping this one's: the
+   * effects cannot be told apart. The verdict stands as computed.
+   */
+  overlaps?: string[];
 }
 
 /** `GET /api/metrics/trailers`: every office project's Measure: trailers, re-measured; projects whose repository could not be read listed apart. */

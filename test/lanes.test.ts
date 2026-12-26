@@ -100,7 +100,7 @@ test("someone working in a lane is never made lead by the office, only by you", 
   assert.equal(agents.find((a) => a.cwd === galilei)!.role, "member");
   world.updateAgent(crew.id, { role: "lead" });
   agents = world.state().agents;
-  assert.deepEqual(agents.map((a) => [a.cwd, a.role]).sort(), [[galilei, "lead"], ["/somewhere", "member"]]);
+  assert.deepEqual(agents.map((a) => [a.cwd, a.role]).sort(), [[galilei, "lead"], ["/somewhere", "member"]].sort());
 });
 
 test("a worktree is owned once: another project's own worktree is merged, not added; a main checkout is no lane", async () => {

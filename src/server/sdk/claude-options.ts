@@ -114,6 +114,26 @@ export const GUARD_HOOK_TIMEOUT_SECONDS = Math.max(GUARD_TIMEOUT_MS / 1000 + 5, 
  */
 const GATE_HOOK_TIMEOUT_SECONDS = 30;
 
+/**
+ * The context size near which claude shortens a conversation (founder, 24 December 2026), as in the founder's own terminal:
+ * 400k tokens on Opus 5.6, 300k on every other model; it compacts about 32k below. Passed inline because a session loads
+ * none of the person's settings. Claude caps it at the model's own window, so a smaller model is never raised. It takes
+ * effect when a session's claude starts, not in one that runs. Null leaves claude's own default for every model.
+ * As infinitary's claudeCompactionSettings passes it.
+ */
+export const COMPACT_WINDOW: { every: number; models: Readonly<Record<string, number>> } | null = {
+  every: 300_000,
+  models: { "claude-opus-5-6": 400_000 },
+};
+
+export function compactSettings(window = COMPACT_WINDOW): { autoCompactWindow?: number; modelSettings?: Record<string, { autoCompactWindow: number }> } {
+  if (!window) return {};
+  return {
+    autoCompactWindow: window.every,
+    modelSettings: Object.fromEntries(Object.entries(window.models).map(([model, size]) => [model, { autoCompactWindow: size }])),
+  };
+}
+
 const toolServerRule = (name: string): string => `mcp__${name}`;
 
 /**
@@ -135,14 +155,14 @@ function permissions(spec: ClaudeSessionSpec): Pick<Options, "permissionMode" | 
   if (spec.shape.seat === "lead") {
     return {
       permissionMode: "dontAsk",
-      settings: { permissions: { deny: [...spec.rules.deny] } },
+      settings: { ...compactSettings(), permissions: { deny: [...spec.rules.deny] } },
       allowedTools: [...(spec.shape.allowedTools ?? []), ...servers],
     };
   }
   const { allow, ask, deny, defaultMode } = spec.rules;
   return {
     ...(defaultMode ? { permissionMode: defaultMode } : {}),
-    settings: { permissions: { allow: [...allow], ask: [...ask], deny: [...deny] } },
+    settings: { ...compactSettings(), permissions: { allow: [...allow], ask: [...ask], deny: [...deny] } },
     ...(servers.length > 0 || spec.shape.allowedTools ? { allowedTools: [...(spec.shape.allowedTools ?? []), ...servers] } : {}),
   };
 }
@@ -163,7 +183,7 @@ export function claudeOptions(spec: ClaudeSessionSpec, callbacks: SessionCallbac
     ...(shape.agents ? { agents: { ...shape.agents } } : {}),
     disallowedTools: [...new Set([...NEVER_OFFERED, ...(shape.disallowedTools ?? [])])],
     ...permissions(spec),
-    // The inline settings are permission rules only (never env or credentials), so the command line, which other users
+    // The inline settings are permission rules and the compaction window (never env or credentials), so the command line, which other users
     // of the machine can read, shows nothing secret. Kept on argv, as the live proof ran it: over stdin (`initialize`)
     // they would be sent again by every reattach's initialize, which is not yet proven against a running claude.
     settingsDelivery: "argv",

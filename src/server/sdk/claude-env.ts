@@ -8,6 +8,7 @@ import { execFile } from "node:child_process";
 import { accessSync, constants, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
+import { limit } from "../../shared/patience.ts";
 
 /** What a session gets of the office's environment: enough for `claude` to run and to find its own login. */
 export const CLAUDE_ENV_KEEP = ["HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "SHELL", "LANG", "TERM"] as const;
@@ -94,12 +95,12 @@ export function findInstalled(name: string, env: NodeJS.ProcessEnv = process.env
 }
 
 /** Asks the person's login shell where `claude` is, for an install neither the known homes nor PATH name. */
-export function claudeFromLoginShell(env: NodeJS.ProcessEnv = process.env, timeoutMs = 5000): Promise<string | null> {
+export function claudeFromLoginShell(env: NodeJS.ProcessEnv = process.env, timeoutMs = limit(5000)): Promise<string | null> {
   return fromLoginShell("claude", env, timeoutMs);
 }
 
 /** Asks the person's login shell where the command `name` is. */
-export function fromLoginShell(name: string, env: NodeJS.ProcessEnv = process.env, timeoutMs = 5000): Promise<string | null> {
+export function fromLoginShell(name: string, env: NodeJS.ProcessEnv = process.env, timeoutMs = limit(5000)): Promise<string | null> {
   if (!/^[a-z][a-z0-9-]*$/.test(name)) return Promise.resolve(null);
   const shell = env.SHELL?.trim() || "/bin/zsh";
   return new Promise((resolve) => {

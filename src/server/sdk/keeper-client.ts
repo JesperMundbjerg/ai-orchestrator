@@ -184,6 +184,7 @@ export class KeeperLink {
     }
     if ("seq" in value) {
       this.lastSeq = value.seq;
+      if (this.open === "attach" && value.seq < (this.hello?.next ?? 0) && hookQuestion(value.out)) return;
       const uuid = turnEnd(value.out);
       if (uuid === PI_SETTLED) this.settled.push(value.seq);
       else if (uuid) this.seqOf.set(uuid, value.seq);
@@ -202,6 +203,22 @@ export class KeeperLink {
 
   get seq(): number {
     return this.lastSeq;
+  }
+}
+
+/**
+ * Claude asking the office to run a hook. One asked before this office joined is never handed to it: an office before it
+ * answered, or it is still open and claude settles it itself at the `initialize` the attach opens with (a call refused with
+ * a retry notice, a prompt not submitted), whatever is answered. Handed on, the project's hooks ran again for each such call.
+ * Nothing is written to claude for it, so leaving it out allows nothing; what claude asks after the attach comes as ever.
+ */
+function hookQuestion(line: string): boolean {
+  if (!line.includes('"hook_callback"')) return false;
+  try {
+    const m = JSON.parse(line) as { type?: unknown; request?: { subtype?: unknown } };
+    return m.type === "control_request" && m.request?.subtype === "hook_callback";
+  } catch {
+    return false;
   }
 }
 
