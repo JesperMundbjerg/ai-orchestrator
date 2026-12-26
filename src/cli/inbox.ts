@@ -29,7 +29,7 @@ export const ASK_EXAMPLE = 'inbox comment ask ID "What: label the orbit in km or
 
 export const COMMENT_HELP = `inbox comment — close the loop on a page comment the office gave you (a message headed [Page comment ID])
 
-  inbox comment working ID        say you started on it
+  inbox comment working ID        say you started on it, also on one sent back (it says working already)
   inbox comment fixed ID --commit SHA --note "how it was fixed" [--explain "the fuller how"] [--url URL]
   inbox comment declined ID --note "why" [--explain "more"]
   inbox comment answered ID --note "the answer" [--explain "more"]

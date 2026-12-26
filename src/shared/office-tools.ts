@@ -275,7 +275,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
   tool({
     name: "comment", roles: ["crew", "lead"], feature: "comments", core: [],
-    description: "A page comment: show it with its conversation (since: after entry n), reply on it, or mark it. A founder comment turn is an instruction on that comment. fixed only once the commit is pushed to the integration branch; answered is for a question that needs no change; ask goes to the founder on the comment.",
+    description: "A page comment: show it and its conversation (since: after entry n), reply or mark it. A founder comment turn is an instruction on it. working when you start, one sent back too; fixed only once the commit is pushed to the integration branch; answered is for a question that needs no change; ask asks the founder on it.",
     parameters: Type.Object({
       id: str(), action: Type.Enum(["show", "reply", "working", "fixed", "answered", "declined", "ask"]), since: Type.Optional(Type.Integer()),
       note: opt("the reply, how it was fixed, the answer, why not, or the question"), commit: opt(), url: opt("where to open the fix"),

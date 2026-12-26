@@ -21,6 +21,10 @@ export type CommentEvent = (typeof COMMENT_EVENTS)[number];
 /** The founder acting on a comment the team has: its text goes again only to a session that does not hold it. */
 const FOLLOW_UPS: ReadonlySet<string> = new Set(["reply", "answered", "still-wrong", "still-unclear", "decline-not-accepted"]);
 
+/** A fix sent back, or a decline: its status says working before anyone has started on it. */
+const REOPENS: ReadonlySet<string> = new Set(["still-wrong", "decline-not-accepted"]);
+const MARK_AGAIN = "Whoever takes it marks it working when they start, though it says working already.";
+
 /** One comment as a page-comment message carries it, written by pagecomments.ts when the message is made. */
 export interface CommentFacts {
   comment: string;
@@ -75,7 +79,7 @@ export function storedFacts(raw: unknown): CommentFacts[] | undefined {
 
 /**
  * One comment's v2 turn. The comment itself and an edit give its text and open URL; a follow-up gives the founder's
- * words, and the text (with, for an answer, the question) and the open URL only where `held` says the session lacks them.
+ * words, for one sent back that its work is marked again, and the text (with, for an answer, the question) and the open URL only where `held` says the session lacks them.
  */
 export function commentTurn(f: CommentFacts, held: Held | null, thread: string, ageMin?: number): { envelope: Envelope; body: string; given: Given } {
   const followUp = f.event !== undefined && FOLLOW_UPS.has(f.event);
@@ -99,6 +103,7 @@ export function commentTurn(f: CommentFacts, held: Held | null, thread: string, 
       original ? imageLines(f.originalImages ?? []) : "",
       open ? `Open: ${open}` : "",
       f.follows ?? "",
+      f.event && REOPENS.has(f.event) ? MARK_AGAIN : "",
     ];
   return { envelope, body: parts.filter(Boolean).join("\n\n"), given: { comment: f.comment, revision: f.revision, original, open } };
 }

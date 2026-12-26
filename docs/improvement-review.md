@@ -49,7 +49,8 @@ by hand from the records below, say how, and do not add metrics or code as part 
 office kept that mark, and rounds fixed without one, are unknown in both: give their number beside the medians. The mark
 says when someone said they started, not that they worked from then on: someone may mark several comments at once and
 then take them one by one, so the later ones' waiting reads as working. Time spent on the founder's answer to a question
-falls in whichever part it was asked in.
+falls in whichever part it was asked in. Early figures have more unknowns: agents were first asked to mark one sent back
+on 2026-12-26, and a running lead reads its changed brief only when its session starts again.
 
 `still-wrong-per-comment@<scope>` counts, per comment added in the window, the times the founder sent a **fix** on it back
 as still wrong. A verdict on a round with no fix (an answer that was still unclear, a decline not accepted) is not a
