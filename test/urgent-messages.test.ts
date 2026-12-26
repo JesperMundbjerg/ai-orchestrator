@@ -32,6 +32,9 @@ const RULES = { defaultMode: null, allow: [], ask: [], deny: [], notes: [] };
 const bounded = { timeout: PATIENT_MS };
 const said = (m: SDKUserMessage) => String(m.message.content);
 
+/** Takes back the names the office drew for its agents, which may be the very ones a test gives them. */
+const unnamed = (world: World) => { for (const a of world.state().agents) world.updateAgent(a.id, { name: a.paneId! }); };
+
 /** A lead, Clara, and Tom, both in terminals; Ada, crew in the office, whose first message starts a turn that goes on until the test ends it. */
 async function office(t: TestContext, options: { moves?: () => ReadonlySet<string>; confirms?: boolean } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "ur-")));
@@ -58,6 +61,7 @@ async function office(t: TestContext, options: { moves?: () => ReadonlySet<strin
     world.updateAgent(world.state().agents.find((a) => a.paneId === paneId)!.id, { teamId, role, name });
     return world.state().agents.find((a) => a.name === name)!;
   };
+  unnamed(world);
   const clara = seat("p-clara", "Clara", "lead"), tom = seat("p-tom", "Tom", "member"), ada = seat(handle, "Ada", "member");
   const look = () => world.messages.deliver(world.state());
   const say = (text: string, urgent = false, from = clara) => world.messages.say(from, { to: "Ada", text, ...(urgent ? { urgent } : {}) });
@@ -315,6 +319,7 @@ test("the office restarts while a message is on its way: the next office follows
   await first.source.startAgent(handle, "Ada", "claude", []);
   const team = await first.world.createTeam({ name: "Lantern", standing: true });
   const seat = (paneId: string, name: string, role: "lead" | "member") => first.world.updateAgent(first.world.state().agents.find((a) => a.paneId === paneId)!.id, { teamId: team.id, role, name });
+  unnamed(first.world);
   const clara = seat("p-clara", "Clara", "lead");
   seat(handle, "Ada", "member");
   await first.source.prompt(handle, "slow 1500", { by: "founder" });

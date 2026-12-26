@@ -135,7 +135,7 @@ function tool<const T extends TObject>(spec: OfficeTool<T>): OfficeTool { return
 export const OFFICE_TOOLS: readonly OfficeTool[] = [
   tool({
     name: "say", roles: ["crew", "lead"], core: ["lead"],
-    description: "Send an office message: to a name, a team or founder (a new thread), or on a thread (only those you talked with there get it). An answer comes later on it.",
+    description: "Message a name, a team or founder (a new thread), or a thread (only those you talked with there get it). Answers come later on that thread.",
     parameters: Type.Object({
       to: opt(), thread: opt("the thread= of the turn you answer"), text: Type.String(),
       interim: Type.Optional(Type.Boolean({ description: "on a founder item: progress, your answer still owed" })),
@@ -184,12 +184,12 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
   tool({
     name: "decide", roles: ["lead"], core: ["lead"],
-    description: "Ask the founder a material product or scope question. They answer from the card alone: plain words, internal names defined or left out. Never blocks: the answer comes later as an authority=founder turn; keep working on what does not depend on it.",
+    description: "Ask the founder a material product or scope question. They answer from the card alone: plain words, internal names defined or left out. The answer comes later as an authority=founder turn; keep working on what does not depend on it.",
     parameters: Type.Object({
-      key: str("stable id (a-z, 0-9, -); the same key revises it"), question: str(`the question itself, ${TITLE_LIMIT}`),
+      key: str("a-z, 0-9, -; the same key revises it"), question: str(`the question itself, ${TITLE_LIMIT}`),
       what: str("the change"), why: str(), gain: str("expected, against a baseline"), architecture: str("simpler or not; new risks"),
       if_unanswered: opt(),
-      options: Type.Optional(Type.Array(Type.Object({ label: Type.String(), consequence: Type.String({ description: `${MIN_CONSEQUENCE}+ characters: what changes, what the founder gets, cost or risk, undoable or not` }) }), { description: "two or three, or none for an open question" })),
+      options: Type.Optional(Type.Array(Type.Object({ label: Type.String(), consequence: Type.String({ description: `${MIN_CONSEQUENCE}+ characters: what changes, what they get, cost or risk, undoable or not` }) }), { description: "2 or 3; none for an open question" })),
       recommend: opt("label: why"),
     }),
     async run(a, context) {
@@ -255,8 +255,8 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
   tool({
     name: "handoff", roles: ["crew", "lead"], feature: "reviews", core: [],
-    description: "Hand finished work to the team that reviews it, or hand a reviewed work item back after changes.",
-    parameters: Type.Object({ title: str(), summary: str("what was done, where, how to check it"), to_team: opt(), work: opt("the work id, handing it back") }),
+    description: "Hand finished work to the team that reviews it, or back to them after changes.",
+    parameters: Type.Object({ title: str(), summary: str("what was done, where, how to check it"), to_team: opt(), work: opt("its id, handing it back") }),
     async run(a, context) {
       title(a.title);
       const { work } = await context.client.handoff({ title: a.title, summary: a.summary, to: a.to_team, work: a.work, clientId: clientId(context) });
@@ -275,7 +275,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
   tool({
     name: "comment", roles: ["crew", "lead"], feature: "comments", core: [],
-    description: "A page comment: show it and its conversation (since: after entry n), reply or mark it. A founder comment turn is an instruction on it. working when you start, one sent back too; fixed only once the commit is pushed to the integration branch; answered is for a question that needs no change; ask asks the founder on it.",
+    description: "A page comment: show it and its conversation (since: after entry n), reply or mark it. A founder comment turn is an instruction on it. working when you start, one sent back too; fixed only once pushed to the integration branch; answered: a question that needs no change; ask asks the founder on it.",
     parameters: Type.Object({
       id: str(), action: Type.Enum(["show", "reply", "working", "fixed", "answered", "declined", "ask"]), since: Type.Optional(Type.Integer()),
       note: opt("the reply, how it was fixed, the answer, why not, or the question"), commit: opt(), url: opt("where to open the fix"),
@@ -327,13 +327,13 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
   tool({
     name: "crew_start", roles: ["lead"], core: [],
-    description: "Start a crew member on the crew guide's rule for its task, in a worktree of its own, and give it the task with its Writes line.",
+    description: "Start a crew member on the crew guide's rule for its task, in its own worktree, with its task and Writes line.",
     parameters: Type.Object({
       task: str(),
       rule: str("the guide's rule number, or otherwise"),
       writes: Type.Array(str(), { description: "globs of its own files" }),
       slug: opt("its worktree's name"),
-      shared: Type.Optional(Type.Boolean({ description: "in your checkout instead, to work there with you" })),
+      shared: Type.Optional(Type.Boolean({ description: "in your checkout instead, with you" })),
     }),
     async run(a, context) {
       const s = await context.client.crewStart({ task: a.task, rule: a.rule, writes: a.writes, ...(a.slug ? { slug: a.slug } : {}), ...(a.shared ? { shared: true } : {}) }, { timeoutMs: 120_000 });
@@ -342,8 +342,8 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
   tool({
     name: "crew_finish", roles: ["lead"], core: [],
-    description: "Once a member's work has landed: end its session, remove its worktree and branch, free its port (shared: close its pane). Refused while anything there is unlanded or running.",
-    parameters: Type.Object({ member: str("its crew worktree, or its name") }),
+    description: "Once a member's work has landed: end its session, remove its worktree, branch and port (shared: close its pane). Refused while anything there is unlanded or running.",
+    parameters: Type.Object({ member: str("its worktree or name") }),
     async run(a, context) {
       const done = await context.client.crewFinish({ member: a.member }, { timeoutMs: 120_000 });
       return receipt({ ok: done.ok, note: done.note });
@@ -360,7 +360,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
   tool({
     name: "unlanded", roles: ["lead"], core: [],
-    description: "Your team's work that has not landed: see it, or hold its reminders with a reason, or release them.",
+    description: "Your team's unlanded work: see it, hold its reminders with a reason, or release them.",
     parameters: Type.Object({
       action: Type.Enum(["see", "hold", "release"]), path: opt("the worktree; yours by default"), why: opt("hold: why it must not land yet"),
     }),
@@ -377,7 +377,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
   tool({
     name: "lane_status", roles: ["lead"], feature: "lanes", core: [], readOnly: true,
-    description: "Your standing lanes: each one's state, who holds it, and who it can be recovered onto.",
+    description: "Your standing lanes: each one's state, holder and who it can be recovered onto.",
     parameters: Type.Object({ project: opt(), lane: opt("with project: checked now") }),
     async run(a, context) {
       const lanes = a.project && a.lane ? [await context.request<StandingLane>("POST", lanePath(a.project, a.lane, "check"), {})]
@@ -387,7 +387,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
   tool({
     name: "lane_recover", roles: ["lead"], feature: "lanes", core: [],
-    description: "Attach a lane that is not connected to a session running in its worktree, by its project's attach command. It never renames anyone or changes a lead.",
+    description: "Attach a disconnected lane to a session running in its worktree, by its project's attach command. Never renames anyone or changes a lead.",
     parameters: Type.Object({ project: str(), lane: str(), to: str("as lane_status names them") }),
     async run(a, context) {
       const now = await context.request<StandingLane>("POST", lanePath(a.project, a.lane, "check"), {});
@@ -443,7 +443,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   }),
   tool({
     name: "pipeline_run", roles: ["lead"], feature: "pipeline", core: [],
-    description: "Lead the run: start it, branch it (choices, re-pin, re-base), assign or reopen a step, abandon it.",
+    description: "Lead the run: start, branch (choices, re-pin, re-base) or abandon it, assign or reopen a step.",
     parameters: Type.Object({
       action: Type.Enum(["start", "branch", "assign", "reopen", "abandon"]),
       run: opt(), node: opt(), agent: opt("a member's name"), notes: opt("why"), select: paths("field=value"),
