@@ -2,6 +2,7 @@
 // on their way for as long as the turn needs, confirmed by the harness or the conversation's record and counted once,
 // given again only when the session was cut and the record has nothing. Everything else waits for the turn's end, as before.
 
+import { PATIENT_MS } from "./patient.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -28,7 +29,7 @@ import { replay, result, scriptedClaude, state } from "./scripted-claude.ts";
 import { ScriptedPi } from "./scripted-pi.ts";
 
 const RULES = { defaultMode: null, allow: [], ask: [], deny: [], notes: [] };
-const bounded = { timeout: 20_000 };
+const bounded = { timeout: PATIENT_MS };
 const said = (m: SDKUserMessage) => String(m.message.content);
 
 /** A lead, Clara, and Tom, both in terminals; Ada, crew in the office, whose first message starts a turn that goes on until the test ends it. */

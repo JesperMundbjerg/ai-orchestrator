@@ -2,6 +2,7 @@
 // state model, steering, interrupt with its bound, permissions and their answers, live effort and model, a safe end, and
 // how failures read.
 
+import { WAIT_MS } from "./patient.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
@@ -42,7 +43,7 @@ function session(script: ClaudeScript = {}, options: DriverOptions = {}, spec: C
 const say = (said: Said, text = "hello", more: { name?: string; shouldQuery?: boolean } = {}) => ({ uuid: randomUUID(), text, said, ...more });
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-async function until(check: () => boolean, ms = 2000): Promise<void> {
+async function until(check: () => boolean, ms = WAIT_MS): Promise<void> {
   const start = Date.now();
   while (!check()) {
     if (Date.now() - start > ms) throw new Error("timed out waiting");

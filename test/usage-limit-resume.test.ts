@@ -4,6 +4,7 @@
 // needs seeing to. The stop outlives the office, a reattach and a login. The clock is a fake one, claude a scripted one or,
 // where the office goes and comes back, the fake claude CLI behind a real keeper. No model, no network.
 
+import { PATIENT_MS } from "./patient.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -135,7 +136,7 @@ async function office(t: TestContext, names: string[] = ["Ada"]) {
   };
 }
 
-test("a session its usage limit stopped says when it carries on, is left alone until then, and gets one turn after the reset, from the office", { timeout: 20_000 }, async (t) => {
+test("a session its usage limit stopped says when it carries on, is left alone until then, and gets one turn after the reset, from the office", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t);
   await o.stop();
   assert.equal(o.agent().status, "blocked");
@@ -158,14 +159,14 @@ test("a session its usage limit stopped says when it carries on, is left alone u
   assert.equal(o.said().length, 2, "and never a second");
 });
 
-test("a Mac asleep over the reset: the first sweep after it wakes carries the session on", { timeout: 20_000 }, async (t) => {
+test("a Mac asleep over the reset: the first sweep after it wakes carries the session on", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t);
   await o.stop();
   o.limit.now = null;
   assert.deepEqual(await o.sweepAt(RESET + 9 * 60 * MIN), ["Ada"], "by the clock, though no sweep ran for hours");
 });
 
-test("in a short background wake nobody is let on; the Mac fully awake, or not telling, is no hindrance, and it is asked only when someone is due", { timeout: 20_000 }, async (t) => {
+test("in a short background wake nobody is let on; the Mac fully awake, or not telling, is no hindrance, and it is asked only when someone is due", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t);
   await o.sweepAt(T0);
   await o.stop();
@@ -188,7 +189,7 @@ test("in a short background wake nobody is let on; the Mac fully awake, or not t
   assert.deepEqual(await o.sweepAt(RESET + MIN), ["Ada"], "one that cannot be asked holds nobody back either");
 });
 
-test("one started while the Mac is asked gets no second turn, and two sweeps at once let nobody on twice", { timeout: 20_000 }, async (t) => {
+test("one started while the Mac is asked gets no second turn, and two sweeps at once let nobody on twice", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t);
   await o.stop();
   o.limit.now = null;
@@ -204,7 +205,7 @@ test("one started while the Mac is asked gets no second turn, and two sweeps at 
   assert.equal(o.said().length, 2);
 });
 
-test("until the reset, agents' and the office's messages wait instead of being refused; one that waited is the start, and no notice is sent", { timeout: 20_000 }, async (t) => {
+test("until the reset, agents' and the office's messages wait instead of being refused; one that waited is the start, and no notice is sent", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t);
   await o.stop();
   const m = o.world.messages.notice(o.agent().id, "Your run landed: take the next one.");
@@ -222,7 +223,7 @@ test("until the reset, agents' and the office's messages wait instead of being r
   assert.equal(o.said().length, 2);
 });
 
-test("a message that needs no action starts no turn, so the office's notice still goes, with it", { timeout: 20_000 }, async (t) => {
+test("a message that needs no action starts no turn, so the office's notice still goes, with it", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t);
   await o.stop();
   o.world.messages.notice(o.agent().id, "The pin was moved.", undefined, "fyi");
@@ -233,7 +234,7 @@ test("a message that needs no action starts no turn, so the office's notice stil
   assert.match(o.said()[1]!, /The pin was moved/);
 });
 
-test("a note never starts a session its limit stopped, before or after the reset: it goes with the office's notice, or with a message that needs action", { timeout: 20_000 }, async (t) => {
+test("a note never starts a session its limit stopped, before or after the reset: it goes with the office's notice, or with a message that needs action", { timeout: PATIENT_MS }, async (t) => {
   for (const message of [false, true]) {
     const o = await office(t);
     // Within the hour of its stop, so it is the stop that holds the note, not the long quiet.
@@ -255,7 +256,7 @@ test("a note never starts a session its limit stopped, before or after the reset
   }
 });
 
-test("with no reset known a note does not start a stopped session either: the office's try does, with it", { timeout: 20_000 }, async (t) => {
+test("with no reset known a note does not start a stopped session either: the office's try does, with it", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t);
   o.limit.now = { error: () => assistantError("rate_limit") };
   await o.stop();
@@ -271,7 +272,7 @@ test("with no reset known a note does not start a stopped session either: the of
   assert.ok(o.said()[1]!.includes(LIMIT_RESET_TEXT));
 });
 
-test("what waits for the reset is no undelivered message and is not given up on; its sender hears when it comes, and the team tool says when the member carries on", { timeout: 20_000 }, async (t) => {
+test("what waits for the reset is no undelivered message and is not given up on; its sender hears when it comes, and the team tool says when the member carries on", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t, ["Ada", "Bo"]);
   const [ada, bo] = [o.agent("Ada"), o.agent("Bo")];
   const team = await o.world.createTeam({ name: "Search", standing: true });
@@ -295,7 +296,7 @@ test("what waits for the reset is no undelivered message and is not given up on;
   assert.deepEqual(undelivered.gone(o.world.state(), later, new Set(), 1), [], "nor is anything given up on");
 });
 
-test("a limit of the whole account lifted early: another session's turn that goes well lets the others on, once; a turn begun before, one model's limit or a fill-in reply shows nothing", { timeout: 20_000 }, async (t) => {
+test("a limit of the whole account lifted early: another session's turn that goes well lets the others on, once; a turn begun before, one model's limit or a fill-in reply shows nothing", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t, ["Ada", "Bo", "Cy"]);
   const good = (model = "claude-opus-5-6") => ({ ...toolUse("t"), message: { role: "assistant", model, content: [] } });
   o.limit.hold = true;
@@ -334,7 +335,7 @@ test("a limit of the whole account lifted early: another session's turn that goe
   assert.deepEqual(await o.sweepAt(T0 + 30 * MIN), [], "refused once more, it waits for the reset");
 });
 
-test("the founder's own words go in at once: refused, the session waits for the same reset; taken, that was its start", { timeout: 20_000 }, async (t) => {
+test("the founder's own words go in at once: refused, the session waits for the same reset; taken, that was its start", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t);
   await o.stop();
   o.world.messages.tell(o.agent().id, { text: "I bought more, carry on." });
@@ -351,7 +352,7 @@ test("the founder's own words go in at once: refused, the session waits for the 
   assert.equal(o.said().length, 3);
 });
 
-test("a session the founder stopped stays stopped, whether before the limit or while it stood on it", { timeout: 20_000 }, async (t) => {
+test("a session the founder stopped stays stopped, whether before the limit or while it stood on it", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t, ["Ada", "Bo"]);
   await o.stop("Ada");
   await o.source.interrupt(o.handle("Ada"));
@@ -373,7 +374,7 @@ test("a session the founder stopped stays stopped, whether before the limit or w
   assert.equal(o.said("Ada").length, 2);
 });
 
-test("only a session cut on its limit is carried on: not one that ended, was closed, finished its turn, or whose account needs seeing to", { timeout: 20_000 }, async (t) => {
+test("only a session cut on its limit is carried on: not one that ended, was closed, finished its turn, or whose account needs seeing to", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t, ["Ada", "Bo", "Cy"]);
   await o.stop("Ada");
   await o.source.closePane(o.handle("Ada"));
@@ -388,7 +389,7 @@ test("only a session cut on its limit is carried on: not one that ended, was clo
   assert.deepEqual(await o.sweepAt(RESET + 300 * MIN), []);
 });
 
-test("refused again after the reset: it waits for the new reset, one turn per stop", { timeout: 20_000 }, async (t) => {
+test("refused again after the reset: it waits for the new reset, one turn per stop", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t);
   await o.stop();
   const next = RESET + 5 * 60 * MIN;
@@ -403,7 +404,7 @@ test("refused again after the reset: it waits for the new reset, one turn per st
   await until(() => o.record().usageStop === null, "the turn to end", 3000);
 });
 
-test("a brief limit is tried again within minutes, slower each time; no allowance is said to be spent", { timeout: 20_000 }, async (t) => {
+test("a brief limit is tried again within minutes, slower each time; no allowance is said to be spent", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t);
   o.limit.now = { error: briefError };
   o.meters.until = RESET;
@@ -418,7 +419,7 @@ test("a brief limit is tried again within minutes, slower each time; no allowanc
   assert.equal(o.record().usageStop!.resetsAt, null, "the meters are not asked about a brief limit");
 });
 
-test("with no reset from the harness, the office's meter says it; with neither, a slow pace", { timeout: 20_000 }, async (t) => {
+test("with no reset from the harness, the office's meter says it; with neither, a slow pace", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t, ["Ada", "Bo"]);
   o.limit.now = { error: () => assistantError("rate_limit") };
   await o.stop("Ada");
@@ -434,7 +435,7 @@ test("with no reset from the harness, the office's meter says it; with neither, 
   assert.deepEqual(await o.sweepAt(RESET + MIN), ["Ada"]);
 });
 
-test("leads go first, then the longest stopped, a few in each sweep; messages that waited are let go at the same pace", { timeout: 20_000 }, async (t) => {
+test("leads go first, then the longest stopped, a few in each sweep; messages that waited are let go at the same pace", { timeout: PATIENT_MS }, async (t) => {
   const names = ["Ada", "Bo", "Cy", "Di", "Ed"];
   const o = await office(t, names);
   for (const [i, name] of names.entries()) { o.clock.at = T0 + i * 1000; await o.stop(name); }
@@ -492,7 +493,7 @@ test("a harness that keeps giving a reset just ahead makes no loop: each refusal
   assert.deepEqual([1, 2, 3, 9].map((n) => (dueAt(stop(n)) - T0) / MIN), [4, 8, 16, 60]);
 });
 
-test("the whole office, as main.ts builds it, carries a stopped session on in its sweep, by its own meters", { timeout: 20_000 }, async (t) => {
+test("the whole office, as main.ts builds it, carries a stopped session on in its sweep, by its own meters", { timeout: PATIENT_MS }, async (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "uo-")));
   const claude = scriptedClaude({ onInput: (m, at) => {
     at.emit(state("running"));
@@ -566,7 +567,7 @@ function startOf(pid: number): string | null {
   } catch { return null; }
 }
 
-test("the stop outlives an office restart and a reattach, and a login after a reboot", { timeout: 40_000 }, async (t) => {
+test("the stop outlives an office restart and a reattach, and a login after a reboot", { timeout: PATIENT_MS }, async (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "ur-")));
   const home = join(root, "h");
   const cwd = join(root, "w");
@@ -671,7 +672,7 @@ const spec: ClaudeSessionSpec = {
 };
 const say = (d: { deliver: ClaudeDriver["deliver"] }) => d.deliver({ uuid: randomUUID(), text: "Go.", said: { by: "agent", agentId: "a1" } });
 
-test("claude's reset is read from the refused reply or the event before it, and a brief limit is told from a spent allowance", { timeout: 20_000 }, async () => {
+test("claude's reset is read from the refused reply or the event before it, and a brief limit is told from a spent allowance", { timeout: PATIENT_MS }, async () => {
   const event = (status: string) => ({ type: "rate_limit_event", rate_limit_info: { status, resetsAt: RESET / 1000, rateLimitType: "five_hour" }, uuid: randomUUID(), session_id: "s" });
   const cases: Array<[string, unknown[], string, unknown]> = [
     ["the reply", [spentError(RESET)], "error", { spent: true, resetsAt: RESET, accountWide: true }],
@@ -696,7 +697,7 @@ test("claude's reset is read from the refused reply or the event before it, and 
   }
 });
 
-test("Codex's spent allowance and brief limit, and Pi's with the time it gives, are told the same way", { timeout: 20_000 }, async () => {
+test("Codex's spent allowance and brief limit, and Pi's with the time it gives, are told the same way", { timeout: PATIENT_MS }, async () => {
   for (const [kind, limit] of [["usageLimitExceeded", { spent: true, resetsAt: null }], ["rateLimitExceeded", { spent: false, resetsAt: null }], ["unauthorized", null]] as const) {
     const server = new ScriptedAppServer({ turn: "held" });
     const d = new CodexDriver({ cwd: "/w", executable: "/person/bin/codex", env: { HOME: "/person" }, spawn: server.spawn }, () => {}, { wedgeMs: 200, settleMs: 20, graceMs: 200, openMs: 300 });

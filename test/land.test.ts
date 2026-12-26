@@ -1,4 +1,5 @@
 // `npm run land` on scratch repositories with a stand-in office (land-stand-in.ts): never this repository, never the office.
+import "./patient.ts";
 import { describe, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";

@@ -1,6 +1,7 @@
 // Shared setup for the tests: git, a temporary office, a fake herdr, a race-free port and a wait that fails.
 // Test-only. Nothing here asserts anything; a test's own assertions say what it checks.
 
+import { WAIT_MS } from "./patient.ts";
 import type { TestContext } from "node:test";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -161,7 +162,7 @@ export function closeServer(server: Server): Promise<void> {
 
 /** Waits until `check` is true. Unlike a silent poll, it throws when `ms` pass first, so a timeout is never mistaken for a pass. */
 export async function waitFor(check: () => boolean | Promise<boolean>, options: { ms?: number; every?: number; what?: string } = {}): Promise<void> {
-  const { ms = 30_000, every = 20, what = "the condition" } = options;
+  const { ms = WAIT_MS, every = 20, what = "the condition" } = options;
   const end = Date.now() + ms;
   while (!(await check())) {
     if (Date.now() > end) throw new Error(`timed out after ${ms} ms waiting for ${what}`);

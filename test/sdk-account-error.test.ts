@@ -5,6 +5,7 @@
 // office's deliveries, messages and the founder's replies, as its harness does: the next one clears the stop, so "the limits
 // are back, carry on" reaches it.
 
+import { PATIENT_MS } from "./patient.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -94,7 +95,7 @@ async function office(t: TestContext) {
   return { repo, sessions, inbox, world, source, limit, inputs, herdrLive, typed, notices, ada, agent };
 }
 
-test("a session its usage limit stopped says so on the agent, its lane, its team's line and the founder's notification, never stuck at a prompt or waiting on the founder", { timeout: 30_000 }, async (t) => {
+test("a session its usage limit stopped says so on the agent, its lane, its team's line and the founder's notification, never stuck at a prompt or waiting on the founder", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t);
   const team = await o.world.createTeam({ name: "Mission Control", standing: true });
   o.world.updateAgent(o.agent(o.ada).id, { teamId: team.id, role: "lead" });
@@ -120,7 +121,7 @@ test("a session its usage limit stopped says so on the agent, its lane, its team
   assert.ok(!JSON.stringify(state).includes("rate_limit"), "claude's own code is not what the office shows");
 });
 
-test("a session its usage limit stopped still takes the founder's reply and the lead's messages; the next one clears the stop and it carries on, while a herdr agent stuck at a prompt is never typed into", { timeout: 30_000 }, async (t) => {
+test("a session its usage limit stopped still takes the founder's reply and the lead's messages; the next one clears the stop and it carries on, while a herdr agent stuck at a prompt is never typed into", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t);
   await o.source.prompt(o.ada, "Start on the search page.");
   await until(() => o.agent(o.ada).stoppedWhy !== undefined, "Ada stopped", 5000);
@@ -179,7 +180,7 @@ const spec: ClaudeSessionSpec = {
 };
 const say = (d: { deliver: ClaudeDriver["deliver"] }, words: string) => d.deliver({ uuid: randomUUID(), text: words, said: { by: "agent", agentId: "a1" } });
 
-test("claude's account errors are said in plain words while the session is stopped, and free; the next delivery clears them", { timeout: 20_000 }, async () => {
+test("claude's account errors are said in plain words while the session is stopped, and free; the next delivery clears them", { timeout: PATIENT_MS }, async () => {
   const words: Array<[string, string]> = [
     ["rate_limit", "usage limit reached"],
     ["authentication_failed", "account needs attention: its sign-in failed"],
@@ -209,7 +210,7 @@ test("claude's account errors are said in plain words while the session is stopp
   await d.end();
 });
 
-test("Codex's usage limit and sign-in, and Pi's spent allowance and failed sign-in, are said the same way, free, and cleared by the next delivery", { timeout: 20_000 }, async () => {
+test("Codex's usage limit and sign-in, and Pi's spent allowance and failed sign-in, are said the same way, free, and cleared by the next delivery", { timeout: PATIENT_MS }, async () => {
   for (const [kind, why] of [["usageLimitExceeded", "usage limit reached"], ["unauthorized", "account needs attention: its sign-in failed"]] as const) {
     const server = new ScriptedAppServer({ turn: "held" });
     const d = new CodexDriver({ cwd: "/w", executable: "/person/bin/codex", env: { HOME: "/person" }, spawn: server.spawn }, () => {}, { wedgeMs: 200, settleMs: 20, graceMs: 200, openMs: 300 });

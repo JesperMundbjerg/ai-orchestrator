@@ -14,6 +14,7 @@ import type { Harness, WorldAgent, WorldState } from "../shared/types.ts";
 import { HARNESS_INFO } from "../shared/harnesses.ts";
 import { DEFAULT_ROOTS } from "./models.ts";
 import { laneAgent, type LaneRegistration } from "./queue.ts";
+import { limit } from "../shared/patience.ts";
 
 /** The line every factual handoff carries, so the new session knows what it is reading. */
 export const FACTUAL_NOTICE = "The old session could not write a handoff (its model is unavailable). Read the old transcript's last part before acting, and do not redo finished work.";
@@ -76,7 +77,7 @@ function lanesOf(agent: WorldAgent, state: WorldState, registered: LaneRegistrat
 
 function git(cwd: string, args: string[]): string {
   try {
-    return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 4 * 1024 * 1024 }).trimEnd();
+    return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout: limit(10_000), stdio: ["ignore", "pipe", "pipe"], maxBuffer: 4 * 1024 * 1024 }).trimEnd();
   } catch (err) {
     const e = err as { stderr?: string; message: string };
     return `(unavailable: ${(str(e.stderr).trim() || e.message).split("\n")[0]})`;

@@ -13,6 +13,7 @@ import { readlink } from "node:fs/promises";
 import { promisify } from "node:util";
 import type { HeadlessBrowser, MachineState, WorldState } from "../shared/types.ts";
 import { InboxError } from "./errors.ts";
+import { limit } from "../shared/patience.ts";
 
 const run = promisify(execFile);
 
@@ -541,7 +542,7 @@ function fingerprint(s: MachineState): string {
 async function readPs(): Promise<string> {
   // -ww: the whole command line, however long, so the flags that mark a headless browser are seen.
   const args = process.platform === "linux" ? ["-eww", "-o", "pid=,ppid=,pcpu=,rss=,etime=,args="] : ["-axww", "-o", "pid=,ppid=,pcpu=,rss=,etime=,command="];
-  const { stdout } = await run("ps", args, { timeout: 5000, maxBuffer: 50_000_000 });
+  const { stdout } = await run("ps", args, { timeout: limit(5000), maxBuffer: 50_000_000 });
   return stdout;
 }
 
@@ -559,7 +560,7 @@ export async function readCwds(pids: number[]): Promise<Map<number, string | nul
   }
   let text: string;
   try {
-    ({ stdout: text } = await run("lsof", ["-a", "-d", "cwd", "-p", pids.join(","), "-F", "pn"], { timeout: 5000, maxBuffer: 5_000_000 }));
+    ({ stdout: text } = await run("lsof", ["-a", "-d", "cwd", "-p", pids.join(","), "-F", "pn"], { timeout: limit(5000), maxBuffer: 5_000_000 }));
   } catch (err) {
     // lsof exits 1 when some processes could not be read, but still prints the rest.
     text = String((err as { stdout?: string }).stdout ?? "");
@@ -568,7 +569,7 @@ export async function readCwds(pids: number[]): Promise<Map<number, string | nul
   const silent = pids.filter((pid) => !found.has(pid));
   if (silent.length) {
     // ps exits 1 when one of them has gone, and still prints the rest.
-    const listed = await run("ps", ["-o", "pid=,uid=", "-p", silent.join(",")], { timeout: 5000 }).then((r) => r.stdout, (err) => String((err as { stdout?: string }).stdout ?? ""));
+    const listed = await run("ps", ["-o", "pid=,uid=", "-p", silent.join(",")], { timeout: limit(5000) }).then((r) => r.stdout, (err) => String((err as { stdout?: string }).stdout ?? ""));
     for (const line of listed.trim().split("\n")) {
       const [pid, uid] = line.trim().split(/\s+/).map(Number);
       if (pid && uid !== undefined && uid !== process.getuid!()) found.set(pid, null);

@@ -8,6 +8,7 @@ import {
 } from "./agent-protocol.ts";
 import { inboxCommand } from "./pipeline-cli.ts";
 import { envelopeFor, render, tagLine, type Said } from "./envelope.ts";
+import { limit } from "./patience.ts";
 
 export function serviceUrl(): string {
   return process.env.INBOX_URL ?? `http://127.0.0.1:${process.env.INBOX_PORT ?? 4870}`;
@@ -88,7 +89,7 @@ function transport(options: AgentClientOptions) {
   // Resolve once, not a process-global environment lookup on each request.
   const baseUrl = (options.baseUrl ?? serviceUrl()).replace(/\/+$/, "");
   const fetcher = options.fetch ?? globalThis.fetch;
-  const timeoutMs = options.timeoutMs ?? 5000;
+  const timeoutMs = options.timeoutMs ?? limit(5000);
   const attempt = async (method: string, path: string, body: unknown, request: RequestOptions, responseSchema: Schema<unknown> | undefined, ms: number): Promise<unknown> => {
     let encoded: string | undefined;
     try { encoded = method === "GET" ? undefined : JSON.stringify(body); }
@@ -209,10 +210,10 @@ export function createAgentRequest(options: AgentClientOptions = {}): AgentReque
   return async <T>(method: "GET" | "POST", path: string, body?: unknown, request?: RequestOptions) =>
     await send(method, path, body, request, legacyResponse(method, path)) as T;
 }
-export async function call<T>(path: string, body: unknown, timeoutMs = 5000): Promise<T> {
+export async function call<T>(path: string, body: unknown, timeoutMs = limit(5000)): Promise<T> {
   return await transport({ timeoutMs })("POST", path, body, {}, legacyResponse("POST", path)) as T;
 }
-export async function get<T>(path: string, timeoutMs = 5000): Promise<T> {
+export async function get<T>(path: string, timeoutMs = limit(5000)): Promise<T> {
   return await transport({ timeoutMs })("GET", path, undefined, {}, legacyResponse("GET", path)) as T;
 }
 export const fetchReplies = (session: SessionInput, mode: "live" | "boundary" | "pull") =>

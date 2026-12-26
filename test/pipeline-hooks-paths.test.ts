@@ -1,6 +1,7 @@
 // The installer's committed output names no machine or checkout path; this machine's node, runner,
 // config and inbox command live in the main checkout's ignored .review-inbox-pipeline/, which every
 // worktree finds through the Git common dir. All repos and HOMEs here are temporary.
+import "./patient.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, chmodSync, realpathSync } from "node:fs";

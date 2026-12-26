@@ -4,6 +4,7 @@
 // question its extension asks answered by the founder; refused where it cannot run. The scripted Pi stands in for most
 // (no process, no model); the last tests run the fake pi CLI behind a real keeper, so the office can go and come back.
 
+import { PATIENT_MS } from "./patient.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -25,7 +26,7 @@ import { alive, until } from "./keeper-helpers.ts";
 import { type PiScript, ScriptedPi } from "./scripted-pi.ts";
 
 const RULES = { defaultMode: null, allow: [], ask: [], deny: [], notes: [] };
-const bounded = { timeout: 15_000 };
+const bounded = { timeout: PATIENT_MS };
 const FLAGS = ["--model", "openai-codex/gpt-6-luna:high", "--append-system-prompt", "You are on the search team.", "--inbox-talk", "2"];
 
 function scripted(t: TestContext, script: PiScript = {}) {
@@ -232,7 +233,7 @@ function keeperOffice(t: TestContext) {
   return { root, cwd, log, sessions, handles, office, conversations: () => conversations, reset: () => (conversations = 0) };
 }
 
-test("a Pi session behind its keeper: the office reads its session file, restarts and reattaches it with nothing handed over twice, and ends it", { timeout: 30_000 }, async (t) => {
+test("a Pi session behind its keeper: the office reads its session file, restarts and reattaches it with nothing handed over twice, and ends it", { timeout: PATIENT_MS }, async (t) => {
   const k = keeperOffice(t);
   const first = k.office();
   const handle = first.open(k.cwd, { harness: "pi" });

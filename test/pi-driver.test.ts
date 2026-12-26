@@ -1,3 +1,4 @@
+import { PATIENT_MS, WAIT_MS } from "./patient.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { PassThrough, Writable } from "node:stream";
@@ -10,9 +11,9 @@ import { PiPeer } from "../src/server/sdk/pi-rpc.ts";
 import { type PiScript, ScriptedPi } from "./scripted-pi.ts";
 
 /** A regression here must fail, not leave the scripted Pi waiting on an answer for ever. */
-const bounded = { timeout: 10_000 };
+const bounded = { timeout: PATIENT_MS };
 const tick = () => new Promise((resolve) => setImmediate(resolve));
-async function until(check: () => boolean, what: string, ms = 2000): Promise<void> {
+async function until(check: () => boolean, what: string, ms = WAIT_MS): Promise<void> {
   const end = Date.now() + ms;
   while (!check()) {
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);

@@ -26,6 +26,7 @@ import {
   afterCall, afterFailure, afterWords, atEnd, atPrompt, atStop, beforeCall, beforeWords, fingerprintOf, HOOK_EVENTS, type HookEvent, type HookPart, type HookRuns, type KeptFile,
   type KeptHook, type KeptSet, loadRuns, longest, type NotRunHook, OFFICE_AWAY_SECONDS, promptBlockedWords, runsAt, SESSION_END_REASON, SET_FILE, sha256, TREE, turnInput,
 } from "./hook-steps.ts";
+import { limit } from "../../shared/patience.ts";
 
 export const HOOK_TIMEOUT_DEFAULT_SECONDS = 60;
 export const HOOK_TIMEOUT_MAX_SECONDS = 600;
@@ -81,7 +82,7 @@ class Committed {
 }
 
 function git(root: string, args: string[]): Buffer {
-  return execFileSync("git", ["-C", root, ...args], { maxBuffer: 4 * HOOK_FILE_MAX_BYTES, timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] });
+  return execFileSync("git", ["-C", root, ...args], { maxBuffer: 4 * HOOK_FILE_MAX_BYTES, timeout: limit(10_000), stdio: ["ignore", "pipe", "pipe"] });
 }
 
 /** A run of characters a shell reads as one word's text, quotes and expansions included. */

@@ -14,6 +14,7 @@ import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { KEEPER_FILES, type KeeperRecord } from "../../keeper/protocol.ts";
 import type { KnownSession } from "../records/transcripts.ts";
+import { limit } from "../../shared/patience.ts";
 
 export const SDK_HARNESSES = ["claude", "codex", "pi"] as const;
 export type SdkHarness = (typeof SDK_HARNESSES)[number];
@@ -129,7 +130,7 @@ export interface Processes {
 function ps(pid: number, field: string): string | null {
   if (!Number.isSafeInteger(pid) || pid <= 1) return null;
   try {
-    const out = execFileSync("ps", ["-ww", "-p", String(pid), "-o", `${field}=`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { LC_ALL: "C", PATH: "/bin:/usr/bin" }, timeout: 2000 }).trim();
+    const out = execFileSync("ps", ["-ww", "-p", String(pid), "-o", `${field}=`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { LC_ALL: "C", PATH: "/bin:/usr/bin" }, timeout: limit(2000) }).trim();
     return out || null;
   } catch { return null; }
 }

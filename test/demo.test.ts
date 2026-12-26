@@ -1,3 +1,4 @@
+import { PATIENT_MS } from "./patient.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -23,7 +24,7 @@ test("demo illustrations are purpose-made PNGs and the preview promises only sta
   assert.match(preview.setup!, /No drag-and-drop/);
 });
 
-test("demo starts its own isolated office, ignores live settings, and removes its database on close", { timeout: 20_000 }, async (t) => {
+test("demo starts its own isolated office, ignores live settings, and removes its database on close", { timeout: PATIENT_MS }, async (t) => {
   const other = mkdtempSync(join(tmpdir(), "demo-parent-data-"));
   const sentinel = join(other, "inbox.sqlite");
   writeFileSync(sentinel, "must not touch this existing database");

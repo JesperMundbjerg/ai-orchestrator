@@ -5,6 +5,7 @@
 // the turn to go on; the office runs the hooks at a session's end itself. Tested with a real hook script in a scratch
 // repository, scripted harnesses that call the hooks as claude 2.1.353 was seen to (live, 2026-12-21), and a fake Pi.
 
+import { PATIENT_MS } from "./patient.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -124,7 +125,7 @@ test("a hook's answer at a prompt and at a stop is read as Claude Code reads it"
   assert.equal(stopAnswer({ ran: false, why: "start", detail: "no such program" }).kind, "note");
 });
 
-test("a session keeps its project's committed prompt, stop and end hooks: claude's callbacks add context, block a prompt, ask a turn to go on, and report a hook that fails", { timeout: 30_000 }, async (t) => {
+test("a session keeps its project's committed prompt, stop and end hooks: claude's callbacks add context, block a prompt, ask a turn to go on, and report a hook that fails", { timeout: PATIENT_MS }, async (t) => {
   const p = project(t);
   const { read, ref, folder, loaded } = kept(p);
   assert.deepEqual(read.set.hooks.map((h) => [h.event, h.matcher, h.timeout]), [["UserPromptSubmit", "", 20], ["Stop", "", 10], ["SessionEnd", "", 10]]);
@@ -193,7 +194,7 @@ function claudeWithPromptHooks(cwd: string, sessionId: () => string): ClaudeScri
   };
 }
 
-test("the office's deliveries run a Claude session's prompt hooks once each: one a hook blocks fails at once with its words, and the session ends with its end hooks run by the office", { timeout: 60_000 }, async (t) => {
+test("the office's deliveries run a Claude session's prompt hooks once each: one a hook blocks fails at once with its words, and the session ends with its end hooks run by the office", { timeout: PATIENT_MS }, async (t) => {
   const p = project(t);
   const db = openDatabase(":memory:");
   t.after(() => db.close());
@@ -234,7 +235,7 @@ test("the office's deliveries run a Claude session's prompt hooks once each: one
   assert.deepEqual(logs.filter((l) => /did not run/.test(l)), []);
 });
 
-test("Pi's prompts and run ends reach the same hooks through the office's extension: context after the prompt, a blocked delivery named, a stop's ask answered once the run settles", { timeout: 30_000 }, async (t) => {
+test("Pi's prompts and run ends reach the same hooks through the office's extension: context after the prompt, a blocked delivery named, a stop's ask answered once the run settles", { timeout: PATIENT_MS }, async (t) => {
   const p = project(t);
   const { ref, folder } = kept(p);
   type Handler = (event: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<Record<string, unknown> | undefined> | void;
@@ -285,7 +286,7 @@ test("Pi's prompts and run ends reach the same hooks through the office's extens
   assert.equal(p.logged().length, runs, "a run stopped or failed runs no stop hook");
 });
 
-test("a Pi delivery a project hook blocks fails at once with the hook's words and frees the session; its end hooks run with Pi's own session id", { timeout: 30_000 }, async (t) => {
+test("a Pi delivery a project hook blocks fails at once with the hook's words and frees the session; its end hooks run with Pi's own session id", { timeout: PATIENT_MS }, async (t) => {
   const p = project(t);
   const db = openDatabase(":memory:");
   t.after(() => db.close());

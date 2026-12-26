@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import type { ReviewExcerpt, Team, Work, WorldAgent } from "../shared/types.ts";
 import { isReviewHelper } from "../shared/review.ts";
 import { reviewExcerpt } from "./review-excerpt.ts";
+import { limit } from "../shared/patience.ts";
 
 const SLOT_MS = 20_000;
 const LIST_TTL_MS = 60_000;
@@ -14,7 +15,7 @@ type FileLists = { root: string | null; changed: string[]; tracked: string[] };
 type CacheEntry = { at: number; files: FileLists | null; pending: Promise<void> | null };
 type Git = (cwd: string, args: string[]) => Promise<string>;
 const git: Git = (cwd, args) => new Promise((accept, reject) => {
-  execFile("git", args, { cwd, encoding: "utf8", timeout: 2000, maxBuffer: 4 * 1024 * 1024 },
+  execFile("git", args, { cwd, encoding: "utf8", timeout: limit(2000), maxBuffer: 4 * 1024 * 1024 },
     (error, stdout) => error ? reject(error) : accept(stdout));
 });
 

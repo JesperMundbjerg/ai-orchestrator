@@ -1,4 +1,5 @@
 // A page comment is not called fixed over a newer word the one who fixes it has not read (DESIGN, same words).
+import "./patient.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";

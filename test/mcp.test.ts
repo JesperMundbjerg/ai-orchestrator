@@ -1,3 +1,4 @@
+import { WAIT_MS } from "./patient.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -83,7 +84,7 @@ async function served(o: Awaited<ReturnType<typeof office>>, name: string, seatM
   o.clients.push(client);
   const names = async () => (await client.listTools()).tools.map((x) => x.name);
   /** Waits for the next re-list notice, or fails after a while. */
-  const relist = () => new Promise<void>((done, fail) => { const at = setTimeout(() => fail(new Error("no tools/list_changed")), 3_000); wake = () => { clearTimeout(at); wake = null; done(); }; });
+  const relist = () => new Promise<void>((done, fail) => { const at = setTimeout(() => fail(new Error("no tools/list_changed")), WAIT_MS); wake = () => { clearTimeout(at); wake = null; done(); }; });
   return { client, names, relist, changed: () => changed };
 }
 

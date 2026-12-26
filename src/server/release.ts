@@ -11,6 +11,7 @@ import type { ReleaseChecks, ReleasePr, ReleasePressed, ReleaseView } from "../s
 import type { WorldAgent, WorldState } from "../shared/types.ts";
 import { InboxError } from "./errors.ts";
 import { checkoutOf } from "./worktrees.ts";
+import { limit } from "../shared/patience.ts";
 
 const run = promisify(execFile);
 
@@ -41,7 +42,7 @@ const MAIN = "refs/remotes/origin/main";
 export type Gh = (args: string[], cwd: string) => Promise<string>;
 
 const runGh: Gh = async (args, cwd) => (await run("gh", args, {
-  cwd, timeout: COMMAND_MS, maxBuffer: 8 * 1024 * 1024,
+  cwd, timeout: limit(COMMAND_MS), maxBuffer: 8 * 1024 * 1024,
   env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" },
 })).stdout;
 
@@ -96,7 +97,7 @@ function ghProblem(err: unknown): string {
 
 async function git(cwd: string, args: string[]): Promise<string | null> {
   try {
-    return (await run("git", args, { cwd, timeout: COMMAND_MS, maxBuffer: 8 * 1024 * 1024 })).stdout.trim();
+    return (await run("git", args, { cwd, timeout: limit(COMMAND_MS), maxBuffer: 8 * 1024 * 1024 })).stdout.trim();
   } catch {
     return null;
   }
