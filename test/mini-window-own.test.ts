@@ -10,7 +10,7 @@ import type { ChildProcess } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInboxServer } from "../src/server/http.ts";
-import { MiniWindow, NEW_TAB_AFTER_MS, SETTLE_MS, SHOW_AFTER_MS, type MiniWindowDeps } from "../src/server/mini-window/mini-window.ts";
+import { MiniWindow, NEW_TAB_AFTER_MS, READY_MS, SETTLE_MS, SHOW_AFTER_MS, type MiniWindowDeps } from "../src/server/mini-window/mini-window.ts";
 import { NO_PLACES, placeFor, putDown, type Screen } from "../src/server/mini-window/place.ts";
 import { VIEWING_MS } from "../src/server/mini-window/tabs.ts";
 import { MINI_KINDS, miniHash, type MiniKind, type MiniTab } from "../src/shared/miniwindow.ts";
@@ -240,6 +240,23 @@ test("a compile that fails is said and not tried again by itself; off and on dur
   done("/nowhere/small-window");
   await settle();
   assert.deepEqual([made, slow.programs.length], [1, 1]);
+});
+
+test("a page that is never drawn is said, and its program does not stay; trying again starts a new one", async (t) => {
+  const { mini, programs, pass } = setup(t);
+  await mini.set(true);
+  await pass(READY_MS - 1);
+  assert.equal((await mini.state()).state, "starting");
+  await pass(1);
+  assert.deepEqual(await mini.state(), { offered: true, on: true, state: "failed", problem: "The small window's page did not open" });
+  assert.equal(programs[0]!.ended, true);
+  await pass(60 * 60_000);
+  assert.equal(programs.length, 1, "not again by itself");
+  await mini.set(true);
+  await settle();
+  programs[1]!.say("ready");
+  await pass(READY_MS * 2);
+  assert.deepEqual(await mini.state(), { offered: true, on: true, state: "running" });
 });
 
 test("one that does not end when its pipe closes is stopped", async (t) => {

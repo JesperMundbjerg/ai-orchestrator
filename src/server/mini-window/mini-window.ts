@@ -21,6 +21,8 @@ export const SHOW_AFTER_MS = 1_000;
 export const SETTLE_MS = 6_000;
 /** Chrome is brought forward; a tab that comes into sight by then opens the card, else a new one does. */
 export const NEW_TAB_AFTER_MS = 1_500;
+/** Its page is drawn well within this, or something is wrong with it. */
+export const READY_MS = 20_000;
 /** Ended by itself more often than this within the window: it stays down until the founder tries again. */
 const CRASHES = 3;
 const CRASH_WINDOW_MS = 10 * 60_000;
@@ -63,7 +65,7 @@ export class MiniWindow {
   /** Tells a start that was overtaken (turned off and on, stopped) from the current one. */
   private round = 0;
   private settledAt = 0;
-  private timers: Partial<Record<"show" | "expire" | "tab" | "again", ReturnType<typeof setTimeout>>> = {};
+  private timers: Partial<Record<"show" | "expire" | "tab" | "again" | "ready", ReturnType<typeof setTimeout>>> = {};
 
   constructor(deps: MiniWindowDeps) {
     this.d = { compiler: swiftCompiler, build: buildPanel, run: runPanel, ...deps };
@@ -188,6 +190,11 @@ export class MiniWindow {
     };
     child.once("error", (err) => ended(err.message));
     child.once("exit", (code, signal) => ended(signal ?? `code ${code}`));
+    this.timers.ready = setTimeout(() => {
+      if (this.child !== child) return;
+      this.end();
+      this.fail("The small window's page did not open");
+    }, READY_MS);
   }
 
   private hear(line: string): void {
@@ -195,6 +202,7 @@ export class MiniWindow {
     try { m = JSON.parse(line) as Record<string, unknown>; } catch { return; }
     if (m.say === "ready") {
       this.ready = true;
+      this.clear("ready");
       this.phase = "running";
       this.d.changed();
       this.follow();
@@ -238,7 +246,7 @@ export class MiniWindow {
   private gone(): void {
     this.ready = this.shown = false;
     this.tabs.take();
-    for (const name of ["show", "expire", "tab"] as const) this.clear(name);
+    for (const name of ["show", "expire", "tab", "ready"] as const) this.clear(name);
   }
 
   private fail(problem: string): void {

@@ -1,7 +1,7 @@
 /* The small always-on-top window (MiniContent.tsx), about 300 by 110. It is laid out by its own size, so it looks the
    same in the window and in an ordinary page. Chrome lets it be made as small as 240 by 52. */
 .mini { cursor: pointer; height: 100%; container-type: size; background: var(--panel); color: var(--text); overflow: hidden; }
-.mini-body { height: 100%; display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: 6px 8px; border-left: 4px solid transparent; }
+.mini-body { height: 100%; display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: 6px 30px 6px 8px; border-left: 4px solid transparent; background: var(--vine-end) right 2px bottom 2px / auto min(46px, 70cqh) no-repeat; }
 .mini button { display: block; border: 0; background: none; padding: 1px 4px; border-radius: 6px; text-align: left; }
 .mini button:hover { background: var(--panel-2); }
 .mini button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -15,10 +15,11 @@
 
 /* New: the whole window takes the accent's tint and an edge, once and softly, and keeps them until it is looked at. */
 .mini-body { transition: background-color 0.7s ease-out, border-color 0.7s ease-out; }
-.has-new .mini-body { background: var(--accent-soft); border-left-color: var(--accent); }
+.has-new .mini-body { background-color: var(--accent-soft); border-left-color: var(--accent); }
 .has-new .mini-title { -webkit-line-clamp: 1; }
 
-.is-empty .mini-body { background: var(--vine-end) right bottom / 40px 64px no-repeat; }
+/* The leaves stand in every state, in the corner the words leave free; with nothing to say there is room for more. */
+.is-empty .mini-body { background-size: auto min(64px, 90cqh); }
 .mini .mini-calm { margin: 0; padding: 0 4px; font-size: 13px; color: var(--muted); }
 
 @container (max-height: 104px) { .new ~ .mini-row .mini-from { display: none; } }
