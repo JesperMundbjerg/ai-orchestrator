@@ -1574,6 +1574,11 @@ export interface TrailerMeasure {
   revertIf: TrailerCondition[];
   verdict: "helped" | "worse" | "no change" | "too few" | "not due" | "unmeasured" | "unparsed";
   note?: string;
+  /**
+   * The other commits of the project whose trailers measure this metric over an after window overlapping this one's: the
+   * effects cannot be told apart. The verdict stands as computed.
+   */
+  overlaps?: string[];
 }
 
 /** `GET /api/metrics/trailers`: every office project's Measure: trailers, re-measured; projects whose repository could not be read listed apart. */

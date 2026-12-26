@@ -89,13 +89,14 @@ export function metricsText(r: MetricsReport): string {
 
 const measured = (v: TrailerMeasure["before"] | undefined) => (v == null ? "no window" : `${v.value == null ? "none" : +v.value.toFixed(v.value < 1 ? 4 : 2)} (n ${v.n})`);
 
-/** One trailer as FysikLab's --measure-trailers prints it: commit, metric, the trailer's baseline against the registry's, conditions, verdict. */
+/** One trailer as FysikLab's --measure-trailers prints it: commit, metric, the trailer's baseline against the registry's, conditions, verdict, then any overlap. */
 export function trailerLine(t: TrailerMeasure): string {
   const conditions = [...t.expect.map((c) => `Expect ${c.op} ${c.number}: ${c.met == null ? "?" : c.met ? "met" : "missed"}`),
     ...t.revertIf.map((c) => `Revert-if ${c.op} ${c.number}: ${c.met == null ? "?" : c.met ? "REVERT" : "no"}`)];
   return `${t.sha.slice(0, 10)} ${t.subject.slice(0, 90)}\n  ${t.id}${t.measuredAs ? ` (as ${t.measuredAs})` : ""}${t.unit ? ` [${t.unit}]` : ""} · trailer baseline ${t.baseline}`
     + (t.metric ? ` · registry before ${measured(t.before)} · after ${measured(t.after)}${t.due ? " · due" : ""}` : "")
-    + `${conditions.length ? ` · ${conditions.join(" · ")}` : ""} · ${t.verdict}${t.note ? ` (${t.note})` : ""}`;
+    + `${conditions.length ? ` · ${conditions.join(" · ")}` : ""} · ${t.verdict}${t.note ? ` (${t.note})` : ""}`
+    + (t.overlaps ? `\n  overlaps ${t.overlaps.map((sha) => sha.slice(0, 10)).join(", ")} on this metric: the effects cannot be told apart` : "");
 }
 
 export function trailersText(r: MetricsTrailers): string {

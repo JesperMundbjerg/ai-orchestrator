@@ -10,8 +10,8 @@ import { createInboxServer } from "../src/server/http.ts";
 import { createOffice } from "../src/server/office.ts";
 import { MetricsReports } from "../src/server/metrics/report.ts";
 import { localDay, type Filing } from "../src/server/metrics/runs.ts";
-import { parseMeasureTrailers, parseWindow, scopedMetric, verdictOf } from "../src/server/metrics/trailers.ts";
-import { trailersText } from "../src/cli/metrics.ts";
+import { measureTrailers, parseMeasureTrailers, parseWindow, scopedMetric, verdictOf } from "../src/server/metrics/trailers.ts";
+import { trailerLine, trailersText } from "../src/cli/metrics.ts";
 import type { MetricsTrailers } from "../src/shared/types.ts";
 import { closeServer, listenMade, tempDir } from "./helpers.ts";
 
@@ -54,7 +54,8 @@ async function repository(t: TestContext) {
     "Measure: land-min@ghost, baseline 3",
     "Measure: reverts@all, baseline unrecorded",
   ].join("\n"));
-  for (let i = 1; i <= 5; i++) await commit(`f${i}`, T0 + i * MIN, `fix ${i}`);
+  for (let i = 1; i <= 4; i++) await commit(`f${i}`, T0 + i * MIN, `fix ${i}`);
+  await commit("f5", T0 + 5 * MIN, "retry less\n\nMeasure: errors-per-run@all, baseline 1 (2026-12-01..12-02, run records)");
   return root;
 }
 
@@ -89,6 +90,32 @@ test("scope: @all in a project's trailer is that project, another scope must be 
   assert.match(scopedMetric("share of things", "lab", known).note ?? "", /measure by hand/);
 });
 
+test("two commits measuring one metric over overlapping after windows name each other; the verdict stands", () => {
+  const data = { runs: [], landings: [], comments: [], commentRounds: [], asOf: T0, items: [], rebaseWaits: [], suites: null, landed: new Set<string>() };
+  const DAY = 86_400_000;
+  const week = "(2026-12-01..12-07, by hand)";
+  const entry = (sha: string, at: number, message: string, project = "lab") =>
+    parseMeasureTrailers(message).map((trailer) => ({ trailer, commit: { project, sha, subject: sha, at } }));
+  const overlaps = (list: ReturnType<typeof entry>, now = T0 + 60 * DAY) =>
+    measureTrailers(list, now, data, new Set(["lab", "other"])).map((m) => m.overlaps ?? []);
+  const reverts = `Measure: reverts@lab, baseline 1 ${week}`;
+
+  assert.deepEqual(overlaps([...entry("a", T0, reverts), ...entry("b", T0 + DAY, reverts)]), [["b"], ["a"]]);
+  assert.deepEqual(overlaps([...entry("a", T0, reverts), ...entry("b", T0 + 7 * DAY, reverts)]), [[], []], "one window ends where the next begins");
+  assert.deepEqual(overlaps([...entry("a", T0, reverts), ...entry("b", T0 + DAY, reverts)], T0 + 2 * DAY), [["b"], ["a"]], "not yet due");
+  assert.deepEqual(overlaps([...entry("a", T0, `${reverts}\nMeasure: reverts@all, baseline 1 ${week}`)]), [[], []], "one commit");
+  assert.deepEqual(overlaps([...entry("a", T0, `Measure: reverts@all, baseline 1 ${week}`), ...entry("b", T0 + DAY, `${reverts}\nMeasure: reverts@all, baseline 1 ${week}`)]),
+    [["b"], ["a"], ["a"]], "@all is the project's own name, and a commit is named once");
+  assert.deepEqual(overlaps([...entry("a", T0, reverts), ...entry("b", T0, `Measure: land-min@lab, baseline 1 ${week}`)]), [[], []], "different metrics");
+  assert.deepEqual(overlaps([...entry("a", T0, reverts), ...entry("b", T0, reverts, "other")]), [[], []], "another project's commits are its own");
+  assert.deepEqual(overlaps([...entry("a", T0, "Measure: reverts@lab, baseline 1"), ...entry("b", T0 + 30 * DAY, reverts)]), [["b"], ["a"]], "no window: to now");
+  assert.deepEqual(overlaps([...entry("a", T0, "Measure: reverts@lab, baseline unrecorded"), ...entry("b", T0, reverts)]), [[], []], "an unmeasured trailer warns of nothing");
+
+  const [first] = measureTrailers([...entry("a", T0, reverts), ...entry("b0123456789abcdef", T0 + DAY, reverts)], T0 + 60 * DAY, data, new Set(["lab"]));
+  assert.equal(first?.verdict, "unmeasured");
+  assert.match(trailerLine(first!), /unmeasured\n  overlaps b012345678 on this metric: the effects cannot be told apart$/);
+});
+
 test("a project's trailers re-measured over the office's records: verdicts, conditions, not due, and the CLI and route print them", async (t) => {
   const root = await repository(t);
   const dir = tempDir(t, "trailers-office");
@@ -108,9 +135,12 @@ test("a project's trailers re-measured over the office's records: verdicts, cond
   const metrics = new MetricsReports(db, { filing, now: NOW });
 
   const report = await metrics.trailers();
-  assert.deepEqual(report.projects, [{ project: "lab", landingBranch: "main", commits: 1 }]);
+  assert.deepEqual(report.projects, [{ project: "lab", landingBranch: "main", commits: 2 }]);
   assert.deepEqual(report.unread, []);
   const by = (id: string) => report.trailers.find((x) => x.id === id)!;
+  assert.deepEqual(by("errors-per-run@all").overlaps, [by("errors-per-run@lab").sha], "a second commit on the same metric, @all against the named project");
+  assert.deepEqual(by("errors-per-run@lab").overlaps, [by("errors-per-run@all").sha]);
+  assert.equal(by("land-min@all").overlaps, undefined);
   const land = by("land-min@all");
   assert.equal(land.measuredAs, "land-min@lab");
   assert.equal(land.subject, "checks: one fewer pass");
@@ -132,7 +162,9 @@ test("a project's trailers re-measured over the office's records: verdicts, cond
   const { server, port } = await listenMade((port) => createInboxServer(o.inbox, o.herdr, { ...o, metrics, port, staticDir: null }));
   t.after(() => closeServer(server));
   const { stdout } = await run(process.execPath, ["bin/inbox", "metrics", "--measure-trailers", "--project", "lab", "--json"], { encoding: "utf8", env: { PATH: process.env.PATH, INBOX_URL: `http://127.0.0.1:${port}` } });
-  assert.equal((JSON.parse(stdout) as MetricsTrailers).trailers.length, 5);
+  const printed = (JSON.parse(stdout) as MetricsTrailers).trailers;
+  assert.equal(printed.length, 6);
+  assert.equal(printed.filter((x) => x.overlaps?.length === 1).length, 2, "the route carries the overlaps");
   assert.equal((await fetch(`http://127.0.0.1:${port}/api/metrics/trailers?project=..%2Fetc`)).status, 400);
   const unread = (await (await fetch(`http://127.0.0.1:${port}/api/metrics/trailers?project=ghost`)).json()) as MetricsTrailers;
   assert.deepEqual(unread.unread, ["ghost"]);

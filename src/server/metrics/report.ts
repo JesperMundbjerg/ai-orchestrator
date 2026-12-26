@@ -20,7 +20,7 @@ import { manualRebases } from "./rebases.ts";
 import { metric, reportIds, scriptOf, type MetricInput, type MetricRun } from "./registry.ts";
 import { PHASES, type Phase } from "./phases.ts";
 import { commentTiming, readCommentRounds } from "./comments.ts";
-import { measureTrailer, parseMeasureTrailers, trailerCommits } from "./trailers.ts";
+import { measureTrailers, parseMeasureTrailers, trailerCommits } from "./trailers.ts";
 
 const DAY = 86_400_000;
 type Row = Record<string, unknown>;
@@ -227,7 +227,7 @@ export class MetricsReports {
       generatedAt: now.toISOString(),
       projects: [...commits].map(([project, list]) => ({ project, landingBranch: data.branches.get(project) ?? first.branches.get(project) ?? "", commits: list.length })),
       unread,
-      trailers: parsed.map(({ project, c, trailer }) => measureTrailer(trailer, { project, sha: c.sha, subject: c.subject, at: c.at }, now.getTime(), data.input, known)),
+      trailers: measureTrailers(parsed.map(({ project, c, trailer }) => ({ trailer, commit: { project, sha: c.sha, subject: c.subject, at: c.at } })), now.getTime(), data.input, known),
     };
   }
 
