@@ -56,7 +56,7 @@ It ends with **landed**, **pushed** and **live**, each yes or no with its reason
 
 ## Releasing (dev to main)
 
-Landings go to `dev`; `main` moves only when the founder merges a release PR. `npm run release` (`scripts/release.ts`, `scripts/lib/release/`) does what has to be exact, and `.claude/skills/release/SKILL.md` says how the text is written.
+Landings go to `dev`; `main` moves only when the founder merges a release PR. GitHub holds that too: `main` is protected there for everyone, admins included, so it changes only through a PR whose two CI checks, Linux and macOS, are green. The rule names those checks with the Node version in them, so whoever changes `.nvmrc` or the job names in `ci.yml` has the rule updated before that release is merged; otherwise the PR waits for checks that no longer exist. `npm run release` (`scripts/release.ts`, `scripts/lib/release/`) does what has to be exact, and `.claude/skills/release/SKILL.md` says how the text is written.
 
 - `npm run release` changes nothing: what `dev` has that `main` does not (commits, files by area, deletions), and the open PR with its checks. It fetches, so this clone's `origin/*` move.
 - `npm run release -- open --body FILE --title "TEXT" [--dev SHA]` makes one commit with that dev commit's exact tree on top of `main`, pushes it to `main-pr` and opens the PR, or updates the open one. `main-pr` is the only branch that is ever forced, with a lease. When it holds the same release already, only the text is updated and the checks are not run again. A link in the text to a file the release does not have stops it.
