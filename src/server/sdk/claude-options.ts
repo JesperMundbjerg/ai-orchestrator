@@ -1,7 +1,7 @@
 // How a session's shape reaches `claude`: the SDK options the driver opens a session with. The shape (crew or lead: its
 // prompt, tools, agents and policy) comes from the talk lane's catalogue of shapes; the host adds what is the machine's
 // and the person's: their `claude`, an allowlisted environment, their permission rules passed inline, the project's
-// instructions, its pipeline guard and its own committed hooks, and the restart safety of hooks. Nothing of the person's own
+// instructions, its pipeline guard, its own committed hooks and its committed attribution texts, and the restart safety of hooks. Nothing of the person's own
 // Claude configuration loads, and no project settings file: it would bring the working copy's hooks, rules and environment.
 // Adapted from infinitary src/core/claude/claudeSessionOptions.ts (the rolling session's options, the hook layout and its
 // timeouts): see THIRD_PARTY_NOTICES.md.
@@ -10,7 +10,7 @@ import type { AgentDefinition, CanUseTool, EffortLevel, HookCallback, McpServerC
 import type { PermissionRules } from "./claude-permissions.ts";
 import { OFFICE_AWAY_SECONDS } from "./hook-steps.ts";
 import { GUARD_TIMEOUT_MS } from "./pipeline-guard.ts";
-import type { ClaudeProjectHooks } from "./project-hooks.ts";
+import type { Attribution, ClaudeProjectHooks } from "./project-hooks.ts";
 import { type ProjectInstructions, projectInstructionsText } from "./project-instructions.ts";
 
 /** Claude's questionnaire to the person at its terminal. */
@@ -51,6 +51,8 @@ export interface ClaudeSessionSpec {
   /** The person's rules (`personRules`), read when the session opens. */
   rules: PermissionRules;
   instructions: ProjectInstructions | null;
+  /** The project's committed `attribution` texts (`committedAttribution`): absent leaves claude's own lines in commits and pull requests. */
+  attribution?: Attribution;
   /** A new conversation under the office-minted id, or the one to resume. */
   session: { id: string } | { resume: string };
   model?: string;
@@ -152,17 +154,18 @@ function systemPrompt(spec: ClaudeSessionSpec): Options["systemPrompt"] {
 
 function permissions(spec: ClaudeSessionSpec): Pick<Options, "permissionMode" | "settings" | "allowedTools"> {
   const servers = Object.keys(spec.mcpServers ?? {}).map(toolServerRule);
+  const inline = { ...compactSettings(), ...(spec.attribution ? { attribution: { ...spec.attribution } } : {}) };
   if (spec.shape.seat === "lead") {
     return {
       permissionMode: "dontAsk",
-      settings: { ...compactSettings(), permissions: { deny: [...spec.rules.deny] } },
+      settings: { ...inline, permissions: { deny: [...spec.rules.deny] } },
       allowedTools: [...(spec.shape.allowedTools ?? []), ...servers],
     };
   }
   const { allow, ask, deny, defaultMode } = spec.rules;
   return {
     ...(defaultMode ? { permissionMode: defaultMode } : {}),
-    settings: { ...compactSettings(), permissions: { allow: [...allow], ask: [...ask], deny: [...deny] } },
+    settings: { ...inline, permissions: { allow: [...allow], ask: [...ask], deny: [...deny] } },
     ...(servers.length > 0 || spec.shape.allowedTools ? { allowedTools: [...(spec.shape.allowedTools ?? []), ...servers] } : {}),
   };
 }
@@ -183,7 +186,7 @@ export function claudeOptions(spec: ClaudeSessionSpec, callbacks: SessionCallbac
     ...(shape.agents ? { agents: { ...shape.agents } } : {}),
     disallowedTools: [...new Set([...NEVER_OFFERED, ...(shape.disallowedTools ?? [])])],
     ...permissions(spec),
-    // The inline settings are permission rules and the compaction window (never env or credentials), so the command line, which other users
+    // The inline settings are permission rules, the compaction window and the project's attribution texts (never env or credentials), so the command line, which other users
     // of the machine can read, shows nothing secret. Kept on argv, as the live proof ran it: over stdin (`initialize`)
     // they would be sent again by every reattach's initialize, which is not yet proven against a running claude.
     settingsDelivery: "argv",

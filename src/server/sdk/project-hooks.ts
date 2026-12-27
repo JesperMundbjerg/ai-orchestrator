@@ -263,6 +263,29 @@ export function readHookSet(cwd: string): ReadSet | null {
   return { project: root, commit: committed.commit, set: { hooks, files, notRun }, data: kept.data };
 }
 
+/** What claude ends a commit message and a pull request's description with; an empty text means nothing. */
+export interface Attribution { commit?: string; pr?: string }
+/** Longer than any trailer: it goes on claude's command line. */
+export const ATTRIBUTION_MAX = 1000;
+
+/**
+ * The `attribution` texts of the same committed settings the hooks are read from, and nothing else of them: null when the
+ * project sets none. A text that is no string, or too long, is left out, and so is what cannot be read: no session waits on it.
+ */
+export function committedAttribution(cwd: string): Attribution | null {
+  try {
+    const root = checkoutOf(cwd)?.repoRoot;
+    if (!root) return null;
+    const committed = Committed.at(root);
+    const settings = committed.blob(SETTINGS);
+    if (!settings) return null;
+    const given = record(record(JSON.parse(committed.read(settings).toString("utf8"))).attribution);
+    const text = (key: "commit" | "pr") => typeof given[key] === "string" && given[key].length <= ATTRIBUTION_MAX ? { [key]: given[key] } : {};
+    const found: Attribution = { ...text("commit"), ...text("pr") };
+    return Object.keys(found).length ? found : null;
+  } catch { return null; }
+}
+
 /**
  * Keeps a read set under `root` by its fingerprint, once (written aside, then moved into place), its files read-only:
  * `<root>/<fingerprint>/set.json` and each file at its path in the repository under `tree/`.

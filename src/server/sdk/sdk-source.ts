@@ -29,7 +29,7 @@ import { PiDriver, type PiSessionSpec } from "./pi-driver.ts";
 import { piEnv, resolvePi } from "./pi-env.ts";
 import { PI_LEVELS, piOfficeArgs, type PiStart, piStart } from "./pi-start.ts";
 import { claudeGuard, pipelineGuard } from "./pipeline-guard.ts";
-import { claudeProjectHooks, keepHookSet, keptHookSet, readHookSet, runsAny, sessionEndHooks, shownSet } from "./project-hooks.ts";
+import { claudeProjectHooks, committedAttribution, keepHookSet, keptHookSet, readHookSet, runsAny, sessionEndHooks, shownSet } from "./project-hooks.ts";
 import { piSkillArgs, projectSkillGate, projectSkills, stageProjectPlugin } from "./project-skills.ts";
 import { PI_HOOK_SET_ENV } from "./hook-steps.ts";
 import type { ClaudeSessionSpec, SessionShape } from "./claude-options.ts";
@@ -1115,6 +1115,8 @@ export class SdkSource {
     const guard = pipelineGuard(record.cwd).claude;
     // The project's skills, and for crew its subagents: a lead's one subagent is the office's own.
     const skills = this.projectPlugin(record, how);
+    // Read as its claude starts, new or resumed: one that runs keeps what it was started with.
+    const attribution = how === "start" ? committedAttribution(record.cwd) : null;
     const spec: ClaudeSessionSpec = {
       // On a reattach a lead's shape is made again, so claude registers its policy hook with this office.
       shape: record.seat === "lead" ? this.leadSeat(record, how, { ...seat, skills: !!skills }) : crewShape(seat),
@@ -1123,6 +1125,7 @@ export class SdkSource {
       env,
       rules: person.rules,
       instructions: projectInstructions(record.cwd),
+      ...(attribution ? { attribution } : {}),
       session: resume ? { resume: record.sessionId! } : { id: record.sessionId ?? randomUUID() },
       ...(record.model ? { model: record.model } : {}),
       ...(record.effort && EFFORTS.has(record.effort) ? { effort: record.effort as EffortLevel } : {}),
