@@ -27,6 +27,23 @@ export interface PageTeam {
   leadPresent: boolean;
 }
 
+/** `GET /api/page-comments/teams`: with `?for=KEY`, also the founder's default team for that key, null when there is none. */
+export interface PageTeamList {
+  teams: PageTeam[];
+  defaultTeamId?: string | null;
+}
+
+export const PAGE_KEY_MAX = 200;
+
+/**
+ * A page's own name for what is commented on, as a default team is kept under it: opaque to the office, one line of 1 to
+ * 200 characters once trimmed, without control characters; null when it is not that.
+ */
+export function cleanPageKey(value: string): string | null {
+  const key = value.trim();
+  return key && key.length <= PAGE_KEY_MAX && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(key) ? key : null;
+}
+
 export interface PageCommentInput {
   text?: string;
   page?: PageContext;

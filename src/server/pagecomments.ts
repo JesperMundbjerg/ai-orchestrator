@@ -18,13 +18,13 @@ import { afterCommit, atomic } from "./store/atomic.ts";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { object, optional, list, text, nonempty, record, oneOf, refine, fail, sessionSchema, boolean, positiveInteger, ValidationError, type Schema } from "../shared/agent-protocol.ts";
+import { object, optional, list, text, nonempty, record, oneOf, refine, fail, sessionSchema, boolean, positiveInteger, nullable, ValidationError, type Schema } from "../shared/agent-protocol.ts";
 import { HARNESSES } from "../shared/types.ts";
 import {
-  AGENT_COMMENT_STATUSES, CLOSED_COMMENT_STATUSES, COMMENT_VERDICTS, COMMENT_ID, DEFAULT_PAGE_ORIGINS, GROUP_ID, GROUP_MAX, KIND_MAX, META_MAX_BYTES,
-  cleanCard, cleanKind, cleanMeta, cleanPageContext, commentEvent, commentState, isDoneComment, isPlanKind, normalizeOriginPattern, pageCommentText, pageOriginAllowed, pageContextLines, pagePath, pathUnder, pinProblem,
+  AGENT_COMMENT_STATUSES, CLOSED_COMMENT_STATUSES, COMMENT_VERDICTS, COMMENT_ID, DEFAULT_PAGE_ORIGINS, GROUP_ID, GROUP_MAX, KIND_MAX, META_MAX_BYTES, PAGE_KEY_MAX,
+  cleanCard, cleanKind, cleanMeta, cleanPageContext, cleanPageKey, commentEvent, commentState, isDoneComment, isPlanKind, normalizeOriginPattern, pageCommentText, pageOriginAllowed, pageContextLines, pagePath, pathUnder, pinProblem,
   type AgentCommentStatus, type CardEntry, type CardInput, type CommentFile, type EntryCard, type OpenChoices, type CommentVerificationFilter, type PageComment, type PageCommentAttempt, type CommentVerdict, type PageCommentEdit, type PageCommentEvent, type PageCommentInput, type PageCommentStatus,
-  type PageCommentThread, type PageTeam, type ThreadEntry, type ThreadEntryKind,
+  type PageCommentThread, type PageTeam, type PageTeamList, type ThreadEntry, type ThreadEntryKind,
 } from "../shared/pagecomments.ts";
 import { awaitingEntry, awaitingFounder, type AwaitingEntry } from "../shared/awaiting.ts";
 import { leftBeforeArrival } from "../shared/delivery.ts";
@@ -97,6 +97,7 @@ export const commentReleaseSchema = object({ note: optional(text) });
 export const commentUnreadSchema = object({ session: commentSession });
 export const commentFilesSchema = object({ session: commentSession });
 export const pageOriginsSchema = object({ origins: list(text) });
+export const pageDefaultTeamSchema = object({ for: text, teamId: nullable(nonempty) });
 /** The page the founder has open (the page widget's report): its full url. */
 export const commentSeenSchema = object({ url: nonempty });
 export const commentStatusSchema = refine(object({
@@ -113,6 +114,15 @@ export const commentStatusSchema = refine(object({
 export const FIX_NOTE_MAX = 120;
 /** The longest fuller explanation (`--explain`) a fix, decline or answer may carry in its thread entry. */
 export const EXPLAIN_MAX = 6000;
+
+/** office_settings: the founder's default team for one of a page's keys. */
+const DEFAULT_TEAM = "page-comments.default-team:";
+
+function pageKey(raw: string): string {
+  const key = cleanPageKey(raw);
+  if (key === null) throw new InboxError(400, `for must be one line of 1 to ${PAGE_KEY_MAX} characters, without control characters`);
+  return key;
+}
 
 /** A delivery that failed because its lead left is given to the team again, at most this many times in all. */
 export const MAX_ATTEMPTS = 3;
@@ -203,8 +213,12 @@ export class PageComments {
     this.watchLandings();
   }
 
-  /** Every team, ordered by name, with only what a page needs to pick one. */
-  teams(): { teams: PageTeam[] } {
+  /**
+   * Every team, ordered by name, with only what a page needs to pick one. With `forKey`, also the founder's default for
+   * it: for the page to pick; the office never gives a comment a team from it.
+   */
+  teams(forKey?: string): PageTeamList {
+    const key = forKey === undefined ? null : pageKey(forKey);
     const state = this.office.state();
     const teams = state.teams.map((t): PageTeam => {
       const lead = state.agents.find((a) => a.teamId === t.id && a.role === "lead") ?? null;
@@ -214,7 +228,33 @@ export class PageComments {
         lead: lead ? { name: lead.name, online } : null, leadPresent: online,
       };
     });
-    return { teams: teams.sort((a, b) => a.name.localeCompare(b.name)) };
+    teams.sort((a, b) => a.name.localeCompare(b.name));
+    return key === null ? { teams } : { teams, defaultTeamId: this.defaultTeam(key, teams) };
+  }
+
+  /** Sets the founder's default team for a key, or clears it with null. */
+  setDefaultTeam(input: { for: string; teamId: string | null }): { for: string; teamId: string | null } {
+    const key = pageKey(input.for);
+    const { teamId } = input;
+    if (teamId === null) this.db.prepare("DELETE FROM office_settings WHERE key = ?").run(DEFAULT_TEAM + key);
+    else {
+      if (!this.office.state().teams.some((t) => t.id === teamId)) throw new InboxError(404, `no team ${teamId}`);
+      this.db.prepare("INSERT INTO office_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at WHERE value != excluded.value")
+        .run(DEFAULT_TEAM + key, JSON.stringify(teamId), this.now().toISOString());
+    }
+    return { for: key, teamId };
+  }
+
+  /**
+   * The team set for a key, if it is in the list now. A team that has gone stays set. A revived project comes back under
+   * a new id (teams.ts revive), so the finished record's link to it is followed, however often that happened.
+   */
+  private defaultTeam(key: string, teams: PageTeam[]): string | null {
+    const row = this.db.prepare("SELECT value FROM office_settings WHERE key = ?").get(DEFAULT_TEAM + key) as { value: string } | undefined;
+    const revivedAs = this.db.prepare("SELECT revived_team_id AS id FROM finished_projects WHERE team_id = ?");
+    let id = row ? JSON.parse(row.value) as string : null;
+    while (id && !teams.some((t) => t.id === id)) id = opt((revivedAs.get(id) as Row | undefined)?.id);
+    return id;
   }
 
   /**

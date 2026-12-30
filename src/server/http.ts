@@ -32,7 +32,7 @@ import { LEASE_RESOURCES } from "../shared/leases.ts";
 import type { Usage } from "./usage.ts";
 import type { World } from "./world.ts";
 import { InputLog, inputLogBatchSchema } from "./inputlog.ts";
-import { commentAnswerSchema, commentAskSchema, commentEditSchema, commentGroupSendSchema, commentMatches, commentReleaseSchema, commentReplySchema, commentSeenSchema, commentStatusSchema, commentUnreadSchema, commentFilesSchema, commentVerifySchema, commentWithdrawSchema, pageCommentGroupSchema, pageCommentSchema, pageOriginsSchema, type PageComments } from "./pagecomments.ts";
+import { commentAnswerSchema, commentAskSchema, commentEditSchema, commentGroupSendSchema, commentMatches, commentReleaseSchema, commentReplySchema, commentSeenSchema, commentStatusSchema, commentUnreadSchema, commentFilesSchema, commentVerifySchema, commentWithdrawSchema, pageCommentGroupSchema, pageCommentSchema, pageDefaultTeamSchema, pageOriginsSchema, type PageComments } from "./pagecomments.ts";
 import { purgeSchema, type Transcripts } from "./records/transcripts.ts";
 import { metricsQuery, type MetricsReports } from "./metrics/report.ts";
 import { permissionAnswerSchema, type PermissionItems } from "./sdk/permission-items.ts";
@@ -252,7 +252,8 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("GET", /^\/api\/machine\/stalls$/, emptySchema, () => needStalls().state()),
     route("POST", /^\/api\/machine\/browsers\/(\d+)\/close$/, emptySchema, (_r, _b, [pid]) => needMachine().close(Number(pid))),
     // Page comments: any page's comment to a team the office lists, by id; the founder's allowlist of hosting pages.
-    route("GET", /^\/api\/page-comments\/teams$/, emptySchema, () => needPageComments().teams()),
+    route("GET", /^\/api\/page-comments\/teams$/, emptySchema, (r) => needPageComments().teams(new URL(r.url ?? "/", "http://localhost").searchParams.get("for") ?? undefined)),
+    route("PUT", /^\/api\/page-comments\/default-team$/, pageDefaultTeamSchema, (_r, b) => needPageComments().setDefaultTeam(b)),
     route("POST", /^\/api\/page-comments\/teams\/([\w-]+)\/comments$/, pageCommentSchema, (_r, b, [id]) => needPageComments().enqueue(id!, b)),
     route("GET", /^\/api\/page-comments$/, emptySchema, (r) => needPageComments().list(commentFilter(r))),
     route("GET", /^\/api\/page-comments\/(pc-[0-9a-f]+)$/, emptySchema, (_r, _b, [id]) => needPageComments().thread(id!)),
