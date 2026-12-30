@@ -231,7 +231,11 @@ export const leadBashRules = (extra: readonly string[] = []): string[] => [...[.
 export const leadAllowedTools = (officeTools: readonly string[], extra: readonly string[] = []): string[] =>
   [...new Set([...LEAD_TOOLS.filter((t) => t !== "Bash"), ...leadBashRules(extra), ...officeTools])];
 
-export type LeadVerdict = { allow: true } | { allow: false; reason: string };
+/**
+ * `startedWithout`: an office command (`LEAD_OFFICE`) this session's claude was started without, so its own allowed list lacks
+ * it and the hook has to say yes.
+ */
+export type LeadVerdict = { allow: true; startedWithout?: string } | { allow: false; reason: string };
 
 const lines = (s: unknown) => (typeof s === "string" && s.length ? s.split("\n").length : 0);
 
@@ -244,9 +248,11 @@ const runs = (words: readonly string[], command: string) => {
 /** Landing is the lead's: said with every refused command, since a lead told only to delegate handed its landing to crew. */
 const LANDING = "Never hand landing to crew: only the run's lead can deliver.";
 
+/** How a session gets what its claude was started without: only a claude started since has it, and nothing starts a running one again. */
+const STARTED_ANEW = "An office restart does not change that. A lead started from now on has it, and so has this one once its claude starts again, as it does after a restart of the Mac. Until then tell the founder what waits for it.";
+
 /** Said when what a session's claude was started with lacks a command it could run now. */
-const STARTED_BEFORE = (what: string) =>
-  `This session started before ${what} allowed this command, and a session keeps the commands it started with. Ask the founder to move it to its terminal and back to the office; then the command runs.`;
+const STARTED_BEFORE = (what: string) => `This session started before ${what} allowed this command, and a session keeps the commands it started with. ${STARTED_ANEW}`;
 
 /**
  * Why a command the seat does not list is refused, and what the lead can do about it. `now` reads the project's commands
@@ -280,7 +286,7 @@ export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: st
     const why = noteRefused(notes, input.file_path) ?? (noteSize(tool, input) > NOTE_BYTES ? "this one would be larger" : null);
     if (why) return { allow: false, reason: `${what}${allowedNotes} (${why}). Delegate anything else.` };
     if (lacks.includes(tool)) {
-      return { allow: false, reason: "This session started before leads could write notes, and a session keeps the tools it started with. Ask the founder to move it to its terminal and back to the office; then it can." };
+      return { allow: false, reason: `This session started before leads could write notes, and a session keeps the tools it started with. ${STARTED_ANEW}` };
     }
     return { allow: true };
   }
@@ -299,7 +305,8 @@ export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: st
     const inbox = LEAD_INBOX.find((c) => runs(words, c) && words.length === singleCommandWords(c)!.length) ?? (runs(words, SURFACE_CHECK) ? SURFACE_CHECK : undefined);
     const lease = LEAD_LEASES.find((c) => runs(words, c));
     if (lease && !leaseForm(words.slice(2))) return { allow: false, reason: `A lead runs its repository's leases only as ${LEASE_FORMS}; numbers are whole.` };
-    if (inbox ?? lease) return lacks.includes((inbox ?? lease)!) ? { allow: false, reason: STARTED_BEFORE("the office") } : { allow: true };
+    const office = inbox ?? lease;
+    if (office) return lacks.includes(office) ? { allow: true, startedWithout: office } : { allow: true };
     const read = gitRead(words, cwd);
     if (read?.allow && lacks.includes("git -C")) return { allow: false, reason: STARTED_BEFORE("the office") };
     return read ?? { allow: false, reason: unlisted(words, extra, now) };
@@ -309,13 +316,16 @@ export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: st
 
 /**
  * The policy as a PreToolUse hook: a refusal denies the call with its reason; anything else gives no decision, so the
- * seat's own rules (`dontAsk`, `allowedTools`) still decide. Registered with no matcher and to fail closed (the host).
+ * seat's own rules (`dontAsk`, `allowedTools`) still decide. The one yes is for an office command listed since its claude was
+ * started: under `dontAsk` a call a hook approves runs, while claude's deny and ask rules and any other hook's refusal still
+ * win (its documentation: agent-sdk/permissions, hooks "PreToolUse decision control"). Registered with no matcher and to fail closed (the host).
  */
 export function leadHook(cwd: string, extra: readonly string[] = [], now?: () => readonly string[], lacks?: readonly string[], notes: () => string | null = () => null): HookCallback {
   return async (hookInput) => {
     if (hookInput.hook_event_name !== "PreToolUse") return {};
     const v = leadPolicy(hookInput.tool_name, (hookInput.tool_input ?? {}) as Record<string, unknown>, cwd, extra, now, lacks, notes());
-    if (v.allow) return {};
+    if (v.allow && !v.startedWithout) return {};
+    if (v.allow) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: `The office lists ${v.startedWithout} for every lead since this session started.` } };
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: v.reason } };
   };
 }

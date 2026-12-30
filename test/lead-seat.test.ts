@@ -23,7 +23,7 @@ import { DYNAMIC_BOUNDARY, STARTED_COMMANDS, leadPrompt } from "../src/server/se
 import { officeToolsFlags } from "../src/server/talkflags.ts";
 import { TeamNotes, ledNotes } from "../src/server/teamnotes.ts";
 import { toolPhase } from "../src/server/metrics/phases.ts";
-import { LEAD_COMMANDS, LEAD_INBOX, LEAD_LEASES, LEAD_TOOLS, NOTE_BYTES, SURFACE_CHECK, RESEARCH_AGENT, TINY_LINES, editsInside, leadHook, leadPolicy, teamCommands } from "../src/shared/lead-seat.ts";
+import { LEAD_COMMANDS, LEAD_INBOX, LEAD_LEASES, LEAD_OFFICE, LEAD_TOOLS, NOTE_BYTES, SURFACE_CHECK, RESEARCH_AGENT, TINY_LINES, editsInside, leadHook, leadPolicy, teamCommands } from "../src/shared/lead-seat.ts";
 import { OFFICE_TOOLS } from "../src/shared/office-tools.ts";
 import { git } from "./helpers.ts";
 import { alive, until } from "./keeper-helpers.ts";
@@ -113,7 +113,7 @@ test("a lead checks a crew member's commit against its Writes line, with the glo
 
 test("a lead looks at its repository's leases and sets them, by the office's own command, and never takes one", () => {
   const bin = SURFACE_CHECK.split(" ")[0]!, lease = `${bin} lease`;
-  const why = (command: string, lacks: string[] = []) => { const v = leadPolicy("Bash", { command }, CHECKOUT, [], undefined, lacks); return v.allow ? null : v.reason; };
+  const why = (command: string) => { const v = leadPolicy("Bash", { command }, CHECKOUT); return v.allow ? null : v.reason; };
   for (const resource of ["capture", "land"]) {
     for (const ok of [`status ${resource}`, `status ${resource} --json`, `capacity ${resource} 3`, `capacity ${resource} 3 --repo "/a b/c" --json`, `limit ${resource} --minutes 45`, `revoke ${resource} --reason "stuck; it's done"`, `revoke ${resource} --holder Ada --reason stuck`]) {
       assert.equal(why(`${lease} ${ok}`), null, ok);
@@ -129,7 +129,6 @@ test("a lead looks at its repository's leases and sets them, by the office's own
   }
   for (const no of [`${lease} capacity capture 3; rm x`, `${lease} capacity capture 3 && ${lease} status capture`, `${lease} status capture | cat`, `${lease} status capture > f`, `${lease} capacity capture $N`]) assert.match(why(no)!, /One command at a time/, no);
   for (const no of ["inbox lease status capture", "./bin/inbox lease status capture", "/tmp/bin/inbox lease capacity capture 3", `${bin} --session s lease capacity capture 3`]) assert.notEqual(why(no), null, no);
-  assert.match(why(`${lease} capacity capture 3`, [`${lease} capacity`])!, /started before the office allowed this command/);
 });
 
 test("a project's own command for its lead runs with an address in quotes, and is no check in the measurements", () => {
@@ -157,7 +156,7 @@ test("a refused command names what the seat does run, the project's own included
   // The project's file lists it now, and did not when the session started: said, and still refused.
   const added = why("bin/land dev", ["npm run lint"], () => ["npm run lint", "bin/land"]);
   assert.match(added, /started before its project's orchestrator\.json allowed this command/);
-  assert.match(added, /Ask the founder to move it to its terminal and back to the office/);
+  assert.match(added, /once its claude starts again, as it does after a restart of the Mac\. Until then tell the founder/);
   assert.match(added, /only the run's lead can deliver/);
 
   // The file is read again only to word such a refusal.
@@ -314,6 +313,7 @@ async function told(o: ReturnType<typeof office>, command: string): Promise<stri
   const out = await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } } as HookInput, "toolu_1", { signal: new AbortController().signal });
   const said = (out as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } }).hookSpecificOutput;
   if (!said) return null;
+  if (said.permissionDecision === "allow") return "allowed by the hook";
   assert.equal(said.permissionDecision, "deny");
   return said.permissionDecisionReason!;
 }
@@ -406,9 +406,30 @@ test("a lead started before the reading git commands were on its claude's list i
   // As an office from before kept them: the project's own only.
   writeFileSync(join(o.sessions.folder(handle.slice(4)), STARTED_COMMANDS), JSON.stringify(["npm run lint"]));
   await o.restart(handle);
-  for (const command of ["git merge-base HEAD main", `git -C ${o.repo} log --oneline`, ...LEAD_INBOX, SURFACE_CHECK, `${LEAD_LEASES[1]} capture 3`]) assert.match((await told(o, command))!, /started before the office allowed this command.*Ask the founder to move it/, command);
+  for (const command of ["git merge-base HEAD main", `git -C ${o.repo} log --oneline`]) assert.match((await told(o, command))!, /started before the office allowed this command.*once its claude starts again/, command);
   assert.match((await told(o, "git ls-remote --upload-pack=x origin"))!, /not one of the flags/, "one no session may run is refused as such");
   for (const command of ["git status", "npm run lint"]) assert.equal(await told(o, command), null, command);
+});
+
+test("an office command listed since a lead's claude started is allowed by its hook after an office restart, only as the seat judges it, and nothing of the project's", async (t) => {
+  const o = office(t);
+  const handle = await startLead(o);
+  const file = join(o.sessions.folder(handle.slice(4)), STARTED_COMMANDS);
+  const kept = JSON.parse(readFileSync(file, "utf8")) as string[];
+  writeFileSync(file, JSON.stringify(kept.filter((c) => !LEAD_OFFICE.includes(c) || c === LEAD_LEASES[0])));
+  lists(o, "bin/land");
+  await o.restart(handle);
+  const surface = `${SURFACE_CHECK} --writes "src/**" --base abc1234`;
+  for (const command of [...LEAD_INBOX, surface, `${LEAD_LEASES[1]} capture 3`, `${LEAD_LEASES[3]} land --reason "stuck"`]) assert.equal(await told(o, command), "allowed by the hook", command);
+  assert.equal(await told(o, `${LEAD_LEASES[0]} capture`), null, "one its claude has is left to claude's own list");
+  for (const command of ["git status", "npm run lint"]) assert.equal(await told(o, command), null, command);
+  for (const command of [`${LEAD_INBOX[1]} --now`, `${LEAD_LEASES[1]} capture 3 --session s`, `${LEAD_LEASES[1]} capture 3 && rm x`, `${surface} > f`, `${SURFACE_CHECK.split(" ")[0]} lease acquire capture`, "rm x", "bin/land dev"]) {
+    const said = await told(o, command);
+    assert.ok(said && said !== "allowed by the hook", command);
+  }
+  // What still wins over that yes is claude's, and is where it was: the person's deny rules, with the mode that asks nobody.
+  const options = o.claude.latest().options;
+  assert.deepEqual([options.permissionMode, (options.settings as { permissions: { deny: string[] } }).permissions.deny], ["dontAsk", ["Bash(curl:*)"]]);
 });
 
 test("a lead whose started commands were not kept, or cannot be read, still starts and reattaches, and goes by what the project lists now", async (t) => {
@@ -576,7 +597,7 @@ test("a lead writes and edits .md files in its team's folder and nowhere else: n
 
   const mine = { file_path: join(folder, "new.md"), content: "x" };
   assert.match(notes("Write", mine, null)!, /no new files\. Delegate it/, "no team, no notes");
-  assert.match(notes("Write", mine, folder, ["Write"])!, /started before leads could write notes.*terminal and back/);
+  assert.match(notes("Write", mine, folder, ["Write"])!, /started before leads could write notes.*once its claude starts again/);
   symlinkSync(join(root, "handoffs", "atlas"), join(root, "handoffs", "linked"));
   assert.match(notes("Write", { file_path: join(root, "handoffs", "linked", "new.md"), content: "x" }, join(root, "handoffs", "linked"))!, /linked is a link/, "the folder itself is no link");
 });
