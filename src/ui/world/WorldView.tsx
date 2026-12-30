@@ -8,7 +8,7 @@ import { AutoApproveToggle } from "../components/AutoApproveToggle.tsx";
 import { ReleaseButton } from "../components/ReleaseButton.tsx";
 import { CommentsQueueButton } from "../components/CommentsQueue.tsx";
 import { MiniButton } from "../mini/MiniOffice.tsx";
-import type { MiniTarget } from "../../shared/miniwindow.ts";
+import type { MiniTarget } from "../mini/target.ts";
 import { useItemDetail, usePermissions } from "../hooks.ts";
 import { waitingFor } from "../permissions.ts";
 import { needsYou } from "../queue.ts";

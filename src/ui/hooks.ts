@@ -11,7 +11,7 @@ import { sharedStream } from "./embed/sharedStream.ts";
  * open tabs never leave the office's own reads waiting behind their streams; one tab alone holds its own, as before.
  */
 export function useChangeSignal(): Ticks {
-  const [ticks, setTicks] = useState<Ticks>({ inbox: 0, world: 0, machine: 0, conversation: 0, mini: 0 });
+  const [ticks, setTicks] = useState<Ticks>({ inbox: 0, world: 0, machine: 0, conversation: 0 });
   useEffect(() => {
     const coalescer = new Coalescer((reasons) => setTicks((t) => advance(t, reasons)));
     const stop = sharedStream("/api/events", {

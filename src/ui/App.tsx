@@ -19,8 +19,7 @@ import { useChangeSignal, useInboxState, useItemDetail, usePermissions, useRoute
 import { MiniButton, MiniOffice, useMiniWindow } from "./mini/MiniOffice.tsx";
 import { waitingOnFounder } from "./mini/model.ts";
 import { takesNow, watchUnsent } from "./mini/unsent.ts";
-import { useMiniTab } from "./mini/useMiniTab.ts";
-import type { MiniTarget } from "../shared/miniwindow.ts";
+import type { MiniTarget } from "./mini/target.ts";
 import type { InboxState, PermissionItem } from "../shared/types.ts";
 import { waitingPermissions } from "./permissions.ts";
 import { forgetCaughtUp, needsYou, nextAfterResponse, nextNeeding, notePutAway, type Filter, type PutAway } from "./queue.ts";
@@ -35,7 +34,7 @@ export function App() {
   const [route, navigate] = useRoute();
   // What the office's own sessions ask before a tool call: first in Needs you, for an agent waits on each.
   const permissions = usePermissions(ticks.inbox);
-  const mini = useMiniWindow(ticks.mini);
+  const mini = useMiniWindow();
   const desk = useCommentsDesk(route.view === "world" || !!mini.pip);
   const waiting = useMemo(() => (mini.pip ? waitingOnFounder(state, permissions, desk.todo.comments) : null), [mini.pip, state, permissions, desk.todo.comments]);
   // A click in the small window leads into the 3D office, whatever view this page is in: a card or a permission request
@@ -45,7 +44,6 @@ export function App() {
     view: "world", projectId: null, itemId: kind === "item" ? id : null, permissionId: kind === "permission" ? id : null, commentId: kind === "comment" ? id : null,
   });
   useEffect(watchUnsent, []);
-  useMiniTab(!!mini.own?.on, ticks.mini, inOffice, enter);
   useEffect(() => {
     if (!inOffice) return;
     if (route.commentId) { desk.open(route.commentId); navigate({ commentId: null }, true); }

@@ -8,6 +8,8 @@ import { queueSections } from "../src/ui/components/queueOrder.ts";
 import { lookedAt, miniView, NO_ARRIVALS, noteArrivals, waitingOnFounder, type Waiting } from "../src/ui/mini/model.ts";
 import { waitingPermissions } from "../src/ui/permissions.ts";
 import { needsYou } from "../src/ui/queue.ts";
+import { miniHash } from "../src/ui/mini/target.ts";
+import { takes } from "../src/ui/mini/unsent.ts";
 
 const at = (minute: number) => new Date(Date.UTC(2026, 0, 1, 9, minute)).toISOString();
 const project = (id: string, pinned = false) => ({ id, name: `Project ${id}`, root: null, pinned });
@@ -99,4 +101,15 @@ test("the only one waiting, just come, is shown once; answered elsewhere it is g
   arrivals = noteArrivals(arrivals, none);
   assert.deepEqual(arrivals.fresh, []);
   assert.deepEqual(noteArrivals(arrivals, one).fresh, ["item:a"]);
+});
+
+test("every click leads into the 3D office, and a page gives up nothing the founder is writing", () => {
+  assert.equal(miniHash({ kind: "office", id: "" }), "#/world");
+  assert.equal(miniHash({ kind: "item", id: "a b" }), "#/world?item=a%20b");
+  const all = (kinds: string[]) => [...kinds].sort();
+  assert.deepEqual(all(takes(false, false, false)), ["comment", "item", "office", "permission"]);
+  assert.deepEqual(takes(false, true, false), [], "the inbox does not change under unsent words");
+  assert.deepEqual(takes(false, false, true), [], "nor under unsent images");
+  assert.deepEqual(all(takes(true, true, false)), ["comment", "item", "office"], "in the office a card opens over them; another panel would take their place");
+  assert.deepEqual(takes(true, false, true), ["office"]);
 });

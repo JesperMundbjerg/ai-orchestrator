@@ -1,7 +1,7 @@
 // Words the founder is writing that would be lost if this page changed to another view: a click in the small window then
 // opens a tab of its own instead (DESIGN "The small window"). A field whose draft is kept (draft.ts) says `data-kept`.
 
-import type { MiniKind } from "../../shared/miniwindow.ts";
+import type { MiniKind } from "./target.ts";
 
 type Field = HTMLTextAreaElement | HTMLInputElement;
 /** Each field the founder was in, with what it held before they wrote. */

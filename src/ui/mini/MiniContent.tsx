@@ -1,5 +1,5 @@
 import "./mini.css";
-import type { MiniTarget } from "../../shared/miniwindow.ts";
+import type { MiniTarget } from "./target.ts";
 import { ago } from "../format.ts";
 import { miniView, type MiniEntry, type Waiting } from "./model.ts";
 

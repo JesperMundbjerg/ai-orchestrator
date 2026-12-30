@@ -169,6 +169,19 @@ try {
   await mini.locator(".mini-counts button").first().click();
   await page.locator(".world-top").waitFor({ timeout: 30_000 });
   assert.equal(await page.locator(".comments-queue, .world [role=dialog]").count(), 0, "a count enters the office and opens nothing");
+  // From another tab, with that one in front: the office tab is asked to come forward again, and no tab is opened.
+  const elsewhere = await context.newPage();
+  await elsewhere.goto("about:blank");
+  await elsewhere.bringToFront();
+  const [tabs, asked] = [context.pages().length, await page.evaluate(() => window.fronted)];
+  await mini.locator(".mini-row", { hasText: "The period label" }).click();
+  await page.locator(`#cq-${comment}.open`).waitFor();
+  await delay(2000);
+  assert.equal(context.pages().length, tabs, "a click never opens another tab while the office's can take it");
+  assert.equal(await page.evaluate(() => window.fronted), asked + 1);
+  await elsewhere.close();
+  await page.bringToFront();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
   await page.evaluate(() => { location.hash = "#/teams"; });
   await page.getByRole("button", { name: "Tell all leads" }).click();
   await page.getByLabel("Message to all leads").fill("Half a sentence");
