@@ -1,11 +1,14 @@
 // Isolated browser-test service. Never connects to herdr or touches the user's data.
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertScratchChild } from "../../scripts/lib/scratch-office.ts";
 import { openDatabase, dataDir } from "../../src/server/db.ts";
 import { Inbox } from "../../src/server/inbox.ts";
 import { createInboxServer } from "../../src/server/http.ts";
 import { World, type AgentSource } from "../../src/server/world.ts";
 
+// Run by itself (a bare `node --test` picks up every file here), it would write into the real office.
+assertScratchChild();
 const db = openDatabase(join(dataDir(), "inbox.sqlite"));
 const unused = async () => { throw new Error("not allowed in scratch office"); };
 const source: AgentSource = {

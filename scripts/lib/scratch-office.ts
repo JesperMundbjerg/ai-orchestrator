@@ -48,10 +48,10 @@ function canonical(path: string): string {
   const parent = dirname(absolute);
   return parent === absolute ? absolute : join(canonical(parent), absolute.slice(parent.length + (parent.endsWith("/") ? 0 : 1)));
 }
-export function assertScratchEnvironment(env: NodeJS.ProcessEnv): number {
+export function assertScratchEnvironment(env: NodeJS.ProcessEnv, realHomes = [userInfo().homedir, homedir()]): number {
   const port = Number(env.INBOX_PORT);
   if (!Number.isInteger(port) || port < 1 || port > 65535 || port === 4870) throw new Error("Scratch office requires an explicit safe port (never 4870)");
-  const homes = [userInfo().homedir, homedir()].map(canonical);
+  const homes = realHomes.map(canonical);
   if (!env.HOME || homes.includes(canonical(env.HOME))) throw new Error("Scratch office requires an isolated HOME");
   if (!env.INBOX_DATA_DIR || homes.map(h => canonical(join(h, ".review-inbox"))).includes(canonical(env.INBOX_DATA_DIR))) throw new Error("Scratch office must never use the real ~/.review-inbox data directory");
   for (const key of ["INBOX_CODEX_ACCOUNT_POLLING", "INBOX_PRESENCE_DISCOVERY", "INBOX_BROWSER_CLEANUP"]) {
@@ -62,6 +62,15 @@ export function assertScratchEnvironment(env: NodeJS.ProcessEnv): number {
   if ((env.INBOX_LAUNCHAGENT ?? "0") !== "0") throw new Error("Scratch office requires INBOX_LAUNCHAGENT=0");
   if (env.INBOX_LAUNCHAGENT_RUN !== undefined) throw new Error("Scratch office must not carry INBOX_LAUNCHAGENT_RUN");
   return port;
+}
+/**
+ * For a program that is itself the scratch office: refuses to go on unless spawnScratchOffice started it. Call it before
+ * opening any data, since without a data directory of its own a program opens the real one. HOME is the scratch one in
+ * here, so only the account's own home is the real one.
+ */
+export function assertScratchChild(env: NodeJS.ProcessEnv = process.env): number {
+  if (!env[TOKEN]) throw new Error("This program is a scratch office's child: start it through spawnScratchOffice");
+  return assertScratchEnvironment(env, [userInfo().homedir]);
 }
 
 type StopOptions = { termTimeoutMs?: number; killTimeoutMs?: number; inspect?: typeof inspectScratchProcess; signal?: (pid: number, signal: NodeJS.Signals) => void };

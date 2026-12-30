@@ -1,8 +1,8 @@
 import "./patient.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -112,4 +112,22 @@ test("gone or reused PID emits no signal; escalation rechecks identity and targe
   let current: ScratchRecord | null = fake;
   await stopScratchRecord(fake, { termTimeoutMs: 0, inspect: () => current, signal: (pid, sig) => { signal(pid, sig); if (sig === "SIGKILL") current = null; } });
   assert.deepEqual(calls, [[-fake.pgid, "SIGTERM"], [-fake.pgid, "SIGKILL"]]);
+});
+
+test("a test program that is an office refuses to run by itself, before it opens any data", (t) => {
+  for (const file of ["watchdog-office.ts", "leadwatch-office.ts"]) {
+    // Even without the refusal this could only write below the temporary home.
+    const home = mkdtempSync(join(tmpdir(), "inbox-alone-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const { INBOX_DATA_DIR: _data, INBOX_SCRATCH_PROCESS_TOKEN: _token, ...env } = envFor(home, 54321);
+    const run = (extra: NodeJS.ProcessEnv) => spawnSync(process.execPath, [resolve(import.meta.dirname, "fixtures", file)], { env: { ...env, ...extra }, encoding: "utf8", timeout: 20_000 });
+    const alone = run({});
+    assert.equal(alone.status, 1, file);
+    assert.match(alone.stderr, /start it through spawnScratchOffice/);
+    // Marked as a scratch child, but with no data directory of its own.
+    const unnamed = run({ INBOX_SCRATCH_PROCESS_TOKEN: "x" });
+    assert.equal(unnamed.status, 1, file);
+    assert.match(unnamed.stderr, /never use the real/);
+    assert.deepEqual(readdirSync(home), [], `${file} wrote something`);
+  }
 });
