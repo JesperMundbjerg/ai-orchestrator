@@ -10,7 +10,6 @@ export const ITEM_TYPES = ["decide", "try", "milestone"] as const;
 /** What a team has that some office tools need: `lanes` is a standing team's (its standing sessions). */
 export const TEAM_FEATURES = ["pages", "comments", "reviews", "pipeline", "lanes"] as const;
 export type TeamFeature = typeof TEAM_FEATURES[number];
-/** Which office tools a session gets: `lead` answers to the founder (a team's lead, or a session on no team), `crew` to a lead. */
 /** A program that holds a project's finish back, as the founder is shown it. */
 export interface HeldProgram {
   pid: number;
@@ -35,6 +34,7 @@ export interface HeldFinish {
   untouched: boolean;
 }
 
+/** Which office tools a session gets: `lead` answers to the founder (a team's lead, or a session on no team), `crew` to a lead. */
 export interface TalkSeat { role: "lead" | "crew"; features: TeamFeature[] }
 export type ItemType = (typeof ITEM_TYPES)[number];
 

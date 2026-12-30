@@ -118,8 +118,70 @@ try {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.screenshot({ path: join(shots, "05-dark.png") });
 
-  // An agent at work in a terminal: named, and no press.
   await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  // From the team panel in the 3D office: above the panel, Escape closes the dialog alone, and no key walks the founder.
+  const office3d = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  office3d.on("pageerror", (e) => errors.push(e.message));
+  office3d.on("dialog", (d) => void d.accept());
+  // The R3F store, as test/avatar.browser.mjs finds it.
+  await office3d.addInitScript(() => {
+    const roots = new Set();
+    window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = { supportsFiber: true, inject: () => 1, onCommitFiberRoot: (_, r) => roots.add(r), onCommitFiberUnmount: () => {} };
+    window.__founder = () => {
+      let api;
+      const visit = (f) => { if (!f || api) return; const p = f.memoizedProps; if (p?.value?.getState && p.value.getState()?.scene) api = p.value; visit(f.child); visit(f.sibling); };
+      for (const r of roots) visit(r.current);
+      const bird = api?.getState().scene.getObjectByName("founder-bird");
+      if (!bird) return null;
+      const at = bird.getWorldPosition(bird.position.clone());
+      return [at.x, at.z];
+    };
+  });
+  await office3d.goto(`${url}/#/world`);
+  const panel = office3d.locator(".world-panel.teams"), above = office3d.locator(".held-dialog");
+  await office3d.waitForFunction(() => window.__founder(), null, { timeout: 60_000 });
+  const ask = async () => {
+    if (!(await panel.getByRole("button", { name: "Finish project" }).count())) await panel.getByRole("button", { name: "Edit Atoms light" }).click();
+    await panel.getByRole("button", { name: "Finish project" }).click();
+    await above.waitFor();
+  };
+  const walked = async (keys) => {
+    const from = await office3d.evaluate(() => window.__founder());
+    for (const key of keys) {
+      await office3d.keyboard.down(key);
+      await delay(400);
+      await office3d.keyboard.up(key);
+    }
+    const to = await office3d.evaluate(() => window.__founder());
+    return Math.hypot(to[0] - from[0], to[1] - from[1]);
+  };
+  const walk = ["w", "ArrowUp", "d", "ArrowLeft"];
+  await ask();
+  await delay(1000);
+  const onTop = await above.evaluate((d) => {
+    const b = d.getBoundingClientRect(), p = document.querySelector(".world-panel.teams").getBoundingClientRect();
+    return { modal: d.matches(":modal"), corners: [[b.left + 8, b.top + 8], [b.right - 8, b.top + 8], [b.left + 8, b.bottom - 8], [b.right - 8, b.bottom - 8]].every(([x, y]) => d.contains(document.elementFromPoint(x, y))),
+      panel: d.contains(document.elementFromPoint(p.left + p.width / 2, p.top + 20)) };
+  });
+  assert.deepEqual(onTop, { modal: true, corners: true, panel: true }, "the dialog and its backdrop lie above the panel");
+  await office3d.screenshot({ path: join(shots, "08-3d-office.png") });
+  assert.ok(await walked(walk) < 0.01, "no key walks the founder with the focus on Cancel");
+  await office3d.keyboard.press("Escape");
+  await above.waitFor({ state: "detached" });
+  assert.equal(await panel.count(), 1, "Escape closes only the dialog");
+  // The same after a click on its text, which takes the focus off its buttons.
+  await ask();
+  await above.locator("h2").click();
+  const focused = await office3d.evaluate(() => document.activeElement?.tagName);
+  assert.ok(await walked(walk) < 0.01, `no key walks the founder with the focus on ${focused}`);
+  await office3d.keyboard.press("Escape");
+  await above.waitFor({ state: "detached" });
+  assert.equal(await panel.count(), 1, "Escape closes only the dialog, wherever the focus is");
+  assert.ok(await walked(["w"]) > 0.1, "with the dialog gone the same key walks");
+  await office3d.close();
+
+  // An agent at work in a terminal: named, and no press.
   symlinkSync(process.execPath, join(home, "claude"));
   const agent = await program(team.path, "agent.mjs", 0, join(home, "claude"));
   await delay(500);
