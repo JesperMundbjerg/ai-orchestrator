@@ -1063,3 +1063,71 @@ test("with herdr down, a holder the office ran itself still loses its lease when
     assert.equal(s.leases.status(s.who("bo"), s.capture).holder?.name, "Cy", "nobody can say cy is gone");
   } finally { s.done(); }
 });
+
+test("asking again while others hold and wait announces nothing; everything that changes the line does", () => {
+  const s = setup();
+  try {
+    let said = 0;
+    s.leases.onChange = () => { said++; };
+    const [ada, bo, cy, jens] = ["ada", "bo", "cy", "jens"].map(s.who) as [WorldAgent, WorldAgent, WorldAgent, WorldAgent];
+    const once = (what: string, act: () => unknown) => { said = 0; act(); assert.equal(said, 1, `${what} is announced once`); };
+    const quiet = (what: string, act: () => unknown) => { said = 0; for (let i = 0; i < 10; i++) { s.clock.advance(2000); act(); } assert.equal(said, 0, `${what} announces nothing`); };
+    const asking = () => { for (const who of [ada, bo, cy]) { s.leases.acquire(who, s.capture); s.leases.status(who, s.capture); } s.leases.sweep(); };
+
+    once("a grant at once", () => s.leases.acquire(ada, s.capture));
+    once("joining", () => s.leases.acquire(bo, s.capture));
+    s.leases.acquire(cy, s.capture);
+    quiet("asking again, looking and the office's own sweep", asking);
+    once("a new reason of a holder", () => s.leases.acquire(ada, { ...s.capture, reason: "film" }));
+    once("a new reason of a waiter", () => s.leases.acquire(cy, { ...s.capture, reason: "stills" }));
+    quiet("the same reason again", () => s.leases.acquire(cy, { ...s.capture, reason: "stills" }));
+    once("a renewal", () => s.leases.renew(ada, s.capture));
+    once("a new limit", () => s.leases.limit(jens, { ...s.capture, minutes: 20 }));
+    once("leaving", () => s.leases.leave(cy, s.capture));
+    s.leases.acquire(cy, s.capture);
+    once("a release that passes it on", () => s.leases.release(ada, s.capture));
+    assert.equal(s.leases.status(bo, s.capture).you.state, "held");
+    once("a higher capacity that lets the next one in", () => s.leases.setCapacity(jens, { ...s.capture, capacity: 2 }));
+    assert.equal(s.leases.status(cy, s.capture).you.state, "held");
+    once("a lower capacity", () => s.leases.setCapacity(jens, { ...s.capture, capacity: 1 }));
+    once("a holder revoked", () => s.leases.revoke(jens, { ...s.capture, holder: "Cy", reason: "needed" }));
+
+    s.leases.acquire(ada, s.capture);
+    s.o.agents = s.o.agents.map((a) => a.id === "bo" ? { ...a, paneId: null, status: "offline" } as WorldAgent : a);
+    quiet("a holder away for a moment", () => s.leases.sweep());
+    s.clock.advance(GONE_MS);
+    once("a holder that is gone, noticed by the sweep", () => s.leases.sweep());
+    assert.equal(s.leases.status(ada, s.capture).you.state, "held");
+    s.clock.advance(20 * 60_000);
+    once("an expiry with nobody waiting", () => s.leases.sweep());
+    once("a release that leaves it free", () => { s.leases.acquire(ada, s.capture); said = 0; s.leases.release(ada, s.capture); });
+  } finally { s.done(); }
+});
+
+test("the moment one who asks for it alone is first in line, and when it gives way, are each announced once", () => {
+  const s = setup();
+  try {
+    s.leases.setCapacity(s.who("jens"), { ...s.capture, capacity: 2 });
+    s.leases.limit(s.who("jens"), { ...s.capture, minutes: 60 });
+    for (const id of ["ada", "bo"]) s.leases.acquire(s.who(id), s.capture);
+    s.leases.acquire(s.who("cy"), s.capture);
+    s.leases.acquire(s.who("jens"), { ...s.capture, alone: true });
+    let said = 0;
+    s.leases.onChange = () => { said++; };
+    const first = () => (s.db.prepare("SELECT first_at FROM capture_lease_queue WHERE agent_id = 'jens'").get() as { first_at: string | null }).first_at;
+    assert.equal(first(), null);
+    s.leases.leave(s.who("cy"), s.capture);
+    assert.deepEqual([said, first() !== null], [1, true], "with the leaving that made it first");
+    said = 0;
+    for (let i = 0; i < 10; i++) s.leases.acquire(s.who("jens"), { ...s.capture, alone: true });
+    assert.equal(said, 0);
+    // First by itself, with no other change beside it: as after a restart of an office that had not noted it.
+    s.db.prepare("UPDATE capture_lease_queue SET first_at = NULL").run();
+    s.leases.sweep(); s.leases.sweep();
+    assert.equal(said, 1);
+    said = 0;
+    s.clock.advance(31 * 60_000);
+    s.leases.sweep();
+    assert.deepEqual([said, s.leases.status(s.who("jens"), s.capture).you.state], [1, "none"], "it gave way");
+  } finally { s.done(); }
+});

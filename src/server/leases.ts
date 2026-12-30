@@ -41,6 +41,7 @@ const REPO_CACHE_MS = 5 * 60_000;
 type Repo = { common: string; root: string; top: string };
 type Row = Record<string, unknown>;
 type Who = { leaseId: string; agentId: string; name: string; runId: string | null; runTeamId: string | null; reason: string | null; alone: boolean };
+/** `changed`: something a page shows changed without a note or a notice, which announce by themselves (apply). */
 type Effects = { notices: Array<[string, string]>; uncollected: Uncollected[]; collected: string[]; notes: Array<{ runId: string | null; teamId: string | null; detail: Record<string, unknown> }>; changed: boolean };
 /** A grant the waiter's own --wait is expected to collect; `text` is what the agent is told when nothing does by `due`. */
 type Uncollected = { leaseId: string; agentId: string; text: string; due: number };
@@ -372,7 +373,7 @@ export class Leases {
     return alone ? !holders.length : holders.length < this.capacityOf(lease) && !holders.some((h) => Number(h.alone));
   }
 
-  /** Grants the first in line while a slot is free for it, never one behind it, telling each whose own --wait is not still asking; returns who got one, in order. */
+  /** Runs at every question while anyone waits, so it says nothing changed unless something did (a grant is a note). Grants the first in line while a slot is free for it, never one behind it, telling each whose own --wait is not still asking; returns who got one, in order. */
   private fill(fx: Effects, place: Place): Who[] {
     const granted: Who[] = [];
     for (;;) {
@@ -380,7 +381,10 @@ export class Leases {
       if (!next) break;
       if (!this.open(place, this.lease(place), !!Number(next.alone))) {
         // From here its time to give way counts.
-        if (Number(next.alone) && next.first_at == null) this.db.prepare("UPDATE capture_lease_queue SET first_at = ? WHERE seq = ?").run(this.now().toISOString(), Number(next.seq));
+        if (Number(next.alone) && next.first_at == null) {
+          this.db.prepare("UPDATE capture_lease_queue SET first_at = ? WHERE seq = ?").run(this.now().toISOString(), Number(next.seq));
+          fx.changed = true;
+        }
         break;
       }
       this.db.prepare("DELETE FROM capture_lease_queue WHERE seq = ?").run(Number(next.seq));
@@ -388,7 +392,6 @@ export class Leases {
       this.grant(fx, place, who, str(next.joined_at), true);
       granted.push(who);
     }
-    fx.changed = true;
     return granted;
   }
 
