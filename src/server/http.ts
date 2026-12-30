@@ -32,7 +32,7 @@ import { LEASE_RESOURCES } from "../shared/leases.ts";
 import type { Usage } from "./usage.ts";
 import type { World } from "./world.ts";
 import { InputLog, inputLogBatchSchema } from "./inputlog.ts";
-import { commentAnswerSchema, commentAskSchema, commentEditSchema, commentMatches, commentReleaseSchema, commentReplySchema, commentSeenSchema, commentStatusSchema, commentUnreadSchema, commentFilesSchema, commentVerifySchema, commentWithdrawSchema, pageCommentGroupSchema, pageCommentSchema, pageOriginsSchema, type PageComments } from "./pagecomments.ts";
+import { commentAnswerSchema, commentAskSchema, commentEditSchema, commentGroupSendSchema, commentMatches, commentReleaseSchema, commentReplySchema, commentSeenSchema, commentStatusSchema, commentUnreadSchema, commentFilesSchema, commentVerifySchema, commentWithdrawSchema, pageCommentGroupSchema, pageCommentSchema, pageOriginsSchema, type PageComments } from "./pagecomments.ts";
 import { purgeSchema, type Transcripts } from "./records/transcripts.ts";
 import { metricsQuery, type MetricsReports } from "./metrics/report.ts";
 import { permissionAnswerSchema, type PermissionItems } from "./sdk/permission-items.ts";
@@ -259,7 +259,7 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("GET", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/page-check$/, emptySchema, (r, _b, [id]) => checkCommentPage(needPageComments(), id!, `http://${r.headers.host ?? "localhost"}`)),
     route("POST", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/status$/, commentStatusSchema, (_r, b, [id]) => needPageComments().setStatus(id!, b)),
     route("POST", /^\/api\/page-comments\/teams\/([\w-]+)\/groups$/, pageCommentGroupSchema, (_r, b, [id]) => needPageComments().enqueueGroup(id!, b)),
-    route("POST", /^\/api\/page-comments\/groups\/(pg-[0-9a-f]+)\/send$/, emptySchema, (_r, _b, [id]) => needPageComments().sendGroup(id!)),
+    route("POST", /^\/api\/page-comments\/groups\/(pg-[0-9a-f]+)\/send$/, commentGroupSendSchema, (_r, b, [id]) => needPageComments().sendGroup(id!, b)),
     route("POST", /^\/api\/page-comments\/groups\/(pg-[0-9a-f]+)\/discard$/, emptySchema, (_r, _b, [id]) => needPageComments().discardGroup(id!)),
     route("POST", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/edit$/, commentEditSchema, (_r, b, [id]) => needPageComments().edit(id!, b)),
     route("POST", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/withdraw$/, commentWithdrawSchema, (_r, b, [id]) => needPageComments().withdraw(id!, b)),
@@ -491,8 +491,9 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
         res.write("retry: 2000\n\n");
         for (const c of comments.list({ ...filter, limit: Math.min(filter.limit ?? 50, 200) }).comments.reverse()) res.write(`event: comment\ndata: ${JSON.stringify(commentEvent(c))}\n\n`);
-        const listener = (event: ReturnType<typeof commentEvent>, c: Parameters<typeof commentMatches>[0]) => {
-          if (commentMatches(c, filter)) res.write(`event: comment\ndata: ${JSON.stringify(event)}\n\n`);
+        const listener = (event: ReturnType<typeof commentEvent>, c: Parameters<typeof commentMatches>[0], from?: string) => {
+          // A stream of one team hears a held comment leave it: the event names the team it went to.
+          if (commentMatches(c, filter) || (from && commentMatches({ ...c, teamId: from }, filter))) res.write(`event: comment\ndata: ${JSON.stringify(event)}\n\n`);
         };
         comments.listeners.add(listener);
         const ping = setInterval(() => res.write(": ping\n\n"), 25_000);

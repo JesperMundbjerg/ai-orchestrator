@@ -77,6 +77,7 @@ export const commentEditSchema: Schema<PageCommentEdit> = refine(object({
   if (b.text === undefined && b.kind === undefined && b.openUrl === undefined && b.meta === undefined) fail(p, "say what to change: text, kind, openUrl or meta");
 });
 export const commentWithdrawSchema = object({ note: optional(text) });
+export const commentGroupSendSchema = object({ teamId: optional(nonempty) });
 /** What makes a team's reply, question or fix a card (shared/pagecomments.ts cleanCard; a `plan` field is refused there). */
 const cardSchema: Schema<CardInput> = object({
   title: optional(text), media: optional(list(object({ id: nonempty, caption: optional(text) }))), options: optional(list(text)),
@@ -180,8 +181,8 @@ const str = (v: unknown): string => (v == null ? "" : String(v));
 const opt = (v: unknown): string | null => (v == null ? null : String(v));
 
 export class PageComments {
-  /** Told of every status change (the SSE stream listens here). */
-  readonly listeners = new Set<(event: PageCommentEvent, comment: PageComment) => void>();
+  /** Told of every status change (the SSE stream listens here). `from` is the team a held comment has just left. */
+  readonly listeners = new Set<(event: PageCommentEvent, comment: PageComment, from?: string) => void>();
   /** Something the office UI shows changed. */
   onChange: () => void = () => {};
   private db: DatabaseSync;
@@ -244,12 +245,38 @@ export class PageComments {
     return { groupId, comments: ids.map((id) => this.get(id)) };
   }
 
-  /** A held group goes to the lead now, as one message. */
-  sendGroup(groupId: string): { groupId: string; comments: PageComment[] } {
+  /**
+   * A held group goes to the lead now, as one message. With `teamId` everything still held in it moves to that team
+   * first, in the same transaction as the send. A group already sent never moves: naming its own team again answers as
+   * the first send did (a retry after a lost answer), another team is refused.
+   */
+  sendGroup(groupId: string, input: { teamId?: string } = {}): { groupId: string; comments: PageComment[] } {
     const members = this.groupRows(groupId);
-    for (const row of members) if (str(row.status) === "held") this.update(str(row.id), { status: "queued" });
+    const { teamId } = input;
+    if (teamId !== undefined) {
+      if (members.some((r) => str(r.status) === "held")) {
+        if (!this.office.state().teams.some((t) => t.id === teamId)) throw new InboxError(404, `no team ${teamId}`);
+      } else {
+        const gone = members.find((r) => str(r.status) !== "withdrawn" && str(r.team_id) !== teamId);
+        if (gone) throw Object.assign(new InboxError(409, `group ${groupId} was already sent to ${this.teamNames().get(str(gone.team_id)) ?? str(gone.team_id)}`), { code: "group_sent" });
+      }
+    }
+    this.release(members, teamId);
     this.sync();
-    return { groupId, comments: this.groupRows(groupId).map((r) => this.toComment(r, this.teamNames())) };
+    return this.group(groupId);
+  }
+
+  /** Queues the held comments among `rows`, to `teamId` when one is given: all of them or none. */
+  private release(rows: Row[], teamId?: string): void {
+    const held = rows.filter((r) => str(r.status) === "held");
+    atomic(this.db, () => {
+      for (const row of held) this.update(str(row.id), { status: "queued", ...(teamId ? { team_id: teamId } : {}) }, false);
+    }, { onCommit: () => { for (const row of held) this.emit(str(row.id), str(row.team_id)); } });
+  }
+
+  private group(groupId: string): { groupId: string; comments: PageComment[] } {
+    const names = this.teamNames();
+    return { groupId, comments: this.groupRows(groupId).map((r) => this.toComment(r, names)) };
   }
 
   /** A held group is dropped: its comments are withdrawn without reaching anyone. */
@@ -263,7 +290,7 @@ export class PageComments {
         this.update(id, { status: "withdrawn", note: "the group was discarded" }, false, at);
       }, { onCommit: () => this.emit(id) });
     }
-    return { groupId, comments: this.groupRows(groupId).map((r) => this.toComment(r, this.teamNames())) };
+    return this.group(groupId);
   }
 
   private groupRows(groupId: string): Row[] {
@@ -1220,11 +1247,11 @@ export class PageComments {
     else this.onChange();
   }
 
-  private emit(id: string): void {
+  private emit(id: string, from?: string): void {
     const comment = this.get(id);
     const event = commentEvent(comment);
     for (const listener of this.listeners) {
-      try { listener(event, comment); } catch { /* a closed stream must not stop the others */ }
+      try { listener(event, comment, from === comment.teamId ? undefined : from); } catch { /* a closed stream must not stop the others */ }
     }
     this.onChange();
   }
