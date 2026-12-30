@@ -2,13 +2,13 @@
 // npm run build && PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs node scripts/check-garden-ui.mjs
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir, homedir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:net';
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const executablePath = chromium.executablePath();
-const output = process.env.GARDEN_SCREENSHOTS || join(homedir(), '.review-inbox/handoffs/agent-office/garden-ui');
+const output = process.env.GARDEN_SCREENSHOTS || mkdtempSync(join(tmpdir(), 'review-inbox-garden-ui-'));
 const phase = process.env.GARDEN_PHASE || 'after';
 const home = mkdtempSync(join(tmpdir(), 'office-garden-'));
 process.env.HOME = home;

@@ -93,7 +93,7 @@ herdr is **also a delivery and control path**, not just decoration: office messa
 | Variable | Default | Purpose |
 |---|---|---|
 | `INBOX_PORT` | `4870` | Loopback service port |
-| `INBOX_DATA_DIR` | `~/.review-inbox` | Database, evidence, uploads and office state |
+| `INBOX_DATA_DIR` | `~/.review-inbox` | Database, evidence, uploads and office state. Only the office itself (`npm start` and the commands that land and restart it) uses the default; any other program must name a folder of its own |
 | `INBOX_URL` | `http://127.0.0.1:$INBOX_PORT` | Agent CLI/extension destination; export in each agent's environment |
 | `INBOX_CODEX_ACCOUNT_POLLING` | off | Authenticated Codex usage polling |
 | `INBOX_PRESENCE_DISCOVERY` | off | Background herdr discovery |
@@ -103,7 +103,7 @@ herdr is **also a delivery and control path**, not just decoration: office messa
 | `HERDR_SOCKET_PATH` | `~/.config/herdr/herdr.sock` | herdr session socket |
 | `DEMO_PORT`, `DEMO_PREVIEW_PORT` | `0` (free ports) | Isolated demo inbox and static preview; never `4870` |
 
-The three opt-ins accept `1`/`true` and `0`/`false`; missing is off and invalid values fail startup. `npm run dev` runs the service plus Vite at **4871** (Vite may fall forward if occupied). Its proxy follows `INBOX_PORT`. The demo preview has **no fixed 4873 port** anymore: follow the printed URL.
+The three opt-ins accept `1`/`true` and `0`/`false`; missing is off and invalid values fail startup. `npm run dev` needs `INBOX_DATA_DIR` set to a scratch folder, and runs the service plus Vite at **4871** (Vite may fall forward if occupied). Its proxy follows `INBOX_PORT`. The demo preview has **no fixed 4873 port** anymore: follow the printed URL.
 
 For a changed service port, export **both** `INBOX_PORT` and `INBOX_URL` before launching the service and agents. Literal Claude HTTP-hook URLs must be updated too. If a port is occupied, stop only your own test process or choose another port; do not use `restart-office` as a scratch-test shortcut. If `inbox` is not on PATH, use `node /path/to/review-inbox/src/cli/inbox.ts`, or opt into `npm link`.
 

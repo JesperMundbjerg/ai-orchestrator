@@ -7,7 +7,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
-import { dataDir } from "../src/server/db.ts";
+import { dataDir } from "../src/server/datadir.ts";
 import { createInboxServer } from "../src/server/http.ts";
 import { createOffice } from "../src/server/office.ts";
 import { findClaude } from "../src/server/sdk/claude-env.ts";

@@ -14,6 +14,14 @@ export function serviceUrl(): string {
   return process.env.INBOX_URL ?? `http://127.0.0.1:${process.env.INBOX_PORT ?? 4870}`;
 }
 
+const network = globalThis.fetch;
+/** Refuses the real office to a test, where one that names no office would end up; a test's own stand-in for fetch calls nobody. */
+export function reachable(url: string, fetcher: typeof fetch = globalThis.fetch): string {
+  // Set by `node --test` in every file it runs, and handed on to what they start.
+  if (process.env.NODE_TEST_CONTEXT && fetcher === network && new URL(url).port === "4870") throw new AgentClientError("A test never calls the real office (port 4870): set INBOX_URL to its own", { kind: "validation", code: "real_office_in_test" });
+  return url;
+}
+
 export type ClientErrorKind = "http" | "transport" | "timeout" | "cancelled" | "protocol" | "validation";
 /** Recovery never needs to parse English: HTTP failures preserve status/code/details. */
 export class AgentClientError extends Error {
@@ -110,7 +118,7 @@ function transport(options: AgentClientOptions) {
     let res: Response | undefined;
     try {
       signal.throwIfAborted();
-      res = await fetcher(`${baseUrl}${path}`, {
+      res = await fetcher(reachable(`${baseUrl}${path}`, fetcher), {
         method, ...(method === "GET" ? {} : { headers: { "content-type": "application/json" }, body: encoded }), signal,
       });
       const raw = await res.text();

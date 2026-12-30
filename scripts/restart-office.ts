@@ -10,10 +10,11 @@
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { userInfo } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BUILT_FROM } from "./lib/land/live.ts";
+import { asTheOffice, dataDir } from "../src/server/datadir.ts";
 import { CLAUDE_ENV_KEEP } from "../src/server/sdk/claude-env.ts";
 import { agentFile, jobOf, LIVE_PORT, OFFICE_KEYS, OPT_IN, parseEnvFile, RUN_ENV, runPid, systemLaunchctl, type Launchctl } from "../src/server/launchagent.ts";
 
@@ -144,7 +145,8 @@ async function agentNow(launchctl: Launchctl, live: boolean, listenerEnv: Record
 async function main(launchctl: Launchctl = systemLaunchctl): Promise<string> {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const port = Number(process.env.INBOX_PORT ?? 4870);
-  const dir = process.env.INBOX_DATA_DIR ?? join(homedir(), ".review-inbox");
+  asTheOffice();
+  const dir = dataDir();
   const envFile = join(dir, "office.env");
   const logFile = join(dir, "office.log");
   const file = existsSync(envFile) ? parseEnvFile(readFileSync(envFile, "utf8")) : {};

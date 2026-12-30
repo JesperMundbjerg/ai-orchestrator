@@ -29,7 +29,8 @@ const copyTemplate = gitTemplate("office-evidence-missing", (dir) => {
 
 function office(t: TestContext) {
   const dir = tempDir(t, "office-evidence-missing"); copyTemplate(dir); const root = join(dir, "lessons");
-  const db = openDatabase(join(dir, "office.sqlite"));
+  // The office's data folder is hidden, as the real one is: the store finds the teams' notes folders beside its database by itself.
+  const data = join(dir, ".review-inbox"); const db = openDatabase(join(data, "inbox.sqlite"));
   const agent = (id: string, role: "lead" | "member") => ({ id, name: id, identity: id, harness: "manual", cwd: root, teamId: "visual", role, paneId: null, status: "idle",
     helpers: [], taskIds: [], doing: null, waitingOnYou: false, model: null, title: null, project: null, branch: null, sessionName: null, ran: false }) as unknown as WorldAgent;
   const lead = agent("tahir", "lead"); const crew = agent("emre", "member");
@@ -38,9 +39,6 @@ function office(t: TestContext) {
   db.prepare("INSERT INTO teams (id, name, standing, created_at) VALUES ('visual', 'visual', 1, 'now')").run();
   for (const a of [lead, crew]) db.prepare("INSERT INTO world_agents (id, identity, name, team_id, role, first_seen_at) VALUES (?, ?, ?, 'visual', ?, 'now')").run(a.id, a.identity, a.name, a.role);
   const copies = join(dir, "copies");
-  // The office's data folder is hidden, as the real one is: the store finds the teams' notes folders in it by itself.
-  const data = join(dir, ".review-inbox"); const was = process.env.INBOX_DATA_DIR; process.env.INBOX_DATA_DIR = data;
-  t.after(() => { if (was === undefined) delete process.env.INBOX_DATA_DIR; else process.env.INBOX_DATA_DIR = was; });
   const p = new Pipelines(db, () => state, { evidenceDir: copies });
   let run: PipelineRun = p.start(lead, { clientId: "start", base: "baseline" });
   run = p.assign(lead, { runId: run.id, clientId: "assign", expectedRevision: run.revision, nodeId: "visual", agentId: crew.id });

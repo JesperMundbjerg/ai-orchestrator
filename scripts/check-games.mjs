@@ -2,13 +2,13 @@
 // PLAYWRIGHT_MODULE='/absolute/path/to/playwright/index.mjs' node scripts/check-games.mjs
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
-import { tmpdir, homedir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { planBuilding, place, readingNooks } from '../src/ui/world/building.ts';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const executablePath=chromium.executablePath();
-const output=process.env.GAMES_SCREENSHOTS || join(homedir(), '.review-inbox/handoffs/agent-office/games');
+const output=process.env.GAMES_SCREENSHOTS || mkdtempSync(join(tmpdir(), 'review-inbox-games-'));
 const home=mkdtempSync(join(tmpdir(),'office-games-'));
 process.env.HOME=home; process.env.INBOX_DATA_DIR=join(home,'data');
 process.env.HERDR_SOCKET_PATH='/nonexistent';

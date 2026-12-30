@@ -4,17 +4,13 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { mayUse } from "./datadir.ts";
 import { MIGRATIONS } from "./schema/migrations.ts";
 
-export function dataDir(): string {
-  return process.env.INBOX_DATA_DIR ?? join(homedir(), ".review-inbox");
-}
-
-/** Opens the database and runs every migration it has not had, one transaction per step (src/server/schema/migrations.ts). */
+/** Opens the database and runs every migration it has not had, one transaction per step (src/server/schema/migrations.ts). The real office's is refused to any other program (datadir.ts). */
 export function openDatabase(file: string): DatabaseSync {
-  if (file !== ":memory:") mkdirSync(join(file, ".."), { recursive: true });
+  if (file !== ":memory:") mkdirSync(mayUse(dirname(file)), { recursive: true });
   const db = new DatabaseSync(file);
   try {
     // Refuse a newer schema before even changing journal mode.

@@ -2,12 +2,12 @@
 // npm run build && PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node scripts/check-meeting.mjs
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir, homedir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:net';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const executablePath = chromium.executablePath();
-const output = process.env.MEETING_SCREENSHOTS || join(homedir(), '.review-inbox/handoffs/agent-office/meeting');
+const output = process.env.MEETING_SCREENSHOTS || mkdtempSync(join(tmpdir(), 'review-inbox-meeting-'));
 const home = mkdtempSync(join(tmpdir(), 'office-meeting-'));
 process.env.HOME = home; process.env.INBOX_DATA_DIR = join(home, 'data');
 const { openDatabase } = await import('../src/server/db.ts');

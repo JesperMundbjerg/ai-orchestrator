@@ -6,12 +6,12 @@
 // DICTATION_REPORT_ONLY=1 prints the table without failing; DICTATION_AX=1 also prints the AX chain.
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
-import { tmpdir, homedir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:net';
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const output = process.env.DICTATION_SCREENSHOTS || join(homedir(), '.review-inbox/handoffs/agent-office/dictation');
+const output = process.env.DICTATION_SCREENSHOTS || mkdtempSync(join(tmpdir(), 'review-inbox-dictation-'));
 const home = mkdtempSync(join(tmpdir(), 'office-dictation-'));
 process.env.HOME = home; process.env.INBOX_DATA_DIR = join(home, 'data');
 process.env.HERDR_SOCKET_PATH = '/nonexistent'; process.env.HERDR_BIN_PATH = '/usr/bin/false';

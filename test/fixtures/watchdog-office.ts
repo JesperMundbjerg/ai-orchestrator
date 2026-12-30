@@ -2,7 +2,8 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertScratchChild } from "../../scripts/lib/scratch-office.ts";
-import { openDatabase, dataDir } from "../../src/server/db.ts";
+import { dataDir } from "../../src/server/datadir.ts";
+import { openDatabase } from "../../src/server/db.ts";
 import { Inbox } from "../../src/server/inbox.ts";
 import { createInboxServer } from "../../src/server/http.ts";
 import { World, type AgentSource } from "../../src/server/world.ts";

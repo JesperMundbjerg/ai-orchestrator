@@ -13,7 +13,7 @@ import { installHooksCommand } from "./pipeline-hooks.ts";
 import { detailFor, HELP, topicNames } from "./help.ts";
 import { leaseArgs, leaseCommand } from "./lease.ts";
 import { metricsCommand } from "./metrics.ts";
-import { acknowledge, AGENT_WAIT_MS, call, createAgentClient, fetchReplies, formatReply, get, serviceUrl } from "../shared/agent-client.ts";
+import { acknowledge, AGENT_WAIT_MS, call, createAgentClient, fetchReplies, formatReply, get, reachable, serviceUrl } from "../shared/agent-client.ts";
 import { uploadMedia } from "../shared/card-media.ts";
 import { lengthHints, shownLine } from "../shared/decision.ts";
 import { modelLabel } from "../shared/models.ts";
@@ -413,7 +413,7 @@ async function teamRoleCommand(name: string | undefined): Promise<void> {
   const patch = { ...(flags.role !== undefined ? { leadRole: flags.role } : {}), ...(flags["role-file"] !== undefined ? { leadRolePath: flags["role-file"] } : {}) };
   let now: Team = team;
   if (Object.keys(patch).length) {
-    const res = await fetch(`${serviceUrl()}/api/world/teams/${team.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(patch), signal: AbortSignal.timeout(5000) });
+    const res = await fetch(reachable(`${serviceUrl()}/api/world/teams/${team.id}`), { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(patch), signal: AbortSignal.timeout(5000) });
     const out = await res.json() as Team & { error?: string };
     if (!res.ok) throw new Error(out.error ?? `inbox answered ${res.status}`);
     now = out;
@@ -433,7 +433,7 @@ async function teamMergeCommand(name: string | undefined): Promise<void> {
   const patch = { ...(flags.merge !== undefined ? { mergeInstruction: flags.merge } : {}), ...(flags["merge-file"] !== undefined ? { mergeInstructionPath: flags["merge-file"] } : {}) };
   let now: Team = team;
   if (Object.keys(patch).length) {
-    const res = await fetch(`${serviceUrl()}/api/world/teams/${team.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(patch), signal: AbortSignal.timeout(5000) });
+    const res = await fetch(reachable(`${serviceUrl()}/api/world/teams/${team.id}`), { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(patch), signal: AbortSignal.timeout(5000) });
     const out = await res.json() as Team & { error?: string };
     if (!res.ok) throw new Error(out.error ?? `inbox answered ${res.status}`);
     now = out;

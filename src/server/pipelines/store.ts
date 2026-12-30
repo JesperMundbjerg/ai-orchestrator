@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { atomic } from "../store/atomic.ts";
 import { randomUUID, createHash } from "node:crypto";
 import { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, type Stats } from "node:fs";
-import { basename, extname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 import type { PipelineAbandonInput, PipelineArchive, PipelineAssignInput, PipelineBranchInput, PipelineDoneInput, PipelineReopenInput, PipelineEvidence, PipelineEvidenceInput, PipelineEvidenceKind, PipelineGateInput, PipelineGateReason, PipelineGateResult, PipelineGraph, PipelineLayoutInput, PipelineOverrideInput, PipelineNode, PipelinePalette, PipelineProvenance, PipelineRebase, PipelineRebasedCopy, PipelineLandReportInput, PipelineReportInput, PipelineRun, PipelineStartInput, PipelineStartResult, PipelineStatus, PipelineStep, PipelineTeamView, PipelineTelemetryReport, PipelineValue } from "../../shared/pipeline.ts";
 import { archivedText, CHECK_OUTPUT_TAIL_MAX, nodeBinding, requiredCommands } from "../../shared/pipeline.ts";
 import { inboxCommand } from "../../shared/pipeline-cli.ts";
@@ -10,7 +10,7 @@ import { action, readerId, talking, voiced } from "./voice.ts";
 import type { Team, WorldAgent, WorldState } from "../../shared/types.ts";
 import { InboxError } from "../errors.ts";
 import { isSdkHandle } from "../sdk/sdk-source.ts";
-import { dataDir } from "../db.ts";
+import { dataDir } from "../datadir.ts";
 import { requestFingerprint } from "../fingerprint.ts";
 import { TeamNotes } from "../teamnotes.ts";
 import { noteRefused } from "../../shared/lead-seat.ts";
@@ -78,7 +78,10 @@ type Config = { team_id: string; repo_root: string | null; graph: string | null;
 export class Pipelines {
   private db: DatabaseSync;
   private world: () => WorldState;
-  private evidenceDir: string;
+  private givenEvidenceDir: string | undefined;
+  private get evidenceDir(): string { return this.givenEvidenceDir ?? join(this.beside(), "pipeline-evidence"); }
+  /** The data folder this database is in, so an office with a folder of its own keeps its files there too. */
+  private beside(): string { const file = this.db.location(); return file ? dirname(file) : dataDir(); }
   /** A team's notes folder (teamnotes.ts), the one place under a hidden folder that evidence is taken from. */
   private notes: (teamId: string) => string | null;
   private now: () => Date;
@@ -101,8 +104,8 @@ export class Pipelines {
   /** What the pass running now worked out (`pass`), or null between passes: the office's world, and how a reader gets a run's pin moved. */
   private seen: { state?: WorldState; repin?: Map<string, string | null> } | null = null;
   constructor(db: DatabaseSync, world: () => WorldState, options: { evidenceDir?: string; notes?: (teamId: string) => string | null; now?: () => Date; changed?: () => void; landedWork?: (run: PipelineRun) => boolean; talkOf?: (agentId: string) => 1 | 2; notice?: (agentId: string, text: string, mark?: "fyi") => { id: string } | void; withdraw?: (messageId: string) => void } = {}) {
-    this.db = db; this.world = () => inScope("world", () => this.seen ? (this.seen.state ??= outsidePass(world)) : outsidePass(world)); this.evidenceDir = options.evidenceDir ?? join(dataDir(), "pipeline-evidence");
-    const notes = new TeamNotes(db, dataDir()); this.notes = options.notes ?? ((teamId) => notes.folder(teamId));
+    this.db = db; this.world = () => inScope("world", () => this.seen ? (this.seen.state ??= outsidePass(world)) : outsidePass(world)); this.givenEvidenceDir = options.evidenceDir;
+    let notes: TeamNotes | undefined; this.notes = options.notes ?? ((teamId) => (notes ??= new TeamNotes(this.db, this.beside())).folder(teamId));
     this.now = options.now ?? (() => new Date()); this.changed = options.changed ?? (() => {}); this.landedWork = options.landedWork ?? (() => false);
     this.talkOf = options.talkOf ?? (() => 1); this.notice = options.notice ?? (() => {}); this.withdraw = options.withdraw ?? (() => {});
     this.telemetry = new PipelineTelemetry(db, this.now);

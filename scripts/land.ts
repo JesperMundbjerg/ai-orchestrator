@@ -2,13 +2,13 @@
 // repository. lib/land/command.ts has what can be typed, lib/land/run.ts the steps. This file only says what this
 // machine's repository, office and checks are.
 
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { land } from "./lib/land/command.ts";
 import { gitIn } from "./lib/land/git.ts";
 import type { LandConfig } from "./lib/land/run.ts";
 import { startOf } from "./lib/land/store.ts";
+import { asTheOffice, dataDir } from "../src/server/datadir.ts";
 import { answers, listener } from "./restart-office.ts";
 
 const here = gitIn(process.cwd())(["rev-parse", "--show-toplevel"]).out;
@@ -16,7 +16,8 @@ const common = gitIn(here)(["rev-parse", "--path-format=absolute", "--git-common
 const main = dirname(common);
 // As restart-office reads them.
 const port = Number(process.env.INBOX_PORT ?? 4870);
-const data = process.env.INBOX_DATA_DIR ?? join(homedir(), ".review-inbox");
+asTheOffice();
+const data = dataDir();
 const MINUTE = 60_000;
 
 const config: LandConfig = {
