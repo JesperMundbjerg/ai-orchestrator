@@ -9,7 +9,7 @@
 //     and land commands and leadCommands from its orchestrator.json), read as one program's words with quotes respected: no chaining,
 //     pipes, redirection, substitution or expansion outside quotes;
 //   - its repository's own server (orchestrator.json mainServer): what it does, and a restart, by two exact commands;
-//     and the office's surface-check of a crew member's commit;
+//     the office's surface-check of a crew member's commit; and its repository's leases, which only their lead may set;
 //   - looking at the repository and its other worktrees: git commands judged flag by flag so they only read (git-reads.ts).
 // It is a role fence, not a sandbox: what a listed command runs is the repository's own (its package scripts, its hooks).
 // The office's tools run as they are: their side effects are keyed on Claude's tool_use id, which `inbox mcp` reads
@@ -21,6 +21,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AgentDefinition, HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import { GIT_READS, GIT_READS_SAID, gitRead } from "./git-reads.ts";
+import { LEASE_RESOURCES } from "./leases.ts";
 import { INBOX_BIN } from "./pipeline-cli.ts";
 import type { ProjectAdapter } from "./types.ts";
 
@@ -50,6 +51,39 @@ export const LEAD_INBOX: readonly string[] = [`${INBOX_BIN} server status`, `${I
 
 /** The office's check of a commit against its crew member's Writes line, which a lead makes before it lands one: it reads, and takes arguments. */
 export const SURFACE_CHECK = `${INBOX_BIN} surface-check`;
+
+/**
+ * A repository's leases as its lead runs them: a look, how many may hold one, how long, and taking one back. Never
+ * acquire, release, leave or renew, since a lead renders nothing. Whether the caller leads that repository is the office's
+ * to say (server/leases.ts), whatever `--repo` names.
+ */
+export const LEAD_LEASES: readonly string[] = ["status", "capacity", "limit", "revoke"].map((action) => `${INBOX_BIN} lease ${action}`);
+
+const LEASE_FORMS = `${INBOX_BIN} lease status ${LEASE_RESOURCES.join("|")}, capacity ${LEASE_RESOURCES.join("|")} N, limit ${LEASE_RESOURCES.join("|")} --minutes N, or revoke ${LEASE_RESOURCES.join("|")} --reason "…" [--holder NAME], each also with --repo PATH or --json`;
+
+/**
+ * Whether the words after `lease` are one of those forms: every flag is on its action's list, given once and with its value, and
+ * numbers are plain whole ones. `--session` and `--harness`, which would speak for another agent, are on none.
+ */
+function leaseForm([action, resource, ...rest]: readonly string[]): boolean {
+  if (!(LEASE_RESOURCES as readonly string[]).includes(resource ?? "")) return false;
+  const whole = (word: string | undefined) => /^[1-9][0-9]{0,3}$/.test(word ?? "");
+  if (action === "capacity" && !whole(rest.shift())) return false;
+  const own = action === "limit" ? ["--minutes"] : action === "revoke" ? ["--reason", "--holder"] : [];
+  const given = new Map<string, string>();
+  for (let i = 0; i < rest.length; i++) {
+    const flag = rest[i]!;
+    if (given.has(flag)) return false;
+    if (flag === "--json") { given.set(flag, ""); continue; }
+    const value = rest[++i];
+    if (![...own, "--repo"].includes(flag) || !value?.trim() || value.startsWith("-")) return false;
+    given.set(flag, value);
+  }
+  return action === "limit" ? whole(given.get("--minutes")) : action !== "revoke" || given.has("--reason");
+}
+
+/** What the office itself lists for every lead's shell beyond git and the checks: what a session started before one was listed lacks. */
+export const LEAD_OFFICE: readonly string[] = [...LEAD_INBOX, SURFACE_CHECK, ...LEAD_LEASES];
 
 /**
  * What a lead's session has in its environment: git leaves out what it would only do by the way under a lock. A status
@@ -191,7 +225,7 @@ export function teamCommands(adapter: Pick<ProjectAdapter, "checks" | "land" | "
 }
 
 /** The same commands as permission rules, for `allowedTools` under `dontAsk` (anything else is refused there too). */
-export const leadBashRules = (extra: readonly string[] = []): string[] => [...[...LEAD_COMMANDS, ...GIT_READS, SURFACE_CHECK, ...extra].map((c) => `Bash(${c}:*)`), ...LEAD_INBOX.map((c) => `Bash(${c})`)];
+export const leadBashRules = (extra: readonly string[] = []): string[] => [...[...LEAD_COMMANDS, ...GIT_READS, SURFACE_CHECK, ...LEAD_LEASES, ...extra].map((c) => `Bash(${c}:*)`), ...LEAD_INBOX.map((c) => `Bash(${c})`)];
 
 /** Every tool a lead's seat names as allowed: its built-in tools with the shell narrowed to its commands, and the office's tools. */
 export const leadAllowedTools = (officeTools: readonly string[], extra: readonly string[] = []): string[] =>
@@ -224,13 +258,13 @@ function unlisted(words: readonly string[], extra: readonly string[], now: () =>
     return `${STARTED_BEFORE("its project's orchestrator.json")} ${LANDING}`;
   }
   const own = extra.length ? `and this project's own: ${extra.join(", ")}` : "and this project lists none of its own";
-  return `A lead's seat runs only ${LEAD_COMMANDS.join(", ")}; ${GIT_READS_SAID}; ${LEAD_INBOX.join(" and ")}, with nothing after them; ${SURFACE_CHECK}; ${own}. A project adds its land command as land.publish in orchestrator.json, and other commands for its lead under leadCommands there. Delegate other work. ${LANDING}`;
+  return `A lead's seat runs only ${LEAD_COMMANDS.join(", ")}; ${GIT_READS_SAID}; ${LEAD_INBOX.join(" and ")}, with nothing after them; ${SURFACE_CHECK}; ${LEASE_FORMS}; ${own}. A project adds its land command as land.publish in orchestrator.json, and other commands for its lead under leadCommands there. Delegate other work. ${LANDING}`;
 }
 
 /**
  * The policy, as a pure function: a tool's name and input in, a verdict out. `cwd` is the lead's checkout, `extra` the
  * team's own commands as the session started with them. `now` reads them again, only to word a refusal: it never allows.
- * `lacks` is what the session's claude was started without, of what the office itself lists for a lead now: a `LEAD_INBOX`
+ * `lacks` is what the session's claude was started without, of what the office itself lists for a lead now: a `LEAD_OFFICE`
  * command, `git -C` for the reading git commands, or `Write`. `notes` is its team's folder as the office has it now, or null.
  */
 export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: string, extra: readonly string[] = [], now: () => readonly string[] = () => [], lacks: readonly string[] = [], notes: string | null = null): LeadVerdict {
@@ -263,7 +297,9 @@ export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: st
     if (!words) return { allow: false, reason: "One command at a time, with no chaining, pipes, redirection, substitution or expansion outside quotes." };
     if ([...LEAD_COMMANDS, ...extra].some((c) => runs(words, c))) return { allow: true };
     const inbox = LEAD_INBOX.find((c) => runs(words, c) && words.length === singleCommandWords(c)!.length) ?? (runs(words, SURFACE_CHECK) ? SURFACE_CHECK : undefined);
-    if (inbox) return lacks.includes(inbox) ? { allow: false, reason: STARTED_BEFORE("the office") } : { allow: true };
+    const lease = LEAD_LEASES.find((c) => runs(words, c));
+    if (lease && !leaseForm(words.slice(2))) return { allow: false, reason: `A lead runs its repository's leases only as ${LEASE_FORMS}; numbers are whole.` };
+    if (inbox ?? lease) return lacks.includes((inbox ?? lease)!) ? { allow: false, reason: STARTED_BEFORE("the office") } : { allow: true };
     const read = gitRead(words, cwd);
     if (read?.allow && lacks.includes("git -C")) return { allow: false, reason: STARTED_BEFORE("the office") };
     return read ?? { allow: false, reason: unlisted(words, extra, now) };

@@ -23,7 +23,7 @@ import { DYNAMIC_BOUNDARY, STARTED_COMMANDS, leadPrompt } from "../src/server/se
 import { officeToolsFlags } from "../src/server/talkflags.ts";
 import { TeamNotes, ledNotes } from "../src/server/teamnotes.ts";
 import { toolPhase } from "../src/server/metrics/phases.ts";
-import { LEAD_COMMANDS, LEAD_INBOX, LEAD_TOOLS, NOTE_BYTES, SURFACE_CHECK, RESEARCH_AGENT, TINY_LINES, editsInside, leadHook, leadPolicy, teamCommands } from "../src/shared/lead-seat.ts";
+import { LEAD_COMMANDS, LEAD_INBOX, LEAD_LEASES, LEAD_TOOLS, NOTE_BYTES, SURFACE_CHECK, RESEARCH_AGENT, TINY_LINES, editsInside, leadHook, leadPolicy, teamCommands } from "../src/shared/lead-seat.ts";
 import { OFFICE_TOOLS } from "../src/shared/office-tools.ts";
 import { git } from "./helpers.ts";
 import { alive, until } from "./keeper-helpers.ts";
@@ -109,6 +109,27 @@ test("a lead checks a crew member's commit against its Writes line, with the glo
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /takes a commit, not/);
   }
+});
+
+test("a lead looks at its repository's leases and sets them, by the office's own command, and never takes one", () => {
+  const bin = SURFACE_CHECK.split(" ")[0]!, lease = `${bin} lease`;
+  const why = (command: string, lacks: string[] = []) => { const v = leadPolicy("Bash", { command }, CHECKOUT, [], undefined, lacks); return v.allow ? null : v.reason; };
+  for (const resource of ["capture", "land"]) {
+    for (const ok of [`status ${resource}`, `status ${resource} --json`, `capacity ${resource} 3`, `capacity ${resource} 3 --repo "/a b/c" --json`, `limit ${resource} --minutes 45`, `revoke ${resource} --reason "stuck; it's done"`, `revoke ${resource} --holder Ada --reason stuck`]) {
+      assert.equal(why(`${lease} ${ok}`), null, ok);
+    }
+  }
+  for (const no of ["acquire capture", 'acquire capture --reason "x"', "release capture", "leave capture", "renew capture", "", "--help"]) {
+    assert.match(why(`${lease} ${no}`)!, /A lead's seat runs only .*lease status capture\|land/, no);
+  }
+  for (const no of ["status", "status gpu", "status capture land", "status capture --reason x", "capacity capture", "capacity capture 0", "capacity capture 2.5", "capacity capture -1", "capacity capture 1e1", "capacity capture 3 4", "capacity --json capture 3",
+    "limit capture", "limit capture 45", "limit capture --minutes 1.5", "limit capture --minutes 5 --minutes 6", "limit capture --minutes", "revoke capture", 'revoke capture --reason ""', "revoke capture --reason --json", "revoke capture --holder Ada",
+    "status capture --session s", "capacity capture 3 --harness claude --session s", "status capture --repo", "status capture --repo --json", "status capture --wait 5"]) {
+    assert.match(why(`${lease} ${no}`)!, /only as .*limit capture\|land --minutes N/, no);
+  }
+  for (const no of [`${lease} capacity capture 3; rm x`, `${lease} capacity capture 3 && ${lease} status capture`, `${lease} status capture | cat`, `${lease} status capture > f`, `${lease} capacity capture $N`]) assert.match(why(no)!, /One command at a time/, no);
+  for (const no of ["inbox lease status capture", "./bin/inbox lease status capture", "/tmp/bin/inbox lease capacity capture 3", `${bin} --session s lease capacity capture 3`]) assert.notEqual(why(no), null, no);
+  assert.match(why(`${lease} capacity capture 3`, [`${lease} capacity`])!, /started before the office allowed this command/);
 });
 
 test("a project's own command for its lead runs with an address in quotes, and is no check in the measurements", () => {
@@ -379,11 +400,13 @@ test("a lead started before the reading git commands were on its claude's list i
     assert.ok(o.claude.latest().options.allowedTools!.includes(`Bash(${command})`), "claude's own list has it whole, with nothing after it");
     assert.equal(await told(o, command), null);
   }
+  for (const command of LEAD_LEASES) assert.ok(o.claude.latest().options.allowedTools!.includes(`Bash(${command}:*)`), command);
+  assert.equal(await told(o, `${LEAD_LEASES[1]} capture 3`), null);
 
   // As an office from before kept them: the project's own only.
   writeFileSync(join(o.sessions.folder(handle.slice(4)), STARTED_COMMANDS), JSON.stringify(["npm run lint"]));
   await o.restart(handle);
-  for (const command of ["git merge-base HEAD main", `git -C ${o.repo} log --oneline`, ...LEAD_INBOX, SURFACE_CHECK]) assert.match((await told(o, command))!, /started before the office allowed this command.*Ask the founder to move it/, command);
+  for (const command of ["git merge-base HEAD main", `git -C ${o.repo} log --oneline`, ...LEAD_INBOX, SURFACE_CHECK, `${LEAD_LEASES[1]} capture 3`]) assert.match((await told(o, command))!, /started before the office allowed this command.*Ask the founder to move it/, command);
   assert.match((await told(o, "git ls-remote --upload-pack=x origin"))!, /not one of the flags/, "one no session may run is refused as such");
   for (const command of ["git status", "npm run lint"]) assert.equal(await told(o, command), null, command);
 });

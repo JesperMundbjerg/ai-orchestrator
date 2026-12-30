@@ -12,7 +12,7 @@ import { briefArgument } from "./briefs.ts";
 import { leadPrefixV2 } from "./leadrole.ts";
 import type { SessionShape } from "./sdk/claude-options.ts";
 import { checkoutOf } from "./worktrees.ts";
-import { LEAD_ENV, LEAD_TOOLS, RESEARCH_AGENT, leadAllowedTools, leadHook, LEAD_INBOX, SURFACE_CHECK, teamCommands } from "../shared/lead-seat.ts";
+import { LEAD_ENV, LEAD_TOOLS, RESEARCH_AGENT, leadAllowedTools, leadHook, LEAD_OFFICE, teamCommands } from "../shared/lead-seat.ts";
 import { GIT_READS } from "../shared/git-reads.ts";
 
 /**
@@ -66,7 +66,7 @@ export const STARTED_COMMANDS = "started-commands.json";
 
 /** Keeps them at a start: claude's allowed list is on its command line, so a reattach cannot change it or ask for it. */
 export function keepCommands(folder: string, commands: readonly string[]): void {
-  writeFileSync(join(folder, STARTED_COMMANDS), JSON.stringify(["Write", ...GIT_READS, ...LEAD_INBOX, SURFACE_CHECK, ...commands]), { mode: 0o600 });
+  writeFileSync(join(folder, STARTED_COMMANDS), JSON.stringify(["Write", ...GIT_READS, ...LEAD_OFFICE, ...commands]), { mode: 0o600 });
 }
 
 /** The commands kept in `folder`, or null when none can be read: a session started before they were kept. */
@@ -80,7 +80,7 @@ export function keptCommands(folder: string): string[] | null {
 }
 
 /** Of what the office lists for every lead now, what a claude started with `kept` lacks: it was started before that was listed. */
-export const keptLacks = (kept: readonly string[] | null): string[] => (kept ? ["Write", "git -C", ...LEAD_INBOX, SURFACE_CHECK].filter((c) => !kept.includes(c)) : []);
+export const keptLacks = (kept: readonly string[] | null): string[] => (kept ? ["Write", "git -C", ...LEAD_OFFICE].filter((c) => !kept.includes(c)) : []);
 
 /**
  * A lead's seat: its prompt parts, its tools and research agent, `dontAsk` with only these allowed, and the policy hook.

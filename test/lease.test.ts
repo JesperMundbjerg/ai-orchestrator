@@ -591,6 +591,24 @@ test("only the lead sets the capacity, within 1–10; revoking among several hol
   } finally { s.done(); }
 });
 
+test("a lead of another repository sets, limits and revokes nothing here, though it names this one", () => {
+  const s = setup();
+  try {
+    Object.assign(s.who("dee"), { role: "lead" });
+    Object.assign(s.o.teams.find((t) => t.id === "other")!, { standing: true });
+    s.leases.setCapacity(s.who("dee"), { ...s.capture, capacity: 2 });
+    s.leases.acquire(s.who("ada"), s.capture);
+    const here = { ...s.capture, path: s.paths.a };
+    for (const set of [
+      () => s.leases.setCapacity(s.who("dee"), { ...here, capacity: 3 }),
+      () => s.leases.limit(s.who("dee"), { ...here, minutes: 5 }),
+      () => s.leases.revoke(s.who("dee"), { ...here, reason: "mine now" }),
+    ]) assert.throws(set, (err: Error & { code?: string }) => err.code === "lease_lead_required" && /only Jens, the lead for fysiklab/.test(err.message));
+    const now = s.leases.status(s.who("jens"), here);
+    assert.deepEqual([now.capacity, now.holders.map((h) => h.name)], [1, ["Ada"]]);
+  } finally { s.done(); }
+});
+
 test("an office restart keeps every holder and the capacity", () => {
   const s = setup("inbox.sqlite");
   try {
