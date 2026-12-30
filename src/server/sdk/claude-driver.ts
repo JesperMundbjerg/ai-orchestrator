@@ -129,6 +129,8 @@ export class ClaudeDriver implements SessionDriver {
   private readonly written = new Map<string, string>();
   /** Tool calls the turn began and has no result for yet; a subagent's run inside its call. */
   private readonly executing = new Set<string>();
+  /** The shell commands among them, and those of subagents. */
+  private readonly commands = new Set<string>();
   private settleWaiters: (() => void)[] = [];
   private last: SdkState = "starting";
   private stderrTail = "";
@@ -458,6 +460,7 @@ export class ClaudeDriver implements SessionDriver {
       return;
     }
     if (message.type === "assistant") {
+      this.commandsBegan(message.message.content);
       // A subagent's refusal is its caller's to read: the turn stops on one only when its own next request is refused too.
       if (message.parent_tool_use_id) return;
       if (message.error && ACCOUNT_ERRORS.has(message.error)) {
@@ -471,7 +474,9 @@ export class ClaudeDriver implements SessionDriver {
     if (message.type === "user") {
       let ended = false;
       for (const block of contentOf(message.message.content)) {
-        if (block.type === "tool_result" && typeof block.tool_use_id === "string") ended = this.executing.delete(block.tool_use_id) || ended;
+        if (block.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
+        ended = this.executing.delete(block.tool_use_id) || ended;
+        if (this.commands.delete(block.tool_use_id) && !this.commands.size) this.emit({ type: "commands", running: false });
       }
       if (ended && this.executing.size === 0) this.wakeSettled();
       return;
@@ -507,12 +512,25 @@ export class ClaudeDriver implements SessionDriver {
     }
   }
 
+  private commandsBegan(content: unknown): void {
+    const none = !this.commands.size;
+    for (const block of contentOf(content)) if (block.type === "tool_use" && typeof block.id === "string" && COMMAND_TOOLS.has(String(block.name))) this.commands.add(block.id);
+    if (none && this.commands.size) this.emit({ type: "commands", running: true });
+  }
+
+  private commandsOver(): void {
+    if (!this.commands.size) return;
+    this.commands.clear();
+    this.emit({ type: "commands", running: false });
+  }
+
   /** The turn is over: nothing it began still runs, nothing it asked still waits, an interrupt of it has landed. */
   private turnOver(): void {
     this.running = false;
     this.compacting = false;
     this.awaiting = false;
     this.executing.clear();
+    this.commandsOver();
     this.wakeSettled();
     for (const requestId of [...this.pending.keys()]) this.settle(requestId, { behavior: "deny", message: WITHDRAWN_TEXT }, true);
     this.stopped();
@@ -571,6 +589,7 @@ export class ClaudeDriver implements SessionDriver {
     this.running = false;
     this.awaiting = false;
     this.executing.clear();
+    this.commandsOver();
     this.wakeSettled();
     for (const requestId of [...this.pending.keys()]) this.settle(requestId, { behavior: "deny", message: WITHDRAWN_TEXT }, true);
     this.stopped();
@@ -603,8 +622,12 @@ export class ClaudeDriver implements SessionDriver {
   }
 }
 
+/** Claude's tools that run a shell command. */
+const COMMAND_TOOLS: ReadonlySet<string> = new Set(["Bash", "Monitor"]);
+
 interface Block {
   type?: unknown;
+  name?: unknown;
   id?: unknown;
   tool_use_id?: unknown;
 }

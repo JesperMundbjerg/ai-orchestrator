@@ -253,19 +253,23 @@ export async function notStartedBy(processes: Array<{ pid: number; command: stri
   });
 }
 
-/** Asks the processes to stop, and ends those still running after a few seconds. */
-export async function stopProcesses(processes: Array<{ pid: number }>): Promise<void> {
-  const alive = (pid: number) => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
+/**
+ * Asks the processes to stop, and ends those still running after a few seconds. Each is signalled only while its pid still
+ * has the start time given, read again right before the signal: a pid may be another process by then.
+ */
+export async function stopProcesses(processes: Array<{ pid: number; start: string }>, graceMs = 3000): Promise<void> {
+  const signal = async (p: { pid: number; start: string }, sig: NodeJS.Signals) => {
+    if (p.pid === process.pid || (await processStart(p.pid)) !== p.start) return false;
+    try { process.kill(p.pid, sig); } catch { return false; /* over, or not ours to signal */ }
+    return true;
   };
-  for (const p of processes) if (alive(p.pid)) process.kill(p.pid, "SIGTERM");
-  for (let i = 0; i < 30 && processes.some((p) => alive(p.pid)); i++) await new Promise((r) => setTimeout(r, 100));
-  for (const p of processes) if (alive(p.pid)) process.kill(p.pid, "SIGKILL");
+  let left: typeof processes = [];
+  for (const p of processes) if (await signal(p, "SIGTERM")) left.push(p);
+  for (const end = Date.now() + graceMs; left.length && Date.now() < end;) {
+    await new Promise((r) => setTimeout(r, 100));
+    left = left.filter((p) => { try { process.kill(p.pid, 0); return true; } catch { return false; } });
+  }
+  for (const p of left) await signal(p, "SIGKILL");
 }
 
 /**

@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads, messageUrgent, agentRanIn, sdkSessionUsageStop, agentTurnEnded, commentWorkStart];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads, messageUrgent, agentRanIn, sdkSessionUsageStop, agentTurnEnded, commentWorkStart, sessionPrograms];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1196,4 +1196,15 @@ export function commentWorkStart(db: DatabaseSync): void {
   const now = new Date().toISOString();
   db.prepare(`INSERT OR IGNORE INTO office_settings (key, value, updated_at)
     SELECT 'comments.work-since', ?, ? WHERE EXISTS (SELECT 1 FROM page_comments)`).run(JSON.stringify(now), now);
+}
+
+/**
+ * Append-only migration 71: the programs the office's own sessions started and left running (programs.ts), each by its pid
+ * and OS start time, kept only while it runs. `led`: its process group's leader was seen alive as the session's.
+ */
+export function sessionPrograms(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS session_programs (
+    session TEXT NOT NULL, pid INTEGER NOT NULL, start TEXT NOT NULL, pgid INTEGER NOT NULL, led INTEGER NOT NULL CHECK (led IN (0, 1)),
+    PRIMARY KEY (pid, start)
+  )`);
 }

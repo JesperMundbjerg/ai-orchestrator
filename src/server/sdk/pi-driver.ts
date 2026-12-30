@@ -139,6 +139,8 @@ export class PiDriver implements SessionDriver {
   private readonly queued = new Set<string>();
   /** Tool calls the run began and has not finished. */
   private readonly executing = new Set<string>();
+  /** The shell commands among them. */
+  private readonly commands = new Set<string>();
   private settleWaiters: (() => void)[] = [];
   private last: SdkState = "starting";
   private stderrTail = "";
@@ -303,7 +305,7 @@ export class PiDriver implements SessionDriver {
         await queue;
         this.running = false;
         this.awaiting = false;
-        this.executing.clear();
+        this.callsOver();
         this.wakeSettled();
         this.stopped();
         this.emitState();
@@ -386,7 +388,7 @@ export class PiDriver implements SessionDriver {
     this.emit({ type: "init", model, permissionMode: "none" });
     // Pi's answer comes after the lines the keeper replayed: whether a run goes on now is its word.
     this.running = state.isStreaming === true;
-    if (!this.running) this.executing.clear();
+    if (!this.running) this.callsOver();
   }
 
   private prompt(input: UserInput, steer: boolean, behavior: "steer" | "followUp" | null): void {
@@ -439,9 +441,12 @@ export class PiDriver implements SessionDriver {
       case "agent_settled":
         return this.runSettled();
       case "tool_execution_start":
-        if (typeof e.toolCallId === "string") this.executing.add(e.toolCallId);
+        if (typeof e.toolCallId !== "string") return;
+        this.executing.add(e.toolCallId);
+        if (e.toolName === "bash" && this.commands.add(e.toolCallId).size === 1) this.emit({ type: "commands", running: true });
         return;
       case "tool_execution_end":
+        if (typeof e.toolCallId === "string" && this.commands.delete(e.toolCallId) && !this.commands.size) this.emit({ type: "commands", running: false });
         if (typeof e.toolCallId === "string" && this.executing.delete(e.toolCallId) && this.executing.size === 0) this.wakeSettled();
         return;
       case "message_end":
@@ -476,11 +481,18 @@ export class PiDriver implements SessionDriver {
     this.emit({ type: "conversation" });
   }
 
+  private callsOver(): void {
+    this.executing.clear();
+    if (!this.commands.size) return;
+    this.commands.clear();
+    this.emit({ type: "commands", running: false });
+  }
+
   private runSettled(): void {
     this.running = false;
     this.compacting = false;
     this.awaiting = false;
-    this.executing.clear();
+    this.callsOver();
     this.wakeSettled();
     const error = this.runError;
     this.runError = null;
@@ -631,7 +643,7 @@ export class PiDriver implements SessionDriver {
     this.reason = this.ending && !this.closeReason && !failure ? null : reason;
     this.running = false;
     this.awaiting = false;
-    this.executing.clear();
+    this.callsOver();
     this.wakeSettled();
     this.peer?.close(reason);
     for (const requestId of [...this.pending.keys()]) this.settle(requestId, null, true);

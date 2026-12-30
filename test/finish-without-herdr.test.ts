@@ -1,6 +1,7 @@
 // Finishing without herdr: a project, a crew worktree and a member in the lead's own checkout. The whole office is built as
 // main.ts builds it, with no herdr there (/nonexistent), on real repositories, a real keeper and the fake claude (no model). The office
-// ends its own sessions, looks again and removes with git; a process it did not start is named and never stopped. Only
+// ends its own sessions, stops what they left running, looks again and removes with git; a process nobody is known to have
+// started is named and never stopped. Only
 // what each test started is stopped, by the pid and start time it recorded.
 
 import { type TestContext, test } from "node:test";
@@ -147,7 +148,7 @@ test("a process the office did not start is named and never stopped, and nothing
   const close = s.o.sdk.closePane.bind(s.o.sdk);
   let late: ReturnType<typeof s.server> | null = null;
   s.o.sdk.closePane = async (handle) => { await close(handle); late ??= s.server(s.path); };
-  await assert.rejects(s.o.world.deleteTeam(s.team.id), refused("finish_running", /the office stops only its own sessions.*its sessions are closed, and its worktree and branch are kept/));
+  await assert.rejects(s.o.world.deleteTeam(s.team.id), refused("finish_running", /which the office did not start and does not stop.*its sessions are closed, and its worktree and branch are kept/));
   assert.ok(late!.runs() && existsSync(s.path) && s.o.world.state().teams.some((x) => x.id === s.team.id));
   await late!.end();
   await s.o.world.deleteTeam(s.team.id);
@@ -155,6 +156,57 @@ test("a process the office did not start is named and never stopped, and nothing
 
   const chain = await notStartedBy([{ pid: process.pid, command: "node" }], [process.ppid]);
   assert.deepEqual(chain, [], "what one of the office's own sessions started is not a stranger");
+});
+
+/** Has `who` run `command` as its Bash does, in a shell that ends once the office has seen the program it leaves; returns that program's pid. */
+async function leaves(s: Awaited<ReturnType<typeof scratch>>, o: Office, handle: string, command: (pidFile: string) => string): Promise<number> {
+  const file = join(s.dir, `left-${handle.slice(4)}`);
+  await o.sdk.prompt(handle, `shell ${command(`${file}.pid`)}; while [ ! -e ${file}.seen ]; do sleep 0.1; done`, { by: "founder" });
+  const pid = () => (existsSync(`${file}.pid`) ? Number(readFileSync(`${file}.pid`, "utf8")) : 0);
+  await until(() => pid() > 0 && !!o.db.prepare("SELECT 1 FROM session_programs WHERE pid = ?").get(pid()), "the office to see what the command left", 30_000);
+  writeFileSync(`${file}.seen`, "");
+  await until(() => o.sdk.live().find((l) => l.paneId === handle)?.status === "idle", "the turn to end", 30_000);
+  return pid();
+}
+const FOREVER = `"${process.execPath}" -e "setInterval(() => {}, 1000)" >/dev/null 2>&1`;
+
+test("a finish stops what its agents left running, though the shell is gone, the environment was emptied and the office restarted; a stranger's program holds it back and survives", async (t) => {
+  const s = await scratch(t);
+  const vera = await s.session(s.path, "Vera");
+  // As a film check did on 28 December: a server in a session of its own with an empty environment, and what keeps the Mac awake for it.
+  const awake = process.platform === "darwin" ? "/usr/bin/caffeinate -i -w $!" : `sh -c ${JSON.stringify(FOREVER)}`;
+  const server = await leaves(s, s.o, vera.handle, (file) => `env -i perl -e "use POSIX; setsid(); exec @ARGV" ${FOREVER} & echo $! > ${file}; ${awake} >/dev/null 2>&1 & true`);
+  t.after(() => { try { process.kill(server, "SIGKILL"); } catch { /* the finish stopped it */ } });
+  assert.equal(execFileSync("ps", ["-p", String(server), "-o", "ppid="], { encoding: "utf8" }).trim(), "1", "nobody's child any more");
+
+  s.stop(s.o);
+  const o = s.start();
+  await o.sdk.start();
+  const stranger = s.server(s.path);
+  await assert.rejects(o.world.deleteTeam(s.team.id), (e: { code: string; message: string }) => e.code === "finish_running"
+    && e.message.includes(`(pid ${stranger.pid}) runs in`) && !e.message.includes(String(server)) && /Nothing was closed or removed/.test(e.message));
+  assert.ok(alive(server) && stranger.runs() && vera.runs(), "nothing is stopped while anything holds it back");
+
+  await stranger.end();
+  const done = await o.world.deleteTeam(s.team.id);
+  assert.match(done.note, /Stopped what was still running there: node.* \(\w+ had started (it|them)\)\./);
+  assert.ok(!alive(server) && !existsSync(s.path));
+});
+
+test("a program in a crew worktree of an agent who works on holds its finish back by that agent's name, and goes with the project", async (t) => {
+  const s = await scratch(t);
+  const made = await s.o.world.openWorktree(s.mate, "fix", { pane: false });
+  const vera = await s.session(s.path, "Vera");
+  const name = s.o.world.state().agents.find((a) => a.paneId === vera.handle)!.name;
+  const server = await leaves(s, s.o, vera.handle, (file) => `cd ${made.path}; ${FOREVER} & echo $! > ${file}`);
+  t.after(() => { try { process.kill(server, "SIGKILL"); } catch { /* the finish stopped it */ } });
+  await assert.rejects(s.o.world.finishWorktree(s.mate, "fix"), refused("finish_running", new RegExp(`node \\(pid ${server}\\) runs in .*started by ${name}, who still works for the office: ask ${name} to stop it.*Nothing was closed or removed`)));
+  assert.ok(alive(server) && existsSync(made.path));
+
+  await s.o.sdk.closePane(vera.handle);
+  const done = await s.o.world.finishWorktree(s.mate, "fix");
+  assert.match(done.note, /Stopped what was still running there: node/, "its session has ended, so nobody uses it");
+  assert.ok(!alive(server) && !existsSync(made.path));
 });
 
 test("without herdr, work written while a project is being finished stays: a file and a commit", async (t) => {

@@ -720,6 +720,24 @@ test("with herdr, what runs in a crew worktree outside the panes about to close 
   assert.ok(!existsSync(made.path));
 });
 
+test("what a pane started is stopped when it outlives the pane its finish closes", async (t) => {
+  const { o, mate } = await project(t);
+  const made = await o.world.openWorktree(mate, "outlives", { pane: false });
+  // The pane's shell, with a server in a session of its own that closing the pane does not end.
+  const forever = "console.log(process.pid); setInterval(() => {}, 1000)";
+  const shell = spawn("/bin/sh", ["-c", `perl -e 'use POSIX; setsid(); exec @ARGV' "${process.execPath}" -e "${forever}" & wait`], { cwd: made.path, stdio: ["ignore", "pipe", "ignore"], detached: true });
+  const server = Number(await new Promise((up) => shell.stdout!.once("data", up)));
+  const kill = (pid: number) => { try { process.kill(pid, "SIGKILL"); } catch { /* over */ } };
+  t.after(() => { kill(-shell.pid!); kill(server); });
+  o.setLive([claude("w1:p8", made.path)]);
+  o.shellOf({ "w1:p8": [shell.pid!] });
+  o.whenClosing(() => kill(-shell.pid!));
+  const done = await o.world.finishWorktree(mate, "outlives");
+  assert.match(done.note, /Stopped what was still running there: node\./);
+  assert.throws(() => process.kill(server, 0), "it is gone");
+  assert.ok(!existsSync(made.path));
+});
+
 test("the office's own git reading a crew worktree does not refuse its finish, nor does a process that is over", async (t) => {
   const { o, mate } = await project(t);
   const made = await o.world.openWorktree(mate, "reads", { pane: false });

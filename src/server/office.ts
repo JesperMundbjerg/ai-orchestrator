@@ -36,6 +36,7 @@ import { MetricsReports } from "./metrics/report.ts";
 import { PermissionItems } from "./sdk/permission-items.ts";
 import { type SdkRuntime, SdkSource } from "./sdk/sdk-source.ts";
 import { SdkSessions } from "./sdk/sessions.ts";
+import { SessionPrograms } from "./programs.ts";
 import { Moves } from "./sdk/move.ts";
 import { Whereabouts, type WhereaboutsDeps } from "./whereabouts.ts";
 import { conversationRuns, macStartedAt, restartMarks, runningClaudes } from "./sdk/restart-mark.ts";
@@ -407,7 +408,7 @@ export function createOffice(config: OfficeConfig): Office {
   });
   // A session in a crew worktree gets its dev server port, as herdr's pane does.
   const sdkSessions = new SdkSessions(db, join(dir, "sessions"));
-  const sdk: SdkSource = new SdkSource(sdkSessions, { runtime: config.sdkRuntime, log, permissions, sessionEnv: (cwd) => world.devEnv(cwd),
+  const sdk: SdkSource = new SdkSource(sdkSessions, { runtime: config.sdkRuntime, log, permissions, programs: new SessionPrograms(db, () => sdkSessions.roots(), { log }), sessionEnv: (cwd) => world.devEnv(cwd),
     notes: ledNotes(new TeamNotes(db, dir), (id) => world.agentRecord(id)),
     lowered: (handle, how) => lowered.add(handle, how),
     used: (reading) => { if (usage.fromSession(reading)) world.onChange("usage"); } });

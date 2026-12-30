@@ -216,6 +216,11 @@ export class FinishCleanup {
     try { return (await Promise.all(panes.map((id) => this.source.paneProcesses!(id)))).flat(); } catch { return null; }
   }
 
+  /** Whether `closePanes` closes the pane or session `handle`. */
+  closes(handle: string): boolean {
+    return this.candidates.has(handle);
+  }
+
   /** Closes the panes. One in the folder being removed must close (throws); another that cannot is left, said so. */
   async closePanes(): Promise<void> {
     for (const [paneId, c] of this.candidates) {

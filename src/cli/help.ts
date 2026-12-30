@@ -257,9 +257,9 @@ export const DETAIL: Record<string, string> = {
                                   2x2 first, then it grows): P=$(inbox pane --shared)
   inbox pane finish SLUG [--force]
                                   once a crew worktree's work has landed: close its panes and its own workspace, remove it and
-                                  its branch, and free its port. Refused while someone works there, while anything still runs
-                                  there once its panes are closed (stop its dev server first: the office stops nothing it did
-                                  not start), or while anything is uncommitted; commits not on the integration branch refuse
+                                  its branch, and free its port. Refused while someone works there, while anything runs
+                                  there that its own agents are not known to have started (what they left running is stopped),
+                                  or while anything is uncommitted; commits not on the integration branch refuse
                                   too (one replayed onto it, the same patch, has landed), unless --force, which keeps the
                                   branch. Files git ignores there are moved, not deleted, to the office's team-leftovers
                                   folder, and the note says how many, how big and where; build output (node_modules, .next,

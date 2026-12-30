@@ -27,6 +27,7 @@ import { type SessionDriver, USAGE_LIMIT } from "./driver.ts";
 import { piRecorded, piSessionId, readPiConversation } from "./pi-conversation.ts";
 import { PiDriver, type PiSessionSpec } from "./pi-driver.ts";
 import { piEnv, resolvePi } from "./pi-env.ts";
+import { SESSION_MARK, traceNone, type Program, type SessionPrograms, type Traced } from "../programs.ts";
 import { PI_LEVELS, piOfficeArgs, type PiStart, piStart } from "./pi-start.ts";
 import { claudeGuard, pipelineGuard } from "./pipeline-guard.ts";
 import { claudeProjectHooks, committedAttribution, keepHookSet, keptHookSet, readHookSet, runsAny, sessionEndHooks, shownSet } from "./project-hooks.ts";
@@ -263,6 +264,21 @@ export function limitReading(info: { status?: string; rateLimitType?: string; re
   return { window, usedPercent: used * 100, resetsAt: info.resetsAt * 1000 };
 }
 
+/** A program still running, and whose it provably is: the office's own session that started it, if any. */
+export interface KnownProgram extends Traced {
+  owner: ProgramOwner | null;
+}
+
+export interface ProgramOwner {
+  /** The session its agent has now, else the one that started it. */
+  handle: string;
+  agentId: string | null;
+  name: string | null;
+  cwd: string;
+  /** That session, or a later one of the same agent, still runs: the program may be in use. */
+  runs: boolean;
+}
+
 /** A session stopped on its usage limit, for limit-resume.ts. */
 export interface StoppedOnUsage {
   handle: string;
@@ -289,6 +305,9 @@ interface Entry {
   interrupted: boolean;
   /** When the turn that runs began (ms), as this office saw it; null between turns. */
   turnAt: number | null;
+  /** A shell command of its runs now, and one ran in this turn (programs.ts). */
+  commands: boolean;
+  ranCommands: boolean;
   /** Its harness answered something while it was being joined: a turn ran since the office before this one. */
   ranOn: boolean;
   /** Deliveries written and not yet taken in, by uuid. */
@@ -327,6 +346,8 @@ export interface SdkSourceOptions {
   sessionEnv?: (cwd: string) => Record<string, string>;
   /** The notes folder of the team a lead's session leads now (teamnotes.ts), or null. `make`: the folder is made. */
   notes?: (session: { agentId: string | null; teamId: string | null }, make: boolean) => string | null;
+  /** What the sessions start and leave running (programs.ts), given once by office.ts; without it nothing is known of it. */
+  programs?: SessionPrograms;
   /** How long after `start` a call from a session not joined yet is told to try again (PICKING_UP_MS). */
   pickingUpMs?: number;
 }
@@ -754,6 +775,21 @@ export class SdkSource {
     return this.sessions.processesIn(folder);
   }
 
+  /** Whose each of `programs` is, by a look taken now; one that is over is left out. Throws `processes_unknown` when the Mac did not say. */
+  async programsOf(programs: Program[]): Promise<KnownProgram[]> {
+    const traced = await (this.options.programs?.trace(programs) ?? traceNone(programs));
+    return traced.map((p) => ({ ...p, owner: p.session ? this.programOwner(p.session) : null }));
+  }
+
+  private programOwner(id: string): ProgramOwner | null {
+    const r = this.sessions.get(id);
+    if (!r) return null;
+    const later = r.agentId ? this.sessions.live().filter((s) => s.agentId === r.agentId && s.id !== id) : [];
+    const now = [r, ...later].find((s) => this.entries.has(s.id) || this.reattaching.has(s.id) || (s.state !== "ended" && !this.sessions.quiet(s.id)));
+    const { id: which, cwd } = now ?? r;
+    return { handle: `${SDK_HANDLE}${which}`, agentId: r.agentId, name: r.name, cwd, runs: !!now };
+  }
+
   /** The agent a running session is, once the office knows it: kept on its record, which a crew member's start writes before its agent exists. */
   knownAs(handle: string, agentId: string): void {
     const entry = this.entries.get(recordId(handle));
@@ -998,6 +1034,7 @@ export class SdkSource {
     for (const line of [...found.signalled, ...found.refused]) this.log(`sdk: ${line}`);
     for (const record of [...found.cut, ...found.ended]) this.options.permissions?.sessionGone(record.id, "the session stopped while the office was away");
     for (const record of found.running) this.reattaching.set(record.id, record);
+    this.options.programs?.start();
     this.pickingUpUntil = Date.now() + (this.options.pickingUpMs ?? PICKING_UP_MS);
     for (const record of found.running) {
       await this.run(record, "attach", null).finally(() => this.reattaching.delete(record.id)).catch((err: unknown) => {
@@ -1012,6 +1049,7 @@ export class SdkSource {
   /** The office goes: every session stays with its keeper, for the next office to reattach. */
   stop(): void {
     this.halted = true;
+    this.options.programs?.stop();
     for (const letter of this.steered.values()) letter.heard();
     for (const entry of this.entries.values()) {
       entry.connection.detach();
@@ -1044,7 +1082,7 @@ export class SdkSource {
       connection = await this.runtime.connect(record, how, (through) => driver?.gap(through));
       let markGone!: () => void;
       const gone = new Promise<void>((resolve) => (markGone = resolve));
-      const entry: Entry = { record, driver: null as unknown as SessionDriver, connection, person, hooks, running: this.runningModel(record, how, person), stop: how === "attach" ? record.usageStop : null, interrupted: false, turnAt: null, ranOn: false, receipts: new Map(), gone, markGone };
+      const entry: Entry = { record, driver: null as unknown as SessionDriver, connection, person, hooks, running: this.runningModel(record, how, person), stop: how === "attach" ? record.usageStop : null, interrupted: false, turnAt: null, commands: false, ranCommands: false, ranOn: false, receipts: new Map(), gone, markGone };
       const made = { record, how, person, connection, resume, hooks, onEvent: (event: DriverEvent) => this.take(entry, event) };
       driver = record.harness === "pi" ? this.piDriver(made, start as PiStart | null) : this.claudeDriver(made, start as SdkStart | null);
       entry.driver = driver;
@@ -1111,7 +1149,7 @@ export class SdkSource {
     const tools = start?.tools ?? null;
     const seat = { cwd: record.cwd, append: start?.append ?? "", officeTools: tools?.allowed ?? [] };
     // This office's address, so its own commands in the session (and the guard's gate) reach the office that runs it.
-    const env = { BASH_MAX_TIMEOUT_MS: LONGEST_COMMAND_MS, ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env, INBOX_URL: serviceUrl() };
+    const env = { BASH_MAX_TIMEOUT_MS: LONGEST_COMMAND_MS, ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env, INBOX_URL: serviceUrl(), [SESSION_MARK]: record.id };
     const guard = pipelineGuard(record.cwd).claude;
     // The project's skills, and for crew its subagents: a lead's one subagent is the office's own.
     const skills = this.projectPlugin(record, how);
@@ -1209,7 +1247,7 @@ export class SdkSource {
     const spec: PiSessionSpec = {
       cwd: record.cwd,
       executable: person.executable,
-      env: { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env, INBOX_URL: serviceUrl(), ...(hooks ? { [PI_HOOK_SET_ENV]: hooks } : {}) },
+      env: { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env, INBOX_URL: serviceUrl(), [SESSION_MARK]: record.id, ...(hooks ? { [PI_HOOK_SET_ENV]: hooks } : {}) },
       session: resume ? record.sessionId : null,
       // A reattach starts nothing: the project's skills are read for a start only.
       args: [...piOfficeArgs(this.sessions.piFolder(), pipelineGuard(record.cwd).pi, !!hooks, how === "start" ? piSkillArgs(this.checkedSkills(record)) : []), ...(start?.args ?? [])],
@@ -1267,6 +1305,11 @@ export class SdkSource {
       return;
     }
     if (event.type === "withdrawn") return this.options.permissions?.withdrawn(entry.record.id, event.requestId, event.why ?? "No longer needed: the turn was stopped");
+    if (event.type === "commands") {
+      entry.commands = event.running;
+      entry.ranCommands ||= event.running;
+      return this.watchPrograms(entry);
+    }
     if (event.type === "note") return this.log(`sdk: session ${entry.record.id}: ${event.text}`);
     if (event.type === "gap") return this.log(`sdk: session ${entry.record.id}: lines through ${event.through} were dropped while no office read them`);
     if (event.type === "init") {
@@ -1298,6 +1341,11 @@ export class SdkSource {
       return;
     }
     if (event.type !== "state") return;
+    this.watchPrograms(entry);
+    if (entry.ranCommands && event.state !== "working" && event.state !== "needs-you") {
+      entry.ranCommands = false;
+      this.options.programs?.turnEnded();
+    }
     if (event.state === "cut" || event.state === "ended") {
       entry.markGone();
       this.options.permissions?.sessionGone(entry.record.id, event.state === "cut" ? "the session was cut" : "the session ended");
@@ -1311,6 +1359,11 @@ export class SdkSource {
     } else this.sessions.setState(entry.record.id, toRecordState(event.state), event.reason);
     if (event.state === "cut") this.entries.delete(entry.record.id);
     this.onChange();
+  }
+
+  /** The office looks what a session starts while a command of its runs; one that waits for the person's answer runs none. */
+  private watchPrograms(entry: Entry): void {
+    this.options.programs?.running(entry.record.id, entry.commands && entry.driver?.state !== "needs-you");
   }
 
   /**

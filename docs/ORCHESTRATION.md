@@ -70,7 +70,7 @@ The port is kept with the worktree's record (`team_worktrees.dev_port`, unique) 
 office opens there is given `<env>=<port>`; `inbox pane`, `inbox team checkout` and `inbox team` print the port, the
 variable, `command` and the address (`preview.base` with the port, else `http://localhost:<port>`). The office never
 starts or stops the dev server: whoever works there runs `command` on the port given, and stops it before the worktree
-is finished (finishing is refused, `finish_running`, naming each command and pid, while anything still runs in its folder). The repository's dev server has to read its port from `env`: one that reads it only from
+is finished (finishing stops what its own agents left running there, and is refused, `finish_running`, naming each command and pid, while anything else runs in its folder). The repository's dev server has to read its port from `env`: one that reads it only from
 a file does not see it. With every port held or busy, making a crew worktree is refused (409 `no_dev_port`) and nothing
 is made. Without `devServer`, crew worktrees get no port.
 `devServer` is for crew worktrees only: the main checkout's one server is `mainServer`, and what was installed keeps

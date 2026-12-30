@@ -6,7 +6,8 @@
 import type { Said } from "../shared/envelope.ts";
 import type { ConversationEntry, Harness, Presence, SessionInput } from "../shared/types.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
-import type { LeftoverSession } from "./sdk/sdk-source.ts";
+import type { KnownProgram, LeftoverSession } from "./sdk/sdk-source.ts";
+import type { Program } from "./programs.ts";
 import type { Taken } from "./sdk/taken.ts";
 
 /**
@@ -91,6 +92,12 @@ export interface AgentSource {
    * what is neither one of them nor started by one is not the office's to stop. herdr's are not the office's.
    */
   ownProcesses?(folder: string): number[];
+  /**
+   * Whose each program is, as far as the office can prove it: the own session that started it, by its pid and start time on
+   * record or by the session's mark (programs.ts). One that is over is left out; throws when the Mac cannot say. herdr's
+   * agents' are not on record.
+   */
+  programsOf?(programs: Program[]): Promise<KnownProgram[]>;
   /** The shell of a herdr pane and what runs in front in it; rejects when herdr cannot say. */
   paneProcesses?(paneId: string): Promise<number[]>;
   /**

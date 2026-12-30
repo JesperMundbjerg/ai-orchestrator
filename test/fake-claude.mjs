@@ -9,6 +9,7 @@
 //   askburst <n> <bytes>  after 300 ms ask for Bash, then n such lines while the ask waits (a subagent's output would)
 //   crash <code>      exit at once with that code
 //   run <command>     ask for Bash with that command; allowed, record the call and its result, as claude does
+//   shell <command>   run it for real in a shell of its own process group, as claude's Bash does, and end the turn with it
 //   edit              ask for an Edit of notes.md in its folder; allowed, make it and record the call
 //   background <ms> [ask]  end the turn, and that much later, idle, begin one nobody sent, as claude does when a command it
 //                     left in the background ends; with ask, that turn asks for Bash first
@@ -20,6 +21,7 @@
 // when its tool calls have ended: recorded as an attachment that names it, and not replayed (whether claude does is not known).
 // It logs what it reads and writes to $FAKE_CLAUDE_LOG (JSON lines), when set.
 
+import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -127,6 +129,15 @@ async function begin(message) {
     const output = verb === "run" ? "2 tests passing" : "The file has been updated.";
     record({ type: "user", uuid: randomUUID(), message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: output, is_error: false }] } });
     assistant(verb === "run" ? "The tests pass." : "Search is fast now: notes.md says so.");
+    return finish();
+  }
+  if (verb === "shell") {
+    const id = `toolu_${randomUUID().slice(0, 8)}`;
+    const says = (type, content) => out({ type, message: { role: type, content: [content] }, parent_tool_use_id: null, uuid: randomUUID(), session_id: sessionId });
+    says("assistant", { type: "tool_use", id, name: "Bash", input: { command: text.slice(6) } });
+    const shell = spawn("/bin/sh", ["-c", text.slice(6)], { detached: true, stdio: "ignore" });
+    await new Promise((done) => shell.once("exit", done));
+    says("user", { type: "tool_result", tool_use_id: id, content: "done", is_error: false });
     return finish();
   }
   if (verb === "slow") {

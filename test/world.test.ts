@@ -357,15 +357,18 @@ test("finishing a project closes its agents and removes the worktree, but never 
 
   git(atoms, "add", ".");
   git(atoms, "commit", "-qm", "b");
-  // A dev server left running there outlives its pane.
+  // Something nobody's pane or session is known to have started: it may be the founder's.
   const server = spawn("sleep", ["60"], { cwd: join(atoms), stdio: "ignore" });
   const exited = new Promise((resolve) => server.once("exit", resolve));
   await assert.rejects(world.deleteTeam(team.id), /1 commit not on dev: land it first, or finish anyway/);
   assert.deepEqual(closed, [], "nothing is closed while work has not landed");
-  const { note } = await world.deleteTeam(team.id, { force: true });
-  assert.deepEqual(closed, ["p1"], "only the agents working in it are closed");
+  await assert.rejects(world.deleteTeam(team.id, { force: true }), /sleep \(pid \d+\) .*which the office did not start and does not stop/);
+  assert.equal(server.exitCode ?? server.signalCode, null, "never stopped by its folder alone");
+  assert.ok(existsSync(atoms));
+  server.kill();
   await exited;
-  assert.match(note, /Stopped what was still running there: sleep\./);
+  const { note } = await world.deleteTeam(team.id, { force: true });
+  assert.deepEqual([...new Set(closed)], ["p1"], "only the agents working in it are closed");
   assert.equal(existsSync(atoms), false);
   assert.match(note, /Branch worktree-atoms-light is kept: 1 commit is not on dev yet/);
   assert.equal(git(root, "branch", "--list", "worktree-atoms-light"), "worktree-atoms-light");

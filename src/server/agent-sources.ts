@@ -10,7 +10,8 @@ import type { ConversationEntry, Harness, SessionInput } from "../shared/types.t
 import type { AgentSource, CutSession, LiveAgent, SessionPlace } from "./agent-source.ts";
 import type { PaneInfo, WorkspaceInfo } from "./finish-cleanup.ts";
 import type { PresenceSource } from "./inbox.ts";
-import type { LeftoverSession } from "./sdk/sdk-source.ts";
+import { traceNone, type Program } from "./programs.ts";
+import type { KnownProgram, LeftoverSession } from "./sdk/sdk-source.ts";
 import type { Taken } from "./sdk/taken.ts";
 
 /** What the composite needs of the SDK backend (sdk/sdk-source.ts SdkSource). */
@@ -39,6 +40,7 @@ export interface SessionSource {
   keepEffort?(handle: string, level: string): void;
   releaseIn?(folder: string, why: string): Promise<{ released: LeftoverSession[]; left: LeftoverSession[] }>;
   ownProcesses?(folder: string): number[];
+  programsOf?(programs: Program[]): Promise<KnownProgram[]>;
   endedAsCut?(handle: string, why: string): boolean;
   knownAs?(handle: string, agentId: string): void;
   cutSessions?(): CutSession[];
@@ -98,6 +100,10 @@ export class AgentSources implements AgentSource {
 
   ownProcesses(folder: string): number[] {
     return this.sessions.ownProcesses?.(folder) ?? [];
+  }
+
+  programsOf(programs: Program[]): Promise<KnownProgram[]> {
+    return this.sessions.programsOf?.(programs) ?? traceNone(programs).then((all) => all.map((p) => ({ ...p, owner: null })));
   }
 
   endedAsCut(handle: string, why: string): boolean {

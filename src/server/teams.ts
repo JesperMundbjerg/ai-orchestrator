@@ -20,11 +20,12 @@ import { projectSlug } from "../shared/slug.ts";
 import { MERGE_PATH_MAX_CHARS, MERGE_TEXT_MAX_CHARS } from "./unlanded-merge.ts";
 import { ROLE_PATH_MAX_CHARS, ROLE_TEXT_MAX_CHARS } from "./leadrole.ts";
 import { FinishCleanup, type FinishScope } from "./finish-cleanup.ts";
-import { branchExists, branchNotLanded, checkedOutAt, checkoutOf, checkoutsIn, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePlace, freePort, git, gitfileRepo, isProjectsFolder, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, notStartedBy, processesIn, refName, removeCrewFolder, removeWorktreeWithGit, stopProcesses, uncommitted, unlockStaleClaude, untrack, WorktreeLocked, type Checkout, type FreePlace } from "./worktrees.ts";
+import { FinishPrograms } from "./finish-programs.ts";
+import { branchExists, branchNotLanded, checkedOutAt, checkoutOf, checkoutsIn, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePlace, freePort, git, gitfileRepo, isProjectsFolder, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, refName, removeCrewFolder, removeWorktreeWithGit, uncommitted, unlockStaleClaude, untrack, WorktreeLocked, type Checkout, type FreePlace } from "./worktrees.ts";
 import type { AgentSource, CutSession } from "./agent-source.ts";
 import { checkSecrets, keepIgnored, keptText, muchKept, type Kept, type Leaving } from "./leftovers.ts";
 import { SdkPreview } from "./sdk/preview.ts";
-import type { LeftoverSession } from "./sdk/sdk-source.ts";
+import type { KnownProgram, LeftoverSession } from "./sdk/sdk-source.ts";
 import { FIRST_MATE_CHOICE, briefArgument, briefFlags, crewMemberBrief, firstMate, resumeFlags, standingLead, type Briefs } from "./briefs.ts";
 import { MAX_TEXT, type Messages } from "./messages.ts";
 import type { Pipelines } from "./pipelines/store.ts";
@@ -82,6 +83,19 @@ export function byPatch(repoRoot: string, tip: string | null, ref: string, byHis
 }
 /** Processes as a finish refusal names them: each command with its pid. */
 const describeProcesses = (running: Array<{ pid: number; command: string }>) => [...new Set(running.map((p) => `${p.command} (pid ${p.pid})`))].join(", ");
+
+/** What holds a finish back in `folder`, and who can stop it: an agent who works on, or whoever started it. */
+function stillRuns(running: KnownProgram[], folder: string, programs: FinishPrograms, still = ""): string {
+  const them = (n: number) => (n === 1 ? "it" : "them");
+  const runs = (some: KnownProgram[]) => `${describeProcesses(some)} ${still}${some.length === 1 ? "runs" : "run"} in ${folder}`;
+  const strangers = running.filter((p) => !p.owner);
+  const by = new Map<string, KnownProgram[]>();
+  for (const p of running) if (p.owner) by.set(programs.who(p)!, [...(by.get(programs.who(p)!) ?? []), p]);
+  return [
+    ...[...by].map(([who, some]) => `${runs(some)}, started by ${who}, who still works for the office: ask ${who} to stop ${them(some.length)}`),
+    ...(strangers.length ? [`${runs(strangers)}, which the office did not start and does not stop: stop ${them(strangers.length)}, or ask whoever works there to (a terminal or a dev server, say)`] : []),
+  ].join("; and ");
+}
 
 /** What removing one crew worktree takes, read before anything is closed (`Teams.crewPlan`). */
 interface CrewPlan {
@@ -972,11 +986,11 @@ export class Teams {
    * its worktree. Refused while someone works there, and before anything is closed while its work has not landed:
    * anything uncommitted (always), or commits the integration branch lacks (unless `force`, which keeps the branch). Then
    * it closes the panes in it and the herdr workspace made for it, with every pane in it (by records and folder only: the
-   * team's other panes stay), refuses while anything still runs there (the office stops nothing it did not start: a dev
-   * server is the crew's to stop), removes the folder with git (`removeCrewFolder`: ignored files such as node_modules and
+   * team's other panes stay), stops what its own agents left running there and refuses while anything else still runs
+   * (finish-programs.ts), removes the folder with git (`removeCrewFolder`: ignored files such as node_modules and
    * Finder's .DS_Store go with it; a node_modules link is unlinked, its target never followed), deletes the branch when
    * every commit is on the integration branch, and lets the record go, which frees its dev server port. Before
-   * anything is closed it also refuses while something runs there that would outlive the closing (`refuseForeign`), so its
+   * anything is closed it also refuses while something runs there that it would not stop (`refuseForeign`), so its
    * member is still there to stop it. Refused later all the same, a member whose office session has ended can be brought
    * back (`crew revive`). Without herdr only the office's own sessions are closed.
    *
@@ -1012,9 +1026,10 @@ export class Teams {
     if (plan.top && plan.repoRoot) await checkSecrets(this.leaving(plan.repoRoot, plan.top, plan.leftover ? plan.head : null));
     const cleanup = await this.cleanupFor({ ...this.finishScope(team, plan.path, plan.repoRoot), worktreeOnly: true });
     if (cleanup?.refusal) throw new InboxError(409, `${name} cannot be finished: ${cleanup.refusal}`);
-    if (plan.top) await this.refuseForeign([plan.top], name, cleanup);
+    const programs = this.programsFor(cleanup);
+    if (plan.top) await this.refuseForeign([plan.top], name, programs);
     try {
-      return await this.closeAndRemove(team, plan, name, cleanup, this.messages.talkOf(me.id) === 2 ? "crew_finish" : "inbox pane finish");
+      return await this.closeAndRemove(team, plan, name, cleanup, programs, this.messages.talkOf(me.id) === 2 ? "crew_finish" : "inbox pane finish");
     } catch (err) {
       // Its sessions may have ended by now: while the worktree is whole they can come back, and only its lead asks for it.
       if (!cleanup?.endedSessions.length || !plan.repoRoot || !existsSync(plan.path) || !listsWorktree(plan.repoRoot, plan.path)) throw err;
@@ -1027,7 +1042,7 @@ export class Teams {
   }
 
   /** The second half of `finishWorktree`, once nothing refused: closes what works in the worktree, then removes it. `finish` is how its caller finishes one. */
-  private async closeAndRemove(team: Team, plan: CrewPlan, name: string, cleanup: FinishCleanup | null, finish: string): Promise<{ ok: true; note: string; closed: string[]; left: string[] }> {
+  private async closeAndRemove(team: Team, plan: CrewPlan, name: string, cleanup: FinishCleanup | null, programs: FinishPrograms, finish: string): Promise<{ ok: true; note: string; closed: string[]; left: string[] }> {
     let leftovers: string[] = [];
     try {
       await cleanup?.closePanes();
@@ -1039,7 +1054,7 @@ export class Teams {
     if (cleanup) leftovers = await this.releaseLeftovers(plan.path, name, cleanup.summary());
     let said: string;
     try {
-      said = await this.removeCrew(plan, team.name);
+      said = await this.removeCrew(plan, team.name, programs);
     } catch (err) {
       if (!(err instanceof InboxError) || err.code !== "finish_incomplete") throw err;
       const kept = plan.recorded ? `Its record${plan.devPort !== null ? `, its dev server port ${plan.devPort}` : ""} and its branch are kept` : "Its branch is kept";
@@ -1146,13 +1161,12 @@ export class Teams {
 
   /**
    * Removes a crew worktree whose plan refused nothing and whose panes and own workspace are closed: refuses
-   * (`finish_running`) while anything still runs inside, since the office stops only what it started and it starts nothing
-   * there (a dev server is the crew's); looks again for work written since the plan (`stillAsRead`); removes the folder with git, never
+   * (`finish_running`) while anything still runs inside once what its own agents left there is stopped (`programs`); looks again for work written since the plan (`stillAsRead`); removes the folder with git, never
    * through herdr, which removes a worktree only through a workspace open on it and would open one (`removeCrewFolder`);
    * deletes the branch when every commit is on the landing branch; and lets the record go, freeing its port. Returns what
    * was done. A removal that stops part way throws `finish_incomplete`, saying what is left, with the record kept.
    */
-  private async removeCrew(plan: CrewPlan, team: string): Promise<string> {
+  private async removeCrew(plan: CrewPlan, team: string, programs: FinishPrograms): Promise<string> {
     const free = () => {
       if (!plan.recorded) return;
       this.db.prepare("DELETE FROM team_worktrees WHERE path = ?").run(plan.path);
@@ -1165,10 +1179,10 @@ export class Teams {
       free();
       return `its folder ${plan.path} was already gone, so only its record went${port}.${this.crewBranchFate(plan)}`;
     }
-    const running = await this.stillRunning(plan.top);
-    if (running.length) {
-      throw new InboxError(409, `${describeProcesses(running)} still ${running.length === 1 ? "runs" : "run"} in ${plan.top}, which the office did not start and does not stop: stop ${running.length === 1 ? "it" : "them"} (a dev server, say), then finish it again. Its worktree, branch and port are kept.`, "finish_running");
-    }
+    const before = programs.stopped.length;
+    const running = await programs.stop(plan.top);
+    if (running.length) throw new InboxError(409, `${stillRuns(running, plan.top, programs, "still ")}, then finish it again. Its worktree, branch and port are kept.${programs.said(before)}`, "finish_running");
+    const stopped = programs.said(before);
     if (!plan.leftover) this.stillAsRead(plan.top, plan.head, { dependencyLinks: true }, "Its sessions are closed; its worktree, branch and port are kept.");
     let kept: Kept | null = null;
     try {
@@ -1180,7 +1194,7 @@ export class Teams {
     }
     plan.kept = kept;
     free();
-    return `${plan.top}${plan.leftover ? ", which an earlier finish left half removed," : ""} is removed${port}.${kept ? ` ${keptText(kept)}` : ""}${this.crewBranchFate(plan)}`;
+    return `${plan.top}${plan.leftover ? ", which an earlier finish left half removed," : ""} is removed${port}.${stopped}${kept ? ` ${keptText(kept)}` : ""}${this.crewBranchFate(plan)}`;
   }
 
   /**
@@ -1228,38 +1242,21 @@ export class Teams {
     return this.source ? FinishCleanup.plan(this.source, { ...scope, officeOnly: !this.source.available() }) : null;
   }
 
-  /**
-   * Before anything is closed, while whoever works there can still be asked: refuses while something runs in `folders` that
-   * is neither one of the office's own sessions, nor in a herdr pane about to be closed, nor started by one of these (a dev
-   * server left with nohup, a terminal of someone's own), naming it. The office never stops it. When herdr cannot say what
-   * runs in a pane about to be closed nothing is refused on it: what outlives the panes refuses after (`removeCrew`).
-   */
-  private async refuseForeign(folders: string[], name: string, cleanup: FinishCleanup | null): Promise<void> {
-    for (const folder of folders) {
-      let running = await notStartedBy(await processesIn(folder), this.source?.ownProcesses?.(folder) ?? []);
-      // The office reads git there itself, in the background too: a moment's work, and never a stranger's.
-      const reads = running.filter((p) => p.command === "git");
-      if (reads.length) {
-        const others = await notStartedBy(reads, [process.pid]);
-        running = running.filter((p) => p.command !== "git" || others.includes(p));
-      }
-      if (running.length && cleanup) {
-        const closing = await cleanup.paneProcesses();
-        if (!closing) continue;
-        running = await notStartedBy(running, closing);
-      }
-      if (running.length) throw new InboxError(409, `${name} cannot be finished: ${describeProcesses(running)} ${running.length === 1 ? "runs" : "run"} in ${folder}, which the office did not start and does not stop: stop ${running.length === 1 ? "it" : "them"}, or ask whoever works there to (a terminal or a dev server, say), then finish it again. Nothing was closed or removed.`, "finish_running");
-    }
+  /** What still runs in the folders a finish removes, and what of it the office may stop. */
+  private programsFor(cleanup: FinishCleanup | null): FinishPrograms {
+    return new FinishPrograms(this.source ?? undefined, cleanup, (id) => this.state().agents.find((a) => a.id === id)?.name);
   }
 
-  /** What still works in `top` once its panes are closed, after the moment a closed pane's processes take to end. */
-  private async stillRunning(top: string): Promise<Array<{ pid: number; command: string }>> {
-    let running = await processesIn(top);
-    for (let i = 0; i < 4 && running.length; i++) {
-      await new Promise((r) => setTimeout(r, 500));
-      running = await processesIn(top);
+  /**
+   * Before anything is closed, while whoever works there can still be asked: refuses while something runs in `folders` that
+   * this finish does not stop (finish-programs.ts): one of an agent who works on, or one the office cannot say who started
+   * (a terminal of someone's own), naming it. What its own agents started is stopped once they are closed.
+   */
+  private async refuseForeign(folders: string[], name: string, programs: FinishPrograms): Promise<void> {
+    for (const folder of folders) {
+      const running = await programs.holdingBack(folder);
+      if (running.length) throw new InboxError(409, `${name} cannot be finished: ${stillRuns(running, folder, programs)}, then finish it again. Nothing was closed or removed.`, "finish_running");
     }
-    return running;
   }
 
   updateTeam(id: string, patch: { name?: string; purpose?: string; handsTo?: string | null; leadRole?: string; leadRolePath?: string; mergeInstruction?: string; mergeInstructionPath?: string }): Team {
@@ -1494,13 +1491,11 @@ export class Teams {
         throw new InboxError(502, `${team.name} cannot be finished: git could not take the lock off ${checkout.top} (${(err as Error).message}). Nothing was closed or removed.`);
       }
     }
-    // What runs there is stopped once the panes are closed, so an office that cannot see it refuses while nothing is closed yet.
-    // In a crew worktree it never stops anything, with herdr or without, so what the office did not start there refuses now.
-    if (herdr && top) await processesIn(top);
-    await this.refuseForeign([...(top && !herdr ? [top] : []), ...crewTops], team.name, cleanup);
+    const programs = this.programsFor(cleanup);
+    await this.refuseForeign([...(top ? [top] : []), ...crewTops], team.name, programs);
     // What a revive needs, read while the panes are still open (records/finished.ts).
     const record = this.gatherFinished(team, checkout.repoRoot, landing, (cwd) => inside(cwd) || inCrew(cwd));
-    let stopped: string[] = [];
+    let stopped = "";
     let halfway: string | null = null;
     let kept: Kept | null = null;
     try {
@@ -1508,17 +1503,13 @@ export class Teams {
       // The crew worktrees' own workspaces go before their folders (removeCrew); one that stays is said, and its folder is still tried.
       await cleanup.closeOwnWorkspaces().catch((err) => cleanup.left.push(`a crew worktree's own workspace could not be closed: ${(err as Error).message}`));
       if (!herdr) for (const folder of [...(top ? [top] : []), ...crewTops]) await this.releaseLeftovers(folder, team.name, cleanup.summary());
-      if (top && !herdr) {
-        const stays = `${team.name} is not finished: its sessions are closed, and its worktree and branch are kept.`;
-        const running = await this.stillRunning(checkout.top);
-        if (running.length) throw new InboxError(409, `${describeProcesses(running)} still ${running.length === 1 ? "runs" : "run"} in ${checkout.top}, and the office stops only its own sessions: stop ${running.length === 1 ? "it" : "them"} (a dev server, say), then finish it again. ${stays}`, "finish_running");
-        this.stillAsRead(checkout.top, head, {}, stays);
-      } else if (top) {
-        // Whatever still runs there (a dev server outlives its pane) would keep writing into the folder being removed.
-        const left = await processesIn(checkout.top)
-          .catch((err: Error) => { throw new InboxError(502, `${team.name} is not finished, though its panes are closed: ${err.message}. Its worktree is kept.`, "finish_incomplete"); });
-        await stopProcesses(left);
-        stopped = [...new Set(left.map((p) => p.command))];
+      if (top) {
+        const stays = `${team.name} is not finished: its ${herdr ? "panes" : "sessions"} are closed, and its worktree and branch are kept.`;
+        const running = await programs.stop(checkout.top)
+          .catch((err: Error) => { throw new InboxError(502, `${team.name} is not finished, though its ${herdr ? "panes" : "sessions"} are closed: ${err.message}. Its worktree is kept.${programs.said()}`, "finish_incomplete"); });
+        if (running.length) throw new InboxError(409, `${stillRuns(running, checkout.top, programs, "still ")}, then finish it again. ${stays}${programs.said()}`, "finish_running");
+        stopped = programs.said();
+        if (!herdr) this.stillAsRead(checkout.top, head, {}, stays);
       }
       if (top) {
         kept = await keepIgnored(this.leaving(checkout.repoRoot, checkout.top), this.leftovers, { team: team.name, branch: checkout.branch, at: this.now() })
@@ -1532,7 +1523,7 @@ export class Teams {
     const crewSaid: string[] = [];
     for (const plan of crew) {
       // The project is gone by now: a crew worktree that cannot be removed is said and let go with it (its port freed).
-      crewSaid.push(`Crew worktree ${basename(plan.path)}: ${await this.removeCrew(plan, team.name).catch((err: Error) => `${err.message}; it is kept on disk and let go.`)}`);
+      crewSaid.push(`Crew worktree ${basename(plan.path)}: ${await this.removeCrew(plan, team.name, programs).catch((err: Error) => `${err.message}; it is kept on disk and let go.`)}`);
     }
     await this.closeWorkspaces(team, cleanup);
     const branch = team.branch ?? checkout.branch;
@@ -1543,7 +1534,7 @@ export class Teams {
     atomic(this.db, () => { if (record) this.finished!.write(record); this.store.forget(team, { reason: "deleted" }); });
     const about = !branch || !top ? "" : deleted ? ` Branch ${branch} was merged and is deleted.`
       : ahead ? ` Branch ${branch} is kept: ${count(ahead, "commit is", "commits are")} not on ${landing.name} yet.` : ` Branch ${branch} is kept; its commits are on ${landing.name}.`;
-    const also = `${kept ? ` ${keptText(kept)}` : ""}${unlocked ? " Its stale lock from a Claude Code session that has ended was taken off." : ""}${halfway ? ` ${halfway}` : ""}${stopped.length ? ` Stopped what was still running there: ${stopped.join(", ")}.` : ""}`;
+    const also = `${kept ? ` ${keptText(kept)}` : ""}${unlocked ? " Its stale lock from a Claude Code session that has ended was taken off." : ""}${halfway ? ` ${halfway}` : ""}${stopped}`;
     const much = muchKept([kept, ...crew.map((c) => c.kept)]);
     const note = `${much}${team.name} is finished and ${checkout.top} ${top ? "removed" : "kept (it is the repository's main checkout)"}.${also}${about}${crewSaid.map((x) => ` ${x}`).join("")}${cleanup.summary()}`;
     const crewShort = crew.length ? `, ${count(crew.length, "crew worktree")} removed` : "";
@@ -1596,10 +1587,11 @@ export class Teams {
         const cleanup = await this.cleanupFor({ ...this.finishScope(team, plan.path, plan.repoRoot), worktreeOnly: true });
         if (cleanup?.refusal) { keep(`${cleanup.refusal}.`); continue; }
         if (plan.top && plan.repoRoot) await checkSecrets(this.leaving(plan.repoRoot, plan.top, plan.leftover ? plan.head : null));
-        if (plan.top) await this.refuseForeign([plan.top], name, cleanup);
+        const programs = this.programsFor(cleanup);
+        if (plan.top) await this.refuseForeign([plan.top], name, programs);
         await cleanup?.closePanes();
         await cleanup?.closeOwnWorkspaces();
-        out.said.push(`Crew worktree ${name}: ${await this.removeCrew(plan, team.name)}`);
+        out.said.push(`Crew worktree ${name}: ${await this.removeCrew(plan, team.name, programs)}`);
         if (plan.kept) out.files.push(plan.kept);
         if (cleanup) { out.closed.push(...cleanup.closed); out.left.push(...cleanup.left); }
       } catch (err) {

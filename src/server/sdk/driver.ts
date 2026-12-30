@@ -62,6 +62,8 @@ export type DriverEvent =
   | { type: "conversation" }
   /** The conversation the session holds, once the harness names it (Codex's thread id and its rollout file). */
   | { type: "thread"; id: string; path: string | null }
+  /** A command of the session's (a subagent's too) runs now, or none does any more. */
+  | { type: "commands"; running: boolean }
   | { type: "note"; text: string }
   /** Lines the harness wrote while no office read them were dropped (the keeper's ring was full). */
   | { type: "gap"; through: number };

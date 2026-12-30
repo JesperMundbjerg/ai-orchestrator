@@ -13,6 +13,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync }
 import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { KEEPER_FILES, type KeeperRecord } from "../../keeper/protocol.ts";
+import type { Root } from "../programs.ts";
 import type { KnownSession } from "../records/transcripts.ts";
 import { limit } from "../../shared/patience.ts";
 
@@ -360,6 +361,14 @@ export class SdkSessions {
       const k = this.keeperRecord(r.id);
       return [...(this.keeperRunning(r.id, k) ? [k!.pid] : []), ...(this.harnessRunning(k) ? [k!.harness!.pid] : [])];
     });
+  }
+
+  /** The keepers and harnesses of the records that are not over, for what they started (programs.ts); nothing here says they still run. */
+  roots(): Root[] {
+    return this.live().map((r) => ({
+      session: r.id, keeper: r.keeperPid,
+      harness: r.harnessPid !== null && r.harnessPgid !== null && r.harnessStart ? { pid: r.harnessPid, pgid: r.harnessPgid, start: r.harnessStart } : null,
+    }));
   }
 
   private harnessRunning(k: KeeperRecord | null): boolean {
