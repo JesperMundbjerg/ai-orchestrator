@@ -423,6 +423,13 @@ export class ClaudeDriver implements SessionDriver {
       this.emit({ type: "init", model: message.model, permissionMode: message.permissionMode });
       const asked = this.spec.shape.seat === "lead" ? "dontAsk" : (this.spec.rules.defaultMode ?? "default");
       if (message.permissionMode !== asked) this.note(`claude runs in permission mode ${message.permissionMode}; it was asked for ${asked}`);
+      // Every turn opens with it. Claude says "running" once for turns that follow each other without a pause, so an office
+      // that joins in a later one never hears that word: this line tells it a turn runs.
+      if (!this.statesSeen && !this.running) {
+        this.running = true;
+        this.awaiting = false;
+        this.emitState();
+      }
       return;
     }
     if (message.type === "system" && message.subtype === "status") {

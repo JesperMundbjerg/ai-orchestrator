@@ -12,7 +12,7 @@ import { AgentStartingError } from "../src/server/agent-starting.ts";
 import { ClaudeDriver, DENIED_TEXT, QUESTION_TEXT, QUESTION_WITHDRAWN, type DriverEvent, type DriverOptions, ENDING_TEXT } from "../src/server/sdk/claude-driver.ts";
 import type { ClaudeSessionSpec } from "../src/server/sdk/claude-options.ts";
 import { compactSettings } from "../src/server/sdk/claude-options.ts";
-import { answering, assistantError, type ClaudeScript, init, replay, scriptedClaude, state, toolResult, toolUse } from "./scripted-claude.ts";
+import { answering, assistantError, type ClaudeScript, init, replay, result, scriptedClaude, state, toolResult, toolUse } from "./scripted-claude.ts";
 
 const FOUNDER: Said = { by: "founder" };
 const AGENT: Said = { by: "agent", agentId: "a-17" };
@@ -372,6 +372,23 @@ test("claude's init reports its model and mode; a mode other than the one asked 
   await until(() => of("init").length === 1);
   assert.deepEqual(of("init")[0], { type: "init", model: "claude-haiku-5-5", permissionMode: "default" });
   assert.match(of("note")[0]?.text ?? "", /runs in permission mode default; it was asked for auto/);
+  await driver.end();
+});
+
+test("an office that joins a turn claude never said it runs, since it followed another without a pause, finds the session at work", async () => {
+  const { fake, driver } = session(answering(), { reattach: true });
+  await driver.open();
+  assert.equal(driver.state, "idle");
+  fake.latest().emit(init("claude-opus-5-6", "auto"));
+  fake.latest().emit(replay({ ...fake.latest().inputs[0]!, type: "user", message: { role: "user", content: "the task" }, parent_tool_use_id: null, uuid: randomUUID() }));
+  fake.latest().emit(toolUse("long", "Bash"));
+  await until(() => driver.state === "working");
+  assert.equal(driver.deliver(say(AGENT, "when you have time")), false, "an agent's message stays the office's until the turn ends");
+  assert.equal(driver.steerable, true, "an urgent one can go in");
+  fake.latest().emit(toolResult("long"));
+  fake.latest().emit(result());
+  await until(() => driver.state === "idle");
+  assert.equal(driver.deliver(say(AGENT, "when you have time")), true);
   await driver.end();
 });
 
