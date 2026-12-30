@@ -40,6 +40,8 @@ export interface Traced extends Program {
   session: string | null;
   /** The process it only waits for (`caffeinate -w PID`), which ends it by ending. */
   waitsFor: number | null;
+  /** The office, a keeper or a harness on record: no finish ever signals it as a program. */
+  spared: boolean;
 }
 
 /** A session whose harness may run: what `ps` must show for its record to hold. */
@@ -104,7 +106,7 @@ async function readMarks(programs: Array<{ pid: number; start: string }>): Promi
 export async function traceNone(programs: Program[]): Promise<Traced[]> {
   if (!programs.length) return [];
   const listed = new Map((await listProcesses()).map((p) => [p.pid, p]));
-  return programs.flatMap((p) => (listed.has(p.pid) ? [{ ...p, start: listed.get(p.pid)!.start, session: null, waitsFor: null }] : []));
+  return programs.flatMap((p) => (listed.has(p.pid) ? [{ ...p, start: listed.get(p.pid)!.start, session: null, waitsFor: null, spared: p.pid === process.pid }] : []));
 }
 
 interface Recorded {
@@ -195,7 +197,7 @@ export class SessionPrograms {
     return here.map(({ program, now, session }) => {
       const read = marks.get(now.pid);
       const mark = read?.mark && known(read.mark) ? read.mark : null;
-      return { ...program, start: now.start, session: now.tty || spared.has(now.pid) ? null : session ?? mark, waitsFor: read?.waitsFor ?? null };
+      return { ...program, start: now.start, session: now.tty || spared.has(now.pid) ? null : session ?? mark, waitsFor: read?.waitsFor ?? null, spared: spared.has(now.pid) };
     });
   }
 

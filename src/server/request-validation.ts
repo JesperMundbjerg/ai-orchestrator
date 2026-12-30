@@ -26,7 +26,8 @@ export const teamCreateSchema = object({
   name: nonempty, purpose: maybeText, handsTo: optional(nullable(text)), repository: maybeText, standing: optional(boolean),
 });
 // `force` finishes past commits not yet on the integration branch; uncommitted changes always refuse.
-export const teamDeleteSchema = object({ force: optional(boolean) });
+// `stop`: the programs the founder was shown and pressed to stop, each by its pid and start time.
+export const teamDeleteSchema = object({ force: optional(boolean), stop: optional(list(object({ pid: positiveInteger, start: nonempty }))) });
 export const teamPatchSchema = object({ name: maybeText, purpose: maybeText, handsTo: optional(nullable(text)), leadRole: maybeText, leadRolePath: maybeText, mergeInstruction: maybeText, mergeInstructionPath: maybeText });
 export const worktreeSchema = object({ path: nonempty });
 export const mergeSchema = object({ into: nonempty });

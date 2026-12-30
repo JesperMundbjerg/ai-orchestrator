@@ -7,7 +7,7 @@ import { atomic } from "./store/atomic.ts";
 import { execFile } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute } from "node:path";
-import type { CrewStarted, CrewWorktree, CrewWorktreeMade, FinishedProjectView, Harness, ReviveResult, SessionInput, Team } from "../shared/types.ts";
+import type { CrewStarted, CrewWorktree, CrewWorktreeMade, FinishedProjectView, Harness, HeldProgram, ReviveResult, SessionInput, Team } from "../shared/types.ts";
 import { parseWrites } from "../shared/surface.ts";
 import type { CrewChoice } from "../shared/crewtree.ts";
 import { CrewWrites } from "./crewwrites.ts";
@@ -21,6 +21,7 @@ import { MERGE_PATH_MAX_CHARS, MERGE_TEXT_MAX_CHARS } from "./unlanded-merge.ts"
 import { ROLE_PATH_MAX_CHARS, ROLE_TEXT_MAX_CHARS } from "./leadrole.ts";
 import { FinishCleanup, type FinishScope } from "./finish-cleanup.ts";
 import { FinishPrograms } from "./finish-programs.ts";
+import { describeHeld, heldWords } from "./held-programs.ts";
 import { branchExists, branchNotLanded, checkedOutAt, checkoutOf, checkoutsIn, crewSlug, deleteLandedBranch, deleteMergedBranch, deleteUntouchedBranch, devUrl, freePlace, freePort, git, gitfileRepo, isProjectsFolder, linkedWorktrees, listsWorktree, notLanded, placeFor, portBusy, refName, removeCrewFolder, removeWorktreeWithGit, uncommitted, unlockStaleClaude, untrack, WorktreeLocked, type Checkout, type FreePlace } from "./worktrees.ts";
 import type { AgentSource, CutSession } from "./agent-source.ts";
 import { checkSecrets, keepIgnored, keptText, muchKept, type Kept, type Leaving } from "./leftovers.ts";
@@ -83,6 +84,16 @@ export function byPatch(repoRoot: string, tip: string | null, ref: string, byHis
 }
 /** Processes as a finish refusal names them: each command with its pid. */
 const describeProcesses = (running: Array<{ pid: number; command: string }>) => [...new Set(running.map((p) => `${p.command} (pid ${p.pid})`))].join(", ");
+
+interface Found {
+  folder: string;
+  running: KnownProgram[];
+}
+
+/** The founder's own finish of a project: they are shown what holds it back, and `stop` is what they pressed to stop of it. */
+interface Press {
+  stop: Array<{ pid: number; start: string }> | null;
+}
 
 /** What holds a finish back in `folder`, and who can stop it: an agent who works on, or whoever started it. */
 function stillRuns(running: KnownProgram[], folder: string, programs: FinishPrograms, still = ""): string {
@@ -1181,7 +1192,8 @@ export class Teams {
     }
     const before = programs.stopped.length;
     const running = await programs.stop(plan.top);
-    if (running.length) throw new InboxError(409, `${stillRuns(running, plan.top, programs, "still ")}, then finish it again. Its worktree, branch and port are kept.${programs.said(before)}`, "finish_running");
+    const found = [{ folder: plan.top, running }];
+    if (running.length) throw this.runningThere("", found, await this.held(found, programs), programs, "still ", `Its worktree, branch and port are kept.${programs.said(before)}`, null);
     const stopped = programs.said(before);
     if (!plan.leftover) this.stillAsRead(plan.top, plan.head, { dependencyLinks: true }, "Its sessions are closed; its worktree, branch and port are kept.");
     let kept: Kept | null = null;
@@ -1252,11 +1264,35 @@ export class Teams {
    * this finish does not stop (finish-programs.ts): one of an agent who works on, or one the office cannot say who started
    * (a terminal of someone's own), naming it. What its own agents started is stopped once they are closed.
    */
-  private async refuseForeign(folders: string[], name: string, programs: FinishPrograms): Promise<void> {
-    for (const folder of folders) {
-      const running = await programs.holdingBack(folder);
-      if (running.length) throw new InboxError(409, `${name} cannot be finished: ${stillRuns(running, folder, programs)}, then finish it again. Nothing was closed or removed.`, "finish_running");
-    }
+  private async refuseForeign(folders: string[], name: string, programs: FinishPrograms, press: Press | null = null): Promise<void> {
+    const found: Found[] = [];
+    for (const folder of folders) found.push({ folder, running: await programs.holdingBack(folder) });
+    if (!found.some((f) => f.running.length)) return;
+    const held = await this.held(found, programs);
+    // The founder's press stops exactly what they were shown: anything else, or one it may not stop, shows them the list again.
+    if (press?.stop && held?.every((p) => !p.kept && press.stop!.some((s) => s.pid === p.pid && s.start === p.start))) return programs.press(held);
+    throw this.runningThere(`${name} cannot be finished: `, found, held, programs, "", "Nothing was closed or removed.", press ? true : null);
+  }
+
+  /** `found` in plain words; null when the Mac did not say what they are, which refuses all the same. */
+  private held(found: Found[], programs: FinishPrograms): Promise<HeldProgram[] | null> {
+    return describeHeld(found.flatMap(({ folder, running }) => running.map((program) => ({
+      program, folder, agent: programs.who(program), devPort: this.devPortOf(folder),
+    })))).catch(() => null);
+  }
+
+  private devPortOf(folder: string): number | null {
+    const row = this.db.prepare("SELECT dev_port FROM team_worktrees WHERE path = ?").get(folder) as Row | undefined;
+    return row?.dev_port == null ? null : Number(row.dev_port);
+  }
+
+  /** The refusal of a finish while something runs that it does not stop; for the founder (`untouched` given) with the list of it. */
+  private runningThere(lead: string, found: Found[], held: HeldProgram[] | null, programs: FinishPrograms, still: string, stays: string, untouched: boolean | null): InboxError {
+    const what = held?.length ? ` What runs: ${held.map(heldWords).join("; ")}.` : "";
+    const said = found.filter((f) => f.running.length).map((f) => stillRuns(f.running, f.folder, programs, still)).join("; and ");
+    const err = new InboxError(409, `${lead}${said}, then finish it again. ${stays}${what}`, "finish_running");
+    if (held && untouched !== null) err.held = { programs: held, untouched };
+    return err;
   }
 
   updateTeam(id: string, patch: { name?: string; purpose?: string; handsTo?: string | null; leadRole?: string; leadRolePath?: string; mergeInstruction?: string; mergeInstructionPath?: string }): Team {
@@ -1416,7 +1452,7 @@ export class Teams {
    * (a standing team disbanded, a project whose folder is gone) refuses nothing for them: each landed one is removed, and
    * one holding unlanded work is kept on disk and let go, said in the note.
    */
-  async deleteTeam(id: string, opts: { force?: boolean } = {}): Promise<{ ok: true; note: string; closed: string[]; left: string[] }> {
+  async deleteTeam(id: string, opts: { force?: boolean; stop?: Array<{ pid: number; start: string }> } = {}): Promise<{ ok: true; note: string; closed: string[]; left: string[] }> {
     const team = this.store.team(id);
     if (this.db.prepare("SELECT 1 FROM work WHERE to_team_id = ? AND state = 'in_review'").get(id)) {
       throw new InboxError(409, `${team.name} still has work under review`);
@@ -1492,7 +1528,7 @@ export class Teams {
       }
     }
     const programs = this.programsFor(cleanup);
-    await this.refuseForeign([...(top ? [top] : []), ...crewTops], team.name, programs);
+    await this.refuseForeign([...(top ? [top] : []), ...crewTops], team.name, programs, { stop: opts.stop ?? null });
     // What a revive needs, read while the panes are still open (records/finished.ts).
     const record = this.gatherFinished(team, checkout.repoRoot, landing, (cwd) => inside(cwd) || inCrew(cwd));
     let stopped = "";
@@ -1507,7 +1543,8 @@ export class Teams {
         const stays = `${team.name} is not finished: its ${herdr ? "panes" : "sessions"} are closed, and its worktree and branch are kept.`;
         const running = await programs.stop(checkout.top)
           .catch((err: Error) => { throw new InboxError(502, `${team.name} is not finished, though its ${herdr ? "panes" : "sessions"} are closed: ${err.message}. Its worktree is kept.${programs.said()}`, "finish_incomplete"); });
-        if (running.length) throw new InboxError(409, `${stillRuns(running, checkout.top, programs, "still ")}, then finish it again. ${stays}${programs.said()}`, "finish_running");
+        const found = [{ folder: checkout.top, running }];
+        if (running.length) throw this.runningThere("", found, await this.held(found, programs), programs, "still ", `${stays}${programs.said()}`, false);
         stopped = programs.said();
         if (!herdr) this.stillAsRead(checkout.top, head, {}, stays);
       }

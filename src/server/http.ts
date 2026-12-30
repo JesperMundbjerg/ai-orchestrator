@@ -176,7 +176,10 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("POST", /^\/api\/p\/([a-z][a-z0-9-]*)\/lanes\/([\w-]+)\/recover$/, validation.laneRecoverSchema, (_r, b, [project, lane]) => needStanding().recover(project!, lane!, b.agentId)),
     route("POST", /^\/api\/world\/teams$/, validation.teamCreateSchema, (_r, b) => needWorld().createTeam(b)),
     route("PATCH", /^\/api\/world\/teams\/([\w-]+)$/, validation.teamPatchSchema, (_r, b, [id]) => needWorld().updateTeam(id!, b)),
-    route("DELETE", /^\/api\/world\/teams\/([\w-]+)$/, validation.teamDeleteSchema, (_r, b, [id]) => needWorld().deleteTeam(id!, b)),
+    route("DELETE", /^\/api\/world\/teams\/([\w-]+)$/, validation.teamDeleteSchema, (r, b, [id]) => {
+      if (b.stop && !allowedHosts.has(String(r.headers.origin ?? "").replace(/^https?:\/\//, ""))) throw new InboxError(403, "programs the office did not start are stopped only by the founder's press, on the office's own page");
+      return needWorld().deleteTeam(id!, b);
+    }),
     // Finished projects (records/finished.ts): shown without tokens or transcript paths, and revived (founder decision 10).
     route("GET", /^\/api\/finished$/, emptySchema, () => needWorld().finishedProjects()),
     route("POST", /^\/api\/finished\/([\w-]+)\/revive$/, emptySchema, (_r, _b, [id]) => needWorld().revive(id!)),
@@ -698,7 +701,7 @@ function errorBody(err: unknown, status: number): ApiErrorBody {
   if (err instanceof ValidationError) return { error: err.message, code: "invalid_request", details: err.details };
   // Domain modules can add a more specific code/details without changing the old error string.
   const domain = err as InboxError & { code?: string; details?: ApiErrorBody["details"] };
-  return { error: domain.message, code: domain.code ?? ERROR_CODES[status] ?? "request_failed", ...(domain.details ? { details: domain.details } : {}) };
+  return { error: domain.message, code: domain.code ?? ERROR_CODES[status] ?? "request_failed", ...(domain.details ? { details: domain.details } : {}), ...(domain.held ? { held: domain.held } : {}) };
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {

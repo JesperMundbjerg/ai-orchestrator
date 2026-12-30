@@ -1,7 +1,7 @@
 import type { CrewTreeUpdate, CrewTreeState } from "../shared/crewtree.ts";
 import type { MiniTab, MiniTabAnswer, MiniWindowState } from "../shared/miniwindow.ts";
 import type { ReleasePressed, ReleaseView } from "../shared/release.ts";
-import type { AgentConversation, AgentMoved, AgentRestarted, LaunchAgentState, ProjectServerState, SdkPreviewState, AgentSwitch, AllLeadsResult, PermissionAnswerGiven, PermissionItem, FinishedProjectView, InboxState, Item, ItemDetail, MachineState, PageCheck, Project, Reply, ReplyAction, ReviveResult, StandingLane, TranscriptHoldings, TranscriptPurgeResult, Task, Message, Team, WorldAgent, WorldState } from "../shared/types.ts";
+import type { AgentConversation, AgentMoved, AgentRestarted, LaunchAgentState, ProjectServerState, SdkPreviewState, AgentSwitch, AllLeadsResult, PermissionAnswerGiven, PermissionItem, FinishedProjectView, HeldFinish, HeldProgram, InboxState, Item, ItemDetail, MachineState, PageCheck, Project, Reply, ReplyAction, ReviveResult, StandingLane, TranscriptHoldings, TranscriptPurgeResult, Task, Message, Team, WorldAgent, WorldState } from "../shared/types.ts";
 
 async function request<T>(method: string, path: string, body?: unknown, keepalive = false): Promise<T> {
   const res = await fetch(path, {
@@ -12,7 +12,7 @@ async function request<T>(method: string, path: string, body?: unknown, keepaliv
   });
   const out = (await res.json()) as T & { error?: string };
   // The error's code (ApiErrorBody) lets a caller tell one refusal from another.
-  if (!res.ok) throw Object.assign(new Error(out.error ?? `${res.status}`), { code: (out as { code?: string }).code });
+  if (!res.ok) throw Object.assign(new Error(out.error ?? `${res.status}`), { code: (out as { code?: string }).code, held: (out as { held?: HeldFinish }).held });
   return out;
 }
 
@@ -40,8 +40,8 @@ export const api = {
   world: () => request<WorldState>("GET", "/api/world"),
   createTeam: (body: { name: string; purpose?: string; handsTo?: string | null; repository?: string; standing?: boolean }) => request<Team>("POST", "/api/world/teams", body),
   updateTeam: (teamId: string, patch: { name?: string; purpose?: string; handsTo?: string | null; leadRole?: string; leadRolePath?: string; mergeInstruction?: string; mergeInstructionPath?: string }) => request<Team>("PATCH", `/api/world/teams/${teamId}`, patch),
-  /** `force` finishes past commits not on the integration branch (the branch is kept); uncommitted changes always refuse. */
-  deleteTeam: (teamId: string, force = false) => request<{ ok: true; note: string }>("DELETE", `/api/world/teams/${teamId}`, force ? { force } : {}),
+  /** `force` finishes past commits not on the integration branch (the branch is kept); uncommitted changes always refuse. `stop`: the programs you were shown and pressed to stop. */
+  deleteTeam: (teamId: string, force = false, stop: HeldProgram[] = []) => request<{ ok: true; note: string }>("DELETE", `/api/world/teams/${teamId}`, { ...(force ? { force } : {}), ...(stop.length ? { stop: stop.map(({ pid, start }) => ({ pid, start })) } : {}) }),
   finished: () => request<FinishedProjectView[]>("GET", "/api/finished"),
   revive: (teamId: string) => request<ReviveResult>("POST", `/api/finished/${teamId}/revive`, {}),
   transcripts: () => request<TranscriptHoldings>("GET", "/api/transcripts"),

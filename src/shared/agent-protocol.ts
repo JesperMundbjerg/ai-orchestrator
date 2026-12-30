@@ -6,7 +6,7 @@ import {
   DELIVERY_STATES, WORK_STATES, AGENT_BACKENDS, PERMISSION_ROUTES, TEAM_FEATURES, REPORT_STATUSES,
   type SessionInput, type SubmitInput, type ActivityInput, type ActivityEvent,
   type EffortReport, type SubmitResult, type PendingReply, type Task, type Item,
-  type Reply, type Message, type Work, type TeamBrief, type AgentSwitch, type PendingMessage, type MessageAck, type ItemMessage,
+  type Reply, type Message, type Work, type TeamBrief, type AgentSwitch, type PendingMessage, type MessageAck, type ItemMessage, type HeldFinish,
 } from "./types.ts";
 import type { LimitReading } from "./usage.ts";
 import { parsePage } from "./pages.ts";
@@ -20,6 +20,8 @@ export interface ApiErrorBody {
   /** Open string: domain-specific conflict codes may be added without changing transport. */
   code: string;
   details?: FieldProblem[];
+  /** With `finish_running` on a project: the programs that hold its finish back, for the founder's dialog. */
+  held?: HeldFinish;
 }
 
 export class ValidationError extends Error {

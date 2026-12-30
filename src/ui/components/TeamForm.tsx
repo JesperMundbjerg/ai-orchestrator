@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { Repository, Team } from "../../shared/types.ts";
+import type { HeldFinish, HeldProgram, Repository, Team } from "../../shared/types.ts";
 import { projectSlug } from "../../shared/slug.ts";
 import { api } from "../api.ts";
 import { SEND_HINT, sendOnEnter } from "../sendKey.ts";
@@ -169,11 +169,30 @@ export class FinishRefused extends Error {
   }
 }
 
-async function deleteTeam(team: Team, force: boolean): Promise<string> {
+/** Finishing refused because programs still run in the project's folders: FinishHeldDialog shows them and offers to stop them. */
+export class FinishHeld extends Error {
+  team: Team;
+  force: boolean;
+  held: HeldFinish;
+  constructor(team: Team, message: string, force: boolean, held: HeldFinish) {
+    super(message);
+    this.team = team;
+    this.force = force;
+    this.held = held;
+  }
+}
+
+/** Stops exactly the programs shown, and finishes; rejects with a new `FinishHeld` when something else runs by then. */
+export function stopAndFinish({ team, force, held }: FinishHeld): Promise<string> {
+  return deleteTeam(team, force, held.programs);
+}
+
+async function deleteTeam(team: Team, force: boolean, stop: HeldProgram[] = []): Promise<string> {
   try {
-    return (await api.deleteTeam(team.id, force)).note;
+    return (await api.deleteTeam(team.id, force, stop)).note;
   } catch (err) {
-    const code = (err as { code?: string }).code;
+    const { code, held } = err as { code?: string; held?: HeldFinish };
+    if (code === "finish_running" && held?.programs.length) throw new FinishHeld(team, (err as Error).message, force, held);
     if (code === "finish_unlanded" || code === "finish_uncommitted") throw new FinishRefused(team.id, (err as Error).message, code === "finish_unlanded");
     throw err;
   }

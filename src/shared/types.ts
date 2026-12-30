@@ -11,6 +11,30 @@ export const ITEM_TYPES = ["decide", "try", "milestone"] as const;
 export const TEAM_FEATURES = ["pages", "comments", "reviews", "pipeline", "lanes"] as const;
 export type TeamFeature = typeof TEAM_FEATURES[number];
 /** Which office tools a session gets: `lead` answers to the founder (a team's lead, or a session on no team), `crew` to a lead. */
+/** A program that holds a project's finish back, as the founder is shown it. */
+export interface HeldProgram {
+  pid: number;
+  /** Its OS start time: with the pid it names this one process. */
+  start: string;
+  folder: string;
+  /** "A server", "A terminal", "An app", … */
+  what: string;
+  name: string;
+  since: string;
+  port: number | null;
+  /** That port is the one the office gave its worktree. */
+  ownPort: boolean;
+  /** Why the founder's press does not stop it either; null when it does. */
+  kept: string | null;
+}
+
+/** What holds a finish back, sent with its refusal (`finish_running`). */
+export interface HeldFinish {
+  programs: HeldProgram[];
+  /** Nothing was closed or removed yet; false when the sessions are closed already. */
+  untouched: boolean;
+}
+
 export interface TalkSeat { role: "lead" | "crew"; features: TeamFeature[] }
 export type ItemType = (typeof ITEM_TYPES)[number];
 

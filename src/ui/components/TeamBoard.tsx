@@ -9,7 +9,8 @@ import { SwitchHarness } from "./SwitchHarness.tsx";
 import { MachineWarning } from "./MachineWarning.tsx";
 import { StalledNote, StalledTeams } from "./StalledTeams.tsx";
 import { heldLanes, StandingLanes } from "./StandingLanes.tsx";
-import { finishTeam, leadRoleWarning, leadTitle, TeamForm } from "./TeamForm.tsx";
+import { FinishHeldDialog } from "./FinishHeldDialog.tsx";
+import { FinishHeld, finishTeam, leadRoleWarning, leadTitle, TeamForm } from "./TeamForm.tsx";
 
 import { FinishedProjects } from "./FinishedProjects.tsx";
 import { PipelineButton } from "../pipelines/PipelineButton.tsx";
@@ -60,7 +61,11 @@ export function TeamBoard({ state, tick, machineTick, onOffice, onCrewGuide }: {
   const [view] = useThreadView();
   const agents = useMemo(() => new Map((world?.agents ?? []).map((a) => [a.id, a])), [world]);
   const run = (p: Promise<unknown>) => p.then(() => setError(null), (e: Error) => setError(e.message));
-  const finish = (team: WorldTeam) => run(finishTeam(team).then((said) => said && setNote(said)));
+  const [heldFinish, setHeldFinish] = useState<FinishHeld | null>(null);
+  const finish = (p: Promise<string | null>) => run(p.then((said) => said && setNote(said), (e: Error) => {
+    if (!(e instanceof FinishHeld)) throw e;
+    setHeldFinish(e);
+  }));
 
   if (!world) return <main className="board">{loadError ? <p className="warn">The office did not answer ({loadError}).</p> : <p className="muted pad">Loading…</p>}</main>;
 
@@ -92,6 +97,7 @@ export function TeamBoard({ state, tick, machineTick, onOffice, onCrewGuide }: {
         <TellAllLeads world={world} />
         <button className="primary small" onClick={() => (setError(null), setAdding(!adding))}>{adding ? "Cancel" : "+ New project"}</button>
       </header>
+      {heldFinish ? <FinishHeldDialog held={heldFinish} onClose={() => setHeldFinish(null)} onFinish={(p) => void finish(p)} /> : null}
       <StalledTeams teams={world.teams} />
       <StandingLanes lanes={lanes} onChanged={() => setLanesRead((n) => n + 1)} />
       <MachineWarning tick={machineTick} note />
@@ -114,7 +120,7 @@ export function TeamBoard({ state, tick, machineTick, onOffice, onCrewGuide }: {
 
       <div className="team-columns">
         {world.teams.map((t) => (
-          <TeamColumn key={t.id} team={t} world={world} agents={agents} state={state} over={over === t.id} target={target(t.id)} run={run} clearError={() => setError(null)} onFinish={() => finish(t)} onNote={setNote} held={held} />
+          <TeamColumn key={t.id} team={t} world={world} agents={agents} state={state} over={over === t.id} target={target(t.id)} run={run} clearError={() => setError(null)} onFinish={() => finish(finishTeam(t))} onNote={setNote} held={held} />
         ))}
         <section className={`team-column lounge ${over === LOUNGE ? "over" : ""}`} {...target(LOUNGE)}>
           <div className="team-column-head">

@@ -6,7 +6,8 @@ import { Effort } from "../components/Effort.tsx";
 import { SwitchHarness } from "../components/SwitchHarness.tsx";
 import { TellAllLeads } from "../components/TellAllLeads.tsx";
 import { ItemDetailView } from "../components/ItemDetail.tsx";
-import { finishAnyway, finishTeam, FinishRefused, leadRoleWarning, leadTitle, mergeInstructionWarning, TeamForm } from "../components/TeamForm.tsx";
+import { finishAnyway, FinishHeld, finishTeam, FinishRefused, leadRoleWarning, leadTitle, mergeInstructionWarning, TeamForm } from "../components/TeamForm.tsx";
+import { FinishHeldDialog } from "../components/FinishHeldDialog.tsx";
 import { UnlandedList } from "../components/UnlandedList.tsx";
 import { CardBadge } from "../components/Card.tsx";
 import { PermissionCard } from "../components/PermissionCard.tsx";
@@ -48,6 +49,7 @@ export function TeamsPanel({ world, plan, agents, onOpen, onCrewGuide }: {
   const [note, setNote] = useState<string | null>(null);
   // A finish refused because work has not landed: the lead was told, and unlanded commits can be left on the branch.
   const [refused, setRefused] = useState<FinishRefused | null>(null);
+  const [held, setHeld] = useState<FinishHeld | null>(null);
   const lounge = world.agents.filter((a) => !a.teamId).length;
   // Project members idle a while are out in the garden too.
   const onBreak = world.agents.filter((a) => a.teamId && plan.spots.get(a.id)?.zone === "garden").length;
@@ -56,7 +58,7 @@ export function TeamsPanel({ world, plan, agents, onOpen, onCrewGuide }: {
     setRefused(null);
     return p.then(
       (said) => { setError(null); if (said) (setNote(said), setEditing(null)); },
-      (e: Error) => (e instanceof FinishRefused ? (setError(null), setRefused(e)) : setError(e.message)),
+      (e: Error) => (e instanceof FinishHeld ? (setError(null), setHeld(e)) : e instanceof FinishRefused ? (setError(null), setRefused(e)) : setError(e.message)),
     );
   };
 
@@ -96,6 +98,7 @@ export function TeamsPanel({ world, plan, agents, onOpen, onCrewGuide }: {
           </div>
         </div>
       ) : null}
+      {held ? <FinishHeldDialog held={held} onClose={() => setHeld(null)} onFinish={(p) => void finish(p)} /> : null}
       <ul className="team-list">
         {plan.corners.map(({ team }) => {
           const live = world.teams.find((t) => t.id === team.id)!;

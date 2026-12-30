@@ -1,0 +1,14 @@
+.held-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
+.held-dialog h2 { overflow-wrap: anywhere; }
+.held-dialog p { margin: 12px 0 0; }
+/* The list scrolls, so the two buttons are in sight however long it is. */
+.held-list { list-style: none; margin: 12px 0; padding: 0; overflow: auto; min-height: 90px; border: 1px solid var(--line); border-radius: 8px; }
+.held-list li { padding: 10px 12px; }
+.held-list li + li { border-top: 1px solid var(--line); }
+.held-name { display: flex; gap: 8px; min-width: 0; }
+.held-name strong { flex: none; }
+.held-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.held-dialog details { flex: none; max-height: 30dvh; overflow: auto; }
+.held-dialog summary { cursor: pointer; }
+.held-details { margin: 8px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
+.held-buttons { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }

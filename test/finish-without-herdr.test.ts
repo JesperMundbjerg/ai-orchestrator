@@ -7,8 +7,9 @@
 import { type TestContext, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { InboxError } from "../src/server/errors.ts";
 import { createOffice, type Office } from "../src/server/office.ts";
 import { keeperRuntime, type Person, type SdkRuntime } from "../src/server/sdk/sdk-source.ts";
 import { readKeeperRecord } from "../src/server/sdk/keeper-client.ts";
@@ -207,6 +208,43 @@ test("a program in a crew worktree of an agent who works on holds its finish bac
   const done = await s.o.world.finishWorktree(s.mate, "fix");
   assert.match(done.note, /Stopped what was still running there: node/, "its session has ended, so nobody uses it");
   assert.ok(!alive(server) && !existsSync(made.path));
+});
+
+test("the founder's press stops exactly the programs they were shown: not one more, not one that belongs to an agent at work", async (t) => {
+  const s = await scratch(t);
+  const made = await s.o.world.openWorktree(s.mate, "fix", { pane: false });
+  const one = s.server(s.path), two = s.server(made.path);
+  const held = (stop?: Array<{ pid: number; start: string }>) => s.o.world.deleteTeam(s.team.id, stop ? { stop } : {}).then(() => assert.fail("it finished"), (e: InboxError) => {
+    assert.equal(e.code, "finish_running", e.message);
+    return e.held!;
+  });
+  const shown = await held();
+  assert.deepEqual(shown.programs.map((p) => [p.pid, p.what, p.name, p.kept]), [[one.pid, "A program", "node", null], [two.pid, "A program", "node", null]], "in every folder it removes, at once");
+  assert.ok(shown.untouched && Math.abs(Date.parse(shown.programs[0]!.since) - Date.now()) < 120_000);
+
+  // Another came since: nothing is stopped, and the list is the new one. The same for a pid that is another process now.
+  const three = s.server(s.path);
+  assert.deepEqual((await held(shown.programs)).programs.map((p) => p.pid).sort(), [one.pid, two.pid, three.pid].sort());
+  await three.end();
+  await held([shown.programs[0]!, { ...shown.programs[1]!, start: "Mon Jan  1 00:00:00 2001" }]);
+  assert.ok(one.runs() && two.runs());
+
+  // A claude at work in someone's terminal, and what it started, are no press's to stop.
+  const claude = join(s.dir, "claude");
+  symlinkSync(process.execPath, claude);
+  const agent = spawn(claude, ["-e", "setInterval(() => {}, 1000)"], { cwd: s.path, stdio: "ignore" });
+  const gone = new Promise((done) => agent.once("exit", done));
+  t.after(() => agent.kill("SIGKILL"));
+  const withAgent = (await held()).programs;
+  assert.match(withAgent.find((p) => p.pid === agent.pid)!.kept!, /an agent at work in a terminal/);
+  await held(withAgent);
+  assert.ok(one.runs() && two.runs() && agent.exitCode === null && agent.signalCode === null);
+  agent.kill("SIGKILL");
+  await gone;
+
+  const done = await s.o.world.deleteTeam(s.team.id, { stop: (await held()).programs });
+  assert.match(done.note, /Stopped what was still running there: node\./);
+  assert.ok(!alive(one.pid) && !alive(two.pid) && !existsSync(s.path) && !existsSync(made.path));
 });
 
 test("without herdr, work written while a project is being finished stays: a file and a commit", async (t) => {

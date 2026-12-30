@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { listProcesses, SessionPrograms, SESSION_MARK, type Listed, type Root } from "../src/server/programs.ts";
+import { programLabel } from "../src/server/held-programs.ts";
 import { SdkSessions } from "../src/server/sdk/sessions.ts";
 import { processStart, stopProcesses } from "../src/server/worktrees.ts";
 import { until } from "./keeper-helpers.ts";
@@ -179,4 +180,13 @@ test("a program is signalled only while its pid has the start time given", async
   await stopProcesses([{ pid: reused.pid, start: "Mon Jan  1 00:00:00 2001" }, { pid: mine.pid, start: mine.start }]);
   await mine.exited;
   assert.ok(reused.runs());
+});
+
+test("a program is named by what runs, never by its other arguments", () => {
+  const name = (command: string) => programLabel(command, "x");
+  assert.equal(name("/usr/local/bin/node /w/node_modules/.bin/next start --token abc"), "next");
+  assert.equal(name("node -e secret()"), "node");
+  assert.equal(name("next-server (v15.1.0)"), "next-server");
+  assert.equal(name("-zsh"), "zsh");
+  assert.equal(name("/Applications/Visual Studio Code.app/Contents/MacOS/Electron ."), "Visual Studio Code");
 });

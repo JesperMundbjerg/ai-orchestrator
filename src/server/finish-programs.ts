@@ -1,7 +1,8 @@
 // What still runs in a folder a finish removes, and whose it is. The office stops what its own sessions provably started
 // (programs.ts) once those sessions are closed by this finish or have ended, and what it saw running under a herdr pane this
 // finish closes; it checks the pid and the start time right before each signal. A program of an agent who works on, and one
-// nobody is known to have started (the founder's terminal or editor), it never stops: they refuse the finish, by name.
+// nobody is known to have started (the founder's terminal or editor), it never stops by itself: they refuse the finish, by name. The
+// founder, shown such strangers in the finish dialog (held-programs.ts), may press to stop exactly those.
 
 import type { AgentSource } from "./agent-source.ts";
 import type { FinishCleanup } from "./finish-cleanup.ts";
@@ -29,6 +30,8 @@ export class FinishPrograms {
   private readonly nameOf: (agentId: string) => string | undefined;
   /** What ran under a herdr pane this finish closes, by pid, with its start time. */
   private readonly underPanes = new Map<number, string>();
+  /** What the founder pressed to stop, checked before anything was closed, by pid, with its start time. */
+  private readonly pressed = new Map<number, string>();
   readonly stopped: Stopped[] = [];
 
   constructor(source: AgentSource | undefined, cleanup: FinishCleanup | null, nameOf: (agentId: string) => string | undefined) {
@@ -71,6 +74,11 @@ export class FinishPrograms {
     }
   }
 
+  /** The founder pressed to stop these, which the office cannot say who started: `stop` ends them with its own. */
+  press(programs: Array<{ pid: number; start: string }>): void {
+    for (const p of programs) this.pressed.set(p.pid, p.start);
+  }
+
   /** The name of the agent a program is of, when the office knows it. */
   who(program: KnownProgram): string | null {
     const { owner } = program;
@@ -106,7 +114,8 @@ export class FinishPrograms {
   }
 
   private mayStop(folder: string, p: KnownProgram): boolean {
-    if (this.underPanes.get(p.pid) === p.start) return true;
+    if (p.spared) return false;
+    if (this.underPanes.get(p.pid) === p.start || this.pressed.get(p.pid) === p.start) return true;
     const { owner } = p;
     // A session the office no longer runs, left in the folder itself, is ended with it (`releaseIn`).
     return !!owner && (!owner.runs || !!this.cleanup?.closes(owner.handle) || (!this.source?.inOffice?.(owner.handle) && within(owner.cwd, folder)));
