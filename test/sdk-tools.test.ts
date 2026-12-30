@@ -151,7 +151,7 @@ test("crew_start runs a v2 rule's member in the office with the office's tools a
   assert.equal(o.world.messages.message(o.world.messages.list().find((m) => m.thread === s.thread)!.id).deliveries[0]!.state, "delivered");
 });
 
-test("one uuid carries a batch: claude's replay of it delivers every message in it, said by the founder as the human, steering; no replay fails them all", async (t) => {
+test("one uuid carries a batch: claude's replay of it delivers every message in it, said by the founder as the human, steering; with no replay yet they wait to be read together", async (t) => {
   for (const takesIn of [true, false]) {
     const o = office(t, { script: takesIn ? answering() : { onInput: () => {} }, receiptMs: 300 });
     const handle = o.sdk.open(o.root);
@@ -167,8 +167,7 @@ test("one uuid carries a batch: claude's replay of it delivers every message in 
     const states = [one, two].map((m) => o.world.messages.message(m.id).deliveries[0]!);
     if (takesIn) assert.deepEqual(states.map((d) => d.state), ["delivered", "delivered"]);
     else {
-      assert.deepEqual(states.map((d) => d.state), ["failed", "failed"]);
-      assert.match(states[0]!.error ?? "", /did not take the message in/);
+      assert.deepEqual(states.map((d) => [d.state, d.onItsWay, d.error]), [["sending", true, null], ["sending", true, null]]);
     }
   }
 });

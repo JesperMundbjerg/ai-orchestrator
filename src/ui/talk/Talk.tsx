@@ -16,9 +16,9 @@ import { replyDid } from "../itemThread.ts";
 import { agentTurn } from "../turn.ts";
 
 const DELIVERY_LABEL = { queued: "waiting until free", sending: "typing…", delivered: "took it up", failed: "not delivered" } as const;
-/** A message in the running turn is on its way until that turn reads it. */
+/** A message its session has been given waits to be read until the session says so. */
 const deliveryStep = (d: Delivery | undefined) => (d?.onItsWay ? "on-its-way" : d?.state ?? null);
-const deliveryLabel = (d: Delivery): string => (d.onItsWay ? "on its way" : DELIVERY_LABEL[d.state]);
+const deliveryLabel = (d: Delivery): string => (d.onItsWay ? "waiting to be read" : DELIVERY_LABEL[d.state]);
 
 /** Between the sender and the people it went to: "Karl hands over to Agnes". */
 const VERB: Record<MessageKind, string> = { instruction: "to", message: "to", handoff: "hands over to", review: "reviewed the work of" };

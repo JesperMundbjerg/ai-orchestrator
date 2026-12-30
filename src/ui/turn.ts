@@ -85,7 +85,7 @@ export function agentTurn(name: string, agent: AgentGlance | null, newest: { min
   switch (newest.delivery) {
     case "failed": case "item-failed": return { text: `Not delivered to ${name} · Your move: retry or write again`, tone: "warn" };
     case "queued": case "item-queued": return { text: join(`Sent · not with ${name} yet`, doing), tone: "them" };
-    case "on-its-way": return { text: join(`On its way · ${name} reads it when the running step ends`, doing), tone: "them" };
+    case "on-its-way": return { text: join(`Waiting to be read · ${name} gets to it when the running step ends`, doing), tone: "them" };
     case "sending": return { text: join(`Sent · typing it to ${name}`, doing), tone: "them" };
     default:
       if (doing?.startsWith("working")) return { text: join(`Sent · ${name} took it up`, doing), tone: "them" };

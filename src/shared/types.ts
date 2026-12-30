@@ -1078,7 +1078,7 @@ export interface Delivery {
   state: DeliveryState;
   error: string | null;
   updatedAt: string;
-  /** While `sending`: it is in the agent's running turn, which reads it when the tool calls that run have ended. */
+  /** While `sending`: its session has it and has not read it yet, such as in a running turn, which reads it when the tool calls that run have ended. */
   onItsWay?: boolean;
   /** Why it waits, worded for its sender: an urgent message all the same, any message while a usage limit holds (and until when). */
   waits?: string;

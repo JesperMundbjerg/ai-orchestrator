@@ -14,7 +14,7 @@ import type { EffortLevel, McpStdioServerConfig, PermissionResult } from "@anthr
 import type { Said } from "../../shared/envelope.ts";
 import type { ConversationEntry, Harness, PermissionAnswerGiven, PermissionItem, Presence, SessionHookSet, SessionInput } from "../../shared/types.ts";
 import type { CutSession, LiveAgent, SessionPlace } from "../agent-source.ts";
-import { AgentStartingError, PICKING_UP_MS } from "../agent-starting.ts";
+import { AgentStartingError, PICKING_UP_MS, UnconfirmedError } from "../agent-starting.ts";
 import { carriedEffort } from "../crewtree.ts";
 import { InboxError } from "../errors.ts";
 import { within } from "../teamstore.ts";
@@ -500,18 +500,19 @@ export class SdkSource {
    * One delivery, resolved once claude has taken it in (its replay of the uuid). A delivery not written (the session is busy
    * or gone) is an AgentStartingError, so the office keeps it queued. When the session goes before the receipt, claude's
    * transcript says whether it arrived. One the harness refused (Pi's own check of the sign-in, say) fails at once with its
-   * words, or, when it may take it once free (Pi compacting, a run stopped before it took it in), is kept queued.
+   * words, or, when it may take it once free (Pi compacting, a run stopped before it took it in), is kept queued. One written
+   * and not confirmed in time is an UnconfirmedError: it is `taken`'s to say how it ends.
    */
-  async prompt(handle: string, text: string, said: Said = { by: "office", about: "delivery" }): Promise<void> {
+  async prompt(handle: string, text: string, said: Said = { by: "office", about: "delivery" }, named?: string): Promise<void> {
     const entry = this.entries.get(recordId(handle));
     if (!entry) throw new AgentStartingError(`${handle} is not running`);
-    const uuid = randomUUID();
+    const uuid = named ?? randomUUID();
     let taken!: () => void;
     let refused!: (refusal: Refusal) => void;
     const receipt = new Promise<void>((resolve) => (taken = resolve));
     const refusal = new Promise<Refusal>((resolve) => (refused = resolve));
     entry.receipts.set(uuid, { taken, refused });
-    if (!entry.driver.deliver({ uuid, text, said })) {
+    if (!entry.driver.deliver({ uuid: uuid as UUID, text, said })) {
       entry.receipts.delete(uuid);
       throw new AgentStartingError(`${entry.record.name ?? handle} is busy`);
     }
@@ -525,8 +526,12 @@ export class SdkSource {
       throw outcome.later ? new AgentStartingError(why) : new Error(why);
     }
     if (outcome === "taken" || this.arrived(entry, uuid)) return;
+    // It is this office that goes, not the session: claude has the message, and the next office follows it.
+    if (outcome === "gone" && this.halted && named) throw new UnconfirmedError(`the office stopped before ${entry.record.name ?? handle} confirmed the message`);
     if (outcome === "gone") throw new AgentStartingError(`${entry.record.name ?? handle} stopped before taking the message in`);
-    throw new Error(`${entry.record.name ?? handle} did not take the message in within ${Math.round((this.options.receiptMs ?? 60_000) / 1000)} s`);
+    // Claude has it and may read it later (it made its conversation shorter first, say): `taken` says how it ended.
+    if (named) this.steered.set(uuid, { said: null, heard: () => {} });
+    throw new UnconfirmedError(`${entry.record.name ?? handle} did not take the message in within ${Math.round((this.options.receiptMs ?? 60_000) / 1000)} s`);
   }
 
   /** A turn runs that an urgent message can go into now. */
@@ -548,7 +553,7 @@ export class SdkSource {
   }
 
   /**
-   * How a message `steer` wrote ended, also one an earlier office wrote: the session outlives the office, and its record
+   * How a message `steer` or `prompt` wrote ended, also one an earlier office wrote: the session outlives the office, and its record
    * is on disk. Null when this office stops first.
    */
   async taken(handle: string, uuid: string): Promise<Taken | null> {

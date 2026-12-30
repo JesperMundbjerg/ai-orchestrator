@@ -58,15 +58,18 @@ export interface AgentSource {
   /**
    * Types a prompt into the agent and resolves once it has started on it. `said`: who it is from, which an SDK session passes
    * on to the harness (the founder's words as the human's, an agent's as a peer's); herdr types text and has no use for it.
+   * `uuid` names it for `taken`, which follows one that rejects with an UnconfirmedError.
    */
-  prompt(paneId: string, text: string, said?: Said): Promise<void>;
+  prompt(paneId: string, text: string, said?: Said, uuid?: string): Promise<void>;
+  /** Whether `taken` can say how a message given to this one ended: the office's own sessions only. */
+  follows?(paneId: string): boolean;
   /** A turn runs there that an urgent message can go into now. The office's own sessions only: a terminal's agent hears at its turn's end. */
   canSteer?(paneId: string): boolean;
   /** Its usage limit is known to hold still, so only the founder's own words are given to it now. herdr's agents never say. */
   limited?(paneId: string): boolean;
   /** Writes a message into the running turn, interrupting nothing; false: not written. `uuid` names it for `taken`. */
   steer?(paneId: string, text: string, said: Said, uuid: string): boolean;
-  /** How a message `steer` wrote ended, also before a restart of the office; null when the office stops first. */
+  /** How a message `steer` or `prompt` wrote ended, also before a restart of the office; null when the office stops first. */
   taken?(paneId: string, uuid: string): Promise<Taken | null>;
   /** Tells you something, wherever you are working. */
   notify(title: string, body: string): Promise<void>;

@@ -660,7 +660,9 @@ test("a lead speaking to its own team is heard by its crew, and a failed deliver
   assert.deepEqual(world.state().messages.find((m) => m.id === second.id)!.deliveries.map((d) => d.state), ["failed", "failed"], "what was typed together fails together");
   refuse(null);
   await world.react();
-  assert.equal(prompts.length, 0, "a failed delivery waits for Retry");
+  assert.deepEqual(prompts.map((p) => p.pane), ["p1"], "a failed delivery waits for Retry; its sender is told of it");
+  assert.match(prompts[0]!.text, /2 of your messages to .+ were not delivered: agent_blocked\. Send them again if still needed\./);
+  prompts.length = 0;
   world.messages.retry(first.id, agents[1]!.id);
   await world.react();
   assert.deepEqual(prompts.map((p) => [p.pane, body(p.text)]), [["p2", "first"]]);

@@ -36,13 +36,14 @@ const said = (m: SDKUserMessage) => String(m.message.content);
 const unnamed = (world: World) => { for (const a of world.state().agents) world.updateAgent(a.id, { name: a.paneId! }); };
 
 /** A lead, Clara, and Tom, both in terminals; Ada, crew in the office, whose first message starts a turn that goes on until the test ends it. */
-async function office(t: TestContext, options: { moves?: () => ReadonlySet<string>; confirms?: boolean } = {}) {
+async function office(t: TestContext, options: { moves?: () => ReadonlySet<string>; confirms?: boolean; slow?: boolean } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "ur-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const { dir, db, inbox } = tempOffice(t, { prefix: "urgent" });
   const claude = scriptedClaude({
     onInput: (m, at) => {
       if (m.priority === "next") { if (options.confirms) at.emit(replay(m)); return; }
+      if (at.inputs.length > 1 && options.slow) return;
       at.emit(state("running"));
       at.emit(replay(m));
     },
@@ -79,6 +80,11 @@ async function office(t: TestContext, options: { moves?: () => ReadonlySet<strin
     inputs: () => claude.latest().inputs,
     /** Claude records what it read in the middle of the turn, as it does: an attachment that names the message. */
     records: (m: SDKUserMessage) => appendFileSync(transcript, `${JSON.stringify({ type: "attachment", uuid: "entry", attachment: { type: "queued_command", source_uuid: m.uuid } })}\n`),
+    turnOver: async () => {
+      claude.latest().emit(result());
+      claude.latest().emit(state("idle"));
+      await until(() => world.state().agents.find((a) => a.name === "Ada")!.status !== "working", "the turn to end");
+    },
     settled: (id: string, want: string) => until(() => of(id).state === want, `the message to be ${want}`),
   };
 }
@@ -246,9 +252,66 @@ test("to someone in a terminal it waits for the end of the turn, and the sender 
   assert.match(sayAnswer(o.say("Stop.", true), "Ada", false), /^Sent to Ada, urgent: a running turn reads it/);
 });
 
-test("the page says it is on its way", () => {
+test("a message claude takes long to confirm waits to be read, not failed and with no Retry, and ends as its session does", bounded, async (t) => {
+  const slow = async (t: TestContext) => {
+    const o = await office(t, { slow: true });
+    await o.turnOver();
+    const m = o.say("When you have time.");
+    await o.look(); // past the wait for its receipt
+    assert.deepEqual([o.of(m.id).state, o.of(m.id).onItsWay, o.of(m.id).error], ["sending", true, null]);
+    assert.throws(() => o.world.messages.retry(m.id, o.ada.id), /only a failed delivery/);
+    await o.look();
+    assert.equal(o.inputs().length, 2, "given once");
+    return { ...o, m };
+  };
+  await t.test("claude confirms it late: it arrived", async (t) => {
+    const o = await slow(t);
+    o.claude.latest().emit(replay(o.inputs()[1]!));
+    await o.settled(o.m.id, "delivered");
+  });
+  await t.test("the session is cut before it read it: back in line", async (t) => {
+    const o = await slow(t);
+    o.claude.latest().fail(new Error("killed"));
+    await o.settled(o.m.id, "queued");
+    assert.equal(o.of(o.m.id).error, null);
+  });
+  await t.test("the session is ended before it read it: back in line", async (t) => {
+    const o = await slow(t);
+    await o.source.closePane(o.handle);
+    await o.settled(o.m.id, "queued");
+  });
+  await t.test("the office stops first: it leaves the message as it is, for the next one to follow", async (t) => {
+    const o = await office(t, { slow: true });
+    await o.turnOver();
+    const m = o.say("When you have time.");
+    const looked = o.look();
+    await until(() => o.inputs().length === 2, "the message to be written");
+    o.source.stop();
+    await looked;
+    assert.deepEqual([o.of(m.id).state, o.of(m.id).onItsWay], ["sending", true]);
+  });
+});
+
+test("whose message failed for good is told so in one line, once; the office's own notices and the founder's words tell no agent", bounded, async (t) => {
+  const o = await office(t);
+  const prompt = o.herdr.source.prompt;
+  o.herdr.live.find((a) => a.paneId === "p-tom")!.status = "idle";
+  o.herdr.source.prompt = async (pane, text) => { if (pane === "p-tom") throw new Error("the terminal did not answer."); return prompt(pane, text); };
+  const first = o.world.messages.say(o.clara, { to: "Tom", text: "One." }), second = o.world.messages.say(o.clara, { to: "Tom", text: "Two." });
+  o.world.messages.tell(o.tom.id, { text: "The founder's." });
+  o.world.messages.notice(o.tom.id, "The office's own.");
+  await o.look();
+  assert.deepEqual([o.of(first.id).state, o.of(second.id).state], ["failed", "failed"]);
+  await o.look();
+  await o.look();
+  const told = o.herdr.typed.filter((x) => /not delivered/.test(x.text));
+  assert.deepEqual(told.map((x) => x.paneId), ["p-clara"]);
+  assert.match(told[0]!.text, /2 of your messages to Tom were not delivered: the terminal did not answer\. Send them again if still needed\./);
+});
+
+test("the page says it waits to be read", () => {
   const line = agentTurn("Ada", null, { mine: true, delivery: "on-its-way", at: new Date().toISOString() })!;
-  assert.match(line.text, /^On its way · Ada reads it when the running step ends/);
+  assert.match(line.text, /^Waiting to be read · Ada gets to it when the running step ends/);
 });
 
 test("the record is read on from where the last look ended, also where a sign was half written", (t) => {

@@ -18,7 +18,7 @@ import type { Taken } from "./sdk/taken.ts";
 export interface SessionSource {
   live(): LiveAgent[];
   canPrompt(handle: string): Promise<boolean>;
-  prompt(handle: string, text: string, said?: Said): Promise<void>;
+  prompt(handle: string, text: string, said?: Said, uuid?: string): Promise<void>;
   canSteer?(handle: string): boolean;
   limited?(handle: string): boolean;
   steer?(handle: string, text: string, said: Said, uuid: string): boolean;
@@ -131,8 +131,12 @@ export class AgentSources implements AgentSource {
     return this.herdr.canPrompt ? this.herdr.canPrompt(handle) : true;
   }
 
-  prompt(handle: string, text: string, said?: Said): Promise<void> {
-    return isSession(handle) ? this.sessions.prompt(handle, text, said) : this.herdr.prompt(handle, text, said);
+  prompt(handle: string, text: string, said?: Said, uuid?: string): Promise<void> {
+    return isSession(handle) ? this.sessions.prompt(handle, text, said, uuid) : this.herdr.prompt(handle, text, said);
+  }
+
+  follows(handle: string): boolean {
+    return isSession(handle) && !!this.sessions.taken;
   }
 
   limited(handle: string): boolean {

@@ -28,7 +28,7 @@ import { mayRunUnseen } from "./whereabouts.ts";
 import { leftBeforeArrival } from "../shared/delivery.ts";
 import type { AgentSource } from "./agent-source.ts";
 import type { Said as EnvelopeSaid } from "../shared/envelope.ts";
-import { AgentStartingError } from "./agent-starting.ts";
+import { AgentStartingError, UnconfirmedError } from "./agent-starting.ts";
 import { requestFingerprint } from "./fingerprint.ts";
 import { withInboxPath } from "./inboxtext.ts";
 import { mintThread } from "./thread-ids.ts";
@@ -829,6 +829,7 @@ export class Messages {
     const failure = error?.trim();
     this.atomic(() => this.db.prepare("UPDATE message_deliveries SET state = ?, error = ?, updated_at = ? WHERE message_id = ? AND agent_id = ? AND state = 'queued'")
       .run(failure ? "failed" : "delivered", failure || null, this.now().toISOString(), messageId, agent.id));
+    if (failure) this.tellSenders([this.db.prepare("SELECT * FROM messages WHERE id = ?").get(messageId) as Row], agent.id, failure);
     this.undelivered.drained();
     return out();
   }
@@ -874,11 +875,12 @@ export class Messages {
         WHERE a.id = ? AND a.role = 'lead' AND a.ran_at IS NULL AND t.lead_pane IS NOT NULL`).get(agentId) as Row | undefined;
       if (starting && !state.agents.some((a) => a.paneId === starting.lead_pane)) {
         const fail = this.db.prepare("UPDATE message_deliveries SET state = 'failed', error = ?, updated_at = ? WHERE message_id = ? AND agent_id = ? AND state = 'queued'");
-        let failed = false;
-        for (const row of rows) if (this.startupExpired(row)) {
-          failed = Boolean(fail.run("The agent did not start within 3 minutes of queuing this delivery.", this.now().toISOString(), str(row.id), agentId).changes) || failed;
+        const why = "The agent did not start within 3 minutes of queuing this delivery.";
+        const failed = rows.filter((row) => this.startupExpired(row) && fail.run(why, this.now().toISOString(), str(row.id), agentId).changes > 0);
+        if (failed.length) {
+          this.tellSenders(failed, agentId, why);
+          this.changed();
         }
-        if (failed) this.changed();
         continue;
       }
       if (agent?.paneId && takesPrompt(agent)) {
@@ -913,17 +915,29 @@ export class Messages {
     if (!this.source || !this.replies!.claimTyping(reply.deliveryId)) return;
     this.typingTo.add(agent.id);
     let error: string | undefined;
+    const uuid = randomUUID();
     try {
       // A milestone the office settled from his marker verdicts is the office's word, not an answer of the founder's.
       const said: Origin = reply.action === "settled" ? { by: "office", about: MARKERS_SETTLED_ABOUT } : { by: "founder" };
-      await this.source.prompt(agent.paneId!, this.talkOf(agent.id) === 2 ? replyTurn(reply) : formatReply(reply), said);
+      await this.source.prompt(agent.paneId!, this.talkOf(agent.id) === 2 ? replyTurn(reply) : formatReply(reply), said, uuid);
     } catch (err) {
+      // Claude has it and may read it yet: the answer stays claimed until that is known, so it is not shown as lost.
+      if (err instanceof UnconfirmedError && this.source.follows?.(agent.paneId!)) return void this.followReply(reply.deliveryId, agent.paneId!, uuid);
       error = err instanceof Error ? err.message : String(err);
     } finally {
       this.typingTo.delete(agent.id);
     }
     if (!error) this.turnEnded(agent.id, null);
     this.replies!.typed(reply.deliveryId, error);
+  }
+
+  private async followReply(deliveryId: string, handle: string, uuid: string): Promise<void> {
+    try {
+      const end = await this.source!.taken!(handle, uuid);
+      if (end) this.replies!.typed(deliveryId, end.taken ? undefined : `Not confirmed: ${end.why}`);
+    } catch (err) {
+      console.error(`an answer given to a session could not be followed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   /**
@@ -954,8 +968,8 @@ export class Messages {
   }
 
   /**
-   * Follows what was written into a running turn to its end, also what an office before this one wrote. While the turn runs
-   * it is on its way, never failed, so Retry cannot send it twice. It arrived when the harness said so or the conversation's
+   * Follows what was written into a session to its end, also what an office before this one wrote: into a running turn, or
+   * at a turn's start and not confirmed in time. Until then it waits to be read, never failed, so Retry cannot send it twice. It arrived when the harness said so or the conversation's
    * record has it, whichever is seen first; it is given again only when the session is over it and the record has nothing.
    */
   private async follow(handed: string): Promise<void> {
@@ -966,13 +980,28 @@ export class Messages {
       const end = await this.source.taken(handle, uuid);
       if (!end) return;
       const [to, error] = end.taken ? ["delivered", null] : end.again ? ["queued", null] : ["failed", `Not confirmed: ${end.why}`];
+      const rows = this.db.prepare("SELECT d.agent_id, m.* FROM message_deliveries d JOIN messages m ON m.id = d.message_id WHERE d.handed = ? AND d.state = 'sending'").all(handed) as Row[];
       const done = this.db.prepare("UPDATE message_deliveries SET state = ?, error = ?, handed = NULL, updated_at = ? WHERE handed = ? AND state = 'sending'")
         .run(to!, error!, this.now().toISOString(), handed);
+      if (error && rows.length) this.tellSenders(rows, str(rows[0]!.agent_id), error);
       if (done.changes) this.changed();
     } catch (err) {
       console.error(`a message in a running turn could not be followed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       this.following.delete(handed);
+    }
+  }
+
+  /** Each agent whose message to `agentId` failed for good is told so, once, in one line; the founder sees it on the message. */
+  private tellSenders(rows: Row[], agentId: string, why: string): void {
+    const { agents } = this.world();
+    const name = agents.find((a) => a.id === agentId)?.name ?? "someone who left";
+    const lost = new Map<string, number>();
+    for (const row of rows) if (row.from_agent_id && !row.from_office) lost.set(str(row.from_agent_id), (lost.get(str(row.from_agent_id)) ?? 0) + 1);
+    for (const [sender, n] of lost) {
+      if (sender === agentId || !agents.some((a) => a.id === sender)) continue;
+      const line = `${n === 1 ? "Your message" : `${n} of your messages`} to ${name} ${n === 1 ? "was" : "were"} not delivered: ${why.replace(/[.\s]+$/, "")}. Send ${n === 1 ? "it" : "them"} again if still needed.`;
+      this.notice(sender, line, { about: "undelivered", text: line });
     }
   }
 
@@ -984,8 +1013,11 @@ export class Messages {
   private async send(rows: Row[], agent: WorldAgent, state: WorldState, waiting: number): Promise<void> {
     if (!this.source) return;
     // Claimed before typing, so two deliveries running at once never type the same message twice.
-    const claim = this.db.prepare("UPDATE message_deliveries SET state = 'sending', updated_at = ? WHERE message_id = ? AND agent_id = ? AND state = 'queued' AND claim_transport IS NULL");
-    const claimed = rows.filter((row) => claim.run(this.now().toISOString(), str(row.id), agent.id).changes > 0);
+    // Given to a session the office runs, it is named, so an office that starts meanwhile follows it on.
+    const uuid = randomUUID();
+    const handed = this.source.follows?.(agent.paneId!) ? `${agent.paneId} ${uuid}` : null;
+    const claim = this.db.prepare("UPDATE message_deliveries SET state = 'sending', handed = ?, updated_at = ? WHERE message_id = ? AND agent_id = ? AND state = 'queued' AND claim_transport IS NULL");
+    const claimed = rows.filter((row) => claim.run(handed, this.now().toISOString(), str(row.id), agent.id).changes > 0);
     const messages = claimed.map(toSaid);
     if (!messages.length) return;
     this.undelivered.drained();
@@ -994,21 +1026,31 @@ export class Messages {
     this.changed(true);
     let error: string | null = null;
     let starting = false;
+    if (handed) this.following.add(handed); // This send's own to settle, until it leaves it to `follow`.
     try {
-      await this.source.prompt(agent.paneId!, this.combined(messages, agent, state, waiting), saidBy(messages));
+      await this.source.prompt(agent.paneId!, this.combined(messages, agent, state, waiting), saidBy(messages), uuid);
     } catch (err) {
+      if (handed && err instanceof UnconfirmedError) {
+        this.following.delete(handed);
+        void this.follow(handed);
+        return this.changed(true);
+      }
       error = err instanceof Error ? err.message : String(err);
       starting = err instanceof AgentStartingError;
     }
     // A turn too short to be seen running counts too.
     if (!error) this.turnEnded(agent.id, null);
-    const done = this.db.prepare("UPDATE message_deliveries SET state = ?, error = ?, updated_at = ? WHERE message_id = ? AND agent_id = ?");
+    if (handed) this.following.delete(handed);
+    const done = this.db.prepare("UPDATE message_deliveries SET state = ?, error = ?, handed = NULL, updated_at = ? WHERE message_id = ? AND agent_id = ?");
+    const failed: Row[] = [];
     for (const row of claimed) {
       const requeue = starting && !this.startupExpired(row);
+      if (error && !requeue) failed.push(row);
       // Preserve the queue/Retry age: retries neither extend the deadline nor hide the wait.
       done.run(requeue ? "queued" : error ? "failed" : "delivered", requeue ? null : error,
         requeue ? str(row.queued_at) : this.now().toISOString(), str(row.id), agent.id);
     }
+    if (failed.length) this.tellSenders(failed, agent.id, error!);
     // A safe refusal waits for the next presence event or poll, not a recursive reaction
     // to its own requeue (which would hammer a pane that is still starting).
     this.changed(starting);
