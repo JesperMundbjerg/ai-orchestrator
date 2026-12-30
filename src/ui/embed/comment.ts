@@ -94,7 +94,10 @@ async function commentForm(): Promise<void> {
   const status = el("div", { className: "status", role: "status" });
   // Images pasted or dropped into the comment, picked with the file input, or sent by the page as screenshots.
   let clientId = crypto.randomUUID();
-  const attachments = embedAttachments(() => { clientId = crypto.randomUUID(); }, (message) => { status.className = "status error"; status.textContent = message; });
+  /** This client id has gone out with a group: another team picked before a retry is still the same comment. */
+  let offeredToGroup = false;
+  const renew = () => { clientId = crypto.randomUUID(); offeredToGroup = false; };
+  const attachments = embedAttachments(renew, (message) => { status.className = "status error"; status.textContent = message; });
   const thumbs = attachments.list;
   const send = el("button", { type: "submit", className: "primary" }, "Send");
   const addToGroup = el("button", { type: "button", className: "add-group" }, "Add to group");
@@ -118,8 +121,8 @@ async function commentForm(): Promise<void> {
     note.textContent = "The office has no teams yet.";
   }
   let last: { id: string; teamName: string } | null = null;
-  /** The group being collected here: held in the office until it is sent. */
-  let group: { id: string; teamId: string; teamName: string; count: number } | null = null;
+  /** The group being collected here: held in the office until it is sent, to the team picked then. */
+  let group: { id: string; comments: Set<string> } | null = null;
   const STATUS_WORDS: Record<string, string> = {
     held: "held in the group", queued: "queued", delivered: "delivered to the lead", working: "being worked on", asked: "the lead has a question",
     fixed: "fixed", declined: "declined", answered: "answered", withdrawn: "withdrawn", failed: "not delivered",
@@ -139,24 +142,32 @@ async function commentForm(): Promise<void> {
   const showGroup = () => {
     groupRow.hidden = !group;
     if (!group) return groupRow.replaceChildren();
-    const g = group;
+    const held = group.comments.size;
     groupRow.replaceChildren(
-      el("span", { className: "muted" }, `${g.count} held for ${g.teamName}`),
+      el("span", { className: "muted" }, `${held} held`),
       el("span", { className: "buttons" },
         el("button", { type: "button", onclick: () => void groupAction("discard") }, "Discard"),
-        el("button", { type: "button", className: "primary", onclick: () => void groupAction("send") }, `Send group (${g.count})`)),
+        el("button", { type: "button", className: "primary", onclick: () => void groupAction("send") }, `Send group (${held})`)),
     );
+  };
+  /** A group the office no longer holds (sent or moved elsewhere) is let go, so the next one starts fresh. */
+  const dropGoneGroup = (error: string) => {
+    if (!/^(group pg-[0-9a-f]+ was already sent|no comment group )/.test(error)) return;
+    group = null; showGroup();
   };
   const groupAction = async (action: "send" | "discard") => {
     if (!group) return;
-    const g = group;
     try {
-      const out = await api<{ comments: PageComment[] }>(`/api/page-comments/groups/${g.id}/${action}`, { method: "POST", body: {} });
+      const out = await api<{ comments: PageComment[] }>(`/api/page-comments/groups/${group.id}/${action}`, { method: "POST", body: action === "send" && select.value ? { teamId: select.value } : {} });
       group = null; showGroup();
       status.className = "status ok";
-      status.textContent = action === "send" ? `Sent ${out.comments.length} as one group to ${g.teamName}.` : "The group was discarded.";
-      if (action === "send") for (const c of out.comments) post({ type: "office-comment:sent", version: EMBED_VERSION, id: c.id, teamId: c.teamId, teamName: c.teamName, status: c.status });
-    } catch (err) { status.className = "status error"; status.textContent = (err as Error).message; }
+      const sent = out.comments.filter((c) => c.status !== "withdrawn");
+      status.textContent = action === "send" ? `Sent ${sent.length} as one group to ${sent[0]?.teamName}.` : "The group was discarded.";
+      if (action === "send") for (const c of sent) post({ type: "office-comment:sent", version: EMBED_VERSION, id: c.id, teamId: c.teamId, teamName: c.teamName, status: c.status });
+    } catch (err) {
+      status.className = "status error"; status.textContent = (err as Error).message;
+      dropGoneGroup((err as Error).message);
+    }
   };
   /** Open questions from the lead about this page's comments, each with an answer box. */
   const showQuestions = () => {
@@ -204,9 +215,9 @@ async function commentForm(): Promise<void> {
   };
   attachments.wire(textarea, root);
 
-  select.addEventListener("change", () => { remember(host, select.value); clientId = crypto.randomUUID(); showNote(); });
-  textarea.addEventListener("input", () => { clientId = crypto.randomUUID(); });
-  kindInput.addEventListener("input", () => { clientId = crypto.randomUUID(); });
+  select.addEventListener("change", () => { remember(host, select.value); if (!offeredToGroup) renew(); showNote(); });
+  textarea.addEventListener("input", renew);
+  kindInput.addEventListener("input", renew);
   file.addEventListener("change", async () => {
     const files = Array.from(file.files ?? []);
     file.value = "";
@@ -216,32 +227,30 @@ async function commentForm(): Promise<void> {
   const submit = async (hold: boolean) => {
     if (!select.value) return;
     if (attachments.uploading()) { status.className = "status error"; status.textContent = "Wait for the images to finish uploading."; return; }
-    if (group && group.teamId !== select.value) {
-      status.className = "status error"; status.textContent = `The group is for ${group.teamName}: send or discard it first.`;
-      return;
-    }
     send.disabled = true; addToGroup.disabled = true;
     status.className = "status"; status.textContent = hold ? "Adding…" : "Sending…";
     try {
       // The same client id on a retry after a lost answer sends nothing twice.
       const kind = kindInput.value.trim();
-      const out = await api<PageComment>(`/api/page-comments/teams/${encodeURIComponent(select.value)}/comments`, {
+      const teamId = select.value;
+      if (hold || group) offeredToGroup = true;
+      const out = await api<PageComment>(`/api/page-comments/teams/${encodeURIComponent(teamId)}/comments`, {
         method: "POST", body: {
           text: textarea.value, page, images: attachments.ids(), clientId, ...(openUrl ? { openUrl } : {}), ...(meta ? { meta } : {}), ...(kind ? { kind } : {}),
           ...(group ? { groupId: group.id } : {}), ...(hold ? { hold: true } : {}),
         },
       });
-      remember(host, out.teamId);
-      textarea.value = ""; kindInput.value = presetKind ?? ""; attachments.clear(); clientId = crypto.randomUUID();
+      remember(host, teamId);
+      textarea.value = ""; kindInput.value = presetKind ?? ""; attachments.clear(); renew();
       if (hold) {
-        group = { id: out.groupId!, teamId: out.teamId, teamName: out.teamName, count: (group?.count ?? 0) + 1 };
-        status.className = "status ok"; status.textContent = `Added to the group for ${out.teamName}.`;
+        group = { id: out.groupId!, comments: new Set([...group?.comments ?? [], out.id]) };
+        status.className = "status ok"; status.textContent = "Added to the group.";
       } else {
         const sentGroup = group;
         group = null;
         last = { id: out.id, teamName: out.teamName };
         showLast(commentEvent(out));
-        if (sentGroup) status.textContent = `Sent ${sentGroup.count + 1} as one group to ${out.teamName}.`;
+        if (sentGroup) status.textContent = `Sent ${new Set([...sentGroup.comments, out.id]).size} as one group to ${out.teamName}.`;
       }
       showGroup();
       if (!hold) post({ type: "office-comment:sent", version: EMBED_VERSION, id: out.id, teamId: out.teamId, teamName: out.teamName, status: out.status });
@@ -249,6 +258,7 @@ async function commentForm(): Promise<void> {
       if (host && (!stream || stream.ids)) watch([...(stream?.ids ?? []), out.id]);
     } catch (err) {
       status.className = "status error"; status.textContent = (err as Error).message;
+      dropGoneGroup((err as Error).message);
       post({ type: "office-comment:error", version: EMBED_VERSION, error: (err as Error).message });
     } finally { send.disabled = !teams.length; addToGroup.disabled = !teams.length; }
   };

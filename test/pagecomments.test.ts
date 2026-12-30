@@ -329,7 +329,7 @@ const typedFor = (typed: string[], needle: string) => typed.filter((t) => t.incl
 
 test("a held group changes in place until it is sent, then reaches the lead as one message; each comment keeps its own id and status", async () => {
   await office(async ({ base, world, typed, comments }) => {
-    const { team, empty } = await seat(world);
+    const { team } = await seat(world);
     const add = async (body: Record<string, unknown>) => (await fetch(`${base}/api/page-comments/teams/${team.id}/comments`, json(body))).json();
     const page = { url: "http://localhost:3000/lessons/orbits", title: "Orbits" };
     const first = await add({ text: "Axis labels are missing.", kind: "bug", hold: true, page });
@@ -339,8 +339,6 @@ test("a held group changes in place until it is sent, then reaches the lead as o
     const second = await add({ text: "The caption is long-winded.", kind: "copy", hold: true, groupId: first.groupId, page });
     const third = await add({ text: "Maybe animate it?", hold: true, groupId: first.groupId, page });
     assert.equal(second.groupId, first.groupId);
-    // A group goes to one team.
-    assert.equal((await fetch(`${base}/api/page-comments/teams/${empty.id}/comments`, json({ text: "x", hold: true, groupId: first.groupId }))).status, 409);
 
     // Before it is sent, an edit and a withdraw change the office's copy; the lead hears nothing.
     const edited = await (await fetch(`${base}/api/page-comments/${second.id}/edit`, json({ text: "The caption is too long.", kind: "copy" }))).json();

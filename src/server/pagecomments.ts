@@ -14,7 +14,7 @@
 // governs postMessage and framing only, never the service's Origin guard.
 
 import type { DatabaseSync } from "node:sqlite";
-import { atomic } from "./store/atomic.ts";
+import { afterCommit, atomic } from "./store/atomic.ts";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
@@ -220,15 +220,19 @@ export class PageComments {
   /**
    * Queues one comment for the team and gives it to the lead at once when it can. The same client id
    * returns the first comment. With `hold` it waits in its group (a new one without a group id) until
-   * the group is sent; a comment without `hold` to a held group sends the group with it.
+   * the group is sent; a comment without `hold` to a held group sends the group with it, to this team.
    */
   enqueue(teamId: string, input: PageCommentInput): PageComment {
-    const id = this.insert(teamId, input, input.groupId ?? (input.hold ? newGroupId() : null), input.hold ? "held" : "queued");
-    const comment = this.get(id);
-    // The earlier comment lists its follow-ups, so its page hears of this one too.
-    if (comment.followsUp) this.emit(comment.followsUp);
-    if (comment.groupId && !input.hold) return (this.sendGroup(comment.groupId), this.get(id));
-    if (comment.status !== "held") this.sync();
+    let id = "";
+    atomic(this.db, () => {
+      id = this.insert(teamId, input, input.groupId ?? (input.hold ? newGroupId() : null), input.hold ? "held" : "queued");
+      // The earlier comment lists its follow-ups, so its page hears of this one too.
+      const { followsUp } = this.get(id);
+      if (followsUp) afterCommit(this.db, () => this.emit(followsUp));
+      // A replay of a comment that already left moves nothing: its group holds nothing any more.
+      if (input.groupId && !input.hold) this.release(this.groupRows(input.groupId), teamId);
+    });
+    if (this.get(id).status !== "held") this.sync();
     return this.get(id);
   }
 
@@ -310,7 +314,8 @@ export class PageComments {
     if (followsUp && !this.db.prepare("SELECT 1 FROM page_comments WHERE id = ?").get(followsUp)) throw new InboxError(404, `no page comment ${followsUp} to follow up`);
     if (!body && !images.length) throw new InboxError(400, "the comment needs some text");
     if (body.length > TEXT_MAX) throw new InboxError(413, `keep the comment under ${TEXT_MAX} characters`);
-    const fingerprint = requestFingerprint({ teamId, body, page, images: [...images].sort(), openUrl: input.openUrl ?? null, meta, kind, followsUp, groupId: input.groupId ?? null, hold: !!input.hold });
+    // A grouped comment's team is decided when its group is sent, so a retry that names another team is the same comment.
+    const fingerprint = requestFingerprint({ ...(input.groupId || input.hold ? {} : { teamId }), body, page, images: [...images].sort(), openUrl: input.openUrl ?? null, meta, kind, followsUp, groupId: input.groupId ?? null, hold: !!input.hold });
     if (input.clientId) {
       const prior = this.db.prepare("SELECT id, fingerprint FROM page_comments WHERE client_id = ?").get(input.clientId) as Row | undefined;
       if (prior) {
@@ -319,10 +324,12 @@ export class PageComments {
       }
     }
     if (!this.office.state().teams.some((t) => t.id === teamId)) throw new InboxError(404, `no team ${teamId}`);
+    // Held comments share their group's team until it is sent: one held under another picked team joins them.
+    let rowTeam = teamId;
     if (groupId) {
       const other = this.db.prepare("SELECT team_id, status FROM page_comments WHERE group_id = ? AND status != 'withdrawn'").all(groupId) as Row[];
       if (input.groupId && !other.length) throw new InboxError(404, `no comment group ${groupId}`);
-      if (other.some((r) => str(r.team_id) !== teamId)) throw new InboxError(409, "a group goes to one team");
+      if (status === "held" && other.length) rowTeam = str(other[0]!.team_id);
       if (other.some((r) => str(r.status) !== "held")) throw Object.assign(new InboxError(409, `group ${groupId} was already sent`), { code: "group_sent" });
       if (other.length >= GROUP_MAX) throw new InboxError(409, `a group holds at most ${GROUP_MAX} comments`);
     }
@@ -332,11 +339,11 @@ export class PageComments {
     atomic(this.db, () => {
       this.db.prepare(`INSERT INTO page_comments (id, team_id, text, page, origin, open_url, meta, images, status, attempts, client_id, fingerprint, created_at, updated_at, kind, group_id, follows_up, page_path)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, teamId, body, JSON.stringify(page), origin, input.openUrl ?? null, meta ? JSON.stringify(meta) : null, images.length ? JSON.stringify(images) : null, status, input.clientId ?? null, fingerprint, now, now, kind, groupId, followsUp, pagePath(page.url));
+        .run(id, rowTeam, body, JSON.stringify(page), origin, input.openUrl ?? null, meta ? JSON.stringify(meta) : null, images.length ? JSON.stringify(images) : null, status, input.clientId ?? null, fingerprint, now, now, kind, groupId, followsUp, pagePath(page.url));
       this.append(id, { kind: "comment", from: "founder", text: body, images, at: now });
       if (followsUp) this.append(followsUp, { kind: "follow-up", from: "founder", text: body, ref: id, at: now });
     });
-    if (announce) this.emit(id);
+    if (announce) afterCommit(this.db, () => this.emit(id));
     return id;
   }
 

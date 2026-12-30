@@ -117,6 +117,60 @@ test("a sent group never moves: the same team again answers the same, another is
   assert.equal(told.length, 1, "given once");
 });
 
+test("a comment held under another team joins the group, and a retry naming yet another adds nothing", async (t) => {
+  const { told, add, hold, members, sendGroup } = await office(t);
+  const first = await hold("t1", "One");
+  const body = { text: "Two", hold: true, groupId: first.groupId, clientId: "c-2" };
+  const second = await add("t3", body);
+  assert.equal(second.status, 200);
+  assert.deepEqual([second.body.groupId, second.body.status, second.body.teamId], [first.groupId, "held", "t1"]);
+  assert.equal((await add("t2", body)).body.id, second.body.id);
+  assert.equal(members(first.groupId!), 2);
+  assert.equal(told.length, 0);
+
+  // The first of a group too: it has no team to differ by.
+  const opening = { text: "New group", hold: true, clientId: "c-3" };
+  const opened = await add("t1", opening);
+  assert.equal((await add("t2", opening)).body.id, opened.body.id);
+  assert.equal((await sendGroup(first.groupId!, { teamId: "t3" })).body.comments.length, 2);
+});
+
+test("sending a comment into a held group takes the whole group to the team picked then, safely retried", async (t) => {
+  const { told, add, hold, members, rows, post } = await office(t);
+  const first = await hold("t1", "One");
+  const withdrawn = await hold("t1", "Never mind", { groupId: first.groupId });
+  await post(`/api/page-comments/${withdrawn.id}/withdraw`, {});
+  const body = { text: "Two", groupId: first.groupId, clientId: "send-1" };
+
+  const unknown = await add("nope", body);
+  assert.equal(unknown.status, 404);
+  assert.deepEqual(rows(first.id), [["t1", "held", first.groupId]]);
+
+  const sent = await add("t2", body);
+  assert.equal(sent.status, 200);
+  assert.deepEqual(rows(first.id, sent.body.id), [["t2", "queued", first.groupId], ["t2", "queued", first.groupId]]);
+  assert.equal(rows(withdrawn.id)[0]![0], "t1", "a withdrawn comment stays where it was");
+  assert.deepEqual(told.map((m) => m.team), ["t2"]);
+  assert.match(told[0]!.text, /2 in group[^]*One[^]*Two/);
+
+  // The answer was lost: the same again, and again with another team picked, is the same comment.
+  for (const team of ["t2", "t3"]) {
+    const again = await add(team, body);
+    assert.deepEqual([again.status, again.body.id, again.body.teamId], [200, sent.body.id, "t2"]);
+  }
+  assert.equal(members(first.groupId!), 3);
+  assert.equal(told.length, 1, "given once");
+  assert.equal((await add("t2", { ...body, clientId: "send-2" })).status, 409, "a sent group takes no more");
+});
+
+test("a comment in no group still belongs to the team it was sent to: the client id is not reused for another", async (t) => {
+  const { add, told } = await office(t);
+  assert.equal((await add("t1", { text: "Alone", clientId: "a-1" })).status, 200);
+  const other = await add("t2", { text: "Alone", clientId: "a-1" });
+  assert.deepEqual([other.status, other.body.code], [409, "replay_conflict"]);
+  assert.equal(told.length, 1);
+});
+
 test("a stream of one team hears a held comment leave it", async (t) => {
   const { hold, sendGroup, base } = await office(t);
   const first = await hold("t1", "One");

@@ -38,7 +38,7 @@ export interface PageCommentInput {
   images?: string[];
   /** The same client id returns the first message instead of sending twice. */
   clientId?: string;
-  /** Comments with the same group id reach the lead together. With `hold`, it waits (held) until the group is sent; without, a held group is sent with it. */
+  /** Comments with the same group id reach the lead together. With `hold`, it waits (held) until the group is sent; without, a held group is sent with it, to the team this comment names. A held group has no team until then. */
   groupId?: string;
   /** Hold it in its group (a new one when no group id is given) until `POST /api/page-comments/groups/:id/send`. */
   hold?: boolean;

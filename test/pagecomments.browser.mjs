@@ -181,7 +181,7 @@ try {
   const before = (await call("GET", "/api/world")).withFounder.filter((m) => m.teamId === dispatch.id).length;
   await widget.getByLabel("Comment").fill("On phones the chart is cut off at the right.");
   await widget.getByRole("button", { name: "Add to group" }).click();
-  await widget.getByText("Added to the group for Dispatch.").waitFor();
+  await widget.getByText("Added to the group.").waitFor();
   await widget.getByLabel("Comment").fill("The caption wraps badly.");
   await widget.getByLabel("Kind (optional)").fill("copy");
   await widget.getByRole("button", { name: "Add to group" }).click();
@@ -193,6 +193,54 @@ try {
   const grouped = (await call("GET", "/api/world")).withFounder.filter((m) => m.teamId === dispatch.id);
   assert.equal(grouped.length, before + 1, "one message for the group");
   assert.match(grouped.find((m) => m.text.includes("[Page comments: "))?.text ?? "", /\[Page comments: 2 in group pg-[0-9a-f]{10}\][^]*cut off at the right[^]*· copy[^]*wraps badly/);
+
+  // Another team picked midway: the comment joins the same group, which has no team until it is sent.
+  const atlas = (await call("GET", "/api/page-comments/teams")).teams.find((t) => t.name === "Atlas");
+  const add = async (text) => {
+    await widget.getByLabel("Comment").fill(text);
+    await widget.getByRole("button", { name: "Add to group" }).click();
+    await widget.getByText("Added to the group.").waitFor();
+  };
+  const frameFits = async () => assert.ok(await phone.frames().find((f) => f.url().includes("/embed/comment")).evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the box does not scroll sideways");
+  await add("Held while Dispatch was picked.");
+  await widget.getByLabel("Team").selectOption(atlas.id);
+  await add("Held while Atlas was picked.");
+  await widget.getByText("2 held", { exact: true }).waitFor();
+  await widget.getByRole("button", { name: "Send group (2)" }).scrollIntoViewIfNeeded();
+  await frameFits();
+  await phone.screenshot({ path: join(shots, "05a-phone-held.png") });
+  await phone.setViewportSize({ width: 320, height: 640 });
+  await widget.getByRole("button", { name: "Send group (2)" }).scrollIntoViewIfNeeded();
+  await frameFits();
+  await phone.screenshot({ path: join(shots, "05b-narrow-held.png") });
+  await phone.setViewportSize({ width: 390, height: 844 });
+  await widget.getByRole("button", { name: "Send group (2)" }).click();
+  await widget.getByText("Sent 2 as one group to Atlas.").waitFor();
+  const held = async (text) => (await call("GET", "/api/page-comments?limit=100")).comments.filter((c) => c.text === text);
+  for (const text of ["Held while Dispatch was picked.", "Held while Atlas was picked."]) assert.deepEqual((await held(text)).map((c) => [c.teamId, c.status]), [[atlas.id, "queued"]]);
+
+  // Send takes the held group to the team picked then; its answer is lost and Send is pressed again.
+  await add("Waits for the last one.");
+  await widget.getByLabel("Team").selectOption(dispatch.id);
+  await widget.getByLabel("Comment").fill("The last one, sent with the group.");
+  await phone.route("**/api/page-comments/teams/*/comments", async (route) => { await route.fetch(); await route.abort(); }, { times: 1 });
+  await widget.getByRole("button", { name: "Send", exact: true }).click();
+  await widget.locator(".status.error").first().waitFor();
+  assert.equal(await widget.getByLabel("Comment").inputValue(), "The last one, sent with the group.", "the words stay for the retry");
+  await widget.getByRole("button", { name: "Send", exact: true }).click();
+  await widget.getByText("Sent 2 as one group to Dispatch.").waitFor();
+  for (const text of ["Waits for the last one.", "The last one, sent with the group."]) assert.deepEqual((await held(text)).map((c) => c.teamId), [dispatch.id], "once, and not left behind");
+  assert.equal((await call("GET", "/api/page-comments?status=held")).comments.length, 0);
+
+  // A group sent from elsewhere is refused another team and let go, so the next comment starts afresh.
+  await add("Sent from somewhere else.");
+  const [{ groupId }] = await held("Sent from somewhere else.");
+  await call("POST", `/api/page-comments/groups/${groupId}/send`, {});
+  await widget.getByLabel("Team").selectOption(atlas.id);
+  await widget.getByRole("button", { name: "Send group (1)" }).click();
+  await widget.getByText(`group ${groupId} was already sent to Dispatch`).waitFor();
+  await widget.getByRole("button", { name: "Send group (1)" }).waitFor({ state: "detached" });
+  assert.equal((await held("Sent from somewhere else."))[0].teamId, dispatch.id);
   await phone.close();
 
   // A page origin the founder did not allow cannot frame the widget at all.
@@ -209,8 +257,8 @@ try {
   const cross = await fetch(`${url}/api/page-comments/teams/${dispatch.id}/comments`, { method: "POST", headers: { "content-type": "application/json", origin: `http://localhost:${hostPort}` }, body: JSON.stringify({ text: "direct" }) });
   assert.equal(cross.status, 403);
 
-  // Comment, answer, still wrong sent back and checked again from the office, group.
-  assert.equal((await call("GET", "/api/world")).withFounder.filter((m) => m.teamId === dispatch.id).length, 4);
+  // Comment, answer, still wrong sent back and checked again from the office, three groups.
+  assert.equal((await call("GET", "/api/world")).withFounder.filter((m) => m.teamId === dispatch.id).length, 6);
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ ok: true, shots, shownInOffice }));
 } finally {
