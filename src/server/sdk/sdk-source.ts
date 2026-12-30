@@ -23,7 +23,7 @@ import { HARNESS_INFO } from "../../shared/harnesses.ts";
 import { INBOX_BIN } from "../../shared/pipeline-cli.ts";
 import { type AnswerStore, ClaudeDriver, type DriverEvent, type QueryFn } from "./claude-driver.ts";
 import { claudeEnv, resolveClaude } from "./claude-env.ts";
-import { type SessionDriver, USAGE_LIMIT } from "./driver.ts";
+import { accountNeeds, type SessionDriver, USAGE_LIMIT } from "./driver.ts";
 import { piRecorded, piSessionId, readPiConversation } from "./pi-conversation.ts";
 import { PiDriver, type PiSessionSpec } from "./pi-driver.ts";
 import { piEnv, resolvePi } from "./pi-env.ts";
@@ -240,6 +240,7 @@ export function statusOf(state: SdkState): Presence["status"] | null {
 
 /** What the office says of a session its usage limit stopped: when it carries on, once that is known. */
 function usageStopText(stop: UsageStop, now: Date): string {
+  if (stop.signIn) return `${accountNeeds("its sign-in failed")}${stop.held ? "" : ", carries on by itself once it works again"}`;
   if (stop.held || !stop.resetsAt) return USAGE_LIMIT;
   const at = new Date(stop.resetsAt);
   const day = Math.abs(at.getTime() - now.getTime()) > 20 * 3_600_000 ? `${at.toLocaleDateString("en-GB", { weekday: "long" })} at ` : "";
@@ -289,6 +290,10 @@ export interface StoppedOnUsage {
 
 /** A claude being ended may write its transcript this long after its keeper's last word; later than that, another one wrote it. */
 const CARRIED_ON_MS = 60_000;
+
+/** Whether two sessions run on one sign-in, by the harness and the person's home and environment. */
+const sameAccount = (a: Entry, b: Entry): boolean =>
+  a.record.harness === b.record.harness && JSON.stringify([a.person.home, a.person.env]) === JSON.stringify([b.person.home, b.person.env]);
 
 interface Entry {
   record: SdkSessionRecord;
@@ -390,7 +395,7 @@ export class SdkSource {
       const status = stop ? "blocked" : statusOf(driver.state);
       if (!status) continue;
       const stoppedWhy = stop ? usageStopText(stop, this.now()) : status === "blocked" ? driver.stoppedWhy : null;
-      out.push({ paneId: `${SDK_HANDLE}${record.id}`, harness: record.harness, sessionId: null, cwd: record.cwd, status, title: null, name: record.name, ...(stoppedWhy ? { stoppedWhy } : {}) });
+      out.push({ paneId: `${SDK_HANDLE}${record.id}`, harness: record.harness, sessionId: null, cwd: record.cwd, status, title: null, name: record.name, ...(stoppedWhy ? { stoppedWhy } : {}), ...(stop?.signIn && !stop.held ? { awaitsSignIn: stop.signIn } : {}) });
     }
     return out;
   }
@@ -412,6 +417,11 @@ export class SdkSource {
     });
   }
 
+  /** One let on to try the sign-in is at work on it: nobody else tries meanwhile. */
+  tryingSignIn(): boolean {
+    return [...this.entries.values()].some((entry) => entry.stop?.signIn && entry.stop.releasedAt && !entry.driver.free);
+  }
+
   /** Changes what is kept of a session's stop: its reset, once the meters say it, or that it may carry on now. */
   usageStop(handle: string, change: Partial<UsageStop>): void {
     const entry = this.entries.get(recordId(handle));
@@ -425,17 +435,18 @@ export class SdkSource {
     const entry = this.entries.get(recordId(handle));
     if (!entry || !entry.driver.free) return;
     this.keepStop(entry, stop);
-    this.sessions.setState(entry.record.id, "error", USAGE_LIMIT);
+    this.sessions.setState(entry.record.id, "error", stop.signIn ? usageStopText(stop, this.now()) : USAGE_LIMIT);
     this.onChange();
   }
 
   /**
    * Its usage limit is known to hold still, so its harness would refuse whatever it is given: messages wait, but for the
-   * founder's own, who may know better (more use was bought).
+   * founder's own, who may know better (more use was bought). So too while its sign-in fails, until it is known to work.
    */
   limited(handle: string): boolean {
     const entry = this.entries.get(recordId(handle));
     const stop = entry ? this.standing(entry) : null;
+    if (stop?.signIn && !stop.resetsAt) return !stop.releasedAt;
     if (!stop?.resetsAt || stop.releasedAt) return false;
     // One the founder stopped is not carried on by the office: past the reset, a message starts it as it does any free session.
     return !stop.held || Date.parse(stop.resetsAt) > this.now().getTime();
@@ -455,11 +466,12 @@ export class SdkSource {
     }
     if (state !== "error" && state !== "idle") return;
     entry.turnAt = null;
+    if (entry.driver.signIn) return this.noteSignIn(entry, entry.driver.signIn);
     const limit = entry.driver.limit;
     if (!limit) return this.keepStop(entry, null);
     const now = this.now();
     const ahead = (at: number | null) => (at !== null && at > now.getTime() ? new Date(at).toISOString() : null);
-    const before = entry.stop;
+    const before = entry.stop?.signIn ? null : entry.stop;
     const known = before?.resetsAt ? Date.parse(before.resetsAt) : null;
     // Refused while it waited (the founder wrote early): the same stop. Refused after its reset, or once let on: a new one.
     const again = !!before && (before.releasedAt !== null || (known !== null && known <= now.getTime()));
@@ -474,18 +486,39 @@ export class SdkSource {
     });
   }
 
+  /** Refused because the sign-in failed. A usage limit that holds still goes first: the session waits for its reset as before. */
+  private noteSignIn(entry: Entry, signIn: string): void {
+    const now = this.now();
+    const before = entry.stop;
+    if (before && !before.signIn && before.resetsAt && Date.parse(before.resetsAt) > now.getTime()) return this.keepStop(entry, { ...before, held: before.held || entry.interrupted });
+    const again = !!before?.signIn && before.releasedAt !== null;
+    this.keepStop(entry, {
+      at: before?.signIn && !again ? before.at : now.toISOString(), resetsAt: null, spent: false, signIn,
+      tries: before?.signIn ? before.tries + (again ? 1 : 0) : 0, releasedAt: null, held: entry.interrupted,
+    });
+    // It does not work after all: those not let on yet wait for the next answer that shows it does.
+    for (const other of this.entries.values()) {
+      if (other !== entry && other.stop?.signIn && other.stop.resetsAt && !other.stop.releasedAt && sameAccount(other, entry)) this.keepStop(other, { ...other.stop, resetsAt: null });
+    }
+  }
+
   /**
    * Claude answered in a turn that began after others stopped on a limit of the whole account: it was lifted early (credits,
    * another plan), so those may carry on now, at the sweep's pace. Only for a session on the same sign-in, by the person's home
-   * and environment, and once per stop: one refused again waits for the reset it is given then.
+   * and environment, and once per stop: one refused again waits for the reset it is given then. Those whose sign-in failed
+   * may carry on by the same sign, each time.
    */
   private lifted(by: Entry): void {
     if (by.turnAt === null || by.record.harness !== "claude") return;
-    const account = (entry: Entry) => JSON.stringify([entry.person.home, entry.person.env]);
     for (const entry of this.entries.values()) {
       const stop = entry === by ? null : this.standing(entry);
+      if (stop?.signIn && !stop.resetsAt && !stop.releasedAt && Date.parse(stop.at) < by.turnAt && sameAccount(entry, by)) {
+        this.usageStop(`${SDK_HANDLE}${entry.record.id}`, { resetsAt: this.now().toISOString() });
+        this.log(`sdk: ${SDK_HANDLE}${entry.record.id}: its sign-in works again, as another session's turn shows`);
+        continue;
+      }
       if (!stop?.accountWide || !stop.resetsAt || stop.releasedAt || stop.tries > 0 || entry.record.harness !== "claude") continue;
-      if (Date.parse(stop.at) >= by.turnAt || Date.parse(stop.resetsAt) <= this.now().getTime() || account(entry) !== account(by)) continue;
+      if (Date.parse(stop.at) >= by.turnAt || Date.parse(stop.resetsAt) <= this.now().getTime() || !sameAccount(entry, by)) continue;
       this.usageStop(`${SDK_HANDLE}${entry.record.id}`, { resetsAt: this.now().toISOString() });
       this.log(`sdk: ${SDK_HANDLE}${entry.record.id}: its usage limit was lifted early, as another session's turn shows`);
     }

@@ -12,6 +12,7 @@ import type { MiniTarget } from "../../shared/miniwindow.ts";
 import { useItemDetail, usePermissions } from "../hooks.ts";
 import { waitingFor } from "../permissions.ts";
 import { needsYou } from "../queue.ts";
+import { SignInWarning } from "../components/SignInWarning.tsx";
 import { officeLine } from "../talk/status.ts";
 import { Avatar } from "./Avatar.tsx";
 import { followingQuestions } from "./chat.ts";
@@ -335,6 +336,7 @@ export function WorldView({ state, ticks, opening, onOpened, onLeave, onCrewGuid
           onDismiss={() => sendBack(caller.key)}
         />
       ) : null}
+      <SignInWarning agents={world?.agents ?? []} floating />
       {!caller && walking[0] ? <CallerNote call={walking[0]} agents={agents} /> : null}
       {regular && !caller && !walking[0] ? <RegularCard card={regular} onClose={() => setRegular(null)} /> : null}
       {unplaced ? (

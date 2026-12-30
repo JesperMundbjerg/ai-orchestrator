@@ -91,6 +91,8 @@ export interface SessionDriver {
   readonly stoppedWhy: string | null;
   /** The usage limit the session is stopped on (state "error"), so the office can start it again; null for any other stop. */
   readonly limit: AccountLimit | null;
+  /** The sign-in the session is stopped on because it failed (state "error"), as the founder knows it ("Claude"); absent or null for any other stop. */
+  readonly signIn?: string | null;
   open(): Promise<void>;
   /** False: not written, still the office's to deliver. */
   deliver(input: UserInput): boolean;

@@ -7,6 +7,7 @@ import { HiddenLine, MessageRow, TellTeam, ThreadToggle, useThreadView, withMe, 
 import { TellAllLeads } from "./TellAllLeads.tsx";
 import { SwitchHarness } from "./SwitchHarness.tsx";
 import { MachineWarning } from "./MachineWarning.tsx";
+import { SignInWarning } from "./SignInWarning.tsx";
 import { StalledNote, StalledTeams } from "./StalledTeams.tsx";
 import { heldLanes, StandingLanes } from "./StandingLanes.tsx";
 import { FinishHeldDialog } from "./FinishHeldDialog.tsx";
@@ -98,6 +99,7 @@ export function TeamBoard({ state, tick, machineTick, onOffice, onCrewGuide }: {
         <button className="primary small" onClick={() => (setError(null), setAdding(!adding))}>{adding ? "Cancel" : "+ New project"}</button>
       </header>
       {heldFinish ? <FinishHeldDialog held={heldFinish} onClose={() => setHeldFinish(null)} onFinish={(p) => void finish(p)} /> : null}
+      <SignInWarning agents={world.agents} />
       <StalledTeams teams={world.teams} />
       <StandingLanes lanes={lanes} onChanged={() => setLanesRead((n) => n + 1)} />
       <MachineWarning tick={machineTick} note />

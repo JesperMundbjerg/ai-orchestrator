@@ -808,9 +808,9 @@ export class World {
   reviveCrew(...args: Parameters<Teams["reviveCrew"]>) { return this.lifecycle.reviveCrew(...args); }
 }
 
-/** Where a team stands: stuck when its lead is, or when someone is and nobody is still working. */
+/** Where a team stands: stuck when its lead is, or when someone is and nobody is still working. One that waits for a sign-in is not the team's to see to. */
 export function teamStatus(members: WorldAgent[]): { status: TeamStatus; blockedBy: string[] } {
-  const stuck = members.filter((m) => m.status === "blocked" || m.waitingOnYou);
+  const stuck = members.filter((m) => (m.status === "blocked" && !m.awaitsSignIn) || m.waitingOnYou);
   const working = members.some((m) => m.status === "working" && !m.waitingOnYou);
   const leadStuck = stuck.some((m) => m.role === "lead");
   if (stuck.length && (leadStuck || !working)) return { status: "blocked", blockedBy: stuck.map((m) => m.id) };

@@ -21,7 +21,7 @@ import { ClaudeDriver } from "../src/server/sdk/claude-driver.ts";
 import type { ClaudeSessionSpec } from "../src/server/sdk/claude-options.ts";
 import { CodexDriver } from "../src/server/sdk/codex-driver.ts";
 import { readKeeperRecord } from "../src/server/sdk/keeper-client.ts";
-import { dueAt, LIMIT_RESET_ABOUT, LIMIT_RESET_TEXT, LimitResume, PER_SWEEP, resetsSoon } from "../src/server/sdk/limit-resume.ts";
+import { dueAt, LIMIT_RESET_TEXT, LimitResume, PER_SWEEP, resetsSoon, SIGN_IN_TEXT } from "../src/server/sdk/limit-resume.ts";
 import { type LoginResumeOptions, resumeAtLogin } from "../src/server/sdk/login-resume.ts";
 import { PiDriver } from "../src/server/sdk/pi-driver.ts";
 import { keeperRuntime, limitReading, type Person, SdkSource, type StoppedOnUsage } from "../src/server/sdk/sdk-source.ts";
@@ -29,7 +29,10 @@ import { SdkSessions, type UsageStop } from "../src/server/sdk/sessions.ts";
 import { sayAnswer } from "../src/cli/inbox.ts";
 import { Undelivered } from "../src/server/undelivered.ts";
 import { Usage } from "../src/server/usage.ts";
-import { World } from "../src/server/world.ts";
+import { teamStatus, World } from "../src/server/world.ts";
+import type { WorldAgent } from "../src/shared/types.ts";
+import { signInLine } from "../src/ui/signIn.ts";
+import { agentLabel } from "../src/ui/talk/status.ts";
 import { fakeHerdr } from "./helpers.ts";
 import { alive, until } from "./keeper-helpers.ts";
 import { FAKE_CLAUDE } from "./sdk-hold.ts";
@@ -109,7 +112,8 @@ async function office(t: TestContext, names: string[] = ["Ada"]) {
     agent: (handle) => world.state().agents.find((a) => a.paneId === handle)?.id ?? null,
     spentUntil: () => meters.until,
     startsTurn: (agentId, handle) => world.messages.startsTurn(agentId, handle),
-    tell: (agentId, words) => void world.messages.notice(agentId, words, { about: LIMIT_RESET_ABOUT }),
+    tell: (agentId, words, about) => void world.messages.notice(agentId, words, { about }),
+    trying: () => source.tryingSignIn(),
     keep: (handle, change) => source.usageStop(handle, change),
     awake: async () => { mac.asked++; return mac.awake(); },
     now, log: () => {},
@@ -387,6 +391,121 @@ test("only a session cut on its limit is carried on: not one that ended, was clo
   await until(() => o.agent("Cy").status === "idle", "Cy's turn to end", 3000);
   assert.deepEqual(o.source.usageStops(), []);
   assert.deepEqual(await o.sweepAt(RESET + 300 * MIN), []);
+});
+
+const signInFailed = () => ({ error: () => assistantError("authentication_failed") });
+
+/** Ada, Bo and Cy stopped on a failed sign-in, a minute apart; Dee was not at work and nothing was refused to them. */
+async function signedOut(t: TestContext) {
+  const o = await office(t, ["Ada", "Bo", "Cy", "Dee"]);
+  o.limit.now = signInFailed();
+  for (const [i, name] of ["Ada", "Bo", "Cy"].entries()) { o.clock.at = T0 + i * MIN; await o.stop(name); }
+  const turns = () => ["Ada", "Bo", "Cy", "Dee"].map((n) => o.said(n).length);
+  return { ...o, turns, idle: (name: string) => until(() => o.agent(name).status === "idle", `${name}'s turn to end`, 3000) };
+}
+
+test("a failed sign-in: once another agent is answered, those it stopped carry on, two a sweep, and nobody else is woken", { timeout: PATIENT_MS }, async (t) => {
+  const o = await signedOut(t);
+  assert.equal(o.agent("Ada").stoppedWhy, "account needs attention: its sign-in failed, carries on by itself once it works again");
+  assert.equal(o.agent("Ada").awaitsSignIn, "Claude");
+  assert.equal(o.agent("Dee").awaitsSignIn, undefined);
+  assert.deepEqual(await o.sweepAt(T0 + 4 * MIN), [], "nothing shows that it works again");
+
+  o.limit.now = null;
+  o.world.messages.tell(o.agent("Dee").id, { text: "I signed in again: go on." });
+  await o.world.messages.deliver(o.world.state());
+  await o.idle("Dee");
+  // The scripted claude ends its turns without a reply; this is the reply.
+  o.emit("Dee", { ...toolUse("t"), message: { role: "assistant", model: "claude-opus-5-6", content: [] } });
+  await settle();
+  assert.deepEqual(await o.sweepAt(T0 + 4 * MIN + 1), [], "a reply outside a turn shows nothing");
+  o.limit.hold = true;
+  await o.source.prompt(o.handle("Dee"), "And this.");
+  o.emit("Dee", { ...toolUse("t2"), message: { role: "assistant", model: "claude-opus-5-6", content: [] } });
+  await until(() => o.source.usageStops().every(({ stop }) => stop.resetsAt), "the answer to count", 3000);
+  o.limit.hold = false;
+  assert.deepEqual(await o.sweepAt(T0 + 4 * MIN + 2), ["Ada", "Bo"]);
+  await o.idle("Ada");
+  assert.deepEqual(await o.sweepAt(T0 + 4 * MIN + 30_000), ["Cy"]);
+  await o.idle("Cy");
+  assert.ok(o.said("Ada")[1]!.includes(SIGN_IN_TEXT));
+  assert.deepEqual(o.turns(), [2, 2, 2, 2], "one turn each, and none for Dee but the founder's two");
+  assert.deepEqual([o.record("Ada").usageStop, o.agent("Ada").awaitsSignIn], [null, undefined]);
+  assert.deepEqual(await o.sweepAt(T0 + 300 * MIN), []);
+});
+
+test("with no answer to show it, one of those refused tries the sign-in, always the same one and slower each time; a lead first", { timeout: PATIENT_MS }, async (t) => {
+  const o = await signedOut(t);
+  const later = o.world.messages.notice(o.agent("Cy").id, "The branch moved.");
+  assert.equal(o.source.limited(o.handle("Cy")), true, "what others say waits instead of being refused");
+  let at = T0;
+  for (const wait of [5, 10, 20, 30, 60, 60]) {
+    assert.deepEqual(await o.sweepAt(at + wait * MIN - 1000), []);
+    at += wait * MIN;
+    assert.deepEqual(await o.sweepAt(at), ["Ada"], `after ${wait} minutes`);
+    await until(() => o.source.usageStops().some((s) => s.handle === o.handle("Ada") && s.stop.at === iso(at)), "Ada to be refused again", 3000);
+  }
+  assert.deepEqual(o.turns(), [7, 1, 1, 0], "only the one that tries is refused");
+  assert.equal(o.world.messages.message(later.id).deliveries[0]!.state, "queued");
+  const stops = o.source.usageStops().map((s) => ({ ...s, stop: { ...s.stop, tries: 0, at: iso(T0) }, lead: s.handle === o.handle("Cy") }));
+  const tried: string[] = [];
+  const again = new LimitResume({ stopped: () => stops, agent: (h) => h, spentUntil: () => null, startsTurn: () => false, tell: (a) => void tried.push(a), keep: () => {}, now: () => new Date(T0 + 5 * MIN), log: () => {} });
+  await again.sweep();
+  assert.deepEqual(tried, [o.handle("Cy")]);
+});
+
+test("a failed sign-in never wakes one the founder stopped, and a usage limit that holds still goes first", { timeout: PATIENT_MS }, async (t) => {
+  await t.test("stopped by the founder", async (t) => {
+    const o = await office(t);
+    o.limit.now = signInFailed();
+    o.limit.hold = true;
+    await o.source.prompt(o.handle(), "Build it.");
+    await o.source.interrupt(o.handle());
+    await until(() => o.source.usageStops().length === 1, "Ada to stop", 3000);
+    assert.equal(o.agent().awaitsSignIn, undefined, "no line says that Ada goes on");
+    assert.deepEqual(await o.sweepAt(T0 + 300 * MIN), []);
+  });
+  await t.test("a known reset stays the session's", async (t) => {
+    const o = await office(t);
+    await o.stop();
+    o.limit.now = signInFailed();
+    await o.source.prompt(o.handle(), "Go on.");
+    await until(() => o.said().length === 2 && o.agent().status === "blocked", "the second refusal", 3000);
+    assert.equal(o.record().usageStop!.resetsAt, iso(RESET));
+    assert.equal(o.agent().awaitsSignIn, undefined);
+    assert.deepEqual(await o.sweepAt(T0 + 10 * MIN), [], "nobody tries a sign-in before the reset");
+  });
+  await t.test("the account's allowance is spent by the meters", async (t) => {
+    const o = await office(t);
+    o.limit.now = signInFailed();
+    await o.stop();
+    o.meters.until = RESET;
+    assert.deepEqual(await o.sweepAt(T0 + 30 * MIN), []);
+    assert.deepEqual(await o.sweepAt(RESET + MIN), ["Ada"]);
+  });
+});
+
+test("refused again after others were answered: those not let on yet wait for a new answer", { timeout: PATIENT_MS }, async (t) => {
+  const o = await signedOut(t);
+  for (const name of ["Ada", "Bo", "Cy"]) o.source.usageStop(o.handle(name), { resetsAt: iso(T0 + 3 * MIN) });
+  assert.deepEqual(await o.sweepAt(T0 + 3 * MIN), ["Ada", "Bo"]);
+  await until(() => o.record("Ada").usageStop?.tries === 1 && o.record("Bo").usageStop?.tries === 1, "both refused", 3000);
+  assert.equal(o.record("Cy").usageStop!.resetsAt, null);
+  assert.deepEqual(await o.sweepAt(T0 + 4 * MIN), []);
+  assert.equal(o.said("Cy").length, 1);
+});
+
+test("a failed sign-in is one line for the founder, and holds no team up", () => {
+  const agent = (name: string, more: Partial<WorldAgent> = {}) => ({ id: name, name, role: "member", status: "blocked", waitingOnYou: false, ...more }) as WorldAgent;
+  const waits = { awaitsSignIn: "Claude", stoppedWhy: "account needs attention: its sign-in failed" };
+  const three = [agent("Ada", { ...waits, role: "lead" }), agent("Bo", waits), agent("Cy", waits), agent("Dee", { status: "idle" })];
+  assert.deepEqual(teamStatus(three), { status: "idle", blockedBy: [] });
+  assert.deepEqual(signInLine(three), { what: "The sign-in to Claude has failed. Sign in again.", then: "Ada, Bo and Cy then go on without you writing to them." });
+  assert.equal(signInLine([agent("Ada", waits)])!.then, "Ada then goes on without you writing to them.");
+  assert.equal(signInLine([...three, agent("Eli", waits), agent("Flo", waits)])!.then, "Ada, Bo, Cy and 2 more then go on without you writing to them.");
+  assert.equal(signInLine([agent("Bo", { stoppedWhy: "usage limit reached" })]), null);
+  assert.equal(agentLabel(three[0]!), "waits for the sign-in");
+  assert.deepEqual(teamStatus([agent("Bo", { waitingOnYou: true, ...waits })]).status, "blocked", "a question to the founder still counts");
 });
 
 test("refused again after the reset: it waits for the new reset, one turn per stop", { timeout: PATIENT_MS }, async (t) => {

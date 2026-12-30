@@ -48,6 +48,8 @@ export interface LiveAgent {
   name: string | null;
   /** Why a blocked session the office runs stopped on its own and asks nothing (a usage limit, an account to see to): WorldAgent.stoppedWhy. */
   stoppedWhy?: string;
+  /** It stopped because this sign-in failed, and the office carries it on: WorldAgent.awaitsSignIn. */
+  awaitsSignIn?: string;
 }
 
 export interface AgentSource {

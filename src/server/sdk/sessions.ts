@@ -71,6 +71,11 @@ export interface UsageStop {
   spent: boolean;
   /** Times in a row it was started again and stopped on a limit once more. */
   tries: number;
+  /**
+   * It is no limit but a sign-in that failed: which ("Claude"). `resetsAt` is then when another session's answer showed that
+   * it works again, null until one does.
+   */
+  signIn?: string;
   /** When the office let it carry on (ISO); null while it waits. */
   releasedAt: string | null;
   /** The founder stopped it: the office does not start it again. */
@@ -482,7 +487,7 @@ function usageStop(value: unknown): UsageStop | null {
     const s = JSON.parse(value) as Partial<UsageStop> | null;
     if (!s || typeof s.at !== "string" || Number.isNaN(Date.parse(s.at))) return null;
     const time = (v: unknown) => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? v : null);
-    return { at: s.at, resetsAt: time(s.resetsAt), spent: s.spent !== false, tries: Number(s.tries) || 0, releasedAt: time(s.releasedAt), held: s.held === true, ...(s.accountWide === true ? { accountWide: true } : {}) };
+    return { at: s.at, resetsAt: time(s.resetsAt), spent: s.spent !== false, tries: Number(s.tries) || 0, releasedAt: time(s.releasedAt), held: s.held === true, ...(s.accountWide === true ? { accountWide: true } : {}), ...(typeof s.signIn === "string" ? { signIn: s.signIn } : {}) };
   } catch { return null; }
 }
 

@@ -702,6 +702,11 @@ export interface WorldAgent {
    */
   stoppedWhy?: string;
   /**
+   * It stopped because this sign-in failed (its name, as the founder knows it), and carries on by itself once it works again:
+   * one line says so for all of them, so it holds no team up and is announced nowhere. Absent otherwise.
+   */
+  awaitsSignIn?: string;
+  /**
    * Its restart stands still because its session asks something in its terminal, or is not ready there: which pane, and the
    * last lines that stand in it, as they are. Only a person answers; until then what is said to it waits. Absent otherwise.
    */

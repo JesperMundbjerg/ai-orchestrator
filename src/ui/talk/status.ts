@@ -24,6 +24,7 @@ export const TEAM_LAMP: Record<TeamStatus, { color: string; label: string }> = {
 /** What an agent's lamp says: what its restart waits at in its terminal, why its session stopped on its own (stoppedWhy), else its status. */
 export function agentLabel(agent: WorldAgent): string {
   if (agent.terminalAsks) return `its restart waits for you in its terminal (herdr pane ${agent.terminalAsks.pane})${agent.terminalAsks.lines.length ? `: ${agent.terminalAsks.lines.slice(-6).join(" / ")}` : ""}`;
+  if (agent.awaitsSignIn) return "waits for the sign-in";
   return agent.stoppedWhy ? `stopped: ${agent.stoppedWhy}` : LAMP[agent.status].label;
 }
 

@@ -50,9 +50,12 @@ export interface DriverOptions {
   handled?: (uuid: string) => void;
 }
 
+/** Claude's word for a sign-in that no longer works: it ran out, or was taken back. */
+export const SIGN_IN_FAILED = "authentication_failed";
+
 /** What claude reports that only the person can fix, and what the office says of it: the session stops on it, not cut. */
 const ACCOUNT_ERRORS: ReadonlyMap<string, string> = new Map([
-  ["authentication_failed", accountNeeds("its sign-in failed")],
+  [SIGN_IN_FAILED, accountNeeds("its sign-in failed")],
   ["oauth_org_not_allowed", accountNeeds("its organization does not allow this sign-in")],
   ["account_on_hold", accountNeeds("it is on hold")],
   ["verification_required", accountNeeds("it needs verifying")],
@@ -183,6 +186,10 @@ export class ClaudeDriver implements SessionDriver {
 
   get limit(): AccountLimit | null {
     return this.state === "error" && this.accountError === "rate_limit" ? this.accountLimit : null;
+  }
+
+  get signIn(): string | null {
+    return this.state === "error" && this.accountError === SIGN_IN_FAILED ? "Claude" : null;
   }
 
   /** The last of claude's error output, for diagnostics. */

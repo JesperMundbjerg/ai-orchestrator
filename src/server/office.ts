@@ -40,7 +40,7 @@ import { SessionPrograms } from "./programs.ts";
 import { Moves } from "./sdk/move.ts";
 import { Whereabouts, type WhereaboutsDeps } from "./whereabouts.ts";
 import { conversationRuns, macStartedAt, restartMarks, runningClaudes } from "./sdk/restart-mark.ts";
-import { LIMIT_RESET_ABOUT, LimitResume, resetsSoon } from "./sdk/limit-resume.ts";
+import { LimitResume, resetsSoon } from "./sdk/limit-resume.ts";
 import { CARRY_ON_ABOUT, leaveCut, resumeAtLogin, type StayedDown, stayedDownText } from "./sdk/login-resume.ts";
 import { SdkPreview } from "./sdk/preview.ts";
 import { anyWorking, Awake, type AwakeOptions, fullWakeNow, HELD_AWAKE_MS, LaunchAgent } from "./launchagent.ts";
@@ -543,7 +543,8 @@ export function createOffice(config: OfficeConfig): Office {
     agent: (handle) => world.snapshot().agents.find((a) => a.paneId === handle)?.id ?? null,
     spentUntil: (harness) => usage.spentUntil(harness === "claude" ? "claude" : "codex"),
     startsTurn: (agentId, handle) => world.messages.startsTurn(agentId, handle),
-    tell: (agentId, text) => void world.messages.notice(agentId, text, { about: LIMIT_RESET_ABOUT }),
+    tell: (agentId, text, about) => void world.messages.notice(agentId, text, { about }),
+    trying: () => sdk.tryingSignIn(),
     keep: (handle, change) => sdk.usageStop(handle, change),
     // Held awake for a while counts, whatever macOS says of a Mac whose screen or lid is shut.
     awake: async () => (awake && awake.heldMs() >= HELD_AWAKE_MS) || (config.mac?.awake ?? fullWakeNow)(),

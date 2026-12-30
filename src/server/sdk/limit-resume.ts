@@ -7,13 +7,24 @@
 // a slow pace that slackens each time it is refused again. Leads go first and a few per sweep, so the Mac and the new
 // window are not hit by all at once. One turn per stop: a message that waited is its start, else one office notice is.
 // Nobody is let on in a short background wake of the Mac, which would sleep again within the minute and cut the turn.
-// Not a session the founder stopped, and never one whose account needs seeing to, which has no UsageStop.
+// Not a session the founder stopped, and never one whose account needs seeing to, which has no UsageStop, but for this:
+//
+// A sign-in that failed (founder's agents, 30 December 2026: seven stopped at once, each told by hand to go on) is kept as
+// the same kind of stop. That it works again is known by another session's answer in a turn begun since (sdk-source.ts
+// `lifted`), never by reading a sign-in file or asking a model; then those it stopped carry on at the pace above. With no
+// such answer one of them tries, after 5, 10, 20, 30, then every 60 minutes, and only that one is refused.
 
 import type { StoppedOnUsage } from "./sdk-source.ts";
 import type { SdkHarness, UsageStop } from "./sessions.ts";
 
 export const LIMIT_RESET_ABOUT = "usage-limit-reset";
 export const LIMIT_RESET_TEXT = "Your usage limit stopped you mid-work and has reset. Carry on where you stopped: check what is already finished and do not repeat it. If anything was said to you while the limit held, it is above, unanswered.";
+
+/** After a sign-in that failed. Also the word of the one that tries it, so it claims no more than that its reader reads it. */
+export const SIGN_IN_ABOUT = "sign-in-works";
+export const SIGN_IN_TEXT = "Your sign-in had failed and stopped you. You can read this, so it works again. Carry on where you stopped: check what is already finished and do not repeat it. If anything was said to you while it failed, it is above, unanswered.";
+/** With no sign that it works again, one session tries it, this long after it was last refused. */
+const SIGN_IN_WAITS = [5, 10, 20, 30, 60];
 
 /** Sessions let on per sweep (one sweep is 30 seconds). */
 export const PER_SWEEP = 2;
@@ -34,6 +45,7 @@ const waitMs = (stop: UsageStop): number => {
 /** When a stopped session may carry on (ms). One refused again after its reset also waits a while, whatever reset it gives. */
 export function dueAt(stop: UsageStop): number {
   const at = Date.parse(stop.at);
+  if (stop.signIn) return stop.resetsAt ? Date.parse(stop.resetsAt) : at + SIGN_IN_WAITS[Math.min(stop.tries, SIGN_IN_WAITS.length - 1)]! * MINUTE;
   if (!stop.resetsAt) return at + waitMs(stop);
   const reset = Date.parse(stop.resetsAt) + RESET_MARGIN_MS;
   return stop.tries ? Math.max(reset, at + waitMs({ ...stop, spent: false })) : reset;
@@ -60,7 +72,9 @@ export interface LimitResumeOptions {
   /** Whether what waits for the agent starts a turn by itself (Messages.startsTurn). */
   startsTurn: (agentId: string, handle: string) => boolean;
   /** The office's notice to an agent (Messages.notice). */
-  tell: (agentId: string, text: string) => void;
+  tell: (agentId: string, text: string, about: string) => void;
+  /** Whether one let on to try a failed sign-in is at work on it still (SdkSource.tryingSignIn). */
+  trying?: () => boolean;
   /** Keeps a change of the stop (SdkSource.usageStop). */
   keep: (handle: string, change: Partial<UsageStop>) => void;
   /** Whether the Mac is awake to stay; null when it cannot tell, which holds nobody back. Asked only when someone is due. */
@@ -93,10 +107,17 @@ export class LimitResume {
   private due(): Due[] {
     const now = this.o.now?.() ?? new Date();
     const due: Due[] = [];
-    for (const session of this.o.stopped()) {
+    const all = this.o.stopped();
+    const scout = this.scout(all);
+    for (const session of all) {
       const { handle } = session;
       let { stop } = session;
       if (stop.held) continue;
+      if (stop.signIn) {
+        // Not known to work again: only the one that tries it goes on. A spent allowance goes first, whoever it is.
+        if (!stop.resetsAt && !stop.releasedAt && handle !== scout) continue;
+        if ((this.o.spentUntil(session.harness) ?? 0) > now.getTime()) continue;
+      }
       const agentId = this.o.agent(handle);
       if (!agentId) continue;
       if (!stop.resetsAt && !stop.releasedAt && stop.spent) {
@@ -113,14 +134,24 @@ export class LimitResume {
     return due.sort((a, b) => Number(b.lead) - Number(a.lead) || Date.parse(a.stop.at) - Date.parse(b.stop.at));
   }
 
+  /**
+   * Who tries a failed sign-in while nothing shows that it works again: always the same one, so that one agent is refused and
+   * not all; a lead first, then the longest stopped. Nobody while one is trying, or while some are being let on.
+   */
+  private scout(all: StoppedOnUsage[]): string | null {
+    const waiting = all.filter(({ stop }) => stop.signIn && !stop.held);
+    if (this.o.trying?.() || waiting.some(({ stop }) => stop.resetsAt || stop.releasedAt)) return null;
+    return waiting.sort((a, b) => b.stop.tries - a.stop.tries || Number(b.lead) - Number(a.lead) || Date.parse(a.stop.at) - Date.parse(b.stop.at))[0]?.handle ?? null;
+  }
+
   private letOn(due: Due[]): string[] {
     const now = this.o.now?.() ?? new Date();
     const next = due.slice(0, PER_SWEEP);
-    for (const { handle, agentId, starts } of next) {
+    for (const { handle, agentId, starts, stop } of next) {
       // The notice first: should the office stop between the two, the next one finds it waiting and sends no second.
-      if (!starts) this.o.tell(agentId, LIMIT_RESET_TEXT);
+      if (!starts) this.o.tell(agentId, stop.signIn ? SIGN_IN_TEXT : LIMIT_RESET_TEXT, stop.signIn ? SIGN_IN_ABOUT : LIMIT_RESET_ABOUT);
       this.o.keep(handle, { releasedAt: now.toISOString() });
-      this.o.log(`sdk: ${handle} carries on after its usage limit${starts ? ", with what waited for it" : ""}`);
+      this.o.log(`sdk: ${handle} ${stop.signIn && !stop.resetsAt ? "tries its sign-in" : `carries on after its ${stop.signIn ? "failed sign-in" : "usage limit"}`}${starts ? ", with what waited for it" : ""}`);
     }
     return next.map((d) => d.handle);
   }
