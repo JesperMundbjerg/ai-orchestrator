@@ -13,6 +13,7 @@ import { execFile } from "node:child_process";
 import type { DatabaseSync } from "node:sqlite";
 import { limit } from "../shared/patience.ts";
 import { InboxError } from "./errors.ts";
+import { atomic } from "./store/atomic.ts";
 
 /** The variable that marks what a session starts, set to its record's id. */
 export const SESSION_MARK = "INBOX_SESSION_MARK";
@@ -124,6 +125,8 @@ export interface ProgramsOptions {
   log?: (line: string) => void;
 }
 
+/** What the table holds of a program, as one value: another one, and its row is written again. */
+const rowOf = (r: Recorded) => `${r.session} ${r.pgid} ${r.led}`;
 const keyOf = (p: { pid: number; start: string }) => `${p.pid} ${p.start}`;
 
 export class SessionPrograms {
@@ -131,12 +134,15 @@ export class SessionPrograms {
   private readonly roots: () => Root[];
   private readonly options: ProgramsOptions;
   private readonly recorded = new Map<string, Recorded>();
+  /** What the table holds, by the same key: a look writes only where the records differ from it, also after a write that failed. */
+  private readonly written = new Map<string, { pid: number; start: string; row: string }>();
   private readonly commands = new Set<string>();
   private looking: Promise<Listed[]> | null = null;
   private lookedAt = 0;
   private tookMs = 0;
   private timer: { at: number; handle: ReturnType<typeof setTimeout> } | null = null;
   private failing = false;
+  private unwritten = false;
   private stopped = false;
 
   constructor(db: DatabaseSync, roots: () => Root[], options: ProgramsOptions = {}) {
@@ -146,6 +152,7 @@ export class SessionPrograms {
     for (const r of db.prepare("SELECT session, pid, start, pgid, led FROM session_programs").all()) {
       const one = { session: String(r.session), pid: Number(r.pid), pgid: Number(r.pgid), start: String(r.start), led: r.led === 1 };
       this.recorded.set(keyOf(one), one);
+      this.written.set(keyOf(one), { pid: one.pid, start: one.start, row: rowOf(one) });
     }
   }
 
@@ -208,7 +215,7 @@ export class SessionPrograms {
       this.look().then(() => (this.failing = false), (err: Error) => {
         if (!this.failing && !this.stopped) this.options.log?.(`programs: ${err.message}`);
         this.failing = true;
-      }).finally(() => this.commands.size ? this.want(this.options.everyMs ?? 1000) : this.recorded.size ? this.want(this.options.idleMs ?? 10_000) : undefined);
+      }).finally(() => this.commands.size ? this.want(this.options.everyMs ?? 1000) : this.recorded.size || this.written.size ? this.want(this.options.idleMs ?? 10_000) : undefined);
     }, Math.max(0, at - Date.now()));
     handle.unref();
     this.timer = { at, handle };
@@ -225,12 +232,40 @@ export class SessionPrograms {
     const began = Date.now();
     let listed: Listed[];
     try { listed = await (this.options.list ?? listProcesses)(); } finally { this.tookMs = Date.now() - began; }
-    if (!this.stopped) this.keep(listed, began);
+    if (!this.stopped) {
+      this.keep(listed, began);
+      this.write();
+    }
     this.lookedAt = Date.now();
     return listed;
   }
 
-  /** Records what the sessions started since the look before, and lets go of what is over. */
+  /**
+   * Brings the table to what the last look found, in one transaction, and touches nothing when they agree. A write that fails
+   * (a busy database) costs nobody the look: what it left out still differs from `written`, so the next look writes it.
+   */
+  private write(): void {
+    const over = [...this.written].filter(([key]) => !this.recorded.has(key));
+    const found = [...this.recorded].filter(([key, r]) => this.written.get(key)?.row !== rowOf(r));
+    if (!over.length && !found.length) return;
+    try {
+      atomic(this.db, () => {
+        const drop = this.db.prepare("DELETE FROM session_programs WHERE pid = ? AND start = ?");
+        for (const [, w] of over) drop.run(w.pid, w.start);
+        const add = this.db.prepare("INSERT OR REPLACE INTO session_programs (session, pid, start, pgid, led) VALUES (?, ?, ?, ?, ?)");
+        for (const [, r] of found) add.run(r.session, r.pid, r.start, r.pgid, r.led ? 1 : 0);
+      });
+    } catch (err) {
+      if (!this.unwritten) this.options.log?.(`programs: what the sessions started could not be written, and is with the next look: ${(err as Error).message}`);
+      this.unwritten = true;
+      return;
+    }
+    this.unwritten = false;
+    for (const [key] of over) this.written.delete(key);
+    for (const [key, r] of found) this.written.set(key, { pid: r.pid, start: r.start, row: rowOf(r) });
+  }
+
+  /** Records what the sessions started since the look before, and lets go of what is over. In memory only: `write` keeps it. */
   private keep(listed: Listed[], began: number): void {
     const by = new Map(listed.map((p) => [p.pid, p]));
     const roots = new Map(this.roots().flatMap((r) => (r.harness && by.get(r.harness.pid)?.start === r.harness.start ? [[r.harness.pid, r] as const] : [])));
@@ -244,11 +279,7 @@ export class SessionPrograms {
       const leader = by.get(r.pgid);
       if (r.led && (alive(r) || unbroken) && (!leader || this.recorded.has(keyOf(leader)))) groups.set(r.pgid, r.session);
     }
-    const drop = this.db.prepare("DELETE FROM session_programs WHERE pid = ? AND start = ?");
-    for (const r of before) if (!alive(r)) {
-      this.recorded.delete(keyOf(r));
-      drop.run(r.pid, r.start);
-    }
+    for (const r of before) if (!alive(r)) this.recorded.delete(keyOf(r));
     /** The session a process descends from, by its harness or a program on record. */
     const descends = (p: Listed): string | null => {
       for (let q: Listed | undefined = p, n = 0; q && q.pid > 1 && n < 100; q = by.get(q.ppid), n++) {
@@ -261,13 +292,11 @@ export class SessionPrograms {
       }
       return null;
     };
-    const add = this.db.prepare("INSERT OR REPLACE INTO session_programs (session, pid, start, pgid, led) VALUES (?, ?, ?, ?, ?)");
     // One that made a group of its own since it was seen (setsid) leads that one now.
     for (const r of this.recorded.values()) {
       const now = by.get(r.pid)!;
       if (now.pgid === r.pgid) continue;
       Object.assign(r, { pgid: now.pgid, led: now.pgid === r.pid || groups.get(now.pgid) === r.session });
-      add.run(r.session, r.pid, r.start, r.pgid, r.led ? 1 : 0);
       if (r.led) groups.set(r.pgid, r.session);
     }
     // Again while it finds more: a child of one found by its group is found next.
@@ -280,7 +309,6 @@ export class SessionPrograms {
         const leader = by.get(p.pgid);
         const led = groups.get(p.pgid) === session || (!!leader && !spared.has(leader.pid) && (leader === p || descends(leader) === session));
         this.recorded.set(keyOf(p), { session, pid: p.pid, pgid: p.pgid, start: p.start, led });
-        add.run(session, p.pid, p.start, p.pgid, led ? 1 : 0);
         if (led) groups.set(p.pgid, session);
         more = true;
       }

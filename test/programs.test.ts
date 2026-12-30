@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { listProcesses, SessionPrograms, SESSION_MARK, type Listed, type Root } from "../src/server/programs.ts";
@@ -90,6 +91,43 @@ test("a member of a shell's group is the session's once the shell was seen leadi
   assert.deepEqual(await hers(1_000_401), [1_000_401]);
   o.now(KEEPER, HARNESS, [1_000_401, 1, 1_000_400], [1_000_402, 1, 1_000_400]);
   assert.deepEqual(await hers(1_000_401, 1_000_402), [1_000_401]);
+});
+
+test("a look writes all it found in one commit and nothing when nothing changed; one the database refused is written by the next look", async (t) => {
+  const o = office(t);
+  const { hers } = o.make();
+  const table = () => o.db.prepare("SELECT pid FROM session_programs ORDER BY pid").all().map((r) => r.pid);
+  const other = new DatabaseSync(o.db.location()!);
+  t.after(() => other.close());
+  /** Counts another connection's view of commits: it changes with each one. */
+  const commits = () => Number(other.prepare("PRAGMA data_version").get()!.data_version);
+  const many = Array.from({ length: 50 }, (_, i) => [1_000_300 + i, 1_000_200, 1_000_200] as [number, number, number]);
+  const shell: [number, number, number] = [1_000_200, 1_000_101, 1_000_200];
+  const real = o.db.exec.bind(o.db);
+  let began = 0;
+  o.db.exec = (sql) => { if (sql.startsWith("BEGIN")) began++; return real(sql); };
+
+  o.now(KEEPER, HARNESS, shell, ...many);
+  const before = commits();
+  await hers(1_000_200);
+  assert.deepEqual([table().length, began], [51, 1]);
+  assert.notEqual(commits(), before);
+  const after = commits();
+  await hers(1_000_200);
+  assert.deepEqual([commits(), began], [after, 1], "the same programs again: nothing is written");
+
+  // Refused while some ended and one began: the answer is right all the same, and the table follows at the next look.
+  real("PRAGMA busy_timeout = 0");
+  other.exec("BEGIN IMMEDIATE");
+  o.now(KEEPER, HARNESS, shell, many[0]!, [1_000_400, 1_000_200, 1_000_400]);
+  assert.deepEqual(await hers(1_000_301, 1_000_400), [1_000_400]);
+  assert.equal(table().length, 51, "nothing of it was written");
+  other.exec("ROLLBACK");
+  assert.deepEqual(await hers(1_000_400), [1_000_400]);
+  assert.deepEqual(table(), [1_000_200, 1_000_300, 1_000_400]);
+  const restarted = o.make();
+  o.now([1_000_400, 1, 1_000_400]);
+  assert.deepEqual(await restarted.hers(1_000_400), [1_000_400], "and an office started after it knows them");
 });
 
 test("the office looks while a command runs, never twice at once, and stops looking when nothing is left", async (t) => {
