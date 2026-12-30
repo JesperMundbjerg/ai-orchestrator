@@ -37,6 +37,10 @@ export const LEASE_KINDS: Record<LeaseResource, LeaseKind> = {
   },
 };
 export const MAX_HOLD_MINUTES = 240;
+/** A hold on every place of the capture lease (`--alone`) lasts this long, and is renewed only while nobody waits. */
+export const ALONE_MINUTES = 10;
+/** One that is first in line gives way when the places have not emptied after this long, so they never stand empty for longer. */
+export const DRAIN_MINUTES = 30;
 /** `inbox lease acquire --wait` waits at most this long (2 hours); asking for more is capped, and said so. */
 export const MAX_WAIT_SECONDS = 7200;
 /** How many agents hold a lease at once unless its lead set another capacity. */
@@ -51,6 +55,8 @@ export interface LeaseHolder {
   expiresAt: string;
   runId: string | null;
   reason: string | null;
+  /** It has every place: nobody else is let in beside it. */
+  alone?: true;
 }
 export interface LeaseWaiter {
   agentId: string;
@@ -61,6 +67,8 @@ export interface LeaseWaiter {
   since: string;
   runId: string | null;
   reason: string | null;
+  /** It waits for every place to be empty. */
+  alone?: true;
 }
 export interface LeaseView {
   resource: LeaseResource;
@@ -76,6 +84,8 @@ export interface LeaseView {
   /** How many may hold it at once (1 unless the lead set more). */
   capacity: number;
   queue: LeaseWaiter[];
+  /** The first in line waits to have it alone: nobody else is let in until it does, or gives way at `until`. */
+  draining?: { name: string; until: string };
   holdMinutes: number;
   /** The lead of the standing team for this repository: the only one who may revoke or set the limit. */
   lead: { agentId: string; name: string } | null;
@@ -87,9 +97,9 @@ export interface LeaseResult extends LeaseView {
 }
 
 /** The line a project's team panel shows for one lease (every holder, and the slots when it holds several); null while nobody holds or waits. */
-export function leaseLine(view: Pick<LeaseView, "resource" | "holders" | "capacity" | "queue"> | null): string | null {
+export function leaseLine(view: Pick<LeaseView, "resource" | "holders" | "capacity" | "queue" | "draining"> | null): string | null {
   if (!view || (!view.holders.length && !view.queue.length)) return null;
-  const slots = view.capacity > 1 ? ` · ${view.holders.length} of ${view.capacity} slots` : "";
-  const waiting = view.queue.length ? ` · ${view.queue.length} waiting` : "";
+  const slots = view.holders[0]?.alone ? " · alone" : view.capacity > 1 ? ` · ${view.holders.length} of ${view.capacity} slots` : "";
+  const waiting = `${view.draining ? ` · emptying for ${view.draining.name}, alone` : ""}${view.queue.length ? ` · ${view.queue.length} waiting` : ""}`;
   return `${LEASE_KINDS[view.resource].label}: ${view.holders.map((h) => h.name).join(", ") || "free"}${slots}${waiting}`;
 }

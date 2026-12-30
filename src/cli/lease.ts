@@ -5,7 +5,7 @@
 
 import { parseArgs } from "node:util";
 import { AgentClientError, call } from "../shared/agent-client.ts";
-import { LEASE_KINDS, LEASE_RESOURCES, MAX_CAPACITY, MAX_WAIT_SECONDS, type LeaseResource, type LeaseResult } from "../shared/leases.ts";
+import { ALONE_MINUTES, DRAIN_MINUTES, LEASE_KINDS, LEASE_RESOURCES, MAX_CAPACITY, MAX_WAIT_SECONDS, type LeaseResource, type LeaseResult } from "../shared/leases.ts";
 import { limit } from "../shared/patience.ts";
 import type { SessionInput } from "../shared/types.ts";
 
@@ -16,13 +16,16 @@ export const LEASE_HELP = `  RESOURCE is one of ${LEASE_RESOURCES.join(", ")}; e
               the checks and land; small no-run landings acquire it too, briefly, so nobody moves the branch under a
               holder. Hold limit ${LEASE_KINDS.land.holdMinutes} min by default. The office does not enforce it on pushes or the gate:
               the repository's land script opts into it
-  inbox lease acquire RESOURCE [--run RUN] [--reason TEXT] [--wait SEC]
+  inbox lease acquire RESOURCE [--run RUN] [--reason TEXT] [--wait SEC] [--alone]
                                   yours at once when a slot is free (one slot unless its lead raised the capacity), else you
                                   join the queue and the office tells you when it is yours. Exits 0 when you hold it, 3 while
                                   you wait in line. --wait SEC keeps asking until you hold it or SEC seconds pass (at most
                                   7200 = 2 h; more is capped, and it says so). A slow or restarting office does not end the
                                   wait; a refusal (not your team, unknown run) does. The office does not also tell you of a
-                                  grant your --wait collects; if nothing collects it, you are told within a minute
+                                  grant your --wait collects; if nothing collects it, you are told within a minute.
+                                  --alone (capture) is for speed measurements only: it takes every slot, so nobody else captures
+                                  while the slots empty for you (at most ${DRAIN_MINUTES} min, then you leave the line and are told who still
+                                  held one) nor while you hold it (${ALONE_MINUTES} min, renewed only while nobody waits)
   inbox lease release RESOURCE [--if-reason-prefix TEXT]
                                   done: the next in line gets your slot and is told. With --if-reason-prefix it releases only
                                   when your hold's reason starts with TEXT (case-sensitive, exactly as typed, a trailing space
@@ -43,7 +46,7 @@ export const LEASE_HELP = `  RESOURCE is one of ${LEASE_RESOURCES.join(", ")}; e
 const ACTIONS = ["acquire", "release", "leave", "renew", "status", "revoke", "limit", "capacity"] as const;
 const OPTIONS = {
   run: { type: "string" }, reason: { type: "string" }, "if-reason-prefix": { type: "string" }, wait: { type: "string" }, repo: { type: "string" }, minutes: { type: "string" }, holder: { type: "string" },
-  json: { type: "boolean" }, harness: { type: "string" }, session: { type: "string" }, help: { type: "boolean", short: "h" },
+  alone: { type: "boolean" }, json: { type: "boolean" }, harness: { type: "string" }, session: { type: "string" }, help: { type: "boolean", short: "h" },
 } as const;
 
 /** The arguments after `lease` when it is the command, also behind --harness/--session; else null. */
@@ -60,7 +63,8 @@ export async function leaseCommand(argv: string[], session: (harness?: string, s
   if (!ACTIONS.includes(action as typeof ACTIONS[number])) throw new Error(`inbox lease ${action}: use ${ACTIONS.join(", ")}`);
   if (!LEASE_RESOURCES.includes(resource as LeaseResource)) throw new Error(`inbox lease ${action} needs the resource: ${LEASE_RESOURCES.join(" or ")}${resource ? ` (not ${resource})` : ""}`);
   const body: Record<string, unknown> = { session: session(flags.harness, flags.session), resource, repo: flags.repo };
-  if (action === "acquire") Object.assign(body, { run: flags.run, reason: flags.reason });
+  if (action === "acquire") Object.assign(body, { run: flags.run, reason: flags.reason, alone: flags.alone });
+  else if (flags.alone) throw new Error("inbox lease: --alone belongs to acquire only");
   if (flags["if-reason-prefix"] !== undefined) {
     if (action !== "release") throw new Error("inbox lease: --if-reason-prefix belongs to release only");
     if (!flags["if-reason-prefix"]) throw new Error("inbox lease release --if-reason-prefix needs a non-empty TEXT: an empty one matches every hold (an unset shell variable?); leave the flag out to release unconditionally");
@@ -87,6 +91,8 @@ export async function leaseCommand(argv: string[], session: (harness?: string, s
     // process that started this wait is gone (a land killed outright) nobody may: from then on it only looks (status keeps
     // the place in line), and the office tells the agent as if it had not waited.
     const caller = process.ppid;
+    // A place for a hold alone can give way: asking for that very place then ends the wait instead of joining at the back.
+    if (flags.alone) body.again = result.you.leaseId ?? undefined;
     const look = { session: body.session, resource, repo: body.repo };
     const ask = () => process.ppid === caller ? call<LeaseResult>("/api/agent/lease/acquire", body, limit(POLL_ASK_MS)) : call<LeaseResult>("/api/agent/lease/status", look, limit(POLL_ASK_MS));
     const waited = await waitForLease(result, ask, waitSeconds(flags.wait, (line) => console.error(line)));

@@ -114,6 +114,26 @@ try {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(500);
     await check("phone");
+    // The one in line asks for it alone instead, and another waits behind: the line says who the places empty for.
+    assert.match(cli(other, "s-ada", "lease", "acquire", "capture", "--alone").out, /you are in line for one place/);
+    assert.equal(cli(other, "s-ada", "lease", "leave", "capture").code, 0);
+    assert.equal(cli(other, "s-ada", "lease", "acquire", "capture", "--alone", "--reason", "frame rate").code, 3);
+    assert.match(cli(lane, "s-nga", "lease", "acquire", "capture").out, /Nobody else is let in until .* has had it alone/);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.reload();
+    await page.getByRole("button", { name: "Front door ↗" }).waitFor();
+    await page.getByRole("button", { name: new RegExp(team.name) }).first().click();
+    const line = page.getByText(/^Capture: .* · emptying for .*, alone · 2 waiting$/);
+    await line.waitFor();
+    for (const [name, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(500);
+      assert.ok(await line.evaluate((e) => e.scrollWidth <= e.clientWidth), "the line stays in the panel");
+      await line.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(shots, `${name}-alone-waits.png`) });
+    }
+    cli(repo, "s-cleo", "lease", "release", "capture");
+    assert.match(cli(other, "s-ada", "lease", "status", "capture").out, /You hold lab's capture lease .*while nobody waits/);
     assert.deepEqual(errors, []);
     console.log(`leases: ok (${desktop.join(" | ")}; screenshots in ${shots})`);
   } finally { await page.close(); }

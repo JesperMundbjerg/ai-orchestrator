@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { openDatabase } from "../src/server/db.ts";
 import { COLLECT_MS, GONE_MS, Leases, type LeaseOffice } from "../src/server/leases.ts";
 import { leaseSchemas } from "../src/server/leases-protocol.ts";
-import { migrateCaptureLeases, migrateLeaseCapacity } from "../src/server/schema/migrations.ts";
+import { leaseAlone, migrateCaptureLeases, migrateLeaseCapacity } from "../src/server/schema/migrations.ts";
 import { PipelineTelemetry } from "../src/server/pipelines/telemetry.ts";
 import { LEASE_KINDS, leaseLine } from "../src/shared/leases.ts";
 import { LEASE_HELP } from "../src/cli/lease.ts";
@@ -591,6 +591,173 @@ test("only the lead sets the capacity, within 1–10; revoking among several hol
   } finally { s.done(); }
 });
 
+const MIN = 60_000;
+/** Capacity 3, Ada and Bo hold, Cy is first in line to have it alone and Jens waits behind; `text` is the latest notice to someone. */
+function draining(file?: string) {
+  const s = setup(file);
+  s.leases.setCapacity(s.who("jens"), { ...s.capture, capacity: 3 });
+  s.leases.acquire(s.who("ada"), s.capture);
+  s.leases.acquire(s.who("bo"), s.capture);
+  const cy = s.leases.acquire(s.who("cy"), { ...s.capture, alone: true, reason: "frame rate" });
+  const jens = s.leases.acquire(s.who("jens"), s.capture);
+  const names = () => s.leases.status(s.who("ada"), s.capture).holders.map((h) => h.name);
+  const text = (id: string) => s.o.notices.filter((n) => n.to === id).at(-1)?.text ?? "";
+  return { ...s, cy, jens, names, text };
+}
+
+test("a hold alone waits for every place to empty, keeps those behind it out meanwhile, and lets them all in after", () => {
+  const s = draining();
+  try {
+    assert.deepEqual([s.cy.you.state, s.jens.you.state], ["queued", "queued"], "a place is free, and neither gets it");
+    assert.equal(leaseLine(s.jens), "Capture: Ada, Bo · 2 of 3 slots · emptying for Cy, alone · 2 waiting");
+    assert.match(s.jens.text, /1\. Cy, alone, 2\. Jens\. Nobody else is let in until Cy has had it alone, or gives way at 10:30 UTC/);
+    s.leases.release(s.who("ada"), s.capture);
+    assert.deepEqual(s.names(), ["Bo"]);
+    s.leases.renew(s.who("bo"), s.capture);
+    s.leases.release(s.who("bo"), s.capture);
+    assert.deepEqual(s.names(), ["Cy"]);
+    assert.match(s.text("cy"), /yours alone .* yours for 10 min until 10:10 UTC.*while nobody waits/);
+    const held = s.leases.acquire(s.who("ada"), s.capture);
+    assert.equal(held.you.state, "queued", "nobody beside it, though two places are empty");
+    assert.equal(leaseLine(held), "Capture: Cy · alone · 2 waiting");
+    s.leases.release(s.who("cy"), s.capture);
+    assert.deepEqual(s.names(), ["Jens", "Ada"]);
+  } finally { s.done(); }
+});
+
+test("a hold alone lasts 10 minutes, and is renewed only while nobody waits", () => {
+  const s = setup();
+  try {
+    s.leases.setCapacity(s.who("jens"), { ...s.capture, capacity: 3 });
+    const mine = s.leases.acquire(s.who("cy"), { ...s.capture, alone: true });
+    assert.deepEqual([mine.you.state, mine.holder?.expiresAt], ["held", "2026-10-04T10:10:00.000Z"]);
+    s.clock.advance(5 * MIN);
+    assert.equal(s.leases.renew(s.who("cy"), s.capture).holder?.expiresAt, "2026-10-04T10:15:00.000Z");
+    s.leases.acquire(s.who("ada"), s.capture);
+    assert.throws(() => s.leases.renew(s.who("cy"), s.capture), (e: Error & { code?: string }) => e.code === "lease_alone_waited" && /yours until 10:15 UTC/.test(e.message));
+    s.clock.advance(10 * MIN);
+    s.leases.sweep();
+    assert.deepEqual(s.leases.status(s.who("jens"), s.capture).holders.map((h) => h.name), ["Ada"], "it ended, and the line moved on");
+    s.leases.release(s.who("ada"), s.capture);
+    s.leases.limit(s.who("jens"), { ...s.capture, minutes: 4 });
+    assert.equal(s.leases.acquire(s.who("cy"), { ...s.capture, alone: true }).holder?.expiresAt, "2026-10-04T10:19:00.000Z", "never longer than the lead's own limit");
+  } finally { s.done(); }
+});
+
+test("when the places have not emptied 30 minutes after it came first in line, the hold alone gives way and the holders keep theirs", () => {
+  const s = draining();
+  try {
+    s.clock.advance(20 * MIN);
+    for (const id of ["ada", "bo"]) s.leases.renew(s.who(id), s.capture);
+    s.leases.release(s.who("bo"), s.capture);
+    s.clock.advance(10 * MIN - 1);
+    s.leases.sweep();
+    assert.deepEqual(s.names(), ["Ada"]);
+    s.clock.advance(1);
+    s.leases.sweep();
+    assert.deepEqual(s.names(), ["Ada", "Jens"], "the film goes on, and those behind are let in at once");
+    assert.match(s.text("cy"), /You left the line .* after 30 min Ada still held it.*ask again later/);
+    assert.equal(s.leases.status(s.who("cy"), s.capture).you.state, "none");
+    assert.ok(s.o.notes.some((n) => n.detail.action === "leave" && n.detail.reason === "gave way" && n.detail.alone === true));
+  } finally { s.done(); }
+});
+
+test("its 30 minutes count from when it is first in line, and two of them take their turns", () => {
+  const s = setup();
+  try {
+    s.leases.acquire(s.who("ada"), s.capture);
+    s.leases.acquire(s.who("bo"), s.capture);
+    s.leases.acquire(s.who("cy"), { ...s.capture, alone: true });
+    const last = s.leases.acquire(s.who("jens"), { ...s.capture, alone: true });
+    assert.equal(last.draining, undefined, "an ordinary one is first");
+    s.clock.advance(25 * MIN);
+    assert.equal(s.leases.release(s.who("ada"), s.capture).draining?.until, "2026-10-04T10:55:00.000Z");
+    s.clock.advance(29 * MIN);
+    s.leases.release(s.who("bo"), s.capture);
+    const now = s.leases.status(s.who("jens"), s.capture);
+    assert.deepEqual([now.holders.map((h) => h.name), now.draining], [["Cy"], { name: "Jens", until: "2026-10-04T11:24:00.000Z" }]);
+  } finally { s.done(); }
+});
+
+test("a --wait whose place for a hold alone gave way ends, and does not join the line again", () => {
+  const s = draining();
+  try {
+    const again = s.cy.you.leaseId!;
+    const ask = () => s.leases.acquire(s.who("cy"), { ...s.capture, alone: true, reason: "frame rate", again });
+    assert.equal(ask().you.position, 1);
+    s.clock.advance(20 * MIN);
+    for (const id of ["ada", "bo"]) s.leases.renew(s.who(id), s.capture);
+    s.clock.advance(10 * MIN);
+    assert.throws(ask, (e: Error & { code?: string }) => e.code === "lease_place_gone");
+    s.leases.sweep();
+    assert.throws(ask, /no longer in line; ask again later/);
+    assert.equal(s.leases.status(s.who("cy"), s.capture).you.state, "none");
+    assert.equal(s.leases.acquire(s.who("cy"), { ...s.capture, alone: true }).you.state, "queued", "a new request is a new place, at the back");
+  } finally { s.done(); }
+});
+
+test("changing the capacity lets nobody in beside a hold alone or past one that waits, and counts once it is over", () => {
+  const s = draining();
+  try {
+    const set = (capacity: number) => s.leases.setCapacity(s.who("jens"), { ...s.capture, capacity });
+    set(5);
+    assert.deepEqual(s.names(), ["Ada", "Bo"]);
+    set(1);
+    s.leases.release(s.who("ada"), s.capture);
+    s.leases.revoke(s.who("jens"), { ...s.capture, reason: "stuck" });
+    assert.deepEqual(s.names(), ["Cy"]);
+    s.leases.acquire(s.who("ada"), s.capture);
+    set(4);
+    assert.deepEqual(s.names(), ["Cy"]);
+    set(1);
+    s.leases.release(s.who("cy"), s.capture);
+    assert.deepEqual(s.names(), ["Jens"], "one, as it is now");
+  } finally { s.done(); }
+});
+
+test("a hold alone that leaves the line, or whose agent is gone, lets those behind it in at once", () => {
+  for (const gone of [false, true]) {
+    const s = draining();
+    try {
+      if (gone) {
+        s.who("cy").paneId = null;
+        s.leases.sweep();
+        s.clock.advance(GONE_MS);
+        s.leases.sweep();
+      } else s.leases.leave(s.who("cy"), s.capture);
+      assert.deepEqual(s.names(), ["Ada", "Bo", "Jens"]);
+    } finally { s.done(); }
+  }
+});
+
+test("who has or waits for one place is refused all of them, its dev server's plain request keeps the hold alone, and land is never held alone", () => {
+  const s = draining();
+  try {
+    const alone = (id: string) => () => s.leases.acquire(s.who(id), { ...s.capture, alone: true });
+    assert.throws(alone("ada"), /you hold one place .* release it/);
+    assert.throws(alone("jens"), /you are in line for one place .* leave/);
+    assert.throws(() => s.leases.acquire(s.who("dee"), { resource: "land", alone: true }), /only the capture lease/);
+    for (const id of ["ada", "bo"]) s.leases.release(s.who(id), s.capture);
+    const own = s.leases.acquire(s.who("cy"), s.capture);
+    assert.deepEqual([own.you.leaseId, own.holder?.alone], [s.cy.you.leaseId, true]);
+  } finally { s.done(); }
+});
+
+test("an office restart keeps a hold alone in line, and since when it was first", () => {
+  const s = draining("inbox.sqlite");
+  try {
+    s.db.close();
+    s.clock.advance(12 * MIN);
+    const db = openDatabase(join(s.paths.dir, "inbox.sqlite"));
+    try {
+      const leases = new Leases(db, s.port, s.clock.now);
+      assert.deepEqual(leases.status(s.who("ada"), s.capture).draining, { name: "Cy", until: "2026-10-04T10:30:00.000Z" });
+      for (const id of ["ada", "bo"]) leases.release(s.who(id), s.capture);
+      assert.equal(leases.status(s.who("ada"), s.capture).holder?.alone, true);
+    } finally { db.close(); }
+  } finally { s.done(); }
+});
+
 test("a lead of another repository sets, limits and revokes nothing here, though it names this one", () => {
   const s = setup();
   try {
@@ -847,6 +1014,7 @@ test("every notice, refusal, panel line and help names the resource it is about"
     for (const n of s.o.notices) assert.ok(!/capture/i.test(n.text), n.text);
     assert.match(LEASE_HELP, /land\s+the project's turn on its integration branch: hold it while you rebase onto the integration branch, re-run\s+the checks and land; small no-run landings acquire it too, briefly, so nobody moves the branch under a\s+holder/);
     assert.match(LEASE_HELP, /Hold limit 45 min by default/);
+    assert.match(LEASE_HELP, /--alone \(capture\) is for speed measurements only: it takes every slot, so nobody else captures/);
     assert.match(LEASE_HELP, /inbox lease acquire RESOURCE/);
     assert.ok(!/lease \w+ capture/.test(LEASE_HELP), "no command line assumes capture");
     assert.deepEqual(leaseSchemas.status.parse({ session: { harness: "claude", sessionId: "s" }, resource: "land" }).resource, "land");
@@ -863,7 +1031,8 @@ test("a database from before land keeps its capture rows: an old single-holder c
       VALUES ('/r/.git', 'capture', '/r', NULL, 'cl_1', 'ada', 'Ada', '2026-10-04T09:59:00.000Z', '2026-10-04T10:00:00.000Z', '2026-10-04T10:30:00.000Z');
       INSERT INTO capture_lease_queue (repo, resource, lease_id, agent_id, agent_name, joined_at) VALUES ('/r/.git', 'capture', 'cl_2', 'cy', 'Cy', '2026-10-04T10:01:00.000Z')`);
     migrateLeaseCapacity(db);
-    const before = db.prepare("SELECT * FROM capture_lease_holders UNION ALL SELECT seq, repo, resource, lease_id, agent_id, agent_name, run_id, run_team_id, reason, joined_at, NULL, NULL FROM capture_lease_queue").all().map((r) => ({ ...r }));
+    leaseAlone(db);
+    const before = db.prepare("SELECT * FROM capture_lease_holders UNION ALL SELECT seq, repo, resource, lease_id, agent_id, agent_name, run_id, run_team_id, reason, joined_at, NULL, NULL, alone FROM capture_lease_queue").all().map((r) => ({ ...r }));
     const port: LeaseOffice = { ...s.port, telemetry: null, repository: () => ({ common: "/r/.git", root: "/r", top: "/r" }) };
     const leases = new Leases(db, port, s.clock.now);
     const land = leases.acquire(s.who("bo"), { resource: "land" });
@@ -874,7 +1043,7 @@ test("a database from before land keeps its capture rows: an old single-holder c
     assert.equal(capture.holder?.expiresAt, "2026-10-04T10:30:00.000Z");
     assert.equal(capture.holdMinutes, 30, "an old capture row without a limit keeps capture's default");
     assert.deepEqual(capture.queue.map((w) => w.name), ["Cy"]);
-    const after = db.prepare("SELECT * FROM capture_lease_holders WHERE resource = 'capture' UNION ALL SELECT seq, repo, resource, lease_id, agent_id, agent_name, run_id, run_team_id, reason, joined_at, NULL, NULL FROM capture_lease_queue WHERE resource = 'capture'").all().map((r) => ({ ...r }));
+    const after = db.prepare("SELECT * FROM capture_lease_holders WHERE resource = 'capture' UNION ALL SELECT seq, repo, resource, lease_id, agent_id, agent_name, run_id, run_team_id, reason, joined_at, NULL, NULL, alone FROM capture_lease_queue WHERE resource = 'capture'").all().map((r) => ({ ...r }));
     assert.deepEqual(after, before);
   } finally { db.close(); s.done(); }
 });

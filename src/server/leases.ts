@@ -11,7 +11,9 @@
 // the holders are below it. A hold expires
 // after the project's limit (holder and lead are told), a holder whose pane is gone for good loses
 // it, and only the repository's standing-team lead can revoke. State is in SQLite, so a restart
-// keeps holder and queue. Telemetry and notices go out after the commit and can never change,
+// keeps holder and queue. A hold may be asked for alone (capture, for speed measurements): it waits in the same line, and
+// once first in it nobody is let in beside or before it until every place is empty; when they are not in time it is the
+// one that gives way, since a lost film costs more than a later measurement. Telemetry and notices go out after the commit and can never change,
 // delay or abort a lease operation.
 
 import type { DatabaseSync } from "node:sqlite";
@@ -19,7 +21,7 @@ import { atomic } from "./store/atomic.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
-import { LEASE_KINDS, MAX_CAPACITY, MAX_HOLD_MINUTES, type LeaseResource, type LeaseResult, type LeaseView } from "../shared/leases.ts";
+import { ALONE_MINUTES, DRAIN_MINUTES, LEASE_KINDS, MAX_CAPACITY, MAX_HOLD_MINUTES, type LeaseResource, type LeaseResult, type LeaseView } from "../shared/leases.ts";
 import type { Team, WorldAgent } from "../shared/types.ts";
 import { InboxError } from "./errors.ts";
 import { repository } from "./pipelines/candidate.ts";
@@ -38,7 +40,7 @@ const REPO_CACHE_MS = 5 * 60_000;
 
 type Repo = { common: string; root: string; top: string };
 type Row = Record<string, unknown>;
-type Who = { leaseId: string; agentId: string; name: string; runId: string | null; runTeamId: string | null; reason: string | null };
+type Who = { leaseId: string; agentId: string; name: string; runId: string | null; runTeamId: string | null; reason: string | null; alone: boolean };
 type Effects = { notices: Array<[string, string]>; uncollected: Uncollected[]; collected: string[]; notes: Array<{ runId: string | null; teamId: string | null; detail: Record<string, unknown> }>; changed: boolean };
 /** A grant the waiter's own --wait is expected to collect; `text` is what the agent is told when nothing does by `due`. */
 type Uncollected = { leaseId: string; agentId: string; text: string; due: number };
@@ -89,8 +91,13 @@ export class Leases {
     this.now = now;
   }
 
-  /** Granted at once when free; otherwise the caller joins the queue and hears its position. Idempotent; a new reason from a holder or waiter replaces the stored one. */
-  acquire(actor: WorldAgent, input: LeaseInput & { run?: string; reason?: string }): LeaseResult {
+  /**
+   * Granted at once when free; otherwise the caller joins the queue and hears its position. Idempotent; a new reason from a holder
+   * or waiter replaces the stored one. `alone` asks for every place. `again` is the place a `--wait` keeps asking for: once
+   * that is gone the answer is a refusal, never a new place.
+   */
+  acquire(actor: WorldAgent, input: LeaseInput & { run?: string; reason?: string; alone?: boolean; again?: string }): LeaseResult {
+    if (input.alone && input.resource !== "capture") throw new InboxError(400, "only the capture lease is held alone", "lease_alone_resource");
     const state = this.office.state();
     const place = this.place(actor, input);
     const run = input.run ? this.runFor(actor, input.run) : null;
@@ -101,15 +108,21 @@ export class Leases {
       const lease = this.lease(place);
       const held = this.holderRow(place, actor.id);
       const waiting = held ? undefined : this.entry(place, actor.id);
+      if (input.again && str((held ?? waiting)?.lease_id) !== input.again) throw new InboxError(409, `your request for ${this.project(place)}'s ${leaseName(place)} is no longer in line; ask again later`, "lease_place_gone");
+      if (input.alone && (held ?? waiting) && !Number((held ?? waiting)!.alone)) {
+        throw new InboxError(409, held ? `you hold one place of ${this.project(place)}'s ${leaseName(place)} already: release it with inbox lease release ${place.resource} (or let your dev server's render end), then ask for it alone`
+          : `you are in line for one place of ${this.project(place)}'s ${leaseName(place)} already: leave with inbox lease leave ${place.resource}, then ask for it alone`, "lease_alone_upgrade");
+      }
       if (held) fx.collected.push(str(held.lease_id));
       if (held || waiting) return this.rename(fx, place, held ? "capture_lease_holders" : "capture_lease_queue", (held ?? waiting)!, input.reason);
-      const who: Who = { leaseId: `cl_${randomUUID()}`, agentId: actor.id, name: actor.name, runId: run?.id ?? null, runTeamId: run?.teamId ?? null, reason: input.reason?.trim() || null };
+      const who: Who = { leaseId: `cl_${randomUUID()}`, agentId: actor.id, name: actor.name, runId: run?.id ?? null, runTeamId: run?.teamId ?? null, reason: input.reason?.trim() || null, alone: input.alone === true };
       const at = this.now().toISOString();
-      // The queue is first come first served: a free slot with someone waiting is filled by the sweep above, so it is free only when nobody waits.
-      if (this.holders(place).length < this.capacityOf(lease)) return this.grant(fx, place, who, at, false);
-      this.db.prepare(`INSERT INTO capture_lease_queue (repo, resource, lease_id, agent_id, agent_name, run_id, run_team_id, reason, joined_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(place.repo, place.resource, who.leaseId, who.agentId, who.name, who.runId, who.runTeamId, who.reason, at);
+      // The queue is first come first served: a free slot with someone waiting is filled by the sweep above, or kept empty for one who has it alone next.
+      if (!this.queue(place).length && this.open(place, lease, who.alone)) return this.grant(fx, place, who, at, false);
+      this.db.prepare(`INSERT INTO capture_lease_queue (repo, resource, lease_id, agent_id, agent_name, run_id, run_team_id, reason, alone, joined_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(place.repo, place.resource, who.leaseId, who.agentId, who.name, who.runId, who.runTeamId, who.reason, who.alone ? 1 : 0, at);
       this.note(fx, place, "join", who, { position: this.queue(place).length });
+      this.fill(fx, place);
     }, actor);
   }
 
@@ -161,18 +174,22 @@ export class Leases {
     return this.op(state, place, (fx) => {
       if (this.holderRow(place, actor.id)) throw new InboxError(409, `you hold the ${leaseName(place)}: release it with inbox lease release ${place.resource}`, "lease_held");
       const entry = this.entry(place, actor.id);
-      if (entry) this.dropEntry(fx, place, entry, "left");
+      if (!entry) return;
+      this.dropEntry(fx, place, entry, "left");
+      this.fill(fx, place);
     }, actor);
   }
 
-  /** The holder extends its hold by the project's limit from now. */
+  /** The holder extends its hold by the project's limit from now; one that has it alone only while nobody waits. */
   renew(actor: WorldAgent, input: LeaseInput): LeaseResult {
     const state = this.office.state();
     const place = this.place(actor, input);
     return this.op(state, place, (fx) => {
       const mine = this.holderRow(place, actor.id);
       if (!mine) this.notHolder(place, actor, "renew");
-      const expiresAt = new Date(this.now().getTime() + this.holdMs(this.lease(place))).toISOString();
+      const waiting = this.queue(place).length;
+      if (Number(mine!.alone) && waiting) throw new InboxError(409, `${waiting} ${waiting > 1 ? "wait" : "waits"} for ${this.project(place)}'s ${leaseName(place)}, and you have every place of it: it is yours until ${clock(str(mine!.expires_at))}, then ask again`, "lease_alone_waited");
+      const expiresAt = new Date(this.now().getTime() + this.holdMs(this.lease(place), !!Number(mine!.alone))).toISOString();
       this.db.prepare("UPDATE capture_lease_holders SET expires_at = ? WHERE seq = ?").run(expiresAt, Number(mine!.seq));
       fx.collected.push(str(mine!.lease_id));
       this.note(fx, place, "renew", this.who(mine!), { expiresAt });
@@ -328,6 +345,13 @@ export class Leases {
         if (lead && lead.agentId !== holder.agentId) fx.notices.push([lead.agentId, `${LEASE_KINDS[place.resource].label} lease: ${holder.name}'s hold on ${this.project(place)} expired after ${minutes} min without a release; ${after}.`]);
       }
     }
+    // First in line to have it alone, and the others are not done in time: it gives way, and the line behind it moves on.
+    for (let first = this.queue(place)[0]; first && Number(first.alone) && first.first_at != null && this.since(first.first_at) >= DRAIN_MINUTES * 60_000 && this.holders(place).length; first = this.queue(place)[0]) {
+      const names = this.holders(place).map((h) => str(h.agent_name)).join(" and ");
+      this.dropEntry(fx, place, first, "gave way");
+      fx.notices.push([str(first.agent_id), `You left the line for ${this.project(place)}'s ${leaseName(place)}: you asked for it alone, and after ${DRAIN_MINUTES} min ${names} still held it, so those waiting behind you are let in. Do not measure now; ask again later with inbox lease acquire ${place.resource} --alone.`]);
+      this.fill(fx, place);
+    }
     // Free slots with someone waiting (a raised capacity, a restart): the queue moves on.
     if (this.queue(place).length) this.fill(fx, place);
   }
@@ -342,13 +366,23 @@ export class Leases {
     return at - since >= GONE_MS;
   }
 
-  /** Grants the first in line while a slot is free, telling each whose own --wait is not still asking; returns who got one, in order. */
+  /** Whether one more may hold it now: an ordinary hold beside others up to the capacity, one alone only when nobody holds it. */
+  private open(place: Place, lease: Row, alone: boolean): boolean {
+    const holders = this.holders(place);
+    return alone ? !holders.length : holders.length < this.capacityOf(lease) && !holders.some((h) => Number(h.alone));
+  }
+
+  /** Grants the first in line while a slot is free for it, never one behind it, telling each whose own --wait is not still asking; returns who got one, in order. */
   private fill(fx: Effects, place: Place): Who[] {
     const granted: Who[] = [];
     for (;;) {
-      if (this.holders(place).length >= this.capacityOf(this.lease(place))) break;
       const next = this.db.prepare("SELECT * FROM capture_lease_queue WHERE repo = ? AND resource = ? ORDER BY seq LIMIT 1").get(place.repo, place.resource) as Row | undefined;
       if (!next) break;
+      if (!this.open(place, this.lease(place), !!Number(next.alone))) {
+        // From here its time to give way counts.
+        if (Number(next.alone) && next.first_at == null) this.db.prepare("UPDATE capture_lease_queue SET first_at = ? WHERE seq = ?").run(this.now().toISOString(), Number(next.seq));
+        break;
+      }
       this.db.prepare("DELETE FROM capture_lease_queue WHERE seq = ?").run(Number(next.seq));
       const who = this.who(next);
       this.grant(fx, place, who, str(next.joined_at), true);
@@ -361,6 +395,8 @@ export class Leases {
   /** What happened to the freed slot, for a notice: "it passed to Bo" / "<free>". */
   private after(place: Place, granted: Who[], passed: string, free: string): string {
     if (!granted.length) {
+      const first = this.queue(place)[0];
+      if (first && Number(first.alone)) return `${free[0] === free[0]!.toUpperCase() ? "It" : "it"} is kept empty for ${str(first.agent_name)}, who is next and has it alone`;
       if (this.capacityOf(this.lease(place)) === 1 || !this.holders(place).length) return free;
       return free[0] === free[0]!.toUpperCase() ? "A slot is free" : "a slot is free";
     }
@@ -375,31 +411,31 @@ export class Leases {
   private grant(fx: Effects, place: Place, who: Who, queuedAt: string, tell: boolean): void {
     const now = this.now();
     const lease = this.lease(place);
-    const expiresAt = new Date(now.getTime() + this.holdMs(lease)).toISOString();
-    this.db.prepare(`INSERT INTO capture_lease_holders (repo, resource, lease_id, agent_id, agent_name, run_id, run_team_id, reason, queued_at, granted_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(place.repo, place.resource, who.leaseId, who.agentId, who.name, who.runId, who.runTeamId, who.reason, queuedAt, now.toISOString(), expiresAt);
+    const expiresAt = new Date(now.getTime() + this.holdMs(lease, who.alone)).toISOString();
+    this.db.prepare(`INSERT INTO capture_lease_holders (repo, resource, lease_id, agent_id, agent_name, run_id, run_team_id, reason, alone, queued_at, granted_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(place.repo, place.resource, who.leaseId, who.agentId, who.name, who.runId, who.runTeamId, who.reason, who.alone ? 1 : 0, queuedAt, now.toISOString(), expiresAt);
     this.note(fx, place, "grant", who, { waitMs: Math.max(0, now.getTime() - Date.parse(queuedAt)), expiresAt });
     if (tell) {
-      const minutes = Math.round(this.holdMs(lease) / 60_000);
+      const minutes = Math.round(this.holdMs(lease, who.alone) / 60_000);
       const capacity = this.capacityOf(lease);
-      const slots = capacity > 1 ? ` (${this.holders(place).length} of ${capacity} slots in use)` : "";
+      const slots = capacity > 1 && !who.alone ? ` (${this.holders(place).length} of ${capacity} slots in use)` : "";
       const kind = LEASE_KINDS[place.resource];
-      const text = `${kind.label} lease granted: go ahead; release with inbox lease release ${place.resource}. It is ${this.project(place)}'s ${capacity > 1 ? `${kind.thing}, open to ${capacity} holders at once` : `one ${kind.thing}`} (${kind.does}), yours for ${minutes} min until ${clock(expiresAt)}${who.runId ? ` for run ${who.runId}` : ""}${slots}; extend with inbox lease renew ${place.resource}.`;
+      const text = `${kind.label} lease granted: go ahead; release with inbox lease release ${place.resource}. It is ${this.project(place)}'s ${who.alone ? `${kind.thing}, yours alone` : capacity > 1 ? `${kind.thing}, open to ${capacity} holders at once` : `one ${kind.thing}`} (${kind.does}), yours for ${minutes} min until ${clock(expiresAt)}${who.runId ? ` for run ${who.runId}` : ""}${slots}; extend with inbox lease renew ${place.resource}${who.alone ? " while nobody waits" : ""}.`;
       const asked = this.askedAgain.get(who.leaseId);
       if (asked !== undefined && now.getTime() - asked <= COLLECT_MS) fx.uncollected.push({ leaseId: who.leaseId, agentId: who.agentId, text, due: now.getTime() + COLLECT_MS });
       else fx.notices.push([who.agentId, text]);
     }
   }
 
-  private dropEntry(fx: Effects, place: Place, entry: Row, reason: "left" | "gone"): void {
+  private dropEntry(fx: Effects, place: Place, entry: Row, reason: "left" | "gone" | "gave way"): void {
     this.db.prepare("DELETE FROM capture_lease_queue WHERE seq = ?").run(Number(entry.seq));
     this.note(fx, place, "leave", this.who(entry), { reason, waitedMs: this.since(entry.joined_at) });
   }
 
   private note(fx: Effects, place: Place, action: string, who: Who, extra: Record<string, unknown>): void {
     fx.notes.push({ runId: who.runId, teamId: who.runTeamId, detail: {
-      source: "office", action, lease: who.leaseId, holder: who.name, agentId: who.agentId, resource: place.resource, repo: place.repo, ...(who.reason ? { purpose: who.reason } : {}), ...extra,
+      source: "office", action, lease: who.leaseId, holder: who.name, agentId: who.agentId, resource: place.resource, repo: place.repo, ...(who.reason ? { purpose: who.reason } : {}), ...(who.alone ? { alone: true } : {}), ...extra,
     } });
   }
 
@@ -488,11 +524,12 @@ export class Leases {
 
   /** A holder row and a queue row name the same things. */
   private who(row: Row): Who {
-    return { leaseId: str(row.lease_id), agentId: str(row.agent_id), name: str(row.agent_name), runId: opt(row.run_id), runTeamId: opt(row.run_team_id), reason: opt(row.reason) };
+    return { leaseId: str(row.lease_id), agentId: str(row.agent_id), name: str(row.agent_name), runId: opt(row.run_id), runTeamId: opt(row.run_team_id), reason: opt(row.reason), alone: !!Number(row.alone) };
   }
 
-  /** The lead's limit, or the resource's own default (capture 30 min, land 45). */
-  private holdMs(lease: Row): number {
+  /** The lead's limit, or the resource's own default (capture 30 min, land 45); one who has it alone gets at most ALONE_MINUTES. */
+  private holdMs(lease: Row, alone = false): number {
+    if (alone) return Math.min(this.holdMs(lease), ALONE_MINUTES * 60_000);
     return lease.hold_ms == null ? LEASE_KINDS[str(lease.resource) as LeaseResource].holdMinutes * 60_000 : Number(lease.hold_ms);
   }
 
@@ -508,12 +545,14 @@ export class Leases {
     const lease = this.lease(place);
     const name = (id: string, stored: string) => state.agents.find((a) => a.id === id)?.name ?? stored;
     const holders = this.holders(place).map((h) => ({ agentId: str(h.agent_id), name: name(str(h.agent_id), str(h.agent_name)), leaseId: str(h.lease_id),
-      since: str(h.granted_at), expiresAt: str(h.expires_at), runId: opt(h.run_id), reason: opt(h.reason) }));
+      since: str(h.granted_at), expiresAt: str(h.expires_at), runId: opt(h.run_id), reason: opt(h.reason), ...(Number(h.alone) ? { alone: true as const } : {}) }));
+    const first = this.queue(place)[0];
     return {
       resource: place.resource, repo: place.repo, root: place.root, project: this.project(place),
       holder: holders[0] ?? null, holders, capacity: this.capacityOf(lease),
       queue: this.queue(place).map((w, i) => ({ agentId: str(w.agent_id), name: name(str(w.agent_id), str(w.agent_name)), leaseId: str(w.lease_id),
-        position: i + 1, since: str(w.joined_at), runId: opt(w.run_id), reason: opt(w.reason) })),
+        position: i + 1, since: str(w.joined_at), runId: opt(w.run_id), reason: opt(w.reason), ...(Number(w.alone) ? { alone: true as const } : {}) })),
+      ...(first && Number(first.alone) && first.first_at != null ? { draining: { name: name(str(first.agent_id), str(first.agent_name)), until: new Date(Date.parse(str(first.first_at)) + DRAIN_MINUTES * 60_000).toISOString() } } : {}),
       holdMinutes: Math.round(this.holdMs(lease) / 60_000),
       lead: this.leadFor(place, state),
     };
@@ -525,15 +564,15 @@ export class Leases {
     const waiting = view.queue.find((w) => w.agentId === actor.id);
     const you: LeaseResult["you"] = mine ? { state: "held", position: null, leaseId: mine.leaseId }
       : waiting ? { state: "queued", position: waiting.position, leaseId: waiting.leaseId } : { state: "none", position: null, leaseId: null };
-    const line = (w: { name: string; runId: string | null }) => `${w.name}${w.runId ? ` (run ${w.runId})` : ""}`;
-    const queue = view.queue.length ? ` In line: ${view.queue.map((w) => `${w.position}. ${line(w)}`).join(", ")}.` : " Nobody is waiting.";
-    const taken = `${view.holders.length} of ${view.capacity} slots in use`;
+    const line = (w: { name: string; runId: string | null; alone?: true }) => `${w.name}${w.runId ? ` (run ${w.runId})` : ""}${w.alone ? ", alone" : ""}`;
+    const queue = view.queue.length ? ` In line: ${view.queue.map((w) => `${w.position}. ${line(w)}`).join(", ")}.${view.draining ? ` Nobody else is let in until ${view.draining.name} has had it alone, or gives way at ${clock(view.draining.until)}.` : ""}` : " Nobody is waiting.";
+    const taken = view.holders[0]?.alone ? "no other place is given" : `${view.holders.length} of ${view.capacity} slots in use`;
     const held = view.holders.length === 0 ? `${view.project}'s ${leaseName(place)} is free.`
       : view.capacity === 1 && view.holders.length === 1 ? `${line(view.holder!)} holds ${view.project}'s ${leaseName(place)} since ${clock(view.holder!.since)}, until ${clock(view.holder!.expiresAt)}.`
       : `${view.holders.map((h) => `${line(h)} (since ${clock(h.since)}, until ${clock(h.expiresAt)})`).join(", ")} ${view.holders.length > 1 ? "hold" : "holds"} ${view.project}'s ${leaseName(place)} (${taken}).`;
     const slots = view.capacity > 1 && mine ? ` (${taken})` : "";
     const text = mine
-      ? `You hold ${view.project}'s ${leaseName(place)} (since ${clock(mine.since)}, until ${clock(mine.expiresAt)}${mine.runId ? `, run ${mine.runId}` : ""})${slots}: go ahead; release with inbox lease release ${place.resource} as soon as you are done, or extend with inbox lease renew ${place.resource}.${queue}`
+      ? `You hold ${view.project}'s ${leaseName(place)} (since ${clock(mine.since)}, until ${clock(mine.expiresAt)}${mine.runId ? `, run ${mine.runId}` : ""})${slots}: go ahead; release with inbox lease release ${place.resource} as soon as you are done, or extend with inbox lease renew ${place.resource}${mine.alone ? " while nobody waits" : ""}.${queue}`
       : waiting
         ? `${held} You are #${waiting.position} in line: ${LEASE_KINDS[place.resource].wait}; the office tells you when it is yours.${queue}`
         : `${held}${queue}`;

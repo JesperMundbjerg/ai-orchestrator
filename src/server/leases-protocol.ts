@@ -1,5 +1,5 @@
 // Capture lease HTTP decoders, beside the domain like the pipeline's; any other field is a 400.
-import { fail, nonempty, object, oneOf, optional, positiveInteger, refine, sessionSchema, text, type Schema, type SessionInput } from "../shared/agent-protocol.ts";
+import { boolean, fail, nonempty, object, oneOf, optional, positiveInteger, refine, sessionSchema, text, type Schema, type SessionInput } from "../shared/agent-protocol.ts";
 import { LEASE_RESOURCES, type LeaseResource } from "../shared/leases.ts";
 
 type LeaseRequest = { session: SessionInput; resource: LeaseResource; repo?: string };
@@ -13,7 +13,7 @@ const base = { session: sessionSchema, resource: oneOf(LEASE_RESOURCES), repo: o
 const plain = only(object(base), ["session", "resource", "repo"]) as Schema<LeaseRequest>;
 
 export const leaseSchemas = {
-  acquire: only(object({ ...base, run: optional(bounded(128)), reason: optional(bounded(500)) }), ["session", "resource", "repo", "run", "reason"]) as Schema<LeaseRequest & { run?: string; reason?: string }>,
+  acquire: only(object({ ...base, run: optional(bounded(128)), reason: optional(bounded(500)), alone: optional(boolean), again: optional(bounded(128)) }), ["session", "resource", "repo", "run", "reason", "alone", "again"]) as Schema<LeaseRequest & { run?: string; reason?: string; alone?: boolean; again?: string }>,
   release: only(object({ ...base, ifReasonPrefix: optional(prefix) }), ["session", "resource", "repo", "ifReasonPrefix"]) as Schema<LeaseRequest & { ifReasonPrefix?: string }>,
   leave: plain,
   renew: plain,

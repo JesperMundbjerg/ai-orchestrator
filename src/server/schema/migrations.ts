@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads, messageUrgent, agentRanIn, sdkSessionUsageStop, agentTurnEnded, commentWorkStart, sessionPrograms];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads, messageUrgent, agentRanIn, sdkSessionUsageStop, agentTurnEnded, commentWorkStart, sessionPrograms, leaseAlone];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1207,4 +1207,13 @@ export function sessionPrograms(db: DatabaseSync): void {
     session TEXT NOT NULL, pid INTEGER NOT NULL, start TEXT NOT NULL, pgid INTEGER NOT NULL, led INTEGER NOT NULL CHECK (led IN (0, 1)),
     PRIMARY KEY (pid, start)
   )`);
+}
+
+/**
+ * Append-only migration 72: a hold on every place of a lease (leases.ts, `inbox lease acquire capture --alone`): the mark on a
+ * hold and on a place in line, and when that place came first in line, since it gives way when the others are not done in time.
+ */
+export function leaseAlone(db: DatabaseSync): void {
+  for (const table of ["capture_lease_holders", "capture_lease_queue"]) addColumn(db, table, "alone", "INTEGER NOT NULL DEFAULT 0 CHECK (alone IN (0, 1))");
+  addColumn(db, "capture_lease_queue", "first_at", "TEXT");
 }
