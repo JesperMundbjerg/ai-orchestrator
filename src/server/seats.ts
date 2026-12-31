@@ -97,6 +97,8 @@ export function leadShape(input: SeatInput, commands: readonly string[], now: ()
     tools: input.skills ? [...LEAD_TOOLS, SKILL_TOOL] : LEAD_TOOLS,
     agents: { research: RESEARCH_AGENT },
     allowedTools: [...leadAllowedTools(input.officeTools, commands), ...(input.skills ? [SKILL_TOOL] : [])],
+    // Its gate refuses every skill but the project's, so claude's own would only fill its list.
+    projectSkillsOnly: true,
     policy: leadHook(input.cwd, commands, now, lacks, input.notes),
     env: LEAD_ENV,
   };

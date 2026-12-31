@@ -115,6 +115,14 @@ test("no seat is offered claude's questionnaire: not crew, not a lead, not one w
   assert.deepEqual(claudeOptions(spec({ shape }), callbacks).disallowedTools, ["AskUserQuestion", "WebSearch"]);
 });
 
+test("claude's own skills are off for a seat that may use only its project's, and stay for any other", () => {
+  const lead = { seat: "lead" as const, systemPrompt: { parts: ["Lead prompt."] }, projectSkillsOnly: true };
+  const own = (options: ReturnType<typeof claudeOptions>) => (options.settings as { disableBundledSkills?: boolean }).disableBundledSkills;
+  assert.equal(own(claudeOptions(spec({ shape: lead }), callbacks)), true);
+  assert.equal(own(claudeOptions(spec({ shape: lead, session: { resume: "s-0" } }), callbacks)), true, "a resumed one too");
+  assert.equal(own(claudeOptions(spec(), callbacks)), undefined);
+});
+
 test("a resumed conversation is sent its prompt as composed now; a new one lets claude record it", () => {
   // Claude records a conversation's prompt on its first request and, unless told not to, sends that record on every
   // resume, so a session revived or moved into the office with a new seat or brief would run on its first one.
