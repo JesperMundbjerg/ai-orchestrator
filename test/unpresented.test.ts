@@ -6,9 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
+import { configureGit, defaultRunner, resetGitCache, type GitCall } from "../src/server/gitcache.ts";
 import { Unpresented, migrateUnpresented } from "../src/server/unpresented.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
-import { git } from "./helpers.ts";
+import { git, waitFor } from "./helpers.ts";
 
 const minute = 60_000;
 function setup(t: { after(fn: () => void): void }) {
@@ -418,4 +419,91 @@ test("standing teams without a worktree are excluded even when their lead works 
   await f.world.react(); f.advance(10 * minute); await f.world.react();
   assert.equal(f.notices().length, 0);
   assert.equal(f.world.state().teams.find((x) => x.id === team.id)!.unpresentedCommits, 0);
+});
+
+/** The office's git (gitcache.ts), read in the background: `held` keeps every read waiting until `release`, and `ran` lists them. */
+function backgroundGit(t: { after(fn: () => void): void }) {
+  const gate = { held: false, ended: 0, ran: [] as GitCall[], waiting: [] as Array<() => void>, release() { gate.held = false; for (const go of gate.waiting.splice(0)) go(); } };
+  configureGit({ nonblocking: true, runner: async (call) => {
+    gate.ran.push(call);
+    if (gate.held) await new Promise<void>((go) => gate.waiting.push(go));
+    try { return await defaultRunner(call); } finally { gate.ended++; }
+  } });
+  t.after(() => { gate.release(); configureGit({ nonblocking: false, runner: null, changed: null }); resetGitCache(); });
+  return gate;
+}
+
+/** A tracker on the background git with one commit counted and its lead idle for five minutes at the next tick. */
+async function dueInBackground(t: { after(fn: () => void): void }) {
+  const f = setup(t); f.commit();
+  await f.world.react(); // the team and its lead, while git still blocks
+  const gate = backgroundGit(t);
+  const said: string[] = [];
+  let announced = 0;
+  const tracker = new Unpresented(f.db, () => { announced++; });
+  const tick = () => tracker.tick(f.world.state(), f.now(), (_lead, text) => { said.push(text); });
+  tick();
+  await waitFor(() => tracker.count(f.path) === 1);
+  return { ...f, gate, said, tracker, tick, announced: () => announced };
+}
+
+test("a slow git does not hold the office during a tick, and what it says is counted when it is read", async (t) => {
+  const f = setup(t); f.commit(); await f.world.react();
+  const gate = backgroundGit(t); gate.held = true;
+  let announced = 0;
+  const tracker = new Unpresented(f.db, () => { announced++; });
+  const tick = () => tracker.tick(f.world.state(), f.now(), () => assert.fail("nothing is due"));
+  // No git process may run on the event loop: with every background read held, the tick still ends, having counted nothing.
+  assert.equal(tick(), false);
+  assert.ok(gate.ran.length > 0, "the read was started in the background");
+  assert.equal(tracker.sample(f.path, f.now()), undefined, "not read yet is not the same as nothing to show");
+  gate.release();
+  await waitFor(() => tracker.count(f.path) === 1);
+  assert.equal(announced, 1, "the snapshot is told of the new count");
+  assert.equal(tick(), true, "and the next tick has the office redrawn");
+  assert.equal(tick(), false);
+});
+
+test("in the background, a reminder waits for a read begun after it was due, and sees what was committed before that", async (t) => {
+  const f = await dueInBackground(t);
+  f.gate.held = true;
+  f.commit("Second cut");
+  f.advance(5 * minute); f.tick(); f.tick();
+  assert.deepEqual(f.said, [], "nothing is said on the count from before");
+  assert.equal(f.tracker.count(f.path), 1, "the last count stands while git is slow");
+  const latched = f.db.prepare("SELECT key FROM nudges WHERE key IN (?, ?)").all(`team-idle:${f.path}`, `presentation:${f.path}`);
+  assert.deepEqual(latched, [], "and nothing is latched");
+  f.gate.release();
+  await waitFor(() => { f.tick(); return f.said.length > 0; });
+  assert.match(f.said[0]!, /Unpresented work: 2 commits/);
+  assert.match(f.said[0]!, /whole team has been idle/);
+  f.tick(); f.tick();
+  assert.equal(f.said.length, 1);
+});
+
+test("in the background, a commit with its card made after the recheck was read stops the reminder", async (t) => {
+  const f = await dueInBackground(t);
+  const before = f.gate.ran.length;
+  f.advance(5 * minute); f.tick();
+  await waitFor(() => f.gate.ran.length >= before + 2 && f.gate.ended === f.gate.ran.length);
+  configureGit({ nonblocking: false }); f.commit("Second cut"); f.post("decide", "Which captions?"); configureGit({ nonblocking: true });
+  f.tick();
+  assert.deepEqual(f.said, [], "the read is from before the card, so it is read again");
+  await waitFor(() => { f.tick(); return f.tracker.count(f.path) === 2; });
+  f.tick();
+  assert.deepEqual(f.said, []);
+});
+
+test("in the background, git being read again never clears the count or what a team was told", async (t) => {
+  const f = await dueInBackground(t);
+  f.advance(5 * minute);
+  await waitFor(() => { f.tick(); return f.said.length > 0; });
+  const told = () => JSON.stringify([f.db.prepare("SELECT * FROM whole_team_idle").all(), f.db.prepare("SELECT * FROM unpresented_work").all(), f.db.prepare("SELECT * FROM nudges").all()]);
+  const before = told();
+  f.gate.held = true;
+  f.advance(2 * minute); f.tick();
+  // A restart has read nothing yet either.
+  new Unpresented(f.db).tick(f.world.state(), f.now(), () => assert.fail("nothing new is due"));
+  assert.equal(f.tracker.count(f.path), 1);
+  assert.equal(told(), before);
 });

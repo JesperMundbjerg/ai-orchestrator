@@ -4,6 +4,7 @@
 // what an explanation is measured against stays here (reminded head, lead and message; the idle episode's cutoff).
 import type { DatabaseSync } from "node:sqlite";
 import type { OfficeNotice, WorldAgent, WorldState, WorldTeam } from "../shared/types.ts";
+import { gitNonblocking, outsidePass, rethrowPending, runPass, settle } from "./gitcache.ts";
 import { Nudges } from "./nudges.ts";
 import { checkoutOf, git } from "./worktrees.ts";
 import { withInboxPath } from "./inboxtext.ts";
@@ -29,6 +30,10 @@ export function recordPresented(db: DatabaseSync, itemId: string, point: Present
 
 type History = { presented_head: string | null; reminded_head: string | null; reminded_lead: string | null; reminded_message: number | null };
 type Sample = { head: string; count: number; latest: string };
+/** What the office's own records say a count is measured against. `asked` also holds the open items' heads: what a reminder depends on. */
+type Facts = { presentedHead: string; fixes: string[]; presented: string; asked: string };
+/** `readAt` (its git facts are no older), `doneAt` and `order` belong to the background reads: when it began, ended, and which began last. */
+type Kept = { at: number; key: string; value: Sample | null; facts: Facts; readAt: number; doneAt: number; order: number };
 type TeamIdleHistory = { members: string | null; message_after: number | null; head: string | null };
 const MINUTE = 60_000;
 /** Both reminders of one project share this cooldown. */
@@ -39,7 +44,13 @@ const WHOLE_TEAM_IDLE = "Your whole team has been idle for 5 minutes. Present th
 
 export class Unpresented {
   private db: DatabaseSync;
-  private samples = new Map<string, { at: number; key: string; value: Sample }>();
+  private samples = new Map<string, Kept>();
+  /** Non-blocking office (gitcache.ts): the sample being read per project, and since when a reminder that is due wants a fresh one. */
+  private reading = new Map<string, { since: number; asked: string }>();
+  private wanted = new Map<string, number>();
+  private reads = 0;
+  /** A background read changed a count since the last tick: that tick has the office redrawn. */
+  private recounted = false;
   private idle = new Map<string, { lead: string; since: number }>();
   private teamIdle = new Map<string, { members: string; since: number }>();
   private teamWorking = new Map<string, Map<string, { since: number; rearmed: boolean }>>();
@@ -52,7 +63,7 @@ export class Unpresented {
     return this.db.prepare("SELECT * FROM unpresented_work WHERE path = ?").get(path) as History | undefined;
   }
 
-  count(path: string | null): number { return path ? this.samples.get(path)?.value.count ?? 0 : 0; }
+  count(path: string | null): number { return path ? this.samples.get(path)?.value?.count ?? 0 : 0; }
 
   /** The commits the team marked as the fix of a page comment: the comment shows them to the founder (markers.ts). */
   private fixes(teamId: string | undefined): string[] {
@@ -65,40 +76,97 @@ export class Unpresented {
     return Boolean(this.db.prepare("SELECT 1 FROM page_comments WHERE team_id = ? AND status = 'fixed' AND verification IS NULL LIMIT 1").get(teamId));
   }
 
+  private facts(path: string, teamId: string | undefined): Facts {
+    const presentedHead = this.history(path)?.presented_head ?? "";
+    const fixes = this.fixes(teamId);
+    const presented = [presentedHead, ...fixes].join(",");
+    const open = (this.db.prepare(`SELECT DISTINCT presented_head AS head FROM items WHERE presented_path = ? AND presented_head IS NOT NULL
+      AND state IN ('needs_attention', 'snoozed') ORDER BY 1`).all(path) as Array<{ head: string }>).map((r) => r.head);
+    return { presentedHead, fixes, presented, asked: `${presented};${open.join(",")}` };
+  }
+
+  /**
+   * The project's commits not shown yet, at most a minute old unless `force`. Null when there is nothing to count (no
+   * worktree, or a git that fails). In the non-blocking office git is never run here: the sample is read in the background
+   * (read), a plain one is the last one read, and a forced one only one read since it was first asked for, against the
+   * presentations and open items as they are now. Undefined is "not read yet", which is never "no work".
+   */
+  sample(path: string, now: number, force = false, teamId?: string): Sample | null | undefined {
+    const previous = this.samples.get(path);
+    const facts = this.facts(path, teamId);
+    const recent = previous !== undefined && now - previous.at < MINUTE && previous.facts.presented === facts.presented;
+    if (gitNonblocking()) {
+      if (!force) {
+        if (!recent && this.reading.get(path)?.asked !== facts.asked) this.read(path, now, Date.now(), facts);
+        return this.samples.get(path)?.value;
+      }
+      let since = this.wanted.get(path) ?? Date.now();
+      if (previous && previous.readAt >= since) {
+        if (previous.facts.asked === facts.asked && Date.now() - previous.doneAt < MINUTE) { this.wanted.delete(path); return previous.value; }
+        since = Date.now(); // Something was presented or asked since that read, or it is old by now.
+      }
+      this.wanted.set(path, since);
+      const busy = this.reading.get(path);
+      if (!busy || busy.since < since || busy.asked !== facts.asked) this.read(path, now, since, facts);
+      return undefined;
+    }
+    if (!force && recent) return previous.value;
+    try {
+      const measured = this.measure(path, facts);
+      if (!measured) { this.samples.delete(path); return null; }
+      this.samples.set(path, { at: now, ...measured, facts, readAt: 0, doneAt: 0, order: 0 });
+      return measured.value;
+    } catch { this.samples.delete(path); return null; }
+  }
+
   /** Count HEAD minus both base and presented ancestry (not a linear timestamp comparison), and minus the fixes the team's
    * page comments show: those commits only, never what came before them, so other work stays counted. Merges that are left
    * with nothing but such fixes are no work of their own.
    * Include base, presented HEAD and fixes in the cache key: merges, a new presentation and a new fix clear it too. */
-  sample(path: string, now: number, force = false, teamId?: string): Sample | null {
+  private measure(path: string, { presentedHead, fixes, presented }: Facts): { key: string; value: Sample } | null {
+    const checkout = checkoutOf(path);
+    if (!checkout?.linked) return null;
+    const head = git(path, ["rev-parse", "HEAD"]);
+    const base = git(checkout.repoRoot, ["rev-parse", "HEAD"]);
+    const key = `${head}:${base}:${presented}`;
     const previous = this.samples.get(path);
-    const presentedHead = this.history(path)?.presented_head ?? "";
-    const fixes = this.fixes(teamId);
-    const presented = [presentedHead, ...fixes].join(",");
-    if (!force && previous && now - previous.at < MINUTE && previous.key.endsWith(`:${presented}`)) return previous.value;
-    try {
-      const checkout = checkoutOf(path);
-      if (!checkout?.linked) { this.samples.delete(path); return null; }
-      const head = git(path, ["rev-parse", "HEAD"]);
-      const base = git(checkout.repoRoot, ["rev-parse", "HEAD"]);
-      const key = `${head}:${base}:${presented}`;
-      if (previous?.key === key) { previous.at = now; return previous.value; }
-      // A pruned old presented commit must not prevent detecting new work after a rewrite.
-      let known = false;
-      if (presentedHead) { try { git(path, ["cat-file", "-e", `${presentedHead}^{commit}`]); known = true; } catch {} }
-      const range = [head, "--not", base, ...(known ? [presentedHead] : [])];
-      let count = Number(git(path, ["rev-list", "--count", ...range]));
-      let latest = "";
-      if (count && fixes.length) {
-        const left = git(path, ["log", "--format=%H%x09%P%x09%h %s", ...range]).split("\n").map((line) => line.split("\t"))
-          .filter(([sha]) => !fixes.some((fix) => sha!.startsWith(fix)));
-        const work = left.some(([, parents]) => !parents!.includes(" ")) ? left : [];
-        count = work.length;
-        latest = work[0]?.slice(2).join("\t") ?? "";
-      } else if (count) latest = git(path, ["log", "-1", "--format=%h %s", ...range]);
-      const value = { head, count, latest };
-      this.samples.set(path, { at: now, key, value });
-      return value;
-    } catch { this.samples.delete(path); return null; }
+    if (previous?.value && previous.key === key) return { key, value: previous.value };
+    // A pruned old presented commit must not prevent detecting new work after a rewrite.
+    let known = false;
+    if (presentedHead) { try { git(path, ["cat-file", "-e", `${presentedHead}^{commit}`]); known = true; } catch (err) { rethrowPending(err); } }
+    const range = [head, "--not", base, ...(known ? [presentedHead] : [])];
+    let count = Number(git(path, ["rev-list", "--count", ...range]));
+    let latest = "";
+    if (count && fixes.length) {
+      const left = git(path, ["log", "--format=%H%x09%P%x09%h %s", ...range]).split("\n").map((line) => line.split("\t"))
+        .filter(([sha]) => !fixes.some((fix) => sha!.startsWith(fix)));
+      const work = left.some(([, parents]) => !parents!.includes(" ")) ? left : [];
+      count = work.length;
+      latest = work[0]?.slice(2).join("\t") ?? "";
+    } else if (count) latest = git(path, ["log", "-1", "--format=%h %s", ...range]);
+    return { key, value: { head, count, latest } };
+  }
+
+  /** Reads a sample in the background from git facts read since `since` (gitcache.ts). Until it is kept, the last one stands. */
+  private read(path: string, now: number, since: number, facts: Facts): void {
+    const order = ++this.reads;
+    const entry = { since, asked: facts.asked };
+    this.reading.set(path, entry);
+    const attempt = () => outsidePass(() => runPass(() => this.measure(path, facts), { horizon: since, decide: true }));
+    const keep = (pass: ReturnType<typeof attempt>): boolean => {
+      if (pass.waits.length) return false;
+      // One that began later may have ended first: an older HEAD after a newer one would look like new work.
+      if ((this.samples.get(path)?.order ?? 0) > order) return true;
+      const before = this.count(path);
+      const measured = pass.value ?? null;
+      this.samples.set(path, { at: now, key: measured?.key ?? "", value: measured?.value ?? null, facts, readAt: since, doneAt: Date.now(), order });
+      if (this.count(path) !== before) { this.recounted = true; this.changed(); }
+      return true;
+    };
+    const ended = () => { if (this.reading.get(path) === entry) this.reading.delete(path); };
+    const first = attempt();
+    if (keep(first)) ended();
+    else void settle(`unpresented:${path}:${order}`, first.waits, () => attempt().waits, () => { keep(attempt()); }).finally(ended);
   }
 
   private lastMessage(): number {
@@ -175,8 +243,10 @@ export class Unpresented {
   }
 
   private observe(state: WorldState, now: number, notice: (leadId: string, text: string, v2: OfficeNotice) => void): boolean {
-    let changed = false;
+    let changed = this.recounted;
+    this.recounted = false;
     const active = new Set<string>();
+    const due = new Set<string>();
     for (const team of state.teams) {
       if (team.standing || !team.path) continue;
       active.add(team.path);
@@ -200,7 +270,10 @@ export class Unpresented {
       if (sample?.count || wholeTeam) {
         // Revalidate before sending: a decision or new commit may have appeared inside the
         // polling window. A whole-team reminder must include newly unpresented work too.
+        due.add(team.path);
         const fresh = this.sample(team.path, now, true, team.id);
+        // Not read yet: nothing is said or latched, and a later tick asks again.
+        if (fresh === undefined) continue;
         changed ||= (sample?.count ?? 0) !== (fresh?.count ?? 0);
         sample = fresh;
         // Consume a HEAD change found by revalidation before latching this reminder;
@@ -228,6 +301,8 @@ export class Unpresented {
       notice(lead.id, withInboxPath(reasons.join("\n\n")), { about: wholeTeam ? "team-idle" : "unpresented", text: v2.join(" ") });
     }
     for (const path of this.idle.keys()) if (!active.has(path)) this.idle.delete(path);
+    // A reminder that is no longer due asks afresh when it is due again.
+    for (const path of this.wanted.keys()) if (!due.has(path)) this.wanted.delete(path);
     for (const path of this.samples.keys()) if (!active.has(path)) this.samples.delete(path);
     for (const path of this.teamIdle.keys()) if (!active.has(path)) this.teamIdle.delete(path);
     for (const path of this.teamWorking.keys()) if (!active.has(path)) this.teamWorking.delete(path);
