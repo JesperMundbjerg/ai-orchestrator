@@ -14,6 +14,8 @@ import type { EffortLevel, McpStdioServerConfig, PermissionResult } from "@anthr
 import type { Said } from "../../shared/envelope.ts";
 import type { ConversationEntry, Harness, PermissionAnswerGiven, PermissionItem, Presence, SessionHookSet, SessionInput } from "../../shared/types.ts";
 import type { CutSession, LiveAgent, SessionPlace } from "../agent-source.ts";
+import { backgroundWork } from "../background-work.ts";
+import { PROCESSES } from "./restart-mark.ts";
 import { AgentStartingError, PICKING_UP_MS, UnconfirmedError } from "../agent-starting.ts";
 import { carriedEffort } from "../crewtree.ts";
 import { InboxError } from "../errors.ts";
@@ -281,6 +283,12 @@ export interface ProgramOwner {
   runs: boolean;
 }
 
+/** What a session was started on: its restart that fails goes back to it (move.ts `again`). `instructions` undefined: not known. */
+export interface StartedOn {
+  instructions: ProjectInstructions | null | undefined;
+  hooks: HookSetRef | null;
+}
+
 /** A session stopped on its usage limit, for limit-resume.ts. */
 export interface StoppedOnUsage {
   handle: string;
@@ -314,6 +322,8 @@ interface Entry {
   /** A shell command of its runs now, and one ran in this turn (programs.ts). */
   commands: boolean;
   ranCommands: boolean;
+  /** What claude says it runs in the background, by its own description; null until a claude that was joined says it. */
+  background: string[] | null;
   /** Its harness answered something while it was being joined: a turn ran since the office before this one. */
   ranOn: boolean;
   /** Deliveries written and not yet taken in, by uuid. */
@@ -376,6 +386,9 @@ export class SdkSource {
   /** Records opened to resume a given conversation: their start is refused when claude has no record of it. */
   private readonly resumeOnly = new Set<string>();
   private readonly memory = new Map<string, Map<string, unknown>>();
+  /** Records whose start is to be on what an earlier session had (`startOn`). */
+  private readonly startsOn = new Map<string, StartedOn>();
+  private joining: Promise<unknown> = Promise.resolve();
   /** What each running session was given at its start, and whether its rules are the current ones (agentgiven.ts). */
   readonly given = new Given({
     session: (handle) => {
@@ -856,6 +869,33 @@ export class SdkSource {
     return record?.state === "cut" && !this.entries.has(record.id) ? record : null;
   }
 
+  record(handle: string): SdkSessionRecord | null {
+    return this.sessions.get(recordId(handle));
+  }
+
+  /**
+   * What a restart of a running session needs before it ends: that one could start in its folder now (its harness is there,
+   * its project's hooks can be read; throws why not), what it still runs in the background (null: the Mac did not say), and
+   * what it was started on.
+   */
+  async beforeAgain(handle: string): Promise<{ work: string[] | null; on: StartedOn }> {
+    const entry = this.entries.get(recordId(handle));
+    if (!entry) throw new AgentStartingError(`${handle} is not running`);
+    const { record } = entry;
+    await this.runtime.person(record.cwd, record.harness, "start");
+    readHookSet(record.cwd);
+    const instructions = await this.given.rulesOf(handle);
+    const pid = this.sessions.get(record.id)?.harnessPid;
+    const table = pid ? await PROCESSES.list().catch(() => "") : "";
+    const work = pid && table ? [...new Set([...(entry.background ?? []), ...backgroundWork(table, pid)])] : null;
+    return { work, on: { instructions, hooks: record.hooks } };
+  }
+
+  /** The session `open` made is to start on what an earlier one had, not on what its folder has now. */
+  startOn(handle: string, on: StartedOn): void {
+    this.startsOn.set(recordId(handle), on);
+  }
+
   /** Ends a cut session's record; what may still run of it (a failed reattach leaves its keeper) is ended first, by its record. */
   async endCut(handle: string, why: string): Promise<boolean> {
     const id = recordId(handle);
@@ -908,7 +948,7 @@ export class SdkSource {
       this.sessions.ended(id, errorText(err));
       throw err;
     }
-    await this.run(this.sessions.get(id)!, "start", start);
+    await this.run(this.sessions.get(id)!, "start", start).finally(() => this.startsOn.delete(id));
   }
 
   /**
@@ -1076,7 +1116,18 @@ export class SdkSource {
    * On office start: reattach every session whose keeper still runs; the others are cut or ended by their records. Returns
    * the ones found cut, with what each was doing, for an office started at login to resume (login-resume.ts).
    */
-  async start(): Promise<CutAway[]> {
+  start(): Promise<CutAway[]> {
+    const joined = this.join();
+    this.joining = joined.catch(() => {});
+    return joined;
+  }
+
+  /** Resolves once every session a start found running is joined, or could not be. */
+  async joined(): Promise<void> {
+    await this.joining;
+  }
+
+  private async join(): Promise<CutAway[]> {
     const found = this.sessions.recover();
     for (const line of [...found.signalled, ...found.refused]) this.log(`sdk: ${line}`);
     for (const record of [...found.cut, ...found.ended]) this.options.permissions?.sessionGone(record.id, "the session stopped while the office was away");
@@ -1129,7 +1180,7 @@ export class SdkSource {
       connection = await this.runtime.connect(record, how, (through) => driver?.gap(through));
       let markGone!: () => void;
       const gone = new Promise<void>((resolve) => (markGone = resolve));
-      const entry: Entry = { record, driver: null as unknown as SessionDriver, connection, person, hooks, running: this.runningModel(record, how, person), stop: how === "attach" ? record.usageStop : null, interrupted: false, turnAt: null, commands: false, ranCommands: false, ranOn: false, receipts: new Map(), gone, markGone };
+      const entry: Entry = { record, driver: null as unknown as SessionDriver, connection, person, hooks, running: this.runningModel(record, how, person), stop: how === "attach" ? record.usageStop : null, interrupted: false, turnAt: null, commands: false, ranCommands: false, background: how === "start" ? [] : null, ranOn: false, receipts: new Map(), gone, markGone };
       const made = { record, how, person, connection, resume, hooks, onEvent: (event: DriverEvent) => this.take(entry, event) };
       driver = record.harness === "pi" ? this.piDriver(made, start as PiStart | null) : this.claudeDriver(made, start as SdkStart | null);
       entry.driver = driver;
@@ -1168,9 +1219,12 @@ export class SdkSource {
   private hooks(record: SdkSessionRecord, how: "start" | "attach"): Hooks | null {
     const root = this.sessions.hooksFolder();
     if (how === "start") {
-      let read: ReturnType<typeof readHookSet>;
-      try { read = readHookSet(record.cwd); } catch (err) { throw new AgentStartingError(`the project's hooks could not be read, so nothing was started: ${errorText(err)}`); }
-      record.hooks = read ? keepHookSet(root, read) : null;
+      const before = this.startsOn.get(record.id);
+      let read: ReturnType<typeof readHookSet> = null;
+      if (!before) {
+        try { read = readHookSet(record.cwd); } catch (err) { throw new AgentStartingError(`the project's hooks could not be read, so nothing was started: ${errorText(err)}`); }
+      }
+      record.hooks = before ? before.hooks : read ? keepHookSet(root, read) : null;
       this.sessions.hooksRun(record.id, record.hooks);
     }
     if (!record.hooks) return null;
@@ -1204,7 +1258,8 @@ export class SdkSource {
     const attribution = how === "start" ? committedAttribution(record.cwd) : null;
     // On a reattach a lead's shape is made again, so claude registers its policy hook with this office.
     const shape = record.seat === "lead" ? this.leadSeat(record, how, { ...seat, skills: !!skills }) : crewShape(seat);
-    const instructions = projectInstructions(record.cwd);
+    const before = this.startsOn.get(record.id)?.instructions;
+    const instructions = before === undefined ? projectInstructions(record.cwd) : before;
     if (how === "start") {
       const prompt = shape.systemPrompt;
       this.keepGiven(record, instructions, "parts" in prompt ? prompt.parts.filter((part) => part !== DYNAMIC_BOUNDARY).join("\n\n") : prompt.append, stagedNames(skills));
@@ -1387,6 +1442,9 @@ export class SdkSource {
     }
     if (event.type === "message") {
       if (entry.running?.read(event.message as Parameters<RunningModel["read"]>[0])) this.modelLearnt(entry);
+      if (event.message.type === "system" && event.message.subtype === "background_tasks_changed") {
+        entry.background = event.message.tasks.filter((task) => !task.ambient).map((task) => task.description || task.task_type);
+      }
       if (event.message.type === "rate_limit_event") {
         const reading = limitReading(event.message.rate_limit_info);
         if (reading) this.options.used?.(reading);

@@ -12,6 +12,7 @@
 // git directory changed, and a folder's rules are read again only when their size or time did, so a look costs some stats.
 
 import { createHash } from "node:crypto";
+import { open } from "node:fs/promises";
 import { createReadStream, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import type { WorldAgent } from "../shared/types.ts";
@@ -184,6 +185,31 @@ export async function recordedStart(path: string, since: string, from = 0, resum
   return out;
 }
 
+const TAIL_BYTES = 2 * 1024 * 1024;
+
+/** How large the conversation was at its last reply, as claude counted it; null when its last lines do not say, or it was shortened since. */
+export async function conversationTokens(path: string): Promise<number | null> {
+  const file = await open(path, "r");
+  try {
+    const { size } = await file.stat();
+    const tail = Buffer.alloc(Math.min(size, TAIL_BYTES));
+    await file.read(tail, 0, tail.length, size - tail.length);
+    for (const line of tail.toString("utf8").split("\n").reverse()) {
+      if (!line.includes('"usage"') && !line.includes("compact_boundary")) continue;
+      let entry: { type?: string; subtype?: string; isSidechain?: boolean; message?: { model?: string; usage?: Record<string, unknown> } };
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (entry.subtype === "compact_boundary") return null;
+      const usage = entry.type === "assistant" && !entry.isSidechain && entry.message?.model !== "<synthetic>" ? entry.message?.usage : null;
+      if (!usage) continue;
+      const sum = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"].reduce((n, k) => n + (typeof usage[k] === "number" ? usage[k] : 0), 0);
+      return sum || null;
+    }
+    return null;
+  } finally {
+    await file.close();
+  }
+}
+
 /** The rules on a project's shared branch now, and the versions it had, the newest first. */
 interface Shared {
   branch: string;
@@ -325,7 +351,20 @@ export class Given {
     const { hash } = await this.hadBy(session);
     const rules = await this.compare(session.record.cwd, hash);
     if (rules.state !== "older" && rules.state !== "other") return null;
-    return { agentId: agent.id, state: rules.state, behind: rules.behind, writtenAt: rules.writtenAt, branch: rules.branch!, restart: rules.restart! };
+    return { agentId: agent.id, state: rules.state, behind: rules.behind, writtenAt: rules.writtenAt, branch: rules.branch!, restart: rules.restart!, canRestart: session.record.harness === "claude" };
+  }
+
+  /** The rules a running session was given, as recorded; undefined when that is not known. */
+  async rulesOf(handle: string): Promise<ProjectInstructions | null | undefined> {
+    const session = this.o.session(handle);
+    if (!session) return undefined;
+    const had = await this.hadBy(session);
+    if (had.hash === undefined) return undefined;
+    const kept = readJson<Kept>(join(session.folder, KEPT));
+    const start = kept ? null : (await this.recorded(session, had))?.start;
+    if (!kept && !start) return undefined;
+    const rules = kept ? kept.rules : rulesIn(start!);
+    return rules && { path: join(session.record.cwd, rules.file), content: rules.text };
   }
 
   private hadBy(session: GivenSession): Promise<Had> {
@@ -357,9 +396,13 @@ export class Given {
     return had;
   }
 
+  private transcript({ home, record: { harness, sessionId, cwd } }: GivenSession): string | null {
+    return harness === "claude" && sessionId ? locateTranscript(home, cwd, sessionId) : null;
+  }
+
   private recorded(session: GivenSession, had: Had | null): Promise<Recorded | null> {
-    const { harness, sessionId, cwd, createdAt } = session.record;
-    const path = harness === "claude" && sessionId ? locateTranscript(session.home, cwd, sessionId) : null;
+    const { createdAt } = session.record;
+    const path = this.transcript(session);
     if (!path) return Promise.resolve(null);
     const read = this.line.then(() => recordedStart(path, createdAt, had?.from ?? 0, had?.resumed)).catch(() => null);
     this.line = read;
@@ -399,13 +442,14 @@ export class Given {
     const out: AgentGiven = {
       agentId: agent.id, inOffice: !!session, startedAt: null, folder: agent.cwd, branchThen: null, branchNow: checkout && currentBranch(checkout),
       rules: { state: "unknown", file: null, version: null, writtenAt: null, behind: null, branch: null, currentAt: null, restart: null, why: "The office does not run its session, so it kept nothing of its start.", text: null },
-      skills: null, helpers: null, tools: null, toolsLater: [], start: null, first: null,
+      skills: null, helpers: null, tools: null, toolsLater: [], start: null, first: null, conversationTokens: null,
     };
     if (!session) return out;
     const { record, folder } = session;
     const had = await this.hadBy(session);
     const kept = readJson<Kept>(join(folder, KEPT));
     const recorded = await this.recorded(session, had);
+    const path = this.transcript(session);
     const rules = kept ? kept.rules : recorded?.start ? rulesIn(recorded.start) : null;
     const names = (list: string[] | undefined): GivenNames | null => (list ? { names: list.map((name) => ({ name, chars: null })), chars: null } : null);
     const start = recorded?.start ? { text: recorded.start, from: "claude" as const } : kept ? { text: kept.brief, from: "office" as const } : null;
@@ -422,6 +466,7 @@ export class Given {
       toolsLater: recorded?.toolsLater ?? [],
       start: start && { ...start, text: withoutSecrets(start.text) },
       first: recorded?.first ? withoutSecrets(recorded.first) : null,
+      conversationTokens: path ? await conversationTokens(path).catch(() => null) : null,
     };
   }
 }

@@ -11,9 +11,12 @@
 // A new session that asks something in its terminal instead of getting ready is left there, unanswered (`Waiting`): the
 // office starts nothing beside it, says what stands there, and finishes the restart once a person has answered.
 // A restart the office itself was stopped in is picked up by the next office from a mark on disk (`unfinished`).
+// A session in the office is also started again there, on the same conversation, so that it reads its folder's rules as they
+// are now (`again`): the founder's press, never the office's own doing.
 // The same composition starts again in the office a session a reboot cut (`resumeCut`, for login-resume.ts).
 
 import { basename } from "node:path";
+import type { AgentStartedAgain } from "../../shared/agentgiven.ts";
 import type { AgentMoved, AgentRestarted, Harness, SessionInput, TerminalAsks, WorldAgent } from "../../shared/types.ts";
 import type { LiveAgent, SessionPlace } from "../agent-source.ts";
 import { briefFlags, hookSettings, resumeFlags } from "../briefs.ts";
@@ -22,6 +25,7 @@ import { InboxError } from "../errors.ts";
 import { within } from "../teamstore.ts";
 import { talkFlags } from "../talkflags.ts";
 import type { RestartMark, RestartMarks } from "./restart-mark.ts";
+import type { StartedOn } from "./sdk-source.ts";
 import type { CutTry, SdkSessionRecord } from "./sessions.ts";
 
 const FREE: ReadonlySet<string> = new Set(["idle", "done"]);
@@ -59,7 +63,21 @@ export interface MoveOffice {
   cutRecord?(handle: string): SdkSessionRecord | null;
   /** A cut session's start failed: its new record is the cut one now. */
   leftCut?(handle: string, why: string, was: SdkSessionRecord): void;
+  /** For `again` (sdk-source.ts says what each does). */
+  canPrompt?(handle: string): Promise<boolean>;
+  record?(handle: string): SdkSessionRecord | null;
+  beforeAgain?(handle: string): Promise<{ work: string[] | null; on: StartedOn }>;
+  startOn?(handle: string, on: StartedOn): void;
+  joined?(): Promise<void>;
+  endedAsCut?(handle: string, why: string): boolean;
 }
+
+/** The mark of a session's restart in the office: the session that ends, and the one that was to take its place. */
+interface OfficeMark extends RestartMark {
+  handle: string;
+  to?: string;
+}
+const inOffice = (mark: RestartMark): mark is OfficeMark => typeof (mark as Partial<OfficeMark>).handle === "string";
 
 /** The agent of a session, as starting it again needs it: a member who is offline is known by its record only. */
 export type KnownAgent = Pick<WorldAgent, "id" | "name" | "role" | "teamId" | "paneId">;
@@ -83,6 +101,8 @@ export interface MoveOptions {
   brief?: (agentId: string, cwd: string, talk: 1 | 2) => string | null;
   /** Keeps the talk version the agent's session reads (messages.ts setTalk). */
   setTalk?: (agentId: string, talk: 1 | 2) => void;
+  /** Whether the agent holds a lease (capture, land) or waits in line for one (leases.ts). */
+  leased?: (agentId: string) => boolean;
   /** Whether the office is typing something into the agent now. */
   typing?: (agentId: string) => boolean;
   /** How long a restarted session's tools may take to answer the office. */
@@ -137,6 +157,9 @@ const PANE_OURS_MS = 10 * 60_000;
 /** A restarted session is there and not ready: it asks something in its terminal, or herdr cannot tell what it does. */
 class Waiting extends Error {}
 
+/** A start that failed and left something running: nothing else may start on its conversation. */
+class Lingers extends Error {}
+
 /** A session's pane now: free, asking (herdr: blocked), there but neither, gone, or not to be told. */
 type PaneState = "free" | "asks" | "busy" | "gone" | "unknown";
 
@@ -151,7 +174,7 @@ export class Moves {
   private stopped = false;
 
   constructor(options: MoveOptions) {
-    this.o = { changed: () => {}, held: () => new Set(), lowered: () => {}, talk: () => 1, brief: () => null, known: () => null, crewWorktree: () => true, setTalk: () => {}, marks: { read: () => null, write: () => {}, clear: () => {} }, runs: async () => ({ unsure: "this office cannot tell" }), booted: () => 0, quietMs: 10_000, typing: () => false, readsMs: 60_000, steadyMs: 2_000, askedMs: 1_000, tell: () => {}, goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
+    this.o = { changed: () => {}, held: () => new Set(), lowered: () => {}, talk: () => 1, brief: () => null, known: () => null, crewWorktree: () => true, setTalk: () => {}, marks: { read: () => null, write: () => {}, clear: () => {} }, runs: async () => ({ unsure: "this office cannot tell" }), booted: () => 0, quietMs: 10_000, leased: () => false, typing: () => false, readsMs: 60_000, steadyMs: 2_000, askedMs: 1_000, tell: () => {}, goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
   }
 
   /** Where the founder can move `agent` (its capability): what can be read without the disk. Whether it is free is the move's check. */
@@ -239,6 +262,151 @@ export class Moves {
     }
   }
 
+  /**
+   * Starts a session in the office again, on the same conversation, with its name, folder, model and effort kept: it reads its
+   * folder's rules as they are now. On the founder's word only, one at a time, and one restart of any kind at a time. Its
+   * messages are held from before the first check until it is over. Everything that can refuse, or keep a new session from
+   * starting, is asked before the running one ends. One that does not start is started once more on what it had; when that
+   * fails too its record is a cut one, so it can be brought back. An office stopped meanwhile leaves the mark for the next.
+   */
+  async again(agentId: string): Promise<AgentStartedAgain> {
+    const agent = this.o.agents().find((a) => a.id === agentId);
+    if (!agent) throw new InboxError(404, "no such agent");
+    if (this.underway) throw new InboxError(409, `${this.o.agents().find((a) => a.id === this.underway!.agentId)?.name ?? "another agent"} is being restarted; one at a time`);
+    if (this.moving.has(agentId)) throw new InboxError(409, `${agent.name} is being moved`);
+    this.moving.add(agentId);
+    this.underway = { agentId, sessionId: null, pane: null, mark: null };
+    try {
+      return await this.restartInOffice(agent);
+    } finally {
+      this.over(agentId);
+    }
+  }
+
+  private async restartInOffice(agent: WorldAgent): Promise<AgentStartedAgain> {
+    const office = this.o.office;
+    const handle = agent.paneId;
+    if (!handle?.startsWith(SDK)) throw new InboxError(409, `${agent.name} does not run in the office, so the office cannot restart it`);
+    this.refuseCommon(agent);
+    const held = office.session(handle);
+    const record = office.record?.(handle);
+    if (!held?.sessionId || !held.name || !record || !office.beforeAgain || !office.canPrompt) throw new InboxError(409, `the office has no conversation of ${agent.name}'s to start again`);
+    const at = placed({ agent, name: held.name, cwd: held.cwd, sessionId: held.sessionId, ...this.known(agent, held.model ?? agent.model?.id, held.effort, "choose it in its panel, then restart it") });
+    this.args(at); // a lead whose brief cannot be composed is refused here
+    if (!(await office.recorded(at.cwd, at.sessionId))) throw new InboxError(409, `claude has no record of ${agent.name}'s conversation yet, so it could not be resumed`);
+    const { work, on } = await office.beforeAgain(handle).catch((err: Error) => { throw new InboxError(409, `${agent.name} was not restarted, since it could not start again now: ${err.message}`); });
+    if (!work) throw new InboxError(409, `the office cannot see what ${agent.name}'s session runs in the background, so it was not restarted`);
+    if (work.length) throw new InboxError(409, `${agent.name} still runs something in the background (${work.join(", ")}), which would stop: let it finish first`);
+    // Last, and nothing is awaited between these and the session's end.
+    const free = await office.canPrompt(handle);
+    const now = this.o.agents().find((a) => a.id === agent.id);
+    if (!free || !now || now.paneId !== handle || !FREE.has(now.status) || this.o.typing(agent.id)) throw new InboxError(409, `${agent.name} is working; restart it once it is idle`);
+    if (this.o.held().has(agent.id)) throw new InboxError(409, `${agent.name} is being switched to another harness`);
+    if (this.o.leased(agent.id)) throw new InboxError(409, `${agent.name} holds a capture or landing slot, or waits in line for one; restart it after that`);
+    this.goOn();
+    const talk = this.o.talk(agent.id);
+    this.underway!.sessionId = at.sessionId;
+    this.mark({ agentId: agent.id, name: at.name, cwd: at.cwd, sessionId: at.sessionId, model: at.model, effort: at.effort, was: talk, talk, pane: null, at: Date.now(), handle });
+    try {
+      await office.closePane(handle);
+    } catch (err) {
+      this.goOn();
+      if (office.session(handle)) throw new InboxError(502, `${agent.name} was not restarted (${(err as Error).message}), so it runs as before`);
+    }
+    this.goOn();
+    if (!(await office.released(handle))) {
+      this.goOn();
+      office.endedAsCut?.(handle, "its restart ended it, and its claude had not exited");
+      throw this.down(agent, "was ended for its restart, but its claude has not exited yet, so nothing was started beside it");
+    }
+    try {
+      await this.startAgain(at, record);
+      return { agentId: agent.id };
+    } catch (err) {
+      this.goOn();
+      const why = (err as Error).message;
+      if (err instanceof Lingers) throw this.down(agent, `did not start again (${why})`);
+      const back = await this.startAgain(at, record, on).then(() => null, (e: Error) => e.message);
+      this.goOn();
+      // Its record is a cut one whichever start failed, so it can be brought back.
+      if (back !== null) office.endedAsCut?.(handle, `did not start again: ${back}`);
+      if (back !== null) throw this.down(agent, `did not start again (${why}), nor on what it had (${back})`);
+      throw new InboxError(502, `${agent.name} did not start with the rules in its folder (${why}), so it runs again ${on.instructions === undefined ? "as its folder is now" : "with the rules it had"}, in the same conversation`);
+    }
+  }
+
+  /** Opens and starts the conversation in the office once more, `on` what an earlier session had, else as its folder is. A start that fails leaves its record cut. */
+  private async startAgain(at: Place, record: SdkSessionRecord, on?: StartedOn): Promise<void> {
+    const office = this.o.office;
+    this.goOn();
+    const handle = office.open(at.cwd, { ...this.placeOf(at), ...(record.worktree ? { worktree: record.worktree } : {}) });
+    this.mark({ to: handle });
+    if (on) office.startOn?.(handle, on);
+    try {
+      await office.startAgent(handle, at.name, "claude", this.args(at));
+    } catch (err) {
+      this.goOn();
+      const gone = await office.released(handle);
+      this.goOn();
+      office.leftCut?.(handle, `did not start again: ${(err as Error).message}`, record);
+      throw gone ? err : new Lingers(`${(err as Error).message}, and what it started has not exited yet`);
+    }
+    this.sayLowered(at);
+  }
+
+  /** It does not run now, and nothing of it is lost: how it comes back. */
+  private down(agent: KnownAgent, what: string): InboxError {
+    return new InboxError(502, `${agent.name} ${what}. It does not run now. Its conversation is kept, and what is said to it waits${agent.role === "lead" ? "" : `; its lead brings it back with \`inbox crew revive ${agent.name}\``}`);
+  }
+
+  /**
+   * At the office's start: a restart in the office the last one was stopped in. The session that was ending may still run, or
+   * the new one may; then nothing is started. When the office is sure that neither does, it resumes the conversation, once.
+   */
+  private async unfinishedInOffice(mark: OfficeMark): Promise<{ agentId: string; title: string; body: string } | null> {
+    const office = this.o.office;
+    await office.joined?.();
+    const running = () => this.o.agents().find((a) => a.id === mark.agentId)?.paneId ?? null;
+    if (running() === mark.handle) {
+      // It may have been told to end just before the office stopped.
+      await this.o.sleep(this.o.quietMs);
+      this.goOn();
+    }
+    const listed = this.o.agents().find((a) => a.id === mark.agentId);
+    const kept = listed ? null : this.o.known(mark.agentId);
+    const agent: KnownAgent | null = listed ?? (kept ? { ...kept, paneId: null } : null);
+    const name = agent?.name ?? mark.name;
+    const said = (how: string, body: string) => ({ agentId: mark.agentId, title: `${name} ${how}`, body });
+    const cut = `The office stopped while ${name} was being restarted`;
+    const now = running();
+    if (now === mark.handle) return said("was not restarted", `${cut}. It runs as before: restart it again when it suits.`);
+    // Its new session runs: the restart is done.
+    if (now) return null;
+    const last = mark.to ?? mark.handle;
+    const record = office.record?.(last);
+    const notRunning = (why: string) => {
+      office.endedAsCut?.(last, why);
+      return said("is not running", `${cut}, and the office did not start it again: ${why}. Its conversation is kept${agent && agent.role !== "lead" ? `; its lead brings it back with \`inbox crew revive ${name}\`` : ""}.`);
+    };
+    if (!agent || !record) return notRunning("the office no longer knows it");
+    if (mark.tried) return notRunning("the office stopped again while it was starting it");
+    // What may still be exiting of either is waited for, and ended by its record.
+    for (const handle of new Set([mark.handle, last])) if (!(await office.released(handle))) return notRunning("something of its session still runs");
+    this.goOn();
+    const heldBack = await office.heldBack?.(record);
+    if (heldBack) return notRunning(heldBack);
+    if (this.o.terminal?.live().some((l) => l.sessionId === mark.sessionId) || (await this.o.runs(mark.sessionId, mark.cwd)) === "runs") return notRunning("its conversation runs in a terminal");
+    this.goOn();
+    this.mark({ tried: true });
+    try {
+      await this.startAgain(this.placeOfMark(agent, mark), record);
+    } catch (err) {
+      this.goOn();
+      return notRunning((err as Error).message);
+    }
+    return said("was restarted", `${cut}. The next office finished it: the same conversation, with the rules in its folder.`);
+  }
+
   /** The office stops: from now on nothing more is closed or started for a restart under way. */
   stop(): void {
     this.stopped = true;
@@ -257,7 +425,7 @@ export class Moves {
     this.o.changed();
   }
 
-  private mark(more: Partial<RestartMark>): void {
+  private mark(more: Partial<OfficeMark>): void {
     const underway = this.underway!;
     underway.mark = { ...underway.mark!, ...more };
     this.o.marks.write(underway.mark);
@@ -274,6 +442,7 @@ export class Moves {
     this.underway = { agentId: mark.agentId, sessionId: mark.sessionId, pane: mark.pane, mark };
     this.moving.add(mark.agentId);
     try {
+      if (inOffice(mark)) return await this.unfinishedInOffice(mark);
       const listed = this.o.agents().find((a) => a.id === mark.agentId);
       const kept = listed ? null : this.o.known(mark.agentId);
       const agent: KnownAgent | null = listed ?? (kept ? { ...kept, paneId: null } : null);

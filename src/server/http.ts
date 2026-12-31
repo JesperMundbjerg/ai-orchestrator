@@ -245,6 +245,12 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     }),
     // Its session moved between its terminal and the office, the same conversation going on.
     route("POST", /^\/api\/world\/agents\/([\w-]+)\/move$/, validation.moveAgentSchema, (_r, b, [id]) => needMoves().move(id!, b.to)),
+    // Starts its session in the office again on the same conversation, so that it reads its folder's rules as they are now:
+    // the founder's own press, on the office's own page; an agent's request carries no origin.
+    route("POST", /^\/api\/world\/agents\/([\w-]+)\/restart$/, emptySchema, (r, _b, [id]) => {
+      if (!allowedHosts.has(String(r.headers.origin ?? "").replace(/^https?:\/\//, ""))) throw new InboxError(403, "an agent is restarted only by the founder's press, on the office's own page");
+      return needMoves().again(id!);
+    }),
     // Restarts a lead in its terminal on the other talk version, before its move into the office or as the way back.
     route("POST", /^\/api\/world\/agents\/([\w-]+)\/talk$/, validation.restartTalkSchema, (_r, b, [id]) => needMoves().restart(id!, b.talk)),
     // The founder's crew tree: which harness and model a lead picks for each crew member.

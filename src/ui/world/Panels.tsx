@@ -25,7 +25,7 @@ import { PipelineButton } from "../pipelines/PipelineButton.tsx";
 import { stallLine } from "../components/StalledTeams.tsx";
 import { PageCommentsSection } from "../components/PageComments.tsx";
 import { MoveAgent } from "../components/MoveAgent.tsx";
-import { AgentGiven, RulesMarkNote, useRulesMarks } from "../components/AgentGiven.tsx";
+import { AgentGiven, RestartRules, RulesMarkNote, useRulesMarks } from "../components/AgentGiven.tsx";
 import { talkMark } from "../talkMark.ts";
 import { runsOn, runsOnTitle } from "./panelModel.ts";
 import { leaseLine, type LeaseView } from "../../shared/leases.ts";
@@ -381,6 +381,7 @@ export function AgentPanel({ agent, world, state, waiting, asking, onConversatio
       <Effort key={agent.id} agent={agent} />
       <SwitchHarness key={`switch-${agent.id}`} agent={agent} switches={world.switches} />
       {agent.cwd ? <code className="agent-cwd" title={agent.cwd}>{agent.cwd}</code> : null}
+      <RestartRules key={`rules-${agent.id}`} agent={agent} mark={rules.get(agent.id)} onError={setError} />
       <AgentGiven key={`given-${agent.id}`} agent={agent} />
       {agent.helpers.length ? (
         <div className="agent-helpers">

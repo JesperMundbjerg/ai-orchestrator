@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { type AgentGiven as Given, type GivenNames, roughTokens, rulesMark, type RulesMark, rulesText } from "../../shared/agentgiven.ts";
+import { type AgentGiven as Given, type GivenNames, roughTokens, restartPrice, restartReads, rulesMark, type RulesMark, rulesText } from "../../shared/agentgiven.ts";
 import type { WorldAgent } from "../../shared/types.ts";
 import { api } from "../api.ts";
 import "./AgentGiven.css";
@@ -41,6 +41,39 @@ export function AgentGiven({ agent }: { agent: Pick<WorldAgent, "id" | "paneId">
       <summary>What it was given</summary>
       {error ? <span className="warn small-note">{error}</span> : given ? <GivenView given={given} /> : <span className="muted small-note">Reading…</span>}
     </details>
+  );
+}
+
+/**
+ * For an agent on other rules than the current ones: the restart that gives it those, with what that costs, offered while it
+ * is idle; or, when its own folder does not have them either, why a restart would not help.
+ */
+export function RestartRules({ agent, mark, onError }: { agent: Pick<WorldAgent, "id" | "name" | "status">; mark: RulesMark | undefined; onError: (message: string | null) => void }) {
+  const idle = agent.status === "idle" || agent.status === "done";
+  const offered = !!mark?.canRestart && mark.restart === "current" && idle;
+  const [running, setRunning] = useState(false);
+  /** Read before the button is there, so the price is seen before it is pressed. */
+  const [price, setPrice] = useState<string | null>(null);
+  useEffect(() => {
+    setPrice(null);
+    if (!offered) return;
+    let live = true;
+    api.agentGiven(agent.id).then((g) => live && setPrice(restartPrice(g.conversationTokens)), () => live && setPrice(restartPrice(null)));
+    return () => void (live = false);
+  }, [offered, agent.id]);
+  if (!mark) return null;
+  if (mark.restart !== "current") return <p className="muted small-note">Old rules. {restartReads(mark.restart)}</p>;
+  if (running) return <p className="muted small-note">Restarting {agent.name}…</p>;
+  if (!offered || !price) return null;
+  const restart = () => {
+    setRunning(true);
+    api.restartAgent(agent.id).then(() => onError(null), (e: Error) => onError(e.message)).finally(() => setRunning(false));
+  };
+  return (
+    <div className="restart-rules">
+      <button className="ghost small" onClick={restart}>Restart with the current rules</button>
+      <span className="muted small-note">{price}</span>
+    </div>
   );
 }
 

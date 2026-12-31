@@ -19,6 +19,13 @@ export interface RulesMark {
   /** The branch the current file is on, as the founder knows it. */
   branch: string;
   restart: RestartReads;
+  /** The office can restart its session (Moves.again): one of its own, on Claude. */
+  canRestart: boolean;
+}
+
+/** `POST /api/world/agents/:id/restart`: its session was started again on the same conversation. */
+export interface AgentStartedAgain {
+  agentId: string;
 }
 
 export interface GivenRules {
@@ -64,6 +71,14 @@ export interface AgentGiven {
   start: { text: string; from: "claude" | "office" } | null;
   /** The first message of a conversation that began with this start. */
   first: string | null;
+  /** The size of its conversation at its last reply, in tokens as claude counted them; null when that is not recorded. */
+  conversationTokens: number | null;
+}
+
+/** What a restart costs, in plain words. */
+export function restartPrice(tokens: number | null): string {
+  const size = tokens ? `, about ${(tokens < 1000 ? tokens : Math.round(tokens / 1000) * 1000).toLocaleString("en-GB")} tokens` : "";
+  return `A restart makes it read its whole conversation again${size}, since nothing kept from before fits the new start text.`;
 }
 
 /** A rough count of tokens: four characters each. */
