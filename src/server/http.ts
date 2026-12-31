@@ -277,6 +277,11 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
       if (r.headers.origin) throw new InboxError(403, "a comment is moved by its team's lead on this machine, not by a page");
       return needPageComments().move(id!, b);
     }),
+    // The founder's own press, on the office's page or a page's comment view: an agent's request carries no origin.
+    route("POST", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/retry$/, emptySchema, (r, _b, [id]) => {
+      if (!allowedHosts.has(String(r.headers.origin ?? "").replace(/^https?:\/\//, ""))) throw new InboxError(403, "a comment that was not delivered is tried again only by the founder, on the office's page or a page's comment view");
+      return needPageComments().retry(id!);
+    }),
     route("POST", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/release-without$/, commentReleaseSchema, (_r, b, [id]) => needPageComments().releaseWithout(id!, b)),
     route("POST", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/seen$/, emptySchema, (_r, _b, [id]) => needPageComments().seen({ id: id! })),
     route("POST", /^\/api\/page-comments\/seen$/, commentSeenSchema, (_r, b) => needPageComments().seen({ url: b.url })),

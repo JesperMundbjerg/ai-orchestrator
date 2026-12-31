@@ -116,6 +116,13 @@ export function ConversationBody({ comment, open, words: held, onActed, Pictures
     }
     void act(moves.send, moves.send === "answer" ? { text } : { text, clientId: crypto.randomUUID() });
   };
+  /** A comment that was not delivered goes to its team again; what is in the field stays there. */
+  const retry = async () => {
+    if (busy) return;
+    setBusy(true); setError(null);
+    try { await post(`/api/page-comments/${comment.id}/retry`, {}); onActed?.(); }
+    catch (err) { setError((err as Error).message); } finally { setBusy(false); }
+  };
   const choose = (option: string) => void act("answer", { choice: option, ...(comment.choices ? { question: comment.choices.n } : {}), ...(words ? { text } : {}) });
   const sendBack = () => {
     if (!moves.back) return;
@@ -155,11 +162,12 @@ export function ConversationBody({ comment, open, words: held, onActed, Pictures
           <textarea aria-label={`Reply on ${comment.id}`} {...box} placeholder={moves.placeholder} rows={2} onKeyDown={sendOnEnter(send)} onPaste={attachments.onPaste} />
           <AttachedImages attachments={attachments} />
           <div className="order-meta comment-moves">
+            {moves.retry ? <button type="button" className="primary" disabled={busy} onClick={() => void retry()}>{moves.retry}</button> : null}
             {/* The OK takes the field too: a note, and the images, of what was looked at. */}
             {moves.ok ? <button type="button" className="primary" disabled={busy} onClick={() => void act("verify", { verdict: "verified", ...(words ? { note: text } : {}) })}>{moves.ok}</button> : null}
             {moves.back ? <button type="button" disabled={busy} onClick={sendBack}>{moves.back.label}</button> : null}
             {canCaptureScreen() ? <button type="button" className="comment-shoot" disabled={busy || shooting} onClick={shoot} aria-label="Add a screenshot" title="Add a screenshot of a screen, window or tab">📷</button> : null}
-            <button type="button" className={moves.ok ? undefined : "primary"} disabled={busy || !sendable} onClick={send}>{moves.sendLabel}</button>
+            <button type="button" className={moves.ok || moves.retry ? undefined : "primary"} disabled={busy || !sendable} onClick={send}>{moves.sendLabel}</button>
             {error ? <span className="delivery failed" role="alert">{error}</span> : null}
           </div>
         </div>

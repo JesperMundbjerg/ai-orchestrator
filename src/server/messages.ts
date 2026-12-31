@@ -781,10 +781,7 @@ export class Messages {
     const delivery = this.message(messageId).deliveries.find((d) => d.agentId === agentId);
     const agent = this.world().agents.find((a) => a.id === agentId);
     if (!agent?.paneId || (delivery && leftBeforeArrival(delivery, agent))) throw new InboxError(409, "the agent left before it arrived; this delivery cannot be retried");
-    const done = this.db
-      .prepare("UPDATE message_deliveries SET state = 'queued', error = NULL, claim_transport = NULL, claimed_at = NULL, updated_at = ? WHERE message_id = ? AND agent_id = ? AND state = 'failed'")
-      .run(this.now().toISOString(), messageId, agentId);
-    if (!done.changes) throw new InboxError(409, "only a failed delivery can be retried");
+    if (!requeueDelivery(this.db, messageId, agentId, this.now().toISOString())) throw new InboxError(409, "only a failed delivery can be retried");
     this.changed();
     return this.message(messageId);
   }
@@ -1258,6 +1255,23 @@ export function takeBackComment(db: DatabaseSync, comment: string, at: string, r
     db.prepare("DELETE FROM comment_holds WHERE message_id = ?").run(id);
     db.prepare("DELETE FROM messages WHERE id = ?").run(id);
   }
+}
+
+/** Puts one failed delivery back in line, under the same message: false when it is not failed. */
+export function requeueDelivery(db: DatabaseSync, messageId: string, agentId: string, at: string): boolean {
+  return !!db.prepare("UPDATE message_deliveries SET state = 'queued', error = NULL, claim_transport = NULL, claimed_at = NULL, updated_at = ? WHERE message_id = ? AND agent_id = ? AND state = 'failed'")
+    .run(at, messageId, agentId).changes;
+}
+
+/**
+ * A message that did not arrive and is about to be said again another way goes, so nothing can retry it as well. One that
+ * reached anyone stays, without the deliveries that failed. In the caller's transaction.
+ */
+export function dropFailed(db: DatabaseSync, messageId: string): void {
+  db.prepare("DELETE FROM message_deliveries WHERE message_id = ? AND state = 'failed'").run(messageId);
+  if (db.prepare("SELECT 1 FROM message_deliveries WHERE message_id = ?").get(messageId)) return;
+  db.prepare("DELETE FROM comment_holds WHERE message_id = ?").run(messageId);
+  db.prepare("DELETE FROM messages WHERE id = ?").run(messageId);
 }
 
 function teamOf(state: WorldState, id: string): Team {

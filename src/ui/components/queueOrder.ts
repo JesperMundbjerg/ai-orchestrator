@@ -6,7 +6,7 @@ import type { PageComment } from "../../shared/pagecomments.ts";
 import { waitsOnFounder } from "../markerThread.ts";
 
 export interface QueueSections {
-  /** The founder's turn, the one waiting longest first. */
+  /** The founder's turn: what was not delivered first, then the one waiting longest. */
   waiting: PageComment[];
   /** Sent and with a team, the last touched first. */
   teams: PageComment[];
@@ -18,7 +18,9 @@ const lastTouched = (c: PageComment) => c.lastEntryAt ?? c.createdAt;
 
 /** The comments that are not done, in the parts the queue lists them in. */
 export function queueSections(todo: readonly PageComment[]): QueueSections {
-  const waiting = todo.filter(waitsOnFounder).sort((a, b) => lastTouched(a).localeCompare(lastTouched(b)));
+  // Nobody has a comment that was not delivered, so it goes above everything that can wait.
+  const lost = (c: PageComment) => Number(c.state === "failed");
+  const waiting = todo.filter(waitsOnFounder).sort((a, b) => lost(b) - lost(a) || lastTouched(a).localeCompare(lastTouched(b)));
   const rest = todo.filter((c) => !waitsOnFounder(c)).sort((a, b) => lastTouched(b).localeCompare(lastTouched(a)));
   return { waiting, teams: rest.filter((c) => c.state !== "draft"), drafts: rest.filter((c) => c.state === "draft") };
 }

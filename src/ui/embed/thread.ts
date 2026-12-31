@@ -28,7 +28,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
 
 const STATE_LABEL: Record<PageCommentThread["state"], string> = {
   draft: "draft", open: "open", working: "working", asked: "asks you", fixed: "fixed: check it", declined: "declined",
-  answered: "answered", "still-wrong": "sent back", done: "done",
+  answered: "answered", "still-wrong": "sent back", done: "done", failed: "not delivered",
 };
 
 /** Whether the page that frames this view lets it capture the screen (the loader's frame allows display-capture). */
@@ -134,6 +134,15 @@ async function threadView(root: HTMLElement): Promise<void> {
     }
   };
 
+  /** A comment that was not delivered goes to its team again. The view shows only comments of the host's origin (load). */
+  const tryAgain = async (id: string, button: HTMLButtonElement) => {
+    button.disabled = true;
+    status.className = "status"; status.textContent = "Sending…";
+    try { await api(`/api/page-comments/${id}/retry`, { method: "POST", body: {} }); status.textContent = ""; }
+    catch (err) { fail((err as Error).message); button.disabled = false; }
+    await load(id).catch(() => {});
+  };
+
   /** Enter sends what is written (markerMoves): the answer to an open question without options, else a reply. Shift+Enter is a new line. */
   const sendField = async () => {
     const text = field.value.trim();
@@ -198,6 +207,13 @@ async function threadView(root: HTMLElement): Promise<void> {
     // The founder's check of a fix, or their OK on a decline or an answer, with the one field: the office offers the same.
     const moves = markerMoves(t);
     checks.replaceChildren();
+    if (moves.retry) {
+      // What is in the field stays there: trying again sends the comment as it is.
+      const again = el("button", { type: "button", className: "primary" }, moves.retry);
+      again.addEventListener("click", () => void tryAgain(t.id, again));
+      checks.append(again);
+    }
+    send.classList.toggle("primary", !moves.retry);
     if (moves.ok) {
       const ok = el("button", { type: "button", className: "primary" }, moves.ok);
       // The OK takes what the field holds too: a note, and the images, of what was looked at.

@@ -147,7 +147,7 @@ test("each old state opens as a conversation in order, and the attempts table is
   assert.deepEqual([fix.by, fix.commit, fix.url, fix.at], ["Ada", "abc1234", "http://localhost:3000/en/orbits/2#l", T(30)]);
   assert.deepEqual(comments.thread("pc-00000000a2").entries[0]!.images, ["up-1"]);
   assert.deepEqual(OLD.map(({ row }) => comments.get(String(row.id)).state), [
-    "draft", "open", "open", "working", "working", "working", "asked", "working", "fixed", "done", "done", "working", "done", "done", "done", "done", "open", "still-wrong", "asked",
+    "draft", "open", "open", "working", "working", "working", "asked", "working", "fixed", "done", "done", "working", "done", "done", "done", "done", "failed", "still-wrong", "asked",
   ]);
   assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'page_comment_attempts'").get(), undefined);
   assert.equal(comments.list({ path: ["/en/orbits/3"] }).comments.length, 1, "page_path was filled from each page url");

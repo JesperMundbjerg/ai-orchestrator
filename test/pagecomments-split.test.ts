@@ -208,7 +208,7 @@ test("a failed comment its team marks says nothing more of why it was not delive
   const made = await office(t);
   const old = made.start(made.db, () => { throw new InboxError(413, LIMIT); });
   const { comments: lost } = old.comments.enqueueGroup(made.team.id, { comments: [{ text: "One" }, { text: "Two" }] });
-  assert.equal(lost[0]!.note, LIMIT);
+  assert.equal(lost[0]!.note, "the message with all 2 comments was too long");
   const marked = old.comments.setStatus(lost[0]!.id, { status: "working", session: made.lead.session });
   const asked = old.comments.ask(lost[1]!.id, { question: "Which one?", session: made.lead.session });
   assert.deepEqual([marked.status, marked.note, asked.status, asked.note], ["working", null, "asked", null]);

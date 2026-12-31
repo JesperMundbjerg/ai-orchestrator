@@ -102,6 +102,7 @@ async function commentForm(): Promise<void> {
   const send = el("button", { type: "submit", className: "primary" }, "Send");
   const addToGroup = el("button", { type: "button", className: "add-group" }, "Add to group");
   const withdrawLast = el("button", { type: "button", className: "link", hidden: true }, "Withdraw");
+  const retryLast = el("button", { type: "button", className: "link", hidden: true }, "Try again");
   const form = el("form",
     {},
     el("label", {}, "Team", select), note,
@@ -111,7 +112,7 @@ async function commentForm(): Promise<void> {
     thumbs,
     el("div", { className: "row" }, file, el("span", { className: "buttons" }, addToGroup, send)),
     groupRow,
-    el("div", { className: "row" }, status, withdrawLast),
+    el("div", { className: "row" }, status, retryLast, withdrawLast),
   );
   form.style.display = "contents";
   root.replaceChildren(el("h1", {}, "Comment to a team"), questions, form);
@@ -135,8 +136,10 @@ async function commentForm(): Promise<void> {
       status.textContent = `${last.teamName} answered: ${event.note ?? ""}`;
     } else {
       status.className = event.status === "failed" || event.status === "declined" ? "status error" : "status ok";
-      status.textContent = `Sent to ${last.teamName}: ${STATUS_WORDS[event.status] ?? event.status}${event.note ? ` (${event.note})` : ""}.`;
+      // Not delivered is never worded as sent.
+      status.textContent = `${event.status === "failed" ? `Not delivered to ${last.teamName}` : `Sent to ${last.teamName}: ${STATUS_WORDS[event.status] ?? event.status}`}${event.note ? ` (${event.note})` : ""}.`;
     }
+    retryLast.hidden = event.status !== "failed";
     withdrawLast.hidden = CLOSED_COMMENT_STATUSES.includes(event.status);
   };
   const showGroup = () => {
@@ -163,6 +166,8 @@ async function commentForm(): Promise<void> {
       status.className = "status ok";
       const sent = out.comments.filter((c) => c.status !== "withdrawn");
       status.textContent = action === "send" ? `Sent ${sent.length} as one group to ${sent[0]?.teamName}.` : "The group was discarded.";
+      const lost = action === "send" ? sent.find((c) => c.status === "failed") : undefined;
+      if (lost) { last = { id: lost.id, teamName: lost.teamName }; showLast(commentEvent(lost)); }
       if (action === "send") for (const c of sent) post({ type: "office-comment:sent", version: EMBED_VERSION, id: c.id, teamId: c.teamId, teamName: c.teamName, status: c.status });
     } catch (err) {
       status.className = "status error"; status.textContent = (err as Error).message;
@@ -197,6 +202,13 @@ async function commentForm(): Promise<void> {
     if (!last) return;
     try { await api(`/api/page-comments/${last.id}/withdraw`, { method: "POST", body: {} }); }
     catch (err) { status.className = "status error"; status.textContent = (err as Error).message; }
+  });
+  retryLast.addEventListener("click", async () => {
+    if (!last) return;
+    retryLast.disabled = true;
+    try { showLast(commentEvent(await api<PageComment>(`/api/page-comments/${last.id}/retry`, { method: "POST", body: {} }))); }
+    catch (err) { status.className = "status error"; status.textContent = (err as Error).message; }
+    finally { retryLast.disabled = false; }
   });
   const pick = (preferred?: string) => {
     // The last team for this page origin, else the page's default, else the first team with a lead.
@@ -250,7 +262,7 @@ async function commentForm(): Promise<void> {
         group = null;
         last = { id: out.id, teamName: out.teamName };
         showLast(commentEvent(out));
-        if (sentGroup) status.textContent = `Sent ${new Set([...sentGroup.comments, out.id]).size} as one group to ${out.teamName}.`;
+        if (sentGroup && out.status !== "failed") status.textContent = `Sent ${new Set([...sentGroup.comments, out.id]).size} as one group to ${out.teamName}.`;
       }
       showGroup();
       if (!hold) post({ type: "office-comment:sent", version: EMBED_VERSION, id: out.id, teamId: out.teamId, teamName: out.teamName, status: out.status });

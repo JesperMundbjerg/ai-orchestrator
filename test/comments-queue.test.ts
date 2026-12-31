@@ -108,10 +108,18 @@ test("the queue lists every team's comments: the founder's turn first, longest w
   });
 });
 
+test("what was not delivered comes first among what waits on the founder, however new", () => {
+  const made = (id: string, state: string, createdAt: string) => ({ id, state, createdAt, lastEntryAt: null, status: state === "failed" ? "failed" : "fixed",
+    verification: null, awaitsAck: null, history: [], landing: null, choices: null, by: null, teamName: "Cosmology", note: null }) as unknown as PageComment;
+  const { waiting } = queueSections([made("old-fix", "fixed", "2026-01-01T00:00:00Z"), made("lost-late", "failed", "2026-01-03T00:00:00Z"), made("lost-early", "failed", "2026-01-02T00:00:00Z")]);
+  assert.deepEqual(waiting.map((c) => c.id), ["lost-early", "lost-late", "old-fix"]);
+});
+
 test("what waits on the founder follows from a comment's state alone, the four states a page's own list goes by", () => {
   // A page lists its own comments by `state` (FysikLab's isFoundersTurn: asked, fixed, declined, answered), so both sides
-  // must agree in every combination the office can store, not only in the usual ones.
-  const theirs = new Set(["asked", "fixed", "declined", "answered"]);
+  // must agree in every combination the office can store, not only in the usual ones. `failed` (not delivered) waits on the
+  // founder too, to be tried again; a page from before it shows such a comment as not delivered by its status.
+  const theirs = new Set(["asked", "fixed", "declined", "answered", "failed"]);
   const met = new Set<string>();
   for (const status of PAGE_COMMENT_STATUSES) for (const verification of [null, "verified", "still-wrong"] as const) for (const awaitsAck of [null, "2026-01-01T00:00:00Z"])
     for (const history of [[], [{}]]) for (const landing of [null, { commit: "abc1234", branch: "dev" }]) for (const messageId of [null, "m1"]) for (const lastEntryFrom of ["founder", "team"] as const) {

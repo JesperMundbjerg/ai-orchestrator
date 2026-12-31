@@ -32,7 +32,7 @@ import type { Message, SessionInput, WorldAgent, WorldState } from "../shared/ty
 import { requestFingerprint } from "./fingerprint.ts";
 import { InboxError } from "./errors.ts";
 import type { CommentFacts } from "./commentturns.ts";
-import { MAX_TEXT, takeBackComment, type CarriedFacts } from "./messages.ts";
+import { dropFailed, MAX_TEXT, requeueDelivery, takeBackComment, type CarriedFacts } from "./messages.ts";
 import { MAX_IMAGES } from "./uploads.ts";
 import { Adapters } from "./adapter.ts";
 import { gitNonblocking, rethrowPending, runPass, settle } from "./gitcache.ts";
@@ -119,6 +119,8 @@ export const EXPLAIN_MAX = 6000;
 
 /** office_settings: a comment the office has queued again itself after nothing of it was ever sent (requeueUnsent). */
 const REQUEUED = "page-comments.requeued:";
+/** office_settings: how often the founder has tried a comment again, so each try has client ids of its own. */
+const RETRIES = "page-comments.retries:";
 /** Where one message of a group too large for one stands: which part of how many, and its first comment's number in the group. */
 type Part = { n: number; of: number; from: number; total: number };
 /** office_settings: the founder's default team for one of a page's keys. */
@@ -638,7 +640,7 @@ export class PageComments {
    * Everything the founder must act on, oldest first (shared/awaiting.ts): fixed comments to judge, sent-back ones to answer, and sent-back ones he
    * waits on or may release without. Never truncated; a release gate blocks on exactly this list.
    */
-  awaiting(filter: { team?: string; origin?: string } = {}): { awaiting: AwaitingEntry[] } {
+  awaiting(filter: { team?: string; origin?: string } = {}): { awaiting: AwaitingEntry[]; undelivered: PageComment[] } {
     const where = [`((status = 'fixed' AND (verification IS NULL OR verification = 'still-wrong'))
       OR (status IN ('declined', 'answered') AND awaits_ack IS NOT NULL)
       OR (status NOT IN ('fixed', 'declined', 'answered', 'withdrawn') AND EXISTS (SELECT 1 FROM page_comment_entries e WHERE e.comment_id = page_comments.id AND e.attempt IS NOT NULL)))`];
@@ -648,7 +650,21 @@ export class PageComments {
     const rows = this.db.prepare(`SELECT * FROM page_comments WHERE ${where.join(" AND ")} ORDER BY created_at, rowid`).all(...args) as Row[];
     const names = this.teamNames();
     const candidates = rows.map((r) => this.toComment(r, names));
-    return { awaiting: awaitingFounder([...candidates, ...this.legacyChains(candidates)], filter).filter((e) => candidates.includes(e.comment)) };
+    return { awaiting: awaitingFounder([...candidates, ...this.legacyChains(candidates)], filter).filter((e) => candidates.includes(e.comment)), undelivered: this.undelivered(filter) };
+  }
+
+  /**
+   * The comments that were not delivered, oldest first: the founder's to see and try again. A list of its own beside
+   * `awaiting`, because not being delivered holds back no release.
+   */
+  private undelivered(filter: { team?: string; origin?: string }): PageComment[] {
+    const where = ["status = 'failed'"];
+    const args: string[] = [];
+    if (filter.team) { where.push("team_id = ?"); args.push(filter.team); }
+    if (filter.origin) { where.push("origin = ?"); args.push(filter.origin.toLowerCase()); }
+    const rows = this.db.prepare(`SELECT * FROM page_comments WHERE ${where.join(" AND ")} ORDER BY created_at, rowid`).all(...args) as Row[];
+    const names = this.teamNames();
+    return rows.map((r) => this.toComment(r, names));
   }
 
   /** The comments legacy still-wrong chains lead to (follow-ups of follow-ups), so the rule can see where each ends. */
@@ -1233,8 +1249,8 @@ export class PageComments {
   /**
    * Moves the queue on: gives queued comments to their team's lead, and reads how each delivery went.
    * A delivery that failed because its recipient left is given to the team again (up to MAX_ATTEMPTS);
-   * any other failure may already have arrived, so it is never replayed: the comment says failed until
-   * the founder's Retry in the office delivers it.
+   * any other failure may already have arrived, so it is never replayed by itself: the comment says failed until
+   * the founder tries it again (retry), here or on the message's delivery in the office.
    */
   sync(): void {
     if (this.syncing) return;
@@ -1271,7 +1287,12 @@ export class PageComments {
       const deliveries = message.deliveries;
       if (deliveries.length && deliveries.every((d) => d.state === "delivered")) return this.update(id, { status: "delivered", note: null });
       const failed = deliveries.find((d) => d.state === "failed");
-      if (!failed || deliveries.some((d) => d.state === "queued" || d.state === "sending")) return;
+      if (deliveries.some((d) => d.state === "queued" || d.state === "sending")) {
+        // Its delivery was put back in line (Messages.retry): it is on its way again, not failed.
+        if (!failed && str(row.status) === "failed") this.update(id, { status: "queued", note: null });
+        return;
+      }
+      if (!failed) return;
       const agent = state.agents.find((a) => a.id === failed.agentId);
       if (leftBeforeArrival(failed, agent) && attempts < MAX_ATTEMPTS) return this.update(id, { message_id: null, status: "queued", note: null });
       if (str(row.status) !== "failed") this.update(id, { status: "failed", note: failed.error ?? "not delivered" });
@@ -1302,7 +1323,10 @@ export class PageComments {
         for (const [i, part] of parts.entries()) {
           const own = live.slice(from, from + part.length);
           const attempt = Math.max(...own.map((r) => Number(r.attempts))) + 1;
-          const key = comments.length > 1 ? `${comments[0]!.groupId}:${requestFingerprint(part.map((c) => c.id)).slice(0, 12)}` : `${comments[0]!.id}${move ? `:move${move.n}` : ""}`;
+          const ids = part.map((c) => c.id);
+          const again = ids.map((id) => this.retries(id));
+          const key = comments.length > 1 ? `${comments[0]!.groupId}:${requestFingerprint(again.some(Boolean) ? [ids, again] : ids).slice(0, 12)}`
+            : `${comments[0]!.id}${move ? `:move${move.n}` : ""}${again[0] ? `:retry${again[0]}` : ""}`;
           const which = parts.length > 1 ? { n: i + 1, of: parts.length, from: from + 1, total: comments.length } : undefined;
           const message = this.office.instruct(comments[0]!.teamId, { ...this.worded(part, which), clientId: `page-comment:${key}:${attempt}` });
           for (const r of own) this.update(str(r.id), { message_id: message.id, attempts: Number(r.attempts) + 1, note: null });
@@ -1314,7 +1338,7 @@ export class PageComments {
       for (const r of live) {
         // Nobody on the team yet: it stays queued until someone is.
         if (e.status === 409) this.update(str(r.id), { note: e.message }, false);
-        else this.update(str(r.id), { status: "failed", note: e.message || "could not be given to the team" });
+        else this.update(str(r.id), { status: "failed", note: refusal(e, live.length) });
       }
     }
   }
@@ -1337,6 +1361,45 @@ export class PageComments {
       else parts.push([c]);
     }
     return parts;
+  }
+
+  /**
+   * The founder tries a comment that was not delivered again, with the others of its group that failed with it. A message
+   * that may have arrived is delivered again as it is (what Messages.retry does), so whoever has it knows it for the same
+   * one. A comment of which nothing can have arrived is queued and given to the team's lead as any comment is, and the
+   * message that did not get there is dropped, so it cannot be retried there as well. Only a failed comment.
+   */
+  retry(id: string): PageComment {
+    const current = this.get(id);
+    if (current.status !== "failed") throw new InboxError(409, `comment ${id} is ${current.status}: only one that was not delivered is tried again`);
+    const rows = current.groupId
+      ? this.db.prepare("SELECT id FROM page_comments WHERE group_id = ? AND team_id = ? AND status = 'failed' AND message_id IS ? ORDER BY created_at, rowid").all(current.groupId, current.teamId, current.messageId) as Row[]
+      : [{ id }];
+    const ids = rows.map((r) => str(r.id));
+    const messageId = current.messageId;
+    let deliveries: Message["deliveries"] = [];
+    try { if (messageId) deliveries = this.office.message(messageId).deliveries; } catch { /* the message is gone */ }
+    const agents = this.office.state().agents;
+    const mayHaveArrived = deliveries.filter((d) => d.state === "failed" && !leftBeforeArrival(d, agents.find((a) => a.id === d.agentId)));
+    const again = mayHaveArrived.length > 0 || deliveries.some((d) => d.state !== "failed");
+    const at = this.now().toISOString();
+    atomic(this.db, () => {
+      for (const d of mayHaveArrived) requeueDelivery(this.db, messageId!, d.agentId, at);
+      for (const one of ids) {
+        if (again) { this.update(one, { status: "queued", note: null }, false, at); continue; }
+        this.update(one, { status: "queued", message_id: null, attempts: 0, note: null }, false, at);
+        this.db.prepare("INSERT INTO office_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+          .run(RETRIES + one, String(this.retries(one) + 1), at);
+      }
+      if (!again && messageId) dropFailed(this.db, messageId);
+    }, { onCommit: () => { for (const one of ids) this.emit(one); } });
+    this.sync();
+    return this.get(id);
+  }
+
+  private retries(id: string): number {
+    const row = this.db.prepare("SELECT value FROM office_settings WHERE key = ?").get(RETRIES + id) as { value: string } | undefined;
+    return row ? Number(row.value) : 0;
   }
 
   /** The one line every comment message ends with: its id, the four verbs, and where the full rules are said. */
@@ -1570,6 +1633,17 @@ function partOf(text: string): Part | undefined {
 }
 
 const newGroupId = () => `pg-${randomBytes(5).toString("hex")}`;
+
+/**
+ * Why a message could not be made, as the comment's note. A size limit met here is the whole message's, so it says how
+ * many comments that was: "keep it under N characters" would read as if this one comment were too long.
+ */
+function refusal(e: InboxError, comments: number): string {
+  const what = comments > 1 ? `the message with all ${comments} comments` : "the message carrying this comment";
+  if (e.status === 413) return `${what} was too long`;
+  if (/^attach at most \d+ images/.test(e.message)) return `${what} had too many images`;
+  return e.message || "could not be given to the team";
+}
 
 function originOf(url: string | undefined): string | null {
   if (!url) return null;

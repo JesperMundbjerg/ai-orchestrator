@@ -59,11 +59,12 @@ export function chosenOption(entries: readonly ThreadEntry[], n: number): string
  * Whose move a marker's conversation waits on, in one line from what the office stores (no model writes it):
  * the derived state, who set it, the open question's options and which side spoke last.
  */
-export function markerTurn(c: Pick<PageComment, "state" | "status" | "by" | "teamName" | "choices" | "lastEntryFrom" | "landing">): { who: "founder" | "team" | "nobody"; text: string } {
+export function markerTurn(c: Pick<PageComment, "state" | "by" | "teamName" | "choices" | "lastEntryFrom" | "landing" | "note">): { who: "founder" | "team" | "nobody"; text: string } {
   const team = c.by ?? (c.teamName || "the team");
   switch (c.state) {
     case "draft": return { who: "founder", text: "Draft: not sent yet" };
-    case "open": return { who: "team", text: c.status === "failed" ? "Not delivered: retry from the office" : `Waiting for ${c.teamName || "the team"} to pick it up` };
+    case "open": return { who: "team", text: `Waiting for ${c.teamName || "the team"} to pick it up` };
+    case "failed": return { who: "founder", text: `Not delivered to ${c.teamName || "the team"}${c.note ? ` (${c.note})` : ""}. Try again` };
     case "asked": return { who: "founder", text: c.choices ? `Your turn: ${team} asks you to choose` : `Your turn: ${team} asks you a question` };
     case "fixed": return { who: "founder", text: `Your turn: ${team} fixed it, check it` };
     case "declined": return { who: "founder", text: `Your turn: ${team} declined it, read why` };
@@ -86,6 +87,8 @@ export interface MarkerMoves {
   placeholder: string;
   /** While the open question offers options: choosing one sends the field's words as its note. */
   choose: boolean;
+  /** Gives a comment that was not delivered to its team again (POST /api/page-comments/:id/retry); null otherwise. */
+  retry: string | null;
   /** The founder's OK (verdict verified): on a fix, or on an answer or decline that waits for their look. */
   ok: string | null;
   /** Sending it back (verdict still-wrong) with the field's words, which it needs: `needs` says so. */
@@ -113,6 +116,7 @@ export function markerMoves(c: Pick<PageComment, "status" | "editable" | "choice
       : back ? `Reply to ${who}, or ${back.why} and send it back…`
       : `Reply to ${who}…`,
     choose: open && c.status === "asked" && !!c.choices,
+    retry: c.status === "failed" ? "Try again" : null,
     ok: open && checks && (fix || !!c.awaitsAck) ? (fix ? "Looks right" : "OK") : null,
     back: back ? { label: back.label, needs: back.needs } : null,
   };

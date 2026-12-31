@@ -292,11 +292,11 @@ export interface CommentMove { fromId: string; from: string; toId: string; to: s
 
 /**
  * One word for where a comment stands, for a page's pins and the office alike (derived; `commentState`):
- * draft (held), open (queued, delivered or failed), working, asked, fixed (not judged yet), declined and answered (the
+ * draft (held), open (queued or delivered), failed (not delivered to its team: the founder tries it again), working, asked, fixed (not judged yet), declined and answered (the
  * team closed it that way and it waits for the founder's OK), still-wrong (sent back and not fixed or answered again),
  * done (`isDoneComment`).
  */
-export const COMMENT_STATES = ["draft", "open", "working", "asked", "fixed", "declined", "answered", "still-wrong", "done"] as const;
+export const COMMENT_STATES = ["draft", "open", "failed", "working", "asked", "fixed", "declined", "answered", "still-wrong", "done"] as const;
 export type CommentState = (typeof COMMENT_STATES)[number];
 
 export function commentState(c: { status: PageCommentStatus; verification: CommentVerdict | null; awaitsAck?: string | null; history: readonly unknown[] }): CommentState {
@@ -307,7 +307,8 @@ export function commentState(c: { status: PageCommentStatus; verification: Comme
     case "fixed": return "fixed";
     case "declined": return "declined";
     case "answered": return "answered";
-    case "queued": case "delivered": case "failed": return c.history.length ? "still-wrong" : "open";
+    case "failed": return "failed";
+    case "queued": case "delivered": return c.history.length ? "still-wrong" : "open";
     default: return c.history.length ? "still-wrong" : "working";
   }
 }
