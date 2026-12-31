@@ -147,7 +147,9 @@ test("the migration keeps every row, guesses no start, and running it twice chan
   const after = dump(db);
   assert.deepEqual(after.page_comment_timing, before.page_comment_timing!.map((r) => ({ ...r, work_at: null })));
   assert.equal(after.office_settings!.length, 1, "only when marks began to be kept");
-  assert.deepEqual({ ...after, page_comment_timing: 0, office_settings: 0 }, { ...before, page_comment_timing: 0, office_settings: 0 });
+  assert.deepEqual(after.page_comment_entries, before.page_comment_entries!.map((r) => ({ ...r, moved: null })), "a later migration's column, empty on what was there");
+  const rest = { page_comment_timing: 0, page_comment_entries: 0, office_settings: 0 };
+  assert.deepEqual({ ...after, ...rest }, { ...before, ...rest });
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
   assert.equal(db.prepare("PRAGMA integrity_check").get()!.integrity_check, "ok");
   commentWorkStart(db);

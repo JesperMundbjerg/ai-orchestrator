@@ -37,6 +37,7 @@ export const COMMENT_HELP = `inbox comment — close the loop on a page comment 
   inbox comment ask ID "question" ask the page about it, stating what, why, gain and architecture, as for decide:
     ${ASK_EXAMPLE}
   inbox comment reply ID "text" [--image FILE]...  add to the comment's conversation; its status does not move
+  inbox comment move ID --team NAME-OR-ID --note "why"  the lead hands one their team should not have to another team
   inbox comment show ID           its status and its whole conversation, oldest first
   inbox comment unread ID         newer word about it that you have not read, whole; exits 3 when there was some
 
@@ -69,7 +70,10 @@ The rules:
     comment's fix asks first with unread, before it lands.
   - A comment is closed once fixed, declined, answered or withdrawn; marking it differently then is refused. Only the
     team's lead can set a fixed one back, until the founder has judged it: inbox comment working ID --note "why". The
-    founder reads the reason on the comment as the lead's word.`;
+    founder reads the reason on the comment as the lead's word.
+  - move is for a comment another team does the work on. Only the lead of the comment's team may; the new team's lead
+    gets the comment, its conversation and your note, and from then on only that team replies, asks and marks. Not while
+    it is held, closed, waiting for the founder's verdict or answer, or for a commit to land. The founder reads the note.`;
 
 const OPTIONS = {
   option: { type: "string", multiple: true },
@@ -779,9 +783,9 @@ function surfaceCheck(): void {
   process.exitCode = 1;
 }
 
-/** `inbox comment working|fixed|declined|answered|ask|reply|show ID`: closes the loop on a page comment, asks its page or replies on it; the page is told. */
+/** `inbox comment working|fixed|declined|answered|ask|reply|move|show ID`: closes the loop on a page comment, asks its page or replies on it; the page is told. */
 async function commentCommand(sub: string | undefined, id: string | undefined, question: string | undefined): Promise<void> {
-  if (!sub || !id) throw new Error(`inbox comment needs what and which: inbox comment working|fixed|declined|answered|ask|reply|show ID (the rules: inbox comment --help)`);
+  if (!sub || !id) throw new Error(`inbox comment needs what and which: inbox comment working|fixed|declined|answered|ask|reply|move|show ID (the rules: inbox comment --help)`);
   if (sub === "show") {
     const thread = await get<PageCommentThread>(`/api/page-comments/${encodeURIComponent(id)}`);
     return console.log([commentLine(thread), ...threadLines(thread.entries)].join("\n"));
@@ -801,6 +805,12 @@ async function commentCommand(sub: string | undefined, id: string | undefined, q
     process.exitCode = 3;
     return;
   }
+  if (sub === "move") {
+    if (!flags.team?.trim() || !flags.note?.trim()) throw new Error(`say which team and why: inbox comment move ${id} --team NAME-OR-ID --note "why"`);
+    if (!s) throw new Error("only the lead of the comment's team moves it: run it in your agent session");
+    const out = await call<PageComment>(`/api/page-comments/${encodeURIComponent(id)}/move`, { team: flags.team, note: flags.note, session: s });
+    return console.log(`${commentLine(out)}\nMoved to ${out.teamName || out.teamId}: ${out.status === "failed" ? "it could not be given to them" : out.messageId ? "its lead is told" : "it waits for someone to lead the team"}. It is theirs now; the page is told.`);
+  }
   if (sub === "ask") {
     if (!question?.trim()) throw new Error(`say what to ask, stating what, why, gain and architecture, for example:\n  ${ASK_EXAMPLE.replace("ID", id)}`);
     const card = await commentCard("ask");
@@ -816,7 +826,7 @@ async function commentCommand(sub: string | undefined, id: string | undefined, q
     const out = await call<PageComment>(`/api/page-comments/${encodeURIComponent(id)}/reply`, { text: question ?? "", ...(images.length ? { images } : {}), session: s, ...(card ? { card } : {}) });
     return console.log(`${commentLine(out)}\nYour ${isPlanKind(out.kind) ? "plan" : card ? "finding" : "reply"} is entry ${out.entryCount} of its conversation; the page shows it.`);
   }
-  if (!(AGENT_COMMENT_STATUSES as readonly string[]).includes(sub)) throw new Error(`unknown comment status "${sub}": use working, fixed, declined, answered, ask, reply or show (the rules: inbox comment --help)`);
+  if (!(AGENT_COMMENT_STATUSES as readonly string[]).includes(sub)) throw new Error(`unknown comment status "${sub}": use working, fixed, declined, answered, ask, reply, move or show (the rules: inbox comment --help)`);
   if (sub === "declined" && !flags.note?.trim()) throw new Error(`say why it will not be fixed: inbox comment declined ${id} --note "why"`);
   if (sub === "answered" && !flags.note?.trim()) throw new Error(`give the answer: inbox comment answered ${id} --note "the answer"`);
   if (sub === "answered" && flags.commit) throw new Error(`an answer has no commit: inbox comment answered ${id} --note "the answer"`);
@@ -934,7 +944,7 @@ export function threadLines(entries: ThreadEntry[]): string[] {
   if (!entries.length) return [];
   const what: Record<ThreadEntry["kind"], string> = {
     comment: "commented", "follow-up": "followed up", question: "asked", answer: "answered", reply: "replied",
-    fix: "fixed", decline: "declined", verdict: "judged", withdraw: "withdrew",
+    fix: "fixed", decline: "declined", verdict: "judged", withdraw: "withdrew", move: "moved",
   };
   return ["  conversation:", ...entries.map((e) => {
     const who = e.from === "founder" ? "founder" : e.by ?? "team";
@@ -947,7 +957,7 @@ export function threadLines(entries: ThreadEntry[]): string[] {
       c.type === "choice" && c.choice ? `chose ${c.choice.id} (${c.choice.label})` : `${c.type} card${c.title ? ` "${c.title}"` : ""}`,
       c.media.length ? c.media.map((m) => `${m.type} ${m.caption ?? m.id}`).join(", ") : null,
     ].filter(Boolean).join(", ") : null;
-    const head = `    ${e.n}. ${e.at} ${who} ${what[e.kind]}${facts || shown ? ` (${[shown, facts].filter(Boolean).join(", ")})` : ""}${e.text ? `: ${e.text}` : ""}`;
+    const head = `    ${e.n}. ${e.at} ${who} ${what[e.kind]}${e.move ? ` it from ${e.move.from} to ${e.move.to}` : ""}${facts || shown ? ` (${[shown, facts].filter(Boolean).join(", ")})` : ""}${e.text ? `: ${e.text}` : ""}`;
     const options = c?.options.map((o) => `       ${o.id}) ${o.label}${c.recommend === o.id ? " (recommended)" : ""}${o.consequence ? `: ${o.consequence}` : ""}`) ?? [];
     return [e.explain ? `${head}\n       ${e.explain.replace(/\n/g, "\n       ")}` : head, ...options].join("\n");
   })];

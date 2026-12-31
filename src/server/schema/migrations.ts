@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads, messageUrgent, agentRanIn, sdkSessionUsageStop, agentTurnEnded, commentWorkStart, sessionPrograms, leaseAlone];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads, messageUrgent, agentRanIn, sdkSessionUsageStop, agentTurnEnded, commentWorkStart, sessionPrograms, leaseAlone, commentMoves];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1216,4 +1216,25 @@ export function sessionPrograms(db: DatabaseSync): void {
 export function leaseAlone(db: DatabaseSync): void {
   for (const table of ["capture_lease_holders", "capture_lease_queue"]) addColumn(db, table, "alone", "INTEGER NOT NULL DEFAULT 0 CHECK (alone IN (0, 1))");
   addColumn(db, "capture_lease_queue", "first_at", "TEXT");
+}
+
+/**
+ * Append-only migration 73: a lead hands a page comment to another team (pagecomments.ts move), and its thread says so
+ * with an entry of kind `move`, whose teams are in `moved` (JSON: fromId, from, toId, to; the names as they were). SQLite
+ * cannot widen a CHECK, so the table is built again with every row as it was.
+ */
+export function commentMoves(db: DatabaseSync): void {
+  const columns = "comment_id, n, kind, from_side, by_name, text, explain, images, commit_sha, url, verdict, ref, attempt, client_id, at, card";
+  db.exec(`CREATE TABLE page_comment_entries_next (
+    comment_id TEXT NOT NULL REFERENCES page_comments(id), n INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('comment', 'follow-up', 'question', 'answer', 'reply', 'fix', 'decline', 'verdict', 'withdraw', 'move')),
+    from_side TEXT NOT NULL CHECK (from_side IN ('founder', 'team')), by_name TEXT,
+    text TEXT NOT NULL, explain TEXT, images TEXT, commit_sha TEXT, url TEXT,
+    verdict TEXT CHECK (verdict IN ('verified', 'still-wrong')), ref TEXT, attempt TEXT, client_id TEXT, at TEXT NOT NULL,
+    card TEXT, moved TEXT,
+    PRIMARY KEY (comment_id, n), UNIQUE (comment_id, client_id)
+  );
+  INSERT INTO page_comment_entries_next (${columns}) SELECT ${columns} FROM page_comment_entries;
+  DROP TABLE page_comment_entries;
+  ALTER TABLE page_comment_entries_next RENAME TO page_comment_entries;`);
 }

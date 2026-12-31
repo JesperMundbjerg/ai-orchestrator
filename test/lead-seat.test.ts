@@ -23,7 +23,7 @@ import { DYNAMIC_BOUNDARY, STARTED_COMMANDS, leadPrompt } from "../src/server/se
 import { officeToolsFlags } from "../src/server/talkflags.ts";
 import { TeamNotes, ledNotes } from "../src/server/teamnotes.ts";
 import { toolPhase } from "../src/server/metrics/phases.ts";
-import { LEAD_COMMANDS, LEAD_INBOX, LEAD_LEASES, LEAD_OFFICE, LEAD_TOOLS, NOTE_BYTES, SURFACE_CHECK, RESEARCH_AGENT, TINY_LINES, editsInside, leadHook, leadPolicy, teamCommands } from "../src/shared/lead-seat.ts";
+import { LEAD_COMMANDS, LEAD_INBOX, LEAD_LEASES, LEAD_MOVE, LEAD_OFFICE, LEAD_TOOLS, NOTE_BYTES, SURFACE_CHECK, RESEARCH_AGENT, TINY_LINES, editsInside, leadHook, leadPolicy, teamCommands } from "../src/shared/lead-seat.ts";
 import { OFFICE_TOOLS } from "../src/shared/office-tools.ts";
 import { git } from "./helpers.ts";
 import { alive, until } from "./keeper-helpers.ts";
@@ -129,6 +129,35 @@ test("a lead looks at its repository's leases and sets them, by the office's own
   }
   for (const no of [`${lease} capacity capture 3; rm x`, `${lease} capacity capture 3 && ${lease} status capture`, `${lease} status capture | cat`, `${lease} status capture > f`, `${lease} capacity capture $N`]) assert.match(why(no)!, /One command at a time/, no);
   for (const no of ["inbox lease status capture", "./bin/inbox lease status capture", "/tmp/bin/inbox lease capacity capture 3", `${bin} --session s lease capacity capture 3`]) assert.notEqual(why(no), null, no);
+});
+
+test("a lead hands a page comment to another team by that one comment command, in that one form, and runs no other", () => {
+  const bin = SURFACE_CHECK.split(" ")[0]!, id = "pc-0123456789";
+  assert.equal(LEAD_MOVE, `${bin} comment move`);
+  const why = (command: string) => { const v = leadPolicy("Bash", { command }, CHECKOUT); return v.allow ? null : v.reason; };
+  for (const ok of [
+    `--team Electricity --note "why"`, `--note "why" --team Electricity`, `--team "Mission Control" --note "Theirs: it's their panel (the 2nd floor?) {see} *"`,
+    `--team team_4f1a --note 'costs $5; \`not run\` $(nor this) > nor here | or here'`, `--team Elektrizität --note fertig`,
+  ]) assert.equal(why(`${LEAD_MOVE} ${id} ${ok}`), null, ok);
+
+  // Nothing is chained, substituted or redirected, in the open or from inside the quotes a shell reads.
+  const form = `${LEAD_MOVE} ${id} --team Electricity --note`;
+  for (const no of [`${form} "why"; rm x`, `${form} "why" && rm x`, `${form} "why" | cat`, `${form} "why" > f`, `${form} "why" < f`, `${form} "why" &`, `${form} "why"\nrm x`,
+    `${form} "$(rm x)"`, `${form} "\`rm x\`"`, `${form} "$HOME"`, `${form} "a \\" ; rm x #"`, `${form} 'why'; rm x`, `${form} 'it'\\''s'`, `${form} "why`, `${form} $(rm x)`,
+    `${LEAD_MOVE} ${id} --team "$(rm x)" --note why`, `${LEAD_MOVE} ${id} --team "x\`rm x\`" --note why`]) assert.match(why(no)!, /One command at a time/, no);
+  // Nothing outside quotes that a shell would expand into more words than were read here.
+  for (const no of [`${form} {why,--session,s1,--harness,pi}`, `${LEAD_MOVE} ${id} --team {Electricity,--session,s1} --note why`, `${form} why*`, `${form} wh?`, `${form} [w]hy`, `${form} ~`, `${form} =ls`, `${form} "why"{,--json}`]) {
+    assert.match(why(no)!, /hands a page comment on only as .*comment move ID --team/, no);
+  }
+  for (const no of ["", id, `${id} --team Electricity`, `${id} --note why`, `--team Electricity --note why`, `--team Electricity --note why ${id}`, `all --team Electricity --note why`,
+    `${id} --team Electricity --note why --session s1`, `${id} --team Electricity --note why --harness pi --session s1`, `${id} --team Electricity --note why --json`, `${id} --team Electricity --note why extra`,
+    `${id} ${id} --team Electricity --note why`, `${id} --note a --note b`, `${id} --team=Electricity --note=why`, `${id} --team Electricity --note ""`, `${id} --team " " --note why`,
+    `${id} --team --session --note why`, `${id} --team Electricity --session s1`, `${id} --team Electricity --note why # later`]) {
+    assert.match(why(`${LEAD_MOVE} ${no}`)!, /hands a page comment on only as/, no);
+  }
+  const listed = /A lead's seat runs only .*inbox comment move ID --team NAME-OR-ID --note "why"; /;
+  for (const verb of ["show", "reply", "working", "fixed", "declined", "answered", "ask", "unread", "--help", ""]) assert.match(why(`${bin} comment ${verb} ${id} --note why`)!, listed, verb);
+  for (const no of ["inbox comment move", "./bin/inbox comment move", "/tmp/bin/inbox comment move", `${bin} --session s1 comment move`]) assert.match(why(`${no} ${id} --team Electricity --note why`)!, listed, no);
 });
 
 test("a project's own command for its lead runs with an address in quotes, and is no check in the measurements", () => {
@@ -400,8 +429,9 @@ test("a lead started before the reading git commands were on its claude's list i
     assert.ok(o.claude.latest().options.allowedTools!.includes(`Bash(${command})`), "claude's own list has it whole, with nothing after it");
     assert.equal(await told(o, command), null);
   }
-  for (const command of LEAD_LEASES) assert.ok(o.claude.latest().options.allowedTools!.includes(`Bash(${command}:*)`), command);
+  for (const command of [...LEAD_LEASES, LEAD_MOVE]) assert.ok(o.claude.latest().options.allowedTools!.includes(`Bash(${command}:*)`), command);
   assert.equal(await told(o, `${LEAD_LEASES[1]} capture 3`), null);
+  assert.equal(await told(o, `${LEAD_MOVE} pc-0123456789 --team Electricity --note "why"`), null);
 
   // As an office from before kept them: the project's own only.
   writeFileSync(join(o.sessions.folder(handle.slice(4)), STARTED_COMMANDS), JSON.stringify(["npm run lint"]));
@@ -420,10 +450,11 @@ test("an office command listed since a lead's claude started is allowed by its h
   lists(o, "bin/land");
   await o.restart(handle);
   const surface = `${SURFACE_CHECK} --writes "src/**" --base abc1234`;
-  for (const command of [...LEAD_INBOX, surface, `${LEAD_LEASES[1]} capture 3`, `${LEAD_LEASES[3]} land --reason "stuck"`]) assert.equal(await told(o, command), "allowed by the hook", command);
+  const move = `${LEAD_MOVE} pc-0123456789 --team "Mission Control" --note "theirs"`;
+  for (const command of [...LEAD_INBOX, surface, `${LEAD_LEASES[1]} capture 3`, `${LEAD_LEASES[3]} land --reason "stuck"`, move]) assert.equal(await told(o, command), "allowed by the hook", command);
   assert.equal(await told(o, `${LEAD_LEASES[0]} capture`), null, "one its claude has is left to claude's own list");
   for (const command of ["git status", "npm run lint"]) assert.equal(await told(o, command), null, command);
-  for (const command of [`${LEAD_INBOX[1]} --now`, `${LEAD_LEASES[1]} capture 3 --session s`, `${LEAD_LEASES[1]} capture 3 && rm x`, `${surface} > f`, `${SURFACE_CHECK.split(" ")[0]} lease acquire capture`, "rm x", "bin/land dev"]) {
+  for (const command of [`${LEAD_INBOX[1]} --now`, `${LEAD_LEASES[1]} capture 3 --session s`, `${LEAD_LEASES[1]} capture 3 && rm x`, `${surface} > f`, `${SURFACE_CHECK.split(" ")[0]} lease acquire capture`, `${move} --session s`, `${move}; rm x`, `${SURFACE_CHECK.split(" ")[0]} comment fixed pc-0123456789 --note done`, "rm x", "bin/land dev"]) {
     const said = await told(o, command);
     assert.ok(said && said !== "allowed by the hook", command);
   }

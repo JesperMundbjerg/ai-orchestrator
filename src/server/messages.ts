@@ -54,6 +54,8 @@ const WITH_FOUNDER_SHOWN = 200;
 export const FOUNDER = "founder";
 const REVIEWED_SHOWN = 30;
 export const MAX_TEXT = 8000;
+/** A page comment moved to another team carries the comment, its conversation so far and the move, each already bounded. */
+const MOVED_TEXT_MAX = 3 * MAX_TEXT;
 /** An agent is free for a new prompt when it has finished its turn and is not asking anything. */
 const FREE: ReadonlySet<WorldAgent["status"]> = new Set(["idle", "done"]);
 /**
@@ -342,7 +344,7 @@ export class Messages {
   }
 
   /** Your instruction to a team, heard by its lead. Retrying with the same client id returns the first message. */
-  instruct(teamId: string, input: { text?: string; images?: string[]; clientId?: string; comments?: CommentFacts[] }): Message {
+  instruct(teamId: string, input: { text?: string; images?: string[]; clientId?: string; comments?: CarriedFacts[] }): Message {
     const replay = replayRequest("instruct", null, teamId, { text: input.text?.trim() ?? "", images: normalizedImages(input.images) }, input.clientId);
     const repeat = this.byClientId(replay);
     if (repeat) return repeat;
@@ -350,7 +352,8 @@ export class Messages {
     const team = teamOf(state, teamId);
     const images = this.images(input.images);
     // A page comment's facts ride with its message: a session on v2 is typed from them (commentturns.ts), v1 the text.
-    return this.store("instruction", null, team.id, text(input.text, images.length > 0), null, recipients(state, team, null), replay, false, images,
+    const max = input.comments?.some((c) => c.moved) ? MOVED_TEXT_MAX : MAX_TEXT;
+    return this.store("instruction", null, team.id, text(input.text, images.length > 0, max), null, recipients(state, team, null), replay, false, images,
       false, false, undefined, undefined, undefined, input.comments?.length ? input.comments : undefined);
   }
 
@@ -1108,7 +1111,8 @@ export class Messages {
     const session = comments ? this.commentSession(agent, collecting) : null;
     const prepared = messages.map((m): Said => m.comments?.length ? {
       ...m, held: m.comments.map((f) => this.commentHolds.held(agent.id, session, f)),
-      comments: m.comments.map((f) => ({ ...f, ...(f.images ? { images: this.imagePaths(f.images) } : {}), ...(f.originalImages ? { originalImages: this.imagePaths(f.originalImages) } : {}) })),
+      comments: m.comments.map((f) => ({ ...f, ...(f.images ? { images: this.imagePaths(f.images) } : {}), ...(f.originalImages ? { originalImages: this.imagePaths(f.originalImages) } : {}),
+        ...(f.moved ? { moved: { ...f.moved, images: this.imagePaths(f.moved.images) } } : {}) })),
     } : m);
     const { text, given } = combinedV2(prepared.map((message) => ({ ...this.entry(message), message })), agent, state, at);
     for (const g of given) this.commentHolds.record(g.messageId, agent.id, session, g.given);
@@ -1214,11 +1218,43 @@ export class Messages {
 }
 
 /** A message's text; one that carries images may say nothing else. */
-function text(value: string | undefined, withImages = false): string {
+function text(value: string | undefined, withImages = false, max = MAX_TEXT): string {
   const out = value?.trim() ?? "";
   if (!out && !withImages) throw new InboxError(400, "the message needs some text");
-  if (out.length > MAX_TEXT) throw new InboxError(413, `keep it under ${MAX_TEXT} characters`);
+  if (out.length > max) throw new InboxError(413, `keep it under ${max} characters`);
   return out;
+}
+
+/**
+ * A page comment's facts, and for one moved to this team (pagecomments.ts move) what its new lead carries on from: the
+ * conversation so far as the office records it, with who said what, and the other lead's note.
+ */
+export type CarriedFacts = CommentFacts & { moved?: { byId: string | null; by: string; from: string; to: string; note: string; history: string; images: string[] } };
+
+/**
+ * A page comment has left its team: what about it still waits to be read is taken back, so its old team gets none of it
+ * later. A message of its own goes; a group's keeps the other comments, worded again by `reword`. A delivery a session has
+ * collected counts as taken up, and one being typed cannot be taken back. In the caller's transaction.
+ */
+export function takeBackComment(db: DatabaseSync, comment: string, at: string, reword: (others: string[]) => { text: string; images: string[]; comments: CommentFacts[] }): void {
+  const rows = db.prepare(`SELECT m.id, m.client_id, m.comment FROM messages m WHERE m.client_id LIKE 'page-comment:%' AND (m.client_id LIKE ? OR m.comment LIKE ?)
+    AND EXISTS (SELECT 1 FROM message_deliveries d WHERE d.message_id = m.id AND d.state IN ('queued', 'failed'))`).all(`page-comment:${comment}:%`, `%"${comment}"%`) as Row[];
+  for (const row of rows) {
+    const id = str(row.id);
+    const facts = storedFacts(row.comment) ?? [];
+    if (!str(row.client_id).startsWith(`page-comment:${comment}:`) && !facts.some((f) => f.comment === comment)) continue;
+    const others = facts.map((f) => f.comment).filter((c) => c !== comment);
+    if (others.length) {
+      const next = reword(others);
+      db.prepare("UPDATE messages SET text = ?, images = ?, comment = ? WHERE id = ?").run(next.text, next.images.length ? JSON.stringify(next.images) : null, JSON.stringify(next.comments), id);
+      continue;
+    }
+    db.prepare("UPDATE message_deliveries SET state = 'delivered', error = NULL, updated_at = ? WHERE message_id = ? AND state = 'queued' AND claim_transport = 'integration'").run(at, id);
+    db.prepare("DELETE FROM message_deliveries WHERE message_id = ? AND (state = 'failed' OR (state = 'queued' AND claim_transport IS NULL))").run(id);
+    if (db.prepare("SELECT 1 FROM message_deliveries WHERE message_id = ?").get(id)) continue;
+    db.prepare("DELETE FROM comment_holds WHERE message_id = ?").run(id);
+    db.prepare("DELETE FROM messages WHERE id = ?").run(id);
+  }
 }
 
 function teamOf(state: WorldState, id: string): Team {
@@ -1321,9 +1357,26 @@ function turnsV2(message: Said, agent: WorldAgent, state: WorldState, work: Work
   const turns: TurnV2[] = message.comments.map((f, i) => commentTurn(f, message.held?.[i] ?? null, thread, ageMin));
   const last = turns.at(-1)!;
   // Each comment's turn names its own images; a message stored before its facts did has them all after the last.
-  const named = message.comments.flatMap((f) => [...f.images ?? [], ...f.originalImages ?? []]);
+  const named = message.comments.flatMap((f) => [...f.images ?? [], ...f.originalImages ?? [], ...f.moved?.images ?? []]);
   last.body = [last.body, imageLines(images.filter((path) => !named.includes(path)))].filter(Boolean).join("\n\n");
-  return turns;
+  return [...turns, ...message.comments.flatMap((f) => f.moved ? movedTurns(f, thread, ageMin) : [])];
+}
+
+/**
+ * What follows a moved comment's turn, each under its own authority: the office's record of the conversation so far, and
+ * the note of the lead who moved it, as an agent's words.
+ */
+function movedTurns(f: CarriedFacts, thread: string, ageMin: number): TurnV2[] {
+  const m = f.moved!;
+  const record = [
+    `${f.comment} was moved from ${m.from} to ${m.to}: it is your team's now, and you reply, ask and mark it.`,
+    m.history && `The conversation so far, oldest first (all of it: comment, show). A line after ">" is what that person wrote:\n\n${m.history}`,
+    imageLines(m.images),
+  ].filter(Boolean).join("\n\n");
+  return [
+    { envelope: { ...envelopeFor("notice", thread, { by: "office", about: "comment-moved" }, undefined, ageMin), comment: f.comment }, body: record },
+    { envelope: { ...envelopeFor("message", thread, { by: "agent", agentId: m.byId ?? "" }, { name: m.by, role: `lead of ${m.from}` }, ageMin), comment: f.comment }, body: `Why I moved it to your team:\n${m.note}` },
+  ];
 }
 
 /** One message typed for a v2 session: its tag line, then its body (a message with several page comments: one turn each). */
@@ -1398,7 +1451,7 @@ interface Described {
  * `comments`: the facts of each comment it carries, which a v2 session is typed from; `held`, beside them, what the
  * session it goes to already holds of each.
  */
-type Said = Message & { pageComment?: boolean; comments?: CommentFacts[]; held?: Held[] };
+type Said = Message & { pageComment?: boolean; comments?: CarriedFacts[]; held?: Held[] };
 
 function describe(message: Said, agent: WorldAgent, state: WorldState, work: Work | null, images: string[]): Described {
   const agents = new Map(state.agents.map((a) => [a.id, a]));

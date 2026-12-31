@@ -32,7 +32,7 @@ import { LEASE_RESOURCES } from "../shared/leases.ts";
 import type { Usage } from "./usage.ts";
 import type { World } from "./world.ts";
 import { InputLog, inputLogBatchSchema } from "./inputlog.ts";
-import { commentAnswerSchema, commentAskSchema, commentEditSchema, commentGroupSendSchema, commentMatches, commentReleaseSchema, commentReplySchema, commentSeenSchema, commentStatusSchema, commentUnreadSchema, commentFilesSchema, commentVerifySchema, commentWithdrawSchema, pageCommentGroupSchema, pageCommentSchema, pageDefaultTeamSchema, pageOriginsSchema, type PageComments } from "./pagecomments.ts";
+import { commentAnswerSchema, commentAskSchema, commentEditSchema, commentGroupSendSchema, commentMatches, commentMoveSchema, commentReleaseSchema, commentReplySchema, commentSeenSchema, commentStatusSchema, commentUnreadSchema, commentFilesSchema, commentVerifySchema, commentWithdrawSchema, pageCommentGroupSchema, pageCommentSchema, pageDefaultTeamSchema, pageOriginsSchema, type PageComments } from "./pagecomments.ts";
 import { purgeSchema, type Transcripts } from "./records/transcripts.ts";
 import { metricsQuery, type MetricsReports } from "./metrics/report.ts";
 import { permissionAnswerSchema, type PermissionItems } from "./sdk/permission-items.ts";
@@ -272,6 +272,10 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("POST", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/files$/, commentFilesSchema, (r, b, [id]) => {
       if (r.headers.origin) throw new InboxError(403, "a comment's files are named to an agent on this machine, not to a page");
       return needPageComments().files(id!, b);
+    }),
+    route("POST", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/move$/, commentMoveSchema, (r, b, [id]) => {
+      if (r.headers.origin) throw new InboxError(403, "a comment is moved by its team's lead on this machine, not by a page");
+      return needPageComments().move(id!, b);
     }),
     route("POST", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/release-without$/, commentReleaseSchema, (_r, b, [id]) => needPageComments().releaseWithout(id!, b)),
     route("POST", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/seen$/, emptySchema, (_r, _b, [id]) => needPageComments().seen({ id: id! })),

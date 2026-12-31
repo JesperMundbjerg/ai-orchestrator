@@ -130,9 +130,10 @@ export function cleanKind(value: unknown): string | undefined {
  * follow-up: the founder's changed text after the lead had it, or a later comment that follows this one up (`ref`);
  * question: the lead asks; answer: the founder answers a question, or the team answers a comment that asked one;
  * reply: a free note from either side (a team's `working --note` too); fix and decline: the team closes it;
- * verdict: the founder's check (verified, or still wrong/unclear, which reopens it); withdraw: the founder takes it back.
+ * verdict: the founder's check (verified, or still wrong/unclear, which reopens it); withdraw: the founder takes it back;
+ * move: a lead handed it to another team, with a note (`move` on the entry says from which to which).
  */
-export const THREAD_ENTRY_KINDS = ["comment", "follow-up", "question", "answer", "reply", "fix", "decline", "verdict", "withdraw"] as const;
+export const THREAD_ENTRY_KINDS = ["comment", "follow-up", "question", "answer", "reply", "fix", "decline", "verdict", "withdraw", "move"] as const;
 export type ThreadEntryKind = (typeof THREAD_ENTRY_KINDS)[number];
 
 // ── Marker cards ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -281,8 +282,13 @@ export interface ThreadEntry {
   ref: string | null;
   /** The card this entry is presented as (marker cards), or null for a plain entry. */
   card: EntryCard | null;
+  /** Only on a move: the team it left and the team it went to, with their names as they were then. */
+  move?: CommentMove;
   at: string;
 }
+
+/** A comment handed from one team to another (`POST /api/page-comments/:id/move`). */
+export interface CommentMove { fromId: string; from: string; toId: string; to: string }
 
 /**
  * One word for where a comment stands, for a page's pins and the office alike (derived; `commentState`):

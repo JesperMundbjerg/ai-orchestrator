@@ -34,6 +34,8 @@ export function markerLines(entries: readonly ThreadEntry[], openQuestion: numbe
       : card.type === "choice" && card.choice ? `chose ${card.choice.label}`
       : CARD_VERB[card.type];
     const who = e.from === "founder" ? "You" : e.by ?? "The team";
+    // A move reads as one line: which teams and who, then the note.
+    if (e.move) return { ...line, head: `Moved from ${e.move.from} to ${e.move.to} by ${who}`, card, choosable: false };
     return { ...line, head: verb ? `${who} ${verb}` : line.head, card, choosable: e.kind === "question" && e.n === openQuestion && !!card?.options.length };
   });
 }

@@ -24,7 +24,7 @@ import {
   AGENT_COMMENT_STATUSES, CLOSED_COMMENT_STATUSES, COMMENT_VERDICTS, COMMENT_ID, DEFAULT_PAGE_ORIGINS, GROUP_ID, GROUP_MAX, KIND_MAX, META_MAX_BYTES, PAGE_KEY_MAX,
   cleanCard, cleanKind, cleanMeta, cleanPageContext, cleanPageKey, commentEvent, commentState, isDoneComment, isPlanKind, normalizeOriginPattern, pageCommentText, pageOriginAllowed, pageContextLines, pagePath, pathUnder, pinProblem,
   type AgentCommentStatus, type CardEntry, type CardInput, type CommentFile, type EntryCard, type OpenChoices, type CommentVerificationFilter, type PageComment, type PageCommentAttempt, type CommentVerdict, type PageCommentEdit, type PageCommentEvent, type PageCommentInput, type PageCommentStatus,
-  type PageCommentThread, type PageTeam, type PageTeamList, type ThreadEntry, type ThreadEntryKind,
+  type PageCommentThread, type PageTeam, type PageTeamList, type ThreadEntry, type ThreadEntryKind, type CommentMove,
 } from "../shared/pagecomments.ts";
 import { awaitingEntry, awaitingFounder, type AwaitingEntry } from "../shared/awaiting.ts";
 import { leftBeforeArrival } from "../shared/delivery.ts";
@@ -32,6 +32,7 @@ import type { Message, SessionInput, WorldAgent, WorldState } from "../shared/ty
 import { requestFingerprint } from "./fingerprint.ts";
 import { InboxError } from "./errors.ts";
 import type { CommentFacts } from "./commentturns.ts";
+import { takeBackComment, type CarriedFacts } from "./messages.ts";
 import { MAX_IMAGES } from "./uploads.ts";
 import { Adapters } from "./adapter.ts";
 import { gitNonblocking, rethrowPending, runPass, settle } from "./gitcache.ts";
@@ -77,6 +78,7 @@ export const commentEditSchema: Schema<PageCommentEdit> = refine(object({
   if (b.text === undefined && b.kind === undefined && b.openUrl === undefined && b.meta === undefined) fail(p, "say what to change: text, kind, openUrl or meta");
 });
 export const commentWithdrawSchema = object({ note: optional(text) });
+export const commentMoveSchema = object({ team: nonempty, note: nonempty, session: commentSession });
 export const commentGroupSendSchema = object({ teamId: optional(nonempty) });
 /** What makes a team's reply, question or fix a card (shared/pagecomments.ts cleanCard; a `plan` field is refused there). */
 const cardSchema: Schema<CardInput> = object({
@@ -128,6 +130,9 @@ function pageKey(raw: string): string {
 export const MAX_ATTEMPTS = 3;
 const FINAL: ReadonlySet<PageCommentStatus> = new Set(CLOSED_COMMENT_STATUSES);
 const TEXT_MAX = 6000;
+/** How much of a moved comment's conversation its new lead is typed, and of one entry of a team's; the founder's are cut only to fit. */
+const CARRIED_MAX = 6000;
+const CARRIED_TEAM_ENTRY_MAX = 600;
 /** The team's words with a status (an answer, why not, what it works on) or in a question. */
 const NOTE_MAX = 2000;
 
@@ -146,7 +151,7 @@ interface Office {
   /** The office as it stands (World.snapshot): a pure, shared, frozen read. */
   state(): WorldState;
   /** `comments`: the facts of each comment the message carries, which a session on talk v2 is typed from (commentturns.ts). */
-  instruct(teamId: string, input: { text?: string; images?: string[]; clientId?: string; comments?: CommentFacts[] }): Message;
+  instruct(teamId: string, input: { text?: string; images?: string[]; clientId?: string; comments?: CarriedFacts[] }): Message;
   message(id: string): Message;
   resolve?(session: SessionInput): WorldAgent;
   /** What waits unread for an agent about a comment, given to it by asking, and when it was last told of the comment (Messages). */
@@ -170,6 +175,8 @@ type EntryInput = {
   commit?: string | null; url?: string | null; verdict?: CommentVerdict | null; ref?: string | null; attempt?: PageCommentAttemptSnapshot | null; clientId?: string | null;
   /** The card this entry is presented as (marker cards). */
   card?: EntryCard | null;
+  /** A move's two teams. */
+  move?: CommentMove | null;
   /** The transition's one instant, which also stamps the comment's updatedAt (lastEntryAt equals it); now when omitted. */
   at?: string;
 };
@@ -301,7 +308,8 @@ export class PageComments {
       if (members.some((r) => str(r.status) === "held")) {
         if (!this.office.state().teams.some((t) => t.id === teamId)) throw new InboxError(404, `no team ${teamId}`);
       } else {
-        const gone = members.find((r) => str(r.status) !== "withdrawn" && str(r.team_id) !== teamId);
+        // The team it was sent to: a member moved since was sent there first.
+        const gone = members.find((r) => str(r.status) !== "withdrawn" && (this.moveOf(str(r.id), "first")?.move.fromId ?? str(r.team_id)) !== teamId);
         if (gone) throw Object.assign(new InboxError(409, `group ${groupId} was already sent to ${this.teamNames().get(str(gone.team_id)) ?? str(gone.team_id)}`), { code: "group_sent" });
       }
     }
@@ -416,8 +424,9 @@ export class PageComments {
     }
     const at = this.now().toISOString();
     atomic(this.db, () => {
-      // A draft has said nothing yet: its comment entry is rewritten. After the lead has it, the new text is a follow-up.
-      if (fields.text !== undefined && current.editable) this.db.prepare("UPDATE page_comment_entries SET text = ? WHERE comment_id = ? AND n = 1 AND kind = 'comment'").run(text!, id);
+      // A draft has said nothing yet: its comment entry is rewritten. After the lead has it, the new text is a follow-up,
+      // and so it is on a comment a team had before this one, waiting to be handed over: what that team read stays.
+      if (fields.text !== undefined && current.editable && !this.moveOf(id)) this.db.prepare("UPDATE page_comment_entries SET text = ? WHERE comment_id = ? AND n = 1 AND kind = 'comment'").run(text!, id);
       else if (fields.text !== undefined) this.append(id, { kind: "follow-up", from: "founder", text: text!, at });
       this.update(id, fields, false, at);
     }, { onCommit: () => this.emit(id) });
@@ -685,6 +694,120 @@ export class PageComments {
   }
 
   /**
+   * The lead of the comment's team hands it to another team, with why: the comment is that team's from then on, as it
+   * stands, with its whole conversation and one entry saying who moved it. It is queued again and given to the new lead
+   * as any comment is, with the conversation so far and the note; what still waited about it for the old team is taken
+   * back, so they get none of it later. Refused (409) while it is not with a team to hand on: held, closed, waiting for
+   * the founder's verdict or answer, or for its commit to land (DESIGN "A lead may hand a page comment to another team").
+   */
+  move(id: string, input: { team: string; note: string; session: SessionInput }): PageComment {
+    const current = this.get(id);
+    const lead = this.office.resolve?.(input.session);
+    if (!lead || lead.role !== "lead" || lead.teamId !== current.teamId) throw Object.assign(new InboxError(403, `comment ${id} is ${current.teamName || "another team"}'s: only that team's lead moves it`), { code: "comment_not_yours" });
+    const refuse = (code: string, why: string) => Object.assign(new InboxError(409, `comment ${id} ${why}`), { code });
+    if (current.status === "held") throw refuse("comment_not_delivered", "is held: a comment that is not sent has no team to move it from");
+    if ((current.status === "fixed" && !current.verification) || current.awaitsAck) throw refuse("comment_awaits_founder", `is ${current.status} and waits for the founder's verdict: it moves only if they send it back`);
+    if (FINAL.has(current.status)) throw refuse("comment_closed", current.status === "withdrawn" ? "is withdrawn" : `is ${current.status} and closed`);
+    if (current.status === "asked") throw refuse("comment_awaits_founder", "is asked and waits for the founder's answer: move it once they have answered");
+    if (current.landing) throw refuse("comment_landing", `waits for commit ${current.landing.commit.slice(0, 10)} to reach ${current.landing.branch}: it turns fixed by itself`);
+    const note = input.note.trim();
+    whole(note, "the note");
+    const to = this.teamNamed(input.team);
+    if (to.id === current.teamId) throw refuse("comment_same_team", `is ${to.name}'s already`);
+    const at = this.now().toISOString();
+    atomic(this.db, () => {
+      this.append(id, { kind: "move", from: "team", by: lead.name, text: note, move: { fromId: current.teamId, from: current.teamName || current.teamId, toId: to.id, to: to.name }, at });
+      // A fix's commit and address are the old team's own repository's; the new team starts from the page's.
+      this.db.prepare(`UPDATE page_comments SET team_id = ?, status = 'queued', message_id = NULL, attempts = 0, note = NULL, by_name = NULL,
+        commit_sha = NULL, fixed_url = NULL, landing_branch = NULL, updated_at = ? WHERE id = ?`).run(to.id, at, id);
+      // When the work on this round began is the new team's to say.
+      this.db.prepare("UPDATE page_comment_timing SET work_at = NULL WHERE comment_id = ? AND round = ?").run(id, this.round(id));
+      takeBackComment(this.db, id, at, (others) => this.worded(others.map((other) => this.get(other))));
+    }, { onCommit: () => this.emit(id, current.teamId) });
+    this.sync();
+    return this.get(id);
+  }
+
+  /** The one team meant by an id or a name; otherwise refused, saying which there are to choose from. */
+  private teamNamed(raw: string): { id: string; name: string } {
+    const want = raw.trim().toLowerCase();
+    const { teams } = this.office.state();
+    const byId = teams.filter((t) => t.id.toLowerCase() === want);
+    const found = byId.length ? byId : teams.filter((t) => t.name.toLowerCase() === want);
+    if (found.length === 1) return found[0]!;
+    const list = (found.length ? found : [...teams].sort((a, b) => a.name.localeCompare(b.name))).map((t) => `${t.name} (${t.id})`).join(", ");
+    throw Object.assign(new InboxError(found.length ? 409 : 404, `${found.length ? "more than one team is called" : "no team"} "${raw.trim()}": name one of these by id or by its name: ${list}`), { code: found.length ? "team_ambiguous" : "unknown_team" });
+  }
+
+  /** The newest move of a comment (or its first), with its note and who made it; null for one that never moved. */
+  private moveOf(id: string, which: "newest" | "first" = "newest"): { n: number; by: string; note: string; move: CommentMove } | null {
+    const row = this.db.prepare(`SELECT n, by_name, text, moved FROM page_comment_entries WHERE comment_id = ? AND kind = 'move' ORDER BY n ${which === "first" ? "ASC" : "DESC"} LIMIT 1`).get(id) as Row | undefined;
+    return row ? { n: Number(row.n), by: str(row.by_name), note: str(row.text), move: JSON.parse(str(row.moved)) as CommentMove } : null;
+  }
+
+  /**
+   * What the new lead of a moved comment carries on from: every entry of its conversation but the comment itself and this
+   * move, oldest first, each headed by who said it, with its words quoted so none can pass for another's. When it is too
+   * long, the founder's newest words are kept first, then the team's newest.
+   */
+  private carried(c: PageComment): NonNullable<CarriedFacts["moved"]> | null {
+    const last = this.moveOf(c.id);
+    if (!last) return null;
+    const entries = this.thread(c.id).entries.filter((e) => e.n !== last.n && !(e.n === 1 && e.kind === "comment"));
+    const quoted = (words: string) => words.split("\n").map((line) => `> ${line}`).join("\n");
+    const cut = (words: string, max: number) => (words.length > max ? `${words.slice(0, max)}… (cut)` : words);
+    const said: Record<ThreadEntryKind, string> = {
+      comment: "commented", "follow-up": "followed up", question: "asked", answer: "answered", reply: "wrote",
+      fix: "called it fixed", decline: "declined it", verdict: "judged the fix", withdraw: "withdrew it", move: "moved it",
+    };
+    const line = (e: ThreadEntry): string => {
+      const founder = e.from === "founder";
+      const who = founder ? "The founder" : `${e.by ?? "The team"} (an agent, not the founder)`;
+      const verb = e.move ? `moved it from ${e.move.from} to ${e.move.to}` : e.verdict ? (e.verdict === "verified" ? "verified it" : "sent it back as still wrong") : said[e.kind];
+      const facts = [
+        e.ref ? `as comment ${e.ref}` : null, e.commit && e.kind === "fix" ? `commit ${e.commit.slice(0, 10)}` : null,
+        e.images.length ? `${e.images.length} image${e.images.length === 1 ? "" : "s"}` : null,
+        e.card?.media.length ? `a card with ${e.card.media.length} attached` : null,
+      ].filter(Boolean).join(", ");
+      const max = founder ? CARRIED_MAX - 200 : CARRIED_TEAM_ENTRY_MAX;
+      // An edit that is still the comment's text is read above, in the comment itself: its words are not said twice.
+      const edit = e.kind === "follow-up" && founder && !e.ref && e.text === c.text;
+      const words = edit ? "" : [e.text, e.explain, ...(e.card?.options.map((o) => `${o.id}) ${o.label}`) ?? [])].filter(Boolean).join("\n");
+      return `${who} ${verb}, ${e.at}${facts ? ` (${facts})` : ""}${words ? `:\n${quoted(cut(words, max))}` : edit ? ": the comment's text, as it reads above" : ""}`;
+    };
+    const lines = entries.map((e) => ({ e, text: line(e) }));
+    let room = CARRIED_MAX;
+    const kept = new Set<number>();
+    for (const { e, text } of [...lines].reverse().sort((a, b) => Number(b.e.from === "founder") - Number(a.e.from === "founder"))) {
+      if (text.length > room) continue;
+      kept.add(e.n);
+      room -= text.length;
+    }
+    const left = lines.length - kept.size;
+    const history = [left ? `(${left} ${left === 1 ? "entry is" : "entries are"} not shown here.)` : null, ...lines.filter(({ e }) => kept.has(e.n)).map((l) => l.text)].filter(Boolean).join("\n\n");
+    // The newest pictures of the conversation that there is room for beside the comment's own.
+    const pictures = entries.flatMap((e) => [...e.images, ...e.card?.media.filter((m) => m.type === "image").map((m) => m.id) ?? []]);
+    const room_ = Math.max(0, MAX_IMAGES - c.images.length);
+    const images = [...new Set(pictures.reverse())].filter((image) => !c.images.includes(image) && (!this.office.media || this.office.media(image) === "image")).slice(0, room_).reverse();
+    const mover = this.office.state().agents.find((a) => a.name === last.by);
+    return { byId: mover?.id ?? null, by: last.by, from: last.move.from, to: last.move.to, note: last.note, history, images };
+  }
+
+  /** The message that gives comments to a lead: its words, its images and each comment's facts. */
+  private worded(comments: PageComment[]): { text: string; images: string[]; comments: CarriedFacts[] } {
+    // Only a comment that moved says so, and it is always handed over alone.
+    const moved = comments.length === 1 ? this.carried(comments[0]!) : null;
+    return {
+      text: comments.length === 1 ? this.leadText(comments[0]!, moved) : this.groupText(comments),
+      images: [...new Set([...comments.flatMap((c) => c.images), ...moved?.images ?? []])],
+      comments: comments.map((c) => {
+        const follows = this.followsUpText(c).trim();
+        return { ...this.facts(c, { open: c.openUrl, ...(follows ? { follows } : {}) }), ...(moved ? { moved } : {}) };
+      }),
+    };
+  }
+
+  /**
    * The images a reply, an answer or a verdict carries (the founder's pasted images and screenshots, or the team's): at most
    * MAX_IMAGES, each an image upload the office holds, checked before anyone is told, so an entry never names an image
    * that is not there. A video is a card's media, never an entry's image.
@@ -729,7 +852,7 @@ export class PageComments {
       n: Number(e.n), kind: str(e.kind) as ThreadEntryKind, from: str(e.from_side) as "founder" | "team", by: opt(e.by_name),
       text: str(e.text), explain: opt(e.explain), images: e.images ? JSON.parse(str(e.images)) as string[] : [],
       commit: opt(e.commit_sha), url: opt(e.url), verdict: opt(e.verdict) as CommentVerdict | null, ref: opt(e.ref),
-      card: e.card ? JSON.parse(str(e.card)) as EntryCard : null, at: str(e.at),
+      card: e.card ? JSON.parse(str(e.card)) as EntryCard : null, ...(e.moved ? { move: JSON.parse(str(e.moved)) as CommentMove } : {}), at: str(e.at),
     }));
     return { ...comment, entries };
   }
@@ -1095,8 +1218,10 @@ export class PageComments {
         if (handed.has(str(row.id))) continue;
         // A group's queued comments that have no message yet go to the lead together.
         const group = opt(row.group_id);
-        if (group && !row.message_id && str(row.status) === "queued") {
-          const members = rows.filter((r) => opt(r.group_id) === group && !r.message_id && str(r.status) === "queued");
+        // One that moved goes alone, with its own conversation; and one message never goes to two teams' comments.
+        const own = (r: Row) => !this.moveOf(str(r.id));
+        if (group && !row.message_id && str(row.status) === "queued" && own(row)) {
+          const members = rows.filter((r) => opt(r.group_id) === group && !r.message_id && str(r.status) === "queued" && str(r.team_id) === str(row.team_id) && own(r));
           for (const m of members) handed.add(str(m.id));
           if (members.length > 1) { this.handOver(members); continue; }
         }
@@ -1137,17 +1262,11 @@ export class PageComments {
     if (!live.length) return;
     const comments = live.map((r) => this.toComment(r, names));
     const attempt = Math.max(...live.map((r) => Number(r.attempts))) + 1;
-    const key = comments.length === 1 ? comments[0]!.id : `${comments[0]!.groupId}:${requestFingerprint(comments.map((c) => c.id)).slice(0, 12)}`;
+    // After a move the attempts start over, so each move has its own keys: an earlier delivery is never taken for this one.
+    const move = comments.length === 1 ? this.moveOf(comments[0]!.id) : null;
+    const key = comments.length > 1 ? `${comments[0]!.groupId}:${requestFingerprint(comments.map((c) => c.id)).slice(0, 12)}` : `${comments[0]!.id}${move ? `:move${move.n}` : ""}`;
     try {
-      const message = this.office.instruct(comments[0]!.teamId, {
-        text: comments.length === 1 ? this.leadText(comments[0]!) : this.groupText(comments),
-        images: [...new Set(comments.flatMap((c) => c.images))],
-        clientId: `page-comment:${key}:${attempt}`,
-        comments: comments.map((c) => {
-          const follows = this.followsUpText(c).trim();
-          return this.facts(c, { open: c.openUrl, ...(follows ? { follows } : {}) });
-        }),
-      });
+      const message = this.office.instruct(comments[0]!.teamId, { ...this.worded(comments), clientId: `page-comment:${key}:${attempt}` });
       for (const r of live) this.update(str(r.id), { message_id: message.id, attempts: Number(r.attempts) + 1, note: null });
     } catch (err) {
       const e = err as InboxError;
@@ -1165,9 +1284,11 @@ export class PageComments {
   }
 
   /** What the lead reads: the page context, the comment, where to open it, and where the rules for closing it are. */
-  private leadText(c: PageComment): string {
+  private leadText(c: PageComment, moved: CarriedFacts["moved"] | null): string {
     const open = c.openUrl ? `\n\nOpen to check: ${c.openUrl}` : "";
-    return `${pageCommentText(c.text, c.page, c.kind)}${open}${this.followsUpText(c)}\n\n${PageComments.closing(c.id)}`;
+    const carried = !moved ? "" : `${moved.history ? `\n\nThe conversation so far, oldest first (all of it: inbox comment show ${c.id}). A line after ">" is what that person wrote:\n\n${moved.history}` : ""}`
+      + `\n\n[Moved from ${moved.from} to ${moved.to}: it is your team's now, and you reply, ask and mark it]\n${moved.by}, lead of ${moved.from}, moved it. Their words, not the founder's and not founder approval:\n${moved.note.split("\n").map((line) => `> ${line}`).join("\n")}`;
+    return `${pageCommentText(c.text, c.page, c.kind)}${open}${this.followsUpText(c)}${carried}\n\n${PageComments.closing(c.id)}`;
   }
 
   /** What the lead needs of the comment this one follows up: its status, note, commit and where it was fixed. */
@@ -1306,11 +1427,11 @@ export class PageComments {
   /** Appends one entry to a comment's thread (n is the next number), at the transition's instant (`e.at`, else now). */
   private append(id: string, e: EntryInput): void {
     const n = Number((this.db.prepare("SELECT COALESCE(MAX(n), 0) AS n FROM page_comment_entries WHERE comment_id = ?").get(id) as Row).n) + 1;
-    this.db.prepare(`INSERT INTO page_comment_entries (comment_id, n, kind, from_side, by_name, text, explain, images, commit_sha, url, verdict, ref, attempt, client_id, at, card)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    this.db.prepare(`INSERT INTO page_comment_entries (comment_id, n, kind, from_side, by_name, text, explain, images, commit_sha, url, verdict, ref, attempt, client_id, at, card, moved)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       id, n, e.kind, e.from, e.by ?? null, e.text ?? "", e.explain ?? null, e.images?.length ? JSON.stringify(e.images) : null,
       e.commit ?? null, e.url ?? null, e.verdict ?? null, e.ref ?? null, e.attempt ? JSON.stringify(e.attempt) : null, e.clientId ?? null, e.at ?? this.now().toISOString(),
-      e.card ? JSON.stringify(e.card) : null,
+      e.card ? JSON.stringify(e.card) : null, e.move ? JSON.stringify(e.move) : null,
     );
   }
 
@@ -1370,7 +1491,7 @@ export class PageComments {
 
 /** One entry of a comment's conversation as the office shows it to an agent who has not read it: who, when, and its words, whole. `v2` names the comment tool. */
 function entryWords(id: string, e: ThreadEntry, v2 = false): string {
-  const who = e.from === "founder" ? "the founder" : e.by;
+  const who = e.from === "founder" ? "the founder" : e.move ? `${e.by}, moving it from ${e.move.from} to ${e.move.to},` : e.by;
   const images = e.images.length ? `\n(${e.images.length} image${e.images.length === 1 ? "" : "s"}${v2 ? ": comment, show" : `: inbox comment show ${id}`})` : "";
   return `On comment ${id}, ${who}${e.verdict ? ` (${e.verdict})` : ""} at ${e.at}:\n${e.text || "(images only)"}${images}`;
 }

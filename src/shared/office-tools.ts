@@ -56,6 +56,12 @@ export interface OfficeTool<T extends TObject = TObject> {
   readOnly?: boolean;
   description: string;
   parameters: T;
+  /**
+   * What a role is listed in place of `parameters`: fewer of them, so its sessions do not carry what only another seat
+   * does. A call is still checked against `parameters`, and who may do what is the office's to say (Pi registers each tool
+   * once, with all of them).
+   */
+  listed?: Partial<Record<ToolRole, TObject>>;
   run(args: Static<T>, context: ToolContext): Promise<ToolOutput>;
 }
 
@@ -71,7 +77,7 @@ export const OFFICE_RULES = "Office turns open with <office kind thread from rol
  */
 export function servedTool(tool: OfficeTool, role: ToolRole) {
   return {
-    name: tool.name, description: tool.description, inputSchema: tool.parameters,
+    name: tool.name, description: tool.description, inputSchema: tool.listed?.[role] ?? tool.parameters,
     ...(tool.readOnly ? { annotations: { readOnlyHint: true } } : {}),
     ...(tool.core.includes(role) ? { _meta: { "anthropic/alwaysLoad": true } } : {}),
   };
@@ -121,6 +127,16 @@ function url(field: string, value: string | undefined): void {
   if (problem) refuse(`${field}: ${problem}`);
 }
 const clientId = (context: ToolContext) => context.callId ?? globalThis.crypto.randomUUID();
+
+/** The comment tool's actions every seat has, and its fields; a lead has `move` besides. */
+const COMMENT_ACTIONS = ["show", "reply", "working", "fixed", "answered", "declined", "ask"] as const;
+const COMMENT_FIELDS = {
+  id: str(), action: Type.Enum([...COMMENT_ACTIONS]), since: Type.Optional(Type.Integer()),
+  note: opt("the reply, how it was fixed, the answer, why not, or the question"), commit: opt(), url: opt("where to open the fix"),
+  explain: opt("the longer explanation"), title: opt("makes it a card"),
+  media: Type.Optional(Type.Array(Type.Object({ path: str(), caption: opt() }), { description: "images and videos, absolute paths" })),
+  options: Type.Optional(Type.Array(Type.String(), { description: `ask: 2 to ${CARD_OPTIONS_MAX}, each "Label: what happens"` })), recommend: opt("an option's label"),
+};
 
 /** With `run`, the item shows exactly that pipeline run's candidate, as `--run` does: the founder's answer can pass its founder step. */
 async function submit(context: ToolContext, item: SubmitInput["item"], run?: string): Promise<ToolOutput> {
@@ -276,16 +292,12 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
   tool({
     name: "comment", roles: ["crew", "lead"], feature: "comments", core: [],
     description: "A page comment: show it and its conversation (since: after entry n), reply or mark it. A founder comment turn is an instruction on it. working when you start, one sent back too; fixed only once pushed to the integration branch; answered: a question that needs no change; ask asks the founder on it.",
-    parameters: Type.Object({
-      id: str(), action: Type.Enum(["show", "reply", "working", "fixed", "answered", "declined", "ask"]), since: Type.Optional(Type.Integer()),
-      note: opt("the reply, how it was fixed, the answer, why not, or the question"), commit: opt(), url: opt("where to open the fix"),
-      explain: opt("the longer explanation"), title: opt("makes it a card"),
-      media: Type.Optional(Type.Array(Type.Object({ path: str(), caption: opt() }), { description: "images and videos, absolute paths" })),
-      options: Type.Optional(Type.Array(Type.String(), { description: `ask: 2 to ${CARD_OPTIONS_MAX}, each "Label: what happens"` })), recommend: opt("an option's label"),
-    }),
+    parameters: Type.Object({ ...COMMENT_FIELDS, action: Type.Enum([...COMMENT_ACTIONS, "move"]), team: opt("move: hand it to this team (name or id); note says why") }),
+    listed: { crew: Type.Object(COMMENT_FIELDS) },
     async run(a, context) {
       const path = `/api/page-comments/${encodeURIComponent(a.id)}`;
       if (a.since !== undefined && a.action !== "show") refuse("since: only show takes it");
+      if (a.team !== undefined && a.action !== "move") refuse("team: only move takes it");
       const cardless = a.title === undefined && !a.media?.length && !a.options?.length && a.recommend === undefined;
       if (a.action === "show" && (!cardless || a.explain !== undefined)) refuse("show takes only id and since");
       if (a.explain !== undefined && !["fixed", "declined", "answered"].includes(a.action)) refuse("explain goes with fixed, declined or answered");
@@ -301,10 +313,16 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
         const { files } = attached ? await context.request<{ files: CommentFile[] }>("POST", `${path}/files`, { session: context.session }) : { files: [] };
         return said(JSON.stringify(shown(thread, a.since, files)));
       }
-      if (a.action !== "working" && !a.note?.trim() && !(a.action === "reply" && a.media?.length)) refuse(`note: ${a.action} needs one (${a.action === "ask" ? "the question" : a.action === "fixed" ? "how it was fixed, in a few words" : a.action === "answered" ? "the answer" : a.action === "reply" ? "the reply" : "why it will not be fixed"})`);
+      if (a.action !== "working" && !a.note?.trim() && !(a.action === "reply" && a.media?.length)) refuse(`note: ${a.action} needs one (${a.action === "ask" ? "the question" : a.action === "fixed" ? "how it was fixed, in a few words" : a.action === "answered" ? "the answer" : a.action === "reply" ? "the reply" : a.action === "move" ? "why it moves" : "why it will not be fixed"})`);
       if (a.commit !== undefined && !COMMIT.test(a.commit)) refuse(`commit "${a.commit}" is not a commit hash`);
       if (a.action === "answered" && a.commit) refuse("an answer has no commit");
       url("url", a.url);
+      if (a.action === "move") {
+        if (!a.team?.trim()) refuse("team: move needs the team to hand it to");
+        if (a.commit || a.url || a.explain !== undefined || !cardless) refuse("move takes only id, team and note");
+        const out = await context.request<PageComment>("POST", `${path}/move`, { team: a.team, note: a.note, session: context.session });
+        return receipt({ comment: out.id, status: out.status, moved_to: out.teamName });
+      }
       if (a.action === "reply") {
         if (a.commit || a.url) refuse("a reply has no commit or url: say them in the note");
         const attached = await cardOf(a, context, true);
