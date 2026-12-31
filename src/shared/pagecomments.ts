@@ -463,6 +463,89 @@ export interface PageComment {
 /** One comment with its whole conversation: what `GET /api/page-comments/:id` answers. */
 export interface PageCommentThread extends PageComment {
   entries: ThreadEntry[];
+  /** How long each try took and what its captures cost, oldest first; only what the records know. */
+  tries: CommentTry[];
+}
+
+/**
+ * One try at a comment: the first starts when it was sent, each later one when the founder sent it back. The team's times run
+ * from that start without the founder's time to answer; null is unknown or not reached.
+ */
+export interface CommentTry {
+  round: number;
+  takenUpMs: number | null;
+  /** How long the team waited for the founder's answers in it, before its fix; null when it did not. */
+  answerMs: number | null;
+  fixedMs: number | null;
+  verdict: CommentVerdict | null;
+  /** From the fix to the verdict. */
+  verdictMs: number | null;
+  captures: TryCaptures | null;
+}
+
+/** The holds of the capture lease that were for one try. A hold for several comments is whole on each, and `sharedWith` says so. */
+export interface TryCaptures {
+  holds: number;
+  waitMs: number;
+  /** How long the ended ones held the lease; null while none has ended. */
+  usedMs: number | null;
+  /** Summed over the holds that said; null when none did. */
+  pictures: number | null;
+  frames: number | null;
+  /** Every hold has ended and said what it made: without it the numbers are the least there were. */
+  complete: boolean;
+  /** How many other comments any of these holds was also for. */
+  sharedWith: number;
+}
+
+/** The typical (median) time from sent to fixed over the last 7 days and the 7 before, with how many fixes each is over, and the comments with no fix yet, which are in neither. */
+export interface FixPace {
+  recent: { medianMs: number | null; fixes: number };
+  before: { medianMs: number | null; fixes: number };
+  open: { comments: number; oldestMs: number | null };
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** A length of time as a person says it. */
+export function tookText(ms: number): string {
+  const min = Math.round(ms / 60_000);
+  if (min < 1) return "under 1 min";
+  if (min < 60) return `${min} min`;
+  const h = ms / 3_600_000;
+  return h < 48 ? `${+h.toFixed(1)} h` : `${+(h / 24).toFixed(1)} days`;
+}
+const afterText = (ms: number) => (ms < 30_000 ? "within 1 min" : `after ${tookText(ms)}`);
+
+/** One try in a line, only what is known; empty when nothing is. */
+export function tryText(t: CommentTry): string {
+  const parts: string[] = [];
+  if (t.takenUpMs !== null) parts.push(`taken up ${afterText(t.takenUpMs)}`);
+  if (t.answerMs !== null) parts.push(`waited for your answer ${tookText(t.answerMs)}`);
+  if (t.fixedMs !== null) parts.push(`fixed ${afterText(t.fixedMs)}${t.answerMs !== null ? " of its own time" : ""}`);
+  if (t.verdict && t.verdictMs !== null) parts.push(`${t.verdict === "verified" ? "accepted" : "sent back"} ${tookText(t.verdictMs)} later`);
+  const c = t.captures;
+  if (c) {
+    const least = c.complete ? "" : "at least ";
+    const facts = [c.waitMs ? `waited ${tookText(c.waitMs)}` : "no wait"];
+    if (c.usedMs !== null) facts.push(`used ${tookText(c.usedMs)}`);
+    if (c.pictures !== null) facts.push(`${least}${plural(c.pictures, "picture")}`);
+    if (c.frames) facts.push(`${least}${plural(c.frames, "film frame")}`);
+    if (c.pictures === null && c.frames === null && c.usedMs !== null) facts.push("pictures not known");
+    parts.push(`captures: ${facts.join(", ")}${c.sharedWith ? `, shared with ${plural(c.sharedWith, "other comment")}` : ""}`);
+  }
+  const line = parts.join(" · ");
+  return line ? (t.round > 1 ? `Try ${t.round}: ${line}` : line[0]!.toUpperCase() + line.slice(1)) : "";
+}
+
+/** Whether it is getting faster, in a line, and what it leaves out; null when nothing was fixed in either week. */
+export function paceText(p: FixPace): { line: string; note: string } | null {
+  if (!p.recent.fixes && !p.before.fixes) return null;
+  const week = (w: FixPace["recent"], when: string) => (w.medianMs === null ? `no fixes ${when}` : `${tookText(w.medianMs)} ${when} (${plural(w.fixes, "fix", "fixes")})`);
+  return {
+    line: `Sent to fixed, typically: ${week(p.recent, "in the last 7 days")}, ${week(p.before, "in the 7 days before")}`,
+    note: p.open.comments ? `Not counted: ${plural(p.open.comments, "comment")} not fixed yet, the oldest for ${tookText(p.open.oldestMs ?? 0)}` : "No comment is waiting for a fix",
+  };
 }
 
 /** What a page hears when a comment changes: the event the SSE stream and the widget relay carry. */

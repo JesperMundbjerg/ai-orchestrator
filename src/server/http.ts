@@ -288,6 +288,7 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     route("POST", /^\/api\/page-comments\/(pc-[0-9a-f]+)\/seen$/, emptySchema, (_r, _b, [id]) => needPageComments().seen({ id: id! })),
     route("POST", /^\/api\/page-comments\/seen$/, commentSeenSchema, (_r, b) => needPageComments().seen({ url: b.url })),
     route("GET", /^\/api\/page-comments\/awaiting$/, emptySchema, (r) => needPageComments().awaiting(awaitingFilter(r))),
+    route("GET", /^\/api\/page-comments\/pace$/, emptySchema, () => needPageComments().pace()),
     route("GET", /^\/api\/page-comments\/origins$/, emptySchema, () => needPageComments().origins()),
     route("PUT", /^\/api\/page-comments\/origins$/, pageOriginsSchema, (_r, b) => needPageComments().setOrigins(b)),
     // Agent protocol

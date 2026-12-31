@@ -18,6 +18,8 @@
 .cq-list { min-height: 0; overflow: auto; padding: 0 14px 18px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
 .cq-list > * { flex: none; }
 .cq-list > h3.section-label { margin: 0; padding: 14px 4px 2px; font-weight: 600; }
+.cq-pace { margin: 0; padding: 10px 4px 0; font-size: 12.5px; }
+.cq-talk > .comment-time { margin: 0 0 4px; font-size: 12.5px; }
 .cq-done { margin-top: 12px; }
 .cq-done > summary { cursor: pointer; padding: 4px; font-size: 13px; }
 .cq-done > .cq-row { margin-top: 6px; }

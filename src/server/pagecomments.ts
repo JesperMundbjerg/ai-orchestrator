@@ -24,12 +24,13 @@ import {
   AGENT_COMMENT_STATUSES, CLOSED_COMMENT_STATUSES, COMMENT_VERDICTS, COMMENT_ID, DEFAULT_PAGE_ORIGINS, GROUP_ID, GROUP_MAX, KIND_MAX, META_MAX_BYTES, PAGE_KEY_MAX,
   cleanCard, cleanKind, cleanMeta, cleanPageContext, cleanPageKey, commentEvent, commentState, isDoneComment, isPlanKind, normalizeOriginPattern, pageCommentText, pageOriginAllowed, pageContextLines, pagePath, pathUnder, pinProblem,
   type AgentCommentStatus, type CardEntry, type CardInput, type CommentFile, type EntryCard, type OpenChoices, type CommentVerificationFilter, type PageComment, type PageCommentAttempt, type CommentVerdict, type PageCommentEdit, type PageCommentEvent, type PageCommentInput, type PageCommentStatus,
-  type PageCommentThread, type PageTeam, type PageTeamList, type ThreadEntry, type ThreadEntryKind, type CommentMove,
+  type FixPace, type PageCommentThread, type PageTeam, type PageTeamList, type ThreadEntry, type ThreadEntryKind, type CommentMove,
 } from "../shared/pagecomments.ts";
 import { awaitingEntry, awaitingFounder, type AwaitingEntry } from "../shared/awaiting.ts";
 import { leftBeforeArrival } from "../shared/delivery.ts";
 import type { Message, SessionInput, WorldAgent, WorldState } from "../shared/types.ts";
 import { requestFingerprint } from "./fingerprint.ts";
+import { commentTries, fixPace } from "./metrics/comments.ts";
 import { InboxError } from "./errors.ts";
 import type { CommentFacts } from "./commentturns.ts";
 import { dropFailed, MAX_TEXT, requeueDelivery, takeBackComment, type CarriedFacts } from "./messages.ts";
@@ -897,7 +898,7 @@ export class PageComments {
       commit: opt(e.commit_sha), url: opt(e.url), verdict: opt(e.verdict) as CommentVerdict | null, ref: opt(e.ref),
       card: e.card ? JSON.parse(str(e.card)) as EntryCard : null, ...(e.moved ? { move: JSON.parse(str(e.moved)) as CommentMove } : {}), at: str(e.at),
     }));
-    return { ...comment, entries };
+    return { ...comment, entries, tries: commentTries(this.db, id) };
   }
 
   /**
@@ -1506,6 +1507,11 @@ export class PageComments {
       }
     });
     return { seen };
+  }
+
+  /** Whether fixes come faster: the typical time from sent to fixed over the last 7 days, and over the 7 before. */
+  pace(): FixPace {
+    return fixPace(this.db, this.now().getTime());
   }
 
   /** A comment's round: 1, and one more for each time the founder sent it back as still wrong. */

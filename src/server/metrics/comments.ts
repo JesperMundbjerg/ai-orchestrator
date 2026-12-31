@@ -17,6 +17,8 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { DatabaseSync } from "node:sqlite";
+import type { CommentTry, FixPace } from "../../shared/pagecomments.ts";
+import { commentCaptures } from "./captures.ts";
 import type { CommentStage, MetricsCommentTiming, MetricsStageTime } from "../../shared/types.ts";
 
 export const COMMENT_STAGES: readonly CommentStage[] = ["fixed", "waiting", "working", "on-dev", "seen", "verdict", "whole"];
@@ -39,6 +41,8 @@ export interface CommentRound {
   verdictAt: number | null;
   /** The fix was called and waits for its commit to reach the integration branch (only the current round). */
   landing: boolean;
+  /** The round's fix was in place at its end, or is now: not one its lead took back, nor one still waiting to land. */
+  stands: boolean;
 }
 
 /** A stage of one round: its length, open at its age, unknown, or not reached. */
@@ -88,10 +92,10 @@ async function commitsIn(root: string, shas: readonly string[]): Promise<string[
   }
 }
 
-/** Every round that started in [from, to), with the team's project (null when the office files the team under none). */
-export function readCommentRounds(db: DatabaseSync, from: number, to: number, teamProject: ReadonlyMap<string, string>): CommentRound[] {
+/** Every round that started in [from, to) (of one comment, with `only`), with the team's project (null when the office files the team under none). */
+export function readCommentRounds(db: DatabaseSync, from: number, to: number, teamProject: ReadonlyMap<string, string>, only: string | null = null): CommentRound[] {
   // A held comment (a group not sent yet) has not reached anyone: its clock has not started.
-  const comments = db.prepare("SELECT id, team_id, status, created_at, landing_commit FROM page_comments WHERE status != 'held'").all() as Row[];
+  const comments = db.prepare("SELECT id, team_id, status, created_at, landing_commit FROM page_comments WHERE status != 'held' AND (? IS NULL OR id = ?)").all(only, only) as Row[];
   const entries = db.prepare("SELECT kind, verdict, at FROM page_comment_entries WHERE comment_id = ? ORDER BY n");
   const timing = db.prepare("SELECT round, work_at, on_dev_at, seen_at, seen_how FROM page_comment_timing WHERE comment_id = ?");
   // Set when marks began to be kept in an office that had comments already (migration 70).
@@ -121,6 +125,7 @@ export function readCommentRounds(db: DatabaseSync, from: number, to: number, te
         commentId: id, round: i + 1, teamId: String(c.team_id), project: teamProject.get(String(c.team_id)) ?? null,
         startedAt: r.start, workAt, workUnknown: r.start < marksSince || (workAt === null && r.fix !== null), fixedAt: r.fix, onDevAt: at(t?.on_dev_at), seenAt, seenHow: seenAt === null ? null : (t?.seen_how as "marker" | "page" | null) ?? null,
         verdictAt: r.verdict, landing: current && status === "working" && c.landing_commit != null,
+        stands: r.fix !== null && (!current || status === "fixed"),
       });
     });
   }
@@ -154,6 +159,69 @@ export function stageTimes(r: CommentRound, asOf: number): Record<CommentStage, 
   // Seen only by the verdict: when he first looked, and so how long he took to judge, the records cannot say.
   out.verdict = seen === opened ? span(seen, verdict === null ? null : Math.max(verdict, seen)) : "unknown";
   return out;
+}
+
+/**
+ * How long each try of one comment took from being sent, and what its captures cost (captures.ts), oldest first. A try the
+ * records say nothing of is left out, and so is each part they do not know.
+ */
+export function commentTries(db: DatabaseSync, id: string): CommentTry[] {
+  const rounds = new Map(readCommentRounds(db, -Infinity, Infinity, new Map(), id).map((r) => [r.round, r]));
+  const captures = commentCaptures(db, id);
+  const last = 1 + Number((db.prepare("SELECT COUNT(*) AS n FROM page_comment_entries WHERE comment_id = ? AND kind = 'verdict' AND verdict = 'still-wrong'").get(id) as Row).n);
+  const waits = answerWaits(db, id);
+  const out: CommentTry[] = [];
+  for (let round = 1; round <= last; round++) {
+    const r = rounds.get(round);
+    // The founder's own time is told apart, so it is in neither of the team's.
+    const theirs = (until: number) => waits.reduce((n, w) => n + Math.max(0, Math.min(w.to, until) - Math.max(w.from, r!.startedAt)), 0);
+    const team = (t: number | null) => (r && t !== null ? Math.max(0, t - r.startedAt - theirs(t)) : null);
+    // Up to its fix; only the current round is without one, so all its answers are its own.
+    const until = r?.stands ? r.fixedAt! : Infinity;
+    const one: CommentTry = {
+      round, takenUpMs: r && !r.workUnknown ? team(r.workAt) : null, fixedMs: r?.stands ? team(r.fixedAt) : null, answerMs: r ? theirs(until) || null : null,
+      verdict: r?.stands && r.verdictAt !== null ? (round < last ? "still-wrong" : "verified") : null,
+      verdictMs: r?.stands && r.verdictAt !== null ? Math.max(0, r.verdictAt - r.fixedAt!) : null, captures: captures.get(round) ?? null,
+    };
+    if (one.takenUpMs !== null || one.fixedMs !== null || one.answerMs !== null || one.captures) out.push(one);
+  }
+  return out;
+}
+
+/** When the team waited for the founder's answer: from its question to the answer, or to a fix or verdict that came without one. One still open is not counted. */
+function answerWaits(db: DatabaseSync, id: string): Array<{ from: number; to: number }> {
+  const out: Array<{ from: number; to: number }> = [];
+  let asked: number | null = null;
+  for (const e of db.prepare("SELECT kind, from_side, at FROM page_comment_entries WHERE comment_id = ? ORDER BY n").all(id) as Row[]) {
+    if (e.kind === "question") asked ??= at(e.at);
+    else if (asked !== null && ((e.kind === "answer" && e.from_side === "founder") || e.kind === "fix" || e.kind === "verdict")) { out.push({ from: asked, to: at(e.at)! }); asked = null; }
+  }
+  return out;
+}
+
+const WEEK = 7 * 86_400_000;
+
+/**
+ * The typical (median) time from sent to fixed of the fixes made in the last 7 days, and of those in the 7 days before. Each
+ * fix counts, so a comment sent back and fixed again counts twice. One query over those two weeks' fixes, since the queue
+ * asks each time it opens (as metrics measures `fixed`: the founder's time to answer is in it); it takes a round's fix as readCommentRounds does: the last one in it, and only one that stands.
+ */
+export function fixPace(db: DatabaseSync, now: number): FixPace {
+  const fixes = (db.prepare(`SELECT f.at AS fixed, coalesce((SELECT max(v.at) FROM page_comment_entries v
+      WHERE v.comment_id = f.comment_id AND v.n < f.n AND v.kind = 'verdict' AND v.verdict = 'still-wrong'), c.created_at) AS sent,
+      (SELECT x.kind FROM page_comment_entries x WHERE x.comment_id = f.comment_id AND x.n > f.n AND (x.kind = 'fix' OR (x.kind = 'verdict' AND x.verdict = 'still-wrong')) ORDER BY x.n LIMIT 1) AS next, c.status
+    FROM page_comment_entries f JOIN page_comments c ON c.id = f.comment_id WHERE f.kind = 'fix' AND f.at > ? AND f.at <= ?`)
+    .all(new Date(now - 2 * WEEK).toISOString(), new Date(now).toISOString()) as Row[])
+    .filter((f) => f.next === "verdict" || (f.next == null && f.status === "fixed"))
+    .map((f) => ({ fixedAt: at(f.fixed)!, ms: Math.max(0, at(f.fixed)! - at(f.sent)!) }));
+  const typical = (from: number, to: number) => {
+    const s = stageSummary(fixes.filter((f) => f.fixedAt > from && f.fixedAt <= to).map((f) => ({ ms: f.ms, open: false })));
+    return { medianMs: s.medianMs, fixes: s.n };
+  };
+  // What has no fix yet is in neither figure: how many that is, and since when the oldest waits in its current round.
+  const open = db.prepare(`SELECT COUNT(*) AS n, min(coalesce((SELECT max(v.at) FROM page_comment_entries v WHERE v.comment_id = c.id AND v.kind = 'verdict' AND v.verdict = 'still-wrong'), c.created_at)) AS since
+    FROM page_comments c WHERE c.status IN ('queued', 'delivered', 'working', 'asked', 'failed')`).get() as Row;
+  return { open: { comments: Number(open.n), oldestMs: open.since == null ? null : Math.max(0, now - at(open.since)!) }, recent: typical(now - WEEK, now), before: typical(now - 2 * WEEK, now - WEEK) };
 }
 
 /** The nearest-rank percentile of sorted values. */

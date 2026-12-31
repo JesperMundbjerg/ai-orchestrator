@@ -4,6 +4,7 @@
 // with none it stays its agent's and team's alone. One for several comments is one hold in every total.
 
 import type { DatabaseSync } from "node:sqlite";
+import type { TryCaptures } from "../../shared/pagecomments.ts";
 import { atomic } from "../store/atomic.ts";
 
 type Row = Record<string, unknown>;
@@ -46,4 +47,27 @@ export class CaptureLog {
       kind = coalesce(?, kind), ended_at = coalesce(?, ended_at), held_ms = coalesce(?, held_ms) WHERE lease_id = ? AND ended_at IS NULL`)
       .run(...[detail.pictures, detail.frames, detail.renderSeconds].flatMap((v) => [num(v), num(v)]), captureKind(detail.purpose), ends ? at : null, ends ? Number(detail.heldMs) : null, lease);
   }
+}
+
+/** The sum of the values that are known, null when none is. */
+const known = (values: readonly (number | null)[]): number | null => {
+  const said = values.filter((v): v is number => v !== null);
+  return said.length ? said.reduce((a, b) => a + b, 0) : null;
+};
+
+/** What a comment's captures cost, by round. */
+export function commentCaptures(db: DatabaseSync, id: string): Map<number, TryCaptures> {
+  const rows = db.prepare("SELECT k.round, h.* FROM capture_hold_comments k JOIN capture_holds h ON h.id = k.hold_id WHERE k.comment_id = ?").all(id) as Row[];
+  const others = db.prepare(`SELECT COUNT(DISTINCT o.comment_id) AS n FROM capture_hold_comments k JOIN capture_hold_comments o ON o.hold_id = k.hold_id AND o.comment_id != k.comment_id
+    WHERE k.comment_id = ? AND k.round = ?`);
+  const out = new Map<number, TryCaptures>();
+  for (const round of new Set(rows.map((r) => Number(r.round)))) {
+    const holds = rows.filter((r) => Number(r.round) === round);
+    out.set(round, {
+      holds: holds.length, waitMs: holds.reduce((n, h) => n + Number(h.wait_ms), 0), usedMs: known(holds.map((h) => num(h.held_ms))),
+      pictures: known(holds.map((h) => num(h.pictures))), frames: known(holds.map((h) => num(h.frames))),
+      complete: holds.every((h) => h.ended_at != null && (h.pictures != null || h.frames != null)), sharedWith: Number((others.get(id, round) as Row).n),
+    });
+  }
+  return out;
 }

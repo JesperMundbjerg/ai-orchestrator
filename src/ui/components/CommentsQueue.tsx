@@ -13,6 +13,7 @@ import { markerTurn, waitsOnFounder } from "../markerThread.ts";
 import { CardMedia } from "./Card.tsx";
 import { CommentPage } from "./CommentPage.tsx";
 import { CommentFacts, ConversationBody, MetaBlock, pageLine } from "./CommentThread.tsx";
+import { FixPaceLine } from "./CommentTime.tsx";
 import { leftFounder, nextWaiting, queueSections } from "./queueOrder.ts";
 import { TODO, useComments, type Comments } from "./useComments.ts";
 
@@ -164,6 +165,7 @@ function CommentsQueue({ todo, at, onClose }: { todo: Comments; at: { id: string
       </header>
       <div className="cq-body">
         <div className="cq-list" hidden={onPage}>
+          <FixPaceLine />
           {todo.failed ? <p className="walk-fallback" role="alert">The comments could not be read{todo.comments ? "; this is how they last were" : ""}. <button type="button" className="ghost small" onClick={todo.reload}>Try again</button></p> : null}
           {!todo.comments ? (todo.failed ? null : <p className="muted">Loading…</p>) : (
             // One flat list, so a comment that moves from one part to another keeps its field and what is written in it.

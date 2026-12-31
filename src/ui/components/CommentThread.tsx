@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PageComment, PageCommentThread } from "../../shared/pagecomments.ts";
+import { CommentTimeLine } from "./CommentTime.tsx";
 import { ago } from "../format.ts";
 import { sendOnEnter } from "../sendKey.ts";
 import { useWritingBox } from "../writingBox.ts";
@@ -84,7 +85,8 @@ export function ConversationBody({ comment, open, words: held, onActed, Pictures
     let alive = true;
     void fetch(`/api/page-comments/${comment.id}`).then((r) => (r.ok ? r.json() : null)).then((t: PageCommentThread | null) => { if (alive && t) setThread(t); }).catch(() => {});
     return () => { alive = false; };
-  }, [open, comment.id, comment.entryCount]);
+    // A mark adds no line but changes when the comment last changed, and with it its times.
+  }, [open, comment.id, comment.entryCount, comment.updatedAt]);
 
   const moves = markerMoves(comment);
   const own = useState("");
@@ -172,6 +174,7 @@ export function ConversationBody({ comment, open, words: held, onActed, Pictures
           </div>
         </div>
       ) : null}
+      {thread ? <CommentTimeLine tries={thread.tries} /> : null}
     </>
   );
 }
