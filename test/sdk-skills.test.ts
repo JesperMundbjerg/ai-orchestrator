@@ -159,6 +159,8 @@ test("a crew member in the office runs with the project's skills and subagents a
   assert.deepEqual(Object.keys(CREW_HELPERS), ["general-purpose", "web-fetch"], "the first is what a call naming no helper gets");
   assert.equal(CREW_HELPERS["general-purpose"]!.tools, undefined, "it has the member's own tools");
   assert.deepEqual(CREW_HELPERS["web-fetch"]!.tools, ["WebFetch"], "what reads a stranger's page reaches no file here, which it could send out in a web address");
+  assert.deepEqual(options.disallowedTools, ["AskUserQuestion", "Workflow", "ScheduleWakeup", "ReportFindings", "ListAgents"], "the tools crew do not need are not offered");
+  assert.equal(options.tools, undefined, "every other tool of claude's stays");
   const gate = skillGate(options.hooks?.PreToolUse);
   assert.ok(gate, "the Skill gate");
   assert.equal(options.hooks!.PreToolUse!.find((m) => m.matcher === "Skill")!.onFailure, "block", "a failed gate refuses the call");

@@ -130,7 +130,18 @@ export const CREW_HELPERS: Readonly<Record<string, AgentDefinition>> = {
   },
 };
 
-/** A crew member's shape: claude's coding prompt with its brief appended, its helpers, and its office tools allowed. */
+/**
+ * Claude's built-in tools a crew member is not offered, each with why: their descriptions filled about a fifth of its start.
+ * To give one back, delete its line. Calls are crew's in the two weeks to 31 December 2026, in 183 sessions.
+ */
+export const CREW_LEFT_OUT: Readonly<Record<string, string>> = {
+  Workflow: "no calls; it starts many helpers at once, which nobody asks of a member",
+  ScheduleWakeup: "3 calls; it is for /loop, and a background command wakes the session when it ends",
+  ReportFindings: "1 call; it fills a review panel nobody has open, and a member reports to its lead in words",
+  ListAgents: "3 calls; the office's own tools and `inbox team` say who is there",
+};
+
+/** A crew member's shape: claude's coding prompt with its brief appended, its helpers, the tools left out, and its office tools allowed. */
 export function crewShape(input: SeatInput): SessionShape {
-  return { seat: "crew", systemPrompt: { preset: "claude_code", append: input.append }, agents: CREW_HELPERS, env: OWN_HELPERS_OFF, ...(input.officeTools.length ? { allowedTools: input.officeTools } : {}) };
+  return { seat: "crew", systemPrompt: { preset: "claude_code", append: input.append }, agents: CREW_HELPERS, disallowedTools: Object.keys(CREW_LEFT_OUT), env: OWN_HELPERS_OFF, ...(input.officeTools.length ? { allowedTools: input.officeTools } : {}) };
 }
