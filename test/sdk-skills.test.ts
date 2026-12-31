@@ -158,7 +158,7 @@ test("a crew member in the office runs with the project's skills and subagents a
   assert.deepEqual([options.agents, options.env?.CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS], [CREW_HELPERS, "1"], "beside them the office's two, and none of claude's own");
   assert.deepEqual(Object.keys(CREW_HELPERS), ["general-purpose", "web-fetch"], "the first is what a call naming no helper gets");
   assert.equal(CREW_HELPERS["general-purpose"]!.tools, undefined, "it has the member's own tools");
-  assert.deepEqual(CREW_HELPERS["web-fetch"]!.tools, ["WebFetch", "Read"], "what reads a stranger's page can change and run nothing");
+  assert.deepEqual(CREW_HELPERS["web-fetch"]!.tools, ["WebFetch"], "what reads a stranger's page reaches no file here, which it could send out in a web address");
   const gate = skillGate(options.hooks?.PreToolUse);
   assert.ok(gate, "the Skill gate");
   assert.equal(options.hooks!.PreToolUse!.find((m) => m.matcher === "Skill")!.onFailure, "block", "a failed gate refuses the call");
