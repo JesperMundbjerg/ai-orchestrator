@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How your setup works</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #edf1e6; --panel: #f8faf2; --line: #c5d0b8; --text: #243322; --muted: #4b5b43;
+    --office: #28634c; --office-soft: #dcede2; --lab: #805020; --lab-soft: #f5ead5;
+    --warn: #a03629; --warn-soft: #f8e3dd; --off-soft: #e5ecdb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141e17; --panel: #1e2a20; --line: #46573f; --text: #edf3e5; --muted: #bbc9af;
+      --office: #a4d6b8; --office-soft: #263f32; --lab: #e8c394; --lab-soft: #443824;
+      --warn: #ffb4a3; --warn-soft: #4a2c26; --off-soft: #2b3829;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1 { font-size: 30px; line-height: 1.2; margin: 0 0 8px; }
+  h2 { font-size: 23px; line-height: 1.25; margin: 56px 0 6px; }
+  h3 { font-size: 17px; margin: 28px 0 8px; }
+  p { margin: 0 0 12px; max-width: 74ch; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 3px 0; }
+  code { font: 0.88em ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+  .muted, figcaption { color: var(--muted); font-size: 14px; }
+  figure { margin: 16px 0; }
+  figcaption { margin-top: 8px; max-width: 80ch; }
+  .box { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 0; }
+  .office { background: var(--office-soft); border-color: var(--office); }
+  .lab { background: var(--lab-soft); border-color: var(--lab); }
+  .box b.t { display: block; }
+  .answers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 20px; }
+
+  /* 1: two owners, and the points where they meet */
+  .meet { display: grid; grid-template-columns: 1fr 150px 1fr; gap: 8px 0; align-items: stretch; }
+  .meet .head { font-size: 15px; }
+  .meet .head b.t { font-size: 19px; }
+  .join { display: flex; align-items: center; justify-content: center; text-align: center; font-weight: 600; font-size: 14px; position: relative; padding: 0 12px; }
+  .join::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 2px solid var(--line); }
+  .join code { font-size: 12.5px; overflow-wrap: normal; }
+  .join span { position: relative; background: var(--bg); padding: 2px 6px; }
+  .meet .box { font-size: 15px; }
+  .own { display: inline-block; font-size: 12px; font-weight: 600; border-radius: 99px; padding: 0 8px; border: 1px solid currentColor; margin-bottom: 4px; }
+  .office .own { color: var(--office); } .lab .own { color: var(--lab); }
+
+  /* 2: where everyone works */
+  .flow { display: grid; grid-template-columns: 1fr 34px 1fr 34px 1fr; align-items: center; }
+  .flow > svg { width: 34px; height: 20px; color: var(--muted); }
+  .flow .col { font-weight: 600; font-size: 14px; color: var(--muted); padding-bottom: 6px; }
+  .flow .box { font-size: 14px; align-self: stretch; }
+  .flow .name { grid-column: 1 / -1; font-weight: 600; margin: 16px 0 6px; }
+
+  /* 3: what each one is given */
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .pair h3 { margin: 0; }
+  .part { display: grid; grid-template-columns: 1fr auto; gap: 0 12px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 15px; }
+  .part .n { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 14px; }
+  .part i { grid-column: 1 / -1; display: block; height: 8px; border-radius: 0 4px 4px 0; background: var(--muted); min-width: 3px; margin-top: 4px; }
+  .part.o i { background: var(--office); } .part.p i { background: var(--lab); }
+  .part small { grid-column: 1 / -1; color: var(--muted); font-size: 13px; }
+  .key { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 14px; margin: 0 0 10px; }
+  .key i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  .three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .three .box { font-size: 15px; }
+  .not { border-style: dashed; }
+  .dots { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; align-items: center; font-size: 15px; }
+  .dots svg { height: 18px; display: block; }
+  table { border-collapse: collapse; width: 100%; font-size: 15px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 12px 8px 0; border-top: 1px solid var(--line); }
+  thead th { border-top: 0; font-size: 14px; color: var(--muted); }
+  tbody th { font-weight: 600; width: 24%; }
+
+  .idea { margin: 12px 0; }
+  .idea h3 { margin: 0 0 6px; }
+  .idea dl { display: grid; grid-template-columns: 90px 1fr; gap: 4px 12px; margin: 0; font-size: 15px; }
+  .idea dt { color: var(--muted); } .idea dd { margin: 0; }
+
+  @media (max-width: 780px) {
+    main { padding: 20px 16px 48px; }
+    .meet { grid-template-columns: 1fr 104px 1fr; }
+    .join { padding: 0; }
+    .join code { font-size: 12px; }
+    .join span { padding: 2px 4px; }
+    .flow { grid-template-columns: 1fr 22px 1fr 22px 1fr; }
+    .flow > svg { width: 22px; }
+    .box { padding: 10px; }
+  }
+  @media (max-width: 560px) {
+    .answers, .pair, .three, .meet { grid-template-columns: 1fr; }
+    .join { justify-content: flex-start; padding: 8px 0 0; }
+    .join::before { display: none; }
+    .join span { padding: 0; }
+    .dots { grid-template-columns: 1fr; }
+    .dots svg { justify-self: start; max-width: 100%; }
+    .flow { grid-template-columns: 1fr; }
+    .flow .col { display: none; }
+    .flow > svg { transform: rotate(90deg); margin: 2px auto; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>How your setup works</h1>
+  <p>The Agent office runs the teams. FysikLab is one of the projects they work on; the office’s own code is another. Measurements are from 31 December 2026.</p>
+
+  <div class="answers">
+    <div class="box"><b class="t">Where is a lead’s home?</b>In the repository you pick when you make the team. A project’s lead gets its own folder beside the main one. An always-on team’s lead uses the main one.</div>
+    <div class="box"><b class="t">Where does the crew work?</b>In the same repository as their lead. Each member normally gets a folder of their own.</div>
+    <div class="box"><b class="t">Which AGENTS.md do they read?</b>One each: the file in their own folder, as it was when they started. Many run on an old one.</div>
+  </div>
+
+  <h2>1. Who does what</h2>
+  <p>The office handles agents and messages. FysikLab holds the lessons and the rules for changing them. They meet in five places, and each has a clear owner.</p>
+  <figure>
+    <div class="meet">
+      <div class="box office head"><b class="t">Agent office</b><code>~/projects/ai-orchestrator</code><br>Runs on <code>localhost:4870</code>. Starts teams, carries messages, and shows you decisions and finished work.</div>
+      <div class="join"><span>meet at</span></div>
+      <div class="box lab head"><b class="t">FysikLab</b><code>~/projects/space-shuttle</code><br>Runs on <code>localhost:3000</code>. Has the lessons, their checks, their landing and release, and the page you comment on.</div>
+
+      <div class="box">Reads it to learn the project’s branch, ports, lanes and commands.</div>
+      <div class="join"><span><code>orchestrator<wbr>.json</code></span></div>
+      <div class="box lab"><span class="own">Owner</span><br>Each project writes its own file. This is how it describes itself to the office.</div>
+
+      <div class="box office"><span class="own">Owner</span><br>Keeps every comment, gives it to a team, and tracks it until it is closed.</div>
+      <div class="join"><span>Page comments</span></div>
+      <div class="box">Shows the page and the pins, and says which lesson and spot a comment is about.</div>
+
+      <div class="box">Runs a copy of the project’s saved hooks in its sessions. Also supplies one: the guard that stops unapproved delivery.</div>
+      <div class="join"><span>Hooks</span></div>
+      <div class="box lab"><span class="own">Owner</span><br>Writes and stores them. Hooks are small checks that run by themselves when an agent acts.</div>
+
+      <div class="box">For larger changes, keeps the list of required steps and is asked before the work lands.</div>
+      <div class="join"><span>Landing</span></div>
+      <div class="box lab"><span class="own">Owner</span><br>Its own command puts work on <code>dev</code>. Only you merge a release to <code>main</code>.</div>
+
+      <div class="box office"><span class="own">Owner</span><br>One notes folder per team, in the office’s own data.</div>
+      <div class="join"><span>Notes folders</span></div>
+      <div class="box">Has none of them. Notes are not part of the project.</div>
+    </div>
+    <figcaption>“Landing” means putting finished work on the shared branch, <code>dev</code>. The office’s own code lands with a separate command of its own.</figcaption>
+  </figure>
+
+  <h2>2. What happens when you create a team</h2>
+  <p>You pick a repository and one of two kinds of team. A project gets a folder for its lead. An always-on team, also called a standing team, has its lead in the main folder, where it reads and normally does not edit.</p>
+  <figure>
+    <div class="flow">
+      <div class="col">The repository you pick</div><span></span><div class="col">The lead’s folder</div><span></span><div class="col">A crew member’s folder</div>
+
+      <div class="name">A FysikLab project</div>
+      <div class="box lab"><code>space-shuttle</code><br>Main folder, on <code>dev</code></div>
+      <svg viewBox="0 0 34 20" aria-hidden="true"><path d="M2 10h28m-7-6 7 6-7 6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+      <div class="box"><code>space-shuttle-nuclear-lesson-update</code><br>A branch of its own</div>
+      <svg viewBox="0 0 34 20" aria-hidden="true"><path d="M2 10h28m-7-6 7 6-7 6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+      <div class="box"><code>space-shuttle-nuclear-linac</code><br>A branch of its own, and its own preview on port 3101</div>
+
+      <div class="name">An always-on FysikLab team: Mission Control</div>
+      <div class="box lab"><code>space-shuttle</code><br>Main folder, on <code>dev</code></div>
+      <svg viewBox="0 0 34 20" aria-hidden="true"><path d="M2 10h28m-7-6 7 6-7 6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+      <div class="box lab"><code>space-shuttle</code><br>The same main folder. No folder or branch of its own.</div>
+      <svg viewBox="0 0 34 20" aria-hidden="true"><path d="M2 10h28m-7-6 7 6-7 6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+      <div class="box"><code>space-shuttle-einstein</code><br>One of three permanent places, called lanes. Extra crew get new folders.</div>
+
+      <div class="name">An office project</div>
+      <div class="box office"><code>ai-orchestrator</code><br>Main folder</div>
+      <svg viewBox="0 0 34 20" aria-hidden="true"><path d="M2 10h28m-7-6 7 6-7 6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+      <div class="box"><code>ai-orchestrator-agent-office</code><br>A branch of its own</div>
+      <svg viewBox="0 0 34 20" aria-hidden="true"><path d="M2 10h28m-7-6 7 6-7 6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+      <div class="box"><code>ai-orchestrator-setup-page</code><br>A branch of its own. This page was made there.</div>
+    </div>
+    <figcaption>All folders sit beside each other in <code>~/projects</code>. Each is a full working copy, so two agents can change things without disturbing each other.</figcaption>
+  </figure>
+  <ul>
+    <li><b>The lead’s folder</b> is copied from the branch the main folder is on that day.</li>
+    <li><b>A crew folder</b> is copied from the newest shared work, <code>dev</code>. The lead removes it when the work has landed.</li>
+    <li><b>Sharing:</b> a project’s lead can choose to put a member in its own folder. An always-on team’s lead cannot.</li>
+  </ul>
+
+  <h2>3. What each one reads when it starts</h2>
+  <p>A lead is told how to lead, and its tools are for reading, delegating and landing. A crew member is told how to code, and can edit and run things. Both get the project’s AGENTS.md.</p>
+  <figure>
+    <div class="key">
+      <span><i style="background:var(--office)"></i>From the office</span>
+      <span><i style="background:var(--lab)"></i>From the project</span>
+      <span><i style="background:var(--muted)"></i>From Claude, or mixed</span>
+    </div>
+    <div class="pair">
+      <div class="box">
+        <h3>Lead</h3>
+        <p class="muted">About 20,000 tokens in all</p>
+        <div class="part o"><span>1. How to lead</span><span class="n">4,700</span><i style="width:14.5%"></i><small>Delegate, when to ask you, how to handle comments</small></div>
+        <div class="part o"><span>2. Its team</span><span class="n">1,000</span><i style="width:3%"></i><small>Name, branch, purpose, and where its notes folder is</small></div>
+        <div class="part p"><span>3. AGENTS.md</span><span class="n">4,400</span><i style="width:13.5%"></i><small>From its own folder. The newest version is 2,500.</small></div>
+        <div class="part"><span>Tools</span><span class="n">29,800</span><i style="width:92%"></i><small>Reading, tiny edits, landing, and the office’s own tools</small></div>
+        <div class="part"><span>List of skills</span><span class="n">11,000</span><i style="width:34%"></i><small>Names and descriptions only: 13 from FysikLab, 16 from Claude</small></div>
+        <div class="part"><span>List of helpers</span><span class="n">1,800</span><i style="width:5.5%"></i><small>It may use only one, for read-only research</small></div>
+        <div class="part o"><span>First message</span><span class="n">240</span><i style="width:0.8%"></i><small>The purpose given when the team was made</small></div>
+      </div>
+      <div class="box">
+        <h3>Crew member</h3>
+        <p class="muted">About 23,000 tokens in all</p>
+        <div class="part"><span>1. How to work as a coding agent</span><span class="n">6,500</span><i style="width:20%"></i><small>Claude’s standard text</small></div>
+        <div class="part o"><span>2. Its place in the crew</span><span class="n">1,600</span><i style="width:5%"></i><small>Who leads it, how to report, how to use browsers</small></div>
+        <div class="part p"><span>3. AGENTS.md</span><span class="n">2,800</span><i style="width:8.7%"></i><small>From its own folder. The newest version is 2,500.</small></div>
+        <div class="part"><span>Tools</span><span class="n">32,400</span><i style="width:100%"></i><small>Claude’s own, including full editing and commands</small></div>
+        <div class="part"><span>List of skills</span><span class="n">11,000</span><i style="width:34%"></i><small>The same list as the lead</small></div>
+        <div class="part"><span>List of helpers</span><span class="n">4,600</span><i style="width:14%"></i><small>Includes FysikLab’s three reviewers</small></div>
+        <div class="part o"><span>First message</span><span class="n">2,700</span><i style="width:8.3%"></i><small>Its task from the lead, and which files it may change</small></div>
+      </div>
+    </div>
+    <figcaption>Sizes are in characters, from one FysikLab lead started on 30 December and one FysikLab crew member started on 31 December. Parts 1 to 3 come in that order; the rest is sent along with them. A token is a small piece of text, often part of a word. Crew on the office’s own code started at about 22,600 tokens.</figcaption>
+  </figure>
+
+  <h3>Read at the start, read later, or not read</h3>
+  <div class="three">
+    <div class="box office"><b class="t">There from the start</b>
+      <ul><li>Everything in the picture above</li><li>Your permission rules also apply, though they are not text it reads (a lead gets only the “never” rules)</li></ul></div>
+    <div class="box"><b class="t">Only when needed</b>
+      <ul><li>The full text of a skill</li><li>Guides that AGENTS.md points to, such as the one for lessons</li><li>The team’s notes and handoff: a lead is told where they are, not what they say</li><li>Your crew guide, which a lead opens before starting someone</li></ul></div>
+    <div class="box not"><b class="t">Not read</b>
+      <ul><li>AGENTS.md files in subfolders (neither repository has any today)</li><li>The other repository’s AGENTS.md</li><li>Your personal Claude settings and Claude’s memory</li><li>For crew: the team’s notes. They are not told about them.</li></ul></div>
+  </div>
+
+  <h3>Many sessions run on old rules</h3>
+  <p>A session keeps the AGENTS.md it started with, even when the project’s file changes. These are the 17 running sessions whose start could be checked:</p>
+  <figure>
+    <div class="box dots">
+      <span>The newest version</span>
+      <svg viewBox="0 0 180 18" role="img" aria-label="4 sessions"><g fill="var(--office)"><circle cx="9" cy="9" r="7"/><circle cx="29" cy="9" r="7"/><circle cx="49" cy="9" r="7"/><circle cx="69" cy="9" r="7"/></g><text x="86" y="14" fill="currentColor" font-size="14">4</text></svg>
+      <span>One version behind, from the same day</span>
+      <svg viewBox="0 0 180 18" role="img" aria-label="4 sessions"><g fill="var(--lab)"><circle cx="9" cy="9" r="7"/><circle cx="29" cy="9" r="7"/><circle cx="49" cy="9" r="7"/><circle cx="69" cy="9" r="7"/></g><text x="86" y="14" fill="currentColor" font-size="14">4</text></svg>
+      <span>Older, from 3 October to 30 December</span>
+      <svg viewBox="0 0 220 18" role="img" aria-label="9 sessions"><g fill="var(--warn)"><circle cx="9" cy="9" r="7"/><circle cx="29" cy="9" r="7"/><circle cx="49" cy="9" r="7"/><circle cx="69" cy="9" r="7"/><circle cx="89" cy="9" r="7"/><circle cx="109" cy="9" r="7"/><circle cx="129" cy="9" r="7"/><circle cx="149" cy="9" r="7"/><circle cx="169" cy="9" r="7"/></g><text x="186" y="14" fill="currentColor" font-size="14">9</text></svg>
+    </div>
+    <figcaption>All 12 FysikLab sessions are behind. Its AGENTS.md changed twice that day.</figcaption>
+  </figure>
+  <ul>
+    <li><b>Some sessions are old.</b> Mission Control’s lead sits in an up-to-date folder but still runs on the text from 22 December. That text is three times as long as today’s. A restart reads the new text.</li>
+    <li><b>Some folders are old.</b> The Agent office lead’s folder is 625 changes behind and has the 3 October rules. Here a restart reads the same old file again.</li>
+  </ul>
+
+  <h3>In the office, or outside it</h3>
+  <p>All 18 running team sessions are in the office, and none are in a terminal. Three Claude desktop app sessions were also running, one of them in each of these two repositories.</p>
+  <table>
+    <thead><tr><th></th><th>In the office</th><th>Terminal or desktop app</th></tr></thead>
+    <tbody>
+      <tr><th>AGENTS.md</th><td>Yes, from its own folder</td><td>Yes, from its own folder</td></tr>
+      <tr><th>Personal settings</th><td>Only your permission rules</td><td>Loaded by Claude itself</td></tr>
+      <tr><th>Claude’s memory</th><td>No</td><td>Some earlier sessions had it</td></tr>
+      <tr><th>Size at start</th><td>20,000 to 23,000 tokens</td><td>About 70,000 in a desktop session on 30 December</td></tr>
+    </tbody>
+  </table>
+
+  <h2>4. Ideas for improvements</h2>
+  <p>These are suggestions. Nothing is decided or started.</p>
+
+  <div class="box idea"><h3>Suggestion 1: always start with the newest rules</h3><dl>
+    <dt>Change</dt><dd>The office reads AGENTS.md from the project’s shared branch, not from the session’s own folder.</dd>
+    <dt>You gain</dt><dd>A lead with an old folder gets today’s rules at its next start.</dd>
+    <dt>Cost</dt><dd>A small change to the office. The rules could mention something the old folder does not have yet, and testing a new AGENTS.md in one folder would need an exception.</dd></dl></div>
+
+  <div class="box idea"><h3>Suggestion 2: show who runs on old rules</h3><dl>
+    <dt>Change</dt><dd>The office marks each session whose rules have changed since it started, and offers a restart when it is idle.</dd>
+    <dt>You gain</dt><dd>When you change AGENTS.md, you can see who follows it. Today 13 of 17 do not have the newest text.</dd>
+    <dt>Cost</dt><dd>A medium change. Each restart interrupts that session briefly. It works best together with suggestion 1.</dd></dl></div>
+
+  <div class="box idea"><h3>Suggestion 3: give each lead a short “where we are” note</h3><dl>
+    <dt>Change</dt><dd>Each lead keeps one short note, and the office includes it at every start. Long notes stay where they are.</dd>
+    <dt>You gain</dt><dd>A restarted lead knows the current state without having to look for it. Today it is only told where the folder is.</dd>
+    <dt>Cost</dt><dd>A little more to read at each start. The lead must keep the note current, or it will mislead.</dd></dl></div>
+
+  <div class="box idea"><h3>Suggestion 4: stop listing skills a lead cannot use</h3><dl>
+    <dt>Change</dt><dd>Leave Claude’s 16 own skills off a lead’s list. The office refuses them to a lead anyway.</dd>
+    <dt>You gain</dt><dd>That skill list becomes about 70% shorter, with fewer dead ends.</dd>
+    <dt>Cost</dt><dd>Small, if Claude allows it. That has not been checked yet.</dd></dl></div>
+
+  <div class="box idea"><h3>Suggestion 5: a “what was this agent given?” view</h3><dl>
+    <dt>Change</dt><dd>Clicking an agent shows its folder, its AGENTS.md version, its skills and its start text.</dd>
+    <dt>You gain</dt><dd>You can answer the questions on this page yourself, for any agent, with current facts.</dd>
+    <dt>Cost</dt><dd>A medium change with a new screen. Claude already records what is needed.</dd></dl></div>
+</main>
+</body>
+</html>
