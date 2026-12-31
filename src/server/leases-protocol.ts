@@ -9,12 +9,15 @@ const only = <T extends object>(s: Schema<T>, fields: string[]): Schema<T> => re
 });
 /** Used exactly as given (a trailing space is part of it), so only the empty string is refused: it would match every hold. */
 const prefix = refine(text, (v, p) => { if (!v) fail(p, "must not be empty: an empty prefix matches every hold, so leave the flag out to release unconditionally"); if (v.length > 500) fail(p, "must be at most 500 characters"); });
+/** Taken as it comes: what a hold says it made is sorted in the domain (captureMade), so a wrong value never refuses a release. */
+const anything: Schema<unknown> = { parse: (v) => v };
 const base = { session: sessionSchema, resource: oneOf(LEASE_RESOURCES), repo: optional(bounded(4096)) };
 const plain = only(object(base), ["session", "resource", "repo"]) as Schema<LeaseRequest>;
 
 export const leaseSchemas = {
   acquire: only(object({ ...base, run: optional(bounded(128)), reason: optional(bounded(500)), alone: optional(boolean), again: optional(bounded(128)) }), ["session", "resource", "repo", "run", "reason", "alone", "again"]) as Schema<LeaseRequest & { run?: string; reason?: string; alone?: boolean; again?: string }>,
-  release: only(object({ ...base, ifReasonPrefix: optional(prefix) }), ["session", "resource", "repo", "ifReasonPrefix"]) as Schema<LeaseRequest & { ifReasonPrefix?: string }>,
+  release: only(object({ ...base, ifReasonPrefix: optional(prefix), made: anything }), ["session", "resource", "repo", "ifReasonPrefix", "made"]) as Schema<LeaseRequest & { ifReasonPrefix?: string; made?: unknown }>,
+  report: only(object({ ...base, made: anything }), ["session", "resource", "repo", "made"]) as Schema<LeaseRequest & { made?: unknown }>,
   leave: plain,
   renew: plain,
   status: plain,

@@ -34,7 +34,7 @@ function setup(t: TestContext, db = openDatabase(":memory:")) {
   const file = () => { const id = comments.enqueue("t1", { text: "The label is wrong.", page: { url: "http://localhost:5173/orbits" } }).id; comments.sync(); return id; };
   const starts = (id: string) => db.prepare("SELECT round, work_at FROM page_comment_timing WHERE comment_id = ? ORDER BY round").all(id).map((r) => [r.round, r.work_at]);
   const session = { harness: "claude", sessionId: "s1" } as never;
-  return { db, comments, file, starts, session, at: (min: number) => { clock = START + min * MIN; }, effects: (id: string) => ({ told, heard, thread: comments.thread(id) }) };
+  return { db, comments, file, starts, session, at: (min: number) => { clock = START + min * MIN; }, effects: (id: string) => ({ told, heard, thread: { ...comments.thread(id), tries: [] } }) };
 }
 
 const rounds = (db: DatabaseSync) => readCommentRounds(db, START - MIN, START + 1000 * MIN, new Map([["t1", "cosmo"]]));
@@ -62,7 +62,7 @@ test("each round keeps its first working mark, also when the comment sent back i
   at(27);
   const before = effects(id);
   comments.setStatus(id, { status: "working" });
-  assert.deepEqual(effects(id), before, "no entry, no event, no message, nothing on the comment");
+  assert.deepEqual(effects(id), before, "no entry, no event, no message, nothing on the comment but its times");
   at(28);
   comments.setStatus(id, { status: "working" });
   assert.deepEqual(starts(id), [[1, iso(4)], [2, iso(27)]]);
@@ -145,7 +145,7 @@ test("the migration keeps every row, guesses no start, and running it twice chan
   const db = openDatabase(file);
   t.after(() => db.close());
   const after = dump(db);
-  assert.deepEqual(after.page_comment_timing, before.page_comment_timing!.map((r) => ({ ...r, work_at: null })));
+  assert.deepEqual(after.page_comment_timing, before.page_comment_timing!.map((r) => ({ ...r, work_at: null, work_agent: null })));
   assert.equal(after.office_settings!.length, 1, "only when marks began to be kept");
   assert.deepEqual(after.page_comment_entries, before.page_comment_entries!.map((r) => ({ ...r, moved: null })), "a later migration's column, empty on what was there");
   const rest = { page_comment_timing: 0, page_comment_entries: 0, office_settings: 0 };

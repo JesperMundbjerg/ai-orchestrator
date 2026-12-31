@@ -16,7 +16,7 @@ import { createInboxServer } from "../src/server/http.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { takeBackComment } from "../src/server/messages.ts";
 import { PageComments } from "../src/server/pagecomments.ts";
-import { MIGRATIONS } from "../src/server/schema/migrations.ts";
+import { commentMoves, MIGRATIONS } from "../src/server/schema/migrations.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 import { createAgentClient, createAgentRequest } from "../src/shared/agent-client.ts";
 import { OFFICE_TOOLS, runTool, servedTool } from "../src/shared/office-tools.ts";
@@ -493,7 +493,7 @@ test("the migration keeps every earlier entry and takes the new kind", (t) => {
   const old = new DatabaseSync(file);
   old.exec("PRAGMA foreign_keys = ON");
   const at = "2026-12-30T10:00:00.000Z";
-  for (let next = 1; next < MIGRATIONS.length; next++) {
+  for (let next = 1; next <= MIGRATIONS.indexOf(commentMoves); next++) {
     old.exec("BEGIN IMMEDIATE");
     MIGRATIONS[next - 1]!(old);
     old.exec(`PRAGMA user_version = ${next}; COMMIT;`);

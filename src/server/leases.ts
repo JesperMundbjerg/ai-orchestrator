@@ -21,9 +21,10 @@ import { atomic } from "./store/atomic.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
-import { ALONE_MINUTES, DRAIN_MINUTES, LEASE_KINDS, MAX_CAPACITY, MAX_HOLD_MINUTES, type LeaseResource, type LeaseResult, type LeaseView } from "../shared/leases.ts";
+import { ALONE_MINUTES, captureMade, DRAIN_MINUTES, LEASE_KINDS, MAX_CAPACITY, MAX_HOLD_MINUTES, type LeaseResource, type LeaseResult, type LeaseView } from "../shared/leases.ts";
 import type { Team, WorldAgent } from "../shared/types.ts";
 import { InboxError } from "./errors.ts";
+import { CaptureLog } from "./metrics/captures.ts";
 import { repository } from "./pipelines/candidate.ts";
 
 /** A holder or waiter the office sees without a pane this long (and could see: whereabouts.ts) is gone for good. */
@@ -78,6 +79,7 @@ export class Leases {
   private db: DatabaseSync;
   private office: LeaseOffice;
   private now: () => Date;
+  private captures: CaptureLog;
   private offlineSince = new Map<string, number>();
   private repos = new Map<string, { at: number; repo: Repo | null }>();
   // Both by lease id and in memory: after a restart a live --wait asks again within seconds. A waiter that died with its
@@ -89,6 +91,7 @@ export class Leases {
   constructor(db: DatabaseSync, office: LeaseOffice, now: () => Date = () => new Date()) {
     this.db = db;
     this.office = office;
+    this.captures = new CaptureLog(db);
     this.now = now;
   }
 
@@ -145,8 +148,9 @@ export class Leases {
    * cannot afford a status call first) the release happens only when the caller's stored reason starts with it, case-sensitive
    * and exactly as given; the check and the release are one transaction. Otherwise, or without a hold, nothing changes and
    * nothing is noted: the answer has `released: false` and says why. Without it, not holding is still the 403.
+   * `made` is what the holder says was captured (CaptureMade), noted with the release; what cannot be used of it is dropped.
    */
-  release(actor: WorldAgent, input: LeaseInput & { ifReasonPrefix?: string }): ReleaseResult {
+  release(actor: WorldAgent, input: LeaseInput & { ifReasonPrefix?: string; made?: unknown }): ReleaseResult {
     const state = this.office.state();
     const place = this.place(actor, input);
     const prefix = input.ifReasonPrefix;
@@ -160,12 +164,28 @@ export class Leases {
         if (skip.why) return;
       }
       if (!mine) this.notHolder(place, actor, "release");
-      this.note(fx, place, "release", this.who(mine!), { heldMs: this.since(mine!.granted_at) });
+      this.note(fx, place, "release", this.who(mine!), { heldMs: this.since(mine!.granted_at), ...(place.resource === "capture" ? captureMade(input.made).made : {}) });
       this.removeHolder(place, mine!);
       this.fill(fx, place);
     }, actor);
     if (prefix === undefined) return result;
     return skip.why ? { ...result, released: false, text: `Nothing released: ${skip.why}.` } : { ...result, released: true };
+  }
+
+  /**
+   * What a tool made under the caller's own capture hold, for one that did not take the hold and so does not release it. It
+   * is added to what the hold has said before and changes nothing of the hold: not its expiry, reason or place.
+   */
+  report(actor: WorldAgent, input: LeaseInput & { made?: unknown }): LeaseResult {
+    if (input.resource !== "capture") throw new InboxError(400, "only a hold of the capture lease reports what was made", "lease_report_resource");
+    const state = this.office.state();
+    const place = this.place(actor, input);
+    const { made } = captureMade(input.made);
+    return this.op(state, place, (fx) => {
+      const mine = this.holderRow(place, actor.id);
+      if (!mine) this.notHolder(place, actor, "report on");
+      if (Object.keys(made).length) this.note(fx, place, "report", this.who(mine!), { ...made });
+    }, actor);
   }
 
   /** Leaves the queue; nothing to do when not in it. */
@@ -308,6 +328,7 @@ export class Leases {
     for (const id of fx.collected) this.uncollected.delete(id);
     for (const n of fx.notes) {
       try { this.office.telemetry?.note("lease", n.runId, n.teamId, n.detail); } catch { /* telemetry never blocks a lease */ }
+      try { this.captures.note(n.detail, this.now().toISOString(), (id) => n.teamId ?? this.office.state().agents.find((a) => a.id === id)?.teamId ?? null); } catch (err) { console.error(`capture record: ${(err as Error).message}`); }
     }
     for (const [agentId, text] of [...fx.notices, ...this.leftUncollected()]) {
       try { this.office.notify(agentId, text); } catch (err) { console.error(`lease notice: ${(err as Error).message}`); }

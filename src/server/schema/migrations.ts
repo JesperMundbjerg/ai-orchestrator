@@ -180,7 +180,7 @@ export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [adoptLegac
   // instead of forgetting it at once, and a restart goes on counting from then. NULL while the folder is there.
   addColumn(db, "teams", "missing_since", "TEXT");
   addColumn(db, "team_worktrees", "missing_since", "TEXT");
-}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads, messageUrgent, agentRanIn, sdkSessionUsageStop, agentTurnEnded, commentWorkStart, sessionPrograms, leaseAlone, commentMoves];
+}, itemMessages, teamLeavers, markerCards, crewWorktrees, messageThreads, transcriptCopies, finishedRecords, revivedProjects, transcriptGenerations, sdkSessions, sdkSessionNames, sdkPermissions, sessionTalk, crewReports, itemThreads, officeNotices, officeSettings, crewWrites, commentTurns, runRecords, sdkSessionHooks, sdkSessionCarryOns, runTalkCounts, itemMarkers, pageCommentTiming, pipelineLandReports, testSuites, sdkSessionCutTry, messageFyi, commentReads, messageUrgent, agentRanIn, sdkSessionUsageStop, agentTurnEnded, commentWorkStart, sessionPrograms, leaseAlone, commentMoves, captureHolds];
 
 // ── feature migrations, by number ────────────────────────────────────────────────────────────────
 
@@ -1237,4 +1237,25 @@ export function commentMoves(db: DatabaseSync): void {
   INSERT INTO page_comment_entries_next (${columns}) SELECT ${columns} FROM page_comment_entries;
   DROP TABLE page_comment_entries;
   ALTER TABLE page_comment_entries_next RENAME TO page_comment_entries;`);
+}
+
+/**
+ * Append-only migration 74: what each hold of the capture lease cost and made (metrics/captures.ts), kept for good, since the
+ * lease telemetry in `events` is pruned after some weeks. One row per hold, and one per page comment it was for with the
+ * comment's round then. `page_comment_timing.work_agent` is who last marked the comment working in a round. No backfill:
+ * who had marked a comment when an older capture ran was not kept.
+ */
+export function captureHolds(db: DatabaseSync): void {
+  addColumn(db, "page_comment_timing", "work_agent", "TEXT");
+  db.exec(`CREATE TABLE IF NOT EXISTS capture_holds (
+    id INTEGER PRIMARY KEY, lease_id TEXT NOT NULL, agent_id TEXT NOT NULL, agent_name TEXT NOT NULL, team_id TEXT,
+    kind TEXT, granted_at TEXT NOT NULL, wait_ms INTEGER NOT NULL, ended_at TEXT, held_ms INTEGER,
+    pictures INTEGER, frames INTEGER, render_seconds REAL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS capture_holds_open ON capture_holds (lease_id) WHERE ended_at IS NULL;
+  CREATE TABLE IF NOT EXISTS capture_hold_comments (
+    comment_id TEXT NOT NULL, hold_id INTEGER NOT NULL REFERENCES capture_holds(id) ON DELETE CASCADE, round INTEGER NOT NULL,
+    PRIMARY KEY (comment_id, hold_id)
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS capture_hold_comments_hold ON capture_hold_comments (hold_id);`);
 }

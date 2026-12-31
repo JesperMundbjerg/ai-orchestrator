@@ -5,7 +5,7 @@
 
 import { parseArgs } from "node:util";
 import { AgentClientError, call } from "../shared/agent-client.ts";
-import { ALONE_MINUTES, DRAIN_MINUTES, LEASE_KINDS, LEASE_RESOURCES, MAX_CAPACITY, MAX_WAIT_SECONDS, type LeaseResource, type LeaseResult } from "../shared/leases.ts";
+import { ALONE_MINUTES, captureMade, DRAIN_MINUTES, LEASE_KINDS, LEASE_RESOURCES, MAX_CAPACITY, MAX_WAIT_SECONDS, type LeaseResource, type LeaseResult } from "../shared/leases.ts";
 import { limit } from "../shared/patience.ts";
 import type { SessionInput } from "../shared/types.ts";
 
@@ -26,11 +26,17 @@ export const LEASE_HELP = `  RESOURCE is one of ${LEASE_RESOURCES.join(", ")}; e
                                   --alone (capture) is for speed measurements only: it takes every slot, so nobody else captures
                                   while the slots empty for you (at most ${DRAIN_MINUTES} min, then you leave the line and are told who still
                                   held one) nor while you hold it (${ALONE_MINUTES} min, renewed only while nobody waits)
-  inbox lease release RESOURCE [--if-reason-prefix TEXT]
+  inbox lease release RESOURCE [--if-reason-prefix TEXT] [--pictures N] [--frames N] [--render-seconds S]
                                   done: the next in line gets your slot and is told. With --if-reason-prefix it releases only
                                   when your hold's reason starts with TEXT (case-sensitive, exactly as typed, a trailing space
                                   counts; not empty), checked and released in one step: for an exit hook that must not read
-                                  first. Otherwise, or when you hold nothing, it releases nothing, says why and exits 0
+                                  first. Otherwise, or when you hold nothing, it releases nothing, says why and exits 0.
+                                  For the capture lease, say what you made: pictures, film frames, and seconds of rendering
+                                  alone. The founder sees them on the page comments you had marked working. What you leave out
+                                  is shown as not known; a value that is no number is left out, and the release goes through
+  inbox lease report RESOURCE [--pictures N] [--frames N] [--render-seconds S]
+                                  capture only: what a tool made under a hold its agent took itself. Added to the hold's other
+                                  reports and its release; nothing else about the hold changes. Refused when you hold nothing
   inbox lease renew RESOURCE      extend your hold by the project's limit for it; an expired hold passes on
   inbox lease leave RESOURCE      leave the queue
   inbox lease status RESOURCE     holders, since, expiry, run, capacity and queue
@@ -43,11 +49,34 @@ export const LEASE_HELP = `  RESOURCE is one of ${LEASE_RESOURCES.join(", ")}; e
                                   until the holders are below it
       common: --repo PATH (a checkout of the repository; default: where you run it)  --json`;
 
-const ACTIONS = ["acquire", "release", "leave", "renew", "status", "revoke", "limit", "capacity"] as const;
+const ACTIONS = ["acquire", "release", "report", "leave", "renew", "status", "revoke", "limit", "capacity"] as const;
 const OPTIONS = {
   run: { type: "string" }, reason: { type: "string" }, "if-reason-prefix": { type: "string" }, wait: { type: "string" }, repo: { type: "string" }, minutes: { type: "string" }, holder: { type: "string" },
   alone: { type: "boolean" }, json: { type: "boolean" }, harness: { type: "string" }, session: { type: "string" }, help: { type: "boolean", short: "h" },
 } as const;
+const TAKES_VALUE = new Set(Object.entries(OPTIONS).flatMap(([name, o]) => (o.type === "string" ? [`--${name}`] : [])));
+
+const MADE = { "--pictures": "pictures", "--frames": "frames", "--render-seconds": "renderSeconds" } as const;
+
+/**
+ * Takes what a hold made out of the arguments, before they are parsed, so a flag with no value or a wrong one is left out
+ * with a line on `log` instead of stopping the release.
+ */
+export function madeArgs(argv: string[], log: (line: string) => void): { rest: string[]; made: Record<string, number> | undefined } {
+  const rest: string[] = [];
+  const said: Record<string, number> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const [flag, inline] = argv[i]!.split(/=(.*)/s, 2) as [string, string | undefined];
+    const key = Object.hasOwn(MADE, flag) ? MADE[flag as keyof typeof MADE] : undefined;
+    // The value of another flag, such as a reason, is never taken for one of these.
+    if (!key) { rest.push(argv[i]!); if (TAKES_VALUE.has(argv[i]!) && i + 1 < argv.length) rest.push(argv[++i]!); continue; }
+    const value = inline ?? (argv[i + 1] === undefined || argv[i + 1]!.startsWith("--") ? "" : argv[++i]!);
+    const { made } = captureMade({ [key]: value.trim() ? Number(value) : NaN });
+    if (made[key] === undefined) log(`inbox lease: ${flag} ${value || "(no value)"} is left out: it is not a ${key === "renderSeconds" ? "number of seconds" : "whole number"}.`);
+    else said[key] = made[key];
+  }
+  return { rest, made: Object.keys(said).length ? said : undefined };
+}
 
 /** The arguments after `lease` when it is the command, also behind --harness/--session; else null. */
 export function leaseArgs(argv: string[]): string[] | null {
@@ -57,7 +86,8 @@ export function leaseArgs(argv: string[]): string[] | null {
 }
 
 export async function leaseCommand(argv: string[], session: (harness?: string, sessionId?: string) => SessionInput): Promise<void> {
-  const { values: flags, positionals } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
+  const { rest, made } = madeArgs(argv, (line) => console.error(line));
+  const { values: flags, positionals } = parseArgs({ args: rest, allowPositionals: true, options: OPTIONS });
   const [action, resource, count] = positionals;
   if (!action || flags.help) return console.log(LEASE_HELP);
   if (!ACTIONS.includes(action as typeof ACTIONS[number])) throw new Error(`inbox lease ${action}: use ${ACTIONS.join(", ")}`);
@@ -70,6 +100,8 @@ export async function leaseCommand(argv: string[], session: (harness?: string, s
     if (!flags["if-reason-prefix"]) throw new Error("inbox lease release --if-reason-prefix needs a non-empty TEXT: an empty one matches every hold (an unset shell variable?); leave the flag out to release unconditionally");
     body.ifReasonPrefix = flags["if-reason-prefix"];
   }
+  if (made && action !== "release" && action !== "report") throw new Error("inbox lease: --pictures, --frames and --render-seconds belong to release and report");
+  if (made) body.made = made;
   if (action === "revoke") {
     if (!flags.reason?.trim()) throw new Error("inbox lease revoke needs --reason TEXT: the holder and queue are told why");
     body.reason = flags.reason;
@@ -85,7 +117,11 @@ export async function leaseCommand(argv: string[], session: (harness?: string, s
     if (!Number.isInteger(minutes) || minutes < 1) throw new Error(`inbox lease limit ${resource} needs --minutes N`);
     body.minutes = minutes;
   }
-  let result = await call<LeaseResult>(`/api/agent/lease/${action}`, body);
+  let result = await call<LeaseResult>(`/api/agent/lease/${action}`, body).catch((err) => {
+    // An office from before these fields refuses them; the release matters more than what was made.
+    if (action !== "release" || !made || !(err instanceof AgentClientError) || !err.details?.some((d) => d.path === "made")) throw err;
+    return call<LeaseResult>("/api/agent/lease/release", { ...body, made: undefined });
+  });
   if (action === "acquire" && flags.wait) {
     // Asking again tells the office that somebody here will hear the grant, so it does not also tell the agent. Once the
     // process that started this wait is gone (a land killed outright) nobody may: from then on it only looks (status keeps

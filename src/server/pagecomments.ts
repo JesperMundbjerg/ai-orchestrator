@@ -764,7 +764,7 @@ export class PageComments {
       this.db.prepare(`UPDATE page_comments SET team_id = ?, status = 'queued', message_id = NULL, attempts = 0, note = NULL, by_name = NULL,
         commit_sha = NULL, fixed_url = NULL, landing_branch = NULL, updated_at = ? WHERE id = ?`).run(to.id, at, id);
       // When the work on this round began is the new team's to say.
-      this.db.prepare("UPDATE page_comment_timing SET work_at = NULL WHERE comment_id = ? AND round = ?").run(id, this.round(id));
+      this.db.prepare("UPDATE page_comment_timing SET work_at = NULL, work_agent = NULL WHERE comment_id = ? AND round = ?").run(id, this.round(id));
       takeBackComment(this.db, id, at, (others, was) => this.worded(others.map((other) => this.get(other)), partOf(was)));
     }, { onCommit: () => this.emit(id, current.teamId) });
     this.sync();
@@ -980,11 +980,12 @@ export class PageComments {
       throw Object.assign(new InboxError(409, `comment ${id} is already ${current.status}`), { code: "comment_closed" });
     }
     const by = this.speaker(current, input.session);
+    const worker = input.session ? this.office.resolve?.(input.session).id ?? null : null;
     const tool = this.byTool(input.session);
     if (current.editable) throw Object.assign(new InboxError(409, `comment ${id} has not reached the team yet`), { code: "comment_not_delivered" });
     if (input.status === "working" && current.status === "working" && !note) {
       // One sent back is working already: its mark changes nothing on the comment, but it is when this round's work began.
-      this.workStarted(id, this.now().toISOString());
+      this.workStarted(id, this.now().toISOString(), worker);
       return current;
     }
     if (input.status === "answered") {
@@ -1025,7 +1026,7 @@ export class PageComments {
       this.db.prepare(`UPDATE page_comments SET status = ?, note = ${current.status === "failed" ? "?" : "COALESCE(?, note)"}, fixed_url = COALESCE(?, fixed_url), commit_sha = COALESCE(?, commit_sha), by_name = ?, updated_at = ?, fixed_at = ?, awaits_ack = ?
         ${landing === undefined ? "" : ", landing_commit = ?, landing_branch = ?, landing_repo = ?"} WHERE id = ?`)
         .run(status, note, input.url ?? null, commit, by, at, status === "fixed" ? at : null, awaitsAck, ...(landing === undefined ? [] : landing ?? [null, null, null]), id);
-      if (input.status === "working") this.workStarted(id, at);
+      if (input.status === "working") this.workStarted(id, at, worker);
       // Already on the integration branch when called (FysikLab's land --comment calls only after its push): on dev now.
       if (status === "fixed" && landing?.[1]) this.onDev(id, at);
     }, { onCommit: () => this.emit(id) });
@@ -1520,14 +1521,16 @@ export class PageComments {
 
   /**
    * Comment timing: the team's first working mark in this round is when its work began; a later one never moves it. A mark
-   * after a fix was called in the round is not kept: that work began earlier, at a time nobody marked.
+   * after a fix was called in the round is not kept: that work began earlier, at a time nobody marked. Who marked it last is
+   * who works on it now, for tying their captures to it (metrics/captures.ts).
    */
-  private workStarted(id: string, at: string): void {
+  private workStarted(id: string, at: string, agent: string | null): void {
     const last = this.db.prepare(`SELECT kind FROM page_comment_entries WHERE comment_id = ? AND (kind = 'fix' OR (kind = 'verdict' AND verdict = 'still-wrong'))
       ORDER BY n DESC LIMIT 1`).get(id) as Row | undefined;
-    if (last?.kind === "fix") return;
-    this.db.prepare(`INSERT INTO page_comment_timing (comment_id, round, work_at) VALUES (?, ?, ?)
-      ON CONFLICT (comment_id, round) DO UPDATE SET work_at = excluded.work_at WHERE work_at IS NULL`).run(id, this.round(id), at);
+    const began = last?.kind === "fix" ? null : at;
+    if (!began && !agent) return;
+    this.db.prepare(`INSERT INTO page_comment_timing (comment_id, round, work_at, work_agent) VALUES (?, ?, ?, ?)
+      ON CONFLICT (comment_id, round) DO UPDATE SET work_at = coalesce(work_at, excluded.work_at), work_agent = coalesce(excluded.work_agent, work_agent)`).run(id, this.round(id), began, agent);
   }
 
   private row(id: string): Row {

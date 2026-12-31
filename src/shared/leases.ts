@@ -47,6 +47,30 @@ export const MAX_WAIT_SECONDS = 7200;
 export const DEFAULT_CAPACITY = 1;
 export const MAX_CAPACITY = 10;
 
+/** What a report or the release of a capture hold may say was made under it, added up over the hold; what none says is unknown. */
+export interface CaptureMade {
+  pictures?: number;
+  frames?: number;
+  /** Seconds of rendering alone, without starting, loading and waiting. */
+  renderSeconds?: number;
+}
+
+/** What is usable of what was said, and the fields that were not: a wrong value is dropped, never a reason to refuse a release. */
+export function captureMade(said: unknown): { made: CaptureMade; dropped: string[] } {
+  if (said === undefined || said === null) return { made: {}, dropped: [] };
+  if (typeof said !== "object" || Array.isArray(said)) return { made: {}, dropped: ["made"] };
+  const from = said as Record<string, unknown>;
+  const made: CaptureMade = {};
+  const dropped: string[] = [];
+  for (const key of ["pictures", "frames", "renderSeconds"] as const) {
+    const v = from[key];
+    if (v === undefined) continue;
+    if (typeof v === "number" && v >= 0 && v <= 10_000_000 && (key === "renderSeconds" || Number.isInteger(v))) made[key] = v;
+    else dropped.push(key);
+  }
+  return { made, dropped };
+}
+
 export interface LeaseHolder {
   agentId: string;
   name: string;
