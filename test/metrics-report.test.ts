@@ -322,3 +322,24 @@ test("runs by talk version: the office's tool calls summed over the runs that co
   assert.match(text, /talk 2: 2 runs, 2 counted: ToolSearch 4 \(2\.00\/run\), office calls 6 \(3\.00\/run\), failed or refused 1 \(17%\)/);
   assert.match(text, /talk unknown: 1 runs, office tools not counted/);
 });
+
+test("captures count each hold once, one for several page comments too; those for none are named by agent and team, and what nobody said is unknown", async (t) => {
+  const { db, reports } = office(t, null);
+  session(db, "lab-key");
+  seedRun(db, "lab-key", T0);
+  const hold = (id: number, over: Record<string, unknown>) => insert(db, "capture_holds", { id, lease_id: `cl_${id}`, agent_id: "a", agent_name: "Ada", team_id: "t1", granted_at: new Date(T0 + id * MIN).toISOString(), wait_ms: MIN, ended_at: new Date(T0 + 30 * MIN).toISOString(), held_ms: 5 * MIN, ...over });
+  hold(1, { pictures: 4 });
+  for (const comment_id of ["pc-a", "pc-b"]) insert(db, "capture_hold_comments", { comment_id, hold_id: 1, round: 1 });
+  hold(2, { frames: 300 });
+  hold(3, {});
+  hold(4, { ended_at: null, held_ms: null });
+  hold(5, { agent_name: "Cy", team_id: null, pictures: 9 });
+  hold(6, { granted_at: new Date(T0 - 5 * 86_400_000).toISOString(), pictures: 100 });
+  const report = await reports.report({ from: DAY, to: DAY });
+  const lab = report.projects.find((p) => p.project === "lab")!.captures;
+  assert.deepEqual(lab, { holds: 4, waitMs: 4 * MIN, usedMs: 15 * MIN, pictures: 4, frames: 300, unsaid: 1, loose: [{ team: "Atoms", agent: "Ada", holds: 3, usedMs: 10 * MIN }] });
+  assert.equal(report.all.captures.holds, 5, "one of no team counts in the whole only");
+  assert.match(metricsText(report), /captures: 4, waited 4 min, used 15 min, 4 pictures, 300 film frames \(1 did not say\); for no page comment: Ada \(Atoms\) 3, 10 min/);
+  db.exec("DELETE FROM capture_hold_comments; DELETE FROM capture_holds WHERE id != 4");
+  assert.match(metricsText(await reports.report({ from: DAY, to: DAY })), /captures: 1, waited 1 min, used \?, pictures not known/);
+});

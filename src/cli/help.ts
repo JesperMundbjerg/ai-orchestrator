@@ -301,7 +301,8 @@ The service is INBOX_URL (default http://127.0.0.1:4870).`,
                                   today): each project's runs (filed under the team of the agent that ran them), active time
                                   by phase, checks, tokens (fresh apart from cache reads; runs whose records say none are
                                   counted, never summed as 0), landings (first-parent commits on its landing branch) and
-                                  reverts, the founder's still-wrong returns and change requests, and the registry's metrics
+                                  reverts, the founder's still-wrong returns and change requests, the captures (each hold
+                                  once: waited, used, pictures, and whose fit no page comment), and the registry's metrics
                                   (land-min, land-tokens, check-share, … @project or @all); then all projects, and the office
                                   runs filed under no team. --json prints GET /api/metrics as it is
   inbox metrics --measure-trailers [--project SLUG|all] [--json]

@@ -19,6 +19,7 @@ import { readSuites } from "./suites.ts";
 import { manualRebases } from "./rebases.ts";
 import { metric, reportIds, scriptOf, type MetricInput, type MetricRun } from "./registry.ts";
 import { PHASES, type Phase } from "./phases.ts";
+import { captureTotals, readCaptures } from "./captures.ts";
 import { commentProjects, commentTiming, readCommentRounds } from "./comments.ts";
 import { measureTrailers, parseMeasureTrailers, trailerCommits } from "./trailers.ts";
 
@@ -208,7 +209,9 @@ export class MetricsReports {
       return project ? [{ project, at: w.at, ms: w.ms }] : [];
     });
     const input: MetricInput = { runs: metricRuns, landings, comments, commentRounds, asOf, items, rebaseWaits, suites: readSuites(this.db, from, to), landed, from, to };
-    return { input, projects, branches, refs, metricRuns, landings, landed, comments, commentRounds, items, leftOut };
+    // By the project of the holder's team; one of no team, or of a team filed nowhere, counts only in the whole.
+    const captures = readCaptures(this.db, from, to).map((h) => ({ ...h, project: (h.teamId && teamProject.get(h.teamId)) || null }));
+    return { captures, input, projects, branches, refs, metricRuns, landings, landed, comments, commentRounds, items, leftOut };
   }
 
   /**
@@ -243,7 +246,7 @@ export class MetricsReports {
   async report(query: MetricsQuery = {}): Promise<MetricsReport> {
     const now = (this.deps.now ?? (() => new Date()))();
     const { from, to, fromDay, toDay } = metricsWindow(query, now);
-    const { input, projects, branches, metricRuns, landings, landed, comments, commentRounds, items, leftOut } = await this.gather(from, to);
+    const { input, projects, branches, metricRuns, landings, landed, comments, commentRounds, items, leftOut, captures } = await this.gather(from, to);
     const teamNames = new Map((this.db.prepare("SELECT id, name FROM teams").all() as Row[]).map((t) => [String(t.id), String(t.name)]));
     const wanted = query.project ? [projects.get(query.project) ?? { project: query.project, root: null, repo: null }] : [...projects.values()];
     const scope = (project: string, p: Project | null): MetricsScope => {
@@ -296,6 +299,7 @@ export class MetricsReports {
         commentTiming: commentTiming(myRounds, input.asOf!),
         commentTimingByTeam: [...roundsByTeam].map(([id, rounds]) => ({ team: teamNames.get(id) ?? id, timing: commentTiming(rounds, input.asOf!) }))
           .sort((a, b) => b.timing.rounds - a.timing.rounds || a.team.localeCompare(b.team)),
+        captures: captureTotals(captures.filter((c) => project === "all" || c.project === project), (id) => teamNames.get(id) ?? id),
         items: myItems.length, changesRequested: myItems.reduce((n, i) => n + i.changes, 0),
         metrics,
       };

@@ -3,7 +3,7 @@
 
 import { parseArgs } from "node:util";
 import { get } from "../shared/agent-client.ts";
-import type { CommentStage, MetricsCommentTiming, MetricsReport, MetricsScope, MetricsTalk, MetricsTrailers, MetricValue, TrailerMeasure } from "../shared/types.ts";
+import type { CommentStage, MetricsCaptures, MetricsCommentTiming, MetricsReport, MetricsScope, MetricsTalk, MetricsTrailers, MetricValue, TrailerMeasure } from "../shared/types.ts";
 
 /** Longer than the office gives one report (metrics/process.ts LIMIT_MS) and one before it in line: a call that gives up asks again. */
 const WAIT_MS = 130_000;
@@ -61,6 +61,15 @@ export function commentLine(t: MetricsCommentTiming): string {
   return `comment → visible: median ${span(w.medianMs)}, p90 ${span(w.p90Ms)}, slowest ${span(w.maxMs)} (${counts}; ${seen}); ${stages}`;
 }
 
+/** Captures in one line, each hold once, and who made the ones that fit no page comment. */
+export function captureLine(c: MetricsCaptures): string {
+  const made = [...(c.pictures === null ? [] : [`${c.pictures} pictures`]), ...(c.frames === null ? [] : [`${c.frames} film frames`])].join(", ") || "pictures not known";
+  const unsaid = c.unsaid && c.unsaid < c.holds ? ` (${c.unsaid} did not say)` : "";
+  const loose = c.loose.slice(0, 5).map((l) => `${l.agent} (${l.team ?? "no team"}) ${l.holds}, ${span(l.usedMs)}`).join("; ");
+  const more = c.loose.length > 5 ? `; ${c.loose.length - 5} more agents` : "";
+  return `captures: ${c.holds}, waited ${span(c.waitMs)}, used ${span(c.usedMs)}, ${made}${unsaid}${loose ? `; for no page comment: ${loose}${more}` : ""}`;
+}
+
 function scopeLines(s: MetricsScope, title: string): string[] {
   const landings = s.landings === null ? "landings unread" : `${s.landings} landing${s.landings === 1 ? "" : "s"}${s.reverts ? ` (${s.reverts} revert${s.reverts === 1 ? "" : "s"})` : ""}${s.landingBranch ? ` on ${s.landingBranch}` : ""}`;
   const lines = [`${title}: ${s.runs} runs, ${hours(s.activeMs)} active, ${landings}`];
@@ -78,6 +87,7 @@ function scopeLines(s: MetricsScope, title: string): string[] {
     lines.push(`  ${commentLine(s.commentTiming)}`);
     if (s.commentTimingByTeam.length > 1) lines.push(...s.commentTimingByTeam.map((t) => `    ${t.team}: ${commentLine(t.timing)}`));
   }
+  if (s.captures.holds) lines.push(`  ${captureLine(s.captures)}`);
   lines.push(...s.metrics.map((m) => `  ${metricLine(m)}`));
   return lines;
 }

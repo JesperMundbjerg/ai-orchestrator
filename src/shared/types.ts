@@ -1513,6 +1513,8 @@ export interface MetricsScope {
   /** From a founder comment to him seeing its fix, per round started in the window (metrics/comments.ts), and per team (its name, or id). */
   commentTiming: MetricsCommentTiming;
   commentTimingByTeam: { team: string; timing: MetricsCommentTiming }[];
+  /** Holds of the capture lease given in the window (metrics/captures.ts). */
+  captures: MetricsCaptures;
   items: number;
   changesRequested: number;
   metrics: MetricValue[];
@@ -1543,6 +1545,21 @@ export interface MetricsCommentTiming {
   rounds: number;
   seenBy: { marker: number; page: number; verdict: number };
   stages: Record<CommentStage, MetricsStageTime>;
+}
+
+/**
+ * Captures over a scope, each hold of the capture lease once: how long they waited and held it (`usedMs` null while none
+ * has ended), and the pictures and film frames of those that said, null when none did; `unsaid` ended without saying
+ * either. `loose`: those for no page comment.
+ */
+export interface MetricsCaptures {
+  holds: number;
+  waitMs: number;
+  usedMs: number | null;
+  pictures: number | null;
+  frames: number | null;
+  unsaid: number;
+  loose: { team: string | null; agent: string; holds: number; usedMs: number | null }[];
 }
 
 /**

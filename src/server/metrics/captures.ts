@@ -5,6 +5,7 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import type { TryCaptures } from "../../shared/pagecomments.ts";
+import type { MetricsCaptures } from "../../shared/types.ts";
 import { atomic } from "../store/atomic.ts";
 
 type Row = Record<string, unknown>;
@@ -70,4 +71,37 @@ export function commentCaptures(db: DatabaseSync, id: string): Map<number, TryCa
     });
   }
   return out;
+}
+
+/** A hold as the metrics report counts it. */
+export interface CaptureHold {
+  agent: string;
+  teamId: string | null;
+  waitMs: number;
+  usedMs: number | null;
+  pictures: number | null;
+  frames: number | null;
+  /** It was for at least one page comment. */
+  tied: boolean;
+}
+
+/** Every hold given in [from, to). */
+export function readCaptures(db: DatabaseSync, from: number, to: number): CaptureHold[] {
+  return (db.prepare(`SELECT h.*, EXISTS (SELECT 1 FROM capture_hold_comments k WHERE k.hold_id = h.id) AS tied
+    FROM capture_holds h WHERE h.granted_at >= ? AND h.granted_at < ?`).all(new Date(from).toISOString(), new Date(to).toISOString()) as Row[])
+    .map((h) => ({ agent: String(h.agent_name), teamId: h.team_id == null ? null : String(h.team_id), waitMs: Number(h.wait_ms), usedMs: num(h.held_ms),
+      pictures: num(h.pictures), frames: num(h.frames), tied: Number(h.tied) === 1 }));
+}
+
+/** Holds summed, each once whatever number of comments it was for; those for no comment also by agent and team, most time first. */
+export function captureTotals(holds: readonly CaptureHold[], teamName: (id: string) => string): MetricsCaptures {
+  const by = new Map<string, CaptureHold[]>();
+  for (const h of holds) if (!h.tied) { const key = JSON.stringify([h.teamId, h.agent]); by.set(key, [...(by.get(key) ?? []), h]); }
+  return {
+    holds: holds.length, waitMs: holds.reduce((n, h) => n + h.waitMs, 0), usedMs: known(holds.map((h) => h.usedMs)),
+    pictures: known(holds.map((h) => h.pictures)), frames: known(holds.map((h) => h.frames)),
+    unsaid: holds.filter((h) => h.usedMs !== null && h.pictures === null && h.frames === null).length,
+    loose: [...by.values()].map((l) => ({ team: l[0]!.teamId === null ? null : teamName(l[0]!.teamId), agent: l[0]!.agent, holds: l.length, usedMs: known(l.map((h) => h.usedMs)) }))
+      .sort((a, b) => (b.usedMs ?? 0) - (a.usedMs ?? 0) || a.agent.localeCompare(b.agent)),
+  };
 }
