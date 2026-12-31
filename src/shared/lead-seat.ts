@@ -93,16 +93,11 @@ export const LEAD_MOVE = `${INBOX_BIN} comment move`;
 
 const MOVE_FORM = `${LEAD_MOVE} ID --team NAME-OR-ID --note "why"`;
 
-/**
- * Whether `line`, whose words after `comment move` are these, is that form and nothing else: the comment, then its two
- * flags once each. Outside quotes it holds nothing a shell could expand, since braces or a glob would add words the
- * check never saw, `--session` to speak for another agent among them.
- */
-function moveForm(line: string, [id, ...rest]: readonly string[]): boolean {
+/** Whether the words after `comment move` are that form and nothing else: the comment, then its two flags once each. */
+function moveForm([id, ...rest]: readonly string[]): boolean {
   if (!COMMENT_ID.test(id ?? "") || rest.length !== 4) return false;
   const flags = new Map([[rest[0], rest[1]], [rest[2], rest[3]]]);
-  const given = ["--team", "--note"].every((flag) => { const value = flags.get(flag); return !!value?.trim() && !value.startsWith("-"); });
-  return given && /^[\p{L}\p{N}\s_.,:/@%+-]*$/u.test(line.replace(/'[^']*'|"[^"]*"/g, ""));
+  return ["--team", "--note"].every((flag) => { const value = flags.get(flag); return !!value?.trim() && !value.startsWith("-"); });
 }
 
 /** What the office itself lists for every lead's shell beyond git and the checks: what a session started before one was listed lacks. */
@@ -167,6 +162,18 @@ export function singleCommandWords(line: string): string[] | undefined {
   if (quote) return undefined;
   if (started) words.push(word);
   return words.length > 0 ? words : undefined;
+}
+
+/**
+ * Whether a shell would make other words of `line` than `singleCommandWords` read from it, which matters where the seat
+ * judges an office command by its words: braces or a glob outside quotes can add any word, `--session` to speak for
+ * another agent among them; a `~`, `=` or `^` starting a word (a `~` after `=` or `:` too) is replaced, and after a `#`
+ * starting one the shell reads nothing. Quoted, each is taken as it stands. `$'…'` needs no case here: a `$` outside
+ * quotes is refused as an operator. Only for a line `singleCommandWords` took, whose quotes are closed. Git reads are
+ * judged by their own rule (git-reads.ts), and the project's and landing commands run with any arguments.
+ */
+function shellExpands(line: string): boolean {
+  return /[{}*?[]|(^|[ \t])[~=^#]|[=:]~/.test(line.replace(/'[^']*'|"[^"]*"/g, "Q"));
 }
 
 /** The real path of `path`, or of its nearest existing ancestor joined with the rest, so a new name under a link out is out. */
@@ -328,9 +335,10 @@ export function leadPolicy(tool: string, input: Record<string, unknown>, cwd: st
     if ([...LEAD_COMMANDS, ...extra].some((c) => runs(words, c))) return { allow: true };
     const inbox = LEAD_INBOX.find((c) => runs(words, c) && words.length === singleCommandWords(c)!.length) ?? (runs(words, SURFACE_CHECK) ? SURFACE_CHECK : undefined);
     const lease = LEAD_LEASES.find((c) => runs(words, c));
-    if (lease && !leaseForm(words.slice(2))) return { allow: false, reason: `A lead runs its repository's leases only as ${LEASE_FORMS}; numbers are whole.` };
     const move = runs(words, LEAD_MOVE) ? LEAD_MOVE : undefined;
-    if (move && !moveForm(line, words.slice(3))) return { allow: false, reason: `A lead hands a page comment on only as ${MOVE_FORM}: the comment's id first, those two flags and no other, with the team and the note in quotes when they hold more than letters.` };
+    if ((inbox || lease || move) && shellExpands(line)) return { allow: false, reason: "Put that value in quotes: outside them the shell would make other words of it than the ones judged (braces, * ? [, or a ~, =, ^ or # starting a word). In plain quotes it is taken as it stands." };
+    if (lease && !leaseForm(words.slice(2))) return { allow: false, reason: `A lead runs its repository's leases only as ${LEASE_FORMS}; numbers are whole.` };
+    if (move && !moveForm(words.slice(3))) return { allow: false, reason: `A lead hands a page comment on only as ${MOVE_FORM}: the comment's id first, those two flags and no other, with the team and the note in quotes when they hold more than one word.` };
     const office = inbox ?? lease ?? move;
     if (office) return lacks.includes(office) ? { allow: true, startedWithout: office } : { allow: true };
     const read = gitRead(words, cwd);

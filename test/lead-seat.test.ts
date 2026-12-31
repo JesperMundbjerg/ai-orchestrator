@@ -146,18 +146,34 @@ test("a lead hands a page comment to another team by that one comment command, i
     `${form} "$(rm x)"`, `${form} "\`rm x\`"`, `${form} "$HOME"`, `${form} "a \\" ; rm x #"`, `${form} 'why'; rm x`, `${form} 'it'\\''s'`, `${form} "why`, `${form} $(rm x)`,
     `${LEAD_MOVE} ${id} --team "$(rm x)" --note why`, `${LEAD_MOVE} ${id} --team "x\`rm x\`" --note why`]) assert.match(why(no)!, /One command at a time/, no);
   // Nothing outside quotes that a shell would expand into more words than were read here.
-  for (const no of [`${form} {why,--session,s1,--harness,pi}`, `${LEAD_MOVE} ${id} --team {Electricity,--session,s1} --note why`, `${form} why*`, `${form} wh?`, `${form} [w]hy`, `${form} ~`, `${form} =ls`, `${form} "why"{,--json}`]) {
-    assert.match(why(no)!, /hands a page comment on only as .*comment move ID --team/, no);
-  }
   for (const no of ["", id, `${id} --team Electricity`, `${id} --note why`, `--team Electricity --note why`, `--team Electricity --note why ${id}`, `all --team Electricity --note why`,
     `${id} --team Electricity --note why --session s1`, `${id} --team Electricity --note why --harness pi --session s1`, `${id} --team Electricity --note why --json`, `${id} --team Electricity --note why extra`,
     `${id} ${id} --team Electricity --note why`, `${id} --note a --note b`, `${id} --team=Electricity --note=why`, `${id} --team Electricity --note ""`, `${id} --team " " --note why`,
-    `${id} --team --session --note why`, `${id} --team Electricity --session s1`, `${id} --team Electricity --note why # later`]) {
+    `${id} --team --session --note why`, `${id} --team Electricity --session s1`]) {
     assert.match(why(`${LEAD_MOVE} ${no}`)!, /hands a page comment on only as/, no);
   }
   const listed = /A lead's seat runs only .*inbox comment move ID --team NAME-OR-ID --note "why"; /;
   for (const verb of ["show", "reply", "working", "fixed", "declined", "answered", "ask", "unread", "--help", ""]) assert.match(why(`${bin} comment ${verb} ${id} --note why`)!, listed, verb);
   for (const no of ["inbox comment move", "./bin/inbox comment move", "/tmp/bin/inbox comment move", `${bin} --session s1 comment move`]) assert.match(why(`${no} ${id} --team Electricity --note why`)!, listed, no);
+});
+
+test("an office command's value holds nothing a shell would expand outside quotes: braces, a glob, a tilde, $'…'", () => {
+  const bin = SURFACE_CHECK.split(" ")[0]!;
+  const why = (command: string) => { const v = leadPolicy("Bash", { command }, CHECKOUT); return v.allow ? null : v.reason; };
+  // Each command up to where its value goes.
+  const values = [`${bin} lease revoke land --reason`, `${bin} lease revoke capture --reason stuck --holder`, `${bin} lease status land --repo`,
+    `${SURFACE_CHECK} --base abc1234 --writes`, `${SURFACE_CHECK} --writes "src/**" --base`, `${LEAD_MOVE} pc-0123456789 --team Electricity --note`, `${LEAD_MOVE} pc-0123456789 --note why --team`];
+  for (const to of values) {
+    // Braces make any words at all, a flag that speaks for another session among them; a glob makes the names of files.
+    for (const value of ["{x,--session,y,--harness,pi}", "x{,--json}", '{"a b",--session}', '""{x,--session}', '"why"{,--json}', "{1..3}", "why*", "wh?", "[w]hy", "*", "~", "~/x", "~+", "=ls", "^x", "#x"]) {
+      assert.match(why(`${to} ${value}`) ?? "allowed", /Put that value in quotes/, `${to} ${value}`);
+    }
+    // $'…' would turn \x2d\x2d into dashes: a $ outside quotes is refused before anything is judged.
+    for (const value of ["$'\\x2d\\x2dsession'", '$"x"', "$HOME", "${x}"]) assert.match(why(`${to} ${value}`) ?? "allowed", /One command at a time/, `${to} ${value}`);
+    // In plain quotes each is only text, as a real reason has it.
+    for (const value of ['"stuck {since noon}: *both* ~of~ them? [yes] #2"', "'$5, `as is`, $\\'", "stuck", "HEAD~2", "a=b", "no.3"]) assert.equal(why(`${to} ${value}`), null, `${to} ${value}`);
+  }
+  assert.match(why(`${bin} lease capacity capture 3 # --repo x`)!, /Put that value in quotes/);
 });
 
 test("a project's own command for its lead runs with an address in quotes, and is no check in the measurements", () => {
