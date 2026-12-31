@@ -15,11 +15,11 @@ import { withInboxPath } from "./inboxtext.ts";
 import { talkFlags, tomlString } from "./talkflags.ts";
 import { OFFICE_RULES } from "../shared/office-tools.ts";
 import { MIN_CONSEQUENCE } from "../shared/decision.ts";
-import { OFFICE_TAG_RULES, leadBrief, officePart, officePartV2, ownPartSources, roleFileProblem } from "./leadrole.ts";
+import { DELEGATION_RULE, OFFICE_TAG_RULES, leadBrief, officePart, officePartV2, ownPartSources, roleFileProblem } from "./leadrole.ts";
 import { mergeBrief, mergeFileProblem } from "./unlanded-merge.ts";
 import type { AgentSource } from "./agent-source.ts";
 import type { LeadWatch } from "./leadwatch.ts";
-import type { Messages } from "./messages.ts";
+import { MAX_TEXT, type Messages } from "./messages.ts";
 import type { Pipelines } from "./pipelines/store.ts";
 import type { Repositories } from "./repositories.ts";
 import type { TeamStore } from "./teamstore.ts";
@@ -297,8 +297,15 @@ export class Briefs {
     const text = this.leadStartFor(agentId, null, 1);
     const v2 = this.leadStartFor(agentId, null, 2);
     if (!text || !v2) return;
+    const notice = (said: string) => withInboxPath(`You are now the lead of your team. ${said}\nRun \`inbox team\` for your crew and what waits for you.`);
+    // A message over MAX_TEXT is refused, and that lead would be told nothing. A team's own part that does not fit is left out
+    // whole, never cut, and named with the command that prints it; so is the protocol, should it ever not fit alone.
+    const { leadRole, leadRolePath, mergeInstruction, mergeInstructionPath, ...bare } = this.snapshot().teams.find((t) => t.id === team)!;
+    const rest = (what: string) => `${what} too long for this message. Read it before you start: \`inbox team --brief\` prints it.`;
+    const shorter = `${this.leadStart(bare)}\n${rest(`${bare.name}'s own part, which adds to the protocol above, is`)}`;
+    const said = [text, shorter].find((t) => notice(t).length <= MAX_TEXT) ?? `${DELEGATION_RULE}\n${rest(`The office's lead protocol and ${bare.name}'s own part are`)}`;
     // Both briefs: it is typed in the talk version the agent reads when it is delivered, which may change before then.
-    this.messages.notice(agentId, withInboxPath(`You are now the lead of your team. ${text}\nRun \`inbox team\` for your crew and what waits for you.`),
+    this.messages.notice(agentId, notice(said),
       { about: "lead", text: `You are now the lead of your team. ${v2}` });
   }
 

@@ -2,21 +2,24 @@
 // again by a reaction its own notice sets off (issue 1: hundreds of copies), and not lost or repeated by a restart.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
+import { DELEGATION_RULE, readLeadProtocol } from "../src/server/leadrole.ts";
+import { withInboxPath } from "../src/server/inboxtext.ts";
 import { MAX_TEXT } from "../src/server/messages.ts";
 import { INBOX_BIN } from "../src/shared/pipeline-cli.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 
 const pane = (paneId: string, cwd: string): LiveAgent => ({ paneId, harness: "pi", sessionId: `s-${paneId}`, cwd, status: "idle", title: null, name: null });
 
-function office(t: { after(fn: () => void): void }) {
+function office(t: { after(fn: () => void): void }, cwds = ["/ada", "/bo"]) {
   const db = openDatabase(":memory:");
   t.after(() => db.close());
-  const live = [pane("p1", "/ada"), pane("p2", "/bo")];
+  const live = cwds.map((cwd, i) => pane(`p${i + 1}`, cwd));
   const presence: PresenceSource = { available: () => true, forSession: () => null, resolvePane: () => null };
   const inbox = new Inbox(db, join(mkdtempSync(join(tmpdir(), "lead-announcement-")), "files"), presence);
   const unused = async () => { throw new Error("unused"); };
@@ -108,4 +111,36 @@ test(`what someone made lead is told leaves ${ROOM} characters free under the ${
   const left = MAX_TEXT - longest;
   t.diagnostic(`${longest} characters, ${left} left for the protocol and for the team's own part together`);
   assert.ok(left >= ROOM, `${left} characters are left: shorten another sentence of lead-protocol.md before adding one`);
+});
+
+test("a new lead whose team's role file is too long for a message is told the protocol whole and where to read the rest, never nothing", async (t) => {
+  // In a folder of its own: the office looks for checkouts beside it.
+  const root = join(realpathSync(mkdtempSync(join(tmpdir(), "lead-long-role-"))), "repo");
+  execFileSync("git", ["init", "-q", root]);
+  mkdirSync(join(root, "docs"));
+  execFileSync("git", ["-C", root, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base"]);
+  const o = office(t, [root, root]);
+  const world = o.start();
+  const role = (chars: number) => writeFileSync(join(root, "docs/lead.md"), "Run the lanes. ".repeat(Math.ceil(chars / 15)).slice(0, chars - 5) + " END.");
+  // As long as Mission Control's.
+  role(2722);
+  const team = await world.createTeam({ name: "Mission Control", standing: true });
+  world.updateTeam(team.id, { leadRolePath: "docs/lead.md" });
+  const [ada, bo] = ["p1", "p2"].map((id) => world.state().agents.find((a) => a.paneId === id));
+  world.updateAgent(bo!.id, { teamId: team.id, role: "member" });
+  world.updateAgent(ada!.id, { teamId: team.id, role: "lead" });
+  const [long] = o.told(world);
+  assert.ok(long, "told");
+  assert.ok(long.text.length <= MAX_TEXT);
+  const { comments, standing } = readLeadProtocol();
+  for (const whole of [DELEGATION_RULE, comments, standing]) assert.ok(long.text.includes(withInboxPath(whole)));
+  assert.ok(!long.text.includes("Run the lanes."), "not a part of the file, which would read as all of it");
+  assert.ok(long.text.includes(withInboxPath("Mission Control's own part, which adds to the protocol above, is too long for this message. Read it before you start: `inbox team --brief` prints it.")));
+  assert.match(world.brief({ harness: "pi", sessionId: "s-p1", cwd: root }).brief ?? "", /Run the lanes\..* END\./, "and that command does");
+  // One that fits goes along as before.
+  role(100);
+  world.updateAgent(bo!.id, { role: "lead" });
+  const short = o.told(world).find((m) => m.deliveries[0]!.agentId === bo!.id)!;
+  assert.match(short.text, /Run the lanes\..* END\./);
+  assert.doesNotMatch(short.text, /too long for this message/);
 });
