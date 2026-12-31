@@ -187,24 +187,35 @@ export async function recordedStart(path: string, since: string, from = 0, resum
 
 const TAIL_BYTES = 2 * 1024 * 1024;
 
-/** How large the conversation was at its last reply, as claude counted it; null when its last lines do not say, or it was shortened since. */
-export async function conversationTokens(path: string): Promise<number | null> {
+/**
+ * What a restart costs, from the conversation's last lines. `tokens`: its size at its last reply, as claude counted it; null
+ * when they do not say, or it was shortened since. `wakesAt`: when it planned to wake itself (ScheduleWakeup), set since
+ * `since` and still ahead; null when they show none. A resumed claude does not take such a wake-up up again.
+ */
+export async function restartCosts(path: string, since: string, now = Date.now()): Promise<{ tokens: number | null; wakesAt: string | null }> {
   const file = await open(path, "r");
   try {
     const { size } = await file.stat();
     const tail = Buffer.alloc(Math.min(size, TAIL_BYTES));
     await file.read(tail, 0, tail.length, size - tail.length);
+    let tokens: number | null | undefined;
+    let wakes: number | undefined;
     for (const line of tail.toString("utf8").split("\n").reverse()) {
-      if (!line.includes('"usage"') && !line.includes("compact_boundary")) continue;
-      let entry: { type?: string; subtype?: string; isSidechain?: boolean; message?: { model?: string; usage?: Record<string, unknown> } };
+      if (tokens !== undefined && wakes !== undefined) break;
+      if (!line.includes('"usage"') && !line.includes("compact_boundary") && !line.includes('"scheduledFor"')) continue;
+      let entry: { type?: string; subtype?: string; timestamp?: string; isSidechain?: boolean; message?: { model?: string; usage?: Record<string, unknown> }; toolUseResult?: { scheduledFor?: unknown; clampedDelaySeconds?: unknown }; attachment?: { type?: string; wakeup?: { scheduledFor?: unknown } } };
       try { entry = JSON.parse(line); } catch { continue; }
-      if (entry.subtype === "compact_boundary") return null;
-      const usage = entry.type === "assistant" && !entry.isSidechain && entry.message?.model !== "<synthetic>" ? entry.message?.usage : null;
-      if (!usage) continue;
+      if (entry.isSidechain) continue;
+      // The call's own answer (0 once it stopped them), or the one claude writes down again as it shortens the conversation.
+      const set = entry.toolUseResult?.clampedDelaySeconds !== undefined ? entry.toolUseResult.scheduledFor : entry.attachment?.type === "session_cron_carry" ? entry.attachment.wakeup?.scheduledFor : undefined;
+      if (typeof set === "number" && (entry.timestamp ?? "") >= since) wakes ??= set;
+      if (entry.subtype === "compact_boundary" && tokens === undefined) tokens = null;
+      const usage = entry.type === "assistant" && entry.message?.model !== "<synthetic>" ? entry.message?.usage : null;
+      if (!usage || tokens !== undefined) continue;
       const sum = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"].reduce((n, k) => n + (typeof usage[k] === "number" ? usage[k] : 0), 0);
-      return sum || null;
+      tokens = sum || null;
     }
-    return null;
+    return { tokens: tokens ?? null, wakesAt: wakes && wakes > now ? new Date(wakes).toISOString() : null };
   } finally {
     await file.close();
   }
@@ -442,7 +453,7 @@ export class Given {
     const out: AgentGiven = {
       agentId: agent.id, inOffice: !!session, startedAt: null, folder: agent.cwd, branchThen: null, branchNow: checkout && currentBranch(checkout),
       rules: { state: "unknown", file: null, version: null, writtenAt: null, behind: null, branch: null, currentAt: null, restart: null, why: "The office does not run its session, so it kept nothing of its start.", text: null },
-      skills: null, helpers: null, tools: null, toolsLater: [], start: null, first: null, conversationTokens: null,
+      skills: null, helpers: null, tools: null, toolsLater: [], start: null, first: null, conversationTokens: null, wakesAt: null,
     };
     if (!session) return out;
     const { record, folder } = session;
@@ -450,6 +461,7 @@ export class Given {
     const kept = readJson<Kept>(join(folder, KEPT));
     const recorded = await this.recorded(session, had);
     const path = this.transcript(session);
+    const costs = path ? await restartCosts(path, record.createdAt).catch(() => null) : null;
     const rules = kept ? kept.rules : recorded?.start ? rulesIn(recorded.start) : null;
     const names = (list: string[] | undefined): GivenNames | null => (list ? { names: list.map((name) => ({ name, chars: null })), chars: null } : null);
     const start = recorded?.start ? { text: recorded.start, from: "claude" as const } : kept ? { text: kept.brief, from: "office" as const } : null;
@@ -466,7 +478,8 @@ export class Given {
       toolsLater: recorded?.toolsLater ?? [],
       start: start && { ...start, text: withoutSecrets(start.text) },
       first: recorded?.first ? withoutSecrets(recorded.first) : null,
-      conversationTokens: path ? await conversationTokens(path).catch(() => null) : null,
+      conversationTokens: costs?.tokens ?? null,
+      wakesAt: costs?.wakesAt ?? null,
     };
   }
 }

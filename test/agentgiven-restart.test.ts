@@ -433,3 +433,27 @@ test("a lead that ends down is told how it comes back", async (t) => {
   o.starts.push(no, no);
   await assert.rejects(o.moves.again(o.id), (err: Error) => /does not run now.*`claude --resume` in its checkout picks it up/.test(err.message) && !/crew revive/.test(err.message));
 });
+
+test("a wake-up the agent planned is told beside the button while it is ahead, never one that is over, stopped or another session's", async (t) => {
+  const o = await office(t);
+  const path = join(o.root, ".claude", "projects", encodeClaudeProjectDir(o.cwd), `${o.sid}.jsonl`);
+  const write = (entry: object, timestamp = new Date().toISOString()) => appendFileSync(path, `${JSON.stringify({ timestamp, ...entry })}\n`);
+  const planned = (scheduledFor: number, at?: string) => write({ type: "user", toolUseResult: { scheduledFor, clampedDelaySeconds: 1200, wasClamped: false } }, at);
+  const wakes = async () => (await o.sdk.given.detail(o.ada())).wakesAt;
+  const ahead = Date.now() + 20 * 60_000;
+
+  planned(ahead, "2026-01-01T10:00:00.000Z");
+  assert.equal(await wakes(), null, "set in an earlier session: gone already");
+  planned(ahead);
+  write({ type: "assistant", message: { usage: { input_tokens: 5_000 } } });
+  assert.equal(await wakes(), new Date(ahead).toISOString(), "found behind the last reply");
+  const given = await o.sdk.given.detail(o.ada());
+  assert.match(restartPrice(given.conversationTokens, given.wakesAt), /about 5,000 tokens.* It planned to wake itself at \d\d:\d\d; a restart drops that\.$/);
+  planned(0);
+  assert.equal(await wakes(), null, "stopped");
+  write({ type: "attachment", attachment: { type: "session_cron_carry", tasks: [], wakeup: { scheduledFor: ahead } } });
+  assert.equal(await wakes(), new Date(ahead).toISOString(), "written down again after a compaction");
+  planned(Date.now() - 1000);
+  assert.equal(await wakes(), null, "over");
+  assert.doesNotMatch(restartPrice(5_000, null), /wake/);
+});

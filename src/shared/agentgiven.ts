@@ -73,12 +73,14 @@ export interface AgentGiven {
   first: string | null;
   /** The size of its conversation at its last reply, in tokens as claude counted them; null when that is not recorded. */
   conversationTokens: number | null;
+  /** When it planned to wake itself, still ahead; null when its last lines show none, which does not say there is none. */
+  wakesAt: string | null;
 }
 
 /** What a restart costs, in plain words. */
-export function restartPrice(tokens: number | null): string {
+export function restartPrice(tokens: number | null, wakesAt: string | null = null): string {
   const size = tokens ? `, about ${(tokens < 1000 ? tokens : Math.round(tokens / 1000) * 1000).toLocaleString("en-GB")} tokens` : "";
-  return `A restart makes it read its whole conversation again${size}, since nothing kept from before fits the new start text.`;
+  return `A restart makes it read its whole conversation again${size}, since nothing kept from before fits the new start text.${wakesAt ? ` It planned to wake itself at ${new Date(wakesAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}; a restart drops that.` : ""}`;
 }
 
 /** A rough count of tokens: four characters each. */

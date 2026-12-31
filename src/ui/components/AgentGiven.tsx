@@ -58,7 +58,7 @@ export function RestartRules({ agent, mark, onError }: { agent: Pick<WorldAgent,
     setPrice(null);
     if (!offered) return;
     let live = true;
-    api.agentGiven(agent.id).then((g) => live && setPrice(restartPrice(g.conversationTokens)), () => live && setPrice(restartPrice(null)));
+    api.agentGiven(agent.id).then((g) => live && setPrice(restartPrice(g.conversationTokens, g.wakesAt)), () => live && setPrice(restartPrice(null)));
     return () => void (live = false);
   }, [offered, agent.id]);
   if (!mark) return null;
