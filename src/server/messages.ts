@@ -54,8 +54,11 @@ const WITH_FOUNDER_SHOWN = 200;
 export const FOUNDER = "founder";
 const REVIEWED_SHOWN = 30;
 export const MAX_TEXT = 8000;
-/** A page comment moved to another team carries the comment, its conversation so far and the move, each already bounded. */
-const MOVED_TEXT_MAX = 3 * MAX_TEXT;
+/**
+ * A message that carries one page comment (the comment itself, a follow-up on it, or its move to another team) holds all
+ * of it, every part of which is bounded already (pagecomments.ts); a group too long for MAX_TEXT goes as several messages.
+ */
+const ONE_COMMENT_MAX = 3 * MAX_TEXT;
 /** An agent is free for a new prompt when it has finished its turn and is not asking anything. */
 const FREE: ReadonlySet<WorldAgent["status"]> = new Set(["idle", "done"]);
 /**
@@ -352,7 +355,7 @@ export class Messages {
     const team = teamOf(state, teamId);
     const images = this.images(input.images);
     // A page comment's facts ride with its message: a session on v2 is typed from them (commentturns.ts), v1 the text.
-    const max = input.comments?.some((c) => c.moved) ? MOVED_TEXT_MAX : MAX_TEXT;
+    const max = input.comments?.length === 1 ? ONE_COMMENT_MAX : MAX_TEXT;
     return this.store("instruction", null, team.id, text(input.text, images.length > 0, max), null, recipients(state, team, null), replay, false, images,
       false, false, undefined, undefined, undefined, input.comments?.length ? input.comments : undefined);
   }
@@ -1236,8 +1239,8 @@ export type CarriedFacts = CommentFacts & { moved?: { byId: string | null; by: s
  * later. A message of its own goes; a group's keeps the other comments, worded again by `reword`. A delivery a session has
  * collected counts as taken up, and one being typed cannot be taken back. In the caller's transaction.
  */
-export function takeBackComment(db: DatabaseSync, comment: string, at: string, reword: (others: string[]) => { text: string; images: string[]; comments: CommentFacts[] }): void {
-  const rows = db.prepare(`SELECT m.id, m.client_id, m.comment FROM messages m WHERE m.client_id LIKE 'page-comment:%' AND (m.client_id LIKE ? OR m.comment LIKE ?)
+export function takeBackComment(db: DatabaseSync, comment: string, at: string, reword: (others: string[], was: string) => { text: string; images: string[]; comments: CommentFacts[] }): void {
+  const rows = db.prepare(`SELECT m.id, m.client_id, m.comment, m.text FROM messages m WHERE m.client_id LIKE 'page-comment:%' AND (m.client_id LIKE ? OR m.comment LIKE ?)
     AND EXISTS (SELECT 1 FROM message_deliveries d WHERE d.message_id = m.id AND d.state IN ('queued', 'failed'))`).all(`page-comment:${comment}:%`, `%"${comment}"%`) as Row[];
   for (const row of rows) {
     const id = str(row.id);
@@ -1245,7 +1248,7 @@ export function takeBackComment(db: DatabaseSync, comment: string, at: string, r
     if (!str(row.client_id).startsWith(`page-comment:${comment}:`) && !facts.some((f) => f.comment === comment)) continue;
     const others = facts.map((f) => f.comment).filter((c) => c !== comment);
     if (others.length) {
-      const next = reword(others);
+      const next = reword(others, str(row.text));
       db.prepare("UPDATE messages SET text = ?, images = ?, comment = ? WHERE id = ?").run(next.text, next.images.length ? JSON.stringify(next.images) : null, JSON.stringify(next.comments), id);
       continue;
     }

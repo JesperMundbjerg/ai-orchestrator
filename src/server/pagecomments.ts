@@ -32,7 +32,7 @@ import type { Message, SessionInput, WorldAgent, WorldState } from "../shared/ty
 import { requestFingerprint } from "./fingerprint.ts";
 import { InboxError } from "./errors.ts";
 import type { CommentFacts } from "./commentturns.ts";
-import { takeBackComment, type CarriedFacts } from "./messages.ts";
+import { MAX_TEXT, takeBackComment, type CarriedFacts } from "./messages.ts";
 import { MAX_IMAGES } from "./uploads.ts";
 import { Adapters } from "./adapter.ts";
 import { gitNonblocking, rethrowPending, runPass, settle } from "./gitcache.ts";
@@ -117,6 +117,10 @@ export const FIX_NOTE_MAX = 120;
 /** The longest fuller explanation (`--explain`) a fix, decline or answer may carry in its thread entry. */
 export const EXPLAIN_MAX = 6000;
 
+/** office_settings: a comment the office has queued again itself after nothing of it was ever sent (requeueUnsent). */
+const REQUEUED = "page-comments.requeued:";
+/** Where one message of a group too large for one stands: which part of how many, and its first comment's number in the group. */
+type Part = { n: number; of: number; from: number; total: number };
 /** office_settings: the founder's default team for one of a page's keys. */
 const DEFAULT_TEAM = "page-comments.default-team:";
 
@@ -217,7 +221,27 @@ export class PageComments {
     this.settingsPath = settingsPath;
     this.now = now;
     this.landingPollMs = options.landingPollMs ?? LANDING_POLL_MS;
+    this.requeueUnsent();
     this.watchLandings();
+  }
+
+  /**
+   * A failed comment that no message was ever made for cannot arrive twice, so the office queues it again by itself, once
+   * (an office before this one refused a large group whole and left every comment of it failed). Its id, its place and its
+   * conversation stay as they were. Not one its team has since said anything on; a mark would have moved it off failed.
+   */
+  private requeueUnsent(): void {
+    atomic(this.db, () => {
+      const rows = this.db.prepare(`SELECT c.id FROM page_comments c WHERE c.status = 'failed' AND c.message_id IS NULL AND c.attempts = 0
+        AND NOT EXISTS (SELECT 1 FROM office_settings s WHERE s.key = ? || c.id)
+        AND NOT EXISTS (SELECT 1 FROM page_comment_entries e WHERE e.comment_id = c.id AND e.from_side = 'team'
+          AND e.n > COALESCE((SELECT MAX(n) FROM page_comment_entries m WHERE m.comment_id = c.id AND m.kind = 'move'), 0))`).all(REQUEUED) as Row[];
+      const at = this.now().toISOString();
+      for (const row of rows) {
+        this.db.prepare("UPDATE page_comments SET status = 'queued', note = NULL, updated_at = ? WHERE id = ?").run(at, str(row.id));
+        this.db.prepare("INSERT INTO office_settings (key, value, updated_at) VALUES (?, 'true', ?)").run(REQUEUED + str(row.id), at);
+      }
+    });
   }
 
   /**
@@ -283,7 +307,7 @@ export class PageComments {
     return this.get(id);
   }
 
-  /** Queues several comments as one group: the lead gets them in one message; each keeps its own id and status. */
+  /** Queues several comments as one group: the lead gets them together (handOver); each keeps its own id and status. */
   enqueueGroup(teamId: string, input: { comments: PageCommentInput[]; clientId?: string }): { groupId: string; comments: PageComment[] } {
     if (!input.comments.length || input.comments.length > GROUP_MAX) throw new InboxError(400, `send 1 to ${GROUP_MAX} comments`);
     const replay = input.clientId ? this.db.prepare("SELECT group_id FROM page_comments WHERE client_id = ?").get(`${input.clientId}:0`) as Row | undefined : undefined;
@@ -297,7 +321,7 @@ export class PageComments {
   }
 
   /**
-   * A held group goes to the lead now, as one message. With `teamId` everything still held in it moves to that team
+   * A held group goes to the lead now. With `teamId` everything still held in it moves to that team
    * first, in the same transaction as the send. A group already sent never moves: naming its own team again answers as
    * the first send did (a retry after a lost answer), another team is refused.
    */
@@ -362,6 +386,8 @@ export class PageComments {
     if (followsUp && !this.db.prepare("SELECT 1 FROM page_comments WHERE id = ?").get(followsUp)) throw new InboxError(404, `no page comment ${followsUp} to follow up`);
     if (!body && !images.length) throw new InboxError(400, "the comment needs some text");
     if (body.length > TEXT_MAX) throw new InboxError(413, `keep the comment under ${TEXT_MAX} characters`);
+    // One message holds no more: said here, to the page, not later as a comment that failed.
+    if (images.length > MAX_IMAGES) throw Object.assign(new InboxError(400, `attach at most ${MAX_IMAGES} images`), { code: "too_many_images" });
     // A grouped comment's team is decided when its group is sent, so a retry that names another team is the same comment.
     const fingerprint = requestFingerprint({ ...(input.groupId || input.hold ? {} : { teamId }), body, page, images: [...images].sort(), openUrl: input.openUrl ?? null, meta, kind, followsUp, groupId: input.groupId ?? null, hold: !!input.hold });
     if (input.clientId) {
@@ -467,7 +493,8 @@ export class PageComments {
     const at = this.now().toISOString();
     atomic(this.db, () => {
       this.append(id, { kind: "question", from: "team", by, text: question, card, at });
-      this.update(id, { status: "asked", question, answer: null, by_name: by }, false, at);
+      // Why it was not delivered is no longer so once its team speaks on it.
+      this.update(id, { status: "asked", question, answer: null, by_name: by, ...(current.status === "failed" ? { note: null } : {}) }, false, at);
     }, { onCommit: () => this.emit(id) });
     return this.get(id);
   }
@@ -722,7 +749,7 @@ export class PageComments {
         commit_sha = NULL, fixed_url = NULL, landing_branch = NULL, updated_at = ? WHERE id = ?`).run(to.id, at, id);
       // When the work on this round began is the new team's to say.
       this.db.prepare("UPDATE page_comment_timing SET work_at = NULL WHERE comment_id = ? AND round = ?").run(id, this.round(id));
-      takeBackComment(this.db, id, at, (others) => this.worded(others.map((other) => this.get(other))));
+      takeBackComment(this.db, id, at, (others, was) => this.worded(others.map((other) => this.get(other)), partOf(was)));
     }, { onCommit: () => this.emit(id, current.teamId) });
     this.sync();
     return this.get(id);
@@ -793,12 +820,12 @@ export class PageComments {
     return { byId: mover?.id ?? null, by: last.by, from: last.move.from, to: last.move.to, note: last.note, history, images };
   }
 
-  /** The message that gives comments to a lead: its words, its images and each comment's facts. */
-  private worded(comments: PageComment[]): { text: string; images: string[]; comments: CarriedFacts[] } {
+  /** The message that gives comments to a lead: its words, its images and each comment's facts. `part`: one of a split group. */
+  private worded(comments: PageComment[], part?: Part): { text: string; images: string[]; comments: CarriedFacts[] } {
     // Only a comment that moved says so, and it is always handed over alone.
     const moved = comments.length === 1 ? this.carried(comments[0]!) : null;
     return {
-      text: comments.length === 1 ? this.leadText(comments[0]!, moved) : this.groupText(comments),
+      text: comments.length === 1 && !part ? this.leadText(comments[0]!, moved) : this.groupText(comments, part),
       images: [...new Set([...comments.flatMap((c) => c.images), ...moved?.images ?? []])],
       comments: comments.map((c) => {
         const follows = this.followsUpText(c).trim();
@@ -978,7 +1005,8 @@ export class PageComments {
       if (kind) this.append(id, { kind, from: "team", by, text: note, explain, commit: kind === "fix" ? commit : null, url: kind === "fix" ? input.url ?? null : null, card, at });
       // A decline or an answer waits for the founder's OK before it is done (DESIGN "A page comment is a conversation").
       const awaitsAck = status === "declined" || status === "answered" ? at : null;
-      this.db.prepare(`UPDATE page_comments SET status = ?, note = COALESCE(?, note), fixed_url = COALESCE(?, fixed_url), commit_sha = COALESCE(?, commit_sha), by_name = ?, updated_at = ?, fixed_at = ?, awaits_ack = ?
+      // A mark keeps the note there is, but not why a failed comment was not delivered: its team has it now.
+      this.db.prepare(`UPDATE page_comments SET status = ?, note = ${current.status === "failed" ? "?" : "COALESCE(?, note)"}, fixed_url = COALESCE(?, fixed_url), commit_sha = COALESCE(?, commit_sha), by_name = ?, updated_at = ?, fixed_at = ?, awaits_ack = ?
         ${landing === undefined ? "" : ", landing_commit = ?, landing_branch = ?, landing_repo = ?"} WHERE id = ?`)
         .run(status, note, input.url ?? null, commit, by, at, status === "fixed" ? at : null, awaitsAck, ...(landing === undefined ? [] : landing ?? [null, null, null]), id);
       if (input.status === "working") this.workStarted(id, at);
@@ -1253,7 +1281,11 @@ export class PageComments {
     this.handOver([row]);
   }
 
-  /** Gives queued comments (one, or a group) to their team's lead in one message. */
+  /**
+   * Gives queued comments (one, or a group) to their team's lead: in one message, or a group too large for one in as few
+   * as hold it (parts). All of them are stored or none: a crash or a refusal between two leaves nothing sent, so the next
+   * try makes the same parts under the same client ids.
+   */
   private handOver(rows: Row[]): void {
     const names = this.teamNames();
     const exhausted = rows.filter((r) => Number(r.attempts) >= MAX_ATTEMPTS);
@@ -1261,13 +1293,22 @@ export class PageComments {
     const live = rows.filter((r) => Number(r.attempts) < MAX_ATTEMPTS);
     if (!live.length) return;
     const comments = live.map((r) => this.toComment(r, names));
-    const attempt = Math.max(...live.map((r) => Number(r.attempts))) + 1;
     // After a move the attempts start over, so each move has its own keys: an earlier delivery is never taken for this one.
     const move = comments.length === 1 ? this.moveOf(comments[0]!.id) : null;
-    const key = comments.length > 1 ? `${comments[0]!.groupId}:${requestFingerprint(comments.map((c) => c.id)).slice(0, 12)}` : `${comments[0]!.id}${move ? `:move${move.n}` : ""}`;
     try {
-      const message = this.office.instruct(comments[0]!.teamId, { ...this.worded(comments), clientId: `page-comment:${key}:${attempt}` });
-      for (const r of live) this.update(str(r.id), { message_id: message.id, attempts: Number(r.attempts) + 1, note: null });
+      const parts = this.parts(comments);
+      atomic(this.db, () => {
+        let from = 0;
+        for (const [i, part] of parts.entries()) {
+          const own = live.slice(from, from + part.length);
+          const attempt = Math.max(...own.map((r) => Number(r.attempts))) + 1;
+          const key = comments.length > 1 ? `${comments[0]!.groupId}:${requestFingerprint(part.map((c) => c.id)).slice(0, 12)}` : `${comments[0]!.id}${move ? `:move${move.n}` : ""}`;
+          const which = parts.length > 1 ? { n: i + 1, of: parts.length, from: from + 1, total: comments.length } : undefined;
+          const message = this.office.instruct(comments[0]!.teamId, { ...this.worded(part, which), clientId: `page-comment:${key}:${attempt}` });
+          for (const r of own) this.update(str(r.id), { message_id: message.id, attempts: Number(r.attempts) + 1, note: null });
+          from += part.length;
+        }
+      });
     } catch (err) {
       const e = err as InboxError;
       for (const r of live) {
@@ -1276,6 +1317,26 @@ export class PageComments {
         else this.update(str(r.id), { status: "failed", note: e.message || "could not be given to the team" });
       }
     }
+  }
+
+  /**
+   * A group's comments as the messages that carry them, in order and each comment whole: all in one when its text and its
+   * images fit, else each message filled until the next comment would not fit. One comment too long for that goes alone,
+   * in a message that has the room for it (Messages.instruct).
+   */
+  private parts(comments: PageComment[]): PageComment[][] {
+    const images = (part: PageComment[]) => new Set(part.flatMap((c) => c.images)).size;
+    const fits = (part: PageComment[], which?: Part) => images(part) <= MAX_IMAGES && this.groupText(part, which).length <= MAX_TEXT;
+    if (comments.length === 1 || fits(comments)) return [comments];
+    // The longest heading a part can have, so none outgrows the limit once its numbers are known.
+    const widest: Part = { n: comments.length, of: comments.length, from: comments.length, total: comments.length };
+    const parts: PageComment[][] = [];
+    for (const c of comments) {
+      const last = parts.at(-1);
+      if (last && fits([...last, c], widest)) last.push(c);
+      else parts.push([c]);
+    }
+    return parts;
   }
 
   /** The one line every comment message ends with: its id, the four verbs, and where the full rules are said. */
@@ -1300,14 +1361,20 @@ export class PageComments {
     return `\n\nFollows up page comment ${earlier.id} (${facts}): “${earlier.text.slice(0, 200)}${earlier.text.length > 200 ? "…" : ""}”`;
   }
 
-  /** A group in one message: each comment with its own id, context and kind, then one line on how to close each. */
-  private groupText(comments: PageComment[]): string {
+  /**
+   * A group, or one part of it, as one message: each comment with its own id, context and kind, numbered through the
+   * group, then one line on how to close each.
+   */
+  private groupText(comments: PageComment[], part?: Part): string {
+    const from = part?.from ?? 1;
     const parts = comments.map((c, i) => {
-      const head = `${i + 1}. Page comment ${c.id}${c.kind ? ` · ${c.kind}` : ""}`;
+      const head = `${from + i}. Page comment ${c.id}${c.kind ? ` · ${c.kind}` : ""}`;
       const open = c.openUrl ? `\nOpen to check: ${c.openUrl}` : "";
       return [head, ...pageContextLines(c.page), "", c.text].join("\n") + open + this.followsUpText(c).replace(/^\n\n/, "\n");
     });
-    return `[Page comments: ${comments.length} in group ${comments[0]!.groupId}]\n\n${parts.join("\n\n")}\n\nEach keeps its own id and status: inbox comment working|fixed|declined|answered|ask ID (rules: inbox comment --help).`;
+    const last = from + comments.length - 1;
+    const heading = part ? `part ${part.n} of ${part.of} of group ${comments[0]!.groupId}, comment${last > from ? `s ${from}-${last}` : ` ${from}`} of ${part.total}` : `${comments.length} in group ${comments[0]!.groupId}`;
+    return `[Page comments: ${heading}]\n\n${parts.join("\n\n")}\n\nEach keeps its own id and status: inbox comment working|fixed|declined|answered|ask ID (rules: inbox comment --help).`;
   }
 
   /** The page origins allowed to host the widget; local dev servers until the founder sets them. */
@@ -1494,6 +1561,12 @@ function entryWords(id: string, e: ThreadEntry, v2 = false): string {
   const who = e.from === "founder" ? "the founder" : e.move ? `${e.by}, moving it from ${e.move.from} to ${e.move.to},` : e.by;
   const images = e.images.length ? `\n(${e.images.length} image${e.images.length === 1 ? "" : "s"}${v2 ? ": comment, show" : `: inbox comment show ${id}`})` : "";
   return `On comment ${id}, ${who}${e.verdict ? ` (${e.verdict})` : ""} at ${e.at}:\n${e.text || "(images only)"}${images}`;
+}
+
+/** The part a message's own heading says it is, so one worded again (a comment of it moved) still says it. */
+function partOf(text: string): Part | undefined {
+  const [, n, of, from, total] = /^\[Page comments: part (\d+) of (\d+) of group \S+ comments? (\d+)(?:-\d+)? of (\d+)\]/.exec(text) ?? [];
+  return n ? { n: Number(n), of: Number(of), from: Number(from), total: Number(total) } : undefined;
 }
 
 const newGroupId = () => `pg-${randomBytes(5).toString("hex")}`;
