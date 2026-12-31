@@ -101,6 +101,45 @@ const run = (cmd: string, args: string[]) => {
 export const listener = (port: number) => Number(run("lsof", ["-ti", `tcp:${port}`, "-sTCP:LISTEN"]).split("\n")[0]) || null;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Longer than the stop, the start and the wait for an answer take at most together. */
+const AWAKE_S = 60;
+/** How the Mac's programs are read and its keep-awake is started; a test gives its own. */
+export interface AwakeDeps {
+  /** Every process's command line; null when it cannot be read. */
+  commands(): string | null;
+  /** Starts caffeinate with these arguments. It ends by itself, also after this script. */
+  start(args: string[]): void;
+}
+const systemAwake: AwakeDeps = {
+  commands: () => {
+    try { return execFileSync("ps", ["-axww", "-o", "command="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000, maxBuffer: 64 * 1024 * 1024 }); }
+    catch { return null; }
+  },
+  start: (args) => {
+    const child = spawn("/usr/bin/caffeinate", args, { detached: true, stdio: "ignore" });
+    child.on("error", () => {}); // The restart goes on without it.
+    child.unref();
+  },
+};
+
+/**
+ * Runs `stop`, which ends the live office with pid `office`, with the Mac kept awake over the restart. The office's own
+ * keep-awake (launchagent.ts Awake) ends with it, and the next office takes one only seconds later: an idle Mac slept in
+ * between for 6 minutes (2026-12-31). So what the old office held is held on for a minute, from before it stops; an office
+ * that held nothing leaves the Mac as it was. Never a reason for a restart to fail.
+ */
+export async function stopKeptAwake(office: number | null, stop: () => Promise<void>, deps: AwakeDeps = systemAwake): Promise<void> {
+  if (office !== null) {
+    try {
+      const commands = deps.commands();
+      const held = commands?.match(new RegExp(`^(?:\\S*/)?caffeinate ((?:-[is] )+)-w ${office}$`, "m"))?.[1];
+      // Not readable: held for the minute anyway, which harms nothing.
+      if (held || commands === null) deps.start([...(held ?? "-i -s").trim().split(" "), "-t", String(AWAKE_S)]);
+    } catch { /* the restart goes on without it */ }
+  }
+  await stop();
+}
+
 async function until(ok: () => boolean | Promise<boolean>, ms: number): Promise<boolean> {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) if (await ok()) return true;
   return false;
@@ -173,20 +212,22 @@ async function main(launchctl: Launchctl = systemLaunchctl): Promise<string> {
     recordBuild(root, before);
   }
 
-  if (plan.stopListener && pid) {
-    process.kill(pid, "SIGTERM");
-    if (!(await until(() => listener(port) === null, 5000))) {
-      process.kill(pid, "SIGKILL");
-      if (!(await until(() => listener(port) === null, 3000))) throw new Error(`The office on ${port} (pid ${pid}) would not stop.`);
+  await stopKeptAwake(live ? pid : null, async () => {
+    if (plan.stopListener && pid) {
+      process.kill(pid, "SIGTERM");
+      if (!(await until(() => listener(port) === null, 5000))) {
+        process.kill(pid, "SIGKILL");
+        if (!(await until(() => listener(port) === null, 3000))) throw new Error(`The office on ${port} (pid ${pid}) would not stop.`);
+      }
     }
-  }
-  if (plan.bootout) {
-    // launchd stops the job's run (SIGTERM, then SIGKILL after its 20 s) and lets the label go; it is asked until it has.
-    await launchctl(["bootout", agent.job]);
-    if (!(await until(async () => !(await launchctl(["print", agent.job])).ok && listener(port) === null, 30_000))) {
-      throw new Error(`launchd did not let ${agent.job} go within 30 s; see launchctl print ${agent.job}.`);
+    if (plan.bootout) {
+      // launchd stops the job's run (SIGTERM, then SIGKILL after its 20 s) and lets the label go; it is asked until it has.
+      await launchctl(["bootout", agent.job]);
+      if (!(await until(async () => !(await launchctl(["print", agent.job])).ok && listener(port) === null, 30_000))) {
+        throw new Error(`launchd did not let ${agent.job} go within 30 s; see launchctl print ${agent.job}.`);
+      }
     }
-  }
+  });
 
   let refused = "";
   if (plan.bootstrap) {
