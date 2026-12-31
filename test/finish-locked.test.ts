@@ -8,7 +8,7 @@ import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 import type { PaneInfo, WorkspaceInfo } from "../src/server/finish-cleanup.ts";
 import { InboxError } from "../src/server/errors.ts";
-import { claudeLock, processStart, worktreeLock } from "../src/server/worktrees.ts";
+import { claudeLock, processStart, removeCrewFolder, worktreeLock } from "../src/server/worktrees.ts";
 import { git, tempDir } from "./helpers.ts";
 
 // Finishing a project whose worktree git keeps locked (Claude Code locks the worktrees it makes under .claude/worktrees
@@ -116,6 +116,22 @@ test("a removal git stops part way is finished when all that is left is a .DS_St
   assert.ok(!existsSync(forge), "the rest is removed");
   assert.match(done.note, /git stopped part way through removing it \(.*Directory not empty\); what was left was all on [0-9a-f]{7}, so the rest was removed/);
   assert.ok(!world.state().teams.some((x) => x.id === team.id));
+});
+
+test("removing what git left of a worktree leaves the office free meanwhile", async (t) => {
+  const { root, forge } = setup(t);
+  writeFileSync(join(root, ".git", "info", "exclude"), "node_modules\n");
+  const head = git(root, "rev-parse", "HEAD");
+  git(root, "worktree", "remove", "--force", "--force", forge);
+  const packages = Array.from({ length: 150 }, (_, i) => join(forge, "node_modules", `p${i}`));
+  for (const p of packages) { mkdirSync(p, { recursive: true }); for (let i = 0; i < 5; i++) writeFileSync(join(p, `${i}.js`), ""); }
+  // Whether another turn of the event loop ever comes while some of it is gone and some is still there.
+  let done = false, partWay = false;
+  const look = () => { const left = packages.filter((p) => existsSync(p)).length; partWay ||= left > 0 && left < packages.length; if (!done) setImmediate(look); };
+  look();
+  await removeCrewFolder(root, forge, head).finally(() => { done = true; });
+  assert.ok(!existsSync(forge));
+  assert.ok(partWay, "other work ran while the folder was being removed");
 });
 
 test("a half-done removal that left a file not on its commit removes nothing more and says what is left", async (t) => {

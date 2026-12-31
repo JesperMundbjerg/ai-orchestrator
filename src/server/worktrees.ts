@@ -4,7 +4,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { readlink } from "node:fs/promises";
+import { readlink, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -534,7 +534,7 @@ export async function removeCrewFolder(repoRoot: string, folder: string, head: s
   }
   let rmSaid: string | null = null;
   // Retried: a .DS_Store written while a folder is emptied makes its removal fail once (ENOTEMPTY).
-  try { rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (err) { rmSaid = (err as Error).message; }
+  try { await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (err) { rmSaid = (err as Error).message; }
   if (existsSync(folder)) throw new Error(`${stopped}, and the rest could not be deleted${rmSaid ? ` (${rmSaid})` : ""}: ${leftSentence(whatIsIn(folder))}`);
 }
 
