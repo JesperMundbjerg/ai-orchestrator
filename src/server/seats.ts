@@ -141,7 +141,11 @@ export const CREW_LEFT_OUT: Readonly<Record<string, string>> = {
   ListAgents: "3 calls; the office's own tools and `inbox team` say who is there",
 };
 
-/** A crew member's shape: claude's coding prompt with its brief appended, its helpers, the tools left out, and its office tools allowed. */
+/**
+ * A crew member's shape: claude's coding prompt with its brief appended, its helpers, the tools left out, and its
+ * office tools allowed. Claude's own skills are off (`projectSkillsOnly`): their list filled about an eighth of its start for
+ * 3 uses in two weeks, and the switch covers any that claude adds later. Its project's skills come with the plugin.
+ */
 export function crewShape(input: SeatInput): SessionShape {
-  return { seat: "crew", systemPrompt: { preset: "claude_code", append: input.append }, agents: CREW_HELPERS, disallowedTools: Object.keys(CREW_LEFT_OUT), env: OWN_HELPERS_OFF, ...(input.officeTools.length ? { allowedTools: input.officeTools } : {}) };
+  return { seat: "crew", systemPrompt: { preset: "claude_code", append: input.append }, agents: CREW_HELPERS, disallowedTools: Object.keys(CREW_LEFT_OUT), projectSkillsOnly: true, env: OWN_HELPERS_OFF, ...(input.officeTools.length ? { allowedTools: input.officeTools } : {}) };
 }
