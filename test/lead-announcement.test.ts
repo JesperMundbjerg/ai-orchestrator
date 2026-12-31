@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
+import { MAX_TEXT } from "../src/server/messages.ts";
+import { INBOX_BIN } from "../src/shared/pipeline-cli.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 
 const pane = (paneId: string, cwd: string): LiveAgent => ({ paneId, harness: "pi", sessionId: `s-${paneId}`, cwd, status: "idle", title: null, name: null });
@@ -85,4 +87,25 @@ test("a lead replaced and made lead again is told again; saying lead twice is no
   world.updateAgent(bo!.id, { role: "lead" });
   world.updateAgent(ada!.id, { role: "lead" });
   assert.equal(o.told(world).length, once + 2);
+});
+
+/**
+ * Room for the next sentence in lead-protocol.md. The notice to someone made lead carries the whole protocol, and one over
+ * MAX_TEXT is refused, so that lead is told nothing. It names the CLI by path, so it is measured as if the checkout lay
+ * as deep as the clean copy a landing tests in (91 characters), whatever checkout runs this.
+ */
+const LANDING_BIN = 91;
+const ROOM = 300;
+
+test(`what someone made lead is told leaves ${ROOM} characters free under the ${MAX_TEXT} a message may have`, async (t) => {
+  // A standing team's: a project's lead gets the same without the standing part.
+  const o = office(t);
+  const world = o.start();
+  await leaderless(world);
+  world.state();
+  await world.react();
+  const longest = Math.max(...o.told(world).map((m) => m.text.split(INBOX_BIN).join("x".repeat(LANDING_BIN)).length));
+  const left = MAX_TEXT - longest;
+  t.diagnostic(`${longest} characters, ${left} left for the protocol and for the team's own part together`);
+  assert.ok(left >= ROOM, `${left} characters are left: shorten another sentence of lead-protocol.md before adding one`);
 });

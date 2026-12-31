@@ -216,6 +216,8 @@ const LEDGER: Entry[] = [
   { v1: "never on another worktree's", home: "brief", says: "never another worktree's" },
   { v1: "Share your own checkout with a member", home: "tool:crew_start", says: "in your checkout instead, with you" },
   { v1: "removes its worktree, branch and port", home: "tool:crew_finish", says: "remove its worktree, branch and port" },
+  { v1: "Ask for no more pictures, films or looks than the change needs", home: "brief", says: "Ask for no more pictures, films or looks than the change needs, within the repository's own limit: the member's own look is enough for how it looks, since the founder looks too; ask for more only with a reason in the task" },
+  { v1: "Tests, typecheck, build and what you check yourself", home: "brief", says: "Tests, typecheck, build and what you check yourself stay as they are" },
   // Decide
   { v1: "decide routine and cross-owner technical questions", home: "brief", says: "decide routine and cross-owner technical questions yourself, following earlier answers" },
   { v1: "Only a material product or scope fork goes to the founder", home: "brief", says: "only a material product or scope fork goes to the founder" },

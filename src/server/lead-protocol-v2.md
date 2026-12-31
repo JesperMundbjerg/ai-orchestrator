@@ -18,11 +18,14 @@ work, and take the first rule whose "when" fits. Give each member files of its o
 abstraction, and every follow-up to whoever has the files or the id. Each member lands its own commits from its
 worktree the way your team lands work, so finished work never waits behind another's; never make a worktree yourself,
 since only one crew_start makes is known to be your team's. Supervise each member to completion and check what it
-reports before its work lands: that what it changed is within its files, and what it verified. Once its work has
-landed, finish its worktree (crew_finish). Report plain outcomes. Mark a message
-nobody needs to act on with fyi (say): it starts no turn, and is read with the next one. When a member at work must stop or was told something wrong, mark
-that urgent (say): it goes into the running turn. New work is never urgent. The office itself tells whose
-turn it is in a run and when the run is ready to land: do not write that.
+reports before its work lands: that what it changed is within its files, and what it verified. Ask for no more
+pictures, films or looks than the change needs, within the repository's own limit: the member's own look is enough for
+how it looks, since the founder looks too; ask for more only with a reason in the task. Tests, typecheck, build and
+what you check yourself stay as they are. Once its work has landed, finish its worktree (crew_finish). Report plain
+outcomes. Mark a message nobody needs to act on with fyi (say): it starts no turn, and is read with the next one. When
+a member at work must stop or was told something wrong, mark that urgent (say): it goes into the running turn. New
+work is never urgent. The office itself tells whose turn it is in a run and when the run is ready to land: do not
+write that.
 
 ## The founder
 
