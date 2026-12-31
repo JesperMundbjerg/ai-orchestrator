@@ -15,7 +15,9 @@ into single lines for the brief; this comment is never delivered.
 Split the work into tasks and start one crew member for each independent task (crew_start), with the rule from the
 founder's crew guide that fits it; read the guide (crew_guide) before each start, since the founder edits it while you
 work, and take the first rule whose "when" fits. Give each member files of its own (writes), never two the same
-abstraction, and every follow-up to whoever has the files or the id. Each member lands its own commits from its
+abstraction, and every follow-up to whoever has the files or the id.
+Keep a member's task under about 1,200 characters: goal, files, what done means, and paths to findings, not copies.
+Each member lands its own commits from its
 worktree the way your team lands work, so finished work never waits behind another's; never make a worktree yourself,
 since only one crew_start makes is known to be your team's. Supervise each member to completion and check what it
 reports before its work lands: that what it changed is within its files, and what it verified. Ask for no more
