@@ -17,6 +17,8 @@ import { FinishedProjects } from "./FinishedProjects.tsx";
 import { PipelineButton } from "../pipelines/PipelineButton.tsx";
 import { clock } from "../format.ts";
 import { talkMark } from "../talkMark.ts";
+import type { RulesMark } from "../../shared/agentgiven.ts";
+import { RulesMarkNote, useRulesMarks } from "./AgentGiven.tsx";
 
 /** A team's folders that are missing on disk: kept 10 minutes and while its agents run, then forgotten (teamstore.ts). */
 function folderMissing(team: WorldTeam): string {
@@ -58,6 +60,7 @@ export function TeamBoard({ state, tick, machineTick, onOffice, onCrewGuide }: {
     return () => void (live = false);
   }, [tick, lanesRead]);
   const held = useMemo(() => heldLanes(lanes), [lanes]);
+  const rules = useRulesMarks(tick);
 
   const [view] = useThreadView();
   const agents = useMemo(() => new Map((world?.agents ?? []).map((a) => [a.id, a])), [world]);
@@ -122,7 +125,7 @@ export function TeamBoard({ state, tick, machineTick, onOffice, onCrewGuide }: {
 
       <div className="team-columns">
         {world.teams.map((t) => (
-          <TeamColumn key={t.id} team={t} world={world} agents={agents} state={state} over={over === t.id} target={target(t.id)} run={run} clearError={() => setError(null)} onFinish={() => finish(finishTeam(t))} onNote={setNote} held={held} />
+          <TeamColumn key={t.id} team={t} world={world} agents={agents} state={state} over={over === t.id} target={target(t.id)} run={run} clearError={() => setError(null)} onFinish={() => finish(finishTeam(t))} onNote={setNote} held={held} rules={rules} />
         ))}
         <section className={`team-column lounge ${over === LOUNGE ? "over" : ""}`} {...target(LOUNGE)}>
           <div className="team-column-head">
@@ -130,7 +133,7 @@ export function TeamBoard({ state, tick, machineTick, onOffice, onCrewGuide }: {
             <span className="muted small-note">Not on a project · {lounge.length}</span>
           </div>
           <ul className="member-list">
-            {lounge.map((a) => <MemberCard key={a.id} agent={a} team={null} state={state} run={run} switches={world.switches} holds={held.get(a.id)} />)}
+            {lounge.map((a) => <MemberCard key={a.id} agent={a} team={null} state={state} run={run} switches={world.switches} holds={held.get(a.id)} rules={rules.get(a.id)} />)}
           </ul>
         </section>
       </div>
@@ -162,9 +165,11 @@ export function TeamBoard({ state, tick, machineTick, onOffice, onCrewGuide }: {
   );
 }
 
-function TeamColumn({ team, world, agents, state, over, target, run, clearError, onFinish, onNote, held }: {
+function TeamColumn({ team, world, agents, state, over, target, run, clearError, onFinish, onNote, held, rules }: {
   team: WorldTeam;
   held: Map<string, string[]>;
+  /** Whose session has other rules than the current ones. */
+  rules: ReadonlyMap<string, RulesMark>;
   world: WorldState;
   agents: Map<string, WorldAgent>;
   state: InboxState;
@@ -223,7 +228,7 @@ function TeamColumn({ team, world, agents, state, over, target, run, clearError,
         </div>
       )}
       <ul className="member-list">
-        {members.map((a) => <MemberCard key={a.id} agent={a} team={team} state={state} run={run} switches={world.switches} holds={held.get(a.id)} />)}
+        {members.map((a) => <MemberCard key={a.id} agent={a} team={team} state={state} run={run} switches={world.switches} holds={held.get(a.id)} rules={rules.get(a.id)} />)}
         {!members.length ? <li className="muted small-note drop-hint">{team.standing ? "Drag someone here." : "Nobody working in it. Drag someone here, or start an agent in its worktree."}</li> : null}
       </ul>
       <TellTeam team={team} members={members} />
@@ -231,7 +236,7 @@ function TeamColumn({ team, world, agents, state, over, target, run, clearError,
   );
 }
 
-function MemberCard({ agent, team, state, run, switches, holds }: { agent: WorldAgent; team: WorldTeam | null; state: InboxState; run: (p: Promise<unknown>) => void; switches: SwitchesView | undefined; holds?: string[] }) {
+function MemberCard({ agent, team, state, run, switches, holds, rules }: { agent: WorldAgent; team: WorldTeam | null; state: InboxState; run: (p: Promise<unknown>) => void; switches: SwitchesView | undefined; holds?: string[]; rules?: RulesMark }) {
   const talk = talkMark(agent);
   // A session that stopped on its own says why, over whatever it was last doing.
   const doing = agent.stoppedWhy || agent.terminalAsks ? agentLabel(agent) : agent.doing ?? state.tasks.find((t) => agent.taskIds.includes(t.id) && t.activity)?.activity ?? agent.title ?? agentLabel(agent);
@@ -258,6 +263,7 @@ function MemberCard({ agent, team, state, run, switches, holds }: { agent: World
         {agent.effort?.current ? ` · effort ${agent.effort.current}` : ""}
         {agent.effort?.request?.state === "pending" ? ` (${agent.effort.request.level} pending)` : ""}
         {talk ? <span className="talk-mark" title={talk.title}> · {talk.label}</span> : null}
+        <RulesMarkNote mark={rules} />
         {agent.project ? ` · ${agent.project}` : ""}
       </span>
       <SwitchHarness agent={agent} switches={switches} compact />

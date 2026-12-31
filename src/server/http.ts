@@ -234,6 +234,15 @@ export function createInboxServer(inbox: Inbox, herdr: Herdr | null, opts: { por
     // A session the office runs itself (an SDK session): its conversation, read from its own record, and Stop.
     route("GET", /^\/api\/world\/agents\/([\w-]+)\/conversation$/, emptySchema, (_r, _b, [id]) => needWorld().conversation(id!)),
     route("POST", /^\/api\/world\/agents\/([\w-]+)\/interrupt$/, emptySchema, (_r, _b, [id]) => needWorld().interrupt(id!)),
+    // What the sessions the office runs were given at their start (agentgiven.ts): the marks of those whose rules
+    // are not the current ones, and one agent's own. That holds its start text, so only the office's own page reads it.
+    route("GET", /^\/api\/agent-given$/, emptySchema, () => needSdk().source.given.marks(needWorld().snapshot().agents)),
+    route("GET", /^\/api\/agent-given\/([\w-]+)$/, emptySchema, (r, _b, [id]) => {
+      if (r.headers["sec-fetch-site"] !== "same-origin") throw new InboxError(403, "what an agent was given is shown only on the office's own page");
+      const agent = needWorld().snapshot().agents.find((a) => a.id === id);
+      if (!agent) throw new InboxError(404, "no such agent");
+      return needSdk().source.given.detail(agent);
+    }),
     // Its session moved between its terminal and the office, the same conversation going on.
     route("POST", /^\/api\/world\/agents\/([\w-]+)\/move$/, validation.moveAgentSchema, (_r, b, [id]) => needMoves().move(id!, b.to)),
     // Restarts a lead in its terminal on the other talk version, before its move into the office or as the way back.

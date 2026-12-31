@@ -25,6 +25,7 @@ import { PipelineButton } from "../pipelines/PipelineButton.tsx";
 import { stallLine } from "../components/StalledTeams.tsx";
 import { PageCommentsSection } from "../components/PageComments.tsx";
 import { MoveAgent } from "../components/MoveAgent.tsx";
+import { AgentGiven, RulesMarkNote, useRulesMarks } from "../components/AgentGiven.tsx";
 import { talkMark } from "../talkMark.ts";
 import { runsOn, runsOnTitle } from "./panelModel.ts";
 import { leaseLine, type LeaseView } from "../../shared/leases.ts";
@@ -187,6 +188,7 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
   const talk = chatOrder(view === "me" ? said.filter(withMe) : said, 30);
   const between = said.filter((m) => !withMe(m)).length;
   const leases = useLeaseLines(team.id, world);
+  const rules = useRulesMarks(world);
   // The page comment whose conversation is open: while it has a field that field is the panel's one field, so the
   // message box gives way.
   const [talking, setTalking] = useState<{ team: string; id: string } | null>(null);
@@ -244,7 +246,7 @@ export function TeamPanel({ team, world, agents, state, waiting, onAgent, onAnsw
                 <span className="lamp" style={{ background: LAMP[m.status].color }} title={agentLabel(m)} />
                 <span className="member-name">{m.name}{m.role === "lead" ? <span className="muted"> · {leadTitle(team).toLowerCase()}</span> : null}</span>
                 <span className="muted member-doing">{m.stoppedWhy || m.terminalAsks ? agentLabel(m) : doing(m) || agentLabel(m)}{m.helpers.length ? ` · ${m.helpers.length} ${m.helpers.length === 1 ? "helper" : "helpers"}` : ""}</span>
-                <span className="muted member-model" title={runsOnTitle(m)}>{runsOn(m).model}</span>
+                <span className="muted member-model" title={runsOnTitle(m)}>{runsOn(m).model}<RulesMarkNote mark={rules.get(m.id)} /></span>
               </button>
             </li>
           ))}
@@ -327,6 +329,7 @@ export function AgentPanel({ agent, world, state, waiting, asking, onConversatio
   const lead = team ? world.agents.find((a) => a.teamId === team.id && a.role === "lead") : undefined;
   const talk = talkMark(agent);
   const runs = runsOn(agent);
+  const rules = useRulesMarks(world);
   const stranded = lead && lead.id !== agent.id && lead.status === "offline" && !lead.ran && agent.status !== "offline" ? lead : null;
   const rename = () => {
     if (name.trim() && name.trim() !== agent.name) void run(api.updateAgent(agent.id, { name: name.trim() }));
@@ -355,6 +358,7 @@ export function AgentPanel({ agent, world, state, waiting, asking, onConversatio
           <span title={agent.model?.id}> · {runs.model}</span>
           <span> · {runs.effort}</span>
           {talk ? <span className="talk-mark" title={talk.title}> · {talk.label}</span> : null}
+          <RulesMarkNote mark={rules.get(agent.id)} />
           {agent.project ? ` · ${agent.project}` : ""}
         </span>
       </div>
@@ -377,6 +381,7 @@ export function AgentPanel({ agent, world, state, waiting, asking, onConversatio
       <Effort key={agent.id} agent={agent} />
       <SwitchHarness key={`switch-${agent.id}`} agent={agent} switches={world.switches} />
       {agent.cwd ? <code className="agent-cwd" title={agent.cwd}>{agent.cwd}</code> : null}
+      <AgentGiven key={`given-${agent.id}`} agent={agent} />
       {agent.helpers.length ? (
         <div className="agent-helpers">
           <span className="muted">Helpers running:</span> {agent.helpers.map((h) => `${h.type}, started ${ago(h.startedAt)}`).join(", ")}

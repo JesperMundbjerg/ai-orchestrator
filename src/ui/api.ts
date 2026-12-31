@@ -1,4 +1,5 @@
 import type { CrewTreeUpdate, CrewTreeState } from "../shared/crewtree.ts";
+import type { AgentGiven, RulesMark } from "../shared/agentgiven.ts";
 import type { ReleasePressed, ReleaseView } from "../shared/release.ts";
 import type { AgentConversation, AgentMoved, AgentRestarted, LaunchAgentState, ProjectServerState, SdkPreviewState, AgentSwitch, AllLeadsResult, PermissionAnswerGiven, PermissionItem, FinishedProjectView, HeldFinish, HeldProgram, InboxState, Item, ItemDetail, MachineState, PageCheck, Project, Reply, ReplyAction, ReviveResult, StandingLane, TranscriptHoldings, TranscriptPurgeResult, Task, Message, Team, WorldAgent, WorldState } from "../shared/types.ts";
 
@@ -60,6 +61,10 @@ export const api = {
   answerPermission: (id: string, answer: PermissionAnswerGiven["answer"], note?: string) => request<PermissionItem>("POST", `/api/permissions/${id}/answer`, note === undefined ? { answer } : { answer, note }),
   conversation: (agentId: string) => request<AgentConversation>("GET", `/api/world/agents/${agentId}/conversation`),
   interruptAgent: (agentId: string) => request<{ ok: true }>("POST", `/api/world/agents/${agentId}/interrupt`, {}),
+  /** The running sessions whose project rules are not the current ones. */
+  rulesMarks: () => request<RulesMark[]>("GET", "/api/agent-given"),
+  /** What an agent's session was given at its start. */
+  agentGiven: (agentId: string) => request<AgentGiven>("GET", `/api/agent-given/${agentId}`),
   moveAgent: (agentId: string, to: "office" | "terminal") => request<AgentMoved>("POST", `/api/world/agents/${agentId}/move`, { to }),
   restartTalk: (agentId: string, talk: 1 | 2) => request<AgentRestarted>("POST", `/api/world/agents/${agentId}/talk`, { talk }),
   sdkPreview: () => request<SdkPreviewState>("GET", "/api/settings/sdk-preview"),

@@ -17,6 +17,7 @@ import type { CutSession, LiveAgent, SessionPlace } from "../agent-source.ts";
 import { AgentStartingError, PICKING_UP_MS, UnconfirmedError } from "../agent-starting.ts";
 import { carriedEffort } from "../crewtree.ts";
 import { InboxError } from "../errors.ts";
+import { Given, keepGiven, stagedNames } from "../agentgiven.ts";
 import { within } from "../teamstore.ts";
 import { serviceUrl } from "../../shared/agent-client.ts";
 import { HARNESS_INFO } from "../../shared/harnesses.ts";
@@ -34,14 +35,14 @@ import { claudeProjectHooks, committedAttribution, keepHookSet, keptHookSet, rea
 import { piSkillArgs, projectSkillGate, projectSkills, stageProjectPlugin } from "./project-skills.ts";
 import { PI_HOOK_SET_ENV } from "./hook-steps.ts";
 import type { ClaudeSessionSpec, SessionShape } from "./claude-options.ts";
-import { commandsAt, crewShape, keepCommands, keptCommands, keptLacks, leadShape, type SeatInput } from "../seats.ts";
+import { commandsAt, crewShape, DYNAMIC_BOUNDARY, keepCommands, keptCommands, keptLacks, leadShape, type SeatInput } from "../seats.ts";
 import { type PermissionRules, personRules, settingsFiles } from "./claude-permissions.ts";
 import { readConversation } from "./claude-conversation.ts";
 import { canResume, locateTranscript, recordedUuids } from "./claude-transcript.ts";
 import { follow, type Look, RecordWatch, type Taken } from "./taken.ts";
 import { KeeperLink, launchKeeper, readKeeperRecord } from "./keeper-client.ts";
 import type { PermissionItems } from "./permission-items.ts";
-import { projectInstructions } from "./project-instructions.ts";
+import { type ProjectInstructions, projectInstructions } from "./project-instructions.ts";
 import { RunningModel } from "./running-model.ts";
 import { claudeTranscriptModel } from "../models.ts";
 import { isSessionId } from "../records/transcripts.ts";
@@ -375,6 +376,14 @@ export class SdkSource {
   /** Records opened to resume a given conversation: their start is refused when claude has no record of it. */
   private readonly resumeOnly = new Set<string>();
   private readonly memory = new Map<string, Map<string, unknown>>();
+  /** What each running session was given at its start, and whether its rules are the current ones (agentgiven.ts). */
+  readonly given = new Given({
+    session: (handle) => {
+      const entry = this.entries.get(recordId(handle));
+      return entry ? { record: entry.record, home: entry.person.home, folder: this.sessions.folder(entry.record.id) } : null;
+    },
+    changed: () => this.onChange(),
+  });
 
   constructor(sessions: SdkSessions, options: SdkSourceOptions = {}) {
     this.sessions = sessions;
@@ -1193,14 +1202,20 @@ export class SdkSource {
     const skills = this.projectPlugin(record, how);
     // Read as its claude starts, new or resumed: one that runs keeps what it was started with.
     const attribution = how === "start" ? committedAttribution(record.cwd) : null;
+    // On a reattach a lead's shape is made again, so claude registers its policy hook with this office.
+    const shape = record.seat === "lead" ? this.leadSeat(record, how, { ...seat, skills: !!skills }) : crewShape(seat);
+    const instructions = projectInstructions(record.cwd);
+    if (how === "start") {
+      const prompt = shape.systemPrompt;
+      this.keepGiven(record, instructions, "parts" in prompt ? prompt.parts.filter((part) => part !== DYNAMIC_BOUNDARY).join("\n\n") : prompt.append, stagedNames(skills));
+    }
     const spec: ClaudeSessionSpec = {
-      // On a reattach a lead's shape is made again, so claude registers its policy hook with this office.
-      shape: record.seat === "lead" ? this.leadSeat(record, how, { ...seat, skills: !!skills }) : crewShape(seat),
+      shape,
       cwd: record.cwd,
       executable: person.executable,
       env,
       rules: person.rules,
-      instructions: projectInstructions(record.cwd),
+      instructions,
       ...(attribution ? { attribution } : {}),
       session: resume ? { resume: record.sessionId! } : { id: record.sessionId ?? randomUUID() },
       ...(record.model ? { model: record.model } : {}),
@@ -1267,6 +1282,15 @@ export class SdkSource {
     }
   }
 
+  /** Writes down what a session is given as it starts; not being able to never costs a start. */
+  private keepGiven(record: SdkSessionRecord, instructions: ProjectInstructions | null, brief: string, names: { skills: string[]; helpers: string[] }): void {
+    try {
+      keepGiven(this.sessions.folder(record.id), { cwd: record.cwd, instructions, brief, ...names });
+    } catch (err) {
+      this.log(`${SDK_HANDLE}${record.id}: what it was given was not kept: ${errorText(err)}`);
+    }
+  }
+
   /** The checkout's skills and subagents a session is handed, what is not handed to it said in the log. */
   private checkedSkills(record: SdkSessionRecord) {
     const found = projectSkills(record.cwd, record.seat === "lead" ? "lead" : "crew");
@@ -1282,13 +1306,20 @@ export class SdkSource {
   private piDriver(made: Made, start: PiStart | null): PiDriver {
     const { record, how, person, connection, resume } = made;
     const hooks = made.hooks?.runs ? made.hooks.folder : null;
+    // A reattach starts nothing: the project's skills are read for a start only.
+    const skills = how === "start" ? this.checkedSkills(record) : null;
+    if (skills) {
+      const args = start?.args ?? [];
+      const brief = args.indexOf("--append-system-prompt");
+      // Pi reads the folder's rules file itself as it starts, a moment from now.
+      this.keepGiven(record, projectInstructions(record.cwd), brief < 0 ? "" : args[brief + 1] ?? "", { skills: skills.skills.map((s) => s.name), helpers: [] });
+    }
     const spec: PiSessionSpec = {
       cwd: record.cwd,
       executable: person.executable,
       env: { ...(how === "start" ? this.sessionEnv(record.cwd) : {}), ...person.env, INBOX_URL: serviceUrl(), [SESSION_MARK]: record.id, ...(hooks ? { [PI_HOOK_SET_ENV]: hooks } : {}) },
       session: resume ? record.sessionId : null,
-      // A reattach starts nothing: the project's skills are read for a start only.
-      args: [...piOfficeArgs(this.sessions.piFolder(), pipelineGuard(record.cwd).pi, !!hooks, how === "start" ? piSkillArgs(this.checkedSkills(record)) : []), ...(start?.args ?? [])],
+      args: [...piOfficeArgs(this.sessions.piFolder(), pipelineGuard(record.cwd).pi, !!hooks, skills ? piSkillArgs(skills) : []), ...(start?.args ?? [])],
       ...(connection.spawn ? { spawn: connection.spawn } : {}),
     };
     return new PiDriver(spec, made.onEvent, {
