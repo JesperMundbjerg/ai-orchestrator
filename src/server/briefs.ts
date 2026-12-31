@@ -99,8 +99,8 @@ export const standingLead = (lead: string, talk: 1 | 2 = 1) => talk === 2
 
 /** How a crew member handles browsers: said to a member the office starts, as the lead's brief tells it to say to the others. */
 const MEMBER_BROWSERS = [
-  "Close every browser you open: its pages, `browser.close()` in a `finally`, one shared browser per task, and never leave a dev server's probe browser running.",
-  "Never open a visible browser window, which makes the founder's screen jump to it: use headless browsers (Playwright headless, which can still use the GPU with `--use-angle=metal`), and give a page the founder should see to your lead as its URL; if a real window is unavoidable, `open -g URL` (macOS: in the background, without taking focus).",
+  "Close every browser you open (its pages, `browser.close()` in a `finally`, one shared browser per task), and never leave a dev server's probe browser running.",
+  "Never open a visible browser window: it takes over the founder's screen. Use headless browsers (Playwright; `--use-angle=metal` gives it the GPU), and give your lead the URL of a page the founder should see; if a real window is unavoidable, `open -g URL` (macOS: in the background).",
 ].join(" ");
 
 /** Said once to crew here and to leads in their protocol, so nobody writes what the office tells by itself (pipelines/store.ts tellTurns). */
