@@ -7,7 +7,6 @@
 // rebase by hand began with such a message.
 
 import type { DatabaseSync } from "node:sqlite";
-import type { PipelineRun } from "../../shared/pipeline.ts";
 
 /** One rebase by hand: the run, its team, when it was asked for (`at`) and how long until the rebased round came. */
 export interface RebaseWait {
@@ -18,6 +17,9 @@ export interface RebaseWait {
 }
 
 type Row = Record<string, unknown>;
+/** A run's own times; NaN for one it does not have. */
+interface RunTimes { teamId: string; created: number; landed: number; abandoned: number; rounds: number[] }
+const when = (v: unknown): number => Date.parse(String(v));
 
 /**
  * Whether a lead's message tells its crew to rebase: "rebase" as a verb ("Dev moved: … Rebase before your next report",
@@ -31,49 +33,56 @@ export function asksRebase(text: string): boolean {
 /**
  * Every finished wait, oldest first. A run's waits are cut at each rebased round: the earliest ask since the round before
  * counts, so a refusal repeated while the lead rebases is one wait, not several. An ask still unanswered is no wait yet,
- * and a re-base nothing asked for (a lead rebasing on their own) is none either.
+ * and a re-base nothing asked for (a lead rebasing on their own) is none either. With a window, only the waits asked for in
+ * [from, to): only runs rebased since `from` are followed, though from their first ask, since that is the one that counts.
  */
-export function manualRebases(db: DatabaseSync): RebaseWait[] {
+export function manualRebases(db: DatabaseSync, { from, to }: { from: number; to: number } = { from: -Infinity, to: Infinity }): RebaseWait[] {
+  // Only a run's times are read, by SQLite: a snapshot holds its whole history, and parsing every one held the caller for seconds.
+  const runs = new Map<string, RunTimes>();
+  for (const r of db.prepare(`SELECT id, team_id, json_extract(snapshot, '$.createdAt') AS created, json_extract(snapshot, '$.landed.at') AS landed,
+    json_extract(snapshot, '$.abandonment.at') AS abandoned, (SELECT json_group_array(CASE type WHEN 'object' THEN json_extract(value, '$.at') END) FROM json_each(snapshot, '$.rebases')) AS rebases
+    FROM pipeline_runs WHERE json_valid(snapshot)`).all() as Row[]) {
+    const rounds = (JSON.parse(String(r.rebases)) as unknown[]).map(when).filter(Number.isFinite).sort((a, b) => a - b);
+    // A wait ends with a rebased round, at or after its ask.
+    if (rounds.length && rounds.at(-1)! >= from) runs.set(String(r.id), { teamId: String(r.team_id), created: when(r.created), landed: when(r.landed), abandoned: when(r.abandoned), rounds });
+  }
+  if (!runs.size) return [];
+  // Nothing asks a run to rebase before it began.
+  const began = Math.min(...[...runs.values()].map((r) => r.created).filter(Number.isFinite));
+  const text = (t: number, none: string) => (Number.isFinite(t) ? new Date(t).toISOString() : none);
+  const span = [text(began, ""), text(to, "9")];
   const asks = new Map<string, number[]>();
   const ask = (runId: unknown, at: unknown) => {
-    const t = Date.parse(String(at));
-    if (typeof runId === "string" && Number.isFinite(t)) asks.set(runId, [...(asks.get(runId) ?? []), t]);
+    const t = when(at);
+    if (typeof runId === "string" && runs.has(runId) && t < to) asks.set(runId, [...(asks.get(runId) ?? []), t]);
   };
   for (const r of db.prepare("SELECT run_id, at FROM pipeline_land_reports WHERE outcome = 'deferred'").all() as Row[]) ask(r.run_id, r.at);
   // A gate refusal is written once and bumped while it repeats (telemetry.ts): its `at` is when it was first refused.
-  for (const r of db.prepare(`SELECT at, detail FROM events WHERE kind = 'pipeline.telemetry.gate' AND json_extract(detail, '$.outcome') = 'refused'
-    AND detail LIKE '%candidate_behind%'`).all() as Row[]) {
+  for (const r of db.prepare(`SELECT at, detail FROM events WHERE kind = 'pipeline.telemetry.gate' AND at >= ? AND at < ? AND detail LIKE '%candidate_behind%'
+    AND json_extract(detail, '$.outcome') = 'refused'`).all(...span) as Row[]) {
     try {
       const d = JSON.parse(String(r.detail)) as { runId?: unknown; reasons?: { code?: unknown }[] };
       if (d.reasons?.some((x) => x?.code === "candidate_behind")) ask(d.runId, r.at);
     } catch { /* an unreadable row is no ask */ }
   }
-  const runs = new Map<string, { teamId: string; run: PipelineRun }>();
-  for (const r of db.prepare("SELECT id, team_id, snapshot FROM pipeline_runs").all() as Row[]) {
-    try { runs.set(String(r.id), { teamId: String(r.team_id), run: JSON.parse(String(r.snapshot)) as PipelineRun }); } catch { /* an unreadable run has no waits */ }
-  }
   // A lead's "dev moved, rebase" asks it of every run of its team open then: pinned, and neither delivered nor abandoned.
-  const open = (run: PipelineRun, t: number) => Date.parse(run.createdAt) <= t
-    && !(Date.parse(run.landed?.at ?? "") <= t) && !(Date.parse(run.abandonment?.at ?? "") <= t);
+  const open = (run: RunTimes, t: number) => run.created <= t && !(run.landed <= t) && !(run.abandoned <= t);
   for (const m of db.prepare(`SELECT m.created_at, a.team_id, m.text FROM messages m JOIN world_agents a ON a.id = m.from_agent_id
-    WHERE a.role = 'lead' AND a.team_id IS NOT NULL AND (m.text LIKE '%rebase%' OR m.text LIKE '%re-base%')`).all() as Row[]) {
-    const t = Date.parse(String(m.created_at));
+    WHERE m.created_at >= ? AND m.created_at < ? AND a.role = 'lead' AND a.team_id IS NOT NULL AND (m.text LIKE '%rebase%' OR m.text LIKE '%re-base%')`)
+    .all(...span) as Row[]) {
+    const t = when(m.created_at);
     if (!Number.isFinite(t) || !asksRebase(String(m.text))) continue;
-    for (const [runId, { teamId, run }] of runs) if (teamId === String(m.team_id) && open(run, t)) ask(runId, m.created_at);
+    for (const [runId, run] of runs) if (run.teamId === String(m.team_id) && open(run, t)) ask(runId, m.created_at);
   }
   const waits: RebaseWait[] = [];
   for (const [runId, times] of asks) {
-    const found = runs.get(runId);
-    if (!found) continue;
-    const { run } = found;
-    const row = { team_id: found.teamId };
+    const { teamId, rounds } = runs.get(runId)!;
     // A re-base is the rebased round arriving; an entry that records a delivery as a rebased copy is its landing tool's.
-    const rounds = (run.rebases ?? []).map((r) => Date.parse(r.at)).filter(Number.isFinite).sort((a, b) => a - b);
     const pending = [...times].sort((a, b) => a - b);
     let since = -Infinity;
     for (const end of rounds) {
       const first = pending.find((t) => t > since && t <= end);
-      if (first !== undefined) waits.push({ runId, teamId: String(row.team_id), at: first, ms: end - first });
+      if (first !== undefined && first >= from) waits.push({ runId, teamId, at: first, ms: end - first });
       since = end;
     }
   }

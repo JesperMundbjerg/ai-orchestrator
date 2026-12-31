@@ -341,6 +341,12 @@ test("the rebase by hand is measured: from a deferred landing, the gate's refusa
   o.p.branch(o.lead, { runId: run.id, clientId: "told", selections: {}, rationale: "rebased onto origin/dev", base: "origin/dev", candidate: "HEAD" });
   const waits = manualRebases(o.db);
   assert.deepEqual(waits.map(w => w.ms / MIN), [20, 40, 12]);
+  // Over a window: the waits asked for in it. The first ask is the one that counts, so a refusal repeated in the window of a
+  // wait asked for before it is no wait of its own.
+  const within = (from: number, to: number) => manualRebases(o.db, { from, to }).map(w => w.ms / MIN);
+  assert.deepEqual(within(waits[0]!.at, waits[2]!.at + 1), [20, 40, 12]);
+  assert.deepEqual(within(waits[0]!.at + 1, waits[2]!.at), [40]);
+  assert.deepEqual(within(waits[2]!.at + 1, waits[2]!.at + 60 * MIN), []);
   for (const text of ["Dev moved: 9fe935bef5. Rebase before your next report.", "Land deferred: dev moved. Rebase crew-3 onto origin/dev", "Re-base onto origin/dev first."]) assert.ok(asksRebase(text), text);
   for (const text of ["rebased cleanly onto origin/dev", "you get it on your next rebase", "visual went stale with the rebase"]) assert.ok(!asksRebase(text), text);
 

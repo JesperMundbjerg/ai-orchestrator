@@ -32,7 +32,7 @@ import { World } from "./world.ts";
 import { Desktops } from "./desktop.ts";
 import { Transcripts, type KnownSession, type KnownSessions } from "./records/transcripts.ts";
 import { RunRecords } from "./metrics/runs.ts";
-import { MetricsReports } from "./metrics/report.ts";
+import { MetricsProcess } from "./metrics/process.ts";
 import { PermissionItems } from "./sdk/permission-items.ts";
 import { type SdkRuntime, SdkSource } from "./sdk/sdk-source.ts";
 import { SdkSessions } from "./sdk/sessions.ts";
@@ -316,8 +316,8 @@ export interface Office {
   markers: MarkerMilestones;
   /** The office's own byte copies of session transcripts (records/transcripts.ts). */
   transcripts: Transcripts;
-  /** The run metrics report over the run records (metrics/report.ts), for GET /api/metrics. */
-  metrics: MetricsReports;
+  /** The run metrics report over the run records, computed in a process of its own (metrics/process.ts), for GET /api/metrics. */
+  metrics: MetricsProcess;
   /** The reminders' ledger (nudges.ts), the one instance every reminder uses. */
   nudges: Nudges;
   stalls: StallWatch | undefined;
@@ -393,7 +393,7 @@ export function createOffice(config: OfficeConfig): Office {
     keptSubagents: (id) => transcripts.subagentsPath("claude", id), claudeProjects: transcripts.claudeProjects,
     piRoots: [roots.pi], officePi: join(dir, "sessions", "pi"), codexRoot: roots.codex,
     suiteLog: join(homedir(), ".cache", "review-inbox", "test-slot", "runs.jsonl"), log });
-  const metrics = new MetricsReports(db);
+  const metrics = new MetricsProcess(db);
   // The office's own SDK sessions, each behind a keeper in <data>/sessions; the world sees them beside herdr's agents.
   const permissions = new PermissionItems(db, {
     agentOf: (handle) => {
@@ -625,6 +625,7 @@ export function createOffice(config: OfficeConfig): Office {
       awake?.stop();
       machine?.stop();
       stalls?.stop();
+      metrics.stop();
       db.close();
     },
   };

@@ -203,7 +203,7 @@ export class MetricsReports {
     for (const r of commentRounds) if (r.project === null) leftOut.add(r.commentId);
     const asOf = Math.min(to, (this.deps.now ?? (() => new Date()))().getTime());
     // Each rebase by hand a pipeline run waited on, by the project of its team.
-    const rebaseWaits = manualRebases(this.db).flatMap((w) => {
+    const rebaseWaits = manualRebases(this.db, { from, to }).flatMap((w) => {
       const project = teamProject.get(w.teamId);
       return project ? [{ project, at: w.at, ms: w.ms }] : [];
     });

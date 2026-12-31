@@ -5,18 +5,21 @@ import { parseArgs } from "node:util";
 import { get } from "../shared/agent-client.ts";
 import type { CommentStage, MetricsCommentTiming, MetricsReport, MetricsScope, MetricsTalk, MetricsTrailers, MetricValue, TrailerMeasure } from "../shared/types.ts";
 
+/** Longer than the office gives one report (metrics/process.ts LIMIT_MS) and one before it in line: a call that gives up asks again. */
+const WAIT_MS = 130_000;
+
 export async function metricsCommand(argv: string[]): Promise<void> {
   const { values } = parseArgs({ args: argv, options: { project: { type: "string" }, from: { type: "string" }, to: { type: "string" }, json: { type: "boolean" },
     "measure-trailers": { type: "boolean" } }, strict: true });
   if (values["measure-trailers"]) {
     if (values.from || values.to) throw new Error("--measure-trailers measures each trailer over its own window: --from and --to do not apply");
-    const trailers = await get<MetricsTrailers>(`/api/metrics/trailers${values.project ? `?${new URLSearchParams({ project: values.project })}` : ""}`);
+    const trailers = await get<MetricsTrailers>(`/api/metrics/trailers${values.project ? `?${new URLSearchParams({ project: values.project })}` : ""}`, WAIT_MS);
     console.log(values.json ? JSON.stringify(trailers, null, 2) : trailersText(trailers));
     return;
   }
   const query = new URLSearchParams();
   for (const key of ["project", "from", "to"] as const) if (values[key]) query.set(key, values[key]!);
-  const report = await get<MetricsReport>(`/api/metrics${query.size ? `?${query}` : ""}`);
+  const report = await get<MetricsReport>(`/api/metrics${query.size ? `?${query}` : ""}`, WAIT_MS);
   console.log(values.json ? JSON.stringify(report, null, 2) : metricsText(report));
 }
 
