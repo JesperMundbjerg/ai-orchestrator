@@ -55,6 +55,14 @@ function gitWorktreeAdd(repoRoot: string, path: string, branch: string, base: st
   });
 }
 
+/** Whether an agent's identity (`harness:folder@name`) is in `folder` or below it, whatever its session's name is. */
+const inFolder = (identity: string, folder: string) => {
+  const rest = identity.slice(identity.indexOf(":") + 1);
+  return rest.startsWith(folder) && ["", "/", "@", "#"].includes(rest.slice(folder.length, folder.length + 1));
+};
+
+const NOTHING_CLOSED = "Nothing was closed or removed.";
+
 /** "1 commit", "2 commits"; `plural` for other forms ("1 commit is", "2 commits are"). */
 const count = (n: number, one: string, plural = `${one}s`) => `${n} ${n === 1 ? one : plural}`;
 
@@ -217,6 +225,8 @@ export class Teams {
   private bringBack: TeamsDeps["bringBack"];
   private conversationRuns: TeamsDeps["conversationRuns"];
   private leftovers: string | null;
+  /** The finishes under way: the folders each removes, and the team when it goes too. No session starts there (`finishing`). */
+  private readonly finishes = new Set<{ folders: string[]; teamId: string | null }>();
 
   constructor(db: DatabaseSync, deps: TeamsDeps) {
     this.db = db;
@@ -992,6 +1002,36 @@ export class Teams {
     return `the worktree was removed again${gone ? "" : `, and its branch ${branch} kept`}: nothing is left of it`;
   }
 
+  /** Whether a finish is closing the folder this agent works in, or its team: a restart would start its session there again. */
+  finishing(agent: { cwd: string | null; teamId: string | null }): boolean {
+    return [...this.finishes].some((f) => (!!f.teamId && f.teamId === agent.teamId) || f.folders.some((folder) => within(agent.cwd, folder)));
+  }
+
+  /**
+   * Refuses a finish while someone in `folders`, or on the team going, is being restarted or switched: for some seconds no
+   * session of theirs is there to close, and the next one would start in a folder that is gone. They may be listed nowhere
+   * just then, so they are read by their records.
+   */
+  private refuseRestarting(name: string, folders: string[], teamId: string | null, stays = ` ${NOTHING_CLOSED}`): void {
+    const held = this.messages.held();
+    if (!held.size) return;
+    const there = (this.db.prepare("SELECT id, name, team_id, identity FROM world_agents").all() as Row[])
+      .filter((r) => held.has(str(r.id)) && ((!!teamId && str(r.team_id) === teamId) || folders.some((folder) => inFolder(str(r.identity), folder)))).map((r) => str(r.name));
+    if (there.length) throw new InboxError(409, `${name} cannot be finished: ${there.join(" and ")} ${there.length === 1 ? "is" : "are"} being restarted or switched to another harness; finish it once that is done.${stays}`, "finish_working");
+  }
+
+  /** Runs a finish of `folders` (and of the team, when it goes): refused while someone there is being restarted, and none there is restarted until it is over. */
+  private async asFinish<T>(name: string, folders: string[], teamId: string | null, run: () => Promise<T>): Promise<T> {
+    this.refuseRestarting(name, folders, teamId);
+    const finish = { folders, teamId };
+    this.finishes.add(finish);
+    try {
+      return await run();
+    } finally {
+      this.finishes.delete(finish);
+    }
+  }
+
   /**
    * `inbox pane finish SLUG [--force]`: removes one of the caller's team's crew worktrees, the way finishing a project removes
    * its worktree. Refused while someone works there, and before anything is closed while its work has not landed:
@@ -1034,13 +1074,18 @@ export class Teams {
     }
     const name = basename(plan.path);
     if (plan.refusal) throw new InboxError(409, `${name} is not finished: ${plan.refusal.text}`, plan.refusal.code);
+    return this.asFinish(name, [plan.path], null, () => this.finishCrewFolder(team, plan, name, this.messages.talkOf(me.id) === 2 ? "crew_finish" : "inbox pane finish"));
+  }
+
+  /** `finishWorktree` once its plan refuses nothing. */
+  private async finishCrewFolder(team: Team, plan: CrewPlan, name: string, finish: string): Promise<{ ok: true; note: string; closed: string[]; left: string[] }> {
     if (plan.top && plan.repoRoot) await checkSecrets(this.leaving(plan.repoRoot, plan.top, plan.leftover ? plan.head : null));
     const cleanup = await this.cleanupFor({ ...this.finishScope(team, plan.path, plan.repoRoot), worktreeOnly: true });
     if (cleanup?.refusal) throw new InboxError(409, `${name} cannot be finished: ${cleanup.refusal}`);
     const programs = this.programsFor(cleanup);
     if (plan.top) await this.refuseForeign([plan.top], name, programs);
     try {
-      return await this.closeAndRemove(team, plan, name, cleanup, programs, this.messages.talkOf(me.id) === 2 ? "crew_finish" : "inbox pane finish");
+      return await this.closeAndRemove(team, plan, name, cleanup, programs, finish);
     } catch (err) {
       // Its sessions may have ended by now: while the worktree is whole they can come back, and only its lead asks for it.
       if (!cleanup?.endedSessions.length || !plan.repoRoot || !existsSync(plan.path) || !listsWorktree(plan.repoRoot, plan.path)) throw err;
@@ -1055,6 +1100,7 @@ export class Teams {
   /** The second half of `finishWorktree`, once nothing refused: closes what works in the worktree, then removes it. `finish` is how its caller finishes one. */
   private async closeAndRemove(team: Team, plan: CrewPlan, name: string, cleanup: FinishCleanup | null, programs: FinishPrograms, finish: string): Promise<{ ok: true; note: string; closed: string[]; left: string[] }> {
     let leftovers: string[] = [];
+    this.refuseRestarting(name, [plan.path], null);
     try {
       await cleanup?.closePanes();
       // Its own workspace goes before its folder: herdr would otherwise open one on it, with a fresh shell, to remove it through.
@@ -1486,8 +1532,15 @@ export class Teams {
       if (!team.standing) this.tellFounder(team, note);
       return { ok: true, note, ...result };
     }
+    const going = [...(checkout.linked ? [checkout.top] : []), ...(team.crewWorktrees ?? []).map((c) => c.path)];
     const working = this.state().agents.filter((a) => a.teamId === id && a.status === "working");
     if (working.length) throw new InboxError(409, `${working.map((a) => a.name).join(" and ")} ${working.length === 1 ? "is" : "are"} still working on ${team.name}`);
+    return this.asFinish(team.name, going, id, () => this.finishProject(team, checkout, going, opts));
+  }
+
+  /** `deleteTeam` for a team whose checkout is there; `going`: the folders that go with it. */
+  private async finishProject(team: Team, checkout: Checkout, going: string[], opts: { force?: boolean; stop?: Array<{ pid: number; start: string }> }): Promise<{ ok: true; note: string; closed: string[]; left: string[] }> {
+    const { id } = team;
     const crew = (team.crewWorktrees ?? []).map((c) => this.crewPlan(c, !!opts.force, checkout.repoRoot));
     const busy = crew.find((c) => c.refusal?.code === "finish_working");
     if (busy) throw new InboxError(409, `${team.name} cannot be finished: in ${busy.top}, ${busy.refusal!.text}`);
@@ -1534,6 +1587,7 @@ export class Teams {
     let stopped = "";
     let halfway: string | null = null;
     let kept: Kept | null = null;
+    this.refuseRestarting(team.name, going, id);
     try {
       await cleanup.closePanes();
       // The crew worktrees' own workspaces go before their folders (removeCrew); one that stays is said, and its folder is still tried.
@@ -1619,20 +1673,26 @@ export class Teams {
       const name = basename(c.path);
       const keep = (why: string) => { out.kept.push(c.path); out.said.push(`Crew worktree ${name} is kept on disk and let go: ${why}`); };
       const plan = this.crewPlan(c, false, this.repos.repoOf(team));
+      const finish = { folders: [c.path], teamId: null };
       if (plan.refusal) { keep(plan.refusal.text.replace(/ Nothing was closed or removed\.$/, "").replace(/ first, or finish it anyway with --force and keep its branch\.$/, ".")); continue; }
       try {
+        this.refuseRestarting(name, [c.path], null, "");
+        this.finishes.add(finish);
         const cleanup = await this.cleanupFor({ ...this.finishScope(team, plan.path, plan.repoRoot), worktreeOnly: true });
         if (cleanup?.refusal) { keep(`${cleanup.refusal}.`); continue; }
         if (plan.top && plan.repoRoot) await checkSecrets(this.leaving(plan.repoRoot, plan.top, plan.leftover ? plan.head : null));
         const programs = this.programsFor(cleanup);
         if (plan.top) await this.refuseForeign([plan.top], name, programs);
+        this.refuseRestarting(name, [c.path], null, "");
         await cleanup?.closePanes();
         await cleanup?.closeOwnWorkspaces();
         out.said.push(`Crew worktree ${name}: ${await this.removeCrew(plan, team.name, programs)}`);
         if (plan.kept) out.files.push(plan.kept);
         if (cleanup) { out.closed.push(...cleanup.closed); out.left.push(...cleanup.left); }
       } catch (err) {
-        keep(`${(err as Error).message}.`);
+        keep(`${(err as Error).message.replace(/\.$/, "")}.`);
+      } finally {
+        this.finishes.delete(finish);
       }
     }
     return out;

@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { AgentSources } from "../src/server/agent-sources.ts";
@@ -20,32 +20,56 @@ import { SdkSessions } from "../src/server/sdk/sessions.ts";
 import { World } from "../src/server/world.ts";
 import { restartPrice } from "../src/shared/agentgiven.ts";
 import { until } from "./keeper-helpers.ts";
-import { fakeHerdr, listenMade, tempOffice } from "./helpers.ts";
+import { fakeHerdr, git, listenMade, tempOffice } from "./helpers.ts";
 import { FAKE_CLAUDE } from "./sdk-hold.ts";
 import { answering, scriptedClaude } from "./scripted-claude.ts";
 
 const refusal = (status: number, text: RegExp) => (err: unknown) => err instanceof InboxError && err.status === status && text.test(err.message);
 const START = ["--model", "claude-opus-5-6", "--effort", "medium", "--append-system-prompt", "You are on the search team."];
 
-async function office(t: TestContext, extra: Partial<MoveOptions> = {}, real = false) {
+/** The fake claude with a command of its own running in the background, as a real one leaves a dev server; it lists that only once `$HOME/lists` is there. */
+const WITH_CHILD = `#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+const look = setInterval(() => {
+  if (!existsSync(process.env.HOME + "/lists")) return;
+  clearInterval(look);
+  process.stdout.write(JSON.stringify({ type: "system", subtype: "background_tasks_changed", tasks: [] }) + "\\n");
+}, 20);
+await import(${JSON.stringify(FAKE_CLAUDE)});
+`;
+
+/** `real`: real keepers hold the fake claude (or this one). `crew`: Ada works in a crew worktree of a project led from the main checkout. */
+async function office(t: TestContext, extra: Partial<MoveOptions> = {}, real: boolean | string = false, crew = false) {
   const root = realpathSync(mkdtempSync("/tmp/ar-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const cwd = join(root, "repo");
-  mkdirSync(cwd);
+  const repo = join(root, "repo");
+  mkdirSync(repo);
+  let cwd = repo;
   const rules = (text: string) => writeFileSync(join(cwd, "AGENTS.md"), text);
-  rules("old rules\n");
+  if (crew) {
+    git(root, "init", "-q", "-b", "main", repo);
+    rules("old rules\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "init");
+  } else rules("old rules\n");
+  const executable = typeof real === "string" ? join(root, "claude.mjs") : FAKE_CLAUDE;
+  if (typeof real === "string") { writeFileSync(executable, real); chmodSync(executable, 0o755); }
+  /** Agents another part of the office holds (a switch). */
+  const held = new Set<string>();
   const { db, inbox } = tempOffice(t, { prefix: "agentgiven-restart" });
   const sessions = new SdkSessions(db, join(root, "s"));
   const claude = scriptedClaude(answering());
-  const person: Person = { executable: real ? FAKE_CLAUDE : "/nonexistent/claude", env: { HOME: root, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, FAKE_CLAUDE_LOG: join(root, "claude.log") }, home: root, rules: { defaultMode: null, allow: [], ask: [], deny: [], notes: [] } };
+  const person: Person = { executable: real ? executable : "/nonexistent/claude", env: { HOME: root, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, FAKE_CLAUDE_LOG: join(root, "claude.log") }, home: root, rules: { defaultMode: null, allow: [], ask: [], deny: [], notes: [] } };
   /** What the next starts do, in order: null starts; a function may stop the office first. */
-  const starts: Array<null | (() => void)> = [];
+  const starts: Array<null | (() => void | Promise<void>)> = [];
   const kept = keeperRuntime(sessions, async () => person);
   const runtime: SdkRuntime = real ? kept : {
     person: async () => person,
     connect: async (record) => {
       const fails = starts.shift();
-      if (fails) fails();
+      if (fails) await fails();
       // A harness on record whose process is none of this Mac's: its children are looked for, and there are none.
       return { detach: () => {}, started: () => sessions.keeperStarted(record.id, { pid: 2 ** 22 + 7, start: "Wed Dec 16 15:00:00 2026", harness: { pid: 2 ** 22 + 8, pgid: 2 ** 22 + 8, start: "Wed Dec 16 15:00:00 2026", command: "claude" } }) };
     },
@@ -58,10 +82,10 @@ async function office(t: TestContext, extra: Partial<MoveOptions> = {}, real = f
   let world!: World;
   const open = () => {
     sdk = new SdkSource(sessions, { runtime, receiptMs: 5000, driver: { wedgeMs: 3000, settleMs: 50, graceMs: 3000 }, release: { releaseMs: real ? 5000 : 50, pollMs: 5 } });
-    world = new World(db, new AgentSources(fakeHerdr({ live: [{ paneId: "p-boss", harness: "claude", sessionId: "boss", cwd: root, status: "idle", title: null, name: "Boss" }] }).source, sdk), () => inbox.state(), undefined, undefined, { replies: inbox, moves: () => moves });
+    world = new World(db, new AgentSources(fakeHerdr({ up: !crew, live: [{ paneId: "p-boss", harness: "claude", sessionId: "boss", cwd: root, status: "idle", title: null, name: "Boss" }] }).source, sdk), () => inbox.state(), undefined, undefined, { replies: inbox, moves: () => moves, held: () => held });
     const w = world;
     moves = new Moves({
-      terminal: null, office: sdk, agents: () => w.state().agents, known: (id) => w.agentRecord(id), preview: () => true, talk: (id) => w.messages.talkOf(id), typing: (id) => w.messages.typing(id),
+      terminal: null, office: sdk, agents: () => w.state().agents, known: (id) => w.agentRecord(id), preview: () => true, talk: (id) => w.messages.talkOf(id), typing: (id) => w.messages.typing(id), finishing: (agent) => w.finishing(agent), runs: async () => "no",
       changed: () => w.invalidate(), marks, quietMs: 5, sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 50))), ...extra,
     });
     sdk.onChange = () => w.invalidate();
@@ -72,20 +96,26 @@ async function office(t: TestContext, extra: Partial<MoveOptions> = {}, real = f
     for (const live of sdk.live()) await sdk.closePane(live.paneId).catch(() => {});
     stop();
   });
+  const lead = { harness: "claude" as const, sessionId: "lead", cwd: repo };
+  const project = crew ? (await world.createDesktopTeam(lead, { name: "Atlas" })).team : null;
+  if (project) cwd = (await world.openWorktree(lead, "fix", { pane: false })).path;
   const first = sdk.open(cwd);
   await sdk.startAgent(first, "Ada", "claude", START);
   const id = running()!.id;
   sdk.knownAs(first, id);
-  const team = await world.createTeam({ name: "Search", standing: true });
-  world.updateAgent(world.state().agents.find((a) => a.paneId === "p-boss")!.id, { teamId: team.id, role: "lead" });
-  world.updateAgent(id, { teamId: team.id, role: "member", name: "Ada" });
+  if (project) world.updateAgent(id, { name: "Ada" });
+  else {
+    const team = await world.createTeam({ name: "Search", standing: true });
+    world.updateAgent(world.state().agents.find((a) => a.paneId === "p-boss")!.id, { teamId: team.id, role: "lead" });
+    world.updateAgent(id, { teamId: team.id, role: "member", name: "Ada" });
+  }
   const sid = sessions.get(first.slice(4))!.sessionId!;
   const folder = join(root, ".claude", "projects", encodeClaudeProjectDir(cwd));
   mkdirSync(folder, { recursive: true });
   appendFileSync(join(folder, `${sid}.jsonl`), `${JSON.stringify({ type: "user", timestamp: "2026-12-01T10:00:00.000Z", message: { content: "hello" } })}\n`);
-  rules("new rules\n");
+  if (!crew) rules("new rules\n"); // a crew worktree is finished only with nothing uncommitted
   return {
-    root, cwd, db, sessions, claude, starts, marks, id, sid, first, rules, stop, inbox,
+    lead, project, held, root, cwd, db, sessions, claude, starts, marks, id, sid, first, rules, stop, inbox,
     get sdk() { return sdk; }, get world() { return world; }, get moves() { return moves; },
     ada: () => world.state().agents.find((a) => a.id === id)!,
     /** The office that ran is gone; the next one starts on the same disk, as office.ts does. */
@@ -146,7 +176,7 @@ test("when neither start works it is down, its conversation and messages kept, a
   o.starts.push(no, no);
   const again = o.moves.again(o.id);
   o.say("waiting");
-  await assert.rejects(again, refusal(502, /does not run now. Its conversation is kept, and what is said to it waits/));
+  await assert.rejects(again, refusal(502, /does not run now, and what is said to it waits. Its conversation is kept: its lead brings it back with `inbox crew revive Ada`/));
   assert.equal(o.sdk.live().length, 0);
   const [cut] = o.sdk.cutSessions();
   assert.equal(cut?.agentId, o.id);
@@ -282,4 +312,124 @@ test("only the office's own page restarts an agent, and the price is told from w
 
   assert.equal((await press({ origin: `http://127.0.0.1:${port}` })).status, 200);
   assert.equal(o.claude.attachments.length, 2);
+});
+
+test("a command left running in the background is seen, by a new office too, and stops the restart", async (t) => {
+  const o = await office(t, {}, WITH_CHILD);
+  const refused = async (text: RegExp) => {
+    await assert.rejects(o.moves.again(o.id), refusal(409, text));
+    assert.equal(o.ada().paneId, o.first);
+  };
+  await refused(/still runs something in the background \(sleep \(pid \d+\)\)/);
+  o.stop();
+  await o.next();
+  await until(() => o.ada()?.status === "idle", "joined");
+  await refused(/cannot see yet what Ada's session runs in the background/);
+  writeFileSync(join(o.root, "lists"), "");
+  const listed = async () => o.sdk.beforeAgain(o.first).then((r) => r.work !== null);
+  for (let i = 0; i < 200 && !(await listed()); i++) await new Promise((r) => setTimeout(r, 25));
+  await refused(/sleep \(pid \d+\)/);
+});
+
+/** A gate a start or a close waits at, and when it was reached. */
+function gate() {
+  let open!: () => void, arrive!: () => void;
+  const opened = new Promise<void>((r) => (open = r));
+  const reached = new Promise<void>((r) => (arrive = r));
+  return { open, reached, wait: () => { arrive(); return opened; } };
+}
+
+for (const [what, finish] of [
+  ["its crew worktree", (o: Office) => o.world.finishWorktree(o.lead, "fix")],
+  ["its project", (o: Office) => o.world.deleteTeam(o.project!.id)],
+] as const) {
+  test(`${what} is not finished while an agent there is being restarted`, async (t) => {
+    const o = await office(t, {}, false, true);
+    const starting = gate();
+    o.starts.push(starting.wait);
+    const again = o.moves.again(o.id);
+    await starting.reached;
+    await assert.rejects(finish(o), refusal(409, /Ada is being restarted.*Nothing was closed or removed/));
+    starting.open();
+    await again;
+    assert.ok(existsSync(o.cwd));
+    assert.equal(o.ada().status, "idle");
+    await finish(o);
+    assert.equal(o.sdk.live().length, 0);
+    assert.ok(!existsSync(o.cwd));
+  });
+
+  test(`an agent is not restarted once ${what} is being finished`, async (t) => {
+    const o = await office(t, {}, false, true);
+    const closing = gate();
+    const close = o.sdk.closePane.bind(o.sdk);
+    let first = true;
+    o.sdk.closePane = async (handle) => { if (first) { first = false; await closing.wait(); } await close(handle); };
+    const finished = finish(o);
+    await closing.reached;
+    await assert.rejects(o.moves.again(o.id), refusal(409, /folder or team is being finished/));
+    closing.open();
+    await finished;
+    assert.equal(o.claude.attachments.length, 1, "nothing was started");
+    assert.equal(o.live().length, 0);
+    assert.ok(!existsSync(o.cwd));
+    assert.equal(o.world.finishing({ cwd: o.cwd, teamId: o.project!.id }), false, "the finish is over");
+  });
+
+  test(`${what} is looked at again just before anything is closed`, async (t) => {
+    const o = await office(t, {}, false, true);
+    const own = o.sdk.ownProcesses.bind(o.sdk);
+    o.sdk.ownProcesses = (folder) => { o.held.add(o.id); return own(folder); };
+    await assert.rejects(finish(o), refusal(409, /Ada is being restarted or switched/));
+    assert.equal(o.ada().paneId, o.first);
+    assert.ok(existsSync(o.cwd));
+  });
+}
+
+test("the next office starts nothing while it cannot tell whether a terminal runs the conversation", async (t) => {
+  const o = await office(t, { runs: async () => ({ unsure: "a claude runs in its checkout" }) });
+  o.starts.push(() => { o.stop(); throw new Error("the office is gone"); });
+  await assert.rejects(o.moves.again(o.id));
+  const said = await o.next();
+  assert.match(said!.title, /is not running/);
+  assert.match(said!.body, /cannot tell whether a terminal runs its conversation \(a claude runs in its checkout\).*crew revive Ada/);
+  assert.equal(o.claude.attachments.length, 1);
+  assert.equal(o.sdk.cutSessions().length, 1);
+});
+
+test("a model, effort or name changed after the press is kept", async (t) => {
+  const o = await office(t);
+  const before = o.sdk.beforeAgain.bind(o.sdk);
+  o.sdk.beforeAgain = async (handle) => {
+    const said = await before(handle);
+    o.sdk.keepEffort(handle, "high");
+    o.world.updateAgent(o.id, { name: "Grace" });
+    return said;
+  };
+  await o.moves.again(o.id);
+  assert.equal(o.claude.latest().options.effort, "high");
+  assert.equal(o.ada().name, "Grace");
+});
+
+test("a restart the office cannot write down leaves the agent running, or down with a session that can be brought back", async (t) => {
+  const o = await office(t);
+  const write = o.marks.write;
+  o.marks.write = () => { throw new Error("no space left"); };
+  await assert.rejects(o.moves.again(o.id), refusal(502, /no space left.*runs as before/));
+  assert.equal(o.ada().paneId, o.first);
+
+  o.marks.write = (mark) => { if ("to" in mark) throw new Error("no space left"); write(mark); };
+  await assert.rejects(o.moves.again(o.id), refusal(502, /no space left.*does not run now.*crew revive Ada/));
+  o.marks.write = write;
+  assert.deepEqual(o.live().map((r) => r.state), ["cut"]);
+  await o.moves.resumeCut(o.sdk.cutRecord(o.sdk.cutSessions()[0]!.handle)!);
+  assert.equal(o.claude.latest().options.resume, o.sid);
+});
+
+test("a lead that ends down is told how it comes back", async (t) => {
+  const o = await office(t, { talk: () => 2, brief: () => "You lead the search team." });
+  o.world.updateAgent(o.id, { role: "lead" });
+  const no = () => { throw new Error("no room"); };
+  o.starts.push(no, no);
+  await assert.rejects(o.moves.again(o.id), (err: Error) => /does not run now.*`claude --resume` in its checkout picks it up/.test(err.message) && !/crew revive/.test(err.message));
 });

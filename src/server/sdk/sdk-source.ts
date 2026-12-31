@@ -6,22 +6,24 @@
 // reattaches every session whose keeper still runs. Nothing here starts a session by itself: until a start path chooses
 // this backend (the crew-tree rule, a later step), it has none, and the office is as it was.
 
+import { execFile } from "node:child_process";
 import { randomUUID, type UUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
 import type { EffortLevel, McpStdioServerConfig, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import type { Said } from "../../shared/envelope.ts";
 import type { ConversationEntry, Harness, PermissionAnswerGiven, PermissionItem, Presence, SessionHookSet, SessionInput } from "../../shared/types.ts";
 import type { CutSession, LiveAgent, SessionPlace } from "../agent-source.ts";
 import { backgroundWork } from "../background-work.ts";
-import { PROCESSES } from "./restart-mark.ts";
 import { AgentStartingError, PICKING_UP_MS, UnconfirmedError } from "../agent-starting.ts";
 import { carriedEffort } from "../crewtree.ts";
 import { InboxError } from "../errors.ts";
 import { Given, keepGiven, stagedNames } from "../agentgiven.ts";
 import { within } from "../teamstore.ts";
 import { serviceUrl } from "../../shared/agent-client.ts";
+import { limit } from "../../shared/patience.ts";
 import { HARNESS_INFO } from "../../shared/harnesses.ts";
 import { INBOX_BIN } from "../../shared/pipeline-cli.ts";
 import { type AnswerStore, ClaudeDriver, type DriverEvent, type QueryFn } from "./claude-driver.ts";
@@ -875,8 +877,9 @@ export class SdkSource {
 
   /**
    * What a restart of a running session needs before it ends: that one could start in its folder now (its harness is there,
-   * its project's hooks can be read; throws why not), what it still runs in the background (null: the Mac did not say), and
-   * what it was started on.
+   * its project's hooks can be read; throws why not), what it still runs in the background, and what it was
+   * started on. The work is null when that is not known: the Mac did not say, or its claude, joined after an office restart,
+   * has not listed it yet.
    */
   async beforeAgain(handle: string): Promise<{ work: string[] | null; on: StartedOn }> {
     const entry = this.entries.get(recordId(handle));
@@ -886,8 +889,8 @@ export class SdkSource {
     readHookSet(record.cwd);
     const instructions = await this.given.rulesOf(handle);
     const pid = this.sessions.get(record.id)?.harnessPid;
-    const table = pid ? await PROCESSES.list().catch(() => "") : "";
-    const work = pid && table ? [...new Set([...(entry.background ?? []), ...backgroundWork(table, pid)])] : null;
+    const table = pid ? await promisify(execFile)("ps", ["-axo", "pid=,ppid=,command="], { timeout: limit(5000), maxBuffer: 16_000_000 }).then((r) => r.stdout, () => "") : "";
+    const work = pid && table && entry.background ? [...new Set([...entry.background, ...backgroundWork(table, pid)])] : null;
     return { work, on: { instructions, hooks: record.hooks } };
   }
 

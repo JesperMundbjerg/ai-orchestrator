@@ -794,6 +794,7 @@ export class World {
   openWorktree(...args: Parameters<Teams["openWorktree"]>) { return this.lifecycle.openWorktree(...args); }
   finishWorktree(...args: Parameters<Teams["finishWorktree"]>) { return this.lifecycle.finishWorktree(...args); }
   startCrew(...args: Parameters<Teams["startCrew"]>) { return this.lifecycle.startCrew(...args); }
+  finishing(...args: Parameters<Teams["finishing"]>) { return this.lifecycle.finishing(...args); }
   finishCrew(...args: Parameters<Teams["finishCrew"]>) { return this.lifecycle.finishCrew(...args); }
   moveCrew(...args: Parameters<Teams["moveCrew"]>) { return this.lifecycle.moveCrew(...args); }
   devEnv(cwd: string): Record<string, string> { return this.lifecycle.devEnv(cwd); }

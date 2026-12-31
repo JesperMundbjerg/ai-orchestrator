@@ -103,6 +103,8 @@ export interface MoveOptions {
   setTalk?: (agentId: string, talk: 1 | 2) => void;
   /** Whether the agent holds a lease (capture, land) or waits in line for one (leases.ts). */
   leased?: (agentId: string) => boolean;
+  /** Whether a finish (teams.ts) is closing the agent's folder or team now. */
+  finishing?: (agent: { cwd: string | null; teamId: string | null }) => boolean;
   /** Whether the office is typing something into the agent now. */
   typing?: (agentId: string) => boolean;
   /** How long a restarted session's tools may take to answer the office. */
@@ -151,6 +153,7 @@ function placed(at: Omit<Place, "lowered">): Place {
 export interface StartedWith { model: string; effort: string; at: number }
 
 const SDK = "sdk:";
+const BY_HAND = "Claude keeps its conversation: once nothing runs it, `claude --resume` in its checkout picks it up";
 /** A pane a stopped office opened longer ago than this may be the founder's by now: it is not closed. */
 const PANE_OURS_MS = 10 * 60_000;
 
@@ -174,7 +177,7 @@ export class Moves {
   private stopped = false;
 
   constructor(options: MoveOptions) {
-    this.o = { changed: () => {}, held: () => new Set(), lowered: () => {}, talk: () => 1, brief: () => null, known: () => null, crewWorktree: () => true, setTalk: () => {}, marks: { read: () => null, write: () => {}, clear: () => {} }, runs: async () => ({ unsure: "this office cannot tell" }), booted: () => 0, quietMs: 10_000, leased: () => false, typing: () => false, readsMs: 60_000, steadyMs: 2_000, askedMs: 1_000, tell: () => {}, goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
+    this.o = { changed: () => {}, held: () => new Set(), lowered: () => {}, talk: () => 1, brief: () => null, known: () => null, crewWorktree: () => true, setTalk: () => {}, marks: { read: () => null, write: () => {}, clear: () => {} }, runs: async () => ({ unsure: "this office cannot tell" }), booted: () => 0, quietMs: 10_000, leased: () => false, finishing: () => false, typing: () => false, readsMs: 60_000, steadyMs: 2_000, askedMs: 1_000, tell: () => {}, goneMs: 15_000, pollMs: 250, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...options };
   }
 
   /** Where the founder can move `agent` (its capability): what can be read without the disk. Whether it is free is the move's check. */
@@ -291,11 +294,19 @@ export class Moves {
     const held = office.session(handle);
     const record = office.record?.(handle);
     if (!held?.sessionId || !held.name || !record || !office.beforeAgain || !office.canPrompt) throw new InboxError(409, `the office has no conversation of ${agent.name}'s to start again`);
-    const at = placed({ agent, name: held.name, cwd: held.cwd, sessionId: held.sessionId, ...this.known(agent, held.model ?? agent.model?.id, held.effort, "choose it in its panel, then restart it") });
-    this.args(at); // a lead whose brief cannot be composed is refused here
-    if (!(await office.recorded(at.cwd, at.sessionId))) throw new InboxError(409, `claude has no record of ${agent.name}'s conversation yet, so it could not be resumed`);
+    const { sessionId } = held;
+    /** As it runs at this moment, its arguments composed too: a lead whose brief cannot be composed is refused by it. */
+    const compose = (who: WorldAgent): Place => {
+      const runs = office.session(handle);
+      if (runs?.sessionId !== sessionId || !runs.name) throw new InboxError(409, `${who.name}'s session changed while the office looked at it, so it was not restarted: try again`);
+      const place = placed({ agent: who, name: runs.name, cwd: runs.cwd, sessionId, ...this.known(who, runs.model ?? who.model?.id, runs.effort, "choose it in its panel, then restart it") });
+      this.args(place);
+      return place;
+    };
+    compose(agent);
+    if (!(await office.recorded(held.cwd, sessionId))) throw new InboxError(409, `claude has no record of ${agent.name}'s conversation yet, so it could not be resumed`);
     const { work, on } = await office.beforeAgain(handle).catch((err: Error) => { throw new InboxError(409, `${agent.name} was not restarted, since it could not start again now: ${err.message}`); });
-    if (!work) throw new InboxError(409, `the office cannot see what ${agent.name}'s session runs in the background, so it was not restarted`);
+    if (!work) throw new InboxError(409, `the office cannot see yet what ${agent.name}'s session runs in the background, which a restart would stop, so it was not restarted. After an office restart that is so until its Claude has listed it: try again in a while`);
     if (work.length) throw new InboxError(409, `${agent.name} still runs something in the background (${work.join(", ")}), which would stop: let it finish first`);
     // Last, and nothing is awaited between these and the session's end.
     const free = await office.canPrompt(handle);
@@ -303,10 +314,17 @@ export class Moves {
     if (!free || !now || now.paneId !== handle || !FREE.has(now.status) || this.o.typing(agent.id)) throw new InboxError(409, `${agent.name} is working; restart it once it is idle`);
     if (this.o.held().has(agent.id)) throw new InboxError(409, `${agent.name} is being switched to another harness`);
     if (this.o.leased(agent.id)) throw new InboxError(409, `${agent.name} holds a capture or landing slot, or waits in line for one; restart it after that`);
+    this.refuseFinishing(now);
+    // Its model, effort or name may have been changed since the press.
+    const at = compose(now);
     this.goOn();
     const talk = this.o.talk(agent.id);
     this.underway!.sessionId = at.sessionId;
-    this.mark({ agentId: agent.id, name: at.name, cwd: at.cwd, sessionId: at.sessionId, model: at.model, effort: at.effort, was: talk, talk, pane: null, at: Date.now(), handle });
+    try {
+      this.mark({ agentId: agent.id, name: at.name, cwd: at.cwd, sessionId: at.sessionId, model: at.model, effort: at.effort, was: talk, talk, pane: null, at: Date.now(), handle });
+    } catch (err) {
+      throw new InboxError(502, `${agent.name} was not restarted, since the office could not write down that it was going to (${(err as Error).message}): it runs as before`);
+    }
     try {
       await office.closePane(handle);
     } catch (err) {
@@ -340,11 +358,14 @@ export class Moves {
     const office = this.o.office;
     this.goOn();
     const handle = office.open(at.cwd, { ...this.placeOf(at), ...(record.worktree ? { worktree: record.worktree } : {}) });
-    this.mark({ to: handle });
-    if (on) office.startOn?.(handle, on);
     try {
+      this.mark({ to: handle });
+      if (on) office.startOn?.(handle, on);
       await office.startAgent(handle, at.name, "claude", this.args(at));
     } catch (err) {
+      this.goOn();
+      // One that never came to its start is still `starting` on its record: that ends here.
+      await office.closePane(handle).catch(() => {});
       this.goOn();
       const gone = await office.released(handle);
       this.goOn();
@@ -356,7 +377,12 @@ export class Moves {
 
   /** It does not run now, and nothing of it is lost: how it comes back. */
   private down(agent: KnownAgent, what: string): InboxError {
-    return new InboxError(502, `${agent.name} ${what}. It does not run now. Its conversation is kept, and what is said to it waits${agent.role === "lead" ? "" : `; its lead brings it back with \`inbox crew revive ${agent.name}\``}`);
+    return new InboxError(502, `${agent.name} ${what}. It does not run now, and what is said to it waits. ${this.wayBack(agent)}`);
+  }
+
+  /** How an agent that is down comes back: a crew member by its lead; a lead, or one on no team, by hand. */
+  private wayBack(agent: KnownAgent): string {
+    return agent.role !== "lead" && agent.teamId ? `Its conversation is kept: its lead brings it back with \`inbox crew revive ${agent.name}\`` : BY_HAND;
   }
 
   /**
@@ -386,7 +412,7 @@ export class Moves {
     const record = office.record?.(last);
     const notRunning = (why: string) => {
       office.endedAsCut?.(last, why);
-      return said("is not running", `${cut}, and the office did not start it again: ${why}. Its conversation is kept${agent && agent.role !== "lead" ? `; its lead brings it back with \`inbox crew revive ${name}\`` : ""}.`);
+      return said("is not running", `${cut}, and the office did not start it again: ${why}. ${agent ? this.wayBack(agent) : BY_HAND}.`);
     };
     if (!agent || !record) return notRunning("the office no longer knows it");
     if (mark.tried) return notRunning("the office stopped again while it was starting it");
@@ -395,10 +421,13 @@ export class Moves {
     this.goOn();
     const heldBack = await office.heldBack?.(record);
     if (heldBack) return notRunning(heldBack);
-    if (this.o.terminal?.live().some((l) => l.sessionId === mark.sessionId) || (await this.o.runs(mark.sessionId, mark.cwd)) === "runs") return notRunning("its conversation runs in a terminal");
+    if (this.o.terminal?.live().some((l) => l.sessionId === mark.sessionId)) return notRunning("its conversation runs in a terminal");
+    const runs = await this.o.runs(mark.sessionId, mark.cwd);
     this.goOn();
-    this.mark({ tried: true });
+    if (runs !== "no") return notRunning(runs === "runs" ? "its conversation runs in a terminal" : `it cannot tell whether a terminal runs its conversation (${runs.unsure})`);
+    if (this.o.finishing({ cwd: mark.cwd, teamId: agent.teamId })) return notRunning("its folder or team is being finished");
     try {
+      this.mark({ tried: true });
       await this.startAgain(this.placeOfMark(agent, mark), record);
     } catch (err) {
       this.goOn();
@@ -699,7 +728,12 @@ export class Moves {
     if (pane) await this.closeTerminal(pane, name);
   }
 
+  private refuseFinishing(agent: WorldAgent): void {
+    if (this.o.finishing(agent)) throw new InboxError(409, `${agent.name}'s folder or team is being finished, which ends its session`);
+  }
+
   private refuseBusy(agent: WorldAgent): void {
+    this.refuseFinishing(agent);
     if (this.o.held().has(agent.id)) throw new InboxError(409, `${agent.name} is being switched to another harness; move it once that is done`);
     if (!FREE.has(agent.status)) throw new InboxError(409, `${agent.name} is ${agent.status === "blocked" ? "waiting on you" : "working"}; move it once it is idle`);
   }
@@ -847,7 +881,7 @@ export class Moves {
 
   /** Neither place runs it now; claude keeps the conversation, so it can be picked up by hand. */
   private stranded(agent: WorldAgent, what: string): InboxError {
-    return new InboxError(502, `${agent.name} ${what}. Claude keeps its conversation: once nothing runs it, \`claude --resume\` in its checkout picks it up`);
+    return new InboxError(502, `${agent.name} ${what}. ${BY_HAND}`);
   }
 
   /** Closes the pane and waits until herdr no longer shows it, so its claude has exited before the conversation is resumed. */
