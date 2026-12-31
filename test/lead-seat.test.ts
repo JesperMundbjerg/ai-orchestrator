@@ -19,7 +19,7 @@ import { encodeClaudeProjectDir } from "../src/server/records/transcripts.ts";
 import { readKeeperRecord } from "../src/server/sdk/keeper-client.ts";
 import { keeperRuntime, type Person, SdkSource, SeatUnsupportedError } from "../src/server/sdk/sdk-source.ts";
 import { SdkSessions } from "../src/server/sdk/sessions.ts";
-import { DYNAMIC_BOUNDARY, STARTED_COMMANDS, leadPrompt } from "../src/server/seats.ts";
+import { CREW_HELPERS, DYNAMIC_BOUNDARY, STARTED_COMMANDS, leadPrompt } from "../src/server/seats.ts";
 import { officeToolsFlags } from "../src/server/talkflags.ts";
 import { TeamNotes, ledNotes } from "../src/server/teamnotes.ts";
 import { toolPhase } from "../src/server/metrics/phases.ts";
@@ -519,7 +519,7 @@ test("a lead in the office runs only on talk v2: started without the office's to
   const options = o.claude.latest().options;
   assert.equal(options.env?.GIT_OPTIONAL_LOCKS, undefined);
   assert.equal(options.env?.BASH_MAX_TIMEOUT_MS, "43200000", "crew too");
-  assert.deepEqual([options.systemPrompt, options.tools, options.agents, options.hooks?.PreToolUse?.length], [{ type: "preset", preset: "claude_code", append: "Brief." }, undefined, undefined, 1], "a crew member keeps the coding shape");
+  assert.deepEqual([options.systemPrompt, options.tools, options.agents, options.hooks?.PreToolUse?.length], [{ type: "preset", preset: "claude_code", append: "Brief." }, undefined, CREW_HELPERS, 1], "a crew member keeps the coding shape, with its own helpers");
 });
 
 function startOf(pid: number): string | null {

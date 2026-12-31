@@ -13,6 +13,7 @@ import type { HookCallback, HookCallbackMatcher } from "@anthropic-ai/claude-age
 import { openDatabase } from "../src/server/db.ts";
 import { readKeeperRecord } from "../src/server/sdk/keeper-client.ts";
 import { OFFICE_PI_EXTENSION, piOfficeArgs } from "../src/server/sdk/pi-start.ts";
+import { CREW_HELPERS } from "../src/server/seats.ts";
 import { PROJECT_PLUGIN, piSkillArgs, projectSkillGate, projectSkills, stageProjectPlugin } from "../src/server/sdk/project-skills.ts";
 import { type Connection, keeperRuntime, type Person, SdkSource, type SdkRuntime } from "../src/server/sdk/sdk-source.ts";
 import { SdkSessions } from "../src/server/sdk/sessions.ts";
@@ -153,6 +154,11 @@ test("a crew member in the office runs with the project's skills and subagents a
   assert.deepEqual(options.plugins, [{ type: "local", path: plugin, skipMcpDiscovery: true }], "the session's own folder, outside the checkout, no servers");
   assert.deepEqual(options.settingSources, [], "the project's settings stay out: their hooks run from the kept copies");
   assert.deepEqual(readdirSync(join(plugin, "skills")).sort(), ["deploy", "review"]);
+  assert.deepEqual(readdirSync(join(plugin, "agents")), ["physics-reviewer.md"], "its project's helpers");
+  assert.deepEqual([options.agents, options.env?.CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS], [CREW_HELPERS, "1"], "beside them the office's two, and none of claude's own");
+  assert.deepEqual(Object.keys(CREW_HELPERS), ["general-purpose", "web-fetch"], "the first is what a call naming no helper gets");
+  assert.equal(CREW_HELPERS["general-purpose"]!.tools, undefined, "it has the member's own tools");
+  assert.deepEqual(CREW_HELPERS["web-fetch"]!.tools, ["WebFetch", "Read"], "what reads a stranger's page can change and run nothing");
   const gate = skillGate(options.hooks?.PreToolUse);
   assert.ok(gate, "the Skill gate");
   assert.equal(options.hooks!.PreToolUse!.find((m) => m.matcher === "Skill")!.onFailure, "block", "a failed gate refuses the call");
@@ -170,7 +176,7 @@ test("a crew member in the office runs with the project's skills and subagents a
   assert.deepEqual(led.settingSources, []);
   assert.deepEqual(readdirSync(join(ledPlugin, "skills")).sort(), ["deploy"], "review approves tools of its own by now");
   assert.ok(!existsSync(join(ledPlugin, "agents")), "no subagent of the project's");
-  assert.deepEqual(Object.keys(led.agents ?? {}), ["research"]);
+  assert.deepEqual([Object.keys(led.agents ?? {}), led.env?.CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS], [["research"], "1"], "the one helper that works for it is the one listed");
   assert.deepEqual(led.tools, [...LEAD_TOOLS, "Skill"]);
   assert.ok(led.allowedTools!.includes("Skill"));
   const leads = skillGate(led.hooks?.PreToolUse)!;
