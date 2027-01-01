@@ -107,7 +107,7 @@
 <body>
 <main>
   <h1>How your setup works</h1>
-  <p>The Agent office runs the teams. FysikLab is one of the projects they work on; the office’s own code is another. Measurements are from 31 December 2026.</p>
+  <p>The Agent office runs the teams. FysikLab is one of the projects they work on; the office’s own code is another. Measurements are from 31 December 2026, except where another date is given.</p>
 
   <div class="answers">
     <div class="box"><b class="t">Where is a lead’s home?</b>In the repository you pick when you make the team. A project’s lead gets its own folder beside the main one. An always-on team’s lead uses the main one.</div>
@@ -184,6 +184,23 @@
   <h2>3. What each one reads when it starts</h2>
   <p>A lead is told how to lead, and its tools are for reading, delegating and landing. A crew member is told how to code, and can edit and run things. Both get the project’s AGENTS.md.</p>
   <figure>
+    <div class="box">
+      <h3 style="margin-top:0">A new crew member now starts 44% smaller</h3>
+      <div class="part"><span>Before</span><span class="n">22,634 tokens</span><i style="width:100%"></i></div>
+      <div class="part o"><span>Now</span><span class="n">12,642 tokens</span><i style="width:56%"></i></div>
+    </div>
+    <figcaption>Crew on the office’s own code. “Now” is the first one started after the change, on 1 January 2027. It no longer gets four of Claude’s tools, 15 of Claude’s 16 skills and most of Claude’s helpers, because crew hardly used them.</figcaption>
+  </figure>
+  <p>The other three have not started since the change, so their new sizes are <b>estimates</b>:</p>
+  <table>
+    <thead><tr><th>Tokens at start</th><th>Before, measured</th><th>Now, estimate</th></tr></thead>
+    <tbody>
+      <tr><th>FysikLab crew</th><td>23,339</td><td>about 13,900</td></tr>
+      <tr><th>FysikLab lead</th><td>19,804</td><td>about 16,400</td></tr>
+      <tr><th>Agent office lead</th><td>17,201</td><td>about 13,800</td></tr>
+    </tbody>
+  </table>
+  <figure>
     <div class="key">
       <span><i style="background:var(--office)"></i>From the office</span>
       <span><i style="background:var(--lab)"></i>From the project</span>
@@ -191,7 +208,7 @@
     </div>
     <div class="pair">
       <div class="box">
-        <h3>Lead</h3>
+        <h3>Lead, before the change</h3>
         <p class="muted">About 20,000 tokens in all</p>
         <div class="part o"><span>1. How to lead</span><span class="n">4,700</span><i style="width:14.5%"></i><small>Delegate, when to ask you, how to handle comments</small></div>
         <div class="part o"><span>2. Its team</span><span class="n">1,000</span><i style="width:3%"></i><small>Name, branch, purpose, and where its notes folder is</small></div>
@@ -202,18 +219,18 @@
         <div class="part o"><span>First message</span><span class="n">240</span><i style="width:0.8%"></i><small>The purpose given when the team was made</small></div>
       </div>
       <div class="box">
-        <h3>Crew member</h3>
-        <p class="muted">About 23,000 tokens in all</p>
-        <div class="part"><span>1. How to work as a coding agent</span><span class="n">6,500</span><i style="width:20%"></i><small>Claude’s standard text</small></div>
+        <h3>Crew member, now</h3>
+        <p class="muted">About 12,600 tokens in all</p>
+        <div class="part"><span>1. How to work as a coding agent</span><span class="n">6,600</span><i style="width:20%"></i><small>Claude’s standard text</small></div>
         <div class="part o"><span>2. Its place in the crew</span><span class="n">1,600</span><i style="width:5%"></i><small>Who leads it, how to report, how to use browsers</small></div>
-        <div class="part p"><span>3. AGENTS.md</span><span class="n">2,800</span><i style="width:8.7%"></i><small>From its own folder. The newest version is 2,500.</small></div>
-        <div class="part"><span>Tools</span><span class="n">32,400</span><i style="width:100%"></i><small>Claude’s own, including full editing and commands</small></div>
-        <div class="part"><span>List of skills</span><span class="n">11,000</span><i style="width:34%"></i><small>The same list as the lead</small></div>
-        <div class="part"><span>List of helpers</span><span class="n">4,600</span><i style="width:14%"></i><small>Includes FysikLab’s three reviewers</small></div>
-        <div class="part o"><span>First message</span><span class="n">2,700</span><i style="width:8.3%"></i><small>Its task from the lead, and which files it may change</small></div>
+        <div class="part p"><span>3. AGENTS.md</span><span class="n">2,600</span><i style="width:8%"></i><small>From its own folder</small></div>
+        <div class="part"><span>Tools</span><span class="n">17,200</span><i style="width:53%"></i><small>Claude’s own, including full editing and commands</small></div>
+        <div class="part"><span>List of skills</span><span class="n">500</span><i style="width:1.5%"></i><small>Names and descriptions only: one from the project, one from Claude</small></div>
+        <div class="part"><span>List of helpers</span><span class="n">250</span><i style="width:0.8%"></i><small>One for general tasks, one that reads web pages. FysikLab crew also get its three reviewers.</small></div>
+        <div class="part o"><span>First message</span><span class="n">1,600</span><i style="width:5%"></i><small>Its task from the lead, and which files it may change</small></div>
       </div>
     </div>
-    <figcaption>Sizes are in characters, from one FysikLab lead started on 30 December and one FysikLab crew member started on 31 December. Parts 1 to 3 come in that order; the rest is sent along with them. A token is a small piece of text, often part of a word. Crew on the office’s own code started at about 22,600 tokens.</figcaption>
+    <figcaption>Sizes are in characters, from one FysikLab lead started on 30 December and one crew member on the office’s own code started on 1 January. Parts 1 to 3 come in that order; the rest is sent along with them. A token is a small piece of text, often part of a word. The lead’s lists of skills and helpers have been cut too, but no lead has started since then.</figcaption>
   </figure>
 
   <h3>Read at the start, read later, or not read</h3>
@@ -252,19 +269,19 @@
       <tr><th>AGENTS.md</th><td>Yes, from its own folder</td><td>Yes, from its own folder</td></tr>
       <tr><th>Personal settings</th><td>Only your permission rules</td><td>Loaded by Claude itself</td></tr>
       <tr><th>Claude’s memory</th><td>No</td><td>Some earlier sessions had it</td></tr>
-      <tr><th>Size at start</th><td>20,000 to 23,000 tokens</td><td>About 70,000 in a desktop session on 30 December</td></tr>
+      <tr><th>Size at start</th><td>12,600 tokens for a new crew member on the office’s own code, 20,000 for a FysikLab lead before the change</td><td>About 70,000 in a desktop session on 30 December</td></tr>
     </tbody>
   </table>
 
   <h2>4. Ideas for improvements</h2>
-  <p>These are suggestions. Nothing is decided or started.</p>
+  <p>Suggestions 2, 4 and 5 have been built. Suggestions 1 and 3 are only ideas: nothing is decided or started.</p>
 
   <div class="box idea"><h3>Suggestion 1: always start with the newest rules</h3><dl>
     <dt>Change</dt><dd>The office reads AGENTS.md from the project’s shared branch, not from the session’s own folder.</dd>
     <dt>You gain</dt><dd>A lead with an old folder gets today’s rules at its next start.</dd>
     <dt>Cost</dt><dd>A small change to the office. The rules could mention something the old folder does not have yet, and testing a new AGENTS.md in one folder would need an exception.</dd></dl></div>
 
-  <div class="box idea"><h3>Suggestion 2: show who runs on old rules</h3><dl>
+  <div class="box idea"><h3>Suggestion 2, built: show who runs on old rules</h3><dl>
     <dt>Change</dt><dd>The office marks each session whose rules have changed since it started, and offers a restart when it is idle.</dd>
     <dt>You gain</dt><dd>When you change AGENTS.md, you can see who follows it. Today 13 of 17 do not have the newest text.</dd>
     <dt>Cost</dt><dd>A medium change. Each restart interrupts that session briefly. It works best together with suggestion 1.</dd></dl></div>
@@ -274,12 +291,12 @@
     <dt>You gain</dt><dd>A restarted lead knows the current state without having to look for it. Today it is only told where the folder is.</dd>
     <dt>Cost</dt><dd>A little more to read at each start. The lead must keep the note current, or it will mislead.</dd></dl></div>
 
-  <div class="box idea"><h3>Suggestion 4: stop listing skills a lead cannot use</h3><dl>
+  <div class="box idea"><h3>Suggestion 4, built: stop listing skills a lead cannot use</h3><dl>
     <dt>Change</dt><dd>Leave Claude’s 16 own skills off a lead’s list. The office refuses them to a lead anyway.</dd>
-    <dt>You gain</dt><dd>That skill list becomes about 70% shorter, with fewer dead ends.</dd>
-    <dt>Cost</dt><dd>Small, if Claude allows it. That has not been checked yet.</dd></dl></div>
+    <dt>You gain</dt><dd>A much shorter skill list, with fewer dead ends.</dd>
+    <dt>Left over</dt><dd>Claude still lists one of its 16 for crew, so probably for leads too. The size of a new lead is not measured yet.</dd></dl></div>
 
-  <div class="box idea"><h3>Suggestion 5: a “what was this agent given?” view</h3><dl>
+  <div class="box idea"><h3>Suggestion 5, built: a “what was this agent given?” view</h3><dl>
     <dt>Change</dt><dd>Clicking an agent shows its folder, its AGENTS.md version, its skills and its start text.</dd>
     <dt>You gain</dt><dd>You can answer the questions on this page yourself, for any agent, with current facts.</dd>
     <dt>Cost</dt><dd>A medium change with a new screen. Claude already records what is needed.</dd></dl></div>
