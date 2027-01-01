@@ -37,7 +37,7 @@ export interface SessionShape {
   disallowedTools?: readonly string[];
   /** A PreToolUse policy that keeps the seat narrow. Registered to fail closed (`onFailure: 'block'`). */
   policy?: HookCallback;
-  /** Claude's own skills are neither listed for it nor run: only its project's are. */
+  /** Claude's own skills are off, so its list is its project's. Claude 2.1.357 still lists one of them, `plugin-authoring`. */
   projectSkillsOnly?: boolean;
   /** Added to the session's environment. */
   env?: Readonly<Record<string, string>>;
