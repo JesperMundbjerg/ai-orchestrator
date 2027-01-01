@@ -177,7 +177,8 @@ export const DETAIL: Record<string, string> = {
   inbox say --thread T "text"     answer on a thread: only those you talked with on it get it
       --fyi                       nobody needs to act on it: read with the next turn, or within 9 minutes; one quiet for over an hour is not
                                   started for it, and reads it when something else starts a turn
-      --urgent                    a lead to its own crew: goes into a running turn, read when its tool calls end (not in a terminal)`,
+      --urgent                    a lead to its own crew: goes into a running turn, read when its tool calls end (not in a terminal);
+                                  a lead's answer on a member's --thread does so without it`,
   "handoff": `  inbox handoff "Title" --summary "what was done, where, how to check it" [--to TEAM]
   inbox handoff --work ID --summary "what changed"      hand it over again after changes
   inbox review ID accept|changes --notes "…"            your team's verdict on work handed to it

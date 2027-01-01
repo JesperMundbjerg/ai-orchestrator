@@ -95,7 +95,7 @@ export const FYI_TO_FOUNDER = "fyi is for agents: words for the founder are only
 /** Why `urgent` is refused from anyone but a lead, and to anyone but its own crew. */
 export const URGENT_TO_CREW = "urgent is a lead's word to its own crew: say it without urgent, and it comes when they are free";
 
-/** Whether a message may go into a running turn: the founder's own words, and what a lead marked urgent. */
+/** Whether a message goes into a running turn whatever else waits: the founder's own words, and what a lead marked urgent. A lead's answers go too (`intoTurn`). */
 const goesIn = (row: Row): boolean => byFounder(row) || Number(row.urgent) === 1;
 const byFounder = (row: Row): boolean => !row.from_agent_id && !row.from_office;
 
@@ -133,8 +133,24 @@ function nextBatch(rows: Row[], at: number, hold = false): Row[] {
   return rows.filter((row) => now.has(row));
 }
 
-/** Said in a prompt that leaves messages waiting, so its reader knows a later word may be among them. */
-const waitingNote = (waiting: number): string => `${waiting} more ${waiting === 1 ? "waits" : "wait"} for your next turn`;
+/** Said in a prompt that leaves messages waiting, or has more parts after it, so its reader knows a later word may be among them. */
+const moreNote = (waiting: number, following = 0): string => [
+  ...(following ? [`${following} more ${following === 1 ? "follows" : "follow"} this`] : []),
+  ...(waiting ? [`${waiting} more ${waiting === 1 ? "waits" : "wait"} for your next turn`] : []),
+].join(" · ");
+
+/** Messages cut into prompts that go one right after another, in plain age order: each whole, and a new part when one holds no more. */
+function parts(rows: Row[]): Row[][] {
+  const out: Row[][] = [];
+  let room = 0;
+  for (const row of rows) {
+    const size = str(row.text).length + ENTRY_HEAD_CHARS;
+    if (!out.length || size > room || out.at(-1)!.length >= MAX_BATCHED) { out.push([]); room = BATCH_CHARS; }
+    out.at(-1)!.push(row);
+    room -= size;
+  }
+  return out;
+}
 
 /** What Messages is given by whoever builds it (World, from the office's composition root); each is optional for a test of messages alone. */
 export interface MessagesWiring {
@@ -176,6 +192,12 @@ export class Messages {
   private readonly unseen: () => ReadonlySet<string>;
   /** Agents a reply is being typed into; like a message being sent, it keeps them busy. */
   private typingTo = new Set<string>();
+  /**
+   * What this office wrote into a running turn and is not read yet, by its hand-over: more may go in after it. Anything else
+   * on its way is a prompt the session may not have taken up, which nothing may overtake; so, as nothing stored tells the
+   * two apart, is all that an office before this one wrote.
+   */
+  private steered = new Set<string>();
   /** Messages in running turns this office follows to their end, by their hand-over (`handed`). */
   private following = new Set<string>();
   private waiting = new WaitingMessages();
@@ -726,7 +748,7 @@ export class Messages {
       const take = this.db.prepare("UPDATE message_deliveries SET state = 'delivered', error = NULL, updated_at = ? WHERE message_id = ? AND agent_id = ? AND state = 'queued'");
       const at = this.now().toISOString();
       const taken = waiting.filter((row) => Number(take.run(at, str(row.id), agent.id).changes) > 0);
-      return [taken.length ? this.combined(taken.map(toSaid), agent, this.world(), 0) : null, onItsWay].filter(Boolean).join("\n\n") || null;
+      return [taken.length ? this.combined(taken.map(toSaid), agent, this.world()) : null, onItsWay].filter(Boolean).join("\n\n") || null;
     });
   }
 
@@ -850,11 +872,13 @@ export class Messages {
       .prepare("SELECT d.agent_id, d.state, d.claim_transport, d.handed, d.updated_at AS queued_at, m.* FROM message_deliveries d JOIN messages m ON m.id = d.message_id WHERE d.state IN ('queued', 'sending') ORDER BY m.rowid")
       .all() as Row[];
     const busy = new Set<string>([...this.typingTo, ...this.held()]);
+    /** Busy only with what a running turn has still to read: no prompt is typed to them, but more may go into that turn. */
+    const reading = new Set<string>();
     const queued = new Map<string, Row[]>();
     for (const row of pending) {
       const agentId = str(row.agent_id);
       if (row.state === "sending" && row.handed) void this.follow(str(row.handed));
-      if (row.state === "sending") busy.add(agentId);
+      if (row.state === "sending") (this.steered.has(str(row.handed)) ? reading : busy).add(agentId);
       // Handed to a session's integration: it is that session's to acknowledge, never typed as well.
       else if (row.claim_transport === "integration") continue;
       else queued.set(agentId, [...(queued.get(agentId) ?? []), row]);
@@ -862,11 +886,13 @@ export class Messages {
     const sends: Array<Promise<void>> = [];
     for (const { paneId, reply } of this.replies?.typeable() ?? []) {
       const agent = state.agents.find((a) => a.paneId === paneId);
-      if (!agent || busy.has(agent.id)) continue;
+      if (!agent || busy.has(agent.id) || reading.has(agent.id)) continue;
       // The office's own word on a card waits out a usage limit, as its messages do.
       if (reply.action === "settled" && this.source?.limited?.(paneId)) continue;
+      // It waits for the turn's end, and keeps nothing out of that turn meanwhile.
+      if (!takesPrompt(agent)) continue;
       busy.add(agent.id);
-      if (takesPrompt(agent)) sends.push(this.whenFree(agent, () => this.typeReply(reply, agent)));
+      sends.push(this.whenFree(agent, () => this.typeReply(reply, agent)));
     }
     for (const [agentId, rows] of queued) {
       if (busy.has(agentId)) continue;
@@ -887,14 +913,20 @@ export class Messages {
         continue;
       }
       if (agent?.paneId && takesPrompt(agent)) {
+        if (reading.has(agentId)) continue;
         // Its harness would refuse them and they would be used up: they wait for the reset, the founder's own do not.
         // One its harness stopped is started by what needs action, or the office's own word after the reset, never by a note.
         const hold = quiet.has(agentId) || Boolean(agent.stoppedWhy);
         const batch = nextBatch(this.source?.limited?.(agent.paneId) ? rows.filter(byFounder) : rows, this.now().getTime(), hold);
         if (batch.length) sends.push(this.whenFree(agent, () => this.send(batch, agent, state, rows.length - batch.length)));
       } else if (agent?.paneId && this.source?.canSteer?.(agent.paneId)) {
-        const batch = nextBatch(rows.filter(goesIn), this.now().getTime());
-        if (batch.length) this.handOver(batch, agent, state, rows.length - batch.length);
+        // All of it now, in as many parts as its length needs: nothing that goes in waits behind what went in before it.
+        const going = this.intoTurn(rows, agent, state);
+        let following = going.length;
+        for (const part of parts(going)) {
+          following -= part.length;
+          if (!this.handOver(part, agent, state, moreNote(rows.length - going.length, following))) break;
+        }
       }
     }
     await Promise.all(sends);
@@ -944,30 +976,53 @@ export class Messages {
   }
 
   /**
-   * Writes the founder's words, or a lead's urgent ones, into a turn that runs (sessions the office runs only). They stay
+   * Which of an agent's waiting messages go into its running turn, oldest first: the founder's words, what its lead marked
+   * urgent, and its lead's answers to the last thing it said to them on a thread. What else that lead said before such an
+   * answer goes with it, so a later word is never read before an earlier one. Not what needs no action, nor anyone else's.
+   */
+  private intoTurn(rows: Row[], agent: WorldAgent, state: WorldState): Row[] {
+    const lead = agent.teamId && agent.role !== "lead" ? state.agents.find((a) => a.teamId === agent.teamId && a.role === "lead")?.id : undefined;
+    const leads = (row: Row): boolean => lead !== undefined && row.from_agent_id === lead && !needsNoAction(row);
+    const last = rows.findLastIndex((row) => leads(row) && this.answers(row, agent.id));
+    return rows.filter((row, i) => goesIn(row) || (i <= last && leads(row)));
+  }
+
+  /** Whether a message answers `agentId`: on its thread, the last word between the two before it was the agent's. (metrics/answers.ts counts by the same rule.) */
+  private answers(row: Row, agentId: string): boolean {
+    const before = this.db.prepare(`SELECT m.from_agent_id FROM messages m JOIN message_deliveries d ON d.message_id = m.id
+      WHERE m.thread_id = ? AND m.rowid < (SELECT rowid FROM messages WHERE id = ?) AND m.from_office = 0
+        AND ((m.from_agent_id = ? AND d.agent_id = ?) OR (m.from_agent_id = ? AND d.agent_id = ?)) ORDER BY m.rowid DESC LIMIT 1`)
+      .get(opt(row.thread_id), str(row.id), agentId, str(row.from_agent_id), str(row.from_agent_id), agentId) as Row | undefined;
+    return before?.from_agent_id === agentId;
+  }
+
+  /**
+   * Writes what goes into a turn that runs (`intoTurn`) into it (sessions the office runs only); false when nothing was written. They stay
    * `sending`, on their way, for as long as the turn needs to read them, and `follow` says how it ended. Nothing awaits it: a
    * tool call may take many minutes, and the office goes on.
    */
-  private handOver(rows: Row[], agent: WorldAgent, state: WorldState, waiting: number): void {
+  private handOver(rows: Row[], agent: WorldAgent, state: WorldState, more: string): boolean {
     const uuid = randomUUID();
     const handed = `${agent.paneId} ${uuid}`;
     const claim = this.db.prepare("UPDATE message_deliveries SET state = 'sending', handed = ?, updated_at = ? WHERE message_id = ? AND agent_id = ? AND state = 'queued' AND claim_transport IS NULL");
     const claimed = rows.filter((row) => claim.run(handed, this.now().toISOString(), str(row.id), agent.id).changes > 0);
     const messages = claimed.map(toSaid);
-    if (!messages.length) return;
+    if (!messages.length) return false;
     let written = false;
     try {
-      written = this.source!.steer!(agent.paneId!, this.combined(messages, agent, state, waiting), saidBy(messages), uuid);
+      written = this.source!.steer!(agent.paneId!, this.combined(messages, agent, state, more), saidBy(messages), uuid);
     } finally {
       if (!written) {
         const back = this.db.prepare("UPDATE message_deliveries SET state = 'queued', handed = NULL, updated_at = ? WHERE message_id = ? AND agent_id = ? AND handed = ?");
         for (const row of claimed) back.run(str(row.queued_at), str(row.id), agent.id, handed);
       }
     }
-    if (!written) return;
+    if (!written) return false;
+    this.steered.add(handed);
     this.undelivered.drained();
     this.changed(true);
     void this.follow(handed);
+    return true;
   }
 
   /**
@@ -982,6 +1037,7 @@ export class Messages {
       const [handle, uuid] = handed.split(" ") as [string, string];
       const end = await this.source.taken(handle, uuid);
       if (!end) return;
+      this.steered.delete(handed);
       const [to, error] = end.taken ? ["delivered", null] : end.again ? ["queued", null] : ["failed", `Not confirmed: ${end.why}`];
       const rows = this.db.prepare("SELECT d.agent_id, m.* FROM message_deliveries d JOIN messages m ON m.id = d.message_id WHERE d.handed = ? AND d.state = 'sending'").all(handed) as Row[];
       const done = this.db.prepare("UPDATE message_deliveries SET state = ?, error = ?, handed = NULL, updated_at = ? WHERE handed = ? AND state = 'sending'")
@@ -1031,7 +1087,7 @@ export class Messages {
     let starting = false;
     if (handed) this.following.add(handed); // This send's own to settle, until it leaves it to `follow`.
     try {
-      await this.source.prompt(agent.paneId!, this.combined(messages, agent, state, waiting), saidBy(messages), uuid);
+      await this.source.prompt(agent.paneId!, this.combined(messages, agent, state, moreNote(waiting)), saidBy(messages), uuid);
     } catch (err) {
       if (handed && err instanceof UnconfirmedError) {
         this.following.delete(handed);
@@ -1064,12 +1120,12 @@ export class Messages {
    * entry headed by who sent it, how long ago and, from an agent, "not founder approval". Every message is whole; how
    * many still wait is said in the tag.
    */
-  private combined(messages: Message[], agent: WorldAgent, state: WorldState, waiting: number): string {
+  private combined(messages: Message[], agent: WorldAgent, state: WorldState, note = ""): string {
     const at = this.now().getTime();
     if (this.talkOf(agent.id) === 2) {
       const text = this.typedV2(messages, agent, state, at);
-      if (!waiting) return text;
-      return `${text}\n\n${render(envelopeFor("notice", `t${randomUUID().replaceAll("-", "")}`, { by: "office", about: "messages" }), `${waitingNote(waiting)}.`)}`;
+      if (!note) return text;
+      return `${text}\n\n${render(envelopeFor("notice", `t${randomUUID().replaceAll("-", "")}`, { by: "office", about: "messages" }), `${note}.`)}`;
     }
     const entries = messages.map((message) => {
       const images = message.images.map((id) => join(this.uploads?.dir ?? "", id));
@@ -1078,14 +1134,14 @@ export class Messages {
     });
     if (entries.length === 1) {
       const { message, images, work } = entries[0]!;
-      return prompt(message, agent, state, work, images, waiting);
+      return prompt(message, agent, state, work, images, note);
     }
     const head = (entry: (typeof entries)[number]) => {
       const d = entry.described;
       return `${d.label}, ${ago(at - Date.parse(entry.message.createdAt))}${[...d.notes, ...(d.agent ? ["not founder approval"] : [])].map((n) => ` · ${n}`).join("")}`;
     };
     const body = entries.map((entry) => `${head(entry)}:\n${entry.described.body}`).join("\n\n");
-    const more = waiting ? ` · ${waitingNote(waiting)}` : "";
+    const more = note ? ` · ${note}` : "";
     const senders = [...new Set(entries.map((e) => e.described.label))];
     const agents = entries.some((e) => e.described.agent);
     if (entries.every((e) => e.described.notice)) return `[office notice · ${entries.length}, newest last${more}]\n${body}`;
@@ -1310,9 +1366,9 @@ export function recipients(state: WorldState, team: Team, speaker: string | null
  * a Claude pane and pastes the rest (herdr.ts), and Pi, hooks and desktop sessions read the two inline. A body is
  * never part of the first line, so nothing a sender writes can pass for the office's tag.
  */
-export function prompt(message: Message, agent: WorldAgent, state: WorldState, work: Work | null, images: string[] = [], waiting = 0): string {
+export function prompt(message: Message, agent: WorldAgent, state: WorldState, work: Work | null, images: string[] = [], note = ""): string {
   const d = describe(message, agent, state, work, images);
-  const tag = singleTag(d, waiting);
+  const tag = singleTag(d, note);
   return d.body ? `${tag}\n${d.body}` : tag;
 }
 
@@ -1426,8 +1482,8 @@ function ago(ms: number): string {
 const tagText = (text: string): string => text.replace(/[\p{Cc}[\]·→]/gu, " ").replace(/\s+/g, " ").trim() || "?";
 
 /** The tag of a single message, typed: `[office · Samir, lead of Mission Control · not founder approval · reply: <inbox> say Samir]`. */
-function singleTag(d: Described, waiting = 0): string {
-  const more = waiting ? [waitingNote(waiting)] : [];
+function singleTag(d: Described, note = ""): string {
+  const more = note ? [note] : [];
   if (d.notice) return `[${["office notice", ...d.notes, ...more].join(" · ")}]`;
   return `[office · ${[d.from, ...d.notes, ...(d.agent ? ["not founder approval"] : []), ...more, ...(d.reply ? [`reply: ${d.reply}`] : [])].join(" · ")}]`;
 }

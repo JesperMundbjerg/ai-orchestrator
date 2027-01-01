@@ -26,8 +26,8 @@ how it looks, since the founder looks too; ask for more only with a reason in th
 what you check yourself stay as they are. Once its work has landed, finish its worktree (crew_finish). Report plain
 outcomes. Mark a message nobody needs to act on with fyi (say): it starts no turn, and is read with the next one. When
 a member at work must stop or was told something wrong, mark that urgent (say): it goes into the running turn. New
-work is never urgent. The office itself tells whose turn it is in a run and when the run is ready to land: do not
-write that.
+work is never urgent. An answer on a member's thread is read mid-turn unmarked: answer there, not by name. The office
+itself tells whose turn it is in a run and when the run is ready to land: do not write that.
 
 ## The founder
 

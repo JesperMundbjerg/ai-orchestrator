@@ -157,7 +157,7 @@ export const OFFICE_TOOLS: readonly OfficeTool[] = [
       interim: Type.Optional(Type.Boolean({ description: "on a founder item: progress, your answer still owed" })),
       settles: Type.Optional(Type.Boolean({ description: "on a decision: the founder's words decided it" })),
       fyi: Type.Optional(Type.Boolean({ description: "nobody needs to act on it" })),
-      urgent: Type.Optional(Type.Boolean({ description: "lead to crew: read mid-turn" })),
+      urgent: Type.Optional(Type.Boolean({ description: "lead to crew: read mid-turn, as your answer on their thread is anyway" })),
     }),
     async run({ to, thread, text, interim, settles, fyi, urgent }, context) {
       if (to !== undefined && thread !== undefined) refuse("say to a name or on a thread, not both");

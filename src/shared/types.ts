@@ -1124,7 +1124,7 @@ export interface Message {
   thread?: string;
   /** Its sender said nobody needs to act on it (`say` with `fyi`): it comes with the next turn, and starts none for 9 minutes, or at all once the agent has been quiet for an hour. */
   fyi?: boolean;
-  /** Its sender, the lead of who it is for, marked it urgent (`say` with `urgent`): it goes into a running turn. */
+  /** Its sender, the lead of who it is for, marked it urgent (`say` with `urgent`): it goes into a running turn, as that lead's answer to the member's last word on a thread does unmarked. */
   urgent?: boolean;
   /** A crew member's report to its lead (`report`), as its fields; `text` is the same report as the lead reads it. */
   report?: CrewReport;
