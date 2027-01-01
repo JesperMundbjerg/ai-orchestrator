@@ -79,6 +79,11 @@ export type OfficeInputs = Pick<InboxState, "projects" | "tasks"> & {
 
 type ServedHandles = (session: Binding) => string | null;
 
+/** office_settings: since when an agent's replies bring an answered card back to read; earlier ones never do. */
+const REPLIES_SINCE = "item-replies.since";
+/** The answers that are a choice: words written with one ask for the agent's reply (`Inbox.toRead`). */
+const CHOICES: ReadonlySet<ReplyAction> = new Set(["choose", "accept", "request_changes"]);
+
 /** How many lines of item conversation the office timelines get: the newest, both sides together. */
 const ITEM_TALK_SHOWN = 200;
 
@@ -88,6 +93,8 @@ export class Inbox {
   private presence: PresenceSource;
   private now: () => Date;
   private claimOwner = randomUUID();
+  /** When this database first ran with replies to read. */
+  private readonly repliesSince: string;
   /** Images you paste into an answer or a message, kept beside the attachments in the data directory. */
   readonly uploads: Uploads;
   /** The office's assigned project, if known; otherwise the submitting session's worktree. */
@@ -114,6 +121,8 @@ export class Inbox {
     this.now = now;
     mkdirSync(filesDir, { recursive: true });
     this.uploads = new Uploads(join(filesDir, "..", "uploads"));
+    this.db.prepare("INSERT OR IGNORE INTO office_settings (key, value, updated_at) VALUES (?, ?, ?)").run(REPLIES_SINCE, JSON.stringify(this.iso()), this.iso());
+    this.repliesSince = JSON.parse(str((this.db.prepare("SELECT value FROM office_settings WHERE key = ?").get(REPLIES_SINCE) as Row).value)) as string;
     // A pane attempt belongs to the stopped process, not to a polling integration. Its
     // outcome is unknown: expose failure and require explicit Retry rather than reroute it.
     const interrupted = this.db.prepare(`SELECT r.*, i.task_id FROM replies r JOIN items i ON i.id = r.item_id
@@ -734,8 +743,10 @@ export class Inbox {
                   (SELECT e.id FROM evidence e WHERE e.item_id = i.id AND e.revision = i.revision AND e.kind = 'image' ORDER BY e.rowid LIMIT 1) AS thumb
                 FROM items i
                 WHERE i.state NOT IN ('resolved', 'withdrawn') OR i.updated_at >= ?
+                  -- An old closed item with an unread answer may still be a reply to read.
+                  OR i.id IN (SELECT m.item_id FROM item_messages m WHERE m.seen_at IS NULL AND m.kind = 'answer' AND m.created_at >= ?)
                 ORDER BY i.updated_at DESC`)
-      .all(new Date(this.now().getTime() - 7 * 86_400_000).toISOString()) as Row[];
+      .all(new Date(this.now().getTime() - 7 * 86_400_000).toISOString(), this.repliesSince) as Row[];
     const items: ItemSummary[] = rows.map((r) => {
       const item = toItem(r);
       const { replies, messages } = this.conversation(item.id);
@@ -746,6 +757,7 @@ export class Inbox {
         thumbnail: r.thumb ? `/files/${str(r.thumb)}` : null,
         lastReply: replies.at(-1) ?? null,
         thread: threadOf(item, replies, messages),
+        ...this.toRead(item, replies, messages),
       };
     });
     const handles = this.servedHandles();
@@ -802,6 +814,7 @@ export class Inbox {
       replies,
       messages,
       thread: threadOf(item, replies, messages),
+      ...this.toRead(item, replies, messages),
       history: (this.db.prepare("SELECT * FROM events WHERE item_id = ? ORDER BY id").all(itemId) as Row[]).map(toEvent),
     };
   }
@@ -812,6 +825,20 @@ export class Inbox {
       replies: (this.db.prepare("SELECT * FROM replies WHERE item_id = ? ORDER BY created_at, rowid").all(itemId) as Row[]).map((r) => this.toReply(r)),
       messages: (this.db.prepare("SELECT * FROM item_messages WHERE item_id = ? ORDER BY created_at, rowid").all(itemId) as Row[]).map(toItemMessage),
     };
+  }
+
+  /**
+   * The founder chose on this revision with words, and the agent has answered since: the card shows in Needs you until
+   * that is read (`markSeen`). Only a view of stored facts: the item stays answered, so nothing that reads its state
+   * sees a difference. An item that waits on the founder is listed as itself, and Approve all writes no words of theirs.
+   */
+  private toRead(item: Item, replies: readonly Reply[], messages: readonly ItemMessage[]): Pick<ItemSummary, "toRead"> {
+    if (item.state === "needs_attention" || item.state === "snoozed") return {};
+    const answer = replies.findLast((r) => r.revision === item.revision && r.action !== "discuss");
+    if (!answer || !CHOICES.has(answer.action) || !answer.text) return {};
+    const message = messages.findLast((m) => m.kind === "answer" && !m.seenAt && m.createdAt >= answer.createdAt && m.createdAt >= this.repliesSince);
+    if (!message || this.db.prepare("SELECT 1 FROM replies WHERE id = ? AND automatic = 1").get(answer.id)) return {};
+    return { toRead: { answer, message } };
   }
 
   /** The founder has seen the agent's messages on an item: its unread marker goes. */

@@ -1,4 +1,4 @@
-import type { ItemDetail } from "../../shared/types.ts";
+import type { ItemDetail, ItemSummary } from "../../shared/types.ts";
 export { recommendedOption } from "../../shared/recommended-option.ts";
 
 /**
@@ -15,6 +15,20 @@ export function decisionAnswer({ item, replies, messages = [] }: Pick<ItemDetail
   const reply = current.findLast((r) => r.action === "choose" || r.action === "answer") ?? words ?? current.find((r) => r.action === "discuss");
   if (!reply) return null;
   return reply.action === "choose" ? item.options.find((o) => o.id === reply.choice)?.label ?? reply.choice : reply.text || "Message with images";
+}
+
+export interface ReplyCard { heading: string; note: string; did: string; yours: string; theirs: string }
+
+/**
+ * What a card that is back for its reply says (`toRead`): that there is a reply to read and nothing to decide, what
+ * you answered and wrote, and what the agent said since. Null for every other card.
+ */
+export function replyCard({ type, options, toRead }: Pick<ItemSummary, "type" | "options" | "toRead">): ReplyCard | null {
+  if (!toRead) return null;
+  const { answer, message } = toRead;
+  const did = answer.action === "choose" ? `You chose ${options.find((o) => o.id === answer.choice)?.label ?? answer.choice}`
+    : answer.action === "accept" ? (type === "try" ? "You approved" : "You accepted") : "You asked for changes";
+  return { heading: "Reply to read", note: "Nothing new to decide", did, yours: answer.text, theirs: message.text };
 }
 
 /** What the answer area says, by what the card is and whether words are written. */

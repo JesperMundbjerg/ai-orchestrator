@@ -365,11 +365,11 @@ export function AgentPanel({ agent, world, state, waiting, asking, onConversatio
 
       {items.length || asking.length ? (
         <div className="agent-waiting">
-          <div className="section-label">Waiting for you</div>
+          <div className="section-label">{!asking.length && items.every((i) => i.toRead) ? "Replies to read" : "Waiting for you"}</div>
           {asking.map((p) => <PermissionCard key={p.id} item={p} compact />)}
           {items.map((i) => (
             <button key={i.id} className="waiting-item" onClick={() => onAnswer(i.id)}>
-              <CardBadge kind={i.type}>{TYPE_LABEL[i.type]}</CardBadge> {i.title}
+              <CardBadge kind={i.type}>{TYPE_LABEL[i.type]}</CardBadge> {i.title}{i.toRead ? <span className="muted"> · reply to read</span> : null}
             </button>
           ))}
         </div>
@@ -459,7 +459,7 @@ export function AnswerModal({ detail, agent, agents, inLine = true, position, of
   onClose: () => void;
 }) {
   const who = agent ? agents.get(agent) : null;
-  const heading = answerHeading({ inLine, asker: who?.name ?? null, item: detail?.item ?? null, owner: detail ? agentName(detail.task) : null, position, of });
+  const heading = answerHeading({ inLine, asker: who?.name ?? null, item: detail?.item ?? null, owner: detail ? agentName(detail.task) : null, position, of, reply: !!detail?.toRead });
   // The reply bar of a try or review sits below what scrolls, so it never covers the card (ItemDetailView replyBar).
   const [foot, setFoot] = useState<HTMLDivElement | null>(null);
   return (

@@ -6,6 +6,8 @@ import { filterCounts, SORT_EXPLANATION, type Entry, type Filter } from "../queu
 import { Owner } from "./Owner.tsx";
 import { PermissionQueueCard } from "./PermissionCard.tsx";
 import { agentName } from "../turn.ts";
+import { replyCard } from "./decision.ts";
+import { ReplyExcerpt } from "./ItemThread.tsx";
 
 const FILTERS: Array<{ id: Filter; label: string }> = [
   { id: "all", label: "All" },
@@ -70,6 +72,8 @@ function ItemCard({ entry: { item, task, project }, selected, onSelect }: { entr
   const name = agentName(task);
   // You wrote on it: the agent owes the answer, though the item stays here with you.
   const theirs = item.thread.turn === "agent";
+  // Back for the agent's reply to your answer: both are shown, and there is nothing to choose.
+  const reply = replyCard(item);
   return (
     <button className={`card ${selected ? "selected" : ""}`} onClick={onSelect} aria-current={selected}>
       <div className="card-top">
@@ -81,16 +85,18 @@ function ItemCard({ entry: { item, task, project }, selected, onSelect }: { entr
         <div className="card-text">
           <div className="card-title">{item.title}</div>
           {/* A decision is read whole: its request in full, unclamped, so the list never cuts off what the choice is about. */}
-          {item.type === "decide" ? <div className="card-context decide-context">{item.request || item.context || task.lastDecision}</div>
+          {reply ? <ReplyExcerpt reply={reply} name={name} />
+            : item.type === "decide" ? <div className="card-context decide-context">{item.request || item.context || task.lastDecision}</div>
             : <div className="card-context">{item.request ? firstSentence(item.request) : item.fixed ? `Fixed: ${item.fixed}` : item.context || task.lastDecision}</div>}
         </div>
         {item.thumbnail ? <img className="thumb" src={item.thumbnail} alt="" loading="lazy" /> : null}
       </div>
       <div className="card-foot">
         <Owner task={task} compact />
-        {theirs ? <span className="turn-chip them">Waiting for {name}'s answer</span>
+        {reply ? <><span className="unread-pill">{reply.heading}</span><span className="muted">{reply.note}</span></>
+          : theirs ? <span className="turn-chip them">Waiting for {name}'s answer</span>
           : <span className={item.blocking ? "blocking" : "muted"}>{item.blocking ? "Agent waiting on this" : "Agent continuing"}</span>}
-        {item.thread.unread ? <span className="unread-pill">{item.thread.unread === 1 ? "1 new" : `${item.thread.unread} new`} from {name}</span> : null}
+        {item.thread.unread && !reply ? <span className="unread-pill">{item.thread.unread === 1 ? "1 new" : `${item.thread.unread} new`} from {name}</span> : null}
         {item.videoCount ? <span className="video-badge">▶ {item.videoCount === 1 ? "Video" : `${item.videoCount} videos`}</span> : null}
         {item.revision > 1 ? <span className="muted">rev {item.revision}</span> : null}
         {item.backedAt ? <span className="muted">sent to the back</span> : null}

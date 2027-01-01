@@ -8,7 +8,7 @@ import { HARNESS_INFO } from "../../shared/harnesses.ts";
 import { queueSections } from "../components/queueOrder.ts";
 import { TYPE_LABEL } from "../format.ts";
 import { asker, permissionTitle, waitingPermissions } from "../permissions.ts";
-import { needsYou } from "../queue.ts";
+import { needsYou, waitingSince } from "../queue.ts";
 
 export interface MiniEntry {
   /** Tells it from every other card and comment. */
@@ -34,7 +34,7 @@ export interface Waiting {
 const itemFrom = (task: Task, project: string) =>
   `${task.agent?.name ?? task.presence?.name ?? HARNESS_INFO[task.binding.harness].label} · ${project}`;
 const item = (i: ItemSummary, task: Task, project: string): MiniEntry =>
-  ({ key: `item:${i.id}`, kind: "item", id: i.id, label: TYPE_LABEL[i.type], title: i.title, from: itemFrom(task, project), since: i.updatedAt, back: i.backedAt !== null });
+  ({ key: `item:${i.id}`, kind: "item", id: i.id, label: i.toRead ? "Reply" : TYPE_LABEL[i.type], title: i.title, from: itemFrom(task, project), since: waitingSince(i), back: i.backedAt !== null });
 const permission = (p: PermissionItem): MiniEntry =>
   ({ key: `permission:${p.id}`, kind: "permission", id: p.id, label: "Permission", title: permissionTitle(p), from: asker(p), since: p.createdAt, back: false });
 const comment = (c: PageComment): MiniEntry =>

@@ -14,16 +14,22 @@ export interface Entry {
 
 export const SORT_EXPLANATION = "Pinned projects first, then items an agent is waiting on, then the longest waiting. Items you sent to the back come last.";
 
+/** An item an agent is stopped on: one you have yet to answer. A reply to read stops nobody. */
+const holds = (item: ItemSummary) => item.blocking && !item.toRead;
+/** Since when it has waited on you: a reply to read since the reply came. */
+export const waitingSince = (item: ItemSummary) => item.toRead?.message.createdAt ?? item.updatedAt;
+
+/** What needs you: the items waiting for your answer, and the answered ones with a reply to read (`toRead`). */
 export function needsYou(state: InboxState, filter: Filter, projectId: string | null): Entry[] {
   return entries(state)
-    .filter(({ item }) => item.state === "needs_attention")
+    .filter(({ item }) => item.state === "needs_attention" || item.toRead !== undefined)
     .filter(({ item, project }) => (filter === "all" || item.type === filter) && (!projectId || project.id === projectId))
     .sort((a, b) =>
       Number(a.item.backedAt !== null) - Number(b.item.backedAt !== null) ||
       (a.item.backedAt ?? "").localeCompare(b.item.backedAt ?? "") ||
       Number(b.project.pinned) - Number(a.project.pinned) ||
-      Number(b.item.blocking) - Number(a.item.blocking) ||
-      a.item.updatedAt.localeCompare(b.item.updatedAt));
+      Number(holds(b.item)) - Number(holds(a.item)) ||
+      waitingSince(a.item).localeCompare(waitingSince(b.item)));
 }
 
 /**

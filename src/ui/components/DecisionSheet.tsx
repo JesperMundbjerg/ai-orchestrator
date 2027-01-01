@@ -4,7 +4,7 @@ import { useItemDetail } from "../hooks.ts";
 import { needsYou } from "../queue.ts";
 import { ItemDetailView } from "./ItemDetail.tsx";
 import { PermissionCard } from "./PermissionCard.tsx";
-import { decisionAnswer } from "./decision.ts";
+import { decisionAnswer, replyCard } from "./decision.ts";
 
 /**
  * Keep this visit's receipts in place as the live queue loses answered items. `asking`: the permission requests waiting on
@@ -17,6 +17,9 @@ export function DecisionSheet({ state, tick, projectId, selectedId, asking = [],
   const [seen, setSeen] = useState(() => waiting.map(({ item }) => item.id));
   const root = useRef<HTMLElement>(null);
   const completion = useRef<HTMLParagraphElement>(null);
+  // Cards that came back for a reply this visit: one the agent has closed stays too, once read.
+  const replied = useRef(new Set<string>()).current;
+  for (const { item } of waiting) if (item.toRead) replied.add(item.id);
   const ids = [...new Set([...seen, ...waiting.map(({ item }) => item.id), ...(selectedId ? [selectedId] : [])])];
   useEffect(() => {
     if (ids.some((id) => !seen.includes(id))) setSeen(ids);
@@ -24,7 +27,7 @@ export function DecisionSheet({ state, tick, projectId, selectedId, asking = [],
   const visible = ids.filter((id) => {
     const item = state.items.find((item) => item.id === id);
     const task = state.tasks.find((task) => task.id === item?.taskId);
-    return item && task && ["needs_attention", "answer_queued", "delivered"].includes(item.state);
+    return item && task && (["needs_attention", "answer_queued", "delivered"].includes(item.state) || replied.has(id));
   });
   // What you sent to the back sinks below the rest, in the order you sent it; everything else keeps its place.
   const backedAt = (id: string) => { const item = state.items.find((item) => item.id === id); return item?.state === "needs_attention" ? item.backedAt : null; };
@@ -54,7 +57,7 @@ export function DecisionSheet({ state, tick, projectId, selectedId, asking = [],
         {asking.length ? <section className="permission-sheet" aria-label="Asking before a tool call">{asking.map((p) => <PermissionCard key={p.id} item={p} />)}</section> : null}
         {visible.map((id) => <SheetCard key={id} id={id} tick={tick} selected={id === selectedId} onReady={() => focus(id)} onNext={() => advance(id)} othersWaiting={waiting.length + other.length > 1} />)}
         {other.length ? <section className="decision-other"><h2>Also waiting for you</h2>{other.map(({ item }) => (
-          <button className="ghost" key={item.id} onClick={() => onOpen(item.id)}><span className={`type ${item.type}`}>{item.type === "try" ? "Try it" : "Milestone"}</span>{item.title}</button>
+          <button className="ghost" key={item.id} onClick={() => onOpen(item.id)}><span className={`type ${item.type}`}>{item.type === "try" ? "Try it" : "Milestone"}</span>{item.title}{item.toRead ? <span className="unread-pill">{replyCard(item)!.heading}</span> : null}</button>
         ))}</section> : null}
       </div>
     </main>
@@ -66,10 +69,14 @@ function SheetCard({ id, tick, selected, onReady, onNext, othersWaiting }: { id:
   const detail = useItemDetail(id, tick + refresh);
   const advance = useRef(false);
   const focused = useRef(false);
+  // A card back for its reply opens only if it was back when you came to it: a reply arriving later leaves it shut,
+  // so that the sheet drawing it never reads it.
+  const [opened, setOpened] = useState<boolean | null>(null);
   useEffect(() => {
-    if (selected && detail && !focused.current) { onReady(); focused.current = true; }
-    if (!selected) focused.current = false;
+    if (!selected) { focused.current = false; if (opened !== null) setOpened(null); }
+    else if (detail && opened === null) setOpened(detail.toRead !== undefined);
+    else if (detail && !focused.current) { onReady(); focused.current = true; }
     if (advance.current && detail && decisionAnswer(detail) !== null) { advance.current = false; onNext(); }
   });
-  return detail ? <ItemDetailView detail={detail} onNext={onNext} othersWaiting={othersWaiting} onAnswered={() => { advance.current = true; setRefresh((r) => r + 1); }} /> : <p className="muted">Loading question…</p>;
+  return detail ? <ItemDetailView detail={detail} listed={!opened} onNext={onNext} othersWaiting={othersWaiting} onAnswered={() => { advance.current = true; setRefresh((r) => r + 1); }} /> : <p className="muted">Loading question…</p>;
 }

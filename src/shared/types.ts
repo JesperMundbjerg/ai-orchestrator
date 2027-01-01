@@ -306,6 +306,8 @@ export interface ItemSummary extends Item {
   thumbnail: string | null;
   lastReply: Reply | null;
   thread: ItemThread;
+  /** You answered with words and the agent has replied, unread: in Needs you to be read, the item still answered. */
+  toRead?: { answer: Reply; message: ItemMessage };
 }
 
 /** What the office can do with an agent's session from its own pages. */
@@ -490,6 +492,8 @@ export interface ItemDetail {
   /** The agent's messages on the item, oldest first; with replies, the item's conversation. */
   messages: ItemMessage[];
   thread: ItemThread;
+  /** As on ItemSummary. */
+  toRead?: ItemSummary["toRead"];
   history: HistoryEvent[];
   /** Present when a pipeline run presented this revision for its "Founder approves" step. Approve-all never
    * answers it; only the founder's own Accept counts, and a later message does not withdraw it. */

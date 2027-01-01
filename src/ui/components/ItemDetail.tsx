@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { DELIVERY_LABEL } from "../../shared/harnesses.ts";
 import type { Evidence, HistoryEvent, ItemDetail } from "../../shared/types.ts";
@@ -6,12 +6,12 @@ import { api } from "../api.ts";
 import { actionLabel, ago, clock, deliveryLabel, TYPE_LABEL } from "../format.ts";
 import { Images } from "./Attach.tsx";
 import { CardBadge, CardMedia, type CardMediaItem } from "./Card.tsx";
-import { ItemConversation } from "./ItemThread.tsx";
+import { ItemConversation, ReplyExcerpt } from "./ItemThread.tsx";
 import { Owner } from "./Owner.tsx";
 import { PageWalk } from "./PageWalk.tsx";
 import { Respond } from "./Respond.tsx";
 import { VideoEvidence } from "./VideoEvidence.tsx";
-import { decisionAnswer } from "./decision.ts";
+import { decisionAnswer, replyCard } from "./decision.ts";
 import { agentName } from "../turn.ts";
 import "./ItemDetail.css";
 
@@ -27,9 +27,10 @@ const onCard = (e: Evidence, revision: number) => e.revision === revision && (e.
  * onDone moves on once any response to the item has been accepted; without it, onNext does. replyBar is where a try's
  * or review's reply bar goes: left out, it stays at the card's foot (sticky, as in the inbox); an office dialog passes
  * its footer, below what scrolls, so the bar is always in view and covers nothing of the card (null while that footer
- * is not there yet). A decision's options and field are part of its card and stay in it.
+ * is not there yet). A decision's options and field are part of its card and stay in it. listed: drawn as one of a list,
+ * not opened, so an answered card back for its reply stays shut: its thread on screen would count as read.
  */
-export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiting, replyBar }: { detail: ItemDetail; onNext: (() => void) | null; onDone?: () => void; onAnswered?: () => void; othersWaiting?: boolean; replyBar?: HTMLElement | null }) {
+export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiting, replyBar, listed = false }: { detail: ItemDetail; onNext: (() => void) | null; onDone?: () => void; onAnswered?: () => void; othersWaiting?: boolean; replyBar?: HTMLElement | null; listed?: boolean }) {
   const { item, task, project, evidence, replies } = detail;
   const media: CardMediaItem[] = evidence.filter((e) => onCard(e, item.revision)).map((e) => ({
     id: e.id, kind: e.kind as "image" | "video", src: e.href, caption: e.caption, note: `captured ${clock(e.capturedAt)}${e.sourceRevision ? ` · ${e.sourceRevision}` : ""}`,
@@ -48,6 +49,18 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
   const [detailsOpen, setDetailsOpen] = useState(false);
   const activeTab = tabs.some((t) => t.id === tab) ? tab : "context";
 
+  const name = agentName(task);
+  const reply = replyCard({ ...item, toRead: detail.toRead });
+  // Opened to read a reply: it stays open, and says so, after the read takes it out of Needs you.
+  const [opened, setOpened] = useState<typeof reply>(null);
+  useEffect(() => {
+    if (!reply || listed) return;
+    setOpened(reply);
+    setExpandedAnswer(true);
+  }, [reply?.theirs, listed]);
+  const shown = reply ?? opened;
+  const replyLine = shown ? <p className="reply-to-read"><span className="unread-pill">{shown.heading}</span> <span className="muted">{shown.note}: you answered this, and {name} has replied.</span></p> : null;
+
   const openConversation = () =>
     api.openConversation(task.id).then(() => setOpenError(null), (e: Error) => setOpenError(e.message));
 
@@ -59,10 +72,17 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
 
   if (item.type === "decide") {
     const answer = decisionAnswer(detail);
-    const collapsed = answer !== null && !expandedAnswer;
+    // A card back for its reply is shut only while listed, also one the agent has since closed, which has no receipt.
+    const collapsed = !expandedAnswer && (reply ? listed : answer !== null);
     return (
       <article data-decision-id={item.id} className={`item item-card decision-card${collapsed ? " collapsed" : ""}`} aria-label={collapsed ? item.title : undefined} aria-labelledby={collapsed ? undefined : `question-${item.id}`}>
-        {collapsed ? (
+        {collapsed && reply ? (
+          <button className="card" onClick={() => (setOpened(reply), setExpandedAnswer(true))}>
+            <div className="card-top"><span className="unread-pill">{reply.heading}</span><span className="card-where">{reply.note} · {project.name}</span></div>
+            <div className="card-title">{item.title}</div>
+            <ReplyExcerpt reply={reply} name={name} />
+          </button>
+        ) : collapsed ? (
           <button className="decision-receipt" onClick={() => setExpandedAnswer(true)} title={item.title}>
             <span className="receipt-question">{item.title}</span><span className="receipt-answer">Answered: {answer}</span>{unread}<span aria-hidden>⌄</span>
           </button>
@@ -71,13 +91,14 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
             <header className="decision-head">
               <p className="decision-asker"><CardBadge kind="decide">{TYPE_LABEL.decide}</CardBadge> {project.name} · {task.agent?.name ?? task.presence?.name ?? task.presence?.title ?? task.title}{unread}</p>
               <h2 id={`question-${item.id}`} tabIndex={-1}>{item.title}</h2>
+              {replyLine}
               {item.request ? <Prose text={item.request} className="decision-request" /> : null}
             </header>
             <DecisionContext context={item.context} />
             <CardMedia items={media} label={`What ${agentName(task)} shows with this question`} />
             <CardDocuments evidence={evidence.filter((e) => e.revision === item.revision && (e.kind === "document" || e.kind === "url"))} />
             <ItemConversation detail={detail}>
-              {(sending) => closed ? <ClosedNote detail={detail} onNext={onNext} /> : <Respond key={item.revision} detail={detail} {...sending} onNext={onNext} onDone={onDone ?? onNext ?? undefined} othersWaiting={othersWaiting} onOpenPreview={() => (setDetailsOpen(true), setTab("pages"))} onAnswered={() => { setDetailsOpen(false); setExpandedAnswer(false); onAnswered?.(); }} />}
+              {(sending) => closed ? <ClosedNote detail={detail} onNext={onNext} /> : <Respond key={item.revision} detail={detail} {...sending} onNext={onNext} onDone={onDone ?? onNext ?? undefined} othersWaiting={othersWaiting} onOpenPreview={() => (setDetailsOpen(true), setTab("pages"))} onAnswered={() => { setDetailsOpen(false); setExpandedAnswer(false); setOpened(null); onAnswered?.(); }} />}
             </ItemConversation>
             {answer !== null ? <button className="link small" onClick={() => setExpandedAnswer(false)}>Collapse answer</button> : null}
           </>
@@ -127,6 +148,7 @@ export function ItemDetailView({ detail, onNext, onDone, onAnswered, othersWaiti
           <span className="muted">revision {item.revision} · {ago(item.updatedAt)}</span>
         </div>
         <h2>{item.title}{unread}</h2>
+        {replyLine}
         {item.request ? <p className="request">{item.request}</p> : null}
       </header>
 

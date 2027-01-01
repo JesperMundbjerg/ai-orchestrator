@@ -119,6 +119,16 @@ export function WorldView({ state, ticks, opening, onOpened, onLeave, onCrewGuid
     return out;
   }, [world, entries]);
 
+  // The team's and the caller's cards are about who is stuck on you: a reply to read stops nobody, and must not
+  // stand in for a question in their terminal.
+  const asks = useMemo(() => {
+    const replies = new Set(entries.flatMap((e) => (e.item.toRead ? [e.item.id] : [])));
+    return new Map([...waiting].flatMap(([id, w]) => {
+      const itemIds = w.itemIds.filter((i) => !replies.has(i));
+      return itemIds.length ? [[id, { ...w, itemIds, count: itemIds.length, type: entries.find((e) => e.item.id === itemIds[0])!.item.type }] as const] : [];
+    }));
+  }, [waiting, entries]);
+
   // Agents already here when the office opens are at their places; later arrivals walk in.
   const known = useRef<Set<string> | null>(null);
   const arrivals = useMemo(() => {
@@ -265,7 +275,7 @@ export function WorldView({ state, ticks, opening, onOpened, onLeave, onCrewGuid
         <ReleaseButton tick={tick} />
         {entries.length ? (
           <button className="primary small" onClick={() => setAnswering(entries[0]!.item.id)}>
-            <span>{queue.length} in line · answer<span className="answer-long"> the first</span></span>
+            <span>{queue.length} in line · {entries[0]!.item.toRead ? "read" : "answer"}<span className="answer-long"> the first</span></span>
           </button>
         ) : null}
       </header>
@@ -290,7 +300,7 @@ export function WorldView({ state, ticks, opening, onOpened, onLeave, onCrewGuid
           world={world}
           agents={agents}
           state={state}
-          waiting={waiting}
+          waiting={asks}
           onAgent={setSelected}
           onAnswer={setAnswering}
           onGo={() => {
@@ -330,7 +340,7 @@ export function WorldView({ state, ticks, opening, onOpened, onLeave, onCrewGuid
           call={caller}
           team={teams.get(caller.teamId)!}
           agents={agents}
-          waiting={waiting}
+          waiting={asks}
           tick={tick}
           onOpen={setSelected}
           onDismiss={() => sendBack(caller.key)}

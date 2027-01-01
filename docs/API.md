@@ -163,6 +163,8 @@ The agent answers with the `reply` operation (`inbox reply KEY "text" [--interim
 
 `ItemDetail.messages` lists the agent's messages; `ItemDetail.thread` and `ItemSummary.thread` say whose move the conversation waits on (`founder`, `agent`, `answered`, `closed`), derived by `threadOf` (`src/shared/thread.ts`) from the current revision's replies and the messages, never stored: the newest live reply decides; an unanswered `discuss` (no `answer` message since) is the agent's turn; a failed one is the founder's (`failed`); a new revision answers whatever came before it. `unread` counts agent messages the founder has not seen; `POST /api/items/:id/seen` marks them seen. In `state()` and `detail()` a task carries `agent: {name, status, doing}` when the office knows who runs it, for the card's whose-turn line. `item.answered`, `item.progress` and `item.settled` are the item events.
 
+`ItemSummary.toRead` and `ItemDetail.toRead` are present when an answered card is back in Needs you for its reply: `{answer, message}`, the founder's `choose`, `accept` or `request_changes` reply with `text` at the item's current revision (not Approve all's), and the newest unseen `answer` message on the item since that reply and since the office first ran with this. Derived on each read and never stored: the item's `state` and `revision` stay. `POST /api/items/:id/seen` takes it out. `state()` keeps a resolved or withdrawn item with an unseen answer beyond its usual week.
+
 ## Other implemented routes
 
 These routes use `src/server/request-validation.ts` and domain DTOs in `src/shared/types.ts`; they share the guards/error policy above. No speculative comment/fix/landing routes exist.

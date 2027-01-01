@@ -5,6 +5,7 @@ import { replyDid, threadEntries, type PendingSend, type ThreadEntry } from "../
 import { atBottom } from "../talk/chat.ts";
 import { agentName, itemTurn, type TurnLine } from "../turn.ts";
 import { Images } from "./Attach.tsx";
+import type { ReplyCard } from "./decision.ts";
 
 /** "10:42" today, "12 Dec 10:42" before; the full date and time on hover. */
 export function stamp(iso: string): { text: string; title: string } {
@@ -31,6 +32,16 @@ export function ItemConversation({ detail, children }: { detail: ItemDetail; chi
       <ItemThread detail={detail} pending={live} />
       {children({ onSending: (p) => setPending((all) => [...all, p]), onSendFailed: (id) => setPending((all) => all.filter((p) => p.id !== id)) })}
     </>
+  );
+}
+
+/** On a listed card that is back for a reply: what you answered and wrote, and what the agent said, as the thread's bubbles. */
+export function ReplyExcerpt({ reply, name }: { reply: ReplyCard; name: string }) {
+  return (
+    <div className="chat">
+      <div className="say you"><div className="say-head">{reply.did}</div><div className="say-text">{reply.yours}</div></div>
+      <div className="say them"><div className="say-head"><strong className="say-from">{name}</strong></div><div className="say-text">{reply.theirs}</div></div>
+    </div>
   );
 }
 
