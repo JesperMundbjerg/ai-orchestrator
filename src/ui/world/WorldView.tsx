@@ -55,6 +55,8 @@ export interface Waiting {
   count: number;
   type: ItemType;
   itemIds: string[];
+  /** Every one of them is a reply to read. */
+  replied: boolean;
 }
 
 const NO_METERS: UsageMeter[] = [];
@@ -111,7 +113,8 @@ export function WorldView({ state, ticks, opening, onOpened, onLeave, onCrewGuid
     for (const e of entries) {
       const id = byTask.get(e.task.id);
       if (!id) continue;
-      const w = out.get(id) ?? { count: 0, type: e.item.type, itemIds: [] };
+      const w = out.get(id) ?? { count: 0, type: e.item.type, itemIds: [], replied: true };
+      w.replied &&= e.item.toRead !== undefined;
       w.count++;
       w.itemIds.push(e.item.id);
       out.set(id, w);
@@ -644,7 +647,7 @@ function Scene({ office, plan, world, agents, teams, waiting, arrivals, talk, ca
               agent={a}
               spot={call ?? (home.zone === "meeting" ? home : visit?.spot ?? home)}
               enterFrom={arrivals.has(a.id) ? plan.entrance : null}
-              waiting={w ? { count: w.count, type: w.type } : null}
+              waiting={w ? { count: w.count, type: w.type, replied: w.replied } : null}
               selected={selected === a.id}
               onSelect={onSelect}
               bubble={call ? null : visit?.text ?? talk.bubbles.findLast((b) => b.agentId === a.id)?.text ?? null}

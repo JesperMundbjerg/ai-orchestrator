@@ -41,7 +41,8 @@ interface Props {
   spot: Spot;
   /** Where a newly arrived agent first appears; null places it straight at its spot. */
   enterFrom: Vec2 | null;
-  waiting: { count: number; type: ItemType } | null;
+  /** replied: every card of theirs is a reply to read. */
+  waiting: { count: number; type: ItemType; replied: boolean } | null;
   selected: boolean;
   onSelect: (id: string) => void;
   /** What they are saying; shown once they stand still, so a visitor says it on arrival. */
@@ -126,12 +127,12 @@ function AvatarView({ agent, spot, enterFrom, waiting, selected, onSelect, bubbl
       [
         { text: agent.name, size: 46, color: "#ffffff", weight: 700 },
         waiting
-          ? { text: `waiting for you${waiting.count > 1 ? ` · ${waiting.count}` : ""}`, size: 26, color: "#ffc658" }
+          ? { text: `${waiting.replied ? "replied to you" : "waiting for you"}${waiting.count > 1 ? ` · ${waiting.count}` : ""}`, size: 26, color: "#ffc658" }
           : { text: sub, size: 26, color: out ? team.color : "#c8d0da", weight: out ? 700 : 500 },
       ],
       { width: 512, height: 128, background: "rgba(16,20,28,0.72)", radius: 40 },
     );
-  }, [close, agent.name, agent.project, agent.harness, waiting?.count, spot.zone === "garden" && team ? `${team.name}${team.color}` : null]);
+  }, [close, agent.name, agent.project, agent.harness, waiting?.count, waiting?.replied, spot.zone === "garden" && team ? `${team.name}${team.color}` : null]);
   useEffect(() => () => tag.dispose(), [tag]);
 
   const card = useMemo(
