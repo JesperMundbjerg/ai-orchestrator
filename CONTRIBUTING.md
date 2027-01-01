@@ -50,6 +50,7 @@ It ends with **landed**, **pushed** and **live**, each yes or no with its reason
 
 - `npm run land` shows where things stand and changes nothing. `npm run land -- restart` and `npm run land -- push` do that step alone.
 - `npm run land -- stop` ends a landing that has not reached its fast-forward; after that it refuses and says what is left.
+- The Mac is kept awake until the landing has ended, however it ends, and only while it is plugged in (`caffeinate -s -w` with the landing's process, as the office does while an agent works). On battery it may sleep, and the tests it sleeps through can fail.
 - The landing runs apart from the command, so it goes on when the command is cut off; the same command joins it, or goes on where it ended.
 - `--flaky TESTFILE` reruns that one file alone, once, when nothing else failed. The result names the test that failed first, and says so when the landing before needed it for the same file.
 - Before code with a database migration lands, and again before the restart, it backs up the database and checks the copy; a backup that fails stops it. The records, logs and the last three backups are in `.git/land/`. The backups hold the whole inbox: never share them.

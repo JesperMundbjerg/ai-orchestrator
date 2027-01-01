@@ -28,6 +28,8 @@ export interface LandConfig {
   testAlone: (file: string) => readonly string[];
   /** Builds the pages and restarts the office, from the main checkout. */
   restart: readonly string[];
+  /** Keeps the Mac awake until the worker has ended: its pid is added. */
+  awake: readonly string[];
   database: string;
   office: () => { pid: number; start: number | null } | null;
   answers: () => Promise<boolean>;

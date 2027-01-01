@@ -2,6 +2,7 @@
 // (or joins the one already asked the same), shows its output and ends with its exit code. Killed or cut off, it takes
 // nothing with it: the same command, or `npm run land` alone, finds the worker or its result again.
 
+import { spawn } from "node:child_process";
 import { appendFileSync, closeSync, fstatSync, openSync, readSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -65,16 +66,34 @@ export async function land(c: LandConfig, argv: readonly string[], print: (line:
   } finally { store.close(); }
 }
 
+/**
+ * Keeps the Mac awake for this worker until it has ended, and answers how to let go. A Mac that slept in the middle of the
+ * tests failed a landing (2027-01-01). `-s` counts only on mains power, the founder's rule for staying awake, also when the
+ * plug is pulled or put back on the way. It waits for this process (`-w`), so a worker killed outright leaves none, and it is
+ * in this worker's process group, so a stop ends it too. Without it the landing goes on, and its log says so.
+ */
+function keepAwake(command: readonly string[], say: (line: string) => void): () => void {
+  const failed = (err: Error) => say(`the Mac is not kept awake for this landing: ${err.message}`);
+  try {
+    const child = spawn(command[0]!, [...command.slice(1), String(process.pid)], { stdio: "ignore" });
+    child.on("error", failed);
+    child.unref();
+    return () => { child.kill(); };
+  } catch (err) { failed(err as Error); return () => {}; }
+}
+
 /** Runs in the worker's process: everything it prints is the run's log. */
 async function worker(c: LandConfig, id: string): Promise<number> {
   const store = new LandStore(c.state);
   const run = store.run(id);
   if (!run) throw new Error(`no run ${id}`);
   const say = (line: string) => appendFileSync(run.log, `${clock(Date.now())} ${line}\n`);
+  const letGo = keepAwake(c.awake, say);
   let end: { code: number; result: string };
   try { end = await new Worker(c, store, run, say).work(); } catch (err) { end = { code: 1, result: `STOPPED by a fault: ${(err as Error).stack}` }; }
   store.end(id, end.code, end.result);
   store.close();
+  letGo();
   return end.code;
 }
 

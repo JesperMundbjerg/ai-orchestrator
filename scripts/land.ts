@@ -27,6 +27,7 @@ const config: LandConfig = {
   typecheck: ["npm", "run", "-s", "typecheck"], build: ["npm", "run", "-s", "build"], test: ["npm", "test"],
   testAlone: (file) => [process.execPath, "--test", file],
   restart: [process.execPath, join(main, "scripts/restart-office.ts"), "--build"],
+  awake: ["/usr/bin/caffeinate", "-s", "-w"],
   database: join(data, "inbox.sqlite"),
   office: () => { const pid = listener(port); return pid === null ? null : { pid, start: startOf(pid) }; },
   answers: () => answers(port),

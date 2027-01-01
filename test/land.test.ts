@@ -37,6 +37,13 @@ if (!process.exitCode) {
 }
 `;
 
+/** Stands in for caffeinate, which no test starts: notes its pid and whom it waits for, and ends when that process does. */
+const AWAKE = (dir: string) => `import { appendFileSync } from "node:fs";
+const gone = (pid) => { try { process.kill(Number(pid), 0); return false; } catch { return true; } };
+setInterval(() => { if (gone(process.argv[2]) || gone(process.env.LAND_TEST_PID)) process.exit(0); }, 30);
+appendFileSync(${JSON.stringify(join(dir, "awake"))}, process.pid + " " + process.argv[2] + "\\n");
+`;
+
 interface Said { code: number | null; out: string }
 
 class Scratch {
@@ -59,7 +66,7 @@ class Scratch {
     this.git(this.main, "push", "-q", "origin", "review-inbox:main");
     this.git(this.main, "worktree", "add", "-q", "-b", "lead", this.lead);
     for (const name of ["typecheck", "build", "test", "alone"]) this.put(`${name}.mjs`, TOOL(this.dir, name));
-    this.put("restart.mjs", RESTART(this.dir));
+    this.put("restart.mjs", RESTART(this.dir)); this.put("awake.mjs", AWAKE(this.dir));
     const db = new DatabaseSync(join(this.dir, "inbox.sqlite"));
     db.exec(`CREATE TABLE pipeline_runs (snapshot TEXT); CREATE TABLE pipeline_land_reports (at TEXT);
       CREATE TABLE capture_lease_holders (resource TEXT, agent_name TEXT, expires_at TEXT);`);
@@ -93,6 +100,15 @@ class Scratch {
   /** Where a branch of the remote is; empty without one. */
   remote(branch = "dev"): string { return spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: join(this.dir, "remote.git"), encoding: "utf8" }).stdout.trim(); }
   calls(): string[] { return existsSync(join(this.dir, "calls")) ? readFileSync(join(this.dir, "calls"), "utf8").trim().split("\n") : []; }
+  /** What has kept the Mac awake here: its pid, the process it waits for, and whether it still does. */
+  awake(): { pid: number; waitsFor: number; on: boolean }[] {
+    const lines = existsSync(join(this.dir, "awake")) ? readFileSync(join(this.dir, "awake"), "utf8").trim().split("\n") : [];
+    return lines.map((l) => l.split(" ").map(Number)).map(([pid, waitsFor]) => {
+      let on = true;
+      try { process.kill(pid!, 0); } catch { on = false; }
+      return { pid: pid!, waitsFor: waitsFor!, on };
+    });
+  }
   count(name: string): number { return this.calls().filter((c) => c.startsWith(name)).length; }
   /** The office as started now, on what is checked out, with its pages built from it. */
   goLive(): void {
@@ -406,6 +422,32 @@ describe("npm run land", { concurrency: 4 }, () => {
     assert.equal(no.code, 1); assert.match(no.out, /past its fast-forward, at step "restart, with a build"[\s\S]*left is/);
     s.drop("hold-restart");
     assert.equal((await on.said).code, 0);
+  });
+
+  test("the Mac is kept awake for the worker from its start until it ends: landed, failed, stopped or killed outright", async (t) => {
+    const ends: [name: string, end: (s: Scratch, run: { said: Promise<Said> }) => Promise<unknown>, code: number][] = [
+      ["landed", async (s) => s.drop("hold-test"), 0],
+      ["failed", async (s) => { s.put("test.out", bad(["test/a.test.ts", "one"])); s.drop("hold-test"); }, 1],
+      ["stopped", (s) => s.land("stop"), 1],
+      ["killed", async (s) => { process.kill(s.runs()[0]!.pid!, "SIGKILL"); }, 1],
+    ];
+    for (const [name, end, code] of ends) {
+      const s = new Scratch(t); s.goLive(); s.put("hold-test");
+      const run = s.start(s.lead, s.commit(s.lead, "one", { "src/b.ts": "b\n" }));
+      await s.until("the tests run and the Mac is kept awake", () => s.count("test") === 1 && s.awake().length === 1);
+      assert.deepEqual(s.awake().map(({ waitsFor, on }) => ({ waitsFor, on })), [{ waitsFor: s.runs()[0]!.pid!, on: true }], name);
+      await end(s, run);
+      const said = await run.said;
+      assert.equal(said.code, code, `${name}: ${said.out}`);
+      await s.until(`${name}: nothing keeps the Mac awake any more`, () => !s.awake()[0]!.on);
+      assert.equal(s.awake().length, 1, name);
+    }
+  });
+
+  test("a landing goes on when nothing can keep the Mac awake, and says so", async (t) => {
+    const s = new Scratch(t); s.goLive(); s.put("no-awake");
+    const said = await s.land(s.commit(s.lead, "one", { "src/b.ts": "b\n" }));
+    assert.equal(said.code, 0, said.out); assert.match(said.out, /the Mac is not kept awake for this landing: .*ENOENT/);
   });
 
   test("a stopped run is told as stopped even when its worker is gone before the stop could write it down", async (t) => {

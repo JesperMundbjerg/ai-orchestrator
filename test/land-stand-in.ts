@@ -21,6 +21,7 @@ process.exitCode = await land({
   self: [process.execPath, fileURLToPath(import.meta.url), scratch],
   typecheck: tool("typecheck"), build: tool("build"), test: tool("test"), testAlone: (file) => [...tool("alone"), file],
   restart: tool("restart"),
+  awake: existsSync(at("no-awake")) ? [at("no-such-program")] : tool("awake"),
   database: at("inbox.sqlite"),
   office: () => existsSync(at("office.json")) ? JSON.parse(readFileSync(at("office.json"), "utf8")) as { pid: number; start: number } : null,
   answers: async () => !existsSync(at("silent")),
