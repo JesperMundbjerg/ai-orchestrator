@@ -21,6 +21,8 @@ import { metric, reportIds, scriptOf, type MetricInput, type MetricRun } from ".
 import { PHASES, type Phase } from "./phases.ts";
 import { captureTotals, readCaptures } from "./captures.ts";
 import { commentProjects, commentTiming, readCommentRounds } from "./comments.ts";
+import { readFixLandings } from "./fixlandings.ts";
+import { readLeadAnswers } from "./answers.ts";
 import { measureTrailers, parseMeasureTrailers, trailerCommits } from "./trailers.ts";
 
 const DAY = 86_400_000;
@@ -176,7 +178,8 @@ export class MetricsReports {
     }
 
     // Page comments, and their timing, also file a team nothing above names, by its fix commits (comments.ts).
-    const commentProject = await commentProjects(this.db, teamProject, [...projects.values()].flatMap((p) => (p.root ? [{ project: p.project, root: p.root }] : [])));
+    const repos = [...projects.values()].flatMap((p) => (p.root ? [{ project: p.project, root: p.root }] : []));
+    const commentProject = await commentProjects(this.db, teamProject, repos);
     const leftOut = new Set<string>();
 
     // The founder's returns: still-wrong verdicts on a fix of each page comment to a project's team, change requests on each
@@ -203,12 +206,14 @@ export class MetricsReports {
     const commentRounds = readCommentRounds(this.db, from, to, commentProject);
     for (const r of commentRounds) if (r.project === null) leftOut.add(r.commentId);
     const asOf = Math.min(to, (this.deps.now ?? (() => new Date()))().getTime());
+    const fixLandings = await readFixLandings(commentRounds, repos);
+    const leadAnswers = readLeadAnswers(this.db, from, to, asOf);
     // Each rebase by hand a pipeline run waited on, by the project of its team.
     const rebaseWaits = manualRebases(this.db, { from, to }).flatMap((w) => {
       const project = teamProject.get(w.teamId);
       return project ? [{ project, at: w.at, ms: w.ms }] : [];
     });
-    const input: MetricInput = { runs: metricRuns, landings, comments, commentRounds, asOf, items, rebaseWaits, suites: readSuites(this.db, from, to), landed, from, to };
+    const input: MetricInput = { runs: metricRuns, landings, comments, commentRounds, fixLandings, leadAnswers, asOf, items, rebaseWaits, suites: readSuites(this.db, from, to), landed, from, to };
     // By the project of the holder's team; one of no team, or of a team filed nowhere, counts only in the whole.
     const captures = readCaptures(this.db, from, to).map((h) => ({ ...h, project: (h.teamId && teamProject.get(h.teamId)) || null }));
     return { captures, input, projects, branches, refs, metricRuns, landings, landed, comments, commentRounds, items, leftOut };

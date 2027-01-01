@@ -32,7 +32,7 @@ export function metricLine(m: MetricValue): string {
   // Two significant digits below 1 (one revert in 205 landings is 0.0049, not 0.00).
   const shown = (v: number) => (m.unit === "%" ? v.toFixed(1) : v >= 100 ? count(v) : v >= 1 || v === 0 ? v.toFixed(2) : v.toPrecision(2));
   const value = m.value === null ? "unmeasured" : `${shown(m.value)} ${m.unit}`;
-  const left = m.unknown ? (m.id.startsWith("comment-") ? `, ${m.unknown} rounds the records cannot time` : `, ${m.unknown} runs without tokens left out`) : "";
+  const left = m.unknown ? (/^(comment|fix-landing)-/.test(m.id) ? `, ${m.unknown} rounds the records cannot time` : `, ${m.unknown} runs without tokens left out`) : "";
   return `${m.id.padEnd(40)} ${value} (n ${m.n}${left})`;
 }
 

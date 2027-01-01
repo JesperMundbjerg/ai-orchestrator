@@ -35,6 +35,8 @@ export interface CommentRound {
   /** When work began cannot be told: fixed with no mark kept, or begun before the office kept marks. */
   workUnknown: boolean;
   fixedAt: number | null;
+  /** The commit that fix names, as it was given (fixlandings.ts). */
+  fixCommit: string | null;
   onDevAt: number | null;
   seenAt: number | null;
   seenHow: "marker" | "page" | null;
@@ -96,7 +98,7 @@ async function commitsIn(root: string, shas: readonly string[]): Promise<string[
 export function readCommentRounds(db: DatabaseSync, from: number, to: number, teamProject: ReadonlyMap<string, string>, only: string | null = null): CommentRound[] {
   // A held comment (a group not sent yet) has not reached anyone: its clock has not started.
   const comments = db.prepare("SELECT id, team_id, status, created_at, landing_commit FROM page_comments WHERE status != 'held' AND (? IS NULL OR id = ?)").all(only, only) as Row[];
-  const entries = db.prepare("SELECT kind, verdict, at FROM page_comment_entries WHERE comment_id = ? ORDER BY n");
+  const entries = db.prepare("SELECT kind, verdict, at, commit_sha FROM page_comment_entries WHERE comment_id = ? ORDER BY n");
   const timing = db.prepare("SELECT round, work_at, on_dev_at, seen_at, seen_how FROM page_comment_timing WHERE comment_id = ?");
   // Set when marks began to be kept in an office that had comments already (migration 70).
   const since = db.prepare("SELECT value FROM office_settings WHERE key = 'comments.work-since'").get() as Row | undefined;
@@ -105,12 +107,12 @@ export function readCommentRounds(db: DatabaseSync, from: number, to: number, te
   for (const c of comments) {
     const id = String(c.id); const status = String(c.status);
     const kept = new Map((timing.all(id) as Row[]).map((t) => [Number(t.round), t]));
-    const rounds: Array<{ start: number; fix: number | null; verdict: number | null; sentBack: boolean }> = [{ start: at(c.created_at)!, fix: null, verdict: null, sentBack: false }];
+    const rounds: Array<{ start: number; fix: number | null; commit: string | null; verdict: number | null; sentBack: boolean }> = [{ start: at(c.created_at)!, fix: null, commit: null, verdict: null, sentBack: false }];
     for (const e of entries.all(id) as Row[]) {
       const r = rounds.at(-1)!;
-      if (e.kind === "fix") r.fix = at(e.at);
+      if (e.kind === "fix") { r.fix = at(e.at); r.commit = e.commit_sha == null ? null : String(e.commit_sha); }
       else if (e.kind === "verdict" && r.fix !== null && r.verdict === null) r.verdict = at(e.at);
-      if (e.kind === "verdict" && e.verdict === "still-wrong") { r.sentBack = true; rounds.push({ start: at(e.at)!, fix: null, verdict: null, sentBack: false }); }
+      if (e.kind === "verdict" && e.verdict === "still-wrong") { r.sentBack = true; rounds.push({ start: at(e.at)!, fix: null, commit: null, verdict: null, sentBack: false }); }
     }
     rounds.forEach((r, i) => {
       const current = i === rounds.length - 1;
@@ -123,7 +125,7 @@ export function readCommentRounds(db: DatabaseSync, from: number, to: number, te
       const workAt = at(t?.work_at);
       out.push({
         commentId: id, round: i + 1, teamId: String(c.team_id), project: teamProject.get(String(c.team_id)) ?? null,
-        startedAt: r.start, workAt, workUnknown: r.start < marksSince || (workAt === null && r.fix !== null), fixedAt: r.fix, onDevAt: at(t?.on_dev_at), seenAt, seenHow: seenAt === null ? null : (t?.seen_how as "marker" | "page" | null) ?? null,
+        startedAt: r.start, workAt, workUnknown: r.start < marksSince || (workAt === null && r.fix !== null), fixedAt: r.fix, fixCommit: r.commit, onDevAt: at(t?.on_dev_at), seenAt, seenHow: seenAt === null ? null : (t?.seen_how as "marker" | "page" | null) ?? null,
         verdictAt: r.verdict, landing: current && status === "working" && c.landing_commit != null,
         stands: r.fix !== null && (!current || status === "fixed"),
       });

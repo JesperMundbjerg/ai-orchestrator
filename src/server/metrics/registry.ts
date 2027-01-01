@@ -6,6 +6,8 @@
 
 import { PHASES, type Phase } from "./phases.ts";
 import { COMMENT_STAGES, stageSummary, stageTimes, type CommentRound } from "./comments.ts";
+import { fixLandingMinutes, type FixLanding } from "./fixlandings.ts";
+import type { LeadAnswer } from "./answers.ts";
 import { overlapMs, SUITE_PROJECT, type Suite } from "./suites.ts";
 import type { CommentStage } from "../../shared/types.ts";
 
@@ -31,6 +33,10 @@ export interface MetricInput {
   comments: { project: string; at: number; returns: number }[] | null;
   /** Each round of a page comment started in [from, to), for comment timing (comments.ts); null when not read. */
   commentRounds?: CommentRound[] | null;
+  /** The fix of each of those rounds, from its commit to dev (fixlandings.ts); null when not read. */
+  fixLandings?: FixLanding[] | null;
+  /** Each answer of a lead to its own member's last word, sent while that member was in a turn (answers.ts); null when not read. */
+  leadAnswers?: LeadAnswer[] | null;
   /** The instant open rounds are measured to: the window's end, or now when that is earlier. */
   asOf?: number;
   /** Each item an agent of a project put to the founder, with how many times the founder asked for changes. */
@@ -163,6 +169,21 @@ const OFFICE: Family[] = [
         const ms = stat === "p90-" ? s.p90Ms : stat === "max-" ? s.maxMs : s.medianMs;
         return { value: ms === null ? null : ms / 60_000, n: s.n, ...(s.unknown ? { unknown: s.unknown } : {}) };
       } }) },
+  { pattern: new RegExp(`^fix-landing-min(-p90)?${SCOPE}`),
+    make: ([, tail, scope]) => ({ unit: "min", better: "lower",
+      describe: `${tail ? "90th percentile" : "median"} minutes from a fix's commit being written (git's author date) to it on the integration branch, for page comments to ${scope === "all" ? "any project" : scope}: rounds started in the window, each commit once (one waiting to land at its age)`,
+      compute(input) {
+        if (!input.fixLandings) return { value: null, n: 0 };
+        const { minutes, unknown } = fixLandingMinutes(input.fixLandings.filter((f) => inScope(scope!)(f.project) && f.startedAt >= input.from && f.startedAt < input.to), input.asOf ?? input.to);
+        return { value: tail ? p90(minutes) : median(minutes), n: minutes.length, ...(unknown ? { unknown } : {}) };
+      } }) },
+  { pattern: new RegExp(`^lead-answer-late-share${SCOPE}`),
+    make: ([, scope]) => ({ unit: "%", better: "lower", describe: `share of leads' answers to their own member's last message in ${scope} runs, sent while that member was in a turn, that it read over 5 minutes later (fyi, urgent and usage-limit holds left out)`,
+      compute(input) {
+        if (!input.leadAnswers) return { value: null, n: 0 };
+        const mine = inWindow(input.leadAnswers.filter((a) => inScope(scope!)(a.project)), input.from, input.to);
+        return { value: mine.length ? (100 * mine.filter((a) => a.late).length) / mine.length : null, n: mine.length };
+      } }) },
   { pattern: new RegExp(`^changes-requested-per-item${SCOPE}`),
     make: ([, scope]) => ({ unit: "requests/item", better: "lower", describe: `times the founder asked for changes on an item from ${scope}, per item`,
       compute(input) {
@@ -235,6 +256,7 @@ export function reportIds(scope: string, scripts: readonly string[]): string[] {
   return [`land-min@${scope}`, `land-tokens@${scope}`, `land-cache-read@${scope}`, `check-share@${scope}`, ...scripts.map((s) => `check-min-per-call:${s}@${scope}`),
     `model-share@${scope}`, `errors-per-run@${scope}`, `reverts@${scope}`, `still-wrong-per-comment@${scope}`, `changes-requested-per-item@${scope}`,
     ...COMMENT_STAGES.map((stage) => `comment-min:${stage}@${scope}`), `comment-p90-min:whole@${scope}`, `comment-max-min:whole@${scope}`,
+    `fix-landing-min@${scope}`, `fix-landing-min-p90@${scope}`, `lead-answer-late-share@${scope}`,
     `rebase-wait-min@${scope}`, `rebase-wait-min-p90@${scope}`,
     ...(scope === SUITE_PROJECT ? [`suites-per-landing@${scope}`, `suite-overlap-h-per-day@${scope}`] : [])];
 }
