@@ -21,6 +21,7 @@ import { Pipeline } from "./Pipeline.tsx";
 import { useTexture } from "./useTexture.ts";
 import { freeBoard, teamBoard } from "./corkboard.ts";
 import { CorkBoard } from "./CorkBoard.tsx";
+import { jarSpots } from "./jars.ts";
 import { COUCHES, COFFEE, DARTS, POOL } from "./lounge.ts";
 import { WALL_H, type Corner, type Vec2 } from "./spatial.ts";
 
@@ -52,12 +53,15 @@ const NOOKS = [["couch-oak", "#c8923c"], ["couch-velvet", "#a04f34"], ["couch-ve
 /** Their rugs: ground, lozenges, hearts and border. */
 const NOOK_RUGS: Array<[string, string, string, string]> = [["#dccfb6", "#a3b1aa", "#cda878", "#5f7a77"], ["#dccbb5", "#c9937c", "#d3b57e", "#8c5646"], ["#dad0bc", "#d3b57e", "#96aaa8", "#577079"], ["#dccfb6", "#bcc2a6", "#c9937c", "#76815f"]];
 
+/** The sideboards' doors in the bays, one after the other. */
+const DOORS = ["#8f9f8a", "#b9795a", "#6f8b92", "#c4a05c", "#8a8f6c", "#a86f62", "#5f7a86"] as const;
+
 /** The office as one building: an ordinary open-plan office, a team area per team round the hall with its garden, the lounge and kitchen, meeting rooms and reception. */
 export function BuildingOffice({ plan, agents, teams, work, queueLength, meters }: { plan: BuildingPlan; agents: Map<string, WorldAgent>; teams: Map<string, WorldTeam>; work: Work[]; queueLength: number; meters: UsageMeter[] }) {
   const { outline, hall } = plan;
   const lounge = plan.rooms.find((r) => r.kind === "lounge")!;
   const meetings = plan.rooms.filter((r) => r.kind === "meeting");
-  const kit = useMemo(() => furnish(plan), [plan]);
+  const kit = useMemo(() => furnish(plan, meters), [plan, meters]);
   // The plan is made again whenever the world changes; the building, its furniture and plants only when something has moved.
   const indoor = useMemo(() => ({ pots: kit.pots, planters: kit.planters }), [JSON.stringify([kit.pots, kit.planters])]);
   const standing = useMemo(() => kit.models, [JSON.stringify(kit.models)]);
@@ -107,30 +111,23 @@ function carpetFor(teamId: string): string {
  * the lounge's sofas and kitchen, the meeting rooms' tables, reception, plants, and the garden's
  * benches. What grows in the garden is Garden.tsx.
  */
-function furnish(plan: BuildingPlan) {
+function furnish(plan: BuildingPlan, meters: UsageMeter[]) {
   const kit = new Kit();
   const { outline, hall } = plan;
   floors(kit, plan);
 
   // The bays: at the back a low cabinet under the corkboard with finished work on it, a pegboard of tools and a plant.
-  for (const room of plan.rooms.filter((r) => r.kind === "bay")) {
-    const add = kit.in(room);
+  for (const [i, room] of plan.rooms.filter((r) => r.kind === "bay").entries()) {
     const [hw, hd] = room.half;
-    add("white", [0, 0.36, 0.4 - hd], [2.6, 0.72, 0.45]);
-    add("wood", [0, 0.735, 0.4 - hd], [2.64, 0.03, 0.48]);
-    add("pot", [0.7, 0.87, 0.4 - hd], [0.2, 0.24, 0.2], 0, "#b8643c");
-    add("pot", [1.0, 0.83, 0.42 - hd], [0.16, 0.16, 0.16], 0.5, "#6f8fa8");
-    add("wood", [-0.8, 0.8, 0.4 - hd], [0.5, 0.1, 0.3], 0.1);
-    add("wood", [-3.3, 1.45, 0.4 - hd], [1.6, 1.0, 0.04]);
-    add("metal", [-3.3, 1.45, 0.38 - hd], [1.66, 1.06, 0.03]);
-    for (const sx of [-1, 1]) add("metal", [-3.3 + sx * 0.78, 0.5, 0.4 - hd], [0.04, 1.0, 0.04]);
-    // Tools hung on the pegboard: a saw, hammers, brushes and chisels.
-    add("metal", [-3.75, 1.5, 0.44 - hd], [0.42, 0.14, 0.01], 0, "#b8bec6");
-    for (const [x, h, c] of [[-3.35, 0.3, "#7a5a40"], [-3.2, 0.24, "#7a5a40"], [-3.02, 0.2, "#d9534f"], [-2.94, 0.2, "#3f7fd0"], [-2.86, 0.2, "#f0c040"], [-2.75, 0.26, "#8a939c"]] as const) {
-      add("wood", [x, 1.45, 0.44 - hd], [0.03, h, 0.02], 0, c);
-    }
+    kit.put(i % 2 ? "cabinet-shelves" : "cabinet-doors", room.center, room.facing, [0, 0.42 - hd], 0, DOORS[i % DOORS.length]!);
+    kit.put(i % 4 < 2 ? "tools-wood" : "tools-paint", room.center, room.facing, [-3.3, 0.4 - hd]);
+    // The corkboard's frame, which its face stands in (CorkBoard.tsx).
+    kit.put("board-frame", room.center, room.facing, [0, 0.2 - hd], 0, undefined, BOARD_Y - 1.22);
     kit.plant(room.center, room.facing, [hw - 0.5, 0.5 - hd], 1.4);
   }
+
+  // The table each team's usage jars stand on (Jars.tsx).
+  for (const s of jarSpots(plan.corners, { meters, agents: {}, teams: {} })) kit.put("jar-table", s.pos, s.facing);
 
   // Planters wherever the bays and the lounge have a wall: a white trough, and what garden/indoor.ts grows in it.
   for (const w of plan.walls.filter((x) => x.kind === "planter")) {

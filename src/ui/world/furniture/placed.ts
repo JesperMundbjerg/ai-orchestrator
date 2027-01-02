@@ -4,7 +4,7 @@ import type { Vec2 } from "../spatial.ts";
 export const MODELS = [
   "couch-boucle", "couch-leather", "couch-oak", "couch-velvet", "chair-task", "chair-shell", "stool",
   "table-coffee", "table-nook", "table-round", "table-high", "table-meeting", "counter", "fridge", "coffee-machine", "kitchen-things", "bench",
-  "pool-table", "dart-stand",
+  "pool-table", "dart-stand", "cabinet-doors", "cabinet-shelves", "tools-wood", "tools-paint", "board-frame", "jar-table",
 ] as const;
 export type Model = (typeof MODELS)[number];
 

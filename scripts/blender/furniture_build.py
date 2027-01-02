@@ -50,13 +50,29 @@ class Build:
     # ---------------------------------------------------------------- hard parts
 
     def bar(self, size, at=(0, 0, 0), x=0.0, y=0.0, z=0.0, stuff="oak", tint=WHITE, chamfer=0.004, **kw):
-        """A bar, board or block, its grain along its longest side, its long edges worn round."""
+        """A bar, board or block, its grain along its longest side, its long edges worn round; with no chamfer, twelve triangles."""
         keep, self.m = self.m, self.m @ turn(x, y, z, at)
         size = np.asarray(size, dtype=float)
         g = int(np.argmax(size))
         a, b = [(1, 2), (2, 0), (0, 1)][g]
         half, ha, hb = size[g] / 2, size[a] / 2, size[b] / 2
         c = min(chamfer, ha * 0.6, hb * 0.6)
+        if not c:
+            shift = self.rng.random(2) * 3
+            P, N, uv = [], [], []
+            for o in range(3):
+                for s in (-1, 1):
+                    u, v = (o + 1) % 3, (o + 2) % 3
+                    for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+                        p, n = np.zeros(3), np.zeros(3)
+                        p[o], p[u], p[v], n[o] = s * size[o] / 2, su * size[u] / 2, sv * size[v] / 2, s
+                        P.append(p)
+                        N.append(n)
+                        uv.append((p[a] * 0.2, p[b]) if o == g else (p[g], p[b] if o == a else p[a]))
+            uv = np.array(uv)
+            self.add(P, N, self.squares(stuff, uv[:, 0], uv[:, 1]) + shift, [t for f in range(6) for t in ((f * 4, f * 4 + 1, f * 4 + 2), (f * 4, f * 4 + 2, f * 4 + 3))], stuff, tint, **kw)
+            self.m = keep
+            return
         pts, nor = [], []
         for (sa, sb), (na, nb) in (((1, 1), (1, 0)), ((1, 1), (0, 1)), ((-1, 1), (0, 1)), ((-1, 1), (-1, 0)), ((-1, -1), (-1, 0)), ((-1, -1), (0, -1)), ((1, -1), (0, -1)), ((1, -1), (1, 0))):
             pts.append((sa * (ha - c * abs(nb)), sb * (hb - c * abs(na))))

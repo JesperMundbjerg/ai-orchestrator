@@ -12,21 +12,10 @@ import { seedGrain } from "./Seed.tsx";
 const ROUND = new CylinderGeometry(1, 1, 1, 14);
 const LIDS = ["#668a85", "#aa795b", "#7585a4", "#98815c"];
 
-/** One pair per project, not per crew member. Shared low-poly glass and seed geometry. */
+/** The jars; their table is furniture (BuildingOffice.tsx). One pair per project, not per crew member. Shared low-poly glass and seed geometry. */
 export function Jars({ corners, usage }: { corners: Corner[]; usage: UsageView | undefined }) {
   return <group>{jarSpots(corners, usage).map((s) => (
     <group key={s.teamId} position={[s.pos[0], 0, s.pos[1]]} rotation-y={s.facing}>
-      <mesh position={[0, 0.855, 0]} receiveShadow>
-        <boxGeometry args={[0.78, 0.05, 0.36]} />
-        <meshStandardMaterial color="#c8a171" roughness={0.7} />
-      </mesh>
-      <mesh geometry={ROUND} position={[0, 0.42, 0]} scale={[0.04, 0.84, 0.04]}>
-        <meshStandardMaterial color="#8a6a4a" roughness={0.8} />
-      </mesh>
-      <mesh position={[0, 0.025, 0]}>
-        <boxGeometry args={[0.48, 0.05, 0.3]} />
-        <meshStandardMaterial color="#8a6a4a" roughness={0.8} />
-      </mesh>
       {s.jars.map((look, i) => <Jar key={look.id} look={look} x={(i - (s.jars.length - 1) / 2) * JAR.spacing} />)}
     </group>
   ))}</group>;

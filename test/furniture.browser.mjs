@@ -29,7 +29,7 @@ const { agents, teams, usage } = furnitureWorld();
 const plan = planBuilding(agents, teams, []);
 const room = (r) => (x, y, z) => { const [wx, wz] = place(r.center, r.facing, [x, z]); return [wx, y, wz]; };
 const lounge = plan.rooms.find((r) => r.kind === "lounge"), meeting = plan.rooms.filter((r) => r.kind === "meeting")[0], bay = plan.rooms.find((r) => r.kind === "bay" && r.teamId);
-const L = room(lounge), M = room(meeting), B = room(bay), nook = readingNooks(plan)[0], N = room(nook);
+const L = room(lounge), M = room(meeting), B = room(bay), B2 = room(plan.rooms.filter((r) => r.kind === "bay")[3]), nook = readingNooks(plan)[0], N = room(nook);
 const N2 = room(readingNooks(plan)[1]), M2 = room(plan.rooms.filter((r) => r.kind === "meeting")[1]);
 const gym = gymCorner(plan), G = room({ center: gym.nook.center, facing: gym.nook.facing }), ping = pingTable(plan), jar = jarSpots(plan.corners, usage)[0], J = room({ center: jar.pos, facing: jar.facing });
 const P = (x, y, z) => [ping.center[0] + x * ping.along[0] + z * ping.across[0], y, ping.center[1] + x * ping.along[1] + z * ping.across[1]];
@@ -67,6 +67,10 @@ const VIEWS = {
   gym: [G(-2.2, EYE, -0.9), G(0.9, 0.8, -gym.half + 0.8), 66],
   pingpong: [P(-2.6, EYE, 1.9), P(0.3, 0.6, -0.2), 60],
   jars: [J(0.4, 1.5, -1.3), J(0, 0.8, 0), 46],
+  tools: [B(-3.0, 1.7, -bd + 2.2), B(-3.3, 1.45, -bd + 0.4), 46],
+  sideboard: [B(0.5, 1.5, -bd + 2.6), B(0, 0.7, -bd + 0.4), 54],
+  tools2: [B2(-3.0, 1.7, -bd + 2.2), B2(-3.3, 1.45, -bd + 0.4), 46],
+  sideboard2: [B2(0.5, 1.5, -bd + 2.6), B2(0, 0.7, -bd + 0.4), 54],
   bayback: [B(-1.2, 2.2, -bd + 4.2), B(-1.2, 1.5, -bd), 62],
   bay: [B(0, 2.8, bd + 1.6), B(0, 1.6, -bd), 62],
   reception: [[door.x - 1.6, EYE, door.z - 6.4], [door.x + 0.7, 0.9, door.z - 2], 60],

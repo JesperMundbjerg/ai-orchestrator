@@ -5,6 +5,7 @@ import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { MODELS, type Model } from "../src/ui/world/furniture/placed.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { meetingLength } from "../src/ui/world/meeting.ts";
+import { JAR } from "../src/ui/world/jars.ts";
 import { PLAYS } from "../src/ui/world/games.ts";
 import { craftsWorld } from "./crafts-world.fixture.ts";
 
@@ -85,6 +86,11 @@ test("tables and counters keep the sizes they had, the games are played on and n
   assert.ok(pool.filter(([x]) => Math.abs(x) < 0.03).every(([, y]) => y < 1.029), "the cue scrapes the rail");
   const front = Math.max(...board.map(([, , z]) => z));
   assert.ok(front > 0.02 && front < 0.03, `the board's face is at ${front}`);
+  // The usage jars stand 0.89 up (jars.ts); the cork's face is 4.4 by 2.2 m, 0.052 in front of the frame's middle, which is 1.22 up (CorkBoard.tsx).
+  assert.ok(Math.abs(Math.max(...points("jar-table").map(([, y]) => y)) - (JAR.base - 0.01)) < 0.003);
+  const frame = points("board-frame"), face = frame.filter(([x, y]) => Math.abs(x) < 2.19 && Math.abs(y - 1.22) < 1.09);
+  assert.ok(face.every(([, , z]) => z < 0.045), "something of the frame is in front of the cork");
+  assert.ok(Math.max(...frame.map(([, , z]) => z)) > 0.055, "the frame does not stand proud of the cork");
   for (const teams of [0, 1, 9]) {
     const { agents, teams: of } = craftsWorld(0, Math.max(1, teams));
     for (const room of planBuilding(teams ? agents : [], teams ? of : [], []).rooms.filter((r) => r.kind === "meeting")) assert.equal(meetingLength(room), 4.2);
