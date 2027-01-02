@@ -56,6 +56,8 @@ Daylight comes in by `LIGHTS` (`regions/deep/holes.ts`): the mouths, and a crack
 
 - `eye`, written once a frame: `eye.at.in` (`"network"`, `"lake"` or `"out"`), `eye.at.space`, and `eye.buried` (far enough in that nothing of the land can be seen).
 - `toRegion(eye.at, id)` and `toDay(eye.at)`: metres to swim to a world, and to the nearest mouth. `toDaylight(x, y, z)` for any point.
+- Under water only what can be seen is drawn (`hideLand` in `regions/deep/Draw.tsx`): in a lake the land within the haze, the beach and the fishing spot; deep in a cave nothing of the land. Past the daylight the picture has at most 1.25 pixels to a point.
+- An opening further than 60 m from the eye gives no light, so the dark tunnels have none to work out: the look's haze asks each one three times a pixel, which was the dearest part of a cave's frame. Keep openings few.
 - The light, the darkness and the torch are deep-light's (`regions/deep/look/`).
 
 Ask for frames (`usePace()?.moved(now)`) only while something of yours moves in view and the eye is under water.

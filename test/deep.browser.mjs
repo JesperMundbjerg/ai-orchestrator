@@ -119,7 +119,9 @@ try {
       trail.push([...s.at, s.in, s.space]);
       const mark = s.at[1] < WATER - 1 && s.in === "lake" ? "2-under-in-the-pond" : s.in === "network" ? `3-${s.space}` : null;
       const late = s.in === "lake" && seen.has("3-atlantis") ? "4-up-in-the-east-lake" : mark;
-      if (late && !seen.has(late)) { seen.add(late); await shot(late); results.shots[late] = s; }
+      if (late && !seen.has(late)) { seen.add(late); await shot(late); results.shots[late] = s;
+        // In a lake the surface is closed from below: nothing standing over the water is drawn.
+        if (late === "2-under-in-the-pond") { results.pond = await page.evaluate(() => { const { calls, triangles } = window.__wilds.read(); return { calls, triangles }; }); assert.ok(results.pond.calls <= 120 && results.pond.triangles <= 250000 && !s.drawn.some((n) => n.startsWith("Office")), `in the pond: ${JSON.stringify(results.pond)}, ${s.drawn.join()}`); } }
       if (s.space === "atlantis" && i > way.length / 2 && !seen.has("3-hall")) {
         seen.add("3-hall");
         await keys(new Set());
@@ -147,6 +149,8 @@ try {
   const up = await swim();
   assert.ok(up.at[1] > WATER && up.in === "out", `up in the air over the east lake: ${JSON.stringify(up)}`);
 
+  assert.ok(up.drawn.some((n) => n.startsWith("Office")) && up.drawn.some((n) => n.startsWith("Wilds")), `and all of the land is there again: ${up.drawn.join()}`);
+
   const log = await page.evaluate(() => window.__log);
   let worst = { animal: 0, camera: 0 }, least = { animal: Infinity, camera: Infinity }, gaps = [];
   for (let i = 1; i < log.length; i++) {
@@ -162,7 +166,7 @@ try {
   results.log = { frames: log.length, worst, least, frameMs: { median: gaps[gaps.length >> 1], p99: gaps[Math.floor(gaps.length * 0.99)], most: gaps.at(-1) } };
   results.hallDrawn = results.hall && { buried: results.hall.buried, calls: results.hall.calls, triangles: results.hall.triangles, walls: results.hall.walls };
   await writeFile(join(out, "deep.json"), JSON.stringify({ ...results, trail, errors }, null, 1));
-  console.log(JSON.stringify(results.shots.atlantis), JSON.stringify(results.shots["glow-cavern"]), JSON.stringify(results.shots["the-deep"]), JSON.stringify(results.log), JSON.stringify(results.fastest), JSON.stringify(results.hallDrawn), `${results.seconds} s`);
+  console.log(JSON.stringify(results.shots.atlantis), JSON.stringify(results.shots["glow-cavern"]), JSON.stringify(results.shots["the-deep"]), JSON.stringify(results.log), JSON.stringify(results.fastest), JSON.stringify(results.hallDrawn), JSON.stringify(results.pond), `${results.seconds} s`);
   assert.ok(seen.has("3-tunnels") && seen.has("3-atlantis"), [...seen].join());
   assert.ok(least.animal > 0.7 && least.camera > 0.3, `in free water all the way: ${JSON.stringify(least)}`);
   assert.ok(worst.animal < 14, `the animal never jumps (${worst.animal} m/s): ${JSON.stringify(results.fastest)}`);
