@@ -396,7 +396,7 @@ def whale():
 def squid():
     """The giant in the cleft: its head with one great eye to the water, and six arms laid out over the stones. Stuff x: how far out on an arm."""
     m = Mesh()
-    red = np.array((0.13, 0.024, 0.018))
+    red = np.array((0.052, 0.014, 0.014))
 
     def skin(p, n):
         b = np.sin(p[:, 0] * 7 + 2 * np.sin(p[:, 1] * 5)) * np.sin(p[:, 2] * 6 + 1.5 * np.sin(p[:, 0] * 4))
@@ -430,7 +430,7 @@ def squid():
             rr = float(np.interp(j, np.arange(31), r))
             for s in (-1, 1):
                 n = norm(c(under) * 0.55 + c(side) * s * 0.8)
-                m.lathe([(rr * 0.2, 0), (rr * 0.26, rr * 0.14), (0.0, rr * 0.06)], 6, c(P) + n * rr * 0.93, n, (0.26, 0.15, 0.12), (0, 0, 0.1, 1))
+                m.lathe([(rr * 0.2, 0), (rr * 0.26, rr * 0.14), (0.0, rr * 0.06)], 6, c(P) + n * rr * 0.93, n, (0.1, 0.065, 0.055), (0, 0, 0.1, 1))
         for p, s in zip(m.p[i0:], m.stuff[i0:]):
             j = np.argmin(np.linalg.norm(p[:, None] - P[None], axis=2), axis=1)
             s[:, 0] = t[j]

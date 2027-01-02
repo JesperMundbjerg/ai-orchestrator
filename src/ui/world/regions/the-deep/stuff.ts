@@ -82,7 +82,7 @@ function vent(): MeshLambertMaterial {
   return deepMaterial(m, { key: "vent" });
 }
 
-/** An animal's skin: its painted colours, its own light (stuff.y), eyes and teeth that throw the torch back (stuff.z). */
+/** An animal's skin: its painted colours, its own light (stuff.y, but for the crabs, whose legs walk by it), eyes and teeth that throw the torch back (stuff.z). */
 export function skin(key: string, move: string, { through = 0, head = "" } = {}): MeshLambertMaterial {
   const m = new MeshLambertMaterial({ vertexColors: true });
   m.onBeforeCompile = (shader) => {
@@ -93,7 +93,7 @@ export function skin(key: string, move: string, { through = 0, head = "" } = {})
   vec4 a = oldNoise(vSelf * 1.7), b = oldNoise(vSelf.zxy * 6.0);
   diffuseColor.rgb *= 1.0 + (a.w * 0.5 + b.w * 0.45) * (1.0 - vStuff.z);
   vec3 to, ray = normalize(cameraPosition - vDeepWorld), lit = torchAt(vDeepWorld, to);
-  totalEmissiveRadiance += vColor.rgb * vStuff.y * 2.2${key === "angler" ? " * uLure" : ""} + lit * vec3(0.5, 0.62, 0.5) * vColor.rgb * vStuff.z * (0.06 + 0.5 * pow(max(dot(ray, to), 0.0), 24.0)) * pow(max(dot(inverseTransformDirection(normalize(vNormal), viewMatrix), ray), 0.0), 2.0);
+  totalEmissiveRadiance += vColor.rgb * vStuff.y * ${key === "angler" ? "2.2 * uLure" : key === "crab" ? "0.0" : "2.2"} + lit * vec3(0.5, 0.62, 0.5) * vColor.rgb * vStuff.z * (0.06 + 0.5 * pow(max(dot(ray, to), 0.0), 24.0)) * pow(max(dot(inverseTransformDirection(normalize(vNormal), viewMatrix), ray), 0.0), 2.0);
 }`);
   };
   return deepMaterial(m, { key: `skin ${key}`, through, moveHead: `attribute vec4 _stuff;\n${head}`, move });

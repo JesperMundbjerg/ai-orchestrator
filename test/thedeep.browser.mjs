@@ -85,6 +85,8 @@ try {
     ["6-the-hold", aboard("stern", -10, 4.4, -0.5)], ["7-out-of-the-hole", aboard("stern", -11.5, 3.9, -9)], ["8-the-trench", spot(-3, -1, -2)], ["9-the-chimneys", spot(-5, -6, -4)], ["", spot(1, -12, 3)], ["10-the-bones", spot(13, -18.5, 4)], ["11-across", spot(4, -21, 7)],
   ];
   results.jumped = Date.now() - began;
+  // The film shows the water, not the office's panels.
+  if (film) await page.evaluate(() => { const c = [...document.querySelectorAll("canvas")].sort((a, b) => b.width * b.height - a.width * a.height)[0]; for (let o = c; o !== document.body; o = o.parentElement) for (const s of o.parentElement.children) if (s !== o) s.style.visibility = "hidden"; });
   results.start = (Date.now() - began) / 1000;
   const first = (await gaps()).from, trail = [];
   let least = Infinity;
