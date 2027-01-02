@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { BoxGeometry, Color, Object3D, type InstancedMesh } from "three";
 import { place, type Room } from "./building.ts";
+import type { Model, Placed } from "./furniture/placed.ts";
 import type { Planter, Pot } from "./garden/indoor.ts";
 import type { Vec2 } from "./spatial.ts";
 
@@ -41,6 +42,14 @@ export class Kit {
   pots: Pot[] = [];
   planters: Planter[] = [];
 
+  /** The modelled pieces, which furniture/Pieces.tsx draws. */
+  models: Placed[] = [];
+
+  /** A modelled piece in the frame at `pos` turned by `yaw`, itself turned by `turn` in it. */
+  put(model: Model, pos: Vec2, yaw: number, at: Vec2 = [0, 0], turn = 0, color?: string) {
+    this.models.push({ model, pos: place(pos, yaw, at), yaw: yaw + turn, ...(color ? { color } : {}) });
+  }
+
   /** A frame on the floor at `pos`, turned by `yaw`: `box` then takes coordinates in it. */
   at(pos: Vec2, yaw: number) {
     const add = (finish: Finish, [x, y, z]: [number, number, number], size: [number, number, number], turn = 0, color?: string) => {
@@ -59,29 +68,6 @@ export class Kit {
   in(room: Room) {
     return this.at(room.center, room.facing);
   }
-}
-
-type Add = ReturnType<Kit["at"]>;
-
-/** An office chair whose seat is at `z` behind the desk, turned `turn` from facing it. */
-export function officeChair(add: Add, x: number, z: number, turn: number, color: string) {
-  const s = Math.sin(turn);
-  const c = Math.cos(turn);
-  const r = (dx: number, dz: number): [number, number] => [x + dx * c + dz * s, z - dx * s + dz * c];
-  const [bx, bz] = r(0, -0.24);
-  add("fabric", [x, 0.47, z], [0.5, 0.08, 0.48], turn, color);
-  add("fabric", [bx, 0.8, bz], [0.46, 0.55, 0.07], turn, color);
-  add("metal", [x, 0.25, z], [0.06, 0.42, 0.06], turn);
-  add("metal", [x, 0.05, z], [0.56, 0.04, 0.07], turn);
-  add("metal", [x, 0.05, z], [0.07, 0.04, 0.56], turn);
-}
-
-/** A sofa facing +z, its middle at x, z. */
-export function sofa(add: Add, x: number, z: number, width: number, color: string) {
-  add("fabric", [x, 0.22, z], [width, 0.32, 0.86], 0, color);
-  add("fabric", [x, 0.47, z + 0.04], [width - 0.36, 0.14, 0.7], 0, color);
-  add("fabric", [x, 0.62, z - 0.34], [width, 0.62, 0.2], 0, color);
-  for (const sx of [-1, 1]) add("fabric", [x + sx * (width / 2 - 0.1), 0.45, z], [0.2, 0.34, 0.86], 0, color);
 }
 
 /** Every box of every finish, as one instanced mesh a finish. */

@@ -4,7 +4,8 @@ import type { UsageMeter, Work, WorldAgent, WorldTeam } from "../../shared/types
 import { textTexture, type Line } from "./label.ts";
 import { lookFor } from "./look.ts";
 import { readingNooks, buildingPipelines, place, teamDesks, type BuildingPlan, type Garden, type Rect, type Room, type Wall } from "./building.ts";
-import { Furniture, Kit, officeChair, sofa } from "./Furniture.tsx";
+import { Furniture, Kit } from "./Furniture.tsx";
+import { Pieces } from "./furniture/Pieces.tsx";
 import { stationsFor, studio } from "./crafts.ts";
 import { Crafts } from "./Crafts.tsx";
 import { furnishGym } from "./Gym.tsx";
@@ -42,16 +43,20 @@ const LINTEL = 2.5;
 /** The lounge's sign on its back wall, beside the sofas and clear of the kitchen. */
 const SIGN_X = -1.2;
 
-const CHAIRS = ["#3c4a5c", "#5b6b7d", "#40576b"];
+/** What each review room's chairs are covered in: quiet greens and blues in one, warm earths in the other. */
+const CHAIRS = [["#8fa39a", "#d8ccb4", "#6f8f93"], ["#d3a24e", "#e2d5bb", "#b9745a"]] as const;
+/** The reading nooks' couches, in the nooks' order: two of each kind, no two alike. */
+const NOOKS = [["couch-oak", "#c8923c"], ["couch-velvet", "#a04f34"], ["couch-velvet", "#47696e"], ["couch-oak", "#8f9f7d"]] as const;
 
 /** The office as one building: an ordinary open-plan office, a team area per team round the hall with its garden, the lounge and kitchen, meeting rooms and reception. */
 export function BuildingOffice({ plan, agents, teams, work, queueLength, meters }: { plan: BuildingPlan; agents: Map<string, WorldAgent>; teams: Map<string, WorldTeam>; work: Work[]; queueLength: number; meters: UsageMeter[] }) {
   const { outline, hall } = plan;
   const lounge = plan.rooms.find((r) => r.kind === "lounge")!;
   const meetings = plan.rooms.filter((r) => r.kind === "meeting");
-  const { pieces, pots, planters } = useMemo(() => furnish(plan), [plan]);
+  const { pieces, pots, planters, models } = useMemo(() => furnish(plan), [plan]);
   // The plan is made again whenever the world changes; the plants only when they have moved.
   const indoor = useMemo(() => ({ pots, planters }), [JSON.stringify([pots, planters])]);
+  const standing = useMemo(() => models, [JSON.stringify(models)]);
   // A craft station for every member of a team, and free ones in the bays no team has yet.
   const stations = [
     ...studio(plan.corners),
@@ -73,6 +78,7 @@ export function BuildingOffice({ plan, agents, teams, work, queueLength, meters 
       <GardenScene garden={green.garden} planting={green.planting} outside={green.outside} />
       <Meters garden={green.garden} meters={meters} />
       <Furniture pieces={pieces} />
+      <Pieces pieces={standing} />
       <IndoorPlants pots={indoor.pots} planters={indoor.planters} />
       <Crafts stations={stations} agents={agents} />
       <Reception plan={plan} />
@@ -106,8 +112,6 @@ function carpetFor(teamId: string): string {
 function furnish(plan: BuildingPlan) {
   const kit = new Kit();
   const { outline, hall } = plan;
-  let n = 0;
-  const chair = () => CHAIRS[n++ % CHAIRS.length]!;
 
   // The bays: at the back a low cabinet under the corkboard with finished work on it, a pegboard of tools and a plant.
   for (const room of plan.rooms.filter((r) => r.kind === "bay")) {
@@ -149,7 +153,7 @@ function furnish(plan: BuildingPlan) {
   la("fabric", [0, 0.005, 0], [7.4, 0.01, 7.4], 0, "#c9b79a");
   la("wood", [COFFEE[0], 0.2, COFFEE[1]], [0.6, 0.06, 0.6]);
   la("metal", [COFFEE[0], 0.09, COFFEE[1]], [0.12, 0.18, 0.12]);
-  for (const c of COUCHES) sofa(kit.at(place(lounge.center, lounge.facing, c.pos), lounge.facing + c.facing), 0, 0, c.width, "#5f7f8f");
+  COUCHES.forEach((c, i) => kit.put(i ? "couch-boucle" : "couch-leather", lounge.center, lounge.facing, c.pos, c.facing));
   const back = 0.33 - ld;
   const run = lw - 0.8 - 2.3;
   la("white", [2.3 + run / 2, 0.44, back], [run, 0.88, 0.62]);
@@ -167,14 +171,13 @@ function furnish(plan: BuildingPlan) {
   la("wood", [tx, 1.05, tz], [1.6, 0.04, 0.7]);
   la("metal", [tx, 0.52, tz], [0.08, 1.04, 0.08]);
   for (const dz of [-0.6, 0.6]) for (const dx of [-0.5, 0.5]) {
-    la("fabric", [tx + dx, 0.72, tz + dz], [0.38, 0.06, 0.38], 0, "#d68a4c");
-    la("metal", [tx + dx, 0.36, tz + dz], [0.05, 0.7, 0.05]);
+    kit.put("stool", lounge.center, lounge.facing, [tx + dx, tz + dz], dx + dz, "#a9622f");
   }
   kit.plant(lounge.center, lounge.facing, [0.8 - lw, 0.6 - ld], 1.5);
   kit.plant(lounge.center, lounge.facing, [0.8 - lw, ld - 1.4], 1.1);
 
   // Creative review rooms: table and chairs; boards and projector are in ReviewRoom.
-  for (const room of plan.rooms.filter((r) => r.kind === "meeting")) {
+  for (const [k, room] of plan.rooms.filter((r) => r.kind === "meeting").entries()) {
     const add = kit.in(room);
     const [hw, hd] = room.half;
     const length = meetingLength(room);
@@ -182,7 +185,8 @@ function furnish(plan: BuildingPlan) {
     add("wood", [0, 0.74, -0.3], [1.3, 0.05, length]);
     for (const dz of [-1, 1]) add("metal", [0, 0.36, -0.3 + dz * (length / 2 - 0.4)], [0.1, 0.72, 0.1]);
     for (const side of [-1, 1]) for (let i = 0; i < chairs; i++) {
-      officeChair(add, side * 0.95, -0.3 - length / 2 + (i + 0.5) * (length / chairs), -side * (Math.PI / 2), chair());
+      // Pushed in by people, not by a ruler: each a few degrees off.
+      kit.put(k ? "chair-shell" : "chair-task", room.center, room.facing, [side * 0.95, -0.3 - length / 2 + (i + 0.5) * (length / chairs)], -side * (Math.PI / 2) + (((i * 7 + side * 3 + 20) % 5) - 2) * 0.05, CHAIRS[k % 2]![(i * 2 + (side + 1) / 2) % 3]!);
     }
     add("fabric", [0, 0.009, -0.3], [3.5, 0.014, length + 1], 0, "#bdad99");
     kit.plant(room.center, room.facing, [hw - 0.5, 0.5 - hd], 1.2);
@@ -194,7 +198,7 @@ function furnish(plan: BuildingPlan) {
   rc("white", [0, 0.53, 0], [0.62, 1.06, 2.2]);
   rc("wood", [0, 1.08, 0], [0.74, 0.04, 2.3]);
   rc("metal", [0.05, 1.2, 0.3], [0.04, 0.26, 0.4], -0.4);
-  officeChair(rc, 0.64, 0.2, -Math.PI / 2, CHAIRS[0]!);
+  kit.put("chair-task", [door.x + 0.9, door.z - 3.2], 0, [0.64, 0.2], -Math.PI / 2, CHAIRS[0][2]);
   const fa = kit.at([door.x, door.z], 0);
   for (const sx of [-1, 1]) kit.plant([door.x, door.z], 0, [sx * (door.width / 2 + 0.55), -0.55], 1.5);
   // Over the door the outside wall goes on: glass up to the windows' head, and wall above it.
@@ -202,9 +206,10 @@ function furnish(plan: BuildingPlan) {
   fa("wall", [0, (HEAD + WALL_H) / 2, 0], [door.width + 0.3, WALL_H - HEAD, 0.3]);
 
   // The corners where the side rooms meet the north and south ones: a reading nook each.
-  for (const nook of readingNooks(plan)) {
+  for (const [i, nook] of readingNooks(plan).entries()) {
     const add = kit.at(nook.center, nook.facing);
-    sofa(add, 0, 0, 2, "#8a6f8f");
+    const [model, color] = NOOKS[i % NOOKS.length]!;
+    kit.put(model, nook.center, nook.facing, [0, 0], 0, color);
     add("wood", [0, 0.2, 1.6], [0.9, 0.05, 0.6]);
     kit.plant(nook.center, nook.facing, [1.6, -0.8], 1.6);
     kit.plant(nook.center, nook.facing, [-1.6, -0.8], 1.2);
