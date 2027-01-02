@@ -12,7 +12,8 @@ import { createServer as netServer, type AddressInfo, type Server as NetServer }
 import type { Server } from "node:http";
 import { openDatabase } from "../src/server/db.ts";
 import { Inbox, type PresenceSource } from "../src/server/inbox.ts";
-import type { AgentSource, LiveAgent } from "../src/server/world.ts";
+import type { AgentSource, LiveAgent, World } from "../src/server/world.ts";
+import type { WorldAgent } from "../src/shared/types.ts";
 
 // ── git ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -115,6 +116,26 @@ export function fakeHerdr(options: { up?: boolean; live?: LiveAgent[] } = {}) {
     removeWorktree: async () => {},
   };
   return { source, live, typed, state };
+}
+
+// ── names ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Gives an agent the name a test calls it by, and its `seat` with it. The office draws a name for every agent from some 600
+ * first names, by its folder: in a temporary folder another agent now and then holds the very one a test wants, and
+ * `updateAgent` rightly refuses it (409). Whoever holds it gets another name first, so always name agents through this.
+ */
+export function nameAgent(world: World, id: string, name: string, seat: { teamId?: string | null; role?: WorldAgent["role"] } = {}): WorldAgent {
+  world.claimName(id, name);
+  return world.updateAgent(id, { ...seat, name });
+}
+
+/** The same over HTTP, for a test that has only the office's address; `api(method, path, body)` answers the JSON. */
+export async function nameAgentAt(api: (method: string, path: string, body?: unknown) => Promise<any>, id: string, name: string, seat: { teamId?: string | null; role?: WorldAgent["role"] } = {}): Promise<void> {
+  const { agents } = await api("GET", "/api/world") as { agents: WorldAgent[] };
+  const holder = agents.find((a) => a.id !== id && a.name.toLowerCase() === name.toLowerCase());
+  if (holder) await api("PATCH", `/api/world/agents/${holder.id}`, { name: `Not ${name}` });
+  await api("PATCH", `/api/world/agents/${id}`, { ...seat, name });
 }
 
 // ── ports ──────────────────────────────────────────────────────────────────────────────────────────────────────

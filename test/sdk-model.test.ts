@@ -27,7 +27,7 @@ import { keeperRuntime, type Person, SdkSource } from "../src/server/sdk/sdk-sou
 import { SdkSessions } from "../src/server/sdk/sessions.ts";
 import { type LiveAgent, World } from "../src/server/world.ts";
 import type { WorldAgent } from "../src/shared/types.ts";
-import { listenMade, noPresence } from "./helpers.ts";
+import { listenMade, nameAgent, noPresence } from "./helpers.ts";
 import { alive, until } from "./keeper-helpers.ts";
 import { init, scriptedClaude, state } from "./scripted-claude.ts";
 import { FAKE_CLAUDE } from "./sdk-hold.ts";
@@ -81,10 +81,9 @@ async function office(t: TestContext, start = ["--model", "opus", "--effort", "m
   claude.latest().emit(state("running"));
   await until(() => sdk.live()[0]?.status === "working", "Ada's turn to run");
   const ada = () => world.state().agents.find((a) => a.paneId === handle)!;
-  // As the office has them: names of its own, beside the one a session was started under. Bob first: the office may have
-  // drawn "Ada" for him, and never draws "Bob".
-  world.updateAgent(world.state().agents.find((a) => a.paneId === "p1")!.id, { name: "Bob" });
-  world.updateAgent(ada().id, { name: "Ada" });
+  // As the office has them: names of its own, beside the one a session was started under.
+  nameAgent(world, world.state().agents.find((a) => a.paneId === "p1")!.id, "Bob");
+  nameAgent(world, ada().id, "Ada");
   const record = () => sessions.get(handle.slice(4))!;
   /** A reply's message, as claude streams one per block: from `model`, in the reply `id`; a subagent's names its parent call. */
   const reply = (model: string, id: string, parent: string | null = null) =>

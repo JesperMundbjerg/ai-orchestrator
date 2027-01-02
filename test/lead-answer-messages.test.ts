@@ -13,7 +13,7 @@ import { type Person, SdkSource, type SdkRuntime } from "../src/server/sdk/sdk-s
 import { SdkSessions } from "../src/server/sdk/sessions.ts";
 import { World } from "../src/server/world.ts";
 import type { Message, WorldAgent } from "../src/shared/types.ts";
-import { fakeHerdr, tempOffice } from "./helpers.ts";
+import { fakeHerdr, nameAgent, tempOffice } from "./helpers.ts";
 import { until } from "./keeper-helpers.ts";
 import { replay, result, scriptedClaude, state } from "./scripted-claude.ts";
 
@@ -43,8 +43,7 @@ async function office(t: TestContext, options: { queues?: boolean; receiptMs?: n
   await source.startAgent(handle, "Ada", "claude", []);
   const team = await world.createTeam({ name: "Lantern", standing: true });
   const agent = (name: string): WorldAgent => world.state().agents.find((a) => a.name === name)!;
-  for (const a of world.state().agents) world.updateAgent(a.id, { name: a.paneId! });
-  for (const [pane, name, role] of [["p-clara", "Clara", "lead"], ["p-tom", "Tom", "member"], [handle, "Ada", "member"]] as const) world.updateAgent(agent(pane).id, { teamId: team.id, role, name });
+  for (const [pane, name, role] of [["p-clara", "Clara", "lead"], ["p-tom", "Tom", "member"], [handle, "Ada", "member"]] as const) nameAgent(world, world.state().agents.find((a) => a.paneId === pane)!.id, name, { teamId: team.id, role });
   const look = () => world.messages.deliver(world.state());
   const say = (from: string, to: { to: string } | { thread: string }, text: string, mark: { fyi?: boolean; urgent?: boolean } = {}) => world.messages.say(agent(from), { ...to, text, ...mark });
   const task = say("Clara", { to: "Ada" }, "Start the long one.");

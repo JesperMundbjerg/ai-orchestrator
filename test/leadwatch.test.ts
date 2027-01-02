@@ -7,6 +7,7 @@ import { openDatabase } from "../src/server/db.ts";
 import { Inbox } from "../src/server/inbox.ts";
 import { LEAD_WATCH_SESSION, stalls } from "../src/server/leadwatch.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
+import { nameAgent } from "./helpers.ts";
 import { waitingLabel } from "../src/shared/waiting.ts";
 
 const MINUTE = 60_000;
@@ -27,7 +28,7 @@ function setup(t: { after: (fn: () => void) => void }) {
   db.prepare("INSERT INTO teams (id, name, standing, created_at) VALUES ('mc', 'Mission Control', 1, ?), ('cos', 'Cosmology', 1, ?)").run(iso, iso);
   const id = (name: string) => world.state().agents.find((a) => a.name === name)!.id;
   // Office names are allocated; give each the name its pane has, then place them.
-  for (const a of world.state().agents) world.updateAgent(a.id, { name: a.paneId! });
+  for (const a of world.state().agents) nameAgent(world, a.id, a.paneId!);
   world.updateAgent(id("Alma"), { teamId: "mc", role: "lead" });
   world.updateAgent(id("Kai"), { teamId: "mc", role: "member" });
   world.updateAgent(id("Bo"), { teamId: "cos", role: "lead" });

@@ -8,6 +8,7 @@ import { openDatabase } from "../../src/server/db.ts";
 import { Inbox } from "../../src/server/inbox.ts";
 import { createInboxServer } from "../../src/server/http.ts";
 import { World, type AgentSource, type LiveAgent } from "../../src/server/world.ts";
+import { nameAgent } from "../helpers.ts";
 
 // Run by itself (a bare `node --test` picks up every file here), it would write into the real office.
 assertScratchChild();
@@ -21,7 +22,7 @@ const source: AgentSource = {
 };
 const inbox = new Inbox(db, join(dataDir(), "files"), { available: () => false, forSession: () => null, resolvePane: () => null });
 const world = new World(db, source, () => inbox.state(), undefined, undefined, { decisions: inbox });
-for (const a of world.state().agents) world.updateAgent(a.id, { name: a.paneId!.slice(8) });
+for (const a of world.state().agents) nameAgent(world, a.id, a.paneId!.slice(8));
 const id = (name: string) => world.state().agents.find((a) => a.name === name)!.id;
 const mc = await world.createTeam({ name: "Mission Control", standing: true });
 const cos = await world.createTeam({ name: "Cosmology", standing: true });

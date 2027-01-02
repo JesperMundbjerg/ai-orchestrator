@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
+import { nameAgentAt } from "./helpers.ts";
 import { agent, LESSON_PATH, media, seedTeam, serveLesson } from "../scripts/demo-assets/marker-cards/scene.ts";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
@@ -104,7 +105,7 @@ try {
     await api("POST", "/api/agent/items", { session: { harness: "claude", sessionId: `s-${lead}`, cwd }, project: { name: "lessons" }, item: { type: "milestone", fixed: `${name} drafted.`, title: `${name} drafted` } });
     const { id } = await api("POST", "/api/world/teams", { name, standing: true, purpose: `The ${name} lessons` });
     const { agents } = await api("GET", "/api/world");
-    await api("PATCH", `/api/world/agents/${agents.find((a) => a.cwd === cwd).id}`, { teamId: id, role: "lead", name: lead });
+    await nameAgentAt(api, agents.find((a) => a.cwd === cwd).id, lead, { teamId: id, role: "lead" });
     return id;
   };
   const second = await team("Waves", "Bo");

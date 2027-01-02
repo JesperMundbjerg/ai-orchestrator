@@ -20,7 +20,7 @@ import { SdkSessions } from "../src/server/sdk/sessions.ts";
 import { World } from "../src/server/world.ts";
 import { restartPrice } from "../src/shared/agentgiven.ts";
 import { until } from "./keeper-helpers.ts";
-import { fakeHerdr, git, listenMade, tempOffice } from "./helpers.ts";
+import { fakeHerdr, git, listenMade, nameAgent, tempOffice } from "./helpers.ts";
 import { FAKE_CLAUDE } from "./sdk-hold.ts";
 import { answering, scriptedClaude } from "./scripted-claude.ts";
 
@@ -102,11 +102,11 @@ async function office(t: TestContext, extra: Partial<MoveOptions> = {}, real: bo
   await sdk.startAgent(first, "Ada", "claude", START);
   const id = running()!.id;
   sdk.knownAs(first, id);
-  if (project) world.updateAgent(id, { name: "Ada" });
+  if (project) nameAgent(world, id, "Ada");
   else {
     const team = await world.createTeam({ name: "Search", standing: true });
     world.updateAgent(world.state().agents.find((a) => a.paneId === "p-boss")!.id, { teamId: team.id, role: "lead" });
-    world.updateAgent(id, { teamId: team.id, role: "member", name: "Ada" });
+    nameAgent(world, id, "Ada", { teamId: team.id, role: "member" });
   }
   const sid = sessions.get(first.slice(4))!.sessionId!;
   const folder = join(root, ".claude", "projects", encodeClaudeProjectDir(cwd));
@@ -406,7 +406,7 @@ test("a model, effort or name changed after the press is kept", async (t) => {
   o.sdk.beforeAgain = async (handle) => {
     const said = await before(handle);
     o.sdk.keepEffort(handle, "high");
-    o.world.updateAgent(o.id, { name: "Grace" });
+    nameAgent(o.world, o.id, "Grace");
     return said;
   };
   await o.moves.again(o.id);

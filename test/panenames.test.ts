@@ -9,7 +9,7 @@ import { Inbox } from "../src/server/inbox.ts";
 import { laneTitle } from "../src/server/panenames.ts";
 import { StandingLanes, type AttachRun } from "../src/server/standing.ts";
 import { World, type AgentSource, type LiveAgent } from "../src/server/world.ts";
-import { git, noPresence } from "./helpers.ts";
+import { git, nameAgent, noPresence } from "./helpers.ts";
 
 // Each pane in herdr carries its agent's office name, and a standing lane's session is called after the lane.
 
@@ -91,7 +91,7 @@ test("a pane is labelled with its agent's office name once, and again after the 
   assert.equal(o.labels.length, 1, "an unchanged name is not set again");
 
   const id = o.world.state().agents.find((a) => a.paneId === "p1")!.id;
-  o.world.updateAgent(id, { name: "Bob" });
+  nameAgent(o.world, id, "Bob");
   await o.react();
   assert.deepEqual(o.labels, [["p1", first], ["p1", "Bob"]]);
 
@@ -123,7 +123,7 @@ test("a lane's name is taken back from another agent called that, who gets an or
   o.setLive([agent("pX", "/elsewhere")]);
   await o.react();
   const other = o.world.state().agents.find((a) => a.paneId === "pX")!;
-  o.world.updateAgent(other.id, { name: "Einstein" });
+  nameAgent(o.world, other.id, "Einstein");
 
   o.setLive([agent("pX", "/elsewhere"), agent("pE", o.lanes.einstein)]);
   await o.react();

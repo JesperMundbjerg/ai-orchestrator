@@ -33,7 +33,7 @@ import { teamStatus, World } from "../src/server/world.ts";
 import type { WorldAgent } from "../src/shared/types.ts";
 import { signInLine } from "../src/ui/signIn.ts";
 import { agentLabel } from "../src/ui/talk/status.ts";
-import { fakeHerdr } from "./helpers.ts";
+import { fakeHerdr, nameAgent } from "./helpers.ts";
 import { alive, until } from "./keeper-helpers.ts";
 import { FAKE_CLAUDE } from "./sdk-hold.ts";
 import { assistantError, type ClaudeScript, replay, result, scriptedClaude, state, toolUse } from "./scripted-claude.ts";
@@ -278,7 +278,8 @@ test("with no reset known a note does not start a stopped session either: the of
 
 test("what waits for the reset is no undelivered message and is not given up on; its sender hears when it comes, and the team tool says when the member carries on", { timeout: PATIENT_MS }, async (t) => {
   const o = await office(t, ["Ada", "Bo"]);
-  const [ada, bo] = [o.agent("Ada"), o.agent("Bo")];
+  // Not the name of its session: the team tool shows that one too only when they differ.
+  const [ada, bo] = [nameAgent(o.world, o.agent("Ada").id, "Grace"), o.agent("Bo")];
   const team = await o.world.createTeam({ name: "Search", standing: true });
   o.world.updateAgent(bo.id, { teamId: team.id, role: "lead" });
   o.world.updateAgent(ada.id, { teamId: team.id });

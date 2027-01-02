@@ -22,7 +22,7 @@ import { RecordWatch } from "../src/server/sdk/taken.ts";
 import { World } from "../src/server/world.ts";
 import type { WorldAgent } from "../src/shared/types.ts";
 import { agentTurn } from "../src/ui/turn.ts";
-import { fakeHerdr, tempOffice } from "./helpers.ts";
+import { fakeHerdr, nameAgent, tempOffice } from "./helpers.ts";
 import { alive, until } from "./keeper-helpers.ts";
 import { FAKE_CLAUDE } from "./sdk-hold.ts";
 import { replay, result, scriptedClaude, state } from "./scripted-claude.ts";
@@ -31,9 +31,6 @@ import { ScriptedPi } from "./scripted-pi.ts";
 const RULES = { defaultMode: null, allow: [], ask: [], deny: [], notes: [] };
 const bounded = { timeout: PATIENT_MS };
 const said = (m: SDKUserMessage) => String(m.message.content);
-
-/** Takes back the names the office drew for its agents, which may be the very ones a test gives them. */
-const unnamed = (world: World) => { for (const a of world.state().agents) world.updateAgent(a.id, { name: a.paneId! }); };
 
 /** A lead, Clara, and Tom, both in terminals; Ada, crew in the office, whose first message starts a turn that goes on until the test ends it. */
 async function office(t: TestContext, options: { moves?: () => ReadonlySet<string>; confirms?: boolean; slow?: boolean } = {}) {
@@ -59,10 +56,9 @@ async function office(t: TestContext, options: { moves?: () => ReadonlySet<strin
   await source.startAgent(handle, "Ada", "claude", []);
   const team = await world.createTeam({ name: "Lantern", standing: true });
   const seat = (paneId: string, name: string, role: "lead" | "member", teamId: string | null = team.id): WorldAgent => {
-    world.updateAgent(world.state().agents.find((a) => a.paneId === paneId)!.id, { teamId, role, name });
+    nameAgent(world, world.state().agents.find((a) => a.paneId === paneId)!.id, name, { teamId, role });
     return world.state().agents.find((a) => a.name === name)!;
   };
-  unnamed(world);
   const clara = seat("p-clara", "Clara", "lead"), tom = seat("p-tom", "Tom", "member"), ada = seat(handle, "Ada", "member");
   const look = () => world.messages.deliver(world.state());
   const say = (text: string, urgent = false, from = clara) => world.messages.say(from, { to: "Ada", text, ...(urgent ? { urgent } : {}) });
@@ -381,8 +377,7 @@ test("the office restarts while a message is on its way: the next office follows
   handle = first.source.open(cwd);
   await first.source.startAgent(handle, "Ada", "claude", []);
   const team = await first.world.createTeam({ name: "Lantern", standing: true });
-  const seat = (paneId: string, name: string, role: "lead" | "member") => first.world.updateAgent(first.world.state().agents.find((a) => a.paneId === paneId)!.id, { teamId: team.id, role, name });
-  unnamed(first.world);
+  const seat = (paneId: string, name: string, role: "lead" | "member") => nameAgent(first.world, first.world.state().agents.find((a) => a.paneId === paneId)!.id, name, { teamId: team.id, role });
   const clara = seat("p-clara", "Clara", "lead");
   seat(handle, "Ada", "member");
   await first.source.prompt(handle, "slow 1500", { by: "founder" });

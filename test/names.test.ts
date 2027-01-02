@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/server/db.ts";
 import { allocateName, NAMES, NAME_REUSE_MS, type NameRecord } from "../src/server/names.ts";
+import { nameAgent, nameAgentAt, tempOffice, fakeHerdr } from "./helpers.ts";
 import { World, agentId, type AgentSource, type LiveAgent } from "../src/server/world.ts";
 
 const AT = Date.parse("2026-10-10T12:00:00Z");
@@ -208,4 +209,22 @@ test("a removed agent unseen for three days gives its name back; coming back, it
   assert.equal(floor.find((a) => a.paneId === "old")!.id, old.id, "the same agent comes back");
   assert.equal(floor.find((a) => a.paneId === "old")!.name, "Tom (earlier)");
   assert.equal(new Set(floor.map((a) => a.name.toLowerCase())).size, floor.length);
+});
+
+test("a test's own name for an agent never meets the one the office drew for another (helpers.ts)", async (t) => {
+  const live = ([["p-drawn", "/drawn"], ["p-mine", "/mine"]] as const).map(([paneId, cwd]): LiveAgent => ({ paneId, cwd, harness: "claude", sessionId: paneId, status: "idle", title: null, name: null }));
+  for (const http of [false, true]) {
+    const { db, inbox } = tempOffice(t);
+    const world = new World(db, fakeHerdr({ live }).source, () => inbox.state());
+    const at = (pane: string) => world.state().agents.find((a) => a.paneId === pane)!;
+    // The very name the office drew for the other one.
+    const drawn = at("p-drawn").name;
+    assert.ok(NAMES.includes(drawn));
+    assert.throws(() => world.updateAgent(at("p-mine").id, { name: drawn }), /already an agent/, "the clash is there");
+    const team = await world.createTeam({ name: "Atlas", standing: true });
+    if (http) await nameAgentAt(async (method, path, body) => method === "GET" ? world.state() : world.updateAgent(path.split("/").at(-1)!, body as object), at("p-mine").id, drawn, { teamId: team.id, role: "lead" });
+    else nameAgent(world, at("p-mine").id, drawn, { teamId: team.id, role: "lead" });
+    assert.deepEqual([at("p-mine").name, at("p-mine").teamId, at("p-mine").role], [drawn, team.id, "lead"]);
+    assert.notEqual(at("p-drawn").name, drawn);
+  }
 });
