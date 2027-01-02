@@ -11,6 +11,14 @@ export interface DeepOptions {
   both?: boolean;
   /** Its geometry has `aDeep`, a vec2: the daylight that reaches it and how open it lies, 0 to 1 each (bake.ts). Without it the daylight is worked out from the openings. */
   baked?: boolean;
+  /**
+   * The same two numbers worked out per pixel instead: a GLSL expression for vec2(daylight, openness), 0 to 1
+   * each, for geometry that stands in many places (batched, instanced). It replaces the openings' daylight on the
+   * surface. `vDeepWorld` is there; its own varyings go in `openHead`, and are set from `moveHead` and `move`.
+   */
+  open?: string;
+  /** Declarations and functions `open` needs in the fragment shader. */
+  openHead?: string;
   /** Drawn as rock: layered stone, silt, growth (rock.ts). */
   rock?: Rock;
   /** Light from behind shows through it this much (0 to 1): leaves, fins, a jellyfish's bell. */
@@ -27,7 +35,7 @@ const LIGHT = (o: DeepOptions) => /* glsl */ `
 {
   vec3 deepN = inverseTransformDirection(normal, viewMatrix), deepFrom, deepTo;
   float deepDayHere = deepDayFrom(vDeepWorld, deepFrom);
-  ${o.baked ? "deepDayHere = mix(deepDayHere, vDeepBaked.x, 0.75) ; float deepOpen = vDeepBaked.y;" : "const float deepOpen = 1.0;"}
+  ${o.open ? `vec2 deepGiven = clamp(${o.open}, 0.0, 1.0); deepDayHere = deepGiven.x; float deepOpen = deepGiven.y;` : o.baked ? "deepDayHere = mix(deepDayHere, vDeepBaked.x, 0.75); float deepOpen = vDeepBaked.y;" : "const float deepOpen = 1.0;"}
   vec3 deepSky = deepFade(vDeepWorld.y) * deepDayHere * vec3(1.1, 2.0, 2.15);
   float deepAim = length(deepFrom); deepFrom /= max(deepAim, 1e-3);
   // All round: from the opening's side more than from behind, and a breath of it where no light comes.
@@ -87,7 +95,7 @@ export function deepMaterial<T extends Material>(material: T, options: DeepOptio
     // The scene's lights: left out altogether, or kept to fade into the look.
     const head = ShaderChunk.lights_fragment_begin.split("IncidentLight directLight;")[0]!;
     let s = shader.fragmentShader
-      .replace("#include <common>", `#include <common>\nvarying vec3 vDeepWorld;\n${baked}${DEEP_UNIFORMS_GLSL}${DEEP_LIGHT_GLSL}${o.rock ? `varying vec3 vDeepNormal;\n${ROCK_UNIFORMS_GLSL}` : ""}`);
+      .replace("#include <common>", `#include <common>\nvarying vec3 vDeepWorld;\n${baked}${DEEP_UNIFORMS_GLSL}${DEEP_LIGHT_GLSL}${o.openHead ?? ""}\n${o.rock ? `varying vec3 vDeepNormal;\n${ROCK_UNIFORMS_GLSL}` : ""}`);
     if (o.both) s = s.replace("#include <lights_fragment_end>", `#include <lights_fragment_end>
 reflectedLight.directDiffuse *= 1.0 - uDeepInside; reflectedLight.indirectDiffuse *= 1.0 - uDeepInside;
 reflectedLight.directSpecular *= 1.0 - uDeepInside; reflectedLight.indirectSpecular *= 1.0 - uDeepInside;
@@ -106,7 +114,7 @@ if (uDeepInside > 0.0) ${LIGHT(o)}`);
     shader.fragmentShader = s;
   };
   // three would key it by the source of onBeforeCompile, which is the same for every option: say what sets it apart.
-  const apart = `deep:${o.both ? "b" : ""}${o.baked ? "k" : ""}${o.rock ? "r" : ""}${material.blending === AdditiveBlending ? "a" : ""}:${o.through ?? 0}:${o.key ?? ""}:${o.move ?? ""}:${custom ? own.toString() : ""}`;
+  const apart = `deep:${o.both ? "b" : ""}${o.baked ? "k" : ""}${o.rock ? "r" : ""}${material.blending === AdditiveBlending ? "a" : ""}:${o.through ?? 0}:${o.key ?? ""}:${o.move ?? ""}:${o.open ?? ""}:${o.openHead ?? ""}:${custom ? own.toString() : ""}`;
   material.customProgramCacheKey = () => apart;
   return material;
 }

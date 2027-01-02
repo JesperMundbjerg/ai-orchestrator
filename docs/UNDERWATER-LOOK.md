@@ -24,6 +24,7 @@ glows.remove(glow);    // as the world leaves
 - **Glow points**: as many as you like, but 8 light a view, strongest for their distance first. One about to be replaced has already faded to nothing, so none pops. Give a cluster of plants one glow, not one each. `color` is linear, about 1 for a strong plant.
 - **The water's colour** is `water` (`uniforms.ts`: `lit`, `dark`, `takes`, `milky`). Ease it to your world's as the eye comes in, and back to `CLEAR` as it leaves.
 - **Rock**: `pale`, `dark`, `silt` and `crust` are colours; `life` how much grows in the dark, `silted` how much silt lies, `layered` how strong the beds are. It needs positions and smooth normals, no uv.
+- **Daylight of your own**: `aDeep` baked per vertex (`baked`), or `open`, a GLSL expression for `vec2(daylight, openness)` worked out per pixel, for geometry that stands in many places. It lights the surface only; the haze in front still goes by the openings.
 - Additive materials only lose light to the water. Instancing, skinning and alpha cut-outs work as usual.
 
 ## How it works

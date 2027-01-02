@@ -14,6 +14,7 @@ import {
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { dive } from "../regions/beach/dive.ts";
+import { WATER } from "../wilds/land.ts";
 import {
   BUBBLES, EXHALE_S, GEAR_SIZE, HOSE_SEGMENTS, HOSE_SIDES, PER_BREATH, born as newBorn, bubbleAt, carry, exhaleProgress, exhaling, exhaustPush, fit, puffBubble, puffCount, hosePoint, wet, maskFit, rnd, stepWear, tankFit, wantGear, type P3,
 } from "./diveGear.ts";
@@ -253,7 +254,7 @@ export function diveGear(animal: GearAnimal): DiveGear {
         for (const piece of [mask, tank]) if (piece) { piece.root.matrix.copy(ZERO); piece.root.matrixWorldNeedsUpdate = true; piece.root.visible = true; }
         return;
       }
-      worn = stepWear(worn, wet(under, dive.site?.water ?? null, head.elements[13]!), dt);
+      worn = stepWear(worn, wet(under, WATER, head.elements[13]!), dt);
       group.userData.worn = worn;
       maskFit(worn, mf);
       tankFit(worn, tf);
@@ -269,7 +270,7 @@ export function diveGear(animal: GearAnimal): DiveGear {
       }
       // Bubbles: while worn under the water, each breath out sends a burst from the exhaust tee's two ports at the mouthpiece
       // (the mask's frame this frame, at the mouth). They are born there in the world and left behind as the animal swims on.
-      const water = dive.site?.water ?? Infinity;
+      const water = WATER;
       if (mask && under && worn > 0.6 && exhaling(clock)) {
         if (clock >= next) {
           puffs++;
