@@ -153,6 +153,7 @@ test("what is whole and what has holes are drawn from lists of their own", () =>
   const kit = { pieces: new Map(names.map((n) => [n, { near: one(), far: n.startsWith("at-") || n === "block" ? null : one() }])), reach: 96, uv: 32, tint: 2, stuffs: new DataArrayTexture(new Uint8Array(4), 1, 1, 1), vertices: names.length * 6, indices: names.length * 6, dispose() {} };
   const city = buildCity(kit), camera = new PerspectiveCamera(62, 1.6, 0.1, 160), sent: unknown[] = [];
   camera.position.set(ORIGIN.x - 50, ORIGIN.y + 3, ORIGIN.z); camera.lookAt(ORIGIN.x, ORIGIN.y + 8, ORIGIN.z);
+  for (const b of [city.mesh, city.cut]) assert.ok((b as unknown as { _colorsTexture: unknown })._colorsTexture, `${b.name} has its colours before it is compiled, or the program made ahead is not the one drawn with`);
   city.look(camera.position);
   // A step nearer with time running: some are now between their forms, in the cut batch.
   camera.position.x += 6; city.look(camera.position, 0.1);

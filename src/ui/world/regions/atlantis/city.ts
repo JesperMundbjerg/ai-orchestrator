@@ -1,6 +1,6 @@
 // The city as one batch: every piece of the plan, near and simple forms, and the parts that stand in one place only
 // (the rings of land, the hill, the temple …), drawn in one stuff (stone.ts): once all that is whole, once the few pieces
-// with holes in them, which are the lace and whatever is just changing its form. Which form of a piece is drawn goes by
+// with holes in them, which are the lace, the sand that thins out, and whatever is just changing its form. Which form of a piece is drawn goes by
 // its distance; round the hand-over both are, dissolving into each other, so nothing is seen to change.
 import { BatchedMesh, Group, Matrix4, Quaternion, Euler, Vector3, Vector4, type Camera, type MeshStandardMaterial, type Scene, type Texture, type WebGLRenderer } from "three";
 import type { Kit } from "./kit.ts";
@@ -72,7 +72,7 @@ export function buildCity(kit: Kit): City {
       mesh.setMatrixAt(id, m);
       mesh.setColorAt(id, own.set(warm[0]!, warm[1]!, warm[2]!, instanceCode(0, simple, s)));
     }
-    if (far >= 0) pairs.push({ near, far, x: ORIGIN.x + p.x, y: ORIGIN.y + p.y, z: ORIGIN.z + p.z, over, lost: GROWN[p.kind] ? LOST : Infinity, lace: p.kind === "fan", simple: false, away: false, gone: -1, seed: s, tint: warm });
+    if (far >= 0) pairs.push({ near, far, x: ORIGIN.x + p.x, y: ORIGIN.y + p.y, z: ORIGIN.z + p.z, over, lost: GROWN[p.kind] ? LOST : Infinity, lace: p.kind === "fan" || p.kind === "bank", simple: false, away: false, gone: -1, seed: s, tint: warm });
   }
   for (const { near, far } of kit.pieces.values()) { near.dispose(); far?.dispose(); }
   // The same pieces again over the same geometry, none of them shown until it has holes.
@@ -81,8 +81,8 @@ export function buildCity(kit: Kit): City {
   cut.material = holed;
   cut.setInstanceCount(many + 1); // (makes its lists its own: a copy writes in the same ones)
   cut.name = "Atlantis — cut";
-  // (set again, or the GPU is never told where they stand)
-  for (let id = 0; id < many; id++) { cut.setMatrixAt(id, mesh.getMatrixAt(id, m)); cut.setVisibleAt(id, false); }
+  // (set again, or the GPU is never told where they stand; coloured already now, or its program is made a second time at the first drawing, which can hold a frame for half a second)
+  for (let id = 0; id < many; id++) { cut.setMatrixAt(id, mesh.getMatrixAt(id, m)); cut.setColorAt(id, mesh.getColorAt(id, own) as Vector4); cut.setVisibleAt(id, false); }
   const list = mesh.onBeforeRender;
   for (const b of [mesh, cut]) b.onBeforeRender = () => {};
   const group = new Group();

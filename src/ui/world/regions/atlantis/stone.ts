@@ -21,7 +21,7 @@ varying float vCityUnder;
 `;
 
 /**
- * `cut`: for lace and for what is dissolving, the only pieces with holes in them. All the rest is drawn without a single
+ * `cut`: for lace, for sand that thins out over the bed, and for what is dissolving, the only pieces with holes in them. All the rest is drawn without a single
  * `discard`, since one in a shader makes the GPU shade everything behind everything.
  */
 export function cityMaterial(stuffs: DataArrayTexture, lamps: Texture, uvScale: number, tintScale: number, reach: number, cut: boolean): MeshStandardMaterial {
@@ -168,6 +168,11 @@ float cityRough = cityLayer == 5.0 ? 0.48 : cityLayer == 6.0 ? 0.42 : cityLayer 
     // Statues, carvings and shell keep their shapes: the years lie thinner on them.
     float fine = cityLayer == 8.0 || cityLayer == 10.0 || cityLayer == 4.0 ? 0.45 : cityLayer == 9.0 ? 0.7 : 1.0;
     vec4 grit = cityEye < 28.0 ? cityNoise(P / 0.47) * (1.0 - smoothstep(16.0, 28.0, cityEye)) : vec4(0.0);
+    // Sand thins out at a bank's rim (blue over red, atlantis_growth.py): it lies longest in the bed's hollows, then single grains.
+    float thin = soft ? clamp(vCityTint.b - vCityTint.r, 0.0, 1.0) : 0.0;
+    if (soft) color.b = cityColor.b * min(vCityTint.b, vCityTint.r);
+${cut ? `    if (thin > 0.0 && thin > 0.5 + mid.w * 0.55 + grit.w * 0.4 + 0.22 * (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5)) discard;` : ""}
+    color *= 1.0 - thin * 0.35;
     color *= 1.0 + broad.w * 0.45 * fine;
     color *= mix(1.0, mix(1.0, 0.52, fine), wall * smoothstep(0.02, 0.45, streak + mid.w * 0.25));
     // Growth: a dark olive felt in the damp corners, brighter crusts here and there.

@@ -35,9 +35,9 @@ def bank(b):
     edge = lambda a: 1 + 0.16 * math.sin(a * 2 + 1) + 0.1 * math.sin(a * 5 + 2) + 0.05 * math.sin(a * 9)
     high = lambda v, a: 0.36 * (1 - v * v) ** 1.2 - 0.3 * v ** 3 + (0 if b.far else 0.035 * math.sin(a * 7 + v * 9) * v)
     P = np.array([[(math.cos(a) * 3.5 * v * edge(a), high(v, a), math.sin(a) * 3.5 * v * edge(a)) for a in np.linspace(0, TAU, n + 1)] for v in np.linspace(0, 1, rows + 1)])
-    # Thin at its edge, where the bed's own grey shows through.
-    thin = np.array([[1 - 0.72 * float(np.clip((v + 0.06 * math.sin(a * 5 + 1) - 0.52) / 0.36, 0, 1)) for a in np.linspace(0, TAU, n + 1)] for v in np.linspace(0, 1, rows + 1)])
-    b.grid(P, P[:, :, [0, 2]] / 3.4, "sand", thin[..., None] * (1, 1, 1) + (1 - thin[..., None]) * (-0.02, 0.02, 0.03), closed=True)
+    # How thin it lies towards its edge, as blue over red: the shader (stone.ts) lets the bed show between the last grains.
+    thin = np.array([[float(np.clip((v - 0.5) / 0.38, 0, 1)) for a in np.linspace(0, TAU, n + 1)] for v in np.linspace(0, 1, rows + 1)])
+    b.grid(P, P[:, :, [0, 2]] / 3.4, "sand", 1 + thin[..., None] * (0, 0, 0.98), closed=True)
     if b.far:
         return
     for k in range(9):

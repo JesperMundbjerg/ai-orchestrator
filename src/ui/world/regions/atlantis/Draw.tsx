@@ -27,8 +27,8 @@ const OURS: Water = { lit: [0.011, 0.11, 0.168], dark: [0.0034, 0.0165, 0.029], 
 const FROM = 34, TO = 4, CLEARS = 2.5;
 /** As far as the hall is seen in its clear water, metres. */
 const SEES = 130;
-/** Further along the tunnels than this nothing of the city can be seen. */
-const HIDDEN = 60;
+/** Further along the tunnels than this nothing of the city can be seen: the two in the west bend before their doors, the others look straight in. */
+const hidden = (x: number) => x < ORIGIN.x - 60 ? 40 : 56;
 
 /** What lights the stone near it: the pearl, every lamp and crystal, and the treasure room's own. */
 function cityGlows(): Glow[] {
@@ -130,7 +130,7 @@ export function Draw(_: { office: Rect }) {
     b.root.visible = b.rock && under;
     if (!under) return;
     b.walls.near(p, Math.max(sight.metres, sight.metres + (SEES - sight.metres) * b.clear));
-    const seen = b.ready && far < HIDDEN;
+    const seen = b.ready && far < hidden(p.x);
     if (seen) { b.city!.look(p, b.town.visible ? Math.min(dt, 0.1) : undefined); b.life!.shy(camera); b.city!.ready(gl, camera); }
     b.town.visible = seen;
   });

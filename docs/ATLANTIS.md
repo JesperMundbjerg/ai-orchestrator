@@ -29,7 +29,7 @@ Each piece that stands in many places has a simple form too. A new kind needs: a
 
 ## Rules that keep it fast
 
-- **No `discard` in what is whole.** One in a shader makes an Apple GPU shade everything behind everything. Only `cut` has it: the lace of the sea fans, and a piece in the 0.9 s it takes to change its form.
+- **No `discard` in what is whole.** One in a shader makes an Apple GPU shade everything behind everything. Only `cut` has it: the lace of the sea fans, the rims of the sand banks, and a piece in the 0.9 s it takes to change its form.
 - **No `flat` varyings in a batch.** Chrome on a Mac then rewrites the indices of every single draw in it, 0.2 ms each: 100 ms for this town. Three equal corners and a rounding do the same.
 - **The batches' lists go to the GPU before the frame is drawn** (`City.ready`). In the middle of it an upload breaks the GPU's work in two, 5 ms.
 - The pictures are decoded off the page's thread and sent one layer a frame; the decoded ones are let go.
