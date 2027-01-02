@@ -1,16 +1,17 @@
 import { createContext, useContext, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
-import { BufferAttribute, Color, CylinderGeometry, Frustum, Matrix4, MeshStandardMaterial, Sphere, type BufferGeometry, type Camera, type Group } from "three";
+import { BufferAttribute, Color, CylinderGeometry, Frustum, LatheGeometry, Matrix4, MeshStandardMaterial, Sphere, Vector2, type BufferGeometry, type Camera, type Group } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import type { BuildingPlan } from "./building.ts";
 import type { Kit } from "./Furniture.tsx";
+import type { Model } from "./furniture/placed.ts";
 import { lookFor } from "./look.ts";
 import { usePace } from "./Pace.tsx";
-import { BAR_LENGTH, BENCH_FROM, BENCH_TO, BENCH_TOP, GymPlayback, gymCorner, gymSpot, HOOK_Y, HOOK_Z, LAYOUT, newPose, PLATE_R, PLATFORM_H, PULL_Y, PULL_Z, restingBar, STATIONS, UPRIGHT_Y, UPRIGHT_Z, type Station } from "./gym.ts";
+import { BAR_LENGTH, GymPlayback, gymCorner, gymSpot, newPose, PLATE_R, PLATFORM_H, restingBar, STATIONS, type Station } from "./gym.ts";
 import type { Spot } from "./spatial.ts";
 
-// The gym as drawn: its boxes go in with the building's furniture (`furnishGym`), and what is
-// round, the bars and the plates, is a few meshes on shared geometry and materials (`GymScene`).
+// The gym as drawn: its floor and stands go in with the building's furniture (`furnishGym`,
+// scripts/blender/furniture_rooms.py), and what is lifted, the bars and their plates, is a few meshes on shared geometry and materials (`GymScene`).
 // A bar is where its lifter's pose says while they train, and back where it rests otherwise: the
 // lifter is whoever the gym's clock has at its station, an agent or a regular moving round.
 
@@ -29,67 +30,30 @@ export function inSight(camera: Camera, x: number, z: number): boolean {
   return frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)).intersectsSphere(around);
 }
 
-const RUBBER = "#34393f";
-const PAD = "#3f4a5a";
+const RUBBER = "#7b8186";
 
-/** The gym's boxes, each station in its own frame (+z the way its lifter faces). */
+/** The gym's furniture, each station in its own frame (+z the way its lifter faces). */
 export function furnishGym(kit: Kit, plan: BuildingPlan) {
   const { nook, half } = gymCorner(plan);
   // A rubber floor along the outer wall, behind the nook's sofa and plants.
   const floor = kit.at(nook.center, nook.facing);
-  floor("fabric", [0, 0.003, -half + 1.45], [2 * half - 0.3, 0.006, 2.6], 0, RUBBER);
-  const frame = (station: Station) => {
+  floor("fabric", [0, 0.003, -half + 1.45], [2 * half - 0.3, 0.006, 2.6], 0, RUBBER, "rubber");
+  const stand = (station: Station, model: Model) => {
     const spot = gymSpot(plan, station);
-    return { add: kit.at(spot.pos, spot.facing), wall: -LAYOUT[station].z + 0.15 };
+    kit.put(model, spot.pos, spot.facing);
   };
   {
-    // A lifting platform: a wooden middle to stand on, rubber either side where the plates land.
-    const { add } = frame("platform");
-    add("wood", [0, PLATFORM_H / 2, 0.05], [1.2, PLATFORM_H, 2], 0, "#c8a27a");
-    for (const sx of [-1, 1]) add("fabric", [sx * 0.9, PLATFORM_H / 2, 0.05], [0.6, PLATFORM_H, 2], 0, "#2a2e33");
+    // A lifting platform: an oak middle to stand on, rubber either side where the plates land.
+    const spot = gymSpot(plan, "platform"), add = kit.at(spot.pos, spot.facing);
+    for (let k = 0; k < 6; k++) add("wood", [-0.5 + k * 0.2, PLATFORM_H / 2, 0.05], [0.2, PLATFORM_H, 2]);
+    for (const sx of [-1, 1]) add("fabric", [sx * 0.9, PLATFORM_H / 2, 0.05], [0.6, PLATFORM_H, 2], 0, "#5c6268", "rubber");
   }
-  {
-    // A squat stand: two uprights either side of the lifter, J-hooks reaching back to the bar.
-    const { add } = frame("rack");
-    for (const sx of [-1, 1]) {
-      add("metal", [sx * 0.62, 1.0, 0.1], [0.07, 2.0, 0.07]);
-      add("metal", [sx * 0.62, 0.03, 0.1], [0.1, 0.06, 0.7]);
-      add("metal", [sx * 0.62, HOOK_Y - 0.035, (HOOK_Z + 0.1) / 2], [0.06, 0.04, 0.16], 0, "#c9cdd2");
-      add("metal", [sx * 0.62, 0.62, 0.1], [0.06, 0.04, 0.5], 0, "#c9cdd2");
-    }
-    add("metal", [0, 1.98, 0.1], [1.3, 0.06, 0.07]);
-  }
-  {
-    // A flat bench, its uprights over the head end.
-    const { add } = frame("bench");
-    const mid = (BENCH_FROM + BENCH_TO) / 2;
-    add("fabric", [0, BENCH_TOP - 0.04, mid], [0.3, 0.08, BENCH_TO - BENCH_FROM], 0, PAD);
-    add("metal", [0, BENCH_TOP - 0.1, mid], [0.08, 0.04, BENCH_TO - BENCH_FROM - 0.1]);
-    for (const z of [BENCH_FROM + 0.15, BENCH_TO - 0.12]) {
-      add("metal", [0, (BENCH_TOP - 0.1) / 2, z], [0.06, BENCH_TOP - 0.1, 0.06]);
-      add("metal", [0, 0.02, z], [0.4, 0.04, 0.08]);
-    }
-    for (const sx of [-1, 1]) {
-      add("metal", [sx * 0.55, (UPRIGHT_Y + 0.12) / 2, UPRIGHT_Z - 0.07], [0.06, UPRIGHT_Y + 0.12, 0.06]);
-      add("metal", [sx * 0.55, UPRIGHT_Y - 0.035, UPRIGHT_Z - 0.02], [0.05, 0.04, 0.12], 0, "#c9cdd2");
-    }
-    add("metal", [0, 0.03, UPRIGHT_Z - 0.07], [1.2, 0.06, 0.1]);
-  }
-  {
-    // A pull-up rig: two posts and beams back to the wall; its bar is round (GymScene).
-    const { add, wall } = frame("pullup");
-    for (const sx of [-1, 1]) {
-      add("metal", [sx * 0.8, 1.22, PULL_Z], [0.08, 2.44, 0.08]);
-      add("metal", [sx * 0.8, 1.22, wall + 0.08], [0.08, 2.44, 0.08]);
-      add("metal", [sx * 0.8, 2.4, (PULL_Z + wall + 0.08) / 2], [0.08, 0.08, PULL_Z - wall - 0.08]);
-    }
-  }
+  stand("rack", "gym-rack");
+  stand("bench", "gym-bench");
+  stand("pullup", "gym-pullup");
   // A plate tree by the wall between the stand and the bench.
   const tree = treeAt(plan);
-  const add = kit.at(tree.pos, tree.facing);
-  add("metal", [0, 0.6, 0], [0.06, 1.2, 0.06]);
-  add("metal", [0, 0.025, 0], [0.5, 0.05, 0.5]);
-  for (const [y, sx] of TREE_PEGS) add("metal", [sx * 0.12, y, 0], [0.2, 0.035, 0.035], 0, "#c9cdd2");
+  kit.put("gym-tree", tree.pos, tree.facing);
 }
 
 /** Where the plate tree stands. */
@@ -98,25 +62,12 @@ function treeAt(plan: BuildingPlan): Spot {
   return { pos: at(0.56, -half + 0.5), facing: nook.facing, zone: "lounge", group: "gym", approach: [] };
 }
 
-/** The plate tree's pegs, their heights and sides, and the plates on them. */
-const TREE_PEGS: Array<[number, number]> = [[0.35, -1], [0.35, 1], [0.8, -1], [0.8, 1]];
-const TREE_PLATES: Array<{ peg: number; r: number; color: string }> = [
-  { peg: 0, r: PLATE_R, color: "#b8433a" },
-  { peg: 1, r: PLATE_R, color: "#2f5fa8" },
-  { peg: 2, r: 0.17, color: "#e0b43a" },
-  { peg: 3, r: 0.14, color: "#4f9a5a" },
-];
-
 // Shared by every bar and plate: one geometry each, one material each finish.
 const BAR = new CylinderGeometry(0.016, 0.016, 1, 8);
-const DISC = new CylinderGeometry(1, 1, 1, 20);
+const DISC = new CylinderGeometry(1, 1, 1, 14);
+/** A plate as a round of radius 1 and height 1: a rim, a recessed face and a hub. */
+const PLATE = new LatheGeometry(([[0.1, -0.5], [0.25, -0.5], [0.3, -0.3], [0.78, -0.3], [0.84, -0.5], [1, -0.4], [1, 0.4], [0.84, 0.5], [0.78, 0.3], [0.3, 0.3], [0.25, 0.5], [0.1, 0.5]] as const).map(([x, y]) => new Vector2(x, y)), 15);
 const STEEL = new MeshStandardMaterial({ color: "#c9cdd2", roughness: 0.35, metalness: 0.6 });
-const plates = new Map<string, MeshStandardMaterial>();
-const plate = (color: string) => {
-  let m = plates.get(color);
-  if (!m) plates.set(color, (m = new MeshStandardMaterial({ color, roughness: 0.75 })));
-  return m;
-};
 
 /** What each station's bar carries: plates from the inside out, as radius, thickness and colour. */
 const LOADS: Record<Exclude<Station, "pullup">, Array<[number, number, string]>> = {
@@ -138,7 +89,7 @@ function loadedBar(station: Exclude<Station, "pullup">): { steel: BufferGeometry
   for (const [r, w, color] of LOADS[station]) {
     const { r: red, g, b } = new Color(color);
     for (const sx of [-1, 1]) {
-      const disc = round(DISC, sx * (at + w / 2), r, w), n = disc.attributes.position!.count, dye = new Float32Array(n * 3);
+      const disc = round(PLATE, sx * (at + w / 2), r, w), n = disc.attributes.position!.count, dye = new Float32Array(n * 3);
       for (let i = 0; i < n; i++) dye.set([red, g, b], i * 3);
       discs.push(disc.setAttribute("color", new BufferAttribute(dye, 3)));
     }
@@ -149,23 +100,12 @@ function loadedBar(station: Exclude<Station, "pullup">): { steel: BufferGeometry
 }
 const LOADED = { platform: loadedBar("platform"), rack: loadedBar("rack"), bench: loadedBar("bench") };
 
-/** The bars and plates, and the pull-up rig's bar. Only a bar being lifted in view asks the pacer for frames. */
+/** The bars and plates. Only a bar being lifted in view asks the pacer for frames. */
 export function GymScene({ plan }: { plan: BuildingPlan }) {
   const spots = useMemo(() => new Map(STATIONS.map((s) => [s, gymSpot(plan, s)] as const)), [plan]);
-  const pull = spots.get("pullup")!;
-  const tree = treeAt(plan);
   return (
     <group name="gym">
       {(["platform", "rack", "bench"] as const).map((s) => <Barbell key={s} station={s} spot={spots.get(s)!} />)}
-      <group position={[pull.pos[0], 0, pull.pos[1]]} rotation-y={pull.facing}>
-        <mesh geometry={BAR} material={STEEL} position={[0, PULL_Y, PULL_Z]} rotation-z={Math.PI / 2} scale={[1.6, 1.7, 1.6]} castShadow />
-      </group>
-      <group position={[tree.pos[0], 0, tree.pos[1]]} rotation-y={tree.facing}>
-        {TREE_PLATES.map(({ peg, r, color }, i) => {
-          const [y, sx] = TREE_PEGS[peg]!;
-          return <mesh key={i} geometry={DISC} material={plate(color)} position={[sx * 0.14, y + r - 0.05, 0]} rotation-z={Math.PI / 2} scale={[r, 0.05, r]} castShadow />;
-        })}
-      </group>
     </group>
   );
 }

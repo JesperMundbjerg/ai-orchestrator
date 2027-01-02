@@ -66,25 +66,17 @@ export function codeSlide(excerpt: ReviewExcerpt | null, name: string | null) {
   return texture(c);
 }
 
+/** What the room's board and screen show; their frames, the projector and the notes are furniture (BuildingOffice.tsx, furniture_rooms.py). */
 export function ReviewRoom({ room, index, reviewer }: { room: Room; index: number; reviewer: WorldAgent | null }) {
   const excerpt = projectedExcerpt(reviewer);
   const board = useTexture(() => architectureBoard(index), [index]);
   const screen = useTexture(() => codeSlide(excerpt, reviewer?.name ?? null), [JSON.stringify(excerpt), reviewer?.name]);
   return <group position={[room.center[0], 0, room.center[1]]} rotation-y={room.facing}>
     <group position={[-room.half[0] + 0.13, 2.45, 0]} rotation-y={Math.PI / 2}>
-      <mesh><boxGeometry args={[3.74, 2.54, 0.08]} /><meshStandardMaterial color="#ba936c" /></mesh>
       <mesh position-z={0.045}><planeGeometry args={[3.6, 2.4]} /><meshBasicMaterial map={board} toneMapped={false} /></mesh>
     </group>
     <group position={[0, 2.6, 0.24 - room.half[1]]}>
-      <mesh><boxGeometry args={[4.76, 2.78, 0.08]} /><meshStandardMaterial color="#e4dfce" /></mesh>
       <mesh position-z={0.045}><planeGeometry args={[4.6, 2.62]} /><meshBasicMaterial map={screen} toneMapped={false} /></mesh>
     </group>
-    {/* A tabletop projector, lens aimed at the pull-down screen. */}
-    <mesh position={[0, 0.9, 1.1]} castShadow><boxGeometry args={[0.48, 0.24, 0.37]} /><meshStandardMaterial color="#ece9de" /></mesh>
-    <mesh position={[0.1, 0.92, 0.9]} rotation-x={Math.PI / 2}><cylinderGeometry args={[0.095, 0.095, 0.09, 10]} /><meshStandardMaterial color="#344654" /></mesh>
-    <mesh position={[0.1, 0.92, 0.85]} rotation-x={Math.PI / 2}><cylinderGeometry args={[0.07, 0.07, 0.01, 10]} /><meshBasicMaterial color="#b3dfeb" /></mesh>
-    <mesh position={[-0.14, 1.023, 1.18]}><boxGeometry args={[0.045, 0.006, 0.045]} /><meshBasicMaterial color="#78b7a0" /></mesh>
-    {[0, 1, 2].map((i) => <mesh key={`vent-${i}`} position={[0, 0.84 + i * 0.045, 1.288]}><boxGeometry args={[0.32, 0.012, 0.006]} /><meshStandardMaterial color="#59636b" /></mesh>)}
-    {[0, 1, 2].map((i) => <mesh key={i} position={[-0.35 + i * 0.34, 0.775, -0.15 + i * 0.28]} rotation-y={i * 0.3}><boxGeometry args={[0.23, 0.008, 0.23]} /><meshStandardMaterial color={["#efd481", "#c5dbac", "#e7b8bd"][i]} /></mesh>)}
   </group>;
 }

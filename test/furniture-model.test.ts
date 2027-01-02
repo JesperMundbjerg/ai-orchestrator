@@ -6,6 +6,8 @@ import { MODELS, type Model } from "../src/ui/world/furniture/placed.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { meetingLength } from "../src/ui/world/meeting.ts";
 import { JAR } from "../src/ui/world/jars.ts";
+import { BENCH_FROM, BENCH_TO, BENCH_TOP, HOOK_Y, HOOK_Z, LAYOUT, PULL_Y, PULL_Z, UPRIGHT_Y, UPRIGHT_Z } from "../src/ui/world/gym.ts";
+import { NET_H, TABLE_H, TABLE_L } from "../src/ui/world/pingpong.ts";
 import { PLAYS } from "../src/ui/world/games.ts";
 import { craftsWorld } from "./crafts-world.fixture.ts";
 
@@ -44,7 +46,8 @@ test("the file stays under 4 MB, and each piece and its shadow within their tria
 });
 
 test("every piece stands on the floor, and the couches keep to the places the plan gives them", () => {
-  for (const name of MODELS) assert.ok(Math.abs(Math.min(...points(name).map((p) => p[1]))) < 0.01, name);
+  // Two do not: the drawing board hangs over its pen tray, and the projector is placed on its table.
+  for (const name of MODELS.filter((n) => n !== "sketch-board" && n !== "projector")) assert.ok(Math.abs(Math.min(...points(name).map((p) => p[1]))) < 0.01, name);
   for (const [name, width] of [["couch-boucle", 2.4], ["couch-leather", 2.4], ["couch-oak", 2], ["couch-velvet", 2]] as const) {
     const all = points(name);
     assert.ok(Math.max(...all.map(([x]) => Math.abs(x))) < width / 2 + 0.07, `${name} is too wide`);
@@ -91,6 +94,18 @@ test("tables and counters keep the sizes they had, the games are played on and n
   const frame = points("board-frame"), face = frame.filter(([x, y]) => Math.abs(x) < 2.19 && Math.abs(y - 1.22) < 1.09);
   assert.ok(face.every(([, , z]) => z < 0.045), "something of the frame is in front of the cork");
   assert.ok(Math.max(...frame.map(([, , z]) => z)) > 0.055, "the frame does not stand proud of the cork");
+  // The gym's stands fit its bars and its lifters (gym.ts): a bar 0.016 thick rests in the hooks, the pad is where the bench's lifter lies.
+  const nearest = (name: Model, [x, z]: [number, number], [low, high]: [number, number]) => Math.max(...points(name).filter(([a, y, c]) => Math.abs(Math.abs(a) - x) < 0.04 && Math.abs(c - z) < 0.04 && y > low && y < high).map(([, y]) => y));
+  const bottom = (y: number) => y - 0.016;
+  assert.ok(Math.abs(nearest("gym-rack", [0.62, HOOK_Z - 0.01], [1.3, 1.386]) - bottom(HOOK_Y)) < 0.006, "the squat stand's hooks");
+  assert.ok(Math.abs(nearest("gym-bench", [0.55, UPRIGHT_Z + 0.01], [0.9, 0.99]) - bottom(UPRIGHT_Y)) < 0.006, "the bench's hooks");
+  const pad = points("gym-bench").filter(([x, y, z]) => Math.abs(x) < 0.1 && y > 0.4 && z > BENCH_FROM && z < BENCH_TO).map(([, y]) => y);
+  assert.ok(Math.abs(Math.max(...pad) - BENCH_TOP) < 0.01, `the pad is ${Math.max(...pad)} up`);
+  const bar = points("gym-pullup").filter(([x, y, z]) => Math.abs(x) < 0.6 && Math.abs(z - PULL_Z) < 0.1 && y > 2.3 && y < 2.4);
+  assert.ok(bar.length && bar.every(([, y, z]) => Math.hypot(y - PULL_Y, z - PULL_Z) < 0.03), "the pull-up bar");
+  assert.ok(Math.min(...points("gym-pullup").map(([, , z]) => z)) >= 0.14 - LAYOUT.pullup.z, "the rig is in the wall");
+  const tennis = points("table-tennis");
+  assert.ok(Math.abs(Math.max(...tennis.map(([x]) => x)) - TABLE_L / 2) < 0.005 && Math.abs(Math.max(...tennis.map(([, y]) => y)) - TABLE_H - NET_H) < 0.01);
   for (const teams of [0, 1, 9]) {
     const { agents, teams: of } = craftsWorld(0, Math.max(1, teams));
     for (const room of planBuilding(teams ? agents : [], teams ? of : [], []).rooms.filter((r) => r.kind === "meeting")) assert.equal(meetingLength(room), 4.2);

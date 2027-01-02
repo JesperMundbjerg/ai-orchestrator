@@ -180,12 +180,16 @@ function furnish(plan: BuildingPlan, meters: UsageMeter[]) {
   kit.plant(lounge.center, lounge.facing, [0.8 - lw, 0.6 - ld], 1.5);
   kit.plant(lounge.center, lounge.facing, [0.8 - lw, ld - 1.4], 1.1);
 
-  // Creative review rooms: table and chairs; boards and projector are in ReviewRoom.
+  // Creative review rooms: table and chairs; what the boards show is in ReviewRoom.
   for (const [k, room] of plan.rooms.filter((r) => r.kind === "meeting").entries()) {
     const [hw, hd] = room.half;
     const length = meetingLength(room);
     const chairs = Math.max(2, Math.floor(length / 0.9));
     kit.put("table-meeting", room.center, room.facing, [0, -0.3]);
+    // The frames round what ReviewRoom shows, and its projector.
+    kit.put("sketch-board", room.center, room.facing, [0.13 - hw, 0], Math.PI / 2, undefined, 2.45 - 1.33);
+    kit.put("screen", room.center, room.facing, [0, 0.24 - hd], 0, undefined, 2.6 - 1.45);
+    kit.put("projector", room.center, room.facing);
     for (const side of [-1, 1]) for (let i = 0; i < chairs; i++) {
       // Pushed in by people, not by a ruler: each a few degrees off.
       kit.put(k ? "chair-shell" : "chair-task", room.center, room.facing, [side * 0.95, -0.3 - length / 2 + (i + 0.5) * (length / chairs)], -side * (Math.PI / 2) + (((i * 7 + side * 3 + 20) % 5) - 2) * 0.05, CHAIRS[k % 2]![(i * 2 + (side + 1) / 2) % 3]!);
@@ -199,6 +203,22 @@ function furnish(plan: BuildingPlan, meters: UsageMeter[]) {
   kit.put("counter", [door.x + 0.9, door.z - 3.2], 0);
   kit.put("chair-task", [door.x + 0.9, door.z - 3.2], 0, [0.64, 0.2], -Math.PI / 2, CHAIRS[0][2]);
   const fa = kit.at([door.x, door.z], 0);
+  // The door: two glass doors slid open in steel frames with brass pulls, a beam over them with their rail, and a mat let into the floor.
+  fa("metal", [0, LINTEL, 0], [door.width + 0.1, 0.1, 0.32], 0, "#8a8378");
+  fa("metal", [0, 2.45, -0.2], [door.width + 1.9, 0.07, 0.07]);
+  for (const s of [-1, 1]) {
+    const x = s * (door.width / 2 + 0.45);
+    fa("glass", [x, 1.2, -0.2], [0.84, 2.34, 0.02]);
+    for (const [dx, w] of [[-0.425, 0.05], [0.425, 0.05]] as const) fa("metal", [x + dx, 1.2, -0.2], [w, 2.4, 0.045]);
+    for (const [y, h] of [[0.045, 0.09], [2.375, 0.05], [1.0, 0.04]] as const) fa("metal", [x, y, -0.2], [0.8, h, 0.045]);
+    fa("metal", [x - s * 0.36, 1.25, -0.255], [0.022, 0.5, 0.022], 0, "#c9a25a");
+    for (const y of [1.05, 1.45]) fa("metal", [x - s * 0.36, y, -0.235], [0.016, 0.016, 0.04], 0, "#c9a25a");
+  }
+  kit.laid.push({ pos: [door.x, door.z - 0.9], yaw: 0, half: [door.width / 2, 0.7], y: 0.012, surface: { stuff: "carpet", color: "#6b6259", roughness: 1 } });
+  for (const s of [-1, 1]) {
+    fa("metal", [s * (door.width / 2 + 0.012), 0.008, -0.9], [0.024, 0.016, 1.448], 0, "#c9a25a");
+    fa("metal", [0, 0.008, -0.9 + s * 0.712], [door.width, 0.016, 0.024], 0, "#c9a25a");
+  }
   for (const sx of [-1, 1]) kit.plant([door.x, door.z], 0, [sx * (door.width / 2 + 0.55), -0.55], 1.5);
   // Over the door the outside wall goes on: glass up to the windows' head, and wall above it.
   fa("window", [0, (LINTEL + HEAD) / 2, 0], [door.width, HEAD - LINTEL, 0.04]);
@@ -364,25 +384,11 @@ function LoungeSign({ room }: { room: Room }) {
   );
 }
 
-/** The front door: glass doors slid open, a mat, and the name over it on the inside. */
+/** The name over the front door, on the inside. */
 function Reception({ plan }: { plan: BuildingPlan }) {
-  const { x, z, width } = plan.frontDoor;
+  const { x, z } = plan.frontDoor;
   return (
     <group position={[x, 0, z]}>
-      <mesh rotation-x={-Math.PI / 2} position={[0, 0.008, -0.9]}>
-        <planeGeometry args={[width, 1.4]} />
-        <meshStandardMaterial color="#4f4a45" roughness={1} />
-      </mesh>
-      {[-1, 1].map((s) => (
-        <mesh key={s} position={[s * (width / 2 + 0.45), 1.2, -0.2]}>
-          <boxGeometry args={[0.9, 2.4, 0.05]} />
-          <meshStandardMaterial color="#d6ecff" transparent opacity={0.35} roughness={0.05} depthWrite={false} />
-        </mesh>
-      ))}
-      <mesh position={[0, LINTEL, 0]}>
-        <boxGeometry args={[width + 0.1, 0.1, 0.32]} />
-        <meshStandardMaterial color="#8a939c" roughness={0.5} />
-      </mesh>
       <Sign lines={[{ text: "Welcome", size: 60, color: "#ffffff", weight: 800 }]} size={[420, 120]} width={1.4} height={0.4} position={[0, LINTEL + 0.5, -0.17]} rotation={Math.PI} />
     </group>
   );

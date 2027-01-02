@@ -13,12 +13,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
 import { place, planBuilding, readingNooks } from "../src/ui/world/building.ts";
+import { meterSpots } from "../src/ui/world/meters.ts";
 import { gymCorner } from "../src/ui/world/gym.ts";
 import { pingTable } from "../src/ui/world/pingpong.ts";
 import { jarSpots } from "../src/ui/world/jars.ts";
 import { furnitureWorld } from "./furniture-world.fixture.ts";
 
-const { values: args } = parseArgs({ options: { out: { type: "string" }, name: { type: "string", default: "after" }, dist: { type: "string", default: "dist" }, views: { type: "string" }, size: { type: "string", default: "1600x1000" }, cost: { type: "boolean", default: false }, play: { type: "string" } } });
+const { values: args } = parseArgs({ options: { out: { type: "string" }, name: { type: "string", default: "after" }, dist: { type: "string", default: "dist" }, views: { type: "string" }, size: { type: "string", default: "1600x1000" }, cost: { type: "boolean", default: false }, time: { type: "boolean", default: false }, play: { type: "string" } } });
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const home = await mkdtemp(join(tmpdir(), "furniture-look-"));
 const out = resolve(args.out ?? await mkdtemp(join(tmpdir(), "furniture-look-out-")));
@@ -33,6 +34,7 @@ const L = room(lounge), M = room(meeting), B = room(bay), B2 = room(plan.rooms.f
 const N2 = room(readingNooks(plan)[1]), M2 = room(plan.rooms.filter((r) => r.kind === "meeting")[1]);
 const gym = gymCorner(plan), G = room({ center: gym.nook.center, facing: gym.nook.facing }), ping = pingTable(plan), jar = jarSpots(plan.corners, usage)[0], J = room({ center: jar.pos, facing: jar.facing });
 const P = (x, y, z) => [ping.center[0] + x * ping.along[0] + z * ping.across[0], y, ping.center[1] + x * ping.along[1] + z * ping.across[1]];
+const feeder = meterSpots(plan.garden, usage.meters)[0];
 const door = plan.frontDoor, bench = plan.garden.benches[0], S = room({ center: bench.pos, facing: bench.facing });
 const [lw, ld] = lounge.half, md = meeting.half[1], bd = bay.half[1], EYE = 1.75;
 /** name: [from, towards, field of view]. */
@@ -64,6 +66,10 @@ const VIEWS = {
   meeting: [M(0.9, EYE, md - 0.3), M(-0.2, 1.1, -md), 66],
   chairs: [M(1.9, 1.5, 2.2), M(0.6, 0.6, 0.2), 48],
   chairclose: [M(1.75, 1.15, 0.6), M(0.95, 0.6, -0.2), 46],
+  feeder: [[feeder.pos[0] + 1.0, feeder.post + 0.75, feeder.pos[1] + 1.7], [feeder.pos[0], feeder.post + 0.1, feeder.pos[1]], 46],
+  rack: [G(-1.6, 1.5, -gym.half + 2.9), G(0.2, 0.9, -gym.half + 0.9), 56],
+  projector: [M(-0.9, 1.35, 2.3), M(0.05, 0.85, 0.9), 46],
+  door: [[door.x - 0.6, 1.7, door.z - 3.4], [door.x + 0.2, 1.1, door.z], 66],
   gym: [G(-2.2, EYE, -0.9), G(0.9, 0.8, -gym.half + 0.8), 66],
   pingpong: [P(-2.6, EYE, 1.9), P(0.3, 0.6, -0.2), 60],
   jars: [J(0.4, 1.5, -1.3), J(0, 0.8, 0), 46],
@@ -103,6 +109,32 @@ const init = () => {
   wrap("deleteTexture", ([t]) => textures.delete(t));
   window.__look = {
     textureMB: () => Math.round([...textures.values()].reduce((a, b) => a + b, 0) / 1e5) / 10,
+    /** Milliseconds to draw one picture with its shadows, the GPU's work awaited: the median of 60. */
+    time(from, to, fov) {
+      const { gl, scene, camera } = store(), eye = camera.clone(), c = gl.getContext(), one = new Uint8Array(4), took = [];
+      eye.fov = fov;
+      eye.position.set(...from);
+      eye.lookAt(...to);
+      eye.updateProjectionMatrix();
+      eye.updateMatrixWorld(true);
+      for (let i = 0; i < 70; i++) {
+        const t = performance.now();
+        gl.shadowMap.needsUpdate = true;
+        gl.render(scene, eye);
+        c.readPixels(0, 0, 1, 1, c.RGBA, c.UNSIGNED_BYTE, one);
+        if (i >= 10) took.push(performance.now() - t);
+      }
+      return Math.round(took.sort((a, b) => a - b)[30] * 100) / 100;
+    },
+    /** What the furniture and the building are made of, in triangles, seen or not. */
+    whole() {
+      const all = {};
+      store().scene.traverse((o) => {
+        if (o.name === "building") all.building = o.geometry.index.count / 3;
+        if (o.name === "furniture") { all.furniture = 0; for (let i = 0; i < o.instanceCount; i++) all.furniture += o.getGeometryRangeAt(o.getGeometryIdAt(i)).count / 3; }
+      });
+      return all;
+    },
     /** One picture from `from` towards `to`, with what it took to draw, the shadow pass apart. */
     take(from, to, fov) {
       const { gl, scene, camera } = store(), eye = camera.clone();
@@ -164,6 +196,8 @@ try {
     await delay(700);
     for (const name of wanted) await writeFile(join(out, `${args.name}-${name}-${i}.jpg`), Buffer.from((await page.evaluate((v) => window.__look.take(...v), VIEWS[name])).picture.split(",")[1], "base64"));
   }
+  if (args.time) for (const name of wanted) report.views[name].ms = await page.evaluate((v) => window.__look.time(...v), VIEWS[name]);
+  report.made = await page.evaluate(() => window.__look.whole());
   report.textureMB = await page.evaluate(() => window.__look.textureMB());
   if (args.cost) {
     const cdp = await page.context().newCDPSession(page);
@@ -186,7 +220,7 @@ try {
   }
   await writeFile(join(out, `${args.name}.json`), JSON.stringify(report, null, 2));
   console.table(report.views);
-  console.log(JSON.stringify({ textureMB: report.textureMB, cost: report.cost, heapMB: report.heapMB, arrayMB: report.arrayMB, errors }), `\n${out}`);
+  console.log(JSON.stringify({ textureMB: report.textureMB, made: report.made, cost: report.cost, heapMB: report.heapMB, arrayMB: report.arrayMB, errors }), `\n${out}`);
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

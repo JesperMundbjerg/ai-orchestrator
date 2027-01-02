@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useFrame, type ThreeEvent } from "@react-three/fiber";
-import { Color, ConeGeometry, CylinderGeometry, IcosahedronGeometry, InstancedBufferAttribute, Object3D, RingGeometry, type InstancedMesh, type Mesh } from "three";
+import { BufferGeometry, Color, ConeGeometry, CylinderGeometry, Float32BufferAttribute, IcosahedronGeometry, InstancedBufferAttribute, Object3D, RingGeometry, type InstancedMesh, type Mesh } from "three";
 import type { UsageCredits, UsageMeter } from "../../shared/types.ts";
 import type { Garden } from "./building.ts";
 import { textTexture } from "./label.ts";
@@ -17,14 +17,57 @@ import { SEED, SEEDS, seedGrain } from "./Seed.tsx";
 // and peck at whatever rate the office is drawn, so they never keep it busy. A meter with credits
 // has a seedling at its feeder's foot, grown as far as the credits left.
 
+type V3 = [number, number, number];
+
 const UNIT = new CylinderGeometry(1, 1, 1, 14);
 const POST = new CylinderGeometry(1, 1, 1, 6);
-const ROOF = new ConeGeometry(1, 1, 8);
 const PEBBLE = new IcosahedronGeometry(1, 0);
 const BEAK = new ConeGeometry(1, 1, 4).rotateX(Math.PI / 2);
 const TRACK = new RingGeometry(1.22, RING_OUT, 40);
 const FADED = new Color("#b9bdb6");
 const WOOD = "#7a5a3c";
+const SHINGLE = "#8a4f34";
+
+/**
+ * A feeder's woodwork in one mesh: a turned post with a foot and a collar under the tray, the tray with its rim, the lid, and a roof
+ * of shingles in four courses, each shingle its own shade. Faces are flat, so every facet keeps its colour.
+ */
+function woodwork({ glass: r, height: h, post }: MeterSpot, faded: boolean): BufferGeometry {
+  const position: number[] = [], color: number[] = [], c = new Color(), wood = fade(WOOD, faded, 0.4), shingle = fade(SHINGLE, faded, 0.4);
+  const shade = (k: number) => 1 + 0.16 * Math.sin(k * 12.9898) * Math.cos(k * 4.1);
+  const quad = (a: V3, b: V3, d: V3, e: V3, tint: string, k: number) => {
+    c.set(tint).multiplyScalar(shade(k));
+    for (const p of [a, b, d, a, d, e]) position.push(...p), color.push(c.r, c.g, c.b);
+  };
+  const at = (radius: number, y: number, a: number): V3 => [Math.sin(a) * radius, y, Math.cos(a) * radius];
+  const turned = (profile: Array<[radius: number, y: number]>, sides: number, tint: string) => {
+    for (let i = 0; i + 1 < profile.length; i++) for (let s = 0; s < sides; s++) {
+      const [r0, y0] = profile[i]!, [r1, y1] = profile[i + 1]!, a = (s / sides) * 2 * Math.PI, b = ((s + 1) / sides) * 2 * Math.PI;
+      // Staves: a side keeps its shade from foot to top.
+      quad(at(r0, y0, a), at(r0, y0, b), at(r1, y1, b), at(r1, y1, a), tint, s * 3 + sides);
+    }
+  };
+  const base = post + TRAY_THICK, lid = base + h, tray = r * TRAY;
+  turned([[0.075, 0], [0.07, 0.05], [0.045, 0.09], [0.04, post * 0.5], [0.036, post - 0.16], [0.05, post - 0.13], [0.05, post - 0.1], [0.04, post - 0.07], [tray * 0.62, post]], 8, wood);
+  turned([[0.03, post], [tray, post], [tray, base + 0.014], [tray * 0.92, base + 0.014], [tray * 0.92, base], [0, base]], 14, wood);
+  turned([[0, lid], [r * 1.08, lid], [r * 1.08, lid + 0.024], [0, lid + 0.024]], 14, wood);
+  const eaves = r * 1.75, rise = r * 0.84, foot = lid + 0.024, courses = 4, lap = rise * 0.05;
+  turned([[0, foot + rise * 0.1], [eaves * 0.97, foot]], 12, wood);
+  for (let k = 0; k < courses; k++) {
+    const out = eaves * (1 - k / courses), inner = eaves * (1 - (k + 1) / courses) * 0.98, y0 = foot + (rise * k) / courses, y1 = foot + (rise * (k + 1)) / courses, n = 14 - k * 3;
+    for (let s = 0; s < n; s++) {
+      const a = ((s + (k % 2) / 2) / n) * 2 * Math.PI, b = a + (2 * Math.PI) / n, droop = lap * 0.5 * Math.sin(s * 7.7 + k);
+      quad(at(out * 1.02, y0 + lap + droop, a), at(out * 1.02, y0 + lap + droop, b), at(inner, y1 + lap, b), at(inner, y1 + lap, a), shingle, s * 5 + k * 31);
+      quad(at(out * 1.02, y0 - lap * 0.4 + droop, a), at(out * 1.02, y0 - lap * 0.4 + droop, b), at(out * 1.02, y0 + lap + droop, b), at(out * 1.02, y0 + lap + droop, a), shingle, s * 5 + k * 31 + 1);
+    }
+  }
+  turned([[r * 0.1, foot + rise * 0.98], [r * 0.13, foot + rise * 1.06], [r * 0.06, foot + rise * 1.13], [0, foot + rise * 1.2]], 7, wood);
+  const g = new BufferGeometry();
+  g.setAttribute("position", new Float32BufferAttribute(position, 3)).setAttribute("color", new Float32BufferAttribute(color, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
 /** Colours an instanced mesh, into its colours already on the GPU when it has them: a new attribute on a mesh already drawn shows black. */
 function paint(mesh: InstancedMesh, colors: Float32Array) {
   if (mesh.instanceColor && mesh.instanceColor.array.length === colors.length) {
@@ -80,7 +123,8 @@ function Feeder({ spot, look }: { spot: MeterSpot; look: MeterLook }) {
 
   const band = useMemo(() => fade(TONES[look.tone], look.faded), [look.tone, look.faded]);
   const seed = look.faded ? fade(SEED, true, 0.35) : "#ffffff";
-  const wood = fade(WOOD, look.faded, 0.4);
+  const wood = useMemo(() => woodwork(spot, look.faded), [spot, look.faded]);
+  useEffect(() => () => wood.dispose(), [wood]);
   // One mutable arc per feeder: no quantisation or geometry allocation while it animates.
   const remaining = useMemo(() => {
     const geometry = new RingGeometry(1.22, RING_OUT, 40, 1, Math.PI / 2);
@@ -141,14 +185,11 @@ function Feeder({ spot, look }: { spot: MeterSpot; look: MeterLook }) {
   return (
     <group position={[spot.pos[0], 0, spot.pos[1]]}>
       <group onPointerOver={over} onPointerOut={out} onClick={click}>
-        <mesh geometry={POST} position={[0, post / 2, 0]} scale={[0.04, post, 0.04]} castShadow>
-          <meshStandardMaterial color={wood} roughness={0.95} flatShading />
+        <mesh geometry={wood} castShadow receiveShadow>
+          <meshStandardMaterial vertexColors roughness={0.9} />
         </mesh>
         <mesh geometry={POST} position={[0, post * 0.55, 0]} scale={[0.052, 0.08, 0.052]}>
           <meshStandardMaterial color={band} roughness={0.5} flatShading />
-        </mesh>
-        <mesh geometry={UNIT} position={[0, post + TRAY_THICK / 2, 0]} scale={[r * TRAY, TRAY_THICK, r * TRAY]} castShadow receiveShadow>
-          <meshStandardMaterial color={wood} roughness={0.9} />
         </mesh>
         {look.seed > 0 ? (
           <mesh geometry={UNIT} position={[0, base + 0.006, 0]} scale={[r * TRAY * 0.86, 0.012, r * TRAY * 0.86]}>
@@ -160,12 +201,6 @@ function Feeder({ spot, look }: { spot: MeterSpot; look: MeterLook }) {
         </mesh>
         <mesh geometry={UNIT} position={[0, base + h / 2, 0]} scale={[r, h, r]}>
           <meshStandardMaterial color="#d6e8ee" transparent opacity={look.faded ? 0.45 : 0.36} roughness={0.08} depthWrite={false} />
-        </mesh>
-        <mesh geometry={UNIT} position={[0, base + h + 0.012, 0]} scale={[r * 1.08, 0.024, r * 1.08]}>
-          <meshStandardMaterial color={wood} roughness={0.9} />
-        </mesh>
-        <mesh geometry={ROOF} position={[0, base + h + 0.024 + r * 0.42, 0]} scale={[r * 1.75, r * 0.84, r * 1.75]} rotation-y={Math.PI / 8} castShadow>
-          <meshStandardMaterial color={fade("#8a4f34", look.faded, 0.4)} roughness={0.9} flatShading />
         </mesh>
       </group>
       <mesh geometry={TRACK} position={[0, 0.012, 0]} rotation-x={-Math.PI / 2} scale={spot.radius}>

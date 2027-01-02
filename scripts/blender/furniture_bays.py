@@ -5,6 +5,7 @@ import math
 import numpy as np
 
 from craft_build import turn
+from furniture_rooms import moulding
 from furniture_things import BLACK, BRASS, PAPER, STEEL, book, candle, mug, outline, top
 
 WORN = "#c9cccf"
@@ -267,20 +268,11 @@ def tools_paint(b):
 
 def board_frame(b):
     """The corkboard's frame: 4.4 by 2.2 m of cork inside a moulding 0.12 m wide, mitred, its inner lip under the cork's face (CorkBoard.tsx). It hangs; its foot is at 0."""
-    w, h, rim, mid = 4.4, 2.2, 0.12, 1.22
+    w, h, mid = 4.4, 2.2, 1.22
     b.bar((w + 0.1, h + 0.1, 0.030), at=(0, mid, -0.020), stuff="oak", chamfer=0)
     # Its section, from the cork outwards and round to the wall.
     section = [(-0.004, 0.030), (-0.004, 0.0500), (0.006, 0.060), (0.020, 0.062), (0.032, 0.054), (0.050, 0.056), (0.095, 0.070), (0.112, 0.068), (0.120, 0.056), (0.120, -0.040)]
-    corners = [(1, 1), (-1, 1), (-1, -1), (1, -1)]
-    for k in range(4):
-        (ax, ay), (bx, by) = corners[k], corners[(k + 1) % 4]
-        P = np.array([[(ax * (w / 2 + o), mid + ay * (h / 2 + o), z), (bx * (w / 2 + o), mid + by * (h / 2 + o), z)] for o, z in section])
-        run = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(np.array(section), axis=0), axis=1))])
-        length = w if k % 2 == 0 else h
-        uv = np.array([b.squares("walnut", np.array((-o, length + o)) + k * 0.7, np.full(2, run[i])) for i, (o, _) in enumerate(section)])
-        n = np.cross(P[2, 1] - P[2, 0], P[4, 0] - P[1, 0])
-        flip = n[2] < 0
-        b.grid(P[:, ::-1] if flip else P, "walnut", "#f3dcc4", uv=uv[:, ::-1] if flip else uv, rough=0.4, lit=0.97)
+    moulding(b, w, h, mid, section, "walnut", "#f3dcc4", rough=0.4)
 
 
 def jar_table(b):
