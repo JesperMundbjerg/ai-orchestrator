@@ -30,6 +30,10 @@ One set of people for the whole 3D world: one body for a man and one for a woman
 - **Cost.** A person near is 17,500 to 23,000 triangles, 7,100 to 9,300 further off and 2,000 to 2,600 from afar. A crowd is one draw call. The regions' budgets count everybody near at once.
 - The file stays under 1.5 MB (`test/people.test.ts`).
 
+## Another set of clothes or another build
+
+A set that only one place needs gets its own file, so nobody else loads it. Its script imports `people.py`, sets `people.PEOPLE`, `people.parts` and `people.OUT`, and calls `people.main()`; `new PeopleStore(url)` loads the result and `Crowd` draws it. Keep those names, and `Crowd`'s and `PeopleStore`'s arguments, as they are. `Crowd`'s `adapt` gets the finished material: to change its shader, call the `onBeforeCompile` it has first, and give it a `customProgramCacheKey` of its own. After `begin_vertex`, `transformed` is the posed place.
+
 ## Rebuilding and checking
 
 ```

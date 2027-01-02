@@ -6,8 +6,8 @@ import { BufferAttribute, BufferGeometry, Vector3, type Mesh, type MeshStandardM
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { BONES, type Rest } from "./figure.ts";
 
-/** Whose body: a man's or a woman's. */
-export type Who = "m" | "w";
+/** Whose body: one of the builds the model has (`rest`); people.glb has a man's, "m", and a woman's, "w". */
+export type Who = string;
 /** First vertex, vertices, first index, indices. */
 type Range = [number, number, number, number];
 interface Part { who: string; mirror: boolean; sizes: Range[]; cut?: Record<string, Range[]> }
