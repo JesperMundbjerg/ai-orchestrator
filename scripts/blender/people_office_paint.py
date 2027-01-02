@@ -97,12 +97,14 @@ def shoe(P, N, p, j, _):
 def hair(P, N, p, j, kind):
     """Strands run the way each style falls."""
     if kind in ("short", "curly"):
-        return strands(P, N, p, j, kind)
+        c, _, h, r = strands(P, N, p, j, kind)
+        return c, np.zeros(len(P)), h, r
     if kind in ("bun", "mohawk"):
         c, _, h, r = strands(P, N, p, j, "tied")
         return c, np.zeros(len(P)), h, r
     if kind == "spiky":
-        return strands(P, N, p, j, "short")
+        c, _, h, r = strands(P, N, p, j, "short")
+        return c, np.zeros(len(P)), h, r
     q = (P - j["head"]) / p["head"]
     th = np.arctan2(q[:, 0], q[:, 2] + 0.02)
     fine = noise(np.stack([np.sin(th) * 0.6, P[:, 1] * 0.7, np.cos(th) * 0.6], 1), 0.012, 141, 3)

@@ -322,13 +322,15 @@ vec3 transformed = ( personSkin * vec4( atRest, 1.0 ) ).xyz;`);
 // Where the second colour goes is the picture's alpha. In skin it fades (brows); on cloth its edge is drawn sharp at any distance.
 float personSecond = diffuseColor.a;
 if ( vCrisp > 0.5 ) personSecond = saturate( ( personSecond - 0.5 ) / max( fwidth( personSecond ), 0.08 ) + 0.5 );
-diffuseColor = vec4( diffuseColor.rgb * mix( vFirst, vSecond, personSecond ), 1.0 );`)
+diffuseColor = vec4( diffuseColor.rgb * mix( vFirst, vSecond, personSecond ), 1.0 );
+// The inside of a sleeve, a skirt or a shoe, where the material draws it, is in shade.
+if ( ! gl_FrontFacing ) diffuseColor.rgb *= 0.5;`)
       .replace("#include <roughnessmap_fragment>", "float roughnessFactor = vRough;")
       .replace("#include <normal_fragment_maps>", ShaderChunk.normal_fragment_maps.replace("mapN.xy *= normalScale;", "mapN.xy *= normalScale;\n\tmapN.z = sqrt( saturate( 1.0 - dot( mapN.xy, mapN.xy ) ) );"))
       .replace("#include <aomap_fragment>", /* glsl */ `
 vec3 personSee = inverseTransformDirection( reflect( - normalize( vViewPosition ), normal ), viewMatrix );
 vec3 personSky = mix( vec3( 0.42, 0.44, 0.46 ), mix( vec3( 0.86, 0.92, 1.0 ), vec3( 0.36, 0.56, 0.86 ), smoothstep( 0.05, 0.7, personSee.y ) ), smoothstep( -0.08, 0.06, personSee.y ) );
-float personGloss = ( 1.0 - roughnessFactor ) * ( 1.0 - roughnessFactor );
+float personGloss = gl_FrontFacing ? ( 1.0 - roughnessFactor ) * ( 1.0 - roughnessFactor ) : 0.0;
 float personEdge = pow( 1.0 - saturate( dot( normal, normalize( vViewPosition ) ) ), 5.0 );
 reflectedLight.indirectSpecular += personSky * ( mix( vec3( 0.04 ), diffuseColor.rgb, 0.55 * smoothstep( 0.8, 0.9, personGloss ) ) + 0.35 * personEdge ) * personGloss;`);
   };

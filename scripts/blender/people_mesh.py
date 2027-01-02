@@ -254,6 +254,22 @@ def laid(obj, density, label):
     me.uv_layers.active.data.foreach_set("uv", uv.ravel())
 
 
+def whole(verts, tris, gone):
+    """Which triangles are of a piece with any corner that is `gone` (a flag for each corner of each)."""
+    at = np.unique(np.round(verts * 1e5).astype(np.int64), axis=0, return_inverse=True)[1].reshape(-1)[tris]
+    piece = np.arange(at.max() + 1)
+    while True:
+        low = piece[at].min(axis=1)
+        was = piece.copy()
+        for q in range(3):
+            np.minimum.at(piece, at[:, q], low)
+        if (piece == was).all():
+            break
+    bad = np.zeros(len(piece), dtype=bool)
+    bad[piece[at[gone.any(axis=1), 0]]] = True
+    return bad[piece[at[:, 0]]]
+
+
 def strip(tris):
     """The triangles in an order that goes from each to a neighbour: they pack to half the size and draw from the GPU's vertex cache."""
     if not len(tris):
@@ -372,6 +388,23 @@ def four(W):
     return np.where(w4 > 0, idx, 0), w4 / w4.sum(axis=1, keepdims=True)
 
 
+def of_thumb(verts, j, n):
+    """Which points of hand `n` are nearer to its thumb than to its first finger (people_body.hand has where they run)."""
+    wrist, along = j[f"hand_{n}"], j[f"fingers_{n}"] - j[f"hand_{n}"]
+    k = np.linalg.norm(along) / 0.088
+    along = along / np.linalg.norm(along)
+    palm = np.cross(along, (0, 0, 1)) * (1 if n == "L" else -1)
+    q = np.stack([(verts - wrist) @ along, (verts - wrist) @ palm, verts[:, 2] - wrist[2]], axis=1) / k
+
+    def to(*line):
+        out = np.full(len(q), 1.0)
+        for a, b in zip(np.array(line), np.array(line[1:])):
+            t = np.clip((q - a) @ (b - a) / ((b - a) @ (b - a)), 0, 1)
+            out = np.minimum(out, np.linalg.norm(q - a - t[:, None] * (b - a), axis=1))
+        return out
+    return to((0.022, 0.008, 0.022), (0.050, 0.014, 0.046), (0.076, 0.022, 0.057), (0.097, 0.030, 0.058)) < to((0.022, 0.0, 0.016), (0.086, 0.001, 0.029), (0.127, 0.006, 0.030), (0.150, 0.016, 0.030), (0.166, 0.029, 0.030))
+
+
 def weights(verts, tris, j, rides, names):
     """Each vertex's share of each bone: (reach / distance)^5, limbs only on their own side, smoothed
     along the surface so cloth bends over a joint instead of breaking, and the overlap of two
@@ -381,8 +414,10 @@ def weights(verts, tris, j, rides, names):
     W = np.zeros((len(verts), len(names)))
     for b, (a0, a1, reach) in follows.items():
         ab = a1 - a0
-        t = np.clip(((verts - a0) @ ab) / max(ab @ ab, 1e-12), 0, 1)
-        d = np.maximum(np.linalg.norm(verts - (a0 + t[:, None] * ab), axis=1), 0.003)
+        # Four fingers bend as one: each as the middle of the hand does, however far to the side it is.
+        at = verts * (1, 1, 0) + a0 * (0, 0, 1) if b.startswith(("fingers", "tips")) else verts
+        t = np.clip(((at - a0) @ ab) / max(ab @ ab, 1e-12), 0, 1)
+        d = np.maximum(np.linalg.norm(at - (a0 + t[:, None] * ab), axis=1), 0.003)
         w = (reach / d) ** 5
         if b.endswith("_L") and not rigid:
             w = np.where(verts[:, 0] > -0.004, w, 0)
@@ -397,8 +432,8 @@ def weights(verts, tris, j, rides, names):
         # Fingers and thumb never pull on each other.
         n = rides[-1]
         th, fi, ti = (names.index(f"{b}_{n}") for b in ("thumb", "fingers", "tips"))
-        W[:, th] *= np.where(W[:, th] > np.maximum(W[:, fi], W[:, ti]), 1, 0.02)
-        far = W[:, th] > np.maximum(W[:, fi], W[:, ti])
+        far = of_thumb(verts, j, n)
+        W[:, th] *= np.where(far, 1, 0.02)
         W[far, fi] *= 0.02
         W[far, ti] *= 0.02
     W /= np.maximum(W.sum(axis=1, keepdims=True), 1e-12)

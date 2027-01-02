@@ -146,7 +146,7 @@ def base(p, j, kind):
         return wear.hair(p, j, "short")
     c, k = j["head"], p["head"]
     if kind in ("bun", "mohawk"):
-        close = wear.hair(p, j, "tied")
+        close = wear.hair(p, j, "tied", knot=False)
         if kind == "mohawk":
             return close
         knot = Ell(c + BUN[0] * k, (BUN[1] * 0.97 * k,) * 3)

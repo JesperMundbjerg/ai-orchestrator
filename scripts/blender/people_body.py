@@ -452,8 +452,11 @@ def cap(p, j):
         g = np.maximum(g, (line - Y) * k)
         # The bill: a thin curved sheet forward of the brow.
         d = np.sqrt((X / 0.072) ** 2 + ((Z - 0.062) / 0.120) ** 2)
-        sheet = np.abs(Y - (0.127 - 0.16 * (Z - 0.08) - 7.0 * X * X)) - 0.0024
-        bill = np.maximum(np.maximum(sheet, (d - 1) * 0.07), 0.068 - Z) * k
+        # It leaves the crown along its rim, and curves from there.
+        off = np.clip((np.sqrt((X / 0.0885) ** 2 + ((Z + 0.012) / 0.113) ** 2) - 1) / 0.30, 0, 1)
+        off = off * off * (3 - 2 * off)
+        sheet = np.abs(Y - (line + 0.0024) * (1 - off) - (0.127 - 0.16 * (Z - 0.08) - 7.0 * X * X) * off) - 0.0024
+        bill = np.maximum(np.maximum(sheet, (d - 1) * 0.07), 0.046 - Z) * k
         return np.minimum(g, bill)
 
     return Shape([Ell(c + v3(0, 0.126, -0.012) * k, (0.0885 * k, 0.098 * k, 0.113 * k), 0.02), Ell(c + v3(0, 0.12, 0.17) * k, (0.01, 0.01, 0.02), 0.0)], post, 0.05)

@@ -51,6 +51,8 @@ LODS = (1.0, 0.40, 0.11)
 FINER = {**dict.fromkeys(("croptop", "tights", "bra", "briefs"), (1.0, 0.75, 0.36)), "pole": (1.0, 0.70, 0.40),
          # A tuft is nine triangles: with fewer it loses its point.
          "locks_spiky": (1.0, 1.0, 0.45), "locks_mohawk": (1.0, 1.0, 0.45)}
+# Locks so short that a hat covers each whole or not at all.
+SHORT = ("locks_curly", "locks_spiky", "locks_mohawk")
 # How far clothes on the body are let out at each, metres, and how much thicker the poles are.
 LET_OUT = (0, 0.0035, 0.010)
 THICKER = (0, 0.001, 0.005)
@@ -334,7 +336,7 @@ def main():
                 idx, share4 = mesh.wristed(row[:, :3], idx, share4, bare[part["who"]], j)
             if part["rides"] == "trunk":
                 # Larger triangles cut corners: the cloth is let out a little, less than a pixel where it is drawn, so no skin comes through.
-                row[:, :3] += row[:, 3:6] * (LET_OUT[i] * (1.25 if part["charted"] else 2.2 if name.startswith("jacket") else 1))
+                row[:, :3] += row[:, 3:6] * (LET_OUT[i] * (1.25 if part["charted"] else 2.2 if name.startswith("jacket") else 1.7 if name.startswith(("tee", "long")) else 1))
             if name == "pole":
                 row[:, :3] += row[:, 3:6] * THICKER[i]
             look = np.tile((TINT[part["tints"][0]], TINT[part["tints"][1]], 0, 0), (len(row), 1)).astype(float)
@@ -348,7 +350,7 @@ def main():
             for key, drop in part["variants"].items():
                 gone = drop(row[:, :3])[t]
                 # A lock that starts under a hat is under it whole.
-                keep = mesh.strip(t[~(np.any if name.startswith("locks") else np.all)(gone, axis=1)])
+                keep = mesh.strip(t[~(mesh.whole(row[:, :3], t, gone) if name in SHORT else (np.any if name.startswith("locks") else np.all)(gone, axis=1))])
                 variants[key].append([verts, len(row), count, keep.size])
                 index.append(keep.reshape(-1))
                 count += keep.size

@@ -15,8 +15,9 @@ const HEAD = 1.13;
 /** What someone with this look wears, and their colours. `seed` settles what the look leaves open: eyes, a beard, the face. */
 export function colleague(look: Look, seed: number): Person {
   const { who } = look, hat = look.accessory === "cap" || look.accessory === "beanie" ? `:${look.accessory}` : "";
-  const bald = look.hairStyle === "bald", top = look.top === "tee" ? "t" : "l", low = { trousers: "t", shorts: "s", skirt: "k" }[look.bottoms];
-  const head = [`head_${who}${bald ? "" : ":hair"}`, "eyes", ...(bald ? [] : [`hair_${look.hairStyle}${hat}`, `locks_${look.hairStyle}${hat}`])];
+  const bald = look.hairStyle === "bald", top = look.top === "tee" ? "t" : "l", low = { trousers: "t", shorts: "s", skirt: "s" }[look.bottoms];
+  // Under a hat curls are close to the head.
+  const head = [`head_${who}${bald ? "" : ":hair"}`, "eyes", ...(bald ? [] : [`hair_${hat && look.hairStyle === "curly" ? "spiky" : look.hairStyle}${hat}`, `locks_${look.hairStyle}${hat}`])];
   if (who === "m" && seed % 4 === 1) head.push("beard");
   const on = { none: [], glasses: ["specs"], headphones: ["headphones"], cap: ["cap"], beanie: ["beanie"] }[look.accessory];
   const r = random(seed * 7 + 3), some = () => r() * 2 - 1;
@@ -25,7 +26,7 @@ export function colleague(look: Look, seed: number): Person {
     face: { nose: some(), jaw: some(), cheeks: some(), width: some(), size: HEAD },
     wears: [
       [`body_${who}:${top}${low}`, `hand_${who}`, ...(look.top === "jacket" ? [`tee_${who}:open`, `jacket_${who}`] : [`${look.top === "tee" ? "tee" : "long"}_${who}`])],
-      [`${look.bottoms}_${who}`, "shoe"], head, ["lids"], ...(on.length ? [on] : []),
+      [`${look.bottoms}_${who}`, "shoe", ...(look.bottoms === "skirt" ? [`shorts_${who}:under`] : [])], head, ["lids"], ...(on.length ? [on] : []),
     ],
     colours: {
       skin: look.skin, hair: look.hair, main: look.shirt, accent: look.accent, lower: look.pants, hat: look.jacket, gear: look.shoes, trim: DARK,

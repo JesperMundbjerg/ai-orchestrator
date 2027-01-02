@@ -320,8 +320,8 @@ def hairline(q):
     return np.interp(th, (0.0, 0.45, 0.80, 1.05, 1.28, 1.52, 1.75, 2.1, 3.15), (0.1490, 0.1500, 0.1420, 0.1210, 0.0800, 0.0640, 0.0980, 0.0480, 0.0150))
 
 
-def hair(p, j, kind):
-    """A whole head of hair: `short` (a man's, longer on top), `curly`, or `tied` back smoothly."""
+def hair(p, j, kind, knot=True):
+    """A whole head of hair: `short` (a man's, longer on top), `curly`, or `tied` back smoothly (to a `knot`)."""
     c, k = j["head"], p.get("head", 1.0)
 
     def sample(x, y, z):
@@ -347,7 +347,8 @@ def hair(p, j, kind):
         else:
             # Drawn back to the tie: long shallow strands.
             f = f - 0.0011 * np.sin(np.arctan2(Y - 0.135, X + 1e-6) * 26 + 1.2 * np.sin(Z * 60)) * (Z > -0.09) + 0.0005
-            f = np.minimum(f, Ell((0, 0.137, -0.108), (0.022, 0.022, 0.017)).sdf(X, Y, Z))
+            if knot:
+                f = np.minimum(f, Ell((0, 0.137, -0.108), (0.022, 0.022, 0.017)).sdf(X, Y, Z))
             edge = 0.0012 * np.sin(th * 15)
         f = f + thin * (grow + (0.006 if kind != "tied" else 0.0)) * 0.72
         line = hairline((X, Y, Z)) + edge

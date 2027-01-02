@@ -1,7 +1,7 @@
 // Everybody in the office, agents, regulars and helpers, in one crowd (docs/PEOPLE.md): one draw call, and one for their
 // shadows. Whoever draws somebody (Avatar.tsx, Regulars.tsx, Helpers.tsx) keeps the joints its poses turn, and
 // each frame hands them over here; the body is worked out from them (rig.ts) only while it is in view.
-import { Matrix4, Object3D, Vector3, type PerspectiveCamera, type Scene, type WebGLRenderer } from "three";
+import { DoubleSide, Matrix4, Object3D, type MeshStandardMaterial, Vector3, type PerspectiveCamera, type Scene, type WebGLRenderer } from "three";
 import type { Look } from "../look.ts";
 import { Crowd } from "./crowd.ts";
 import { newPose } from "./figure.ts";
@@ -30,6 +30,9 @@ export interface Member {
   bearing: Bearing;
 }
 
+/** Clothes are seen from the inside too: up a sitter's skirt or trouser leg, down a collar, between a shoe and a hem. */
+export const lined = (m: MeshStandardMaterial): MeshStandardMaterial => { m.side = DoubleSide; return m; };
+
 const seedOf = (id: string) => { let h = 7; for (let i = 0; i < id.length; i++) h = (Math.imul(h, 31) + id.charCodeAt(i)) >>> 0; return h; };
 
 export class Staff {
@@ -45,7 +48,7 @@ export class Staff {
     let gone = false;
     void STORE.use(gl).then(async (model) => {
       if (gone) return;
-      const crowd = new Crowd(model, [], "Office people", undefined, 5).castShadows();
+      const crowd = new Crowd(model, [], "Office people", lined, 5).castShadows();
       for (const m of this.members) m.at = crowd.join(colleague(m.look, m.seed));
       this.crowd = crowd;
       scene.add(crowd.mesh);
