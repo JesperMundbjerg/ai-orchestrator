@@ -2,18 +2,20 @@
 // bones of its own (boat, rods, net, floats, hooks, fish), the people, the lines, reeds, rings,
 // drops and soft shadows. Everything is made once and only written to each frame. World coordinates
 // are relative to the region's middle on the water (CENTRE), where the root stands.
-import { Bone, BufferAttribute, BufferGeometry, CircleGeometry, DoubleSide, DynamicDrawUsage, Group, IcosahedronGeometry, InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, Skeleton, SkinnedMesh, Vector2, Vector3, type Camera, type Scene as World, type WebGLRenderer } from "three";
+import { Bone, BufferAttribute, BufferGeometry, CircleGeometry, DoubleSide, DynamicDrawUsage, Group, IcosahedronGeometry, InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, Skeleton, SkinnedMesh, Vector2, Vector3, type Camera, type PerspectiveCamera, type Scene as World, type WebGLRenderer } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { Rect } from "../../building.ts";
 import { hazed } from "../../wilds/haze.ts";
 import { ground, hash } from "../../wilds/land.ts";
-import { Bodies, PEOPLE, restOf } from "./Bodies.ts";
-import { v } from "./maths.ts";
+import { v } from "../../people/maths.ts";
+import type { PeopleModel } from "../../people/model.ts";
+import { Bodies, rests } from "./Bodies.ts";
 import { DROPS, Party, RINGS } from "./party.ts";
+import { PEOPLE } from "./people.ts";
 import { BOAT, CENTRE, DECK, fishing, JETTY, offJetty, WADER, WATER } from "./region.ts";
 import { FISH_JOINTS, JOINTS } from "./tackle.ts";
 
-export const REEDS = 84;
+export const REEDS = 80;
 
 /** Points of one line: along the rod, out to the float, down to the hook; then the boat's anchor rope. */
 const ROD_PTS = 9, AIR_PTS = 22, DOWN_PTS = 4, LINE = ROD_PTS + AIR_PTS + DOWN_PTS, ROPE = 10, BLANK = JOINTS + 2;
@@ -34,13 +36,14 @@ export class Scene {
   private readonly bodies: Bodies; private readonly bones = new Map<string, Matrix4>(); private readonly skeleton: Skeleton;
   private readonly line: BufferGeometry; private readonly points = new Float32Array(POINTS * 6); private readonly nexts = new Float32Array(POINTS * 6);
   private readonly rings: InstancedMesh; private readonly ringAge: InstancedBufferAttribute; private readonly drops: InstancedMesh; private readonly shadows: InstancedMesh;
+  private readonly middles = PEOPLE.map(() => new Vector3());
   private readonly off: (() => void)[] = [];
   private readonly toRoot = new Matrix4().makeTranslation(-ORIGIN.x, -ORIGIN.y, -ORIGIN.z);
 
-  constructor(model: Model, office: Rect, seed: number) {
+  constructor(model: Model, people: PeopleModel, office: Rect, seed: number) {
     const { root } = this, own = <T extends { dispose(): void }>(x: T) => { this.off.push(() => x.dispose()); return x; };
     root.name = fishing.scene!.root; root.position.copy(ORIGIN); root.visible = false;
-    this.party = new Party({ jetty: restOf("jetty"), wader: restOf("wader"), rower: restOf("rower") }, ground(WADER.x, WADER.z, office), seed);
+    this.party = new Party(rests(people.rest), ground(WADER.x, WADER.z, office), seed);
 
     const things = own(this.dissolve(hazed(netted(model.material), "any")));
     // The file says it is see-through (the net's holes): here they are cut out, and everything hides what is behind it.
@@ -54,7 +57,8 @@ export class Scene {
     model.names.forEach((n, i) => this.bones.set(n, bones[i]!.matrixWorld));
     const movers = new SkinnedMesh(own(model.movers), things);
     movers.name = "Fishing spot — boat, rods and fish"; movers.frustumCulled = false; movers.bindMode = "detached"; movers.bind(this.skeleton, new Matrix4());
-    this.bodies = own(new Bodies((m) => this.dissolve(m)));
+    const a = this.party.anglers;
+    this.bodies = own(new Bodies(people, { jetty: a.jetty.figure, wader: a.wader.figure, rower: a.rower.figure }, (m) => this.dissolve(m)));
 
     const reeds = own(this.reeds(own(model.reeds), things, office));
 
@@ -82,7 +86,7 @@ export class Scene {
     this.shadows = own(new InstancedMesh(own(new CircleGeometry(1, 20).rotateX(-Math.PI / 2)), own(this.dissolve(hazed(shadowMaterial(), "any"))), 4));
     this.shadows.name = "Fishing spot — shadows"; this.shadows.frustumCulled = false; this.shadows.renderOrder = 1;
 
-    root.add(still, movers, this.bodies.mesh, this.bodies.wet, reeds, lines, this.rings, this.drops, this.shadows);
+    root.add(still, movers, this.bodies.people.mesh, this.bodies.wet.mesh, reeds, lines, this.rings, this.drops, this.shadows);
     this.write();
   }
 
@@ -156,12 +160,14 @@ export class Scene {
   }
 
   /** On by `dt` seconds (0: only drawn as it is). */
-  step(dt: number, visitor: Vector3 | null, width: number, height: number, eye: Vector3) {
+  step(dt: number, visitor: Vector3 | null, camera: PerspectiveCamera, gl: WebGLRenderer) {
     // Legs under the water show through it only from above.
-    this.bodies.wet.visible = eye.y > WATER + 0.05;
-    this.time.value += dt; this.view.value.set(width, height);
+    this.bodies.wet.mesh.visible = camera.position.y > WATER + 0.05;
+    this.time.value += dt; this.view.value.set(gl.domElement.width, gl.domElement.height);
     this.shown.value = Math.min(1, this.shown.value + dt * 1.4);
     if (dt > 0) this.party.step(dt, visitor);
+    PEOPLE.forEach((w, i) => { const q = this.party.anglers[w]; this.middles[i]!.copy(q.pose.hips).applyMatrix4(q.frame).sub(ORIGIN); });
+    this.bodies.look(camera, gl, this.middles);
     this.write();
   }
 
@@ -173,7 +179,7 @@ export class Scene {
     party.list.forEach((a, i) => {
       const w = a.spec.who;
       F.multiplyMatrices(toRoot, a.frame);
-      this.bodies.write(PEOPLE.indexOf(w), w, a.figure, F);
+      this.bodies.write(PEOPLE.indexOf(w), F);
       for (let k = 0; k < JOINTS; k++) { const m = this.bone(`rod_${w}_${k}`); a.rod.matrix(k, m).premultiply(F); }
       a.rod.crankMatrix(this.bone(`crank_${w}`)).premultiply(F);
       upright(this.bone(`float_${w}`), a.float, a.floatUp);
@@ -310,7 +316,8 @@ function shadowMaterial() {
 export interface Model { material: MeshStandardMaterial; still: BufferGeometry; movers: BufferGeometry; reeds: BufferGeometry; names: string[] }
 /** Loads the model; rejects if it lacks what is drawn here. */
 export async function loadModel(): Promise<Model> {
-  const gltf = await new GLTFLoader().loadAsync(new URL("../../models/fishing.glb", import.meta.url).href);
+  const { MeshoptDecoder } = await import("three/addons/libs/meshopt_decoder.module.js");
+  const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(new URL("../../models/fishing.glb", import.meta.url).href);
   const mesh = (name: string) => { const m = gltf.scene.getObjectByName(name); if (!(m instanceof Mesh)) throw new Error(`The fishing model lacks ${name}`); return m; };
   const movers = mesh("movers") as SkinnedMesh;
   return { material: mesh("still").material as MeshStandardMaterial, still: mesh("still").geometry, movers: movers.geometry, reeds: mesh("reeds").geometry, names: movers.skeleton.bones.map((b) => b.name) };

@@ -4,10 +4,12 @@
 // (rings and drops), as fixed pools the drawing reads. Nothing here draws.
 import { Euler, Matrix4, Quaternion, Vector3 } from "three";
 import { Angler, type Spec, type Who } from "./angler.ts";
-import type { Rest } from "./figure.ts";
-import { random, v } from "./maths.ts";
+import type { Rest } from "../../people/figure.ts";
+import { clamp, random, v } from "../../people/maths.ts";
 import { BOAT, BOAT_BUCKET, BUCKET, CHAIR, DECK, JETTY, WADER, WATER, type Station } from "./region.ts";
 
+/** How high the boat lies: its boards stay over the lake however it heels. */
+const FLOATS = 0.055;
 export const RINGS = 24, DROPS = 48;
 export interface Ring { x: number; z: number; age: number; size: number; soft: number }
 export interface Drop { at: Vector3; vel: Vector3; age: number; size: number }
@@ -68,9 +70,9 @@ export class Party {
     const t = this.time, r = this.anglers?.rower;
     // What the rower does is felt: a strike and a fight heel the boat over.
     const pull = r && (r.phase === "strike" || r.phase === "fight") ? Math.sin(r.rod.pull.x * 0.2) * 0.05 + 0.02 * Math.sin(t * 2.3) : r?.phase === "throw" ? 0.05 : 0;
-    this.rollV += ((pull - this.roll) * 9 - this.rollV * 1.1) * dt; this.roll += this.rollV * dt;
+    this.rollV += ((pull - this.roll) * 9 - this.rollV * 1.1) * dt; this.roll = clamp(this.roll + this.rollV * dt, -0.05, 0.05);
     E.set(0.012 * Math.sin(t * 0.9) + 0.006 * Math.sin(t * 1.7 + 1), BOAT.yaw + 0.05 * Math.sin(t * 0.11), 0.018 * Math.sin(t * 1.15 + 0.6) + this.roll);
-    this.boat.compose(v(BOAT.x + 0.08 * Math.sin(t * 0.13), WATER + 0.010 * Math.sin(t * 1.05), BOAT.z + 0.08 * Math.sin(t * 0.17)), Q.setFromEuler(E), ONE);
+    this.boat.compose(v(BOAT.x + 0.08 * Math.sin(t * 0.13), WATER + FLOATS + 0.010 * Math.sin(t * 1.05), BOAT.z + 0.08 * Math.sin(t * 0.17)), Q.setFromEuler(E), ONE);
     this.rower.multiplyMatrices(this.boat, TURN);
   }
 

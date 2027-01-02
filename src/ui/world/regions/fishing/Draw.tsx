@@ -3,12 +3,13 @@
 // moves and no frame is asked for indoors, with the tab hidden, far off or out of view.
 import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useRef, useState } from "react";
-import { Frustum, Matrix4, Sphere, Vector3 } from "three";
+import { Frustum, Matrix4, Sphere, Vector3, type PerspectiveCamera } from "three";
 import type { Rect } from "../../building.ts";
 import { usePace } from "../../Pace.tsx";
 import { away } from "../../wilds/land.ts";
 import { cost } from "../cost.ts";
 import { CENTRE, fishing, REACH, WATER } from "./region.ts";
+import { FISHER_MODEL } from "./Bodies.ts";
 import { loadModel, Scene } from "./Scene.ts";
 
 /** Nearer the front door than this the lake may soon be seen, so it loads. */
@@ -24,7 +25,7 @@ export const fishingStatus = { loaded: false, visible: false, active: false, ms:
 let current: Scene | null = null;
 
 export function Draw({ office }: { office: Rect }) {
-  const { scene, camera, gl, size } = useThree();
+  const { scene, camera, gl } = useThree();
   const pace = usePace();
   const [wanted, setWanted] = useState(false), [turn, setTurn] = useState(0);
   const drawn = useRef<Scene | null>(null);
@@ -33,15 +34,15 @@ export function Draw({ office }: { office: Rect }) {
   useEffect(() => {
     if (!wanted) return;
     let stopped = false, made: Scene | null = null;
-    loadModel().then(async (model) => {
+    Promise.all([loadModel(), FISHER_MODEL.use(gl)]).then(async ([model, people]) => {
       if (stopped) return;
-      made = new Scene(model, office, (Math.random() * 2 ** 31) | 0);
+      made = new Scene(model, people, office, (Math.random() * 2 ** 31) | 0);
       scene.add(made.root);
       await made.warm(gl, camera, scene);
       if (stopped) return;
       drawn.current = current = made; fishingStatus.loaded = true;
     }).catch((error: unknown) => console.error("the fishing spot did not load", error));
-    return () => { stopped = true; drawn.current = current = null; fishingStatus.loaded = false; fishingStatus.visible = false; made?.dispose(); };
+    return () => { stopped = true; drawn.current = current = null; fishingStatus.loaded = false; fishingStatus.visible = false; made?.dispose(); FISHER_MODEL.release(); };
   }, [wanted, turn, plan, scene, gl]);
   // The pictures' decoded copies are let go once uploaded, so a lost GPU memory means loading anew.
   useEffect(() => {
@@ -62,8 +63,8 @@ export function Draw({ office }: { office: Rect }) {
     const active = visible && s.frustum.setFromProjectionMatrix(s.m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)).intersectsSphere(s.ball);
     fishingStatus.active = active; fishingStatus.shown = d.shown.value;
     if (!active) return;
-    const now = performance.now(), ratio = gl.getPixelRatio();
-    d.step(Math.min(delta, 0.25), far < MET + REACH.x ? s.eye.copy(camera.position) : null, size.width * ratio, size.height * ratio, camera.position);
+    const now = performance.now();
+    d.step(Math.min(delta, 0.25), far < MET + REACH.x ? s.eye.copy(camera.position) : null, camera as PerspectiveCamera, gl);
     fishingStatus.ms = performance.now() - now;
     if (out) { if (far < LIVELY) pace?.moved(now); else pace?.ambled(now); }
   });

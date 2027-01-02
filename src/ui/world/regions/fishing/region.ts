@@ -65,6 +65,7 @@ export const fishing: Region = {
   areas: [
     { id: "fishing", label: "The fishing lake", hint: "Three people fishing: wait for a bite", place: () => ({ ...look([-28.6, 76.2], [-15, 81], -0.10), lift: 0.3 }) },
   ],
-  budget: { calls: 10, triangles: 118_000, instances: 300 },
+  // The people's file holds each of them at three sizes, and all three are counted (cost.ts); what is ever drawn at once is under 120,000 (test/fishing.test.ts).
+  budget: { calls: 10, triangles: 156_000, instances: 170 },
   scene: { root: "Fishing spot" },
 };

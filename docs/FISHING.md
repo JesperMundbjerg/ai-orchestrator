@@ -9,12 +9,15 @@ Three people fish at the lake straight out from the front door, a little left of
 | `regions/fishing/region.ts` | Where everything stands, the trodden ground, what may grow there, the Areas entry "The fishing lake", the budget. Pure |
 | `regions/fishing/party.ts` | The three together: whose turn it is, the boat on its waves, rings and drops |
 | `regions/fishing/angler.ts` | One person fishing: the steps of a catch, the line, the float, the fish, the net |
-| `regions/fishing/figure.ts` | A body from a pose: feet, pelvis, hands and eyes to bones |
+| `people/figure.ts`, `people/maths.ts` | A body from a pose: feet, pelvis, hands and eyes to bones. Shared by everybody in the world ([PEOPLE.md](PEOPLE.md)) |
 | `regions/fishing/tackle.ts` | The rod (how it bends, its reel's crank) and the fish's body |
-| `regions/fishing/Bodies.ts` | Which body is drawn. The only file that knows |
+| `regions/fishing/people.ts` | Who the three are: what each wears, and their colours |
+| `regions/fishing/Bodies.ts` | The three drawn as a `Crowd` of the shared people, and the wader's legs under water |
 | `regions/fishing/Scene.ts`, `Draw.tsx` | The drawing, and when it loads, runs and is let go |
 | `scripts/blender/fishing.py`, `fishing_things.py` | Build `models/fishing.glb`: `blender -b --factory-startup -P scripts/blender/fishing.py` |
-| `test/fishing.test.ts` | Half an hour of fishing, three times over |
+| `scripts/blender/people_fishing.py`, `people_fishing_wear.py`, `people_fishing_paint.py` | Build `models/people_fishing.glb`: who they are, their clothes' shapes, their clothes' colours |
+| `scripts/blender/fishing_pack.py` | Packs `fishing.glb` after Blender has written it |
+| `test/fishing.test.ts` | Half an hour of fishing, three times over; what the people cost |
 | `test/fishing.browser.mjs` | Pictures of chosen moments, a film and measurements, in a scratch office |
 
 All under `src/ui/world/` unless they say otherwise. Sizes that both the model and the code need (deck, rods, crank, fish joints, buckets) are written in both, and a test holds them equal.
@@ -28,6 +31,20 @@ All under `src/ui/world/` unless they say otherwise. Sizes that both the model a
 - **Hands hold what they hold.** The rod is placed from the right hand, the line from the rod, the fish and the net from the left hand. A reel the left hand cannot quite reach is brought to it.
 - **The pull on the rod is taken a moment late.** The tip moves the line and the line moves the tip; without that delay they shake.
 
+- **The head turns no faster than a head does**, even when what it looks at passes close by the face.
+
+## The three
+
+An old man in a soft hat with flies in its band, a checked shirt, a vest with four pockets, jeans and leather boots; a woman in a cap, a blue shirt and chest waders with a belt; a younger man in a knitted hat, a striped jersey and rubber boots. Head, hair, hands, skeleton and the way they are drawn are the shared people's; only the clothes and the three builds are made here. `people_fishing.py` gives `people.py` its parts and lets it build: a change to the shared bodies reaches the fishermen when it is run again, which takes about ten minutes.
+
+```
+/opt/homebrew/bin/blender -b --factory-startup -P scripts/blender/people_fishing.py -- [--fast] [--out FILE]
+```
+
+- **What is covered is cut away**: the body under the clothes, hair under a hat, the shirt under the bib. The bare body is in the file only as the source of the clothes' bone weights.
+- **No place shares its paint with another.** An island of the unwrapping that folds over itself is cut apart (`unfolded`); before that, dark slashes lay across the waders.
+- **What they cost**: at most 58,700 triangles with all three near, and under 120,000 with the jetty, the boat and the reeds. The region's budget is higher because the file holds everybody at three sizes and `cost.ts` counts all of them.
+
 ## Drawing
 
 - **One skinned mesh for all that moves** (boat, rods, cranks, floats, hooks, net, fish) on loose bones written each frame.
@@ -35,6 +52,7 @@ All under `src/ui/world/` unless they say otherwise. Sizes that both the model a
 - **Lines** are ribbons. The thread is drawn a pixel wide but as much clearer as it is thinner than that, and is gone by 48 m. Each rod has a dark ribbon that is never thinner than 1.7 pixels, so from afar the rod is what shows.
 - **Legs in the water**: the lake is opaque, so the wader is drawn once more, only what is under the surface, at the surface's own depth, tinted and fading with depth. Only from above.
 - **Rings** are soft round the wader and the boat all the time, sharper where something breaks the water, and never drawn inside the hull.
+- **The boat floats high enough** that the lake never comes over its boards when it heels; a test holds that.
 
 ## When it runs
 

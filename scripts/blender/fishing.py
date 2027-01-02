@@ -13,6 +13,7 @@ import bpy
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fishing_pack  # noqa: E402
 import fishing_things  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -121,6 +122,7 @@ def export():
         export_yup=True, export_apply=False, export_texcoords=True, export_normals=True, export_tangents=False,
         export_materials="EXPORT", export_rest_position_armature=True, export_leaf_bone=False, export_attributes=True,
         export_vertex_color="ACTIVE", export_all_vertex_colors=False)
+    fishing_pack.pack(OUT, ROOT)
     print("wrote", OUT, os.path.getsize(OUT), "bytes")
 
 

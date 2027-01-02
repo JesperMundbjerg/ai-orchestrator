@@ -1,7 +1,7 @@
 // A rod as it bends, and a fish as it swims or hangs: chains of bones placed from a few numbers.
 // A rod's lengths are the model's (scripts/blender/fishing_things.py; test/fishing.test.ts compares).
 import { Matrix4, Quaternion, Vector3 } from "three";
-import { clamp, ease, facing, mix, v } from "./maths.ts";
+import { clamp, ease, facing, mix, v } from "../../people/maths.ts";
 
 export const JOINTS = 10, GRIP = 0.24, FORE = 0.43, BEND_FROM = 0.54;
 export const CRANK = { x: -0.032, y: 0.28, z: -0.075 }, KNOB = { x: -0.030, y: 0.052 };

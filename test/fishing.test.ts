@@ -1,18 +1,26 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { Vector3 } from "three";
 import { planBuilding } from "../src/ui/world/building.ts";
-import { restOf } from "../src/ui/world/regions/fishing/Bodies.ts";
+import { BONES, type Rest } from "../src/ui/world/people/figure.ts";
+import { rests } from "../src/ui/world/regions/fishing/Bodies.ts";
 import { Party } from "../src/ui/world/regions/fishing/party.ts";
 import { BOAT, BOAT_BUCKET, BUCKET, CHAIR, DECK, fishing, JETTY, LENGTH, offJetty, WADER, WATER, WIDTH } from "../src/ui/world/regions/fishing/region.ts";
+import { FISHERS, LEGS, PEOPLE } from "../src/ui/world/regions/fishing/people.ts";
 import { BEND_FROM, CRANK, FISH_JOINTS, FORE, GRIP, JOINTS, RODS } from "../src/ui/world/regions/fishing/tackle.ts";
 import { WORLD } from "../src/ui/world/regions/index.ts";
 import { generate, ground } from "../src/ui/world/wilds/land.ts";
 import { assertRegionContract } from "./region-contract.fixture.ts";
 
 const office = planBuilding([], [], []).bounds, bed = ground(WADER.x, WADER.z, office);
-const party = (seed: number) => new Party({ jetty: restOf("jetty"), wader: restOf("wader"), rower: restOf("rower") }, bed, seed);
+/** What the fishermen's file says of itself. */
+const extras = (() => {
+  const data = readFileSync(new URL("../src/ui/world/models/people_fishing.glb", import.meta.url));
+  return JSON.parse(data.subarray(20, 20 + data.readUInt32LE(12)).toString()).meshes[0].extras as { bones: string[]; rest: Record<string, [number, number, number][]>; parts: Record<string, { mirror: boolean; sizes: [number, number, number, number][] }> };
+})();
+const rest = rests(Object.fromEntries(Object.entries(extras.rest).map(([who, at]) => [who, Object.fromEntries(at.map((p, i) => [BONES[i]!, new Vector3(...p)])) as Rest])));
+const party = (seed: number) => new Party(rest, bed, seed);
 
 test("the spot keeps the region's contract, adds no height, and stands where the water is as deep as it must be", () => {
   assertRegionContract(fishing);
@@ -39,6 +47,19 @@ test("the code and the Blender script agree about the jetty, the rods and the fi
   has(`bucket(b, v3(${BOAT_BUCKET.x}, f + 0.20, ${BOAT_BUCKET.z})`);
 });
 
+test("the three are people of the shared kit, each in clothes of their own, and stay within what the spot may cost", () => {
+  assert.deepEqual(extras.bones, [...BONES]);
+  const size = (names: readonly string[], s: number) => names.reduce((n, name) => { const p = extras.parts[name]; assert.ok(p, `the model has ${name}`); return n + (p.sizes[s]![3] / 3) * (p.mirror ? 2 : 1); }, 0);
+  const worn = PEOPLE.map((w) => FISHERS[w].wears.flat());
+  assert.equal(new Set(worn.flat()).size, worn.flat().length, "nobody wears what another does");
+  for (const [w, has] of [["jetty", ["vest_old", "hat_old", "boots_old"]], ["wader", ["waders_w", "cap_w"]], ["rower", ["jersey_m", "knit_m", "boots_m"]]] as const) for (const name of has) assert.ok(FISHERS[w].wears.flat().includes(name), name);
+  // All three near at once, the legs seen through the water, and the things (the jetty, the boat, the reeds: under 60,000).
+  const near = worn.reduce((n, names) => n + size(names, 0), 0) + size(LEGS.wears.flat(), 1);
+  assert.ok(near + 60_000 < 120_000, `${near} triangles of people`);
+  const bytes = ["people_fishing", "fishing"].reduce((n, f) => n + statSync(new URL(`../src/ui/world/models/${f}.glb`, import.meta.url)).size, 0);
+  assert.ok(bytes < 2 * 1024 * 1024, `${bytes} bytes to load`);
+});
+
 test("for half an hour of fishing nothing jumps, hands stay on what they hold, feet stay put, and only one has a fish at a time", () => {
   for (const seed of [1, 2, 3]) {
     const p = party(seed), DT = 1 / 20, seen = new Set<string>(), busy: string[] = [];
@@ -48,6 +69,7 @@ test("for half an hour of fishing nothing jumps, hands stay on what they hold, f
     for (let i = 0; i < (30 * 60) / DT; i++) {
       p.step(DT, i % 4000 < 2000 ? new Vector3(-15, 1, 70) : null);
       assert.ok(p.list.filter((a) => a.busy).length <= 1, "one fish at a time");
+      for (const [x, z] of [[0.45, 1], [-0.45, 1], [0.45, -1.6], [-0.45, -1.6]] as const) { const y = new Vector3(x, 0.035, z).applyMatrix4(p.boat).y; assert.ok(y > WATER + 0.005, `the lake comes ${(WATER - y).toFixed(3)} m over the boat's boards`); }
       p.list.forEach((a, k) => {
         const was = last[k]!, L = a.figure.held("L", new Vector3()), R = a.figure.held("R", new Vector3()), now = { tip: a.tip, end: a.end, float: a.float, L, R, head: a.figure.at.head };
         seen.add(`${a.spec.who}:${a.phase}`);

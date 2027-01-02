@@ -4,8 +4,8 @@
 // hand, the line always runs from its tip, and what hangs on it (a hook, a fish) swings by gravity.
 // Water, splashes and turns belong to the party (party.ts). Lengths in metres, time in seconds.
 import { Matrix4, Vector3 } from "three";
-import { Figure, newPose, type Pose, type Rest } from "./figure.ts";
-import { clamp, ease, mix, random, Spring, v } from "./maths.ts";
+import { Figure, newPose, type Pose, type Rest } from "../../people/figure.ts";
+import { clamp, ease, mix, random, Spring, v } from "../../people/maths.ts";
 import { Fish, FORE, GRIP, Rod, RODS } from "./tackle.ts";
 import { WATER } from "./region.ts";
 
@@ -63,6 +63,7 @@ export class Angler {
   private readonly bend = new Spring(0.10, 4); private readonly twist = new Spring(0, 4); private readonly side = new Spring(0, 4);
   private readonly load = new Spring(0.02, 16, 0.45); private readonly whip = new Spring(0, 15, 0.22);
   private readonly looks = [new Spring(0, 5), new Spring(1, 5), new Spring(6, 5)];
+  private readonly gaze = new Vector3(0, 0, 1);
   private left: Left = "crank"; private was: Left = "crank"; private moved = 1; private reachTime = 0.5;
   private halted = false; private readonly haltAt = new Vector3(); private readonly haltAxis = new Vector3(0, 0, 1); private haltCurl = 0.5; private readonly reachAt = new Vector3();
   private readonly leftAt = new Vector3(); private readonly leftAxis = new Vector3(); private leftCurl = 0.9;
@@ -459,13 +460,13 @@ export class Angler {
       case "fore": r.on(FORE, at); axis.copy(r.dir); return 0.95;
       case "knee": at.copy(s.shin_L).lerp(s.thigh_L, 0.30).add(v(0.0, 0.105, 0.02)); axis.set(-0.95, 0, 0.3); return 0.12;
       case "hat": at.copy(s.head).add(v(0.085, 0.13, 0.135).applyQuaternion(this.figure.turn.head)); axis.set(-0.7, 0.5, 0.35).applyQuaternion(this.figure.turn.head); return 0.45;
-      case "line": at.copy(s.chest).addScaledVector(chest, 0.34).addScaledVector(left, 0.05).add(v(0, 0.02, 0)); axis.set(-0.6, 0.75, 0.2); return 0.9;
+      case "line": at.copy(s.spine).addScaledVector(chest, 0.35).addScaledVector(left, 0.05).add(v(0, -0.02, 0)); axis.set(-0.6, 0.75, 0.2); return 0.9;
       // The mouth is pinched under the fist, so the body hangs clear of the fingers.
       case "fish": { const e = this.local(v().copy(this.end)); at.copy(e).add(v(0, 0.022, 0)); axis.copy(left).multiplyScalar(-1).addScaledVector(chest, 0.5).normalize(); return 0.85; }
       case "show": at.copy(s.upper_L).addScaledVector(chest, 0.40).addScaledVector(left, 0.05).add(v(0, -0.06 + 0.012 * Math.sin(this.clock * 2.2), 0)); axis.copy(left).multiplyScalar(-1).addScaledVector(chest, 0.35).normalize(); return 1;
       case "over": at.set(...this.spec.bucket!).add(v(-0.02, this.size + 0.14, 0)); axis.set(-0.75, 0, 0.65); return 1;
       case "into": at.set(...this.spec.bucket!).add(v(-0.02, 0.055, 0)); axis.set(-0.75, 0, 0.65); return 1;
-      case "low": at.copy(s.chest).addScaledVector(chest, 0.50).addScaledVector(left, 0.12).add(v(0, -0.02, 0)); axis.copy(left).negate(); return 1;
+      case "low": at.copy(s.spine).addScaledVector(chest, 0.51).addScaledVector(left, 0.12).add(v(0, -0.06, 0)); axis.copy(left).negate(); return 1;
       case "belt": this.belt(at, axis); return 1;
       case "net": case "netDown": at.set(0.20, this.spec.water + 0.34, 0.45); axis.set(-0.05, -0.78, 0.62).normalize(); return 1;
       case "netUp": at.set(0.17, this.spec.water + 0.62, 0.40); axis.set(0.05, 0.10, 1).normalize(); return 1;
@@ -491,7 +492,10 @@ export class Angler {
     const rising = Math.sin(Math.PI * up) * (sit && stand ? 1 : 0);
     pose.tilt = mix(sit ? 0.10 : 0, 0, up) - rising * 0.25; pose.yaw = this.twist.x * 0.25;
     pose.bend = this.bend.x + breath + rising * 0.38; pose.twist = this.twist.x * 0.75; pose.side = this.side.x;
-    pose.look.set(this.looks[0]!.x, this.looks[1]!.x, this.looks[2]!.x);
+    // What is looked at may pass close by the face: the head follows no faster than a head turns.
+    const way = v(this.looks[0]!.x, this.looks[1]!.x, this.looks[2]!.x).sub(figure.at.head).normalize(), apart = this.gaze.angleTo(way), most = dt * 4;
+    if (apart > most && dt > 0) this.gaze.lerp(way, most / apart).normalize(); else this.gaze.copy(way);
+    pose.look.copy(figure.at.head).addScaledVector(this.gaze, 6);
     for (const n of ["L", "R"] as const) pose.feet[n].at.set(...spec.feet[n]);
     // The right hand, from the middle of the shoulders in the way the body faces.
     const turn = this.twist.x * 0.6, c = Math.cos(turn), s = Math.sin(turn);
