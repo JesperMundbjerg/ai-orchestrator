@@ -15,8 +15,11 @@ import type { SpaceId } from "./network.ts";
 import { buildWalls, type Walls } from "./networkMesh.ts";
 import { eye as deepEye, toDay } from "./route.ts";
 
-/** Scene objects of these names, and lights, are drawn in the caves; nothing else at the top of the scene is. */
-const KEPT = (o: Object3D) => o.name.startsWith("Deep") || o.name === "founder-bird" || "isLight" in o || "isCamera" in o;
+/** Scene objects whose names start with these (the founder's animal and its dive gear are "founder-…"), and lights, are drawn in the caves; nothing else at the top of the scene is. */
+const KEPT = (o: Object3D) => o.name.startsWith("Deep") || o.name.startsWith("founder-") || "isLight" in o || "isCamera" in o;
+
+/** With `?wildsMeasure` the names drawn at the top of the scene are kept for the headless check (`__wilds.swim().drawn`). */
+const MEASURED = new URLSearchParams(location.search).has("wildsMeasure");
 
 /**
  * While the eye is buried (route.ts), leaves everything of the land out of the render: the land, the
@@ -36,8 +39,9 @@ function hideLand(scene: Scene): () => void {
   };
   scene.onBeforeRender = function (...args) {
     before.apply(this, args);
-    if (!deepEye.buried) return;
+    if (!deepEye.buried) { if (MEASURED) scene.userData.drawn = scene.children.filter((o) => o.visible).map((o) => o.name); return; }
     for (const o of scene.children) if (o.visible && !KEPT(o) && !hasLight(o)) { o.visible = false; hidden.push(o); }
+    if (MEASURED) scene.userData.drawn = scene.children.filter((o) => o.visible).map((o) => o.name);
   };
   scene.onAfterRender = function (...args) {
     for (const o of hidden) o.visible = true;

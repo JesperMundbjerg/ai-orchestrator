@@ -21,6 +21,7 @@ import { ground as groundAt, WATER } from "../src/ui/world/wilds/land.ts";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const out = process.env.DEEP_OUTPUT ?? (await mkdtemp(join(tmpdir(), "deep-output-")));
 await mkdir(out, { recursive: true });
+const film = process.env.DEEP_FILM !== "0"; // off to read frame times: filming slows the frames
 const office = planBuilding([], [], []).bounds, ground = (x, z) => groundAt(x, z, office);
 const home = await mkdtemp(join(tmpdir(), "inbox-deep-"));
 const socket = createServer();
@@ -43,7 +44,7 @@ try {
     await delay(100);
   }
   browser = await chromium.launch({ headless: true, args: ["--use-angle=metal"] });
-  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, recordVideo: { dir: out, size: { width: 1280, height: 720 } } });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, ...(film ? { recordVideo: { dir: out, size: { width: 1280, height: 720 } } } : {}) });
   const page = await context.newPage(), errors = [], scripts = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => { if (m.type() === "error" && !m.text().includes("404")) errors.push(m.text()); });
@@ -97,7 +98,7 @@ try {
       const mark = s.at[1] < WATER - 1 && s.in === "lake" ? "2-under-in-the-pond" : s.in === "network" ? `3-${s.space}` : null;
       const late = s.in === "lake" && seen.has("3-atlantis") ? "4-up-in-the-east-lake" : mark;
       if (late && !seen.has(late)) { seen.add(late); await shot(late); results.shots[late] = s; }
-      if (s.space === "atlantis" && i > way.length / 2 && !seen.has("3-hall")) { seen.add("3-hall"); await shot("3-hall"); results.hall = s; }
+      if (s.space === "atlantis" && i > way.length / 2 && !seen.has("3-hall")) { seen.add("3-hall"); await shot("3-hall"); results.hall = { ...s, ...await page.evaluate(() => { const { calls, triangles } = window.__wilds.read(); return { calls, triangles }; }) }; }
       if (far < 2.6) break;
       const flat = Math.hypot(d[0], d[2]), yaw = flat < 1 ? 0 : wrap(Math.atan2(d[0], -d[2]) - Math.atan2(s.nose[0], -s.nose[2])), pitch = Math.min(0.9, Math.asin(d[1] / far)) - Math.asin(Math.max(-1, Math.min(1, s.nose[1])));
       const want = new Set();
@@ -126,13 +127,14 @@ try {
   }
   gaps.sort((p, q) => p - q);
   results.log = { frames: log.length, worst, least, frameMs: { median: gaps[gaps.length >> 1], p99: gaps[Math.floor(gaps.length * 0.99)], most: gaps.at(-1) } };
-  results.hallDrawn = results.hall && { buried: results.hall.buried, walls: results.hall.walls };
+  results.hallDrawn = results.hall && { buried: results.hall.buried, calls: results.hall.calls, triangles: results.hall.triangles, walls: results.hall.walls };
   await writeFile(join(out, "deep.json"), JSON.stringify({ ...results, trail, errors }, null, 1));
   console.log(JSON.stringify(results.log), JSON.stringify(results.hallDrawn), `${results.seconds} s`);
   assert.ok(seen.has("3-tunnels") && seen.has("3-atlantis"), [...seen].join());
   assert.ok(least.animal > 0.7 && least.camera > 0.3, `in free water all the way: ${JSON.stringify(least)}`);
   assert.ok(worst.animal < 14, `the animal never jumps (${worst.animal} m/s)`);
   assert.ok(results.hall?.buried, "deep in the hall the land is left out");
+  assert.ok(results.hall.drawn.some((n) => n.startsWith("founder-dive-gear")) && !results.hall.drawn.some((n) => n.startsWith("Wilds") || n.startsWith("Beach")), `${results.hall.drawn.join()}: and the dive gear is still drawn there`);
   // Left well behind, the caves are let go.
   await pose({ x: 0, z: 30, yaw: 0 });
   await delay(21500);
@@ -152,7 +154,7 @@ try {
   assert.deepEqual(errors, []);
   const video = page.video();
   await context.close();
-  await rename(await video.path(), join(out, "swim.webm"));
+  if (video) await rename(await video.path(), join(out, "swim.webm"));
   console.log(`Frames and film: ${out}`);
 } finally {
   await browser?.close();

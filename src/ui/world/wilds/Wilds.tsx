@@ -306,7 +306,7 @@ export function Wilds({ office }: { office: Rect }) {
     // Under water (regions/deep): where the founder's animal is and points, the way to each world, and whether the land is left out.
     Object.assign(api, { swim: () => {
       const bird = scene.getObjectByName("founder-bird"), nose = new Vector3(0, 0, -1).applyQuaternion(bird?.quaternion ?? camera.quaternion);
-      return { at: bird?.position.toArray() ?? null, nose: nose.toArray(), eye: camera.position.toArray(), in: deepEye.at.in, space: deepEye.at.space, buried: deepEye.buried, land: !!scene.getObjectByName("Wilds — bounded landscape")?.visible, walls: scene.children.filter((o) => o.name.startsWith("Deep —")).map((o) => { let walls = 0; o.traverse((c) => { walls += Number("isMesh" in c); }); return { name: o.name, visible: o.visible, walls }; }) };
+      return { at: bird?.position.toArray() ?? null, nose: nose.toArray(), eye: camera.position.toArray(), in: deepEye.at.in, space: deepEye.at.space, buried: deepEye.buried, drawn: [...(scene.userData.drawn as string[] | undefined ?? [])], walls: scene.children.filter((o) => o.name.startsWith("Deep —")).map((o) => { let walls = 0; o.traverse((c) => { walls += Number("isMesh" in c); }); return { name: o.name, visible: o.visible, walls }; }) };
     } });
     Object.assign(window, { __wilds: api });
     return () => { off(); Reflect.deleteProperty(window, "__wilds"); };
