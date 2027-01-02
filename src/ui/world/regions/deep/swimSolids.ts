@@ -12,7 +12,7 @@ export interface Solid {
 /** Nearer its box than this a solid is asked itself; further off the way to the box will do. More than the animal's own room and its feelers. */
 const NEAR = 3;
 /** The rocks round the mouths are always there. */
-const all: Solid[] = MOUTHS.map((m) => ({ box: [m.x - m.r - EDGE, m.bed - 2, m.z - m.r - EDGE, m.x + m.r + EDGE, m.bed + 2, m.z + m.r + EDGE], distance: (x, y, z) => rim(m, x, y, z) }));
+const all: Solid[] = MOUTHS.map((m) => ({ box: [m.x - m.r - EDGE, m.bed - 2, m.z - m.r - EDGE, m.x + m.r + EDGE, m.bed + 3.5, m.z + m.r + EDGE], distance: (x, y, z) => rim(m, x, y, z) }));
 
 /** Puts a solid in the water; what it returns takes it out again (call it on unmount). */
 export function addSolid(s: Solid): () => void {

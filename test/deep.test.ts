@@ -7,7 +7,7 @@ import { inHole, UNDER } from "../src/ui/world/regions/deep/holes.ts";
 import { locate, look, nodesApart, toDaylight, toRegion, toWorlds, where } from "../src/ui/world/regions/deep/route.ts";
 import { BODY, divable, easeReach, free, LENS, lensUnder, reachOf, settleIn, swim, swimFloor } from "../src/ui/world/regions/deep/swim.ts";
 import { addSolid, capsules, solidsAt } from "../src/ui/world/regions/deep/swimSolids.ts";
-import { chunksOf, GRAIN, wallChunk } from "../src/ui/world/regions/deep/networkWalls.ts";
+import { chunksOf, GRAIN, rimChunk, wallChunk } from "../src/ui/world/regions/deep/networkWalls.ts";
 import { arrivalIn } from "../src/ui/world/regions/deep/region.ts";
 
 const plan = planBuilding([], [], []), office = plan.bounds;
@@ -194,6 +194,19 @@ test("the walls lie on the distance, face the water, and every edge inside a chu
     for (let i = 0; i < P.length / 3; i++) { const p = v(i); if (!MOUTHS.some((m) => p[1] >= m.bed - 1.8 && Math.hypot(p[0] - m.x, p[2] - m.z) < m.r + 12)) assert.ok(Math.abs(distance(...p)) < 0.35, `${space}: ${distance(...p)} off the wall`); }
   }
   assert.ok(chunks > 15);
+});
+
+test("the rocks round every mouth are one light mesh that lies on them, over the land's edge all the way round", () => {
+  for (const m of MOUTHS) {
+    const c = rimChunk(m), round = new Set<number>();
+    assert.ok(c.index.length / 3 < 20000 && c.index.length > 9000, `${m.id}: ${c.index.length / 3} triangles`);
+    for (let i = 0; i < c.positions.length; i += 3) {
+      const x = c.positions[i]! + c.at[0], y = c.positions[i + 1]! + c.at[1], z = c.positions[i + 2]! + c.at[2], r = Math.hypot(x - m.x, z - m.z);
+      assert.ok(Math.abs(rim(m, x, y, z)) < 0.2 && r < m.r + 7.5);
+      if (y > m.bed + 0.2 && Math.abs(r - m.r - UNDER) < 0.4) round.add(Math.floor((Math.atan2(z - m.z, x - m.x) / Math.PI + 1) * 18));
+    }
+    assert.equal(round.size, 36, m.id);
+  }
 });
 
 test("no wall has a hole: every edge of a hall's ledged walls is shared, but where a tunnel comes in", () => {

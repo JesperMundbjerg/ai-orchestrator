@@ -273,24 +273,49 @@ export function carved(m: Mouth, x: number, z: number, below: number): number {
   const off = Math.hypot(x - m.x, z - m.z) - m.r, w = 1 - smooth((off - BASIN) / RIM);
   return w > 0 ? below + (Math.min(m.bed + DISH * smooth((off - 2.5) / (BASIN - 2.5)), below) - below) * w : below;
 }
-/**
- * The broken rock lying round a mouth, over the land's edge: how high it stands over the bed at a
- * point of the map, steep to the hole and falling away outwards under the land within `EDGE` metres.
- */
-export const EDGE = 5;
-const LIP = 0.3;
-function heap(m: Mouth, x: number, z: number): number {
-  const dx = x - m.x, dz = z - m.z, off = Math.sqrt(dx * dx + dz * dz) - m.r;
-  if (off > EDGE) return -1.2;
-  const broad = noise3(x / 2.7 + 40, m.bed, z / 2.7), fine = noise3(x / 1.1, m.bed + 9, z / 1.1);
-  // Blocks with flat tops and steps between them, lower here and higher there.
-  const up = 0.95 + broad * 1.7 + fine * 0.5, steps = Math.floor(up / 0.45) * 0.45 + 0.45 * smooth(((up / 0.45) % 1) * 2.5 - 1.5);
-  return Math.max(0.75, steps) * (1 - smooth((off - 1.3 - broad * 0.8) / 2.8)) + 0.25 * fine * smooth(off - 1) - 1.2 * smooth((off - 3 - broad * 0.6) / 1.4);
-}
-/** Metres to that rock, positive in the water; the hole itself is open. */
+/** The broken rock round a mouth lies within this many metres of the hole's edge. */
+export const EDGE = 7;
+/** Each boulder: middle, half its length, height and breadth, its turn (cosine and sine), how far its corners are rounded; then the flat faces broken off it, each a direction and its metres from the middle. */
+type Boulder = readonly number[];
+const FACES = 7;
+const BOULDERS: ReadonlyMap<Mouth, readonly Boulder[]> = new Map(MOUTHS.map((m, k) => {
+  const any = (i: number, j: number) => hash(i, j, 700 + k), out: Boulder[] = [], n = 17;
+  for (let i = 0; i < n; i++) {
+    // A few great ones at the edge, smaller ones between and further out, never evenly.
+    const great = i < 6, size = great ? 1.05 + any(i, 1) * 0.75 : 0.5 + any(i, 1) * 0.5;
+    const turn = ((great ? i / 6 : i / (n - 6)) + (any(i, 2) - 0.5) * (great ? 0.11 : 0.09)) * Math.PI * 2 + k;
+    const off = m.r + (great ? 0.75 * size + any(i, 3) * 0.7 : 1.3 + any(i, 3) ** 1.5 * 4.2), yaw = any(i, 4) * Math.PI;
+    const high = size * (0.62 + any(i, 5) * 0.4);
+    const faces: number[] = [], long = size * (0.85 + any(i, 7) * 0.5), broad = size * (0.7 + any(i, 8) * 0.3);
+    for (let f = 0; f < FACES; f++) {
+      const a = (f + any(i, 20 + f)) / FACES * Math.PI * 2, up = f < 2 ? 0.75 + any(i, 30 + f) * 0.2 : any(i, 30 + f) * 1.1 - 0.35, flat = Math.sqrt(1 - up * up), nx = Math.cos(a) * flat, nz = Math.sin(a) * flat;
+      // Each takes off a corner: nearer than the block's own reach that way, never as near as its sides.
+      faces.push(nx, up, nz, (Math.abs(nx) * long + Math.abs(up) * high + Math.abs(nz) * broad) * (0.68 + any(i, 40 + f) * 0.16));
+    }
+    // The bed rises outwards (`carved`), and each has sunk into it by a third or so.
+    const bed = m.bed + DISH * smooth((off - m.r - 2.5) / (BASIN - 2.5));
+    out.push([m.x + Math.cos(turn) * off, bed + high * (0.15 + any(i, 6) * 0.35), m.z + Math.sin(turn) * off, long, high, broad, Math.cos(yaw), Math.sin(yaw), size * 0.16, ...faces]);
+  }
+  return [m, out];
+}));
+/** Metres to the broken rock lying round a mouth, positive in the water: a low torn lip over the land's edge, and boulders on and round it. The hole itself is open. */
 export function rim(m: Mouth, x: number, y: number, z: number): number {
-  const dx = x - m.x, dz = z - m.z, r = Math.sqrt(dx * dx + dz * dz), rag = (noise3(x / 1.9, y / 1.9, z / 1.9) + 0.3) * LIP * Math.min(1, Math.max(0, y - m.bed + 1));
-  return Math.max(m.r - r + rag, (y - m.bed - heap(m, x, z)) * 0.6, m.bed - 1 - y);
+  const dx = x - m.x, dz = z - m.z, r = Math.sqrt(dx * dx + dz * dz), off = r - m.r;
+  const broad = noise3(x / 1.7 + 40, m.bed, z / 1.7), up = y - m.bed;
+  const top = (0.78 + broad * 0.25) * (1 - smooth((off - 1.4 - broad * 0.5) / 1.5)) - 1 * smooth((off - 2 - broad * 0.5) / 1.4);
+  const rag = (noise3(x / 1.9, y / 1.9, z / 1.9) + 0.3) * 0.3 * Math.min(1, Math.max(0, up + 1));
+  let d = Math.max(rag - off, (up - top) * 0.7, -1 - up);
+  for (const b of BOULDERS.get(m)!) {
+    const bx = x - b[0]!, by = y - b[1]!, bz = z - b[2]!, far = Math.sqrt(bx * bx + by * by + bz * bz) - b[3]! - b[5]! - 0.3;
+    if (far > d || far > 4) { if (far < d) d = far; continue; }
+    // A rounded block, leaning a little, its faces broken.
+    const p = bx * b[6]! + bz * b[7]! + by * 0.22, q = bz * b[6]! - bx * b[7]!, c = b[8]!, u = Math.abs(p) - b[3]! + c, w = Math.abs(q) - b[5]! + c, v = Math.abs(by) - b[4]! + c;
+    const ou = Math.max(u, 0), ov = Math.max(v, 0), ow = Math.max(w, 0);
+    let box = Math.sqrt(ou * ou + ov * ov + ow * ow) + Math.min(0, Math.max(u, v, w)) - c;
+    for (let f = 9; f < b.length; f += 4) box = Math.max(box, p * b[f]! + by * b[f + 1]! + q * b[f + 2]! - b[f + 3]!);
+    if (box < d + 0.3) d = Math.min(d, (box + noise3(x / 1.1, y / 0.7, z / 1.1) * 0.1) * 0.9);
+  }
+  return d;
 }
 
 /** Where a tunnel comes into a world: a point just inside the hall, the unit way in, the tunnel's radius there and its name. */

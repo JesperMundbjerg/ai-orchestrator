@@ -17,7 +17,7 @@ import { rockMaterial, type RockLook } from "./look/rock.ts";
 import { deep } from "./look/state.ts";
 import { restLook, stepLook, warmLook } from "./look/uniforms.ts";
 import { deepView, type DeepView } from "./look/view.ts";
-import { mouthNear, WORLD_IDS, type SpaceId } from "./network.ts";
+import { mouthNear, spaceAt, WORLD_IDS, type SpaceId } from "./network.ts";
 import { buildWalls, type Walls } from "./networkMesh.ts";
 import { eye as deepEye, toDay, toRegion, type Where } from "./route.ts";
 
@@ -171,6 +171,8 @@ export function Waters({ office }: { office: Rect }) {
 const NONE: typeof LIGHTS = [];
 /** A hall's faint light comes up over the last metres of the way to it; an opening further off than `OPEN_FAR` gives nothing, from `OPEN_NEAR` all of it. */
 const HALL_FAR = 30, OPEN_NEAR = 42, OPEN_FAR = 60;
+/** The world an opening lights, or null in the tunnels: a world's own are all there as long as the eye is in it, however large it is. */
+const OF = LIGHTS.map((o) => { const s = spaceAt(o.at.x + o.dir.x * o.radius, o.at.y + o.dir.y * o.radius, o.at.z + o.dir.z * o.radius); return s === "tunnels" ? null : s; });
 const HALLS = WORLD_IDS.map((id) => ({ ...HALL_LIGHT[id] })), OPEN = LIGHTS.map((o) => ({ ...o }));
 /** No light at all: the look takes an empty list for open water. */
 const DARK: Opening = { at: { x: 0, y: 1e4, z: 0 }, dir: { x: 0, y: -1, z: 0 }, radius: 1, strength: 0 };
@@ -180,7 +182,7 @@ const gone = (t: number) => { const c = Math.max(0, Math.min(1, t)); return 1 - 
 function lightsNear(p: Vector3, at: Where): void {
   NEAR.length = 0;
   for (const [i, o] of OPEN.entries()) {
-    const w = gone((Math.hypot(p.x - o.at.x, p.y - o.at.y, p.z - o.at.z) - OPEN_NEAR) / (OPEN_FAR - OPEN_NEAR));
+    const world = OF[i], w = world ? gone(toRegion(at, world) / HALL_FAR) : gone((Math.hypot(p.x - o.at.x, p.y - o.at.y, p.z - o.at.z) - OPEN_NEAR) / (OPEN_FAR - OPEN_NEAR));
     if (w > 0.002) { o.strength = (LIGHTS[i]!.strength ?? 1) * w; NEAR.push(o); }
   }
   for (const [i, id] of WORLD_IDS.entries()) {

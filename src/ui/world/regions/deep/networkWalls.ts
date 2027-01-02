@@ -5,7 +5,7 @@
 // swims by them, and they never come further into the water than the camera keeps off.
 import { bakeDeep } from "./look/bake.ts";
 import { IN, rockRelief } from "./look/relief.ts";
-import { arrivals, distance, EDGE, gradient, inHall, LINES, MOUTHS, rim, ROOMS, spaceAt, TRENCH, WORLD_IDS, WORLDS, type SpaceId } from "./network.ts";
+import { arrivals, distance, EDGE, gradient, inHall, LINES, MOUTHS, rim, ROOMS, spaceAt, TRENCH, WORLD_IDS, WORLDS, type Mouth, type SpaceId } from "./network.ts";
 import { HALL_LIGHT, LIGHTS } from "./holes.ts";
 
 /** Cells along a chunk's edge. */
@@ -51,18 +51,24 @@ export function chunksOf(space: SpaceId, cell = GRAIN[space].cell): [number, num
   return [...found.values()];
 }
 
-/** At a mouth the rock stops this far under the lake's bed, out of sight under the land, and only the rim's rocks stand over it. */
-const SUNK = 0.4, ROUND = EDGE + 2.5;
-/** The distance the walls are drawn from: the network's own, and the rim's rocks round every mouth with open water over them. */
+/** At a mouth the walls stop this far under the lake's bed, out of sight under the land. The rocks over its edge are a mesh of their own (`rimChunk`). */
+const SUNK = 0.4, ROUND = 4;
+/** The distance the walls are drawn from: the network's own, and at every mouth open water over the sunken rock. */
 function wall(x: number, y: number, z: number): number {
   for (const m of MOUTHS) if (y > m.bed - 4 && Math.abs(x - m.x) < m.r + ROUND && Math.abs(z - m.z) < m.r + ROUND) {
     const top = m.bed - SUNK;
-    return Math.min(rim(m, x, y, z), Math.max(distance(x, Math.min(y, top), z), y - top));
+    return Math.max(distance(x, Math.min(y, top), z), y - top);
   }
   return distance(x, y, z);
 }
-/** Whether a point is of the sunken floor beyond a mouth's rim, which nobody sees. */
-const beyond = (x: number, y: number, z: number): boolean => MOUTHS.some((m) => y > m.bed - 1.5 && Math.hypot(x - m.x, z - m.z) > m.r + EDGE && Math.hypot(x - m.x, z - m.z) < m.r + 20);
+/** The same with the rocks in it: what daylight and openness are worked out from. */
+const solid = (x: number, y: number, z: number): number => {
+  let d = wall(x, y, z);
+  for (const m of MOUTHS) if (y > m.bed - 4 && Math.abs(x - m.x) < m.r + EDGE + 3 && Math.abs(z - m.z) < m.r + EDGE + 3) d = Math.min(d, rim(m, x, y, z));
+  return d;
+};
+/** Whether a point is of the sunken floor round a mouth, which nobody sees. */
+const beyond = (x: number, y: number, z: number): boolean => MOUTHS.some((m) => y > m.bed - 1.5 && Math.hypot(x - m.x, z - m.z) > m.r + 1.2 && Math.hypot(x - m.x, z - m.z) < m.r + 20);
 
 // Where a tunnel breaks through into a hall: the ledges die down there, as two sizes of them meet.
 const THROUGH = WORLD_IDS.flatMap((id) => arrivals(id).map((a) => {
@@ -94,19 +100,20 @@ export interface Grain { cell?: number; ledges?: number }
 const PAD = 2, N = CELLS + 1 + 2 * PAD, COARSE = 4, M = Math.ceil((N - 1) / COARSE) + 1;
 const field = new Float32Array(N * N * N), coarse = new Float32Array(M * M * M), slot = new Int32Array((CELLS + 2) ** 3);
 /** A chunk's walls, or null where none pass through it. `at` is one of `chunksOf`. `ledges` 0 draws the smooth wall. */
-export function wallChunk(space: SpaceId, at: readonly [number, number, number], { cell = GRAIN[space].cell, ledges = GRAIN[space].ledges }: Grain = {}): WallChunk | null {
+export function wallChunk(space: SpaceId, at: readonly [number, number, number], { cell = GRAIN[space].cell, ledges = GRAIN[space].ledges }: Grain = {}, mouth?: Mouth): WallChunk | null {
+  const shape = mouth ? (x: number, y: number, z: number) => rim(mouth, x, y, z) : wall;
   // Grid point (i, j, k) is at `at` + (i - PAD) cells. A coarse look first: most of a chunk is all
   // rock or all water, and only near the wall is the distance worked out point by point.
   const step = cell * COARSE, x0 = at[0] - PAD * cell, y0 = at[1] - PAD * cell, z0 = at[2] - PAD * cell, reach = step * 0.9 + 1.5 * ledges;
   let low = Infinity, high = -Infinity;
-  for (let k = 0, n = 0; k < M; k++) for (let j = 0; j < M; j++) for (let i = 0; i < M; i++, n++) { const d = coarse[n] = wall(x0 + i * step, y0 + j * step, z0 + k * step); if (d < low) low = d; if (d > high) high = d; }
+  for (let k = 0, n = 0; k < M; k++) for (let j = 0; j < M; j++) for (let i = 0; i < M; i++, n++) { const d = coarse[n] = shape(x0 + i * step, y0 + j * step, z0 + k * step); if (d < low) low = d; if (d > high) high = d; }
   if (low > reach || high < -reach) return null;
   for (let k = 0, n = 0; k < N; k++) for (let j = 0; j < N; j++) for (let i = 0; i < N; i++, n++) {
     const a = Math.min(M - 2, (i / COARSE) | 0), b = Math.min(M - 2, (j / COARSE) | 0), c = Math.min(M - 2, (k / COARSE) | 0), u = i / COARSE - a, v = j / COARSE - b, w = k / COARSE - c, q = c * M * M + b * M + a;
     const f = (o: number) => { const p = coarse[q + o]!, r = coarse[q + o + M]!; return (p + (coarse[q + o + 1]! - p) * u) * (1 - v) + (r + (coarse[q + o + M + 1]! - r) * u) * v; };
     const near = f(0) * (1 - w) + f(M * M) * w;
     if (near > reach || near < -reach) { field[n] = near; continue; }
-    const x = x0 + i * cell, y = y0 + j * cell, z = z0 + k * cell, d = wall(x, y, z);
+    const x = x0 + i * cell, y = y0 + j * cell, z = z0 + k * cell, d = shape(x, y, z);
     field[n] = ledges && d < IN + 0.1 && d > -1.6 * ledges ? d + ledge(space, x, y, z, ledges) : d;
   }
   const C = CELLS + 2, positions: number[] = [], normals: number[] = [], spaces: boolean[] = [], lost: boolean[] = [];
@@ -136,9 +143,9 @@ export function wallChunk(space: SpaceId, at: readonly [number, number, number],
     const len = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
     const x = (i - 1 + sx) * cell, y = (j - 1 + sy) * cell, z = (k - 1 + sz) * cell;
     slot[k * C * C + j * C + i] = positions.length / 3;
-    spaces.push(owner(at[0] + x, at[1] + y, at[2] + z) === space);
+    spaces.push(mouth !== undefined || owner(at[0] + x, at[1] + y, at[2] + z) === space);
     positions.push(x, y, z);
-    lost.push(beyond(at[0] + x, at[1] + y, at[2] + z));
+    lost.push(mouth ? at[1] + y < mouth.bed - 0.9 : beyond(at[0] + x, at[1] + y, at[2] + z));
     normals.push(nx / len, ny / len, nz / len);
   }
   // A quad round every grid edge the wall crosses; this chunk has the edges starting in its own cells.
@@ -171,5 +178,26 @@ export function wallChunk(space: SpaceId, at: readonly [number, number, number],
     const h = WORLDS[id];
     return space === id || (space === "tunnels" && at[1] + size / 2 < h.ceiling && Math.hypot(at[0] + size / 2 - h.x, at[2] + size / 2 - h.z) < h.reach + 20);
   }).map((id) => HALL_LIGHT[id])];
-  return { at: [...at], positions: new Float32Array(px), normals: new Float32Array(nx), index: out, deep: bakeDeep(wall, lights, world, nx) };
+  return { at: [...at], positions: new Float32Array(px), normals: new Float32Array(nx), index: out, deep: bakeDeep(solid, lights, world, nx) };
+}
+
+/** The rocks' cells: finer than the walls', as they are seen from all sides and close by. */
+const ROCKS = 0.27;
+/** The broken rock round a mouth, all of it in one mesh. */
+export function rimChunk(m: Mouth): WallChunk {
+  const size = ROCKS * CELLS, reach = m.r + EDGE + 0.5, at: [number, number, number] = [m.x - reach, m.bed - 1.2, m.z - reach], parts: WallChunk[] = [];
+  for (let i = 0; i * size < reach * 2; i++) for (let k = 0; k * size < reach * 2; k++) {
+    const c = wallChunk("tunnels", [at[0] + i * size, at[1], at[2] + k * size], { cell: ROCKS, ledges: 0 }, m);
+    if (c) parts.push(c);
+  }
+  const verts = parts.reduce((n, p) => n + p.positions.length / 3, 0), faces = parts.reduce((n, p) => n + p.index.length, 0);
+  const out: WallChunk = { at, positions: new Float32Array(verts * 3), normals: new Float32Array(verts * 3), deep: new Float32Array(verts * 2), index: new Uint32Array(faces) };
+  let v = 0, f = 0;
+  for (const p of parts) {
+    for (let i = 0; i < p.positions.length; i++) out.positions[v * 3 + i] = p.positions[i]! + p.at[i % 3]! - at[i % 3]!;
+    out.normals.set(p.normals, v * 3); out.deep.set(p.deep, v * 2);
+    for (let i = 0; i < p.index.length; i++) out.index[f + i] = p.index[i]! + v;
+    v += p.positions.length / 3; f += p.index.length;
+  }
+  return out;
 }

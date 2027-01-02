@@ -134,7 +134,7 @@ export function buildUnderwater(scene: Scene, camera: Camera, centre: Plan, radi
 
   // Shafts of light: tall quads round the eye, each turned to face it about the vertical, leaning
   // with the sun (refracted steeper), fading top, bottom, at their edges, close by and far off.
-  const shaftGeometry = own(new PlaneGeometry(1, 1, 1, 1).translate(0, -0.5, 0));
+  const shaftGeometry = own(new PlaneGeometry(1, 1, 2, 8).translate(0, -0.5, 0));
   const seeds = new Float32Array(SHAFTS * 4);
   for (let i = 0; i < SHAFTS; i++) { seeds[i * 4] = rand(i, 1, 71); seeds[i * 4 + 1] = rand(i, 2, 71); seeds[i * 4 + 2] = rand(i, 3, 71); seeds[i * 4 + 3] = rand(i, 4, 71); }
   shaftGeometry.setAttribute("aSeed", new InstancedBufferAttribute(seeds, 4));
