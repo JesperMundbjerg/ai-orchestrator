@@ -5,7 +5,7 @@ import { here, onMove } from "./here.ts";
 import { Arrow } from "./MiniMap.tsx";
 import type { House } from "./paint.ts";
 import { paintTiles } from "./painter.ts";
-import { layNames, placesOn } from "./places.ts";
+import { layNames, onWater, placesOn } from "./places.ts";
 
 const LAYERS: readonly { id: Layer; label: string }[] = [{ id: "over", label: "Over water" }, { id: "under", label: "Under water" }];
 /** The depths written on the scale. */
@@ -87,19 +87,34 @@ export function WorldMap({ house, office, onClose, onGo }: { house: House; offic
       return { ...p, at: [x, y + (p.kind === "area" ? p.reach * view.scale : 0)] as [number, number] };
     });
     const family = getComputedStyle(document.body).fontFamily;
-    const sized = places.map((p) => {
+    const sized = places.filter((p) => p.kind !== "lake").map((p) => {
       // One with no entry has its name in its middle, over two lines where it is too narrow for one.
       const pin = p.reach ? 0 : 6;
       if (p.kind === "area") return { ...p, w: wide(p.label, `600 13px ${family}`) + 22, h: 28, pin };
-      if (p.kind === "lake") return { ...p, w: wide(p.label, "italic 12px Georgia, serif") + 6, h: 16, pin: layer === "under" ? 9 : 0, nice: true };
       const w = wide(p.label, `600 13px ${family}`) + 8, two = w > p.reach * view.scale * 1.7;
       return { ...p, w: two ? Math.round(w * 0.7) : w, h: two ? 36 : 20, pin };
     });
     // He himself first: no name lies on the arrow.
     const you = { at: toMap(view, here.x, here.z), w: 0, h: 0, pin: 13 };
     const boxes = layNames([you, ...sized], size.w, size.h).slice(1);
-    return sized.flatMap((p, i) => (boxes[i] ? [{ ...p, box: boxes[i] }] : []));
-  }, [view, office.frontDoor.z]);
+    const laid = sized.map((p, i) => ({
+      ...p, box: boxes[i]!,
+      // Two places on nearly the same spot share the first one's dot; each keeps its own name.
+      dot: p.pin > 0 && !sized.slice(0, i).some((q) => q.pin > 0 && Math.hypot(q.at[0] - p.at[0], q.at[1] - p.at[1]) < 11),
+    }));
+    // The lakes last, on water that is still free: one without the room goes without its name.
+    const taken = [...boxes, ...[you, ...sized].map((n) => ({ x: n.at[0] - n.pin, y: n.at[1] - n.pin, w: 2 * n.pin, h: 2 * n.pin }))];
+    const lakes = places.flatMap((p) => {
+      if (p.kind !== "lake") return [];
+      const w = wide(p.label, "italic 12px Georgia, serif") + 4, last = p.label.lastIndexOf(" ");
+      const half = Math.max(wide(p.label.slice(0, last), "italic 12px Georgia, serif"), wide(p.label.slice(last + 1), "italic 12px Georgia, serif")) + 4;
+      const box = onWater(p, [{ w, h: 16 }, { w: half, h: 29 }], layer, view, house.bounds, taken, size.w, size.h);
+      if (!box) return [];
+      taken.push(box);
+      return [{ ...p, box, pin: 0, dot: false, two: box.h > 16 }];
+    });
+    return [...laid.map((p) => ({ ...p, two: false })), ...lakes];
+  }, [view, house, office.frontDoor.z]);
 
   const said = where.layer === "under" ? `You are ${where.depth} m under water` : "You are over water";
   return (
@@ -128,14 +143,14 @@ export function WorldMap({ house, office, onClose, onGo }: { house: House; offic
             {names.map((n) => {
               if (n.kind !== "area" || !n.pin) return null;
               const x = Math.max(n.box.x, Math.min(n.box.x + n.box.w, n.at[0])), y = Math.max(n.box.y, Math.min(n.box.y + n.box.h, n.at[1]));
-              return <g key={n.id}><path d={`M${n.at[0]} ${n.at[1]}L${x} ${y}`} /><circle cx={n.at[0]} cy={n.at[1]} r={4.5} /></g>;
+              return <g key={n.id}><path d={`M${n.at[0]} ${n.at[1]}L${x} ${y}`} />{n.dot ? <circle cx={n.at[0]} cy={n.at[1]} r={4.5} /> : null}</g>;
             })}
           </svg>
           {names.map((n) => {
             const style: CSSProperties = { left: n.box.x, top: n.box.y, width: n.box.w, height: n.box.h };
             return n.area
               ? <button key={n.id} type="button" className="worldmap-place" style={style} title={n.area.hint} aria-label={`Go to ${n.label}`} onClick={() => onGo(n.area!)}>{n.label}</button>
-              : <span key={n.id} className={`worldmap-name ${n.kind}`} style={style}>{n.label}</span>;
+              : <span key={n.id} className={`worldmap-name ${n.kind}`} style={style}>{n.two ? <span>{n.label.slice(0, n.label.lastIndexOf(" "))}<br />{n.label.slice(n.label.lastIndexOf(" ") + 1)}</span> : n.label}</span>;
           })}
           <div className={where.layer === layer ? "map-arrow large" : "map-arrow large elsewhere"} ref={arrow} role="img" aria-label="You are here"><Arrow /></div>
           {layer === "under" ? (

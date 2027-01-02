@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { AREAS } from "../src/ui/world/areas.ts";
 import { MOUTHS, WORLDS } from "../src/ui/world/regions/deep/network.ts";
 import { depthAt, depthColor, EXTENT, fit, layerAt, levelFor, sheetAt, span, tilesIn, toMap, turnOf, type Layer } from "../src/ui/world/minimap/frame.ts";
-import { layNames, placesOn } from "../src/ui/world/minimap/places.ts";
+import { height, WATER } from "../src/ui/world/wilds/land.ts";
+import { layNames, onWater, placesOn } from "../src/ui/world/minimap/places.ts";
 
 const office = { frontDoor: { z: 17.6 } };
 const both = ["over", "under"] as const;
@@ -61,5 +62,20 @@ test("names keep off each other, also where places lie close together and at the
   for (const [i, a] of boxes.entries()) {
     assert.ok(a && a.x >= 0 && a.y >= 0 && a.x + a.w <= 400 && a.y + a.h <= 400);
     for (const b of boxes.slice(i + 1)) assert.ok(b && (a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y));
+  }
+});
+
+test("a lake's name lies on open water, clear of the shore, in both layers", () => {
+  const bounds = { minX: -26.4, maxX: 26.4, minZ: -22.6, maxZ: 20.6 };
+  for (const layer of both) {
+    const v = fit(EXTENT[layer], 1150, 800);
+    for (const p of placesOn(layer, office).filter((q) => q.kind === "lake")) {
+      const b = onWater(p, [{ w: p.label.length * 6.3, h: 16 }, { w: (p.label.length - 4) * 6.3 + 4, h: 29 }], layer, v, bounds, [], 1150, 800);
+      assert.ok(b, `${p.label} has room, ${layer}`);
+      // Nearer its own mouth than any other lake's.
+      const x0 = v.x + (b.x + b.w / 2) / v.scale, z0 = v.z + (b.y + b.h / 2) / v.scale, near = MOUTHS.toSorted((m, n) => Math.hypot(m.x - x0, m.z - z0) - Math.hypot(n.x - x0, n.z - z0))[0]!;
+      assert.equal(near.lake.toLowerCase(), p.label.toLowerCase());
+      for (const x of [b.x, b.x + b.w / 2, b.x + b.w]) for (const y of [b.y, b.y + b.h]) assert.ok(height(v.x + x / v.scale, v.z + y / v.scale, bounds) < WATER, `${p.label}, ${layer}`);
+    }
   }
 });

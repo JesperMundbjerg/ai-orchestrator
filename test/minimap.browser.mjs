@@ -150,6 +150,12 @@ try {
   await phone.locator(".minimap").tap();
   await delay(4000);
   await shot(phone, "8-phone-large");
+  assert.deepEqual(await phone.evaluate(() => [...document.querySelectorAll(".worldmap-place")].filter((e) => { const r = e.getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) !== e; }).map((e) => e.textContent)), [], "every place is under a finger");
+  await phone.getByRole("button", { name: "Go to Lift base" }).tap();
+  await phone.locator("dialog.worldmap").waitFor({ state: "detached" });
+  await delay(5000);
+  const landed = await phone.evaluate(() => window.__wilds.swim().at);
+  assert.ok(Math.hypot(landed[0] + 112, landed[2] - 176) < 20, `at the lift: ${landed}`);
   await phone.context().close();
   assert.deepEqual(errors, []);
   await writeFile(join(out, "results.json"), JSON.stringify(results, null, 1));
