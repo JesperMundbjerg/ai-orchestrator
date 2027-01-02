@@ -44,6 +44,8 @@ import { Player, type FlyTarget } from "./Player.tsx";
 import { Outdoors } from "./Outdoors.tsx";
 import { OfficeEdge } from "./wilds/OfficeEdge.tsx";
 import { AreasMenu } from "./AreasMenu.tsx";
+import { Here } from "./minimap/Here.tsx";
+import { MiniMap } from "./minimap/MiniMap.tsx";
 import { AvatarMenu } from "./avatars/AvatarMenu.tsx";
 import { avatarById, avatarChoice } from "./avatars/registry.ts";
 import { areaById, type Area } from "./areas.ts";
@@ -248,6 +250,7 @@ export function WorldView({ state, ticks, opening, onOpened, onLeave, onCrewGuid
         <Pace pacer={pacer} />
         <PaceContext value={pacer}>
           <Scene office={office!} plan={plan} world={world} agents={agents} teams={teams} waiting={waiting} arrivals={arrivals} talk={talk} calling={calling} selected={selected} onSelect={onSelect} onRegular={onRegular} fly={fly} onCover={setCovered} />
+          <Here />
         </PaceContext>
       </Canvas>
       <div className={covered ? "world-cover on" : "world-cover"} aria-hidden="true" />
@@ -284,6 +287,7 @@ export function WorldView({ state, ticks, opening, onOpened, onLeave, onCrewGuid
         ) : null}
       </header>
 
+      <MiniMap plan={office} onGo={goTo} covered={covered} />
       <TeamsPanel
         onCrewGuide={onCrewGuide}
         world={world}

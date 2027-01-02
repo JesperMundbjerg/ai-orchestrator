@@ -502,6 +502,68 @@ button.member > .member-name { white-space: normal; overflow-wrap: anywhere; }
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3); padding: 12px 16px 0;
 }
 .world-modal-card .item { max-height: none; }
+/* The map (world/minimap/, docs/MINIMAP.md): the small one in the bottom left corner, under the projects panel,
+   which leaves it its room; the pictures are painted once and only moved. */
+.minimap { position: absolute; z-index: 1; left: 12px; bottom: 12px; width: 184px; height: 184px; padding: 6px; border: 1px solid var(--line); border-radius: var(--garden-radius); background: var(--panel); box-shadow: 0 6px 24px rgba(16, 24, 40, 0.18); }
+.minimap:hover { border-color: var(--accent); }
+.minimap:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.minimap-view { position: relative; display: block; width: 100%; height: 100%; overflow: hidden; border-radius: 15px 8px 17px 8px / 8px 15px 9px 15px; background: #cfdcac; contain: strict; }
+.minimap-view canvas { position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; will-change: transform; transition: opacity 240ms ease; }
+.minimap[data-layer="over"] .minimap-under, .minimap[data-layer="under"] .minimap-over { opacity: 0; }
+/* Two leaves at the corner, as on the office's panels. */
+.minimap::after { content: ""; position: absolute; right: -5px; top: -11px; width: 30px; height: 26px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 26'%3E%3Cpath d='M15 21C6 21 2 15 2 7c8 0 13 5 13 14Z' fill='%236f9a5c' stroke='%23f8faf2'/%3E%3Cpath d='M15 21c0-9 4-15 13-17 1 9-4 16-13 17Z' fill='%2388b070' stroke='%23f8faf2'/%3E%3C/svg%3E") center / contain no-repeat; pointer-events: none; }
+.map-arrow { position: absolute; left: 50%; top: 50%; width: 24px; height: 24px; margin: -12px; pointer-events: none; }
+.map-arrow svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.map-arrow path { fill: #c2452d; stroke: #fffaf0; stroke-width: 2; stroke-linejoin: round; paint-order: stroke; }
+.minimap-depth { position: absolute; right: 11px; bottom: 11px; padding: 1px 8px; border-radius: 999px; background: #f8faf2; color: #243322; font-size: 12px; font-weight: 600; }
+.minimap-depth:empty { display: none; }
+.world:has(> .minimap) .world-panel.teams { max-height: calc(100% - 276px); }
+dialog.worldmap { width: min(1180px, calc(100vw - 32px)); height: min(960px, calc(100dvh - 32px)); max-width: none; max-height: none; margin: auto; padding: 0; border: 0; background: transparent; color: var(--text); }
+dialog.worldmap::backdrop { background: rgba(10, 14, 20, 0.45); }
+.worldmap-card { display: flex; flex-direction: column; gap: 10px; width: 100%; height: 100%; padding: 12px 14px 14px; border: 1px solid var(--line); border-radius: var(--garden-radius); background: var(--panel) var(--vine-start) left top / 48px 76px no-repeat; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3); }
+.worldmap-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding-left: 12px; }
+.worldmap-head > strong { color: var(--accent); font-size: 16px; }
+.worldmap-layers { display: inline-flex; border: 1px solid var(--control-line); border-radius: 999px; overflow: hidden; }
+.worldmap-layers button { padding: 5px 14px; border: 0; background: transparent; font-size: 13px; }
+.worldmap-layers button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.worldmap-layers button:focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; }
+.worldmap-layers button[aria-pressed="true"]:focus-visible { outline-color: var(--on-accent); }
+.worldmap-close { display: grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0; font-size: 19px; line-height: 1; }
+.worldmap-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; border: 1px solid #b9c39f; border-radius: 16px 9px 18px 9px / 9px 16px 10px 16px; background: #cfdcac; color: #243322; }
+.worldmap-stage[data-layer="under"] { background: #e9e4d0; }
+.worldmap-sheet, .worldmap-sheet canvas, .worldmap-pins { position: absolute; inset: 0; width: 100%; height: 100%; }
+.worldmap-pins path { stroke: #fbf7e9; stroke-width: 2; }
+.worldmap-pins circle { fill: #32613d; stroke: #fbf7e9; stroke-width: 2; }
+.worldmap-place { position: absolute; padding: 0 10px; border: 1px solid #7b8d71; border-radius: 12px 7px 13px 7px; background: #fbf7e9; color: #243322; font-size: 13px; font-weight: 600; white-space: nowrap; box-shadow: 0 2px 5px rgba(45, 57, 30, 0.25); }
+.worldmap-place:hover, .worldmap-place:focus-visible { background: #32613d; border-color: #32613d; color: #fff; z-index: 1; }
+.worldmap-place:focus-visible { outline: 2px solid #fbf7e9; outline-offset: 1px; }
+.worldmap-name { position: absolute; display: grid; place-items: center; text-align: center; white-space: nowrap; pointer-events: none; }
+.worldmap-name.lake { font: italic 12px Georgia, serif; color: #24505a; text-shadow: 0 0 3px #e6f2ec, 0 0 3px #e6f2ec; }
+.worldmap-name.hall { white-space: normal; line-height: 1.25; font-size: 13px; font-weight: 600; color: #f4fbf8; text-shadow: 0 0 4px #1c3c50, 0 0 4px #1c3c50; }
+.map-arrow.large { left: 0; top: 0; width: 30px; height: 30px; margin: -15px; z-index: 2; }
+.map-arrow.large.elsewhere { opacity: 0.55; }
+.worldmap-depth { position: absolute; left: 14px; bottom: 12px; width: min(260px, calc(100% - 28px)); padding: 8px 18px 6px; border: 1px solid #b9c39f; border-radius: 12px 7px 13px 7px; background: #fbf7e9; font-size: 11.5px; }
+.worldmap-scale { position: relative; height: 10px; border-radius: 5px; }
+.worldmap-deep { position: absolute; top: -4px; width: 6px; height: 18px; margin-left: -3px; border: 2px solid #fffaf0; border-radius: 4px; background: #c2452d; box-sizing: content-box; }
+.worldmap-marks { position: relative; height: 16px; }
+.worldmap-marks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+@media (prefers-color-scheme: dark) {
+  /* The paper, by lamplight. */
+  .minimap-view::after, .worldmap-sheet::after { content: ""; position: absolute; inset: 0; background: rgba(14, 24, 16, 0.22); pointer-events: none; }
+}
+@media (prefers-reduced-motion: reduce) { .minimap-view canvas { transition: none; } }
+/* Where a panel takes the whole width (and the projects panel is away), the map is a round button under it. */
+@media (max-width: 900px), (max-height: 560px) {
+  .minimap { left: 10px; bottom: 8px; width: 54px; height: 54px; padding: 4px; border-radius: 50%; }
+  .minimap-view { border-radius: 50%; }
+  .minimap::after { right: -8px; top: -8px; width: 24px; height: 20px; }
+  .minimap .map-arrow { width: 18px; height: 18px; margin: -9px; }
+  .minimap-depth { left: calc(100% + 4px); right: auto; bottom: 16px; white-space: nowrap; }
+  .world:has(> .minimap) .world-panel.teams { max-height: calc(100% - 136px); }
+  dialog.worldmap { width: calc(100vw - 16px); height: calc(100dvh - 16px); }
+  .worldmap-card { padding: 10px; }
+  .worldmap-said { order: 1; flex-basis: 100%; }
+}
 @media (max-width: 900px) {
   .world-panel.teams { display: none; }
   .world-panel.agent { left: 12px; width: auto; }
@@ -635,6 +697,7 @@ button.link { background: none; border: 0; padding: 0; font: inherit; color: var
 .machine-warning.floating.sign-in { z-index: 6; }
 /* On a phone the top bar is several rows high, and this line stays until the sign-in works: at the bottom it covers no button. */
 @media (max-width: 700px) { .machine-warning.floating.sign-in { top: auto; bottom: 16px; } }
+@media (max-width: 700px) { .world:has(> .minimap) .machine-warning.floating.sign-in { left: calc(50% + 32px); width: calc(100% - 96px); } }
 .machine-warning.floating > strong { display: block; padding-right: 24px; }
 .machine-warning .machine-hide { position: absolute; top: 2px; right: 2px; width: 28px; height: 28px; padding: 0; display: grid; place-items: center; border-color: transparent; font-size: 18px; line-height: 1; }
 .warn-dismiss { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
