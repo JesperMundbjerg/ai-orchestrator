@@ -79,6 +79,7 @@ function hideLand(scene: Scene): () => void {
 
 /** How far the water lets the eye see now, metres: walls further off are not drawn. */
 export const sight = { metres: 45 };
+const TUNNEL = 45;
 /** The look's openings are registered this far beyond a mouth's basin, where they still give full daylight; further out in a lake it is open water, as light everywhere. */
 const BY_MOUTH = 3;
 const REST_MS = 25_000;
@@ -147,15 +148,13 @@ export function Waters({ office }: { office: Rect }) {
     else if (b.cave && b.caveReady && now - s.near > REST_MS) { scene.remove(b.cave.group); b.cave.dispose(); b.cave = null; b.caveReady = false; restLook(); }
     if (deep.inside > 0 || wet) stepLook(dt, WATER);
     if (b.cave) b.cave.group.visible = b.caveReady && wet && lit === NEAR;
-    const back = b.cave?.group.getObjectByName("Deep — far water");
-    if (back) back.visible = cave;
     if (!wet || (!cave && dive.site && submerged(dive.site, p.x, p.y, p.z))) {
       if (s.under) { s.under = false; b.root.visible = false; airBack(scene, s.me); }
       return;
     }
     s.under = true;
     const depth = WATER - p.y, f = waterFog(depth, s.fog), dusk = cave ? Math.min(1, toDay(at) / DUSK) : 0;
-    sight.metres = !cave ? f.far : at.space === "atlantis" ? 130 : at.space === "tunnels" ? 45 : 90;
+    sight.metres = !cave ? f.far : at.space === "atlantis" ? 130 : at.space === "tunnels" ? TUNNEL : 90;
     s.colour.setRGB(f.r * (1 - dusk), f.g * (1 - dusk), f.b * (1 - dusk));
     waterIn(scene, s.me, s.colour, f.near, f.far);
     // The surface, its shafts and the lake's tint, gone by the time the land is out of sight.
@@ -223,7 +222,8 @@ export function plain(space: SpaceId) {
       if (!r) return;
       r.group.visible = r.ready && p.y < WATER;
       const mouth = p.y < WATER ? null : mouthNear(p.x, p.z, 60);
-      if (p.y < WATER) r.walls.near(p, sight.metres);
+      // From a hall the eye sees far, but the tunnels' walls lie behind its rock: only their own first stretch shows.
+      if (p.y < WATER) r.walls.near(p, space === "tunnels" ? Math.min(TUNNEL, sight.metres) : sight.metres);
       else if (mouth && space === "tunnels") r.walls.near({ x: mouth.x, y: mouth.bed - SHAFT / 2, z: mouth.z }, SHAFT, SHAFT / 2);
     });
     return null;

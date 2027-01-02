@@ -322,6 +322,12 @@ export function Wilds({ office }: { office: Rect }) {
       return { at: bird?.position.toArray() ?? null, nose: nose.toArray(), eye: camera.position.toArray(), in: deepEye.at.in, space: deepEye.at.space, torch: deep.torch.power, darkness: deep.darkness, buried: deepEye.buried, drawn: [...(scene.userData.drawn as string[] | undefined ?? [])], walls: scene.children.filter((o) => o.name.startsWith("Deep —")).map((o) => { let walls = 0; o.traverse((c) => { walls += Number("isMesh" in c); }); return { name: o.name, visible: o.visible, walls }; }) };
     } });
     Object.assign(api, { gpu: (fresh = false) => { const all = [...gpu]; if (fresh) gpu.length = 0; return timer ? all : null; } });
+    // What the view costs the GPU flat out, ms: frames drawn back to back, then one pixel read so that all of them are done. The timer above runs at the office's own pace, where the GPU slows its clock, and reads too high.
+    Object.assign(api, { flatOut: (n = 40) => {
+      const pixel = new Uint8Array(4), run = (m: number) => { const t = performance.now(); for (let i = 0; i < m; i++) gl.render(scene, camera); g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, pixel); return (performance.now() - t) / m; };
+      run(10);
+      return { ms: [run(n), run(n), run(n)].sort((a, b) => a - b)[1]!, pixels: [g.drawingBufferWidth, g.drawingBufferHeight], calls: gl.info.render.calls, triangles: gl.info.render.triangles };
+    } });
     Object.assign(window, { __wilds: api });
     return () => { off(); scene.onBeforeRender = before; Reflect.deleteProperty(window, "__wilds"); };
   }, [camera, gl, scene]);

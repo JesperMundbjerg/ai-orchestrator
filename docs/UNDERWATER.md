@@ -72,4 +72,4 @@ Mouths: each has a small region (`mouth-<id>`) that carves a basin into the bed,
 
 ## Checking
 
-`node --test test/deep.test.ts` covers the shape, the route, swimming, the camera and the walls. `node test/deep.browser.mjs` (built, with Playwright) swims from the pond through Atlantis to the east lake with real keys, checks every frame against the walls, and films it.
+`node --test test/deep.test.ts` covers the shape, the route, swimming, the camera and the walls. `node test/deep.browser.mjs` (built, with Playwright) swims from the pond through Atlantis to the east lake with real keys, checks every frame against the walls, and films it. `node test/deep-cost.browser.mjs` gives the GPU's time for seven views, drawn flat out; compare it before and after any change to the look or a world.
