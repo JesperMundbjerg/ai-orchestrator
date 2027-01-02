@@ -44,7 +44,7 @@ const FINISH: Partial<Record<Finish, { color: string; roughness: number; basic?:
 };
 
 /** Something level laid on the floor: a floor itself, a carpet or a rug, `half` its sides across and deep. */
-export interface Laid { pos: Vec2; yaw: number; half: Vec2; y: number; surface?: Surface; rug?: [string, string, string, string]; cell?: number }
+export interface Laid { pos: Vec2; yaw: number; half: Vec2; y: number; surface?: Surface; rug?: [string, string, string, string] }
 
 /** Collects the boxes of the furniture, each placed in the frame of the thing it belongs to. */
 export class Kit {
@@ -61,8 +61,8 @@ export class Kit {
   models: Placed[] = [];
 
   /** A modelled piece in the frame at `pos` turned by `yaw`, itself turned by `turn` in it. */
-  put(model: Model, pos: Vec2, yaw: number, at: Vec2 = [0, 0], turn = 0, color?: string) {
-    this.models.push({ model, pos: place(pos, yaw, at), yaw: yaw + turn, ...(color ? { color } : {}) });
+  put(model: Model, pos: Vec2, yaw: number, at: Vec2 = [0, 0], turn = 0, color?: string, y = 0) {
+    this.models.push({ model, pos: place(pos, yaw, at), yaw: yaw + turn, ...(color ? { color } : {}), ...(y ? { y } : {}) });
   }
 
   /** A frame on the floor at `pos`, turned by `yaw`: `box` then takes coordinates in it. */
@@ -90,7 +90,7 @@ export function Furniture({ pieces, laid }: { pieces: Pieces; laid: Laid[] }) {
   const shell = useMemo(() => {
     const s = new Shell();
     for (const l of laid) {
-      if (l.rug) s.rug(l.pos, l.yaw, l.half[0] * 2, l.half[1] * 2, l.y, l.rug, l.cell);
+      if (l.rug) s.rug(l.pos, l.yaw, l.half[0] * 2, l.half[1] * 2, l.y, l.rug);
       else s.flat(l.pos, l.yaw, [-l.half[0], -l.half[1], l.half[0], l.half[1]], l.y, l.surface!);
     }
     for (const f of Object.keys(SOLID) as Finish[]) {

@@ -25,6 +25,9 @@ const tintOf = (hex: string): [number, number, number] => {
 
 type V3 = [number, number, number];
 
+/** A rug's lozenges are about this wide, metres, on every rug. */
+const CELL = 0.46;
+
 /** Gathers quads and triangles; positions are the office's own, in metres. */
 export class Shell {
   private position: number[] = [];
@@ -113,7 +116,7 @@ export class Shell {
    * A flat-woven rug with wool's pile, `width` by `depth`: a bound edge, two borders, a field of lozenges, and a fringe at its two
    * ends. `colours`: ground, lozenges, their hearts, border.
    */
-  rug(pos: Vec2, yaw: number, width: number, depth: number, y: number, colours: [string, string, string, string], cell = 0.46) {
+  rug(pos: Vec2, yaw: number, width: number, depth: number, y: number, colours: [string, string, string, string]) {
     const c = Math.cos(yaw), s = Math.sin(yaw), wool: Finish = { stuff: "carpet", color: "#ffffff", roughness: 1 }, tints = colours.map(tintOf), [along, across] = METRES.carpet;
     const world = (x: number, z: number, h = y): V3 => [pos[0] + x * c + z * s, h, pos[1] - x * s + z * c];
     const patch = (points: Vec2[], tint: [number, number, number]) => this.face(points.map(([x, z]) => world(x, z)), [0, 1, 0], points.map(([x, z]) => [x / along, z / across]), wool, 1, tint);
@@ -128,7 +131,7 @@ export class Shell {
     ring(0.05, 0.14, tints[0]!);
     ring(0.14, 0.34, tints[3]!);
     ring(0.34, 0.4, tints[1]!);
-    const w = width - 0.8, d = depth - 0.8, nx = Math.max(1, Math.round(w / cell)), nz = Math.max(1, Math.round(d / cell));
+    const w = width - 0.8, d = depth - 0.8, nx = Math.max(1, Math.round(w / CELL)), nz = Math.max(1, Math.round(d / CELL));
     for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) {
       const x0 = -w / 2 + (i * w) / nx, x1 = x0 + w / nx, z0 = -d / 2 + (j * d) / nz, z1 = z0 + d / nz, mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
       const lozenge = tints[(i + j) % 2 ? 1 : 2]!, k = 0.45, hx = ((x1 - x0) / 2) * k, hz = ((z1 - z0) / 2) * k;

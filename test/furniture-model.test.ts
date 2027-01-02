@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync, statSync } from "node:fs";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { MODELS, type Model } from "../src/ui/world/furniture/placed.ts";
+import { planBuilding } from "../src/ui/world/building.ts";
+import { meetingLength } from "../src/ui/world/meeting.ts";
+import { craftsWorld } from "./crafts-world.fixture.ts";
 
 // The furniture as the office gets it (scripts/blender/furniture.py, docs/FURNITURE.md), read straight from the file.
 const path = new URL("../src/ui/world/models/furniture.glb", import.meta.url);
@@ -56,5 +59,22 @@ test("whoever sits down has a seat under them and nothing in their back", () => 
     assert.ok(top > 0.4 && top < 0.52, `${name}'s seat at ${at} is ${top.toFixed(3)} m up`);
     const inTheWay = points(name).filter(([x, y, z]) => Math.abs(x - at) < 0.15 && y > 0.6 && y < 1.1 && z > -0.13);
     assert.equal(inTheWay.length, 0, `${name}: something is where the back of someone at ${at} is`);
+  }
+  // A bench's slats run from end to end, so its corners say it all.
+  const bench = points("bench"), slats = bench.filter(([x, , z]) => Math.abs(x) > 0.8 && z > -0.13);
+  const top = Math.max(...slats.map((p) => p[1]));
+  assert.ok(top > 0.44 && top < 0.5, `the bench's seat is ${top.toFixed(3)} m up`);
+  assert.equal(bench.filter(([, y, z]) => y > 0.6 && z > -0.13).length, 0);
+});
+
+test("tables and counters keep the sizes they had, and the meeting table is as long as its room asks", () => {
+  // Width and depth either side of the middle, and where the top is: what stands on a table, and who sits at it, goes by these.
+  for (const [name, w, d, top] of [["table-nook", 0.45, 0.3, 0.325], ["table-high", 0.8, 0.35, 1.07], ["table-meeting", 0.65, 2.1, 0.765], ["counter", 0.37, 1.15, 1.1]] as const) {
+    const all = points(name).filter(([, y]) => Math.abs(y - top) < 0.004);
+    assert.ok(Math.abs(Math.max(...all.map(([x]) => x)) - w) < 0.015 && Math.abs(Math.max(...all.map(([, , z]) => z)) - d) < 0.015, name);
+  }
+  for (const teams of [0, 1, 9]) {
+    const { agents, teams: of } = craftsWorld(0, Math.max(1, teams));
+    for (const room of planBuilding(teams ? agents : [], teams ? of : [], []).rooms.filter((r) => r.kind === "meeting")) assert.equal(meetingLength(room), 4.2);
   }
 });

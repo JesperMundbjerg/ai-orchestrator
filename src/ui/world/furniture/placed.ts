@@ -1,7 +1,10 @@
 import type { Vec2 } from "../spatial.ts";
 
 /** The pieces furniture.glb holds. */
-export const MODELS = ["couch-boucle", "couch-leather", "couch-oak", "couch-velvet", "chair-task", "chair-shell", "stool"] as const;
+export const MODELS = [
+  "couch-boucle", "couch-leather", "couch-oak", "couch-velvet", "chair-task", "chair-shell", "stool",
+  "table-coffee", "table-nook", "table-round", "table-high", "table-meeting", "counter", "fridge", "coffee-machine", "kitchen-things", "bench",
+] as const;
 export type Model = (typeof MODELS)[number];
 
 /** A piece standing in the office: where, which way it faces, and its own colour, which tints its cloth or leather. */

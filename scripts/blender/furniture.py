@@ -21,6 +21,7 @@ import craft_pack  # noqa: E402
 import craft_paint  # noqa: E402
 import furniture_paint  # noqa: E402
 import furniture_seats  # noqa: E402
+import furniture_things  # noqa: E402
 from furniture_build import Build, simple  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -31,7 +32,7 @@ ONLY = option("--only")
 # What 1 stands for in the file's positions (metres) and texture coordinates (squares of a layer).
 REACH, UV = 4.0, 16.0
 EXTENSIONS = ["EXT_meshopt_compression", "EXT_texture_webp", "KHR_mesh_quantization"]
-GROUPS = [furniture_seats]
+GROUPS = [furniture_seats, furniture_things]
 
 
 def main():

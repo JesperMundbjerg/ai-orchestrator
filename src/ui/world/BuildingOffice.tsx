@@ -149,26 +149,32 @@ function furnish(plan: BuildingPlan) {
   const lounge = plan.rooms.find((r) => r.kind === "lounge")!;
   const la = kit.in(lounge);
   const [lw, ld] = lounge.half;
-  kit.laid.push({ pos: lounge.center, yaw: lounge.facing, half: [3.7, 3.7], y: 0.01, rug: ["#dccfb6", "#c9b08a", "#b9b79c", "#c09478"], cell: 1.1 });
-  la("wood", [COFFEE[0], 0.2, COFFEE[1]], [0.6, 0.06, 0.6]);
-  la("metal", [COFFEE[0], 0.09, COFFEE[1]], [0.12, 0.18, 0.12]);
+  kit.laid.push({ pos: lounge.center, yaw: lounge.facing, half: [3.7, 3.7], y: 0.01, rug: ["#dccfb6", "#cdbb9c", "#c3bfa8", "#b98f76"] });
+  kit.put("table-coffee", lounge.center, lounge.facing, COFFEE);
   COUCHES.forEach((c, i) => kit.put(i ? "couch-boucle" : "couch-leather", lounge.center, lounge.facing, c.pos, c.facing));
   const back = 0.33 - ld;
   const run = lw - 0.8 - 2.3;
-  la("white", [2.3 + run / 2, 0.44, back], [run, 0.88, 0.62]);
+  // Cupboards and drawers under an oak worktop, as many as fit, each front a little apart from the next.
+  la("white", [2.3 + run / 2, 0.47, back - 0.02], [run, 0.82, 0.56], 0, "#b9b6a4");
+  la("metal", [2.3 + run / 2, 0.045, back - 0.03], [run - 0.02, 0.09, 0.5]);
+  const fronts = Math.max(1, Math.round(run / 0.6)), wide = run / fronts;
+  for (let i = 0; i < fronts; i++) {
+    const x = 2.3 + (i + 0.5) * wide;
+    for (const [y, h] of i % 3 === 1 ? [[0.755, 0.22], [0.51, 0.25], [0.24, 0.27]] as const : [[0.485, 0.76]] as const) {
+      la("white", [x, y, back + 0.27], [wide - 0.006, h - 0.006, 0.022], 0, "#a3ad98");
+      if (h > 0.5) la("metal", [x + (i % 2 ? -1 : 1) * (wide / 2 - 0.05), 0.72, back + 0.295], [0.012, 0.16, 0.014], 0, "#c9a25a");
+      else la("metal", [x, y + 0.05, back + 0.295], [0.16, 0.012, 0.014], 0, "#c9a25a");
+    }
+  }
   la("wood", [2.3 + run / 2, 0.9, back], [run, 0.04, 0.66]);
-  la("white", [lw - 0.42, 1.0, back + 0.05], [0.72, 2.0, 0.7]);
-  la("metal", [lw - 0.72, 1.15, back + 0.41], [0.03, 0.5, 0.03]);
-  la("metal", [3.0, 1.12, back + 0.02], [0.32, 0.4, 0.34]);
-  la("screen", [3.0, 1.2, back + 0.19], [0.18, 0.08, 0.005], 0, "#f0b44c");
-  la("pot", [3.5, 0.98, back], [0.1, 0.12, 0.1]);
-  la("pot", [3.65, 0.98, back + 0.05], [0.1, 0.12, 0.1]);
-  la("metal", [4.5, 0.925, back], [0.5, 0.02, 0.4]);
+  kit.put("fridge", lounge.center, lounge.facing, [lw - 0.42, back + 0.05]);
+  kit.put("coffee-machine", lounge.center, lounge.facing, [2.72, back], 0, undefined, 0.92);
+  la("screen", [2.77, 1.245, back + 0.184], [0.14, 0.05, 0.003], 0, "#f0b44c");
+  kit.put("kitchen-things", lounge.center, lounge.facing, [lw - 1.25, back], 0, undefined, 0.92);
   // A high table with stools by the kitchen, out of the way of the circle round the lounge's table.
   const tx = lw - 1.9;
   const tz = back + 1.65;
-  la("wood", [tx, 1.05, tz], [1.6, 0.04, 0.7]);
-  la("metal", [tx, 0.52, tz], [0.08, 1.04, 0.08]);
+  kit.put("table-high", lounge.center, lounge.facing, [tx, tz]);
   for (const dz of [-0.6, 0.6]) for (const dx of [-0.5, 0.5]) {
     kit.put("stool", lounge.center, lounge.facing, [tx + dx, tz + dz], dx + dz, "#a9622f");
   }
@@ -177,26 +183,21 @@ function furnish(plan: BuildingPlan) {
 
   // Creative review rooms: table and chairs; boards and projector are in ReviewRoom.
   for (const [k, room] of plan.rooms.filter((r) => r.kind === "meeting").entries()) {
-    const add = kit.in(room);
     const [hw, hd] = room.half;
     const length = meetingLength(room);
     const chairs = Math.max(2, Math.floor(length / 0.9));
-    add("wood", [0, 0.74, -0.3], [1.3, 0.05, length]);
-    for (const dz of [-1, 1]) add("metal", [0, 0.36, -0.3 + dz * (length / 2 - 0.4)], [0.1, 0.72, 0.1]);
+    kit.put("table-meeting", room.center, room.facing, [0, -0.3]);
     for (const side of [-1, 1]) for (let i = 0; i < chairs; i++) {
       // Pushed in by people, not by a ruler: each a few degrees off.
       kit.put(k ? "chair-shell" : "chair-task", room.center, room.facing, [side * 0.95, -0.3 - length / 2 + (i + 0.5) * (length / chairs)], -side * (Math.PI / 2) + (((i * 7 + side * 3 + 20) % 5) - 2) * 0.05, CHAIRS[k % 2]![(i * 2 + (side + 1) / 2) % 3]!);
     }
-    kit.laid.push({ pos: place(room.center, room.facing, [0, -0.3]), yaw: room.facing, half: [1.75, length / 2 + 0.5], y: 0.014, rug: k ? ["#dccfb6", "#cda878", "#bf8a6e", "#7d6a5a"] : ["#dad2c0", "#b4bfb3", "#96aaa8", "#66787a"], cell: 0.6 });
+    kit.laid.push({ pos: place(room.center, room.facing, [0, -0.3]), yaw: room.facing, half: [1.75, length / 2 + 0.5], y: 0.014, rug: k ? ["#dccfb6", "#cda878", "#bf8a6e", "#7d6a5a"] : ["#dad2c0", "#b4bfb3", "#96aaa8", "#66787a"] });
     kit.plant(room.center, room.facing, [hw - 0.5, 0.5 - hd], 1.2);
   }
 
   // Reception: a counter beside the way in, clear of it, with a plant either side of the door.
   const door = plan.frontDoor;
-  const rc = kit.at([door.x + 0.9, door.z - 3.2], 0);
-  rc("white", [0, 0.53, 0], [0.62, 1.06, 2.2]);
-  rc("wood", [0, 1.08, 0], [0.74, 0.04, 2.3]);
-  rc("metal", [0.05, 1.2, 0.3], [0.04, 0.26, 0.4], -0.4);
+  kit.put("counter", [door.x + 0.9, door.z - 3.2], 0);
   kit.put("chair-task", [door.x + 0.9, door.z - 3.2], 0, [0.64, 0.2], -Math.PI / 2, CHAIRS[0][2]);
   const fa = kit.at([door.x, door.z], 0);
   for (const sx of [-1, 1]) kit.plant([door.x, door.z], 0, [sx * (door.width / 2 + 0.55), -0.55], 1.5);
@@ -206,10 +207,9 @@ function furnish(plan: BuildingPlan) {
 
   // The corners where the side rooms meet the north and south ones: a reading nook each.
   for (const [i, nook] of readingNooks(plan).entries()) {
-    const add = kit.at(nook.center, nook.facing);
     const [model, color] = NOOKS[i % NOOKS.length]!;
     kit.put(model, nook.center, nook.facing, [0, 0], 0, color);
-    add("wood", [0, 0.2, 1.6], [0.9, 0.05, 0.6]);
+    kit.put(model === "couch-oak" ? "table-nook" : "table-round", nook.center, nook.facing, [0, 1.6]);
     kit.laid.push({ pos: place(nook.center, nook.facing, [0, 0.95]), yaw: nook.facing, half: [1.45, 1.25], y: 0.01, rug: NOOK_RUGS[i % NOOK_RUGS.length]! });
     kit.plant(nook.center, nook.facing, [1.6, -0.8], 1.6);
     kit.plant(nook.center, nook.facing, [-1.6, -0.8], 1.2);
@@ -221,7 +221,8 @@ function furnish(plan: BuildingPlan) {
 
   outerWalls(kit, plan);
   for (const w of plan.walls.filter((x) => x.kind === "glass")) glassWall(kit, w);
-  benches(kit, plan.garden);
+  // The garden's benches, along the walk. The ceiling is open over the garden: the view from where you stand is above ceiling height, so a skylight's frame would cut across it.
+  for (const b of plan.garden.benches) kit.put("bench", b.pos, b.facing);
 
   // The hall: a plant in each corner, clear of the walkway.
   for (const [x, z] of [[hall.minX + 0.5, hall.minZ + 0.5], [hall.maxX - 0.5, hall.minZ + 0.5], [hall.minX + 0.5, hall.maxZ - 0.5], [hall.maxX - 0.5, hall.maxZ - 0.5]] as Vec2[]) {
@@ -280,19 +281,6 @@ function glassWall(kit: Kit, w: Wall) {
   add("frosted", [0, 1.3, 0], [length, 0.28, 0.05]);
   for (const y of [0.03, GLASS_H]) add("frame", [0, y, 0], [length + 0.06, 0.06, 0.08]);
   for (const s of [-1, 1]) add("frame", [(s * length) / 2, GLASS_H / 2, 0], [0.06, GLASS_H, 0.08]);
-}
-
-/** The garden's benches: wooden slats on metal legs, along the walk. The ceiling is open over the garden: the view from where you stand is above ceiling height, so a skylight's frame would cut across it. */
-function benches(kit: Kit, garden: Garden) {
-  for (const b of garden.benches) {
-    const at = kit.at(b.pos, b.facing);
-    at("wood", [0, 0.45, 0.02], [1.7, 0.05, 0.44]);
-    at("wood", [0, 0.72, -0.24], [1.7, 0.3, 0.05]);
-    for (const sx of [-0.75, 0.75]) {
-      at("metal", [sx, 0.22, 0.02], [0.06, 0.44, 0.4]);
-      at("metal", [sx, 0.6, -0.24], [0.06, 0.4, 0.06]);
-    }
-  }
 }
 
 /** A small garden sign by the clearing, turned to you: how many are waiting for you. */

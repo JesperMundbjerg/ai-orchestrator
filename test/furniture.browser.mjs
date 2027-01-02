@@ -43,6 +43,13 @@ const VIEWS = {
   sofa: [L(-1.6, 1.35, 0.3), L(-3.3, 0.45, 1.65), 48],
   sofaclose: [L(-2.3, 1.0, 0.75), L(-3.35, 0.5, 1.5), 40],
   kitchen: [L(1.0, EYE, 0.2), L(lw - 1.6, 0.9, -ld), 62],
+  worktop: [L(lw - 2.2, 1.55, -ld + 1.7), L(lw - 1.7, 0.95, -ld + 0.3), 56],
+  coffee: [L(-1.1, 0.95, 0.7), L(-1.8, 0.3, 0), 46],
+  espresso: [L(3.15, 1.5, -ld + 1.35), L(2.72, 1.1, -ld + 0.33), 46],
+  nooktable: [N(1.1, 1.3, 2.9), N(0, 0.25, 1.6), 46],
+  nooktable2: [N2(1.1, 1.3, 2.9), N2(0, 0.25, 1.6), 46],
+  counter: [[door.x + 2.5, 1.75, door.z - 1.9], [door.x + 0.9, 1.0, door.z - 3.3], 52],
+  tabletop: [M(0.9, 1.5, -2.9), M(-0.1, 0.75, -1.2), 52],
   pool: [L(2.6, EYE, 2.0), L(0.2, 0.8, -1), 58],
   darts: [L(2.6, EYE, 3.6), L(3.1, 1.5, 0.6), 50],
   nook: [N(0.6, EYE, 3.6), N(0, 0.5, 0), 58],
@@ -62,7 +69,7 @@ const VIEWS = {
   bay: [B(0, 2.8, bd + 1.6), B(0, 1.6, -bd), 62],
   reception: [[door.x - 1.6, EYE, door.z - 6.4], [door.x + 0.7, 0.9, door.z - 2], 60],
   walls: [[plan.hall.minX + 1, EYE, plan.hall.maxZ - 1], [plan.outline.minX, 1.6, plan.hall.maxZ - 5], 62],
-  bench: [S(0.9, 1.5, 2.2), S(0, 0.4, 0), 48],
+  bench: [S(-1.0, 1.5, 2.0), S(0, 0.4, 0), 48],
 };
 const wanted = args.views ? args.views.split(",") : Object.keys(VIEWS);
 for (const v of wanted) assert.ok(VIEWS[v], `no view ${v}`);
