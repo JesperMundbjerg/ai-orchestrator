@@ -110,6 +110,6 @@ export const DRAWINGS: readonly Drawing[] = [
   along("tunnels", () => import("./tunnels/Draw.tsx"), ["tunnels"]),
   // A world's builder puts its own module here: () => import("./atlantis/Draw.tsx").
   along("glow-cavern", plain("glow-cavern")),
-  along("atlantis", plain("atlantis")),
+  along("atlantis", () => import("./atlantis/Draw.tsx"), ["atlantis"]),
   along("the-deep", () => import("./the-deep/Draw.tsx")),
 ];
