@@ -17,6 +17,8 @@ import { dive } from "../regions/beach/dive.ts";
 import {
   BUBBLES, EXHALE_S, GEAR_SIZE, HOSE_SEGMENTS, HOSE_SIDES, PER_BREATH, born as newBorn, bubbleAt, carry, exhaleProgress, exhaling, exhaustPush, fit, puffBubble, puffCount, hosePoint, wet, maskFit, rnd, stepWear, tankFit, wantGear, type P3,
 } from "./diveGear.ts";
+import { deep } from "../regions/deep/look/state.ts";
+import { loadTorch, torchDrawing } from "./torchMesh.ts";
 
 export type GearAnimal = "eagle" | "butterfly";
 
@@ -95,6 +97,8 @@ export function loadDiveGear(): Promise<Model | null> {
 }
 
 const bubbleMaterial = () => new ShaderMaterial({
+  // How much light there is for them to catch: all of it in the open, little in the dark.
+  uniforms: { uLit: { value: 1 } },
   transparent: true, depthWrite: false, blending: AdditiveBlending,
   vertexShader: /* glsl */ `
     varying float vRim;
@@ -105,10 +109,11 @@ const bubbleMaterial = () => new ShaderMaterial({
       gl_Position = projectionMatrix * viewMatrix * world;
     }`,
   fragmentShader: /* glsl */ `
+    uniform float uLit;
     varying float vRim;
     void main() {
       float a = 0.1 + pow(vRim, 2.5) * 0.9;
-      gl_FragColor = vec4(vec3(0.86, 1.0, 1.0) * a * 0.75, 1.0);
+      gl_FragColor = vec4(vec3(0.86, 1.0, 1.0) * a * 0.75 * uLit, 1.0);
       #include <colorspace_fragment>
     }`,
 });
@@ -172,6 +177,10 @@ export function diveGear(animal: GearAnimal): DiveGear {
   const birth = new Float32Array(BUBBLES).fill(-1e9), origin = new Float32Array(BUBBLES * 3), drift = new Float32Array(BUBBLES * 2), size = new Float32Array(BUBBLES), seed = new Float32Array(BUBBLES);
   const b = { x: 0, y: 0, z: 0, w: 0 }, nb = newBorn();
 
+  // The torch on the mask's strap (torchMesh.ts), worn and taken off with the mask.
+  const torch = torchDrawing(animal);
+  group.add(torch.group);
+
   const attach = (model: Model) => {
     const take = (name: string): Piece | null => {
       const source = model.pieces.get(`${animal}_${name}`);
@@ -234,7 +243,7 @@ export function diveGear(animal: GearAnimal): DiveGear {
       clock += dt;
       if (!loaded) {
         // Fetch ahead of the dive: nearing the beach sea's dive site, or already under.
-        if (!loading && wantGear(under, dive.site, body.elements[12]!, body.elements[14]!)) void loadDiveGear();
+        if (!loading && wantGear(under, dive.site, body.elements[12]!, body.elements[14]!)) { void loadDiveGear(); void loadTorch(waterEnvironment()); }
         return;
       }
       if (!mask && !tank) attach(loaded);
@@ -250,6 +259,7 @@ export function diveGear(animal: GearAnimal): DiveGear {
       tankFit(worn, tf);
       if (mask) { mask.root.visible = mf.shown; if (mf.shown) place(mask, head, mf.scale, 0, 0, -mf.travel * GEAR_SIZE[animal]); }
       if (tank) { tank.root.visible = tf.shown; if (tf.shown) place(tank, body, tf.scale, 0, tf.travel * GEAR_SIZE[animal], 0); }
+      torch.update(mask && mf.shown ? mask.root.matrix : null, worn > 0.6, dt);
       hose.visible = mf.shown && tf.shown;
       if (hose.visible && mask && tank) {
         // The hose's ends move with their pieces as they grow and travel; its width with the animal and the ease.
@@ -292,9 +302,11 @@ export function diveGear(animal: GearAnimal): DiveGear {
         bubbles.setMatrixAt(i, m.compose(at.set(b.x, b.y, b.z), q, one.setScalar(b.w)));
       }
       bubbles.visible = any;
+      (bubbles.material as ShaderMaterial).uniforms.uLit!.value = 1 - deep.inside * deep.darkness * (0.92 - 0.35 * deep.torch.power);
       if (any) bubbles.instanceMatrix.needsUpdate = true;
     },
     dispose() {
+      torch.dispose();
       hoseGeometry.dispose(); hoseMaterial.dispose();
       bubbleGeometry.dispose(); (bubbles.material as Material).dispose(); bubbles.dispose();
     },

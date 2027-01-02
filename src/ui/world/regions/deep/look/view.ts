@@ -9,8 +9,8 @@ import { OPENINGS } from "./daylight.ts";
 import { DEEP_LIGHT_GLSL, DEEP_UNIFORMS_GLSL } from "./light.ts";
 import { uniforms } from "./uniforms.ts";
 
-/** Specks in the box of water round the eye, and the box's side (metres). */
-export const SPECKS = 2200, BOX = 15;
+/** Specks in the water: most in a box round the eye, the rest close together ahead of the torch, where they are seen; the boxes' sides (metres). */
+export const SPECKS = 4800, AHEAD = 2600, BOX = 15, NEAR_BOX = 6;
 /** Shafts hanging from each opening. */
 export const SHAFTS = 12;
 export const VIEW_BUDGET = { calls: 3, triangles: 2 * SHAFTS * OPENINGS + 1 } as const;
@@ -49,27 +49,29 @@ export function deepView(): DeepView {
 
   // Specks: silt and small life, drifting, wrapped round the eye. Lit where they are, per speck.
   const speckGeometry = new BufferGeometry();
-  const at = new Float32Array(SPECKS * 3), seed = new Float32Array(SPECKS);
-  for (let i = 0; i < SPECKS; i++) { for (let k = 0; k < 3; k++) at[i * 3 + k] = random(i * 3 + k) * BOX; seed[i] = random(i + 9000); }
+  const at = new Float32Array(SPECKS * 3), seed = new Float32Array(SPECKS * 2);
+  for (let i = 0; i < SPECKS; i++) { for (let k = 0; k < 3; k++) at[i * 3 + k] = random(i * 3 + k) * BOX; seed[i * 2] = random(i + 9000); seed[i * 2 + 1] = i < AHEAD ? 1 : 0; }
   speckGeometry.setAttribute("position", new BufferAttribute(at, 3));
-  speckGeometry.setAttribute("aSeed", new BufferAttribute(seed, 1));
+  speckGeometry.setAttribute("aSpeck", new BufferAttribute(seed, 2));
   const size = new Vector2();
   const speckMaterial = new ShaderMaterial({
     uniforms: { ...uniforms, uPixels: { value: 1 } },
     transparent: true, depthWrite: false, blending: AdditiveBlending,
     vertexShader: `${head}
       uniform float uPixels;
-      attribute float aSeed;
+      attribute vec2 aSpeck;
       varying vec3 vLight;
       varying float vSoft;
       void main() {
-        float t = uDeepTime;
+        float t = uDeepTime, aSeed = aSpeck.x, box = aSpeck.y > 0.5 ? ${NEAR_BOX}.0 : ${BOX}.0;
+        // Each box moves with the eye, or with the torch; the specks in it stay where they are in the water.
+        vec3 middle = aSpeck.y > 0.5 ? uTorchAt.xyz + uTorchTo * ${(NEAR_BOX * 0.5).toFixed(1)} : cameraPosition;
         vec3 p = position + vec3(sin(t * 0.13 + aSeed * 40.0) * 0.5 + t * 0.03, -t * 0.02 + sin(t * 0.21 + aSeed * 71.0) * 0.25, cos(t * 0.11 + aSeed * 23.0) * 0.5);
-        vec3 rel = mod(p - cameraPosition, ${BOX}.0) - ${BOX / 2};
-        vec3 world = cameraPosition + rel, to;
-        float d = length(rel);
+        vec3 rel = mod(p - middle, box) - box * 0.5;
+        vec3 world = middle + rel, to;
+        float d = distance(world, cameraPosition), edge = 1.0 - smoothstep(box * 0.36, box * 0.5, length(rel));
         float mm = 0.003 + 0.009 * pow(aSeed, 5.0);
-        vec3 light = torchAt(world, to) * 1.6 + glowAt(world, normalize(cameraPosition - world)) * 0.35;
+        vec3 light = min(torchAt(world, to) * 7.0, vec3(90.0)) + glowAt(world, normalize(cameraPosition - world)) * 0.35;
         light += deepFade(world.y) * deepDay(world) * vec3(0.5, 0.95, 1.0) * 0.28;
         // A flake turning over catches the light now and then.
         light *= 0.55 + 0.9 * pow(0.5 + 0.5 * sin(t * (0.6 + aSeed * 1.7) + aSeed * 90.0), 3.0);
@@ -79,7 +81,7 @@ export function deepView(): DeepView {
         gl_PointSize = drawn;
         float cover = mm * uPixels / max(0.05, gl_Position.w) / drawn;
         vSoft = smoothstep(0.0, 0.02, blur);
-        vLight = light * min(1.0, cover * 1.5) * exp(-uWaterTakes * d) * smoothstep(0.18, 0.5, d) * (1.0 - smoothstep(${BOX * 0.36}, ${BOX * 0.5}, d));
+        vLight = light * min(1.0, cover * 1.5) * mix(1.0, 0.25, vSoft) * exp(-uWaterTakes * d) * smoothstep(0.18, 0.5, d) * edge * (aSpeck.y > 0.5 ? uTorchAt.w : 1.0);
       }`,
     fragmentShader: /* glsl */ `
       varying vec3 vLight;

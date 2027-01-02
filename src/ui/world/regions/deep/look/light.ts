@@ -63,21 +63,38 @@ float deepDayFrom(vec3 p, out vec3 from) {
 }
 vec3 deepFade(float y) { return exp(-max(0.0, uDeepWater - y) * vec3(${DEPTH_FADE.map(f).join(", ")})); }
 
-// The torch's cone by the cosine off its axis: a hot middle, a broad soft edge, a faint spill round it.
+// The torch's cone by the cosine off its axis: a hot middle, a round spot with an edge, a faint spill round it.
 float torchCone(float c) {
   float o = 1.0 - c;
-  return 1.15 * exp(-o * 62.0) + 0.17 * (1.0 - smoothstep(0.03, 0.2, o)) + 0.035 * (1.0 - smoothstep(0.1, 0.7, o));
+  return 0.6 * exp(-o * 95.0) + 0.62 * (1.0 - smoothstep(0.021, 0.036, o)) + 0.085 * (1.0 - smoothstep(0.03, 0.22, o)) + 0.03 * (1.0 - smoothstep(0.1, 0.7, o));
 }
-// As the water shows it: the hot middle, and a little of the rest.
+// As the water shows it: the hot middle, and a little of the rest; nothing outside BEAM_EDGE.
+const float BEAM_EDGE = 0.9;
 float torchBeam(float c) {
   float o = 1.0 - c;
-  return 0.8 * exp(-o * 120.0) + 0.06 * exp(-o * 22.0);
+  return max(0.0, 0.45 * exp(-o * 120.0) + 0.16 * (1.0 - smoothstep(0.018, 0.045, o)) + 0.04 * exp(-o * 22.0) - 0.0045);
+}
+// The stretch of a line (from v off the torch, along ray, up to dist) inside the beam's cone, if any.
+bool beamStretch(vec3 v, vec3 ray, float dist, out float t0, out float t1) {
+  float rd = dot(ray, uTorchTo), vd = dot(v, uTorchTo), k = BEAM_EDGE * BEAM_EDGE;
+  float a = rd * rd - k, b = rd * vd - k * dot(ray, v), c = vd * vd - k * dot(v, v), disc = b * b - a * c;
+  t0 = 0.0; t1 = min(dist, 45.0);
+  if (a < 0.0) {
+    if (disc <= 0.0) return false;
+    float s = sqrt(disc), r0 = (b + s) / -a, r1 = (b - s) / -a;
+    t0 = max(t0, min(r0, r1)); t1 = min(t1, max(r0, r1));
+    return t1 > t0 && vd + rd * 0.5 * (t0 + t1) > 0.0;
+  }
+  // Nearly along it: inside from where the line enters the cone to its end, or the other way round.
+  float s = sqrt(max(disc, 0.0)), turn = disc > 0.0 ? (rd > 0.0 ? (-b + s) / a : (-b - s) / a) : -vd / rd;
+  if (rd > 0.0) t0 = max(t0, turn); else t1 = min(t1, turn);
+  return t1 > t0;
 }
 const vec3 TORCH = vec3(1.0, 0.83, 0.62);
 // Its light at p, and the way to it.
 vec3 torchAt(vec3 p, out vec3 to) {
   vec3 v = p - uTorchAt.xyz; float d = length(v); v /= max(d, 1e-3); to = -v;
-  return TORCH * uTorchAt.w * torchCone(dot(v, uTorchTo)) * 105.0 / (1.0 + 0.05 * d * d) * exp(-uWaterTakes * vec3(0.25, 0.45, 0.6) * d);
+  return TORCH * uTorchAt.w * torchCone(dot(v, uTorchTo)) * 72.0 * (d * d + 0.6) / (d * d + 9.0) / (1.0 + 0.0028 * d * d) * exp(-uWaterTakes * vec3(0.25, 0.45, 0.6) * d);
 }
 // The glows' light at p on a face n, wrapped softly round it.
 vec3 glowAt(vec3 p, vec3 n) {
@@ -108,20 +125,21 @@ vec3 deepHaze(vec3 eye, vec3 ray, float dist) {
     float h = sqrt(h2), edge = 1.0 - h2 / (r * r);
     sum += uGlowColor[i] * edge * edge * (atan((dist - b) / h) + atan(b / h)) / h * exp(-uWaterTakes * clamp(b, 0.0, dist)) * 0.04 * uMilky;
   }
-  // The beam: steps spread evenly as the torch sees them, so they crowd where it is bright.
-  if (uTorchAt.w > 0.001) {
+  // The beam: only the stretch of this line inside the cone, in steps spread evenly as the torch sees them, so they crowd where it is bright.
+  float t0b, t1b;
+  if (uTorchAt.w > 0.001 && beamStretch(eye - uTorchAt.xyz, ray, dist, t0b, t1b)) {
     vec3 v = uTorchAt.xyz - eye; float b = dot(v, ray), h = sqrt(max(dot(v, v) - b * b, 0.0004));
-    float a0 = atan(-b / h), a1 = atan((min(dist, 45.0) - b) / h);
+    float a0 = atan((t0b - b) / h), a1 = atan((t1b - b) / h);
     vec3 beam = vec3(0.0);
     for (int i = 0; i < ${BEAM_STEPS}; i++) {
       float t = b + h * tan(mix(a0, a1, (float(i) + 0.5) / ${f(BEAM_STEPS)}));
       vec3 p = eye + ray * t, q = p - uTorchAt.xyz; float d = length(q);
-      float cone = torchBeam(dot(q / max(d, 1e-3), uTorchTo));
-      if (cone < 0.002) continue;
       float silt = 0.45 + 1.1 * textureLod(uDeepNoise, p * 0.11 + vec3(0.0, uDeepTime * 0.004, uDeepTime * 0.006), 1.0).w;
-      beam += cone * (0.7 + silt) * d * d / (d * d + 1.2) * (1.0 + 0.12 * d) * exp(-uWaterTakes * (d + t));
+      beam += torchBeam(dot(q / max(d, 1e-3), uTorchTo)) * (0.7 + silt) * d * d / (d * d + 9.0) * exp(-uWaterTakes * (d + t));
     }
-    sum += TORCH * uTorchAt.w * beam * (a1 - a0) / h / ${f(BEAM_STEPS)} * 3.4 * uMilky;
+    // Seen along it, a beam shows brighter than from the side.
+    float along = dot(ray, uTorchTo);
+    sum += TORCH * uTorchAt.w * beam * (a1 - a0) / h / ${f(BEAM_STEPS)} * (2.4 + 0.3 * along * along) * uMilky;
   }
   return sum;
 }

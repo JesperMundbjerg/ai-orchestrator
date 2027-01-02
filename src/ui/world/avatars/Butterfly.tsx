@@ -18,6 +18,7 @@ import type { AvatarMotion } from "./registry.ts";
 import { butterflyPose, flutter, poseButterfly, stepFlutter } from "./butterflyPose.ts";
 import { butterflyRig, poseButterflyRig } from "./butterflyRig.ts";
 import { diveGear } from "./diveGearMesh.ts";
+import { deepSkin } from "./deepSkin.ts";
 
 const ZERO = new Matrix4().makeScale(0, 0, 0);
 const X = new Vector3(1, 0, 0), Y = new Vector3(0, 1, 0), Z = new Vector3(0, 0, 1);
@@ -60,7 +61,7 @@ interface Anchor { bone: Object3D | undefined; inverse: Matrix4 | undefined; res
  * Ref-driven: nothing created per frame, nothing takes a click.
  */
 export function Butterfly({ pose, motion, bounds }: { pose: RefObject<OwlPose>; motion: RefObject<AvatarMotion>; bounds: Rect }) {
-  const scene = useThree((s) => s.scene);
+  const scene = useThree((s) => s.scene), gl = useThree((s) => s.gl), camera = useThree((s) => s.camera);
   const parts = useMemo(() => {
     const body = model ? clone(model) : null;
     const rig = body ? butterflyRig(body) : null;
@@ -97,6 +98,9 @@ export function Butterfly({ pose, motion, bounds }: { pose: RefObject<OwlPose>; 
   // The dive gear under the beach sea (diveGearMesh.ts): a small mask over its eyes, the tank between its wings.
   const gear = useMemo(() => diveGear("butterfly"), []);
   useEffect(() => () => gear.dispose(), [gear]);
+  // Under water the shared look lights it (deepSkin.ts).
+  const skin = useMemo(() => deepSkin([...(parts.body ? [parts.body] : []), gear.group]), [parts, gear]);
+  useEffect(() => () => skin.dispose(), [skin]);
   // On a beach seat: its own small sunglasses, and the seat's moment (butterflyGlasses.ts).
   const glasses = useMemo(() => {
     // The eagle pair's own look (gold wire, mirrored violet-to-ice-blue lenses), so the two pairs match.
@@ -149,6 +153,7 @@ export function Butterfly({ pose, motion, bounds }: { pose: RefObject<OwlPose>; 
     const { head, torso } = parts;
     if (head.bone && head.inverse && torso.bone && torso.inverse) {
       gear.update(m.multiplyMatrices(head.bone.matrixWorld, head.inverse), parts.m2.multiplyMatrices(torso.bone.matrixWorld, torso.inverse), move.under, move.step);
+      skin.update(gl, scene, camera, move.under);
     }
     // The glasses, from the head's final frame this frame, so they never lag.
     const headBone = parts.spine[0];

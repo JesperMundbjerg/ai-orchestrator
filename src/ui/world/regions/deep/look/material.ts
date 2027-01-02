@@ -39,7 +39,7 @@ const LIGHT = (o: DeepOptions) => /* glsl */ `
   float deepCaustic = deepDayHere * smoothstep(-0.1, 0.7, deepN.y) * exp(-max(0.0, uDeepWater - vDeepWorld.y) * 0.1);
   if (deepCaustic > 0.01) deepAround += deepSky * reefCaustic(vDeepWorld.xz, uDeepTime) * deepCaustic * 7.0;
   ${o.rock ? "float deepShade = rockShade(vDeepWorld, normalize(vDeepNormal), uTorchAt.w > 0.001 ? deepTo : deepFrom); deepTorch *= deepShade; deepAim *= uTorchAt.w > 0.001 ? 1.0 : deepShade;" : ""}
-  ${o.both ? "deepAround *= uDeepInside; deepSky *= uDeepInside; deepTorch *= uDeepInside;" : ""}
+  ${o.both ? "deepSky *= uDeepInside; deepTorch *= uDeepInside;" : ""}
   IncidentLight deepLight;
   deepLight.visible = true;
   deepLight.direction = normalize((viewMatrix * vec4(deepFrom, 0.0)).xyz);
@@ -53,7 +53,7 @@ const LIGHT = (o: DeepOptions) => /* glsl */ `
     // Off the walls it lights comes a little light back.
     deepAround += TORCH * uTorchAt.w * 0.6 * exp(-length(vDeepWorld - uTorchAt.xyz - uTorchTo * 5.0) * 0.28);
   }
-  deepAround *= deepOpen;
+  deepAround *= deepOpen${o.both ? " * uDeepInside" : ""};
   RE_IndirectDiffuse(deepAround, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
   #ifdef STANDARD
   // Water against a wet face hardly mirrors; metal still does.

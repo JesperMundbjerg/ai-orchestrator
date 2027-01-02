@@ -23,6 +23,7 @@ import sys
 import bpy
 import numpy as np
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import divegear as gear
 from divegear import Builder, B, lathe, lerp, norm, rounded_rect, sweep, v3  # noqa: E402

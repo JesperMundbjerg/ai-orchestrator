@@ -4,7 +4,7 @@
 //   node test/divegear.browser.mjs            (DIVEGEAR_OUTPUT=dir names where the evidence goes)
 // It checks, for the eagle and then the butterfly: divegear.glb is not fetched in the office, and is
 // fetched nearing the beach sea; above the water nothing of the gear is drawn; posed under the water
-// (?wildsMeasure `under`) the mask, tank, hose and bubbles are all drawn, within five draws, and the
+// (?wildsMeasure `under`) the mask, tank, hose, bubbles and torch are all drawn, within seven draws, and the
 // jetpack stays away while B is held; close side, three-quarter and front views and a mid-distance one
 // with the reef (an extra camera rendered once, the founder's own view untouched); then, with real
 // keys, flying up through the surface takes the gear off (worn falls to 0 within its ease) and nosing
@@ -148,6 +148,7 @@ try {
       // 1. In the office: nothing of the gear fetched.
       await delay(1500);
       assert.ok(!models.some((m) => m.startsWith("divegear")), `divegear.glb not fetched in the office (${models})`);
+      assert.ok(!models.some((m) => m.startsWith("torch")), `torch.glb not fetched in the office (${models})`);
       r.officeModels = [...models];
 
       // 2. Above the beach sea, over the dive site: fetched ahead of a dive, nothing drawn.
@@ -166,7 +167,9 @@ try {
       assert.equal(under.worn, 1, "worn under the water");
       assert.deepEqual(under.pieces.sort(), [`${animal}_mask`, `${animal}_tank`]);
       assert.ok(under.hose, "the hose drawn");
-      assert.ok(under.calls >= 4 && under.calls <= 5, `${under.calls} draws: ${under.shown}`);
+      // The gear's own five at most, and the torch's barrel and window (avatars/torchMesh.ts); in this light it is out, so no glare.
+      assert.ok(under.calls >= 6 && under.calls <= 7, `${under.calls} draws: ${under.shown}`);
+      assert.ok(!under.shown.includes("founder-dive-torch-glare"), "the torch is out in the light");
       await shot("under-chase-view");
       // Bubbles leave on the breath out (every 4.2 s): wait for one.
       await page.waitForFunction(() => window.__gear().bubbles, null, { timeout: 6000 });

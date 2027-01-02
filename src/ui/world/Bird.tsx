@@ -11,6 +11,7 @@ import { walkingHeight } from "./wilds/land.ts";
 import { benchSit, WING } from "./regions/beach/benchSit.ts";
 import type { AvatarMotion } from "./avatars/registry.ts";
 import { diveGear } from "./avatars/diveGearMesh.ts";
+import { deepSkin } from "./avatars/deepSkin.ts";
 
 const ZERO = new Matrix4().makeScale(0, 0, 0);
 const X = new Vector3(1, 0, 0), Y = new Vector3(0, 1, 0), Z = new Vector3(0, 0, 1);
@@ -108,7 +109,7 @@ interface Anchor { bone: Object3D | undefined; inverse: Matrix4 | undefined; res
  * are two small instanced meshes, hidden until worn. Nothing of the bird takes a click.
  */
 export function Bird({ pose, motion, bounds }: { pose: RefObject<OwlPose>; motion?: RefObject<AvatarMotion>; bounds: Rect }) {
-  const scene = useThree(s => s.scene), gl = useThree(s => s.gl);
+  const scene = useThree(s => s.scene), gl = useThree(s => s.gl), camera = useThree(s => s.camera);
   // Another renderer than the one that has the textures: the office opens once the images are back.
   if (holder && holder !== gl) use(refill());
   useEffect(() => {
@@ -170,6 +171,9 @@ export function Bird({ pose, motion, bounds }: { pose: RefObject<OwlPose>; motio
   // The dive gear under the beach sea (avatars/diveGearMesh.ts): its model is fetched only nearing the sea.
   const gear = useMemo(() => diveGear("eagle"), []);
   useEffect(() => () => gear.dispose(), [gear]);
+  // Under water the shared look lights it (avatars/deepSkin.ts).
+  const skin = useMemo(() => deepSkin([...(parts.eagle ? [parts.eagle] : []), gear.group]), [parts, gear]);
+  useEffect(() => () => skin.dispose(), [skin]);
   useEffect(() => () => {
     for (const m of [parts.boots, parts.skis]) { m.geometry.dispose(); m.dispose(); }
     parts.plastic.dispose();
@@ -212,6 +216,7 @@ export function Bird({ pose, motion, bounds }: { pose: RefObject<OwlPose>; motio
     const { torso } = parts;
     if (head.bone && head.inverse && torso.bone && torso.inverse) {
       gear.update(m.multiplyMatrices(head.bone.matrixWorld, head.inverse), parts.m2.multiplyMatrices(torso.bone.matrixWorld, torso.inverse), motion?.current.under ?? false, motion?.current.step ?? 0);
+      skin.update(gl, scene, camera, motion?.current.under ?? false);
     }
     const { a, b } = shadow;
     // A rest point carried by its bone, in the world: bone · its inverse bind · point.
