@@ -5,6 +5,7 @@ import { textTexture, type Line } from "./label.ts";
 import { lookFor } from "./look.ts";
 import { readingNooks, buildingPipelines, place, teamDesks, type BuildingPlan, type Garden, type Rect, type Room, type Wall } from "./building.ts";
 import { Furniture, Kit } from "./Furniture.tsx";
+import type { Finish as Surface } from "./furniture/shell.ts";
 import { Pieces } from "./furniture/Pieces.tsx";
 import { stationsFor, studio } from "./crafts.ts";
 import { Crafts } from "./Crafts.tsx";
@@ -48,15 +49,19 @@ const CHAIRS = [["#8fa39a", "#d8ccb4", "#6f8f93"], ["#d3a24e", "#e2d5bb", "#b974
 /** The reading nooks' couches, in the nooks' order: two of each kind, no two alike. */
 const NOOKS = [["couch-oak", "#c8923c"], ["couch-velvet", "#a04f34"], ["couch-velvet", "#47696e"], ["couch-oak", "#8f9f7d"]] as const;
 
+/** Their rugs: ground, lozenges, hearts and border. */
+const NOOK_RUGS: Array<[string, string, string, string]> = [["#dccfb6", "#a3b1aa", "#cda878", "#5f7a77"], ["#dccbb5", "#c9937c", "#d3b57e", "#8c5646"], ["#dad0bc", "#d3b57e", "#96aaa8", "#577079"], ["#dccfb6", "#bcc2a6", "#c9937c", "#76815f"]];
+
 /** The office as one building: an ordinary open-plan office, a team area per team round the hall with its garden, the lounge and kitchen, meeting rooms and reception. */
 export function BuildingOffice({ plan, agents, teams, work, queueLength, meters }: { plan: BuildingPlan; agents: Map<string, WorldAgent>; teams: Map<string, WorldTeam>; work: Work[]; queueLength: number; meters: UsageMeter[] }) {
   const { outline, hall } = plan;
   const lounge = plan.rooms.find((r) => r.kind === "lounge")!;
   const meetings = plan.rooms.filter((r) => r.kind === "meeting");
-  const { pieces, pots, planters, models } = useMemo(() => furnish(plan), [plan]);
-  // The plan is made again whenever the world changes; the plants only when they have moved.
-  const indoor = useMemo(() => ({ pots, planters }), [JSON.stringify([pots, planters])]);
-  const standing = useMemo(() => models, [JSON.stringify(models)]);
+  const kit = useMemo(() => furnish(plan), [plan]);
+  // The plan is made again whenever the world changes; the building, its furniture and plants only when something has moved.
+  const indoor = useMemo(() => ({ pots: kit.pots, planters: kit.planters }), [JSON.stringify([kit.pots, kit.planters])]);
+  const standing = useMemo(() => kit.models, [JSON.stringify(kit.models)]);
+  const built = useMemo(() => ({ pieces: kit.pieces, laid: kit.laid }), [JSON.stringify([kit.pieces, kit.laid])]);
   // A craft station for every member of a team, and free ones in the bays no team has yet.
   const stations = [
     ...studio(plan.corners),
@@ -68,16 +73,9 @@ export function BuildingOffice({ plan, agents, teams, work, queueLength, meters 
   return (
     <group>
       <Floor rect={plan.bounds} y={-0.01} color="#b9cba9" />
-      <Floor rect={outline} y={0} color="#d8d2c6" shadows />
-      <Floor rect={hall} y={0.002} color="#d6bc98" shadows />
-      <Floor rect={{ minX: -plan.frontDoor.width, maxX: plan.frontDoor.width, minZ: hall.maxZ, maxZ: outline.maxZ }} y={0.002} color="#d9d6cf" shadows />
-      {plan.rooms.filter((r) => r.kind !== "meeting").map((r, i) => (
-        <Carpet key={i} room={r} color={r.teamId ? carpetFor(r.teamId) : r.kind === "lounge" ? "#a9a08f" : "#9aa0a6"} />
-      ))}
-      {meetings.map((r, i) => <Carpet key={i} room={r} color="#8e959c" />)}
       <GardenScene garden={green.garden} planting={green.planting} outside={green.outside} />
       <Meters garden={green.garden} meters={meters} />
-      <Furniture pieces={pieces} />
+      <Furniture pieces={built.pieces} laid={built.laid} />
       <Pieces pieces={standing} />
       <IndoorPlants pots={indoor.pots} planters={indoor.planters} />
       <Crafts stations={stations} agents={agents} />
@@ -99,9 +97,9 @@ export function BuildingOffice({ plan, agents, teams, work, queueLength, meters 
   );
 }
 
-/** A team's carpet: a quiet grey with a little of the team's colour in it. */
+/** A team's carpet: a quiet warm grey with a little of the team's colour in it. */
 function carpetFor(teamId: string): string {
-  return `#${new Color("#9097a0").lerp(new Color(lookFor(teamId).shirt), 0.22).getHexString()}`;
+  return `#${new Color("#b5afa4").lerp(new Color(lookFor(teamId).shirt), 0.2).getHexString()}`;
 }
 
 /**
@@ -112,6 +110,7 @@ function carpetFor(teamId: string): string {
 function furnish(plan: BuildingPlan) {
   const kit = new Kit();
   const { outline, hall } = plan;
+  floors(kit, plan);
 
   // The bays: at the back a low cabinet under the corkboard with finished work on it, a pegboard of tools and a plant.
   for (const room of plan.rooms.filter((r) => r.kind === "bay")) {
@@ -121,8 +120,8 @@ function furnish(plan: BuildingPlan) {
     add("wood", [0, 0.735, 0.4 - hd], [2.64, 0.03, 0.48]);
     add("pot", [0.7, 0.87, 0.4 - hd], [0.2, 0.24, 0.2], 0, "#b8643c");
     add("pot", [1.0, 0.83, 0.42 - hd], [0.16, 0.16, 0.16], 0.5, "#6f8fa8");
-    add("wood", [-0.8, 0.8, 0.4 - hd], [0.5, 0.1, 0.3], 0.1, "#d9b98c");
-    add("wood", [-3.3, 1.45, 0.4 - hd], [1.6, 1.0, 0.04], 0, "#c9a27a");
+    add("wood", [-0.8, 0.8, 0.4 - hd], [0.5, 0.1, 0.3], 0.1);
+    add("wood", [-3.3, 1.45, 0.4 - hd], [1.6, 1.0, 0.04]);
     add("metal", [-3.3, 1.45, 0.38 - hd], [1.66, 1.06, 0.03]);
     for (const sx of [-1, 1]) add("metal", [-3.3 + sx * 0.78, 0.5, 0.4 - hd], [0.04, 1.0, 0.04]);
     // Tools hung on the pegboard: a saw, hammers, brushes and chisels.
@@ -150,7 +149,7 @@ function furnish(plan: BuildingPlan) {
   const lounge = plan.rooms.find((r) => r.kind === "lounge")!;
   const la = kit.in(lounge);
   const [lw, ld] = lounge.half;
-  la("fabric", [0, 0.005, 0], [7.4, 0.01, 7.4], 0, "#c9b79a");
+  kit.laid.push({ pos: lounge.center, yaw: lounge.facing, half: [3.7, 3.7], y: 0.01, rug: ["#dccfb6", "#c9b08a", "#b9b79c", "#c09478"], cell: 1.1 });
   la("wood", [COFFEE[0], 0.2, COFFEE[1]], [0.6, 0.06, 0.6]);
   la("metal", [COFFEE[0], 0.09, COFFEE[1]], [0.12, 0.18, 0.12]);
   COUCHES.forEach((c, i) => kit.put(i ? "couch-boucle" : "couch-leather", lounge.center, lounge.facing, c.pos, c.facing));
@@ -188,7 +187,7 @@ function furnish(plan: BuildingPlan) {
       // Pushed in by people, not by a ruler: each a few degrees off.
       kit.put(k ? "chair-shell" : "chair-task", room.center, room.facing, [side * 0.95, -0.3 - length / 2 + (i + 0.5) * (length / chairs)], -side * (Math.PI / 2) + (((i * 7 + side * 3 + 20) % 5) - 2) * 0.05, CHAIRS[k % 2]![(i * 2 + (side + 1) / 2) % 3]!);
     }
-    add("fabric", [0, 0.009, -0.3], [3.5, 0.014, length + 1], 0, "#bdad99");
+    kit.laid.push({ pos: place(room.center, room.facing, [0, -0.3]), yaw: room.facing, half: [1.75, length / 2 + 0.5], y: 0.014, rug: k ? ["#dccfb6", "#cda878", "#bf8a6e", "#7d6a5a"] : ["#dad2c0", "#b4bfb3", "#96aaa8", "#66787a"], cell: 0.6 });
     kit.plant(room.center, room.facing, [hw - 0.5, 0.5 - hd], 1.2);
   }
 
@@ -211,6 +210,7 @@ function furnish(plan: BuildingPlan) {
     const [model, color] = NOOKS[i % NOOKS.length]!;
     kit.put(model, nook.center, nook.facing, [0, 0], 0, color);
     add("wood", [0, 0.2, 1.6], [0.9, 0.05, 0.6]);
+    kit.laid.push({ pos: place(nook.center, nook.facing, [0, 0.95]), yaw: nook.facing, half: [1.45, 1.25], y: 0.01, rug: NOOK_RUGS[i % NOOK_RUGS.length]! });
     kit.plant(nook.center, nook.facing, [1.6, -0.8], 1.6);
     kit.plant(nook.center, nook.facing, [-1.6, -0.8], 1.2);
   }
@@ -230,6 +230,19 @@ function furnish(plan: BuildingPlan) {
   return kit;
 }
 
+/** Oak boards through the building, terrazzo in the lobby, carpet squares in the rooms in their team's colour, and rugs. */
+function floors(kit: Kit, { outline, hall, rooms, frontDoor: door }: BuildingPlan) {
+  const over = (r: Rect, y: number, surface: Surface, yaw = 0) => {
+    const half: Vec2 = [(r.maxX - r.minX) / 2, (r.maxZ - r.minZ) / 2];
+    kit.laid.push({ pos: [r.minX + half[0], r.minZ + half[1]], yaw, half: yaw ? [half[1], half[0]] : half, y, surface });
+  };
+  over(outline, 0, { stuff: "oak", laid: "boards", color: "#f3e6d4", roughness: 0.5 });
+  over(hall, 0.002, { stuff: "oak", laid: "boards", color: "#f3e6d4", roughness: 0.5 });
+  over({ minX: -door.width, maxX: door.width, minZ: hall.maxZ, maxZ: outline.maxZ }, 0.002, { stuff: "speckle", laid: "tiles", color: "#efe8dc", roughness: 0.32 });
+  const carpet = (r: Room, color: string) => kit.laid.push({ pos: r.center, yaw: r.facing, half: r.half, y: 0.004, surface: { stuff: "carpet", laid: "tiles", color, roughness: 1 } });
+  for (const r of rooms) if (r.kind !== "lounge") carpet(r, r.kind === "meeting" ? "#a7a59d" : r.teamId ? carpetFor(r.teamId) : "#b3ada2");
+}
+
 /**
  * The outside walls: a sill and a head, and windows between them in panes, except behind the
  * bays' corkboards, the meeting rooms' and the lounge's sign, where the wall is solid.
@@ -241,6 +254,7 @@ function outerWalls(kit: Kit, plan: BuildingPlan) {
     const { x, z, length, yaw } = span(w);
     const add = kit.at([x, z], yaw);
     add("wall", [0, SILL / 2, 0], [length + 0.3, SILL, 0.3]);
+    add("white", [0, 0.055, 0], [length + 0.32, 0.11, 0.33]);
     add("wall", [0, (HEAD + WALL_H) / 2, 0], [length + 0.3, WALL_H - HEAD, 0.3]);
     add("wood", [0, SILL + 0.02, 0], [length, 0.04, 0.36]);
     const panes = Math.max(1, Math.round(length / PANE));
@@ -300,20 +314,11 @@ function WaitingSign({ garden, queueLength }: { garden: Garden; queueLength: num
   );
 }
 
-function Floor({ rect, y, color, shadows = false }: { rect: Rect; y: number; color: string; shadows?: boolean }) {
+function Floor({ rect, y, color }: { rect: Rect; y: number; color: string }) {
   return (
-    <mesh rotation-x={-Math.PI / 2} position={[(rect.minX + rect.maxX) / 2, y, (rect.minZ + rect.maxZ) / 2]} receiveShadow={shadows}>
+    <mesh rotation-x={-Math.PI / 2} position={[(rect.minX + rect.maxX) / 2, y, (rect.minZ + rect.maxZ) / 2]}>
       <planeGeometry args={[rect.maxX - rect.minX, rect.maxZ - rect.minZ]} />
       <meshStandardMaterial color={color} roughness={0.95} />
-    </mesh>
-  );
-}
-
-function Carpet({ room, color }: { room: Room; color: string }) {
-  return (
-    <mesh rotation-x={-Math.PI / 2} rotation-z={room.facing} position={[room.center[0], 0.004, room.center[1]]} receiveShadow>
-      <planeGeometry args={[room.half[0] * 2, room.half[1] * 2]} />
-      <meshStandardMaterial color={color} roughness={1} />
     </mesh>
   );
 }

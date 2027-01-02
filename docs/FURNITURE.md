@@ -1,6 +1,6 @@
 # The office's furniture
 
-Couches, chairs and the other things that stand in the office, all from one model file, drawn in one draw call.
+Couches, chairs and the other things that stand in the office, all from one model file, drawn in one draw call, and the floors and walls round them in another.
 
 - **Model**: `scripts/blender/furniture.py` builds `src/ui/world/models/furniture.glb` (headless Blender; the same build gives the same bytes; nothing downloaded or edited by hand):
   `/opt/homebrew/bin/blender -b --factory-startup -P scripts/blender/furniture.py` (`-- --only couch-oak` builds one piece, `--out FILE` writes elsewhere, `--sheets DIR` keeps the two sheets of stuffs).
@@ -9,9 +9,10 @@ Couches, chairs and the other things that stand in the office, all from one mode
 - **Stuffs**: twelve squares of 512 px that repeat without a seam: weave, bouclé, velvet, leather, knit, oak, walnut, plaster, carpet, metal, speckled stone, rubber. They travel as two sheets and become two texture arrays (`furniture/model.ts`), so each repeats at its own size in metres and stays sharp close up, which an atlas cannot do. Cloth, leather and metal are near-neutral and take their colour from the mesh.
 - **Material** (`furniture/material.ts`): one for everything. A vertex carries its tint, how open it is to the light, and its stuff (layer, roughness, metalness, relief). Part of a piece may take the instance's own colour, so one model makes chairs of several colours. Cloth is lighter where seen along its surface; what shines reflects a room worked out in the shader, as the crafts do.
 - **Drawing** (`furniture/batch.ts`, `Pieces.tsx`): one `BatchedMesh`: one draw call for all pieces, one for their shadows, which simple stand-ins cast. A piece has one version at every distance, so nothing swaps as you come closer. What is in view is worked out again only when the view moves.
+- **The building** (`furniture/shell.ts`, `Furniture.tsx`): floors, carpets, rugs, walls, sills, planters and plain cabinets are one mesh in the same material: one draw call, built again only when something has moved. Boxes have worn edges, grain along their longest side and a little shade where they meet the floor. The shader lays oak boards and carpet or terrazzo squares (`LAID`), each cut from another part of its stuff with its own shade, so a floor never repeats; large surfaces change tone slowly. Rugs are woven of triangles, with a border and a fringe. Glass is still a few instanced boxes.
 - **Loading**: with the office, as the garden is, so it opens furnished. Once the stuffs are on the GPU their decoded images and bytes are let go; they are read again from the browser's cache when the office is opened anew or the browser loses the GPU's memory.
 - **Where things stand**: `BuildingOffice.tsx` (`Kit.put`). Where people sit is fixed by `lounge.ts`, `building.ts` and `seats.ts`; the test holds the cushions to it: hips at 0.47 m, the back 0.15 m behind the place, pillows and blankets beside it.
 
 ## Checking it
 
-`node --test test/furniture-model.test.ts`, and for pictures and cost `npm run build && PLAYWRIGHT_MODULE=… node test/furniture.browser.mjs --out DIR --name after` (isolated scratch office, headless; `--dist` photographs another build, `--cost` measures, `FURNITURE_IDLE=24` has people sit down).
+`node --test test/furniture-model.test.ts test/furniture-shell.test.ts`, and for pictures and cost `npm run build && PLAYWRIGHT_MODULE=… node test/furniture.browser.mjs --out DIR --name after` (isolated scratch office, headless; `--dist` photographs another build, `--cost` measures, `FURNITURE_IDLE=24` has people sit down).

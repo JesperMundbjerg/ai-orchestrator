@@ -165,7 +165,7 @@ def plaster():
     cloud = fbm(3, 3, 71, 5)
     sweep = fbm(6, 18, 72, 3)
     tooth = noise(256, 256, 73)
-    return grey(0.91 + 0.07 * (cloud - 0.5) + 0.04 * (sweep - 0.5) + 0.02 * (tooth - 0.5), (1, 0.99, 0.975)), 0.6 * sweep + 0.5 * cloud + 0.16 * tooth
+    return grey(0.95 + 0.06 * (cloud - 0.5) + 0.04 * (sweep - 0.5) + 0.02 * (tooth - 0.5), (1, 0.99, 0.975)), 0.6 * sweep + 0.5 * cloud + 0.16 * tooth
 
 
 def carpet():
@@ -174,7 +174,7 @@ def carpet():
     tone = np.random.default_rng(82).normal(0, 1, 6000)[which % 6000]
     tuft = smooth(1 - a / 6.2)
     sway = fbm(5, 5, 83, 3)
-    return grey(0.56 + 0.3 * tuft + 0.055 * tone + 0.2 * (sway - 0.5)), tuft + 0.2 * (noise(256, 256, 84) - 0.5)
+    return grey(0.68 + 0.24 * tuft + 0.04 * tone + 0.2 * (sway - 0.5)), tuft + 0.2 * (noise(256, 256, 84) - 0.5)
 
 
 def metal():
@@ -203,7 +203,7 @@ def sheets():
     """The colours, and the slopes (x, y) and height (b) of every square, laid out in COLS by ROWS."""
     made = {
         "weave": weave(), "boucle": boucle(), "velvet": velvet(), "leather": leather(), "knit": knit(),
-        "oak": wood(61, (0.80, 0.63, 0.43), (0.64, 0.46, 0.28), 15, 0.5), "walnut": wood(67, (0.50, 0.34, 0.23), (0.31, 0.19, 0.12), 17, 0.6),
+        "oak": wood(61, (0.85, 0.72, 0.55), (0.71, 0.55, 0.38), 15, 0.5), "walnut": wood(67, (0.50, 0.34, 0.23), (0.31, 0.19, 0.12), 17, 0.6),
         "plaster": plaster(), "carpet": carpet(), "metal": metal(), "speckle": speckle(), "rubber": rubber(),
     }
     slope = {"weave": 2.0, "boucle": 2.2, "velvet": 0.5, "leather": 1.7, "knit": 2.6, "oak": 0.55, "walnut": 0.5, "plaster": 1.0, "carpet": 2.2, "metal": 0.35, "speckle": 0.3, "rubber": 0.8}
