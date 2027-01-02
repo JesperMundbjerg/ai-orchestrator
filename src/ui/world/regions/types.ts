@@ -87,6 +87,8 @@ export interface Place {
   yaw: number;
   pitch?: number;
   lift?: number;
+  /** Under the water: the height of the animal itself, world metres, in free water of a lake or a cave (regions/deep). It always jumps there. */
+  under?: number;
 }
 
 /** What a place may depend on in the office as drawn. */

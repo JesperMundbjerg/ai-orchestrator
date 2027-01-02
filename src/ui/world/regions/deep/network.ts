@@ -109,8 +109,11 @@ export interface Line {
   box: [number, number, number, number, number, number];
 }
 function sample(p: Passage): Line {
-  const out: number[] = [], q = (i: number) => p.points[Math.max(0, Math.min(p.points.length - 1, i))]!;
-  for (let i = 0; i < p.points.length - 1; i++) {
+  const [top, ...rest] = p.points, mouth = MOUTHS.find((m) => m.id === p.from);
+  // A mouth's shaft starts straight down, so it is exactly round where it meets the bed.
+  const points = mouth ? [top!, [top![0], top![1] - 3, top![2], top![3]] as const, ...rest] : p.points;
+  const out: number[] = [], q = (i: number) => points[Math.max(0, Math.min(points.length - 1, i))]!;
+  for (let i = 0; i < points.length - 1; i++) {
     const a = q(i - 1), b = q(i), c = q(i + 1), d = q(i + 2), n = Math.max(1, Math.round(Math.hypot(c[0] - b[0], c[1] - b[1], c[2] - b[2]) / STEP));
     for (let s = 0; s < n; s++) {
       const t = s / n;

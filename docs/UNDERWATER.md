@@ -1,0 +1,57 @@
+# The underwater world
+
+Five lakes near the office are joined by tunnels under the land, with three worlds on the way: the glowing cavern, Atlantis and the deep. This page is what a world's builder needs. The swimmer's side is at the end.
+
+## The shape: `regions/deep/network.ts`
+
+The land is a height function and cannot hold a cave, so the caves are a space of their own under it: a signed distance, pure, in world metres (y up, the water's surface at -0.8).
+
+| Use | For |
+|---|---|
+| `WORLDS["atlantis"]` | The hall: middle (`x`, `z`), `reach` (its widest radius), `floor`, `ceiling`. The same for `"glow-cavern"` and `"the-deep"` |
+| `distance(x, y, z)` | Metres of free water to the nearest wall; negative in the rock. About 2 µs |
+| `gradient(x, y, z, out)` | The way to open water, unit length: a wall's normal |
+| `spaceAt(x, y, z)` | `"tunnels"` or the world a point is in |
+| `arrivals(world)` | Where the tunnels come in: the point, the direction in, the radius. Keep `r` + 2 m round each free, and 8 m on |
+| `LINES`, `onLine` | The tunnels' centre lines, and the nearest place on one |
+| `MOUTHS` | The seven mouths in the lakes' beds: place, radius, bed |
+
+A hall is an ellipsoid cut flat at `floor`; at the floor its free radius is about 0.8 of `reach`, and it is widest a third of the way up. To stand something on the floor, step down from `floor + 3` until `distance` is 0 (the floor is rough by up to half a metre). To change a hall, ask deep-core: swimming, the camera and the walls all follow from this file.
+
+## Your drawing: `regions/<id>/Draw.tsx`
+
+1. Export `Draw({ office })`, and point your region's line in `regions/draw.ts` at it: `along("atlantis", () => import("./atlantis/Draw.tsx"))`.
+2. It is mounted when the swimmer is within 75 m of your world *along the tunnels*, and unmounted beyond 130 m or 20 s after leaving the water. Nothing mounts from walking above. Dispose of everything on unmount.
+3. Put it all in one group named `Deep — <id>` (`WORLD.byId(id).scene.root`), added to the scene, hidden while the camera is above the water. **The name must start with "Deep"**: deep in a cave, every object at the top of the scene that does not is left out of the render (the land, the forest, the office).
+4. Compile off to the side (`gl.compileAsync`) before you show it. Add no three.js lights.
+5. Your region's entry (bounds, Areas place, budget) is in `regions/deep/region.ts`. The budget is a ceiling for the whole drawing; the view's own is 120 calls and 250k triangles.
+
+The walls, in your own material, built in a worker and added one chunk a frame, nearest first:
+
+```ts
+const walls = buildWalls("atlantis", material, { near: camera.position.toArray(), added: invalidate });
+root.add(walls.group);      // walls.done resolves when the last chunk is in
+// on unmount: walls.dispose(), and your material
+```
+
+`cell` changes the grain (1 to 2 m by default), `each(geometry, chunk)` adds an attribute of your own. Normals are smooth and agree across chunks. Until you have a drawing, `plain` in `regions/deep/Draw.tsx` shows plain grey walls.
+
+## Where the swimmer is: `regions/deep/route.ts`
+
+- `eye`, written once a frame: `eye.at.in` (`"network"`, `"lake"` or `"out"`), `eye.at.space`, and `eye.buried` (far enough in that nothing of the land can be seen).
+- `toRegion(eye.at, id)` and `toDay(eye.at)`: metres to swim to a world, and to the nearest mouth. `toDaylight(x, y, z)` for any point.
+- The light, the darkness and the torch are deep-light's (`regions/deep/look/`).
+
+Ask for frames (`usePace()?.moved(now)`) only while something of yours moves in view and the eye is under water.
+
+## Swimming
+
+`regions/deep/swim.ts`, asked by `Player.tsx`. The keys are as in the air ([WILDS.md](WILDS.md), Flying by keys). Nosing down at the surface of any lake at least 2.2 m deep takes the animal under. It is a sphere of 0.9 m that slides along rock and bed in steps of at most 0.4 m, and a step with no way out is not taken, so it cannot end up in the rock. Towards a shore the floor rises and lifts it out. The camera comes closer rather than stand in a wall, and goes under with the animal. From below 4 m, going to a place or a person is a jump behind the fade, as a flight would cross the rock.
+
+Over the beach's reef, diving from above is the reef's own, as before (`regions/beach/dive.ts`), until the animal nears a mouth or leaves the reef's waters.
+
+Mouths: each has a small region (`mouth-<id>`) that carves a flat basin into the bed, and `holes.ts` leaves the land out inside the mouth's circle, per pixel. The shaft is exactly round there, so the walls start where the land ends.
+
+## Checking
+
+`node --test test/deep.test.ts` covers the shape, the route, swimming, the camera and the walls. `node test/deep.browser.mjs` (built, with Playwright) swims from the pond through Atlantis to the east lake with real keys, checks every frame against the walls, and films it.

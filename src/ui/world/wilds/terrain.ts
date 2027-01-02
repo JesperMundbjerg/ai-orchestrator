@@ -5,6 +5,7 @@
 import { BufferAttribute, BufferGeometry, MeshLambertMaterial } from "three";
 import { GRID } from "./land.ts";
 import { hazed } from "./haze.ts";
+import { holeGlsl } from "../regions/deep/holes.ts";
 import { ACROSS, gridIndex, type Surface } from "./terrainMesh.ts";
 
 /**
@@ -54,6 +55,8 @@ vec4 landNoise3(vec3 p) {
 float landWave(float phase) { return cos(phase) * (1.0 - smoothstep(0.9, 2.4, fwidth(phase))); }`;
 const SURFACE = `
 {
+  // Where a tunnel opens in a lake's bed there is no land (regions/deep/holes.ts).
+  ${holeGlsl("vLand")}
   vec2 at = vLand.xz;
   float size = max(length(dFdx(at)), length(dFdy(at)));
   vec3 up = normalize(vLandNormal);

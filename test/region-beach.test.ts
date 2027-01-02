@@ -9,6 +9,7 @@ import {
   beach, CENTRE, COURT, COURT_YAW, COURTS, DOLPHINS, DOLPHINS_SHARE, LEVEL, LOUNGERS, PAD, REEF, REEF_SHARE,
   SCENERY_BUDGET, SUNBATHERS, sandWeight,
 } from "../src/ui/world/regions/beach/region.ts";
+import { MOUTHS } from "../src/ui/world/regions/deep/network.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { generate, ground, meadow, WATER, chunkAt, CHUNK, GRID } from "../src/ui/world/wilds/land.ts";
 import { toward } from "../src/ui/world/regions/place.ts";
@@ -29,7 +30,9 @@ const waterline = (x: number) => { let z = EDGE; while (heightAt(x, z) >= WATER)
 
 test("the beach keeps the contract, and stands alone: clear of the office and the mountain", () => {
   assertRegionContract(beach);
-  assert.deepEqual(WORLD.overlapping(beach.bounds).map((r) => r.id), ["beach"]);
+  // Only the tunnels under it and their two mouths in its lake, clear of the sand, the courts and the reef.
+  assert.deepEqual(WORLD.overlapping(beach.bounds).map((r) => r.id), ["beach", "mouth-beach-east", "mouth-beach-west", "tunnels"]);
+  for (const m of MOUTHS) assert.ok(Math.hypot(m.x - REEF.x, m.z - REEF.z) > REEF.radius + m.r + 10 && m.z < -190 === m.id.startsWith("beach"), m.id);
   assert.ok(CENTRE.x % (CHUNK / GRID) === 0 && CENTRE.z % (CHUNK / GRID) === 0, "on the terrain's 4 m grid");
 });
 

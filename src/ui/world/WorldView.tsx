@@ -179,7 +179,7 @@ export function WorldView({ state, ticks, opening, onOpened, onLeave, onCrewGuid
   const goTo = (area: Area) => {
     if (!office) return;
     const p = area.place(office);
-    setFly((f) => ({ pos: p.pos, yaw: p.yaw, pitch: p.pitch, lift: p.lift, jumpIfFar: true, seq: (f?.seq ?? 0) + 1 }));
+    setFly((f) => ({ pos: p.pos, yaw: p.yaw, pitch: p.pitch, lift: p.lift, under: p.under, jumpIfFar: true, seq: (f?.seq ?? 0) + 1 }));
   };
 
   // A card opens in its window, a permission request in the panel of the agent that asks. One whose agent is not in the

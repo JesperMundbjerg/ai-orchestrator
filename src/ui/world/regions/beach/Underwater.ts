@@ -21,8 +21,30 @@ uniform float fogNear;
 uniform float fogFar;
 `;
 
-/** What the swap keeps of the scene above water, to put back exactly. */
+/** What the swap keeps of the scene above water, to put back exactly. Shared: the reef and the other waters (regions/deep/Draw.tsx) hand the view to each other without the air between. */
 interface Kept { fog: Fog | null; color: Color; near: number; far: number; background: Color | Texture | null }
+const kept: { scene: Scene | null; by: object | null; air: Kept | null } = { scene: null, by: null, air: null };
+/** Puts the water's colour and reach in place of the scene's fog and background, for `by`; the air's are kept until `airBack`. */
+export function waterIn(scene: Scene, by: object, color: Color, near: number, far: number): void {
+  const fog = scene.fog instanceof Fog ? scene.fog : null;
+  if (!kept.air || kept.scene !== scene) {
+    // Kept by value (the colours) and by reference (the background object), to put back exactly.
+    kept.scene = scene;
+    kept.air = { fog, color: new Color(), near: fog?.near ?? 0, far: fog?.far ?? 0, background: (scene.background as Color | Texture | null) ?? null };
+    if (fog) kept.air.color.copy(fog.color);
+  }
+  kept.by = by;
+  if (fog) { fog.color.copy(color); fog.near = near; fog.far = far; }
+  scene.background = color;
+}
+/** The air's fog and background back exactly as they were, if `by` still has the view. */
+export function airBack(scene: Scene, by: object): void {
+  const air = kept.air;
+  if (!air || kept.by !== by || kept.scene !== scene) return;
+  if (air.fog) { air.fog.color.copy(air.color); air.fog.near = air.near; air.fog.far = air.far; }
+  scene.background = air.background;
+  kept.air = null; kept.by = null; kept.scene = null;
+}
 
 export interface Underwater {
   /** Everything of the view drawn only under the water. */
@@ -31,6 +53,8 @@ export interface Underwater {
   seabed: Mesh;
   /** A frame under the water: the fog for this depth. */
   under(depth: number): void;
+  /** The same with the fog's colour and reach given, and the scene's own left to the caller. */
+  look(color: Color, near: number, far: number, depth: number): void;
   /** Surfacing (or the reef going to sleep): the scene's fog and background back exactly as they were. */
   surface(): void;
   dispose(): void;
@@ -310,31 +334,23 @@ export function buildUnderwater(scene: Scene, camera: Camera, centre: Plan, radi
 
   const water3 = { r: 0, g: 0, b: 0, near: 0, far: 0 };
   const mine = new Color();
-  const keptColor = new Color();
-  let kept: Kept | null = null;
+  const me = {};
 
   return {
     group, seabed,
     under(depth) {
-      const fog = scene.fog instanceof Fog ? scene.fog : null;
-      if (!kept) {
-        // Kept by value (the colours) and by reference (the background object), to put back exactly.
-        kept = { fog, color: keptColor, near: fog?.near ?? 0, far: fog?.far ?? 0, background: (scene.background as Color | Texture | null) ?? null };
-        if (fog) kept.color.copy(fog.color);
-      }
       waterFog(depth, water3);
       mine.setRGB(water3.r, water3.g, water3.b);
-      if (fog) { fog.color.copy(mine); fog.near = water3.near; fog.far = water3.far; }
-      scene.background = mine;
-      fogUniforms.fogColor.value.copy(mine); fogUniforms.fogNear.value = water3.near; fogUniforms.fogFar.value = water3.far;
-      tintMaterial.uniforms.uDepth!.value = depth;
+      waterIn(scene, me, mine, water3.near, water3.far);
+      this.look(mine, water3.near, water3.far, depth);
       void camera;
     },
+    look(color, near, far, depth) {
+      fogUniforms.fogColor.value.copy(color); fogUniforms.fogNear.value = near; fogUniforms.fogFar.value = far;
+      tintMaterial.uniforms.uDepth!.value = depth;
+    },
     surface() {
-      if (!kept) return;
-      if (kept.fog) { kept.fog.color.copy(kept.color); kept.fog.near = kept.near; kept.fog.far = kept.far; }
-      scene.background = kept.background;
-      kept = null;
+      airBack(scene, me);
     },
     dispose() {
       this.surface();

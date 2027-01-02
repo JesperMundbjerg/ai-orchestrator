@@ -16,6 +16,7 @@ import { viewOf } from "../flora/stand.ts";
 import { WORLD } from "../regions/index.ts";
 import { DRAWINGS } from "../regions/draw.ts";
 import { cost } from "../regions/cost.ts";
+import { eye as deepEye } from "../regions/deep/route.ts";
 
 const KINDS: Kind[] = ["pine", "oak", "rock", "grass", "shore"];
 const SPECIES: Species[] = ["deer", "rabbit", "duck", "bird"];
@@ -217,6 +218,8 @@ export function Wilds({ office }: { office: Rect }) {
       d.dirty = false;
       work.current.rebuildMs = performance.now() - rebuildStart;
     }
+    // Deep in a cave none of it is drawn (regions/draw.ts); the land above keeps streaming, for where the swimmer comes up.
+    if (deepEye.buried) return;
     d.forest?.look(x, camera.position.y, z, viewOf(camera as PerspectiveCamera));
     if (Math.hypot(x - d.animalX, z - d.animalZ) > 3) {
       d.animals = populate(d.animals, x, z, office); d.animalX = x; d.animalZ = z;
@@ -300,6 +303,11 @@ export function Wilds({ office }: { office: Rect }) {
     for (const d of DRAWINGS) if (d.measure) Object.assign(api, d.measure());
     // The birds' threat for close-ups ("calm": nothing alarms them) or a staged flush (a point); null gives back the eye.
     Object.assign(api, { birdsThreat: (t: { x: number; y: number; z: number } | "calm" | null) => { if (drawing.current) drawing.current.aviary.threat = t; } });
+    // Under water (regions/deep): where the founder's animal is and points, the way to each world, and whether the land is left out.
+    Object.assign(api, { swim: () => {
+      const bird = scene.getObjectByName("founder-bird"), nose = new Vector3(0, 0, -1).applyQuaternion(bird?.quaternion ?? camera.quaternion);
+      return { at: bird?.position.toArray() ?? null, nose: nose.toArray(), eye: camera.position.toArray(), in: deepEye.at.in, space: deepEye.at.space, buried: deepEye.buried, land: !!scene.getObjectByName("Wilds — bounded landscape")?.visible, walls: scene.children.filter((o) => o.name.startsWith("Deep —")).map((o) => { let walls = 0; o.traverse((c) => { walls += Number("isMesh" in c); }); return { name: o.name, visible: o.visible, walls }; }) };
+    } });
     Object.assign(window, { __wilds: api });
     return () => { off(); Reflect.deleteProperty(window, "__wilds"); };
   }, [camera, gl, scene]);

@@ -5,6 +5,7 @@ import { CHUNK, GRID, chunkAt, generate, height, type Chunk } from "../src/ui/wo
 import { massifMesh } from "../src/ui/world/regions/mountain/massif.ts";
 import { gridIndex } from "../src/ui/world/wilds/terrainMesh.ts";
 import { AREAS, areaById } from "../src/ui/world/areas.ts";
+import { MOUTHS } from "../src/ui/world/regions/deep/network.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { generateBefore, heightBefore, massifBefore, type ChunkBefore } from "./land-before.fixture.ts";
 import { assertRegionContract } from "./region-contract.fixture.ts";
@@ -12,9 +13,11 @@ import { assertRegionContract } from "./region-contract.fixture.ts";
 const OFFICES = [planBuilding([], [], []).bounds, { minX: -24, maxX: 24, minZ: -22, maxZ: 21 }, { minX: -60, maxX: 60, minZ: -50, maxZ: 48 }];
 const office = OFFICES[0]!;
 const bytes = (a: Float32Array) => Buffer.from(a.buffer, a.byteOffset, a.byteLength);
-/** Where no region but the office and the mountain stands, the world must be exactly as it was before the registry. */
-const before = (cx: number, cz: number) => WORLD.inChunk(cx, cz, CHUNK).every((r) => r.id === "office" || r.id === "mountain");
-const beforeAt = (x: number, z: number) => WORLD.overlapping({ minX: x, maxX: x, minZ: z, maxZ: z }).every((r) => r.id === "office" || r.id === "mountain");
+/** The caves under the land have no terrain of their own (regions/deep); only their mouths do. */
+const caves = (id: string) => WORLD.byId(id)?.terrain === undefined && id !== "office";
+/** Where no region but the mountain shapes the ground, the world must be exactly as it was before the registry. */
+const before = (cx: number, cz: number) => WORLD.inChunk(cx, cz, CHUNK).every((r) => !r.terrain || r.id === "mountain");
+const beforeAt = (x: number, z: number) => WORLD.overlapping({ minX: x, maxX: x, minZ: z, maxZ: z }).every((r) => !r.terrain || r.id === "mountain");
 const INDEX = gridIndex(GRID, GRID);
 function sameChunk(after: Chunk, was: ChunkBefore) {
   // Drawn with shared vertices since: the same triangles, corner by corner, in the same order.
@@ -58,7 +61,7 @@ test("no visible change: heights at points everywhere, and the far massif, are e
   // On and just off each edge of the mountain's bounds.
   for (let f = 0; f <= 1; f += 1 / 256) for (const d of [-0.001, 0, 0.001]) {
     const x = m.minX + (m.maxX - m.minX) * f, z = m.minZ + (m.maxZ - m.minZ) * f;
-    for (const [px, pz] of [[x, m.minZ + d], [x, m.maxZ + d], [m.minX + d, z], [m.maxX + d, z]] as const) assert.equal(height(px, pz, office), heightBefore(px, pz, office));
+    for (const [px, pz] of [[x, m.minZ + d], [x, m.maxZ + d], [m.minX + d, z], [m.maxX + d, z]] as const) if (beforeAt(px, pz)) assert.equal(height(px, pz, office), heightBefore(px, pz, office));
   }
   // Now built round its far bounds' corner, where the drawing places it, with shared vertices: the same triangles, exactly.
   const after = massifMesh(office), was = massifBefore(office), corner = WORLD.byId("mountain")!.far!.bounds;
@@ -69,7 +72,7 @@ test("no visible change: heights at points everywhere, and the far massif, are e
 });
 
 test("lookup by chunk: the office and the mountain meet at the front door, the summit is the mountain's, far away is no one's", () => {
-  const ids = (cx: number, cz: number) => WORLD.inChunk(cx, cz, CHUNK).map((r) => r.id);
+  const ids = (cx: number, cz: number) => WORLD.inChunk(cx, cz, CHUNK).map((r) => r.id).filter((id) => !caves(id));
   assert.deepEqual(ids(0, 0), ["office", "mountain"]);
   assert.deepEqual(ids(...chunkAt(-270, 520)), ["mountain"]);
   assert.deepEqual(ids(...chunkAt(-20, -40)), ["office"]);
@@ -167,7 +170,7 @@ test("every region declares its budget, and those that draw declare a scene root
 });
 
 test("every registered region keeps the contract; the Areas menu is the regions' entries, office first", () => {
-  assert.deepEqual(WORLD.regions.map((r) => r.id), ["office", "mountain", "beach", "fishing"]);
+  assert.deepEqual(WORLD.regions.map((r) => r.id), ["office", "mountain", "beach", "fishing", ...MOUTHS.map((m) => `mouth-${m.id}`), "tunnels", "glow-cavern", "atlantis", "the-deep"]);
   for (const r of WORLD.regions) assertRegionContract(r);
   assert.deepEqual(AREAS.map((a) => a.id), WORLD.regions.flatMap((r) => r.areas.map((a) => a.id)));
   assert.deepEqual(WORLD.byId("office")!.areas.map((a) => a.id), ["office", "front-door"]);
