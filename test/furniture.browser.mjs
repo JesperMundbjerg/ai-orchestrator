@@ -18,7 +18,7 @@ import { pingTable } from "../src/ui/world/pingpong.ts";
 import { jarSpots } from "../src/ui/world/jars.ts";
 import { furnitureWorld } from "./furniture-world.fixture.ts";
 
-const { values: args } = parseArgs({ options: { out: { type: "string" }, name: { type: "string", default: "after" }, dist: { type: "string", default: "dist" }, views: { type: "string" }, size: { type: "string", default: "1600x1000" }, cost: { type: "boolean", default: false } } });
+const { values: args } = parseArgs({ options: { out: { type: "string" }, name: { type: "string", default: "after" }, dist: { type: "string", default: "dist" }, views: { type: "string" }, size: { type: "string", default: "1600x1000" }, cost: { type: "boolean", default: false }, play: { type: "string" } } });
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const home = await mkdtemp(join(tmpdir(), "furniture-look-"));
 const out = resolve(args.out ?? await mkdtemp(join(tmpdir(), "furniture-look-out-")));
@@ -51,6 +51,8 @@ const VIEWS = {
   counter: [[door.x + 2.5, 1.75, door.z - 1.9], [door.x + 0.9, 1.0, door.z - 3.3], 52],
   tabletop: [M(0.9, 1.5, -2.9), M(-0.1, 0.75, -1.2), 52],
   pool: [L(2.6, EYE, 2.0), L(0.2, 0.8, -1), 58],
+  poolclose: [L(1.3, 1.6, 1.15), L(0.45, 0.95, -0.1), 50],
+  board: [L(2.8, 1.7, 2.3), L(3.1, 1.6, 0.8), 46],
   darts: [L(2.6, EYE, 3.6), L(3.1, 1.5, 0.6), 50],
   nook: [N(0.6, EYE, 3.6), N(0, 0.5, 0), 58],
   nookclose: [N(0.7, 1.25, 1.5), N(-0.2, 0.5, 0), 48],
@@ -151,6 +153,12 @@ try {
     const { picture, ...numbers } = await page.evaluate((v) => window.__look.take(...v), VIEWS[name]);
     await writeFile(join(out, `${args.name}-${name}.jpg`), Buffer.from(picture.split(",")[1], "base64"));
     report.views[name] = numbers;
+  }
+  // --play N: the same views N times more, 0.7 s apart, with the lounge in sight so that its games are played.
+  if (args.play) await pose({ x: lounge.center[0], z: plan.hall.maxZ, yaw: Math.PI, pitch: -0.2 });
+  for (let i = 1; i <= Number(args.play ?? 0); i++) {
+    await delay(700);
+    for (const name of wanted) await writeFile(join(out, `${args.name}-${name}-${i}.jpg`), Buffer.from((await page.evaluate((v) => window.__look.take(...v), VIEWS[name])).picture.split(",")[1], "base64"));
   }
   report.textureMB = await page.evaluate(() => window.__look.textureMB());
   if (args.cost) {

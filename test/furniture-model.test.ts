@@ -5,6 +5,7 @@ import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { MODELS, type Model } from "../src/ui/world/furniture/placed.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { meetingLength } from "../src/ui/world/meeting.ts";
+import { PLAYS } from "../src/ui/world/games.ts";
 import { craftsWorld } from "./crafts-world.fixture.ts";
 
 // The furniture as the office gets it (scripts/blender/furniture.py, docs/FURNITURE.md), read straight from the file.
@@ -67,12 +68,23 @@ test("whoever sits down has a seat under them and nothing in their back", () => 
   assert.equal(bench.filter(([, y, z]) => y > 0.6 && z > -0.13).length, 0);
 });
 
-test("tables and counters keep the sizes they had, and the meeting table is as long as its room asks", () => {
+test("tables and counters keep the sizes they had, the games are played on and not in theirs, and the meeting table is as long as its room asks", () => {
   // Width and depth either side of the middle, and where the top is: what stands on a table, and who sits at it, goes by these.
   for (const [name, w, d, top] of [["table-nook", 0.45, 0.3, 0.325], ["table-high", 0.8, 0.35, 1.07], ["table-meeting", 0.65, 2.1, 0.765], ["counter", 0.37, 1.15, 1.1]] as const) {
     const all = points(name).filter(([, y]) => Math.abs(y - top) < 0.004);
     assert.ok(Math.abs(Math.max(...all.map(([x]) => x)) - w) < 0.015 && Math.abs(Math.max(...all.map(([, , z]) => z)) - d) < 0.015, name);
   }
+  // The balls roll 0.065 over the cloth and drop into pockets open to 0.765; the cue passes 1.029 over the rails; a dart's point comes to 0.015 (games.ts, Games.tsx).
+  const pool = points("pool-table"), board = points("dart-stand").filter(([x, y]) => Math.hypot(x, y - 1.75) < 0.47);
+  for (const frame of PLAYS.pool.flat()) for (const [x, y, z] of frame.balls) {
+    if (y < 1.03 && y > 0.831) continue; // On its way over the pocket's lip.
+    const under = pool.filter(([a, , c]) => Math.hypot(a - x, c - z) < 0.03);
+    assert.ok(under.every(([, h]) => h <= y - 0.06), `the ball at ${x}, ${y}, ${z} is in something`);
+  }
+  assert.ok(pool.some(([, y]) => Math.abs(y - 0.965) < 0.001));
+  assert.ok(pool.filter(([x]) => Math.abs(x) < 0.03).every(([, y]) => y < 1.029), "the cue scrapes the rail");
+  const front = Math.max(...board.map(([, , z]) => z));
+  assert.ok(front > 0.02 && front < 0.03, `the board's face is at ${front}`);
   for (const teams of [0, 1, 9]) {
     const { agents, teams: of } = craftsWorld(0, Math.max(1, teams));
     for (const room of planBuilding(teams ? agents : [], teams ? of : [], []).rooms.filter((r) => r.kind === "meeting")) assert.equal(meetingLength(room), 4.2);

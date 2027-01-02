@@ -21,7 +21,7 @@ import { Pipeline } from "./Pipeline.tsx";
 import { useTexture } from "./useTexture.ts";
 import { freeBoard, teamBoard } from "./corkboard.ts";
 import { CorkBoard } from "./CorkBoard.tsx";
-import { COUCHES, COFFEE } from "./lounge.ts";
+import { COUCHES, COFFEE, DARTS, POOL } from "./lounge.ts";
 import { WALL_H, type Corner, type Vec2 } from "./spatial.ts";
 
 /** The windows run from the sill to the head, in panes this wide at most; the wall (`WALL_H`, open to the sky) goes on above them. */
@@ -151,6 +151,8 @@ function furnish(plan: BuildingPlan) {
   const [lw, ld] = lounge.half;
   kit.laid.push({ pos: lounge.center, yaw: lounge.facing, half: [3.7, 3.7], y: 0.01, rug: ["#dccfb6", "#cdbb9c", "#c3bfa8", "#b98f76"] });
   kit.put("table-coffee", lounge.center, lounge.facing, COFFEE);
+  kit.put("pool-table", lounge.center, lounge.facing, POOL);
+  kit.put("dart-stand", lounge.center, lounge.facing, DARTS);
   COUCHES.forEach((c, i) => kit.put(i ? "couch-boucle" : "couch-leather", lounge.center, lounge.facing, c.pos, c.facing));
   const back = 0.33 - ld;
   const run = lw - 0.8 - 2.3;

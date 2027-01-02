@@ -27,7 +27,8 @@ class Build:
         self.parts = []
         self.m = Matrix.Identity(4)
 
-    def add(self, pos, nrm, uv, tris, stuff, tint=WHITE, mask=0.0, rough=None, bump=None):
+    def add(self, pos, nrm, uv, tris, stuff, tint=WHITE, mask=0.0, rough=None, bump=None, lit=np.nan):
+        """`lit`: how open all of it is to the light, where working it out at each corner would only blotch a flat thing."""
         m = np.array(self.m)
         n = len(pos)
         pos = np.asarray(pos, dtype=float) @ m[:3, :3].T + m[:3, 3]
@@ -36,7 +37,10 @@ class Build:
         _, r, metal, deep = LAYERS[stuff]
         row = (INDEX[stuff] / 255, r if rough is None else rough, 1.0 if metal else min(0.49, mask * 0.49), deep if bump is None else bump)
         tint = srgb(tint) if isinstance(tint, str) else tint
-        self.parts.append((pos, nrm, np.asarray(uv, dtype=float), np.broadcast_to(np.asarray(tint, dtype=float), (n, 3)), np.broadcast_to(np.array(row), (n, 4)), np.asarray(tris, dtype=np.int64).reshape(-1, 3)))
+        # A square repeats, so a part may be moved by whole ones: kept near 0, a long part still fits the file's range.
+        uv = np.asarray(uv, dtype=float)
+        uv = uv - np.floor(uv.mean(0))
+        self.parts.append((pos, nrm, uv, np.broadcast_to(np.asarray(tint, dtype=float), (n, 3)), np.broadcast_to(np.array(row), (n, 4)), np.asarray(tris, dtype=np.int64).reshape(-1, 3), np.full((n, 1), lit)))
 
     def squares(self, stuff, along, across):
         """Metres along and across a stuff as its layer's squares."""
@@ -171,11 +175,11 @@ class Build:
 
     def finish(self):
         """The piece welded, with how open each vertex is to the light."""
-        pos, nrm, uv, tint, stuff = (np.concatenate([p[i] for p in self.parts]) for i in range(5))
+        pos, nrm, uv, tint, stuff, lit = (np.concatenate([p[i] for p in self.parts]) for i in (0, 1, 2, 3, 4, 6))
         assert np.isfinite(pos).all() and np.isfinite(nrm).all(), "a vertex or its normal came to nothing"
         counts = np.cumsum([0] + [len(p[0]) for p in self.parts])
         tris = np.concatenate([p[5] + c for p, c in zip(self.parts, counts)])
-        key = np.concatenate([np.round(pos * 10000), np.round(nrm * 60), np.round(uv * 2048), np.round(tint * 255), np.round(stuff * 255)], 1).astype(np.int64)
+        key = np.concatenate([np.round(pos * 10000), np.round(nrm * 60), np.round(uv * 2048), np.round(tint * 255), np.round(stuff * 255), np.round(np.nan_to_num(lit, nan=-1.0) * 255)], 1).astype(np.int64)
         _, first, back = np.unique(key, axis=0, return_index=True, return_inverse=True)
         tris = first[back.reshape(-1)][tris]
         flat = tris.reshape(-1)
@@ -185,11 +189,11 @@ class Build:
         to[order] = np.arange(len(order))
         tris = to[tris]
         tris = tris[(tris[:, 0] != tris[:, 1]) & (tris[:, 1] != tris[:, 2]) & (tris[:, 0] != tris[:, 2])]
-        pos, nrm, uv, tint, stuff = (a[order] for a in (pos, nrm, uv, tint, stuff))
+        pos, nrm, uv, tint, stuff, lit = (a[order] for a in (pos, nrm, uv, tint, stuff, lit))
         face = np.cross(pos[tris[:, 1]] - pos[tris[:, 0]], pos[tris[:, 2]] - pos[tris[:, 0]])
         wrong = (face * nrm[tris].sum(1)).sum(1) < 0
         tris[wrong] = tris[wrong][:, ::-1]
-        return {"pos": pos, "nrm": nrm, "uv": uv, "colour": np.concatenate([tint, openness(pos, nrm, tris, True)[:, None]], 1), "stuff": stuff, "index": tris}
+        return {"pos": pos, "nrm": nrm, "uv": uv, "colour": np.concatenate([tint, np.where(np.isnan(lit), openness(pos, nrm, tris, True)[:, None], lit)], 1), "stuff": stuff, "index": tris}
 
 
 # -------------------------------------------------------------------- cloth
