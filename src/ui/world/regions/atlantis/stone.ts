@@ -5,11 +5,8 @@ import { MeshStandardMaterial, type DataArrayTexture, type Texture } from "three
 import { deepMaterial } from "../deep/look/material.ts";
 import { LAMPLIGHT } from "./lamplight.ts";
 
-/** Metres to each side of a piece's hand-over distance in which its two forms dissolve into each other. */
-export const BLEND = 5;
-
-/** What each instance carries beside its tint, in one number: how far its simple form takes over (whole metres; 0: it has one form only), which form this is, and its own seed. */
-export const instanceCode = (handOver: number, far: boolean, seed: number): number => Math.round(handOver) * 4 + (far ? 2 : 0) + Math.min(0.999, seed);
+/** What each instance carries beside its tint, in one number: how far this form of it has dissolved (0 whole to 1 gone), whether it is the simple form, and its own seed. */
+export const instanceCode = (gone: number, far: boolean, seed: number): number => Math.round(gone * 255) + (far ? 256 : 0) + Math.min(0.998, seed);
 
 const VARYINGS = /* glsl */ `
 varying vec2 vCityUv;
@@ -17,6 +14,7 @@ varying vec4 vCityTint;
 varying vec3 vCityNormal;
 flat varying vec3 vCityStuff;
 varying float vCityGone;
+flat varying float vCityUnder;
 `;
 
 export function cityMaterial(stuffs: DataArrayTexture, lamps: Texture, uvScale: number, tintScale: number): MeshStandardMaterial {
@@ -31,14 +29,14 @@ export function cityMaterial(stuffs: DataArrayTexture, lamps: Texture, uvScale: 
 {
   vec4 own = getBatchingColor(getIndirectIndex(gl_DrawID));
   mat4 stand = modelMatrix * batchingMatrix;
-  float code = floor(own.a), far = mod(floor(code * 0.5), 2.0), over = floor(code * 0.25);
+  float code = floor(own.a);
   vCityUv = vec2(uv.x, -uv.y) * ${uvScale.toFixed(1)};
   vCityTint = vec4(aTint.rgb * ${tintScale.toFixed(1)} * own.rgb, aTint.a);
   vCityNormal = normalize(mat3(stand) * objectNormal);
   vCityStuff = vec3(aStuff.x, aStuff.y, fract(own.a));
-  // 0 whole, 1 gone: the near form goes as the simple one comes.
-  float gone = smoothstep(over - ${BLEND.toFixed(1)}, over + ${BLEND.toFixed(1)}, distance(cameraPosition, stand[3].xyz));
-  vCityGone = over < 0.5 ? 0.0 : far > 0.5 ? gone - 1.0 : gone;
+  vCityUnder = aStuff.z;
+  // Of the near form the pixels under it are gone; of the simple form (negative) those over it: together they are whole.
+  vCityGone = code >= 256.0 ? (256.0 - code) / 255.0 : code / 255.0;
 }`);
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>\nuniform highp sampler2DArray uStuffs;\nuniform sampler2D uLamps;\n${VARYINGS}${GLSL}`)
@@ -48,7 +46,11 @@ export function cityMaterial(stuffs: DataArrayTexture, lamps: Texture, uvScale: 
       .replace("#include <normal_fragment_maps>", "normal = cityBump(-vViewPosition, normal, cityRise, faceDirection);")
       .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance += cityShine(cityColor.rgb, normal, normalize(vViewPosition)) + diffuseColor.rgb * cityLamps(vDeepWorld, normalize(vCityNormal) + (inverseTransformDirection(normal, viewMatrix) - normalize(vCityNormal)) * 1.5);");
   };
-  return deepMaterial(m, { key: `atlantis:${uvScale}:${tintScale}` });
+  return deepMaterial(m, {
+    key: `atlantis:${uvScale}:${tintScale}`,
+    // Daylight as the openings give it, over the little that the whole hall is filled with; none under the hill; openness as Blender worked it out.
+    open: "vec2(vCityUnder > 0.5 ? 0.0 : max(deepDay(vDeepWorld), 0.3), 0.25 + 0.75 * vCityTint.a)",
+  });
 }
 
 const GLSL = /* glsl */ `
@@ -69,6 +71,12 @@ vec3 cityLamps(vec3 p, vec3 n) {
   vec2 at = (p.xz - vec2(${LAMPLIGHT.x.toFixed(1)}, ${LAMPLIGHT.z.toFixed(1)})) / ${LAMPLIGHT.side.toFixed(1)} + 0.5;
   vec4 here = texture2D(uLamps, at);
   float strong = here.r;
+  if (vCityUnder > 0.5) {
+    // The treasure room's own four lamps, and what of them finds its way down the passage.
+    vec3 mid = vec3(${LAMPLIGHT.x.toFixed(1)}, ${(LAMPLIGHT.y + 2.6).toFixed(1)}, ${LAMPLIGHT.z.toFixed(1)}) - p;
+    float d2 = dot(mid, mid);
+    return vec3(1.0, 0.6, 0.27) * (0.25 + 0.75 * clamp(dot(n, normalize(mid)) * 0.6 + 0.5, 0.0, 1.0)) * (0.3 + 0.7 * vCityTint.a) * 0.95 / (1.0 + d2 * 0.012);
+  }
   if (strong < 0.004) return vec3(0.0);
   float e = 1.5 / ${LAMPLIGHT.cells.toFixed(1)};
   vec2 to = vec2(texture2D(uLamps, at + vec2(e, 0.0)).r - texture2D(uLamps, at - vec2(e, 0.0)).r, texture2D(uLamps, at + vec2(0.0, e)).r - texture2D(uLamps, at - vec2(0.0, e)).r);
@@ -76,7 +84,7 @@ vec3 cityLamps(vec3 p, vec3 n) {
   float up = (here.a * ${LAMPLIGHT.high.toFixed(1)} + ${LAMPLIGHT.y.toFixed(1)}) - p.y, away = up / 3.4;
   vec3 dir = normalize(vec3(to.x * 9.0, clamp(up * 0.3, -1.0, 1.0) * 0.5 + 0.12, to.y * 9.0));
   float wrap = clamp(dot(n, dir) * 0.6 + 0.5, 0.0, 1.0);
-  return vec3(1.0, 0.56, 0.24) * strong * strong * 6.5 * wrap * wrap / (1.0 + away * away);
+  return vec3(1.0, 0.56, 0.24) * strong * strong * 7.5 * (0.35 + 0.65 * vCityTint.a) * wrap * wrap / (1.0 + away * away);
 }
 
 // What shines by itself.
@@ -91,6 +99,8 @@ vec3 cityShine(vec3 stuff, vec3 n, vec3 eye) {
     return stuff * stuff * mix(AMBER, vec3(1.0, 0.66, 0.34), own) * (lit * breath * 5.5 + 0.02);
   }
   if (kind > 254.5) return mix(AMBER * vec3(1.0, 0.72, 0.5), vec3(1.0, 0.78, 0.46) * 1.5, facing * facing) * (0.9 + 0.1 * sin(uDeepTime * 1.3 + vCityStuff.z * 60.0)) * 1.9;
+  // The day itself, seen through a crack in the roof.
+  if (kind < 252.5) return vec3(0.16, 0.72, 0.9) * (1.1 + 0.9 * cityNoise(vec3(vDeepWorld.xz * 0.16, uDeepTime * 0.02)).w);
   if (kind > 253.5) {
     float vein = cityNoise(vDeepWorld * 1.1).w;
     return TEAL * (0.07 + 0.42 * pow(1.0 - facing, 1.5) + 0.25 * smoothstep(0.0, 0.5, vein));
@@ -102,7 +112,7 @@ vec3 cityShine(vec3 stuff, vec3 n, vec3 eye) {
   float milk = smoothstep(-0.4, 0.4, b.w + a.w * 0.5), rim = pow(1.0 - facing, 1.6);
   vec3 sheen = mix(vec3(1.0, 0.8, 0.62), vec3(1.0, 0.62, 0.66), smoothstep(-0.2, 0.3, a.x));
   sheen = mix(sheen, vec3(0.5, 0.86, 0.9), smoothstep(0.25, 0.95, rim + b.y * 0.25));
-  return sheen * mix(0.5, 1.15, milk) * mix(1.05, 0.34, rim);
+  return sheen * mix(0.3, 1.0, milk) * mix(1.05, 0.34, rim);
 }
 `;
 
@@ -137,16 +147,16 @@ float cityRough = cityLayer == 5.0 ? 0.48 : cityLayer == 6.0 ? 0.42 : cityLayer 
     // Growth: a dark olive felt in the damp corners, brighter crusts here and there.
     float felt = smoothstep(0.06, 0.5, broad.w * 0.7 + mid.w * 0.65 + (1.0 - open) * 0.25 + grit.w * 0.3) * (soft || cityGlow > 0.5 ? 0.0 : 0.62 * fine);
     color = mix(color, vec3(0.085, 0.105, 0.045) * (0.7 + cityColor.a), felt);
-    float crust = smoothstep(0.4, 0.5, mid.w * 0.9 + broad.y * 0.3 + grit.w * 0.55) * (soft || cityGlow > 0.5 ? 0.0 : 0.7 * fine);
+    float crust = smoothstep(0.4, 0.5, mid.w * 0.9 + broad.y * 0.3 + grit.w * 0.55) * (soft || cityGlow > 0.5 || vCityUnder > 0.5 ? 0.0 : 0.7 * fine);
     color = mix(color, mix(vec3(0.5, 0.17, 0.1), vec3(0.55, 0.32, 0.36), smoothstep(-0.2, 0.3, broad.x)) * (0.35 + cityColor.a * 0.6 + grit.w * 0.9), crust);
     // Silt where things face up, thickest out of the current's way; more in the hollows of the stone.
-    float lies = smoothstep(0.5, 0.95, N.y + mid.w * 0.3 + broad.w * 0.3 - cityColor.a * 0.35 + (1.0 - open) * 0.3) * (soft || cityGlow > 0.5 ? 0.0 : cityLayer == 15.0 || cityLayer == 13.0 ? 0.3 : 0.86);
+    float lies = smoothstep(0.5, 0.95, N.y + mid.w * 0.3 + broad.w * 0.3 - cityColor.a * 0.35 + (1.0 - open) * 0.3) * (soft || cityGlow > 0.5 ? 0.0 : cityLayer == 15.0 || cityLayer == 13.0 || vCityUnder > 0.5 ? 0.12 : 0.86);
     color = mix(color, vec3(0.46, 0.4, 0.29) * (0.85 + mid.w * 0.4), lies);
     cityRough = mix(cityRough, 0.95, max(lies, max(felt, crust)));
     cityMetal *= 1.0 - max(lies, max(felt, crust));
     cityRise *= 1.0 - lies * 0.75;
   }
   // What shines is not lit by its own light as well.
-  diffuseColor.rgb = cityGlow > 250.5 ? color * 0.06 : color * mix(0.22, 1.0, open);
+  diffuseColor.rgb = cityGlow > 250.5 ? color * 0.06 : color * mix(0.55, 1.0, open);
 }
 `;

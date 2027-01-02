@@ -391,11 +391,12 @@ def court(P):
     def make(b):
         t = C["angle"] * RAD
         x, z = math.cos(t) * C["r"], math.sin(t) * C["r"]
-        b.lathe([(6.0, top - 0.1), (6.0, top + 0.16), (4.95, top + 0.17)], 44, "carved", at=(x, 0, z))
-        b.lathe([(4.95, top + 0.17), (4.95, top + 0.09)], 44, "carved", at=(x, 0, z), inside=True)
+        out, wide = C["reach"] + 0.8, C["reach"] - 0.55
+        b.lathe([(out, top - 0.1), (out, top + 0.16), (wide, top + 0.17)], 44, "carved", at=(x, 0, z))
+        b.lathe([(wide, top + 0.17), (wide, top + 0.09)], 44, "carved", at=(x, 0, z), inside=True)
         rows = 3
         q = np.linspace(0, TAU, 45)
-        G = np.array([[(x + math.cos(a) * r, top + 0.09, z + math.sin(a) * r) for a in q] for r in np.linspace(0, 4.95, rows)])
+        G = np.array([[(x + math.cos(a) * r, top + 0.09, z + math.sin(a) * r) for a in q] for r in np.linspace(0, wide, rows)])
         b.grid(G, [[(0.5 + math.cos(a) * r * 0.5, 0.5 + math.sin(a) * r * 0.5) for a in q] for r in np.linspace(0, 0.985, rows)], "medal", N=np.tile((0, 1, 0), (rows, 45, 1)))
     return make
 

@@ -68,7 +68,7 @@ def cells_of(n, seed, jitter=0.85, x=None, y=None):
     return d1, d2, who
 
 
-def stone(seed, pale="#cfc4ab", dark="#9a8f7a", pits=1.0):
+def stone(seed, pale="#cfc4ab", dark="#9a8f7a", pits=0.6):
     """Shelly limestone: clouds, pits and bits of shell. Colour and height."""
     cloud, fine = fbm(5, seed, 6), fbm(28, seed + 3, 4)
     c = mix(hexed(dark), hexed(pale), np.clip(0.15 + cloud * 0.8 + (fine - 0.5) * 0.7, 0, 1))
@@ -360,7 +360,7 @@ def sand():
     grain = np.random.default_rng(152).random(X.shape)
     c = mix(hexed("#a8997b"), hexed("#d6c8a8"), 0.35 + 0.35 * rip + 0.3 * fbm(6, 153, 4))
     d1, _, who = cells_of(44, 154)
-    bits = smooth(0.24 - d1, 0, 0.06) * (np.random.default_rng(155).random(44 * 44)[who] > 0.9)
+    bits = smooth(0.24 - d1, 0, 0.06) * (np.random.default_rng(155).random(44 * 44)[who] > 0.975)
     c = mix(c * (0.94 + 0.12 * grain)[..., None], hexed("#eee6d4"), bits * 0.7)
     return c, 0.35 + 0.3 * rip + bits * 0.12 + grain * 0.03
 

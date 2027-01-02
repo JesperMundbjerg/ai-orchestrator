@@ -7,7 +7,7 @@
 // the outer canal, ring B with houses and towers, a lane of sand, and the cliff quarter: three
 // terraces climbing the bowl of the hall's walls, its upper fronts carved into the rock. The grand
 // canal cuts the rings in the west, from the harbour gate to the temple stairs.
-import { WORLDS } from "../deep/network.ts";
+import { distance, WORLDS } from "../deep/network.ts";
 
 const HALL = WORLDS.atlantis;
 export const ORIGIN = { x: HALL.x, y: HALL.floor, z: HALL.z } as const;
@@ -31,13 +31,13 @@ export const PEARL = { x: -2, y: 18.4, z: 0, r: 1.8 } as const;
 /** The passage under the hill: in from the inner canal in the south, to the round treasure room, up a shaft into the temple. */
 export const VAULT = { r: 6.5, height: 7.5, passage: 1.9, shaft: { x: 3.4, z: 0, r: 1.5 } } as const;
 /** The round court with the mosaic floor, on ring B by the south tunnel. */
-export const COURT = { angle: 55, r: 52.5, reach: 5.4 } as const;
+export const COURT = { angle: 55, r: 52.5, reach: 4.5 } as const;
 /** The viaduct from the north tunnel to the hill. */
 export const VIADUCT = { angle: 270, from: 62, to: 23, top: 10, half: 1.7, span: 6.5 } as const;
 
 export type Kind =
   | "house-a" | "house-b" | "house-c" | "house-d" | "house-ruin" | "facade" | "mound" | "tower" | "tower-broken" | "beacon" | "gate" | "bridge" | "bridge-broken"
-  | "stoa" | "stoa-broken" | "statue" | "statue-queen" | "statue-fallen" | "column" | "column-broken" | "drum" | "block" | "lamp" | "crystal";
+  | "stoa" | "stoa-broken" | "statue" | "statue-queen" | "statue-fallen" | "column" | "column-broken" | "drum" | "block" | "lamp" | "crystal" | "crack";
 export interface Piece {
   kind: Kind;
   x: number; y: number; z: number;
@@ -67,6 +67,20 @@ export const facing = (deg: number, way: "in" | "out"): number => {
   return Math.atan2(-x, -z);
 };
 
+/** The lowest the roof comes over a place and `r` metres round it, metres over the hall's floor. */
+function roofAt(x: number, z: number, r: number): number {
+  let low = 46;
+  for (let i = 0; i < 13; i++) {
+    const k = i ? (i % 2 ? r : r * 0.5) : 0, [dx, dz] = polar(i * 30, k);
+    let y = 20;
+    while (y < low && distance(ORIGIN.x + x + dx, ORIGIN.y + y, ORIGIN.z + z + dz) > 0) y += 0.25;
+    low = y;
+  }
+  return low;
+}
+/** The cracks in the roof that let the day in: where, how wide, and the place on the ground each shines at. */
+export const CRACKS = ([[-22, 3, 9, 5, 0], [-42, -32, 6.5, -44, -24], [34, 26, 8, 38, 32], [16, -42, 7, 22, -48]] as const).map(([x, z, r, tx, tz]) => ({ x, y: roofAt(x, z, r * 0.8), z, r, to: { x: tx, z: tz } }));
+
 /** Bridges over the canals: the angle, and which canal. */
 export const BRIDGES: readonly { at: number; over: "inner" | "outer"; broken?: true }[] = [
   { at: 35, over: "inner" }, { at: 325, over: "inner" }, { at: 90, over: "inner", broken: true },
@@ -92,7 +106,7 @@ function build(): Piece[] {
   put("statue", -35.5, A.top, -8.4, Math.PI / 2);
   put("statue-queen", -35.5, A.top, 8.4, Math.PI / 2);
   const fallen = polar(208, 43.5);
-  put("statue-fallen", fallen[0], 0.6, fallen[1], facing(208, "out") + 1.2);
+  put("statue-fallen", fallen[0], 0.6, fallen[1], facing(208, "out"));
   // Over the grand canal, inside the gate.
   put("bridge", -51, B.top, 0, Math.PI / 2, [1.25, 1, 1]);
 
@@ -183,6 +197,8 @@ function build(): Piece[] {
     put("crystal", x, 0, z, hash(i, 303) * 6.28, [big, big, big]);
   }
   for (const side of [-1, 1]) for (let x = -56; x < -33; x += 5.7) if (x < -B.inner - 1 || x > -A.outer + 1) put("crystal", x, 0, side * (GRAND - 0.4), x, [0.8, 0.8, 0.8]);
+  for (const [i, c] of CRACKS.entries()) put("crack", c.x, c.y - 1.6, c.z, i * 1.9, [c.r / 5, 1, c.r / 5]);
+  for (const a of [20, 110, 200, 290]) { const [x, z] = polar(a, COURT.reach - 0.1); lamp(cx + x, B.top, cz + z); }
   // What has come down: drums, blocks and columns on the canals' beds and the terraces.
   for (let i = 0; i < 130; i++) {
     const deg = hash(i, 201) * 360, where = hash(i, 202), r = where < 0.35 ? 26 + hash(i, 203) * 4 : where < 0.75 ? 41 + hash(i, 203) * 5 : 59.5 + hash(i, 203) * 4;

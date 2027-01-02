@@ -500,11 +500,31 @@ def crystal(b):
             b.lathe([(r * 0.8, 0), (r, h * 0.72), (0.0, h)], 6, "nacre", (0.5, 0.95, 0.9), sharp=1, glow=254)
 
 
+def crack(b):
+    """A rent in the cavern's roof, seen from below: a collar of broken rock, the day in it. Ten metres across; it faces down."""
+    n = 11 if b.far else 26
+    a = np.linspace(0, TAU, n + 1)[:-1]
+    long = lambda t: 1 / math.hypot(math.cos(t), math.sin(t) * 1.6)
+    hole = [(math.cos(t) * 4.2 * long(t) * (1 + 0.16 * math.sin(5 * t + 1) + 0.12 * math.sin(11 * t)), math.sin(t) * 4.2 * long(t) * (1 + 0.16 * math.sin(5 * t + 1) + 0.12 * math.sin(11 * t))) for t in a]
+    with b.at(x=-math.pi / 2):
+        # (-z of this frame looks down)
+        rings = []
+        for out, up, k in ((1.0, 1.6, 0), (1.0, -0.1, 1), (1.25, -0.6, 2), (1.8, 0.5, 3), (2.5, 5.5, 4)):
+            rings.append([(x * out + (0.3 * math.sin(i * 2.3 + k) if k else 0), y * out * (1 + 0.1 * k) + (0.3 * math.cos(i * 1.7 + k) if k else 0), up + (0.3 * math.sin(i * 3.1 + k * 2) if k else 0)) for i, (x, y) in enumerate(hole)])
+        P = np.array([r + [r[0]] for r in rings])
+        b.grid(P, [[(i * 0.45, k * 0.8) for i in range(n + 1)] for k in range(5)], "core", (0.6, 0.62, 0.66), closed=True, flip=False)
+        g = b.nrm[-1]
+        if g[n + 1 + 2 * (n + 1)] @ np.array(b.m.to_3x3())[:, 2] > 0:
+            b.nrm[-1], b.tris[-1] = -g, b.tris[-1][:, ::-1]
+        p = [(x * 1.05, y * 1.05, 1.0) for x, y in hole]
+        b.add([(0, 0, 1.0)] + p, [(0, 0, -1)] * (n + 1), [(x / 5, y / 5) for x, y, _ in [(0, 0, 0)] + p], [(0, k + 1, (k + 1) % n + 1) for k in range(n)], "nacre", glow=252)
+
+
 def models():
     """name, maker, where the ground lies (for how open each vertex is)."""
     return [
         ("house-a", house_a, 0), ("house-b", house_b, 0), ("house-c", house_c, 0), ("house-d", house_d, 0), ("house-ruin", house_ruin, 0), ("facade", facade, 0), ("mound", mound, None),
         ("tower", tower, 0), ("tower-broken", tower_broken, 0), ("beacon", beacon, 0), ("gate", gate, 0), ("bridge", bridge, None), ("bridge-broken", lambda b: bridge(b, True), None),
         ("stoa", stoa, 0), ("stoa-broken", lambda b: stoa(b, True), 0), ("column", column, 0), ("column-broken", lambda b: column(b, True), 0),
-        ("drum", drum, None), ("block", block, None), ("lamp", lamp, None), ("crystal", crystal, None),
+        ("drum", drum, None), ("block", block, None), ("lamp", lamp, None), ("crystal", crystal, None), ("crack", crack, None),
     ]

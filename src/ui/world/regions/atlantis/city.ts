@@ -5,17 +5,21 @@ import { BatchedMesh, Group, Matrix4, Quaternion, Euler, Vector3, Vector4 } from
 import type { Kit } from "./kit.ts";
 import { lamplightMap } from "./lamplight.ts";
 import { ORIGIN, PIECES } from "./plan.ts";
-import { BLEND, cityMaterial, instanceCode } from "./stone.ts";
+import { cityMaterial, instanceCode } from "./stone.ts";
 
 /** Metres at which a kind hands over to its simple form: the larger it is, the further. */
 const HAND_OVER: Record<string, number> = { statue: 62, "statue-queen": 62, "statue-fallen": 58, tower: 72, "tower-broken": 62, beacon: 84, gate: 62, facade: 46, lamp: 26, crystal: 26, drum: 26, block: 400, mound: 40 };
-const handOver = (kind: string) => HAND_OVER[kind] ?? 42;
+const handOver = (kind: string) => HAND_OVER[kind] ?? 46;
+/** A piece goes back to its full form this much nearer than it left it, so one on the border does not flicker. */
+const BACK = 4;
+/** Seconds the two forms take to dissolve into each other. */
+const DISSOLVE = 0.9;
 
 export interface City {
   group: Group;
   mesh: BatchedMesh;
-  /** Shows each piece in the form its distance from the eye asks for. */
-  look(eye: Vector3): void;
+  /** Shows each piece in the form its distance from the eye asks for. At once without `seconds` (an arrival). True while any is changing. */
+  look(eye: Vector3, seconds?: number): boolean;
   dispose(): void;
 }
 
@@ -31,7 +35,7 @@ export function buildCity(kit: Kit): City {
   const ids = new Map<string, [number, number]>();
   for (const [name, { near, far }] of kit.pieces) ids.set(name, [mesh.addGeometry(near), far ? mesh.addGeometry(far) : -1]);
   const m = new Matrix4(), at = new Vector3(), turn = new Quaternion(), size = new Vector3(), e = new Euler(), own = new Vector4();
-  const pairs: { near: number; far: number; x: number; y: number; z: number; over: number }[] = [];
+  const pairs: { near: number; far: number; x: number; y: number; z: number; over: number; simple: boolean; gone: number; seed: number; tint: number[] }[] = [];
   for (const name of fixed) {
     const id = mesh.addInstance(ids.get(name)![0]);
     mesh.setMatrixAt(id, m.makeScale(kit.reach, kit.reach, kit.reach));
@@ -48,9 +52,9 @@ export function buildCity(kit: Kit): City {
     for (const [id, simple] of [[near, false], [far, true]] as const) {
       if (id < 0) continue;
       mesh.setMatrixAt(id, m);
-      mesh.setColorAt(id, own.set(warm[0]!, warm[1]!, warm[2]!, instanceCode(over, simple, s)));
+      mesh.setColorAt(id, own.set(warm[0]!, warm[1]!, warm[2]!, instanceCode(0, simple, s)));
     }
-    if (far >= 0) pairs.push({ near, far, x: ORIGIN.x + p.x, y: ORIGIN.y + p.y, z: ORIGIN.z + p.z, over });
+    if (far >= 0) pairs.push({ near, far, x: ORIGIN.x + p.x, y: ORIGIN.y + p.y, z: ORIGIN.z + p.z, over, simple: false, gone: -1, seed: s, tint: warm });
   }
   for (const { near, far } of kit.pieces.values()) { near.dispose(); far?.dispose(); }
   const group = new Group();
@@ -58,12 +62,22 @@ export function buildCity(kit: Kit): City {
   group.add(mesh);
   return {
     group, mesh,
-    look(eye) {
+    look(eye, seconds) {
+      let changing = false;
       for (const p of pairs) {
         const d = Math.hypot(eye.x - p.x, eye.y - p.y, eye.z - p.z);
-        mesh.setVisibleAt(p.near, d < p.over + BLEND);
-        mesh.setVisibleAt(p.far, d > p.over - BLEND);
+        p.simple = d > p.over - (p.simple ? BACK : 0);
+        const to = Number(p.simple), was = p.gone;
+        if (was === to) continue;
+        p.gone = seconds === undefined || was < 0 ? to : to > was ? Math.min(to, was + seconds / DISSOLVE) : Math.max(to, was - seconds / DISSOLVE);
+        changing ||= p.gone !== to;
+        mesh.setVisibleAt(p.near, p.gone < 1);
+        mesh.setVisibleAt(p.far, p.gone > 0);
+        mesh.setColorAt(p.near, own.set(p.tint[0]!, p.tint[1]!, p.tint[2]!, instanceCode(p.gone, false, p.seed)));
+        // The simple form is whole at 0 and gone at 1 of its own count, the other way round.
+        mesh.setColorAt(p.far, own.set(p.tint[0]!, p.tint[1]!, p.tint[2]!, instanceCode(p.gone < 1 ? 1 - p.gone : 0, true, p.seed)));
       }
+      return changing;
     },
     dispose() { mesh.dispose(); material.dispose(); lamps.dispose(); kit.dispose(); group.removeFromParent(); },
   };

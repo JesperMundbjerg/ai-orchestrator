@@ -42,7 +42,7 @@ def step(t, a, b):
     return t * t * (3 - 2 * t)
 
 
-def body(p):
+def body(p, queen=False):
     """Robe, belt, chest, mantle and arms: everything below the neck. Metres, the feet at y 0."""
     x, y, z = p[..., 0], p[..., 1], p[..., 2]
     a = np.arctan2(x, -z)
@@ -90,7 +90,7 @@ def body(p):
     lip = np.clip((fy - 0.55 + 1.9 * fx * fx), 0, 1)
     m += 0.13 * lip - 0.05
     m = smax(m, 0.9 - y + 0.12 * np.sin(a * 9), 0.1)
-    m = smax(m, -(z + 0.32 + (10.2 - y) * 0.03) - 2.4 * step(y + 0.9 * np.abs(x) / 1.9, 9.7, 11.0), 0.12)
+    m = smax(m, -(z + 0.32 + (10.2 - y) * 0.03) - (2.4 * step(y, 9.9, 10.8) if queen else 2.4 * step(y + 0.9 * np.abs(x) / 1.9, 9.7, 11.0)), 0.12)
     m = smax(m, y - 11.15, 0.2)
     d = smin(d, m, 0.06)
     # A collar of beads.
@@ -182,7 +182,7 @@ def head(p, queen=False):
             d = np.minimum(d, egg(p, (s * 0.9, 12.3, -0.42), (0.13, 0.17, 0.13)))
         for k in range(15):
             t = (k - 7) / 7
-            d = np.minimum(d, egg(p, (t * 0.86, 10.5 - 0.75 * (1 - t * t), -1.12 - 0.18 * (1 - t * t)), (0.11, 0.11, 0.11)))
+            d = np.minimum(d, egg(p, (t * 0.8, 10.62 - 0.5 * (1 - t * t), -1.16 - 0.12 * (1 - t * t)), (0.13, 0.13, 0.13)))
     else:
         d = smin(d, lock, 0.08)
     # Long braids before the shoulders, hair at the back.
@@ -193,7 +193,7 @@ def head(p, queen=False):
                 e = curve([(s * 0.9, 13.0, 0.0), (s * (1.12 + o), 12.1, -0.2), (s * (1.3 + o * 1.3), 11.2, -0.72), (s * (1.05 + o * 1.4), 10.3, -1.2), (s * (1.0 + o), 9.45, -1.2)], 14)
                 for j in range(14):
                     w = np.array((0.09 * math.sin(j * 1.1 + o * 9), 0, 0)), np.array((0.09 * math.sin((j + 1) * 1.1 + o * 9), 0, 0))
-                    d = smin(d, capsule(p, e[j] + w[0], e[j + 1] + w[1], 0.17, 0.16), 0.06)
+                    d = smin(d, capsule(p, e[j] + w[0], e[j + 1] + w[1], 0.2, 0.19), 0.13)
         for j in range(15):
             swell = 0.17 + 0.045 * math.sin(j * 2.1)
             d = smin(d, capsule(p, c[j], c[j + 1], swell, 0.17 + 0.045 * math.sin((j + 1) * 2.1)), 0.05)
@@ -300,7 +300,7 @@ def figure(queen=False):
     mine = _made.setdefault(queen, {})
     if not mine:
         turn = np.array((-1.0, 1, 1)) if queen else np.ones(3)
-        body_ = lambda p: body(p * turn)
+        body_ = lambda p: body(p * turn, queen)
         head_ = lambda p: head(p, queen)
         bv, bt = nets(body_, np.array([-3.3, -0.3, -2.7]), np.array([3.3, 11.6, 2.3]), 0.062)
         hv, ht = nets(head_, np.array([-2.6, 8.9, -1.9]), np.array([2.6, 16.0, 1.5]), 0.04)
@@ -356,18 +356,18 @@ def fallen(b):
     def cap(y, way):
         G = np.array([[(math.cos(q) * 1.28 * k, y + way * (0.5 * (1 - k) + 0.12 * math.sin(q * 3 + k * 5)), math.sin(q) * 1.0 * k) for q in a] for k in (1, 0.55, 0.0)])
         b.grid(G, G[:, :, [0, 2]] / 2.2, "core", closed=True, flip=way < 0)
-    with b.at(x=0.1, z=math.pi / 2 - 0.05, y=0.35, at=(-1.2, 1.0, 2.2)):
+    with b.at(x=math.pi / 2 + 0.06, y=math.pi / 2 - 0.3, z=0.5, at=(-1.9, 1.0, -0.7)):
         with b.at(at=(0, -cut, 0)):
             half(bv, bt, bn, True, body)
             cap(cut - 0.1, 1)
-    with b.at(x=-(math.pi / 2 - 0.2), y=math.pi / 2 + 0.25, z=0.12, at=(2.2, 0.55, 0.6)):
+    with b.at(x=math.pi / 2 - 0.2, y=math.pi / 2 + 0.16, z=-0.28, at=(0.6, 0.75, 0.5)):
         with b.at(at=(0, -cut, 0)):
             half(bv, bt, bn, False, body)
             b.solid(hv, ht, "carved", normals=hn)
             cap(cut + 0.25, -1)
     for k in range(4 if b.far else 9):
-        b.rubble((rng.uniform(-3, 3), 0.2, rng.uniform(-2, 3.4)), rng.uniform(0.5, 1.6, 3), "core" if k % 2 else "carved", seed=k + 200)
-    with b.at(z=math.pi / 2 - 0.05, y=-0.5, at=(5.5, 0.15, -3.4)):
+        b.rubble((rng.uniform(-3, 2), 0.2, rng.uniform(-2.6, 2.6)), rng.uniform(0.5, 1.6, 3), "core" if k % 2 else "carved", seed=k + 200)
+    with b.at(z=math.pi / 2 - 0.05, y=-0.5, at=(6.5, 0.15, -2.6)):
         b.tube([(0, 0, 0), (0, 8.5, 0)], 0.115, 5 if b.far else 9, "bronze", GILT)
         b.tube([(-0.95, 8.2, 0), (0.95, 8.2, 0)], 0.13, 5 if b.far else 8, "bronze", GILT)
         for s in (-1, 0, 1):

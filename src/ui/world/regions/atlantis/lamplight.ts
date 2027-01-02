@@ -26,7 +26,7 @@ export function lamplight(): Uint8Array<ArrayBuffer> {
     else if (p.kind.startsWith("statue") && p.kind !== "statue-fallen") shine(p.x - 2.2, p.y + 10, p.z, 0.25, 5);
     else if (p.kind === "facade" || (p.kind.startsWith("house") && p.kind !== "house-ruin" && p.seed > 0.35)) shine(p.x - Math.sin(p.yaw) * 3, p.y + 1.8, p.z - Math.cos(p.yaw) * 3, 0.2 + p.seed * 0.15, 6.5);
   }
-  shine(PEARL.x - 1, PEARL.y - 1, PEARL.z, 0.4, 15);
+  shine(PEARL.x, PEARL.y + 2, PEARL.z, 0.62, 24);
   const out = new Uint8Array(cells * cells * 4);
   for (let k = 0; k < sum.length; k++) {
     const s = Math.round(255 * Math.min(1, Math.sqrt(sum[k]!)));

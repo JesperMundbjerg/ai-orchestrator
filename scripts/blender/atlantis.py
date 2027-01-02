@@ -55,7 +55,9 @@ def main():
         for far in (False, True) if (name, make, ground) in both else (False,):
             b = Build(seed, far)
             make(b)
-            m = b.finish(ground, ambient=not QUICK, rays=24 if far else 40)
+            m = b.finish(ground, ambient=not QUICK and name not in ("at-stairs", "crack"), rays=24 if far else 40)
+            # No day reaches under the hill.
+            m["under"] = np.full(len(m["pos"]), float(name == "at-vault"))
             assert len(m["pos"]) < 65536, name
             assert np.abs(m["pos"]).max() < REACH and m["uv"].max() < UV, (name, m["uv"].max())
             parts.append(m)
@@ -75,7 +77,7 @@ def main():
     uv = np.round(np.clip(cat("uv"), 0, UV) / UV * 65535).astype("<u2")
     colour = np.round(np.clip(np.column_stack([cat("tint") / TINT, cat("open")]), 0, 1) * 255).astype("u1")
     stuff = np.zeros((verts, 4), dtype="u1")
-    stuff[:, 0], stuff[:, 1] = cat("layer"), np.round(cat("glow"))
+    stuff[:, 0], stuff[:, 1], stuff[:, 2] = cat("layer"), np.round(cat("glow")), cat("under")
     index = np.concatenate([m["index"].reshape(-1) for m in parts]).astype("<u2")
     streams = [pos, normals, uv, colour, stuff, index]
     with tempfile.TemporaryDirectory() as folder:
