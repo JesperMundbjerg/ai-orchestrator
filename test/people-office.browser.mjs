@@ -43,26 +43,29 @@ async function cost(page) {
   await page.waitForTimeout(4000);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Performance.enable");
-  const read = async () => ({ task: (await cdp.send("Performance.getMetrics")).metrics.find((m) => m.name === "TaskDuration").value, frames: await page.evaluate(() => window.__office().store.gl.info.render.frame) });
+  const read = async () => ({ task: (await cdp.send("Performance.getMetrics")).metrics.find((m) => m.name === "TaskDuration").value, frames: await page.evaluate(() => window.__office().store.gl.info.render.frame) }), drawn = new Map();
   const a = await read();
   await page.waitForTimeout(10_000);
   const b = await read(), gpu = [];
   for (let i = 0; i < 60; i++) {
-    const ns = await page.evaluate(async () => {
+    const [ns, calls, triangles] = await page.evaluate(async () => {
       const { store } = window.__office(), gl = store.gl.getContext(), ext = gl.getExtension("EXT_disjoint_timer_query_webgl2"), q = gl.createQuery();
       gl.beginQuery(ext.TIME_ELAPSED_EXT, q);
       store.advance(performance.now());
       gl.endQuery(ext.TIME_ELAPSED_EXT);
+      const { calls, triangles } = store.gl.info.render;
       for (let k = 0; k < 100 && !gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE); k++) await new Promise((r) => setTimeout(r, 5));
-      return gl.getQueryParameter(q, gl.QUERY_RESULT);
+      return [gl.getQueryParameter(q, gl.QUERY_RESULT), calls, triangles];
     });
+    drawn.set(calls, triangles);
     gpu.push(ns / 1e6);
   }
   await cdp.detach();
   gpu.sort((x, y) => x - y);
-  const info = await page.evaluate(() => { const i = window.__office().store.gl.info.render; return { calls: i.calls, triangles: i.triangles }; });
+  // Some frames also draw the shadows anew: the frame with the fewest calls, and the one with the most.
+  const by = [...drawn].sort((x, y) => x[0] - y[0]), [least, most] = [by[0], by.at(-1)];
   const round = (x) => Math.round(x * 100) / 100;
-  return { framesPerSecond: round((b.frames - a.frames) / 10), pageMsPerSecond: round((b.task - a.task) * 100), pageMsPerFrame: round(((b.task - a.task) * 1000) / (b.frames - a.frames)), gpuMs: round(gpu[30]), gpuP90: round(gpu[54]), ...info };
+  return { framesPerSecond: round((b.frames - a.frames) / 10), pageMsPerSecond: round((b.task - a.task) * 100), pageMsPerFrame: round(((b.task - a.task) * 1000) / (b.frames - a.frames)), gpuMs: round(gpu[30]), gpuP90: round(gpu[54]), calls: least[0], triangles: least[1], withShadows: { calls: most[0], triangles: most[1] } };
 }
 
 /** Somebody walks over with a folder and says something, and you say something to somebody beside them; waits till they stand there. */
