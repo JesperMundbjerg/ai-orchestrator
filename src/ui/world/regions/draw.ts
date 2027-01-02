@@ -111,5 +111,5 @@ export const DRAWINGS: readonly Drawing[] = [
   // A world's builder puts its own module here: () => import("./atlantis/Draw.tsx").
   along("glow-cavern", plain("glow-cavern")),
   along("atlantis", plain("atlantis")),
-  along("the-deep", plain("the-deep")),
+  along("the-deep", () => import("./the-deep/Draw.tsx")),
 ];

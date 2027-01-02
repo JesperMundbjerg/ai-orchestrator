@@ -8,7 +8,7 @@ import { BASIN, carved, LINES, MOUTHS, RIM, WORLDS, type Mouth, type WorldId } f
 const WORLD_BUDGET: Budget = { calls: 220, triangles: 250000, instances: 4000 };
 
 /** The worlds their builders have made. Only these have their place in the Areas menu: a builder adds their own with their drawing (regions/draw.ts). The others can be swum to. */
-export const BUILT: readonly WorldId[] = [];
+export const BUILT: readonly WorldId[] = ["the-deep"];
 
 const around = (id: WorldId): Bounds => { const h = WORLDS[id], r = h.reach + 4; return { minX: h.x - r, maxX: h.x + r, minZ: h.z - r, maxZ: h.z + r }; };
 const places: Partial<Record<WorldId, Area["place"]>> = {};
