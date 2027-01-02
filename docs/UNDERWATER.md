@@ -26,16 +26,18 @@ A hall is an ellipsoid cut flat at `floor`; at the floor its free radius is abou
 4. Compile off to the side (`gl.compileAsync`) before you show it. Add no three.js lights.
 5. Your region's entry (bounds, Areas place, budget) is in `regions/deep/region.ts`. The budget is a ceiling for the whole drawing; the view's own is 120 calls and 250k triangles.
 
-The walls, in your own material, built in a worker and added one chunk a frame, nearest first:
+The walls, in your own stone ([UNDERWATER-LOOK.md](UNDERWATER-LOOK.md)), built in a worker and added one chunk a frame, nearest first, only as far ahead as you ask:
 
 ```ts
-const walls = buildWalls("atlantis", material, { near: camera.position.toArray(), added: invalidate });
-root.add(walls.group);      // walls.done resolves when the last chunk is in
-walls.within(camera.position, sight.metres); // each frame: only the chunks the haze lets through
+const walls = buildWalls("atlantis", rockMaterial({ life: 0.4 }, { baked: true }), { added: invalidate });
+root.add(walls.group);                       // walls.done resolves when all that is near is in
+walls.near(camera.position, sight.metres);   // each frame: builds ahead, and hides what the haze does
 // on unmount: walls.dispose(), and your material
 ```
 
-`cell` changes the grain (1 to 2 m by default), `each(geometry, chunk)` adds an attribute of your own. Normals are smooth and agree across chunks. Until you have a drawing, `plain` in `regions/deep/Draw.tsx` shows plain grey walls.
+`cell` and `ledges` change the grain (`GRAIN` in `networkWalls.ts` has each space's own), `each(geometry, chunk)` adds an attribute of your own. The ledges stand at most 0.3 m into the water, and are nearly gone on a hall's floor and where a tunnel comes in. Until you have a drawing, `plain` in `regions/deep/Draw.tsx` shows the bare walls.
+
+Daylight comes in by `LIGHTS` (`regions/deep/holes.ts`): the mouths, and a crack at the top of each blind shaft. A broken ceiling adds its own there, since the walls' baked light is worked out from the same list.
 
 ## Where the swimmer is: `regions/deep/route.ts`
 

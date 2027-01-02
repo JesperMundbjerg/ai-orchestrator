@@ -65,7 +65,7 @@ try {
   for (const [id, label] of [["atlantis", "Atlantis"], ["glow-cavern", "The glowing cavern"], ["the-deep", "The deep"]]) {
     await page.getByRole("button", { name: /Areas/ }).first().click();
     await page.getByText(label, { exact: true }).first().click();
-    await delay(6000);
+    await delay(9000);
     const s = await swim(), { calls, triangles } = await page.evaluate(() => window.__wilds.read());
     assert.equal(s.space, id, `${label}: ${JSON.stringify(s)}`);
     assert.ok(s.buried && s.drawn.some((n) => n.startsWith("founder-dive-gear")) && !s.drawn.some((n) => n.startsWith("Wilds") || n.startsWith("Beach") || n.startsWith("Office")), `${label} draws ${s.drawn.join()}`);
@@ -74,6 +74,9 @@ try {
     await shot(`6-areas-${id}`);
   }
 
+  // Back on the land for a while, all of it is let go again.
+  await pose({ x: 0, z: 30, yaw: 0 });
+  await delay(21500);
   // The frames' own record: how far the animal and the camera went between two frames.
   await page.evaluate(() => {
     window.__log = [];
@@ -88,8 +91,11 @@ try {
   await page.mouse.click(640, 360);
   const pond = MOUTHS.find((m) => m.id === "pond"), east = MOUTHS.find((m) => m.id === "east");
   await pose({ x: pond.x - 14, z: pond.z, yaw: Math.PI / 2 });
-  await delay(1200);
+  await delay(2500);
   await shot("1-over-the-pond");
+  // By the shore the mouth's own shaft is ready before the dive, and no more than that.
+  const shore = await swim(), shaft = shore.walls.find((w) => w.name === "Deep — tunnels")?.walls ?? 0;
+  assert.ok(shaft >= 2 && shaft <= 30, `the shaft is in, and little else: ${shaft} chunks`);
   await page.evaluate(() => { window.__log.length = 0; });
 
   const line = (id, back) => { const l = LINES.find((q) => q.id === id), p = []; for (let i = 0; i < l.at.length; i += 12) p.push([l.at[i], l.at[i + 1], l.at[i + 2]]); p.push([...l.at.slice(-4, -1)]); return back ? p.reverse() : p; };
@@ -111,7 +117,14 @@ try {
       const mark = s.at[1] < WATER - 1 && s.in === "lake" ? "2-under-in-the-pond" : s.in === "network" ? `3-${s.space}` : null;
       const late = s.in === "lake" && seen.has("3-atlantis") ? "4-up-in-the-east-lake" : mark;
       if (late && !seen.has(late)) { seen.add(late); await shot(late); results.shots[late] = s; }
-      if (s.space === "atlantis" && i > way.length / 2 && !seen.has("3-hall")) { seen.add("3-hall"); await shot("3-hall"); results.hall = { ...s, ...await page.evaluate(() => { const { calls, triangles } = window.__wilds.read(); return { calls, triangles }; }) }; }
+      if (s.space === "atlantis" && i > way.length / 2 && !seen.has("3-hall")) {
+        seen.add("3-hall");
+        await keys(new Set());
+        // F turns the torch off in the dark, and on again.
+        await page.keyboard.press("KeyF"); await delay(1800);
+        const off = (await swim()).torch;
+        await page.keyboard.press("KeyF"); await delay(1200);
+        assert.ok(off < 0.05 && (await swim()).torch > 0.9, `F: ${off}`); await shot("3-hall"); results.hall = { ...s, ...await page.evaluate(() => { const { calls, triangles } = window.__wilds.read(); return { calls, triangles }; }) }; }
       if (far < 2.6) break;
       const flat = Math.hypot(d[0], d[2]), yaw = flat < 1 ? 0 : wrap(Math.atan2(d[0], -d[2]) - Math.atan2(s.nose[0], -s.nose[2])), pitch = Math.min(0.9, Math.asin(d[1] / far)) - Math.asin(Math.max(-1, Math.min(1, s.nose[1])));
       const want = new Set();
@@ -148,12 +161,14 @@ try {
   assert.ok(worst.animal < 14, `the animal never jumps (${worst.animal} m/s)`);
   assert.ok(results.hall?.buried, "deep in the hall the land is left out");
   assert.ok(results.hall.drawn.some((n) => n.startsWith("founder-dive-gear")) && !results.hall.drawn.some((n) => n.startsWith("Wilds") || n.startsWith("Beach")), `${results.hall.drawn.join()}: and the dive gear is still drawn there`);
+  assert.ok(results.hall.torch > 0.9, `the torch burns in the hall by itself (${results.hall.torch})`);
   // Left well behind, the caves are let go.
   await pose({ x: 0, z: 30, yaw: 0 });
-  await delay(21500);
+  await delay(27000);
   const gone = await swim();
   assert.deepEqual(Object.values(gone.mounted), [false, false, false, false], "let go after the swim");
-  assert.ok(!gone.walls.some((w) => w.name !== "Deep — waters" && w.walls), JSON.stringify(gone.walls));
+  assert.ok(!gone.walls.some((w) => !w.name.startsWith("Deep — water") && w.walls), JSON.stringify(gone.walls));
+  assert.ok(!gone.walls.some((w) => w.name === "Deep — water"), "and the look with them");
   assert.deepEqual(errors, []);
   const video = page.video();
   await context.close();

@@ -7,6 +7,7 @@ import { WORLD } from "./regions/index.ts";
 import { diveFloor } from "./regions/beach/dive.ts";
 import { mouthNear } from "./regions/deep/network.ts";
 import { divable, easeReach, lensUnder, reachOf, settleIn, swim } from "./regions/deep/swim.ts";
+import { deep } from "./regions/deep/look/state.ts";
 import { benchOf, benchSit } from "./regions/beach/benchSit.ts";
 import { WALL_H, type Vec2 } from "./spatial.ts";
 import type { Rect } from "./building.ts";
@@ -233,6 +234,8 @@ export function Player({ bounds, outline, door, start, fly, onCover }: { bounds:
       stir.current();
       if (e.code === "Equal" || e.code === "NumpadAdd") zoom(1 / ZOOM_KEY);
       if (e.code === "Minus" || e.code === "NumpadSubtract") zoom(ZOOM_KEY);
+      // Under water F turns the torch on or off (avatars/torch.ts); by itself it follows the dark.
+      if (e.code === "KeyF" && !e.repeat && keyed.current.under) deep.torch.press();
       if (e.code.startsWith("Arrow")) e.preventDefault();
     };
     const keyup = (e: KeyboardEvent) => keys.current.delete(e.code);

@@ -1,9 +1,9 @@
 // The drawing under water outside the beach's reef: the view in every lake and cave (`Waters`), and
-// plain grey walls for each space of the network (`plain`) until its builder's own drawing takes
-// over (regions/draw.ts). Everything here costs nothing while the eye is above the water.
+// the walls of each space of the network in the shared look's stone (`plain`), which a world's
+// builder's own drawing takes over (regions/draw.ts). Everything here costs nothing while the eye is above the water.
 import { useFrame, useThree } from "@react-three/fiber";
-import { useEffect, useMemo, useRef } from "react";
-import { Color, Group, MeshStandardMaterial, type Object3D, type Scene } from "three";
+import { useEffect, useRef } from "react";
+import { BufferAttribute, BufferGeometry, Color, Group, Mesh, type Object3D, type Scene } from "three";
 import type { Rect } from "../../building.ts";
 import { usePace } from "../../Pace.tsx";
 import { ground, WATER } from "../../wilds/land.ts";
@@ -11,7 +11,13 @@ import { dive, submerged, waterFog } from "../beach/dive.ts";
 import { airBack, buildUnderwater, waterIn } from "../beach/Underwater.ts";
 import { reefUniforms } from "../beach/UnderwaterShaders.ts";
 import { WORLD } from "../index.ts";
-import type { SpaceId } from "./network.ts";
+import { LIGHTS } from "./holes.ts";
+import { openings } from "./look/daylight.ts";
+import { rockMaterial, type RockLook } from "./look/rock.ts";
+import { deep } from "./look/state.ts";
+import { restLook, stepLook, warmLook } from "./look/uniforms.ts";
+import { deepView, type DeepView } from "./look/view.ts";
+import { mouthNear, type SpaceId } from "./network.ts";
 import { buildWalls, type Walls } from "./networkMesh.ts";
 import { eye as deepEye, toDay } from "./route.ts";
 
@@ -52,77 +58,122 @@ function hideLand(scene: Scene): () => void {
 }
 
 /** How far the water lets the eye see now, metres: walls further off are not drawn. */
-export const sight = { metres: 60 };
+export const sight = { metres: 45 };
+/** The look's openings are registered this far beyond a mouth's basin, where they still give full daylight; further out in a lake it is open water, as light everywhere. */
+const BY_MOUTH = 3;
+const REST_MS = 25_000;
+/** Seconds for the look to take the animal over as it goes under, and to give it back. */
+const INSIDE_S = 0.35;
+/** The dusk of a lake gives way to a cave's own light over this many metres past its mouth. */
+const DUSK = 14;
 
-/** The view under water everywhere but over the beach's reef, which has its own (beach/Reef.tsx). */
+/** The view under water everywhere: in the lakes over the land's own light, in the caves by the shared look (look/). The beach's reef keeps its own (beach/Reef.tsx). */
 export function Waters({ office }: { office: Rect }) {
   const { scene, camera, gl } = useThree();
   const pace = usePace();
   const officeKey = JSON.stringify(office);
-  const built = useRef<{ view: ReturnType<typeof buildUnderwater>; root: Group; uniforms: ReturnType<typeof reefUniforms>; ready: boolean } | null>(null);
-  const state = useRef({ under: false, colour: new Color(), me: {}, fog: { r: 0, g: 0, b: 0, near: 0, far: 0 } });
+  const built = useRef<{ lake: ReturnType<typeof buildUnderwater>; root: Group; uniforms: ReturnType<typeof reefUniforms>; ready: boolean; cave: DeepView | null; caveReady: boolean } | null>(null);
+  const state = useRef({ under: false, near: 0, colour: new Color(), me: {}, fog: { r: 0, g: 0, b: 0, near: 0, far: 0 } });
   useEffect(() => hideLand(scene), [scene]);
   useEffect(() => {
     const uniforms = reefUniforms(WATER), root = new Group();
     root.name = "Deep — waters";
     // The reef's own view, without a reef: the surface from below, the shafts and the tint. Its seabed and vents stay at the reef.
-    const view = buildUnderwater(scene, camera, { x: 0, z: 0 }, 1, WATER, 120, uniforms, (x, z) => ground(x, z, office), []);
-    for (const o of [...view.group.children]) if (o.name.endsWith("bubbles")) o.visible = false;
-    root.add(view.group);
+    const lake = buildUnderwater(scene, camera, { x: 0, z: 0 }, 1, WATER, 120, uniforms, (x, z) => ground(x, z, office), []);
+    for (const o of lake.group.children) if (o.name.endsWith("bubbles")) o.visible = false;
+    root.add(lake.group);
     scene.add(root);
-    const b: NonNullable<typeof built.current> = { view, root, uniforms, ready: false };
+    const b: NonNullable<typeof built.current> = { lake, root, uniforms, ready: false, cave: null, caveReady: false };
     built.current = b;
     gl.compileAsync(root, camera, scene).catch(() => {}).finally(() => { b.ready = true; });
     root.visible = false;
     const s = state.current;
-    return () => { airBack(scene, s.me); view.dispose(); scene.remove(root); built.current = null; s.under = false; };
+    return () => {
+      airBack(scene, s.me);
+      lake.dispose(); b.cave?.dispose();
+      if (b.cave) { scene.remove(b.cave.group); restLook(); }
+      openings.set([]);
+      deep.inside = 0;
+      scene.remove(root); built.current = null; s.under = false;
+    };
   }, [scene, camera, gl, officeKey]);
-  useFrame(() => {
+  useFrame((_, dt) => {
     const b = built.current, s = state.current, p = camera.position;
     if (!b) return;
-    // --- deep-light's look takes over from here: in a cave (`cave` true) this is a plain dark fog. ---
-    const at = deepEye.at, cave = at.in === "network";
-    const wet = p.y < WATER && (cave || ground(p.x, p.z, office) < WATER) && !(dive.site && !cave && submerged(dive.site, p.x, p.y, p.z));
-    if (!wet) {
+    const at = deepEye.at, cave = at.in === "network", wet = p.y < WATER && (cave || ground(p.x, p.z, office) < WATER);
+    deep.eye.x = p.x; deep.eye.y = p.y; deep.eye.z = p.z;
+    deep.inside = Math.max(0, Math.min(1, deep.inside + (wet ? 1 : -1) * Math.min(dt, 0.1) / INSIDE_S));
+    const mouth = mouthNear(p.x, p.z, BY_MOUTH), lit = cave || (mouth !== null && p.y < WATER + 12) ? LIGHTS : NONE;
+    if (openings.list !== lit) openings.set(lit);
+    // The caves' own view, from the first time one is near.
+    if (lit === LIGHTS && !b.cave) {
+      const view = b.cave = deepView();
+      view.group.visible = false;
+      scene.add(view.group);
+      void warmLook(gl).then(() => gl.compileAsync(view.group, camera, scene)).catch(() => {}).then(() => { b.caveReady = true; });
+    }
+    // Well away for longer than the regions are kept (draw.ts KEEP_MS), the look's pictures are let go too.
+    const now = performance.now();
+    if (lit === LIGHTS || at.in !== "out" || mouthNear(p.x, p.z, 40)) s.near = now;
+    else if (b.cave && b.caveReady && now - s.near > REST_MS) { scene.remove(b.cave.group); b.cave.dispose(); b.cave = null; b.caveReady = false; restLook(); }
+    if (deep.inside > 0 || wet) stepLook(dt, WATER);
+    if (b.cave) b.cave.group.visible = b.caveReady && wet && lit === LIGHTS;
+    const back = b.cave?.group.getObjectByName("Deep — far water");
+    if (back) back.visible = cave;
+    if (!wet || (!cave && dive.site && submerged(dive.site, p.x, p.y, p.z))) {
       if (s.under) { s.under = false; b.root.visible = false; airBack(scene, s.me); }
       return;
     }
     s.under = true;
-    const depth = WATER - p.y, f = waterFog(depth, s.fog), dark = cave ? Math.min(1, Math.max(0, (toDay(at) - 6) / 40)) : 0;
-    const wide = at.space === null || at.space === "tunnels" ? 0 : at.space === "atlantis" ? 110 : 50;
-    s.colour.setRGB(f.r * (1 - 0.7 * dark), f.g * (1 - 0.7 * dark), f.b * (1 - 0.7 * dark));
-    sight.metres = f.far + (cave ? 12 + wide : 0);
-    waterIn(scene, s.me, s.colour, f.near, sight.metres);
-    // The surface and its shafts only where they can be seen.
-    b.root.visible = b.ready && !deepEye.buried;
-    b.view.group.position.set(p.x, 0, p.z);
-    b.view.look(s.colour, f.near, f.far, depth);
+    const depth = WATER - p.y, f = waterFog(depth, s.fog), dusk = cave ? Math.min(1, toDay(at) / DUSK) : 0;
+    sight.metres = !cave ? f.far : at.space === "atlantis" ? 130 : at.space === "tunnels" ? 45 : 90;
+    s.colour.setRGB(f.r * (1 - dusk), f.g * (1 - dusk), f.b * (1 - dusk));
+    waterIn(scene, s.me, s.colour, f.near, f.far);
+    // The surface, its shafts and the lake's tint, gone by the time the land is out of sight.
+    b.root.visible = b.ready && dusk < 1;
+    b.lake.group.position.set(p.x, 0, p.z);
+    b.lake.look(s.colour, f.near, f.far, depth, 1 - dusk);
     b.uniforms.uTime.value = performance.now() / 1000;
-    if (b.root.visible) pace?.moved(performance.now());
+    // The silt, the shafts and the surface move.
+    pace?.moved(performance.now());
   });
   return null;
 }
+const NONE: typeof LIGHTS = [];
 
-/** A space's walls in plain grey, drawn only under water. */
+/** Above the water only a mouth's own shaft is built, this far down from its bed. */
+const SHAFT = 16;
+/** A world's stone until its builder gives it its own. */
+const STONE: Record<SpaceId, RockLook> = {
+  tunnels: {}, "glow-cavern": { pale: "#6f7f86", dark: "#242c33", life: 0.55 }, atlantis: { pale: "#a1967f", dark: "#4a463f", life: 0.4 }, "the-deep": { pale: "#67645f", dark: "#1f1e20", life: 0.12 },
+};
+/** A space's walls in the shared look's stone, drawn only under water. */
 export function plain(space: SpaceId) {
   return function Plain() {
-    const { scene, camera, invalidate } = useThree();
-    const material = useMemo(() => new MeshStandardMaterial({ color: "#8b8f8e", roughness: 1 }), []);
-    const root = useRef<{ group: Group; walls: Walls } | null>(null);
+    const { scene, camera, gl, invalidate } = useThree();
+    const root = useRef<{ group: Group; walls: Walls; ready: boolean } | null>(null);
     useEffect(() => {
-      const group = new Group(), p = camera.position;
+      const group = new Group(), material = rockMaterial(STONE[space], { baked: true });
       group.name = WORLD.byId(space)!.scene!.root;
-      const walls = buildWalls(space, material, { near: [p.x, p.y, p.z], added: invalidate });
+      const walls = buildWalls(space, material, { added: invalidate });
       group.add(walls.group);
       group.visible = false;
       scene.add(group);
-      root.current = { group, walls };
+      const r: NonNullable<typeof root.current> = { group, walls, ready: false };
+      root.current = r;
+      // Its program, compiled aside on a triangle that is never drawn.
+      const g = new BufferGeometry();
+      for (const [name, n] of [["position", 3], ["normal", 3], ["aDeep", 2]] as const) g.setAttribute(name, new BufferAttribute(new Float32Array(3 * n), n));
+      void warmLook(gl).then(() => gl.compileAsync(new Mesh(g, material), camera, scene)).catch(() => {}).then(() => { r.ready = true; g.dispose(); invalidate(); });
       return () => { walls.dispose(); scene.remove(group); material.dispose(); root.current = null; };
-    }, [scene, camera, material, invalidate]);
+    }, [scene, camera, gl, invalidate]);
     useFrame(() => {
-      if (!root.current) return;
-      root.current.group.visible = camera.position.y < WATER;
-      root.current.walls.within(camera.position, sight.metres);
+      const r = root.current, p = camera.position;
+      if (!r) return;
+      r.group.visible = r.ready && p.y < WATER;
+      const mouth = p.y < WATER ? null : mouthNear(p.x, p.z, 60);
+      if (p.y < WATER) r.walls.near(p, sight.metres);
+      else if (mouth && space === "tunnels") r.walls.near({ x: mouth.x, y: mouth.bed - SHAFT / 2, z: mouth.z }, SHAFT, SHAFT / 2);
     });
     return null;
   };

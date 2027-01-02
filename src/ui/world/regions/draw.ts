@@ -9,7 +9,7 @@ import type { Rect } from "../building.ts";
 import { WORLD } from "./index.ts";
 import { ground, WATER } from "../wilds/land.ts";
 import { look, toRegion } from "./deep/route.ts";
-import type { SpaceId } from "./deep/network.ts";
+import { mouthNear, type SpaceId } from "./deep/network.ts";
 import { Draw as MountainDraw, measure as mountainMeasure } from "./mountain/Draw.tsx";
 
 export interface Drawing {
@@ -60,6 +60,8 @@ function nearby(id: string, load: () => Promise<Module>, hooks: readonly string[
  * `KEEP_MS` out of the water.
  */
 const KEEP_MS = 20_000;
+/** Low over a lake, this near a mouth (metres on the map), the tunnels' drawing is mounted ahead of the dive, and builds only that mouth's shaft. */
+const SHORE = 40, LOW = 16;
 function along(id: SpaceId, load: () => Promise<Module>, hooks: readonly string[] = [], near = 75, far = 130): Drawing {
   let loaded: Module | null = null, mountedNow = false;
   const Lazy = lazy(() => load().then((m) => { loaded = m; return { default: m.Draw }; }));
@@ -69,8 +71,9 @@ function along(id: SpaceId, load: () => Promise<Module>, hooks: readonly string[
     const state = useRef({ on: false, dry: 0 });
     useFrame(() => {
       const { x, y, z } = camera.position, s = state.current, at = look(x, y, z).at, d = toRegion(at, id), now = performance.now();
-      if (at.in !== "out") s.dry = now;
-      const want = d < near || (s.on && (at.in === "out" ? now - s.dry < KEEP_MS : d < far));
+      const shore = id === "tunnels" && at.in === "out" && y < WATER + LOW && mouthNear(x, z, SHORE - 20) !== null;
+      if (at.in !== "out" || shore) s.dry = now;
+      const want = d < near || shore || (s.on && (at.in === "out" ? now - s.dry < KEEP_MS : d < far));
       if (want !== s.on) { s.on = want; mountedNow = want; setMounted(want); }
     });
     return mounted ? createElement(Suspense, { fallback: null }, createElement(Lazy, { office })) : null;

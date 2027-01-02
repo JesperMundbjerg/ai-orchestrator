@@ -53,8 +53,8 @@ export interface Underwater {
   seabed: Mesh;
   /** A frame under the water: the fog for this depth. */
   under(depth: number): void;
-  /** The same with the fog's colour and reach given, and the scene's own left to the caller. */
-  look(color: Color, near: number, far: number, depth: number): void;
+  /** The same with the fog's colour and reach given, and the scene's own left to the caller; `tinted`, how much of the tint shows (1). */
+  look(color: Color, near: number, far: number, depth: number, tinted?: number): void;
   /** Surfacing (or the reef going to sleep): the scene's fog and background back exactly as they were. */
   surface(): void;
   dispose(): void;
@@ -249,12 +249,13 @@ export function buildUnderwater(scene: Scene, camera: Camera, centre: Plan, radi
   // The tint: a full-screen multiply that takes the red out, darker below and at the edges.
   const tintGeometry = own(new PlaneGeometry(2, 2));
   const tintMaterial = own(new ShaderMaterial({
-    uniforms: { uDepth: { value: 0 } },
+    uniforms: { uDepth: { value: 0 }, uTinted: { value: 1 } },
     transparent: true, depthTest: false, depthWrite: false,
     blending: CustomBlending, blendSrc: ZeroFactor, blendDst: SrcColorFactor,
     vertexShader: /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
     fragmentShader: /* glsl */ `
       uniform float uDepth;
+      uniform float uTinted;
       varying vec2 vUv;
       void main() {
         float d = clamp(uDepth / 12.0, 0.0, 1.0);
@@ -262,7 +263,7 @@ export function buildUnderwater(scene: Scene, camera: Camera, centre: Plan, radi
         vec3 low = mix(vec3(0.55, 0.82, 0.88), vec3(0.4, 0.68, 0.8), d);
         vec2 c = vUv - 0.5;
         float vignette = 1.0 - dot(c, c) * 0.9;
-        gl_FragColor = vec4(mix(low, top, vUv.y) * vignette, 1.0);
+        gl_FragColor = vec4(mix(vec3(1.0), mix(low, top, vUv.y) * vignette, uTinted), 1.0);
       }`,
   }));
   const tint = new Mesh(tintGeometry, tintMaterial);
@@ -345,9 +346,9 @@ export function buildUnderwater(scene: Scene, camera: Camera, centre: Plan, radi
       this.look(mine, water3.near, water3.far, depth);
       void camera;
     },
-    look(color, near, far, depth) {
+    look(color, near, far, depth, tinted = 1) {
       fogUniforms.fogColor.value.copy(color); fogUniforms.fogNear.value = near; fogUniforms.fogFar.value = far;
-      tintMaterial.uniforms.uDepth!.value = depth;
+      tintMaterial.uniforms.uDepth!.value = depth; tintMaterial.uniforms.uTinted!.value = tinted;
     },
     surface() {
       airBack(scene, me);

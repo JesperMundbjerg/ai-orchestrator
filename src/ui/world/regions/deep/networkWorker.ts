@@ -1,17 +1,24 @@
-import { chunksOf, wallChunk } from "./networkWalls.ts";
+import { chunksOf, GRAIN, CELLS, wallChunk, type Grain } from "./networkWalls.ts";
 import type { SpaceId } from "./network.ts";
 
-/** Asked once with the space; then once for each chunk wanted, answered by it, or by null when there are no more. */
-let left: [number, number, number][] = [], space: SpaceId, cell: number | undefined;
-self.onmessage = ({ data }: MessageEvent<{ space?: SpaceId; cell?: number; near?: [number, number, number] }>) => {
+export interface Ask { space?: SpaceId; grain?: Grain; eye: [number, number, number]; ahead: number }
+/** Told its space once; then asked for the nearest chunk left within `ahead` metres of the eye: answered by it, by "later" when none is so near, or by null when there are no more. */
+let left: [number, number, number][] = [], space: SpaceId, grain: Grain = {}, half = 0;
+self.onmessage = ({ data }: MessageEvent<Ask>) => {
   if (data.space) {
-    space = data.space; cell = data.cell;
-    const p = data.near ?? [0, 0, 0];
-    left = chunksOf(space, cell).sort((a, b) => Math.hypot(b[0] - p[0], b[1] - p[1], b[2] - p[2]) - Math.hypot(a[0] - p[0], a[1] - p[1], a[2] - p[2]));
+    space = data.space; grain = data.grain ?? {};
+    const cell = grain.cell ?? GRAIN[space].cell;
+    left = chunksOf(space, cell); half = (cell * CELLS) / 2;
   }
-  for (let at = left.pop(); at; at = left.pop()) {
-    const chunk = wallChunk(space, at, cell);
-    if (chunk) { self.postMessage(chunk, { transfer: [chunk.positions.buffer, chunk.normals.buffer, chunk.index.buffer] }); return; }
+  const [x, y, z] = data.eye;
+  while (left.length) {
+    let best = 0, near = Infinity;
+    for (let i = 0; i < left.length; i++) { const c = left[i]!, d = Math.hypot(c[0] + half - x, c[1] + half - y, c[2] + half - z); if (d < near) { near = d; best = i; } }
+    if (near > data.ahead + half * 1.8) { self.postMessage("later"); return; }
+    const at = left[best]!;
+    left[best] = left.at(-1)!; left.pop();
+    const chunk = wallChunk(space, at, grain);
+    if (chunk) { self.postMessage(chunk, { transfer: [chunk.positions.buffer, chunk.normals.buffer, chunk.index.buffer, chunk.deep.buffer] }); return; }
   }
   self.postMessage(null);
 };

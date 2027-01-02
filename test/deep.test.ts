@@ -174,8 +174,8 @@ test("the camera stands in free water on the way out from the animal, and eases 
 
 test("the walls lie on the distance, face the water, and every edge inside a chunk is shared by two triangles", () => {
   let chunks = 0;
-  for (const space of ["tunnels", "glow-cavern"] as const) for (const at of chunksOf(space).filter((_, i) => i % 9 === 0)) {
-    const c = wallChunk(space, at);
+  for (const space of ["tunnels", "glow-cavern"] as const) for (const at of chunksOf(space, 1).filter((_, i) => i % 5 === 0)) {
+    const c = wallChunk(space, at, { cell: 1, ledges: 0 });
     if (!c) continue;
     chunks++;
     const P = c.positions, v = (i: number) => [P[i * 3]! + at[0], P[i * 3 + 1]! + at[1], P[i * 3 + 2]! + at[2]] as const;

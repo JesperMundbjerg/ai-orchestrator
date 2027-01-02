@@ -108,6 +108,9 @@ export interface Line {
   /** Metres along it at each sample. */
   along: Float64Array;
   length: number;
+  /** Its largest radius, and the longest way between two samples. */
+  widest: number;
+  stride: number;
   /** Side niches and blind shafts off it: two ends and a radius each (ax, ay, az, bx, by, bz, r). Somewhere for a find, a glow, a window of light. */
   pockets: readonly Pocket[];
   /** Its box, the radius included, its pockets too. */
@@ -149,24 +152,30 @@ function sample(p: Passage): Line {
     const r = at[i * 4 + 3]!;
     for (let k = 0; k < 3; k++) { box[k] = Math.min(box[k]!, at[i * 4 + k]! - r); box[k + 3] = Math.max(box[k + 3]!, at[i * 4 + k]! + r); }
   }
-  return { id: p.id, from: p.from, to: p.to, at, along, length, pockets, box };
+  return { id: p.id, from: p.from, to: p.to, at, along, length, pockets, box, widest: Math.max(...Array.from(along, (_, i) => at[i * 4 + 3]!)), stride: Math.max(...Array.from(along, (v, i) => (i ? v - along[i - 1]! : 0))) };
 }
 export const LINES: readonly Line[] = PASSAGES.map(sample);
 const HALLS: readonly Hall[] = [...Object.values(WORLDS), ...ROOMS];
 
-/** How far outside a box a point is (0 inside). */
-const outside = (b: Line["box"], x: number, y: number, z: number) => Math.hypot(Math.max(b[0] - x, 0, x - b[3]), Math.max(b[1] - y, 0, y - b[4]), Math.max(b[2] - z, 0, z - b[5]));
+/** How far outside a box a point is (0 inside). (Math.sqrt: Math.hypot is many times slower, and this runs for every point of every wall.) */
+const outside = (b: Line["box"], x: number, y: number, z: number) => {
+  const dx = Math.max(b[0] - x, 0, x - b[3]), dy = Math.max(b[1] - y, 0, y - b[4]), dz = Math.max(b[2] - z, 0, z - b[5]);
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
+};
 
 /** The nearest place on a passage's line: its distance inside (radius less the way to the line), and metres along it. */
 export const nearest = { inside: 0, along: 0 };
 export function onLine(line: Line, x: number, y: number, z: number): typeof nearest {
-  const a = line.at;
+  const a = line.at, widest = line.widest;
   nearest.inside = -Infinity;
-  for (let i = 0; i < a.length - 4; i += 4) {
+  for (let i = 0; i < a.length - 4;) {
     const ax = a[i]!, ay = a[i + 1]!, az = a[i + 2]!, bx = a[i + 4]! - ax, by = a[i + 5]! - ay, bz = a[i + 6]! - az;
     const t = Math.max(0, Math.min(1, ((x - ax) * bx + (y - ay) * by + (z - az) * bz) / (bx * bx + by * by + bz * bz)));
-    const d = a[i + 3]! + (a[i + 7]! - a[i + 3]!) * t - Math.hypot(x - ax - bx * t, y - ay - by * t, z - az - bz * t);
-    if (d > nearest.inside) { nearest.inside = d; nearest.along = line.along[i / 4]! + (line.along[i / 4 + 1]! - line.along[i / 4]!) * t; }
+    const ex = x - ax - bx * t, ey = y - ay - by * t, ez = z - az - bz * t;
+    const far = Math.sqrt(ex * ex + ey * ey + ez * ez), d = a[i + 3]! + (a[i + 7]! - a[i + 3]!) * t - far, at = i;
+    // Samples lie at most `stride` apart, so the ones skipped cannot come nearer than the best so far.
+    i += 4 * Math.max(1, Math.floor((far - widest + Math.max(d, nearest.inside)) / line.stride));
+    if (d > nearest.inside) { nearest.inside = d; nearest.along = line.along[at / 4]! + (line.along[at / 4 + 1]! - line.along[at / 4]!) * t; }
   }
   return nearest;
 }
@@ -249,10 +258,14 @@ export function spaceAt(x: number, y: number, z: number): SpaceId {
   return "tunnels";
 }
 
-/** The mouth whose basin holds (x, z), `beyond` metres wider, or null. */
+/** The nearest mouth whose basin holds (x, z), `beyond` metres wider, or null. */
 export function mouthNear(x: number, z: number, beyond = 0): Mouth | null {
-  for (const m of MOUTHS) if (Math.hypot(x - m.x, z - m.z) < m.r + BASIN + RIM + beyond) return m;
-  return null;
+  let best: Mouth | null = null, near = Infinity;
+  for (const m of MOUTHS) {
+    const d = Math.hypot(x - m.x, z - m.z);
+    if (d < near && d < m.r + BASIN + RIM + beyond) { near = d; best = m; }
+  }
+  return best;
 }
 /** The ground with the mouths' basins carved into it, given the height `below`. */
 export function carved(m: Mouth, x: number, z: number, below: number): number {

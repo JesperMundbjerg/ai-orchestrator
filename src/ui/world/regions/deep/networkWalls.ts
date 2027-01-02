@@ -1,13 +1,19 @@
 // The network's walls as triangles, chunk by chunk, from the one distance (network.ts). Pure: a
 // worker runs it (networkWorker.ts, asked through networkMesh.ts) and tests read it. Surface nets:
-// one vertex in every cell the wall passes, moved onto the wall, with the distance's own slope as
-// its normal, so neighbouring chunks and neighbouring spaces meet without a seam to light.
-import { distance, gradient, LINES, MOUTHS, ROOMS, spaceAt, TRENCH, WORLDS, type Point, type SpaceId } from "./network.ts";
+// one vertex in every cell the wall passes, with the field's own slope as its normal, so neighbouring
+// chunks meet without a seam to light. The stone's ledges (look/relief.ts) are added here only: nobody
+// swims by them, and they never come further into the water than the camera keeps off.
+import { bakeDeep } from "./look/bake.ts";
+import { IN, rockRelief } from "./look/relief.ts";
+import { arrivals, distance, inHall, LINES, MOUTHS, ROOMS, spaceAt, TRENCH, WORLD_IDS, WORLDS, type SpaceId } from "./network.ts";
+import { LIGHTS } from "./holes.ts";
 
 /** Cells along a chunk's edge. */
-export const CELLS = 16;
-/** A space's usual cell, metres: fine in the tunnels, coarser in the large halls. */
-export const CELL_OF: Record<SpaceId, number> = { tunnels: 1, "glow-cavern": 1.25, "the-deep": 2, atlantis: 2 };
+export const CELLS = 24;
+/** How a space's stone is drawn by default: its cell in metres, and how large its ledges are (relief.ts `size`; they need cells of about half a metre times it). */
+export const GRAIN: Record<SpaceId, { cell: number; ledges: number }> = {
+  tunnels: { cell: 0.5, ledges: 1 }, "glow-cavern": { cell: 0.75, ledges: 1.6 }, "the-deep": { cell: 1.1, ledges: 2.3 }, atlantis: { cell: 1.35, ledges: 2.8 },
+};
 
 export interface WallChunk {
   /** Its corner, world metres; positions are relative to it. Place the mesh there. */
@@ -15,11 +21,13 @@ export interface WallChunk {
   positions: Float32Array;
   /** Towards the water. */
   normals: Float32Array;
+  /** For the shared look (look/bake.ts): daylight and openness, two a vertex. */
+  deep: Float32Array;
   index: Uint32Array;
 }
 
 /** The corners of every chunk a space's walls may touch. */
-export function chunksOf(space: SpaceId, cell = CELL_OF[space]): [number, number, number][] {
+export function chunksOf(space: SpaceId, cell = GRAIN[space].cell): [number, number, number][] {
   const size = cell * CELLS, found = new Map<string, [number, number, number]>();
   const cover = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, keep: (x: number, y: number, z: number) => boolean) => {
     for (let i = Math.floor(x0 / size); i * size < x1; i++) for (let j = Math.floor(y0 / size); j * size < y1; j++) for (let k = Math.floor(z0 / size); k * size < z1; k++) {
@@ -53,48 +61,79 @@ const cut = (x: number, y: number, z: number): number => {
   return y;
 };
 
-const N = CELLS + 3;
-const field = new Float64Array(N * N * N), slot = new Int32Array((CELLS + 2) ** 3);
-/** A chunk's walls, or null where none pass through it. `at` is one of `chunksOf`. */
-export function wallChunk(space: SpaceId, at: readonly [number, number, number], cell = CELL_OF[space]): WallChunk | null {
-  // A coarse look first: most chunks are all rock or all water.
-  const step = (cell * CELLS) / 4;
+// Where a tunnel breaks through into a hall: the ledges die down there, as two sizes of them meet.
+const THROUGH = WORLD_IDS.flatMap((id) => arrivals(id).map((a) => {
+  let { x, y, z } = a.at;
+  for (let i = 0; i < 60 && inHall(WORLDS[id], x, y, z) > -1.5; i++) { x -= a.into.x * 0.5; y -= a.into.y * 0.5; z -= a.into.z * 0.5; }
+  return { x, y, z, r: a.r + 3 };
+}));
+const ease = (t: number) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+/** The ledges at a point near the wall. None at a mouth's edge (the hole in the land is a clean circle), and next to none on a hall's floor, where things stand. */
+function ledge(space: SpaceId, x: number, y: number, z: number, size: number): number {
+  let w = 1;
+  for (const m of MOUTHS) if (y > m.bed - 5 && Math.abs(x - m.x) < 12 && Math.abs(z - m.z) < 12) w = ease((m.bed - 0.5 - y) / 3.5);
+  for (const t of THROUGH) { const dx = x - t.x, dy = y - t.y, dz = z - t.z, d = Math.sqrt(dx * dx + dy * dy + dz * dz); if (d < t.r + 5) w *= ease((d - t.r) / 5); }
+  if (space !== "tunnels") { const up = y - WORLDS[space].floor; if (up > -2.5) w *= 0.1 + 0.9 * ease((up - 1.5) / 4); }
+  return w > 0 ? w * Math.max(-IN, rockRelief(x, y, z, size)) : 0;
+}
+
+export interface Grain { cell?: number; ledges?: number }
+/** Grid points a side: the chunk's own, and two beyond at either end for the slopes. */
+const PAD = 2, N = CELLS + 1 + 2 * PAD, COARSE = 4, M = Math.ceil((N - 1) / COARSE) + 1;
+const field = new Float32Array(N * N * N), coarse = new Float32Array(M * M * M), slot = new Int32Array((CELLS + 2) ** 3);
+/** A chunk's walls, or null where none pass through it. `at` is one of `chunksOf`. `ledges` 0 draws the smooth wall. */
+export function wallChunk(space: SpaceId, at: readonly [number, number, number], { cell = GRAIN[space].cell, ledges = GRAIN[space].ledges }: Grain = {}): WallChunk | null {
+  // Grid point (i, j, k) is at `at` + (i - PAD) cells. A coarse look first: most of a chunk is all
+  // rock or all water, and only near the wall is the distance worked out point by point.
+  const step = cell * COARSE, x0 = at[0] - PAD * cell, y0 = at[1] - PAD * cell, z0 = at[2] - PAD * cell, reach = step * 0.9 + 1.5 * ledges;
   let low = Infinity, high = -Infinity;
-  for (let i = 0; i <= 4; i++) for (let j = 0; j <= 4; j++) for (let k = 0; k <= 4; k++) { const d = wall(at[0] + i * step, at[1] + j * step, at[2] + k * step); low = Math.min(low, d); high = Math.max(high, d); }
-  if (low > step || high < -step) return null;
-  // Grid point (i, j, k) is at `at` + (i - 1) cells; cell (i, j, k) has it as its low corner.
-  for (let k = 0, n = 0; k < N; k++) for (let j = 0; j < N; j++) for (let i = 0; i < N; i++, n++) field[n] = wall(at[0] + (i - 1) * cell, at[1] + (j - 1) * cell, at[2] + (k - 1) * cell);
-  const C = CELLS + 2, positions: number[] = [], normals: number[] = [], spaces: boolean[] = [], n: Point = { x: 0, y: 0, z: 0 };
+  for (let k = 0, n = 0; k < M; k++) for (let j = 0; j < M; j++) for (let i = 0; i < M; i++, n++) { const d = coarse[n] = wall(x0 + i * step, y0 + j * step, z0 + k * step); if (d < low) low = d; if (d > high) high = d; }
+  if (low > reach || high < -reach) return null;
+  for (let k = 0, n = 0; k < N; k++) for (let j = 0; j < N; j++) for (let i = 0; i < N; i++, n++) {
+    const a = Math.min(M - 2, (i / COARSE) | 0), b = Math.min(M - 2, (j / COARSE) | 0), c = Math.min(M - 2, (k / COARSE) | 0), u = i / COARSE - a, v = j / COARSE - b, w = k / COARSE - c, q = c * M * M + b * M + a;
+    const f = (o: number) => { const p = coarse[q + o]!, r = coarse[q + o + M]!; return (p + (coarse[q + o + 1]! - p) * u) * (1 - v) + (r + (coarse[q + o + M + 1]! - r) * u) * v; };
+    const near = f(0) * (1 - w) + f(M * M) * w;
+    if (near > reach || near < -reach) { field[n] = near; continue; }
+    const x = x0 + i * cell, y = y0 + j * cell, z = z0 + k * cell, d = wall(x, y, z);
+    field[n] = ledges && d < IN + 0.1 && d > -1.6 * ledges ? d + ledge(space, x, y, z, ledges) : d;
+  }
+  const C = CELLS + 2, positions: number[] = [], normals: number[] = [], spaces: boolean[] = [];
+  const grad = (o: number, to: number) => field[o + to]! - field[o - to]!;
   slot.fill(-1);
+  // Cell (i, j, k) has grid point (i + 1, j + 1, k + 1) as its low corner: one cell before the chunk to one after.
   for (let k = 0; k < C; k++) for (let j = 0; j < C; j++) for (let i = 0; i < C; i++) {
+    const o = (k + 1) * N * N + (j + 1) * N + i + 1;
+    let signs = 0;
+    for (let c = 0; c < 8; c++) if (field[o + (c & 1) + ((c >> 1) & 1) * N + (c >> 2) * N * N]! > 0) signs |= 1 << c;
+    if (signs === 0 || signs === 255) continue;
     let sx = 0, sy = 0, sz = 0, crossed = 0;
-    const d = (a: number, b: number, c: number) => field[(k + c) * N * N + (j + b) * N + i + a]!;
-    const edge = (a: number, b: number, c: number, axis: number) => {
-      const p = d(a, b, c), q = d(a + Number(axis === 0), b + Number(axis === 1), c + Number(axis === 2));
-      if (p > 0 === q > 0) return;
-      const t = p / (p - q);
-      sx += a + (axis === 0 ? t : 0); sy += b + (axis === 1 ? t : 0); sz += c + (axis === 2 ? t : 0);
+    for (let c = 0; c < 8; c++) for (let axis = 0; axis < 3; axis++) {
+      const bit = 1 << axis;
+      if (c & bit || ((signs >> c) & 1) === ((signs >> (c | bit)) & 1)) continue;
+      const p = field[o + (c & 1) + ((c >> 1) & 1) * N + (c >> 2) * N * N]!, e = c | bit, q = field[o + (e & 1) + ((e >> 1) & 1) * N + (e >> 2) * N * N]!, t = p / (p - q);
+      sx += (c & 1) + (axis === 0 ? t : 0); sy += ((c >> 1) & 1) + (axis === 1 ? t : 0); sz += (c >> 2) + (axis === 2 ? t : 0);
       crossed++;
-    };
-    for (let u = 0; u < 2; u++) for (let v = 0; v < 2; v++) { edge(0, u, v, 0); edge(u, 0, v, 1); edge(u, v, 0, 2); }
-    if (!crossed) continue;
-    let x = at[0] + (i - 1 + sx / crossed) * cell, y = at[1] + (j - 1 + sy / crossed) * cell, z = at[2] + (k - 1 + sz / crossed) * cell;
-    gradient(x, cut(x, y, z), z, n, cell * 0.3);
-    // Onto the wall itself, at most half a cell.
-    const off = Math.max(-0.5 * cell, Math.min(0.5 * cell, wall(x, y, z)));
-    x -= n.x * off; z -= n.z * off; if (cut(x, y, z) === y) y -= n.y * off;
+    }
+    sx /= crossed; sy /= crossed; sz /= crossed;
+    // The slope: central differences at the cell's corners, blended to where the vertex lies.
+    let nx = 0, ny = 0, nz = 0;
+    for (let c = 0; c < 8; c++) {
+      const w = (c & 1 ? sx : 1 - sx) * ((c >> 1) & 1 ? sy : 1 - sy) * (c >> 2 ? sz : 1 - sz), g = o + (c & 1) + ((c >> 1) & 1) * N + (c >> 2) * N * N;
+      nx += w * grad(g, 1); ny += w * grad(g, N); nz += w * grad(g, N * N);
+    }
+    const len = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+    const x = (i - 1 + sx) * cell, y = (j - 1 + sy) * cell, z = (k - 1 + sz) * cell;
     slot[k * C * C + j * C + i] = positions.length / 3;
-    spaces.push(spaceAt(x, y, z) === space);
-    positions.push(x - at[0], cut(x, y, z) - at[1], z - at[2]);
-    normals.push(n.x, n.y, n.z);
+    spaces.push(spaceAt(at[0] + x, at[1] + y, at[2] + z) === space);
+    positions.push(x, cut(at[0] + x, at[1] + y, at[2] + z) - at[1], z);
+    normals.push(nx / len, ny / len, nz / len);
   }
   // A quad round every grid edge the wall crosses; this chunk has the edges starting in its own cells.
   const index: number[] = [];
   for (let k = 1; k <= CELLS; k++) for (let j = 1; j <= CELLS; j++) for (let i = 1; i <= CELLS; i++) {
-    const here = field[k * N * N + j * N + i]! > 0;
+    const o = (k + 1) * N * N + (j + 1) * N + i + 1, here = field[o]! > 0;
     for (let axis = 0; axis < 3; axis++) {
-      const there = field[(k + Number(axis === 2)) * N * N + (j + Number(axis === 1)) * N + i + Number(axis === 0)]! > 0;
-      if (here === there) continue;
+      if (here === field[o + (axis === 0 ? 1 : axis === 1 ? N : N * N)]! > 0) continue;
       const s = (b: number, c: number) => {
         const di = axis === 0 ? 0 : axis === 1 ? c : b, dj = axis === 1 ? 0 : axis === 2 ? c : b, dk = axis === 2 ? 0 : axis === 0 ? c : b;
         return slot[(k - dk) * C * C + (j - dj) * C + i - di]!;
@@ -107,11 +146,11 @@ export function wallChunk(space: SpaceId, at: readonly [number, number, number],
   }
   if (!index.length) return null;
   // Only the vertices used.
-  const to = new Int32Array(positions.length / 3).fill(-1), px: number[] = [], nx: number[] = [];
+  const to = new Int32Array(positions.length / 3).fill(-1), px: number[] = [], nx: number[] = [], world: number[] = [];
   const out = new Uint32Array(index.length);
   index.forEach((v, q) => {
-    if (to[v]! < 0) { to[v] = px.length / 3; for (let a = 0; a < 3; a++) { px.push(positions[v * 3 + a]!); nx.push(normals[v * 3 + a]!); } }
+    if (to[v]! < 0) { to[v] = px.length / 3; for (let a = 0; a < 3; a++) { px.push(positions[v * 3 + a]!); world.push(positions[v * 3 + a]! + at[a]!); nx.push(normals[v * 3 + a]!); } }
     out[q] = to[v]!;
   });
-  return { at: [...at], positions: new Float32Array(px), normals: new Float32Array(nx), index: out };
+  return { at: [...at], positions: new Float32Array(px), normals: new Float32Array(nx), index: out, deep: bakeDeep(distance, LIGHTS, world, nx) };
 }

@@ -17,6 +17,7 @@ import { WORLD } from "../regions/index.ts";
 import { DRAWINGS } from "../regions/draw.ts";
 import { cost } from "../regions/cost.ts";
 import { eye as deepEye } from "../regions/deep/route.ts";
+import { deep } from "../regions/deep/look/state.ts";
 
 const KINDS: Kind[] = ["pine", "oak", "rock", "grass", "shore"];
 const SPECIES: Species[] = ["deer", "rabbit", "duck", "bird"];
@@ -288,7 +289,19 @@ export function Wilds({ office }: { office: Rect }) {
     const samples: object[] = [];
     let seq = 0;
     let last = performance.now();
+    // The GPU's own time for a frame (`gpu`, ms), by its timer where the browser has one: one frame measured at a time.
+    const g = gl.getContext() as WebGL2RenderingContext, timer = g.getExtension("EXT_disjoint_timer_query_webgl2") as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null, gpu: number[] = [];
+    let query: WebGLQuery | null = null, ended = false;
+    const before = scene.onBeforeRender;
+    scene.onBeforeRender = function (...args) { if (timer && !query) { query = g.createQuery(); ended = false; g.beginQuery(timer.TIME_ELAPSED_EXT, query!); } before.apply(this, args); };
     const off = addAfterEffect(() => {
+      if (timer && query) {
+        if (!ended) { g.endQuery(timer.TIME_ELAPSED_EXT); ended = true; }
+        else if (g.getQueryParameter(query, g.QUERY_RESULT_AVAILABLE)) {
+          if (!g.getParameter(timer.GPU_DISJOINT_EXT)) { gpu.push(g.getQueryParameter(query, g.QUERY_RESULT) / 1e6); if (gpu.length > 120) gpu.shift(); }
+          g.deleteQuery(query); query = null;
+        }
+      }
       const now = performance.now();
       intervals.push(now - last); costs.push(now - frameStart.current);
       samples.push({ seq: ++seq, time: now, interval: now - last, cpu: now - frameStart.current, z: camera.position.z, calls: gl.info.render.calls, triangles: gl.info.render.triangles, geometries: gl.info.memory.geometries, ...work.current });
@@ -306,10 +319,11 @@ export function Wilds({ office }: { office: Rect }) {
     // Under water (regions/deep): where the founder's animal is and points, the way to each world, and whether the land is left out.
     Object.assign(api, { swim: () => {
       const bird = scene.getObjectByName("founder-bird"), nose = new Vector3(0, 0, -1).applyQuaternion(bird?.quaternion ?? camera.quaternion);
-      return { at: bird?.position.toArray() ?? null, nose: nose.toArray(), eye: camera.position.toArray(), in: deepEye.at.in, space: deepEye.at.space, buried: deepEye.buried, drawn: [...(scene.userData.drawn as string[] | undefined ?? [])], walls: scene.children.filter((o) => o.name.startsWith("Deep —")).map((o) => { let walls = 0; o.traverse((c) => { walls += Number("isMesh" in c); }); return { name: o.name, visible: o.visible, walls }; }) };
+      return { at: bird?.position.toArray() ?? null, nose: nose.toArray(), eye: camera.position.toArray(), in: deepEye.at.in, space: deepEye.at.space, torch: deep.torch.power, darkness: deep.darkness, buried: deepEye.buried, drawn: [...(scene.userData.drawn as string[] | undefined ?? [])], walls: scene.children.filter((o) => o.name.startsWith("Deep —")).map((o) => { let walls = 0; o.traverse((c) => { walls += Number("isMesh" in c); }); return { name: o.name, visible: o.visible, walls }; }) };
     } });
+    Object.assign(api, { gpu: (fresh = false) => { const all = [...gpu]; if (fresh) gpu.length = 0; return timer ? all : null; } });
     Object.assign(window, { __wilds: api });
-    return () => { off(); Reflect.deleteProperty(window, "__wilds"); };
+    return () => { off(); scene.onBeforeRender = before; Reflect.deleteProperty(window, "__wilds"); };
   }, [camera, gl, scene]);
   // Each region draws and animates itself (regions/draw.ts).
   return <>{DRAWINGS.map(({ id, Draw }) => <Draw key={id} office={office} />)}</>;
