@@ -166,6 +166,11 @@ function dress(plan: Plan, line: Line, marks: ReturnType<typeof signs>): void {
     put(kind, c.at, up, c.way, (c.r / 4) * over);
     return c;
   };
+  /** Whether the rock closes round the way here, so that a ring has something to stand in: not where a hall or a niche opens. */
+  const closed = (s: number) => {
+    const c = section(s);
+    return [0, 0.9, -0.9, 1.9, -1.9, Math.PI].every((t) => { const w = wall(s, t); return w !== null && Math.hypot(w.at[0] - c.at[0], w.at[1] - c.at[1], w.at[2] - c.at[2]) < c.r * 1.22 + 0.4; });
+  };
   const light = (at: V, out: V, off: number, color: [number, number, number], reach: number) => { lights.push({ at: { x: at[0] + out[0] * off, y: at[1] + out[1] * off, z: at[2] + out[2] * off }, color, reach }); };
   const level = (s: number) => Math.abs(onWay(line, s).way[1]) < 0.42;
   const free = (s: number, m = 4) => s > m && s < L - m;
@@ -229,7 +234,7 @@ function dress(plan: Plan, line: Line, marks: ReturnType<typeof signs>): void {
     } else if (c === "iron") {
       if (run === 0 && free(s, 7) && s > next) {
         const many = 3 + Math.floor(roll() * 3);
-        for (let i = 0; i < many && s + i * 2.3 < L - 5; i++) ring("frame", s + i * 2.3, 1.0, between(-0.12, 0.12));
+        for (let i = 0; i < many && s + i * 2.3 < L - 5; i++) if (closed(s + i * 2.3)) ring("frame", s + i * 2.3, 1.0, between(-0.12, 0.12));
         const w = hang("lantern", s + 1.1, Math.PI + between(-0.3, 0.3), 1);
         if (w) light(w.at, WORLD_UP, -0.75, [0.85, 0.4, 0.12], 6);
         next = s + many * 2.3 + between(8, 13);
@@ -239,7 +244,7 @@ function dress(plan: Plan, line: Line, marks: ReturnType<typeof signs>): void {
       if (roll() < 0.02) stand("anchor", s, between(-0.6, 0.6), between(0.8, 1.1));
       if (roll() < 0.07) grow(pick("tubes", "anemone", "fan"), s, between(-2, 2), between(0.6, 1), TINT["the-deep"]);
     } else {
-      if (s > next && free(s, 5)) {
+      if (s > next && free(s, 5) && closed(s)) {
         const broken = roll() < 0.34, c2 = ring(broken ? "arch-broken" : "arch", s, 0.985, 0);
         for (const hand of [-1, 1]) {
           if (broken && hand > 0) continue;
@@ -267,7 +272,12 @@ function dress(plan: Plan, line: Line, marks: ReturnType<typeof signs>): void {
     if (!mine.length || (end === 0 && mouth)) continue;
     const from = end ? line.to : line.from, start = (WORLD_IDS as string[]).includes(from) ? 9 : 5.5, at = (d: number) => (end ? L - d : d), hand = roll() < 0.5 ? -1 : 1;
     mine.forEach((m, i) => {
-      const w = wall(at(start + 0.6 + i * 1.7), hand * (1.5 - i * 0.12));
+      // (A niche or a hall just there has no wall near by: the next place on that does.)
+      let w = null;
+      for (let d = start + 0.6 + i * 1.7; d < start + 9 && !w; d += 0.9) {
+        const c = section(at(d)).at, met = wall(at(d), hand * (1.5 - i * 0.12));
+        if (met && Math.hypot(met.at[0] - c[0], met.at[1] - c[1], met.at[2] - c[2]) < 7) w = met;
+      }
       if (!w) return;
       // Turned towards who comes from the fork, standing a little out of the rock.
       const back = onWay(line, at(start)).way, to = end ? 1 : -1, face = unit([w.out[0] + back[0] * to * 1.25, w.out[1] * 0.6 + back[1] * to, w.out[2] + back[2] * to * 1.25]);

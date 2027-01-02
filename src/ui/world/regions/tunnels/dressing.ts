@@ -2,8 +2,8 @@
 // the mouths' rims (which the lakes see too), and what swims, moved here each frame.
 import { BatchedMesh, Group, Matrix4, Vector3, Vector4, type Material } from "three";
 import { bakeDeep } from "../deep/look/bake.ts";
-import { openings } from "../deep/look/daylight.ts";
 import { glows, type Glow } from "../deep/look/glow.ts";
+import { LIGHTS } from "../deep/holes.ts";
 import { distance, MOUTHS } from "../deep/network.ts";
 import type { Kit } from "./kit.ts";
 import { dice, type Piece, type Plan, type Shoal } from "./plan.ts";
@@ -20,7 +20,7 @@ export interface Dressing {
   group: Group;
   /** Each frame under water: shows what the haze lets through and moves the fish. */
   update(eye: Vector3, seconds: number): void;
-  measure(): { pieces: number; shown: number; triangles: number };
+  measure(): { pieces: number; shown: number };
   dispose(): void;
 }
 
@@ -44,7 +44,7 @@ function* batch(kit: Kit, pieces: readonly Piece[], material: Material): Generat
     mesh.setMatrixAt(id, m);
     // A little out of the wall, where most of it is.
     const hangs = /^(roots|moss|chain|lantern)/.test(p.kind), off = /^(arch|ribs|frame)/.test(p.kind) ? -2 : 0.5;
-    bakeDeep(distance, openings.list, [p.at[0] + (hangs ? 0 : p.up[0] * off), p.at[1] + (hangs ? -0.6 : p.up[1] * off), p.at[2] + (hangs ? 0 : p.up[2] * off)], hangs ? [0, -1, 0] : p.up, light);
+    bakeDeep(distance, LIGHTS, [p.at[0] + (hangs ? 0 : p.up[0] * off), p.at[1] + (hangs ? -0.6 : p.up[1] * off), p.at[2] + (hangs ? 0 : p.up[2] * off)], hangs ? [0, -1, 0] : p.up, light);
     mesh.setColorAt(id, own.set(light[0]!, Math.max(0.45, light[1]!), p.seed, tintAndReach(p.tint, reachOf(p.kind))));
     spots.set(p.at, i * 3);
     far[i] = reachOf(p.kind) ** 2;
@@ -71,7 +71,7 @@ export function* building(kit: Kit, plan: Plan): Generator<void, Dressing, void>
   for (const s of plan.shoals) {
     const roll = dice(`shoal ${s.seed}`), along = new Vector3(...s.along), side = new Vector3().crossVectors(along, new Vector3(0, 1, 0)).normalize(), up = new Vector3().crossVectors(side, along);
     if (side.lengthSq() < 0.5) { side.set(1, 0, 0); up.crossVectors(side, along).normalize(); }
-    bakeDeep(distance, openings.list, s.at, [0, 1, 0], light);
+    bakeDeep(distance, LIGHTS, s.at, [0, 1, 0], light);
     for (let i = 0; i < s.many; i++) {
       const id = life.addInstance(kinds[LIFE.indexOf(s.kind)]!);
       life.setColorAt(id, own.set(light[0]!, 1, roll(), tintAndReach(0, LIFE_REACH)));
@@ -82,7 +82,7 @@ export function* building(kit: Kit, plan: Plan): Generator<void, Dressing, void>
   yield;
   const dwellers: Dweller[] = homes.map((p) => {
     const id = life.addInstance(kinds[LIFE.indexOf(p.kind)]!);
-    bakeDeep(distance, openings.list, [p.at[0] + p.up[0] * 0.4, p.at[1] + p.up[1] * 0.4, p.at[2] + p.up[2] * 0.4], p.up, light);
+    bakeDeep(distance, LIGHTS, [p.at[0] + p.up[0] * 0.4, p.at[1] + p.up[1] * 0.4, p.at[2] + p.up[2] * 0.4], p.up, light);
     life.setColorAt(id, own.set(light[0]!, 0.9, p.seed, tintAndReach(9, 26)));
     life.setVisibleAt(id, false);
     return { id, home: p, in: 0 };
@@ -145,7 +145,7 @@ export function* building(kit: Kit, plan: Plan): Generator<void, Dressing, void>
       }
       bubbles.look(eye);
     },
-    measure: () => ({ pieces: a.ids.length + b.ids.length, shown: shown.n, triangles: 0 }),
+    measure: () => ({ pieces: a.ids.length + b.ids.length, shown: shown.n }),
     dispose() {
       for (const l of lights) glows.remove(l);
       for (const o of [a.mesh, b.mesh, life]) o.dispose();
