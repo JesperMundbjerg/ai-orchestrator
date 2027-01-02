@@ -1,11 +1,10 @@
-// The athletes' shapes and the ball, built once and shared by every rally. An athlete is one
-// merged geometry: each part modelled in its bone's own frame (athlete.ts) and tagged with that
-// bone and a paint (skin, kit, trim or hair, read per athlete from the bone texture in
-// Players.tsx, or the vertex colour as it is). Lengths are an athlete of scale 1 (athlete.ts BODY).
-import { BoxGeometry, BufferAttribute, BufferGeometry, CircleGeometry, Color, ConeGeometry, CylinderGeometry, IcosahedronGeometry, LatheGeometry, SphereGeometry, TorusGeometry, Vector2 } from "three";
+// The ball and the sand a player throws up, built once and shared by every rally; and the plain old athlete, which only
+// the fishermen (regions/fishing/Bodies.ts) still wear: the players are the world's people (people/, athletePeople.ts).
+// That athlete is one merged geometry: each part modelled in its bone's own frame (athlete.ts) and tagged with that bone
+// and a paint. Lengths are an athlete of scale 1 (athlete.ts BODY).
+import { BoxGeometry, BufferAttribute, BufferGeometry, Color, ConeGeometry, CylinderGeometry, IcosahedronGeometry, LatheGeometry, SphereGeometry, TorusGeometry, Vector2 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { BODY, BONE } from "./athlete.ts";
-import { SUN_BONE } from "./athleteSun.ts";
 import { BALL_R } from "./rally.ts";
 
 /** Paints: the vertex colour as it is, or multiplied by the athlete's own colour. */
@@ -70,7 +69,6 @@ const UPPER: LimbShape = { length: BODY.upper, top: 0.05, bottom: 0.037, bulges:
 const FORE: LimbShape = { length: BODY.fore, top: 0.04, bottom: 0.027, bulges: [[0.72, 0.043]] };
 const THIGH: LimbShape = { length: BODY.thigh, top: 0.078, bottom: 0.05, bulges: [[0.3, 0.06], [0.72, 0.08]] };
 const SHIN: LimbShape = { length: BODY.shin, top: 0.05, bottom: 0.03, bulges: [[0.3, 0.036], [0.72, 0.054]] };
-const { hat: SUN_HAT, top: SUN_TOP, book: SUN_BOOK, page: SUN_PAGE } = SUN_BONE;
 const WHITE = "#f4f4f0", LENS = "#16181c", LIP = "#b9785f";
 
 /** A glyph of the jersey's number, of boxes, centred at (0, y) on a face at z (facing the sign of `face`). */
@@ -161,42 +159,6 @@ function limbs(b: Body, bands: boolean, seg = 8) {
   }
 }
 
-const STRAW = "#e2c68c", PAPER = "#f3efe2";
-/**
- * Someone sunbathing (athleteSun.ts): bare torso, a swimsuit's briefs in kit (and trunks' legs in
- * trim, the skin's colour for briefs), a bikini top on SUN_BONE.top, a sun hat on the cap's bone
- * with its band in extra, and a book (cover in extra) and its turning page on the numbers' bones.
- */
-export function sunbatherGeometry(): BufferGeometry {
-  const b = new Body();
-  // Briefs and a waistband; the torso bare.
-  b.ball(BONE.pelvis, PAINT.kit, { at: [0, -0.03, -0.005], scale: [0.158, 0.105, 0.115] }, 10, 6);
-  b.add(BONE.pelvis, new CylinderGeometry(0.148, 0.152, 0.03, 12, 1, true), PAINT.kit, { at: [0, 0.05, 0], scale: [1, 1, 0.74] });
-  b.add(BONE.pelvis, new CylinderGeometry(0.14, 0.148, 0.1, 12, 1, true), PAINT.skin, { at: [0, 0.11, 0], scale: [1, 1, 0.72] });
-  b.lathe(BONE.chest, PAINT.skin, [[1e-4, -0.02], [0.138, -0.02], [0.142, 0.06], [0.148, 0.16], [0.165, 0.27], [0.175, 0.36], [0.17, 0.43], [0.13, 0.48], [0.07, 0.5], [1e-4, 0.505]], 12, { scale: [1, 1, 0.7] });
-  for (const s of [-1, 1]) b.ball(BONE.chest, PAINT.skin, { at: [s * 0.17, 0.43, 0], scale: [0.07, 0.06, 0.075] }, 6, 4);
-  // A bikini top: two cups, a band round the back and straps over the shoulders.
-  for (const s of [-1, 1]) {
-    b.ball(SUN_TOP, PAINT.kit, { at: [s * 0.068, 0.315, 0.1], scale: [0.064, 0.055, 0.04] }, 6, 4);
-    b.box(SUN_TOP, PAINT.kit, [s * 0.1, 0.41, 0.065], [0.012, 0.15, 0.01], undefined, [-0.35, 0, s * 0.25]);
-  }
-  b.add(SUN_TOP, new CylinderGeometry(0.163, 0.163, 0.022, 12, 1, true), PAINT.kit, { at: [0, 0.27, -0.004], scale: [1, 1, 0.72] });
-  head(b, false);
-  // A wide-brimmed straw hat with a band.
-  b.add(SUN_HAT, new CylinderGeometry(0.085, 0.105, 0.11, 10, 1, false), PAINT.fixed, { at: [0, 0.26, -0.01] }, STRAW);
-  b.add(SUN_HAT, new CylinderGeometry(0.106, 0.106, 0.025, 10, 1, true), PAINT.extra, { at: [0, 0.225, -0.01] });
-  b.add(SUN_HAT, new CylinderGeometry(0.23, 0.24, 0.008, 14, 1, false), PAINT.fixed, { at: [0, 0.205, -0.01], turn: [0.08, 0, 0] }, STRAW);
-  // The book: a cover and a block of pages on each half, a little open; and one page to turn.
-  for (const s of [-1, 1]) {
-    const half = { turn: [0, -s * 0.22, 0] as V3 };
-    b.add(SUN_BOOK, new BoxGeometry(0.13, 0.2, 0.006).translate(s * 0.065, 0, 0), PAINT.extra, half);
-    b.add(SUN_BOOK, new BoxGeometry(0.122, 0.19, 0.012).translate(s * 0.063, 0, 0.009), PAINT.fixed, half, PAPER);
-  }
-  b.add(SUN_PAGE, new BoxGeometry(0.12, 0.188, 0.002).translate(-0.061, 0, 0.0165), PAINT.fixed, { turn: [0, 0.22, 0] }, PAPER);
-  limbs(b, false, 6);
-  return b.finish();
-}
-
 const BALL_COLORS = ["#f2c12e", "#1d4fa3", "#f6f4ee"].map((h) => new Color(h));
 /**
  * The ball: three-colour curved panels, like the beach balls in play: each of the six faces of a
@@ -219,13 +181,6 @@ export function ballGeometry(): BufferGeometry {
     for (let k = 0; k < 3; k++) col.toArray(color, (t + k) * 3);
   }
   g.setAttribute("color", new BufferAttribute(color, 3));
-  return g;
-}
-
-/** A flat disc on the sand (a unit across, facing up), for the blob shadows. */
-export function shadowGeometry(): BufferGeometry {
-  const g = new CircleGeometry(1, 18).rotateX(-Math.PI / 2);
-  g.deleteAttribute("normal");
   return g;
 }
 

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { BONE, BONES, bonePoint } from "../src/ui/world/regions/beach/athlete.ts";
 import { BALL_R, COURT, KIND, KIND_NAMES, LANES, makeRally, NET_CLEAR, newFrame, PLAYERS, PUFFS, CLODS, RALLY_BUDGET, rallyAt, sideAt, teamOf, type RallyScript } from "../src/ui/world/regions/beach/rally.ts";
 import { SCOREBOARD_BUDGET } from "../src/ui/world/regions/beach/scoreboard.ts";
-import { athleteGeometry, ballGeometry, clodGeometry, shadowGeometry, sunbatherGeometry, triangles } from "../src/ui/world/regions/beach/athleteShapes.ts";
+import { ballGeometry, clodGeometry, triangles } from "../src/ui/world/regions/beach/athleteShapes.ts";
+import { shadowDisc } from "../src/ui/world/people/shadow.ts";
 import { LOUNGER_TOP, STYLE, SUN_BONE, SUN_LOOKS, SUN_MAX, SUNBATHERS_BUDGET, pageTurn, sunMask, sunPose } from "../src/ui/world/regions/beach/athleteSun.ts";
 
 const SEEDS = Array.from({ length: 24 }, (_, i) => i * 7919 + 3);
@@ -223,14 +224,14 @@ test("sand puffs where the ball lands and where someone dives", () => {
   }
 });
 
+// The players' own share of the triangles is checked in test/people.test.ts.
 test("one rally's drawing fits RALLY_BUDGET", () => {
-  const athlete = athleteGeometry(), ball = ballGeometry(), shadow = shadowGeometry(), clod = clodGeometry();
-  const tris = triangles(athlete) * PLAYERS + triangles(ball) + triangles(shadow) * (PLAYERS + 1) + triangles(clod) * PUFFS * CLODS + SCOREBOARD_BUDGET.triangles;
-  assert.ok(tris <= RALLY_BUDGET.triangles, `${tris} triangles`);
-  assert.ok(tris > RALLY_BUDGET.triangles * 0.9, `${tris} triangles: the budget should be close to what is drawn`);
+  const ball = ballGeometry(), shadow = shadowDisc(), clod = clodGeometry();
+  const tris = triangles(ball) + triangles(shadow) * (PLAYERS + 1) + triangles(clod) * PUFFS * CLODS + SCOREBOARD_BUDGET.triangles;
+  assert.ok(tris < RALLY_BUDGET.triangles * 0.03, `${tris} triangles: nearly all of the budget is the players'`);
   assert.equal(RALLY_BUDGET.instances, PLAYERS + (PLAYERS + 1) + PUFFS * CLODS);
   assert.equal(RALLY_BUDGET.calls, 4 + SCOREBOARD_BUDGET.calls);
-  for (const g of [athlete, ball, shadow, clod]) g.dispose();
+  for (const g of [ball, shadow, clod]) g.dispose();
 });
 
 // Sunbathers. A spot is a lounger: the figure lies along its local z, head to +z, on a surface at y + 0.4.
@@ -315,10 +316,6 @@ test("sunbathers idle gently and smoothly: they breathe, sway and turn pages, bu
   assert.ok(turns >= 4 && turns <= 7, `${turns} pages a minute`);
 });
 
-test("twelve sunbathers' drawing fits SUNBATHERS_BUDGET", () => {
-  const g = sunbatherGeometry(), shadow = shadowGeometry();
-  const tris = (triangles(g) + triangles(shadow)) * SUN_MAX;
-  assert.ok(tris <= SUNBATHERS_BUDGET.triangles && tris > SUNBATHERS_BUDGET.triangles * 0.9, `${tris} triangles`);
+test("twelve sunbathers are two draw calls: their bodies and their shadows", () => {
   assert.deepEqual([SUNBATHERS_BUDGET.calls, SUNBATHERS_BUDGET.instances], [2, SUN_MAX * 2]);
-  g.dispose(); shadow.dispose();
 });

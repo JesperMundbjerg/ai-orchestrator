@@ -18,8 +18,8 @@ export const LOUNGER_TOP = 0.4;
  */
 export const SUN_BONE = { hat: BONE.cap, top: BONE.visor, book: BONE.number1, page: BONE.number2 } as const;
 
-/** What one sunbathing figure costs to draw, twelve of them (measured in test/beach-rally.test.ts). */
-export const SUNBATHERS_BUDGET = { calls: 2, triangles: 32_000, instances: SUN_MAX * 2 };
+/** What twelve sunbathers cost to draw with every one of them near, at full size (test/people.test.ts). */
+export const SUNBATHERS_BUDGET = { calls: 2, triangles: 250_000, instances: SUN_MAX * 2 };
 
 /** How someone lies. */
 export const STYLE = { hands: 0, arms: 1, reader: 2, propped: 3, front: 4 } as const;

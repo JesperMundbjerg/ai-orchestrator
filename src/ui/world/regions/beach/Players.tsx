@@ -1,9 +1,8 @@
 // One court's match as drawn: four athletes and the ball over the sand, with blob shadows and a
 // puff of sand where someone dives or lands, and the court's scoreboard. rally.ts says where
 // everything is at each moment, match.ts what the score is; this only draws them. Five draw calls
-// at most (RALLY_BUDGET): the athletes are one instanced mesh (each vertex bound to one bone, every
-// bone's matrix and each athlete's colours read from a small float texture written each frame),
-// then the ball, the shadows and the sand; and the scoreboard's face, one quad with a small canvas
+// at most (RALLY_BUDGET): the athletes are one crowd of the world's people (people/crowd.ts; who they
+// are and how they follow the rally is athletePeople.ts), then the ball, the shadows and the sand; and the scoreboard's face, one quad with a small canvas
 // texture repainted only when the score (or the serve) changes, never per frame.
 //
 // Mount it under the region's scene root so the region's budget counts it. `court` places the
@@ -13,16 +12,20 @@
 // While `active` is false the players are hidden and do no work, and the board keeps what it last
 // showed; while true it asks the pacer for frames, as the players always move.
 //
-// Sunbathers: up to twelve people lying on the region's loungers (athleteSun.ts poses them), one
-// instanced mesh on the same bone texture and material, and soft shadows on the cushions; two
+// Sunbathers: up to twelve people lying on the region's loungers (athleteSun.ts poses them), another
+// crowd of the same people, and soft shadows on the cushions; two
 // draw calls (SUNBATHERS_BUDGET). Their idle motion is slow, so they ask only for ambling frames.
-import { useFrame } from "@react-three/fiber";
-import { useEffect, useMemo } from "react";
-import { CanvasTexture, Color, DataTexture, FloatType, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, NearestFilter, Object3D, PlaneGeometry, RGBAFormat, SRGBColorSpace, Vector3 } from "three";
+import { useFrame, useThree } from "@react-three/fiber";
+import { useEffect, useMemo, useState } from "react";
+import { CanvasTexture, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, PlaneGeometry, Quaternion, SRGBColorSpace, Vector3, type PerspectiveCamera } from "three";
 import { usePace } from "../../Pace.tsx";
 import { hazed } from "../../wilds/haze.ts";
 import { BONE, BONES } from "./athlete.ts";
-import { athleteGeometry, ballGeometry, clodGeometry, PAINT, PAINTS, shadowGeometry, sunbatherGeometry } from "./athleteShapes.ts";
+import { Crowd, type Person } from "../../people/crowd.ts";
+import { PEOPLE } from "../../people/model.ts";
+import { shadowDisc, shadowMaterial } from "../../people/shadow.ts";
+import { follow, player, sunbather, things } from "./athletePeople.ts";
+import { ballGeometry, clodGeometry } from "./athleteShapes.ts";
 import { LOUNGER_TOP, SUN_LOOKS, SUN_MAX, sunPose, SUNBATHERS_BUDGET as SUN_BUDGET } from "./athleteSun.ts";
 import { matchAt, newState, type MatchState } from "./match.ts";
 import { CLODS, makeRally, newFrame, PLAYERS, PUFF_LIFE, PUFFS, rallyAt, RALLY_BUDGET as BUDGET, type RallyScript } from "./rally.ts";
@@ -39,59 +42,32 @@ export interface RallyProps {
   active: boolean;
 }
 
-/** Texels a row: four per bone, then one per paint (skin, kit, trim, hair, extra). */
-const ROW = BONES * 4 + PAINTS;
-
 // Shared by every rally: built on first use, kept for the page's life like the office's own shapes.
-let shared: { athlete: ReturnType<typeof athleteGeometry>; ball: ReturnType<typeof ballGeometry>; shadow: ReturnType<typeof shadowGeometry>; clod: ReturnType<typeof clodGeometry> } | null = null;
-const shapes = () => (shared ??= { athlete: athleteGeometry(), ball: ballGeometry(), shadow: shadowGeometry(), clod: clodGeometry() });
-let sunShape: ReturnType<typeof sunbatherGeometry> | null = null;
+let shared: { ball: ReturnType<typeof ballGeometry>; shadow: ReturnType<typeof shadowDisc>; clod: ReturnType<typeof clodGeometry> } | null = null;
+const shapes = () => (shared ??= { ball: ballGeometry(), shadow: shadowDisc(), clod: clodGeometry() });
 
-/** The athletes' material: positions and normals from their bone, colours from their paint. */
-function athleteMaterial(bones: DataTexture) {
-  const material = new MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0 });
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.athleteBones = { value: bones };
-    shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", `#include <common>
-attribute float bone;
-attribute float paint;
-uniform highp sampler2D athleteBones;
-mat4 athleteBone(int b) {
-  int x = b * 4;
-  return mat4(texelFetch(athleteBones, ivec2(x, gl_InstanceID), 0), texelFetch(athleteBones, ivec2(x + 1, gl_InstanceID), 0),
-    texelFetch(athleteBones, ivec2(x + 2, gl_InstanceID), 0), texelFetch(athleteBones, ivec2(x + 3, gl_InstanceID), 0));
-}`)
-      .replace("#include <beginnormal_vertex>", `mat4 athleteM = athleteBone(int(bone + 0.5));
-vec3 objectNormal = mat3(athleteM) * normal;
-#ifdef USE_TANGENT
-vec3 objectTangent = vec3(tangent.xyz);
-#endif`)
-      .replace("#include <begin_vertex>", "vec3 transformed = (athleteM * vec4(position, 1.0)).xyz;")
-      .replace("#include <color_vertex>", `#include <color_vertex>
-#ifdef USE_COLOR
-if (paint > 0.5) vColor.rgb *= texelFetch(athleteBones, ivec2(${BONES * 4} + int(paint + 0.5) - 1, gl_InstanceID), 0).rgb;
-#endif`);
-  };
-  material.customProgramCacheKey = () => "beach-athlete-bones";
-  return hazed(material, "any");
-}
-
-/** A soft round shadow: a radial falloff baked into a small alpha texture. */
-function shadowMaterial() {
-  const size = 32, data = new Uint8Array(size * size * 4);
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const r = Math.hypot(x + 0.5 - size / 2, y + 0.5 - size / 2) / (size / 2), a = Math.max(0, 1 - r);
-    data.set([255, 255, 255, Math.round(255 * a * a * (3 - 2 * a))], (y * size + x) * 4);
-  }
-  const alpha = new DataTexture(data, size, size, RGBAFormat);
-  alpha.needsUpdate = true;
-  const material = new MeshBasicMaterial({ color: "#3a2a18", alphaMap: alpha, transparent: true, opacity: 0.3, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
-  return { material, alpha };
+/** A crowd of the world's people (people/), once their model is here and its shader is ready; null until then. */
+function useCrowd(wanted: boolean, name: string, make: () => Person[]): Crowd | null {
+  const { gl, camera, scene, invalidate } = useThree();
+  const [crowd, setCrowd] = useState<Crowd | null>(null);
+  // Asked for the first time somebody is to be seen, and then kept.
+  const [asked, setAsked] = useState(wanted);
+  if (wanted && !asked) setAsked(true);
+  useEffect(() => {
+    if (!asked) return;
+    let gone = false, made: Crowd | null = null;
+    PEOPLE.use(gl).then((model) => {
+      if (gone) return;
+      made = new Crowd(model, make(), name);
+      return made.warm(gl, camera, scene).then(() => { if (!gone) { setCrowd(made); invalidate(); } });
+    }).catch((error: unknown) => console.error("the people model did not load", error));
+    return () => { gone = true; setCrowd(null); made?.dispose(); PEOPLE.release(); };
+  }, [asked, make, name, gl, camera, scene, invalidate]);
+  return crowd;
 }
 
 interface Board { mesh: Mesh; paint: (s: MatchState) => void; key: number }
-interface Drawing { root: Group; group: Group; athletes: InstancedMesh; ball: Mesh; shadows: InstancedMesh; puff: InstancedMesh; bones: DataTexture; board: Board; dispose: () => void }
+interface Drawing { root: Group; group: Group; ball: Mesh; shadows: InstancedMesh; puff: InstancedMesh; board: Board; dispose: () => void }
 
 /** The scoreboard's face: one quad in front of its frame (court.ts), its canvas painted on change. */
 function buildBoard(script: RallyScript) {
@@ -117,26 +93,9 @@ function buildBoard(script: RallyScript) {
 
 function build(script: RallyScript): Drawing {
   const geo = shapes();
-  const texels = new Float32Array(ROW * PLAYERS * 4);
-  const bones = new DataTexture(texels, ROW, PLAYERS, RGBAFormat, FloatType);
-  bones.magFilter = bones.minFilter = NearestFilter;
-  bones.generateMipmaps = false;
-  // Each athlete's paints, once.
-  const c = new Color();
-  script.looks.forEach((look, p) => {
-    for (const [paint, hex] of [[PAINT.skin, look.skin], [PAINT.kit, look.kit], [PAINT.trim, look.trim], [PAINT.hair, look.hairColor]] as const) {
-      c.set(hex);
-      texels.set([c.r, c.g, c.b, 1], (p * ROW + BONES * 4 + paint - 1) * 4);
-    }
-  });
-  bones.needsUpdate = true;
   const group = new Group();
   group.name = "Beach rally";
   group.visible = false;
-  const material = athleteMaterial(bones);
-  const athletes = new InstancedMesh(geo.athlete, material, PLAYERS);
-  athletes.name = "Beach rally — athletes";
-  athletes.frustumCulled = false;
   const ballMaterial = hazed(new MeshStandardMaterial({ vertexColors: true, roughness: 0.45 }), "any");
   const ball = new Mesh(geo.ball, ballMaterial);
   ball.name = "Beach rally — ball";
@@ -151,25 +110,27 @@ function build(script: RallyScript): Drawing {
   puff.name = "Beach rally — sand";
   puff.frustumCulled = false;
   puff.visible = false;
-  group.add(athletes, ball, shadows, puff);
+  group.add(ball, shadows, puff);
   // The board stays shown while the players are hidden, with what it last showed.
   const face = buildBoard(script);
   const root = new Group();
   root.name = "Beach match";
   root.add(group, face.board.mesh);
   return {
-    root, group, athletes, ball, shadows, puff, bones, board: face.board,
-    dispose: () => { material.dispose(); ballMaterial.dispose(); shadow.material.dispose(); shadow.alpha.dispose(); sandMaterial.dispose(); bones.dispose(); athletes.dispose(); shadows.dispose(); puff.dispose(); face.dispose(); },
+    root, group, ball, shadows, puff, board: face.board,
+    dispose: () => { ballMaterial.dispose(); shadow.material.dispose(); shadow.alpha.dispose(); sandMaterial.dispose(); shadows.dispose(); puff.dispose(); face.dispose(); },
   };
 }
 
 /** Four athletes playing a 2 vs 2 match on one court, the ball, and the court's scoreboard. */
 export function Rally({ court, seed, outer = 1, active }: RallyProps) {
-  const pace = usePace();
+  const pace = usePace(), { gl, camera } = useThree();
   const script = useMemo(() => makeRally(seed, { outer }), [seed, outer]);
   const drawing = useMemo(() => build(script), [script]);
   useEffect(() => () => drawing.dispose(), [drawing]);
-  const scratch = useMemo(() => ({ frame: newFrame(), state: newState(), o: new Object3D(), axis: new Vector3(), zero: new Matrix4().makeScale(0, 0, 0) }), []);
+  const crowd = useCrowd(active, "Beach rally — athletes", useMemo(() => () => script.looks.map(player), [script]));
+  useEffect(() => { if (crowd) drawing.group.add(crowd.mesh); return () => { crowd?.mesh.removeFromParent(); }; }, [crowd, drawing]);
+  const scratch = useMemo(() => ({ place: new Matrix4(), frame: newFrame(), state: newState(), o: new Object3D(), axis: new Vector3(), zero: new Matrix4().makeScale(0, 0, 0) }), []);
   /** The score now onto the board, if it changed. */
   const scoreAt = (t: number) => {
     const s = matchAt(script, t, scratch.state), key = boardKey(s), b = drawing.board;
@@ -184,10 +145,16 @@ export function Rally({ court, seed, outer = 1, active }: RallyProps) {
     const { frame, o, axis, zero } = scratch;
     rallyAt(script, now / 1000, frame);
     scoreAt(now / 1000);
-    // The bones into the texture, row by row (the paints after them stay).
-    const texels = d.bones.image.data as Float32Array;
-    for (let p = 0; p < PLAYERS; p++) texels.set(frame.bones.subarray(p * BONES * 16, (p + 1) * BONES * 16), p * ROW * 4);
-    d.bones.needsUpdate = true;
+    // Each player in view, posed as the rally moves them.
+    if (crowd) {
+      crowd.from(camera as PerspectiveCamera, gl);
+      for (let p = 0; p < PLAYERS; p++) {
+        const at = p * BONES * 16, scale = script.looks[p]!.scale;
+        if (!crowd.look(p, frame.bones[at + 12]!, frame.bones[at + 13]!, frame.bones[at + 14]!, 1.5)) continue;
+        follow(crowd.figure(p), frame.bones, at, scale);
+        crowd.write(p, scratch.place.makeScale(scale, scale, scale));
+      }
+    }
     // The ball and its spin.
     d.ball.position.set(frame.ball[0]!, frame.ball[1]!, frame.ball[2]!);
     axis.set(frame.spin[0]!, frame.spin[1]!, frame.spin[2]!);
@@ -232,44 +199,31 @@ export interface SunbathersProps {
   active: boolean;
 }
 
-interface SunDrawing { group: Group; figures: InstancedMesh; shadows: InstancedMesh; bones: DataTexture; dispose: () => void }
+interface SunDrawing { group: Group; shadows: InstancedMesh; dispose: () => void }
+
+const everybody = () => SUN_LOOKS.map(sunbather);
 
 function buildSun(): SunDrawing {
-  const geo = (sunShape ??= sunbatherGeometry());
-  const texels = new Float32Array(ROW * SUN_MAX * 4);
-  const bones = new DataTexture(texels, ROW, SUN_MAX, RGBAFormat, FloatType);
-  bones.magFilter = bones.minFilter = NearestFilter;
-  bones.generateMipmaps = false;
-  const c = new Color();
-  SUN_LOOKS.forEach((look, i) => {
-    for (const [paint, hex] of [[PAINT.skin, look.skin], [PAINT.kit, look.suit], [PAINT.trim, look.legs], [PAINT.hair, look.hairColor], [PAINT.extra, look.cover]] as const) {
-      c.set(hex);
-      texels.set([c.r, c.g, c.b, 1], (i * ROW + BONES * 4 + paint - 1) * 4);
-    }
-  });
-  bones.needsUpdate = true;
   const group = new Group();
   group.name = "Beach sunbathers";
   group.visible = false;
-  const material = athleteMaterial(bones);
-  const figures = new InstancedMesh(geo, material, SUN_MAX);
-  figures.name = "Beach sunbathers — figures";
-  figures.frustumCulled = false;
-  const shadow = shadowMaterial();
-  shadow.material.opacity = 0.14;
+  const shadow = shadowMaterial("#3a2a18", 0.3);
   const shadows = new InstancedMesh(shapes().shadow, shadow.material, SUN_MAX);
   shadows.name = "Beach sunbathers — shadows";
   shadows.frustumCulled = false;
   shadows.renderOrder = 1;
-  group.add(figures, shadows);
-  return { group, figures, shadows, bones, dispose: () => { material.dispose(); shadow.material.dispose(); shadow.alpha.dispose(); bones.dispose(); figures.dispose(); shadows.dispose(); } };
+  group.add(shadows);
+  return { group, shadows, dispose: () => { shadow.material.dispose(); shadow.alpha.dispose(); shadows.dispose(); } };
 }
 
 /** Up to twelve people lying on sun loungers, one on each spot, idling in the sun. */
 export function Sunbathers({ spots, active }: SunbathersProps) {
-  const pace = usePace();
+  const pace = usePace(), { gl, camera } = useThree();
+  const scratch = useMemo(() => ({ bones: new Float32Array(BONES * 16), place: new Matrix4(), turn: new Quaternion(), at: new Vector3(), size: new Vector3(), up: new Vector3(0, 1, 0) }), []);
+  const crowd = useCrowd(active && spots.length > 0, "Beach sunbathers — figures", everybody);
   const drawing = useMemo(buildSun, []);
   useEffect(() => () => drawing.dispose(), [drawing]);
+  useEffect(() => { if (crowd) drawing.group.add(crowd.mesh); return () => { crowd?.mesh.removeFromParent(); }; }, [crowd, drawing]);
   const count = Math.min(spots.length, SUN_MAX);
   // The shadows on the loungers only move with the spots.
   useEffect(() => {
@@ -281,17 +235,25 @@ export function Sunbathers({ spots, active }: SunbathersProps) {
     }
     drawing.shadows.count = count;
     drawing.shadows.instanceMatrix.needsUpdate = true;
-    drawing.figures.count = count;
   }, [drawing, spots, count]);
   useFrame(() => {
     drawing.group.visible = active && count > 0;
     if (!drawing.group.visible) return;
-    const now = performance.now(), t = now / 1000, texels = drawing.bones.image.data as Float32Array;
-    for (let i = 0; i < count; i++) {
-      const s = spots[i]!;
-      sunPose(SUN_LOOKS[i]!, t, s.x, s.y, s.z, s.yaw, texels, i * ROW * 4);
+    const now = performance.now(), t = now / 1000;
+    if (crowd) {
+      const { bones, place, turn, at, size, up } = scratch;
+      crowd.from(camera as PerspectiveCamera, gl);
+      for (let i = 0; i < SUN_MAX; i++) {
+        const s = spots[i], look = SUN_LOOKS[i]!;
+        if (!s || i >= count) { crowd.show(i, false); continue; }
+        if (!crowd.look(i, s.x, s.y + 0.5, s.z, 1.3)) continue;
+        sunPose(look, t, 0, 0, 0, 0, bones, 0);
+        const body = crowd.figure(i);
+        follow(body, bones, 0, look.scale);
+        things(body, bones, 0, look);
+        crowd.write(i, place.compose(at.set(s.x, s.y, s.z), turn.setFromAxisAngle(up, s.yaw), size.setScalar(look.scale)));
+      }
     }
-    drawing.bones.needsUpdate = true;
     pace?.ambled(now);
   });
   return <primitive object={drawing.group} />;

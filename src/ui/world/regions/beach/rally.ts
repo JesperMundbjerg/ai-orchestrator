@@ -28,13 +28,14 @@ export const PUFF_LIFE = 0.9;
 export const NET_CLEAR = BALL_R + 0.12;
 
 /**
- * What one Rally costs at most to draw (Players.tsx): the four athletes (one instanced mesh), the
+ * What one Rally costs at most to draw (Players.tsx): the four athletes (one crowd of the
+ * world's people, every one of them near and at full size), the
  * ball, the blob shadows and the sand puffs, and the court's scoreboard face (one quad,
  * scoreboard.ts). Here, not in Players.tsx, so a region's pure definition can add it in without
- * importing three.js; Players.tsx re-exports it, and test/beach-rally.test.ts holds it to the built
- * geometry.
+ * importing three.js; Players.tsx re-exports it, and test/beach-rally.test.ts and test/people.test.ts hold it to the
+ * built geometry.
  */
-export const RALLY_BUDGET = { calls: 4 + SCOREBOARD_BUDGET.calls, triangles: 14_500, instances: PLAYERS + (PLAYERS + 1) + PUFFS * CLODS };
+export const RALLY_BUDGET = { calls: 4 + SCOREBOARD_BUDGET.calls, triangles: 78_500, instances: PLAYERS + (PLAYERS + 1) + PUFFS * CLODS };
 
 export const KIND = {
   serve: 0, pass: 1, set: 2, attack: 3, block: 4, dig: 5, dive: 6, watch: 7, celebrate: 8, pickup: 9, carry: 10, toss: 11, catch: 12, walk: 13,
