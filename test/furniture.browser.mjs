@@ -67,6 +67,8 @@ const VIEWS = {
   chairs: [M(1.9, 1.5, 2.2), M(0.6, 0.6, 0.2), 48],
   chairclose: [M(1.75, 1.15, 0.6), M(0.95, 0.6, -0.2), 46],
   feeder: [[feeder.pos[0] + 1.0, feeder.post + 0.75, feeder.pos[1] + 1.7], [feeder.pos[0], feeder.post + 0.1, feeder.pos[1]], 46],
+  cooler: [G(1.5, 1.5, -gym.half + 1.7), G(2.5, 0.7, -gym.half + 3.4), 50],
+  mats: [G(-1.6, 1.6, -gym.half + 1.5), G(0.2, 0.1, -gym.half + 3.1), 54],
   rack: [G(-1.6, 1.5, -gym.half + 2.9), G(0.2, 0.9, -gym.half + 0.9), 56],
   projector: [M(-0.9, 1.35, 2.3), M(0.05, 0.85, 0.9), 46],
   door: [[door.x - 0.6, 1.7, door.z - 3.4], [door.x + 0.2, 1.1, door.z], 66],

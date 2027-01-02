@@ -83,7 +83,7 @@ def outline(w, d, r, per=5):
     return np.array(out)
 
 
-def top(b, shape, y0, y1, stuff="oak", edge=0.006, boards=0, along=0, tint=WHITE, under=0.0, rough=None):
+def top(b, shape, y0, y1, stuff="oak", edge=0.006, boards=0, along=0, tint=WHITE, under=0.0, **kw):
     """A table top of this outline between y0 and y1, its edge eased, its underside drawn in by `under`; `boards`: glued up from this many, each its own piece of wood, its grain along x (0) or z (2)."""
     o = np.concatenate([shape, shape[:1]])
     mid = shape.mean(0)
@@ -97,12 +97,12 @@ def top(b, shape, y0, y1, stuff="oak", edge=0.006, boards=0, along=0, tint=WHITE
     P = np.array([np.stack([(o - out * i)[:, 0], np.full(len(o), y), (o - out * i)[:, 1]], 1) for i, y in rows])
     ran = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(o, axis=0), axis=1))])
     uv = np.array([b.squares(stuff, ran, np.full(len(o), y)) for _, y in rows])
-    b.grid(P, stuff, tint, closed=True, uv=uv, rough=rough)
+    b.grid(P, stuff, tint, closed=True, uv=uv, **kw)
     inner = shape - out[:-1] * edge
     n = len(shape)
-    b.add(np.stack([(shape - out[:-1] * under)[:, 0], np.full(n, y0), (shape - out[:-1] * under)[:, 1]], 1), [(0, -1, 0)] * n, lay(shape), [(0, k, k + 1) for k in range(1, n - 1)], stuff, tint, rough=rough)
+    b.add(np.stack([(shape - out[:-1] * under)[:, 0], np.full(n, y0), (shape - out[:-1] * under)[:, 1]], 1), [(0, -1, 0)] * n, lay(shape), [(0, k, k + 1) for k in range(1, n - 1)], stuff, tint, **kw)
     if not boards:
-        b.add(np.stack([inner[:, 0], np.full(n, y1), inner[:, 1]], 1), [(0, 1, 0)] * n, lay(inner) + b.rng.random(2), [(0, k, k + 1) for k in range(1, n - 1)], stuff, tint, rough=rough)
+        b.add(np.stack([inner[:, 0], np.full(n, y1), inner[:, 1]], 1), [(0, 1, 0)] * n, lay(inner) + b.rng.random(2), [(0, k, k + 1) for k in range(1, n - 1)], stuff, tint, **kw)
         return
     # The face, cut into boards across the other way.
     across = 0 if along else 1
@@ -111,7 +111,7 @@ def top(b, shape, y0, y1, stuff="oak", edge=0.006, boards=0, along=0, tint=WHITE
         a, c = low + (high - low) * k / boards, low + (high - low) * (k + 1) / boards
         cut = clip(clip(inner, across, a, 1), across, c, -1)
         shade = 1 - b.rng.uniform(0, 0.17)
-        b.add(np.stack([cut[:, 0], np.full(len(cut), y1), cut[:, 1]], 1), [(0, 1, 0)] * len(cut), lay(cut) + b.rng.random(2) * 4, [(0, j, j + 1) for j in range(1, len(cut) - 1)], stuff, tuple(np.array(WHITE) * shade), rough=rough)
+        b.add(np.stack([cut[:, 0], np.full(len(cut), y1), cut[:, 1]], 1), [(0, 1, 0)] * len(cut), lay(cut) + b.rng.random(2) * 4, [(0, j, j + 1) for j in range(1, len(cut) - 1)], stuff, tuple(np.array(WHITE) * shade), **kw)
 
 
 def clip(poly, axis, at, side):

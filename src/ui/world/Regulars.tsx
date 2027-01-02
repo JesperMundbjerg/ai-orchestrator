@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { sameProps } from "./sameProps.ts";
 import { useFrame, type ThreeEvent } from "@react-three/fiber";
-import { BoxGeometry, CylinderGeometry, MeshStandardMaterial, type Group } from "three";
+import { CylinderGeometry, LatheGeometry, MeshStandardMaterial, Vector2, type Group } from "three";
 import type { BuildingPlan, RouteFn } from "./building.ts";
 import { blend, Body, Bottle, HIGH_FIVE, liftRig, playRig, restGesture, restRig, samePlace, TO_MOUTH, turn, UP, type Joints } from "./Avatar.tsx";
 import { inSight, useGym } from "./Gym.tsx";
@@ -10,12 +10,12 @@ import { textTexture } from "./label.ts";
 import { usePace } from "./Pace.tsx";
 import { Paddle, usePing } from "./PingPong.tsx";
 import { ballAt, newPing, newPlayer, PingEase, playerPose } from "./pingpong.ts";
-import { cheerAt, coolerAt, cornerWalk, cupAt, highFiveAt, matsAt, regularLook, scheduleRegulars, VISIT, visitAt, type Placement, type Regulars } from "./regulars.ts";
+import { cheerAt, coolerAt, cornerWalk, cupAt, highFiveAt, regularLook, scheduleRegulars, VISIT, visitAt, type Placement, type Regulars } from "./regulars.ts";
 import type { Vec2 } from "./spatial.ts";
 
 // The regulars as drawn (regulars.ts says who they are and where): each on the agents' rig, with
-// no status lamp, a plain light name pill and no panel of their own; and the water cooler and the
-// mats, on shared geometry and materials. A click shows who they are, never an agent's panel.
+// no status lamp, a plain light name pill and no panel of their own; and the water cooler's
+// bottle; its stand and the mats are the gym's furniture (`furnishGym`). A click shows who they are, never an agent's panel.
 // Where they are is worked out again once a visit (a minute), when they all move round.
 
 const WALK_SPEED = 1.6;
@@ -24,11 +24,9 @@ const TURN_RATE = 8;
 // Shared by everything the regulars bring: one geometry each, one material each finish.
 const CUP = new CylinderGeometry(0.035, 0.028, 0.09, 10);
 const PAPER = new MeshStandardMaterial({ color: "#f4f1ea", roughness: 0.8 });
-const BOX = new BoxGeometry(1, 1, 1);
-const COOLER_BODY = new MeshStandardMaterial({ color: "#e9edf1", roughness: 0.6 });
 const WATER = new MeshStandardMaterial({ color: "#7cc4ef", roughness: 0.15, transparent: true, opacity: 0.8 });
-const JUG = new CylinderGeometry(0.15, 0.15, 0.38, 14);
-const MAT = new MeshStandardMaterial({ color: "#3f8f7a", roughness: 0.95 });
+/** The cooler's bottle, neck down in its collar, ribbed, standing on the stand's 1 m. */
+const JUG = new LatheGeometry(([[0.03, 1.005], [0.035, 1.03], [0.09, 1.06], [0.13, 1.085], [0.14, 1.11], [0.14, 1.17], [0.134, 1.18], [0.14, 1.19], [0.14, 1.25], [0.134, 1.26], [0.14, 1.27], [0.14, 1.34], [0.13, 1.37], [0.1, 1.385], [0, 1.385]] as const).map(([r, y]) => new Vector2(r, y)), 20);
 
 /** Sitting on a mat: the hips this high off the floor (metres). */
 const MAT_SEAT = 0.1;
@@ -36,7 +34,7 @@ const MAT_SEAT = 0.1;
 export interface RegularCardInfo { name: string; where: "gym" | "pingpong" }
 
 /**
- * The regulars, the cooler and the mats. `regulars` is where the office has put them on its stage
+ * The regulars and the cooler's bottle. `regulars` is where the office has put them on its stage
  * (`placeRegulars`): the table's clock goes by those ids, so whoever plays at a free end plays on
  * its home regular's. Where they really are comes from the visit's timetable.
  */
@@ -50,17 +48,11 @@ export function RegularsScene({ plan, regulars, walk, onSelect }: { plan: Buildi
   const placed = useMemo(() => scheduleRegulars(plan, plan.spots, visit), [plan, visit]);
   const keepers = useMemo(() => new Map([...regulars].flatMap(([id, p]) => (p.spot.pingpong !== undefined ? [[p.spot.pingpong, id] as const] : []))), [regulars]);
   const cooler = useMemo(() => coolerAt(plan), [plan.outline, plan.hall]);
-  const mats = useMemo(() => matsAt(plan), [plan.outline, plan.hall]);
   return (
     <group name="regulars">
       <group position={[cooler.pos[0], 0, cooler.pos[1]]} rotation-y={cooler.facing}>
-        <mesh geometry={BOX} material={COOLER_BODY} position={[0, 0.5, 0]} scale={[0.34, 1, 0.34]} castShadow />
-        <mesh geometry={JUG} material={WATER} position={[0, 1.19, 0]} />
-        <mesh geometry={CUP} material={PAPER} position={[0.1, 1.045, 0.1]} />
+        <mesh geometry={JUG} material={WATER} />
       </group>
-      {mats.map((m, i) => (
-        <mesh key={i} geometry={BOX} material={MAT} position={[m.pos[0], 0.008, m.pos[1]]} rotation-y={m.facing} scale={[0.7, 0.016, 1.7]} receiveShadow />
-      ))}
       {[...placed.values()].map((p) => <Regular key={p.regular.id} placement={p} keeper={p.spot.pingpong !== undefined ? keepers.get(p.spot.pingpong) ?? null : null} walk={walk} onSelect={onSelect} />)}
     </group>
   );

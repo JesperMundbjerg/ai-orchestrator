@@ -5,7 +5,7 @@ export const MODELS = [
   "couch-boucle", "couch-leather", "couch-oak", "couch-velvet", "chair-task", "chair-shell", "stool",
   "table-coffee", "table-nook", "table-round", "table-high", "table-meeting", "counter", "fridge", "coffee-machine", "kitchen-things", "bench",
   "pool-table", "dart-stand", "cabinet-doors", "cabinet-shelves", "tools-wood", "tools-paint", "board-frame", "jar-table",
-  "sketch-board", "screen", "projector", "gym-rack", "gym-bench", "gym-pullup", "gym-tree", "table-tennis",
+  "sketch-board", "screen", "projector", "gym-rack", "gym-bench", "gym-pullup", "gym-tree", "table-tennis", "water-cooler", "mat",
 ] as const;
 export type Model = (typeof MODELS)[number];
 

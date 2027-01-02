@@ -7,7 +7,7 @@ import numpy as np
 
 from craft_build import turn
 from furniture_build import WHITE, padded
-from furniture_things import BLACK, PAPER, STEEL
+from furniture_things import BLACK, PAPER, STEEL, outline, top
 
 CHROME = "#d5d8da"
 
@@ -195,6 +195,44 @@ def gym_tree(b):
             x += w + 0.003
 
 
+def water_cooler(b):
+    """The cooler's stand, 0.34 m square and 1 m high, facing +z: an enamelled case with a recess, two taps over a drip tray, a stack of paper cups at its side. The bottle on it is Regulars.tsx's, seen through."""
+    enamel = dict(stuff="plaster", tint="#e6e0d2", rough=0.35, bump=0.2)
+    b.bar((0.34, 0.60, 0.34), at=(0, 0.33, 0), chamfer=0.012, **enamel)
+    b.bar((0.34, 0.16, 0.34), at=(0, 0.91, 0), chamfer=0.012, **enamel)
+    b.bar((0.34, 0.22, 0.16), at=(0, 0.73, -0.09), chamfer=0, **enamel)
+    for s in (-1, 1):
+        b.bar((0.030, 0.22, 0.18), at=(s * 0.155, 0.73, 0.075), chamfer=0.004, **enamel)
+    b.bar((0.28, 0.20, 0.004), at=(0, 0.73, -0.008), stuff="plaster", tint="#55707a", chamfer=0, rough=0.4)
+    b.bar((0.31, 0.03, 0.31), at=(0, 0.015, 0), stuff="rubber", chamfer=0)
+    b.bar((0.29, 0.48, 0.008), at=(0, 0.33, 0.172), chamfer=0.003, **enamel)
+    b.tube([(0.115, 0.44, 0.176), (0.115, 0.44, 0.192), (0.115, 0.52, 0.192), (0.115, 0.52, 0.176)], 0.006, sides=6, tint=CHROME, rough=0.3)
+    b.bar((0.26, 0.014, 0.15), at=(0, 0.637, 0.085), stuff="metal", tint=CHROME, chamfer=0.003, rough=0.35)
+    for k in range(7):
+        b.bar((0.22, 0.001, 0.007), at=(0, 0.6445, 0.035 + k * 0.017), stuff="plaster", tint="#2f3336", chamfer=0, lit=1.0)
+    for s, t in ((-1, "#4f7f96"), (1, "#b9563c")):
+        b.tube([(s * 0.065, 0.800, -0.005), (s * 0.065, 0.800, 0.060), (s * 0.065, 0.765, 0.068)], [0.013, 0.013, 0.009], sides=8, tint=CHROME, rough=0.3)
+        b.bar((0.030, 0.012, 0.048), at=(s * 0.065, 0.820, 0.066), x=-0.25, stuff="plaster", tint=t, chamfer=0.004, rough=0.3)
+    # The collar the bottle stands in, and one cup left beside it.
+    b.lathe([(0.120, 0.985), (0.120, 1.010), (0.106, 1.016), (0.092, 1.004), (0.0, 1.002)], 20, "plaster", "#55707a", rough=0.4)
+    paper = dict(stuff="plaster", tint="#f4f1ea", rough=0.8)
+    b.lathe([(0.0, 0.0), (0.024, 0.0), (0.031, 0.080), (0.034, 0.082), (0.031, 0.084), (0.022, 0.010), (0.0, 0.008)], 12, at=(0.128, 0.990, 0.128), **paper)
+    for k in range(7):
+        b.lathe([(0.026, 0.60 + k * 0.016), (0.033, 0.66 + k * 0.016), (0.035, 0.664 + k * 0.016), (0.031, 0.664 + k * 0.016)], 10, at=(0.215, 0.10, 0.0), **paper)
+    b.bar((0.05, 0.012, 0.085), at=(0.19, 0.694, 0.0), stuff="metal", tint=CHROME, chamfer=0)
+    b.bar((0.008, 0.20, 0.03), at=(0.175, 0.79, 0.0), stuff="metal", tint=CHROME, chamfer=0)
+
+
+def mat(b):
+    """A mat to stretch and sit on, 0.7 by 1.7 m: ribbed, its corners round, its edge bound, a line across and along to stand by."""
+    o = outline(0.70, 1.70, 0.045, per=4)
+    top(b, o, 0.0, 0.015, "weave", edge=0.004, along=1, rough=0.9, mask=1.0, lit=1.0)
+    rim = outline(0.680, 1.680, 0.035, per=4)
+    b.tube(np.stack([rim[:, 0], np.full(len(rim), 0.0135), rim[:, 1]], 1), 0.0045, sides=5, stuff="knit", tint="#e9dfcd", loop=True, lit=1.0)
+    for size, at in (((0.50, 0.0006, 0.010), (0, 0.0155, 0.0)), ((0.010, 0.0006, 1.20), (0, 0.0155, 0.0)), ((0.30, 0.0006, 0.010), (0, 0.0155, 0.60)), ((0.30, 0.0006, 0.010), (0, 0.0155, -0.60))):
+        b.bar(size, at=at, stuff="plaster", tint="#e9dfcd", chamfer=0, lit=1.0)
+
+
 # -------------------------------------------------------------------- table tennis
 
 def table_tennis(b):
@@ -237,4 +275,6 @@ def models():
     yield "gym-bench", gym_bench, 200
     yield "gym-pullup", gym_pullup, 200
     yield "gym-tree", gym_tree, 260
+    yield "water-cooler", water_cooler, 100
+    yield "mat", mat, 20
     yield "table-tennis", table_tennis, 220

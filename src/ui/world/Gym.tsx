@@ -8,6 +8,7 @@ import type { Model } from "./furniture/placed.ts";
 import { lookFor } from "./look.ts";
 import { usePace } from "./Pace.tsx";
 import { BAR_LENGTH, GymPlayback, gymCorner, gymSpot, newPose, PLATE_R, PLATFORM_H, restingBar, STATIONS, type Station } from "./gym.ts";
+import { coolerAt, matsAt } from "./regulars.ts";
 import type { Spot } from "./spatial.ts";
 
 // The gym as drawn: its floor and stands go in with the building's furniture (`furnishGym`,
@@ -54,6 +55,10 @@ export function furnishGym(kit: Kit, plan: BuildingPlan) {
   // A plate tree by the wall between the stand and the bench.
   const tree = treeAt(plan);
   kit.put("gym-tree", tree.pos, tree.facing);
+  // Where the regulars stretch and drink (regulars.ts); the cooler's bottle is Regulars.tsx's.
+  const cooler = coolerAt(plan);
+  kit.put("water-cooler", cooler.pos, cooler.facing);
+  matsAt(plan).forEach((m, i) => kit.put("mat", m.pos, m.facing, [0, 0], 0, i % 2 ? "#b9795a" : "#6f9a88"));
 }
 
 /** Where the plate tree stands. */
