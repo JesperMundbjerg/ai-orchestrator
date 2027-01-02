@@ -68,26 +68,33 @@ export function floor(model: Model, s: Stuffs, rock: Material, cabin: Vector3): 
   bones.add(piece(model, "bones", s.bare)); group.add(bones);
   for (const l of LOST) { const g = stand(new Group(), { ...l, h: bedAt(l.u, l.v, l.v < 9 && l.v > -9 ? -3 : 3) + l.lift }); g.add(piece(model, l.what, l.what === "planks" ? s.old : s.bare)); group.add(g); }
 
-  // Chains: one link, every other turned a quarter.
-  const link = inMetres(model, "link"), at0 = CHAINS.flatMap((c) => { const p = chainPoints(c, 0.5); return p.slice(0, -1).map((a, i) => [a, p[i + 1]!] as const); });
-  const chain = new InstancedMesh(link, s.bare, at0.length), X = new Vector3(1, 0, 0), d = new Vector3(), turn = new Quaternion();
-  at0.forEach(([a, b], i) => { q.setFromUnitVectors(X, d.subVectors(b, a).normalize()); q.multiply(turn.setFromAxisAngle(X, i % 2 ? Math.PI / 2 + 0.2 : 0.15)); chain.setMatrixAt(i, M.compose(e.addVectors(a, b).multiplyScalar(0.5), q, new Vector3(1, 1, 1))); });
-  chain.name = "chains"; chain.raycast = () => {}; chain.computeBoundingSphere();
-  group.add(chain); made.push(link, chain);
+  // Chains: one link, every other turned a quarter; each chain by itself, drawn when in view.
+  const link = inMetres(model, "link"), X = new Vector3(1, 0, 0), d = new Vector3(), turn = new Quaternion();
+  made.push(link);
+  for (const c of CHAINS) {
+    const p = chainPoints(c, 0.5), at0 = p.slice(0, -1).map((a, i) => [a, p[i + 1]!] as const), chain = new InstancedMesh(link, s.bare, at0.length);
+    at0.forEach(([a, b], i) => { q.setFromUnitVectors(X, d.subVectors(b, a).normalize()); q.multiply(turn.setFromAxisAngle(X, i % 2 ? Math.PI / 2 + 0.2 : 0.15)); chain.setMatrixAt(i, M.compose(e.addVectors(a, b).multiplyScalar(0.5), q, new Vector3(1, 1, 1))); });
+    chain.name = "chain"; chain.raycast = () => {}; chain.computeBoundingSphere();
+    group.add(chain); made.push(chain);
+  }
 
-  // Boulders and the crag: one mesh, in the walls' own stone.
+  // Boulders and the crag in the walls' own stone: one mesh for each stretch of the floor, drawn when in view.
   const shapes = [0, 1, 2].map((i) => inMetres(model, `rock${i}`)), crag = inMetres(model, "crag");
   for (const g of [...shapes, crag]) for (const name of Object.keys(g.attributes)) if (name !== "position" && name !== "normal") g.deleteAttribute(name);
   const all: BufferGeometry[] = ROCKS.map(([u, v, size, i], k) => { const h = bedAt(u, v, Math.abs(v) < 8 ? -3 : 3), o = at(u, v, h - 0.12 * size); return shapes[i]!.clone().applyMatrix4(M.compose(new Vector3(o.x, o.y, o.z), q.setFromAxisAngle(Y, k * 2.4), e.set(size, size * (0.8 + 0.5 * chance(k, 2)), size))); });
   const den = stand(new Group(), CRAG);
   all.push(crag.clone().applyMatrix4(den.matrixWorld));
-  const stones = new Mesh(mergeGeometries(all), rock);
-  stones.name = "stones"; stones.raycast = () => {};
-  group.add(stones); made.push(stones.geometry);
+  const stretches = new Map<string, BufferGeometry[]>();
+  all.forEach((g, k) => { const [u, v] = ROCKS[k] ?? [CRAG.u, CRAG.v], key = `${Math.floor((u + 30) / 20)} ${Math.round(v / 14)}`; stretches.set(key, [...(stretches.get(key) ?? []), g]); });
+  for (const some of stretches.values()) {
+    const stones = new Mesh(mergeGeometries(some), rock);
+    stones.name = "stones"; stones.raycast = () => {};
+    group.add(stones); made.push(stones.geometry);
+  }
   for (const g of [...shapes, crag, ...all]) g.dispose();
 
   // The lamps on the ways out.
-  const spots = lamps(), bead = new SphereGeometry(1, 6, 4), shine = deepMaterial(new MeshLambertMaterial({ color: "#0b2030", emissive: "#3aa0ff", emissiveIntensity: 1.5 }), { key: "lamp", move: "transformed *= 0.85 + 0.25 * sin(uDeepTime * 0.9 + float(gl_InstanceID) * 2.3);" }), beads = new InstancedMesh(bead, shine, spots.length);
+  const spots = lamps(), bead = new SphereGeometry(1, 5, 3), shine = deepMaterial(new MeshLambertMaterial({ color: "#0b2030", emissive: "#3aa0ff", emissiveIntensity: 1.5 }), { key: "lamp", move: "transformed *= 0.85 + 0.25 * sin(uDeepTime * 0.9 + float(gl_InstanceID) * 2.3);" }), beads = new InstancedMesh(bead, shine, spots.length);
   spots.forEach((l, i) => beads.setMatrixAt(i, M.compose(l.at, q.identity(), e.setScalar(l.size))));
   beads.name = "lamps"; beads.raycast = () => {}; beads.computeBoundingSphere();
   group.add(beads); made.push(bead, shine, beads);

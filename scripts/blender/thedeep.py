@@ -58,6 +58,12 @@ def openness(a, bvh, reach=5.0, rays=22):
     return out
 
 
+def together(parts):
+    """Several meshes' arrays as one."""
+    first = np.cumsum([0] + [len(a[0]) for a in parts])
+    return [np.concatenate([a[i] + (k if i == 5 else 0) for a, k in zip(parts, first)]) for i in range(6)]
+
+
 def solid(a):
     """A mesh's distances on a grid: from every corner to its nearest face, rigging left out."""
     hard = a[4][:, 3] < 0.5
@@ -82,14 +88,15 @@ def main():
     t0 = time.time()
     meshes, grids = {}, {}
     for name, part, at in (("stern", ship.stern_part(), ship.STERN_AT), ("bow", ship.bow_part(), ship.BOW_AT)):
-        done = {k: getattr(part, k).done() for k in ("wood", "glass", "sail", "gold") if getattr(part, k).count}
+        done = {k.strip("_"): getattr(part, k).done() for k in ("wood", "inner", "face", "guns_", "glass", "sail", "gold") if getattr(part, k).count}
         for a in done.values():
             a[0][:, 0] -= at
-        hull = tree([done["wood"]])
+        hard = [done[k] for k in ("wood", "inner", "face", "guns") if k in done]
+        hull = tree(hard)
         for kind, a in done.items():
             meshes[f"{name}_{kind}"] = (a, None if QUICK or kind in ("glass", "sail") else openness(a, hull), None)
         if not QUICK:
-            grids[f"{name}_solid"] = solid(done["wood"])
+            grids[f"{name}_solid"] = solid(together(hard))
         print(f"thedeep: {name}: " + ", ".join(f"{k} {len(a[5])}" for k, a in done.items()) + f" triangles ({time.time() - t0:.0f} s)")
     for name, m in life.everything().items():
         a = m.done()

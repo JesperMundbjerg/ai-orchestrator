@@ -16,13 +16,11 @@ export const from = (x: number, y: number, z: number): [number, number, number] 
 };
 /** The height (`h`) of the rock under a place, going down from `start`. */
 export function bedAt(u: number, v: number, start = 3): number {
-  let h = start;
-  for (let i = 0; i < 400; i++) {
-    const p = at(u, v, h), d = distance(p.x, p.y, p.z);
-    if (d < 0.02) return h;
-    h -= Math.max(0.02, d * 0.6);
-  }
-  return h;
+  const free = (h: number) => { const p = at(u, v, h); return distance(p.x, p.y, p.z); };
+  let over = start, under = start;
+  while (under > -20 && free(under) > 0) { over = under; under -= 0.4; }
+  for (let i = 0; i < 8; i++) { const h = (over + under) / 2; if (free(h) > 0) over = h; else under = h; }
+  return (over + under) / 2;
 }
 
 /** A thing's place: its middle on the ground, which way its front looks (radians from +u towards +v), its nose's pitch and its list. */
@@ -33,8 +31,8 @@ export interface Place { u: number; v: number; h: number; turn: number; pitch: n
  * and leans over the trench, its windows to the way in from the west lake; the bow part thrusts out across the trench's
  * edge, towards whoever comes in from the pond.
  */
-export const STERN: Place = { u: -1.4, v: 23, h: -1.2, turn: -0.2, pitch: 0.04, list: -0.27 };
-export const BOW: Place = { u: 20.6, v: 16.5, h: -1.1, turn: -1.13, pitch: 0.07, list: 0.2 };
+export const STERN: Place = { u: -2.3, v: 23, h: -1.2, turn: -0.2, pitch: 0.04, list: -0.27 };
+export const BOW: Place = { u: 21.6, v: 16.5, h: -1.1, turn: -1.13, pitch: 0.09, list: 0.2 };
 /** The chimneys on the trench's floor: place, which model (thedeep_life.py, tallest first), turn, and how hard each smokes. */
 export const VENTS: readonly { u: number; v: number; model: number; turn: number; smoke: number }[] = [
   { u: -12.5, v: -1.8, model: 0, turn: 0.4, smoke: 1 }, { u: -9.2, v: 2.2, model: 1, turn: 2, smoke: 0.85 }, { u: -16.4, v: 1.6, model: 2, turn: 4, smoke: 0.6 },
@@ -61,7 +59,7 @@ export const LOST: readonly { what: "anchor" | "gun" | "planks"; u: number; v: n
 ];
 /** Chains: points they hang or lie through; a height of null lies on the ground. The first hangs from the bow's cathead. */
 export const CHAINS: readonly (readonly (readonly [u: number, v: number, h: number | null])[])[] = [
-  [[28.8, 9.8, 12.6], [28, 8.6, 6], [26, 6.6, -2], [23.4, 4.2, null], [21, 2.2, null], [19.5, 0.9, null]],
+  [[30, 9.8, 12.6], [29, 8.6, 6], [26.5, 6.6, -2], [23.4, 4.2, null], [21, 2.2, null], [19.5, 0.9, null]],
   [[20.4, -15.2, null], [18, -13.4, null], [16.4, -11, null], [14.8, -9.2, null], [14.2, -7.4, -4], [14, -5.2, null], [12, -4, null], [8, -4.6, null], [3, -4, null]],
 ];
 /** Boulders: place, size, which of the three. */

@@ -1,6 +1,6 @@
 // What lives in the deep, drawn: the anglerfish and its lure, viperfish, the lanternfish shoal, crabs,
 // tube worms, the squid in its crag and the whale on its round. Where they go is beasts.ts.
-import { DynamicDrawUsage, Euler, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, Quaternion, Vector3, type BufferGeometry, type Material } from "three";
+import { DynamicDrawUsage, Euler, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, Quaternion, Sphere, Vector3, type BufferGeometry, type Material } from "three";
 import { glows, type Glow } from "../deep/look/glow.ts";
 import { Angler, chance, crabWalk, Shoal, whaleAt, type Free, type V3 } from "./beasts.ts";
 import type { Model } from "./model.ts";
@@ -8,7 +8,9 @@ import { at, bedAt, CRABS, SQUID, WORMS } from "./plan.ts";
 import { lure, skin } from "./stuff.ts";
 import { inMetres, stand } from "./wreck.ts";
 
-const LANTERNS = 130, PER_PLACE = 3;
+const LANTERNS = 110, PER_PLACE = 3;
+/** Crabs, a hand wide, and the squid, folded into its crag, are drawn only from this near, metres. */
+const CRABS_SEEN = 30, SQUID_SEEN = 42;
 /** A fish's stroke: a wave running to the tail. `k` waves a metre, `rate` a second, `amp` metres at the tail. */
 const swim = (k: number, rate: string, amp: number) => `transformed.z += sin(uDeepTime * ${rate} + transformed.x * ${k.toFixed(2)}) * ${amp.toFixed(3)} * _stuff.x;`;
 
@@ -43,13 +45,20 @@ export function life(model: Model, free: Free): Life {
   const den = stand(new Group(), SQUID);
   den.add(squid); group.add(den);
 
-  const worms = many("worms", WORMS.length, skinned("worms", "transformed += vec3(sin(uDeepTime * 0.8 + float(gl_InstanceID) * 2.1 + transformed.z * 2.0), 0.0, cos(uDeepTime * 0.67 + transformed.x * 2.0)) * 0.13 * _stuff.x;"));
-  WORMS.forEach(([u, v, size], i) => { const o = at(u, v, bedAt(u, v, -3)); worms.setMatrixAt(i, M.compose(p.set(o.x, o.y, o.z), q.setFromEuler(e.set(0, i * 1.9, 0)), s.setScalar(size))); });
+  // One mesh for each end of the trench, drawn when in view.
+  const waving = skinned("worms", "transformed += vec3(sin(uDeepTime * 0.8 + float(gl_InstanceID) * 2.1 + transformed.z * 2.0), 0.0, cos(uDeepTime * 0.67 + transformed.x * 2.0)) * 0.13 * _stuff.x;");
+  for (const clumps of [WORMS.filter((w) => w[0] < 0), WORMS.filter((w) => w[0] >= 0)]) {
+    const worms = many("worms", clumps.length, waving);
+    clumps.forEach(([u, v, size], i) => { const o = at(u, v, bedAt(u, v, -3)); worms.setMatrixAt(i, M.compose(p.set(o.x, o.y, o.z), q.setFromEuler(e.set(0, i * 1.9, 0)), s.setScalar(size))); });
+    worms.computeBoundingSphere(); worms.frustumCulled = true;
+  }
 
   // Each crab has five steps of ground under its walk, measured once.
   const count = CRABS.length * PER_PLACE, go = new InstancedBufferAttribute(new Float32Array(count), 1).setUsage(DynamicDrawUsage);
   const crabs = many("crab", count, skinned("crab", "float lift0 = max(0.0, sin(uDeepTime * 13.0 + _stuff.x * 6.283)); transformed.y += lift0 * 0.05 * _stuff.y * aGo; transformed.z += cos(uDeepTime * 13.0 + _stuff.x * 6.283) * 0.035 * _stuff.y * aGo;", { head: "attribute float aGo;\n" }));
   crabs.geometry.setAttribute("aGo", go);
+  const inView = new Sphere();
+  lanterns.boundingSphere = inView; lanterns.frustumCulled = true;
   const paths = Array.from({ length: count }, (_, i) => {
     const [u, v, round] = CRABS[Math.floor(i / PER_PLACE)]!, a = chance(i, 31) * 6.283, r = round * (0.5 + 0.5 * chance(i, 32)), way = chance(i, 33) * 6.283, long = 0.8 + chance(i, 34);
     return [0, 1, 2, 3, 4].map((k): V3 => { const x = u + Math.cos(a) * r + Math.cos(way) * long * (k / 4), z = v + Math.sin(a) * r + Math.sin(way) * long * (k / 4), o = at(x, z, bedAt(x, z, v > -6 && Math.abs(v) < 8 ? -3 : 3)); return [o.x, o.y + 0.02, o.z]; });
@@ -79,18 +88,26 @@ export function life(model: Model, free: Free): Life {
       const w = whaleAt(t);
       put(whale, ...w.p, w.yaw, w.pitch, w.roll);
 
+      squid.visible = den.position.distanceTo(eye) < SQUID_SEEN;
+
       shoal.step(t, dt, to);
+      const [mx, my, mz] = shoal.at;
+      inView.center.set(mx!, my!, mz!); inView.radius = 0;
+      for (let i = 0; i < LANTERNS; i++) inView.radius = Math.max(inView.radius, inView.center.distanceTo(p.fromArray(shoal.at, i * 3)) + 0.5);
       for (let i = 0; i < LANTERNS; i++) {
         const o = i * 3, x = shoal.way[o]!, y = shoal.way[o + 1]!, z = shoal.way[o + 2]!;
         lanterns.setMatrixAt(i, M.compose(p.set(shoal.at[o]!, shoal.at[o + 1]!, shoal.at[o + 2]!), q.setFromEuler(e.set(0, -Math.atan2(z, x), Math.atan2(y, Math.hypot(x, z) + 0.2) * 0.7)), s.setScalar(1.5 + chance(i, 12))));
       }
       lanterns.instanceMatrix.needsUpdate = true;
+      let out = 0;
       paths.forEach((way, i) => {
+        if (p.set(...way[2]!).distanceTo(eye) > CRABS_SEEN) return;
         const { along, going } = crabWalk(i, t), f = along * 4, k = Math.min(3, Math.floor(f)), a = way[k]!, b = way[k + 1]!, g = f - k;
         // Sideways, as crabs go.
-        crabs.setMatrixAt(i, M.compose(p.set(a[0] + (b[0] - a[0]) * g, a[1] + (b[1] - a[1]) * g, a[2] + (b[2] - a[2]) * g), q.setFromEuler(e.set(0, -Math.atan2(way[4]![2] - way[0]![2], way[4]![0] - way[0]![0]) + Math.PI / 2, 0)), s.setScalar(0.9 + 0.7 * chance(i, 35))));
-        go.setX(i, Math.abs(going));
+        crabs.setMatrixAt(out, M.compose(p.set(a[0] + (b[0] - a[0]) * g, a[1] + (b[1] - a[1]) * g, a[2] + (b[2] - a[2]) * g), q.setFromEuler(e.set(0, -Math.atan2(way[4]![2] - way[0]![2], way[4]![0] - way[0]![0]) + Math.PI / 2, 0)), s.setScalar(0.9 + 0.7 * chance(i, 35))));
+        go.setX(out++, Math.abs(going));
       });
+      crabs.count = out;
       crabs.instanceMatrix.needsUpdate = true; go.needsUpdate = true;
     },
     dispose() {

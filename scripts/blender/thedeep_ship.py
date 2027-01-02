@@ -86,9 +86,16 @@ class Part:
     """The stern part or the bow part: what of the ship is still there."""
 
     def __init__(self, bow):
-        self.bow, self.wood, self.glass, self.sail, self.gold = bow, Mesh(), Mesh(), Mesh(), Mesh()
+        self.bow = bow
+        self.wood, self.inner, self.face, self.guns_, self.glass, self.sail, self.gold = (Mesh() for _ in range(7))
         self.from_, self.to = (BOW_END, HALF - 0.02) if bow else (-HALF, STERN_END)
         self.jag = np.random.default_rng(5 + bow)
+
+    def apart(self, kind, build):
+        """What `build` makes of wood goes in a mesh of its own, drawn only from where it can be seen (wreck.ts SEEN)."""
+        hull, self.wood = self.wood, getattr(self, kind)
+        build()
+        self.wood = hull
 
     def end(self, h, loose=0.0):
         """Where the break runs at a height: higher up it reaches further."""
@@ -146,7 +153,7 @@ class Part:
                         if k - i < 2:
                             continue
                         # It runs on to where the next one starts.
-                        idx = np.unique(np.concatenate([np.arange(i, k, 5), [min(k + 1, len(s) - 1) if s[k] + step >= c1 else k]]))
+                        idx = np.unique(np.concatenate([np.arange(i, k, 6), [min(k + 1, len(s) - 1) if s[k] + step >= c1 else k]]))
                         ss, hs = s[idx], h[idx]
                         P, N = on(ss, hs, side), outward(ss, hs, side)
                         # Sprung planks stand off the frames at their broken ends.
@@ -747,7 +754,7 @@ def stern_part():
     p = Part(False)
     p.planks()
     p.frames()
-    p.deck(GUN, -24.5, 0, holes=[(-9.5, 0, 2.0, 1.9)], gone=0.08)
+    p.apart("inner", lambda: p.deck(GUN, -24.5, 0, holes=[(-9.5, 0, 2.0, 1.9)], gone=0.08))
     p.deck(MAIN, -25.5, 0, holes=[(-5.9, 0.3, 1.9, 1.9)])
     p.deck(QUARTER, -26.3, -9.6, holes=[(-15.5, 0.6, 1.7, 1.7)], ragged=0)
     p.deck(POOP, -27, -19, ragged=0)
@@ -757,11 +764,10 @@ def stern_part():
             w = [[-19, QUARTER + float(sheer(-19)), z], [-19, 17.5, z], [-19, POOP + float(sheer(-19)) - 0.1, z]]
             p.wood.beam(w, v3(1, 0, 0), 0.41, 0.1, wood(0.03, 0.05), stuff(growth=0.4), (z * 3, 2), lip=0.02)
     p.rails()
-    transom(p)
-    cabin(p)
-    ceiling(p)
-    hold(p)
-    p.guns()
+    p.apart("face", lambda: transom(p))
+    for build in (cabin, ceiling, hold):
+        p.apart("inner", lambda: build(p))
+    p.apart("guns_", p.guns)
     rudder(p)
     helm(p)
     # Main mast: leaning on, its topmast broken over and hanging in its own rigging.
@@ -806,7 +812,7 @@ def bow_part():
     p = Part(True)
     p.planks()
     p.frames()
-    p.deck(GUN, 2, 23.5, holes=[(10.6, 0, 1.9, 1.9)], gone=0.08)
+    p.apart("inner", lambda: p.deck(GUN, 2, 23.5, holes=[(10.6, 0, 1.9, 1.9)], gone=0.08))
     p.deck(MAIN, 2, 25, holes=[(8.8, 0.2, 1.9, 1.9)])
     p.deck(FORE, 15, 25.8, ragged=0)
     b = float(half(15, MAIN + 1)) - 0.3
@@ -814,9 +820,9 @@ def bow_part():
         if abs(z - 1.0) > 1.7:
             p.wood.beam([[15, MAIN + float(sheer(15)), z], [15, 13, z], [15, FORE + float(sheer(15)) - 0.1, z]], v3(-1, 0, 0), 0.41, 0.1, wood(0.03, 0.05), stuff(growth=0.4), (z * 3, 2), lip=0.02)
     p.rails()
-    ceiling(p)
-    hold(p)
-    p.guns()
+    for build in (ceiling, hold):
+        p.apart("inner", lambda: build(p))
+    p.apart("guns_", p.guns)
     head(p)
     w = p.wood
     # Fore mast, whole to its topmast's stump.

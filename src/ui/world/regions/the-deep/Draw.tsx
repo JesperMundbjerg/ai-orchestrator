@@ -6,12 +6,11 @@ import type { Rect } from "../../building.ts";
 import { usePace } from "../../Pace.tsx";
 import { WATER } from "../../wilds/land.ts";
 import { sight } from "../deep/Draw.tsx";
-import { openings } from "../deep/look/daylight.ts";
 import { CLEAR, water, type Water } from "../deep/look/uniforms.ts";
 import { eye, toRegion } from "../deep/route.ts";
 import { WORLD } from "../index.ts";
 import { buildAbyss, type Abyss } from "./abyss.ts";
-import { daylight, WATER_HERE } from "./plan.ts";
+import { WATER_HERE } from "./plan.ts";
 
 /** Further than this along a tunnel nothing of the hall can be seen round its bends, metres. */
 const SEEN = 55;
@@ -26,16 +25,14 @@ export function Draw(_: { office: Rect }) {
   const { scene, camera, gl, invalidate } = useThree(), pace = usePace();
   const built = useRef<{ abyss: Abyss; ready: boolean } | null>(null), mine = useRef(false);
   useEffect(() => {
-    const abyss = buildAbyss(gl, scene, camera, invalidate), b: NonNullable<typeof built.current> = { abyss, ready: false }, light = daylight();
+    const abyss = buildAbyss(gl, scene, camera, invalidate), b: NonNullable<typeof built.current> = { abyss, ready: false };
     built.current = b;
     abyss.group.name = WORLD.byId("the-deep")!.scene!.root;
     abyss.group.visible = false;
     scene.add(abyss.group);
-    openings.set([...openings.list, ...light]);
     abyss.ready.then(() => { b.ready = true; invalidate(); }, (e: unknown) => console.error("the deep did not load", e));
     return () => {
       built.current = null;
-      openings.set(openings.list.filter((o) => !light.includes(o)));
       abyss.dispose();
       if (mine.current) ease(CLEAR, 1);
       mine.current = false;

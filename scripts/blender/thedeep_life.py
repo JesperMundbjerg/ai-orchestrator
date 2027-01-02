@@ -91,7 +91,7 @@ def bones():
             k = 0.3
         t = norm(line(x - 0.1) - line(x + 0.1))
         r = 0.27 * k
-        m.lathe([(0, -0.17 * k), (r * 0.9, -0.17 * k), (r, -0.13 * k), (r * 0.78, 0), (r, 0.13 * k), (r * 0.9, 0.17 * k), (0, 0.17 * k)], 9, o, t, c(), st)
+        m.lathe([(0, -0.17 * k), (r * 0.9, -0.17 * k), (r, -0.13 * k), (r * 0.78, 0), (r, 0.13 * k), (r * 0.9, 0.17 * k), (0, 0.17 * k)], 7, o, t, c(), st)
         if x > -7.5 and RNG.random() > 0.07:
             up = norm(v3(-0.3, 1, 0.1 * math.sin(i)))
             m.beam([o + up * r * 0.7, o + up * (r + 0.35 * k), o + up * (r + 0.78 * k)], t, np.array([0.2, 0.26, 0.3]) * k, 0.09 * k, c(0.03), st)
@@ -106,9 +106,9 @@ def bones():
             if (i, s) in ((3, 1), (8, -1)):  # fallen, on the sand
                 P = curve([[x - 0.5, 0.12, s * 2.2], [x + 0.3, 0.2, s * 3.1], [x + 1.4, 0.1, s * 3.6]], 9)
             else:
-                P = curve([o + v3(0, 0.05, s * 0.2), o + v3(-0.15, 0.3 * size * 0.35, s * size * 0.52), o + v3(-0.35, -0.45, s * size * 0.92), o + v3(-0.5, -1.25, s * size * 0.86), o + v3(-0.55, -2.1, s * size * 0.62)], 12)
+                P = curve([o + v3(0, 0.05, s * 0.2), o + v3(-0.15, 0.3 * size * 0.35, s * size * 0.52), o + v3(-0.35, -0.45, s * size * 0.92), o + v3(-0.5, -1.25, s * size * 0.86), o + v3(-0.55, -2.1, s * size * 0.62)], 10)
             if i % 5 == 4 and s > 0:
-                P = P[:8]  # broken short
+                P = P[:7]  # broken short
             t = np.linspace(0, 1, len(P))
             m.tube(P, 0.085 + 0.05 * np.sin(math.pi * np.clip(t * 1.1, 0, 1)), 6, c(0.02), st, squash=0.62, hint=(1, 0, 0))
     # Shoulder blades and the hand's bones.
@@ -229,13 +229,13 @@ def vents():
 def worms():
     """A clump of giant tube worms: white tubes, blood-red plumes; clams at their feet. Stuff x: how far up, for the sway."""
     m, r = Mesh(), np.random.default_rng(6)
-    for i in range(17):
+    for i in range(14):
         a, d = r.uniform(0, 6.3), 0.62 * math.sqrt(r.random())
         h, lean = r.uniform(0.55, 1.7) * (1.15 - d * 0.6), 0.34 * d
         b = v3(d * math.cos(a), -0.08, d * math.sin(a))
         P = curve([b, b + v3(math.cos(a) * lean * 0.3, h * 0.5, math.sin(a) * lean * 0.3) + r.normal(0, 0.05, 3), b + v3(math.cos(a) * lean, h, math.sin(a) * lean)], 5)
         w = r.uniform(0.032, 0.05)
-        m.tube(P[::2] if len(P) > 6 else P, np.linspace(w * 0.95, w * 1.35, 6), 5, np.linspace(0.16, 0.42, 6)[:, None] * np.array((0.95, 0.92, 0.82)), (0, 0, 0, 1), caps=False)
+        m.tube(P[::2] if len(P) > 6 else P, np.linspace(w * 0.95, w * 1.35, 6), 4, np.linspace(0.16, 0.42, 6)[:, None] * np.array((0.95, 0.92, 0.82)), (0, 0, 0, 1), caps=False)
         d3 = norm(P[-1] - P[-2])
         e = P[-1]
         red = np.array((0.3, 0.014, 0.01)) * r.uniform(0.75, 1.25)

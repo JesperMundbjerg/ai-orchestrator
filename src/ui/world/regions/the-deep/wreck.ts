@@ -26,20 +26,35 @@ export function piece(model: Model, name: string, material: Material): Mesh {
   return m;
 }
 
-/** Coins lie in the holds and the cabin: drawn only from this near, metres. */
-export const COINS_SEEN = 30;
+/**
+ * Some of the wreck is drawn only from within so many metres of its edge: coins, and what lies inside behind the planks
+ * (decks, cargo, the cabin), and the guns, whose muzzles are a few dark centimetres from across the hall.
+ */
+const SEEN: Readonly<Record<string, number>> = { gold: 20, inner: 22, guns: 32 };
+/** The stern's carved face cannot be seen from this far before the stern part's middle, metres. */
+const FACE = 20;
 
-export function wreck(model: Model, s: Stuffs): Group {
-  const all = new Group();
+export interface Wreck {
+  group: Group;
+  /** Each frame: shows what can be seen from there. */
+  look(eye: Vector3): void;
+}
+
+export function wreck(model: Model, s: Stuffs): Wreck {
+  const group = new Group(), shown: ((eye: Vector3) => void)[] = [], mine = new Vector3();
   for (const [name, place] of [["stern", STERN], ["bow", BOW]] as const) {
-    const g = new Group();
+    const g = stand(new Group(), place);
     g.name = `the wreck's ${name}`;
-    for (const [kind, material] of [["wood", s.old], ["gold", s.gold], ["glass", s.glass], ["sail", s.rag]] as const) {
-      if (model.meshes.has(`${name}_${kind}`)) g.add(piece(model, `${name}_${kind}`, material));
+    for (const [kind, material] of [["wood", s.old], ["inner", s.old], ["face", s.old], ["guns", s.old], ["gold", s.gold], ["glass", s.glass], ["sail", s.rag]] as const) {
+      if (!model.meshes.has(`${name}_${kind}`)) continue;
+      const m = piece(model, `${name}_${kind}`, material), ball = m.geometry.boundingSphere!.clone().applyMatrix4(m.matrix), seen = SEEN[kind];
+      g.add(m);
+      if (kind === "face") shown.push((eye) => { m.visible = g.worldToLocal(mine.copy(eye)).x < FACE; });
+      else if (seen) shown.push((eye) => { m.visible = g.worldToLocal(mine.copy(eye)).distanceTo(ball.center) - ball.radius < seen; });
     }
-    all.add(stand(g, place));
+    group.add(g);
   }
-  return all;
+  return { group, look(eye) { for (const show of shown) show(eye); } };
 }
 /** A copy of one of the model's shapes in metres about its own middle, for instances, merging and animals. Yours to dispose of. */
 export function inMetres(model: Model, name: string): BufferGeometry {
