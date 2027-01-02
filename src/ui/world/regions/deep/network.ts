@@ -1,0 +1,242 @@
+// The underwater world's one shape: tunnels, halls and mouths as a signed distance in world metres,
+// pure (no three.js, React, clock or random state). `distance(x, y, z)` is positive in the water
+// inside the network and negative in the rock. Swimming, the camera, the wall meshes, the route and
+// whatever stands in the worlds all read it, so they always agree. The network lies under the land
+// (wilds/land.ts) and meets it only at the mouths, each a shaft through a lake's bed.
+// docs/UNDERWATER.md describes it for a world's builder.
+
+export interface Point { x: number; y: number; z: number }
+export type WorldId = "glow-cavern" | "atlantis" | "the-deep";
+/** A space of the network: a world's hall, or the tunnels (every passage, the grotto among them). */
+export type SpaceId = WorldId | "tunnels";
+
+/** A hall: an ellipsoid `reach` metres from its middle in plan and up to `ceiling`, cut flat at `floor`. */
+export interface Hall {
+  id: string;
+  x: number; z: number;
+  /** Radius in plan at its widest, which is `WIDEST` of the way up. At the floor it is about 0.84 of it. */
+  reach: number;
+  floor: number;
+  ceiling: number;
+  /** How rough its walls are, metres; its floor is rough by a quarter of it. */
+  rough: number;
+}
+/** A passage: a curve through `points` ([x, y, z, radius]), from one node to another. */
+export interface Passage { id: string; from: string; to: string; points: readonly (readonly [number, number, number, number])[] }
+/** A mouth: a round hole of radius `r` in a lake's bed, in a basin carved flat to `bed`. */
+export interface Mouth { id: string; lake: string; x: number; z: number; r: number; bed: number }
+
+const WIDEST = 0.35;
+
+/** The three worlds: where each lies and how large it is. Build on `floor`, within `reach`. */
+export const WORLDS: Record<WorldId, Hall> = {
+  "glow-cavern": { id: "glow-cavern", x: 122, z: -85, reach: 36, floor: -38, ceiling: -14, rough: 1.6 },
+  atlantis: { id: "atlantis", x: 128, z: 118, reach: 80, floor: -60, ceiling: -17, rough: 2.2 },
+  "the-deep": { id: "the-deep", x: -76, z: 92, reach: 45, floor: -104, ceiling: -58, rough: 2.4 },
+};
+export const WORLD_IDS = Object.keys(WORLDS) as WorldId[];
+/** Smaller rooms on the way; part of the tunnels. */
+export const ROOMS: readonly Hall[] = [
+  { id: "grotto", x: -108, z: -82, reach: 14, floor: -37, ceiling: -19, rough: 0.9 },
+];
+/** The trench in the deep's floor: a passage without ends of its own, `r` metres round its line. */
+export const TRENCH = { a: [-100, -106, 74] as const, b: [-52, -106, 110] as const, r: 9 };
+
+export const MOUTHS: readonly Mouth[] = [
+  { id: "pond", lake: "the pond", x: 2, z: 100, r: 4.4, bed: -8 },
+  { id: "east", lake: "the east lake", x: 104, z: 2, r: 4.4, bed: -8 },
+  { id: "south", lake: "the south lake", x: 204, z: 228, r: 4.6, bed: -8.5 },
+  { id: "beach-east", lake: "the beach sea", x: 48, z: -208, r: 4.4, bed: -8.5 },
+  { id: "beach-west", lake: "the beach sea", x: -24, z: -214, r: 4.4, bed: -8.5 },
+  { id: "west-north", lake: "the west lake", x: -206, z: -62, r: 4.4, bed: -8 },
+  { id: "west", lake: "the west lake", x: -202, z: 36, r: 4.6, bed: -8.5 },
+];
+/** The basin's floor is flat this far beyond the hole, then rises to the lake's own bed over `RIM`. */
+export const BASIN = 6;
+export const RIM = 11;
+
+export const PASSAGES: readonly Passage[] = [
+  // The pond's shaft forks: east, arriving high in Atlantis's west wall, and down into the deep.
+  { id: "pond-shaft", from: "pond", to: "pond-fork", points: [[2, -8, 100, 4.4], [2, -14, 100, 4.2], [7, -21, 102, 4.6]] },
+  { id: "balcony", from: "pond-fork", to: "atlantis", points: [[7, -21, 102, 4.6], [24, -25, 107, 3.9], [42, -24, 105, 4], [58, -26, 110, 4.4], [72, -28, 112, 5]] },
+  { id: "descent", from: "pond-fork", to: "the-deep", points: [[7, -21, 102, 4.6], [2, -33, 92, 3.8], [-8, -46, 84, 3.9], [-16, -60, 90, 3.7], [-26, -73, 94, 4.2], [-42, -80, 92, 5]] },
+  { id: "undercroft", from: "the-deep", to: "atlantis", points: [[-44, -93, 106, 5], [-28, -92, 114, 4.2], [-8, -82, 122, 3.8], [12, -71, 118, 4], [32, -60, 123, 3.8], [50, -53, 121, 4.4], [64, -53, 119, 5]] },
+  // East: the east lake's shaft joins the way from the glowing cavern to Atlantis.
+  { id: "east-shaft", from: "east", to: "east-fork", points: [[104, -8, 2, 4.4], [104, -15, 2, 4.2], [110, -25, -5, 4.2], [118, -31, -4, 4.6]] },
+  { id: "glow-south", from: "glow-cavern", to: "east-fork", points: [[122, -30, -56, 5], [126, -31, -44, 4], [117, -33, -24, 3.8], [118, -31, -4, 4.6]] },
+  { id: "north-gate", from: "east-fork", to: "atlantis", points: [[118, -31, -4, 4.6], [128, -36, 12, 3.9], [130, -42, 28, 4.2], [128, -46, 46, 5]] },
+  { id: "south-gate", from: "south", to: "atlantis", points: [[204, -8.5, 228, 4.6], [204, -15, 228, 4.3], [196, -27, 218, 4], [190, -37, 202, 4], [178, -44, 190, 4.4], [168, -47, 176, 5]] },
+  // North and west.
+  { id: "glow-north", from: "beach-east", to: "glow-cavern", points: [[48, -8.5, -208, 4.4], [48, -15, -208, 4.2], [55, -24, -196, 4], [66, -27, -174, 3.8], [62, -28, -152, 4], [76, -27, -130, 3.8], [90, -29, -112, 4.4], [100, -30, -102, 5]] },
+  { id: "gallery", from: "beach-west", to: "grotto", points: [[-24, -8.5, -214, 4.4], [-24, -15, -214, 4.2], [-34, -24, -204, 4], [-56, -28, -192, 3.8], [-66, -27, -168, 4.2], [-58, -29, -144, 3.8], [-76, -30, -122, 4], [-90, -29, -102, 4], [-100, -29, -90, 4.6]] },
+  { id: "west-arm", from: "west-north", to: "grotto", points: [[-206, -8, -62, 4.4], [-206, -15, -62, 4.2], [-196, -24, -70, 4], [-174, -28, -64, 3.8], [-152, -27, -78, 4], [-132, -29, -74, 4], [-116, -29, -80, 4.6]] },
+  { id: "plunge", from: "grotto", to: "the-deep", points: [[-108, -30, -74, 4.6], [-112, -33, -58, 4], [-102, -42, -38, 3.8], [-114, -52, -16, 4], [-104, -60, 8, 3.8], [-88, -70, 28, 4.2], [-80, -77, 42, 4.6], [-76, -80, 56, 5]] },
+  { id: "west-gate", from: "west", to: "the-deep", points: [[-202, -8.5, 36, 4.6], [-202, -15, 36, 4.3], [-192, -27, 44, 4], [-176, -41, 58, 3.8], [-162, -56, 62, 4], [-150, -71, 76, 4], [-130, -82, 84, 4.4], [-110, -87, 88, 5]] },
+];
+
+// --- The field, from flat arrays: nothing allocates per call.
+
+const smooth = (t: number) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+function hash(x: number, y: number, z: number): number {
+  let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(z, 2246822519) ^ 0x3d5ea;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+/** Smooth noise in space, -1 to 1. */
+export function noise3(x: number, y: number, z: number): number {
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z), u = smooth(x - ix), v = smooth(y - iy), w = smooth(z - iz);
+  const a = hash(ix, iy, iz), b = hash(ix + 1, iy, iz), c = hash(ix, iy + 1, iz), d = hash(ix + 1, iy + 1, iz);
+  const e = hash(ix, iy, iz + 1), f = hash(ix + 1, iy, iz + 1), g = hash(ix, iy + 1, iz + 1), h = hash(ix + 1, iy + 1, iz + 1);
+  const near = a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v, far = e + (f - e) * u + (g - e) * v + (e - f - g + h) * u * v;
+  return (near + (far - near) * w) * 2 - 1;
+}
+/** A smooth maximum: the two joined with a rounded edge `k` metres wide. */
+const join = (a: number, b: number, k: number) => {
+  const h = Math.max(0, k - Math.abs(a - b)) / k;
+  return Math.max(a, b) + h * h * k * 0.25;
+};
+
+/** A passage's centreline, a Catmull-Rom curve sampled about every `STEP` metres: x, y, z, radius each. */
+const STEP = 2;
+export interface Line {
+  id: string; from: string; to: string;
+  /** x, y, z, radius per sample. */
+  at: Float64Array;
+  /** Metres along it at each sample. */
+  along: Float64Array;
+  length: number;
+  /** Its box, the radius included. */
+  box: [number, number, number, number, number, number];
+}
+function sample(p: Passage): Line {
+  const out: number[] = [], q = (i: number) => p.points[Math.max(0, Math.min(p.points.length - 1, i))]!;
+  for (let i = 0; i < p.points.length - 1; i++) {
+    const a = q(i - 1), b = q(i), c = q(i + 1), d = q(i + 2), n = Math.max(1, Math.round(Math.hypot(c[0] - b[0], c[1] - b[1], c[2] - b[2]) / STEP));
+    for (let s = 0; s < n; s++) {
+      const t = s / n;
+      for (let k = 0; k < 4; k++) out.push(0.5 * (2 * b[k]! + (c[k]! - a[k]!) * t + (2 * a[k]! - 5 * b[k]! + 4 * c[k]! - d[k]!) * t * t + (3 * b[k]! - a[k]! - 3 * c[k]! + d[k]!) * t * t * t));
+    }
+  }
+  out.push(...p.points.at(-1)!);
+  const at = new Float64Array(out), along = new Float64Array(at.length / 4);
+  const box: Line["box"] = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < along.length; i++) {
+    const r = at[i * 4 + 3]!;
+    for (let k = 0; k < 3; k++) { box[k] = Math.min(box[k]!, at[i * 4 + k]! - r); box[k + 3] = Math.max(box[k + 3]!, at[i * 4 + k]! + r); }
+    if (i) along[i] = along[i - 1]! + Math.hypot(at[i * 4]! - at[i * 4 - 4]!, at[i * 4 + 1]! - at[i * 4 - 3]!, at[i * 4 + 2]! - at[i * 4 - 2]!);
+  }
+  return { id: p.id, from: p.from, to: p.to, at, along, length: along.at(-1)!, box };
+}
+export const LINES: readonly Line[] = PASSAGES.map(sample);
+const HALLS: readonly Hall[] = [...Object.values(WORLDS), ...ROOMS];
+
+/** How far outside a box a point is (0 inside). */
+const outside = (b: Line["box"], x: number, y: number, z: number) => Math.hypot(Math.max(b[0] - x, 0, x - b[3]), Math.max(b[1] - y, 0, y - b[4]), Math.max(b[2] - z, 0, z - b[5]));
+
+/** The nearest place on a passage's line: its distance inside (radius less the way to the line), and metres along it. */
+export const nearest = { inside: 0, along: 0 };
+export function onLine(line: Line, x: number, y: number, z: number): typeof nearest {
+  const a = line.at;
+  nearest.inside = -Infinity;
+  for (let i = 0; i < a.length - 4; i += 4) {
+    const ax = a[i]!, ay = a[i + 1]!, az = a[i + 2]!, bx = a[i + 4]! - ax, by = a[i + 5]! - ay, bz = a[i + 6]! - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * bx + (y - ay) * by + (z - az) * bz) / (bx * bx + by * by + bz * bz)));
+    const d = a[i + 3]! + (a[i + 7]! - a[i + 3]!) * t - Math.hypot(x - ax - bx * t, y - ay - by * t, z - az - bz * t);
+    if (d > nearest.inside) { nearest.inside = d; nearest.along = line.along[i / 4]! + (line.along[i / 4 + 1]! - line.along[i / 4]!) * t; }
+  }
+  return nearest;
+}
+
+/** A hall's own distance, positive inside, its walls rough. */
+export function inHall(h: Hall, x: number, y: number, z: number): number {
+  const tall = h.ceiling - h.floor, cy = h.floor + tall * WIDEST, ry = tall * (1 - WIDEST);
+  const px = (x - h.x) / h.reach, py = (y - cy) / ry, pz = (z - h.z) / h.reach;
+  const k0 = Math.hypot(px, py, pz), k1 = Math.hypot(px / h.reach, py / ry, pz / h.reach);
+  let d = k1 < 1e-9 ? ry : (k0 * (1 - k0)) / k1;
+  if (d < -12 || d > 12) return Math.min(d, y - h.floor);
+  const rough = noise3(x / 11, y / 11, z / 11) * 0.7 + noise3(x / 4.3, y / 4.3, z / 4.3) * 0.3;
+  d += rough * h.rough;
+  // The floor: nearly flat, met by the walls in a rounded corner.
+  const f = y - h.floor + noise3(x / 9, 3, z / 9) * h.rough * 0.25;
+  return -join(-d, -f, 3);
+}
+function inTrench(x: number, y: number, z: number): number {
+  const { a, b, r } = TRENCH, bx = b[0] - a[0], by = b[1] - a[1], bz = b[2] - a[2];
+  const t = Math.max(0, Math.min(1, ((x - a[0]) * bx + (y - a[1]) * by + (z - a[2]) * bz) / (bx * bx + by * by + bz * bz)));
+  return r - Math.hypot(x - a[0] - bx * t, y - a[1] - by * t, z - a[2] - bz * t) + noise3(x / 6, y / 6, z / 6) * 1.2;
+}
+
+/** At a mouth the shaft is exactly round, so the hole in the lake's bed (holes.ts) and the walls below it meet. */
+function nearHole(x: number, y: number, z: number): boolean {
+  for (const m of MOUTHS) if (y > m.bed - 2.5 && Math.abs(x - m.x) < m.r + 4 && Math.abs(z - m.z) < m.r + 4) return true;
+  return false;
+}
+
+/** Further into the rock than this, the distance is only a bound: at most this, and never nearer than the truth. */
+export const DEEP_ROCK = -12;
+
+/**
+ * The signed distance at a point: metres to the nearest wall, positive in the water inside the
+ * network, negative in the rock. Near the walls it is within about a tenth of the true distance.
+ */
+export function distance(x: number, y: number, z: number): number {
+  let d = -Infinity;
+  for (const h of HALLS) {
+    const out = Math.hypot(Math.max(0, Math.abs(x - h.x) - h.reach), Math.max(h.floor - y, 0, y - h.ceiling), Math.max(0, Math.abs(z - h.z) - h.reach));
+    if (out < 14) d = Math.max(d, inHall(h, x, y, z));
+  }
+  if (Math.abs(x + 76) < 50 && Math.abs(z - 92) < 50 && y < -80) d = join(d, inTrench(x, y, z), 3);
+  const rough = y > -60 && nearHole(x, y, z) ? 0 : noise3(x / 7, y / 7, z / 7) * 0.45 + noise3(x / 2.6, y / 2.6, z / 2.6) * 0.15;
+  for (const l of LINES) {
+    const out = outside(l.box, x, y, z);
+    // Too far to matter, even to the rounding where two join.
+    if (out > 14 || 3.6 - out < d) continue;
+    const own = onLine(l, x, y, z).inside + rough;
+    d = d === -Infinity ? own : join(d, own, 3);
+  }
+  return d === -Infinity ? DEEP_ROCK : Math.max(d, DEEP_ROCK);
+}
+
+/** The distance's gradient (towards open water, unit length), by central differences, into `out`. Returns `out`. */
+export function gradient(x: number, y: number, z: number, out: Point, e = 0.35): Point {
+  const gx = distance(x + e, y, z) - distance(x - e, y, z), gy = distance(x, y + e, z) - distance(x, y - e, z), gz = distance(x, y, z + e) - distance(x, y, z - e);
+  const len = Math.hypot(gx, gy, gz);
+  if (len < 1e-9) { out.x = 0; out.y = 1; out.z = 0; return out; }
+  out.x = gx / len; out.y = gy / len; out.z = gz / len;
+  return out;
+}
+
+/** Which space a point of the network belongs to: a world once inside its hall (or its trench), else the tunnels. */
+export function spaceAt(x: number, y: number, z: number): SpaceId {
+  for (const id of WORLD_IDS) {
+    const h = WORLDS[id];
+    if (Math.abs(x - h.x) < h.reach + 3 && Math.abs(z - h.z) < h.reach + 3 && inHall(h, x, y, z) > -1.5) return id;
+  }
+  if (y < -100) return "the-deep";
+  return "tunnels";
+}
+
+/** The mouth whose basin holds (x, z), `beyond` metres wider, or null. */
+export function mouthNear(x: number, z: number, beyond = 0): Mouth | null {
+  for (const m of MOUTHS) if (Math.hypot(x - m.x, z - m.z) < m.r + BASIN + RIM + beyond) return m;
+  return null;
+}
+/** The ground with the mouths' basins carved into it, given the height `below`. */
+export function carved(m: Mouth, x: number, z: number, below: number): number {
+  const w = 1 - smooth((Math.hypot(x - m.x, z - m.z) - m.r - BASIN) / RIM);
+  return w > 0 ? below + (Math.min(m.bed, below) - below) * w : below;
+}
+
+/** Where a tunnel comes into a world: a point just inside the hall, the unit way in, the tunnel's radius there and its name. */
+export interface Arrival { passage: string; at: Point; into: Point; r: number }
+/** A world's arrivals, in PASSAGES' order. Keep what you build clear of them: `r` + 2 m round, and 8 m on along `into`. */
+export function arrivals(world: WorldId): Arrival[] {
+  const out: Arrival[] = [];
+  for (const l of LINES) for (const end of [l.from, l.to]) {
+    if (end !== world) continue;
+    const n = l.at.length / 4, i = end === l.from ? 0 : n - 1, j = end === l.from ? 1 : n - 2, a = l.at;
+    const dx = a[i * 4]! - a[j * 4]!, dy = a[i * 4 + 1]! - a[j * 4 + 1]!, dz = a[i * 4 + 2]! - a[j * 4 + 2]!, len = Math.hypot(dx, dy, dz);
+    out.push({ passage: l.id, at: { x: a[i * 4]!, y: a[i * 4 + 1]!, z: a[i * 4 + 2]! }, into: { x: dx / len, y: dy / len, z: dz / len }, r: a[i * 4 + 3]! });
+  }
+  return out;
+}
