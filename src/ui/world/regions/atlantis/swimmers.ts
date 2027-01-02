@@ -13,15 +13,15 @@ export const SCHOOLS: readonly (Way & { many: number; size: number; wide: number
   // Before the balcony, over the grand canal and its gate.
   { at: [-46, 0], r: 9, out: 1, y: 21.5, up: 1.5, phase: 2.6, speed: 1, many: 72, size: 0.6, wide: 2.4, color: [0.85, 0.92, 1] },
   { at: [-22, 0], r: 24, out: 1.5, y: 25.5, up: 1, phase: 4, speed: -1.2, many: 54, size: 0.55, wide: 2, color: [1, 0.7, 0.26] },
-  { r: 11, out: 3, y: 30, up: 2.2, phase: 0.4, speed: -0.9, many: 72, size: 0.46, wide: 2.6, color: [0.9, 0.95, 1] },
+  { r: 11, out: 3, y: 34, up: 1.5, phase: 0.4, speed: -0.9, many: 72, size: 0.46, wide: 2.6, color: [0.9, 0.95, 1] },
   { r: 28, out: 0.8, y: 13.6, up: 0.9, phase: 4.4, speed: 0.8, many: 48, size: 0.4, wide: 1.6, color: [1, 0.66, 0.2] },
   { r: 60, out: 1, y: 16, up: 2.4, phase: 1.2, speed: -1.2, many: 56, size: 0.55, wide: 2.6, color: [0.6, 0.78, 0.95] },
 ];
 export const RAYS: readonly (Way & { size: number })[] = [
-  { at: [-27, 0], r: 20, out: 1.5, y: 28, up: 1.4, phase: 2.9, speed: 1.5, size: 2.3 }, { r: 44, out: 2.2, y: 27, up: 3, phase: 5.2, speed: -1.3, size: 1.7 }, { r: 32, out: 2.5, y: 21.5, up: 2, phase: 1.5, speed: 1.4, size: 1.5 },
+  { at: [-27, 0], r: 17, out: 1.5, y: 33, up: 0.8, phase: 2.9, speed: 1.5, size: 2.3 }, { r: 43, out: 2.2, y: 28, up: 3, phase: 5.2, speed: -1.3, size: 1.7 }, { r: 30, out: 2.5, y: 21.5, up: 2, phase: 1.5, speed: 1.4, size: 1.5 },
 ];
 export const TURTLES: readonly (Way & { size: number })[] = [
-  { r: 41.5, out: 1.8, y: 18, up: 2.5, phase: 3.3, speed: -0.55, size: 1.5 }, { r: 27, out: 1.2, y: 15.5, up: 1.6, phase: 0.9, speed: 0.5, size: 1.3 },
+  { r: 43.5, out: 0.9, y: 18, up: 2.5, phase: 3.3, speed: -0.55, size: 1.5 }, { r: 27, out: 1.2, y: 15.5, up: 1.6, phase: 0.9, speed: 0.5, size: 1.3 },
 ];
 /** Where on its way one is after `t` seconds, its angle from the east: local metres. The shader's twin (WAY below). */
 export function wayAt(w: Way, t: number): [number, number, number] {

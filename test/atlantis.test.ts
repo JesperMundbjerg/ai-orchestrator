@@ -79,8 +79,23 @@ test("everything that swims keeps to open water: clear of the rock, the towers a
     const [x, y, z] = wayAt(w, (k / 360) * ((2 * Math.PI * w.r) / Math.abs(evenSpeed(w)))), where = `way ${i} at ${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)}`;
     assert.ok(distance(ORIGIN.x + x, ORIGIN.y + y, ORIGIN.z + z) > w.half * 0.8, `${where} meets the rock`);
     for (const t of TOWERS) { const [tx, tz] = polar(t.at, t.r), top = (t.r > RINGS.a.outer ? RINGS.b.top : RINGS.a.top) + (t.kind === "beacon" ? 27 : 20) * t.up; assert.ok(y - w.half > top || Math.hypot(x - tx, z - tz) > 2.6 + w.half * 0.5, `${where} meets the tower at ${t.at}`); }
+    assert.ok(solidDistance(ORIGIN.x + x, ORIGIN.y + y, ORIGIN.z + z) > 1, `${where} meets the stone`);
     // The shell stands behind the pearl, from x = SHELL.x eastwards, up to some 32 m.
     assert.ok(!(x > SHELL.x - 4 && x < SHELL.x + 7 && Math.abs(z) < SHELL.side && y < 27.5), `${where} meets the shell`);
+  }
+});
+
+test("the rays and turtles keep a metre and a half from every stone and the rock, to the tips of their wings, tail and flippers", () => {
+  const ray = [[0.7, 0, 0], [-1.35, 0, 0], ...[-1, 1].flatMap((s) => [[-0.5, 0.6, s], [-0.5, -0.4, s], [0, 0.2, s * 0.5], [0, -0.15, s * 0.5]])], turtle = [[0.7, 0, 0], [-0.6, 0, 0], ...[-1, 1].flatMap((s) => [[0.3, 0.3, s * 0.8], [0.3, -0.3, s * 0.8]])];
+  for (const [kind, ways, tips] of [["ray", RAYS, ray], ["turtle", TURTLES, turtle]] as const) for (const [i, w] of ways.entries()) {
+    const round = (2 * Math.PI * w.r) / Math.abs(evenSpeed(w));
+    for (let k = 0; k < 720; k++) {
+      const at = wayAt(w, (k / 720) * round), on = wayAt(w, (k / 720) * round + 0.1), l = Math.hypot(on[0] - at[0], on[2] - at[2]), fx = (on[0] - at[0]) / l, fz = (on[2] - at[2]) / l;
+      for (const [x, y, z] of tips as number[][]) {
+        const p = [at[0] + (fx * x! - fz * z!) * w.size, at[1] + y! * w.size, at[2] + (fz * x! + fx * z!) * w.size] as const, on3 = [ORIGIN.x + p[0], ORIGIN.y + p[1], ORIGIN.z + p[2]] as const, d = Math.min(solidDistance(...on3), distance(...on3));
+        assert.ok(d > 1.5, `${kind} ${i} comes within ${d.toFixed(2)} m of the stone at ${p.map((v) => v.toFixed(1)).join(", ")}`);
+      }
+    }
   }
 });
 

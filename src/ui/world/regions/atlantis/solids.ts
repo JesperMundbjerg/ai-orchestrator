@@ -19,7 +19,8 @@ const wall = (x0: number, z0: number, x1: number, z1: number, y0: number, y1: nu
 const guardian = (side: 1 | -1): Shape[] => [
   box(0, -0.3, 0, 5.3, 2.5, 5.3), cone(0, 0.1, 2.2, 9.4, 2.05, 1.45), cone(0, 0.1, 9.4, 12.9, 1.55, 1.95), bar([0, 15.2, 0], [0, 15.5, 0.1], 1.15), box(0, 15.2, 0.55, 4, 2.6, 0.7),
   bar([side * 1.95, 12.3, 0], [side * 2.5, 10.4, -1.3], 0.5), bar([side * -1.95, 12.3, 0], [side * -2.2, 10.3, -1], 0.5), bar([side * -2.2, 10.3, -1], [side * -0.4, 11.2, -1.75], 0.45),
-  cone(side * 2.5, -2.05, 2.2, 19.5, 0.16),
+  // The trident: its staff, and its three points as one.
+  cone(side * 2.5, -2.05, 2.2, 17.5, 0.16), wall(side * 2.5 - 0.95, -2.05, side * 2.5 + 0.95, -2.05, 16.2, 19.8, 0.28),
 ];
 /** Each kind's shapes in its own metres, as the kit's pieces are modelled (scripts/blender/atlantis_town.py, _statue.py). What is not here gives way. */
 const SHAPES: Partial<Record<Kind, readonly Shape[]>> = {
