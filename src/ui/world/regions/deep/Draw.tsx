@@ -51,6 +51,9 @@ function hideLand(scene: Scene): () => void {
   return () => { scene.onBeforeRender = before; scene.onAfterRender = after; };
 }
 
+/** How far the water lets the eye see now, metres: walls further off are not drawn. */
+export const sight = { metres: 60 };
+
 /** The view under water everywhere but over the beach's reef, which has its own (beach/Reef.tsx). */
 export function Waters({ office }: { office: Rect }) {
   const { scene, camera, gl } = useThree();
@@ -88,7 +91,8 @@ export function Waters({ office }: { office: Rect }) {
     const depth = WATER - p.y, f = waterFog(depth, s.fog), dark = cave ? Math.min(1, Math.max(0, (toDay(at) - 6) / 40)) : 0;
     const wide = at.space === null || at.space === "tunnels" ? 0 : at.space === "atlantis" ? 110 : 50;
     s.colour.setRGB(f.r * (1 - 0.7 * dark), f.g * (1 - 0.7 * dark), f.b * (1 - 0.7 * dark));
-    waterIn(scene, s.me, s.colour, f.near, f.far + (cave ? 12 + wide : 0));
+    sight.metres = f.far + (cave ? 12 + wide : 0);
+    waterIn(scene, s.me, s.colour, f.near, sight.metres);
     // The surface and its shafts only where they can be seen.
     b.root.visible = b.ready && !deepEye.buried;
     b.view.group.position.set(p.x, 0, p.z);
@@ -115,7 +119,11 @@ export function plain(space: SpaceId) {
       root.current = { group, walls };
       return () => { walls.dispose(); scene.remove(group); material.dispose(); root.current = null; };
     }, [scene, camera, material, invalidate]);
-    useFrame(() => { if (root.current) root.current.group.visible = camera.position.y < WATER; });
+    useFrame(() => {
+      if (!root.current) return;
+      root.current.group.visible = camera.position.y < WATER;
+      root.current.walls.within(camera.position, sight.metres);
+    });
     return null;
   };
 }

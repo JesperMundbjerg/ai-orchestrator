@@ -31,6 +31,7 @@ The walls, in your own material, built in a worker and added one chunk a frame, 
 ```ts
 const walls = buildWalls("atlantis", material, { near: camera.position.toArray(), added: invalidate });
 root.add(walls.group);      // walls.done resolves when the last chunk is in
+walls.within(camera.position, sight.metres); // each frame: only the chunks the haze lets through
 // on unmount: walls.dispose(), and your material
 ```
 

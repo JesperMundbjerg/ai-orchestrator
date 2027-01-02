@@ -7,7 +7,7 @@ import { distance, gradient, LINES, MOUTHS, ROOMS, spaceAt, TRENCH, WORLDS, type
 /** Cells along a chunk's edge. */
 export const CELLS = 16;
 /** A space's usual cell, metres: fine in the tunnels, coarser in the large halls. */
-export const CELL_OF: Record<SpaceId, number> = { tunnels: 1, "glow-cavern": 1.25, "the-deep": 1.5, atlantis: 2 };
+export const CELL_OF: Record<SpaceId, number> = { tunnels: 1, "glow-cavern": 1.25, "the-deep": 2, atlantis: 2 };
 
 export interface WallChunk {
   /** Its corner, world metres; positions are relative to it. Place the mesh there. */

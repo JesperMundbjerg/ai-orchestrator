@@ -81,13 +81,17 @@ function along(id: SpaceId, load: () => Promise<Module>, hooks: readonly string[
   });
   return { id, Draw, measure };
 }
-/** The view under water in every lake and cave (deep/Draw.tsx `Waters`), loaded once the camera is down by a lake's surface. */
+/** The view under water in every lake and cave (deep/Draw.tsx `Waters`), loaded once the camera is down by a lake's surface or in a cave. */
 function waters(): Drawing {
   const Lazy = lazy(() => import("./deep/Draw.tsx").then((m) => ({ default: m.Waters })));
   function Draw({ office }: { office: Rect }) {
     const camera = useThree((s) => s.camera);
     const [wanted, setWanted] = useState(false);
-    useFrame(() => { if (!wanted && camera.position.y < WATER + 4 && ground(camera.position.x, camera.position.z, office) < WATER) setWanted(true); });
+    useFrame(() => { 
+      const { x, y, z } = camera.position;
+      // By a lake's surface, or already in a cave (a jump from the Areas menu), where the land above may be dry.
+      if (!wanted && y < WATER + 4 && (look(x, y, z).at.in !== "out" || ground(x, z, office) < WATER)) setWanted(true);
+     });
     return wanted ? createElement(Suspense, { fallback: null }, createElement(Lazy, { office })) : null;
   }
   return { id: "waters", Draw };

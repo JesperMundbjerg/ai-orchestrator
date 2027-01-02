@@ -61,6 +61,19 @@ try {
   for (const w of Object.values(WORLDS)) { await pose({ x: w.x, z: w.z, yaw: 0 }); await delay(700); const s = await swim(); assert.deepEqual(Object.values(s.mounted), [false, false, false, false], `above ${w.id}`); }
   assert.ok(!scripts.some((s) => /network/i.test(s)), "no wall worker above the caves");
 
+  // The Areas menu's places, straight from the land: each is in its own water, its walls in, the land left out, the gear on.
+  for (const [id, label] of [["atlantis", "Atlantis"], ["glow-cavern", "The glowing cavern"], ["the-deep", "The deep"]]) {
+    await page.getByRole("button", { name: /Areas/ }).first().click();
+    await page.getByText(label, { exact: true }).first().click();
+    await delay(6000);
+    const s = await swim(), { calls, triangles } = await page.evaluate(() => window.__wilds.read());
+    assert.equal(s.space, id, `${label}: ${JSON.stringify(s)}`);
+    assert.ok(s.buried && s.drawn.some((n) => n.startsWith("founder-dive-gear")) && !s.drawn.some((n) => n.startsWith("Wilds") || n.startsWith("Beach") || n.startsWith("Office")), `${label} draws ${s.drawn.join()}`);
+    assert.ok(calls <= 120 && triangles <= 250000, `${label}: ${calls} calls, ${triangles} triangles`);
+    results.shots[id] = { calls, triangles };
+    await shot(`6-areas-${id}`);
+  }
+
   // The frames' own record: how far the animal and the camera went between two frames.
   await page.evaluate(() => {
     window.__log = [];
@@ -129,7 +142,7 @@ try {
   results.log = { frames: log.length, worst, least, frameMs: { median: gaps[gaps.length >> 1], p99: gaps[Math.floor(gaps.length * 0.99)], most: gaps.at(-1) } };
   results.hallDrawn = results.hall && { buried: results.hall.buried, calls: results.hall.calls, triangles: results.hall.triangles, walls: results.hall.walls };
   await writeFile(join(out, "deep.json"), JSON.stringify({ ...results, trail, errors }, null, 1));
-  console.log(JSON.stringify(results.log), JSON.stringify(results.hallDrawn), `${results.seconds} s`);
+  console.log(JSON.stringify(results.shots.atlantis), JSON.stringify(results.shots["glow-cavern"]), JSON.stringify(results.shots["the-deep"]), JSON.stringify(results.log), JSON.stringify(results.hallDrawn), `${results.seconds} s`);
   assert.ok(seen.has("3-tunnels") && seen.has("3-atlantis"), [...seen].join());
   assert.ok(least.animal > 0.7 && least.camera > 0.3, `in free water all the way: ${JSON.stringify(least)}`);
   assert.ok(worst.animal < 14, `the animal never jumps (${worst.animal} m/s)`);
@@ -141,16 +154,6 @@ try {
   const gone = await swim();
   assert.deepEqual(Object.values(gone.mounted), [false, false, false, false], "let go after the swim");
   assert.ok(!gone.walls.some((w) => w.name !== "Deep — waters" && w.walls), JSON.stringify(gone.walls));
-  // The Areas menu's places.
-  for (const id of ["atlantis", "glow-cavern", "the-deep"]) {
-    const label = { atlantis: "Atlantis", "glow-cavern": "The glowing cavern", "the-deep": "The deep" }[id];
-    await page.getByRole("button", { name: /Areas/ }).first().click();
-    await page.getByText(label, { exact: true }).first().click();
-    await delay(5000);
-    const s = await swim();
-    assert.equal(s.space, id, `${label}: ${JSON.stringify(s)}`);
-    await shot(`6-areas-${id}`);
-  }
   assert.deepEqual(errors, []);
   const video = page.video();
   await context.close();

@@ -10,6 +10,8 @@ export interface Walls {
   /** Resolves once the last chunk is in. */
   done: Promise<void>;
   readonly complete: boolean;
+  /** Draws only the chunks that come within `see` metres of the eye: call it each frame with how far the water lets you see there. */
+  within(eye: { x: number; y: number; z: number }, see: number): void;
   dispose(): void;
 }
 export interface WallsOptions {
@@ -55,6 +57,12 @@ export function buildWalls(space: SpaceId, material: Material, { cell, near, eac
   return {
     group, done,
     get complete() { return complete; },
+    within(eye, see) {
+      for (const m of group.children) {
+        const s = (m as Mesh).geometry.boundingSphere!, p = m.position;
+        m.visible = Math.hypot(p.x + s.center.x - eye.x, p.y + s.center.y - eye.y, p.z + s.center.z - eye.z) - s.radius < see;
+      }
+    },
     dispose() {
       cancelAnimationFrame(frame);
       worker.terminate();

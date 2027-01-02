@@ -3,8 +3,8 @@
 // above the water at the reef (draw calls with the reef and without it must match, nothing of it
 // drawn), a dive (the eye goes under, the fog and background turn to the water's), frames of the
 // reef wide, close up and looking up at the surface, surfacing (the fog and background exactly as
-// before), a dive tried in another lake outside the site (the eagle stays on its surface), and a
-// pose under the water (?wildsMeasure `under`) over the site (held there) and outside it (back up).
+// before), a dive in another lake outside the site (the eagle swims there, the reef asleep), and a
+// pose under the water (?wildsMeasure `under`) over the site (held there) and outside it (swimming).
 // It writes PNG frames and results.json to BEACH_REEF_OUTPUT.
 //
 //   BEACH_REEF_OUTPUT=<dir> [PLAYWRIGHT_MODULE=<playwright/index.mjs>] node test/beach-reef.browser.mjs
@@ -156,17 +156,18 @@ try {
   assert.equal(surfaced.background, above.background, "background restored");
   assert.ok(surfaced.backgroundIsOriginal, "the very background object restored");
 
-  // 6. Another deep lake, outside the site: nosing down and flying on keeps the eagle on the surface.
+  // 6. Another deep lake, outside the site: nosing down and flying on it swims under (regions/deep/swim.ts), and the reef stays asleep.
   await pose(0, 328, 0, -0.12);
   await delay(800);
   await hold(["KeyS"], 900);
   await hold(["ArrowUp"], 2500);
   const elsewhere = await info();
   results.elsewhere = { eye: elsewhere.eye };
-  assert.ok(elsewhere.eye.y > water + 1, `no dive outside the beach sea (${elsewhere.eye.y})`);
+  assert.ok(elsewhere.eye.y < water, `it swims under in any deep lake (${elsewhere.eye.y})`);
+  assert.equal(elsewhere.reef.visible, false, "the reef is not drawn there");
 
   // 7. A pose under the water (?wildsMeasure, `under`: the eye's height): over the site the eye is put
-  //    straight there and stays, the reef drawing, as after a dive; outside it, it comes back up.
+  //    straight there and stays, the reef drawing, as after a dive; outside it, the animal swims there.
   // Where the close-up frame was (a depth the seabed's margin allows there).
   const { x: px, y: depth, z: pz } = results.close.eye;
   await page.evaluate((p) => dispatchEvent(new CustomEvent("wilds-measure-pose", { detail: p })), { x: px, z: pz, yaw: 1, pitch: -0.1, under: depth });
@@ -180,7 +181,7 @@ try {
   await delay(1500);
   const posedElsewhere = await info();
   results.posedUnderElsewhere = { eye: posedElsewhere.eye };
-  assert.ok(posedElsewhere.eye.y > water + 1, `outside the site a pose under comes back up (${posedElsewhere.eye.y})`);
+  assert.ok(Math.abs(posedElsewhere.eye.y - (water - 2)) < 0.3, `outside the site a pose under swims there (${posedElsewhere.eye.y})`);
 
   results.errors = errors;
   assert.deepEqual(errors, [], "no page errors");
