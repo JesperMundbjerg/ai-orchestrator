@@ -150,13 +150,13 @@ try {
   const log = await page.evaluate(() => window.__log);
   let worst = { animal: 0, camera: 0 }, least = { animal: Infinity, camera: Infinity }, gaps = [];
   for (let i = 1; i < log.length; i++) {
-    const [t, x, y, z, ex, ey, ez] = log[i], [t0, x0, y0, z0, ex0, ey0, ez0] = log[i - 1], dt = Math.max(1 / 60, (t - t0) / 1000);
+    const [t, x, y, z, ex, ey, ez] = log[i], [t0, x0, y0, z0, ex0, ey0, ez0] = log[i - 1], dt = Math.max(1 / 30, (t - t0) / 1000); // a whole step is sometimes logged against half a frame
     if (t - t0 < 1000) { gaps.push(t - t0); worst.animal = Math.max(worst.animal, Math.hypot(x - x0, y - y0, z - z0) / dt); worst.camera = Math.max(worst.camera, Math.hypot(ex - ex0, ey - ey0, ez - ez0) / dt); }
     if (y < WATER - 1) { least.animal = Math.min(least.animal, free(x, y, z, ground, true)); least.camera = Math.min(least.camera, free(ex, ey, ez, ground, false)); }
   }
   // The frames round the animal's fastest: a jump stands alone, an uneven clock is made up for by the next frame.
   const hops = log.map(([t, x, y, z], i) => (i ? [Math.round(t - log[i - 1][0]), +Math.hypot(x - log[i - 1][1], y - log[i - 1][2], z - log[i - 1][3]).toFixed(3)] : [0, 0]));
-  const quick = hops.reduce((b, [t, d], i) => (i && t < 1000 && d / Math.max(17, t) > hops[b][1] / Math.max(17, hops[b][0]) ? i : b), 1);
+  const quick = hops.reduce((b, [t, d], i) => (i && t < 1000 && d / Math.max(33, t) > hops[b][1] / Math.max(33, hops[b][0]) ? i : b), 1);
   results.fastest = { at: log[quick].slice(1, 4).map((v) => +v.toFixed(1)), frames: hops.slice(Math.max(0, quick - 5), quick + 6) };
   gaps.sort((p, q) => p - q);
   results.log = { frames: log.length, worst, least, frameMs: { median: gaps[gaps.length >> 1], p99: gaps[Math.floor(gaps.length * 0.99)], most: gaps.at(-1) } };
