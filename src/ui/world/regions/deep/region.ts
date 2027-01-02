@@ -27,7 +27,7 @@ export const atlantis = world("atlantis", "Atlantis", {
 });
 export const theDeep = world("the-deep", "The deep", {
   label: "The deep", hint: "The lowest and darkest: mind the trench",
-  place: () => ({ pos: [-46, 92], yaw: -Math.PI / 2, pitch: -0.25, under: -80 }),
+  place: () => ({ pos: [-46, 92], yaw: -2.1, pitch: -0.2, under: -80 }),
 });
 
 const all = LINES.map((l) => l.box);

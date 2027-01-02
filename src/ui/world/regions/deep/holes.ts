@@ -4,6 +4,7 @@
 // is drawn with the walls. Pure: GLSL for wilds/terrain.ts, and the same rule for tests.
 import type { Opening } from "./look/daylight.ts";
 import { LINES, MOUTHS, WORLDS, type WorldId } from "./network.ts";
+import { daylight as theDeep } from "../the-deep/plan.ts";
 
 const LOWEST = Math.max(...MOUTHS.map((m) => m.bed)) + 0.5;
 
@@ -27,6 +28,7 @@ export const holeGlsl = (at: string): string => `if (${at}.y < ${f(LOWEST)}) {
 export const LIGHTS: readonly Opening[] = [
   ...MOUTHS.map((m) => ({ at: { x: m.x, y: m.bed, z: m.z }, dir: { x: 0, y: -1, z: 0 }, radius: m.r })),
   ...LINES.flatMap((l) => l.pockets.filter((c) => c[4] - c[1] > 3).map((c) => ({ at: { x: c[3], y: c[4] + c[6] * 0.6, z: c[5] }, dir: { x: 0, y: -1, z: 0 }, radius: 2.1, strength: 0.7 }))),
+  ...theDeep(),
 ];
 
 /**
@@ -37,7 +39,7 @@ export const LIGHTS: readonly Opening[] = [
 export const HALL_LIGHT: Record<WorldId, Opening> = {
   "glow-cavern": above("glow-cavern", 0.28),
   atlantis: above("atlantis", 0.34),
-  "the-deep": above("the-deep", 0.9),
+  "the-deep": above("the-deep", 0.3),
 };
 function above(id: WorldId, strength: number): Opening {
   const h = WORLDS[id];
