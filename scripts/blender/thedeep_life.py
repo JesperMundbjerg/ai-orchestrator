@@ -394,31 +394,40 @@ def whale():
 
 
 def squid():
-    """The giant in the cleft: its head with one great eye to the water, and six arms laid out over the stones. Stuff x: how far out on an arm."""
+    """The giant in the cleft, lying across it: its long body behind the one stone, the side of its head with the great
+    lidded eye in the gap, and its arms reaching out round the other and down over the floor. Stuff x: how far out on an arm."""
     m = Mesh()
-    red = np.array((0.052, 0.014, 0.014))
+    red = np.array((0.034, 0.0125, 0.011))
 
     def skin(p, n):
-        b = np.sin(p[:, 0] * 7 + 2 * np.sin(p[:, 1] * 5)) * np.sin(p[:, 2] * 6 + 1.5 * np.sin(p[:, 0] * 4))
-        return red * (0.85 + 0.6 * b[:, None] + 0.3 * n[:, 1:2])
-    grow(m, [Ell((-0.9, 0.3, 0), (1.5, 1.25, 1.2), 0.3), Cone((-1.5, 0.9, 0), (-4.2, 2.4, 0), 1.15, 0.5, 0.5), Ell((0.05, 0.42, 0.42), (0.8, 0.72, 0.62), 0.2), Ell((0.0, -0.35, 0), (0.8, 0.6, 0.8), 0.3), Ell((0.72, 0.48, 0.72), (0.5, 0.5, 0.42), 0.08, True)], 0.07, 3000, skin, both=False)
-    eye, d = v3(0.42, 0.48, 0.5), norm(v3(0.9, 0.08, 0.42))
-    h = np.linspace(0, math.pi / 2, 7)
-    h = np.radians([0, 12, 24, 36, 46, 68])
-    ring = [(0.43 * math.cos(q), 0.43 * math.sin(q)) for q in h[:4]]
-    m.lathe([(0.47, -0.2)] + ring, 20, eye, d, (0.2, 0.13, 0.05), (0, 0.2, 1, 1))
-    m.lathe([(0.43 * math.cos(q), 0.43 * math.sin(q)) for q in h[3:]] + [(0, 0.43)], 20, eye, d, (0.015, 0.015, 0.018), (0, 0, 1, 1))
-    m.lathe([(0.56, -0.12), (0.52, 0.06), (0.42, 0.12), (0.4, 0.05)], 20, eye, d, red * 0.8, (0, 0, 0.3, 1))
-    arms = [[(0.5, -0.5, 0.9), (1.9, -1.0, 1.9), (3.6, -2.1, 2.3), (5.2, -2.45, 1.5), (6.4, -2.1, 1.9), (6.9, -1.5, 2.5)],
-            [(0.6, -0.6, 0.4), (2.2, -1.2, 0.7), (4.2, -2.3, 0.1), (6.4, -2.6, 0.7), (8.0, -2.5, -0.1), (8.5, -2.0, -0.9)],
-            [(0.6, -0.6, -0.1), (1.9, -1.4, -0.7), (3.4, -2.4, -1.7), (5.0, -2.5, -1.4), (6.2, -2.2, -2.2), (6.1, -1.5, -2.8)],
-            [(0.4, -0.3, -0.7), (1.6, 0.1, -1.9), (2.7, 0.5, -2.4), (3.6, 1.6, -2.2), (3.5, 2.7, -2.6), (2.9, 3.1, -3.2)],
-            [(0.3, 0.1, 1.1), (1.3, 1.0, 2.0), (2.3, 1.3, 2.6), (3.2, 2.3, 2.5), (3.0, 3.4, 2.9), (2.4, 3.6, 3.5)],
-            [(0.5, -0.7, 0.1), (1.5, -1.9, 0.0), (2.6, -2.5, 0.9), (3.4, -2.5, 2.9), (2.6, -2.3, 4.2), (1.8, -1.9, 4.4)]]
+        # Dark rust above, paler and worn in streaks along the body, as their thin skin flakes.
+        q = np.sin(p[:, 2] * 2.3 + 3 * np.sin(p[:, 1] * 4.1 + p[:, 0])) * np.sin(p[:, 1] * 13 + 2.2 * np.sin(p[:, 2] * 3.1) + p[:, 0] * 5)
+        worn = smooth(q, 0.45, 0.95)[:, None]
+        return (red * (0.75 + 0.35 * n[:, 1:2])) * (1 - 0.65 * worn) + np.array((0.06, 0.046, 0.04)) * 0.65 * worn
+    grow(m, [Cone((-0.25, 0.3, -0.75), (-0.7, 0.7, -2.4), 0.78, 0.95, 0.2), Cone((-0.7, 0.7, -2.4), (-1.3, 1.3, -5.6), 0.95, 0.2, 0.3),
+             Ell((-0.1, 0.2, 0.0), (0.6, 0.58, 0.95), 0.22), Ell((0.0, 0.08, 0.85), (0.5, 0.5, 0.5), 0.3),
+             Ell((0.34, 0.27, -0.05), (0.3, 0.44, 0.5), 0.12)], 0.065, 3000, skin, both=False)
+    # The eye lies flush in its socket, a heavy lid over its upper third; nearly all of it is pupil.
+    eye, d = v3(0.34, 0.27, -0.05), norm(v3(0.97, 0.03, 0.14))
+    cap = lambda q, r=0.385: (r * math.sin(q), r * math.cos(q))
+    m.lathe([cap(q) for q in np.radians([86, 74, 64, 56, 51])], 24, eye, d, (0.03, 0.022, 0.011), (0, 0.03, 0.35, 1))
+    m.lathe([cap(q) for q in np.radians([51, 36, 19])] + [(0, 0.385)], 24, eye, d, (0.004, 0.004, 0.006), (0, 0, 0.5, 1))
+    R = np.stack([d, norm(np.cross(np.cross(d, (0, 1, 0)), d)), norm(np.cross(d, (0, 1, 0)))], 1)
+    for lo, hi, out in ((0.66, 1.3, 0.05), (-1.35, -0.92, 0.04)):  # the lids: an upper and a lower fold
+        th, ph = np.meshgrid(np.linspace(lo, hi, 5), np.linspace(-1.25, 1.25, 11), indexing="ij")
+        th = th - 0.3 * ph ** 2 * np.sign(lo)
+        n = np.stack([np.cos(th) * np.cos(ph), np.sin(th), np.cos(th) * np.sin(ph)], -1)
+        m.grid(eye + n @ R.T * (0.39 + out), np.zeros((5, 11, 2)), red * 1.1 * np.ones((5, 11, 1)), (0, 0, 0.15, 1), out=n @ R.T)
+    arms = [[(0.1, 0.0, 1.0), (0.9, -0.5, 1.5), (2.3, -1.3, 1.9), (4.2, -2.35, 1.6), (6.0, -2.3, 2.0), (6.7, -1.6, 2.6)],
+            [(0.2, -0.15, 0.9), (1.0, -1.1, 0.8), (2.6, -2.1, 0.3), (5.2, -2.6, 0.6), (7.4, -2.5, -0.2), (8.1, -2.0, -1.0)],
+            [(0.2, -0.25, 0.8), (0.75, -0.75, 0.0), (1.4, -1.5, -0.9), (3.0, -2.4, -1.7), (5.0, -2.45, -1.5), (5.9, -1.9, -2.4)],
+            [(0.1, 0.35, 0.9), (0.9, 0.9, 1.5), (2.2, 1.3, 2.5), (3.2, 2.2, 2.5), (3.0, 3.3, 2.9), (2.4, 3.6, 3.5)],
+            [(0.15, -0.2, 0.9), (1.2, -0.9, 1.3), (2.6, -2.1, 1.1), (3.6, -2.5, 2.7), (2.8, -2.3, 4.0), (1.9, -1.9, 4.3)],
+            [(0.0, 0.5, 0.75), (0.5, 1.0, 0.55), (0.9, 1.75, -0.2), (1.2, 2.3, -1.1), (2.3, 2.0, -2.1), (3.0, 1.1, -2.6)]]
     for k, a in enumerate(arms):
         P = curve(a, 30)
         t = np.linspace(0, 1, 31)
-        r = 0.27 * (1 - t) ** 0.75 + 0.02
+        r = 0.23 * (1 - t) ** 0.8 + 0.018
         i0 = len(m.p)
         m.tube(P, r, 9, red * (1.05 + 0.25 * np.sin(t * 40))[:, None], (0, 0, 0.2, 1), caps=False)
         al = norm(np.gradient(P, axis=0))
@@ -430,7 +439,7 @@ def squid():
             rr = float(np.interp(j, np.arange(31), r))
             for s in (-1, 1):
                 n = norm(c(under) * 0.55 + c(side) * s * 0.8)
-                m.lathe([(rr * 0.2, 0), (rr * 0.26, rr * 0.14), (0.0, rr * 0.06)], 6, c(P) + n * rr * 0.93, n, (0.1, 0.065, 0.055), (0, 0, 0.1, 1))
+                m.lathe([(rr * 0.2, 0), (rr * 0.26, rr * 0.14), (0.0, rr * 0.06)], 6, c(P) + n * rr * 0.93, n, (0.05, 0.034, 0.03), (0, 0, 0.1, 1))
         for p, s in zip(m.p[i0:], m.stuff[i0:]):
             j = np.argmin(np.linalg.norm(p[:, None] - P[None], axis=2), axis=1)
             s[:, 0] = t[j]

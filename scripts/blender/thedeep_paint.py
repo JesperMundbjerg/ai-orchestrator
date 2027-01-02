@@ -73,10 +73,11 @@ def timber(size=1024):
         worm[ii, jj] = np.maximum(worm[ii, jj], m)
     h = 0.42 * grain + 0.2 * fine + 0.16 * rings + 0.3 * worn - 0.5 * cracks - 0.4 * worm - 0.1 * knots
     h = (h - h.min()) / (h.max() - h.min())
-    tone = 0.5 + 0.55 * (grain - 0.5) + 0.3 * (fine - 0.5) + 0.14 * (rings - 0.5) + 0.5 * (worn - 0.5)
+    tone = 0.5 + 0.55 * (grain - 0.5) + 0.3 * (fine - 0.5) + 0.14 * (rings - 0.5) + 0.2 * (worn - 0.5)
     tone = tone * (1 - 0.78 * cracks) * (1 - 0.75 * worm) * (1 - 0.5 * knots)
     grey, brown = np.array([0.66, 0.63, 0.57]), np.array([0.56, 0.38, 0.24])
-    mix = smooth(worn + (grain - 0.5) * 0.5, 0.36, 0.66)[..., None]
+    # (Only a breath of it here: the picture repeats every 2 m. The broad weathering is stuff.ts YEARS.)
+    mix = (0.3 + 0.4 * smooth(worn + (grain - 0.5) * 0.8, 0.2, 0.8))[..., None]
     colour = (brown + (grey - brown) * mix) * tone[..., None] * 1.55
     return np.clip(colour, 0, 1), slopes(h, 15.0)
 

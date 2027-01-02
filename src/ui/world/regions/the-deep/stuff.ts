@@ -24,7 +24,10 @@ const YEARS = /* glsl */ `
   vec3 rust = mix(vec3(0.16, 0.062, 0.03), vec3(0.42, 0.16, 0.05), smoothstep(-0.3, 0.5, pits));
   vec3 iron = mix(tint * 0.5 * (0.8 + pits), rust, smoothstep(-0.25, 0.25, mid.w + broad.w * 0.6));
   float left = smoothstep(-0.28, 0.02, mid.w * 0.8 + fine.w * 0.5 + 0.12) * gilt;
-  vec3 wood = tint * (diffuseColor.rgb);
+  // Timber weathers in broad stretches, drawn out along the planks: bleached here, black with water there.
+  vec4 wide = oldNoise(P.yzx * vec3(1.5, 0.8, 0.8) / 17.0 + 0.41);
+  float bleached = smoothstep(-0.3, 0.45, wide.w + broad.w * 0.55 + mid.w * 0.16 + (up.y - 0.2) * 0.12);
+  vec3 wood = tint * diffuseColor.rgb * mix(vec3(0.5, 0.42, 0.34), vec3(1.06, 1.08, 1.05), bleached);
   vec3 self = mix(wood, tint * (0.55 + grain * 0.8), left);
   self = mix(self, iron, metal);
   self = mix(self, tint * 0.5 * (0.85 + 0.3 * fine.w), bare);
@@ -33,7 +36,9 @@ const YEARS = /* glsl */ `
   float weed = smoothstep(0.12, 0.34, where) * (1.0 - bare);
   vec3 green = mix(vec3(0.05, 0.075, 0.03), vec3(0.14, 0.15, 0.06), smoothstep(-0.4, 0.5, fine.w));
   green = mix(green, vec3(0.2, 0.075, 0.055), smoothstep(0.05, 0.3, broad.w));
-  float crust = smoothstep(0.24, 0.34, mid.w - broad.w * 0.5 + fine.w * 0.5 + (grown - 0.5) * 0.7) * (1.0 - bare);
+  // Crusts keep together in colonies, thick in the middle and scattered at the edges, with clean timber between.
+  float colony = smoothstep(0.02, 0.45, -wide.w * 0.6 - broad.w * 0.8 + (grown - 0.5) * 0.5);
+  float crust = smoothstep(0.34, 0.44, mid.w * 0.35 + fine.w * 0.55 + colony * 0.5) * colony * (1.0 - bare);
   vec3 pale = vec3(0.5, 0.47, 0.38) * (0.75 + 0.5 * fine.w);
   self = mix(self, green * (0.4 + 1.1 * grain), weed * 0.66);
   self = mix(self, pale * (0.45 + grain), crust * 0.42);
@@ -92,7 +97,12 @@ export function skin(key: string, move: string, { through = 0, head = "" } = {})
 {
   vec4 a = oldNoise(vSelf * 1.7), b = oldNoise(vSelf.zxy * 6.0);
   diffuseColor.rgb *= 1.0 + (a.w * 0.5 + b.w * 0.45) * (1.0 - vStuff.z);
-  vec3 to, ray = normalize(cameraPosition - vDeepWorld), lit = torchAt(vDeepWorld, to);
+${key === "squid" ? `  // Loose skin: wrinkled and blotched, but not over the eye.
+  vec4 c = oldNoise(vSelf * vec3(1.0, 1.0, 0.45) / 0.34);
+  float loose = 1.0 - smoothstep(0.2, 0.34, vStuff.z);
+  normal = normalize(normal - (viewMatrix * vec4(c.xyz * 0.03 + b.xyz * 0.012, 0.0)).xyz * loose);
+  diffuseColor.rgb *= mix(1.0, 0.45 + 0.9 * smoothstep(-0.35, 0.4, c.w + a.w * 0.6), loose);
+` : ""}  vec3 to, ray = normalize(cameraPosition - vDeepWorld), lit = torchAt(vDeepWorld, to);
   totalEmissiveRadiance += vColor.rgb * vStuff.y * ${key === "angler" ? "2.2 * uLure" : key === "crab" ? "0.0" : "2.2"} + lit * vec3(0.5, 0.62, 0.5) * vColor.rgb * vStuff.z * (0.06 + 0.5 * pow(max(dot(ray, to), 0.0), 24.0)) * pow(max(dot(inverseTransformDirection(normalize(vNormal), viewMatrix), ray), 0.0), 2.0);
 }`);
   };
