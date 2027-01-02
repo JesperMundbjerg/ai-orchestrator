@@ -6,6 +6,7 @@ import { arrivals, BASIN, distance, gradient, LINES, MOUTHS, spaceAt, WORLD_IDS,
 import { inHole } from "../src/ui/world/regions/deep/holes.ts";
 import { locate, look, nodesApart, toDaylight, toRegion, toWorlds, where } from "../src/ui/world/regions/deep/route.ts";
 import { BODY, divable, easeReach, free, LENS, lensUnder, reachOf, settleIn, swim, swimFloor } from "../src/ui/world/regions/deep/swim.ts";
+import { addSolid, capsules, solidsAt } from "../src/ui/world/regions/deep/swimSolids.ts";
 import { chunksOf, wallChunk } from "../src/ui/world/regions/deep/networkWalls.ts";
 import { AREAS } from "../src/ui/world/areas.ts";
 
@@ -198,4 +199,24 @@ test("arriving from the Areas menu is in the world's own free water", () => {
     const p = AREAS.find((a) => a.id === id)!.place(plan);
     assert.ok(p.under !== undefined && spaceAt(p.pos[0], p.under, p.pos[1]) === id && distance(p.pos[0], p.under, p.pos[1]) > 3, id);
   }
+});
+
+test("a world's own solids stop the animal and the camera while they are in, and let out an animal they came in around", () => {
+  const h = WORLDS.atlantis, y = h.floor + 20, mid = { x: h.x, y, z: h.z };
+  const take = addSolid(capsules([{ a: [h.x, h.floor, h.z], b: [h.x, h.floor + 30, h.z], r: 2 }, { a: [h.x, h.floor + 30, h.z], b: [h.x + 10, h.floor + 30, h.z], r: 1 }]));
+  // Far off the box will do, but never says more than the truth.
+  for (let i = 0; i < 400; i++) { const x = h.x + (random() - 0.5) * 80, z = h.z + (random() - 0.5) * 80; assert.ok(solidsAt(x, y, z) <= Math.hypot(x - h.x, z - h.z) - 2 + 1e-9); }
+  // Straight at the pillar, a little to one side: round it, never in it.
+  const at = { x: h.x - 15, y, z: h.z + 0.4 };
+  for (let i = 0; i < 400; i++) { swim(at, 0.3, 0, 0, ground); assert.ok(solidsAt(at.x, at.y, at.z) > BODY - 0.12); if (at.x > h.x + 12) break; }
+  assert.ok(at.x > h.x + 12, "round the pillar");
+  // The camera stays on the animal's side of it.
+  const from = { x: h.x - 6, y, z: h.z }, t = reachOf(from, { x: h.x + 6, y, z: h.z }, ground);
+  assert.ok(t > 0.1 && from.x + 12 * t < h.x - 2);
+  const caught = { x: h.x + 0.5, y, z: h.z + 0.2 };
+  for (let i = 0; i < 40; i++) swim(caught, 0.1, 0, 0, ground);
+  assert.ok(solidsAt(caught.x, caught.y, caught.z) > BODY - 0.12);
+  take();
+  assert.equal(solidsAt(mid.x, mid.y, mid.z), Infinity);
+  assert.equal(reachOf(from, { x: h.x + 6, y, z: h.z }, ground), 1);
 });

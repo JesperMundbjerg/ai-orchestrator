@@ -37,6 +37,19 @@ walls.near(camera.position, sight.metres);   // each frame: builds ahead, and hi
 
 `cell` and `ledges` change the grain (`GRAIN` in `networkWalls.ts` has each space's own), `each(geometry, chunk)` adds an attribute of your own. The ledges stand at most 0.3 m into the water, and are nearly gone on a hall's floor and where a tunnel comes in. Until you have a drawing, `plain` in `regions/deep/Draw.tsx` shows the bare walls.
 
+`Waters` (`regions/deep/Draw.tsx`, always mounted under water) runs the shared look for everyone: the openings, `stepLook`, `deep.inside`, `deep.eye`, `deepView` and the far water. Do none of these in yours; only make your materials from the look, and `await warmLook(gl)` before you compile them.
+
+### Solid things
+
+What the swimmer must not pass through is added from your drawing while it is mounted (`regions/deep/swimSolids.ts`):
+
+```ts
+const take = addSolid({ box: [x0, y0, z0, x1, y1, z1], distance: (x, y, z) => … });  // on unmount: take()
+addSolid(capsules([{ a: [x, y, z], b: [x, y, z], r: 1.2 }, …]));                      // pillars, branches, arches
+```
+
+World metres, positive in the water, negative inside, never more than the truth (less is fine). One solid may be a whole city behind its own grid. It is asked some tens of times a frame, only when the animal or the camera is within 3 m of its box: allocate nothing. Swimming and the camera then slide along it as along the rock. A way through needs 1.8 m clear, better 3. The drawn walls know nothing of solids. Keep them out of the arrivals' room.
+
 Daylight comes in by `LIGHTS` (`regions/deep/holes.ts`): the mouths, and a crack at the top of each blind shaft. A broken ceiling adds its own there, since the walls' baked light is worked out from the same list.
 
 ## Where the swimmer is: `regions/deep/route.ts`

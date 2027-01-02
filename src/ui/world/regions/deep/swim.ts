@@ -4,6 +4,7 @@
 // frame, with the land's ground passed in. In the beach sea, diving from above stays the reef's own
 // (regions/beach/dive.ts) until the animal nears a mouth or leaves the reef's waters.
 import { distance, mouthNear, type Point } from "./network.ts";
+import { solidsAt } from "./swimSolids.ts";
 
 const WATER = -0.8;
 /** The water kept between the animal's middle and any wall, metres. */
@@ -28,8 +29,11 @@ export const divable = (ground: number): boolean => swimFloor(ground) < WATER;
 
 /** Below this no lake reaches, so only the network is asked. */
 const LAKES = -10;
-/** Metres of free water round a point, lake or cave: negative in rock. `body`: with the animal's floor in the open; else the bare bed. */
+/** Metres of free water round a point, lake or cave, to the rock or a world's own solids (swimSolids.ts): negative inside either. `body`: with the animal's floor in the open; else the bare bed. */
 export function free(x: number, y: number, z: number, ground: Ground, body: boolean): number {
+  return Math.min(solidsAt(x, y, z), water(x, y, z, ground, body));
+}
+function water(x: number, y: number, z: number, ground: Ground, body: boolean): number {
   const open = y > LAKES ? ground(x, z) : Infinity;
   const lake = y > LAKES ? (body ? (y - swimFloor(open)) * 0.9 + BODY : (y - open) * 0.95) : -Infinity;
   // High over a bed no cave comes near: only a mouth does.
@@ -59,14 +63,15 @@ const was: Point = { x: 0, y: 0, z: 0 };
 /**
  * Moves the animal by (dx, dy, dz) through the water, sliding along the walls, the floor and the
  * ceiling. It goes in short steps, so no speed carries it through a wall, and a step that finds no
- * way out is not taken: wherever it is, it was free there a moment ago.
+ * way out is not taken: wherever it is, it was free there a moment ago. Should something solid come in
+ * round it, every step that gains room is taken, so it always gets out.
  */
 export function swim(at: Point, dx: number, dy: number, dz: number, ground: Ground): Point {
   const n = Math.max(1, Math.ceil(Math.hypot(dx, dy, dz) / 0.4));
   for (let i = 0; i < n; i++) {
     was.x = at.x; was.y = at.y; was.z = at.z;
     at.x += dx / n; at.y += dy / n; at.z += dz / n;
-    if (!pushOut(at, BODY, ground)) { at.x = was.x; at.y = was.y; at.z = was.z; break; }
+    if (!pushOut(at, BODY, ground) && free(at.x, at.y, at.z, ground, true) <= free(was.x, was.y, was.z, ground, true) + 0.01) { at.x = was.x; at.y = was.y; at.z = was.z; break; }
   }
   return at;
 }
