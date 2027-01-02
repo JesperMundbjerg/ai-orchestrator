@@ -1,10 +1,11 @@
 // The shared uniforms of everything under water: one object, written once a frame by `stepLook`, read
 // by every patched material, the specks, the shafts and the water behind it all.
-import { Vector3, Vector4, type Data3DTexture } from "three";
+import { Vector3, Vector4, type Data3DTexture, type Texture, type WebGLRenderer } from "three";
 import { nearestOpenings, OPENINGS, openings, type Opening } from "./daylight.ts";
 import { chooseGlows, GLOWS, type Chosen } from "./glow.ts";
 import { growNoise, noiseTexture } from "./noise.ts";
 import { deep } from "./state.ts";
+import { stoneTexture } from "./stone.ts";
 
 const many = <T>(n: number, make: () => T) => Array.from({ length: n }, make);
 
@@ -18,7 +19,7 @@ export interface Water {
   /** How much of a beam or a glow the water itself shows, and the silt's unevenness in it (0 to 1). */
   milky: number;
 }
-export const CLEAR: Readonly<Water> = { lit: [0.008, 0.15, 0.21], dark: [0.0003, 0.0012, 0.002], takes: [0.115, 0.05, 0.044], milky: 1 };
+export const CLEAR: Readonly<Water> = { lit: [0.008, 0.15, 0.21], dark: [0.0004, 0.0024, 0.0042], takes: [0.085, 0.05, 0.044], milky: 1 };
 /** The water now: written by the world the eye is in, eased by it. */
 export const water: Water = { lit: [...CLEAR.lit], dark: [...CLEAR.dark], takes: [...CLEAR.takes], milky: CLEAR.milky };
 
@@ -27,6 +28,7 @@ export const uniforms = {
   uDeepInside: { value: 0 },
   uDeepWater: { value: -0.8 },
   uDeepNoise: { value: null as Data3DTexture | null },
+  uDeepStone: { value: null as Texture | null },
   uOpenAt: { value: many(OPENINGS, () => new Vector4()) },
   uOpenDir: { value: many(OPENINGS, () => new Vector4()) },
   uOpenCount: { value: 0 },
@@ -43,20 +45,23 @@ export const uniforms = {
 };
 export type DeepUniforms = typeof uniforms;
 
-let growing: Promise<void> | null = null;
-/** Makes the stone's noise, once; resolves when it is ready to draw with. Call it well before the first wall is seen. */
-export function warmLook(): Promise<void> {
+let growing: Promise<void> | null = null, stone: ReturnType<typeof stoneTexture> | null = null;
+/** Makes the stone's noise and its picture, once; resolves when they are ready to draw with. Call it well before the first wall is seen. */
+export function warmLook(gl: WebGLRenderer): Promise<void> {
   if (!growing) {
     const t = uniforms.uDeepNoise.value = noiseTexture();
-    growing = growNoise(t);
+    stone = stoneTexture(gl);
+    uniforms.uDeepStone.value = stone.texture;
+    growing = Promise.all([growNoise(t), stone.ready]).then(() => {});
   }
   return growing;
 }
-/** Lets the noise go (the swimmer is well away); `warmLook` makes it again. */
+/** Lets them go (the swimmer is well away); `warmLook` makes them again. */
 export function restLook(): void {
   uniforms.uDeepNoise.value?.dispose();
-  uniforms.uDeepNoise.value = null;
-  growing = null;
+  stone?.dispose();
+  uniforms.uDeepNoise.value = null; uniforms.uDeepStone.value = null;
+  stone = null; growing = null;
 }
 
 const open: Opening[] = [], lit: Chosen[] = [];

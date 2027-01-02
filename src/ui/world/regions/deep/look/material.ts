@@ -32,12 +32,13 @@ const LIGHT = (o: DeepOptions) => /* glsl */ `
   float deepAim = length(deepFrom); deepFrom /= max(deepAim, 1e-3);
   // All round: from the opening's side more than from behind, and a breath of it where no light comes.
   float deepWrap = dot(deepN, deepFrom) * 0.5 + 0.5, deepThrough = ${(o.through ?? 0).toFixed(3)};
-  vec3 deepAround = deepSky * mix(0.25, 1.9, max(deepWrap * deepWrap, deepThrough * 0.6)) + uWaterDark * 6.0;
+  vec3 deepAround = deepSky * mix(0.25, 1.9, max(deepWrap * deepWrap, deepThrough * 0.6)) + uWaterDark * 2.2;
   deepAround += glowAt(vDeepWorld, deepN) * PI;
   vec3 deepTorch = uTorchAt.w > 0.001 ? torchAt(vDeepWorld, deepTo) : vec3(0.0);
   // Caustics: where the day is strong, on what faces up.
   float deepCaustic = deepDayHere * smoothstep(-0.1, 0.7, deepN.y) * exp(-max(0.0, uDeepWater - vDeepWorld.y) * 0.1);
   if (deepCaustic > 0.01) deepAround += deepSky * reefCaustic(vDeepWorld.xz, uDeepTime) * deepCaustic * 7.0;
+  ${o.rock ? "float deepShade = rockShade(vDeepWorld, normalize(vDeepNormal), uTorchAt.w > 0.001 ? deepTo : deepFrom); deepTorch *= deepShade; deepAim *= uTorchAt.w > 0.001 ? 1.0 : deepShade;" : ""}
   ${o.both ? "deepAround *= uDeepInside; deepSky *= uDeepInside; deepTorch *= uDeepInside;" : ""}
   IncidentLight deepLight;
   deepLight.visible = true;
@@ -46,7 +47,7 @@ const LIGHT = (o: DeepOptions) => /* glsl */ `
   RE_Direct(deepLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
   if (uTorchAt.w > 0.001) {
     deepLight.direction = normalize((viewMatrix * vec4(deepTo, 0.0)).xyz);
-    deepLight.color = deepTorch * mix(0.55, 1.0, deepOpen);
+    deepLight.color = deepTorch * mix(0.25, 1.0, deepOpen);
     RE_Direct(deepLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
     ${o.through ? "deepAround += deepTorch * deepThrough * max(0.0, -dot(deepN, deepTo));" : ""}
     // Off the walls it lights comes a little light back.
@@ -55,7 +56,9 @@ const LIGHT = (o: DeepOptions) => /* glsl */ `
   deepAround *= deepOpen;
   RE_IndirectDiffuse(deepAround, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
   #ifdef STANDARD
-  reflectedLight.indirectSpecular += deepAround * RECIPROCAL_PI * material.specularColor * 0.7;
+  // Water against a wet face hardly mirrors; metal still does.
+  reflectedLight.directSpecular *= mix(0.14, 1.0, metalnessFactor);
+  reflectedLight.indirectSpecular += deepAround * RECIPROCAL_PI * material.specularColor * mix(0.2, 0.7, metalnessFactor);
   #endif
 }`;
 

@@ -910,4 +910,6 @@ def main():
         divegear_render.render(OUT, RENDER)
 
 
-main()
+# torch.py uses this file's tools without building the gear.
+if __name__ == "__main__":
+    main()

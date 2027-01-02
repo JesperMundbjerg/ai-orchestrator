@@ -38,7 +38,7 @@ export function bakeDeep(distance: Distance, openings: readonly Opening[], point
     let open = 0;
     for (const [reach, share] of [[0.5, 0.3], [1.3, 0.35], [3, 0.35]] as const) open += share * Math.max(0, Math.min(1, distance(x + nx * reach, y + ny * reach, z + nz * reach) / reach));
     out[i * 2] = openings.length ? Math.min(1, day) : 1;
-    out[i * 2 + 1] = 0.3 + 0.7 * open;
+    out[i * 2 + 1] = 0.08 + 0.92 * open * Math.sqrt(open);
   }
   return out;
 }

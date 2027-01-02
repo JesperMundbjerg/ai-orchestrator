@@ -9,7 +9,7 @@ import { GLOWS } from "./glow.ts";
 const f = (n: number) => (Number.isInteger(n) ? `${n}.0` : `${n}`);
 
 /** Steps along a line of sight through the torch's beam. */
-export const BEAM_STEPS = 8;
+export const BEAM_STEPS = 6;
 
 export const DEEP_UNIFORMS_GLSL = /* glsl */ `
 uniform float uDeepTime;
@@ -66,18 +66,18 @@ vec3 deepFade(float y) { return exp(-max(0.0, uDeepWater - y) * vec3(${DEPTH_FAD
 // The torch's cone by the cosine off its axis: a hot middle, a broad soft edge, a faint spill round it.
 float torchCone(float c) {
   float o = 1.0 - c;
-  return 0.8 * exp(-o * 60.0) + 0.4 * (1.0 - smoothstep(0.06, 0.26, o)) + 0.09 * (1.0 - smoothstep(0.12, 0.8, o));
+  return 1.15 * exp(-o * 62.0) + 0.17 * (1.0 - smoothstep(0.03, 0.2, o)) + 0.035 * (1.0 - smoothstep(0.1, 0.7, o));
 }
 // As the water shows it: the hot middle, and a little of the rest.
 float torchBeam(float c) {
   float o = 1.0 - c;
-  return exp(-o * 260.0) + 0.16 * exp(-o * 45.0);
+  return 0.8 * exp(-o * 120.0) + 0.06 * exp(-o * 22.0);
 }
-const vec3 TORCH = vec3(1.0, 0.86, 0.68);
+const vec3 TORCH = vec3(1.0, 0.83, 0.62);
 // Its light at p, and the way to it.
 vec3 torchAt(vec3 p, out vec3 to) {
   vec3 v = p - uTorchAt.xyz; float d = length(v); v /= max(d, 1e-3); to = -v;
-  return TORCH * uTorchAt.w * torchCone(dot(v, uTorchTo)) * 62.0 / (1.0 + 0.04 * d * d) * exp(-uWaterTakes * vec3(0.25, 0.45, 0.6) * d);
+  return TORCH * uTorchAt.w * torchCone(dot(v, uTorchTo)) * 105.0 / (1.0 + 0.05 * d * d) * exp(-uWaterTakes * vec3(0.25, 0.45, 0.6) * d);
 }
 // The glows' light at p on a face n, wrapped softly round it.
 vec3 glowAt(vec3 p, vec3 n) {
@@ -93,12 +93,12 @@ vec3 glowAt(vec3 p, vec3 n) {
 // What the water adds between the eye and dist along ray: the day's haze, the glows' halos, the beam.
 vec3 deepHaze(vec3 eye, vec3 ray, float dist) {
   vec3 sum = vec3(0.0), kept = vec3(1.0);
-  // The day, in four lengths that grow with distance, each lit by the daylight at its middle.
+  // The day, in three lengths that grow with distance, each lit by the daylight at its middle.
   float t0 = 0.0, reach = min(dist, 70.0);
-  for (int i = 1; i <= 4; i++) {
-    float u = float(i) * 0.25, t1 = reach * u * u;
-    vec3 p = eye + ray * mix(t0, t1, 0.55), next = exp(-uWaterTakes * 1.25 * (i == 4 ? dist : t1));
-    sum += (uWaterDark + uWaterLit * deepFade(p.y) * deepDay(p)) * (kept - next);
+  for (int i = 1; i <= 3; i++) {
+    float u = float(i) * 0.3334, t1 = reach * u * u;
+    vec3 p = eye + ray * mix(t0, t1, 0.55), next = exp(-uWaterTakes * 1.25 * (i == 3 ? dist : t1));
+    sum += (uWaterDark + uWaterLit * deepFade(p.y) * pow(deepDay(p), 0.7) * 1.1) * (kept - next);
     kept = next; t0 = t1;
   }
   // Each glow's halo: what a small light shows of the water along this line, exactly.
@@ -118,10 +118,10 @@ vec3 deepHaze(vec3 eye, vec3 ray, float dist) {
       vec3 p = eye + ray * t, q = p - uTorchAt.xyz; float d = length(q);
       float cone = torchBeam(dot(q / max(d, 1e-3), uTorchTo));
       if (cone < 0.002) continue;
-      float silt = 1.0 + 1.1 * texture(uDeepNoise, p * 0.11 + vec3(0.0, uDeepTime * 0.004, uDeepTime * 0.006)).w - 0.55;
-      beam += cone * silt * silt * (d * d + 0.02) / (d * d + 0.5) * exp(-uWaterTakes * (d + t));
+      float silt = 0.45 + 1.1 * textureLod(uDeepNoise, p * 0.11 + vec3(0.0, uDeepTime * 0.004, uDeepTime * 0.006), 1.0).w;
+      beam += cone * (0.7 + silt) * d * d / (d * d + 1.2) * (1.0 + 0.12 * d) * exp(-uWaterTakes * (d + t));
     }
-    sum += TORCH * uTorchAt.w * beam * (a1 - a0) / h / ${f(BEAM_STEPS)} * 0.75 * uMilky;
+    sum += TORCH * uTorchAt.w * beam * (a1 - a0) / h / ${f(BEAM_STEPS)} * 3.4 * uMilky;
   }
   return sum;
 }

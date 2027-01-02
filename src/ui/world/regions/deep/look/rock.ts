@@ -1,8 +1,11 @@
 // The caves' stone, drawn per pixel in world metres: beds of layered rock, broken faces, cracks, silt
 // on whatever faces up, and living crusts that thicken towards the light and show their colours only
-// in a torch's. No textures but the shared noise, whose mips take out what is finer than a pixel.
-import { Color, MeshStandardMaterial } from "three";
+// in a torch's. All from two things made
+// on the spot: the stone's picture (stone.ts) and the shared noise (noise.ts).
+import { Color, MeshLambertMaterial } from "three";
 import { SLOPE } from "./noise.ts";
+import { DIP } from "./relief.ts";
+import { STONE_SLOPE } from "./stone.ts";
 import { deepMaterial, type DeepOptions } from "./material.ts";
 
 /** A world's stone. */
@@ -25,76 +28,111 @@ const rockUniforms = (look: RockLook) => {
 };
 export interface Rock { uniforms: ReturnType<typeof rockUniforms> }
 
+/** The stone's picture is this wide on the wall (metres), and its faces this deep. */
+const ROCK_LARGE = 4.3, ROCK_DEEP = 0.75;
+
 export const ROCK_UNIFORMS_GLSL = /* glsl */ `
 uniform vec3 uRockPale; uniform vec3 uRockDark; uniform vec3 uRockSilt; uniform vec3 uRockCrust;
 uniform float uRockLife; uniform float uRockSilted; uniform float uRockLayered;
-// The stone's noise at p: slope (xyz, per unit of p) and height (w, about -0.7 to 0.7).
-vec4 deepNoise(vec3 p) { vec4 t = texture(uDeepNoise, p, -0.6) * 2.0 - 1.0; return vec4(t.xyz * ${SLOPE.toFixed(1)}, t.w); }
+uniform sampler2D uDeepStone;
+// The shared noise at p: slope (xyz, per unit of p) and height (w, about -0.7 to 0.7).
+vec4 deepNoise(vec3 p) { vec4 t = texture(uDeepNoise, p) * 2.0 - 1.0; return vec4(t.xyz * ${SLOPE.toFixed(1)}, t.w); }
 // Turned apart from each other and from the beds, so the noise's own tiling never lines up with itself.
 const mat3 ROCK_A = mat3(0.36, 0.48, -0.8, -0.8, 0.6, 0.0, 0.48, 0.64, 0.6);
 const mat3 ROCK_B = mat3(0.7071, -0.5, 0.5, 0.0, 0.7071, 0.7071, -0.7071, -0.5, 0.5);
-// Noise at p in metres, its volume "size" metres across, turned by m: slope back in world metres.
-vec4 rockNoise(vec3 p, mat3 m, float size) { vec4 n = deepNoise(m * p / size); return vec4(n.xyz * m / size, n.w); }
+
+// The stone's picture laid on the wall from the two sides it faces most, so no face is ever stretched.
+// Which sides, and how much of each, is settled once a pixel (rockSides) and shared by every read.
+ivec3 rockMain, rockNext; vec2 rockShare; vec3 rockX, rockY;
+void rockSides(vec3 p, vec3 n) {
+  n = abs(n); rockX = dFdx(p); rockY = dFdy(p);
+  rockMain = n.x > n.y && n.x > n.z ? ivec3(0, 2, 1) : n.y > n.z ? ivec3(1, 0, 2) : ivec3(2, 0, 1);
+  ivec3 least = n.x < n.y && n.x < n.z ? ivec3(0, 2, 1) : n.y < n.z ? ivec3(1, 0, 2) : ivec3(2, 0, 1);
+  int k = 3 - rockMain.x - least.x;
+  rockNext = k == 0 ? ivec3(0, 2, 1) : k == 1 ? ivec3(1, 0, 2) : ivec3(2, 0, 1);
+  vec2 w = clamp((vec2(n[rockMain.x], n[rockNext.x]) - 0.5773) / 0.4227, 0.0, 1.0);
+  w = pow(w, vec2(0.7)); rockShare = w / max(w.x + w.y, 1e-4);
+  if (w.x + w.y < 1e-3) rockShare = vec2(0.5);
+}
+// One side's read: slope in world metres (xyz) and height (w, about -0.5 to 0.5); speck its minerals.
+vec4 rockSide(vec3 p, ivec3 s, float size, out float speck) {
+  vec2 off = vec2(float(s.x) * 0.37 + 0.11, float(s.x) * 0.61);
+  vec4 t = textureGrad(uDeepStone, vec2(p[s.y], p[s.z]) / size + off, vec2(rockX[s.y], rockX[s.z]) / size, vec2(rockY[s.y], rockY[s.z]) / size);
+  vec3 g = vec3(0.0); vec2 slope = (t.rg - 0.5) * ${(STONE_SLOPE * 2).toFixed(1)};
+  g[s.y] = slope.x; g[s.z] = slope.y; speck = t.a;
+  return vec4(g, t.b - 0.5);
+}
+float rockFirst;
+vec4 rockStone(vec3 p, float size, out float speck) {
+  float a = 0.5, b = 0.5; vec4 sum = vec4(0.0);
+  vec4 first = rockSide(p, rockMain, size, a); rockFirst = first.w; sum += first * rockShare.x;
+  if (rockShare.y > 0.02) sum += rockSide(p, rockNext, size, b) * rockShare.y;
+  speck = a * rockShare.x + b * rockShare.y;
+  return sum;
+}
+// Whether the stone's own faces stand between p and a light along "to": a soft 0 to 1.
+float rockHere; // the height here on the side it faces most
+float rockShade(vec3 p, vec3 up, vec3 to) {
+  float rise = dot(to, up); vec3 along = to - up * rise; float flat0 = length(along);
+  if (flat0 < 0.05) return 1.0;
+  along /= flat0; rise = max(rise, 0.0) / flat0; float none, dark = 0.0;
+  // Two steps towards the light over the large faces: 15 and 45 cm.
+  for (int i = 0; i < 2; i++) {
+    float go = i == 0 ? 0.15 : 0.45;
+    dark = max(dark, (rockSide(p + along * go, rockMain, ${ROCK_LARGE.toFixed(1)}, none).w - rockHere) * ${ROCK_DEEP.toFixed(2)} - go * rise);
+  }
+  // Gone where the two sides change places, so the change never shows.
+  return 1.0 - 0.9 * smoothstep(0.0, 0.14, dark) * smoothstep(0.5, 0.68, rockShare.x);
+}
 `;
 
-/** Runs after <normal_fragment_maps>: sets diffuseColor, roughnessFactor and normal. */
+/** Runs after <normal_fragment_maps>: sets diffuseColor and normal. */
 export const ROCK_GLSL = /* glsl */ `
 {
   vec3 P = vDeepWorld, up = normalize(vDeepNormal);
-  float eyeDist = length(P - cameraPosition);
-  vec4 broad = rockNoise(P, ROCK_A, 31.7);
-  vec4 mid = rockNoise(P + broad.w * vec3(2.3, -1.1, 1.7), ROCK_B, 7.3);
-  vec4 small = rockNoise(P, ROCK_A, 1.63);
-  vec4 fine = eyeDist < 14.0 ? rockNoise(P, ROCK_B, 0.31) * (1.0 - smoothstep(8.0, 14.0, eyeDist)) : vec4(0.0);
+  rockSides(P, up);
+  vec4 broad = deepNoise(ROCK_A * P / 31.7), mid = deepNoise(ROCK_B * P / 7.9 + broad.w * 0.3);
+  float speckA, speckB;
+  vec4 large = rockStone(P, ${ROCK_LARGE.toFixed(1)}, speckA);
+  rockHere = rockFirst;
+  // The same picture again, smaller and turned half round, for the last metres.
+  vec4 close = rockStone(3.7 - P, 1.37, speckB);
+  close.xyz = -close.xyz;
 
-  // Beds: noise squeezed flat, dipping a little and bent by the broad forms, so they thin out and come back.
-  vec3 bend = vec3(0.11, 1.0, -0.07) + broad.xyz * 2.2;
-  float bedY = dot(P, vec3(0.11, 1.0, -0.07)) + broad.w * 2.2 + mid.w * 0.22;
-  vec4 bedA = deepNoise(vec3(P.x * 0.045, bedY * 0.17, P.z * 0.045) + 0.31);
-  vec4 bedB = deepNoise(vec3(P.x * 0.15, bedY * 0.55, P.z * 0.15) + 0.67);
-  // Ledges: each bed's edge stands out, the seam under it cut back.
-  float seam = 1.0 - smoothstep(0.0, 0.13, abs(bedA.w)), ledge = bedA.w * 0.9 + bedB.w * 0.38;
-  vec3 slope = bend * (bedA.y * 0.17 * 0.9 * 0.36 + bedB.y * 0.55 * 0.38 * 0.17) * uRockLayered;
-  slope += mid.xyz * 0.55 + small.xyz * 0.17 + fine.xyz * 0.032;
-  // Seen along its face, a bump would hide behind the next one: less of it there, or the wall looks combed.
-  slope *= mix(0.3, 1.0, smoothstep(0.05, 0.6, abs(dot(up, normalize(cameraPosition - P)))));
-  // Cracks: where the middle noise passes through nothing, a thin dark line, only here and there.
-  float crack = (1.0 - smoothstep(0.0, 0.035, abs(mid.w + small.w * 0.1))) * smoothstep(0.0, 0.25, broad.w + 0.1);
+  // Beds: bands of paler and darker stone, dipping as the ledges do (relief.ts), bent by the broad forms.
+  float bedY = dot(P, vec3(${DIP.map((v) => v.toFixed(2)).join(", ")})) + broad.w * 2.4 + large.w * 0.25;
+  float band = deepNoise(vec3(P.x * 0.03, bedY * 0.16, P.z * 0.03) + 0.31).w;
 
-  float height = ledge * uRockLayered + mid.w * 0.5 + small.w * 0.35;
-  float cavity = clamp(0.62 + height * 0.75 - crack * 0.35 - seam * 0.22 * uRockLayered + fine.w * 0.4, 0.12, 1.3);
-  vec3 stone = mix(uRockDark, uRockPale, clamp(0.5 + bedA.w * 1.1 * uRockLayered + bedB.w * 0.7 * uRockLayered + mid.w * 0.35 + small.w * 0.25, 0.0, 1.0));
+  vec3 slope = large.xyz * (${(ROCK_DEEP).toFixed(2)} / ${ROCK_LARGE.toFixed(1)}) + close.xyz * (0.13 / 1.37);
+  float cavity = clamp(0.72 + large.w * 1.25 + close.w * 0.7, 0.1, 1.3);
+  vec3 stone = mix(uRockDark, uRockPale, clamp(0.5 + band * 1.5 * uRockLayered + mid.w * 0.35 + (speckA - 0.5) * 0.5 + (speckB - 0.5) * 0.45, 0.0, 1.0));
   // Iron stains along some beds.
-  stone = mix(stone, stone * vec3(1.35, 0.82, 0.52), smoothstep(0.12, 0.45, bedB.w + broad.w * 0.8) * 0.75);
+  stone = mix(stone, stone * vec3(1.4, 0.8, 0.5), smoothstep(0.05, 0.4, band + broad.w * 0.9 + mid.w * 0.3) * 0.7);
   stone *= cavity;
-
   vec3 rough = normalize(up - (slope - up * dot(slope, up)));
-  // Silt on what faces up, its edge broken by the stone under it, its own surface soft.
-  float lies = smoothstep(0.42, 0.74, rough.y * 0.6 + up.y * 0.45 + mid.w * 0.22 - height * 0.14) * min(uRockSilted, 1.5);
-  lies = clamp(lies, 0.0, 1.0);
-  vec3 soft = normalize(up - ((mid.xyz * 0.14 + small.xyz * 0.035 + fine.xyz * 0.006) - up * dot(mid.xyz * 0.14 + small.xyz * 0.035, up)));
-  vec3 silt = uRockSilt * (0.78 + mid.w * 0.35 + small.w * 0.25 + fine.w * 0.3);
 
-  // Living crusts: patches on the stone, thicker towards the light, each patch its own colour.
+  // Silt on what faces up: it fills the hollows first, and the higher stone stands out of it.
+  float lies = clamp(smoothstep(0.5, 0.86, up.y * 0.85 + rough.y * 0.25 + mid.w * 0.2 - large.w * 0.55 - close.w * 0.12) * uRockSilted, 0.0, 1.0);
+  vec3 silt = uRockSilt * (0.82 + mid.w * 0.3 + (speckB - 0.5) * 0.3);
+  vec3 soft = normalize(up - (mid.xyz * 0.035 + slope * 0.07));
+
+  // Living crusts: patches on the stone, thicker towards the light, each patch its own colour; they keep to the faces that stand out.
   float day = deepDay(P);
-  float where = mid.w * 0.9 + small.w * 0.55 + fine.w * 0.15 + broad.w * 0.4;
-  float life = clamp(uRockLife + day * 0.9, 0.0, 1.0), lo = mix(0.62, -0.05, life);
-  float crust = smoothstep(lo, lo + 0.09, where) * (1.0 - lies * 0.85);
-  float kind = clamp(0.5 + broad.w * 1.3 + bedB.w * 0.5, 0.0, 1.0);
-  vec3 living = mix(uRockCrust, mix(vec3(0.42, 0.16, 0.24), vec3(0.62, 0.42, 0.12), smoothstep(0.45, 0.75, kind)), smoothstep(0.3, 0.55, kind));
-  living = mix(living, vec3(0.16, 0.24, 0.07), smoothstep(0.25, 0.8, day) * 0.75) * (0.6 + 0.9 * clamp(0.5 + small.w + fine.w * 0.8, 0.0, 1.0));
+  float where = mid.w * 0.9 + large.w * 0.55 + close.w * 0.35 + (speckB - 0.5) * 0.35 + broad.w * 0.4;
+  float life = clamp(uRockLife + day * 0.9, 0.0, 1.0), lo = mix(0.66, 0.02, life);
+  float crust = smoothstep(lo, lo + 0.12, where) * (1.0 - lies);
+  float kind = clamp(0.5 + broad.w * 1.3 + band * 0.6, 0.0, 1.0);
+  vec3 living = mix(uRockCrust, mix(vec3(0.36, 0.13, 0.2), vec3(0.5, 0.32, 0.09), smoothstep(0.45, 0.75, kind)), smoothstep(0.3, 0.55, kind));
+  living = mix(living, vec3(0.13, 0.2, 0.06), smoothstep(0.25, 0.8, day) * 0.8) * (0.35 + 0.9 * cavity * (0.5 + speckB));
 
-  vec3 color = mix(stone, living, crust * 0.85);
-  diffuseColor.rgb = mix(color, silt, lies);
-  // Wet stone: some faces nearly polished, silt and crusts dull.
-  roughnessFactor = mix(mix(clamp(0.5 - mid.w * 0.35 + small.w * 0.25, 0.26, 0.85), 0.85, crust), 0.95, lies);
-  vec3 lit = normalize(mix(rough, soft, lies * 0.85));
+  diffuseColor.rgb = mix(mix(stone, living, crust * 0.8), silt, lies);
+  vec3 lit = normalize(mix(rough, soft, lies * 0.8));
   normal = normalize((viewMatrix * vec4(lit, 0.0)).xyz);
 }`;
 
 /** The caves' wall material. The geometry needs positions and smooth normals; with \`baked\` also \`aDeep\` (bake.ts). */
-export function rockMaterial(look: RockLook = {}, options: Omit<DeepOptions, "rock" | "both"> = {}): MeshStandardMaterial {
-  const m = new MeshStandardMaterial({ roughness: 0.7, metalness: 0 });
+export function rockMaterial(look: RockLook = {}, options: Omit<DeepOptions, "rock" | "both"> = {}): MeshLambertMaterial {
+  const m = new MeshLambertMaterial();
   m.name = "Deep rock";
   return deepMaterial(m, { ...options, rock: { uniforms: rockUniforms(look) } });
 }

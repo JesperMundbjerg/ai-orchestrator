@@ -12,7 +12,7 @@ import { uniforms } from "./uniforms.ts";
 /** Specks in the box of water round the eye, and the box's side (metres). */
 export const SPECKS = 2200, BOX = 15;
 /** Shafts hanging from each opening. */
-export const SHAFTS = 9;
+export const SHAFTS = 12;
 export const VIEW_BUDGET = { calls: 3, triangles: 2 * SHAFTS * OPENINGS + 1 } as const;
 
 const random = (n: number) => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
@@ -68,8 +68,8 @@ export function deepView(): DeepView {
         vec3 rel = mod(p - cameraPosition, ${BOX}.0) - ${BOX / 2};
         vec3 world = cameraPosition + rel, to;
         float d = length(rel);
-        float mm = 0.0022 + 0.0065 * pow(aSeed, 6.0);
-        vec3 light = torchAt(world, to) * 0.9 + glowAt(world, normalize(cameraPosition - world)) * 0.35;
+        float mm = 0.003 + 0.009 * pow(aSeed, 5.0);
+        vec3 light = torchAt(world, to) * 1.6 + glowAt(world, normalize(cameraPosition - world)) * 0.35;
         light += deepFade(world.y) * deepDay(world) * vec3(0.5, 0.95, 1.0) * 0.28;
         // A flake turning over catches the light now and then.
         light *= 0.55 + 0.9 * pow(0.5 + 0.5 * sin(t * (0.6 + aSeed * 1.7) + aSeed * 90.0), 3.0);
@@ -133,7 +133,7 @@ export function deepView(): DeepView {
         float facing = length(cross(along, normalize(cameraPosition - p)));
         float sway = 0.45 + 0.55 * (0.5 + 0.5 * sin(uDeepTime * (0.16 + aShaft.z * 0.23) + aShaft.z * 50.0));
         float d = distance(cameraPosition, p);
-        vLight = vec3(0.55, 0.98, 1.0) * deepFade(p.y) * uOpenDir[k].w * sway * smoothstep(0.12, 0.5, facing) * smoothstep(1.0, 5.0, d) * exp(-uWaterTakes * d) * 0.15;
+        vLight = vec3(0.55, 0.98, 1.0) * deepFade(p.y) * uOpenDir[k].w * sway * smoothstep(0.12, 0.5, facing) * smoothstep(1.0, 5.0, d) * exp(-uWaterTakes * 0.7 * d) * 0.42;
         gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
       }`,
     fragmentShader: `${head}
