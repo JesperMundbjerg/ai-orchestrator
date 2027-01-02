@@ -13,6 +13,8 @@ import { uniforms } from "./uniforms.ts";
 export const SPECKS = 3000, AHEAD = 1300, BOX = 15, NEAR_BOX = 6;
 /** Shafts hanging from each opening. */
 export const SHAFTS = 12;
+/** An opening no further under the surface than this is a mouth in a lake's bed (the worlds' own openings lie deeper). */
+const LAKE_BED = 10;
 export const VIEW_BUDGET = { calls: 3, triangles: 2 * SHAFTS * OPENINGS + 1 } as const;
 
 const random = (n: number) => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
@@ -40,7 +42,18 @@ export function deepView(): DeepView {
       }`,
     fragmentShader: `${head}
       varying vec3 vRay;
-      void main() { gl_FragColor = vec4(deepHaze(cameraPosition, normalize(vRay), 160.0), 1.0);
+      void main() {
+        vec3 ray = normalize(vRay);
+        // From a lake (over a mouth's bed) it is only what lies down a mouth; round it the lake has its own far water.
+        bool lake = false, down = false;
+        for (int k = 0; k < uOpenCount; k++) {
+          vec3 to = uOpenAt[k].xyz - cameraPosition;
+          if (to.y > 0.0 || uOpenAt[k].y < uDeepWater - ${LAKE_BED.toFixed(1)}) continue;
+          lake = true;
+          if (ray.y < 0.0 && length(ray.xz * (to.y / ray.y) - to.xz) < uOpenAt[k].w) down = true;
+        }
+        if (lake && !down) discard;
+        gl_FragColor = vec4(deepHaze(cameraPosition, ray, 160.0), 1.0);
       ${finish} }`,
   });
   const back = new Mesh(backGeometry, backMaterial);
