@@ -333,11 +333,22 @@ def vault(P):
         n, p = b.nrm[-1], b.pos[-1]
         if n[len(n) // 2] @ (np.array([0, 2.0, 0]) - p[len(n) // 2]) < 0:
             b.nrm[-1], b.tris[-1] = -n, b.tris[-1][:, ::-1]
-        # Open where the shaft goes up, and over the passage's arch.
-        m = p[b.tris[-1] - (b.count - len(p))].mean(1)
-        b.tris[-1] = b.tris[-1][np.hypot(m[:, 0] - s["x"], m[:, 2] - s["z"]) > s["r"] - 0.1]
+        # Open where the shaft goes up: what lies within it goes, and what reaches in is drawn back to its edge.
+        first = b.count - len(p)
+        t3 = b.tris[-1] - first
+        off = p[:, [0, 2]] - (s["x"], s["z"])
+        d, edge = np.hypot(off[:, 0], off[:, 1]), s["r"] + 0.1
+        b.tris[-1] = b.tris[-1][(d[t3] >= edge).any(1)]
+        for k in np.nonzero(d < edge)[0]:
+            x, z = (s["x"], s["z"]) + off[k] / max(d[k], 1e-6) * edge
+            q, t = math.atan2(z, x) % TAU, math.acos(min(1, math.hypot(x, z) / R))
+            if abs(q - math.atan2(p[k, 2], p[k, 0]) % TAU) < 3:
+                b.uv[-1][k] = (q / TAU * 20, t / (math.pi / 2) * 4)
+            p[k] = (x, 3.3 + math.sin(t) * (H - 3.3), z)
         b.prism([(-w - 0.5, 1.9), (w + 0.5, 1.9), (w + 0.5, 4.1), (-w - 0.5, 4.1)], R * math.cos(cut) - 0.1, R + 0.5, "ashlar", holes=[[(math.cos(t) * w * 0.999, 1.91 + math.sin(t) * w * 0.99) for t in a]])
-        b.lathe([(s["r"], F - 0.1), (s["r"], 4.0)][::-1], 24, "ashlar", at=(s["x"], 0, s["z"]), inside=True)
+        b.lathe([(s["r"], F - 0.1), (s["r"], 5.8)][::-1], 32, "ashlar", at=(s["x"], 0, s["z"]), inside=True)
+        # Its collar of carved stone, a hand below the ceiling where that is lowest.
+        b.lathe([(s["r"], 5.8), (s["r"] + 0.28, 5.8), (s["r"] + 0.28, 6.15), (s["r"] + 0.16, 6.25), (s["r"] + 0.16, 7.5)], 32, "carved", at=(s["x"], 0, s["z"]))
         b.lathe([(R + 0.1, 0.12), (0, 0.12)], 40, "mosaic")
         for k in range(8):
             t = k * TAU / 8 + TAU / 16
@@ -358,10 +369,10 @@ def vault(P):
         for k, (x, z, lean) in enumerate(((5.2, -0.9, 0), (4.9, -0.1, 0), (-5.3, 2.9, 0), (-2.9, 4.6, 0), (2.7, 4.7, 0), (1.3, -3.2, 1.45), (-1.2, -2.2, 1.5))):
             with b.at(x=lean, y=k * 1.3, at=(x, 0.15 + (0.35 if lean else 0), z)):
                 b.lathe(jar, 12, "painted", (1.1, 0.9, 0.75), sharp=180)
-        b.lathe([(0.9, 0.1), (0.9, 0.4), (0.5, 0.5), (0.42, 1.5), (0.7, 1.7), (0.7, 1.85), (0, 1.85)], 20, "carved", at=(-1.4, 0, 0.3))
-        b.ball(0.5, (-1.4, 2.35, 0.3), "nacre", glow=254, segs=16, rows=10)
+        b.lathe([(0.9, 0.1), (0.9, 0.4), (0.5, 0.5), (0.42, 1.5), (0.7, 1.7), (0.7, 1.85), (0, 1.85)], 36, "carved", at=(-1.4, 0, 0.3))
+        b.ball(0.5, (-1.4, 2.35, 0.3), "nacre", glow=254, segs=40, rows=24)
         for t in (0.9, 2.3, 3.9, 5.5):
-            b.ball(0.16, (math.cos(t) * (R - 0.75), 2.5, math.sin(t) * (R - 0.75)), "nacre", glow=255, segs=8, rows=6)
+            b.ball(0.16, (math.cos(t) * (R - 0.75), 2.5, math.sin(t) * (R - 0.75)), "nacre", glow=255, segs=20, rows=12)
     return make
 
 

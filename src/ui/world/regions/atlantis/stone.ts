@@ -171,8 +171,12 @@ float cityRough = cityLayer == 5.0 ? 0.48 : cityLayer == 6.0 ? 0.42 : cityLayer 
     // Sand thins out at a bank's rim (blue over red, atlantis_growth.py): it lies longest in the bed's hollows, then single grains.
     float thin = soft ? clamp(vCityTint.b - vCityTint.r, 0.0, 1.0) : 0.0;
     if (soft) color.b = cityColor.b * min(vCityTint.b, vCityTint.r);
-${cut ? `    if (thin > 0.0 && thin > 0.5 + mid.w * 0.55 + grit.w * 0.4 + 0.22 * (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5)) discard;` : ""}
-    color *= 1.0 - thin * 0.35;
+${cut ? `    if (thin > 0.0) {
+      // (grains that lie still in the sand, fewer and fewer; a smoother edge by alpha to coverage costs the whole batch 0.9 ms)
+      float lie = 0.5 + (0.62 + mid.w * 0.5 + grit.w * 0.14 - thin) / 0.5;
+      if (lie < 0.5 + cityNoise(P / 0.11).w * 0.7 + 0.5 * (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5)) discard;
+    }` : ""}
+    color *= 1.0 - thin * 0.45;
     color *= 1.0 + broad.w * 0.45 * fine;
     color *= mix(1.0, mix(1.0, 0.52, fine), wall * smoothstep(0.02, 0.45, streak + mid.w * 0.25));
     // Growth: a dark olive felt in the damp corners, brighter crusts here and there.
