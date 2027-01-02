@@ -68,7 +68,7 @@ export function Draw(_: { office: Rect }) {
     const root = new Group(), town = new Group(), stone = rockMaterial({ life: -0.55, pale: "#857c6c", layered: 0.8 }, { baked: true });
     root.name = WORLD.byId("atlantis")!.scene!.root;
     root.visible = town.visible = false;
-    const walls = buildWalls("atlantis", stone, { cell: 1.9, ledges: 3.9, added: invalidate });
+    const walls = buildWalls("atlantis", stone, { cell: 2.1, ledges: 4.2, added: invalidate });
     root.add(walls.group, town);
     scene.add(root);
     const b: Built = { root, walls, rock: false, town, city: null, life: null, ready: false, clear: 0 };
@@ -131,7 +131,7 @@ export function Draw(_: { office: Rect }) {
     if (!under) return;
     b.walls.near(p, Math.max(sight.metres, sight.metres + (SEES - sight.metres) * b.clear));
     const seen = b.ready && far < HIDDEN;
-    if (seen) { b.city!.look(p, b.town.visible ? Math.min(dt, 0.1) : undefined); b.life!.shy(p); b.city!.ready(gl, camera); }
+    if (seen) { b.city!.look(p, b.town.visible ? Math.min(dt, 0.1) : undefined); b.life!.shy(camera); b.city!.ready(gl, camera); }
     b.town.visible = seen;
   });
   return null;

@@ -184,5 +184,7 @@ float cityRough = cityLayer == 5.0 ? 0.48 : cityLayer == 6.0 ? 0.42 : cityLayer 
   }
   // What shines is not lit by its own light as well.
   diffuseColor.rgb = cityGlow > 250.5 ? color * 0.06 : color * mix(0.55, 1.0, open);
+  // The torch is as strong as dark rock asks: pale stone takes the most of it softly, and keeps its courses and carving.
+  if (uTorchAt.w > 0.001) { vec3 cityTo; diffuseColor.rgb /= 1.0 + torchAt(P, cityTo).g * 0.2; }
 }
 `;

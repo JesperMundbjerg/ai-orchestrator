@@ -9,12 +9,12 @@ import { ORIGIN, PIECES, RINGS, VAULT } from "./plan.ts";
 import { cityMaterial, instanceCode } from "./stone.ts";
 
 /** Metres at which a kind hands over to its simple form: the larger it is, the further. */
-const HAND_OVER: Record<string, number> = { statue: 34, "statue-queen": 34, "statue-fallen": 30, tower: 36, "tower-broken": 36, beacon: 46, gate: 40, facade: 36, lamp: 22, crystal: 22, drum: 22, block: 400, mound: 34, bank: 24, weed: 23, kelp: 24, staghorn: 20, fan: 26, brain: 28, table: 32, sponge: 24 };
+const HAND_OVER: Record<string, number> = { statue: 34, "statue-queen": 34, "statue-fallen": 30, tower: 33, "tower-broken": 33, beacon: 42, gate: 36, facade: 30, lamp: 22, crystal: 22, drum: 22, block: 400, mound: 34, bank: 21, weed: 20, kelp: 22, staghorn: 17, fan: 22, brain: 24, table: 26, sponge: 20 };
 /** What grows, in the colours its kind comes in (over pale stuffs). */
 const CORAL = [[1.05, 0.52, 0.5], [0.78, 0.62, 0.8], [1.1, 0.86, 0.6], [1.1, 0.66, 0.34], [0.56, 0.82, 0.66], [0.68, 0.74, 0.86], [1.05, 0.98, 0.86]];
 const WEED = [[1, 1, 1], [1.25, 0.85, 0.62], [0.75, 1.1, 0.85], [1.3, 1.2, 0.75]];
 const GROWN = { bank: [[1, 1, 1], [0.9, 1.05, 0.85]], weed: WEED, kelp: WEED, staghorn: CORAL, fan: CORAL, brain: CORAL, table: CORAL, sponge: CORAL } as Record<string, number[][]>;
-const handOver = (kind: string) => HAND_OVER[kind] ?? 38;
+const handOver = (kind: string) => HAND_OVER[kind] ?? 31;
 /** What grows is gone altogether beyond this, dissolved in the haze. */
 const LOST = 64;
 /** A piece goes back to its full form this much nearer than it left it, so one on the border does not flicker. */
@@ -81,7 +81,8 @@ export function buildCity(kit: Kit): City {
   cut.material = holed;
   cut.setInstanceCount(many + 1); // (makes its lists its own: a copy writes in the same ones)
   cut.name = "Atlantis — cut";
-  for (let id = 0; id < many; id++) cut.setVisibleAt(id, false);
+  // (set again, or the GPU is never told where they stand)
+  for (let id = 0; id < many; id++) { cut.setMatrixAt(id, mesh.getMatrixAt(id, m)); cut.setVisibleAt(id, false); }
   const list = mesh.onBeforeRender;
   for (const b of [mesh, cut]) b.onBeforeRender = () => {};
   const group = new Group();
@@ -91,9 +92,9 @@ export function buildCity(kit: Kit): City {
     group, mesh, cut,
     look(eye, seconds) {
       let changing = false;
-      // The treasure room is seen from the inner canal through its passage, and down its shaft: from nowhere else.
+      // The treasure room is seen from the inner canal through its passage in the south, and down its shaft: from nowhere else.
       const ex = eye.x - ORIGIN.x, ey = eye.y - ORIGIN.y, ez = eye.z - ORIGIN.z;
-      mesh.setVisibleAt(vault, ey < RINGS.a.top + 1 ? Math.hypot(ex, ez) < 46 : Math.hypot(ex - VAULT.shaft.x, ez - VAULT.shaft.z) < 9);
+      mesh.setVisibleAt(vault, ey < RINGS.a.top + 1 ? Math.hypot(ex, ez) < (ez > 14 ? 46 : 16) : Math.hypot(ex - VAULT.shaft.x, ez - VAULT.shaft.z) < 9);
       for (const p of pairs) {
         const d = Math.hypot(eye.x - p.x, eye.y - p.y, eye.z - p.z);
         p.simple = d > p.over - (p.simple ? BACK : 0);

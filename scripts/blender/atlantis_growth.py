@@ -30,7 +30,7 @@ def foot(b, r, x=0.0, z=0.0):
 
 def bank(b):
     """The sand drifted up round a garden of corals, seven metres across, running out flat under the bed: pebbles, broken coral and short growth on it. Its height: plan.ts bankAt."""
-    n, rows = (12, 3) if b.far else (26, 6)
+    n, rows = (12, 3) if b.far else (26, 5)
     rng = np.random.default_rng(31)
     edge = lambda a: 1 + 0.16 * math.sin(a * 2 + 1) + 0.1 * math.sin(a * 5 + 2) + 0.05 * math.sin(a * 9)
     high = lambda v, a: 0.36 * (1 - v * v) ** 1.2 - 0.3 * v ** 3 + (0 if b.far else 0.035 * math.sin(a * 7 + v * 9) * v)
@@ -40,12 +40,12 @@ def bank(b):
     b.grid(P, P[:, :, [0, 2]] / 3.4, "sand", thin[..., None] * (1, 1, 1) + (1 - thin[..., None]) * (-0.02, 0.02, 0.03), closed=True)
     if b.far:
         return
-    for k in range(13):
+    for k in range(9):
         a, v = rng.uniform(0, TAU), rng.uniform(0.2, 0.86)
         at = (math.cos(a) * 3.5 * v, high(v, a) + 0.02, math.sin(a) * 3.5 * v)
         b.rubble(at, rng.uniform(0.1, 0.42, 3) * (1, 0.7, 1), "core" if k % 3 else "ashlar", seed=k + 400)
     b.sway = lambda p: np.clip((p[:, 1] - 0.2) / 0.7, 0, 1) * 0.3
-    for k in range(24):
+    for k in range(20):
         # Tufts of short weed, three or four blades each.
         c, v = (k // 4) * 2.4 + 0.5, 0.3 + 0.55 * ((k // 4) * 0.618 % 1)
         x, z, turn = math.cos(c) * 3.5 * v + rng.uniform(-0.2, 0.2), math.sin(c) * 3.5 * v + rng.uniform(-0.2, 0.2), rng.uniform(0, TAU)
@@ -145,7 +145,7 @@ def table(b):
     for k, (r, y, x, z) in enumerate(((0.95, 0.72, 0.1, 0), (0.72, 0.42, -0.5, 0.3), (0.6, 1.02, -0.2, -0.3))[:2 if b.far else 3]):
         wave = (lambda a, _: 1 + 0.12 * math.sin(a * 5 + 1)) if b.far else (lambda a, _, k=k: 1 + 0.09 * math.sin(a * 5 + k) + 0.05 * math.sin(a * 11 + k * 2))
         with b.at(x=0.1 * (k - 1), z=0.12 * math.sin(k * 3 + 1), at=(x, 0, z)):
-            b.lathe([(0.1, -0.1), (0.12, y * 0.7), (r * 0.6, y * 0.92), (r, y), (r * 0.98, y + 0.05), (r * 0.5, y + 0.02), (0, y - 0.03)] if not b.far else [(0.12, 0), (r, y), (0, y + 0.03)], 10 if b.far else 15, "polyp", radius=wave, sharp=70)
+            b.lathe([(0.1, -0.1), (0.12, y * 0.7), (r * 0.6, y * 0.92), (r, y), (r * 0.98, y + 0.05), (r * 0.5, y + 0.02), (0, y - 0.03)] if not b.far else [(0.12, 0), (r, y), (0, y + 0.03)], 8 if b.far else 13, "polyp", radius=wave, sharp=70)
 
 
 def sponge(b):

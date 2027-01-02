@@ -1,17 +1,18 @@
 // What swims in Atlantis: schools of small fish over the canals and through the light above the temple, three rays
 // sailing between the towers, two sea turtles. Every one goes round the city on a closed way that the vertex shader works
 // out from the clock alone: nothing is computed or uploaded per frame. One call a kind. The fish part before the eye.
-import { BufferAttribute, BufferGeometry, DoubleSide, FrontSide, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshLambertMaterial, type Vector3 } from "three";
+import { BufferAttribute, BufferGeometry, DoubleSide, FrontSide, Frustum, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshLambertMaterial, Sphere, type Camera, type Vector3 } from "three";
 import { buildTurtle, PIVOTS } from "../beach/turtleShape.ts";
 import { deepMaterial } from "../deep/look/material.ts";
+import { uniforms } from "../deep/look/uniforms.ts";
 import { ORIGIN } from "./plan.ts";
 
 /** A way round the city's middle, or round `at` (x and z): its radius and height (metres over the floor) and how far each swings, a phase, and the speed along it (metres a second, negative: clockwise seen from above). */
 export interface Way { at?: readonly [number, number]; r: number; out: number; y: number; up: number; phase: number; speed: number }
 export const SCHOOLS: readonly (Way & { many: number; size: number; wide: number; color: readonly [number, number, number] })[] = [
   // Before the balcony, over the grand canal and its gate.
-  { at: [-46, 0], r: 9, out: 1, y: 21.5, up: 1.5, phase: 2.6, speed: 1, many: 84, size: 0.6, wide: 2.4, color: [0.85, 0.92, 1] },
-  { at: [-22, 0], r: 24, out: 1.5, y: 25.5, up: 1, phase: 4, speed: -1.2, many: 60, size: 0.55, wide: 2, color: [1, 0.7, 0.26] },
+  { at: [-46, 0], r: 9, out: 1, y: 21.5, up: 1.5, phase: 2.6, speed: 1, many: 72, size: 0.6, wide: 2.4, color: [0.85, 0.92, 1] },
+  { at: [-22, 0], r: 24, out: 1.5, y: 25.5, up: 1, phase: 4, speed: -1.2, many: 54, size: 0.55, wide: 2, color: [1, 0.7, 0.26] },
   { r: 11, out: 3, y: 30, up: 2.2, phase: 0.4, speed: -0.9, many: 72, size: 0.46, wide: 2.6, color: [0.9, 0.95, 1] },
   { r: 28, out: 0.8, y: 13.6, up: 0.9, phase: 4.4, speed: 0.8, many: 48, size: 0.4, wide: 1.6, color: [1, 0.66, 0.2] },
   { r: 60, out: 1, y: 16, up: 2.4, phase: 1.2, speed: -1.2, many: 56, size: 0.55, wide: 2.6, color: [0.6, 0.78, 0.95] },
@@ -81,9 +82,9 @@ function swarm(name: string, shape: BufferGeometry, material: MeshLambertMateria
   return mesh;
 }
 
-/** A small fish, a metre long, nose at +x: a flat body of five-sided rings, a forked tail, a fin on its back. */
+/** A small fish, a metre long, nose at +x: a flat body of four-sided rings, a forked tail, a fin on its back. */
 function fishShape(): BufferGeometry {
-  const rings = [[0.5, 0, 0], [0.38, 0.085, 0.045], [0.14, 0.15, 0.07], [-0.14, 0.12, 0.05], [-0.34, 0.035, 0.014]] as const, round = 5;
+  const rings = [[0.5, 0, 0], [0.38, 0.085, 0.045], [0.14, 0.15, 0.07], [-0.14, 0.12, 0.05], [-0.34, 0.035, 0.014]] as const, round = 4;
   const P: number[] = [], N: number[] = [], I: number[] = [];
   for (const [x, h, w] of rings) for (let k = 0; k < round; k++) {
     const a = (k / round) * Math.PI * 2 + Math.PI / 2, c = Math.cos(a), s = Math.sin(a), l = Math.hypot(c * 2, s, 0.4);
@@ -249,13 +250,13 @@ vec3 plates(vec2 p) {
 
 export interface Swimmers {
   group: Group;
-  /** The eye, in the world: fish give way before it. */
-  shy(eye: Vector3): void;
+  /** The camera where it will be for this frame: fish give way before it, and the turtles and rays out of its sight are not drawn. */
+  shy(camera: Camera): void;
   dispose(): void;
 }
 
 export function buildSwimmers(shyOf: Vector3): Swimmers {
-  const group = new Group(), shy = { value: shyOf };
+  const group = new Group(), shy = { value: shyOf }, sight = new Frustum(), seen = new Matrix4(), ball = new Sphere();
   group.position.set(ORIGIN.x, ORIGIN.y, ORIGIN.z);
   const fish = SCHOOLS.flatMap((s, k) => Array.from({ length: s.many }, (_, i) => ({ ...s, own: Math.round((s.wide - 1) * 10) + ((i * 0.61803 + k * 0.37) % 0.998) })));
   const shape = fishShape(), tint = new Float32Array(fish.length * 3);
@@ -269,7 +270,13 @@ export function buildSwimmers(shyOf: Vector3): Swimmers {
   group.add(...meshes);
   return {
     group,
-    shy(eye) { shyOf.set(eye.x - ORIGIN.x, eye.y - ORIGIN.y, eye.z - ORIGIN.z); },
+    shy(camera) {
+      shyOf.copy(camera.position).sub(group.position);
+      camera.updateMatrixWorld();
+      sight.setFromProjectionMatrix(seen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      // (the shader's clock moves on by a frame at most before they are drawn: half a metre of room covers it)
+      for (const [m, ways] of [[meshes[1]!, RAYS], [meshes[2]!, TURTLES]] as const) m.visible = ways.some((w) => { ball.center.fromArray(wayAt(w, uniforms.uDeepTime.value)).add(group.position); ball.radius = w.size * 1.8 + 0.5; return sight.intersectsSphere(ball); });
+    },
     dispose() { for (const m of meshes) { m.geometry.dispose(); (m.material as MeshLambertMaterial).dispose(); m.dispose(); } group.removeFromParent(); },
   };
 }

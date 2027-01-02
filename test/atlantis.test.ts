@@ -157,10 +157,11 @@ test("what is whole and what has holes are drawn from lists of their own", () =>
   // A step nearer with time running: some are now between their forms, in the cut batch.
   camera.position.x += 6; city.look(camera.position, 0.1);
   city.ready({ initTexture: (t: unknown) => sent.push(t) } as unknown as WebGLRenderer, camera);
-  type Inner = { _indirectTexture: { image: { data: Uint32Array } }; _multiDrawCount: number };
+  type Inner = { _indirectTexture: { image: { data: Uint32Array } }; _matricesTexture: { version: number }; _multiDrawCount: number };
   const [whole, cut] = [city.mesh, city.cut].map((m) => { const i = m as unknown as Inner; return { m, ids: [...i._indirectTexture.image.data.slice(0, i._multiDrawCount)], texture: i._indirectTexture }; }) as [{ m: BatchedMesh; ids: number[]; texture: unknown }, { m: BatchedMesh; ids: number[]; texture: unknown }];
   assert.ok(whole.ids.length > 50 && cut.ids.length > 0, `${whole.ids.length} whole, ${cut.ids.length} cut`);
   for (const { m, ids, texture } of [whole, cut]) { assert.ok(ids.every((id) => m.getVisibleAt(id)), `${m.name} draws only what it shows`); assert.ok(sent.includes(texture), "sent before the drawing"); }
+  for (const b of [city.mesh, city.cut]) assert.ok((b as unknown as Inner)._matricesTexture.version > 0, `the GPU is told where ${b.name} stands`);
   assert.ok(!cut.ids.some((id) => whole.m.getVisibleAt(id)), "nothing twice");
   city.dispose();
 });
