@@ -39,6 +39,7 @@ glows.remove(glow);    // as the world leaves
 | `relief.ts`, `bake.ts` | For the walls' worker: ledges and blocks to add to the distance, and `aDeep`, how much day reaches a vertex and how open it lies |
 | `view.ts` | The water behind everything, the specks and the shafts: three draws |
 
+- **By a lake's mouth** (an opening of strength 1) everything above its plane, and the heap beside it, counts as out in the lake (`outside` in `daylight.ts`): full, nearly white daylight and clearer water, so the rock matches the lake's bed. The blue begins down the mouth.
 - **Each frame under water** the owner of the view writes `deep.inside` and `deep.eye` and calls `stepLook(seconds, surface)`. Openings are registered once with `openings.set`.
 - **The beam and the glows' halos are not objects.** Every material works out what the water shows along its own line of sight, up to what it hits. So they stop at the rock, and need no depth picture and no draw.
 - **Relief** stays within `IN` and `OUT` of the smooth wall, which is what swimming and the camera are kept off. It needs cells of about 0.45 m times its `size`.

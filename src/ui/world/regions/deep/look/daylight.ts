@@ -19,7 +19,7 @@ export const DARK = 0.03, LIGHT = 0.34;
 const clamp = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const smooth = (a: number, b: number, v: number) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
 
-/** One opening's light at a point, 0 to 1 (before the water's depth): all of it outside, falling off inward and sideways. */
+/** One opening's light at a point, 0 to 1 (before the water's depth): all of it outside, falling off inward and sideways. Beside a lake's mouth (strength 1) and just under it is still outside: the heap it lies in. */
 export function lobe(o: Opening, x: number, y: number, z: number): number {
   const vx = (x - o.at.x) / o.radius, vy = (y - o.at.y) / o.radius, vz = (z - o.at.z) / o.radius;
   const a = vx * o.dir.x + vy * o.dir.y + vz * o.dir.z;
@@ -27,7 +27,15 @@ export function lobe(o: Opening, x: number, y: number, z: number): number {
   const wide = 1 + 0.75 * Math.max(a, 0), s = q2 / (wide * wide);
   const inner = Math.exp(-Math.max(a, 0) / CARRY) / (1 + s * s * 0.6);
   const outer = 1 - smooth(6, 10, Math.sqrt(d2));
-  return (inner + (outer - inner) * smooth(0.25, -0.45, a)) * (o.strength ?? 1);
+  return (inner + (outer - inner) * smooth(0.25, -0.45, a - beside(o, q2))) * (o.strength ?? 1);
+}
+const beside = (o: Opening, q2: number) => (o.strength ?? 1) < 1 ? 0 : 1.3 * smooth(1.1, 1.5, Math.sqrt(q2));
+/** How surely a point lies out in the lake by this mouth, 0 to 1: nothing stands between it and the day. 0 for an opening that is no lake's. */
+export function outside(o: Opening, x: number, y: number, z: number): number {
+  if ((o.strength ?? 1) < 1) return 0;
+  const vx = (x - o.at.x) / o.radius, vy = (y - o.at.y) / o.radius, vz = (z - o.at.z) / o.radius;
+  const a = vx * o.dir.x + vy * o.dir.y + vz * o.dir.z;
+  return smooth(0.25, -0.45, a - beside(o, Math.max(0, vx * vx + vy * vy + vz * vz - a * a)));
 }
 
 /** Every opening registered, and a count that changes with each `set`. */

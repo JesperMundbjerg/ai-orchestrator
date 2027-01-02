@@ -38,7 +38,8 @@ float deepLobe(vec3 p, vec4 at, vec4 dir) {
   float wide = 1.0 + 0.75 * in0, s = q2 / (wide * wide);
   float inner = exp(-in0 / ${f(CARRY)}) / (1.0 + s * s * 0.6);
   float outer = 1.0 - smoothstep(6.0, 10.0, sqrt(d2));
-  return mix(inner, outer, 1.0 - smoothstep(-0.45, 0.25, a)) * dir.w;
+  float beside = dir.w < 1.0 ? 0.0 : 1.3 * smoothstep(1.1, 1.5, sqrt(q2));
+  return mix(inner, outer, 1.0 - smoothstep(-0.45, 0.25, a - beside)) * dir.w;
 }
 // Daylight at p, 0 to 1, before its depth.
 float deepDay(vec3 p) {
@@ -108,14 +109,20 @@ vec3 glowAt(vec3 p, vec3 n) {
 }
 
 // What the water adds between the eye and dist along ray: the day's haze, the glows' halos, the beam.
+// Writes \`deepWay\`: the line's length as the water takes from it (a lake's clear water counts for less).
+float deepWay = 0.0;
 vec3 deepHaze(vec3 eye, vec3 ray, float dist) {
   vec3 sum = vec3(0.0), kept = vec3(1.0);
   // The day, in three lengths that grow with distance, each lit by the daylight at its middle.
-  float t0 = 0.0, reach = min(dist, 70.0);
+  float t0 = 0.0, reach = min(dist, 70.0); deepWay = 0.0;
   for (int i = 1; i <= 3; i++) {
     float u = float(i) * 0.3334, t1 = reach * u * u;
-    vec3 p = eye + ray * mix(t0, t1, 0.55), next = exp(-uWaterTakes * 1.25 * (i == 3 ? dist : t1));
-    sum += (uWaterDark + uWaterLit * deepFade(p.y) * pow(deepDay(p), 0.7) * 1.1) * (kept - next);
+    vec3 p = eye + ray * mix(t0, t1, 0.55);
+    // Out in a lake the water is clear and greener: what lies by a mouth looks like the bed round it.
+    float day = deepDay(p), lake = smoothstep(0.72, 1.0, day);
+    deepWay += ((i == 3 ? dist : t1) - t0) * mix(1.0, 0.4, lake);
+    vec3 next = exp(-uWaterTakes * 1.25 * deepWay), lit = uWaterLit * mix(vec3(1.0), vec3(1.6, 0.6, 0.5), lake);
+    sum += (uWaterDark + lit * deepFade(p.y) * pow(day, 0.7) * 1.1) * (kept - next);
     kept = next; t0 = t1;
   }
   // Each glow's halo: what a small light shows of the water along this line, exactly.

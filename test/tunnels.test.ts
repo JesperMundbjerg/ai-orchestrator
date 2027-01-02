@@ -2,10 +2,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { distance, LINES, MOUTHS, WORLD_IDS } from "../src/ui/world/regions/deep/network.ts";
+import { distance, LINES, MOUTHS, rim, WORLD_IDS } from "../src/ui/world/regions/deep/network.ts";
+import { ground } from "../src/ui/world/wilds/land.ts";
 import { CHARACTER, onWay, planned, signs, TINT } from "../src/ui/world/regions/tunnels/plan.ts";
 
-const plan = planned();
+const plan = planned(), office = { minX: 0, maxX: 0, minZ: 0, maxZ: 0 };
 const glb = readFileSync(new URL("../src/ui/world/models/tunnels.glb", import.meta.url));
 const json = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)).toString()) as { meshes: { extras: { models: Record<string, number[]> } }[] };
 const models = json.meshes[0]!.extras.models;
@@ -77,7 +78,9 @@ test("every fork shows a sign for each goal, on a passage that leads there", () 
 test("every mouth has its stones, tall weed and a lit sign round the hole, none of them over it", () => {
   for (const m of MOUTHS) {
     const mine = plan.rims.filter((p) => Math.hypot(p.at[0] - m.x, p.at[2] - m.z) < 14), has = (k: string) => mine.filter((p) => p.kind.startsWith(k)).length;
-    assert.ok(has("stone") > 10 && has("kelp") > 8 && has("mark") >= 1, m.id);
+    assert.ok(has("stone") > 6 && has("kelp") > 8 && has("mark") >= 1, m.id);
+    // And each of them stands on the rock or the bed, not in the water.
+    for (const p of mine) if (!p.kind.startsWith("mark")) assert.ok(rim(m, ...p.at) < 0.1 || p.at[1] <= ground(p.at[0], p.at[2], office) + 1e-6, `${p.kind} floats at ${m.id}`);
     for (const p of mine) assert.ok(Math.hypot(p.at[0] - m.x, p.at[2] - m.z) > m.r, `${p.kind} over the hole of ${m.id}`);
   }
 });

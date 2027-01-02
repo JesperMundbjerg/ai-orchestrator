@@ -36,7 +36,8 @@ const LIGHT = (o: DeepOptions) => /* glsl */ `
   vec3 deepN = inverseTransformDirection(normal, viewMatrix), deepFrom, deepTo;
   float deepDayHere = deepDayFrom(vDeepWorld, deepFrom);
   ${o.open ? `vec2 deepGiven = clamp(${o.open}, 0.0, 1.0); deepDayHere = deepGiven.x; float deepOpen = deepGiven.y;` : o.baked ? "deepDayHere = mix(deepDayHere, vDeepBaked.x, 0.75); float deepOpen = vDeepBaked.y;" : "const float deepOpen = 1.0;"}
-  vec3 deepSky = deepFade(vDeepWorld.y) * deepDayHere * vec3(1.1, 2.0, 2.15);
+  // (Out by a mouth the day is as good as white, as on the lake's own bed; further in only the blue of it is left.)
+  vec3 deepSky = deepFade(vDeepWorld.y) * deepDayHere * mix(vec3(1.1, 2.0, 2.15), vec3(2.3, 1.75, 1.5), smoothstep(0.72, 1.0, deepDayHere));
   float deepAim = length(deepFrom); deepFrom /= max(deepAim, 1e-3);
   // All round: from the opening's side more than from behind, and a breath of it where no light comes.
   float deepWrap = dot(deepN, deepFrom) * 0.5 + 0.5, deepThrough = ${(o.through ?? 0).toFixed(3)};
@@ -107,8 +108,8 @@ if (uDeepInside > 0.0) ${LIGHT(o)}`);
     s = s.replace("#include <opaque_fragment>", `#include <opaque_fragment>
 {
   vec3 deepRay = vDeepWorld - cameraPosition; float deepDist = length(deepRay); deepRay /= max(deepDist, 1e-4);
-  vec3 deepKept = exp(-uWaterTakes * deepDist${inside});
-  ${material.blending === AdditiveBlending ? "gl_FragColor.rgb *= deepKept;" : `gl_FragColor.rgb = gl_FragColor.rgb * deepKept + deepHaze(cameraPosition, deepRay, deepDist)${inside};`}
+  ${material.blending === AdditiveBlending ? `gl_FragColor.rgb *= exp(-uWaterTakes * deepDist${inside});` : `vec3 deepAdds = deepHaze(cameraPosition, deepRay, deepDist)${inside};
+  gl_FragColor.rgb = gl_FragColor.rgb * exp(-uWaterTakes * deepWay${inside}) + deepAdds;`}
 }`);
     if (!o.both) s = s.replace("#include <fog_fragment>", "");
     shader.fragmentShader = s;

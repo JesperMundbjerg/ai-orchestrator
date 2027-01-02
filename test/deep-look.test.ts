@@ -22,6 +22,18 @@ test("daylight falls off steadily into the cave, from full outside to dark", () 
   assert.ok(darknessOf(daylightAt(0, -4, -60, -0.8, [mouth])) > 0.95);
 });
 
+test("the heap round a lake's mouth stands in the lake's own daylight, down to its foot; the rock under it does not", () => {
+  const lake: Opening = { at: { x: 0, y: -8, z: 0 }, dir: { x: 0, y: -1, z: 0 }, radius: 4.4 };
+  for (const y of [-6, -8, -9.5]) assert.ok(lobe(lake, 8, y, 0) > 0.95, `dark at ${y}`);
+  assert.ok(lobe(lake, 0, -14, 0) < 0.75);
+  assert.ok(lobe(lake, 8, -22, 0) < 0.5);
+  // A window in a tunnel's ceiling lies under the land: no light beside it.
+  assert.ok(lobe({ ...lake, strength: 0.7 }, 8, -9, 0) < 0.2);
+  // And the walls' bake agrees, though the heap hides the mouth from its own foot.
+  const light = bakeDeep(() => 0, [lake], [8, -9, 0], [1, 0, 0]);
+  assert.ok(light[0]! > 0.95);
+});
+
 test("with no opening registered it is open water: only the depth takes the light", () => {
   assert.equal(daylightAt(0, -0.8, 0, -0.8, []), 1);
   assert.ok(daylightAt(0, -10, 0, -0.8, []) < daylightAt(0, -4, 0, -0.8, []));

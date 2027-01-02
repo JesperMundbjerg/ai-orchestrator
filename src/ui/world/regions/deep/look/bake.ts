@@ -1,7 +1,7 @@
 // Once per vertex, in the walls' worker: how much daylight really reaches it past the bends of the
 // cave, and how open it lies (a crevice is darker than a bulge). Pure: reads the caves only through
 // `distance(x, y, z)`, metres to the nearest wall, positive in the water.
-import { lobe, type Opening } from "./daylight.ts";
+import { lobe, outside, type Opening } from "./daylight.ts";
 
 export type Distance = (x: number, y: number, z: number) => number;
 
@@ -32,7 +32,8 @@ export function bakeDeep(distance: Distance, openings: readonly Opening[], point
       const l = lobe(o, x, y, z);
       if (l < 0.004) continue;
       const r = o.radius * 0.5;
-      day += l * (0.25 + 0.75 * clearWay(distance, x, y, z, o.at.x - o.dir.x * r, o.at.y - o.dir.y * r, o.at.z - o.dir.z * r));
+      const out = outside(o, x, y, z);
+      day += l * (0.25 + 0.75 * (out >= 1 ? 1 : Math.max(out, clearWay(distance, x, y, z, o.at.x - o.dir.x * r, o.at.y - o.dir.y * r, o.at.z - o.dir.z * r))));
     }
     // Openness: how fast the walls draw back along the normal, over three reaches.
     let open = 0;

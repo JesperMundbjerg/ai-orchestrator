@@ -1,8 +1,9 @@
 // What stands, hangs and grows in the tunnels, and where: every passage has a character of its own, so
 // that a swimmer knows which one this is; every mouth a rim that is easy to find; and every fork its
 // signs. Pure and always the same: it reads the caves (deep/network.ts) and a seed, nothing else.
-import { distance, gradient, LINES, MOUTHS, ROOMS, WORLD_IDS, type Line, type Mouth, type Point, type WorldId } from "../deep/network.ts";
+import { distance, gradient, LINES, MOUTHS, rim as heap, ROOMS, WORLD_IDS, type Line, type Mouth, type Point, type WorldId } from "../deep/network.ts";
 import { nodesApart } from "../deep/route.ts";
+import { ground } from "../../wilds/land.ts";
 
 /** What a passage is like. */
 export type Character = "roots" | "ruins" | "crystal" | "coral" | "lights" | "bones" | "iron";
@@ -326,26 +327,34 @@ function grotto(plan: Plan, x: number, y: number, z: number, reach: number): voi
   plan.shoals.push({ at: [x, y, z], along: [1, 0, 0], long: 7, wide: 4.5, kind: "fish-a", many: 34, seed: 0.3 });
 }
 
-/** A mouth's rim in the lake's bed: broken stones with weed between them, tall weed that shows from afar, and lit signs for where it leads. */
+const NO_OFFICE = { minX: 0, maxX: 0, minZ: 0, maxZ: 0 };
+/** What something by a mouth stands on: the rock heaped round it (deep/network.ts `rim`), or the lake's bed where that is higher. */
+export function footing(m: Mouth, x: number, z: number): number {
+  const bed = ground(x, z, NO_OFFICE);
+  let y = m.bed + 3.5;
+  while (y > bed && heap(m, x, y, z) > 0.02) y -= 0.06;
+  return Math.max(bed, y);
+}
+/** A mouth's rim in the lake's bed: loose stones on the heaped rock with weed between them, tall weed that shows from afar, and lit signs for where it leads. */
 function rim(plan: Plan, m: Mouth, all: ReturnType<typeof signs>): void {
   const roll = dice(`mouth ${m.id}`), between = (a: number, b: number) => a + (b - a) * roll();
   const put = (kind: string, r: number, a: number, size: number, tint: number = TINT.none, lean = 0, deep = 0, turn = roll() * 6.28) => {
     const up = unit([Math.cos(a) * lean, 1, Math.sin(a) * lean]), f: V = [Math.cos(turn), 0, Math.sin(turn)], d = dot(f, up);
-    plan.rims.push({ kind, at: [m.x + Math.cos(a) * r, m.bed - deep, m.z + Math.sin(a) * r], up, ahead: unit([f[0] - up[0] * d, f[1] - up[1] * d, f[2] - up[2] * d]), size, seed: roll(), tint });
+    plan.rims.push({ kind, at: [m.x + Math.cos(a) * r, footing(m, m.x + Math.cos(a) * r, m.z + Math.sin(a) * r) - deep, m.z + Math.sin(a) * r], up, ahead: unit([f[0] - up[0] * d, f[1] - up[1] * d, f[2] - up[2] * d]), size, seed: roll(), tint });
   };
-  for (let i = 0; i < 15; i++) { const a = (i / 15) * 6.283 + between(-0.12, 0.12), size = between(0.75, 1.35); put(roll() < 0.5 ? "stone-a" : "stone-b", m.r + 0.35 + size * 0.5, a, size, 0, between(-0.25, 0.1), 0.25); }
-  for (let i = 0; i < 26; i++) put(roll() < 0.3 ? "stone-b" : "stone-c", m.r + between(0.6, 6), roll() * 6.283, between(0.5, 1.2), 0, 0, 0.05);
+  for (let i = 0; i < 7; i++) { const a = (i / 7) * 6.283 + between(-0.4, 0.4), size = between(0.6, 1.1); put(roll() < 0.5 ? "stone-a" : "stone-b", m.r + 1.6 + size + between(0, 1.6), a, size, 0, between(-0.25, 0.1), 0.25); }
+  for (let i = 0; i < 18; i++) put(roll() < 0.3 ? "stone-b" : "stone-c", m.r + between(0.6, 6), roll() * 6.283, between(0.5, 1.2), 0, 0, 0.05);
   for (let i = 0; i < 9; i++) put("kelp-a", m.r + between(3.0, 5.8), (i / 9) * 6.283 + between(-0.2, 0.2), between(0.88, 1.04), 0, 0.08);
   for (let i = 0; i < 9; i++) put("kelp-b", m.r + between(1.3, 6.5), roll() * 6.283, between(0.7, 1.1), 0, 0.1);
   for (let i = 0; i < 46; i++) put("grass", m.r + between(0.3, 6.5), roll() * 6.283, between(0.7, 1.35), 0, between(-0.3, 0.3));
   // Weed that leans over the edge.
-  for (let i = 0; i < 18; i++) put("grass", m.r + 0.12, roll() * 6.283, between(0.9, 1.3), 0, -1.1);
+  for (let i = 0; i < 18; i++) put("grass", m.r + 0.55, roll() * 6.283, between(0.9, 1.3), 0, -1.1);
   const ways = all.filter((s) => s.line.from === m.id && s.end === 0).sort((a, b) => a.metres - b.metres).slice(0, 2), a0 = roll() * 6.283;
   ways.forEach((w, i) => {
     // Among the rim's own stones, leaning back a little, read from the lake above the hole.
     const a = a0 + i * 2.2, face: V = [-Math.cos(a), 0, -Math.sin(a)], up = unit([face[0] * 0.55, 0.83, face[2] * 0.55]);
     const ahead = unit([face[0] * 0.83, -0.55, face[2] * 0.83]);
-    plan.rims.push({ kind: `mark-${w.goal}`, at: [m.x + Math.cos(a) * (m.r + 0.95), m.bed + 0.5, m.z + Math.sin(a) * (m.r + 0.95)], up, ahead, size: 1.3, seed: roll(), tint: TINT[w.goal] });
+    plan.rims.push({ kind: `mark-${w.goal}`, at: [m.x + Math.cos(a) * (m.r + 1.1), footing(m, m.x + Math.cos(a) * (m.r + 1.1), m.z + Math.sin(a) * (m.r + 1.1)) + 0.45, m.z + Math.sin(a) * (m.r + 1.1)], up, ahead, size: 1.3, seed: roll(), tint: TINT[w.goal] });
     plan.lights.push({ at: { x: m.x + Math.cos(a) * (m.r + 0.4), y: m.bed + 1.5, z: m.z + Math.sin(a) * (m.r + 0.4) }, color: GOAL_LIGHT[w.goal], reach: 5 });
   });
   // Light from within: living lamps down the shaft's wall, wider apart the deeper they are.
@@ -355,5 +364,5 @@ function rim(plan: Plan, m: Mouth, all: ReturnType<typeof signs>): void {
     plan.pieces.push({ kind: i % 3 ? "lights" : "anemone", at: w.at, up: w.out, ahead: unit(cross(w.out, WORLD_UP)), size: between(1, 1.7), seed: roll(), tint: i % 3 ? TINT.aqua : TINT.warm });
     if (i % 4 === 1) plan.lights.push({ at: { x: w.at[0] + w.out[0] * 0.7, y, z: w.at[2] + w.out[2] * 0.7 }, color: [0.10, 0.42, 0.34], reach: 6 });
   }
-  for (let i = 0; i < 22; i++) put("bead", m.r + 0.28, (i / 22) * 6.283, 1.3, ways.length ? TINT[ways[i % ways.length]!.goal] : TINT.aqua, -0.5);
+  for (let i = 0; i < 22; i++) put("bead", m.r + 0.6, (i / 22) * 6.283, 1.3, ways.length ? TINT[ways[i % ways.length]!.goal] : TINT.aqua, -0.5);
 }
