@@ -383,7 +383,7 @@ def figure(queen=False):
         x, y, z = hv.T
         keep = np.maximum(np.clip(1.3 - np.hypot(x / 0.8, (y - 12.75) / 0.95), 0, 1) * (z < -0.45) * 0.93, 0.25 * (z > 0.3) * (y > 14))
         print(f"atlantis: a guardian before thinning, {len(bt)} and {len(ht)} triangles")
-        for far, nb, nh in ((False, 8500, 12000), (True, 900, 800), ("lying", 4500, 5500)):
+        for far, nb, nh in ((False, 4400, 7200), (True, 2200, 2300), ("lying", 3000, 3400)):
             parts = []
             for (v, t), f, n, k in (((bv, bt), body_, nb, None), ((hv, ht), head_, nh, None if far is True else keep)):
                 v, t = thin(v, t, n, k)

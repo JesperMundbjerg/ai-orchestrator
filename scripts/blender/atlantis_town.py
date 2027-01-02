@@ -41,7 +41,7 @@ def scallop(b, x, y, z, r, yaw=0.0, layer="nacre", ribs=7, tint=(1, 1, 1), deep=
     """Half a scallop shell on a wall, standing on its hinge."""
     with b.at(y=yaw):
         n = ribs * (2 if b.far else 4)
-        rows = 2 if b.far else 4
+        rows = 2 if b.far else 3
         P, UV = [], []
         for j in range(rows + 1):
             v = j / rows
@@ -272,7 +272,7 @@ def whorl(pitch, deep, twist=1):
     return k
 
 
-def spire(b, r0, r1, h, pitch, deep, y0=0.0, layer="carved", tint=(1, 1, 1), segs=30, rows=44):
+def spire(b, r0, r1, h, pitch, deep, y0=0.0, layer="carved", tint=(1, 1, 1), segs=26, rows=32):
     if b.far:
         segs, rows = 12, max(8, rows // 4)
     b.lathe([(r0, y0), (r1, y0 + h)], segs, layer, tint, rows=rows, radius=whorl(pitch, deep), sharp=180)
@@ -311,7 +311,7 @@ def tower(b):
 def tower_broken(b):
     """Broken off at half its height, its top open and toothed."""
     b.lathe([(4.0, -0.3), (4.0, 0.5), (3.7, 0.9)], 12 if b.far else 24, "ashlar")
-    segs, rows = (12, 8) if b.far else (36, 26)
+    segs, rows = (12, 8) if b.far else (28, 18)
     k = whorl(3.1, 0.16)
     a = np.linspace(0, TAU, segs + 1)
     top = 9.5 + 2.2 * np.sin(a + 0.6) + 1.0 * np.sin(a * 3 + 1) + 0.5 * np.sin(a * 7)
@@ -346,7 +346,7 @@ def beacon(b):
     if not b.far:
         q = 4.02
         b.frieze([(-q, 2.2, -q), (-q, 2.2, q), (q, 2.2, q), (q, 2.2, -q)], 0.6, 0, closed=True)
-    spire(b, 3.8, 2.75, 18.2, 3.6, 0.17, 2.8, rows=52, segs=34)
+    spire(b, 3.8, 2.75, 18.2, 3.6, 0.17, 2.8, rows=38, segs=28)
     for i in range(7):
         t = 0.5 + i * 0.83
         y = 2.8 + (t + 0.18) * 3.6 - 1.0

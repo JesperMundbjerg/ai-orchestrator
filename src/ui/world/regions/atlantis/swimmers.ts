@@ -52,7 +52,7 @@ mat3 turnX(float a) { float c = cos(a), s = sin(a); return mat3(1.0, 0.0, 0.0, 0
 mat3 turnY(float a) { float c = cos(a), s = sin(a); return mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c); }
 mat3 turnZ(float a) { float c = cos(a), s = sin(a); return mat3(c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0); }`;
 /** The city's own fill of day on them as on its stones (stone.ts). */
-const OPEN = "vec2(max(deepDay(vDeepWorld), 0.46), 1.0)";
+const OPEN = "vec2(max(deepDayHere, 0.46), 1.0)";
 
 interface Look { key: string; head: string; normal: string; place: string; fragmentHead: string; color: string; glow?: string; through: number; both?: boolean }
 function swimMaterial(o: Look, shy: { value: Vector3 }): MeshLambertMaterial {

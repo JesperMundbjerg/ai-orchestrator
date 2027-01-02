@@ -177,8 +177,8 @@ def stairs(P):
         u = h * 2 / ACROSS["carved"]
         for i in range(n):
             x, y = S["from"] + run * i, rise * i
-            b.face([(x, y, -h), (x, y, h), (x, y + rise, h), (x, y + rise, -h)], "carved", (0.94, 0.94, 0.94), shift=(pr[i], pr[i]))
-            b.face([(x, y + rise, -h), (x, y + rise, h), (x + run + 0.02, y + rise, h), (x + run + 0.02, y + rise, -h)], "carved", (1.06, 1.05, 1.0), shift=(pr[i], pr[i] * 3))
+            b.face([(x, y, -h), (x, y, h), (x, y + rise, h), (x, y + rise, -h)], "carved", (0.72, 0.72, 0.72), shift=(pr[i], pr[i]))
+            b.face([(x, y + rise, -h), (x, y + rise, h), (x + run + 0.02, y + rise, h), (x + run + 0.02, y + rise, -h)], "carved", (0.84, 0.83, 0.79), shift=(pr[i], pr[i] * 3))
         # Cheek walls in four great steps, a carved band along each, a scroll of shell at the foot.
         for s in (-1, 1):
             for k in range(4):
@@ -252,17 +252,17 @@ def temple(P):
             d, side = np.array((math.cos(t), 0, math.sin(t))), np.array((-math.sin(t), 0, math.cos(t)))
             o = np.array((x, F + 2.6, z))
             pts = [o + d * 1.1, o + d * 1.75 + (0, 0.35, 0), o + d * 2.0 + (0, 1.3, 0) + side * 0.2, o + d * 1.86 + (0, 2.5, 0) + side * 0.5, o + d * 1.5 + (0, 3.5, 0) + side * 0.95, o + d * 1.7 + (0, 4.15, 0) + side * 1.25, o + d * 2.15 + (0, 4.0, 0) + side * 1.3]
-            b.tube(curve(pts, 16), np.linspace(0.34, 0.045, 17), 8, "bronze", GILT)
-        b.ball(Q["r"], (x, Q["y"], z), "nacre", glow=253, segs=36, rows=22)
+            b.tube(curve(pts, 11), np.linspace(0.34, 0.045, 12), 7, "bronze", GILT)
+        b.ball(Q["r"], (x, Q["y"], z), "nacre", glow=253, segs=32, rows=18)
     return make
 
 
 def shell(P):
     S = P["SHELL"]
     def make(b):
-        ribs, n, rows = 17, 17 * 7, 18
+        ribs, n, rows = 17, 17 * 7, 13
         cracked = {12: 0.66, 13: 0.5, 3: 0.86}
-        def at(i, j, back=0.0):
+        def at(i, j, back=0.0, rows=rows):
             t, v = i / n, j / rows
             u = t * 2 - 1
             a = u * 1.66
@@ -279,8 +279,9 @@ def shell(P):
             cup = math.sin(f * 1.9) * 4.4 - f * f * 5.6
             x = S["x"] + 1.2 + cup + (w - 0.5) * 1.05 * f ** 0.8 + back * (0.5 + 0.35 * f)
             return x, S["y"] + math.cos(a) * r, math.sin(a) * r
-        for back in (0.0, 1.0):
-            G = np.array([[at(i, j, back) for i in range(n + 1)] for j in range(rows + 1)])
+        # (its back, plain stone, in longer pieces)
+        for back, rows in ((0.0, rows), (1.0, 6)):
+            G = np.array([[at(i, j, back, rows) for i in range(n + 1)] for j in range(rows + 1)])
             UV = np.array([[(i / n * ribs * 0.5, j / rows * S["reach"] / 2.6) for i in range(n + 1)] for j in range(rows + 1)])
             b.grid(G, UV, "nacre" if not back else "carved", (1, 1, 1) if not back else (0.92, 0.88, 0.84), flip=bool(back))
             b.edge = G[-1] if not back else (b.edge, G[-1])

@@ -25,20 +25,45 @@ def foot(b, r, x=0.0, z=0.0):
     """The rough stone it has grown on, half sunk in the ground."""
     if b.far:
         return
-    b.lathe([(r * 2.1, -0.14), (r * 1.5, 0.0), (r * 0.9, 0.05)], 11, "sand", (0.72, 0.74, 0.72), at=(x, 0, z), sharp=180, radius=lambda a, y: 1 + 0.16 * math.sin(a * 3 + r * 9))
     b.lathe([(r * 1.15, -0.35), (r, -0.06), (r * 0.72, 0.1), (r * 0.3, 0.16), (0, 0.15)], 9, "core", (0.8, 0.82, 0.78), at=(x, 0, z), sharp=180, radius=lambda a, y: 1 + 0.2 * math.sin(a * 2 + r * 20) + 0.13 * math.sin(a * 5 + y * 9))
+
+
+def bank(b):
+    """The sand drifted up round a garden of corals, seven metres across, running out flat under the bed: pebbles, broken coral and short growth on it. Its height: plan.ts bankAt."""
+    n, rows = (12, 3) if b.far else (26, 6)
+    rng = np.random.default_rng(31)
+    edge = lambda a: 1 + 0.16 * math.sin(a * 2 + 1) + 0.1 * math.sin(a * 5 + 2) + 0.05 * math.sin(a * 9)
+    high = lambda v, a: 0.36 * (1 - v * v) ** 1.2 - 0.3 * v ** 3 + (0 if b.far else 0.035 * math.sin(a * 7 + v * 9) * v)
+    P = np.array([[(math.cos(a) * 3.5 * v * edge(a), high(v, a), math.sin(a) * 3.5 * v * edge(a)) for a in np.linspace(0, TAU, n + 1)] for v in np.linspace(0, 1, rows + 1)])
+    # Thin at its edge, where the bed's own grey shows through.
+    thin = np.array([[1 - 0.72 * float(np.clip((v + 0.06 * math.sin(a * 5 + 1) - 0.52) / 0.36, 0, 1)) for a in np.linspace(0, TAU, n + 1)] for v in np.linspace(0, 1, rows + 1)])
+    b.grid(P, P[:, :, [0, 2]] / 3.4, "sand", thin[..., None] * (1, 1, 1) + (1 - thin[..., None]) * (-0.02, 0.02, 0.03), closed=True)
+    if b.far:
+        return
+    for k in range(13):
+        a, v = rng.uniform(0, TAU), rng.uniform(0.2, 0.86)
+        at = (math.cos(a) * 3.5 * v, high(v, a) + 0.02, math.sin(a) * 3.5 * v)
+        b.rubble(at, rng.uniform(0.1, 0.42, 3) * (1, 0.7, 1), "core" if k % 3 else "ashlar", seed=k + 400)
+    b.sway = lambda p: np.clip((p[:, 1] - 0.2) / 0.7, 0, 1) * 0.3
+    for k in range(24):
+        # Tufts of short weed, three or four blades each.
+        c, v = (k // 4) * 2.4 + 0.5, 0.3 + 0.55 * ((k // 4) * 0.618 % 1)
+        x, z, turn = math.cos(c) * 3.5 * v + rng.uniform(-0.2, 0.2), math.sin(c) * 3.5 * v + rng.uniform(-0.2, 0.2), rng.uniform(0, TAU)
+        y, tall, d = high(v, c) - 0.04, rng.uniform(0.3, 0.8), np.array((math.cos(turn), 0, math.sin(turn)))
+        q = rng.uniform(0.75, 1.15)
+        ribbon(b, [(x, y, z), np.array((x, y + tall * 0.6, z)) + d * 0.08, np.array((x, y + tall, z)) + d * 0.3], (0.035, 0.05, 0.005), lambda _: (-math.sin(turn), 0, math.cos(turn)), tint=(q, q, q * 0.9))
 
 
 def weed(b):
     """Weed hanging over a ledge: its root on the edge at 0, falling 2.6 m, standing off towards -z."""
     rng = np.random.default_rng(3)
     b.sway = lambda p: np.clip(-p[:, 1] / 2.6, 0, 1) ** 1.4
-    for k in range(4 if b.far else 17):
-        x, long = ((k + 0.5) / (4 if b.far else 17) - 0.5) * 2.2 + rng.uniform(-0.1, 0.1), rng.uniform(1.0, 2.7)
+    for k in range(4 if b.far else 12):
+        x, long = ((k + 0.5) / (4 if b.far else 12) - 0.5) * 2.2 + rng.uniform(-0.1, 0.1), rng.uniform(1.0, 2.7)
         # Over the edge first, clear of the coping, then down.
-        t = (0, 0.15, 1) if b.far else (0, 0.13, 0.2, 0.42, 0.7, 1)
+        t = (0, 0.15, 1) if b.far else (0, 0.1, 0.145, 0.2, 0.3, 0.45, 0.62, 0.8, 1)
         bend, phase = rng.uniform(-0.25, 0.25), rng.uniform(0, 6)
-        path = [(x + bend * q + 0.07 * math.sin(q * 7 + phase), 0.07 - long * max(0, (q - 0.12) / 0.88) ** 1.1, 0.35 - 0.68 * min(1, q / 0.14) - 0.14 * math.sin(q * 3 + phase) * q) for q in t]
+        path = [(x + bend * q + 0.07 * math.sin(q * 7 + phase), 0.07 - long * max(0, (q - 0.1) / 0.9) ** 1.35, 0.35 - 0.68 * float(np.clip(q / 0.17, 0, 1)) ** 0.8 - 0.14 * math.sin(q * 3 + phase) * q) for q in t]
         turn = rng.uniform(-0.6, 0.6)
         wide = rng.uniform(0.035, 0.08) * (3.2 if b.far else 1)
         v = rng.uniform(0.7, 1.15)
@@ -53,7 +78,7 @@ def kelp(b):
         a = k * 2.4
         x, z, tall, phase = math.cos(a) * 0.5 * (k > 0), math.sin(a) * 0.5 * (k > 0), rng.uniform(3.6, 6.0), rng.uniform(0, 6)
         at = lambda q: np.array((x * (1 + q * 1.2) + 0.28 * math.sin(q * 4 + phase), tall * q - 0.1, z * (1 + q * 1.2) + 0.28 * math.cos(q * 3.4 + phase)))
-        n = 4 if b.far else 8
+        n = 4 if b.far else 12
         ribbon(b, [at(q) for q in np.linspace(0, 1, n)], (0.05, 0.05, 0.03) if not b.far else (0.14, 0.24, 0.02), lambda q: (math.cos(phase + q * 2), 0, math.sin(phase + q * 2)), tint=(0.75, 0.75, 0.6))
         if b.far:
             continue
@@ -73,7 +98,7 @@ def staghorn(b):
         end = at + way * long
         mid = (at + end) / 2 + rng.uniform(-1, 1, 3) * long * 0.07
         last = deep == 0
-        b.tube([at, end] if b.far else [at, mid, end], [r, r * 0.72] if b.far else [r, r * 0.86, r * 0.62 if not last else r * 0.3], 3 if b.far else 5, "polyp", (1.0, 1.0, 1.0) if not last else (1.35, 1.35, 1.3), caps=last and not b.far)
+        b.tube([at, end] if b.far else [at, mid, end], [r, r * 0.72] if b.far else [r, r * 0.86, r * 0.62 if not last else r * 0.3], 3 if b.far else 4, "polyp", (1.0, 1.0, 1.0) if not last else (1.35, 1.35, 1.3), caps=last and not b.far)
         if last:
             return
         for k in range(2 if deep < 2 else 3):
@@ -83,8 +108,8 @@ def staghorn(b):
             branch(end, q / np.linalg.norm(q), r * 0.68, long * rng.uniform(0.66, 0.9), deep - 1)
 
     foot(b, 0.4)
-    for k in range(3 if b.far else 5):
-        a = k * TAU / (3 if b.far else 5) + 0.4
+    for k in range(3 if b.far else 4):
+        a = k * TAU / (3 if b.far else 4) + 0.4
         q = np.array((math.cos(a) * 0.75, 0.8, math.sin(a) * 0.75))
         branch(np.array((math.cos(a) * 0.12, -0.1, math.sin(a) * 0.12)), q / np.linalg.norm(q), 0.1 if not b.far else 0.13, 0.42, 1 if b.far else 2)
 
@@ -111,7 +136,7 @@ def brain(b):
     """Round corals, one big and two small."""
     foot(b, 0.8, 0.1, 0.15)
     for r, x, z in ((0.62, 0, 0), (0.34, 0.72, 0.2), (0.27, -0.45, 0.62))[:2 if b.far else 3]:
-        b.lathe([(r * 1.02, -0.1), (r, r * 0.35), (r * 0.72, r * 0.72), (r * 0.36, r * 0.9), (0, r * 0.96)] if not b.far else [(r, 0), (r * 0.72, r * 0.72), (0, r * 0.96)], 5 if b.far else 14, "polyp", at=(x, 0, z), sharp=180, radius=None if b.far else (lambda a, y: 1 + 0.05 * math.sin(a * 3 + x * 9) + 0.03 * math.sin(a * 7)))
+        b.lathe([(r * 1.02, -0.1), (r, r * 0.35), (r * 0.72, r * 0.72), (r * 0.36, r * 0.9), (0, r * 0.96)] if not b.far else [(r, 0), (r * 0.72, r * 0.72), (0, r * 0.96)], 6 if b.far else 12, "polyp", at=(x, 0, z), sharp=180, radius=None if b.far else (lambda a, y: 1 + 0.05 * math.sin(a * 3 + x * 9) + 0.03 * math.sin(a * 7)))
 
 
 def table(b):
@@ -133,4 +158,4 @@ def sponge(b):
 
 
 def models():
-    return [("weed", weed, None), ("kelp", kelp, 0), ("staghorn", staghorn, 0), ("fan", fan, 0), ("brain", brain, 0), ("table", table, 0), ("sponge", sponge, 0)]
+    return [("bank", bank, None), ("weed", weed, None), ("kelp", kelp, 0), ("staghorn", staghorn, 0), ("fan", fan, 0), ("brain", brain, 0), ("table", table, 0), ("sponge", sponge, 0)]

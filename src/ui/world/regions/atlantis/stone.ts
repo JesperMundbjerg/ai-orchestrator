@@ -3,22 +3,28 @@
 // lamps, crystals, the pearl. Under the shared look (../deep/look), which brings the light and the water.
 import { MeshStandardMaterial, type DataArrayTexture, type Texture } from "three";
 import { deepMaterial } from "../deep/look/material.ts";
-import { LAMPLIGHT } from "./lamplight.ts";
+import { LAMPLIGHT, STEEP } from "./lamplight.ts";
 import { ORIGIN, PEARL } from "./plan.ts";
 
 /** What each instance carries beside its tint, in one number: how far this form of it has dissolved (0 whole to 1 gone), whether it is the simple form, and its own seed. */
 export const instanceCode = (gone: number, far: boolean, seed: number): number => Math.round(gone * 255) + (far ? 256 : 0) + Math.min(0.998, seed);
 
+// None of these is `flat`, though what a stuff is, how it shines and the seed are the same at a triangle's three corners:
+// for a flat one Chrome on a Mac rewrites the indices of every single draw of the batch, 0.2 ms each. They are rounded instead.
 const VARYINGS = /* glsl */ `
 varying vec2 vCityUv;
 varying vec4 vCityTint;
 varying vec3 vCityNormal;
-flat varying vec3 vCityStuff;
+varying vec3 vCityStuff;
 varying float vCityGone;
-flat varying float vCityUnder;
+varying float vCityUnder;
 `;
 
-export function cityMaterial(stuffs: DataArrayTexture, lamps: Texture, uvScale: number, tintScale: number, reach: number): MeshStandardMaterial {
+/**
+ * `cut`: for lace and for what is dissolving, the only pieces with holes in them. All the rest is drawn without a single
+ * `discard`, since one in a shader makes the GPU shade everything behind everything.
+ */
+export function cityMaterial(stuffs: DataArrayTexture, lamps: Texture, uvScale: number, tintScale: number, reach: number, cut: boolean): MeshStandardMaterial {
   const m = new MeshStandardMaterial({ roughness: 1, metalness: 0 });
   m.name = "Atlantis";
   m.onBeforeCompile = (shader) => {
@@ -35,7 +41,7 @@ export function cityMaterial(stuffs: DataArrayTexture, lamps: Texture, uvScale: 
   // (sand and broken stone keep their own colour)
   vCityTint = vec4(aTint.rgb * ${tintScale.toFixed(1)} * (aStuff.x == 14.0 || aStuff.x == 11.0 ? vec3(1.0) : own.rgb), aTint.a);
   vCityNormal = normalize(mat3(stand) * objectNormal);
-  vCityStuff = vec3(aStuff.x, aStuff.y, fract(own.a));
+  vCityStuff = vec3(aStuff.x, aStuff.y, floor(fract(own.a) * 512.0));
   vCityUnder = aStuff.z;
   if (aStuff.w > 0.0) {
     // What grows leans with the slow current and back, its tips furthest and last.
@@ -49,20 +55,22 @@ export function cityMaterial(stuffs: DataArrayTexture, lamps: Texture, uvScale: 
 }`);
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>\nuniform highp sampler2DArray uStuffs;\nuniform sampler2D uLamps;\n${VARYINGS}${GLSL}`)
-      .replace("#include <map_fragment>", CITY)
+      .replace("#include <map_fragment>", city(cut))
       .replace("#include <roughnessmap_fragment>", "float roughnessFactor = cityRough;")
       .replace("#include <metalnessmap_fragment>", "float metalnessFactor = cityMetal;")
       .replace("#include <normal_fragment_maps>", "normal = cityBump(-vViewPosition, normal, cityRise, faceDirection);")
       .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance += cityShine(cityColor.rgb, normal, normalize(vViewPosition)) + diffuseColor.rgb * cityLamps(vDeepWorld, normalize(vCityNormal) + (inverseTransformDirection(normal, viewMatrix) - normalize(vCityNormal)) * 1.5);");
   };
   return deepMaterial(m, {
-    key: `atlantis:${uvScale}:${tintScale}:${reach}`,
+    key: `atlantis:${uvScale}:${tintScale}:${reach}:${cut}`,
     // Daylight as the openings give it, over the little that the whole hall is filled with; none under the hill; openness as Blender worked it out.
-    open: "vec2(vCityUnder > 0.5 ? 0.0 : max(deepDay(vDeepWorld), 0.46), 0.25 + 0.75 * vCityTint.a)",
+    open: "vec2(vCityUnder > 0.5 ? 0.0 : max(deepDayHere, 0.46), 0.25 + 0.75 * vCityTint.a)",
   });
 }
 
 const GLSL = /* glsl */ `
+// Which stuff, how it shines, and the piece's own seed.
+vec3 cityKind() { return floor(vCityStuff + 0.5) * vec3(1.0, 1.0, 1.0 / 512.0); }
 // The height's rise across the pixel, in metres, and the normal it bends.
 vec3 cityBump(vec3 at, vec3 n, vec2 rise, float face) {
   vec3 dx = dFdx(at), dy = dFdy(at);
@@ -87,8 +95,7 @@ vec3 cityLamps(vec3 p, vec3 n) {
     return vec3(1.0, 0.6, 0.27) * (0.25 + 0.75 * clamp(dot(n, normalize(mid)) * 0.6 + 0.5, 0.0, 1.0)) * (0.3 + 0.7 * vCityTint.a) * 0.95 / (1.0 + d2 * 0.012);
   }
   if (strong < 0.004) return vec3(0.0);
-  float e = 1.5 / ${LAMPLIGHT.cells.toFixed(1)};
-  vec2 to = vec2(texture2D(uLamps, at + vec2(e, 0.0)).r - texture2D(uLamps, at - vec2(e, 0.0)).r, texture2D(uLamps, at + vec2(0.0, e)).r - texture2D(uLamps, at - vec2(0.0, e)).r);
+  vec2 to = (here.gb * 2.0 - 1.0) * ${STEEP.toFixed(1)};
   // (a: how high the lamps hereabouts burn, over the hall's floor)
   float up = (here.a * ${LAMPLIGHT.high.toFixed(1)} + ${LAMPLIGHT.y.toFixed(1)}) - p.y, away = up / 3.4;
   vec3 dir = normalize(vec3(to.x * 9.0, clamp(up * 0.3, -1.0, 1.0) * 0.5 + 0.12, to.y * 9.0));
@@ -98,18 +105,18 @@ vec3 cityLamps(vec3 p, vec3 n) {
 
 // What shines by itself.
 vec3 cityShine(vec3 stuff, vec3 n, vec3 eye) {
-  float kind = vCityStuff.y;
+  float kind = cityKind().y;
   if (kind < 0.5) return vec3(0.0);
   float facing = clamp(dot(n, eye), 0.0, 1.0);
   if (kind < 251.0) {
     // A window: somebody left the light on in about half of them, each at its own strength, breathing a little.
-    float own = cityHash(kind + vCityStuff.z * 311.0), lit = step(own, 0.66) * (0.5 + own);
+    float own = cityHash(kind + cityKind().z * 311.0), lit = step(own, 0.66) * (0.5 + own);
     float breath = 0.88 + 0.12 * sin(uDeepTime * (0.5 + own) + own * 40.0);
     // Redder the further off it stands: the water takes the red first, and a window is to read warm from across the town.
     float off = distance(vDeepWorld, cameraPosition);
     return stuff * stuff * mix(AMBER, vec3(1.0, 0.52, 0.17), own) * vec3(1.0 + off * 0.012, 1.0, 1.0 - min(0.6, off * 0.01)) * (lit * breath * 9.5 + 0.02);
   }
-  if (kind > 254.5) return mix(AMBER * vec3(1.0, 0.72, 0.5), vec3(1.0, 0.78, 0.46) * 1.5, facing * facing) * (0.9 + 0.1 * sin(uDeepTime * 1.3 + vCityStuff.z * 60.0)) * 1.9;
+  if (kind > 254.5) return mix(AMBER * vec3(1.0, 0.72, 0.5), vec3(1.0, 0.78, 0.46) * 1.5, facing * facing) * (0.9 + 0.1 * sin(uDeepTime * 1.3 + cityKind().z * 60.0)) * 1.9;
   // The day itself, seen through a crack in the roof.
   if (kind < 252.5) return vec3(0.12, 0.6, 0.78) * vCityTint.r * vCityTint.r * (0.55 + 0.6 * cityNoise(vec3(vDeepWorld.xz * 0.16, uDeepTime * 0.02)).w);
   if (kind > 253.5) {
@@ -131,21 +138,21 @@ vec3 cityShine(vec3 stuff, vec3 n, vec3 eye) {
 `;
 
 /** In place of <map_fragment>: the stuff, its height, and what has come over it. Layers by number: atlantis_paint.py LAYERS. */
-const CITY = /* glsl */ `
-if (vCityGone != 0.0) {
+const city = (cut: boolean) => /* glsl */ `
+${cut ? `if (vCityGone != 0.0) {
   float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   if (vCityGone > 0.0 ? dither < vCityGone : dither >= 1.0 + vCityGone) discard;
-}
-float cityLayer = floor(vCityStuff.x + 0.5), cityGlow = vCityStuff.y, cityEye = distance(vDeepWorld, cameraPosition);
+}` : ""}
+float cityLayer = floor(cityKind().x + 0.5), cityGlow = cityKind().y, cityEye = distance(vDeepWorld, cameraPosition);
 vec2 cityDx = dFdx(vCityUv), cityDy = dFdy(vCityUv);
 vec4 cityColor = texture(uStuffs, vec3(vCityUv, cityLayer));
-if (cityLayer == 18.0) {
+${cut ? `if (cityLayer == 18.0) {
   // Lace: only the net is there; far off, where its holes are smaller than a pixel, a part of the pixels.
   float fine = clamp(length(vec2(length(cityDx), length(cityDy))) * 60.0, 0.0, 1.0);
   if (cityColor.a < mix(0.42, 0.3 + 0.35 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))), fine)) discard;
-}
+}` : ""}
 vec2 cityRise = vec2(0.0);
-float cityDeep = (cityLayer > 15.5 ? 0.02 : 0.075) * (1.0 - smoothstep(22.0, 60.0, cityEye));
+float cityDeep = (cityLayer > 15.5 ? 0.02 : 0.075) * (1.0 - smoothstep(16.0, 34.0, cityEye));
 if (cityDeep > 0.0) cityRise = (vec2(texture(uStuffs, vec3(vCityUv + cityDx, cityLayer)).a, texture(uStuffs, vec3(vCityUv + cityDy, cityLayer)).a) - cityColor.a) * cityDeep;
 float cityMetal = cityLayer == 5.0 ? 0.55 : cityLayer == 13.0 ? 0.75 : 0.0;
 float cityRough = cityLayer == 5.0 ? 0.48 : cityLayer == 6.0 ? 0.42 : cityLayer == 7.0 || cityLayer == 15.0 ? 0.5 : cityLayer == 10.0 ? 0.38 : cityLayer == 13.0 ? 0.32 : 0.86;
@@ -160,7 +167,7 @@ float cityRough = cityLayer == 5.0 ? 0.48 : cityLayer == 6.0 ? 0.42 : cityLayer 
     // Stains down the walls, and the whole stone paler and darker in clouds.
     // Statues, carvings and shell keep their shapes: the years lie thinner on them.
     float fine = cityLayer == 8.0 || cityLayer == 10.0 || cityLayer == 4.0 ? 0.45 : cityLayer == 9.0 ? 0.7 : 1.0;
-    vec4 grit = cityEye < 40.0 ? cityNoise(P / 0.47) * (1.0 - smoothstep(25.0, 40.0, cityEye)) : vec4(0.0);
+    vec4 grit = cityEye < 28.0 ? cityNoise(P / 0.47) * (1.0 - smoothstep(16.0, 28.0, cityEye)) : vec4(0.0);
     color *= 1.0 + broad.w * 0.45 * fine;
     color *= mix(1.0, mix(1.0, 0.52, fine), wall * smoothstep(0.02, 0.45, streak + mid.w * 0.25));
     // Growth: a dark olive felt in the damp corners, brighter crusts here and there.
