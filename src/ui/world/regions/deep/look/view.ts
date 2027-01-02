@@ -10,7 +10,7 @@ import { DEEP_LIGHT_GLSL, DEEP_UNIFORMS_GLSL } from "./light.ts";
 import { uniforms } from "./uniforms.ts";
 
 /** Specks in the water: most in a box round the eye, the rest close together ahead of the torch, where they are seen; the boxes' sides (metres). */
-export const SPECKS = 4800, AHEAD = 2600, BOX = 15, NEAR_BOX = 6;
+export const SPECKS = 3000, AHEAD = 1300, BOX = 15, NEAR_BOX = 6;
 /** Shafts hanging from each opening. */
 export const SHAFTS = 12;
 export const VIEW_BUDGET = { calls: 3, triangles: 2 * SHAFTS * OPENINGS + 1 } as const;
@@ -62,6 +62,7 @@ export function deepView(): DeepView {
       attribute vec2 aSpeck;
       varying vec3 vLight;
       varying float vSoft;
+      varying vec2 vShape;
       void main() {
         float t = uDeepTime, aSeed = aSpeck.x, box = aSpeck.y > 0.5 ? ${NEAR_BOX}.0 : ${BOX}.0;
         // Each box moves with the eye, or with the torch; the specks in it stay where they are in the water.
@@ -70,25 +71,31 @@ export function deepView(): DeepView {
         vec3 rel = mod(p - middle, box) - box * 0.5;
         vec3 world = middle + rel, to;
         float d = distance(world, cameraPosition), edge = 1.0 - smoothstep(box * 0.36, box * 0.5, length(rel));
-        float mm = 0.003 + 0.009 * pow(aSeed, 5.0);
-        vec3 light = min(torchAt(world, to) * 7.0, vec3(90.0)) + glowAt(world, normalize(cameraPosition - world)) * 0.35;
+        float mm = 0.0025 + 0.015 * pow(aSeed, 4.0);
+        vec3 light = torchAt(world, to) * 7.0 + glowAt(world, normalize(cameraPosition - world)) * 0.35;
         light += deepFade(world.y) * deepDay(world) * vec3(0.5, 0.95, 1.0) * 0.28;
         // A flake turning over catches the light now and then.
         light *= 0.55 + 0.9 * pow(0.5 + 0.5 * sin(t * (0.6 + aSeed * 1.7) + aSeed * 90.0), 3.0);
+        // However close the torch, none burns out to white.
+        light *= (0.16 + 0.84 * aSeed * aSeed) * 0.62 / (0.62 + max(light.r, max(light.g, light.b)));
         gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
-        // Close to the eye it goes out of focus: larger and fainter. Too small for a pixel: fainter.
-        float blur = 0.02 * max(0.0, 1.1 - d), px = (mm + blur) * uPixels / max(0.05, gl_Position.w), drawn = clamp(px, 1.6, 46.0);
+        // Close to the eye it goes out of focus: larger and fainter. Never a bare pixel: a small one is a soft dot, and fainter.
+        float blur = 0.016 * max(0.0, 2.2 - d), scale = uPixels / max(0.05, gl_Position.w), own = mm * scale, drawn = clamp((mm * 2.6 + blur) * scale, 4.5, 60.0);
         gl_PointSize = drawn;
-        float cover = mm * uPixels / max(0.05, gl_Position.w) / drawn;
+        // A flake, not a dot: longer one way, turned as it tumbles.
+        vShape = vec2(aSeed * 50.0 + t * 0.2, 1.0 + 1.1 * fract(aSeed * 13.7));
         vSoft = smoothstep(0.0, 0.02, blur);
-        vLight = light * min(1.0, cover * 1.5) * mix(1.0, 0.25, vSoft) * exp(-uWaterTakes * d) * smoothstep(0.18, 0.5, d) * edge * (aSpeck.y > 0.5 ? uTorchAt.w : 1.0);
+        vLight = light * min(1.0, pow(own * 3.4 / drawn, 1.2)) * exp(-uWaterTakes * d - d * 0.07) * smoothstep(0.18, 0.6, d) * edge * (aSpeck.y > 0.5 ? uTorchAt.w : 1.0);
       }`,
     fragmentShader: /* glsl */ `
       varying vec3 vLight;
       varying float vSoft;
+      varying vec2 vShape;
       void main() {
-        float r = length(gl_PointCoord * 2.0 - 1.0);
-        float a = mix(1.0 - smoothstep(0.1, 1.0, r), (1.0 - smoothstep(0.8, 1.0, r)) * 0.5, vSoft);
+        vec2 q = gl_PointCoord * 2.0 - 1.0; float c = cos(vShape.x), s = sin(vShape.x);
+        q = vec2(q.x * c - q.y * s, (q.x * s + q.y * c) * vShape.y);
+        float r = length(q);
+        float a = mix(exp(-r * r * 3.6) * (1.0 - smoothstep(0.7, 1.0, r)), (1.0 - smoothstep(0.45, 1.0, r)) * 0.6, vSoft);
         gl_FragColor = vec4(vLight * a, 1.0);
         ${finish} }`,
   });
@@ -128,7 +135,7 @@ export function deepView(): DeepView {
         // The sun's own slant, bent towards the vertical by the surface, leaning into the cave.
         vec3 along = normalize(dir + vec3(-0.16, -0.34, -0.1));
         vec3 from = at + (side * aShaft.x + over * aShaft.y) * r - along * r * 0.5;
-        float len = r * (3.0 + aShaft.z * 3.2), wide = r * (0.16 + 0.34 * fract(aShaft.z * 7.3)) * (1.0 + 0.7 * position.y);
+        float len = r * (3.0 + aShaft.z * 3.2), wide = r * (0.16 + 0.34 * fract(aShaft.z * 7.3)) * mix(0.35, 1.7, position.y);
         vec3 p = from + along * len * position.y;
         vec3 flank = normalize(cross(along, cameraPosition - p) + 1e-4);
         p += flank * position.x * wide;
@@ -145,7 +152,7 @@ export function deepView(): DeepView {
       void main() {
         float edge = 1.0 - vAt.x * vAt.x; edge *= edge;
         float stripes = 0.55 + 0.9 * texture(uDeepNoise, vec3(vAt.x * 0.17 + vSeed * 9.0, vAt.y * 0.05, uDeepTime * 0.012 + vSeed)).w;
-        float a = edge * stripes * smoothstep(0.0, 0.14, vAt.y) * pow(1.0 - vAt.y, 1.6);
+        float a = edge * stripes * smoothstep(0.0, 0.3 + 0.2 * vSeed, vAt.y) * pow(1.0 - vAt.y, 1.6);
         gl_FragColor = vec4(vLight * a, 1.0);
         ${finish} }`,
   });
