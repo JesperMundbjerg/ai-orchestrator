@@ -6,11 +6,13 @@ import { createRegistry } from "./registry.ts";
 import { mountain } from "./mountain/region.ts";
 import { office } from "./office/region.ts";
 import { beach } from "./beach/region.ts";
+import { fishing } from "./fishing/region.ts";
 
 export const WORLD = createRegistry([
   office,
   mountain,
   beach,
+  fishing,
 ]);
 
 export type { Area, Bounds, Budget, Candidate, Far, OfficeShape, Place, Region, Terrain } from "./types.ts";

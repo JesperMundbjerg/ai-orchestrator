@@ -42,8 +42,10 @@ const SPOTS = {
   "beach-sea": look([0, -126], [2, -200], -0.2, 0.3),
   "beach-dolphins": look([10, -196], [-4, -228], -0.22, 0.15),
   "beach-behind-office": look([0, -40], [0, -118], -0.2, 0.5),
-  // Last, so it is 16 spots of SETTLE into the paused clock (792 s): the turtle is breathing at the surface there.
+  // The 16th, so it is 16 spots of SETTLE into the paused clock (792 s): the turtle is breathing at the surface there.
   "beach-turtles": look([3.7, -133], [6.7, -155.3], -0.12),
+  // After the turtles, so their moment stays theirs.
+  "fishing-lake": look([-28.6, 76.2], [-15, 81], -0.1, 0.3),
 };
 /** Fake milliseconds stepped at each spot, in steps of STEP, before its frame. */
 const SETTLE = 12000, STEP = 100;

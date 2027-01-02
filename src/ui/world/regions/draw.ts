@@ -54,4 +54,5 @@ function nearby(id: string, load: () => Promise<Module>, hooks: readonly string[
 export const DRAWINGS: readonly Drawing[] = [
   { id: "mountain", Draw: MountainDraw, measure: mountainMeasure },
   nearby("beach", () => import("./beach/Draw.tsx"), ["beach"]),
+  nearby("fishing", () => import("./fishing/Draw.tsx"), ["fishing", "fishingScene"]),
 ];
