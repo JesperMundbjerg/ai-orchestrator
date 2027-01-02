@@ -16,7 +16,7 @@ def shirt(P, N, p, j, kind):
     s, turn, _ = limb(P, j, ("upper", "fore", "hand"))
     arm = np.abs(x) > p["shoulder"] * 1.02
     th = np.arctan2(x, z)
-    neck = office.neckline(x, y, z, h0, 0.016 if kind == "jacket" else 0.0)
+    neck = office.neckline(x, y, z, h0)
     L = np.linalg.norm(j["hand_L"] - j["upper_L"])
     end = office.SLEEVE if kind == "tee" else L - 0.012
     c = grey(P, 1 + 0.045 * noise(P, 0.05, 101))

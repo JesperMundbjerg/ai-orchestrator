@@ -48,7 +48,9 @@ REACH, NORMAL, TURNS = 8.0, 40, 8
 # The three sizes of each part: its own triangles, and these shares of them.
 LODS = (1.0, 0.40, 0.11)
 # Small parts whose edge or thinness shows from afar keep more of theirs.
-FINER = {**dict.fromkeys(("croptop", "tights", "bra", "briefs"), (1.0, 0.75, 0.36)), "pole": (1.0, 0.70, 0.40)}
+FINER = {**dict.fromkeys(("croptop", "tights", "bra", "briefs"), (1.0, 0.75, 0.36)), "pole": (1.0, 0.70, 0.40),
+         # A tuft is nine triangles: with fewer it loses its point.
+         "locks_spiky": (1.0, 1.0, 0.45), "locks_mohawk": (1.0, 1.0, 0.45)}
 # How far clothes on the body are let out at each, metres, and how much thicker the poles are.
 LET_OUT = (0, 0.0035, 0.010)
 THICKER = (0, 0.001, 0.005)

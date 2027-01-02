@@ -147,9 +147,10 @@ def skin_parts(p, j):
         """Metres past the wrist's cut, on either arm."""
         return (np.abs(x) - w[0]) * a[0] + (y - w[1]) * a[1] + WRIST_CUT
 
-    top = c[1] + 0.158 * p.get("head", 1.0)
+    # Flat on top where hair or a hat always is; whole for who may be bald.
+    top, wide, deep = (c[1] + 0.260 * p["head"], 0.125 * p["head"], 0.135 * p["head"]) if p.get("bald") else (c[1] + 0.158 * p.get("head", 1.0), 0.125, 0.135)
     eps = 0.003
-    head = Field(lambda x, y, z: np.maximum(np.maximum(full(x, y, z), cut - eps - y), y - top), (-0.125, cut - 0.012, -0.135), (0.125, top + 0.012, 0.135))
+    head = Field(lambda x, y, z: np.maximum(np.maximum(full(x, y, z), cut - eps - y), y - top), (-wide, cut - 0.012, -deep), (wide, top + 0.012, deep))
     hand = Field(lambda x, y, z: np.maximum(full(x, y, z), -eps - wrist(x, y, z)), w - v3(0.095, 0.25, 0.075), w + v3(0.19, 0.055, 0.095))
     sx = j["hand_L"][0] + 0.03
     rest = Field(lambda x, y, z: np.maximum(np.maximum(full(x, y, z), y - cut - eps), np.where(np.abs(x) > 0.36, wrist(x, y, z) - eps, -1)), (-sx, -0.01, -0.17), (sx, cut + 0.012, 0.21))

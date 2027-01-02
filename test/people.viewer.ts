@@ -94,6 +94,7 @@ async function main() {
     staffback: () => { row(0, Math.PI); view([0, 1.35, 6.3], [0, 0.98, 0], 40); },
     staffleft: () => { row(0); view([-1.9, 1.6, 2.3], [-1.9, 1.45, 0], 46); },
     staffright: () => { row(0); view([1.9, 1.6, 2.3], [1.9, 1.45, 0], 46); },
+    staffnape: () => { row(0, Math.PI); view([-1.9, 2.0, 2.3], [-1.9, 1.45, 0], 46); },
     blink: () => { row(0); view([-1.9, 1.75, 1.3], [-1.9, 1.68, 0], 40); },
     staffhips: () => { row(0); view([1.0, 1.0, 1.9], [1.0, 0.85, 0], 46); },
     lineup: () => {

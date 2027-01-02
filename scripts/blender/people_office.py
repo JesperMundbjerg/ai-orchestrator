@@ -51,10 +51,12 @@ def parts():
         tucked = inside(tee.sample, 0.016)
         feet = lambda q, f=inside(shoe.sample, 0.003): f(np.stack([np.abs(q[:, 0]), q[:, 1], q[:, 2]], axis=1))
         foot = lambda q, y=j["foot_L"][1]: q[:, 1] < y + 0.002
+        # Behind the neck an open jacket is worn without the shirt under it, so there the jacket is whole.
+        nape = lambda q, h=h: (q[:, 2] < 0.0) & (q[:, 1] > 1.36 * h)
         # The bare seat and legs under the shirt are the trousers'.
-        add(f"tee_{who}", who, tee, 0.0045, 1900, 1.0, "trunk", P(office_paint.shirt, "tee"), ("main", "accent"), either(under, inside(legs.sample, 0.016)), shade=out_of + [f"tee_{who}"], variants={"open": either(inside(coat.sample, 0.001), lambda q, h=h: (q[:, 2] < 0.0) & (q[:, 1] > 1.36 * h))})
+        add(f"tee_{who}", who, tee, 0.0045, 1900, 1.0, "trunk", P(office_paint.shirt, "tee"), ("main", "accent"), either(under, inside(legs.sample, 0.016)), shade=out_of + [f"tee_{who}"], variants={"open": either(inside(coat.sample, 0.001), nape)})
         add(f"long_{who}", who, long, 0.0047, 2400, 0.95, "trunk", P(office_paint.shirt, "long"), ("main", "accent"), either(under, inside(legs.sample, 0.016)), shade=out_of + [f"long_{who}"])
-        add(f"jacket_{who}", who, coat, 0.0048, 2600, 0.95, "trunk", P(office_paint.shirt, "jacket"), ("hat", "accent"), either(under, inside(tee.sample, 0.0015)), shade=out_of + [f"jacket_{who}"])
+        add(f"jacket_{who}", who, coat, 0.0048, 2600, 0.95, "trunk", P(office_paint.shirt, "jacket"), ("hat", "accent"), lambda q, f=either(under, inside(tee.sample, 0.0015)), n=nape: f(q) & ~n(q), shade=out_of + [f"jacket_{who}"])
         add(f"trousers_{who}", who, legs, 0.0054, 2100, 0.85, "legs", P(office_paint.trousers), ("lower", "trim"), either(under, feet, tucked), shade=out_of + [f"trousers_{who}"])
         add(f"shorts_{who}", who, shorts, 0.0052, 1300, 0.85, "trunk", P(paint.jersey, "shorts"), ("lower", "lower"), either(under, tucked), shade=out_of + [f"shorts_{who}"])
         if w:
@@ -90,8 +92,8 @@ def parts():
 if __name__ == "__main__":
     people.OUT = os.path.abspath(people.arg("--out", os.path.join(people.ROOT, "src/ui/world/models/people-office.glb")))
     people.PEOPLE = {
-        "m": {**people.PEOPLE["m"], "shoulder": 0.188, "slope": 0.016, "build": 1.0, "head": 1.13, "smile": 1.0},
-        "w": {**people.PEOPLE["w"], "shoulder": 0.156, "slope": 0.018, "head": 1.13, "smile": 1.0},
+        "m": {**people.PEOPLE["m"], "shoulder": 0.188, "slope": 0.016, "build": 1.0, "head": 1.13, "smile": 1.0, "bald": True},
+        "w": {**people.PEOPLE["w"], "shoulder": 0.156, "slope": 0.018, "head": 1.13, "smile": 1.0, "bald": True},
     }
     people.parts = parts
     people.main()

@@ -129,7 +129,7 @@ def face(P, N, p, j, woman):
     # The scalp darkens into the hair.
     line = wear.hairline((q[:, 0], y, z))
     root = smoothstep(line - 0.004, line + 0.006, y) * np.clip(0.75 + 0.5 * noise(P, 0.0022, 11, 1), 0, 1) * (np.hypot((z + 0.004) / 0.72, y - 0.078) > 0.030)
-    mask = np.maximum(mask, root)
+    mask = np.maximum(mask, root * (not p.get("bald")))
     c = mix(relative(c, SKIN), np.full(3, PLAIN * 0.85), mask)
     return c, mask, h + 1.2 * brow * noise(P, 0.0015, 10, 1), 0.60 - 0.12 * lips
 

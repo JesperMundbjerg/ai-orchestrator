@@ -63,7 +63,8 @@ def shirt(p, j, seed, long, legs, grow=0.0):
         if over.any():
             f[over] = smin(f[over], legs.sample(x[over], y[over], z[over]) - 0.008 - grow, 0.025)
         f = np.maximum(f, (0.925 if not grow else 0.895) * h + 0.005 * np.sin(th * 4 + seed) - y)
-        return np.maximum(f, -neckline(x, y, z, h, grow))
+        # A jacket closes up to its collar, which stands just outside this opening.
+        return np.maximum(f, -neckline(x, y, z, h, -0.014 if grow else 0.0))
 
     return Field(sample, (-0.62, 0.87 * h, -0.20), (0.62, 1.56 * h, 0.21)) if long else Field(sample, (-0.40, 0.90 * h, -0.20), (0.40, 1.56 * h, 0.21))
 
@@ -214,15 +215,15 @@ def locks(p, j, kind, field):
                 at = c + u / np.linalg.norm(u) * r
                 parts.append(spike(at, v3(u[0] * 0.5, math.sin(t) + 0.25, math.cos(t) * 0.8 - 0.10), 0.030 + 0.034 * math.sin(t), 0.0125))
         else:
-            for i in range(150):
-                y = 1 - 1.15 * (i + 0.5) / 150
+            for i in range(96):
+                y = 1 - 1.15 * (i + 0.5) / 96
                 t = i * 2.39996 + rnd.uniform(-0.3, 0.3)
                 u = v3(math.sin(t) * math.sqrt(max(0, 1 - y * y)), y, math.cos(t) * math.sqrt(max(0, 1 - y * y)))
                 at = c + u * r
                 if at[1] < float(wear.hairline(at.reshape(3, 1))[0]) + 0.010:
                     continue
                 top = min(1, max(0, (at[1] - 0.140) / 0.05))
-                parts.append(spike(at, u + v3(rnd.uniform(-0.25, 0.25), 0.55 * top - 0.5 * (1 - top), rnd.uniform(-0.1, 0.35)), 0.017 + 0.022 * top * rnd.uniform(0.7, 1.2), 0.0105))
+                parts.append(spike(at, u + v3(rnd.uniform(-0.25, 0.25), 0.55 * top - 0.5 * (1 - top), rnd.uniform(-0.1, 0.35)), 0.019 + 0.031 * top * rnd.uniform(0.75, 1.2), 0.0125 + 0.0035 * top))
         verts, faces = joined(*parts)
         return c0 + verts * k, faces
     if kind == "bun":
