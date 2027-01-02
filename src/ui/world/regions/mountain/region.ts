@@ -61,12 +61,14 @@ export const mountain: Region = {
     { id: "mountain", label: "The mountain", hint: "Top of the run: click the skis to ski down", place: () => look(fromStation(TOP, -5, 14), fromStation(TOP, 3.2, 2.8), 0.05) },
     { id: "lift-base", label: "Lift base", hint: "Click a chair to ride up", place: () => look([BOTTOM.x + 26, BOTTOM.z - 24], [BOTTOM.x - 12, BOTTOM.z + 32], -0.02) },
   ],
-  // Ski.tsx: the massif, the lift's structure, the cable, the chairs, three skier poses, the waiting
-  // pair, the off-piste's stumps and the crash snow; 26 chairs, 48 skiers, 10 clods. The off-piste's
+  // Ski.tsx: the massif, the lift's structure, the cable, the chairs, the skiers (one crowd of
+  // the world's people) and their shadows, the waiting pair, the off-piste's stumps and the crash snow; 26 chairs, 16
+  // shadows, 10 clods. The skiers count as all sixteen near, at full size: 304,000 triangles; 33,000 from afar. The off-piste's
   // trees and rocks (offPisteFlora.ts) add three draws with room for 93: the spruces near and from
   // afar, of which each is in one, and the rocks. The moose add 2 calls, 6 instances and 23,600 triangles counted at capacity
   // (room for two near, 9,000 each, and four far, 1,400 each; MooseHerd.tsx draws at most four in
-  // all). Measured at 15 calls, 121,223 triangles and 183 instances.
-  budget: { calls: 15, triangles: 125_000, instances: 183 },
+  // all). That is 14 calls, 410,000 triangles and 151 instances; the
+  // calls and instances allowed are still the 15 and 183 from when the skiers were three instanced meshes.
+  budget: { calls: 15, triangles: 415_000, instances: 183 },
   scene: { root: "Ski mountain", ready: ["Ski mountain — far massif"] },
 };

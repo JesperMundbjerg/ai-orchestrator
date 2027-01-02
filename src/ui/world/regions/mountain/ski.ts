@@ -35,6 +35,21 @@ export interface Placement { kind: PoseKind; x: number; y: number; z: number; ya
 export const placement = (): Placement => ({ kind: POSE.stand, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 });
 
 /**
+ * Mutable output: how a skier holds their body this instant, beside where they are (skiPose.ts draws it). `sits` and
+ * `carves` go from 0 to 1 and back over about a second, so nobody snaps from the chair to their feet or into a turn.
+ */
+export interface Stance {
+  sits: number; carves: number;
+  /** How far the skis point to the left of the way down (−1 to 1, − to the right). */
+  across: number;
+  /** The pole about to touch the snow for the next turn: +1 the left one, −1 the right one, fading to 0. */
+  plant: number;
+  /** Pushing along on the poles, and the speed down the piste (0 to 1). */
+  push: number; speed: number;
+}
+export const stance = (): Stance => ({ sits: 0, carves: 0, across: 0, plant: 0, push: 0, speed: 0 });
+
+/**
  * How one skier carves the piste: progress down the fall line (pace, m/s at full profile), the
  * S-turns' half-width, wavelength and phase, and an optional lane parallel to the centreline
  * (metres to the right of the way down; the skiers keep to the centreline).
@@ -219,6 +234,24 @@ export class SkiArea {
     const end = RUN.length - 2, t = between(0, 1, (run - k.skiing) / SKATE);
     const x = RUN[end]! + (lx - RUN[end]!) * t, z = RUN[end + 1]! + (lz - RUN[end + 1]!) * t;
     this.ground(out, POSE.stand, x, z, t < 1 ? Math.atan2(lx - RUN[end]!, lz - RUN[end + 1]!) * (1 - t) + Math.atan2(this.dx, this.dz) * t : Math.atan2(this.dx, this.dz), flat);
+    return out;
+  }
+
+  /** How skier i holds their body at a time in seconds (where they are is `skierAt`'s). */
+  stanceAt(i: number, seconds: number, out: Stance): Stance {
+    const k = this.skiers[i]!, tau = this.lap(i, seconds), run = tau - this.ride - GLIDE;
+    out.across = out.plant = out.push = out.speed = 0;
+    out.sits = tau < this.ride ? 1 : Math.max(1 - between(0, 0.9, tau - this.ride), 1 - between(0, 0.8, this.period - tau));
+    out.carves = between(0, 1.2, run) * (1 - between(k.skiing - 1.2, k.skiing, run));
+    if (run > 0 && run < k.skiing) {
+      const u = runProgress(run * k.pace), w = 2 * Math.PI / k.wave, arg = u * w + k.phase, env = envelope(u);
+      const slope = k.amp * env * w * Math.cos(arg), soon = arg + 0.35;
+      out.across = -slope / Math.hypot(1, slope);
+      // Just before the skis change edge, on the side the next turn goes to.
+      out.plant = Math.sign(Math.cos(soon)) * Math.exp(-((Math.sin(soon) / 0.3) ** 2)) * env;
+      out.speed = Math.min(1, (k.pace * profile(u)) / 9);
+    }
+    out.push = between(k.skiing - 1.2, k.skiing, run) * (1 - between(SKATE - 0.8, SKATE, run - k.skiing));
     return out;
   }
 

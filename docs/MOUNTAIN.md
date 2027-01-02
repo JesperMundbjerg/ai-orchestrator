@@ -25,3 +25,7 @@ How the ground past the office is drawn, on the ski mountain and in the meadow a
 ## Checking
 
 `node --test test/snow.test.ts` covers the seams, the drawn triangles against `ground()`, far against near, the corduroy and the bytes. `test/snow.browser.mjs` (build first) writes a frame at each fixed spot with its draw calls, triangles and live GPU buffer bytes. `SNOW_SKI=1`, `SNOW_VIDEO=1` (exact frames of the way down), `SNOW_CREEP=1` (flicker) and `SNOW_GPU=1` (GPU time; run it alone) add more; `WILDS_OFFICE_ROOT` points it at another build to compare with.
+
+## The skiers
+
+They are the world's people ([PEOPLE.md](PEOPLE.md)), all sixteen in one draw call and their shadows in another. `ski.ts` alone says where each is (`skierAt`) and what they are about to do (`stanceAt`: sitting, carving, pushing along, planting a pole, each coming and going over about a second). `skiPose.ts` turns that into a body: boots on the skis, the inner leg bent and the outer one long in a turn, hands at the poles. `test/people.test.ts` holds them to it round a whole lap.

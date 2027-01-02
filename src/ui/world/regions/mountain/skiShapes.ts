@@ -1,5 +1,5 @@
-// Baked low-poly ski-area models: one merged, vertex-coloured geometry per kind. Skier jackets
-// carry a `skiTint` weight so each instance's colour reaches only the jacket.
+// Baked low-poly ski-area models: one merged, vertex-coloured geometry per kind. The
+// skiers are the world's people (people/, skiPeople.ts).
 import { BoxGeometry, BufferGeometry, Color, ConeGeometry, CylinderGeometry, Euler, Float32BufferAttribute, IcosahedronGeometry, Matrix4, Quaternion, Vector3 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { GAUGE, HANGER, placement, type SkiArea } from "./ski.ts";
@@ -11,7 +11,7 @@ type V3 = [number, number, number];
 class Parts {
   list: BufferGeometry[] = [];
   /** A unit shape placed at `at`, scaled by `size`, turned by Euler `turn` (YXZ, like the instances). */
-  add(g: BufferGeometry, at: V3, size: V3, hex: string, turn: V3 = [0, 0, 0], tint = 0) {
+  add(g: BufferGeometry, at: V3, size: V3, hex: string, turn: V3 = [0, 0, 0]) {
     const raw = g.index ? g.toNonIndexed() : g;
     if (raw !== g) g.dispose();
     raw.deleteAttribute("uv");
@@ -20,11 +20,10 @@ class Parts {
     const n = raw.getAttribute("position").count, c = new Color(hex), colors = new Float32Array(n * 3);
     for (let i = 0; i < colors.length; i += 3) c.toArray(colors, i);
     raw.setAttribute("color", new Float32BufferAttribute(colors, 3));
-    raw.setAttribute("skiTint", new Float32BufferAttribute(new Float32Array(n).fill(tint), 1));
     this.list.push(raw);
   }
-  box(at: V3, size: V3, hex: string, turn?: V3, tint = 0) { this.add(new BoxGeometry(), at, size, hex, turn, tint); }
-  blob(at: V3, size: V3, hex: string, tint = 0, detail = 0) { this.add(new IcosahedronGeometry(1, detail), at, size, hex, undefined, tint); }
+  box(at: V3, size: V3, hex: string, turn?: V3) { this.add(new BoxGeometry(), at, size, hex, turn); }
+  blob(at: V3, size: V3, hex: string, detail = 0) { this.add(new IcosahedronGeometry(1, detail), at, size, hex); }
   rod(at: V3, length: number, radius: number, hex: string, turn: V3 = [0, 0, 0], sides = 5) { this.add(new CylinderGeometry(radius, radius, 1, sides), at, [1, length, 1], hex, turn); }
   /** A straight member between two points. */
   beam(a: V3, b: V3, radius: number, hex: string, sides = 5) {
@@ -41,77 +40,6 @@ class Parts {
     out.computeBoundingSphere();
     return out;
   }
-}
-
-const PANTS = "#262c36", BOOT = "#1d2025", HELMET = "#e9edf2", GOGGLE = "#f0a33c", GLOVE = "#202328", POLE = "#a4abb3", SKI = "#c8402a";
-const legs = (m: Parts, hipY: number, kneeZ: number, kneeY: number, ankleZ: number) => {
-  for (const s of [-1, 1]) {
-    const x = s * 0.11;
-    m.beam([x, 0.17, ankleZ], [x, kneeY, kneeZ], 0.075, PANTS);
-    m.beam([x, kneeY, kneeZ], [x * 1.05, hipY, -0.02], 0.085, PANTS);
-    m.box([x, 0.1, ankleZ + 0.02], [0.13, 0.17, 0.3], BOOT);
-    m.box([x, 0.015, 0.08], [0.085, 0.025, 1.7], SKI);
-    m.box([x, 0.04, 0.9], [0.085, 0.025, 0.08], SKI, [-0.6, 0, 0]);
-  }
-};
-const head = (m: Parts, at: V3) => {
-  m.blob(at, [0.13, 0.135, 0.14], HELMET);
-  m.box([at[0], at[1] - 0.01, at[2] + 0.11], [0.19, 0.06, 0.05], GOGGLE);
-  m.blob([at[0], at[1] - 0.12, at[2] + 0.06], [0.08, 0.06, 0.07], "#d9a988");
-};
-
-/** Carving: knees and hips flexed, chest forward, hands ahead, pole tips trailing. Faces +Z. */
-export function skierCarving(): BufferGeometry {
-  const m = new Parts();
-  legs(m, 0.82, 0.2, 0.5, 0.0);
-  m.beam([0, 0.84, -0.04], [0, 1.32, 0.2], 0.19, "#ffffff", 6);
-  m.list.at(-1)!.getAttribute("skiTint").array.fill(1);
-  head(m, [0, 1.52, 0.33]);
-  for (const s of [-1, 1]) {
-    const shoulder: V3 = [s * 0.21, 1.3, 0.17], hand: V3 = [s * 0.32, 1.0, 0.5];
-    m.beam(shoulder, hand, 0.055, "#ffffff");
-    m.list.at(-1)!.getAttribute("skiTint").array.fill(1);
-    m.blob(hand, [0.05, 0.05, 0.05], GLOVE);
-    m.beam(hand, [s * 0.4, 0.02, -0.22], 0.012, POLE, 4);
-  }
-  return m.finish();
-}
-/** Standing, gliding or waiting: nearly upright, poles planted beside the boots. */
-export function skierStanding(): BufferGeometry {
-  const m = new Parts();
-  legs(m, 0.9, 0.08, 0.5, 0.0);
-  m.beam([0, 0.92, -0.02], [0, 1.43, 0.04], 0.19, "#ffffff", 6);
-  m.list.at(-1)!.getAttribute("skiTint").array.fill(1);
-  head(m, [0, 1.63, 0.07]);
-  for (const s of [-1, 1]) {
-    const shoulder: V3 = [s * 0.22, 1.4, 0.03], hand: V3 = [s * 0.33, 1.0, 0.18];
-    m.beam(shoulder, hand, 0.055, "#ffffff");
-    m.list.at(-1)!.getAttribute("skiTint").array.fill(1);
-    m.blob(hand, [0.05, 0.05, 0.05], GLOVE);
-    m.beam(hand, [s * 0.38, 0.02, 0.16], 0.012, POLE, 4);
-  }
-  return m.finish();
-}
-/** Riding: seated on the chair (origin at the seat under the grip), skis hanging forward. */
-export function skierSitting(): BufferGeometry {
-  const m = new Parts();
-  for (const s of [-1, 1]) {
-    const x = s * 0.12;
-    m.beam([x, 0.08, 0.2], [x, 0.08, 0.62], 0.085, PANTS);
-    m.beam([x, 0.08, 0.62], [x, -0.36, 0.7], 0.075, PANTS);
-    m.box([x, -0.44, 0.74], [0.13, 0.17, 0.3], BOOT);
-    m.box([x, -0.5, 0.86], [0.085, 0.025, 1.7], SKI, [0.22, 0, 0]);
-  }
-  m.beam([0, 0.1, 0.18], [0, 0.6, 0.12], 0.19, "#ffffff", 6);
-  m.list.at(-1)!.getAttribute("skiTint").array.fill(1);
-  head(m, [0, 0.82, 0.18]);
-  for (const s of [-1, 1]) {
-    m.beam([s * 0.22, 0.56, 0.12], [s * 0.26, 0.28, 0.46], 0.055, "#ffffff");
-    m.list.at(-1)!.getAttribute("skiTint").array.fill(1);
-    m.blob([s * 0.26, 0.27, 0.48], [0.05, 0.05, 0.05], GLOVE);
-  }
-  m.beam([-0.42, 0.27, 0.5], [0.42, 0.27, 0.5], 0.012, POLE, 4);
-  return m.finish();
 }
 
 /** Half the gap between the owl's skis, centre to centre: owlPose.SKI_GAUGE at the owl's usual scale. */
@@ -256,6 +184,6 @@ export function offPisteObstacles(area: SkiArea, stumpsOnly = false): BufferGeom
 /** One clod of snow thrown up by a crash, a unit across: the crash's puff draws a few, instanced. */
 export function snowClod(): BufferGeometry {
   const m = new Parts();
-  m.blob([0, 0, 0], [0.5, 0.42, 0.5], SNOW_CAP, 0, 1); // round enough beside smooth snow
+  m.blob([0, 0, 0], [0.5, 0.42, 0.5], SNOW_CAP, 1); // round enough beside smooth snow
   return m.finish();
 }
