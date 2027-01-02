@@ -13,6 +13,8 @@ import { CAUSTIC_GLSL, type ReefUniforms } from "./UnderwaterShaders.ts";
 
 /** Shafts of light round the eye, and bubbles rising from the reef's vents (the diver's own come from its regulator, avatars/diveGear.ts). */
 export const SHAFTS = 18;
+/** They stand in a field this wide (metres), wrapped round the eye. */
+const TILE = 36;
 export const BUBBLES = 56;
 
 const FOG_GLSL = /* glsl */ `
@@ -136,19 +138,23 @@ export function buildUnderwater(scene: Scene, camera: Camera, centre: Plan, radi
   const seeds = new Float32Array(SHAFTS * 4);
   for (let i = 0; i < SHAFTS; i++) { seeds[i * 4] = rand(i, 1, 71); seeds[i * 4 + 1] = rand(i, 2, 71); seeds[i * 4 + 2] = rand(i, 3, 71); seeds[i * 4 + 3] = rand(i, 4, 71); }
   shaftGeometry.setAttribute("aSeed", new InstancedBufferAttribute(seeds, 4));
+  /** The bed under each shaft's foot, so it has faded out before it gets there. */
+  const beds = new Float32Array(SHAFTS).fill(-100);
   const shaftMaterial = own(new ShaderMaterial({
-    uniforms: { ...uniforms, ...fogUniforms },
+    uniforms: { ...uniforms, ...fogUniforms, uBed: { value: beds } },
     transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide,
     vertexShader: /* glsl */ `
       uniform float uTime;
       uniform float uWater;
+      uniform float uBed[${SHAFTS}];
       attribute vec4 aSeed;
       varying vec2 vUv;
       varying float vFade;
       varying float vDist;
+      varying float vOver;
       void main() {
         // A field of shafts 36 m across, wrapping round the eye so it never runs out.
-        vec2 tile = vec2(36.0);
+        vec2 tile = vec2(${TILE}.0);
         vec2 at = aSeed.xy * tile;
         vec2 rel = mod(at - cameraPosition.xz + tile * 0.5, tile) - tile * 0.5;
         vec2 base = cameraPosition.xz + rel;
@@ -164,6 +170,7 @@ export function buildUnderwater(scene: Scene, camera: Camera, centre: Plan, radi
         vUv = vec2(position.x + 0.5, -position.y);
         float sway = 0.55 + 0.45 * sin(uTime * (0.35 + aSeed.w * 0.4) + aSeed.x * 40.0);
         vDist = length(world - cameraPosition);
+        vOver = world.y - uBed[gl_InstanceID];
         vFade = sway * smoothstep(2.0, 6.0, length(rel));
         gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
       }`,
@@ -172,9 +179,10 @@ export function buildUnderwater(scene: Scene, camera: Camera, centre: Plan, radi
       varying vec2 vUv;
       varying float vFade;
       varying float vDist;
+      varying float vOver;
       void main() {
         float edge = 1.0 - abs(vUv.x - 0.5) * 2.0;
-        float a = edge * edge * smoothstep(0.0, 0.08, vUv.y) * (1.0 - smoothstep(0.35, 1.0, vUv.y));
+        float a = edge * edge * smoothstep(0.0, 0.08, vUv.y) * (1.0 - smoothstep(0.35, 1.0, vUv.y)) * smoothstep(0.3, 3.5, vOver);
         a *= vFade * (1.0 - smoothstep(fogNear, fogFar * 1.1, vDist)) * 0.16;
         gl_FragColor = vec4(vec3(0.7, 1.0, 0.92) * a, 1.0);
         #include <colorspace_fragment>
@@ -344,11 +352,16 @@ export function buildUnderwater(scene: Scene, camera: Camera, centre: Plan, radi
       mine.setRGB(water3.r, water3.g, water3.b);
       waterIn(scene, me, mine, water3.near, water3.far);
       this.look(mine, water3.near, water3.far, depth);
-      void camera;
     },
     look(color, near, far, depth, tinted = 1) {
       fogUniforms.fogColor.value.copy(color); fogUniforms.fogNear.value = near; fogUniforms.fogFar.value = far;
       tintMaterial.uniforms.uDepth!.value = depth; tintMaterial.uniforms.uTinted!.value = tinted;
+      // Where each shaft stands now, as its shader has it, two thirds of the way down its lean: the highest bed it may meet there.
+      const { x, z } = camera.position, wrap = (v: number, eye: number) => eye + ((((v - eye + TILE / 2) % TILE) + TILE) % TILE) - TILE / 2;
+      for (let i = 0; i < SHAFTS; i++) {
+        const sx = wrap(seeds[i * 4]! * TILE, x), sz = wrap(seeds[i * 4 + 1]! * TILE, z), lean = Math.min(water - floor(sx, sz), 9);
+        beds[i] = lean > 0 ? Math.max(floor(sx - 0.32 * lean, sz - 0.22 * lean), floor(sx - 0.16 * lean, sz - 0.11 * lean)) : water;
+      }
     },
     surface() {
       airBack(scene, me);

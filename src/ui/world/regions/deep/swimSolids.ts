@@ -1,6 +1,8 @@
 // What stands in the water besides the rock: a world's own pillars, houses and wrecks. Its drawing
 // adds them while it is mounted, and swimming and the camera (swim.ts) slide along them as along the
 // walls. Pure: world metres, no three.js. docs/UNDERWATER.md, "Solid things".
+import { EDGE, MOUTHS, rim } from "./network.ts";
+
 export interface Solid {
   /** Everything of it lies inside: x0, y0, z0, x1, y1, z1. */
   box: readonly [number, number, number, number, number, number];
@@ -9,7 +11,8 @@ export interface Solid {
 }
 /** Nearer its box than this a solid is asked itself; further off the way to the box will do. More than the animal's own room and its feelers. */
 const NEAR = 3;
-const all: Solid[] = [];
+/** The rocks round the mouths are always there. */
+const all: Solid[] = MOUTHS.map((m) => ({ box: [m.x - m.r - EDGE, m.bed - 2, m.z - m.r - EDGE, m.x + m.r + EDGE, m.bed + 2, m.z + m.r + EDGE], distance: (x, y, z) => rim(m, x, y, z) }));
 
 /** Puts a solid in the water; what it returns takes it out again (call it on unmount). */
 export function addSolid(s: Solid): () => void {
@@ -17,7 +20,7 @@ export function addSolid(s: Solid): () => void {
   return () => { const i = all.indexOf(s); if (i >= 0) all.splice(i, 1); };
 }
 
-/** Metres of free water to the nearest solid, at most. Infinity where nothing stands anywhere. */
+/** Metres of free water to the nearest solid, at most. */
 export function solidsAt(x: number, y: number, z: number): number {
   let d = Infinity;
   for (const s of all) {

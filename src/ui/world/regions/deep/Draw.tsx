@@ -11,15 +11,15 @@ import { dive, submerged, waterFog } from "../beach/dive.ts";
 import { airBack, buildUnderwater, waterIn } from "../beach/Underwater.ts";
 import { reefUniforms } from "../beach/UnderwaterShaders.ts";
 import { WORLD } from "../index.ts";
-import { LIGHTS } from "./holes.ts";
+import { HALL_LIGHT, LIGHTS } from "./holes.ts";
 import { openings } from "./look/daylight.ts";
 import { rockMaterial, type RockLook } from "./look/rock.ts";
 import { deep } from "./look/state.ts";
 import { restLook, stepLook, warmLook } from "./look/uniforms.ts";
 import { deepView, type DeepView } from "./look/view.ts";
-import { mouthNear, type SpaceId } from "./network.ts";
+import { mouthNear, WORLD_IDS, type SpaceId } from "./network.ts";
 import { buildWalls, type Walls } from "./networkMesh.ts";
-import { eye as deepEye, toDay } from "./route.ts";
+import { eye as deepEye, toDay, toRegion } from "./route.ts";
 
 /** Scene objects whose names start with these (the founder's animal and its dive gear are "founder-…"), and lights, are drawn in the caves; nothing else at the top of the scene is. */
 const KEPT = (o: Object3D) => o.name.startsWith("Deep") || o.name.startsWith("founder-") || "isLight" in o || "isCamera" in o;
@@ -103,10 +103,12 @@ export function Waters({ office }: { office: Rect }) {
     const at = deepEye.at, cave = at.in === "network", wet = p.y < WATER && (cave || ground(p.x, p.z, office) < WATER);
     deep.eye.x = p.x; deep.eye.y = p.y; deep.eye.z = p.z;
     deep.inside = Math.max(0, Math.min(1, deep.inside + (wet ? 1 : -1) * Math.min(dt, 0.1) / INSIDE_S));
-    const mouth = mouthNear(p.x, p.z, BY_MOUTH), lit = cave || (mouth !== null && p.y < WATER + 12) ? LIGHTS : NONE;
+    const mouth = mouthNear(p.x, p.z, BY_MOUTH), lit = cave || (mouth !== null && p.y < WATER + 12) ? ALL : NONE;
+    // A hall's faint light comes up as the swimmer nears it, and is not there in the tunnels further off.
+    for (const [i, id] of WORLD_IDS.entries()) { const t = Math.min(1, toRegion(at, id) / HALL_FAR); HALLS[i]!.strength = HALL_LIGHT[id].strength! * (1 - t * t * (3 - 2 * t)); }
     if (openings.list !== lit) openings.set(lit);
     // The caves' own view, from the first time one is near.
-    if (lit === LIGHTS && !b.cave) {
+    if (lit === ALL && !b.cave) {
       const view = b.cave = deepView();
       view.group.visible = false;
       scene.add(view.group);
@@ -114,10 +116,10 @@ export function Waters({ office }: { office: Rect }) {
     }
     // Well away for longer than the regions are kept (draw.ts KEEP_MS), the look's pictures are let go too.
     const now = performance.now();
-    if (lit === LIGHTS || at.in !== "out" || mouthNear(p.x, p.z, 40)) s.near = now;
+    if (lit === ALL || at.in !== "out" || mouthNear(p.x, p.z, 40)) s.near = now;
     else if (b.cave && b.caveReady && now - s.near > REST_MS) { scene.remove(b.cave.group); b.cave.dispose(); b.cave = null; b.caveReady = false; restLook(); }
     if (deep.inside > 0 || wet) stepLook(dt, WATER);
-    if (b.cave) b.cave.group.visible = b.caveReady && wet && lit === LIGHTS;
+    if (b.cave) b.cave.group.visible = b.caveReady && wet && lit === ALL;
     const back = b.cave?.group.getObjectByName("Deep — far water");
     if (back) back.visible = cave;
     if (!wet || (!cave && dive.site && submerged(dive.site, p.x, p.y, p.z))) {
@@ -140,6 +142,7 @@ export function Waters({ office }: { office: Rect }) {
   return null;
 }
 const NONE: typeof LIGHTS = [];
+const HALL_FAR = 30, HALLS = WORLD_IDS.map((id) => ({ ...HALL_LIGHT[id] })), ALL: typeof LIGHTS = [...LIGHTS, ...HALLS];
 
 /** Above the water only a mouth's own shaft is built, this far down from its bed. */
 const SHAFT = 16;

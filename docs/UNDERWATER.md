@@ -50,7 +50,7 @@ addSolid(capsules([{ a: [x, y, z], b: [x, y, z], r: 1.2 }, …]));              
 
 World metres, positive in the water, negative inside, never more than the truth (less is fine). One solid may be a whole city behind its own grid. It is asked some tens of times a frame, only when the animal or the camera is within 3 m of its box: allocate nothing. Swimming and the camera then slide along it as along the rock. A way through needs 1.8 m clear, better 3. The drawn walls know nothing of solids. Keep them out of the arrivals' room.
 
-Daylight comes in by `LIGHTS` (`regions/deep/holes.ts`): the mouths, and a crack at the top of each blind shaft. A broken ceiling adds its own there, since the walls' baked light is worked out from the same list.
+Daylight comes in by `LIGHTS` (`regions/deep/holes.ts`): the mouths, and a crack at the top of each blind shaft. A broken ceiling adds its own there, since the walls' baked light is worked out from the same list. `HALL_LIGHT` in the same file is the faint blue from above in each hall; set your world's `strength` to 0 once your own light makes it needless.
 
 ## Where the swimmer is: `regions/deep/route.ts`
 
@@ -66,7 +66,7 @@ Ask for frames (`usePace()?.moved(now)`) only while something of yours moves in 
 
 Over the beach's reef, diving from above is the reef's own, as before (`regions/beach/dive.ts`), until the animal nears a mouth or leaves the reef's waters.
 
-Mouths: each has a small region (`mouth-<id>`) that carves a flat basin into the bed, and `holes.ts` leaves the land out inside the mouth's circle, per pixel. The shaft is exactly round there, so the walls start where the land ends.
+Mouths: each has a small region (`mouth-<id>`) that carves a basin into the bed, falling gently to the hole, and `holes.ts` leaves the land out there per pixel. The land's edge lies under a heap of broken rock (`rim` in `network.ts`), drawn with the tunnels' walls and solid to the swimmer.
 
 ## Checking
 

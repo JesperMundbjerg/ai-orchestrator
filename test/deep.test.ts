@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { planBuilding } from "../src/ui/world/building.ts";
 import { ground as groundAt, WATER } from "../src/ui/world/wilds/land.ts";
-import { arrivals, BASIN, distance, gradient, LINES, MOUTHS, spaceAt, WORLD_IDS, WORLDS } from "../src/ui/world/regions/deep/network.ts";
-import { inHole } from "../src/ui/world/regions/deep/holes.ts";
+import { arrivals, BASIN, distance, gradient, LINES, MOUTHS, rim, spaceAt, WORLD_IDS, WORLDS } from "../src/ui/world/regions/deep/network.ts";
+import { inHole, UNDER } from "../src/ui/world/regions/deep/holes.ts";
 import { locate, look, nodesApart, toDaylight, toRegion, toWorlds, where } from "../src/ui/world/regions/deep/route.ts";
 import { BODY, divable, easeReach, free, LENS, lensUnder, reachOf, settleIn, swim, swimFloor } from "../src/ui/world/regions/deep/swim.ts";
 import { addSolid, capsules, solidsAt } from "../src/ui/world/regions/deep/swimSolids.ts";
-import { chunksOf, wallChunk } from "../src/ui/world/regions/deep/networkWalls.ts";
+import { chunksOf, GRAIN, wallChunk } from "../src/ui/world/regions/deep/networkWalls.ts";
 import { arrivalIn } from "../src/ui/world/regions/deep/region.ts";
 
 const plan = planBuilding([], [], []), office = plan.bounds;
@@ -37,14 +37,16 @@ test("rock lies between the land and every cave, but at the mouths", () => {
   }
 });
 
-test("each mouth is a hole in a flat basin, as wide at the bed as the shaft below it", () => {
+test("each mouth is a hole in a basin that falls to it, its edge in the land under the rim's rocks all the way round", () => {
   for (const m of MOUTHS) {
     for (let a = 0; a < 16; a++) {
       const c = Math.cos(a / 16 * Math.PI * 2), s = Math.sin(a / 16 * Math.PI * 2);
       const at = (r: number) => [m.x + c * r, m.bed, m.z + s * r] as const;
-      assert.ok(Math.abs(ground(at(m.r)[0], at(m.r)[2]) - m.bed) < 1e-6, `${m.id}: flat at the hole's edge`);
-      assert.ok(Math.abs(distance(...at(m.r))) < 0.1, `${m.id}: the shaft's wall at the hole's edge`);
-      assert.equal(inHole(...at(m.r - 0.1)), true); assert.equal(inHole(...at(m.r + 0.1)), false);
+      assert.ok(Math.abs(ground(at(m.r)[0], at(m.r)[2]) - m.bed) < 0.2, `${m.id}: flat at the hole's edge`);
+      assert.ok(Math.abs(distance(...at(m.r))) < 0.1, `${m.id}: the shaft's wall at the bed`);
+      for (let y = 0; y < 0.45; y += 0.1) assert.ok(rim(m, at(m.r + UNDER)[0], m.bed + y, at(m.r + UNDER)[2]) < 0, `${m.id}: the land's edge is under rock`);
+      assert.ok(ground(at(m.r + BASIN)[0], at(m.r + BASIN)[2]) > m.bed + 0.8);
+      assert.equal(inHole(...at(m.r + UNDER - 0.1)), true); assert.equal(inHole(...at(m.r + UNDER + 0.1)), false);
     }
     assert.ok(BASIN > 0 && m.bed < WATER - 6);
   }
@@ -189,9 +191,28 @@ test("the walls lie on the distance, face the water, and every edge inside a chu
       facing += n[0]! * c.normals[a * 3]! + n[1]! * c.normals[a * 3 + 1]! + n[2]! * c.normals[a * 3 + 2]!;
     }
     assert.ok(facing > area * 0.9, `${space} ${at}: faces the water (${(facing / area).toFixed(2)})`);
-    for (let i = 0; i < P.length / 3; i++) { const p = v(i); if (!MOUTHS.some((m) => p[1] >= m.bed - 0.01)) assert.ok(Math.abs(distance(...p)) < 0.35, `${space}: ${distance(...p)} off the wall`); }
+    for (let i = 0; i < P.length / 3; i++) { const p = v(i); if (!MOUTHS.some((m) => p[1] >= m.bed - 1.8 && Math.hypot(p[0] - m.x, p[2] - m.z) < m.r + 12)) assert.ok(Math.abs(distance(...p)) < 0.35, `${space}: ${distance(...p)} off the wall`); }
   }
   assert.ok(chunks > 15);
+});
+
+test("no wall has a hole: every edge of a hall's ledged walls is shared, but where a tunnel comes in", () => {
+  for (const space of ["glow-cavern", "atlantis"] as const) {
+    // There is one vertex in a cell, so its cell is its name, in every chunk that has it.
+    const edges = new Map<string, number>(), places = new Map<string, readonly number[]>();
+    for (const at of chunksOf(space)) {
+      const c = wallChunk(space, at);
+      if (!c) continue;
+      const key = (i: number) => { const p = [0, 1, 2].map((a) => c.positions[i * 3 + a]! + at[a]!), k = p.map((n) => Math.floor(n / GRAIN[space].cell)).join(); places.set(k, p); return k; };
+      for (let i = 0; i < c.index.length; i += 3) for (const [p, q] of [[0, 1], [1, 2], [2, 0]] as const) {
+        const a = key(c.index[i + p]!), b = key(c.index[i + q]!), e = a < b ? `${a}|${b}` : `${b}|${a}`;
+        edges.set(e, (edges.get(e) ?? 0) + 1);
+      }
+    }
+    const open = [...edges].filter(([, n]) => n === 1).map(([e]) => places.get(e.split("|")[0]!)!);
+    const holes = open.filter((p) => !arrivals(space).some((a) => Math.hypot(p[0]! - a.at.x, p[1]! - a.at.y, p[2]! - a.at.z) < a.r + 14));
+    assert.ok(open.length > 0 && holes.length === 0, `${space}: ${holes.length} open edges, first at ${holes[0]}`);
+  }
 });
 
 test("arriving from the Areas menu is in the world's own free water", () => {
@@ -217,6 +238,6 @@ test("a world's own solids stop the animal and the camera while they are in, and
   for (let i = 0; i < 40; i++) swim(caught, 0.1, 0, 0, ground);
   assert.ok(solidsAt(caught.x, caught.y, caught.z) > BODY - 0.12);
   take();
-  assert.equal(solidsAt(mid.x, mid.y, mid.z), Infinity);
+  assert.ok(solidsAt(mid.x, mid.y, mid.z) > 50);
   assert.equal(reachOf(from, { x: h.x + 6, y, z: h.z }, ground), 1);
 });

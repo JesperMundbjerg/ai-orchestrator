@@ -5,8 +5,8 @@
 // swims by them, and they never come further into the water than the camera keeps off.
 import { bakeDeep } from "./look/bake.ts";
 import { IN, rockRelief } from "./look/relief.ts";
-import { arrivals, distance, inHall, LINES, MOUTHS, ROOMS, spaceAt, TRENCH, WORLD_IDS, WORLDS, type SpaceId } from "./network.ts";
-import { LIGHTS } from "./holes.ts";
+import { arrivals, distance, EDGE, gradient, inHall, LINES, MOUTHS, rim, ROOMS, spaceAt, TRENCH, WORLD_IDS, WORLDS, type SpaceId } from "./network.ts";
+import { HALL_LIGHT, LIGHTS } from "./holes.ts";
 
 /** Cells along a chunk's edge. */
 export const CELLS = 24;
@@ -51,15 +51,18 @@ export function chunksOf(space: SpaceId, cell = GRAIN[space].cell): [number, num
   return [...found.values()];
 }
 
-/** The distance the walls are drawn from: over a mouth's bed the shaft goes on straight up, and is cut level there. */
+/** At a mouth the rock stops this far under the lake's bed, out of sight under the land, and only the rim's rocks stand over it. */
+const SUNK = 0.4, ROUND = EDGE + 2.5;
+/** The distance the walls are drawn from: the network's own, and the rim's rocks round every mouth with open water over them. */
 function wall(x: number, y: number, z: number): number {
-  for (const m of MOUTHS) if (y > m.bed && Math.abs(x - m.x) < m.r + 4 && Math.abs(z - m.z) < m.r + 4) return distance(x, m.bed, z);
+  for (const m of MOUTHS) if (y > m.bed - 4 && Math.abs(x - m.x) < m.r + ROUND && Math.abs(z - m.z) < m.r + ROUND) {
+    const top = m.bed - SUNK;
+    return Math.min(rim(m, x, y, z), Math.max(distance(x, Math.min(y, top), z), y - top));
+  }
   return distance(x, y, z);
 }
-const cut = (x: number, y: number, z: number): number => {
-  for (const m of MOUTHS) if (y > m.bed && Math.abs(x - m.x) < m.r + 4 && Math.abs(z - m.z) < m.r + 4) return m.bed;
-  return y;
-};
+/** Whether a point is of the sunken floor beyond a mouth's rim, which nobody sees. */
+const beyond = (x: number, y: number, z: number): boolean => MOUTHS.some((m) => y > m.bed - 1.5 && Math.hypot(x - m.x, z - m.z) > m.r + EDGE && Math.hypot(x - m.x, z - m.z) < m.r + 20);
 
 // Where a tunnel breaks through into a hall: the ledges die down there, as two sizes of them meet.
 const THROUGH = WORLD_IDS.flatMap((id) => arrivals(id).map((a) => {
@@ -68,13 +71,22 @@ const THROUGH = WORLD_IDS.flatMap((id) => arrivals(id).map((a) => {
   return { x, y, z, r: a.r + 3 };
 }));
 const ease = (t: number) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
-/** The ledges at a point near the wall. None at a mouth's edge (the hole in the land is a clean circle), and next to none on a hall's floor, where things stand. */
+/** The ledges at a point near the wall. Small ones on a mouth's rim, and next to none on a hall's floor, where things stand. */
 function ledge(space: SpaceId, x: number, y: number, z: number, size: number): number {
   let w = 1;
-  for (const m of MOUTHS) if (y > m.bed - 5 && Math.abs(x - m.x) < 12 && Math.abs(z - m.z) < 12) w = ease((m.bed - 0.5 - y) / 3.5);
+  for (const m of MOUTHS) if (y > m.bed - 5 && Math.abs(x - m.x) < 12 && Math.abs(z - m.z) < 12) w = 0.3 + 0.7 * ease((m.bed - 1 - y) / 2.5);
   for (const t of THROUGH) { const dx = x - t.x, dy = y - t.y, dz = z - t.z, d = Math.sqrt(dx * dx + dy * dy + dz * dz); if (d < t.r + 5) w *= ease((d - t.r) / 5); }
   if (space !== "tunnels") { const up = y - WORLDS[space].floor; if (up > -2.5) w *= 0.1 + 0.9 * ease((up - 1.5) / 4); }
   return w > 0 ? w * Math.max(-IN, rockRelief(x, y, z, size)) : 0;
+}
+
+const out3 = { x: 0, y: 0, z: 0 };
+/** Whose wall a point is: that of the water in front of it, for a ledge may lie metres into the rock. */
+function owner(x: number, y: number, z: number): SpaceId {
+  const d = distance(x, y, z);
+  if (d > -0.5) return spaceAt(x, y, z);
+  const g = gradient(x, y, z, out3);
+  return spaceAt(x - g.x * d, y - g.y * d, z - g.z * d);
 }
 
 export interface Grain { cell?: number; ledges?: number }
@@ -97,7 +109,7 @@ export function wallChunk(space: SpaceId, at: readonly [number, number, number],
     const x = x0 + i * cell, y = y0 + j * cell, z = z0 + k * cell, d = wall(x, y, z);
     field[n] = ledges && d < IN + 0.1 && d > -1.6 * ledges ? d + ledge(space, x, y, z, ledges) : d;
   }
-  const C = CELLS + 2, positions: number[] = [], normals: number[] = [], spaces: boolean[] = [];
+  const C = CELLS + 2, positions: number[] = [], normals: number[] = [], spaces: boolean[] = [], lost: boolean[] = [];
   const grad = (o: number, to: number) => field[o + to]! - field[o - to]!;
   slot.fill(-1);
   // Cell (i, j, k) has grid point (i + 1, j + 1, k + 1) as its low corner: one cell before the chunk to one after.
@@ -124,8 +136,9 @@ export function wallChunk(space: SpaceId, at: readonly [number, number, number],
     const len = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
     const x = (i - 1 + sx) * cell, y = (j - 1 + sy) * cell, z = (k - 1 + sz) * cell;
     slot[k * C * C + j * C + i] = positions.length / 3;
-    spaces.push(spaceAt(at[0] + x, at[1] + y, at[2] + z) === space);
-    positions.push(x, cut(at[0] + x, at[1] + y, at[2] + z) - at[1], z);
+    spaces.push(owner(at[0] + x, at[1] + y, at[2] + z) === space);
+    positions.push(x, y, z);
+    lost.push(beyond(at[0] + x, at[1] + y, at[2] + z));
     normals.push(nx / len, ny / len, nz / len);
   }
   // A quad round every grid edge the wall crosses; this chunk has the edges starting in its own cells.
@@ -141,6 +154,7 @@ export function wallChunk(space: SpaceId, at: readonly [number, number, number],
       const a = s(1, 1), b = s(0, 1), c = s(0, 0), e = s(1, 0);
       // A space draws its own walls and the quads on its border, which its neighbour draws too.
       if (!spaces[a] && !spaces[b] && !spaces[c] && !spaces[e]) continue;
+      if (lost[a] || lost[b] || lost[c] || lost[e]) continue;
       if (here) index.push(a, c, b, a, e, c); else index.push(a, b, c, a, c, e);
     }
   }
@@ -152,5 +166,10 @@ export function wallChunk(space: SpaceId, at: readonly [number, number, number],
     if (to[v]! < 0) { to[v] = px.length / 3; for (let a = 0; a < 3; a++) { px.push(positions[v * 3 + a]!); world.push(positions[v * 3 + a]! + at[a]!); nx.push(normals[v * 3 + a]!); } }
     out[q] = to[v]!;
   });
-  return { at: [...at], positions: new Float32Array(px), normals: new Float32Array(nx), index: out, deep: bakeDeep(distance, LIGHTS, world, nx) };
+  // A hall's own faint light, in it and in the tunnels where they come in.
+  const size = cell * CELLS, lights = [...LIGHTS, ...WORLD_IDS.filter((id) => {
+    const h = WORLDS[id];
+    return space === id || (space === "tunnels" && at[1] + size / 2 < h.ceiling && Math.hypot(at[0] + size / 2 - h.x, at[2] + size / 2 - h.z) < h.reach + 20);
+  }).map((id) => HALL_LIGHT[id])];
+  return { at: [...at], positions: new Float32Array(px), normals: new Float32Array(nx), index: out, deep: bakeDeep(wall, lights, world, nx) };
 }

@@ -51,9 +51,10 @@ export const MOUTHS: readonly Mouth[] = [
   { id: "west-north", lake: "the west lake", x: -206, z: -62, r: 4.4, bed: -8 },
   { id: "west", lake: "the west lake", x: -202, z: 36, r: 4.6, bed: -8.5 },
 ];
-/** The basin's floor is flat this far beyond the hole, then rises to the lake's own bed over `RIM`. */
+/** The basin's floor falls gently towards the hole this far round it (`DISH` metres in all); beyond, it rises to the lake's own bed over `RIM`. */
 export const BASIN = 6;
 export const RIM = 11;
+const DISH = 1.3;
 
 export const PASSAGES: readonly Passage[] = [
   // The pond's shaft forks: east, arriving high in Atlantis's west wall, and down into the deep.
@@ -269,8 +270,27 @@ export function mouthNear(x: number, z: number, beyond = 0): Mouth | null {
 }
 /** The ground with the mouths' basins carved into it, given the height `below`. */
 export function carved(m: Mouth, x: number, z: number, below: number): number {
-  const w = 1 - smooth((Math.hypot(x - m.x, z - m.z) - m.r - BASIN) / RIM);
-  return w > 0 ? below + (Math.min(m.bed, below) - below) * w : below;
+  const off = Math.hypot(x - m.x, z - m.z) - m.r, w = 1 - smooth((off - BASIN) / RIM);
+  return w > 0 ? below + (Math.min(m.bed + DISH * smooth((off - 2.5) / (BASIN - 2.5)), below) - below) * w : below;
+}
+/**
+ * The broken rock lying round a mouth, over the land's edge: how high it stands over the bed at a
+ * point of the map, steep to the hole and falling away outwards under the land within `EDGE` metres.
+ */
+export const EDGE = 5;
+const LIP = 0.3;
+function heap(m: Mouth, x: number, z: number): number {
+  const dx = x - m.x, dz = z - m.z, off = Math.sqrt(dx * dx + dz * dz) - m.r;
+  if (off > EDGE) return -1.2;
+  const broad = noise3(x / 2.7 + 40, m.bed, z / 2.7), fine = noise3(x / 1.1, m.bed + 9, z / 1.1);
+  // Blocks with flat tops and steps between them, lower here and higher there.
+  const up = 0.95 + broad * 1.7 + fine * 0.5, steps = Math.floor(up / 0.45) * 0.45 + 0.45 * smooth(((up / 0.45) % 1) * 2.5 - 1.5);
+  return Math.max(0.75, steps) * (1 - smooth((off - 1.3 - broad * 0.8) / 2.8)) + 0.25 * fine * smooth(off - 1) - 1.2 * smooth((off - 3 - broad * 0.6) / 1.4);
+}
+/** Metres to that rock, positive in the water; the hole itself is open. */
+export function rim(m: Mouth, x: number, y: number, z: number): number {
+  const dx = x - m.x, dz = z - m.z, r = Math.sqrt(dx * dx + dz * dz), rag = (noise3(x / 1.9, y / 1.9, z / 1.9) + 0.3) * LIP * Math.min(1, Math.max(0, y - m.bed + 1));
+  return Math.max(m.r - r + rag, (y - m.bed - heap(m, x, z)) * 0.6, m.bed - 1 - y);
 }
 
 /** Where a tunnel comes into a world: a point just inside the hall, the unit way in, the tunnel's radius there and its name. */

@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { spawnScratchOffice } from "../scripts/lib/scratch-office.ts";
 import { planBuilding } from "../src/ui/world/building.ts";
+import { arrivalIn, BUILT } from "../src/ui/world/regions/deep/region.ts";
 import { LINES, MOUTHS, WORLDS } from "../src/ui/world/regions/deep/network.ts";
 import { free } from "../src/ui/world/regions/deep/swim.ts";
 import { ground as groundAt, WATER } from "../src/ui/world/wilds/land.ts";
@@ -61,10 +62,12 @@ try {
   for (const w of Object.values(WORLDS)) { await pose({ x: w.x, z: w.z, yaw: 0 }); await delay(700); const s = await swim(); assert.deepEqual(Object.values(s.mounted), [false, false, false, false], `above ${w.id}`); }
   assert.ok(!scripts.some((s) => /network/i.test(s)), "no wall worker above the caves");
 
-  // The Areas menu's places, straight from the land: each is in its own water, its walls in, the land left out, the gear on.
+  // Every world's arrival, straight from the land, by the Areas menu where its builder has added it: each is in its own water, its walls in, the land left out, the gear on.
   for (const [id, label] of [["atlantis", "Atlantis"], ["glow-cavern", "The glowing cavern"], ["the-deep", "The deep"]]) {
-    await page.getByRole("button", { name: /Areas/ }).first().click();
-    await page.getByText(label, { exact: true }).first().click();
+    if (BUILT.includes(id)) {
+      await page.getByRole("button", { name: /Areas/ }).first().click();
+      await page.getByText(label, { exact: true }).first().click();
+    } else { const p = arrivalIn(id)(planBuilding([], [], [])); await pose({ x: p.pos[0], z: p.pos[1], yaw: p.yaw, pitch: p.pitch, under: p.under }); }
     await delay(9000);
     const s = await swim(), { calls, triangles } = await page.evaluate(() => window.__wilds.read());
     assert.equal(s.space, id, `${label}: ${JSON.stringify(s)}`);
@@ -151,14 +154,18 @@ try {
     if (t - t0 < 1000) { gaps.push(t - t0); worst.animal = Math.max(worst.animal, Math.hypot(x - x0, y - y0, z - z0) / dt); worst.camera = Math.max(worst.camera, Math.hypot(ex - ex0, ey - ey0, ez - ez0) / dt); }
     if (y < WATER - 1) { least.animal = Math.min(least.animal, free(x, y, z, ground, true)); least.camera = Math.min(least.camera, free(ex, ey, ez, ground, false)); }
   }
+  // The frames round the animal's fastest: a jump stands alone, an uneven clock is made up for by the next frame.
+  const hops = log.map(([t, x, y, z], i) => (i ? [Math.round(t - log[i - 1][0]), +Math.hypot(x - log[i - 1][1], y - log[i - 1][2], z - log[i - 1][3]).toFixed(3)] : [0, 0]));
+  const quick = hops.reduce((b, [t, d], i) => (i && t < 1000 && d / Math.max(17, t) > hops[b][1] / Math.max(17, hops[b][0]) ? i : b), 1);
+  results.fastest = { at: log[quick].slice(1, 4).map((v) => +v.toFixed(1)), frames: hops.slice(Math.max(0, quick - 5), quick + 6) };
   gaps.sort((p, q) => p - q);
   results.log = { frames: log.length, worst, least, frameMs: { median: gaps[gaps.length >> 1], p99: gaps[Math.floor(gaps.length * 0.99)], most: gaps.at(-1) } };
   results.hallDrawn = results.hall && { buried: results.hall.buried, calls: results.hall.calls, triangles: results.hall.triangles, walls: results.hall.walls };
   await writeFile(join(out, "deep.json"), JSON.stringify({ ...results, trail, errors }, null, 1));
-  console.log(JSON.stringify(results.shots.atlantis), JSON.stringify(results.shots["glow-cavern"]), JSON.stringify(results.shots["the-deep"]), JSON.stringify(results.log), JSON.stringify(results.hallDrawn), `${results.seconds} s`);
+  console.log(JSON.stringify(results.shots.atlantis), JSON.stringify(results.shots["glow-cavern"]), JSON.stringify(results.shots["the-deep"]), JSON.stringify(results.log), JSON.stringify(results.fastest), JSON.stringify(results.hallDrawn), `${results.seconds} s`);
   assert.ok(seen.has("3-tunnels") && seen.has("3-atlantis"), [...seen].join());
   assert.ok(least.animal > 0.7 && least.camera > 0.3, `in free water all the way: ${JSON.stringify(least)}`);
-  assert.ok(worst.animal < 14, `the animal never jumps (${worst.animal} m/s)`);
+  assert.ok(worst.animal < 14, `the animal never jumps (${worst.animal} m/s): ${JSON.stringify(results.fastest)}`);
   assert.ok(results.hall?.buried, "deep in the hall the land is left out");
   assert.ok(results.hall.drawn.some((n) => n.startsWith("founder-dive-gear")) && !results.hall.drawn.some((n) => n.startsWith("Wilds") || n.startsWith("Beach")), `${results.hall.drawn.join()}: and the dive gear is still drawn there`);
   assert.ok(results.hall.torch > 0.9, `the torch burns in the hall by itself (${results.hall.torch})`);
