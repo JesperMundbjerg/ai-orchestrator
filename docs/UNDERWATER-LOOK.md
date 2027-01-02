@@ -51,5 +51,5 @@ glows.remove(glow);    // as the world leaves
 
 ## Cost
 
-Measured headless on an M1 Pro at 1728×1080, pixel ratio 1.5, in a test tunnel, each frame waited for: the whole frame takes about 5.5 ms with the torch on. With the walls in one flat colour it takes about 1.8, so the look costs about 3.7 ms. The torch takes two draws, three when it shines at the eye. Draw walls in chunks, so that three.js can draw the nearest first: the pixel work is what costs.
+Measured headless on an M1 Pro at 1728×1080, pixel ratio 1.5, in a test tunnel, each frame waited for: the whole frame takes about 5.5 ms with the torch on. With the walls in one flat colour it takes about 1.8, and the water's own three draws are about 0.4 of that, so the look costs about 4 ms, the whole of its budget. The torch takes two draws, three when it shines at the eye. Draw walls in chunks, so that three.js can draw the nearest first: the pixel work is what costs.
 Checked by `test/deep-look.test.ts` and `test/torch.test.ts`, and by `test/divegear.browser.mjs` for the gear in the office.
