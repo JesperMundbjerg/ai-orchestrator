@@ -107,7 +107,7 @@ export const DRAWINGS: readonly Drawing[] = [
   nearby("beach", () => import("./beach/Draw.tsx"), ["beach"]),
   nearby("fishing", () => import("./fishing/Draw.tsx"), ["fishing", "fishingScene"]),
   waters(),
-  along("tunnels", plain("tunnels")),
+  along("tunnels", () => import("./tunnels/Draw.tsx"), ["tunnels"]),
   // A world's builder puts its own module here: () => import("./atlantis/Draw.tsx").
   along("glow-cavern", plain("glow-cavern")),
   along("atlantis", plain("atlantis")),
