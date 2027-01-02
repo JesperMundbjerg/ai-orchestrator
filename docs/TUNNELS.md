@@ -18,7 +18,7 @@ Each passage has a character of its own (`plan.ts`, `CHARACTER`):
 
 **Signs.** Every fork, and every world's way out, has one sign for each goal, on the shortest way to it: a trident (Atlantis, amber), a jellyfish (the glowing cavern, green), a spiral (the deep, red), a sun (daylight, pale). Beads in the same colours lead in. Following one sign from fork to fork always arrives; a test checks it. At a mouth the signs are on the rim, for the two nearest worlds.
 
-**Mouths** have a ring of broken stones, tall weed that shows from afar, lit life down the shaft, and bubbles that rise to the surface.
+**Mouths** have a ring of broken stones, tall weed that shows from afar, lit life down the shaft, and bubbles that rise to the surface. The tall weed stands in four groves, with open water between them towards where the lake reaches furthest (`openWay`).
 
 **Animals**: small fish that draw back from a swimmer, shrimps, and a moray in some of the niches, which slips into its hole when you come close.
 
@@ -37,7 +37,7 @@ To change a passage, change its entry in `CHARACTER` or its part of `dress()`. T
 
 `/opt/homebrew/bin/blender -b --factory-startup -P scripts/blender/tunnels.py`
 
-- **Nothing swaps.** Each kind has a distance (`reachOf`) over which it dissolves into the dark. Things that shine are seen to the end of the haze; what only the torch shows goes much sooner. Keep new pieces under about 1,000 triangles.
+- **Nothing swaps.** Each kind has a distance (`reachOf`) over which it dissolves into the dark. Things that shine are seen to the end of the haze; what only the torch shows goes much sooner. Keep new pieces under about 1,000 triangles. The budget is 80,000 in a view; the heaviest of 142 tried, at the top of the east shaft, has 78,000, mostly roots.
 - The rims stand in the lake's own light and fog, as the bed does. Everything else is under the shared look.
 - Each lamp, sign and cluster of crystals also lights the rock round it (`lights` in the plan). The look lights with the 8 that matter most to the eye.
 

@@ -335,6 +335,20 @@ export function footing(m: Mouth, x: number, z: number): number {
   while (y > bed && heap(m, x, y, z) > 0.02) y -= 0.06;
   return Math.max(bed, y);
 }
+/** How far to each side of its middle a grove of tall weed reaches, seen from the mouth (radians). */
+export const GROVE = 0.3;
+/** Which way a swimmer comes to a mouth: from where its lake reaches furthest. */
+export function openWay(m: Mouth): number {
+  let x = 0, z = 0;
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * 2 * Math.PI;
+    let far = 6;
+    while (far < 60 && ground(m.x + Math.cos(a) * far, m.z + Math.sin(a) * far, NO_OFFICE) < -4) far += 2;
+    x += Math.cos(a) * far * far; z += Math.sin(a) * far * far;
+  }
+  // (In a round lake no way is further, and any will do.)
+  return Math.hypot(x, z) < 1500 ? 2.25 : Math.atan2(z, x);
+}
 /** A mouth's rim in the lake's bed: loose stones on the heaped rock with weed between them, tall weed that shows from afar, and lit signs for where it leads. */
 function rim(plan: Plan, m: Mouth, all: ReturnType<typeof signs>): void {
   const roll = dice(`mouth ${m.id}`), between = (a: number, b: number) => a + (b - a) * roll();
@@ -344,8 +358,9 @@ function rim(plan: Plan, m: Mouth, all: ReturnType<typeof signs>): void {
   };
   for (let i = 0; i < 7; i++) { const a = (i / 7) * 6.283 + between(-0.4, 0.4), size = between(0.6, 1.1); put(roll() < 0.5 ? "stone-a" : "stone-b", m.r + 1.6 + size + between(0, 1.6), a, size, 0, between(-0.25, 0.1), 0.25); }
   for (let i = 0; i < 18; i++) put(roll() < 0.3 ? "stone-b" : "stone-c", m.r + between(0.6, 6), roll() * 6.283, between(0.5, 1.2), 0, 0, 0.05);
-  for (let i = 0; i < 9; i++) put("kelp-a", m.r + between(3.0, 5.8), (i / 9) * 6.283 + between(-0.2, 0.2), between(0.88, 1.04), 0, 0.08);
-  for (let i = 0; i < 9; i++) put("kelp-b", m.r + between(1.3, 6.5), roll() * 6.283, between(0.7, 1.1), 0, 0.1);
+  // Tall weed in four groves, like gateposts: seen from afar, with open water between them on the way in.
+  const open = openWay(m);
+  for (let i = 0; i < 16; i++) put(i % 8 < 4 ? "kelp-a" : "kelp-b", m.r + between(2.6, 6.2), open + Math.PI / 4 + (i % 4) * Math.PI / 2 + between(-GROVE, GROVE), between(0.75, 1.04), 0, 0.09);
   for (let i = 0; i < 46; i++) put("grass", m.r + between(0.3, 6.5), roll() * 6.283, between(0.7, 1.35), 0, between(-0.3, 0.3));
   // Weed that leans over the edge.
   for (let i = 0; i < 18; i++) put("grass", m.r + 0.55, roll() * 6.283, between(0.9, 1.3), 0, -1.1);

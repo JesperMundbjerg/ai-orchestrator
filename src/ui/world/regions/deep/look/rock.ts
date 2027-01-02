@@ -114,7 +114,17 @@ export const ROCK_GLSL = /* glsl */ `
   // Silt on what faces up: it fills the hollows first, and the higher stone stands out of it.
   float lies = clamp(smoothstep(0.5, 0.86, up.y * 0.85 + rough.y * 0.25 + mid.w * 0.2 - large.w * 0.55 - close.w * 0.12) * uRockSilted, 0.0, 1.0);
   vec3 silt = uRockSilt * (0.82 + mid.w * 0.3 + (speckB - 0.5) * 0.3);
-  vec3 soft = normalize(up - (mid.xyz * 0.035 + slope * 0.07));
+  // Round a lake's mouth the bed's own sand (wilds/land.ts SAND, as it looks in the lake's light) has drifted up over the heap's foot, higher in the hollows, so no edge shows where the rock meets it.
+  float sand = 0.0;
+  for (int i = 0; i < uOpenCount; i++) {
+    vec3 v = P - uOpenAt[i].xyz; float off = length(v.xz) - uOpenAt[i].w;
+    if (uOpenDir[i].w < 1.0 || off < 0.6 || off > 9.0 || v.y < -3.0) continue;
+    // (Over the basin's own slope: the bed lies about this high where the heap ends, 2 to 4 m out.)
+    float over = v.y - 0.25 * (off - 1.5);
+    sand = max(sand, smoothstep(0.6, 1.5, off) * (1.0 - smoothstep(0.15, 0.6, over + mid.w * 0.55 + large.w * 0.5)));
+  }
+  silt = mix(silt, vec3(0.265, 0.165, 0.118) * (1.0 + (speckB - 0.5) * 0.14), sand); lies = max(lies, sand); deepCalm = sand;
+  vec3 soft = normalize(mix(up, vec3(0.0, 1.0, 0.0), sand * 0.9) - (mid.xyz * 0.035 + slope * 0.07) * (1.0 - sand * 0.8));
 
   // Living crusts: patches on the stone, thicker towards the light, each patch its own colour; they keep to the faces that stand out.
   float day = deepDay(P);
@@ -126,7 +136,7 @@ export const ROCK_GLSL = /* glsl */ `
   living = mix(living, vec3(0.13, 0.2, 0.06), smoothstep(0.25, 0.8, day) * 0.8) * (0.35 + 0.9 * cavity * (0.5 + speckB));
 
   diffuseColor.rgb = mix(mix(stone, living, crust * 0.8), silt, lies);
-  vec3 lit = normalize(mix(rough, soft, lies * 0.8));
+  vec3 lit = normalize(mix(rough, soft, max(lies * 0.8, sand)));
   normal = normalize((viewMatrix * vec4(lit, 0.0)).xyz);
 }`;
 

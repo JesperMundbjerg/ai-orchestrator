@@ -36,6 +36,7 @@ const LIGHT = (o: DeepOptions) => /* glsl */ `
   vec3 deepN = inverseTransformDirection(normal, viewMatrix), deepFrom, deepTo;
   float deepDayHere = deepDayFrom(vDeepWorld, deepFrom);
   ${o.open ? `vec2 deepGiven = clamp(${o.open}, 0.0, 1.0); deepDayHere = deepGiven.x; float deepOpen = deepGiven.y;` : o.baked ? "deepDayHere = mix(deepDayHere, vDeepBaked.x, 0.75); float deepOpen = vDeepBaked.y;" : "const float deepOpen = 1.0;"}
+  ${o.rock ? "// Sand that lies on rock out in the lake is lit from above and all alike, as the bed beside it.\n  deepFrom = mix(deepFrom, vec3(0.0, 1.0, 0.0), deepCalm); deepDayHere = mix(deepDayHere, 1.0, deepCalm);" : ""}${o.rock && o.baked ? " deepOpen = mix(deepOpen, 0.75, deepCalm);" : ""}
   // (Out by a mouth the day is as good as white, as on the lake's own bed; further in only the blue of it is left.)
   vec3 deepSky = deepFade(vDeepWorld.y) * deepDayHere * mix(vec3(1.1, 2.0, 2.15), vec3(2.3, 1.75, 1.5), smoothstep(0.72, 1.0, deepDayHere));
   float deepAim = length(deepFrom); deepFrom /= max(deepAim, 1e-3);
@@ -46,7 +47,7 @@ const LIGHT = (o: DeepOptions) => /* glsl */ `
   vec3 deepTorch = uTorchAt.w > 0.001 ? torchAt(vDeepWorld, deepTo) : vec3(0.0);
   // Caustics: where the day is strong, on what faces up.
   float deepCaustic = deepDayHere * smoothstep(-0.1, 0.7, deepN.y) * exp(-max(0.0, uDeepWater - vDeepWorld.y) * 0.1);
-  if (deepCaustic > 0.01) deepAround += deepSky * reefCaustic(vDeepWorld.xz, uDeepTime) * deepCaustic * 7.0;
+  if (deepCaustic > 0.01) deepAround += deepSky * reefCaustic(vDeepWorld.xz, uDeepTime) * deepCaustic * (1.0 - deepCalm) * 7.0;
   ${o.rock ? "float deepShade = rockShade(vDeepWorld, normalize(vDeepNormal), uTorchAt.w > 0.001 ? deepTo : deepFrom); deepTorch *= deepShade; deepAim *= uTorchAt.w > 0.001 ? 1.0 : deepShade;" : ""}
   ${o.both ? "deepSky *= uDeepInside; deepTorch *= uDeepInside;" : ""}
   IncidentLight deepLight;

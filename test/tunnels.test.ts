@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { distance, LINES, MOUTHS, rim, WORLD_IDS } from "../src/ui/world/regions/deep/network.ts";
 import { ground } from "../src/ui/world/wilds/land.ts";
-import { CHARACTER, onWay, planned, signs, TINT } from "../src/ui/world/regions/tunnels/plan.ts";
+import { CHARACTER, onWay, openWay, planned, signs, TINT } from "../src/ui/world/regions/tunnels/plan.ts";
 
 const plan = planned(), office = { minX: 0, maxX: 0, minZ: 0, maxZ: 0 };
 const glb = readFileSync(new URL("../src/ui/world/models/tunnels.glb", import.meta.url));
@@ -82,6 +82,9 @@ test("every mouth has its stones, tall weed and a lit sign round the hole, none 
     // And each of them stands on the rock or the bed, not in the water.
     for (const p of mine) if (!p.kind.startsWith("mark")) assert.ok(rim(m, ...p.at) < 0.1 || p.at[1] <= ground(p.at[0], p.at[2], office) + 1e-6, `${p.kind} floats at ${m.id}`);
     for (const p of mine) assert.ok(Math.hypot(p.at[0] - m.x, p.at[2] - m.z) > m.r, `${p.kind} over the hole of ${m.id}`);
+    // No tall weed in the way of who comes in from the lake.
+    const open = openWay(m);
+    for (const p of mine) if (p.kind.startsWith("kelp")) assert.ok(Math.cos(Math.atan2(p.at[2] - m.z, p.at[0] - m.x) - open) < Math.cos(0.45), `weed before ${m.id}`);
   }
 });
 

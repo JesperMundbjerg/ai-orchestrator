@@ -10,7 +10,7 @@ import type { Kit } from "./kit.ts";
  * seen to the end of the haze; what only the torch shows is lost in the dark long before.
  */
 export const reachOf = (kind: string): number =>
-  /^(crystal|lamp|lantern|arch|frame|ribs|lights|mark|kelp)/.test(kind) ? 48 : /^(grass|moss|shrimp|bones|stone-c|bead|anemone|crystal-c)/.test(kind) ? 24 : 30;
+  /^(crystal|lamp|lantern|arch|frame|ribs|mark|kelp)/.test(kind) ? 48 : /^(grass|moss|shrimp|bones|stone-c|bead|anemone)/.test(kind) ? 22 : /^(roots|knot)/.test(kind) ? 18 : /^lights/.test(kind) ? 26 : 30;
 /** A tint's number and a reach as the one number an instance carries. */
 export const tintAndReach = (tint: number, reach: number): number => tint + 16 * Math.round(reach);
 /** What an instance carries: the daylight and the openness where it stands, its seed, and `tintAndReach`. */

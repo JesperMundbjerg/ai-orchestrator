@@ -111,6 +111,8 @@ vec3 glowAt(vec3 p, vec3 n) {
 // What the water adds between the eye and dist along ray: the day's haze, the glows' halos, the beam.
 // Writes \`deepWay\`: the line's length as the water takes from it (a lake's clear water counts for less).
 float deepWay = 0.0;
+// How little of the caustics shows here, 0 to 1 (rock.ts: sand, which has none on the lake's bed either).
+float deepCalm = 0.0;
 vec3 deepHaze(vec3 eye, vec3 ray, float dist) {
   vec3 sum = vec3(0.0), kept = vec3(1.0);
   // The day, in three lengths that grow with distance, each lit by the daylight at its middle.
