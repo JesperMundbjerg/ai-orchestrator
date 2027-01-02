@@ -162,11 +162,13 @@ try {
   const hops = log.map(([t, x, y, z], i) => (i ? [Math.round(t - log[i - 1][0]), +Math.hypot(x - log[i - 1][1], y - log[i - 1][2], z - log[i - 1][3]).toFixed(3)] : [0, 0]));
   const quick = hops.reduce((b, [t, d], i) => (i && t < 1000 && d / Math.max(33, t) > hops[b][1] / Math.max(33, hops[b][0]) ? i : b), 1);
   results.fastest = { at: log[quick].slice(1, 4).map((v) => +v.toFixed(1)), frames: hops.slice(Math.max(0, quick - 5), quick + 6) };
+  // Every long frame, and where the animal was: the same place twice is a stall of ours.
+  results.long = log.flatMap(([t, x, y, z], i) => (i && t - log[i - 1][0] > 120 && t - log[i - 1][0] < 5000 ? [[Math.round(t - log[i - 1][0]), Math.round(t - log[0][0]), Math.round(x), Math.round(y), Math.round(z)]] : []));
   gaps.sort((p, q) => p - q);
   results.log = { frames: log.length, worst, least, frameMs: { median: gaps[gaps.length >> 1], p99: gaps[Math.floor(gaps.length * 0.99)], most: gaps.at(-1) } };
   results.hallDrawn = results.hall && { buried: results.hall.buried, calls: results.hall.calls, triangles: results.hall.triangles, walls: results.hall.walls };
   await writeFile(join(out, "deep.json"), JSON.stringify({ ...results, trail, errors }, null, 1));
-  console.log(JSON.stringify(results.shots.atlantis), JSON.stringify(results.shots["glow-cavern"]), JSON.stringify(results.shots["the-deep"]), JSON.stringify(results.log), JSON.stringify(results.fastest), JSON.stringify(results.hallDrawn), JSON.stringify(results.pond), `${results.seconds} s`);
+  console.log(JSON.stringify(results.shots.atlantis), JSON.stringify(results.shots["glow-cavern"]), JSON.stringify(results.shots["the-deep"]), JSON.stringify(results.log), JSON.stringify(results.fastest), JSON.stringify(results.hallDrawn), JSON.stringify(results.pond), `long frames ${JSON.stringify(results.long)}`, `${results.seconds} s`);
   assert.ok(seen.has("3-tunnels") && seen.has("3-atlantis"), [...seen].join());
   assert.ok(least.animal > 0.7 && least.camera > 0.3, `in free water all the way: ${JSON.stringify(least)}`);
   assert.ok(worst.animal < 14, `the animal never jumps (${worst.animal} m/s): ${JSON.stringify(results.fastest)}`);
